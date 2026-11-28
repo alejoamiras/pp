@@ -1,8 +1,9 @@
 import { afterAll, expect, test } from "bun:test"
+import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { killGroup, spawnOwned } from "./process.ts"
+import { killGroup, own, spawnOwned } from "./process.ts"
 import { groupAlive, signalGroup } from "./process-group.ts"
 
 const parent = join(homedir(), ".cache/pp/run-isolation")
@@ -76,6 +77,21 @@ test("killGroup ends the members a group keeps after its leader has exited", asy
 		signalGroup(pgid, "SIGKILL")
 	}
 })
+
+test("a grace shorter than SIGKILL takes to finish still waits for it", async () => {
+	// Freeing 2 GiB of touched heap takes the kernel a few hundred ms after SIGKILL, longer on a busy host.
+	const body = `process.on("SIGTERM",()=>{});const b=[];for(let i=0;i<8;i++)b.push(Buffer.alloc(2**28,1));console.log("ready");setInterval(()=>{},1000)`
+	const child = spawn(process.execPath, ["-e", body], { detached: true, stdio: ["ignore", "pipe", "ignore"] })
+	const owned = own(child)
+	const pgid = child.pid as number
+	try {
+		await new Promise((r) => child.stdout?.once("data", r))
+		expect(await killGroup(owned, 50)).toBe(true)
+		expect(groupAlive(pgid)).toBe(false)
+	} finally {
+		signalGroup(pgid, "SIGKILL")
+	}
+}, 30_000)
 
 test("killGroup calls while one is under way share it, so the leader gets one SIGTERM", async () => {
 	const [ready, marks, release] = ["terms-ready", "terms", "terms-release"].map((f) => join(dir, f))
