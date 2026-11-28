@@ -161,7 +161,11 @@ function ownedHead(owned: OwnedChild, pid: number): StopHead {
  */
 export async function killGroup(owned: OwnedChild, graceMs = 5_000, o: StopOptions = {}): Promise<boolean> {
 	const pid = owned.child.pid
-	if (pid === undefined) return true
+	if (pid === undefined) {
+		// A spawn that failed leaves no group, but its `error`, which sets the reason, can still be on its way.
+		await exitedWithin(owned, KILL_SETTLE_MS)
+		return owned.hasExited()
+	}
 	const gone = await stopGroup(pid, ownedHead(owned, pid), graceMs, o)
 	// A stop already under way for this pgid, started by number, waited for that leader, not for this child.
 	if (!owned.hasExited()) await exitedWithin(owned, KILL_SETTLE_MS)

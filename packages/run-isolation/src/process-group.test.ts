@@ -49,6 +49,44 @@ function scriptedProc(snapshots: Member[][]) {
 	return { proc, passes: () => passes }
 }
 
+/** A `/proc` listing one running member of `pgid` until `clearsAt`, and nothing after. */
+function procUntil(pgid: number, clearsAt: number): ProcFs {
+	const listed = () => Date.now() < clearsAt
+	const gone = () => Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+	const stats = new Set([`/proc/${pgid}/stat`, `/proc/${pgid}/task/${pgid}/stat`])
+	return {
+		readdir(path) {
+			if (path === "/proc") return listed() ? [String(pgid)] : []
+			if (path === `/proc/${pgid}/task` && listed()) return [String(pgid)]
+			throw gone()
+		},
+		readFile(path) {
+			if (listed() && stats.has(path)) return `${pgid} (s h) R 1 ${pgid} ${pgid} 0`
+			throw gone()
+		},
+	}
+}
+
+// A group whose only member is a zombie its parent never reaps: the kernel keeps the number signalable past
+// SIGKILL, so a scripted `/proc` alone decides when the group stops running.
+const UNREAPED = `
+import os, time
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    os._exit(0)
+os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+print(pid, flush=True)
+time.sleep(60)
+`
+
+async function unreapedGroup() {
+	requireTool("python3")
+	const parent = spawn("python3", ["-c", UNREAPED], { stdio: ["ignore", "pipe", "inherit"] })
+	const [line] = (await once(parent.stdout as NodeJS.ReadableStream, "data")) as [Buffer]
+	return { pgid: Number(String(line).trim()), kill: () => parent.kill("SIGKILL") }
+}
+
 /** A real group to take the signals while `/proc` is scripted. */
 function realGroup() {
 	const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" })
@@ -175,6 +213,43 @@ describe.skipIf(!proc)("stopGroup", () => {
 			sleeper.kill("SIGKILL")
 		}
 	})
+
+	it("gives SIGKILL at least KILL_SETTLE_MS to finish, however short the grace", async () => {
+		// A member keeps running 1.5 s, as a SIGKILLed process with a large heap does while the kernel frees
+		// it; a 50 ms grace alone would give up first.
+		const g = await unreapedGroup()
+		const ended: StopHead = {
+			running: () => false,
+			signal: () => {},
+			exited: async () => {},
+			killCommand: () => undefined,
+			owns: () => true,
+		}
+		try {
+			expect(await stopGroup(g.pgid, ended, 50, {}, procUntil(g.pgid, Date.now() + 1_500))).toBe(true)
+		} finally {
+			g.kill()
+		}
+	})
+
+	it("counts a group that finished going while its head's exit was awaited as gone", async () => {
+		// The SIGKILL wait ends about 5 s in with a member still running; it stops at 6 s, the head at 7 s.
+		const g = await unreapedGroup()
+		const t0 = Date.now()
+		const exitsAt = t0 + 7_000
+		const head: StopHead = {
+			running: () => Date.now() < exitsAt,
+			signal: () => {},
+			exited: (ms) => sleep(Math.max(0, Math.min(ms, exitsAt + 20 - Date.now()))).then(() => {}),
+			killCommand: () => "leader",
+			owns: () => true,
+		}
+		try {
+			expect(await stopGroup(g.pgid, head, 50, {}, procUntil(g.pgid, t0 + 6_000))).toBe(true)
+		} finally {
+			g.kill()
+		}
+	}, 15_000)
 })
 
 describe.skipIf(!proc)("startTime and pidNamespace", () => {

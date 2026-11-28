@@ -149,7 +149,9 @@ describe.skipIf(!proc)("a watched group dies with the process that spawned it", 
 })
 
 // A parent that claims a row, starts a watched command whose spawn throws at once (an empty file name), and
-// exits before the launcher gets that far.
+// exits. It stops the launcher before that launcher can boot, and the test resumes it once this parent has
+// gone, so the spawn always fails as an orphan's. The launcher leads its own session, so its group becoming
+// orphaned sends it no SIGHUP.
 const QUITTER = `
 import { writeFileSync } from "node:fs"
 import { claimRows } from ${JSON.stringify(join(import.meta.dir, "ports.ts"))}
@@ -157,6 +159,7 @@ import { spawnWatched } from ${JSON.stringify(join(import.meta.dir, "process.ts"
 const [runId, pidFile] = process.argv.slice(2)
 await claimRows(runId, { "watch-q": 40103 }, process.pid)
 const c = spawnWatched("", [], { stdio: ["ignore", "ignore", "ignore"] }, { release: [{ port: 40103, service: "watch-q", owner: runId }] })
+process.kill(c.pid, "SIGSTOP")
 writeFileSync(pidFile, String(c.pid))
 process.exit(0)
 `
@@ -177,6 +180,7 @@ describe.skipIf(!proc)("an orphaned launcher whose command cannot be spawned sti
 			expect(await p.exited).toBe(0)
 			const launcher = Number(readFileSync(pidFile, "utf8"))
 			groups.push(launcher)
+			process.kill(launcher, "SIGCONT")
 			expect(await groupGone(launcher, 10_000)).toBe(true)
 			expect(rows(registry, runId)).toEqual([])
 		}, 30_000)

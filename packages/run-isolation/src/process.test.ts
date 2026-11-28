@@ -78,24 +78,20 @@ test("killGroup ends the members a group keeps after its leader has exited", asy
 	}
 })
 
-test("a grace shorter than SIGKILL takes to finish still waits for it", async () => {
-	// Freeing 2 GiB of touched heap takes the kernel a few hundred ms after SIGKILL, longer on a busy host.
-	const body = `process.on("SIGTERM",()=>{});const b=[];for(let i=0;i<8;i++)b.push(Buffer.alloc(2**28,1));console.log("ready");setInterval(()=>{},1000)`
-	const child = spawn(process.execPath, ["-e", body], { detached: true, stdio: ["ignore", "pipe", "ignore"] })
-	const owned = own(child)
-	const pgid = child.pid as number
-	try {
-		// SIGKILL comes at about 60 ms and the check ends 50 ms later; on this host the heap takes ~330 ms to free.
-		let ready = false
-		const printed = new Promise((r) => child.stdout?.once("data", r)).then(() => (ready = true))
-		await Promise.race([printed, owned.exited, Bun.sleep(20_000)])
-		expect(ready).toBe(true)
-		expect(await killGroup(owned, 50)).toBe(true)
-		expect(groupAlive(pgid)).toBe(false)
-	} finally {
-		signalGroup(pgid, "SIGKILL")
-	}
-}, 30_000)
+// Node emits a failed spawn's `error` only after the caller's first microtask; Bun, before it.
+const NEVER_STARTED = `import { spawn } from "node:child_process"
+import { killGroup, own } from ${PROCESS_TS}
+const owned = own(spawn(process.argv[2], [], { detached: true, stdio: "ignore" }))
+console.log(await killGroup(owned), owned.exitReason() ?? "unset")`
+
+for (const runtime of ["bun", "node"]) {
+	test(`killGroup on a child that never started waits for the reason its spawn failed, under ${runtime}`, async () => {
+		const script = join(dir, `never-started-${runtime}.mjs`)
+		writeFileSync(script, NEVER_STARTED)
+		const p = Bun.spawn([runtime, script, join(dir, "no-such-command")], { stdout: "pipe", stderr: "inherit" })
+		expect((await new Response(p.stdout).text()).trim()).toStartWith("true could not start")
+	})
+}
 
 test("a killGroup that joins a stop already under way still waits for its own child's exit", async () => {
 	// The stop under way, started by number, ends at once on an empty group (a sleep this test owns); the
@@ -137,10 +133,11 @@ test("a killGroup that joins a stop already under way still waits for its own ch
 
 test("killGroup calls while one is under way share it, so the leader gets one SIGTERM", async () => {
 	const [ready, marks, release] = ["terms-ready", "terms", "terms-release"].map((f) => join(dir, f))
-	// The leader counts each SIGTERM and stays up until released, so the second call lands mid-teardown.
+	// The leader counts each SIGTERM and stays up until released, so the second call lands mid-teardown. It
+	// is a bare leader, not a launcher, which would forward only the first SIGTERM whatever the stop sent.
 	const script = `trap 'echo t >> "$MARKS"' TERM; echo > "$READY"; while [ ! -e "$RELEASE" ]; do sleep 0.05; done`
 	const env = { PATH: process.env.PATH ?? "", READY: ready, MARKS: marks, RELEASE: release }
-	const owned = spawnOwned("sh", ["-c", script], join(dir, "terms.log"), env)
+	const owned = own(spawn("sh", ["-c", script], { detached: true, stdio: "ignore", env }))
 	await until(ready)
 	const first = killGroup(owned)
 	await until(marks)
