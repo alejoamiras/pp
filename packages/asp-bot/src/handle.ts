@@ -183,7 +183,11 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 			await (o.releasePorts ?? releaseByRunId(registry))(c.runId)
 			if (o.removeDataOnStop) rmSync(dataDir, { recursive: true, force: true })
 			await new Promise((r) => (log.destroyed ? r(undefined) : log.end(r)))
-		})()
+		})().catch((e: unknown) => {
+			// Calls already waiting share this failure; the next one tries the stop again.
+			stopping = undefined
+			throw e
+		})
 		return stopping
 	}
 

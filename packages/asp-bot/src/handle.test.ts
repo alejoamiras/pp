@@ -4,8 +4,23 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { portsOwnedBy } from "@pp/run-isolation/ports"
 import { groupAlive } from "@pp/run-isolation/process-group"
-import { afterAll, describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it, vi } from "vitest"
 import { type BotConfig, startBot } from "./handle"
+
+// The real stop always runs; `failNext` only reports it as failed, as when a member outlives SIGKILL.
+const seam = vi.hoisted(() => ({ failNext: false }))
+vi.mock("@pp/run-isolation/process", async (original) => {
+	const real = await original<typeof import("@pp/run-isolation/process")>()
+	return {
+		...real,
+		killGroup: async (...a: Parameters<typeof real.killGroup>) => {
+			const gone = await real.killGroup(...a)
+			if (!seam.failNext) return gone
+			seam.failNext = false
+			return false
+		},
+	}
+})
 
 const FAKE = fileURLToPath(new URL("../test/fake-child.ts", import.meta.url))
 const runIds: string[] = []
@@ -98,6 +113,26 @@ describe("startBot", () => {
 		await Promise.all([bot.stop(), bot.stop()])
 		expect(groupAlive(bot.pgid)).toBe(false)
 		await expect(bot.postNow()).rejects.toThrow("asp-bot stopped")
+		expect(released).toEqual([c.runId])
+		expect(existsSync(c.dataDir as string)).toBe(false)
+	})
+
+	it("keeps the rows and store when its group outlives the stop, and a later stop tries again", async () => {
+		const c = config("retry")
+		const released: string[] = []
+		const bot = await startBot(c, {
+			command: [process.execPath, FAKE, "stubborn"],
+			killAfterMs: 300,
+			removeDataOnStop: true,
+			releasePorts: async (id) => {
+				released.push(id)
+			},
+		})
+		seam.failNext = true
+		await expect(bot.stop()).rejects.toThrow("outlived SIGKILL")
+		expect(released).toEqual([])
+		expect(existsSync(c.dataDir as string)).toBe(true)
+		await bot.stop()
 		expect(released).toEqual([c.runId])
 		expect(existsSync(c.dataDir as string)).toBe(false)
 	})

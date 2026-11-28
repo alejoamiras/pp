@@ -54,7 +54,7 @@ if [ "${1:-}" = "reap" ]; then
   echo "[e2e] reap stops every recorded network of this checkout, a live run's included; run it only when no run of this checkout is active"
   found=0
   failed=0
-  for pidfile in "$KIT_DIR"/.e2e-state/*/sandbox.pid; do
+  for pidfile in "$KIT_DIR"/.e2e-state/*/sandbox.pid ${PP_E2E_STATE_DIR:+"$PP_E2E_STATE_DIR/sandbox.pid"}; do
     [ -f "$pidfile" ] || continue
     pgid=$(cat "$pidfile")
     statedir=$(dirname "$pidfile")
@@ -118,7 +118,7 @@ reap() {
       return "$failed"
     fi
     log "stopping sandbox (pgid $SANDBOX_PID)"
-    end_group "$SANDBOX_PID" 60000 || { log "FATAL: sandbox pgid $SANDBOX_PID did not stop; its record and rows stay for: bun run --cwd packages/e2e-kit test:browser reap"; failed=1; sandbox_left=1; }
+    end_group "$SANDBOX_PID" 60000 || { log "FATAL: sandbox pgid $SANDBOX_PID did not stop; its record and rows stay for: PP_E2E_STATE_DIR=$STATE_DIR bun run --cwd packages/e2e-kit test:browser reap"; failed=1; sandbox_left=1; }
   fi
   # A pid file that outlives its group would let a later `reap` mistake a recycled pgid for ours —
   # ours alone: an attached run never booted the sandbox it used and leaves the keeper's file be.
