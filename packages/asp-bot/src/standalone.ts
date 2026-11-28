@@ -244,7 +244,7 @@ async function run(
 		},
 		{ once: true },
 	)
-	// The bot is the port's listener, so a dead bot's row on a free port blocks nothing but this restart.
+	// reapDeadHolder relies on the recorded pid being the listener: this process serves the port itself.
 	await claimRows(c.runId, { "asp-bot": c.port }, process.pid, { reapDeadHolder: true })
 	cleanup.push(
 		loggedStep(log, "port_release", async () => {

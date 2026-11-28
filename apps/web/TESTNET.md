@@ -279,9 +279,9 @@ whole label privately.
 ## Stopping
 
 Stop `serve` with Ctrl-C. It releases its port claim. After a hard kill the claim stays until the
-next `serve --claim` on that port drops it, once that process is gone and nothing listens there. To
-release it sooner, once you are sure the process is dead (`kill -0 <pid>` fails), use the run id
-`serve` printed:
+next `serve --claim` on that port drops it, once `ps -p <pid>` lists nothing (a zombie not yet reaped
+still counts) and nothing listens on `127.0.0.1:<port>`. To release it sooner, once `ps -p <pid>`
+lists nothing (`kill -0` also fails on another user's process), use the run id `serve` printed:
 
 ```sh
 cd apps/web && bun -e 'import { releaseRows } from "@pp/run-isolation/ports"; console.log(await releaseRows(process.argv[1]))' <run id>

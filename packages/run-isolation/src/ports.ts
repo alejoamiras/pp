@@ -191,7 +191,7 @@ type ClaimOptions = {
  * other runs pick around them from the moment they are chosen, not from when something listens. Throws
  * `PortClaimConflict` when the registry already lists one (after `reapDeadHolder`'s drops),
  * `OwnerHoldsRows` when `sole` is set and `runId` already holds a row, and an `Error` when the lock
- * never came free. A claim that throws writes nothing, its drops included.
+ * never came free. A claim that throws leaves every row as it was, its drops included.
  */
 export async function claimRows(runId: string, rows: Record<string, number>, pidHint: number, opts: ClaimOptions = {}): Promise<void> {
 	const entries = Object.entries(rows)

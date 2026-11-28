@@ -170,9 +170,9 @@ hold the same number.
   without a pid (`pp-aspbot-XXXXXX`) comes from a host where `/proc` was unreadable; tell it from the
   bot's log.
 - **bb's rings**, `/dev/shm/bb-sync-<pid>-*`.
-- **Its port row.** The next bot on that port drops it when it claims the port, once the row's pid
-  names no process and nothing listens there. Until then the registry keeps it, as it keeps every row
-  it cannot prove free. To free the port for anything else first, once nothing holds it, release that
+- **Its port row.** The next bot on that port drops it when it claims the port, once `ps -p <pid>`
+  lists nothing (a zombie not yet reaped still counts) and nothing listens on `127.0.0.1:<port>`. Until
+  then the registry keeps it, as it keeps every row it cannot prove free. To free the port for anything else first, once nothing holds it, release that
   one row by its port, service and owner:
 
   ```sh

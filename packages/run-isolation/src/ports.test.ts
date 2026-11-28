@@ -127,14 +127,15 @@ async function listening(): Promise<{ port: number; close: () => Promise<unknown
 	return { port: (srv.address() as AddressInfo).port, close: () => new Promise((ok) => srv.close(ok)) }
 }
 
-async function freePort(): Promise<number> {
-	const { port, close } = await listening()
-	await close()
-	return port
+/** `n` distinct loopback ports, free once this returns: all are held open together before any closes. */
+async function freePorts(n: number): Promise<number[]> {
+	const held = await Promise.all(Array.from({ length: n }, () => listening()))
+	await Promise.all(held.map((h) => h.close()))
+	return held.map((h) => h.port)
 }
 
 test("a dead claimer's row stands without reapDeadHolder: it may reserve its port for a run not started yet", async () => {
-	const port = await freePort()
+	const [port] = (await freePorts(1)) as [number]
 	await claimRows("ports-test-reserver", { browser: port }, DEAD_PID)
 	await expect(claimRows("ports-test-next", { browser: port }, process.pid)).rejects.toBeInstanceOf(PortClaimConflict)
 	await releasePorts("ports-test-reserver")
@@ -143,11 +144,13 @@ test("a dead claimer's row stands without reapDeadHolder: it may reserve its por
 test("reapDeadHolder drops a row only when its holder is gone, its port is free and its service is the claim's", async () => {
 	const busy = await listening()
 	const reap = { reapDeadHolder: true }
+	const [pid1, service, elsewhere, wanted, dead, live] = (await freePorts(6)) as [number, number, number, number, number, number]
 	try {
+		// Pid 1 is alive, and EPERM for any user but root: either keeps the row.
 		const kept: [owner: string, port: number, service: string, pid: number][] = [
-			["ports-test-eperm", await freePort(), "svc", 1],
+			["ports-test-pid1", pid1, "svc", 1],
 			["ports-test-listening", busy.port, "svc", DEAD_PID],
-			["ports-test-service", await freePort(), "other", DEAD_PID],
+			["ports-test-service", service, "other", DEAD_PID],
 		]
 		for (const [owner, port, service, pid] of kept) {
 			await claimRows(owner, { [service]: port }, pid)
@@ -155,8 +158,12 @@ test("reapDeadHolder drops a row only when its holder is gone, its port is free 
 			expect(rowsOwnedBy(owner), owner).toBe(1)
 			await releasePorts(owner)
 		}
-		// A claim refused for another of its ports writes nothing, so the dead row it would drop stays.
-		const [dead, live] = [await freePort(), await freePort()]
+		// A dead row of the claim's service on a port the claim does not name is not its to drop.
+		await claimRows("ports-test-elsewhere", { svc: elsewhere }, DEAD_PID)
+		await claimRows("ports-test-next", { svc: wanted }, process.pid, reap)
+		expect(rowsOwnedBy("ports-test-elsewhere")).toBe(1)
+		await releasePorts("ports-test-elsewhere")
+		// A claim refused for another of its ports leaves every row as it was, the dead one it would drop included.
 		await claimRows("ports-test-dead", { svc: dead }, DEAD_PID)
 		await claimRows("ports-test-live", { web: live }, process.pid)
 		await expect(claimRows("ports-test-next", { svc: dead, web: live }, process.pid, reap)).rejects.toBeInstanceOf(PortClaimConflict)
