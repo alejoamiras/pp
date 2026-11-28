@@ -8,6 +8,7 @@ import { respond, SnapshotBook } from "./server"
 const SELF = 0xb07n
 const set1 = [1n, 2n].map(aspLeaf)
 const set2 = [1n, 2n, 3n].map(aspLeaf)
+const set3 = [1n, 2n, 3n, 4n].map(aspLeaf)
 const root = (l: bigint[]) => buildLeanImt(l).root
 
 function chain() {
@@ -18,6 +19,8 @@ function chain() {
 		chainRoot: root(set1),
 		aspLeaves: set1,
 		poster: SELF,
+		/** What the root endpoint answers when set; otherwise the root of the served leaves. */
+		apiRoot: undefined as bigint | undefined,
 		roots: 0,
 		fetches: 0,
 		logs: [] as string[],
@@ -30,7 +33,7 @@ function chain() {
 		aspRootAt: async () => s.chainRoot,
 		aspRoot: async () => {
 			s.roots++
-			return root(s.aspLeaves)
+			return s.apiRoot ?? root(s.aspLeaves)
 		},
 		aspLeaves: async () => {
 			s.fetches++
@@ -50,7 +53,14 @@ function chain() {
 		s.record = { sequence: s.record.sequence + 1n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
 		s.poster = next
 	}
-	return { s, ports, reset }
+	/** Ethereum's root and the served leaves move, with a newer block and 30 s more of Aztec time. */
+	const advance = (chainRoot: bigint, served: bigint[]) => {
+		s.chainRoot = chainRoot
+		s.aspLeaves = served
+		s.aztecTime += 30n
+		s.l1 = { number: s.l1.number + 1n, hash: `0x${(s.l1.number + 1n).toString(16)}`, timestamp: s.aztecTime - 100n }
+	}
+	return { s, ports, reset, advance }
 }
 
 describe("a tick", () => {
@@ -290,26 +300,33 @@ describe("a tick", () => {
 		expect(s.fetches).toBe(6)
 	})
 
-	it("never posts a set it holds once the API has stopped serving it", async () => {
-		const { s, ports } = chain()
-		const set3 = [1n, 2n, 3n, 4n].map(aspLeaf)
+	it("never posts a set it holds once the API's root has moved on", async () => {
+		const { s, ports, advance } = chain()
 		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
-		const move = (chainRoot: bigint, served: bigint[]) => {
-			s.chainRoot = chainRoot
-			s.aspLeaves = served
-			s.aztecTime += 30n
-			s.l1 = { number: s.l1.number + 1n, hash: `0x${(s.l1.number + 1n).toString(16)}`, timestamp: s.aztecTime - 100n }
-		}
 		expect((await bot.tick()).post).toBe(true)
 		// The API moves to set2 while the chain's root is one it never served: set2 is downloaded and held.
-		move(root([5n].map(aspLeaf)), set2)
+		advance(root([5n].map(aspLeaf)), set2)
 		expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
 		// The chain reaches set2's root after the API moved on to set3: the held set2 is not the API's current set.
-		move(root(set2), set3)
+		advance(root(set2), set3)
 		expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
-		move(root(set3), set3)
+		advance(root(set3), set3)
 		expect((await bot.tick()).post).toBe(true)
 		expect([s.record.poolRoot, s.fetches]).toEqual([root(set3), 3])
+	})
+
+	it("posts a held set the root endpoint still names, with no download, although the leaves endpoint moved on", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
+		expect((await bot.tick()).post).toBe(true)
+		advance(root([5n].map(aspLeaf)), set2)
+		expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
+		// The root endpoint still answers set2's root while the leaves endpoint serves set3; finalized reaches set2.
+		s.apiRoot = root(set2)
+		advance(root(set2), set3)
+		const fetches = s.fetches
+		expect((await bot.tick()).post).toBe(true)
+		expect([s.record.poolRoot, s.record.poolSize, s.fetches]).toEqual([root(set2), 3n, fetches])
 	})
 
 	it("serves a post's sequence while the post awaits its checkpoint, and moves /latest only after it", async () => {
