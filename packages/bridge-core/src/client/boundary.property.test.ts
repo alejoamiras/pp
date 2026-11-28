@@ -89,9 +89,8 @@ type Fields = Partial<Record<(typeof FIELDS)[number], unknown>>
  * nonzero, so even a shrunk `dec` has at least 23 digits, more than any line number in a stack.
  */
 type Marker = { ident: string; hex: string; dec: string; value: bigint }
-const marker = fc
-	.stringMatching(/^[1-9a-f][0-9a-f]{19}$/)
-	.map((hex): Marker => ({ ident: `Zq9${hex}`, hex, dec: BigInt(`0x${hex}`).toString(), value: BigInt(`0x${hex}`) }))
+const markerOf = (hex: string): Marker => ({ ident: `Zq9${hex}`, hex, dec: BigInt(`0x${hex}`).toString(), value: BigInt(`0x${hex}`) })
+const marker = fc.stringMatching(/^[1-9a-f][0-9a-f]{19}$/).map(markerOf)
 const leaksOf = (m: Marker) => [m.ident, m.hex, m.dec]
 
 // Names are allowed through when identifier-shaped and not a hex run, so they never carry the marker. The
@@ -282,8 +281,13 @@ function expectFieldRules(r: BridgeClientError): void {
 // would hide from every printed view.
 const OWN = new Set([...Object.getOwnPropertyNames(new BridgeClientError("RPC_FAILED")), ...FIELDS])
 
+// JavaScriptCore may also add `sourceURL` when a GC builds an error's stack info before its first read, which
+// the sample above never meets. Only the engine's form passes, a string in a data property, so an accessor
+// under that name still fails.
+const engineAdded = (r: object, k: string) => k === "sourceURL" && typeof Object.getOwnPropertyDescriptor(r, k)?.value === "string"
+
 function expectNoLeak(r: BridgeClientError, m: Marker): void {
-	expect(Object.getOwnPropertyNames(r).filter((k) => !OWN.has(k))).toEqual([])
+	expect(Object.getOwnPropertyNames(r).filter((k) => !OWN.has(k) && !engineAdded(r, k))).toEqual([])
 	expect(Object.getOwnPropertySymbols(r)).toEqual([])
 	const views = [String(r), JSON.stringify(r), inspect(r, { depth: 10, showHidden: true }), r.stack ?? ""].map((v) => v.toLowerCase())
 	for (const view of views) for (const leak of leaksOf(m)) expect(view).not.toContain(leak.toLowerCase())
@@ -322,4 +326,27 @@ describe("error boundary properties (whatever a lower layer throws)", () => {
 		const viaClass = (n: string) => translate(new { [n]: class extends Error {} }[n]("x")).source
 		expect([viaName(short), viaName(long), viaClass(short), viaClass(long)]).toEqual([short, undefined, short, undefined])
 	})
+
+	it("allows the sourceURL the engine adds when a GC builds a translated error's stack info before its first read", () => {
+		// Needs Bun: JavaScriptCore builds that info inside a GC when a frame of the stack is garbage, here a
+		// caller made by `new Function`, and `Bun.gc` forces the GC. This package's unit tests run only on Bun.
+		const { gc } = (globalThis as unknown as { Bun: { gc(sync: boolean): void } }).Bun
+		const m = markerOf("1a2b3c4d5e6f70819203")
+		const r = throughGarbageCaller(new Error(m.ident))
+		gc(true)
+		expect(Object.getOwnPropertyNames(r)).toContain("sourceURL")
+		expectNoLeak(r, m)
+	})
+
+	it("refuses a sourceURL the engine would not write: an accessor, or a value that is not a string", () => {
+		const m = markerOf("1a2b3c4d5e6f70819203")
+		const accessor = Object.defineProperty(translate(new Error("x")), "sourceURL", { get: () => m.ident })
+		const number = Object.defineProperty(translate(new Error("x")), "sourceURL", { value: m.value })
+		for (const r of [accessor, number]) expect(() => expectNoLeak(r, m)).toThrow(/sourceURL/)
+	})
 })
+
+/** `translate(e)`, called from a function that is garbage once this returns. */
+function throughGarbageCaller(e: unknown): BridgeClientError {
+	return (new Function("translate", "e", "return translate(e)") as (t: typeof translate, e: unknown) => BridgeClientError)(translate, e)
+}
