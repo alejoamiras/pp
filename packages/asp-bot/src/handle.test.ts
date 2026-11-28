@@ -137,6 +137,23 @@ describe("startBot", () => {
 		expect(existsSync(c.dataDir as string)).toBe(false)
 	})
 
+	it("never releases twice: a stop that failed after the release keeps its rejection", async () => {
+		// A later bot may hold rows under the same run id by then; a second release would drop them.
+		const c = config("once")
+		let releases = 0
+		const bot = await startBot(c, {
+			command: [process.execPath, FAKE, "stubborn"],
+			killAfterMs: 300,
+			releasePorts: async () => {
+				releases++
+				throw new Error("registry stayed locked")
+			},
+		})
+		await expect(bot.stop()).rejects.toThrow("registry stayed locked")
+		await expect(bot.stop()).rejects.toThrow("registry stayed locked")
+		expect(releases).toBe(1)
+	})
+
 	it("cleans up a child that exits before ready, or one still starting when the signal aborts", async () => {
 		for (const [tag, command, abort, reason] of [
 			["die", [process.execPath, FAKE, "die"], false, "before ready"],

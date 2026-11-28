@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { signalGroup } from "@pp/run-isolation/process-group"
-import { describe, expect, test } from "vitest"
+import { describe, expect, onTestFinished, test } from "vitest"
 
 const AGENT = fileURLToPath(new URL("./agent.sh", import.meta.url))
 
@@ -167,22 +167,29 @@ test("reap fails when a stack it finds does not stop cleanly", () => {
 	expect(r.calls).toContain(`scripts/e2e/stack.ts down ${r.state}`)
 })
 
-test("reap finds a sandbox recorded under PP_E2E_STATE_DIR, and keeps its record when the stop fails", async () => {
-	const base = join(homedir(), ".cache", "pp", "e2e-kit")
-	mkdirSync(base, { recursive: true })
-	const root = mkdtempSync(join(base, "agent-"))
-	const kit = join(root, "repo", "packages", "e2e-kit")
-	const [bin, state] = [join(root, "bin"), join(root, "custom-state")]
-	mkdirSync(join(kit, "scripts", "e2e"), { recursive: true })
-	mkdirSync(bin)
-	mkdirSync(state)
-	copyFileSync(AGENT, join(kit, "scripts", "e2e", "agent.sh"))
-	writeFileSync(join(bin, "bun"), FAKE_BUN)
-	chmodSync(join(bin, "bun"), 0o755)
-	// A leader in its own group whose arguments name this state's artifacts, as the sandbox CLI's do.
-	const leader = spawn("bash", ["-c", "sleep 30; :", "bash", "--artifacts", join(state, "sandbox")], { detached: true, stdio: "ignore" })
-	const pgid = leader.pid as number
-	try {
+// The boot names its artifacts "$STATE_DIR/sandbox", so a state dir given with a trailing slash shows up
+// doubled in the leader's arguments.
+for (const slash of ["", "/"]) {
+	test(`reap finds a sandbox recorded under PP_E2E_STATE_DIR${slash ? " with a trailing slash" : ""}, and keeps its record when the stop fails`, async () => {
+		const base = join(homedir(), ".cache", "pp", "e2e-kit")
+		mkdirSync(base, { recursive: true })
+		const root = mkdtempSync(join(base, "agent-"))
+		const kit = join(root, "repo", "packages", "e2e-kit")
+		const [bin, state] = [join(root, "bin"), join(root, "custom-state")]
+		mkdirSync(join(kit, "scripts", "e2e"), { recursive: true })
+		mkdirSync(bin)
+		mkdirSync(state)
+		copyFileSync(AGENT, join(kit, "scripts", "e2e", "agent.sh"))
+		writeFileSync(join(bin, "bun"), FAKE_BUN)
+		chmodSync(join(bin, "bun"), 0o755)
+		// A leader in its own group whose arguments name this state's artifacts, as the sandbox CLI's do.
+		const artifacts = `${state}${slash}/sandbox`
+		const leader = spawn("bash", ["-c", "sleep 30; :", "bash", "--artifacts", artifacts], { detached: true, stdio: "ignore" })
+		const pgid = leader.pid as number
+		onTestFinished(() => {
+			signalGroup(pgid, "SIGKILL")
+			rmSync(root, { recursive: true, force: true })
+		})
 		for (let i = 0; i < 100 && !readFileSync(`/proc/${pgid}/cmdline`, "utf8").includes("--artifacts"); i++)
 			await new Promise((r) => setTimeout(r, 20))
 		writeFileSync(join(state, "sandbox.pid"), `${pgid}\n`)
@@ -190,14 +197,11 @@ test("reap finds a sandbox recorded under PP_E2E_STATE_DIR, and keeps its record
 		const { PP_E2E_ATTACH: _a, PP_E2E_KEEP: _k, ...env } = process.env
 		const run = spawnSync("bash", [join(kit, "scripts", "e2e", "agent.sh"), "reap"], {
 			encoding: "utf8",
-			env: { ...env, PATH: `${bin}:${env.PATH ?? ""}`, PP_E2E_STATE_DIR: state, FAKE_CALLS: calls, FAKE_END: "1" },
+			env: { ...env, PATH: `${bin}:${env.PATH ?? ""}`, PP_E2E_STATE_DIR: `${state}${slash}`, FAKE_CALLS: calls, FAKE_END: "1" },
 		})
 		const made = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []
 		expect(run.status, run.stdout + run.stderr).toBe(1)
 		expect(made.some((c) => c.startsWith("-e ") && c.endsWith(` ${pgid} 60000`))).toBe(true)
 		expect(existsSync(join(state, "sandbox.pid"))).toBe(true)
-	} finally {
-		signalGroup(pgid, "SIGKILL")
-		rmSync(root, { recursive: true, force: true })
-	}
-})
+	})
+}

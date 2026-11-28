@@ -61,7 +61,10 @@ if [ "${1:-}" = "reap" ]; then
     # A number alone is not ownership: the kernel recycles pids, so the group's leader must still be
     # the sandbox command this run started, named by its own artifacts dir, or the file is stale.
     args=$(ps -o args= -p "$pgid" 2>/dev/null || true)
-    if [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null && [[ "$args" == *" --artifacts $statedir/sandbox" ]]; then
+    # Compared canonically: the boot may have spelled the state dir with a trailing or doubled slash.
+    artifacts=""
+    if [[ "$args" == *" --artifacts "* ]]; then artifacts=$(realpath -m -- "${args##* --artifacts }"); fi
+    if [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null && [ -n "$artifacts" ] && [ "$artifacts" = "$(realpath -m -- "$statedir/sandbox")" ]; then
       found=1
       echo "[e2e] reaping sandbox pgid $pgid ($(dirname "$pidfile"))"
       # A stop that failed keeps the record and the rows, so a later reap can try again.
@@ -103,7 +106,7 @@ stop_stack() {
     return 0
   fi
   bun scripts/e2e/stack.ts down "$STATE_DIR" && return 0
-  log "FATAL: the stack did not stop cleanly (above); then run: PP_E2E_STATE_DIR=$STATE_DIR bun run --cwd packages/e2e-kit test:browser reap"
+  log "FATAL: the stack did not stop cleanly (above); then run: PP_E2E_STATE_DIR=$(printf %q "$STATE_DIR") bun run --cwd packages/e2e-kit test:browser reap"
   return 1
 }
 
@@ -118,7 +121,7 @@ reap() {
       return "$failed"
     fi
     log "stopping sandbox (pgid $SANDBOX_PID)"
-    end_group "$SANDBOX_PID" 60000 || { log "FATAL: sandbox pgid $SANDBOX_PID did not stop; its record and rows stay for: PP_E2E_STATE_DIR=$STATE_DIR bun run --cwd packages/e2e-kit test:browser reap"; failed=1; sandbox_left=1; }
+    end_group "$SANDBOX_PID" 60000 || { log "FATAL: sandbox pgid $SANDBOX_PID did not stop; its record and rows stay for: PP_E2E_STATE_DIR=$(printf %q "$STATE_DIR") bun run --cwd packages/e2e-kit test:browser reap"; failed=1; sandbox_left=1; }
   fi
   # A pid file that outlives its group would let a later `reap` mistake a recycled pgid for ours —
   # ours alone: an attached run never booted the sandbox it used and leaves the keeper's file be.
