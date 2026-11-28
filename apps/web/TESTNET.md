@@ -245,9 +245,8 @@ A restart costs this:
 - **The bot** keeps nothing but its log. It rebuilds its births and its record from the chain, and serves
   the registry's current snapshot once it has, before its first post; earlier sequences' snapshots
   answer `404`. It posts once Sepolia finalizes a block newer than the record's, a few minutes after
-  the start. That first post
-  asks the operator's API for the root and the leaves, however recently the stopped bot asked, so leave
-  5 minutes between restarts.
+  the start. That first post asks the operator's API for the root and the leaves, however recently
+  the stopped bot asked, so leave 5 minutes between restarts.
 - **The app** forgets its request windows, so the first request of each kind that a page makes goes to
   the operator straight away. Leave 5 minutes between restarts here too.
 
