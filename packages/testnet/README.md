@@ -161,19 +161,20 @@ still runs once it has exited, or to all of it at the stop timeout. `apps/web/TE
 bot this way.
 
 A bot killed outright (SIGKILL, out of memory, a crash) leaves three things. Remove each only while
-`ps -p <pid>` lists nothing (`kill -0` also fails on another user's process), and only on a host where no
-container shares `/dev/shm`: a reused pid's files belong to its new owner, and another pid namespace can
-hold the same number.
+`kill -0 <pid>` fails with "No such process" (a failure with "Operation not permitted" means the pid
+is alive, and `ps` can hide a live one), and only on a host where no container shares `/dev/shm`: a
+reused pid's files belong to its new owner, and another pid namespace can hold the same number.
 
 - **Its wallet store**, `/dev/shm/pp-aspbot-<tag>-<pid>-<start>-*` (0700). The next bot's start removes
   it. To remove it sooner, delete the one whose tag matches this host's other stores. A store named
   without a pid (`pp-aspbot-XXXXXX`) comes from a host where `/proc` was unreadable; tell it from the
   bot's log.
 - **bb's rings**, `/dev/shm/bb-sync-<pid>-*`.
-- **Its port row.** The next bot on that port drops it when it claims the port, once `ps -p <pid>`
-  lists nothing (a zombie not yet reaped still counts) and nothing has `127.0.0.1:<port>` bound,
-  listening or not. Until then the registry keeps it, as it keeps every row it cannot prove free. To free the port for anything else first, once nothing holds it, release that
-  one row by its port, service and owner:
+- **Its port row.** The next bot on that port drops it when it claims the port, once its pid is gone
+  as above (a zombie not yet reaped still counts as alive) and no TCP socket holds
+  `127.0.0.1:<port>`. Until then the registry keeps it, as it keeps every row it cannot prove free.
+  To free the port for anything else first, under the same conditions, release that one row by its
+  port, service and owner:
 
   ```sh
   cd packages/testnet && bun -e 'import { releaseNamed } from "@pp/run-isolation/ports"; const [port, owner] = process.argv.slice(1); console.log(await releaseNamed([{ port: Number(port), service: "asp-bot", owner }]))' <port> pp-testnet-bot-<target>-<pid>
