@@ -1,6 +1,7 @@
 /**
- * The steps of parts `fork` and `send-faults`, in the order each runs them; a part fails unless it ran
- * exactly its list. Imports nothing, so `rehearse <part> --list` reads it without the pool checkout.
+ * The steps of every rehearsal part but `pool1` (operator-steps.ts) and `pause`, in the order each runs
+ * them; a part fails unless it ran exactly its list. Imports nothing, so `rehearse <part> --list` reads it
+ * without the pool checkout.
  */
 export const FORK_STEPS = [
 	"keys",
@@ -22,6 +23,34 @@ export const SEND_FAULTS_STEPS = [
 	"deploy-pool killed mid-deploy",
 	"deploy-pool through every fault",
 	"verify-deployment --pool-only",
+	"no key left",
+] as const
+
+export const STACK_STEPS = [
+	"stack file and ASP front",
+	"addresses",
+	"deploy, verify-deployment",
+	"bot 1 posts and stops",
+	"bot 2 posts",
+	"verify-deployment --bot",
+	"open",
+	"verify-deployment refused on open entries",
+	"verify-deployment --opened --bot",
+	"canary",
+	"pause",
+	"bot 2 stops",
+	"no key left",
+	"ASP requests",
+	"gas within budgets",
+] as const
+
+export const CANARY_FAILURES_STEPS = [
+	"deploy, open, bot",
+	"approval finality",
+	"refused self-transfer",
+	"exit 3, then --settle",
+	"interrupted, then pause",
+	"bot stops",
 	"no key left",
 ] as const
 

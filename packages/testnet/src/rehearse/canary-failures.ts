@@ -18,6 +18,7 @@ import { finalizedAt, outboxWithoutRoots, refuseSendWhile, startRpcProxy } from 
 import { type Event, eventsOf, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, loadScratch, must, type Scratch, writeScratch } from "./scratch"
 import { AMOUNTS, deployBridge, type StackRun, stackFile, stackRun, startBot, stopBot } from "./stack"
+import { CANARY_FAILURES_STEPS, stepsOf } from "./steps"
 
 /** A rehearsal's exit 3: three or so 15 s polls of an Outbox that never shows a root. */
 const EXIT_3_BUDGET_MS = 40_000
@@ -25,7 +26,12 @@ const CANARY_MS = 20 * 60_000
 /** Each finality event follows a new root, which the bot fetches no sooner than its 5-minute leaves floor. */
 const FINALITY_EVENT_MS = 15 * 60_000
 
-export type CanaryFailuresResult = Record<"approvalFinality" | "refusedSelfTransfer" | "exit3ThenSettle" | "interruptedThenPause", number>
+export type CanaryFailuresResult = Record<
+	"approvalFinality" | "refusedSelfTransfer" | "exit3ThenSettle" | "interruptedThenPause",
+	number
+> & {
+	steps: string[]
+}
 
 type Ctx = StackRun & {
 	cleanup: CleanupStack
@@ -298,25 +304,27 @@ async function interruptedThenPause(c: Ctx): Promise<void> {
 export async function canaryFailuresRehearsal(manifestPath: string, log: (line: string) => void): Promise<CanaryFailuresResult> {
 	const cleanup = new CleanupStack()
 	const r = stackRun("canary-failures", manifestPath, log)
-	const timed = async (name: string, f: () => Promise<void>) => {
-		const t0 = performance.now()
-		await f()
-		const ms = Math.round(performance.now() - t0)
-		log(`[${r.s.tag}] ${name} passed in ${ms} ms`)
-		return ms
-	}
+	const { step, ran } = stepsOf(CANARY_FAILURES_STEPS)
+	const timed = (name: Parameters<typeof step>[0], f: () => Promise<void>) =>
+		step(name, async () => {
+			const t0 = performance.now()
+			await f()
+			const ms = Math.round(performance.now() - t0)
+			log(`[${r.s.tag}] ${name} passed in ${ms} ms`)
+			return ms
+		})
 	try {
-		const c = await setUp(r, manifestPath, cleanup)
-		const result: CanaryFailuresResult = {
+		const c = await step("deploy, open, bot", () => setUp(r, manifestPath, cleanup))
+		const cases = {
 			approvalFinality: await timed("approval finality", () => approvalFinality(c)),
 			refusedSelfTransfer: await timed("refused self-transfer", () => refusedSelfTransfer(c)),
 			exit3ThenSettle: await timed("exit 3, then --settle", () => exit3ThenSettle(c)),
 			interruptedThenPause: await timed("interrupted, then pause", () => interruptedThenPause(c)),
 		}
-		await stopBot(r.s, c.bot)
-		assertNoKeyIn(r.s.outputs, Object.values(r.keys))
+		await step("bot stops", () => stopBot(r.s, c.bot))
+		await step("no key left", async () => assertNoKeyIn(r.s.outputs, Object.values(r.keys)))
 		rmSync(r.dir, { recursive: true, force: true })
-		return result
+		return { ...cases, steps: ran() }
 	} catch (e) {
 		log(`[${r.s.tag}] failed; its logs and scratch files stay in ${r.dir}`)
 		throw e

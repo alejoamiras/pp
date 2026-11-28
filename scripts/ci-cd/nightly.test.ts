@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { REAL_WALLET_TESTS } from "../../packages/e2e-kit/real-wallet/count-reporter"
 import { FORK_CASES } from "../../packages/sepolia-fork/src/forge"
-import { FORK_STEPS, SEND_FAULTS_STEPS } from "../../packages/testnet/src/rehearse/fork-steps"
+import { CANARY_FAILURES_STEPS, FORK_STEPS, SEND_FAULTS_STEPS, STACK_STEPS } from "../../packages/testnet/src/rehearse/steps"
 import { OPERATOR_FORK_STEPS } from "../../packages/testnet/src/rehearse/operator-steps"
 import {
 	boundedSuite,
@@ -14,6 +14,8 @@ import {
 	forgePassed,
 	SEPOLIA_FORK_ENDPOINT,
 	rehearseListed,
+	rehearseListedAll,
+	rehearsedSequence,
 	rehearsedSteps,
 	SUITES,
 	sepoliaForkPassed,
@@ -226,4 +228,25 @@ test("the fork and send-faults rehearsals count the steps of their one `rehearse
 		expect(listed(`rehearse ${part}: ${steps.length} steps listed\n`)).toBe(steps.length)
 		expect(listed(`rehearse pool1: ${steps.length} steps listed\n`)).toBe(0)
 	}
+})
+
+test("the stack rehearsal runs stack then canary-failures on one stack, counting both parts' steps as each lists", () => {
+	const suite = SUITES.find((s) => s.name === "testnet-stack-rehearsal")
+	expect(suite?.command).toEqual(["bun", "run", "rehearse", "stack", "canary-failures"])
+	expect(suite?.expected).toBe(STACK_STEPS.length + CANARY_FAILURES_STEPS.length)
+	const count = rehearsedSequence([
+		["stack", "steps"],
+		["canary-failures", "steps"],
+	])
+	const line = (part: string, n: number) =>
+		`${JSON.stringify({ event: "rehearsed", part, steps: Array.from({ length: n }, (_, i) => `s${i}`) })}\n`
+	const [stack, failures] = [line("stack", 15), line("canary-failures", 7)]
+	expect(count(`[stack] run pp-stack-1 pid 1\n${stack}[canary-failures] approval finality passed in 1 ms\n${failures}`)).toBe(22)
+	expect(count(failures + stack), "the parts in the other order").toBe(0)
+	expect(count(stack), "canary-failures never ran").toBe(0)
+	expect(count(stack + failures + failures)).toBe(0)
+	expect(count(stack + line("pool1", 7))).toBe(0)
+	const listed = rehearseListedAll(["stack", "canary-failures"])
+	expect(listed("rehearse stack: 15 steps listed\nrehearse canary-failures: 7 steps listed\n")).toBe(22)
+	expect(listed("rehearse stack: 15 steps listed\n")).toBe(0)
 })
