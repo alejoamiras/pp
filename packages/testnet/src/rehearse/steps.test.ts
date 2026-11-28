@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { stepsOf } from "./fork-steps"
+import { stepsOf } from "./steps"
 
 it("passes a part's steps only when they ran exactly as listed", async () => {
 	const all = stepsOf(["fund", "seed"] as const)

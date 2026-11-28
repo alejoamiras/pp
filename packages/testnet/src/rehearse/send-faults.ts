@@ -19,7 +19,7 @@ import { keyFilePath, loadKeys } from "../keyfile"
 import { RUN_KEYS } from "../keys"
 import { type FaultFronts, type Faults, type Fired, startFaultFronts } from "./fault-fronts"
 import { type Ctx, type OnFork, onFork, scratchFile } from "./fork"
-import { SEND_FAULTS_STEPS, stepsOf } from "./fork-steps"
+import { SEND_FAULTS_STEPS, stepsOf } from "./steps"
 import { childWith, runCli, startBareCli } from "./runner"
 import { assertNoKeyIn, filesUnder, must, promote } from "./scratch"
 

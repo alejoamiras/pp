@@ -129,32 +129,51 @@ export const expectedPassed =
 		return only && Number(only[3]) === total ? Number(only[2]) : 0
 	}
 
+type StepsField = "asp" | "steps"
+
 /**
- * Reads the steps of the one `rehearsed` line that testnet's `rehearse` prints once a part passed: the
- * length of its array `field` (pool1 keeps its steps in `asp`, the others in `steps`). A second such line,
- * another part's, one without that array or one that does not parse counts 0.
+ * Sums the steps of the `rehearsed` lines that testnet's `rehearse` prints as parts pass, one line per
+ * part in `parts`' order: the length of each line's array field (pool1 keeps its steps in `asp`, the
+ * others in `steps`). Any other number of lines, a line of another part or in another place, one without
+ * that array or one that does not parse counts 0.
  */
-export const rehearsedSteps =
-	(part: string, field: "asp" | "steps") =>
+export const rehearsedSequence =
+	(parts: readonly (readonly [part: string, field: StepsField])[]) =>
 	(output: string): number => {
 		const lines = Bun.stripANSI(output)
 			.split("\n")
 			.filter((l) => l.startsWith('{"event":"rehearsed",'))
-		if (lines.length !== 1) return 0
-		try {
-			const r = JSON.parse(lines[0] as string) as Record<string, unknown>
-			const steps = r[field]
-			return r.part === part && Array.isArray(steps) ? steps.length : 0
-		} catch {
-			return 0
+		if (lines.length !== parts.length) return 0
+		let n = 0
+		for (const [i, [part, field]] of parts.entries()) {
+			try {
+				const r = JSON.parse(lines[i] as string) as Record<string, unknown>
+				const steps = r[field]
+				if (r.part !== part || !Array.isArray(steps)) return 0
+				n += steps.length
+			} catch {
+				return 0
+			}
 		}
+		return n
 	}
+
+/** {@link rehearsedSequence} for a suite that runs one part. */
+export const rehearsedSteps = (part: string, field: StepsField) => rehearsedSequence([[part, field]])
 
 /** Reads `rehearse <part> --list`'s one line. */
 export const rehearseListed =
 	(part: string) =>
 	(stdout: string): number =>
 		Number(new RegExp(`^rehearse ${part}: (\\d+) steps listed$`, "m").exec(stdout)?.[1] ?? 0)
+
+/** Sums each part's `--list` line; a part without its line counts the whole listing 0. */
+export const rehearseListedAll =
+	(parts: readonly string[]) =>
+	(stdout: string): number => {
+		const counts = parts.map((part) => rehearseListed(part)(stdout))
+		return counts.includes(0) ? 0 : counts.reduce((a, b) => a + b, 0)
+	}
 
 /**
  * A public Sepolia gateway that needs no key and serves state at every age. Committed on purpose: it is
@@ -170,6 +189,9 @@ const L1_LIBS: string[][] = [
 
 /** `real-wallet/count-reporter.ts`'s total; `nightly.test.ts` holds the two equal. */
 const REAL_WALLET_TESTS = 5
+
+/** The parts the stack rehearsal suite runs, in order, on one stack. */
+const ON_STACK_PARTS = ["stack", "canary-failures"] as const
 
 export const SUITES: Suite[] = [
 	// contracts/bridge/evm owns the script and the Foundry `nightly` profile it runs; the libraries and
@@ -308,6 +330,23 @@ export const SUITES: Suite[] = [
 		command: ["bun", "run", "test:real-wallet"],
 		passed: expectedPassed("real-wallet", REAL_WALLET_TESTS),
 		expected: REAL_WALLET_TESTS,
+	},
+	// packages/testnet owns the parts: `stack` (deploy, verify, the bot and its restart, open, a canary
+	// with real proofs, pause) then `canary-failures` (its four failure paths), on one stack that
+	// bridge-core's with-stack boots, stops and checks for residue. Sandbox keys only. Not bounded here:
+	// the stack is a set of detached groups. The stack deploys the bridge from its L1 build, which the
+	// workflow does not make.
+	{
+		name: "testnet-stack-rehearsal",
+		prepare: [...L1_LIBS, ["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"]],
+		cwd: "packages/testnet",
+		command: ["bun", "run", "rehearse", ...ON_STACK_PARTS],
+		passed: rehearsedSequence(ON_STACK_PARTS.map((part) => [part, "steps"] as const)),
+		expected: 22,
+		list: {
+			argv: ["bash", "-c", ON_STACK_PARTS.map((part) => `bun scripts/rehearse.ts ${part} --list`).join(" && ")],
+			count: rehearseListedAll(ON_STACK_PARTS),
+		},
 	},
 ]
 

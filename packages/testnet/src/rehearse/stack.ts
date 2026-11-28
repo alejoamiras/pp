@@ -26,6 +26,7 @@ import { budgetCheck, gasBySender } from "./gas"
 import { type Recorded, type Recorder, startRecorder } from "./recorder"
 import { type Event, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, loadScratch, must, promote, refuses, type Scratch, writeScratch } from "./scratch"
+import { STACK_STEPS, stepsOf } from "./steps"
 
 const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
 const ANVIL_MNEMONIC = "test test test test test test test test test test test junk"
@@ -61,6 +62,7 @@ export type StackResult = {
 	canary: CanarySummary
 	/** How many requests the canary itself sent through the ASP front. */
 	canaryAsp: number
+	steps: string[]
 }
 
 const anvilKey = (index: number): Hex => {
@@ -218,46 +220,66 @@ export function stackRun(tag: string, manifestPath: string, log: (line: string) 
 	return { runId, dir, keys, s }
 }
 
+/** No request to the ASP carried a named account, and the canary sent some itself; returns those. */
+function aspRequests(s: Scratch, record: AspRecord): Recorded[] {
+	const carrying = logAsp(s, record)
+	if (carrying.length > 0) throw new Error(`a request to the ASP carried a named account:\n${carrying.join("\n")}`)
+	const own = canaryRequests(record.front.requests, record.marks)
+	if (own.length === 0) throw new Error("the canary sent no request through the ASP front")
+	return own
+}
+
 export async function stackRehearsal(manifestPath: string, log: (line: string) => void): Promise<StackResult> {
 	const cleanup = new CleanupStack()
 	const { runId, dir, keys, s } = stackRun("stack", manifestPath, log)
 	let asp: AspRecord | undefined
 	const mark = (step: string) => asp?.marks.push([step, asp.front.requests.length])
+	const { step, ran } = stepsOf(STACK_STEPS)
 	try {
-		await stackFile(s, manifestPath, runId)
-		const front = await recordAsp(s, runId, cleanup)
+		const front = await step("stack file and ASP front", async () => {
+			await stackFile(s, manifestPath, runId)
+			return recordAsp(s, runId, cleanup)
+		})
 		const l1 = createPublicClient({ transport: http(loadScratch(s).network.l1Rpc), ccipRead: false })
 		const from = await l1.getBlockNumber()
-		const named = (await must(s, "addresses", [s.file])).find((e) => e.event === "addresses") as Record<string, string>
-		asp = { front, marks: [], named }
+		const named = await step("addresses", async () => {
+			const e = (await must(s, "addresses", [s.file])).find((e) => e.event === "addresses")
+			return e as Record<string, string>
+		})
+		const record: AspRecord = { front, marks: [], named }
+		asp = record
 		writeScratch(s, { ...loadScratch(s), expected: expectedOf(named, AMOUNTS) })
 		mark("deploy")
-		const factory = await deployBridge(s)
+		const factory = await step("deploy, verify-deployment", () => deployBridge(s))
 		mark("bot 1")
-		const first = await startBot(s, dir, 1, cleanup)
-		await stopBot(s, first)
+		const first = await step("bot 1 posts and stops", async () => {
+			const bot = await startBot(s, dir, 1, cleanup)
+			await stopBot(s, bot)
+			return bot
+		})
 		mark("bot 2, verify-deployment --bot, open")
-		const second = await startBot(s, dir, 2, cleanup)
+		const second = await step("bot 2 posts", () => startBot(s, dir, 2, cleanup))
 		// The record against the registry; the canary itself checks its label at `--min-sequence`.
-		await must(s, "verify-deployment", [s.file, "--bot"])
-		await must(s, "open", [s.file, "--factory", factory])
-		await refuses(s, "verify-deployment", [s.file], /failed: entries: open/)
-		const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
-		const bridge = opened.find((e) => e.event === "bridge")
-		if (bridge?.paused !== false || !opened.some((e) => e.event === "bot-record"))
-			throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and a bot record`)
+		await step("verify-deployment --bot", () => must(s, "verify-deployment", [s.file, "--bot"]))
+		await step("open", () => must(s, "open", [s.file, "--factory", factory]))
+		await step("verify-deployment refused on open entries", () => refuses(s, "verify-deployment", [s.file], /failed: entries: open/))
+		await step("verify-deployment --opened --bot", async () => {
+			const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
+			const bridge = opened.find((e) => e.event === "bridge")
+			if (bridge?.paused !== false || !opened.some((e) => e.event === "bot-record"))
+				throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and a bot record`)
+		})
 		mark("canary")
-		const canaryRun = await canary(s, second.ready)
+		const canaryRun = await step("canary", () => canary(s, second.ready))
 		mark("pause, bot 2 stop")
-		await must(s, "pause", [s.file, "--factory", factory])
-		await stopBot(s, second)
-		assertNoKeyIn(s.outputs, Object.values(keys))
-		const carrying = logAsp(s, asp)
-		if (carrying.length > 0) throw new Error(`a request to the ASP carried a named account:\n${carrying.join("\n")}`)
-		const own = canaryRequests(front.requests, asp.marks)
-		if (own.length === 0) throw new Error("the canary sent no request through the ASP front")
-		const addresses = Object.fromEntries(Object.entries(named).filter(([k]) => k !== "event"))
-		const gas = budgetCheck(await gasBySender(loadScratch(s).network.l1Rpc, from), addresses)
+		await step("pause", () => must(s, "pause", [s.file, "--factory", factory]))
+		await step("bot 2 stops", () => stopBot(s, second))
+		await step("no key left", async () => assertNoKeyIn(s.outputs, Object.values(keys)))
+		const own = await step("ASP requests", async () => aspRequests(s, record))
+		const gas = await step("gas within budgets", async () => {
+			const addresses = Object.fromEntries(Object.entries(named).filter(([k]) => k !== "event"))
+			return budgetCheck(await gasBySender(loadScratch(s).network.l1Rpc, from), addresses)
+		})
 		rmSync(dir, { recursive: true, force: true })
 		return {
 			gas,
@@ -265,6 +287,7 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 			restartPost: BigInt(String(second.ready.sequence)),
 			canary: canaryRun,
 			canaryAsp: own.length,
+			steps: ran(),
 		}
 	} catch (e) {
 		if (asp) logAsp(s, asp)
