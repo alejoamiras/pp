@@ -171,8 +171,8 @@ hold the same number.
   bot's log.
 - **bb's rings**, `/dev/shm/bb-sync-<pid>-*`.
 - **Its port row.** The next bot on that port drops it when it claims the port, once `ps -p <pid>`
-  lists nothing (a zombie not yet reaped still counts) and nothing listens on `127.0.0.1:<port>`. Until
-  then the registry keeps it, as it keeps every row it cannot prove free. To free the port for anything else first, once nothing holds it, release that
+  lists nothing (a zombie not yet reaped still counts) and nothing has `127.0.0.1:<port>` bound,
+  listening or not. Until then the registry keeps it, as it keeps every row it cannot prove free. To free the port for anything else first, once nothing holds it, release that
   one row by its port, service and owner:
 
   ```sh

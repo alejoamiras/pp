@@ -80,8 +80,8 @@ file path it is given is absolute.
    It claims port 28600 in `~/.agents/ports.md` and prints the run id it claimed it under. It refuses
    to start when:
    - the build is not the one for this file (rebuild);
-   - the port is bound, or claimed by anything but a `serve` that has died (pick another number, the
-     same at both ends of the forward);
+   - the port is bound, or claimed by anything but a `serve` whose process is gone (see "Stopping";
+     pick another number, the same at both ends of the forward);
    - `PP_CIRCUITS_DIR` is not an absolute directory.
 
 5. Check the two services through the app's own server:
@@ -279,9 +279,10 @@ whole label privately.
 ## Stopping
 
 Stop `serve` with Ctrl-C. It releases its port claim. After a hard kill the claim stays until the
-next `serve --claim` on that port drops it, once `ps -p <pid>` lists nothing (a zombie not yet reaped
-still counts) and nothing listens on `127.0.0.1:<port>`. To release it sooner, once `ps -p <pid>`
-lists nothing (`kill -0` also fails on another user's process), use the run id `serve` printed:
+next `serve --claim` on that port drops it, once `ps -p <pid>` lists nothing (a zombie not yet
+reaped still counts) and nothing has `127.0.0.1:<port>` bound, listening or not. To release it
+sooner, once `ps -p <pid>` lists nothing (`kill -0` also fails on another user's process), use the
+run id `serve` printed:
 
 ```sh
 cd apps/web && bun -e 'import { releaseRows } from "@pp/run-isolation/ports"; console.log(await releaseRows(process.argv[1]))' <run id>

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import {
+	appendFileSync,
 	chmodSync,
 	lstatSync,
 	mkdirSync,
@@ -23,6 +24,7 @@ import {
 	portOwner,
 	portsOwnedBy,
 	registeredPorts,
+	registryPath,
 	releasePorts,
 	releaseRows,
 	rowsOwnedBy,
@@ -144,9 +146,17 @@ test("a dead claimer's row stands without reapDeadHolder: it may reserve its por
 test("reapDeadHolder drops a row only when its holder is gone, its port is free and its service is the claim's", async () => {
 	const busy = await listening()
 	const reap = { reapDeadHolder: true }
-	const [pid1, service, elsewhere, wanted, dead, live] = (await freePorts(6)) as [number, number, number, number, number, number]
+	const [pid1, service, elsewhere, wanted, dead, live, odd] = (await freePorts(7)) as [
+		number,
+		number,
+		number,
+		number,
+		number,
+		number,
+		number,
+	]
 	try {
-		// Pid 1 is alive, and EPERM for any user but root: either keeps the row.
+		// Pid 1 is alive: signal 0 either reaches it or fails with EPERM, and either keeps the row.
 		const kept: [owner: string, port: number, service: string, pid: number][] = [
 			["ports-test-pid1", pid1, "svc", 1],
 			["ports-test-listening", busy.port, "svc", DEAD_PID],
@@ -158,6 +168,11 @@ test("reapDeadHolder drops a row only when its holder is gone, its port is free 
 			expect(rowsOwnedBy(owner), owner).toBe(1)
 			await releasePorts(owner)
 		}
+		// Only a pid in claimRows' own spelling is trusted: a hand-edited 04194305 would read as dead.
+		appendFileSync(registryPath(), `| ${odd} | svc | ports-test-odd | /w | 0${DEAD_PID} | t |\n`)
+		await expect(claimRows("ports-test-next", { svc: odd }, process.pid, reap)).rejects.toBeInstanceOf(PortClaimConflict)
+		expect(rowsOwnedBy("ports-test-odd")).toBe(1)
+		await releasePorts("ports-test-odd")
 		// A dead row of the claim's service on a port the claim does not name is not its to drop.
 		await claimRows("ports-test-elsewhere", { svc: elsewhere }, DEAD_PID)
 		await claimRows("ports-test-next", { svc: wanted }, process.pid, reap)
