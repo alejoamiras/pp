@@ -20,6 +20,7 @@ import { generateKey, KEY_NAMES, keyFilePath, loadKeys } from "../keyfile"
 import { SEPOLIA } from "../network"
 import { configuredTarget, parseDeployment, type TestnetDeployment } from "../schema"
 import { forkReads } from "./fork-client"
+import { FORK_STEPS, stepsOf } from "./fork-steps"
 import { budgetCheck, gasBySender } from "./gas"
 import { listeningPorts, runCli, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, filesUnder, loadScratch, must, promote, type Scratch, writeScratch } from "./scratch"
@@ -27,7 +28,13 @@ import { assertNoKeyIn, expectedOf, filesUnder, loadScratch, must, promote, type
 const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
 const MINT_ABI = parseAbi(["function mint(address to, uint256 amount)"])
 
-export type ForkResult = { block: bigint; gas: Partial<Record<FundedRole, bigint>>; debit: bigint; poolSpentWei: bigint }
+export type ForkResult = {
+	block: bigint
+	gas: Partial<Record<FundedRole, bigint>>
+	debit: bigint
+	poolSpentWei: bigint
+	steps: string[]
+}
 
 /** `forkUrl` is where the CLIs read, and the fork flag's value; `sendUrl` where they send. */
 export type Ctx = Scratch & { dir: string; forkUrl: string; sendUrl: string }
@@ -140,7 +147,6 @@ async function approvals(c: Ctx, url: string): Promise<bigint> {
 	if (pending !== "PENDING" || received !== "ACTIVE")
 		throw new Error(`the stranger's own note is ${pending} and its received note ${received}; expected PENDING and ACTIVE`)
 	c.log("[fork] the owner's deposit and its deposit for a registered recipient approved; the stranger's own stays pending")
-	await demoDeposit(c, url)
 	return debit
 }
 
@@ -165,6 +171,21 @@ export type OnFork = {
 }
 
 /**
+ * The environment a fork part runs its CLIs in: PATH, HOME, its scratch home and run root, and PP_FORGE
+ * when set. pp-env takes forge from PP_FORGE, else from ~/.cache/pp/tools, never from PATH, and a CI
+ * runner's pinned forge is on PATH and in PP_FORGE only.
+ */
+export function cliEnv(dir: string, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	return {
+		PATH: from.PATH,
+		HOME: homedir(),
+		PP_TESTNET_SCRATCH_HOME: join(dir, "home"),
+		PP_TESTNET_RUN_ROOT: join(dir, "runs"),
+		...(from.PP_FORGE === undefined ? {} : { PP_FORGE: from.PP_FORGE }),
+	}
+}
+
+/**
  * Runs `body` on an anvil fork of Sepolia at its last finalized block, with a scratch home for `keys`.
  * On success the run's directory goes; on failure only its scratch home does, and its logs stay.
  */
@@ -178,12 +199,7 @@ export async function onFork<T>(runId: string, tag: string, log: (line: string) 
 		const live = createPublicClient({ transport: http(own.network.l1Rpc), ccipRead: false })
 		const block = (await live.getBlock({ blockTag: "finalized" })).number
 		const fork = await startForkAnvil({ endpoint: own.network.l1Rpc, block, runId, dataDir: dir, cleanup })
-		const env = {
-			PATH: process.env.PATH,
-			HOME: homedir(),
-			PP_TESTNET_SCRATCH_HOME: join(dir, "home"),
-			PP_TESTNET_RUN_ROOT: join(dir, "runs"),
-		}
+		const env = cliEnv(dir)
 		log(`[${tag}] Sepolia fork at block ${block}`)
 		const out = await body({ runId, dir, block, fork, env, cleanup })
 		rmSync(dir, { recursive: true, force: true })
@@ -210,19 +226,26 @@ export const forkRehearsal = (log: (line: string) => void): Promise<ForkResult> 
 			tag: "fork",
 			outputs: [],
 		}
-		const addresses = await scratchFile(c, join(dir, "home"), runId)
+		const { step, ran } = stepsOf(FORK_STEPS)
+		const addresses = await step("keys", () => scratchFile(c, join(dir, "home"), runId))
 		await fork.rpc("anvil_setBalance", [addresses.L1_DEPLOYER_KEY as Address, numberToHex(parseEther("10"))])
-		await must(c, "fund", [c.file])
-		const deployed = await must(c, "deploy-pool", [c.file])
+		await step("fund", () => must(c, "fund", [c.file]))
+		const deployed = await step("deploy-pool", () => must(c, "deploy-pool", [c.file]))
 		promote(c, deployed, "pool-deployed")
 		const poolSpentWei = BigInt(String(deployed.find((e) => e.event === "pool-deployed")?.spentWei))
-		await must(c, "verify-deployment", [c.file, "--pool-only"])
-		const { asp, url, logFile } = await startAsp(c, cleanup)
-		const debit = await approvals(c, url)
-		if (!(await killGroup(asp)) || asp.exitReason() !== "exit code 0" || !readFileSync(logFile, "utf8").includes('"asp-stopped"'))
-			throw new Error(`the asp did not stop clean (${asp.exitReason()})`)
-		const gas = budgetCheck(await gasBySender(fork.url, block), addresses)
-		if (!gas.demoOwner) throw new Error("the demo owner spent no gas, so its keystore was not registered from its own key")
-		assertNoKeyLeft(c, join(dir, "home"), [logFile, ...filesUnder(join(dir, "runs"))])
-		return { block, gas, debit, poolSpentWei }
+		await step("verify-deployment --pool-only", () => must(c, "verify-deployment", [c.file, "--pool-only"]))
+		const { asp, url, logFile } = await step("asp for both owners", () => startAsp(c, cleanup))
+		const debit = await step("seed, seed --recipient", () => approvals(c, url))
+		await step("seed --demo", () => demoDeposit(c, url))
+		await step("asp stops", async () => {
+			if (!(await killGroup(asp)) || asp.exitReason() !== "exit code 0" || !readFileSync(logFile, "utf8").includes('"asp-stopped"'))
+				throw new Error(`the asp did not stop clean (${asp.exitReason()})`)
+		})
+		const gas = await step("gas within budgets", async () => {
+			const spent = budgetCheck(await gasBySender(fork.url, block), addresses)
+			if (!spent.demoOwner) throw new Error("the demo owner spent no gas, so its keystore was not registered from its own key")
+			return spent
+		})
+		await step("no key left", async () => assertNoKeyLeft(c, join(dir, "home"), [logFile, ...filesUnder(join(dir, "runs"))]))
+		return { block, gas, debit, poolSpentWei, steps: ran() }
 	})

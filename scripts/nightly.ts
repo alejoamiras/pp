@@ -130,19 +130,21 @@ export const expectedPassed =
 	}
 
 /**
- * Reads the steps of the one `rehearsed` line that testnet's `rehearse` prints once a part passed. A
- * second such line, another part's or one that does not parse counts 0.
+ * Reads the steps of the one `rehearsed` line that testnet's `rehearse` prints once a part passed: the
+ * length of its array `field` (pool1 keeps its steps in `asp`, the others in `steps`). A second such line,
+ * another part's, one without that array or one that does not parse counts 0.
  */
 export const rehearsedSteps =
-	(part: string) =>
+	(part: string, field: "asp" | "steps") =>
 	(output: string): number => {
 		const lines = Bun.stripANSI(output)
 			.split("\n")
 			.filter((l) => l.startsWith('{"event":"rehearsed",'))
 		if (lines.length !== 1) return 0
 		try {
-			const r = JSON.parse(lines[0] as string) as { part?: unknown; asp?: unknown }
-			return r.part === part && Array.isArray(r.asp) ? r.asp.length : 0
+			const r = JSON.parse(lines[0] as string) as Record<string, unknown>
+			const steps = r[field]
+			return r.part === part && Array.isArray(steps) ? steps.length : 0
 		} catch {
 			return 0
 		}
@@ -256,17 +258,44 @@ export const SUITES: Suite[] = [
 		passed: sepoliaForkPassed,
 		expected: 4,
 	},
-	// packages/testnet owns the part: the pool1 target's `fund`, `verify-deployment --pool-only` and
-	// `seed` cases on an anvil fork of Sepolia it owns, the operator's ASP replaced by a recorded stand-in.
-	// Its fork anvil's group ends with it, so the kill at the bound ends that too, leaving only the run's
-	// directory under ~/.cache/pp. The workflow has fetched the pool already.
+	// packages/testnet owns the parts below, each on an anvil fork of Sepolia at its last finalized block,
+	// forked through the public endpoint testnet-own.json commits, with keys generated into a scratch home
+	// and every send to the fork. The fork anvil's group ends with the part, so the kill at the bound ends it
+	// too, leaving the run's directory under ~/.cache/pp. The workflow has fetched the pool already.
+	// `fork`: the own target's `keys`, `fund`, `deploy-pool`, `verify-deployment --pool-only`, the mock ASP
+	// for both owners and three `seed`s; then each key's gas against its budget.
+	boundedSuite({
+		name: "testnet-fork-rehearsal",
+		cwd: "packages/testnet",
+		argv: ["bun", "run", "rehearse", "fork"],
+		minutes: 5,
+		expected: 10,
+		count: rehearsedSteps("fork", "steps"),
+		list: { argv: ["bun", "scripts/rehearse.ts", "fork", "--list"], count: rehearseListed("fork") },
+	}),
+	// `send-faults`: `fund` and `deploy-pool` through fronts that fail as a public gateway does, a deploy
+	// stopped past its send budget and one killed mid-deploy. Its timing checks are a refusal span of at
+	// least 33 s inside the 35 s send budget and forge's exit within 120 s of the kill. The deploy it kills
+	// runs as a group of its own, and forge as another: a kill at the bound leaves both until their next
+	// read fails against the fronts that died with the part, at most the relay's 35 s read budget.
+	boundedSuite({
+		name: "testnet-send-faults-rehearsal",
+		cwd: "packages/testnet",
+		argv: ["bun", "run", "rehearse", "send-faults"],
+		minutes: 8,
+		expected: 7,
+		count: rehearsedSteps("send-faults", "steps"),
+		list: { argv: ["bun", "scripts/rehearse.ts", "send-faults", "--list"], count: rehearseListed("send-faults") },
+	}),
+	// `pool1`: the operator target's `fund`, `verify-deployment --pool-only` and `seed` cases, the
+	// operator's ASP replaced by a recorded stand-in.
 	boundedSuite({
 		name: "testnet-pool1-rehearsal",
 		cwd: "packages/testnet",
 		argv: ["bun", "run", "rehearse", "pool1"],
 		minutes: 5,
 		expected: 8,
-		count: rehearsedSteps("pool1"),
+		count: rehearsedSteps("pool1", "asp"),
 		list: { argv: ["bun", "scripts/rehearse.ts", "pool1", "--list"], count: rehearseListed("pool1") },
 	}),
 	// packages/e2e-kit owns the tier: web's screens against the wallet's pinned release, approved in its

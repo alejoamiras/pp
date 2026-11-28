@@ -19,6 +19,7 @@ import { keyFilePath, loadKeys } from "../keyfile"
 import { RUN_KEYS } from "../keys"
 import { type FaultFronts, type Faults, type Fired, startFaultFronts } from "./fault-fronts"
 import { type Ctx, type OnFork, onFork, scratchFile } from "./fork"
+import { SEND_FAULTS_STEPS, stepsOf } from "./fork-steps"
 import { childWith, runCli, startBareCli } from "./runner"
 import { assertNoKeyIn, filesUnder, must, promote } from "./scratch"
 
@@ -39,6 +40,7 @@ export type SendFaultsResult = {
 	fired: Fired
 	stopped: { landed: number; nonce: number; hash: Hex }
 	killed: { landed: number; logged: number; forgeExitMs: number }
+	steps: string[]
 }
 
 const everyFault = (sender: Address): Faults => ({
@@ -264,11 +266,12 @@ export const sendFaultsRehearsal = (log: (line: string) => void): Promise<SendFa
 			tag: "send-faults",
 			outputs: [],
 		}
-		const addresses = await scratchFile(c, join(f.dir, "home"), f.runId)
+		const { step, ran } = stepsOf(SEND_FAULTS_STEPS)
+		const addresses = await step("keys", () => scratchFile(c, join(f.dir, "home"), f.runId))
 		const deployer = addresses.L1_DEPLOYER_KEY as Address
 		const poolDeployer = addresses.POOL_DEPLOYER_KEY as Address
 		await f.fork.rpc("anvil_setBalance", [deployer, numberToHex(parseEther("10"))])
-		await fundThroughRefusals(c, fronts, deployer)
+		await step("fund through two refusals", () => fundThroughRefusals(c, fronts, deployer))
 		// anvil drops a snapshot once reverted to, so each case takes its own.
 		const fromFunded = async <T>(run: () => Promise<T>): Promise<T> => {
 			const snapshot = await f.fork.rpc<Hex>("evm_snapshot", [])
@@ -276,11 +279,13 @@ export const sendFaultsRehearsal = (log: (line: string) => void): Promise<SendFa
 			if (!(await f.fork.rpc<boolean>("evm_revert", [snapshot]))) throw new Error("the fork did not revert to its snapshot")
 			return out
 		}
-		const stopped = await fromFunded(() => stopsPastBudget(c, fronts, f, poolDeployer))
+		const stopped = await step("deploy-pool refused past the budget", () =>
+			fromFunded(() => stopsPastBudget(c, fronts, f, poolDeployer)),
+		)
 		fronts.arm(undefined)
-		const killed = await fromFunded(() => forgeEndsWithTheCli(c, f, poolDeployer))
-		const { transactions, fired } = await landsOnce(c, fronts, f, poolDeployer)
-		await must(c, "verify-deployment", [c.file, "--pool-only"])
-		assertNoKeyLeft(c, join(f.dir, "home"))
-		return { block: f.block, transactions, fired, stopped, killed }
+		const killed = await step("deploy-pool killed mid-deploy", () => fromFunded(() => forgeEndsWithTheCli(c, f, poolDeployer)))
+		const { transactions, fired } = await step("deploy-pool through every fault", () => landsOnce(c, fronts, f, poolDeployer))
+		await step("verify-deployment --pool-only", () => must(c, "verify-deployment", [c.file, "--pool-only"]))
+		await step("no key left", async () => assertNoKeyLeft(c, join(f.dir, "home")))
+		return { block: f.block, transactions, fired, stopped, killed, steps: ran() }
 	})
