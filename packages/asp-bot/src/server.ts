@@ -10,7 +10,7 @@ export class SnapshotBook {
 	private current: bigint | null = null
 
 	/**
-	 * `rootTime` is the post's until a record under its sequence matches and sets its own. A body never
+	 * `rootTime` is the post's until a record under its sequence matches with a later one. A body never
 	 * matched keeps it, which is early only if a second sender on the poster account, an unsupported setup,
 	 * won that sequence. Throws if the snapshot's roots do not rebuild.
 	 */
@@ -23,7 +23,7 @@ export class SnapshotBook {
 	/**
 	 * Run right after `setCurrent` of the same record: drops each body whose spends can no longer land
 	 * (`rootTime + MAX_ROOT_AGE` before Aztec's `now`), except the record's and newer ones, which are a send
-	 * not yet checkpointed or a failed one that the retry overwrites.
+	 * not yet checkpointed or a failed one that a retry can overwrite.
 	 */
 	prune(now: bigint, recordSequence: bigint): void {
 		for (const [sequence, h] of this.held) {
@@ -50,7 +50,7 @@ export class SnapshotBook {
 		// Another record under this sequence means the held body is a send that lost, to another post or to a
 		// reset; the last post's body, under an older sequence, keeps serving older anchors.
 		if (h && !same) this.held.delete(r.sequence)
-		if (same) h.rootTime = r.rootTime
+		if (same && r.rootTime > h.rootTime) h.rootTime = r.rootTime
 		this.current = same ? r.sequence : null
 	}
 

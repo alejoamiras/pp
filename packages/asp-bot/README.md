@@ -75,9 +75,10 @@ hold that sequence.
 
 A sequence is held while a transaction can still use it. A record serves anchors up to its root time
 plus 1800 s, and their spends land by root time plus 3600 s (`MAX_ROOT_AGE`). Each tick therefore
-drops every body whose root time plus 3600 s is before the Aztec tip's time, taking the root time from
-the record that matched the body. The current record's body, which `/latest` serves, and that of a
-send not yet checkpointed stay at any age. At a post every 300 s that is about 13 bodies.
+drops every body whose root time plus 3600 s is before the Aztec tip's time, taking the later of the
+post's root time and that of the record that matched the body. The current record's body, which
+`/latest` serves, and that of a send not yet checkpointed stay at any age. At a post every 300 s that
+is about 13 bodies.
 
 ## Running it
 

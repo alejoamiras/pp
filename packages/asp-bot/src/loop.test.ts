@@ -117,7 +117,7 @@ describe("a tick", () => {
 		s.aztecTime = 900n + MAX_ROOT_AGE
 		await bot.tick()
 		expect([book.body(1n), book.body(2n)].map(Boolean)).toEqual([true, true])
-		// Dropped although the poster read fails: pruning comes before every read that can.
+		// Pruning still runs when the poster read fails.
 		s.aztecTime += 1n
 		ports.poster = async () => {
 			throw new Error("node down")

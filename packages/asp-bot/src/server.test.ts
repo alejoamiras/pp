@@ -108,6 +108,16 @@ describe("snapshot routes", () => {
 		book.prune(1_271n + MAX_ROOT_AGE, 3n)
 		expect(book.body(2n)).toBeUndefined()
 	})
+
+	it("keeps a body's later root time when an older send at its sequence matches after a reorg", () => {
+		const book = new SnapshotBook()
+		book.hold(snapshot(2n), 1_270n)
+		book.setCurrent({ ...record(2n), rootTime: 1_270n })
+		book.setCurrent({ ...record(2n), rootTime: 1_150n })
+		book.setCurrent({ ...record(3n), poolRoot: 7n })
+		book.prune(1_270n + MAX_ROOT_AGE, 3n)
+		expect(book.body(2n)).toBeDefined()
+	})
 })
 
 describe("block selection", () => {
