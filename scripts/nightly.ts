@@ -275,7 +275,9 @@ export const SUITES: Suite[] = [
 	}),
 	// `send-faults`: `fund` and `deploy-pool` through fronts that fail as a public gateway does, a deploy
 	// stopped past its send budget and one killed mid-deploy. Its timing checks are a refusal span of at
-	// least 33 s inside the 35 s send budget and forge's exit within 120 s of the kill.
+	// least 33 s inside the 35 s send budget and forge's exit within 120 s of the kill. The deploy it kills
+	// runs as a group of its own, and forge as another: a kill at the bound leaves both until their next
+	// read fails against the fronts that died with the part, at most the relay's 35 s read budget.
 	boundedSuite({
 		name: "testnet-send-faults-rehearsal",
 		cwd: "packages/testnet",

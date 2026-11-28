@@ -96,6 +96,7 @@ with warm package and toolchain caches.
 | Pool client, against a local pool | `bun run --cwd packages/pool-client test:integration:node`, `test:browser`, `test:browser:integration` (after pp-env's `fetch`) | 35 s · 45 s · 30 s |
 | Sepolia fork, unit | `bun run --cwd packages/sepolia-fork test` | 4 s |
 | Testnet, unit (spawns each key-reading command against a fake loopback L1) | `bun run --cwd packages/testnet test` | 24 s |
+| Testnet own target on a Sepolia fork (keys generated into a scratch home) | `bun run --cwd packages/testnet rehearse fork` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 50 s |
 | Testnet send path through injected faults (Sepolia fork, keyless reads) | `bun run --cwd packages/testnet rehearse send-faults` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 100 s |
 | Testnet operator target, pool1 (Sepolia fork; its ASP requests recorded at a stand-in) | `bun run --cwd packages/testnet rehearse pool1` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 28 s |
 | Testnet inputs, live (keyless reads of the pinned endpoints; forced bridge build) | `PP_FORGE=<Foundry 1.7.1 forge> bun packages/testnet/src/cli/verify-inputs.ts packages/testnet/deployments/testnet-own.json` (after pp-env's `fetch` and the L2 artifacts) | 57 s |
@@ -121,9 +122,10 @@ cannot be listed is refused when the file loads. A failed run keeps the real-wal
 and logs as an artifact for three days. The L1 fuzz and invariant suites are
 `contracts/bridge/evm/scripts/nightly.sh` at that package's `nightly` Foundry profile; local-stack's
 32-minute idle case is its `test:integration:long`; the Sepolia fork suite is sepolia-fork's `run`,
-against the keyless public endpoint committed in that file; testnet's pool1 rehearsal is its
-`rehearse pool1`, whose steps `src/rehearse/operator-steps.ts` lists; the real-wallet tier is e2e-kit's
-`test:real-wallet`.
+against the keyless public endpoint committed in that file; testnet's fork, send-faults and pool1
+rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, whose steps
+`src/rehearse/fork-steps.ts` and `src/rehearse/operator-steps.ts` list; the real-wallet tier is
+e2e-kit's `test:real-wallet`.
 
 ## Working in this repo
 
