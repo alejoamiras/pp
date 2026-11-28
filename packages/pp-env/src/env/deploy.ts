@@ -1,6 +1,6 @@
-import { realpathSync } from "node:fs"
+import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs"
 import { copyFile, mkdir, readFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { type Address, getAddress, type Hex, isAddress, maxUint256, type PublicClient, type WalletClient } from "viem"
 import { type Checkout, PACKAGE_DIR } from "./checkout.ts"
 import type { PoolDeployment } from "./types.ts"
@@ -229,20 +229,25 @@ const FIXTURE_DEPS = [
 ] as const
 
 /**
- * A package manager may link a dependency from anywhere, such as an isolated store outside the
- * package, and solc resolves imports to their real paths. So each dependency is found the way Bun
- * finds it, then remapped to its real directory and allowed by name: nothing assumes a layout.
- * Forge takes remappings as flags but allowed paths only from config, hence the env var.
+ * Forge names every source outside its root by absolute path, and solc hashes those names into
+ * each contract's metadata and so into its bytecode. So each dependency, found the way Bun finds it
+ * from the package (never from inside `dir`, where the link itself would answer), is reached
+ * through a link at `<dir>/node_modules/<pkg>`, which forge does not resolve: every source name
+ * stays root-relative and the build is the same bytes in every checkout.
  */
 export function fixtureForge(dir: string = FIXTURES_DIR): { args: string[]; env: Record<string, string> } {
-	const deps = FIXTURE_DEPS.map(({ prefix, pkg, sub }) => {
-		const root = realpathSync(dirname(Bun.resolveSync(`${pkg}/package.json`, dir)))
-		return { root, remapping: `${prefix}=${join(root, sub)}/` }
+	const remappings = FIXTURE_DEPS.map(({ prefix, pkg, sub }) => {
+		const link = join(dir, "node_modules", pkg)
+		const target = realpathSync(dirname(Bun.resolveSync(`${pkg}/package.json`, dirname(dir))))
+		mkdirSync(dirname(link), { recursive: true })
+		// Renamed into place, so concurrent callers never see the link missing.
+		const tmp = `${link}.${process.pid}.tmp`
+		rmSync(tmp, { force: true })
+		symlinkSync(relative(realpathSync(dirname(link)), target), tmp)
+		renameSync(tmp, link)
+		return `${prefix}=${join("node_modules", pkg, sub)}/`
 	})
-	return {
-		args: ["--root", dir, ...deps.flatMap((d) => ["--remappings", d.remapping])],
-		env: forgeEnv({ FOUNDRY_ALLOW_PATHS: JSON.stringify(deps.map((d) => d.root)) }),
-	}
+	return { args: ["--root", dir, ...remappings.flatMap((r) => ["--remappings", r])], env: forgeEnv() }
 }
 
 /**
@@ -259,9 +264,10 @@ export async function withFixtureLock<T>(dir: string, fn: () => Promise<T>): Pro
 
 /** Builds pp-env's own fixture contracts; `offline` refuses a solc download. */
 export async function buildFixtures(offline: boolean, dir: string = FIXTURES_DIR): Promise<void> {
-	const { args, env } = fixtureForge(dir)
-	const cmd = [forgeBin(), "build", ...args, ...(offline ? ["--offline"] : [])]
-	await withFixtureLock(dir, () => run(cmd, { env }))
+	await withFixtureLock(dir, () => {
+		const { args, env } = fixtureForge(dir)
+		return run([forgeBin(), "build", ...args, ...(offline ? ["--offline"] : [])], { env })
+	})
 }
 
 let fixturesReady: Promise<void> | undefined

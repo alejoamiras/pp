@@ -41,6 +41,12 @@ function runtime(name: string, values: Record<string, Hex> = {}): Hex {
 	return `${keccak256(toHex(name)).slice(0, 18)}${words.join("")}` as Hex
 }
 
+/**
+ * Solc's metadata as 0.8.28 writes it: `{ ipfs: 0x1220 <32 bytes>, solc: 0.8.28 }`, then the map's
+ * length, `hash` repeated as the content hash.
+ */
+const tail = (hash: string, solc = "00081c", length = "0033") => `a264697066735822${"1220"}${hash.repeat(32)}64736f6c6343${solc}${length}`
+
 type Route = { addr: Address; selector: Hex }
 /** A chain whose deployed contracts hold what the deploy produces. */
 function honest() {
@@ -76,7 +82,8 @@ function honest() {
 		deploy(addr(30 + i), `Transact${n}x${m}Verifier`)
 		routes.set(routeKey(n, m), { addr: addr(30 + i), selector: selectorOf(n, m) })
 	})
-	deploy(d.asset, "TestToken")
+	// Built from the same sources under other paths: only the metadata's content hash differs.
+	code.set(d.asset.toLowerCase(), `${runtime("TestToken")}${tail("11")}`)
 	const read = ({ address, functionName, args }: { address: Address; functionName: string; args?: readonly unknown[] }) => {
 		const at = address.toLowerCase()
 		const v = values.get(at) ?? {}
@@ -120,16 +127,26 @@ beforeAll(async () => {
 			artifact(`Transact${n}x${m}Verifier`, [], { methodIdentifiers }),
 		)
 	}
-	await put(outs.fixtures, "TestToken.sol", "TestToken", artifact("TestToken"))
-	await put(join(dir, "fixtures-immutable"), "TestToken.sol", "TestToken", artifact("TestToken", ["minter"]))
+	const token = (ids: string[]) => {
+		const a = artifact("TestToken", ids)
+		return { deployedBytecode: { ...a.deployedBytecode, object: `${a.deployedBytecode.object}${tail("00")}` } }
+	}
+	await put(outs.fixtures, "TestToken.sol", "TestToken", token([]))
+	await put(join(dir, "fixtures-immutable"), "TestToken.sol", "TestToken", token(["minter"]))
 })
 afterAll(() => rm(dir, { recursive: true, force: true }))
 
-test("an honest deployment matches: every contract, the 27 verifiers and the test token", async () => {
+test("an honest deployment matches: every contract, the 27 verifiers and a legacy test token", async () => {
 	const { d, client } = honest()
-	const matched = await checkPoolCode(client, d, 1n, outs)
+	const matched = await checkPoolCode(client, d, 1n, outs, true)
 	expect(matched).toHaveLength(2 + 2 * UUPS.length + 27 + 1)
 	expect(matched.at(-1)).toEqual({ name: "TestToken", address: d.asset })
+})
+
+test("by default a test token whose metadata's content hash is not the build's is refused", async () => {
+	const { d, client } = honest()
+	// The digest's first byte: 8 bytes of code, then the map's head, the key and the value's header and multihash prefix.
+	await expect(checkPoolCode(client, d, 1n, outs)).rejects.toThrow(/TestToken at \S+ is not the build's: byte 18 differs/)
 })
 
 type World = ReturnType<typeof honest>
@@ -169,11 +186,30 @@ const FAULTS: [string, (w: World) => void, RegExp][] = [
 		},
 		/Keystore at \S+ is not the build's: immutable router holds different values/,
 	],
-	["a test token that is not pp-env's", (w) => w.deploy(addr(7), "AccessRouter"), /TestToken at \S+ is not the build's/],
+	[
+		"a test token whose code before its metadata is not pp-env's",
+		(w) => w.code.set(addr(7).toLowerCase(), `${runtime("AccessRouter")}${tail("11")}` as Hex),
+		/TestToken at \S+ is not the build's: byte 0 differs/,
+	],
+	[
+		"a test token whose metadata length disagrees with its map",
+		(w) => w.code.set(addr(7).toLowerCase(), `${runtime("TestToken")}${tail("11", "00081c", "")}000034` as Hex),
+		/TestToken at \S+ is not the build's: the deployed code ends in a metadata length that disagrees/,
+	],
+	[
+		"a test token whose metadata names another compiler",
+		(w) => w.code.set(addr(7).toLowerCase(), `${runtime("TestToken")}${tail("11", "00081b")}` as Hex),
+		/TestToken at \S+ is not the build's: byte 58 differs/,
+	],
+	[
+		"a test token whose metadata's multihash header is not the build's",
+		(w) => w.code.set(addr(7).toLowerCase(), `${runtime("TestToken")}${tail("11").replace("58221220", "58220000")}` as Hex),
+		/TestToken at \S+ is not the build's: byte 16 differs/,
+	],
 	[
 		"a build with an immutable nothing pins",
 		(w) => {
-			w.code.set(addr(7).toLowerCase(), `${keccak256(toHex("TestToken")).slice(0, 18)}${"00".repeat(64)}` as Hex)
+			w.code.set(addr(7).toLowerCase(), `${keccak256(toHex("TestToken")).slice(0, 18)}${"00".repeat(64)}${tail("11")}` as Hex)
 			w.fixtures = "fixtures-immutable"
 		},
 		/TestToken carries 1 immutables and 0 are pinned/,
@@ -183,5 +219,5 @@ const FAULTS: [string, (w: World) => void, RegExp][] = [
 test.each(FAULTS)("refuses %s", async (_, fault, message) => {
 	const w = honest()
 	fault(w)
-	await expect(checkPoolCode(w.client, w.d, 1n, { ...outs, fixtures: join(dir, w.fixtures) })).rejects.toThrow(message)
+	await expect(checkPoolCode(w.client, w.d, 1n, { ...outs, fixtures: join(dir, w.fixtures) }, true)).rejects.toThrow(message)
 })

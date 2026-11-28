@@ -1,4 +1,4 @@
-# Dependencies are remapped to wherever the package manager put them, at each call; build and
+# Dependencies are linked into node_modules/ here and remapped to it at each call; build and
 # test this project through `bun run forge:fixtures <build|test> ...`.
 [profile.default]
 src = "src"
