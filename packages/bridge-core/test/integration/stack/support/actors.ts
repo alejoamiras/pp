@@ -55,7 +55,7 @@ export async function device(m: AttachedStack, name: string, o: { knowsFpc?: boo
  */
 export async function advanceChainTime(m: AttachedStack, seconds: number): Promise<void> {
 	const test = createTestClient({ chain: chainOf(m), transport: http(m.l1Rpc), mode: "anvil" })
-	const { timestamp } = await createPublicClient({ transport: http(m.l1Rpc) }).getBlock()
+	const { timestamp } = await createPublicClient({ transport: http(m.l1Rpc), ccipRead: false }).getBlock()
 	await test.setNextBlockTimestamp({ timestamp: timestamp + BigInt(seconds) })
 	await test.mine({ blocks: 1 })
 }

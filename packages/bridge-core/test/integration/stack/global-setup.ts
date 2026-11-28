@@ -20,7 +20,7 @@ export default async function setup(project: TestProject): Promise<void> {
 		throw new Error("PP_STACK_MANIFEST is unset: run `bun run test:integration:stack`, which boots a stack when none is attached")
 	const m = requireBlocks(parseStackManifest(JSON.parse(readFileSync(path, "utf8"))), ["bridge"])
 	if (m.chainId !== 31337) throw new Error(`the stack suite runs on chain 31337 only, not ${m.chainId}`)
-	const client = createPublicClient({ transport: http(m.l1Rpc) })
+	const client = createPublicClient({ transport: http(m.l1Rpc), ccipRead: false })
 	const chainId = await client.getChainId()
 	if (chainId !== m.chainId) throw new Error(`${m.l1Rpc} serves chain ${chainId}, the manifest says ${m.chainId}`)
 	for (const [name, address] of [

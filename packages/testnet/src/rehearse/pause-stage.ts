@@ -167,7 +167,7 @@ export async function stage(c: CaseCtx, o: { proxy?: boolean } = {}): Promise<St
 	return { c, chain, miner, proxy, factory: f.factory, file, manifest: writeCaseManifest(c, d), guardian }
 }
 
-const publicClient = (s: Stage) => createPublicClient({ transport: http(s.chain.url) })
+const publicClient = (s: Stage) => createPublicClient({ transport: http(s.chain.url), ccipRead: false })
 
 /** The guardian's mined nonce, read from the anvil itself. */
 export const nonceOf = async (s: Stage): Promise<number> =>
@@ -188,7 +188,7 @@ export const knows = async (s: Stage, hash: Hash): Promise<boolean> => (await s.
 export async function sendOpen(s: Stage, o: { feeFactor?: bigint; via?: string } = {}): Promise<{ hash: Hash; nonce: number }> {
 	const feeFactor = o.feeFactor ?? 1n
 	const url = o.via ?? s.chain.url
-	const wallet = createWalletClient({ account: s.guardian, chain: localChain(url), transport: http(url) })
+	const wallet = createWalletClient({ account: s.guardian, chain: localChain(url), transport: http(url), ccipRead: false })
 	const fees = await publicClient(s).estimateFeesPerGas()
 	const nonce = await nonceOf(s)
 	const hash = await wallet.sendTransaction({

@@ -32,7 +32,7 @@ async function readState(d: TestnetDeployment, l1: PublicClient, deployer: Addre
 		l1.getTransactionCount({ address: deployer, ...at }),
 		...recipients.map((r) => l1.getBalance({ address: r.address, ...at })),
 	])
-	const send = createPublicClient({ transport: l1Read(sendRpcOf(d)) })
+	const send = createPublicClient({ transport: l1Read(sendRpcOf(d)), ccipRead: false })
 	const [pendingRead, pendingSend] = await Promise.all(
 		[l1, send].map((c) => c.getTransactionCount({ address: deployer, blockTag: "pending" })),
 	)

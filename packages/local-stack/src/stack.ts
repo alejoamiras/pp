@@ -286,7 +286,7 @@ export async function bootStack(o: StartStackOptions, faults: BootFaults): Promi
 	const teardown = new Teardown()
 	try {
 		const b = await bootChains(o, runId, teardown)
-		const client = createPublicClient({ transport: http(b.net.anvilUrl) })
+		const client = createPublicClient({ transport: http(b.net.anvilUrl), ccipRead: false })
 		await assertReady(client, b.net.nodeUrl, b.pool, o.signal)
 		const policy = o.heartbeat === false ? undefined : await firstBeat(client, b.net.nodeUrl, o.signal)
 		const bridge = await runStep(

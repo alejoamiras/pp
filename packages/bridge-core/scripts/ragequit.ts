@@ -113,7 +113,7 @@ export type ChainProbe = (m: Manifest) => Promise<readonly number[]>
 
 const liveChains: ChainProbe = async (m) => {
 	const [l1, info] = await Promise.all([
-		createPublicClient({ transport: http(m.l1Rpc) }).getChainId(),
+		createPublicClient({ transport: http(m.l1Rpc), ccipRead: false }).getChainId(),
 		createNode(m.aztecNode).getNodeInfo(),
 	])
 	return [l1, info.l1ChainId]
@@ -278,7 +278,7 @@ async function run(a: RagequitArgs, m: Manifest, keys: Keys, log: (s: string) =>
 	const client = createBridgeClient({ manifest: m, journal: memoryJournal() })
 	const account = privateKeyToAccount(keys.l1)
 	const chain = { ...foundry, rpcUrls: { default: { http: [m.l1Rpc] } } }
-	const l1 = createWalletClient({ account, chain, transport: http(m.l1Rpc) })
+	const l1 = createWalletClient({ account, chain, transport: http(m.l1Rpc), ccipRead: false })
 	const payee = a.payee ?? account.address
 	if (a.settleOnly || !keys.aztec) return settleAll(client, l1, await client.exitTickets({ payee }), log)
 	const holder = await holderOf(m, keys.aztec)

@@ -21,7 +21,7 @@ import { l1Wallet } from "./wallet"
 function readersOf(d: TestnetDeployment, l1: TxReader, live: boolean): TxReader[] {
 	const others = live ? PINNED_URLS.l1Rpc.filter((u) => u !== d.network.l1Rpc) : []
 	const read = (url: string) => http(url, { fetchOptions: { redirect: "error" } })
-	return [l1, ...others.map((url) => createPublicClient({ transport: read(url) }) as TxReader)]
+	return [l1, ...others.map((url) => createPublicClient({ transport: read(url), ccipRead: false }) as TxReader)]
 }
 
 await main(async () => {

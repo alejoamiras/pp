@@ -111,7 +111,7 @@ export function stackL1(
 		hasWallet: wallet !== undefined,
 		chainId: async () => Number(await need().request({ method: "eth_chainId" })),
 		signTypedData(owner, td) {
-			const client = createWalletClient({ transport: custom(need()) })
+			const client = createWalletClient({ transport: custom(need()), ccipRead: false })
 			return client.signTypedData({ account: owner, ...(td as TypedDataDefinition) })
 		},
 		onAccountsChanged: (f) => follow("accountsChanged", (v) => f(addressesOf(v))),
@@ -122,9 +122,15 @@ export function stackL1(
 				account: a.sender,
 				chain,
 				transport: custom(reportSends(guardedProvider(senderOf(a), assertCurrent), hooks.sent)),
+				ccipRead: false,
 			})
 		},
 		settleWallet: (from, assertCurrent) =>
-			createWalletClient({ account: from.sender, chain, transport: custom(guardedProvider(senderOf(from), assertCurrent)) }),
+			createWalletClient({
+				account: from.sender,
+				chain,
+				transport: custom(guardedProvider(senderOf(from), assertCurrent)),
+				ccipRead: false,
+			}),
 	}
 }

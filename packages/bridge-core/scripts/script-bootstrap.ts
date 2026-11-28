@@ -41,8 +41,9 @@ export function createL1Clients<TChain extends Chain, TAccount extends Account>(
 		account: opts.account,
 		chain: opts.chain,
 		transport: opts.wrapWalletTransport ? opts.wrapWalletTransport(pinned(opts.rpcUrl)) : pinned(opts.rpcUrl),
+		ccipRead: false,
 	}) as unknown as WalletClient<Transport, TChain, TAccount>
-	const pub = createPublicClient({ chain: opts.chain, transport: pinned(opts.rpcUrl) })
+	const pub = createPublicClient({ chain: opts.chain, transport: pinned(opts.rpcUrl), ccipRead: false })
 	return { wallet, pub }
 }
 

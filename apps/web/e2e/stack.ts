@@ -21,7 +21,7 @@ export async function seededStack(run: RunEnv) {
 		signature,
 		artifacts: { kind: "dir", path: circuitsDir() },
 	})
-	const reads = createPublicClient({ transport: http(manifest.l1Rpc) })
+	const reads = createPublicClient({ transport: http(manifest.l1Rpc), ccipRead: false })
 	const registration = await readRegistration(reads, manifest.bridge.factory, manifest.pool.asset)
 	if (!registration) throw new Error("the stack's factory registers no portal for the pool's asset")
 	return { stack, manifest, pool, owner, signature, decimals: registration.decimals, symbol: fromWord(registration.symbolWord) }

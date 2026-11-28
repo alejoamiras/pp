@@ -48,7 +48,7 @@ async function smoke(m: ReturnType<typeof localManifest>, log: (line: string) =>
 		if (!ticket) throw new Error("the ragequit left no ticket")
 		await timed("ready", () => untilReady(client, ticket))
 		await timed("settle", async () => client.settle(ticket, await sender(m)))
-		const l1 = createPublicClient({ transport: http(m.l1Rpc) })
+		const l1 = createPublicClient({ transport: http(m.l1Rpc), ccipRead: false })
 		const paid = await l1.readContract({ address: m.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [payee] })
 		if (paid !== BRIDGED) throw new Error(`the payee received ${paid}, not ${BRIDGED}`)
 		log(`[smoke] passed: ${BRIDGED} bridged, claimed, ragequit and settled to a fresh payee`)

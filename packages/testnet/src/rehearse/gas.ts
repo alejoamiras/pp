@@ -4,7 +4,7 @@ import { FUNDING_GAS, type FundedRole } from "../funding"
 
 /** Gas each sender spent in blocks after `from`, by lower-case address. */
 export async function gasBySender(url: string, from: bigint): Promise<Map<string, bigint>> {
-	const client = createPublicClient({ transport: http(url) })
+	const client = createPublicClient({ transport: http(url), ccipRead: false })
 	const head = await client.getBlockNumber()
 	const gas = new Map<string, bigint>()
 	for (let n = from + 1n; n <= head; n++) {

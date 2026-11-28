@@ -10,7 +10,7 @@ export const attached = () => requireBlocks(parseStackManifest(JSON.parse(readFi
 
 export type AttachedStack = ReturnType<typeof attached>
 
-export const l1Client = (m: AttachedStack) => createPublicClient({ transport: http(m.l1Rpc) })
+export const l1Client = (m: AttachedStack) => createPublicClient({ transport: http(m.l1Rpc), ccipRead: false })
 
 /** A directory on real disk for one case's PXE and journal, removed by the returned function. */
 export function scratch(name: string): { path: string; remove(): void } {
