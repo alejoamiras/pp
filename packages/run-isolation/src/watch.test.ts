@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test"
+import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { groupAlive, groupGone, signalGroup } from "./process-group.ts"
+import { groupAlive, groupGone, LAUNCHER, signalGroup } from "./process-group.ts"
+import type { WatchSpec } from "./watch.ts"
 
 const parent = join(homedir(), ".cache/pp/run-isolation")
 mkdirSync(parent, { recursive: true })
@@ -148,40 +150,31 @@ describe.skipIf(!proc)("a watched group dies with the process that spawned it", 
 	}
 })
 
-// A parent that claims a row, starts a watched command whose spawn throws at once (an empty file name), and
-// exits. It stops the launcher before that launcher can boot, and the test resumes it once this parent has
-// gone, so the spawn always fails as an orphan's. The launcher leads its own session, so its group becoming
-// orphaned sends it no SIGHUP.
-const QUITTER = `
-import { writeFileSync } from "node:fs"
-import { claimRows } from ${JSON.stringify(join(import.meta.dir, "ports.ts"))}
-import { spawnWatched } from ${JSON.stringify(join(import.meta.dir, "process.ts"))}
-const [runId, pidFile] = process.argv.slice(2)
-await claimRows(runId, { "watch-q": 40103 }, process.pid)
-const c = spawnWatched("", [], { stdio: ["ignore", "ignore", "ignore"] }, { release: [{ port: 40103, service: "watch-q", owner: runId }] })
-process.kill(c.pid, "SIGSTOP")
-writeFileSync(pidFile, String(c.pid))
-process.exit(0)
-`
-
+// The launcher is started directly with a parent identity no live parent has (0), so it is an orphan from its
+// first instruction, whatever the scheduling, and its command's spawn throws at once (an empty file name).
 describe.skipIf(!proc)("an orphaned launcher whose command cannot be spawned still frees its row", () => {
 	for (const runtime of RUNTIMES) {
 		test(`under ${runtime}`, async () => {
-			const run = mkdtempSync(join(dir, `quit-${runtime}-`))
-			const [registry, pidFile, script] = ["ports.md", "pid", "quitter.mjs"].map((f) => join(run, f))
-			writeFileSync(script, QUITTER)
+			const registry = join(mkdtempSync(join(dir, `quit-${runtime}-`)), "ports.md")
 			const runId = `watch-quit-${runtime}-${process.pid}`
-			const p = Bun.spawn([runtime, ...flagsOf(runtime), script, runId, pidFile], {
-				env: { ...process.env, PP_PORTS_REGISTRY: registry },
-				stdout: "inherit",
-				stderr: "inherit",
+			const claim = `import { claimRows } from ${JSON.stringify(join(import.meta.dir, "ports.ts"))}
+			await claimRows(${JSON.stringify(runId)}, { "watch-q": 40103 }, ${process.pid})`
+			expect(Bun.spawnSync(["bun", "-e", claim], { env: { ...process.env, PP_PORTS_REGISTRY: registry } }).exitCode).toBe(0)
+			expect(rows(registry, runId)).toEqual(["watch-q"])
+			const spec: WatchSpec = {
+				cmd: "",
+				args: [],
+				parent: 0,
+				release: [{ port: 40103, service: "watch-q", owner: runId }],
+				registry,
+				graceMs: 5_000,
+			}
+			const launcher = spawn(runtime, [...flagsOf(runtime), LAUNCHER, JSON.stringify(spec)], {
+				stdio: ["ignore", "ignore", "inherit", "pipe"],
+				detached: true,
 			})
-			parents.push(p)
-			expect(await p.exited).toBe(0)
-			const launcher = Number(readFileSync(pidFile, "utf8"))
-			groups.push(launcher)
-			process.kill(launcher, "SIGCONT")
-			expect(await groupGone(launcher, 10_000)).toBe(true)
+			groups.push(launcher.pid as number)
+			expect(await groupGone(launcher.pid as number, 10_000)).toBe(true)
 			expect(rows(registry, runId)).toEqual([])
 		}, 30_000)
 	}

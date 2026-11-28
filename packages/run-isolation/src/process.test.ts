@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, onTestFinished, test } from "bun:test"
 import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -135,9 +135,14 @@ test("killGroup calls while one is under way share it, so the leader gets one SI
 	const [ready, marks, release] = ["terms-ready", "terms", "terms-release"].map((f) => join(dir, f))
 	// The leader counts each SIGTERM and stays up until released, so the second call lands mid-teardown. It
 	// is a bare leader, not a launcher, which would forward only the first SIGTERM whatever the stop sent.
-	const script = `trap 'echo t >> "$MARKS"' TERM; echo > "$READY"; while [ ! -e "$RELEASE" ]; do sleep 0.05; done`
+	// It gives up after about 30 s, so a runner that dies first leaves nothing behind for long.
+	const script = `trap 'echo t >> "$MARKS"' TERM; echo > "$READY"; i=0
+	while [ ! -e "$RELEASE" ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done`
 	const env = { PATH: process.env.PATH ?? "", READY: ready, MARKS: marks, RELEASE: release }
 	const owned = own(spawn("sh", ["-c", script], { detached: true, stdio: "ignore", env }))
+	onTestFinished(() => {
+		if (!owned.hasExited()) signalGroup(owned.child.pid as number, "SIGKILL")
+	})
 	await until(ready)
 	const first = killGroup(owned)
 	await until(marks)
