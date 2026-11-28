@@ -61,7 +61,7 @@ test("a CleanupStack built with signals: false installs no signal handler", asyn
 })
 
 test("killGroup ends the members a group keeps after its leader has exited", async () => {
-	// An ignored signal stays ignored across exec, so only SIGKILL ends the orphaned sleep.
+	// An ignored signal stays ignored across exec, so only SIGKILL ends the orphaned sleep, at the grace.
 	const ready = join(dir, "orphan-ready")
 	const script = `(trap '' TERM; echo > "$READY"; exec sleep 30) & exit 0`
 	const owned = spawnOwned("sh", ["-c", script], join(dir, "orphan.log"), { PATH: process.env.PATH ?? "", READY: ready })
@@ -70,7 +70,7 @@ test("killGroup ends the members a group keeps after its leader has exited", asy
 	const pgid = owned.child.pid as number
 	try {
 		expect(groupAlive(pgid)).toBe(true)
-		expect(await killGroup(owned)).toBe(true)
+		expect(await killGroup(owned, 1_000)).toBe(true)
 		expect(groupAlive(pgid)).toBe(false)
 	} finally {
 		signalGroup(pgid, "SIGKILL")

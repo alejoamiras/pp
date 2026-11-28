@@ -3,16 +3,15 @@
  * the group when the process that spawned it dies by any death. That parent holds the only other end of
  * fd 3, so the kernel closes it with the parent and a read here sees end-of-file.
  *
- * Argument: the JSON `WatchSpec`. While the parent lives this process only waits: the group's signals
- * reach the command directly, and this process exits as the command did once it has.
+ * Argument: the JSON `WatchSpec`. While the parent lives this process forwards the first stop signal it
+ * gets to the command, ignores later ones, and exits as the command did once it has.
  */
 import { type ChildProcess, spawn } from "node:child_process"
 import { createReadStream, writeSync } from "node:fs"
 import { Socket } from "node:net"
 import { constants } from "node:os"
-import { setTimeout as sleep } from "node:timers/promises"
 import { type RowRef, releaseNamed } from "./ports.ts"
-import { othersRunning } from "./process-group.ts"
+import { othersRunning, type StopHead, stopGroup } from "./process-group.ts"
 
 export interface WatchSpec {
 	cmd: string
@@ -36,28 +35,41 @@ const say = (line: string) => {
 	} catch {}
 }
 
-// A group signal reaches the command too; this process stays to report how the command ended.
-const HELD = ["SIGTERM", "SIGINT", "SIGHUP"] as const
-const hold = () => {}
-for (const s of HELD) process.on(s, hold)
-
 let orphaned = false
-let child: ChildProcess
+let child: ChildProcess | undefined
+const commandRuns = () => child?.pid !== undefined && child.exitCode === null && child.signalCode === null
+
+// One graceful signal reaches the command. A second would find its `once` listener spent and could end it
+// before its teardown: a stopper's signal followed by this process's own orphan path, or a group signal.
+let forwarded = false
+const forward = (s: NodeJS.Signals) => {
+	if (forwarded || !commandRuns()) return
+	forwarded = true
+	try {
+		child?.kill(s)
+	} catch {}
+}
+const HELD = ["SIGTERM", "SIGINT", "SIGHUP"] as const
+const forwarders = new Map(HELD.map((s) => [s, () => forward(s)] as const))
+for (const [s, listener] of forwarders) process.on(s, listener)
+
+let spawned: ChildProcess
 try {
-	child = spawn(spec.cmd, spec.args, { stdio: "inherit" })
+	spawned = spawn(spec.cmd, spec.args, { stdio: "inherit" })
 } catch (err) {
 	say(`could not start ${spec.cmd}: ${(err as Error).message}`)
 	if (parentDied()) await parentGone()
 	process.exit(127)
 }
+child = spawned
 // On a command's exit or failure the parent may be dead with its end-of-file not read yet; the group
 // still needs the orphan path then.
-child.on("error", (err) => {
+spawned.on("error", (err) => {
 	say(`could not start ${spec.cmd}: ${err.message}`)
 	if (parentDied()) void parentGone()
 	else if (!orphaned) process.exit(127)
 })
-child.on("exit", (code, signal) => {
+spawned.on("exit", (code, signal) => {
 	if (parentDied()) void parentGone()
 	else if (!orphaned) mirror(code, signal)
 })
@@ -65,18 +77,13 @@ child.on("exit", (code, signal) => {
 /** Ends this process the way the command ended, so its spawner reads the command's exit. */
 function mirror(code: number | null, signal: NodeJS.Signals | null): void {
 	if (!signal) process.exit(code ?? 1)
-	if ((HELD as readonly string[]).includes(signal)) process.off(signal, hold)
+	const listener = forwarders.get(signal as (typeof HELD)[number])
+	if (listener) process.off(signal, listener)
 	process.kill(process.pid, signal)
 	// A signal whose default this runtime ignores (SIGPIPE) never ends it: fall back to the shell's convention.
 	setTimeout(() => {
 		if (!orphaned) process.exit(128 + (constants.signals[signal] ?? 0))
 	}, 100)
-}
-
-/** Waits up to the grace for every other member to stop running. */
-async function othersGone(): Promise<boolean> {
-	for (const end = Date.now() + spec.graceMs; othersRunning(process.pid, process.pid) && Date.now() < end; ) await sleep(50)
-	return !othersRunning(process.pid, process.pid)
 }
 
 /** Frees the named rows; a failure leaves them, and says which in the command's log. */
@@ -88,16 +95,36 @@ async function release(): Promise<boolean> {
 	return false
 }
 
+const commandExited = (ms: number) =>
+	new Promise<void>((resolve) => {
+		if (!commandRuns()) return resolve()
+		const timer = setTimeout(resolve, Math.max(0, ms))
+		child?.once("exit", () => {
+			clearTimeout(timer)
+			resolve()
+		})
+	})
+
+/** The command as `stopGroup` drives it, from this group's own leader: no other group can be named here. */
+const head: StopHead = {
+	running: commandRuns,
+	signal: forward,
+	exited: commandExited,
+	killCommand: () => (commandRuns() && child?.kill("SIGKILL") ? `command ${child.pid}` : undefined),
+	owns: () => true,
+}
+
 async function parentGone(): Promise<void> {
 	if (orphaned) return
 	orphaned = true
 	try {
-		process.kill(0, "SIGTERM")
+		// The dead parent's deadline died with it: the grace starts now, whether or not a stop was forwarded.
+		await stopGroup(process.pid, head, spec.graceMs, { self: process.pid })
 		// A port is free in the registry only once nothing in the group can still hold it.
-		if (await othersGone()) process.exit((await release()) ? 0 : 1)
+		if (!othersRunning(process.pid, process.pid)) process.exit((await release()) ? 0 : 1)
 	} catch {}
-	// Something outlived SIGTERM's grace (or there is no trustworthy /proc to tell): the whole group goes at
-	// once, this leader with it, and the rows stay.
+	// Something outlived the stop (or there is no trustworthy /proc to tell): the whole group goes at once,
+	// this leader with it, and the rows stay.
 	process.kill(0, "SIGKILL")
 }
 
