@@ -107,10 +107,23 @@ describe("the standalone bot", () => {
 		const parent = join(homedir(), ".cache/pp/asp-bot")
 		let dir: string
 		const saved = process.env.PP_PORTS_REGISTRY
-		beforeAll(() => {
+		const port = { first: 0, sibling: 0, shared: 0, full: 0, dead: 0 }
+		beforeAll(async () => {
 			mkdirSync(parent, { recursive: true })
 			dir = mkdtempSync(join(parent, "standalone-test-"))
 			process.env.PP_PORTS_REGISTRY = join(dir, "ports.md")
+			// Held open together, then closed: distinct, and free when the tests bind them.
+			const held = await Promise.all(
+				(Object.keys(port) as (keyof typeof port)[]).map(
+					(k) =>
+						new Promise<[keyof typeof port, ReturnType<typeof createServer>]>((ok) => {
+							const s = createServer()
+							s.listen(0, "127.0.0.1", () => ok([k, s]))
+						}),
+				),
+			)
+			for (const [k, s] of held) port[k] = (s.address() as AddressInfo).port
+			await Promise.all(held.map(([, s]) => new Promise((ok) => s.close(ok))))
 		})
 		afterAll(() => {
 			if (saved === undefined) delete process.env.PP_PORTS_REGISTRY
@@ -119,10 +132,10 @@ describe("the standalone bot", () => {
 		})
 
 		it("refuses a port another run holds, and claims nothing of its own", async () => {
-			await claimRows("first-bot", { "asp-bot": 43_211 }, process.pid)
+			await claimRows("first-bot", { "asp-bot": port.first }, process.pid)
 			const signal = new AbortController().signal
 			await expect(
-				runStandaloneBot(config({ port: 43_211, runId: "second-bot" }), { poster: Fr.random() }, { signal }),
+				runStandaloneBot(config({ port: port.first, runId: "second-bot" }), { poster: Fr.random() }, { signal }),
 			).rejects.toBeInstanceOf(PortClaimConflict)
 			expect(readFileSync(join(dir, "ports.md"), "utf8")).not.toContain("second-bot")
 		})
@@ -159,19 +172,19 @@ describe("the standalone bot", () => {
 		}
 
 		it("resolves on an abort between stages, releasing its own row and no sibling's under the same run", async () => {
-			await claimRows("shared-run", { sibling: 43_212 }, process.pid)
+			await claimRows("shared-run", { sibling: port.sibling }, process.pid)
 			const lines: { event: string; step?: unknown; at?: unknown; ms?: unknown; settled?: unknown; postInFlight?: unknown }[] = []
 			const log = (event: string, fields: Record<string, unknown>) => lines.push({ event, ...fields })
 			await expect(
 				runStandaloneBot(
-					config({ port: 43_213, runId: "shared-run" }),
+					config({ port: port.shared, runId: "shared-run" }),
 					{ poster: Fr.random() },
 					{ signal: abortAfterServe().signal, log },
 				),
 			).resolves.toBeUndefined()
 			const rows = readFileSync(join(dir, "ports.md"), "utf8")
-			expect(rows).toContain("| 43212 | sibling | shared-run |")
-			expect(rows).not.toContain("43213")
+			expect(rows).toContain(`| ${port.sibling} | sibling | shared-run |`)
+			expect(rows).not.toContain(`| ${port.shared} |`)
 			// The wallet never started, so the teardown begins at the drain, which has no step to wait for.
 			expect(lines.map((l) => l.step ?? l.event)).toEqual([
 				"teardown_signal",
@@ -191,15 +204,15 @@ describe("the standalone bot", () => {
 
 		it("takes over the row a dead bot left on a free port", async () => {
 			// Above the kernel's PID_MAX_LIMIT (2^22), so no process has it.
-			await claimRows("dead-bot", { "asp-bot": 43_215 }, 2 ** 22 + 1)
+			await claimRows("dead-bot", { "asp-bot": port.dead }, 2 ** 22 + 1)
 			await expect(
 				runStandaloneBot(
-					config({ port: 43_215, runId: "next-bot" }),
+					config({ port: port.dead, runId: "next-bot" }),
 					{ poster: Fr.random() },
 					{ signal: abortAfterServe().signal },
 				),
 			).resolves.toBeUndefined()
-			expect(readFileSync(join(dir, "ports.md"), "utf8")).not.toContain("43215")
+			expect(readFileSync(join(dir, "ports.md"), "utf8")).not.toContain(`| ${port.dead} |`)
 		})
 
 		it("tears down the same under a logger that throws on every line", async () => {
@@ -208,10 +221,10 @@ describe("the standalone bot", () => {
 			}
 			const { signal, thrown } = abortAfterServe()
 			await expect(
-				runStandaloneBot(config({ port: 43_214, runId: "full-disk" }), { poster: Fr.random() }, { signal, log }),
+				runStandaloneBot(config({ port: port.full, runId: "full-disk" }), { poster: Fr.random() }, { signal, log }),
 			).resolves.toBeUndefined()
 			expect(thrown).toEqual([])
-			expect(readFileSync(join(dir, "ports.md"), "utf8")).not.toContain("43214")
+			expect(readFileSync(join(dir, "ports.md"), "utf8")).not.toContain(`| ${port.full} |`)
 		})
 
 		it.each([
