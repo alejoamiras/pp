@@ -189,6 +189,19 @@ describe("the standalone bot", () => {
 			}
 		})
 
+		it("takes over the row a dead bot left on a free port", async () => {
+			// Above the kernel's PID_MAX_LIMIT (2^22), so no process has it.
+			await claimRows("dead-bot", { "asp-bot": 43_215 }, 2 ** 22 + 1)
+			await expect(
+				runStandaloneBot(
+					config({ port: 43_215, runId: "next-bot" }),
+					{ poster: Fr.random() },
+					{ signal: abortAfterServe().signal },
+				),
+			).resolves.toBeUndefined()
+			expect(readFileSync(join(dir, "ports.md"), "utf8")).not.toContain("43215")
+		})
+
 		it("tears down the same under a logger that throws on every line", async () => {
 			const log = () => {
 				throw new Error("no space left on device")

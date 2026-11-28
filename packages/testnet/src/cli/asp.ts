@@ -41,7 +41,8 @@ await main(async () => {
 	const { startMockAsp } = await import("@pp/pp-env/sepolia")
 	const port = d.network.aspPort as number
 	const runId = `pp-testnet-asp-${d.target}-${process.pid}`
-	await claimRows(runId, { [SERVICE]: port }, process.pid)
+	// This process is the port's listener, so a dead ASP's row on a free port blocks nothing but this restart.
+	await claimRows(runId, { [SERVICE]: port }, process.pid, { reapDeadHolder: true })
 	const stop = new AbortController()
 	for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort())
 	try {
