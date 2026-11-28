@@ -126,7 +126,9 @@ and logs as an artifact for three days. The L1 fuzz and invariant suites are
 against the keyless public endpoint committed in that file; testnet's fork, send-faults and pool1
 rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, and its stack
 rehearsal is `rehearse stack canary-failures` on one stack, whose steps `src/rehearse/steps.ts` and
-`src/rehearse/operator-steps.ts` list; the real-wallet tier is e2e-kit's `test:real-wallet`.
+`src/rehearse/operator-steps.ts` list; the real-wallet tier is e2e-kit's `test:real-wallet`. Every
+`*.property.test.ts` file runs there at ten times its pull-request runs, under a drawn `FC_SEED` that
+its suite prints before it starts and again when it fails.
 
 ## Working in this repo
 
