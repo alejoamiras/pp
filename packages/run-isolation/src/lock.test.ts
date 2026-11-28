@@ -150,7 +150,7 @@ test("a lock older than staleMs is reclaimed", async () => {
 	expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 1_000 }, () => 7)).toEqual({ value: 7 })
 })
 
-// No reclaim built from file calls alone closes this; a rework of the lock should make the body pass.
+// Closing this needs another reclaim protocol; a rework of the lock should make the body pass.
 test.failing("known limit: two callers hold the lock when one takes the name while a reclaimer has the other's lock aside", async () => {
 	const lock = join(dir, "g.lock")
 	writeFileSync(lock, "a dead holder")
