@@ -83,8 +83,10 @@ is about 13 bodies.
 ## Running it
 
 `startBot(config)` starts the bot in its own process group and resolves once `/latest` serves. The
-handle's `postNow()` asks for a post at once, and `stop()` stops the group, releases the bot's port
-row and, with `removeDataOnStop`, deletes its wallet store. On the local network, the poster and
+handle's `postNow()` asks for a post at once, and `stop()` closes the bot's stdin and sends SIGTERM to
+the bot alone, then to the rest of its group (the PXE's bb helpers) once it has gone, SIGKILL past
+`killAfterMs`. It then releases the bot's port row and, with `removeDataOnStop`, deletes its wallet
+store. On the local network, the poster and
 intake accounts derive from the stack's run id (`localBotAccounts`), so no key is configured.
 
 ## The ASP API

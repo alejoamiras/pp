@@ -40,8 +40,9 @@ printed, the anvil indices of the stack's seeded pool user and bridge sender; ne
 `<state>/wallet/handle.json`, the node, chain and rollup version the test wallet builds from. The
 app's own server gets that circuits directory as `PP_CIRCUITS_DIR`, and `up` fails at a ready line
 the circuits line did not precede. From the spawn on, `<state>/stack.pid` records the
-group and its leader's start time. `stack.ts down` sends SIGTERM to that group only while its
-leader still has that start time and runs the CLI, and waits up to three minutes: the CLI tears
+group and its leader's start time. `stack.ts down` stops that group (SIGTERM to the CLI that leads
+it, the rest once it has gone) only while its leader still has that start time and runs the CLI,
+and waits up to three minutes: the CLI tears
 down every group it started itself, which SIGKILL would orphan. A live group led by anything else
 is left alone, and so is its record. Once the stack is ready, `up` writes `<state>/stack-owned.json`:
 every port claimed by a registry owner on one of the ports the handle and manifest name, with its

@@ -43,7 +43,7 @@ release_ports() {
 }
 
 # run-isolation's stop: SIGTERM to the leader alone, the rest of the group once it has gone, SIGKILL
-# past the grace. A group SIGTERM would reach the node's bb.js sync server while the node still calls it.
+# past the grace. A group SIGTERM would reach the CLI's bb.js sync server while the CLI still calls it.
 end_group() {
   bun -e 'import { endGroup } from "@pp/run-isolation/process-group"; process.exit((await endGroup(Number(process.argv[1]), Number(process.argv[2]))) ? 0 : 1)' "$1" "$2"
 }

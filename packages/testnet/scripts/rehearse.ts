@@ -59,7 +59,7 @@ if (process.env.SEED !== undefined) {
 }
 if (ON_STACK.has(part) && !manifest) {
 	const withStack = join(dirname(fileURLToPath(import.meta.resolve("@pp/bridge-core"))), "..", "scripts", "with-stack.ts")
-	// with-stack runs each argument as one `sh -c` command.
+	// with-stack runs each argument as one `bash -c` command, which execs a simple one like this.
 	const command = `'${process.execPath}' '${fileURLToPath(import.meta.url)}' ${part}`
 	const run = spawnSync(process.execPath, [withStack, command], { stdio: "inherit" })
 	process.exit(run.status ?? 1)

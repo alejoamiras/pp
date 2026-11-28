@@ -159,7 +159,11 @@ against the keyless public endpoint committed in that file; testnet's pool1 rehe
 - **Local services are parallel-safe.** The sandbox claims its ports from the host registry
   `~/.agents/ports.md`, runs each child in its own process group, keeps data under `~/.cache/pp/`
   and tears down only what it started. Never stop a service by name. Process-group liveness and
-  teardown come from `@pp/run-isolation`, not a new `process.kill` on a negative pid. Teardown is
+  teardown come from `@pp/run-isolation`, not a new `process.kill` on a negative pid. A command
+  stops through `killGroup` or `endGroup`, which signal its group only once it has gone: a graceful
+  signal to the whole group reaches helpers it still calls, and bb.js's sync server, which Aztec
+  starts in the caller's group, leaves the caller blocked for good. Elsewhere a group gets only
+  SIGKILL or the probe 0; `scripts/ci-cd/group-signals.test.ts` holds this. Teardown is
   registered in hooks (`afterAll`, `onTestFinished`) or global setup, never only in a test body's
   `finally`, which vitest skips when it kills a timed-out worker.
 
