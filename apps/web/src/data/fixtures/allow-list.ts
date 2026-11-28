@@ -3,16 +3,13 @@
  * (the real tree hashes each), and its roots are stand-ins that are 0 for an empty list, as real ones.
  * A check answers at once and builds no tree, so its path is a placeholder.
  */
+import { MAX_ROOT_AGE, SPEND_WINDOW } from "@pp/label-paths"
 import type { AspSnapshot, LabelCheck, LabelState, Origin, RootRecord } from "../stack-types"
 import { AllowListError } from "../errors"
 import { noListCode } from "../list-post"
 import { BN254_P } from "../parse"
 import type { AllowListPort } from "../ports"
 import type { World } from "./world"
-
-/** `@pp/label-paths`' limits: a proof anchored now must still find the record younger than its maximum age a spend window later. */
-const MAX_ROOT_AGE = 3600n
-const SPEND_WINDOW = 1800n
 
 const rootOf = (leaves: readonly bigint[]) => (leaves.length === 0 ? 0n : (leaves.reduce((a, b) => a * 31n + b, 7n) % (BN254_P - 1n)) + 1n)
 
