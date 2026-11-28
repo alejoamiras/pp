@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { REAL_WALLET_TESTS } from "../../packages/e2e-kit/real-wallet/count-reporter"
 import { FORK_CASES } from "../../packages/sepolia-fork/src/forge"
+import { FORK_STEPS, SEND_FAULTS_STEPS } from "../../packages/testnet/src/rehearse/fork-steps"
 import { OPERATOR_FORK_STEPS } from "../../packages/testnet/src/rehearse/operator-steps"
 import {
 	boundedSuite,
@@ -129,6 +130,8 @@ test("every bounded suite has a pull-request listing, and one the check cannot d
 		"bridge-spec-properties",
 		"bridge-spec-fresh-vectors",
 		"bridge-client-model",
+		"testnet-fork-rehearsal",
+		"testnet-send-faults-rehearsal",
 		"testnet-pool1-rehearsal",
 	])
 	for (const s of bounded) expect(s.list, s.name).toBeDefined()
@@ -189,7 +192,7 @@ test("the sepolia-fork suite expects exactly its runner's named cases", () => {
 
 test("the pool1 rehearsal counts the steps of its one `rehearsed` line, at the steps the rehearsal lists", () => {
 	expect(SUITES.find((s) => s.name === "testnet-pool1-rehearsal")?.expected).toBe(OPERATOR_FORK_STEPS.length)
-	const count = rehearsedSteps("pool1")
+	const count = rehearsedSteps("pool1", "asp")
 	const line = (part: string, steps: number) =>
 		`${JSON.stringify({ event: "rehearsed", part, block: "1", asp: Array.from({ length: steps }, (_, i) => ({ step: `s${i}`, requests: [] })) })}\n`
 	expect(count(`testnet-pool1-rehearsal: FC_SEED=1, bound 300s\n[pool1] seed exited 2\n${line("pool1", 8)}`)).toBe(8)
@@ -203,4 +206,24 @@ test("the pool1 rehearsal counts the steps of its one `rehearsed` line, at the s
 	expect(listed("rehearse pool1: 8 steps listed\n")).toBe(8)
 	expect(listed("rehearse fork: 8 steps listed\n")).toBe(0)
 	expect(listed("rehearse pool1: 8 steps listed, and more\n")).toBe(0)
+})
+
+test("the fork and send-faults rehearsals count the steps of their one `rehearsed` line, at the steps each lists", () => {
+	const line = (part: string, n: number, field = "steps") =>
+		`${JSON.stringify({ event: "rehearsed", part, block: "1", [field]: Array.from({ length: n }, (_, i) => `s${i}`) })}\n`
+	for (const [part, steps] of [
+		["fork", FORK_STEPS],
+		["send-faults", SEND_FAULTS_STEPS],
+	] as const) {
+		expect(SUITES.find((s) => s.name === `testnet-${part}-rehearsal`)?.expected, part).toBe(steps.length)
+		const count = rehearsedSteps(part, "steps")
+		expect(count(`testnet-${part}-rehearsal: FC_SEED=1, bound 300s\n[${part}] fund 6055 ms\n${line(part, 7)}`)).toBe(7)
+		expect(count(line(part, 7) + line(part, 7))).toBe(0)
+		expect(count(line("pool1", 7))).toBe(0)
+		expect(count(line(part, 7, "asp")), "pool1's field is not theirs").toBe(0)
+		expect(count(`[rehearse] ${part} failed: deploy-pool exited 1\n`)).toBe(0)
+		const listed = rehearseListed(part)
+		expect(listed(`rehearse ${part}: ${steps.length} steps listed\n`)).toBe(steps.length)
+		expect(listed(`rehearse pool1: ${steps.length} steps listed\n`)).toBe(0)
+	}
 })

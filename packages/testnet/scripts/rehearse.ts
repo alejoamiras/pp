@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // bun run --cwd packages/testnet rehearse [fork | send-faults | pool1 | stack | canary-failures | pause]
-// bun run --cwd packages/testnet rehearse pool1 --list   (its step count; loads no part)
+// bun run --cwd packages/testnet rehearse [fork | send-faults | pool1] --list   (its step count; loads no part)
 // Rehearses the testnet commands, never against a live network and never with the key file. Part `fork`
 // runs on an anvil fork of Sepolia this run owns, with keys generated into a scratch home; part
 // `send-faults` runs `fund` and `deploy-pool` on such a fork through fronts that inject send faults; part
@@ -12,12 +12,15 @@
 import { spawnSync } from "node:child_process"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { FORK_STEPS, SEND_FAULTS_STEPS } from "../src/rehearse/fork-steps"
 import { OPERATOR_FORK_STEPS } from "../src/rehearse/operator-steps"
 
 type Part = (log: (line: string) => void) => Promise<object>
 
 const manifest = process.env.PP_STACK_MANIFEST
 const ON_STACK = new Set(["stack", "canary-failures"])
+// The step lists the nightly's pull-request count check reads, without the pool checkout.
+const LISTED: Record<string, readonly string[]> = { fork: FORK_STEPS, "send-faults": SEND_FAULTS_STEPS, pool1: OPERATOR_FORK_STEPS }
 // Loaded on demand: every part but `pause` imports pp-env's entries, which need the pool checkout.
 const PARTS: Record<string, () => Promise<Part>> = {
 	fork: async () => (await import("../src/rehearse/fork")).forkRehearsal,
@@ -44,13 +47,13 @@ if (!load) {
 	console.error(`unknown part ${part}; parts: ${Object.keys(PARTS).join(", ")}`)
 	process.exit(2)
 }
-// The nightly's pull-request count check reads this without the pool checkout.
 if (process.argv[3] === "--list") {
-	if (part !== "pool1" || process.argv.length > 4) {
-		console.error("usage: rehearse pool1 --list")
+	const steps = LISTED[part]
+	if (!steps || process.argv.length > 4) {
+		console.error(`usage: rehearse <${Object.keys(LISTED).join(" | ")}> --list`)
 		process.exit(2)
 	}
-	console.log(`rehearse ${part}: ${OPERATOR_FORK_STEPS.length} steps listed`)
+	console.log(`rehearse ${part}: ${steps.length} steps listed`)
 	process.exit(0)
 }
 if (process.env.SEED !== undefined) {
