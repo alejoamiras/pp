@@ -15,7 +15,7 @@ function harness(latest: bigint) {
 }
 
 describe("approval finality in the bot's log", () => {
-	it("reports leaves the registry holds at latest once as a wait, and the post that carries them with the wait's length", async () => {
+	it("reports leaves the registry holds at latest once as ahead of finalized, and the post that carries them with how long", async () => {
 		const h = harness(7n)
 		h.log("asp_root_mismatch", { chainRoot: 5n, aspRoot: 7n })
 		await settle()
@@ -25,7 +25,10 @@ describe("approval finality in the bot's log", () => {
 		h.tick(9_000)
 		h.log("posted", { sequence: 3n, poolRoot: 7n })
 		expect(h.reports).toEqual([
-			["approval-finality-wait", { chainRoot: "5", aspRoot: 7n }],
+			[
+				"asp-ahead-of-finalized",
+				{ chainRoot: "5", aspRoot: 7n, why: expect.stringContaining("latest"), next: expect.stringContaining("only if") },
+			],
 			["approval-finality-reached", { poolRoot: 7n, sequence: "3", waitedMs: 4_000 }],
 		])
 		expect(h.inner).toEqual(["asp_root_mismatch", "asp_root_mismatch", "posted"])

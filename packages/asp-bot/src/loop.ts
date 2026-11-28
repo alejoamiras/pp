@@ -15,6 +15,9 @@ export interface Ports {
 	selectL1(aztecTime: bigint): Promise<L1Block | null>
 	/** `latestASPRoot()` at `e`; `null` while the association set is empty. */
 	aspRootAt(e: L1Block): Promise<bigint | null>
+	/** The root the ASP API claims for the set it serves now. */
+	aspRoot(): Promise<bigint>
+	/** The ASP API's current leaves, in its order. */
 	aspLeaves(): Promise<bigint[]>
 	/** Approved birth leaves as of `tip`; empty until births are wired. */
 	birthLeaves(tip: AztecTip): Promise<bigint[]>
@@ -24,7 +27,7 @@ export interface Ports {
 }
 
 type Halt = "not_poster" | "no_l1_block" | "empty_set" | "asp_root_mismatch" | "size_mismatch"
-/** `asp_deferred`: the leaves are needed but the request floor has not passed; not logged, since it repeats every tick. */
+/** `asp_deferred`: the ASP API is needed but its request floor has not passed; not logged, since it repeats every tick. */
 export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred" | "error" }
 
 type Pool = { root: bigint; leaves: bigint[] }
@@ -33,12 +36,12 @@ const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
 
 const ROOT_MISMATCH = {
 	why: "the ASP's leaves do not hash to the selected Ethereum block's root; around an update either side can lead",
-	next: "nothing is posted and /latest keeps a snapshot this process holds; the bot asks the feed again on a later tick, no sooner than its request floor; if this persists, compare the API's leaves with the registry's root",
+	next: "nothing is posted and /latest keeps a snapshot this process holds; the bot asks the API's root again on a later tick, no sooner than its request floor, and downloads the leaves only when that root is not the one of the set it holds; if this persists, compare the API's leaves with the registry's root",
 }
 
 const SIZE_MISMATCH = {
 	why: "a posted root now comes with a list of another length; one root has one honest list, so one of the two is collapsed",
-	next: "the bot asks the feed again on a later tick, no sooner than its request floor, and the halt clears once the lengths agree; otherwise compare both lists with the ASP's published list: if the feed is wrong, fix it; if the posted length is wrong, fix the feed first, then the admin calls set_poster, which clears the record, and the bot posts again",
+	next: "the bot downloads the feed again on a later tick, no sooner than its request floor, and the halt clears once the lengths agree; otherwise compare both lists with the ASP's published list: if the feed is wrong, fix it; if the posted length is wrong, fix the feed first, then the admin calls set_poster, which clears the record, and the bot posts again",
 }
 
 function sizeMismatch(record: RootRecord, pool: Pool, birthLeaves: bigint[], birthRoot: bigint): Record<string, unknown> | null {
@@ -54,20 +57,24 @@ function sizeMismatch(record: RootRecord, pool: Pool, birthLeaves: bigint[], bir
 
 /** The poster's state lives in memory only: a restart rebuilds it from the chain and the ASP. */
 export class Poster {
+	/** The set last found to be the API's current one while it built the selected block's root. */
 	private pool: Pool | null = null
+	/** The set the API served at the last download, matched or not; kept while the API's root stays its root. */
+	private held: Pool | null = null
 	private lastReadTime: bigint | null = null
-	private lastFetch = Number.NEGATIVE_INFINITY
+	private lastAsk = Number.NEGATIVE_INFINITY
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
 	private resetAt: bigint | null = null
 
 	/**
-	 * `leavesFloorMs` (default 0) is the least time between two leaves requests, counted from the start of
-	 * each; `now` (default `performance.now()`) must be monotonic.
+	 * `aspFloorMs` (default 0) is the least time between two attempts at the ASP API, counted from the start
+	 * of each. An attempt asks the API's root, and downloads the leaves in the same attempt only when that
+	 * root is not the held set's. `now` (default `performance.now()`) must be monotonic.
 	 */
 	constructor(
 		private readonly ports: Ports,
 		private readonly book: SnapshotBook,
-		private readonly opts: { self: bigint; inclusionMarginSec: bigint; leavesFloorMs?: number; now?: () => number },
+		private readonly opts: { self: bigint; inclusionMarginSec: bigint; aspFloorMs?: number; now?: () => number },
 	) {}
 
 	/** One tick; the caller never runs two at once. A failed read or send is one log line and a skipped tick. */
@@ -88,7 +95,7 @@ export class Poster {
 		// before it is dropped once, and one fetched since is reused while the chain's root stays the same.
 		// A second reset drops that list too.
 		const resetAt = record.poolRoot === 0n ? record.sequence : null
-		if (resetAt !== null && resetAt !== this.resetAt) this.pool = null
+		if (resetAt !== null && resetAt !== this.resetAt) this.drop()
 		this.resetAt = resetAt
 		// Before any other read can fail: after `set_poster` clears the roots, `/latest` must stop serving.
 		this.book.setCurrent(record)
@@ -106,8 +113,9 @@ export class Poster {
 		// The feed must not replace a length the record already holds for its root.
 		const mismatch = sizeMismatch(record, pool, birthLeaves, birthRoot)
 		if (mismatch) {
-			// The cached list builds to the root, so only a fresh fetch can bring back the honest one.
-			this.pool = null
+			// The cached list builds to the root, which the API still claims, so only a forced download can
+			// bring back the honest one.
+			this.drop()
 			return this.halt("size_mismatch", mismatch)
 		}
 		this.holdCurrent(record, pool, birthLeaves, birthRoot)
@@ -137,21 +145,35 @@ export class Poster {
 		return d
 	}
 
-	/** A root already held reuses its leaves without asking the feed. */
+	/**
+	 * A matched root reuses its leaves without asking the API. Any other root takes one attempt: the API's
+	 * root, then the leaves only when that root is not the held set's. A set is used only when it is the
+	 * API's current one in this attempt: just downloaded, or still what the API's root names.
+	 */
 	private async poolFor(root: bigint): Promise<Pool | "deferred" | null> {
 		if (this.pool?.root === root) return this.pool
 		const now = this.opts.now ? this.opts.now() : performance.now()
-		if (now - this.lastFetch < (this.opts.leavesFloorMs ?? 0)) return "deferred"
+		if (now - this.lastAsk < (this.opts.aspFloorMs ?? 0)) return "deferred"
 		// Before the request: an attempt that fails or times out uses the allowance too.
-		this.lastFetch = now
-		const leaves = await this.ports.aspLeaves()
-		const aspRoot = buildLeanImt(leaves).root
-		if (aspRoot !== root) {
-			this.halt("asp_root_mismatch", { chainRoot: root, aspRoot, ...ROOT_MISMATCH })
+		this.lastAsk = now
+		const apiRoot = await this.ports.aspRoot()
+		const fetched = this.held?.root !== apiRoot
+		if (fetched) {
+			const leaves = await this.ports.aspLeaves()
+			this.held = { root: buildLeanImt(leaves).root, leaves }
+		}
+		const held = this.held as Pool
+		if (held.root !== root) {
+			this.halt("asp_root_mismatch", { chainRoot: root, aspRoot: held.root, apiRoot, fetched, ...ROOT_MISMATCH })
 			return null
 		}
-		this.pool = { root, leaves }
-		return this.pool
+		this.pool = held
+		return held
+	}
+
+	private drop(): void {
+		this.pool = null
+		this.held = null
 	}
 
 	/** Serves the current record when its roots and lengths are the lists this process holds, as after a restart. */

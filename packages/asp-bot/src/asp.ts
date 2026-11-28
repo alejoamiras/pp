@@ -181,9 +181,18 @@ export async function fetchScopedLeaves(aspApiUrl: string, scope: AspScope, o: A
 	return leavesAt(aspApiUrl, scope, o)
 }
 
-/** The root the ASP API claims for one pool (`GET /association-set/root`): a decimal of at most 78 digits or `0x` with at most 64. */
-export async function fetchScopedRoot(aspApiUrl: string, scope: AspScope, o: AspRequest = {}): Promise<bigint> {
+async function rootAt(aspApiUrl: string, scope: AspScope | undefined, o: AspRequest): Promise<bigint> {
 	const root = (parse(await getText(aspApiUrl, ROOT, scope, o), ROOT) as { root?: unknown } | null)?.root
 	if (typeof root !== "string" || !(DECIMAL.test(root) || HEX_WORD.test(root))) throw new AspError(`${ROOT}: not a decimal or 0x root`)
 	return BigInt(root)
+}
+
+/** The root the ASP API claims (`GET /association-set/root`): a decimal of at most 78 digits or `0x` with at most 64. */
+export async function fetchRoot(aspApiUrl: string, o: AspRequest = {}): Promise<bigint> {
+	return rootAt(aspApiUrl, undefined, o)
+}
+
+/** {@link fetchRoot} for one pool, named by `?chainId=&entrypoint=`. */
+export async function fetchScopedRoot(aspApiUrl: string, scope: AspScope, o: AspRequest = {}): Promise<bigint> {
+	return rootAt(aspApiUrl, scope, o)
 }

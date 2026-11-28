@@ -11,7 +11,15 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DEFAULT_USER_AGENT, fetchLeaves } from "./asp"
 import { type Ports, Poster } from "./loop"
 import { SnapshotBook } from "./server"
-import { checkStandaloneConfig, loggedStep, runStandaloneBot, type StandaloneBotConfig, scopedLeaves, trackPosts } from "./standalone"
+import {
+	checkStandaloneConfig,
+	loggedStep,
+	runStandaloneBot,
+	type StandaloneBotConfig,
+	scopedLeaves,
+	scopedRoot,
+	trackPosts,
+} from "./standalone"
 
 const ENTRYPOINT = "0xeb3e3961008952348445513e418ad6f43c23ca9a"
 const LEAVES = [aspLeaf(11n), aspLeaf(22n), aspLeaf(33n)]
@@ -20,18 +28,26 @@ const LEAVES = [aspLeaf(11n), aspLeaf(22n), aspLeaf(33n)]
 async function stubAsp() {
 	const queries: Record<string, string>[] = []
 	const agents: (string | undefined)[] = []
+	const paths: string[] = []
 	const server = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://stub")
 		const q = Object.fromEntries(url.searchParams)
 		queries.push(q)
 		agents.push(req.headers["user-agent"])
-		if (url.pathname !== "/association-set/leaves" || q.chainId !== "11155111" || q.entrypoint !== ENTRYPOINT)
+		paths.push(url.pathname)
+		const body =
+			url.pathname === "/association-set/leaves"
+				? { leaves: LEAVES.map(String) }
+				: url.pathname === "/association-set/root"
+					? { root: String(buildLeanImt(LEAVES).root) }
+					: null
+		if (!body || q.chainId !== "11155111" || q.entrypoint !== ENTRYPOINT)
 			return res.writeHead(404).end(`No enabled pool found for chainId ${q.chainId}`)
-		res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ leaves: LEAVES.map(String) }))
+		res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body))
 	})
 	await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok))
 	const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-	return { url, queries, agents, close: () => new Promise<void>((ok) => server.close(() => ok())) }
+	return { url, queries, agents, paths, close: () => new Promise<void>((ok) => server.close(() => ok())) }
 }
 
 const config = (o: Partial<StandaloneBotConfig["deployment"]> & { port?: number; runId?: string } = {}): StandaloneBotConfig => ({
@@ -64,6 +80,7 @@ describe("the standalone bot", () => {
 				poster: async () => 0xb07n,
 				selectL1: async () => ({ number: 10n, hash: "0x0a", timestamp: 900n }),
 				aspRootAt: async () => buildLeanImt(LEAVES).root,
+				aspRoot: scopedRoot(config({ aspApiUrl: asp.url }).deployment),
 				aspLeaves: scopedLeaves(config({ aspApiUrl: asp.url }).deployment),
 				birthLeaves: async () => [],
 				post: async (a) => {
@@ -75,7 +92,10 @@ describe("the standalone bot", () => {
 			const tick = await new Poster(ports, new SnapshotBook(), { self: 0xb07n, inclusionMarginSec: 300n }).tick()
 			expect(tick.post).toBe(true)
 			expect(record.poolRoot).toBe(buildLeanImt(LEAVES).root)
-			expect(asp.queries.at(-1)).toEqual({ chainId: "11155111", entrypoint: ENTRYPOINT })
+			// The root first, then the leaves its root is not the held set's; both scoped, both the bot's.
+			expect(asp.paths.slice(-2)).toEqual(["/association-set/root", "/association-set/leaves"])
+			expect(asp.queries.slice(-2)).toEqual(Array(2).fill({ chainId: "11155111", entrypoint: ENTRYPOINT }))
+			expect(asp.agents.slice(-2)).toEqual([DEFAULT_USER_AGENT, DEFAULT_USER_AGENT])
 			await scopedLeaves(config({ aspApiUrl: asp.url }).deployment, "pp-aztec-bridge-bot/9 (b)")()
 			expect(asp.agents.slice(-2)).toEqual([DEFAULT_USER_AGENT, "pp-aztec-bridge-bot/9 (b)"])
 		} finally {
