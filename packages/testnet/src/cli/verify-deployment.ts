@@ -12,7 +12,17 @@ import { GuardError } from "../guards"
 import { loopback, SEPOLIA } from "../network"
 import { checkOperator } from "../operator"
 import type { TestnetDeployment } from "../schema"
-import { checkDeployBlock, checkEntries, checkFactoryCreation, checkPoolBindings, checkRecordRoot, OWN_ASSET, VerifyError } from "../verify"
+import {
+	checkDeployBlock,
+	checkEntries,
+	checkFactoryCreation,
+	checkHeadKept,
+	checkPoolBindings,
+	checkRecordRoot,
+	latestHead,
+	OWN_ASSET,
+	VerifyError,
+} from "../verify"
 import { openContextOf } from "./context"
 import { cliArgs, guarded, main, report } from "./common"
 
@@ -53,8 +63,10 @@ async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0],
 	const token = await n.getContract(AztecAddress.fromStringUnsafe(b.token))
 	if (BigInt(token?.currentContractClassId.toString() ?? 0) !== BigInt(d.expected.tokenClassId))
 		throw new VerifyError("token class", `${token?.currentContractClassId ?? "no contract"}, the file names ${d.expected.tokenClassId}`)
-	await checkEntries(l1, b.factory, entries)
+	const head = await latestHead(l1)
+	await checkEntries(l1, b.factory, entries, head)
 	await checkBeforeOpen(openContextOf(d, l1, node))
+	await checkHeadKept(l1, head)
 	report("bridge", { factory: b.factory, token: b.token, paused: entries === "paused" })
 }
 
@@ -80,18 +92,21 @@ const decimalArg = (name: string, v: unknown): bigint | undefined => {
 }
 
 await main(async () => {
-	const { file, mode, values } = cliArgs(process.argv.slice(2), {
+	const { file, mode, values, rest } = cliArgs(process.argv.slice(2), {
 		"pool-only": { type: "boolean" },
 		opened: { type: "boolean" },
 		bot: { type: "boolean" },
 		label: { type: "string" },
 		"min-sequence": { type: "string" },
 	})
+	if (rest.length > 0) throw new GuardError("argv", "verify-deployment takes the deployment file alone, then its flags")
 	const label = decimalArg("label", values.label)
 	const minSequence = decimalArg("min-sequence", values["min-sequence"])
 	if (label !== undefined && !values.bot) throw new GuardError("argv", "--label reads the bot's snapshot: pass --bot too")
-	if (values.opened && values["pool-only"])
-		throw new GuardError("argv", "--opened checks the bridge's entries; --pool-only reads no bridge")
+	if (minSequence !== undefined && label === undefined)
+		throw new GuardError("argv", "--min-sequence bounds the --label check: pass --label too")
+	if (values["pool-only"] && (values.opened || values.bot))
+		throw new GuardError("argv", "--pool-only checks the pool alone: drop --opened, --bot and --label")
 	if (values["pool-only"]) {
 		const { d, l1 } = await guarded(file, mode, ["expected", "pool"], false)
 		await checkPool(d, l1)

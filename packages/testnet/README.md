@@ -133,9 +133,13 @@ Without `--opened`, an opened deployment fails at `entries`, so no mode accepts 
 condition of the checks before opening still applies once entries are open, since none reads the pause:
 both chain ids, the L1 registry's canonical rollup and its Inbox, Outbox and version against the node's,
 every factory, implementation and portal binding, the hub and its v1 class, the L2 token's binding and
-class, the registry's class and roles, and no pending owner. None stops applying. Two of them can change
-without a deploy: the canonical rollup moves when Aztec upgrades, and the guardian can start an
-ownership transfer. On an opened deployment a failure there means the chain moved under open entries.
+class, the registry's class and roles, and no pending owner. None stops applying. Three of them can
+change without a deploy: the canonical rollup moves when Aztec upgrades, the guardian can start an
+ownership transfer, and the registry's admin can rotate its poster or birth intake. On an opened
+deployment a failure there means the chain moved under open entries. Every entries read is at one L1
+head, which must still be canonical once the checks before opening are done. `--pool-only` checks the
+pool alone, and is refused with `--opened`, `--bot` or `--label`; so is `--min-sequence` without
+`--label`, and any argument after the file.
 
 `reports/` keeps each live canary's `report.json` as it wrote it, as `testnet-<target>-canary-<date>.json`.
 
