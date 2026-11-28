@@ -12,7 +12,14 @@ const snapshot = (sequence: bigint) => ({
 	poolLeaves: leaves,
 	birthLeaves: [],
 })
-const record = (sequence: bigint) => ({ sequence, poolRoot: buildLeanImt(leaves).root, birthRoot: 0n, poolSize: 3n, birthSize: 0n })
+const record = (sequence: bigint) => ({
+	sequence,
+	poolRoot: buildLeanImt(leaves).root,
+	birthRoot: 0n,
+	poolSize: 3n,
+	birthSize: 0n,
+	rootTime: 0n,
+})
 
 describe("snapshot routes", () => {
 	it("serve only what this process holds, uncached, and nothing but GET", async () => {
@@ -39,7 +46,7 @@ describe("snapshot routes", () => {
 		// `set_poster` clears the record at the next sequence: a body held there is a post that lost to the
 		// reset, and the last post's body keeps serving older anchors.
 		book.hold(snapshot(5n), 0n)
-		book.setCurrent({ sequence: 5n, poolRoot: 0n, birthRoot: 0n, poolSize: 0n, birthSize: 0n })
+		book.setCurrent({ sequence: 5n, poolRoot: 0n, birthRoot: 0n, poolSize: 0n, birthSize: 0n, rootTime: 0n })
 		expect(["latest", "5", "4"].map((n) => respond("GET", `/v1/snapshots/${n}`, book).status)).toEqual([404, 404, 200])
 
 		const live = await serve(book)
@@ -76,20 +83,30 @@ describe("snapshot routes", () => {
 		expect(book.body(6n)).toBeUndefined()
 	})
 
-	it("keeps a body while a spend can still land on its record, and the record's, /latest's and a pending send's at any age", () => {
+	it("keeps a body while a spend can still land on its record, and the record's and a pending send's at any age", () => {
 		const now = 10_000n
 		const book = new SnapshotBook()
-		// The last second a spend anchored on 2 can land is its root time plus MAX_ROOT_AGE; 1 is one second past it.
 		const rootTimes = [now - MAX_ROOT_AGE - 1n, now - MAX_ROOT_AGE, now - 1n, 0n, 0n]
 		for (const [i, t] of rootTimes.entries()) book.hold(snapshot(BigInt(i + 1)), t)
-		// 4 is the record and /latest; 5 was held for a send that has not reached its checkpoint.
+		// 4 is the record; 5 was held for a send that has not reached its checkpoint.
 		book.setCurrent(record(4n))
 		book.prune(now, 4n)
 		const status = (n: string) => respond("GET", `/v1/snapshots/${n}`, book).status
 		expect(["1", "2", "3", "4", "5", "latest"].map(status)).toEqual([404, 200, 200, 200, 200, 200])
-		// Past a newer record, 5 ages out like any other while /latest keeps its body.
-		book.prune(now + MAX_ROOT_AGE, 6n)
-		expect(["2", "3", "4", "5", "latest"].map(status)).toEqual([404, 404, 200, 404, 200])
+		book.prune(now + MAX_ROOT_AGE, 4n)
+		expect(["2", "3", "4", "5"].map(status)).toEqual([404, 404, 200, 200])
+		expect(parseAspSnapshot(JSON.parse(book.body("latest")!)).sequence).toBe(4n)
+	})
+
+	it("takes a body's root time from the record that matches it", () => {
+		const book = new SnapshotBook()
+		book.hold(snapshot(2n), 1_150n)
+		book.setCurrent({ ...record(2n), rootTime: 1_270n })
+		book.setCurrent({ ...record(3n), poolRoot: 7n })
+		book.prune(1_270n + MAX_ROOT_AGE, 3n)
+		expect(book.body(2n)).toBeDefined()
+		book.prune(1_271n + MAX_ROOT_AGE, 3n)
+		expect(book.body(2n)).toBeUndefined()
 	})
 })
 

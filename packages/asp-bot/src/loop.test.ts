@@ -114,12 +114,15 @@ describe("a tick", () => {
 		s.aztecTime += 300n
 		s.l1 = { number: 30n, hash: "0x0b", timestamp: 1_150n }
 		expect((await bot.tick()).post).toBe(true)
-		// Sequence 1's root time is 900: a spend on it lands by 4,500 at the latest. Sequence 2 is the record.
 		s.aztecTime = 900n + MAX_ROOT_AGE
 		await bot.tick()
 		expect([book.body(1n), book.body(2n)].map(Boolean)).toEqual([true, true])
+		// Dropped although the poster read fails: pruning comes before every read that can.
 		s.aztecTime += 1n
-		await bot.tick()
+		ports.poster = async () => {
+			throw new Error("node down")
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
 		expect([book.body(1n), book.body(2n), book.body("latest")].map(Boolean)).toEqual([false, true, true])
 	})
 
