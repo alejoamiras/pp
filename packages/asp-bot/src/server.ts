@@ -1,19 +1,34 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
-import { type AspSnapshot, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import { type AspSnapshot, MAX_ROOT_AGE, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 
-type Held = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint; body: string }
+type Held = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint; rootTime: bigint; body: string }
 
-/** Snapshots this process can back: the ones it posted and the record it found current at start. */
+/** Snapshots this process can back: the ones it posted and the record it found current at start, while a transaction can use them. */
 export class SnapshotBook {
 	private readonly held = new Map<bigint, Held>()
 	private current: bigint | null = null
 
-	/** Throws if the snapshot's roots do not rebuild. */
-	hold(s: AspSnapshot): void {
+	/**
+	 * `rootTime` is the post's until a record under its sequence matches with a later one. A body never
+	 * matched keeps it, which is early only if a second sender on the poster account, an unsupported setup,
+	 * won that sequence. Throws if the snapshot's roots do not rebuild.
+	 */
+	hold(s: AspSnapshot, rootTime: bigint): void {
 		const body = serializeAspSnapshot(s)
 		const [poolSize, birthSize] = [BigInt(s.poolLeaves.length), BigInt(s.birthLeaves.length)]
-		this.held.set(s.sequence, { poolRoot: s.poolRoot, birthRoot: s.birthRoot, poolSize, birthSize, body })
+		this.held.set(s.sequence, { poolRoot: s.poolRoot, birthRoot: s.birthRoot, poolSize, birthSize, rootTime, body })
+	}
+
+	/**
+	 * Run right after `setCurrent` of the same record: drops each body whose spends can no longer land
+	 * (`rootTime + MAX_ROOT_AGE` before Aztec's `now`), except the record's and newer ones, which are a send
+	 * not yet checkpointed or a failed one that a retry can overwrite.
+	 */
+	prune(now: bigint, recordSequence: bigint): void {
+		for (const [sequence, h] of this.held) {
+			if (sequence < recordSequence && h.rootTime + MAX_ROOT_AGE < now) this.held.delete(sequence)
+		}
 	}
 
 	has(sequence: bigint): boolean {
@@ -24,7 +39,7 @@ export class SnapshotBook {
 	 * Points `/latest` at the registry's current record, or at nothing when this process holds no snapshot
 	 * with its roots and lengths, as after `set_poster` clears the record at the next sequence.
 	 */
-	setCurrent(r: Pick<RootRecord, "sequence" | "poolRoot" | "birthRoot" | "poolSize" | "birthSize">): void {
+	setCurrent(r: Pick<RootRecord, "sequence" | "poolRoot" | "birthRoot" | "poolSize" | "birthSize" | "rootTime">): void {
 		const h = this.held.get(r.sequence)
 		const same =
 			h !== undefined &&
@@ -35,6 +50,7 @@ export class SnapshotBook {
 		// Another record under this sequence means the held body is a send that lost, to another post or to a
 		// reset; the last post's body, under an older sequence, keeps serving older anchors.
 		if (h && !same) this.held.delete(r.sequence)
+		if (same && r.rootTime > h.rootTime) h.rootTime = r.rootTime
 		this.current = same ? r.sequence : null
 	}
 
