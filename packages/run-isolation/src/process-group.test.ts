@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readlinkSync } from "node:fs"
 import { once } from "node:events"
 import { setTimeout as sleep } from "node:timers/promises"
 import { describe, expect, it } from "bun:test"
-import { endGroup, groupAlive, pidNamespace, type ProcFs, type ProcLinks, startTime } from "./process-group"
+import { endGroup, groupAlive, pidNamespace, type ProcFs, type ProcLinks, type StopHead, startTime, stopGroup } from "./process-group"
 
 // Without /proc these semantics do not apply (macOS); CI is Linux, so there the suite always runs.
 const proc = existsSync("/proc/self/stat") || process.env.CI !== undefined
@@ -142,6 +142,37 @@ describe.skipIf(!proc)("groupAlive", () => {
 			expect(groupAlive(pgid, handoff.proc)).toBe(true)
 		} finally {
 			kill()
+		}
+	})
+})
+
+describe.skipIf(!proc)("stopGroup", () => {
+	it("resolves only once its head's own exit is observed, so the caller can read how it ended", async () => {
+		// The group has stopped running while the head still reads as running: a SIGKILLed child whose exit the
+		// runtime reports a few loop turns after the kernel ends it. The group is a sleep this test owns.
+		const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" })
+		const noMembers: ProcFs = {
+			readdir: () => [],
+			readFile: () => {
+				throw new Error("gone")
+			},
+		}
+		let running = true
+		const reported = sleep(300).then(() => {
+			running = false
+		})
+		const head: StopHead = {
+			running: () => running,
+			signal: () => {},
+			exited: (ms) => Promise.race([reported, sleep(Math.max(0, ms))]).then(() => {}),
+			killCommand: () => "leader",
+			owns: () => true,
+		}
+		try {
+			expect(await stopGroup(sleeper.pid as number, head, 50, {}, noMembers)).toBe(true)
+			expect(running).toBe(false)
+		} finally {
+			sleeper.kill("SIGKILL")
 		}
 	})
 })

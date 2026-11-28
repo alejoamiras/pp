@@ -335,12 +335,17 @@ async function runStop(pgid: number, head: StopHead, graceMs: number, o: StopRun
 	await head.exited(deadline - Date.now())
 	if (head.running()) await overstayed(pgid, head, alive, Math.min(1_000, graceMs / 5), o)
 	else await cleanUp(pgid, head, alive, deadline)
-	if (!alive() || !head.owns()) return true
-	const left = runningMembers(pgid, proc, self)
-	if (left.length > 0) o.onKilled?.(left)
-	signalGroup(pgid, "SIGKILL")
-	await until(() => !alive(), Date.now() + Math.max(graceMs, KILL_SETTLE_MS))
-	return !alive()
+	let gone = !alive() || !head.owns()
+	if (!gone) {
+		const left = runningMembers(pgid, proc, self)
+		if (left.length > 0) o.onKilled?.(left)
+		signalGroup(pgid, "SIGKILL")
+		await until(() => !alive(), Date.now() + Math.max(graceMs, KILL_SETTLE_MS))
+		gone = !alive()
+	}
+	// The group stops running before the runtime reports a SIGKILLed head's exit, and a caller reads how it ended next.
+	if (head.running()) await head.exited(KILL_SETTLE_MS)
+	return gone
 }
 
 /** SIGKILL's own time to finish, which no grace bounds: the kernel frees a large heap in seconds on a busy host. */
@@ -357,7 +362,8 @@ const stopping = new Map<number, Promise<boolean>>()
  * 3. If it overstays, its command is SIGKILLed, and only once that exit is confirmed does the group get
  *    SIGTERM and up to `min(1 s, graceMs / 5)` more.
  * 4. Whatever still runs is SIGKILLed, and given at least 5 s to finish exiting.
- * Resolves with whether the group is gone. A call while one for the same pgid is under way shares it, so
+ * Resolves with whether the group is gone, once the head's own exit has been observed (up to 5 s more), so
+ * a caller can read how its child ended. A call while one for the same pgid is under way shares it, so
  * the head gets one graceful signal; the first call fixes the deadline and the options.
  */
 export function stopGroup(pgid: number, head: StopHead, graceMs: number, o: StopRun = {}, proc: ProcFs = HOST): Promise<boolean> {

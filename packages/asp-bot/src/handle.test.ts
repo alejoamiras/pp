@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { portsOwnedBy } from "@pp/run-isolation/ports"
+import { groupAlive } from "@pp/run-isolation/process-group"
 import { afterAll, describe, expect, it } from "vitest"
 import { type BotConfig, startBot } from "./handle"
 
@@ -24,15 +25,6 @@ function config(tag: string): BotConfig {
 		runId,
 		dataDir: join(homedir(), ".cache", "pp", "asp-bot", "unit", runId),
 		inclusionMarginSec: 144,
-	}
-}
-
-const groupAlive = (pgid: number) => {
-	try {
-		process.kill(-pgid, 0)
-		return true
-	} catch {
-		return false
 	}
 }
 
