@@ -62,6 +62,9 @@ export declare function startStandInAsp(o: StartStandInAspOptions): Promise<Stan
  * included, with the fetched build, and returns each address checked. Immutables are masked in the
  * comparison, then each must hold the targets' wiring as its getter reads it, and every transact route
  * must call its verifier's own selector. Refuses any other chain.
+ * @param o.legacyTestToken for a test token deployed before the fixture build was reproducible: its
+ * solc metadata must still parse at the build's bytes, but the 32-byte digest of its content hash is
+ * not compared; every other byte is. Default false, which compares the token exactly.
  */
 export declare function verifyPoolCode(o: {
 	rpcUrl: string
