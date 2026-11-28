@@ -216,9 +216,10 @@ runs sign with anvil's well-known keys. Never commit a key, a `.env` with values
 local path. Security reports go through GitHub's private advisories ([`SECURITY.md`](SECURITY.md)).
 
 Every viem client built outside tests passes `ccipRead: false` in the object literal it is built from,
-so no RPC endpoint or contract can make it fetch a URL (EIP-3668). `createTestClient` cannot take the
-flag; the files that build one are listed. [`scripts/ci-cd/ccip-read.test.ts`](scripts/ci-cd/ccip-read.test.ts)
-holds both.
+so no RPC endpoint or contract can make it fetch a URL (EIP-3668). A test file that a package `exports`
+entry reaches counts as outside tests. `createTestClient` cannot take the flag, so the files that build one
+are listed; viem's other client factories are refused. [`scripts/ci-cd/ccip-read.test.ts`](scripts/ci-cd/ccip-read.test.ts)
+holds this.
 
 ## Code comments
 

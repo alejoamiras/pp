@@ -75,8 +75,8 @@ async function approveLabel(aspUrl: string, label: bigint) {
 export function seeder(env: UpEnv) {
 	const chain = { ...foundry, rpcUrls: { default: { http: [env.rpcUrl] } } }
 	const transport = http(env.rpcUrl)
-	const client = createPublicClient({ chain, transport, pollingInterval: 100 })
-	const walletOf = (index: number) => createWalletClient({ chain, transport, account: anvilAccount(index) })
+	const client = createPublicClient({ chain, transport, pollingInterval: 100, ccipRead: false })
+	const walletOf = (index: number) => createWalletClient({ chain, transport, account: anvilAccount(index), ccipRead: false })
 	const deployer = walletOf(DEPLOYER_INDEX)
 	const mined = async (hash: Hex) => {
 		const r = await client.waitForTransactionReceipt({ hash })
