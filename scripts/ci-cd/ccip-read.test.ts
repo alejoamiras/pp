@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { join, posix } from "node:path"
+import { join } from "node:path"
 import ts from "typescript"
 
 /**
@@ -11,17 +11,21 @@ import ts from "typescript"
  * outside tests that builds one is listed in TEST_CLIENTS, and a new one fails here until someone checks
  * what it is extended with. viem's other client factories are refused outside tests.
  *
- * Outside tests means every source file but test files, plus every test file that a package `exports`
- * entry reaches, directly or through relative imports: commands outside tests run those. Untracked files
- * that git does not ignore count, and a file that cannot be read or parsed fails the guard.
+ * A test file is one by name alone (TEST_SUFFIXES, what the vitest and Playwright configs run); every other
+ * source file counts, helpers and setup under `test/` or `e2e/` included. Untracked files that git does not
+ * ignore count, and a file that cannot be read or parsed fails the guard.
  */
 const ROOT = join(import.meta.dir, "..", "..")
 const SELF = "scripts/ci-cd/ccip-read.test.ts"
 const SOURCE = /\.[cm]?[jt]sx?$/
-const TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test\/|^apps\/web\/e2e\//
+const TEST_SUFFIXES = [".test.ts", ".test.tsx", ".spec.ts", ".pw.ts"]
 const VIEM = /^viem(?:\/|$)/
-/** Test clients outside tests, each used only for anvil's own methods (setBalance, increaseTime, mine). */
-const TEST_CLIENTS = ["packages/bridge-core/scripts/stack-actors.ts", "packages/pool-client/test/support/seed.ts"]
+/** Test clients outside tests, each used only for anvil's own methods (setBalance, increaseTime, setNextBlockTimestamp, mine). */
+const TEST_CLIENTS = [
+	"packages/bridge-core/scripts/stack-actors.ts",
+	"packages/bridge-core/test/integration/stack/support/actors.ts",
+	"packages/pool-client/test/support/seed.ts",
+]
 
 type Kind = "checked" | "test" | "unchecked"
 // `createClient` is a common name, so it counts only when it comes from viem; the others count wherever
@@ -44,7 +48,8 @@ const WHY: Record<Exclude<Ccip, "off">, string> = {
 	overridable: "a spread or computed key after ccipRead: false can turn it back on",
 }
 const DYNAMIC = Symbol("computed key")
-const EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+
+const isTest = (file: string) => TEST_SUFFIXES.some((s) => file.endsWith(s))
 
 const kindOf = (file: string) => (file.endsWith("x") ? ts.ScriptKind.TSX : /\.[cm]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS)
 
@@ -77,16 +82,14 @@ function configProblem(call: ts.CallExpression): string | undefined {
 	return state === "off" ? undefined : WHY[state]
 }
 
-/** The specifier of `import("…")` or `require("…")`, awaited or parenthesized. */
-function loadedModule(e: ts.Expression): string | undefined {
+/** `import("viem…")` or `require("viem…")`, awaited or parenthesized. */
+function isViemLoad(e: ts.Expression): boolean {
 	let x = e
 	while (ts.isParenthesizedExpression(x) || ts.isAwaitExpression(x)) x = x.expression
-	if (!ts.isCallExpression(x)) return undefined
+	if (!ts.isCallExpression(x)) return false
 	const loader = x.expression.kind === ts.SyntaxKind.ImportKeyword || textOf(x.expression) === "require"
-	return loader ? textOf(x.arguments[0]) : undefined
+	return loader && VIEM.test(textOf(x.arguments[0]) ?? "")
 }
-
-const isViemLoad = (e: ts.Expression) => VIEM.test(loadedModule(e) ?? "")
 
 function addImport(scope: Scope, s: ts.ImportDeclaration): void {
 	const bound = s.importClause?.namedBindings
@@ -157,8 +160,15 @@ function callProblem(call: ts.CallExpression, kind: Kind, testClients: boolean):
 /** Why a node that is not a factory call still reaches a factory, or undefined when it does not. */
 function referenceProblem(n: ts.Node, scope: Scope): string | undefined {
 	if (factoryKind(n, scope) !== undefined) return "a factory used without being called; what it builds cannot be checked"
-	const from = ts.isExportSpecifier(n) ? n.parent.parent.moduleSpecifier : ts.isExportDeclaration(n) ? n.moduleSpecifier : undefined
-	if (!VIEM.test(textOf(from) ?? "")) return undefined
+	const decl = ts.isExportSpecifier(n) ? n.parent.parent : ts.isExportDeclaration(n) ? n : undefined
+	// A type-only export carries no value at run time.
+	if (
+		decl === undefined ||
+		decl.isTypeOnly ||
+		(ts.isExportSpecifier(n) && n.isTypeOnly) ||
+		!VIEM.test(textOf(decl.moduleSpecifier) ?? "")
+	)
+		return undefined
 	if (ts.isExportSpecifier(n) && kindOfName(textOf(n.propertyName ?? n.name), true))
 		return "a factory re-exported; its callers are not checked"
 	if (ts.isExportDeclaration(n) && (n.exportClause === undefined || ts.isNamespaceExport(n.exportClause)))
@@ -169,10 +179,6 @@ function referenceProblem(n: ts.Node, scope: Scope): string | undefined {
 /** Imports only bind names, and types cannot build a client; an instantiation expression can. */
 const skipped = (n: ts.Node) => ts.isImportDeclaration(n) || (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n))
 
-function parse(file: string, text: string): ts.SourceFile {
-	return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kindOf(file))
-}
-
 /** The first syntax error in `sf`, if any. The parser recovers from them, so its tree may hide a call. */
 function syntaxError(sf: ts.SourceFile): string | undefined {
 	const d = (sf as unknown as { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics
@@ -180,23 +186,34 @@ function syntaxError(sf: ts.SourceFile): string | undefined {
 	return d.length === 0 ? undefined : ts.flattenDiagnosticMessageText(d[0].messageText, " ")
 }
 
-/** Every problem in a parsed file; see ccipProblems. */
-function problemsIn(sf: ts.SourceFile, testClients: boolean): string[] {
+/**
+ * Every factory call in `text` whose config leaves CCIP-read on, every use of a factory that is not a call
+ * (passed, stored, destructured or re-exported), since what such a use builds cannot be checked here, every
+ * test client unless `testClients` allows them, every other viem factory, and a syntax error; and how many
+ * test clients the file builds.
+ */
+export function scan(file: string, text: string, testClients = false): { problems: string[]; testClientCalls: number } {
+	const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kindOf(file))
 	const syntax = syntaxError(sf)
-	if (syntax !== undefined) return [`${sf.fileName}: cannot be parsed: ${syntax}`]
+	if (syntax !== undefined) return { problems: [`${file}: cannot be parsed: ${syntax}`], testClientCalls: 0 }
 	const scope = scopeOf(sf)
 	const problems: string[] = []
+	let testClientCalls = 0
 	const report = (node: ts.Node, why: string) => {
 		const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
-		problems.push(`${sf.fileName}:${line + 1}: ${node.getText(sf).split("\n")[0]}: ${why}`)
+		problems.push(`${file}:${line + 1}: ${node.getText(sf).split("\n")[0]}: ${why}`)
+	}
+	const checkCall = (call: ts.CallExpression, kind: Kind) => {
+		if (kind === "test") testClientCalls++
+		const why = callProblem(call, kind, testClients)
+		if (why !== undefined) report(call, why)
+		call.arguments.forEach(visit)
 	}
 	const visit = (node: ts.Node): void => {
 		if (skipped(node)) return
 		const kind = ts.isCallExpression(node) ? factoryKind(node.expression, scope) : undefined
 		if (kind !== undefined && ts.isCallExpression(node)) {
-			const why = callProblem(node, kind, testClients)
-			if (why !== undefined) report(node, why)
-			node.arguments.forEach(visit)
+			checkCall(node, kind)
 			return
 		}
 		const why = referenceProblem(node, scope)
@@ -204,72 +221,32 @@ function problemsIn(sf: ts.SourceFile, testClients: boolean): string[] {
 		else report(node, why)
 	}
 	visit(sf)
-	return problems
+	return { problems, testClientCalls }
 }
 
 /**
- * Every factory call in `text` whose config leaves CCIP-read on, every use of a factory that is not a call
- * (passed, stored, destructured or re-exported), since what such a use builds cannot be checked here, every
- * test client unless `testClients` allows them, every other viem factory, and a syntax error.
+ * Scans every source file in `files` that is not a test file. `read` may throw; that file is then a problem.
+ * Returns the problems, the files that build a test client and the factory calls seen.
  */
-export function ccipProblems(file: string, text: string, testClients = false): string[] {
-	return problemsIn(parse(file, text), testClients)
-}
-
-/** The relative specifiers `sf` imports, re-exports or loads. */
-function relativeImports(sf: ts.SourceFile): string[] {
-	const found: string[] = []
-	const visit = (n: ts.Node): void => {
-		const spec =
-			ts.isImportDeclaration(n) || ts.isExportDeclaration(n)
-				? textOf(n.moduleSpecifier)
-				: ts.isCallExpression(n)
-					? loadedModule(n)
-					: undefined
-		if (spec?.startsWith(".")) found.push(spec)
-		ts.forEachChild(n, visit)
-	}
-	visit(sf)
-	return found
-}
-
-/** The listed file a relative specifier from `from` names, or undefined. */
-export function resolveRelative(from: string, spec: string, listed: ReadonlySet<string>): string | undefined {
-	const base = posix.normalize(posix.join(posix.dirname(from), spec))
-	const typed = base.replace(/\.([cm]?)js(x?)$/, ".$1ts$2")
-	const candidates = [base, typed, ...EXTENSIONS.map((e) => base + e), ...EXTENSIONS.map((e) => `${base}/index${e}`)]
-	return candidates.find((c) => listed.has(c))
-}
-
-/** Every string an `exports` map leads to, through any nesting of conditions and subpaths. */
-function exportTargets(exports: unknown): string[] {
-	if (typeof exports === "string") return [exports]
-	if (exports === null || typeof exports !== "object") return []
-	return Object.values(exports).flatMap(exportTargets)
-}
-
-/** The test files a package `exports` entry reaches, directly or through relative imports. */
-export function reachedTestFiles(
-	listed: ReadonlySet<string>,
-	read: (file: string) => string,
-	load: (file: string) => ts.SourceFile | undefined,
-) {
-	const queue = [...listed]
-		.filter((f) => f.endsWith("package.json"))
-		.flatMap((pkg) => exportTargets(JSON.parse(read(pkg)).exports).map((t) => posix.normalize(posix.join(posix.dirname(pkg), t))))
-		.filter((f) => TEST.test(f) && SOURCE.test(f) && listed.has(f))
-	const reached = new Set<string>()
-	const unresolved: string[] = []
-	for (let f = queue.pop(); f !== undefined; f = queue.pop()) {
-		if (reached.has(f)) continue
-		reached.add(f)
-		for (const spec of relativeImports(load(f) ?? parse(f, ""))) {
-			const target = resolveRelative(f, spec, listed)
-			if (target === undefined && (posix.extname(spec) === "" || SOURCE.test(spec))) unresolved.push(`${f}: cannot resolve ${spec}`)
-			else if (target !== undefined && TEST.test(target)) queue.push(target)
+export function walk(files: readonly string[], read: (file: string) => string, testClients: readonly string[]) {
+	const problems: string[] = []
+	const builders: string[] = []
+	let calls = 0
+	const covered = files.filter((f) => SOURCE.test(f) && !isTest(f) && f !== SELF)
+	for (const f of covered) {
+		let text: string
+		try {
+			text = read(f)
+		} catch (e) {
+			problems.push(`${f}: cannot be read: ${(e as Error).message}`)
+			continue
 		}
+		const r = scan(f, text, testClients.includes(f))
+		calls += (text.match(/\bcreate(?:Public|Wallet)?Client\s*[<(]/g) ?? []).length
+		if (r.testClientCalls > 0) builders.push(f)
+		problems.push(...r.problems)
 	}
-	return { reached, unresolved }
+	return { covered: covered.length, problems, builders, calls }
 }
 
 test("the matcher passes CCIP-read turned off and catches every other spelling it recognises", () => {
@@ -325,9 +302,13 @@ test("the matcher passes CCIP-read turned off and catches every other spelling i
 		["const { createPublicClient: make } = viem", 1],
 		['export { createPublicClient } from "viem"', 1],
 		['export { createClient } from "viem"', 1],
+		['export { type createClient } from "viem"', 0],
 		['export { createClient } from "redis"', 0],
 		['export * from "viem"', 1],
+		['export * from "viem/accounts"', 1],
 		['export * as v from "viem"', 1],
+		['export type * from "viem"', 0],
+		['export type * as v from "viem"', 0],
 		['import { createTestClient } from "viem"\ncreateTestClient({ mode: "anvil", transport })', 1],
 		['import { createTestClient as anvil } from "viem"\nanvil({ mode: "anvil", transport })', 1],
 		['viem["createTestClient"]({ mode: "anvil", transport })', 1],
@@ -339,85 +320,67 @@ test("the matcher passes CCIP-read turned off and catches every other spelling i
 		...cases.map(([code, want]) => [code, imports + code, want] as const),
 		...spelled.map(([code, want]) => [code, code, want] as const),
 	]
-		.map(([code, text, want]) => [code, ccipProblems("x.ts", text).length, want])
+		.map(([code, text, want]) => [code, scan("x.ts", text).problems.length, want])
 		.filter(([, got, want]) => got !== want)
 	expect(found).toEqual([])
-	expect(ccipProblems("x.ts", 'import { createTestClient as t } from "viem"\nt({ mode: "anvil", transport })', true)).toEqual([])
+	expect(scan("x.ts", 'import { createTestClient as t } from "viem"\nt({ mode: "anvil", transport })', true)).toEqual({
+		problems: [],
+		testClientCalls: 1,
+	})
 })
 
-test("a package's exports reach the test files they name and what those import relatively", () => {
+test("the walk covers every source file but test files by name, and fails on what it cannot read or parse", () => {
+	const unflagged = 'import { createPublicClient, http } from "viem"\nexport const c = createPublicClient({ transport: http() })\n'
 	const files: Record<string, string> = {
-		"packages/a/package.json": JSON.stringify({
-			exports: { ".": "./src/index.ts", "./testing": { bun: "./test/support/testing.ts" } },
-		}),
-		"packages/a/src/index.ts": "",
-		"packages/a/test/support/testing.ts": 'export { seed } from "./seed.ts"\nexport { x } from "../../src/index.ts"',
-		"packages/a/test/support/seed.ts": 'import { y } from "./util"\nimport "./style.css"',
-		"packages/a/test/support/util.ts": 'const z = await import("./lazy.js")',
-		"packages/a/test/support/lazy.ts": "",
-		"packages/a/test/unit/a.test.ts": 'import { seed } from "../support/seed.ts"',
-		"packages/b/package.json": JSON.stringify({ exports: "./test/missing.ts" }),
-		"packages/c/package.json": JSON.stringify({ exports: { "./t": "./test/t.ts" } }),
-		"packages/c/test/t.ts": 'import "./gone"',
+		"packages/a/src/barrel.ts": 'export * from "viem"\n',
+		"packages/a/src/types.ts": 'export type * from "viem"\n',
+		"packages/a/src/broken.ts": "export const = ;\n",
+		"packages/a/src/anvil.ts":
+			'import { createTestClient as anvil } from "viem"\nexport const t = anvil({ mode: "anvil", transport })\n',
+		"packages/a/test/support/helper.ts": unflagged,
+		"packages/a/e2e/setup.ts": unflagged,
+		"packages/a/test/unit/client.test.ts": unflagged,
+		"packages/a/test/unit/view.test.tsx": unflagged,
+		"apps/b/e2e/flow.spec.ts": unflagged,
+		"apps/b/e2e/wallet.pw.ts": unflagged,
+		"packages/a/README.md": unflagged,
 	}
-	const listed = new Set(Object.keys(files))
-	const { reached, unresolved } = reachedTestFiles(
-		listed,
-		(f) => files[f] ?? "",
-		(f) => parse(f, files[f] ?? ""),
+	const r = walk(
+		[...Object.keys(files), "packages/a/src/gone.ts"],
+		(f) => {
+			const text = files[f]
+			if (text === undefined) throw new Error("EACCES: permission denied")
+			return text
+		},
+		["packages/a/src/anvil.ts"],
 	)
-	expect([...reached].sort()).toEqual([
-		"packages/a/test/support/lazy.ts",
-		"packages/a/test/support/seed.ts",
-		"packages/a/test/support/testing.ts",
-		"packages/a/test/support/util.ts",
-		"packages/c/test/t.ts",
+	expect(r.covered).toBe(7)
+	expect(r.builders).toEqual(["packages/a/src/anvil.ts"])
+	expect(r.problems.map((p) => p.split(":")[0])).toEqual([
+		"packages/a/src/barrel.ts",
+		"packages/a/src/broken.ts",
+		"packages/a/test/support/helper.ts",
+		"packages/a/e2e/setup.ts",
+		"packages/a/src/gone.ts",
 	])
-	expect(unresolved).toEqual(["packages/c/test/t.ts: cannot resolve ./gone"])
 })
 
 /** Every file git lists in the worktree, tracked or untracked and not ignored, less those deleted in it. */
-function listedFiles(): Set<string> {
+function listedFiles(): string[] {
 	const git = (...args: string[]) =>
 		Bun.spawnSync(["git", "ls-files", "-z", ...args], { cwd: ROOT })
 			.stdout.toString()
 			.split("\0")
 			.filter(Boolean)
 	const deleted = new Set(git("--deleted"))
-	return new Set(git("--cached", "--others", "--exclude-standard").filter((f) => !deleted.has(f)))
+	return git("--cached", "--others", "--exclude-standard").filter((f) => !deleted.has(f))
 }
 
 test("no viem client built outside tests leaves CCIP-read on", () => {
-	const listed = listedFiles()
-	const problems: string[] = []
-	const parsed = new Map<string, ts.SourceFile | undefined>()
-	const read = (f: string) => readFileSync(join(ROOT, f), "utf8")
-	const load = (f: string) => {
-		if (!parsed.has(f)) {
-			try {
-				parsed.set(f, parse(f, read(f)))
-			} catch (e) {
-				problems.push(`${f}: cannot be read: ${(e as Error).message}`)
-				parsed.set(f, undefined)
-			}
-		}
-		return parsed.get(f)
-	}
-	const { reached, unresolved } = reachedTestFiles(listed, read, load)
-	problems.push(...unresolved)
-	const files = [...listed].filter((f) => SOURCE.test(f) && f !== SELF && (!TEST.test(f) || reached.has(f)))
-	expect(files.length).toBeGreaterThan(300)
-	const testClients: string[] = []
-	let calls = 0
-	for (const f of files) {
-		const sf = load(f)
-		if (sf === undefined) continue
-		calls += (sf.text.match(/\bcreate(?:Public|Wallet)?Client\s*[<(]/g) ?? []).length
-		if (/\bcreateTestClient\s*[<(]/.test(sf.text)) testClients.push(f)
-		problems.push(...problemsIn(sf, TEST_CLIENTS.includes(f)))
-	}
-	// Still reading the clients it guards: 45 calls outside tests when this test was written.
-	expect(calls).toBeGreaterThan(30)
-	expect(problems).toEqual([])
-	expect(testClients).toEqual(TEST_CLIENTS)
+	const r = walk(listedFiles(), (f) => readFileSync(join(ROOT, f), "utf8"), TEST_CLIENTS)
+	expect(r.covered).toBeGreaterThan(500)
+	// Still reading the clients it guards: 51 calls outside tests when this test was written.
+	expect(r.calls).toBeGreaterThan(40)
+	expect(r.problems).toEqual([])
+	expect(r.builders).toEqual(TEST_CLIENTS)
 })

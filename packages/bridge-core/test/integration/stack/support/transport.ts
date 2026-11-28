@@ -39,7 +39,10 @@ export function recordingTransport(url: string) {
  */
 export async function fillGap(wallet: WalletClient, url: string): Promise<Hex> {
 	const account = wallet.account!
-	const nonce = await createPublicClient({ transport: http(url) }).getTransactionCount({ address: account.address, blockTag: "latest" })
-	const plain = createWalletClient({ account, chain: wallet.chain, transport: http(url) })
+	const nonce = await createPublicClient({ transport: http(url), ccipRead: false }).getTransactionCount({
+		address: account.address,
+		blockTag: "latest",
+	})
+	const plain = createWalletClient({ account, chain: wallet.chain, transport: http(url), ccipRead: false })
 	return plain.sendTransaction({ to: account.address, value: 0n, nonce, chain: wallet.chain })
 }
