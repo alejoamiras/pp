@@ -97,8 +97,9 @@ since one chain can host several pools. It treats every answer as untrusted:
   leaf outside [1, p), is refused;
 - no error quotes the answer or the URL.
 
-Every post carries the root the ASP registry holds on Ethereum at the selected finalized block, with that
-block's time and a set that hashes to that root; neither endpoint can make the bot post anything else.
+Every post carries the root the ASP registry holds on Ethereum at the selected block (`finalized` unless
+the config sets `safe` or `latest`), with that block's time and a set that hashes to that root; neither
+endpoint can make the bot post anything else.
 The root endpoint names the API's current set and signals that its leaves changed: a set counts as
 current when it was downloaded in this attempt, or when the root endpoint still answers its root.
 
@@ -112,9 +113,11 @@ downloads the leaves in the same attempt only when that root is not the root of 
   root stays that set's root. When that set does not hash to Ethereum's root, the bot posts nothing new,
   keeps serving a snapshot it holds, and asks the API's root again after the 5 minutes, downloading
   nothing until that root changes. The `asp_root_mismatch` line says whether the attempt downloaded.
-- **Known limits.** A root endpoint that keeps answering a root its own leaves do not hash to gets a
-  download on every attempt, one per floor. A root request that fails or times out fails the attempt
-  closed: nothing is downloaded or posted until the next attempt, one floor later.
+- **Known limits.** A root endpoint that keeps answering a root other than that of the set its last
+  download returned (one that lags leaves that keep changing) gets a download on every attempt, one per
+  floor. A root request that fails or times out ends the attempt: nothing is downloaded and no new root
+  is posted until the next attempt, 300 s after the failed one started; a root already matched can
+  still be posted from memory.
 - **Resets and size mismatches.** When the bot reads a new cleared sequence, or a posted root comes with
   a list of another length, it drops every set it holds, so its next attempt downloads the leaves even
   if the API's root has not changed. A set downloaded since a reset is reused while Ethereum's root
