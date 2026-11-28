@@ -141,9 +141,9 @@ trap 'finish $?' EXIT
 
 boot_sandbox() {
   log "booting the sandbox (log: $LOG)"
-  # The CLI itself leads the group (no `bun run` between), so the stop's SIGTERM reaches it first.
-  # Not a group leader in a script's background subshell, setsid execs in place: $! is the pgid.
-  (cd "$REPO_DIR/packages/bridge-core" && exec setsid bun scripts/sandbox/cli.ts up --artifacts "$ARTIFACTS") >"$LOG" 2>&1 &
+  # `bun run` leads the group and forwards the stop's SIGTERM to the CLI (bash execs it); CI's path
+  # filters follow this `bun run --cwd` to the CLI's files.
+  setsid bun run --cwd "$REPO_DIR/packages/bridge-core" sandbox:up --artifacts "$ARTIFACTS" >"$LOG" 2>&1 &
   SANDBOX_PID=$!
   echo "$SANDBOX_PID" >"$STATE_DIR/sandbox.pid"
   for _ in $(seq 1 600); do
