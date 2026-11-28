@@ -128,8 +128,9 @@ function contentHash(code: Uint8Array): Range | string {
 		if (!entry || seen.has(entry.name)) return `a metadata entry at byte ${at} that solc does not write`
 		const { name, value } = entry
 		seen.add(name)
+		// Only the digest: an IPFS multihash's two-byte header stays compared.
 		if (CONTENT_HASH_KEYS.includes(name))
-			hash = value.major === 2 ? { start: value.start, length: value.next - value.start } : undefined
+			hash = value.major === 2 && value.next - value.start >= 32 ? { start: value.next - 32, length: 32 } : undefined
 		at = value.next
 	}
 	if (at !== end) return "a metadata length that disagrees with its map"
@@ -295,13 +296,14 @@ class CodeChecker {
 
 /**
  * The checks `verifyPoolCode` makes after its chain and Poseidon checks, against the pool's build in
- * `outs.pool` and pp-env's test token in `outs.fixtures`.
+ * `outs.pool` and pp-env's test token in `outs.fixtures`; `legacyTestToken` as `verifyPoolCode`'s.
  */
 export async function checkPoolCode(
 	client: PublicClient,
 	d: PoolCodeTargets,
 	blockNumber: bigint,
 	outs: { pool: string; fixtures: string },
+	legacyTestToken = false,
 ): Promise<CodeMatch[]> {
 	const check = new CodeChecker(client, outs.pool, blockNumber, immutablePins(d))
 	await check.contract("AccessRouter", d.accessRouter)
@@ -311,8 +313,7 @@ export async function checkPoolCode(
 	await check.proxy("PoolVault", d.pool)
 	await check.proxy("Entrypoint", d.entrypoint)
 	await check.verifiers(d.pool)
-	// Exists for a token deployed before the fixture build was reproducible, whose metadata names another checkout's paths.
-	await check.contract("TestToken", d.asset, "TestToken.sol", outs.fixtures, matchRuntimeButContentHash)
+	await check.contract("TestToken", d.asset, "TestToken.sol", outs.fixtures, legacyTestToken ? matchRuntimeButContentHash : matchRuntime)
 	return check.matches
 }
 
@@ -320,20 +321,27 @@ export async function checkPoolCode(
  * Compares, at one block, the runtime code of every contract the pool deploy produced with the fetched
  * build: each ERC-1967 proxy and the implementation its slot names, the relay, the access router, all
  * 27 verifiers the vault routes to and each transact route's selector, every library they link,
- * recursively, and the test token against pp-env's build but for its metadata's content hash; the
- * canonical Poseidon libraries against their published code. Immutables are masked in the comparison, then each is read through its getter
+ * recursively, and the test token against pp-env's build; the canonical Poseidon libraries against
+ * their published code. Immutables are masked in the comparison, then each is read through its getter
  * and must hold the targets' access router, vault or entrypoint, the canonical ERC-5564 announcer, or
- * the implementation's own address. Everything else must match exactly.
+ * the implementation's own address. Everything else must match exactly, except that with
+ * `legacyTestToken`, which exists for a token deployed before the fixture build was reproducible, the
+ * token's metadata may name another source tree: its content hash's 32 bytes are not compared.
  * @returns every address checked, in order
  * @throws Error naming the first contract that differs, has no code or holds another immutable, or a
  * chain other than 11155111
  */
-export async function verifyPoolCode(o: { rpcUrl: string; chainId: SepoliaChainId; deployment: PoolCodeTargets }): Promise<CodeMatch[]> {
+export async function verifyPoolCode(o: {
+	rpcUrl: string
+	chainId: SepoliaChainId
+	deployment: PoolCodeTargets
+	legacyTestToken?: boolean
+}): Promise<CodeMatch[]> {
 	const client = readClient(o.rpcUrl)
 	await assertSepolia(client, o.chainId)
 	const co = checkout()
 	const blockNumber = await client.getBlockNumber()
 	const poseidon = await assertCanonicalPoseidon(client, co, blockNumber)
 	const outs = { pool: join(co.contracts, "out"), fixtures: join(FIXTURES_DIR, "out") }
-	return [...poseidon, ...(await checkPoolCode(client, o.deployment, blockNumber, outs))]
+	return [...poseidon, ...(await checkPoolCode(client, o.deployment, blockNumber, outs, o.legacyTestToken))]
 }

@@ -12,7 +12,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 /** Links `pkg` into `nodeModules` from a store outside the package, as Bun's isolated linker does in a workspace. */
 function linkFromStore(nodeModules: string, pkg: string): void {
-	const real = realpathSync(dirname(Bun.resolveSync(`${pkg}/package.json`, FIXTURES_DIR)))
+	const real = realpathSync(dirname(Bun.resolveSync(`${pkg}/package.json`, dirname(FIXTURES_DIR))))
 	const stored = join(dir, "store", pkg)
 	mkdirSync(dirname(stored), { recursive: true })
 	symlinkSync(real, stored)

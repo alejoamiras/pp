@@ -32,7 +32,8 @@ async function checkPool(d: WithPool, l1: Parameters<typeof checkPoolBindings>[0
 		if (!p.accessRouter || !p.relay) throw new VerifyError("pool", "the own pool's section names no access router or relay")
 		const deployment = { ...p, pool: p.poolVault, accessRouter: p.accessRouter, relay: p.relay }
 		const { verifyPoolCode } = await import("@pp/pp-env/sepolia")
-		const matched = await verifyPoolCode({ rpcUrl: d.network.l1Rpc, chainId: SEPOLIA, deployment })
+		// The own target's test token predates the reproducible fixture build.
+		const matched = await verifyPoolCode({ rpcUrl: d.network.l1Rpc, chainId: SEPOLIA, deployment, legacyTestToken: true })
 		report("pool-code", { matched: matched.length })
 	}
 	const read = await checkOperator(l1, d)

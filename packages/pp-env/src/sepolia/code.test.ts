@@ -136,11 +136,17 @@ beforeAll(async () => {
 })
 afterAll(() => rm(dir, { recursive: true, force: true }))
 
-test("an honest deployment matches: every contract, the 27 verifiers and the test token", async () => {
+test("an honest deployment matches: every contract, the 27 verifiers and a legacy test token", async () => {
 	const { d, client } = honest()
-	const matched = await checkPoolCode(client, d, 1n, outs)
+	const matched = await checkPoolCode(client, d, 1n, outs, true)
 	expect(matched).toHaveLength(2 + 2 * UUPS.length + 27 + 1)
 	expect(matched.at(-1)).toEqual({ name: "TestToken", address: d.asset })
+})
+
+test("by default a test token whose metadata's content hash is not the build's is refused", async () => {
+	const { d, client } = honest()
+	// The digest's first byte: 8 bytes of code, then the map's head, the key and the value's header and multihash prefix.
+	await expect(checkPoolCode(client, d, 1n, outs)).rejects.toThrow(/TestToken at \S+ is not the build's: byte 18 differs/)
 })
 
 type World = ReturnType<typeof honest>
@@ -196,6 +202,11 @@ const FAULTS: [string, (w: World) => void, RegExp][] = [
 		/TestToken at \S+ is not the build's: byte 58 differs/,
 	],
 	[
+		"a test token whose metadata's multihash header is not the build's",
+		(w) => w.code.set(addr(7).toLowerCase(), `${runtime("TestToken")}${tail("11").replace("58221220", "58220000")}` as Hex),
+		/TestToken at \S+ is not the build's: byte 16 differs/,
+	],
+	[
 		"a build with an immutable nothing pins",
 		(w) => {
 			w.code.set(addr(7).toLowerCase(), `${keccak256(toHex("TestToken")).slice(0, 18)}${"00".repeat(64)}${tail("11")}` as Hex)
@@ -208,5 +219,5 @@ const FAULTS: [string, (w: World) => void, RegExp][] = [
 test.each(FAULTS)("refuses %s", async (_, fault, message) => {
 	const w = honest()
 	fault(w)
-	await expect(checkPoolCode(w.client, w.d, 1n, { ...outs, fixtures: join(dir, w.fixtures) })).rejects.toThrow(message)
+	await expect(checkPoolCode(w.client, w.d, 1n, { ...outs, fixtures: join(dir, w.fixtures) }, true)).rejects.toThrow(message)
 })

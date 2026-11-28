@@ -63,4 +63,9 @@ export declare function startStandInAsp(o: StartStandInAspOptions): Promise<Stan
  * comparison, then each must hold the targets' wiring as its getter reads it, and every transact route
  * must call its verifier's own selector. Refuses any other chain.
  */
-export declare function verifyPoolCode(o: { rpcUrl: string; chainId: SepoliaChainId; deployment: PoolCodeTargets }): Promise<CodeMatch[]>
+export declare function verifyPoolCode(o: {
+	rpcUrl: string
+	chainId: SepoliaChainId
+	deployment: PoolCodeTargets
+	legacyTestToken?: boolean
+}): Promise<CodeMatch[]>

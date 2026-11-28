@@ -670,7 +670,7 @@ describe("CI behavior-gating guard", () => {
 		)
 	})
 
-	test("pp-env covers its package, its graph, the shared vitest config, and every action its suites job calls", () => {
+	test("pp-env covers its package, its graph, the shared vitest config, testnet's pins, and every action its suites job calls", () => {
 		const ppEnv = filtersOf("pp-env.yml")["pp-env"]
 		const calls: string[] = workflow("pp-env.yml")
 			.jobs.suites.steps.map((step: { uses?: string }) => step.uses)
@@ -683,6 +683,8 @@ describe("CI behavior-gating guard", () => {
 			"bun.lock",
 			"bunfig.toml",
 			"patches/**",
+			// The smoke suite requires the fixture build to give TestToken's committed pin.
+			"packages/testnet/pool-creation-codes.json",
 		]) {
 			expect(ppEnv, `pp-env must gate ${p}`).toContain(p)
 		}

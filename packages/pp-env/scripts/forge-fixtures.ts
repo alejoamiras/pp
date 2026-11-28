@@ -9,8 +9,8 @@ if (!subcommand) {
 	console.error("usage: forge-fixtures.ts <build|test|...> [forge args]")
 	process.exit(2)
 }
-const { args, env } = fixtureForge()
 const code = await withFixtureLock(FIXTURES_DIR, () => {
+	const { args, env } = fixtureForge()
 	const proc = Bun.spawn([forgeBin(), subcommand, ...args, ...rest], { stdio: ["inherit", "inherit", "inherit"], env })
 	return proc.exited
 })

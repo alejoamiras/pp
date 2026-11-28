@@ -43,7 +43,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # Positive-only, no `!` negations. Whole-package for pp-env; src and manifest of
           # @pp/pool-client, whose spends PoolUser runs; the actions the suites job calls; root
-          # install config; the shared vitest config. Pinned by scripts/ci-cd/behavior-gating.test.ts.
+          # install config; the shared vitest config; testnet's creation-code pins, which the smoke
+          # suite checks the fixture build against. Pinned by scripts/ci-cd/behavior-gating.test.ts.
           filters: |
             pp-env:
               - 'packages/pp-env/**'
@@ -51,6 +52,7 @@ jobs:
               - 'packages/pool-client/package.json'
               - 'packages/run-isolation/src/**'
               - 'packages/run-isolation/package.json'
+              - 'packages/testnet/pool-creation-codes.json'
               - 'vitest.base.ts'
               - 'package.json'
               - 'bun.lock'

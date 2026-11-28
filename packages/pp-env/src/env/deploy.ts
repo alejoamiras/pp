@@ -243,7 +243,7 @@ export function fixtureForge(dir: string = FIXTURES_DIR): { args: string[]; env:
 		// Renamed into place, so concurrent callers never see the link missing.
 		const tmp = `${link}.${process.pid}.tmp`
 		rmSync(tmp, { force: true })
-		symlinkSync(relative(dirname(link), target), tmp)
+		symlinkSync(relative(realpathSync(dirname(link)), target), tmp)
 		renameSync(tmp, link)
 		return `${prefix}=${join("node_modules", pkg, sub)}/`
 	})
@@ -264,9 +264,10 @@ export async function withFixtureLock<T>(dir: string, fn: () => Promise<T>): Pro
 
 /** Builds pp-env's own fixture contracts; `offline` refuses a solc download. */
 export async function buildFixtures(offline: boolean, dir: string = FIXTURES_DIR): Promise<void> {
-	const { args, env } = fixtureForge(dir)
-	const cmd = [forgeBin(), "build", ...args, ...(offline ? ["--offline"] : [])]
-	await withFixtureLock(dir, () => run(cmd, { env }))
+	await withFixtureLock(dir, () => {
+		const { args, env } = fixtureForge(dir)
+		return run([forgeBin(), "build", ...args, ...(offline ? ["--offline"] : [])], { env })
+	})
 }
 
 let fixturesReady: Promise<void> | undefined
