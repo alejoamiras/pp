@@ -38,7 +38,7 @@ exit 0
 
 /**
  * Runs the stack-mode runner over a boot that fails, or that Ctrl-C interrupts; `left` is the record
- * `up` could not clear, and `teardownFails` makes the teardown's first command fail.
+ * `up` could not clear, and `teardownFails` makes the teardown's `local status` fail.
  */
 function failedBoot(o: { keep: boolean; left?: string; interrupt?: boolean; teardownFails?: boolean }) {
 	const base = join(homedir(), ".cache", "pp", "e2e-kit")
@@ -58,7 +58,7 @@ function failedBoot(o: { keep: boolean; left?: string; interrupt?: boolean; tear
 	const run = spawnSync("bash", [AGENT], {
 		encoding: "utf8",
 		// Hardening: bash can spin forever on a SIGINT that lands while it installs its wait handler, and
-		// only SIGKILL ends it there; the timeout fails the test instead of stalling the job.
+		// only SIGKILL ends it there; the helper throws on the timeout, failing the test instead of stalling the job.
 		timeout: 10_000,
 		killSignal: "SIGKILL",
 		env: {
@@ -76,6 +76,7 @@ function failedBoot(o: { keep: boolean; left?: string; interrupt?: boolean; tear
 	})
 	const made = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []
 	rmSync(root, { recursive: true, force: true })
+	if (run.error) throw run.error
 	return { status: run.status, out: run.stdout + run.stderr, calls: made, state }
 }
 

@@ -141,7 +141,7 @@ reap() {
 finish() {
   # A signal between a fork and its wait runs this trap before bash has reaped that child: the trap's
   # first command takes the child's status, which errexit would turn into the end of the teardown, and
-  # `status` is still the previous command's 0, so a 0 here does not prove the run passed.
+  # `status` is the last finished command's, often 0, so a 0 here does not prove the run passed.
   set +e
   local status=$1
   if ! reap && [ "$status" = 0 ]; then

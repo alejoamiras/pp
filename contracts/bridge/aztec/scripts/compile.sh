@@ -103,8 +103,9 @@ for c in "${names[@]}"; do
 		# restored set.
 		restore_committed
 	fi
-	rm -rf "$committed"
+	# Disarmed first: the trap would take a half-deleted backup for the committed set and delete the build.
 	trap - EXIT
+	rm -rf "$committed"
 done
 if [ "$check" = 1 ]; then
 	[ "$drift" = 0 ] && echo "✅ committed artifacts match their sources (binding and ABI)" || exit 1
