@@ -280,9 +280,9 @@ whole label privately.
 
 Stop `serve` with Ctrl-C. It releases its port claim. After a hard kill the claim stays until the
 next `serve --claim` on that port drops it, once `kill -0 <pid>` fails with "No such process" (a
-zombie not yet reaped still counts as alive) and no TCP socket holds `127.0.0.1:<port>`. To release
-it sooner, under the same conditions, use the run id `serve` printed. A failure with "Operation not
-permitted" means the pid is alive, and `ps` can hide a live one.
+zombie not yet reaped still counts as alive) and a TCP listener can open on `127.0.0.1:<port>`. To
+release it sooner, under the same conditions, use the run id `serve` printed. A failure with
+"Operation not permitted" means the pid is alive, and `ps` can hide a live one.
 
 ```sh
 cd apps/web && bun -e 'import { releaseRows } from "@pp/run-isolation/ports"; console.log(await releaseRows(process.argv[1]))' <run id>

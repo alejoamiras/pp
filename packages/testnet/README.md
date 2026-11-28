@@ -171,7 +171,7 @@ reused pid's files belong to its new owner, and another pid namespace can hold t
   bot's log.
 - **bb's rings**, `/dev/shm/bb-sync-<pid>-*`.
 - **Its port row.** The next bot on that port drops it when it claims the port, once its pid is gone
-  as above (a zombie not yet reaped still counts as alive) and no TCP socket holds
+  as above (a zombie not yet reaped still counts as alive) and a TCP listener can open on
   `127.0.0.1:<port>`. Until then the registry keeps it, as it keeps every row it cannot prove free.
   To free the port for anything else first, under the same conditions, release that one row by its
   port, service and owner:
