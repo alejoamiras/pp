@@ -7,8 +7,7 @@ import { mkdirSync, mkdtempSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { spawnWatched } from "@pp/run-isolation/process"
-import { endGroup } from "@pp/run-isolation/process-group"
+import { killGroup, own, spawnWatched } from "@pp/run-isolation/process"
 
 export const APP_ROOT = fileURLToPath(new URL("..", import.meta.url))
 const STOP_GRACE_MS = 10_000
@@ -19,7 +18,7 @@ export interface Group {
 	readonly exited: Promise<number | null>
 	/** Everything the group wrote, when started with `capture`. */
 	output(): string
-	/** SIGTERM to the group, SIGKILL after a grace period; rejects if a member still runs after that. */
+	/** SIGTERM to the leader, the rest of the group once it has gone, SIGKILL past the grace; rejects if a member outlives that. */
 	stop(): Promise<void>
 }
 
@@ -31,6 +30,7 @@ export function startGroup(cmd: string, args: string[], o: { env?: NodeJS.Proces
 	})
 	const pid = child.pid
 	if (pid === undefined) throw new Error(`could not start ${cmd}`)
+	const owned = own(child)
 	let out = ""
 	child.stdout?.on("data", (chunk: Buffer) => {
 		out += chunk.toString()
@@ -44,7 +44,7 @@ export function startGroup(cmd: string, args: string[], o: { env?: NodeJS.Proces
 		exited,
 		output: () => out,
 		async stop() {
-			if (!(await endGroup(pid, STOP_GRACE_MS))) throw new Error(`process group ${pid} outlived SIGKILL`)
+			if (!(await killGroup(owned, STOP_GRACE_MS))) throw new Error(`process group ${pid} outlived SIGKILL`)
 		},
 	}
 }

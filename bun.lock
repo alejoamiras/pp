@@ -234,6 +234,7 @@
       "devDependencies": {
         "@biomejs/biome": "catalog:",
         "@playwright/test": "catalog:",
+        "@pp/run-isolation": "workspace:*",
         "@types/bun": "catalog:",
         "typescript": "catalog:",
         "vite": "catalog:",

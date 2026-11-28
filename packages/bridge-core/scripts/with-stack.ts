@@ -1,15 +1,17 @@
 #!/usr/bin/env bun
 /**
  * `bun scripts/with-stack.ts <command>…`: boots one local stack (`bun run demo --keep`) in its own
- * process group, runs each command in turn through `sh -c` in a group of its own with only
+ * process group, runs each command in turn through `bash -c` in a group of its own with only
  * `PP_STACK_MANIFEST` added, stops the stack and checks it left nothing behind. Exits with the
  * first failing command's code, 1 when the stack fails to boot or anything leaves residue, 2
  * without a command, and 128 + the signal when SIGINT, SIGTERM or SIGHUP stops it (the running
- * command's group and the stack are stopped first). A command's group gets SIGTERM, then SIGKILL
- * after five seconds; processes a command leaves behind when it exits are killed and reported. A
- * leading `--` is dropped: Bun keeps one that follows another argument, not one right after the
- * script path. A stack that ignores SIGINT is killed by group after two minutes; any group of its
- * own that survives that shows up as residue (a port that still accepts, a registry row).
+ * command's group and the stack are stopped first). Give each command as one simple command with no
+ * redirection: bash then execs it, and it alone takes the stop's SIGTERM, before anything else in its
+ * group (run-isolation's `killGroup`, five seconds). Processes a command leaves behind when it exits
+ * are killed and reported. A leading `--` is dropped: Bun keeps one that follows another argument,
+ * not one right after the script path. The stack's leader alone gets SIGINT; a member of its group
+ * that needs SIGKILL after two minutes, and any group of its own that survives, shows up as residue
+ * (a port that still accepts, a registry row).
  */
 import { type ChildProcess, spawn } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
@@ -17,9 +19,9 @@ import { connect } from "node:net"
 import { constants, homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
-import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
-import { endGroup, groupAlive, groupGone, groupMembers } from "@pp/run-isolation/process-group"
+import { killGroup, type OwnedChild, own } from "@pp/run-isolation/process"
+import { groupAlive, groupGone, groupMembers } from "@pp/run-isolation/process-group"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
 const CACHE = join(homedir(), ".cache", "pp")
@@ -38,10 +40,11 @@ const bootArgv = (): string[] =>
 
 type Run = {
 	child: ChildProcess
+	stack: OwnedChild
 	pgid: number
 	runId: string
-	/** The running command's process group. */
-	command?: number
+	/** The running command, leader of its own group. */
+	command?: OwnedChild
 	signal?: NodeJS.Signals
 	/** Command groups that outlived their shell, or survived SIGKILL. */
 	leaks: string[]
@@ -91,15 +94,11 @@ async function residueOf(pgid: number, runId: string, ports: readonly number[]):
 	return left
 }
 
+/** A member of the stack's group that needed SIGKILL is residue, as one that outlives the stop would be. */
 async function stop(run: Run): Promise<void> {
-	if (run.child.exitCode !== null || run.child.signalCode !== null) return
-	const exited = new Promise<void>((resolve) => run.child.once("exit", () => resolve()))
-	process.kill(-run.pgid, "SIGINT")
-	if (await Promise.race([exited.then(() => false), sleep(STOP_MS).then(() => true)])) {
-		console.error(`[with-stack] the stack ignored SIGINT for ${STOP_MS / 1000} s; killing group ${run.pgid}`)
-		process.kill(-run.pgid, "SIGKILL")
-		await exited
-	}
+	const killed: string[] = []
+	await killGroup(run.stack, STOP_MS, { signal: "SIGINT", onKilled: (k) => killed.push(...k) })
+	if (killed.length > 0) run.leaks.push(`the stack's group needed SIGKILL: ${killed.join("; ")}`)
 }
 
 const signalExit = (s: NodeJS.Signals) => 128 + constants.signals[s]
@@ -107,21 +106,24 @@ const signalExit = (s: NodeJS.Signals) => 128 + constants.signals[s]
 /** Runs one command in its own group; once its shell exits, nothing of that group stays alive. */
 async function runCommand(run: Run, command: string, manifest: string): Promise<number> {
 	console.log(`[with-stack] ${command}`)
+	// bash execs a simple command, so the command itself leads the group and takes the stop first; dash
+	// never execs, and would die on it while the command ran on.
 	// stdin is closed: a background group that read the terminal would stop on SIGTTIN.
-	const child = spawn("sh", ["-c", command], {
+	const child = spawn("bash", ["-c", command], {
 		cwd: process.cwd(),
 		detached: true,
 		stdio: ["ignore", "inherit", "inherit"],
 		env: { ...process.env, PP_STACK_MANIFEST: manifest },
 	})
+	const owned = own(child)
 	const pgid = child.pid!
-	run.command = pgid
+	run.command = owned
 	const code = await new Promise<number>((resolve) =>
 		child.once("exit", (c, signal) => resolve(c ?? (signal ? signalExit(signal as NodeJS.Signals) : 1))),
 	)
 	run.command = undefined
 	if (!run.signal) await settle(run, pgid)
-	if (!(await endGroup(pgid, GRACE_MS))) run.leaks.push(`command group ${pgid} survived SIGKILL: ${membersOf(pgid)}`)
+	if (!(await killGroup(owned, GRACE_MS))) run.leaks.push(`command group ${pgid} survived SIGKILL: ${membersOf(pgid)}`)
 	return code
 }
 
@@ -161,7 +163,7 @@ function onSignals(run: Run): { interrupted: Promise<never>; dispose: () => void
 	const handler = (s: NodeJS.Signals) => {
 		if (run.signal) return
 		run.signal = s
-		if (run.command) void endGroup(run.command, GRACE_MS)
+		if (run.command) void killGroup(run.command, GRACE_MS)
 		reject(new Error(`received ${s}`))
 	}
 	for (const s of SIGNALS) process.on(s, handler)
@@ -181,7 +183,7 @@ async function main(argv: readonly string[]): Promise<number> {
 	const env = { ...process.env, PP_STACK_MANIFEST: undefined }
 	const [cmd, ...args] = bootArgv()
 	const child = spawn(cmd!, args, { cwd: ROOT, detached: true, stdio: ["ignore", "pipe", "inherit"], env })
-	const run: Run = { child, pgid: child.pid!, runId: "", leaks: [] }
+	const run: Run = { child, stack: own(child), pgid: child.pid!, runId: "", leaks: [] }
 	const signals = onSignals(run)
 	let code = 1
 	let ports: number[] = []

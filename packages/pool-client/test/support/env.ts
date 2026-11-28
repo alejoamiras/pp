@@ -1,6 +1,7 @@
 // `pp-env up` as a subprocess in its own process group: pp-env needs Bun, and this suite also runs on Node.
-import { type ChildProcess, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import { join } from "node:path"
+import { killGroup, type OwnedChild, own } from "@pp/run-isolation/process"
 import type { Address } from "viem"
 import type { PoolConfig } from "../../src/types.ts"
 import { PACKAGE_DIR } from "./paths.ts"
@@ -45,18 +46,17 @@ function parseEnv(stdout: string): UpEnv | undefined {
 
 export type RunningEnv = { env: UpEnv; stop(): Promise<void> }
 
-async function stopGroup(child: ChildProcess, runId: string): Promise<void> {
-	if (child.exitCode !== null || child.signalCode !== null) return
-	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()))
-	process.kill(-child.pid!, "SIGTERM")
-	const timer = new Promise<"late">((resolve) => setTimeout(() => resolve("late"), STOP_MS).unref())
-	if ((await Promise.race([exited, timer])) === "late")
-		throw new Error(`pp-env run ${runId ?? "(no id)"} (pgid ${child.pid}) did not stop within ${STOP_MS} ms; reap it by that pgid`)
+/** A run that needed SIGKILL did not stop on its own, and that fails the suite even though it is gone. */
+async function stopGroup(owned: OwnedChild, runId: string): Promise<void> {
+	const gone = await killGroup(owned, STOP_MS)
+	if (!gone || owned.exitReason() === "killed by SIGKILL")
+		throw new Error(`pp-env run ${runId || "(no id)"} (pgid ${owned.child.pid}) did not stop within ${STOP_MS} ms`)
 }
 
 /** Resolves once stderr has printed the ready line and stdout holds the whole JSON document, in either order. */
 export async function startEnv(): Promise<RunningEnv> {
 	const child = spawn("bun", ["src/cli.ts", "up"], { cwd: PP_ENV_DIR, detached: true, stdio: ["ignore", "pipe", "pipe"] })
+	const owned = own(child)
 	let stdout = ""
 	let stderr = ""
 	let env: UpEnv | undefined
@@ -80,9 +80,9 @@ export async function startEnv(): Promise<RunningEnv> {
 	})
 	try {
 		const up = await ready
-		return { env: up, stop: () => stopGroup(child, up.runId) }
+		return { env: up, stop: () => stopGroup(owned, up.runId) }
 	} catch (err) {
-		await stopGroup(child, env?.runId ?? "")
+		await stopGroup(owned, env?.runId ?? "")
 		throw err
 	}
 }

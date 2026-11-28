@@ -42,25 +42,37 @@ release_ports() {
   return 1
 }
 
+# run-isolation's stop: SIGTERM to the leader alone, the rest of the group once it has gone, SIGKILL
+# past the grace. A group SIGTERM would reach the CLI's bb.js sync server while the CLI still calls it.
+end_group() {
+  bun -e 'import { endGroup } from "@pp/run-isolation/process-group"; process.exit((await endGroup(Number(process.argv[1]), Number(process.argv[2]))) ? 0 : 1)' "$1" "$2"
+}
+
 # Orphan recovery by OWNERSHIP: only the pgids this checkout's runs wrote to their pid files — never
 # a name match, which would take down another agent's network on the same host.
 if [ "${1:-}" = "reap" ]; then
   echo "[e2e] reap stops every recorded network of this checkout, a live run's included; run it only when no run of this checkout is active"
   found=0
   failed=0
-  for pidfile in "$KIT_DIR"/.e2e-state/*/sandbox.pid; do
+  for pidfile in "$KIT_DIR"/.e2e-state/*/sandbox.pid ${PP_E2E_STATE_DIR:+"$PP_E2E_STATE_DIR/sandbox.pid"}; do
     [ -f "$pidfile" ] || continue
     pgid=$(cat "$pidfile")
     statedir=$(dirname "$pidfile")
     # A number alone is not ownership: the kernel recycles pids, so the group's leader must still be
     # the sandbox command this run started, named by its own artifacts dir, or the file is stale.
-    args=$(ps -o args= -p "$pgid" 2>/dev/null || true)
-    if [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null && [[ "$args" == *" --artifacts $statedir/sandbox" ]]; then
+    # The leader's own argv, NUL-separated: `ps` joins it with spaces, which a state dir may contain. The
+    # path is compared canonically, as the boot may have spelled the dir with a trailing or doubled slash.
+    artifacts=""
+    if [[ "$pgid" =~ ^[0-9]+$ ]] && mapfile -d '' -t argv <"/proc/$pgid/cmdline" 2>/dev/null; then
+      for ((i = 0; i + 1 < ${#argv[@]}; i++)); do
+        if [ "${argv[i]}" = "--artifacts" ]; then artifacts=$(realpath -m -- "${argv[i + 1]}"); fi
+      done
+    fi
+    if [ -n "$artifacts" ] && kill -0 -- "-$pgid" 2>/dev/null && [ "$artifacts" = "$(realpath -m -- "$statedir/sandbox")" ]; then
       found=1
       echo "[e2e] reaping sandbox pgid $pgid ($(dirname "$pidfile"))"
-      kill -TERM -- "-$pgid" 2>/dev/null || true
-      for _ in $(seq 1 60); do kill -0 -- "-$pgid" 2>/dev/null || break; sleep 1; done
-      kill -KILL -- "-$pgid" 2>/dev/null || true
+      # A stop that failed keeps the record and the rows, so a later reap can try again.
+      end_group "$pgid" 60000 || { echo "[e2e] FATAL: sandbox pgid $pgid did not stop; $pidfile stays" >&2; failed=1; continue; }
     fi
     rm -f "$pidfile"
     # The run's browser ports: ports.json names the owner its rows were claimed under.
@@ -98,27 +110,26 @@ stop_stack() {
     return 0
   fi
   bun scripts/e2e/stack.ts down "$STATE_DIR" && return 0
-  log "FATAL: the stack did not stop cleanly (above); then run: PP_E2E_STATE_DIR=$STATE_DIR bun run --cwd packages/e2e-kit test:browser reap"
+  log "FATAL: the stack did not stop cleanly (above); then run: PP_E2E_STATE_DIR=$(printf %q "$STATE_DIR") bun run --cwd packages/e2e-kit test:browser reap"
   return 1
 }
 
 # Every step runs; the status says whether any failed.
 # shellcheck disable=SC2317,SC2329  # invoked by the EXIT trap; shellcheck before 0.11 calls it SC2317
 reap() {
-  local failed=0
+  local failed=0 sandbox_left=0
   stop_stack || failed=1
   if [ -n "$SANDBOX_PID" ] && kill -0 "$SANDBOX_PID" 2>/dev/null; then
     if [ "$KEEP" = "1" ]; then
-      log "sandbox kept (pgid $SANDBOX_PID) — attach with: PP_E2E_ATTACH=$STATE_DIR bun run --cwd packages/e2e-kit test:browser -- <args>; stop with: kill -TERM -- -$SANDBOX_PID"
+      log "sandbox kept (pgid $SANDBOX_PID) — attach with: PP_E2E_ATTACH=$STATE_DIR bun run --cwd packages/e2e-kit test:browser -- <args>; stop with: kill -TERM $SANDBOX_PID (the leader alone; it stops the rest)"
       return "$failed"
     fi
     log "stopping sandbox (pgid $SANDBOX_PID)"
-    kill -TERM -- "-$SANDBOX_PID" 2>/dev/null || true
-    for _ in $(seq 1 60); do kill -0 "$SANDBOX_PID" 2>/dev/null || break; sleep 1; done
-    kill -KILL -- "-$SANDBOX_PID" 2>/dev/null || true
+    end_group "$SANDBOX_PID" 60000 || { log "FATAL: sandbox pgid $SANDBOX_PID did not stop; its record and rows stay for: PP_E2E_STATE_DIR=$(printf %q "$STATE_DIR") bun run --cwd packages/e2e-kit test:browser reap"; failed=1; sandbox_left=1; }
   fi
   # A pid file that outlives its group would let a later `reap` mistake a recycled pgid for ours —
   # ours alone: an attached run never booted the sandbox it used and leaves the keeper's file be.
+  if [ "$sandbox_left" = 1 ]; then return "$failed"; fi
   if [ -n "$SANDBOX_PID" ] && [ "$KEEP" != "1" ]; then rm -f "$STATE_DIR/sandbox.pid"; fi
   # The browser ports' registry rows belong to this run alone; a kept run keeps them claimed.
   if [ "$KEEP" != "1" ] && [ -z "${PP_E2E_ATTACH:-}" ]; then release_ports "$STATE_DIR" || failed=1; fi
@@ -139,6 +150,8 @@ trap 'finish $?' EXIT
 
 boot_sandbox() {
   log "booting the sandbox (log: $LOG)"
+  # `bun run` leads the group and forwards the stop's SIGTERM to the CLI (bash execs it); CI's path
+  # filters follow this `bun run --cwd` to the CLI's files.
   setsid bun run --cwd "$REPO_DIR/packages/bridge-core" sandbox:up --artifacts "$ARTIFACTS" >"$LOG" 2>&1 &
   SANDBOX_PID=$!
   echo "$SANDBOX_PID" >"$STATE_DIR/sandbox.pid"

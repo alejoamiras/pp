@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
+import { killGroup, own } from "@pp/run-isolation/process"
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url))
 const argv = process.argv.slice(2)
@@ -15,23 +16,23 @@ if (command.length === 0) {
 	process.exit(2)
 }
 const [cmd, ...args] = command as [string, ...string[]]
-// Its own group, so the SIGKILL fallback can reach every member; a terminal's Ctrl+C then reaches it only through `finish`.
+// Its own group, so the stop can reach every member; a terminal's Ctrl+C then reaches it only through `finish`.
 const demo = spawn("bun", ["run", "demo", "--keep", ...demoArgs], {
 	cwd: ROOT,
 	stdio: ["ignore", "pipe", "pipe"],
 	detached: true,
 })
+const owned = own(demo)
 const demoExit = new Promise<number | null>((ok) => demo.once("exit", (code) => ok(code)))
 
-/** SIGINT lets the demo tear down what it started; it exits 130 once it has. */
+/** SIGINT to the demo alone lets it tear down what it started; it exits 130 once it has. */
 async function finish(code: number): Promise<never> {
-	demo.kill("SIGINT")
-	const stopped = await Promise.race([demoExit, new Promise<"timeout">((ok) => setTimeout(() => ok("timeout"), 180_000))])
-	if (stopped === 130) process.exit(code)
-	process.stderr.write(`[with-stack] demo did not stop cleanly (${stopped}); killing its group\n`)
-	try {
-		process.kill(-(demo.pid as number), "SIGKILL")
-	} catch {}
+	const killed: string[] = []
+	const gone = await killGroup(owned, 180_000, { signal: "SIGINT", onKilled: (k) => killed.push(...k) })
+	if (gone && killed.length === 0 && owned.exitReason() === "exit code 130") process.exit(code)
+	process.stderr.write(
+		`[with-stack] demo did not stop cleanly (${owned.exitReason()}; killed: ${killed.join("; ") || "none"}; group gone: ${gone})\n`,
+	)
 	process.exit(code || 1)
 }
 let finishing: Promise<never> | undefined

@@ -142,6 +142,43 @@ node URLs, with sandbox keys from `PP_REHEARSE_<name>` (L1 keys must be anvil's)
 the pinned anvil, with the key file of a scratch `$HOME`, refusing this account's own home. A fork has no
 Aztec node of its own, so commands that use L2 rehearse on the local stack only.
 
+## Stopping the bot
+
+The bot hashes through bb.js's native sync server, a `bb` process in the bot's own process group. A
+signal that reaches `bb` while the bot still hashes leaves the bot blocked for good, so the bot alone
+gets the stop:
+
+1. Find its pid in its row of `~/.agents/ports.md`, whose owner is `pp-testnet-bot-<target>-<pid>`, and
+   check that `ps -o args= -p <pid>` shows `…/cli/bot.ts <deployment file>`.
+2. Send that pid one SIGTERM (`kill -TERM <pid>`). Never signal its group, and never press Ctrl-C, which
+   signals the terminal's whole foreground group, `bb` included.
+3. Wait for `bot-stopped`. A post under way gets up to 10 s to settle once the bot's wallet has stopped;
+   the log's `drain` step says whether it did.
+
+A supervisor starts bun on `bot.ts` directly and signals the main process only. systemd's
+`KillMode=mixed` does this: SIGTERM to the main process alone, then SIGKILL to whatever of the unit
+still runs once it has exited, or to all of it at the stop timeout. `apps/web/TESTNET.md` runs pool1's
+bot this way.
+
+A bot killed outright (SIGKILL, out of memory, a crash) leaves three things. Remove each only while
+`ps -p <pid>` lists nothing (`kill -0` also fails on another user's process), and only on a host where no
+container shares `/dev/shm`: a reused pid's files belong to its new owner, and another pid namespace can
+hold the same number.
+
+- **Its wallet store**, `/dev/shm/pp-aspbot-<tag>-<pid>-<start>-*` (0700). The next bot's start removes
+  it. To remove it sooner, delete the one whose tag matches this host's other stores. A store named
+  without a pid (`pp-aspbot-XXXXXX`) comes from a host where `/proc` was unreadable; tell it from the
+  bot's log.
+- **bb's rings**, `/dev/shm/bb-sync-<pid>-*`.
+- **Its port row.** The registry keeps a row it cannot prove free, so the next bot on that port refuses
+  to start. Once nothing holds the port, release that one row by its port, service and owner:
+
+  ```sh
+  cd packages/testnet && bun -e 'import { releaseNamed } from "@pp/run-isolation/ports"; const [port, owner] = process.argv.slice(1); console.log(await releaseNamed([{ port: Number(port), service: "asp-bot", owner }]))' <port> pp-testnet-bot-<target>-<pid>
+  ```
+
+  It prints `true` once that row is gone, and touches no other row.
+
 ## Tests
 
 | Script | What |

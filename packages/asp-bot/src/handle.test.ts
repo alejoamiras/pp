@@ -3,8 +3,29 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { portsOwnedBy } from "@pp/run-isolation/ports"
-import { afterAll, describe, expect, it } from "vitest"
+import { groupAlive } from "@pp/run-isolation/process-group"
+import { afterAll, describe, expect, it, vi } from "vitest"
 import { type BotConfig, startBot } from "./handle"
+
+// The real stop always runs; `failNext` only reports it as failed, as when a member outlives SIGKILL.
+// `throwNext` rejects before any signal, as a transient /proc read error (EMFILE) can.
+const seam = vi.hoisted(() => ({ failNext: false, throwNext: false }))
+vi.mock("@pp/run-isolation/process", async (original) => {
+	const real = await original<typeof import("@pp/run-isolation/process")>()
+	return {
+		...real,
+		killGroup: async (...a: Parameters<typeof real.killGroup>) => {
+			if (seam.throwNext) {
+				seam.throwNext = false
+				throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" })
+			}
+			const gone = await real.killGroup(...a)
+			if (!seam.failNext) return gone
+			seam.failNext = false
+			return false
+		},
+	}
+})
 
 const FAKE = fileURLToPath(new URL("../test/fake-child.ts", import.meta.url))
 const runIds: string[] = []
@@ -24,15 +45,6 @@ function config(tag: string): BotConfig {
 		runId,
 		dataDir: join(homedir(), ".cache", "pp", "asp-bot", "unit", runId),
 		inclusionMarginSec: 144,
-	}
-}
-
-const groupAlive = (pgid: number) => {
-	try {
-		process.kill(-pgid, 0)
-		return true
-	} catch {
-		return false
 	}
 }
 
@@ -108,6 +120,61 @@ describe("startBot", () => {
 		await expect(bot.postNow()).rejects.toThrow("asp-bot stopped")
 		expect(released).toEqual([c.runId])
 		expect(existsSync(c.dataDir as string)).toBe(false)
+	})
+
+	it("keeps the rows and store when its group outlives the stop, and a later stop tries again", async () => {
+		const c = config("retry")
+		const released: string[] = []
+		const bot = await startBot(c, {
+			command: [process.execPath, FAKE, "stubborn"],
+			killAfterMs: 300,
+			removeDataOnStop: true,
+			releasePorts: async (id) => {
+				released.push(id)
+			},
+		})
+		seam.failNext = true
+		await expect(bot.stop()).rejects.toThrow("outlived SIGKILL")
+		expect(released).toEqual([])
+		expect(existsSync(c.dataDir as string)).toBe(true)
+		await bot.stop()
+		expect(released).toEqual([c.runId])
+		expect(existsSync(c.dataDir as string)).toBe(false)
+	})
+
+	it("retries a stop whose group stop threw, and cleans up then", async () => {
+		const c = config("throw")
+		const released: string[] = []
+		const bot = await startBot(c, {
+			command: [process.execPath, FAKE, "stubborn"],
+			killAfterMs: 300,
+			releasePorts: async (id) => {
+				released.push(id)
+			},
+		})
+		seam.throwNext = true
+		await expect(bot.stop()).rejects.toThrow("EMFILE")
+		expect(released).toEqual([])
+		await bot.stop()
+		expect(released).toEqual([c.runId])
+		expect(groupAlive(bot.pgid)).toBe(false)
+	})
+
+	it("never releases twice: a stop that failed after the release keeps its rejection", async () => {
+		// A later bot may hold rows under the same run id by then; a second release would drop them.
+		const c = config("once")
+		let releases = 0
+		const bot = await startBot(c, {
+			command: [process.execPath, FAKE, "stubborn"],
+			killAfterMs: 300,
+			releasePorts: async () => {
+				releases++
+				throw new Error("registry stayed locked")
+			},
+		})
+		await expect(bot.stop()).rejects.toThrow("registry stayed locked")
+		await expect(bot.stop()).rejects.toThrow("registry stayed locked")
+		expect(releases).toBe(1)
 	})
 
 	it("cleans up a child that exits before ready, or one still starting when the signal aborts", async () => {

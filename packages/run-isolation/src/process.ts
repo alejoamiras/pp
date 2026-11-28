@@ -1,12 +1,9 @@
 import { type ChildProcess, type IOType, spawn } from "node:child_process"
 import { closeSync, mkdirSync, openSync } from "node:fs"
 import { dirname } from "node:path"
-import { fileURLToPath } from "node:url"
 import { type RowRef, registryPath } from "./ports.ts"
-import { groupAlive, groupGone, signalGroup } from "./process-group.ts"
+import { groupAlive, KILL_SETTLE_MS, killCommandOf, LAUNCHER, type StopHead, type StopOptions, stopGroup } from "./process-group.ts"
 import type { WatchSpec } from "./watch.ts"
-
-const LAUNCHER = fileURLToPath(new URL("./watch.ts", import.meta.url))
 
 /** What a watched group's leader does once the process that spawned it has died. */
 export interface Watch {
@@ -22,15 +19,16 @@ type Stdio = [IOType | number, IOType | number, IOType | number]
  * Spawns `cmd` in a process group of its own that ends when this process dies by any death, SIGKILL
  * included. The group's leader is a small launcher (`watch.ts`, run by this process's own runtime) whose
  * child is `cmd`, in the same group and with the given stdio. The launcher holds a pipe whose other end
- * only this process holds; when that end closes it sends the group SIGTERM, waits `graceMs` for every
- * other member to stop, releases `watch.release`, and exits. A member still running then gets SIGKILL with
- * the whole group, the launcher included, and the rows stay.
+ * only this process holds; when that end closes it stops the group by `stopGroup`'s policy within
+ * `graceMs` of that moment, releases `watch.release` once every other member has stopped, and exits. A
+ * member that needed SIGKILL takes the whole group with it, the launcher included, and the rows stay.
  *
  * The parent is the process that calls this: under vitest's `forks` pool the worker, under `threads` the
- * vitest process itself, whose end closes only when it exits. While the parent lives, the group behaves as
- * if `cmd` led it: group signals reach `cmd` directly, and the launcher exits as `cmd` did. A member `cmd`
- * leaves behind after it exits is no longer watched. The returned child's `stdio[3]` is the watch: closing
- * it ends the group as this process's death would.
+ * vitest process itself, whose end closes only when it exits. While the parent lives, the launcher
+ * forwards the first SIGTERM, SIGINT or SIGHUP it gets to `cmd` and ignores later ones, and exits as `cmd`
+ * did. A signal sent to the whole group reaches `cmd` twice. A member `cmd` leaves behind after it exits is
+ * no longer watched. The returned child's `stdio[3]` is the watch: closing it ends the group as this
+ * process's death would.
  *
  * Give `cmd` files (as `spawnOwned` does), not pipes, for output: a pipe's reader is this process, and a
  * command whose output has no reader may not stop on SIGTERM (the Aztec node does not). Such a group takes
@@ -136,40 +134,42 @@ export function ownsGroup(owned: OwnedChild): boolean {
 	return !owned.hasExited() || (groupAlive(pid) && !processExists(pid))
 }
 
-const killing = new WeakMap<OwnedChild, Promise<boolean>>()
-
-/**
- * Ends the group `owned` leads and nothing else: SIGTERM while the leader runs, then SIGKILL to what is
- * still running in the group, since a member that ignores SIGTERM outlives its leader. Resolves with
- * whether the group is gone within `graceMs` of that SIGKILL. Calls while one is under way share it, so
- * a leader shutting down gracefully never gets a second SIGTERM.
- */
-export function killGroup(owned: OwnedChild, graceMs = 5_000): Promise<boolean> {
-	let p = killing.get(owned)
-	if (!p) {
-		p = escalate(owned, graceMs).finally(() => killing.delete(owned))
-		killing.set(owned, p)
+/** `owned`'s leader as `stopGroup` drives it: through its unreaped `ChildProcess`, so no reused pid is signalled. */
+function ownedHead(owned: OwnedChild, pid: number): StopHead {
+	const send = (s: NodeJS.Signals) => {
+		try {
+			return owned.child.kill(s)
+		} catch {
+			return false
+		}
 	}
-	return p
+	return {
+		running: () => !owned.hasExited(),
+		signal: (s) => void send(s),
+		exited: (ms) => exitedWithin(owned, Math.max(0, ms)),
+		killCommand: () => killCommandOf(pid, () => send("SIGKILL")),
+		owns: () => ownsGroup(owned),
+	}
 }
 
-async function escalate(owned: OwnedChild, graceMs: number): Promise<boolean> {
+/**
+ * Ends the group `owned` leads, and nothing else, by `stopGroup`'s policy: the graceful signal (`o.signal`,
+ * default SIGTERM) to the leader alone, which a launcher forwards to its command; the rest of the group only
+ * once the command has gone; SIGKILL only past `graceMs`. Resolves with whether the group is gone, once
+ * `owned`'s exit has been observed, so `exitReason()` is set. Calls while one is under way share it, so the
+ * leader never gets a second graceful signal.
+ */
+export async function killGroup(owned: OwnedChild, graceMs = 5_000, o: StopOptions = {}): Promise<boolean> {
 	const pid = owned.child.pid
-	if (pid === undefined || !ownsGroup(owned)) return true
-	const signal = (sig: NodeJS.Signals) => {
-		if (signalGroup(pid, sig)) return
-		// Before the child's setsid the group does not exist yet; the leader still takes the signal.
-		try {
-			owned.child.kill(sig)
-		} catch {}
+	if (pid === undefined) {
+		// A spawn that failed leaves no group, but its `error`, which sets the reason, can still be on its way.
+		await exitedWithin(owned, KILL_SETTLE_MS)
+		return owned.hasExited()
 	}
-	if (!owned.hasExited()) {
-		signal("SIGTERM")
-		await exitedWithin(owned, graceMs)
-	}
-	if (!ownsGroup(owned)) return true
-	signal("SIGKILL")
-	return groupGone(pid, graceMs)
+	const gone = await stopGroup(pid, ownedHead(owned, pid), graceMs, o)
+	// A stop already under way for this pgid, started by number, waited for that leader, not for this child.
+	if (!owned.hasExited()) await exitedWithin(owned, KILL_SETTLE_MS)
+	return gone && owned.hasExited()
 }
 
 const SIGNALS = ["SIGINT", "SIGTERM"] as const
