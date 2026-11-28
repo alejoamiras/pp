@@ -7,7 +7,11 @@ import { formatAmount, plainAmount } from "../../ui"
 
 afterEach(cleanup)
 
+type App = ReturnType<typeof renderApp>
+
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
+const decimals = (app: App) => app.source.deployment.decimals
+const upTo = (app: App, v: bigint) => `Up to ${plainAmount(v, decimals(app))} USDC.`
 
 // Only intervals are faked, and they still advance with real time, so the wallet, the dialog and waitFor run as usual.
 function pollEverySixSeconds() {
@@ -15,8 +19,16 @@ function pollEverySixSeconds() {
 	onTestFinished(() => void vi.useRealTimers())
 }
 
-const decimals = (app: ReturnType<typeof renderApp>) => app.source.deployment.decimals
-const upTo = (app: ReturnType<typeof renderApp>, v: bigint) => `Up to ${plainAmount(v, decimals(app))} USDC.`
+/** Clicks a row's action once it enables: a label's waits on the allow list as well as its balance. */
+async function open(app: App, button: () => HTMLElement) {
+	await waitFor(() => expect(disabled(button())).toBe(false))
+	await app.user.click(button())
+	return within(await screen.findByTestId("action-dialog"))
+}
+const onLabel = (name: string) => () => labelRow(LABELS.active).getByRole("button", { name })
+const onPublic = (name: string) => () => within(screen.getByTestId("public-row")).getByRole("button", { name })
+
+const activeTotal = async (app: App) => (await app.source.aztec.notesByLabel(ACCOUNTS.aztec, LABELS.active)).reduce((a, b) => a + b, 0n)
 
 describe("an open dialog's balance", () => {
 	test("funds that reach a label while its send is open raise the dialog's cap at the next refetch", async () => {
@@ -41,10 +53,8 @@ describe("an open dialog's balance", () => {
 			}),
 		})
 		await connectAztec(app.user)
-		await screen.findAllByTestId("label-row")
-		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))
-		const dialog = within(await screen.findByTestId("action-dialog"))
-		const opened = (await app.source.aztec.notesByLabel(ACCOUNTS.aztec, LABELS.active)).reduce((a, b) => a + b, 0n)
+		const opened = await activeTotal(app)
+		const dialog = await open(app, onLabel("Send privately"))
 		await dialog.findByText(upTo(app, opened))
 		arrived = true
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
@@ -58,10 +68,7 @@ describe("an open dialog's balance", () => {
 		pollEverySixSeconds()
 		const app = renderApp({ poll: 6_000 })
 		await connectAztec(app.user)
-		const shield = () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
-		await waitFor(() => expect(disabled(shield())).toBe(false))
-		await app.user.click(shield())
-		const dialog = within(await screen.findByTestId("action-dialog"))
+		const dialog = await open(app, onPublic("Shield"))
 		const opened = await app.source.aztec.publicBalance(ACCOUNTS.aztec)
 		await dialog.findByText(upTo(app, opened))
 		// Elsewhere, 10 leaves the public balance.
@@ -73,5 +80,68 @@ describe("an open dialog's balance", () => {
 		await dialog.findByText(upTo(app, opened - 10_000_000n))
 		await app.user.type(dialog.getByLabelText(/Amount/), plainAmount(opened, decimals(app)))
 		expect(disabled(dialog.getByRole("button", { name: "Shield" }))).toBe(true)
+	})
+
+	test("a balance read that fails under an open dialog leaves nothing to spend until the next good read", async () => {
+		pollEverySixSeconds()
+		let failing = false
+		const app = renderApp({
+			poll: 6_000,
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					balancesByLabel: async (owner) => {
+						if (failing) throw new Error("the node is unreachable")
+						return s.aztec.balancesByLabel(owner)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		const opened = await activeTotal(app)
+		const dialog = await open(app, onLabel("Send privately"))
+		await dialog.findByText(upTo(app, opened))
+		failing = true
+		await act(() => vi.advanceTimersByTimeAsync(6_000))
+		// Home has given up on the read, after its retry.
+		await screen.findByText("We could not read your private balances", {}, { timeout: 5_000 })
+		await dialog.findByText(upTo(app, 0n))
+		failing = false
+		await act(() => vi.advanceTimersByTimeAsync(6_000))
+		await dialog.findByText(upTo(app, opened))
+	})
+
+	test("a dialog reads only the balance it spends from, once as it opens", async () => {
+		const reads = { labels: 0, public: 0 }
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					balancesByLabel: (owner) => {
+						reads.labels++
+						return s.aztec.balancesByLabel(owner)
+					},
+					publicBalance: (owner) => {
+						reads.public++
+						return s.aztec.publicBalance(owner)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		// Both rows have read their balances and offer their actions before anything is counted.
+		await waitFor(() => expect([disabled(onPublic("Shield")()), disabled(onLabel("Send privately")())]).toEqual([false, false]))
+		const atShield = { ...reads }
+		const shield = await open(app, onPublic("Shield"))
+		await waitFor(() => expect(reads.public).toBe(atShield.public + 1))
+		expect(reads.labels, "opening Shield reads no private balance").toBe(atShield.labels)
+		await app.user.click(shield.getByRole("button", { name: "Cancel" }))
+		await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
+		const atSend = { ...reads }
+		await open(app, onLabel("Send privately"))
+		await waitFor(() => expect(reads.labels).toBe(atSend.labels + 1))
+		expect(reads.public, "opening Send reads no public balance").toBe(atSend.public)
 	})
 })
