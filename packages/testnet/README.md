@@ -97,7 +97,7 @@ hashes and allowlisted URLs only. A guard refusal exits 2 before any key is read
 | `asp --owner <address>…` (own) | ASP postman | the mock ASP on its loopback port: approves only the deposits of the owners given, each the canary owner or the demo owner, posts roots, serves reads only |
 | `seed [--no-register \| --recipient <address> \| --demo]` | canary owner; demo owner with `--demo` | registers and makes the canary deposit, refusing before any signature when the owner holds less of the asset than the debit, and before registering when the keystore holds either half under other keys than the owner's signature derives; with `--no-register`, registers nothing and checks the owner's registration instead; with `--recipient`, deposits for that registered address instead; with `--demo`, registers the demo owner's keystore from its own key and gas, then deposits for it |
 | `deploy` | L1 deployer, L2 deployer | the bridge generation with entries paused |
-| `verify-deployment [--pool-only] [--bot] [--label <l> --min-sequence <s>]` | none | code, bindings, the deploy block's history, the factory's creation, class ids, paused entries, the checks before opening, the bot's record |
+| `verify-deployment [--pool-only \| --opened] [--bot] [--label <l> --min-sequence <s>]` | none | code, bindings, the deploy block's history, the factory's creation, class ids, paused entries (open ones with `--opened`), the checks before opening, the bot's record |
 | `bot` | bot poster, bot intake | the ASP-root poster, snapshot server and birth intake, on the file's loopback port |
 | `open --factory <address>` | guardian | opens entries once every check before opening passes and the guardian holds gas for this open and three pauses at twice today's estimate, and for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
 | `pause --factory <address> [--nonce <n> [--replace --pending <hash>]]` | guardian | pauses entries; done only when finalized |
@@ -126,6 +126,16 @@ bot's latest snapshot, at that sequence or later, holds the label ACTIVE, and un
 the label's state. It reads only Sepolia and the bot, never the operator's API, so it can run as often
 as you like. The bot posts the approval only about 15 to 20 minutes after the operator's last root
 update.
+
+After `open`, check a deployment with `verify-deployment --opened` (and `--bot`, `--label` as before).
+It runs every check of the full verify with the entries required open, and fails on paused ones.
+Without `--opened`, an opened deployment fails at `entries`, so no mode accepts both states. Every
+condition of the checks before opening still applies once entries are open, since none reads the pause:
+both chain ids, the L1 registry's canonical rollup and its Inbox, Outbox and version against the node's,
+every factory, implementation and portal binding, the hub and its v1 class, the L2 token's binding and
+class, the registry's class and roles, and no pending owner. None stops applying. Two of them can change
+without a deploy: the canonical rollup moves when Aztec upgrades, and the guardian can start an
+ownership transfer. On an opened deployment a failure there means the chain moved under open entries.
 
 `reports/` keeps each live canary's `report.json` as it wrote it, as `testnet-<target>-canary-<date>.json`.
 

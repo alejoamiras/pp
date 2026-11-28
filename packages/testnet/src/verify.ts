@@ -197,9 +197,12 @@ export async function checkFactoryCreation(l1: PublicClient, txHash: Hex, factor
 	sameAddress("factory guardian", guardian, want.guardian)
 }
 
-export async function checkEntriesPaused(l1: PublicClient, factory: Address): Promise<void> {
-	if (!(await l1.readContract({ address: factory, abi: FACTORY_ABI, functionName: "entriesPaused" })))
-		throw new VerifyError("entries", "open: a deployment is verified paused, and only `open` opens it")
+/** The factory's entries are `want`: paused until `open`, and open when verified with `--opened` after it. */
+export async function checkEntries(l1: PublicClient, factory: Address, want: "paused" | "open"): Promise<void> {
+	const paused = await l1.readContract({ address: factory, abi: FACTORY_ABI, functionName: "entriesPaused" })
+	if (paused && want === "open") throw new VerifyError("entries", "paused: `--opened` verifies a deployment after `open`")
+	if (!paused && want === "paused")
+		throw new VerifyError("entries", "open: a deployment is verified paused until `open`, and with `--opened` after it")
 }
 
 /** The record's pool root is the registry's latest root at the record's L1 block, and its time that block's. */

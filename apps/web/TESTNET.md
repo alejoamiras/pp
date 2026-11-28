@@ -16,7 +16,8 @@ URLs.
 - **The deployment file:** the own pool's is `packages/testnet/deployments/testnet-own.json` and
   pool1's is `packages/testnet/deployments/testnet-pool1.json`, each with its `pool` and `bridge`
   sections. Use a file only if `verify-deployment` passed on it before the factory was opened with
-  `open`.
+  `open`. Once it is open, `verify-deployment --opened --bot` runs the same checks with the entries
+  required open; without `--opened` it refuses an opened deployment.
 - **The testnet services:** the deployment's operator runs `bot` on the host, and for the own pool
   also `asp --owner <canary owner> --owner <demo owner>`: the mock ASP approves only the deposits of
   the owners it is given, each the file's canary owner or demo owner. These and the other commands
@@ -167,6 +168,10 @@ bun packages/testnet/src/cli/pause.ts packages/testnet/deployments/testnet-pool1
 
 `pause` exits 0 only once the pause is final. After a `pause-failed` line, follow
 `packages/testnet/README.md`.
+
+While the entries are open, check the deployment with
+`bun packages/testnet/src/cli/verify-deployment.ts packages/testnet/deployments/testnet-pool1.json --opened --bot`.
+It reads only, and fails if the entries are paused. Once they are paused again, drop `--opened`.
 
 ### pool1's bot and app as user units
 

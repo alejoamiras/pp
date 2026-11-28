@@ -10,7 +10,7 @@ vi.mock("./creation", async (actual) => {
 	return { ...real, CREATION_CODES: { PortalFactory: { hash: real.creationCodeHash(code), size: size(code) } } }
 })
 
-const { checkDeployBlock, checkDepositDebit, checkFactoryCreation } = await import("./verify")
+const { checkDeployBlock, checkDepositDebit, checkEntries, checkFactoryCreation } = await import("./verify")
 
 const a = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address
 const CREATED_AT = 100n
@@ -60,6 +60,17 @@ describe("the factory's creation transaction", () => {
 		await expect(check(l1(concat(["0x60806040526004361062", meta("01"), args(want)])))).rejects.toThrow(/^factory creation code/)
 		await expect(check(l1(concat([BODY, meta("01"), args({ ...want, guardian: a(9) })])))).rejects.toThrow(/^factory guardian/)
 		await expect(check(l1(concat([BODY, meta("01"), args({ ...want, lifetimeCap: 1n })])))).rejects.toThrow(/^factory cap/)
+	})
+})
+
+describe("the entries", () => {
+	const paused = (p: boolean) => ({ readContract: async () => p }) as unknown as PublicClient
+
+	it("are verified paused by default and open with --opened, and neither mode accepts the other state", async () => {
+		await expect(checkEntries(paused(true), FACTORY, "paused")).resolves.toBeUndefined()
+		await expect(checkEntries(paused(false), FACTORY, "open")).resolves.toBeUndefined()
+		await expect(checkEntries(paused(false), FACTORY, "paused")).rejects.toThrow(/^entries: open/)
+		await expect(checkEntries(paused(true), FACTORY, "open")).rejects.toThrow(/^entries: paused/)
 	})
 })
 

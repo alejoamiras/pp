@@ -397,6 +397,13 @@ describe("seed's balance check", () => {
 	}, 60_000)
 })
 
+describe("verify-deployment", () => {
+	it("refuses --opened with --pool-only before it reads the file", async () => {
+		const r = await cli("verify-deployment", ["no-such-file.json", "--opened", "--pool-only"], scratchHome())
+		expect([r.code, r.out.trim()]).toEqual([2, "refused: argv: --opened checks the bridge's entries; --pool-only reads no bridge"])
+	})
+})
+
 describe("an operator target", () => {
 	// Every address holds other code than the operator block pins, and every getter returns nothing.
 	const MOVED = { eth_getCode: "0x6000", eth_getStorageAt: word(0), eth_call: "0x" }
