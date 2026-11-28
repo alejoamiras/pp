@@ -6,6 +6,7 @@ import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { type Hex, MAX_OBSERVATION_LAG, type RootRecord } from "@pp/label-paths"
 import { registryPath, releaseRows } from "@pp/run-isolation/ports"
+import { killGroup, own } from "@pp/run-isolation/process"
 import type { L1Tag } from "./l1"
 import { decodeRecord, line, type PostNowReply, parseLine, type ReadyEvent } from "./protocol"
 
@@ -36,7 +37,10 @@ export interface BotHandle {
 	pgid: number
 	/** Resolves with the record a post sent after this call landed; rejects with the bot's reason, or at once after exit or `stop()`. */
 	postNow(timeoutMs?: number): Promise<RootRecord>
-	/** Stops the whole process group, releases the run's port rows, and removes `dataDir` when asked. Idempotent. */
+	/**
+	 * Stops the bot (stdin closed and SIGTERM to it alone), then what is left of its process group, SIGKILL
+	 * only past `killAfterMs`; releases the run's port rows, and removes `dataDir` when asked. Idempotent.
+	 */
 	stop(): Promise<void>
 }
 
@@ -56,39 +60,6 @@ const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url))
 
 const releaseByRunId = (registry: string) => async (runId: string) => {
 	if (!(await releaseRows(runId, registry))) throw new Error(`${registry} stayed locked; the rows owned by ${runId} are still there`)
-}
-
-const signalGroup = (pgid: number, signal: NodeJS.Signals | 0): boolean => {
-	try {
-		process.kill(-pgid, signal)
-		return true
-	} catch {
-		return false
-	}
-}
-
-const exited = (child: ChildProcess, ms: number) =>
-	child.exitCode !== null || child.signalCode !== null
-		? Promise.resolve(true)
-		: new Promise<boolean>((ok) => {
-				const timer = setTimeout(() => ok(false), ms)
-				child.once("exit", () => {
-					clearTimeout(timer)
-					ok(true)
-				})
-			})
-
-/** SIGTERM to the group, SIGKILL after `killAfterMs`, then wait until no member is left. */
-async function killGroup(child: ChildProcess, pgid: number, killAfterMs: number): Promise<void> {
-	child.stdin?.end()
-	signalGroup(pgid, "SIGTERM")
-	if (!(await exited(child, killAfterMs))) signalGroup(pgid, "SIGKILL")
-	await exited(child, killAfterMs)
-	// A member that outlived the leader (a worker it spawned) still holds the group.
-	for (let i = 0; i < 50 && signalGroup(pgid, 0); i++) {
-		signalGroup(pgid, "SIGKILL")
-		await new Promise((r) => setTimeout(r, 100))
-	}
 }
 
 /** Resolves on the `ready` line `onReady` receives; rejects on exit, spawn error, timeout or abort. */
@@ -185,6 +156,7 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 			PP_BOT_CONFIG: JSON.stringify({ ...c, dataDir }),
 		},
 	})
+	const owned = own(child)
 	const pgid = child.pid as number
 	child.stderr?.pipe(log, { end: false })
 
@@ -202,7 +174,9 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 	const stop = () => {
 		channel.close("asp-bot stopped")
 		stopping ??= (async () => {
-			await killGroup(child, pgid, o.killAfterMs ?? 30_000)
+			// The bot stops on either; its group (the PXE's bb helpers) is signalled only once it has gone.
+			child.stdin?.end()
+			await killGroup(owned, o.killAfterMs ?? 30_000)
 			await (o.releasePorts ?? releaseByRunId(registry))(c.runId)
 			if (o.removeDataOnStop) rmSync(dataDir, { recursive: true, force: true })
 			await new Promise((r) => (log.destroyed ? r(undefined) : log.end(r)))

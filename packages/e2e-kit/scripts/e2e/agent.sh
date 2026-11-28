@@ -42,6 +42,12 @@ release_ports() {
   return 1
 }
 
+# run-isolation's stop: SIGTERM to the leader alone, the rest of the group once it has gone, SIGKILL
+# past the grace. A group SIGTERM would reach the node's bb.js sync server while the node still calls it.
+end_group() {
+  bun -e 'import { endGroup } from "@pp/run-isolation/process-group"; process.exit((await endGroup(Number(process.argv[1]), Number(process.argv[2]))) ? 0 : 1)' "$1" "$2"
+}
+
 # Orphan recovery by OWNERSHIP: only the pgids this checkout's runs wrote to their pid files — never
 # a name match, which would take down another agent's network on the same host.
 if [ "${1:-}" = "reap" ]; then
@@ -58,9 +64,7 @@ if [ "${1:-}" = "reap" ]; then
     if [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null && [[ "$args" == *" --artifacts $statedir/sandbox" ]]; then
       found=1
       echo "[e2e] reaping sandbox pgid $pgid ($(dirname "$pidfile"))"
-      kill -TERM -- "-$pgid" 2>/dev/null || true
-      for _ in $(seq 1 60); do kill -0 -- "-$pgid" 2>/dev/null || break; sleep 1; done
-      kill -KILL -- "-$pgid" 2>/dev/null || true
+      end_group "$pgid" 60000 || { echo "[e2e] FATAL: sandbox pgid $pgid outlived SIGKILL" >&2; failed=1; }
     fi
     rm -f "$pidfile"
     # The run's browser ports: ports.json names the owner its rows were claimed under.
@@ -109,13 +113,11 @@ reap() {
   stop_stack || failed=1
   if [ -n "$SANDBOX_PID" ] && kill -0 "$SANDBOX_PID" 2>/dev/null; then
     if [ "$KEEP" = "1" ]; then
-      log "sandbox kept (pgid $SANDBOX_PID) — attach with: PP_E2E_ATTACH=$STATE_DIR bun run --cwd packages/e2e-kit test:browser -- <args>; stop with: kill -TERM -- -$SANDBOX_PID"
+      log "sandbox kept (pgid $SANDBOX_PID) — attach with: PP_E2E_ATTACH=$STATE_DIR bun run --cwd packages/e2e-kit test:browser -- <args>; stop with: kill -TERM $SANDBOX_PID (the leader alone; it stops the rest)"
       return "$failed"
     fi
     log "stopping sandbox (pgid $SANDBOX_PID)"
-    kill -TERM -- "-$SANDBOX_PID" 2>/dev/null || true
-    for _ in $(seq 1 60); do kill -0 "$SANDBOX_PID" 2>/dev/null || break; sleep 1; done
-    kill -KILL -- "-$SANDBOX_PID" 2>/dev/null || true
+    end_group "$SANDBOX_PID" 60000 || { log "FATAL: sandbox pgid $SANDBOX_PID outlived SIGKILL"; failed=1; }
   fi
   # A pid file that outlives its group would let a later `reap` mistake a recycled pgid for ours —
   # ours alone: an attached run never booted the sandbox it used and leaves the keeper's file be.
@@ -139,7 +141,9 @@ trap 'finish $?' EXIT
 
 boot_sandbox() {
   log "booting the sandbox (log: $LOG)"
-  setsid bun run --cwd "$REPO_DIR/packages/bridge-core" sandbox:up --artifacts "$ARTIFACTS" >"$LOG" 2>&1 &
+  # The CLI itself leads the group (no `bun run` between), so the stop's SIGTERM reaches it first.
+  # Not a group leader in a script's background subshell, setsid execs in place: $! is the pgid.
+  (cd "$REPO_DIR/packages/bridge-core" && exec setsid bun scripts/sandbox/cli.ts up --artifacts "$ARTIFACTS") >"$LOG" 2>&1 &
   SANDBOX_PID=$!
   echo "$SANDBOX_PID" >"$STATE_DIR/sandbox.pid"
   for _ in $(seq 1 600); do

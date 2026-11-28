@@ -154,7 +154,7 @@ export async function startBot(
 	cleanup: CleanupStack,
 ): Promise<{ bot: OwnedChild; ready: Event; log: string }> {
 	const log = join(dir, `bot-${n}.log`)
-	const bot = startCli("bot", [s.file, ...s.modeArgs], s.env, log)
+	const bot = startCli("bot", [s.file, ...s.modeArgs], s.env, log, { graceMs: BOT_STOP_GRACE_MS })
 	cleanup.push(async () => void (await killGroup(bot, BOT_STOP_GRACE_MS)))
 	const ready = await untilEvent(log, "bot-ready", bot, BOT_READY_MS)
 	s.log(`[${s.tag}] bot ${n} posted sequence ${ready.sequence} (${ready.txHash})`)

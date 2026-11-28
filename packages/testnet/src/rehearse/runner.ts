@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process"
 import { closeSync, openSync, readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { killGroup, type OwnedChild, own, spawnOwned } from "@pp/run-isolation/process"
+import { killGroup, type OwnedChild, own, spawnOwned, type Watch } from "@pp/run-isolation/process"
 import { groupMembers } from "@pp/run-isolation/process-group"
 
 const CLI = fileURLToPath(new URL("../cli/", import.meta.url))
@@ -36,9 +36,9 @@ export function runCli(name: string, args: readonly string[], env: NodeJS.Proces
 	})
 }
 
-/** Starts a long-running CLI as its own process group, logging to `logFile`. */
-export const startCli = (name: string, args: readonly string[], env: NodeJS.ProcessEnv, logFile: string): OwnedChild =>
-	spawnOwned(process.execPath, [`${CLI}${name}.ts`, ...args], logFile, env)
+/** Starts a long-running CLI as its own process group, logging to `logFile`; `watch.graceMs` bounds its stop if this process dies. */
+export const startCli = (name: string, args: readonly string[], env: NodeJS.ProcessEnv, logFile: string, watch: Watch = {}): OwnedChild =>
+	spawnOwned(process.execPath, [`${CLI}${name}.ts`, ...args], logFile, env, watch)
 
 /**
  * Starts `name` as the leader of its own group with no launcher between, so the child's pid is the CLI's

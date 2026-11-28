@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { connectL2 } from "@pp/bridge-core/sandbox"
 import { type Hex, parseAspSnapshot, pathFor, readRootRecord } from "@pp/label-paths"
+import { groupAlive } from "@pp/run-isolation/process-group"
 import { createPublicClient, http, parseAbi } from "viem"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { type BotHandle, type BotManifest, startBot } from "../../src/index"
@@ -63,7 +64,7 @@ describe.skipIf(!RUN)("asp-bot against the local stack", () => {
 	it("stop leaves no group member, port row or run directory", async () => {
 		const live = bot as BotHandle
 		await live.stop()
-		expect(() => process.kill(-live.pgid, 0)).toThrow()
+		expect(groupAlive(live.pgid)).toBe(false)
 		expect(readFileSync(join(homedir(), ".agents", "ports.md"), "utf8")).not.toContain(runId)
 		expect(existsSync(join(homedir(), ".cache", "pp", "asp-bot", "runs", runId))).toBe(false)
 	})
