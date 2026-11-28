@@ -205,7 +205,10 @@ export async function latestHead(l1: PublicClient): Promise<Head> {
 	return { number: b.number, hash: b.hash }
 }
 
-/** `head` is still the canonical block at its height: a read at its hash did not see a reorged-out state. */
+/**
+ * `head` is still the canonical block at its height: a read at its hash did not see a reorged-out state.
+ * @throws VerifyError `l1 head` when another block is at that height; the read's own error when none is
+ */
 export async function checkHeadKept(l1: PublicClient, head: Head): Promise<void> {
 	if ((await l1.getBlock({ blockNumber: head.number })).hash !== head.hash)
 		throw new VerifyError("l1 head", `block ${head.number} was reorged during the check`)

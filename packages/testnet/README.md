@@ -137,9 +137,11 @@ class, the registry's class and roles, and no pending owner. None stops applying
 change without a deploy: the canonical rollup moves when Aztec upgrades, the guardian can start an
 ownership transfer, and the registry's admin can rotate its poster or birth intake. On an opened
 deployment a failure there means the chain moved under open entries. Every entries read is at one L1
-head, which must still be canonical once the checks before opening are done. `--pool-only` checks the
-pool alone, and is refused with `--opened`, `--bot` or `--label`; so is `--min-sequence` without
-`--label`, and any argument after the file.
+head, which must still be canonical once the checks before opening are done. The checks before opening
+read at their own head a few seconds later, so the two are not one block, and an ownership change made
+between them together with a pause (or, without `--opened`, an open) can pass both. `--pool-only` checks
+the pool alone, and is refused with `--opened`, `--bot` or `--label`; so is `--min-sequence` without
+`--label`, and any further positional argument (a bare word, or anything after `--`).
 
 `reports/` keeps each live canary's `report.json` as it wrote it, as `testnet-<target>-canary-<date>.json`.
 
