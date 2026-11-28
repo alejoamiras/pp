@@ -39,7 +39,8 @@ export interface BotHandle {
 	postNow(timeoutMs?: number): Promise<RootRecord>
 	/**
 	 * Stops the bot (stdin closed and SIGTERM to it alone), then what is left of its process group, SIGKILL
-	 * only past `killAfterMs`; releases the run's port rows, and removes `dataDir` when asked. Idempotent.
+	 * only past `killAfterMs`; releases the run's port rows, and removes `dataDir` when asked. Rejects, keeping
+	 * both, when a member outlives SIGKILL. Idempotent.
 	 */
 	stop(): Promise<void>
 }
@@ -176,7 +177,9 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 		stopping ??= (async () => {
 			// The bot stops on either; its group (the PXE's bb helpers) is signalled only once it has gone.
 			child.stdin?.end()
-			await killGroup(owned, o.killAfterMs ?? 30_000)
+			// A member still running may hold the port or the store: both stay, as the launcher leaves its rows.
+			if (!(await killGroup(owned, o.killAfterMs ?? 30_000)))
+				throw new Error(`asp-bot's group ${pgid} outlived SIGKILL; its port rows and ${dataDir} stay`)
 			await (o.releasePorts ?? releaseByRunId(registry))(c.runId)
 			if (o.removeDataOnStop) rmSync(dataDir, { recursive: true, force: true })
 			await new Promise((r) => (log.destroyed ? r(undefined) : log.end(r)))

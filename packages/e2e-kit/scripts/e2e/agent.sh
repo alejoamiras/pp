@@ -64,7 +64,8 @@ if [ "${1:-}" = "reap" ]; then
     if [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null && [[ "$args" == *" --artifacts $statedir/sandbox" ]]; then
       found=1
       echo "[e2e] reaping sandbox pgid $pgid ($(dirname "$pidfile"))"
-      end_group "$pgid" 60000 || { echo "[e2e] FATAL: sandbox pgid $pgid outlived SIGKILL" >&2; failed=1; }
+      # A stop that failed keeps the record and the rows, so a later reap can try again.
+      end_group "$pgid" 60000 || { echo "[e2e] FATAL: sandbox pgid $pgid did not stop; $pidfile stays" >&2; failed=1; continue; }
     fi
     rm -f "$pidfile"
     # The run's browser ports: ports.json names the owner its rows were claimed under.
@@ -109,7 +110,7 @@ stop_stack() {
 # Every step runs; the status says whether any failed.
 # shellcheck disable=SC2317,SC2329  # invoked by the EXIT trap; shellcheck before 0.11 calls it SC2317
 reap() {
-  local failed=0
+  local failed=0 sandbox_left=0
   stop_stack || failed=1
   if [ -n "$SANDBOX_PID" ] && kill -0 "$SANDBOX_PID" 2>/dev/null; then
     if [ "$KEEP" = "1" ]; then
@@ -117,10 +118,11 @@ reap() {
       return "$failed"
     fi
     log "stopping sandbox (pgid $SANDBOX_PID)"
-    end_group "$SANDBOX_PID" 60000 || { log "FATAL: sandbox pgid $SANDBOX_PID outlived SIGKILL"; failed=1; }
+    end_group "$SANDBOX_PID" 60000 || { log "FATAL: sandbox pgid $SANDBOX_PID did not stop; its record and rows stay for: bun run --cwd packages/e2e-kit test:browser reap"; failed=1; sandbox_left=1; }
   fi
   # A pid file that outlives its group would let a later `reap` mistake a recycled pgid for ours —
   # ours alone: an attached run never booted the sandbox it used and leaves the keeper's file be.
+  if [ "$sandbox_left" = 1 ]; then return "$failed"; fi
   if [ -n "$SANDBOX_PID" ] && [ "$KEEP" != "1" ]; then rm -f "$STATE_DIR/sandbox.pid"; fi
   # The browser ports' registry rows belong to this run alone; a kept run keeps them claimed.
   if [ "$KEEP" != "1" ] && [ -z "${PP_E2E_ATTACH:-}" ]; then release_ports "$STATE_DIR" || failed=1; fi
