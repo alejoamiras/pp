@@ -155,8 +155,10 @@ gets the stop:
 3. Wait for `bot-stopped`. A post under way gets up to 10 s to settle once the bot's wallet has stopped;
    the log's `drain` step says whether it did.
 
-A supervisor starts bun on `bot.ts` directly and signals the main process only: systemd's
-`KillMode=mixed`, which SIGKILLs what remains at its timeout.
+A supervisor starts bun on `bot.ts` directly and signals the main process only. systemd's
+`KillMode=mixed` does this: SIGTERM to the main process alone, then SIGKILL to whatever of the unit
+still runs once it has exited, or to all of it at the stop timeout. `apps/web/TESTNET.md` runs pool1's
+bot this way.
 
 A bot killed outright (SIGKILL, out of memory, a crash) leaves three things. Remove each only while
 `ps -p <pid>` lists nothing (`kill -0` also fails on another user's process), and only on a host where no
