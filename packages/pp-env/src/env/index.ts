@@ -27,8 +27,8 @@ export const RUNS_DIR = join(homedir(), ".cache/pp/pp-env/runs")
 export function localClients(rpcUrl: string, key: Hex): { client: PublicClient; wallet: LocalWallet } {
 	const chain = { ...foundry, rpcUrls: { default: { http: [rpcUrl] } } }
 	const transport = http(rpcUrl)
-	const client = createPublicClient({ chain, transport, pollingInterval: 100 }) as PublicClient
-	const wallet = createWalletClient({ chain, transport, account: privateKeyToAccount(key) })
+	const client = createPublicClient({ chain, transport, pollingInterval: 100, ccipRead: false }) as PublicClient
+	const wallet = createWalletClient({ chain, transport, account: privateKeyToAccount(key), ccipRead: false })
 	return { client, wallet }
 }
 

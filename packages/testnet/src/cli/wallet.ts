@@ -42,6 +42,7 @@ export function l1Sender(d: TestnetDeployment, key: Hex, role: string, want?: Ad
 			rpcUrls: { default: { http: [d.network.l1Rpc] } },
 		},
 		transport: sendThrough(l1Read(d.network.l1Rpc), path),
+		ccipRead: false,
 	})
 	return { wallet, path }
 }

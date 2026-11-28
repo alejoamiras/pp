@@ -74,7 +74,7 @@ export function clientsOf(d: TestnetDeployment) {
  */
 export async function assertSendChain(d: TestnetDeployment, mode: Mode): Promise<void> {
 	const send = sendRpcOf(d)
-	if (send !== d.network.l1Rpc) await assertL1Chain(createPublicClient({ transport: l1Read(send) }), mode)
+	if (send !== d.network.l1Rpc) await assertL1Chain(createPublicClient({ transport: l1Read(send), ccipRead: false }), mode)
 }
 
 export type Guarded<K extends Section> = {

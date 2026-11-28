@@ -94,7 +94,7 @@ export async function installL1Wallet(context: BrowserContext, o: L1WalletOption
 		})
 	let account = privateKeyToAccount(o.privateKey)
 	let chainId = o.chainId
-	let client = createWalletClient({ account, chain: chain(chainId), transport: http(o.rpcUrl) })
+	let client = createWalletClient({ account, chain: chain(chainId), transport: http(o.rpcUrl), ccipRead: false })
 	const rejections = new Set<RejectKind>()
 	const holds: Array<{ kind: RejectKind; match?: HoldMatch }> = []
 	const swallows: Array<{ match?: HoldMatch }> = []
@@ -127,7 +127,7 @@ export async function installL1Wallet(context: BrowserContext, o: L1WalletOption
 
 	const switchChain = async (id: number) => {
 		chainId = id
-		client = createWalletClient({ account, chain: chain(chainId), transport: http(o.rpcUrl) })
+		client = createWalletClient({ account, chain: chain(chainId), transport: http(o.rpcUrl), ccipRead: false })
 		await emit("chainChanged", `0x${id.toString(16)}`)
 	}
 	const refuse = (kind: RejectKind) => {
@@ -245,7 +245,7 @@ export async function installL1Wallet(context: BrowserContext, o: L1WalletOption
 		setChainId: switchChain,
 		async setAccount(privateKey) {
 			account = privateKeyToAccount(privateKey)
-			client = createWalletClient({ account, chain: chain(chainId), transport: http(o.rpcUrl) })
+			client = createWalletClient({ account, chain: chain(chainId), transport: http(o.rpcUrl), ccipRead: false })
 			await emit("accountsChanged", [account.address])
 		},
 		rejectNext(kind) {

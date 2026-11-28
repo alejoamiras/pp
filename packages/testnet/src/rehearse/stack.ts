@@ -87,7 +87,7 @@ export async function stackFile(s: Scratch, manifestPath: string, runId: string)
 	const botPort = await claimPort(runId, "rehearse-bot")
 	await releaseNamed([{ port: botPort, service: "rehearse-bot", owner: runId }])
 	const own = parseDeployment(JSON.parse(readFileSync(OWN, "utf8")))
-	const l1 = createPublicClient({ transport: http(m.l1Rpc) })
+	const l1 = createPublicClient({ transport: http(m.l1Rpc), ccipRead: false })
 	const accessRouter = await l1.readContract({ address: m.pool.entrypoint, abi: PERMISSIONED_ABI, functionName: "ACCESS_ROUTER" })
 	writeScratch(s, {
 		target: "own",
@@ -226,7 +226,7 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 	try {
 		await stackFile(s, manifestPath, runId)
 		const front = await recordAsp(s, runId, cleanup)
-		const l1 = createPublicClient({ transport: http(loadScratch(s).network.l1Rpc) })
+		const l1 = createPublicClient({ transport: http(loadScratch(s).network.l1Rpc), ccipRead: false })
 		const from = await l1.getBlockNumber()
 		const named = (await must(s, "addresses", [s.file])).find((e) => e.event === "addresses") as Record<string, string>
 		asp = { front, marks: [], named }

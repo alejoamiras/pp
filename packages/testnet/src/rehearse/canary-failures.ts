@@ -131,7 +131,7 @@ async function setUp(r: StackRun, manifestPath: string, cleanup: CleanupStack): 
 	}
 	const bot = await startBot({ ...s, ...files.bot }, r.dir, 1, cleanup)
 	await must(s, "open", [s.file, "--factory", factory])
-	const l1 = createPublicClient({ transport: http(network.l1Rpc) }) as PublicClient
+	const l1 = createPublicClient({ transport: http(network.l1Rpc), ccipRead: false }) as PublicClient
 	return { ...r, cleanup, l1, factory, files, bot, pin, refuse }
 }
 

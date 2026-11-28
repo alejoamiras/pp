@@ -215,6 +215,11 @@ scope is protocol, and a change to one is reviewed as such. No key is needed to 
 runs sign with anvil's well-known keys. Never commit a key, a `.env` with values or an absolute
 local path. Security reports go through GitHub's private advisories ([`SECURITY.md`](SECURITY.md)).
 
+Every viem client built outside tests passes `ccipRead: false` in the object literal it is built from,
+so no RPC endpoint or contract can make it fetch a URL (EIP-3668). `createTestClient` cannot take the
+flag; the files that build one are listed. [`scripts/ci-cd/ccip-read.test.ts`](scripts/ci-cd/ccip-read.test.ts)
+holds both.
+
 ## Code comments
 
 Say what the code cannot: invariants, constraints, non-obvious reasons, external quirks. Never

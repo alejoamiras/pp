@@ -78,7 +78,7 @@ export const sessionOf = (m: BridgeStack, o: Pick<Owner, "address" | "signature"
 /** An Ethereum sender that signs locally, over `transport` (plain HTTP by default). */
 export async function sender(m: BridgeStack, transport?: Transport): Promise<WalletClient> {
 	const account = anvilAccount(await fundedIndex(m))
-	return createWalletClient({ account, chain: chainOf(m), transport: transport ?? http(m.l1Rpc) })
+	return createWalletClient({ account, chain: chainOf(m), transport: transport ?? http(m.l1Rpc), ccipRead: false })
 }
 
 /** An account registered in `d`'s wallet and not deployed; `secret` (default: a fresh one) re-creates it on another device. */

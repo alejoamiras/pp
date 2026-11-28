@@ -127,14 +127,21 @@ export async function deployFactory(chain: LocalChain, deployerKey: Hex, guardia
 	await chain.rpc("anvil_setCode", [STUB_ROLLUP, returnsWord(numberToHex(STUB_ROLLUP_WORD, { size: 32 }))])
 	const artifact = JSON.parse(readFileSync(forgeArtifact("PortalFactory"), "utf8")) as { abi: Abi; bytecode: { object: Hex } }
 	const def = localChain(chain.url)
-	const wallet = createWalletClient({ account: privateKeyToAccount(deployerKey), chain: def, transport: http(chain.url) })
+	const wallet = createWalletClient({
+		account: privateKeyToAccount(deployerKey),
+		chain: def,
+		transport: http(chain.url),
+		ccipRead: false,
+	})
 	const tx = await wallet.deployContract({
 		abi: artifact.abi,
 		bytecode: artifact.bytecode.object,
 		// registry, L2 hub, pool, lifetime cap, guardian: the hub and pool are never called on this path.
 		args: [STUB_REGISTRY, pad("0x01"), "0x000000000000000000000000000000000000a003", 1n, guardian],
 	})
-	const receipt = await createPublicClient({ chain: def, transport: http(chain.url) }).waitForTransactionReceipt({ hash: tx })
+	const receipt = await createPublicClient({ chain: def, transport: http(chain.url), ccipRead: false }).waitForTransactionReceipt({
+		hash: tx,
+	})
 	if (receipt.status !== "success" || !receipt.contractAddress) throw new Error(`the PortalFactory deploy failed (${tx})`)
 	return { factory: receipt.contractAddress, tx, block: receipt.blockNumber }
 }
