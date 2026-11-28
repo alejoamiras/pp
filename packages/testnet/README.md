@@ -120,6 +120,12 @@ hand-tests.
 Run order for an operator target: `fund --quote`, `fund`, `verify-inputs`, `deploy`, `verify-deployment`,
 `bot`, then `seed` once the asset reaches the canary owner from its faucet, the operator's approval of
 that deposit, `open`, `canary`, `pause`. Nothing here transfers the asset: `seed` names any shortfall.
+To wait for the approval, run `verify-deployment --bot --label <label> --min-sequence <s>`. The label is
+the one on `seed`'s `seeded` line, and `<s>` is the bot's sequence when `seed` ran. It passes once the
+bot's latest snapshot, at that sequence or later, holds the label ACTIVE, and until then it fails naming
+the label's state. It reads only Sepolia and the bot, never the operator's API, so it can run as often
+as you like. The bot posts the approval only about 15 to 20 minutes after the operator's last root
+update.
 
 `reports/` keeps each live canary's `report.json` as it wrote it, as `testnet-<target>-canary-<date>.json`.
 
