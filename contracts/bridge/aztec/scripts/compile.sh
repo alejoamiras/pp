@@ -72,7 +72,10 @@ for c in "${names[@]}"; do
 	mkdir -p "$dir/target"
 	committed="$(mktemp -d "$dir/target/.committed.XXXXXX")"
 	built=0
-	trap 'restore_committed' EXIT
+	# `set +e` first: a signal between a fork and its wait runs this trap before bash has reaped that
+	# child, and errexit would turn the child's status, handed to the trap's first command, into an
+	# unrestored target/.
+	trap 'set +e; restore_committed' EXIT
 	tracked="$(cd "$dir" && git ls-files -- target | xargs -r -n1 basename)"
 	for f in "$dir"/target/*.json; do [ ! -e "$f" ] || mv "$f" "$committed/"; done
 	built=1
@@ -100,8 +103,9 @@ for c in "${names[@]}"; do
 		# restored set.
 		restore_committed
 	fi
-	rm -rf "$committed"
+	# Disarmed first: the trap would take a half-deleted backup for the committed set and delete the build.
 	trap - EXIT
+	rm -rf "$committed"
 done
 if [ "$check" = 1 ]; then
 	[ "$drift" = 0 ] && echo "✅ committed artifacts match their sources (binding and ABI)" || exit 1

@@ -139,9 +139,13 @@ reap() {
 # A run whose tests passed still fails when its teardown leaves a group, a listener or a port row.
 # shellcheck disable=SC2317,SC2329  # invoked by the EXIT trap; shellcheck before 0.11 calls it SC2317
 finish() {
+  # A signal between a fork and its wait runs this trap before bash has reaped that child: the trap's
+  # first command takes the child's status, which errexit would turn into the end of the teardown, and
+  # `status` is the last finished command's, often 0, so a 0 here does not prove the run passed.
+  set +e
   local status=$1
   if ! reap && [ "$status" = 0 ]; then
-    log "FATAL: the run passed, but its teardown failed (above)"
+    log "FATAL: the teardown failed (above)"
     status=1
   fi
   exit "$status"

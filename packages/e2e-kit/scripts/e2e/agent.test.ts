@@ -38,9 +38,9 @@ exit 0
 
 /**
  * Runs the stack-mode runner over a boot that fails, or that Ctrl-C interrupts; `left` is the record
- * `up` could not clear.
+ * `up` could not clear, and `teardownFails` makes the teardown's `local status` fail.
  */
-function failedBoot(o: { keep: boolean; left?: string; interrupt?: boolean }) {
+function failedBoot(o: { keep: boolean; left?: string; interrupt?: boolean; teardownFails?: boolean }) {
 	const base = join(homedir(), ".cache", "pp", "e2e-kit")
 	mkdirSync(base, { recursive: true })
 	const root = mkdtempSync(join(base, "agent-"))
@@ -51,15 +51,23 @@ function failedBoot(o: { keep: boolean; left?: string; interrupt?: boolean }) {
 	writeFileSync(join(bin, "bun"), FAKE_BUN)
 	chmodSync(join(bin, "bun"), 0o755)
 	const calls = join(root, "calls")
+	// Sourced before the runner: a readonly `status` makes the teardown's `local status=$1` fail.
+	const bashEnv = join(root, "bash-env")
+	if (o.teardownFails) writeFileSync(bashEnv, "readonly status=2\n")
 	const { PP_E2E_ATTACH: _a, PP_E2E_KEEP: _k, ...env } = process.env
 	const run = spawnSync("bash", [AGENT], {
 		encoding: "utf8",
+		// Hardening: bash can spin forever on a SIGINT that lands while it installs its wait handler, and
+		// only SIGKILL ends it there; the helper throws on the timeout, failing the test instead of stalling the job.
+		timeout: 10_000,
+		killSignal: "SIGKILL",
 		env: {
 			...env,
 			PATH: `${bin}:${env.PATH ?? ""}`,
 			PP_E2E_MODE: "stack",
 			PP_E2E_STATE_DIR: state,
 			...(o.keep ? { PP_E2E_KEEP: "1" } : {}),
+			...(o.teardownFails ? { BASH_ENV: bashEnv } : {}),
 			FAKE_CALLS: calls,
 			FAKE_OWN: state,
 			FAKE_LEFT: o.left ?? "",
@@ -68,6 +76,7 @@ function failedBoot(o: { keep: boolean; left?: string; interrupt?: boolean }) {
 	})
 	const made = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []
 	rmSync(root, { recursive: true, force: true })
+	if (run.error) throw run.error
 	return { status: run.status, out: run.stdout + run.stderr, calls: made, state }
 }
 
@@ -83,6 +92,15 @@ describe("a stack that failed to boot", () => {
 	test("is not kept under PP_E2E_KEEP=1 when Ctrl-C interrupts the boot", () => {
 		const r = failedBoot({ keep: true, interrupt: true })
 		expect(r.out).not.toContain("stack kept")
+		expect(r.calls).toContain(`scripts/e2e/stack.ts down ${r.state}`)
+		expect(r.calls).toContain(`scripts/e2e/resolve-ports.ts --release ${r.state}`)
+	})
+
+	// Pins the cause, not the race that exposed it: a signal between one of the runner's forks and its
+	// wait hands the teardown's first command that child's status, and errexit ended the teardown there.
+	test("stops what is left and returns the ports when a command inside its teardown fails", () => {
+		const r = failedBoot({ keep: false, teardownFails: true })
+		expect(r.out).toContain("status: readonly variable")
 		expect(r.calls).toContain(`scripts/e2e/stack.ts down ${r.state}`)
 		expect(r.calls).toContain(`scripts/e2e/resolve-ports.ts --release ${r.state}`)
 	})
@@ -150,7 +168,7 @@ describe("a run whose tests passed", () => {
 	test("fails when the stack does not stop cleanly, and still returns the ports", () => {
 		const r = passedRun({ down: 1, release: 0 })
 		expect(r.status, r.out).toBe(1)
-		expect(r.out).toContain("the run passed, but its teardown failed")
+		expect(r.out).toContain("the teardown failed")
 		expect(r.calls).toContain(`scripts/e2e/resolve-ports.ts --release ${r.state}`)
 	})
 
