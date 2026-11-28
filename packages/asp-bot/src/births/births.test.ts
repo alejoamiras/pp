@@ -112,6 +112,7 @@ describe("a birth", () => {
 			poster: async () => 0xb07n,
 			selectL1: async () => ({ number: 10n, hash: "0x0a", timestamp: 900n }),
 			aspRootAt: async () => buildLeanImt(poolLeaves).root,
+			aspRoot: async () => buildLeanImt(poolLeaves).root,
 			aspLeaves: async () => poolLeaves,
 			birthLeaves: (tip) => reader.leaves(tip),
 			post: async (a) => {

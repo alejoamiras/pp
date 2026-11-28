@@ -7,12 +7,12 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 
 1. Reads the registry's record and the Aztec tip, and selects one Ethereum block (`latest`, `safe` or
    `finalized`).
-2. Reads `latestASPRoot()` at that block and the ASP's leaves, and refuses leaves that do not hash
-   to that root.
+2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
+   and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root.
 3. Rebuilds the approved birth set (see Births).
 4. Halts with `size_mismatch` when the record holds one of these roots with a list of another length.
    One root has one honest list, so one of the two lists is collapsed, and the feed must not replace
-   the length on chain. It drops the list it fetched and asks the feed again on a later tick, no
+   the length on chain. It drops the list it fetched and downloads the feed again on a later tick, no
    sooner than its request floor (see The ASP API), and the halt clears once the lengths agree. The
    log line names the list, both lengths and what to do: compare both lists with the ASP's published
    list; if the feed is wrong, fix it; if the posted length is wrong, fix the feed first, then the
@@ -82,8 +82,9 @@ intake accounts derive from the stack's run id (`localBotAccounts`), so no key i
 
 ## The ASP API
 
-The bot reads the pool's leaves from `GET /association-set/leaves`. The standalone always scopes the query by
-`chainId` and `entrypoint`, since one chain can host several pools. It treats the answer as untrusted:
+The bot reads the API's root from `GET /association-set/root` and the pool's leaves from
+`GET /association-set/leaves`. The standalone always scopes both queries by `chainId` and `entrypoint`,
+since one chain can host several pools. It treats every answer as untrusted:
 - every request carries the User-Agent `pp-aztec-bridge-bot/<version>`; the standalone's `userAgent` may
   add a version or comments after that product token, never replace it;
 - one call is one request: it follows no redirect and opens a fresh connection, so a dropped one is
@@ -96,20 +97,34 @@ The bot reads the pool's leaves from `GET /association-set/leaves`. The standalo
   leaf outside [1, p), is refused;
 - no error quotes the answer or the URL.
 
-The leaves are used only when they hash to the root the ASP registry holds on Ethereum.
+Every post carries the root the ASP registry holds on Ethereum at the selected block (`finalized` unless
+the config sets `safe` or `latest`), with that block's time and a set that hashes to that root; neither
+endpoint can make the bot post anything else.
+The root endpoint names the API's current set and signals that its leaves changed: a set counts as
+current when it was downloaded in this attempt, or when the root endpoint still answers its root.
 
-The standalone requests the leaves at most once every 5 minutes, which is the operator's term for its API.
-The 5 minutes count from the start of each attempt, so a failed or timed-out request uses the
-allowance too.
-- **Root changes and mismatches.** The root comes from Ethereum, so leaves are requested only when that
-  root changes, after an admin's reset, or after a list fails a check. When the leaves do not hash to the
-  root, the bot posts nothing new, keeps serving a snapshot it holds, and asks again after the 5
-  minutes.
-- **Resets.** A list fetched since a reset is reused while the root stays the same. When the bot reads
-  a new cleared sequence, it drops the list. It can fetch again on an eligible tick once 5 minutes
-  have passed since the previous request.
-- **One process per pool.** The floor lives in the process's memory, so a restart or a second process
-  for the same pool asks again at once. Run one process per pool, and do not restart it in a loop.
+The operator's terms for its API: the root at most once every 5 minutes, the leaves only when the root
+changes. The standalone makes at most one attempt every 5 minutes. An attempt asks the API's root, and
+downloads the leaves in the same attempt only when that root is not the root of the set it holds. The
+5 minutes count from the start of each attempt, so a failed or timed-out request uses the allowance too.
+- **Steady state.** While Ethereum's root is the one the bot last matched, it asks the API nothing.
+- **Root changes and mismatches.** When Ethereum's root changes, after an admin's reset or after a list
+  fails a check, the bot makes an attempt. It keeps the set it downloads, matched or not, while the API's
+  root stays that set's root. When that set does not hash to Ethereum's root, the bot posts nothing new,
+  keeps serving a snapshot it holds, and asks the API's root again after the 5 minutes, downloading
+  nothing until that root changes. The `asp_root_mismatch` line says whether the attempt downloaded.
+- **Known limits.** A root endpoint that keeps answering a root other than that of the set its last
+  download returned (one that lags leaves that keep changing) gets a download on every attempt, one per
+  floor. A root request that fails or times out ends the attempt: nothing is downloaded and no new root
+  is posted until the next attempt, 300 s after the failed one started; a root already matched can
+  still be posted from memory.
+- **Resets and size mismatches.** When the bot reads a new cleared sequence, or a posted root comes with
+  a list of another length, it drops every set it holds, so its next attempt downloads the leaves even
+  if the API's root has not changed. A set downloaded since a reset is reused while Ethereum's root
+  stays the same.
+- **One process per pool.** The floor and the sets live in the process's memory, so a restart or a
+  second process for the same pool asks the root and downloads the leaves at once. Run one process per
+  pool, and do not restart it in a loop.
 - **The local stack.** Its child bot has no floor.
 
 ## Tests

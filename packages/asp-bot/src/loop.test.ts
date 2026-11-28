@@ -8,6 +8,7 @@ import { respond, SnapshotBook } from "./server"
 const SELF = 0xb07n
 const set1 = [1n, 2n].map(aspLeaf)
 const set2 = [1n, 2n, 3n].map(aspLeaf)
+const set3 = [1n, 2n, 3n, 4n].map(aspLeaf)
 const root = (l: bigint[]) => buildLeanImt(l).root
 
 function chain() {
@@ -18,6 +19,9 @@ function chain() {
 		chainRoot: root(set1),
 		aspLeaves: set1,
 		poster: SELF,
+		/** What the root endpoint answers when set; otherwise the root of the served leaves. */
+		apiRoot: undefined as bigint | undefined,
+		roots: 0,
 		fetches: 0,
 		logs: [] as string[],
 	}
@@ -27,6 +31,10 @@ function chain() {
 		poster: async () => s.poster,
 		selectL1: async () => s.l1,
 		aspRootAt: async () => s.chainRoot,
+		aspRoot: async () => {
+			s.roots++
+			return s.apiRoot ?? root(s.aspLeaves)
+		},
 		aspLeaves: async () => {
 			s.fetches++
 			return s.aspLeaves
@@ -45,7 +53,14 @@ function chain() {
 		s.record = { sequence: s.record.sequence + 1n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
 		s.poster = next
 	}
-	return { s, ports, reset }
+	/** Ethereum's root and the served leaves move, with a newer block and 30 s more of Aztec time. */
+	const advance = (chainRoot: bigint, served: bigint[]) => {
+		s.chainRoot = chainRoot
+		s.aspLeaves = served
+		s.aztecTime += 30n
+		s.l1 = { number: s.l1.number + 1n, hash: `0x${(s.l1.number + 1n).toString(16)}`, timestamp: s.aztecTime - 100n }
+	}
+	return { s, ports, reset, advance }
 }
 
 describe("a tick", () => {
@@ -178,7 +193,7 @@ describe("a tick", () => {
 		}
 		let t = 0
 		const book = new SnapshotBook()
-		const bot = new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n, leavesFloorMs: 300_000, now: () => t })
+		const bot = new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n, aspFloorMs: 300_000, now: () => t })
 		expect((await bot.tick()).post).toBe(true)
 		// A new root, and the admin re-sets the same poster while the bot's post of 2 is in flight.
 		s.chainRoot = root(set2)
@@ -207,7 +222,7 @@ describe("a tick", () => {
 		expect(parseAspSnapshot(JSON.parse(book.body("latest")!)).sequence).toBe(3n)
 	})
 
-	it("asks the feed at most once per floor, failures included, and never starves the post a reset waits for", async () => {
+	it("asks the API at most once per floor, failures included, downloads only on a new API root, and never starves a reset", async () => {
 		const { s, ports, reset } = chain()
 		const fields: Record<string, unknown>[] = []
 		ports.log = (event, f) => {
@@ -216,7 +231,7 @@ describe("a tick", () => {
 		}
 		let t = 0
 		const book = new SnapshotBook()
-		const bot = new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n, leavesFloorMs: 300_000, now: () => t })
+		const bot = new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n, aspFloorMs: 300_000, now: () => t })
 		const at = async (ms: number) => {
 			t = ms
 			return bot.tick()
@@ -229,34 +244,36 @@ describe("a tick", () => {
 		const latest = book.body("latest")
 
 		// A new root inside the floor waits; a mismatch waits a whole floor more; neither posts nor moves /latest.
+		// The API's root is still the held set's, so the mismatch downloads nothing.
 		s.chainRoot = root(set2)
 		step(1n)
 		expect(await at(1)).toEqual({ post: false, reason: "asp_deferred" })
 		expect(await at(300_000)).toEqual({ post: false, reason: "asp_root_mismatch" })
-		expect(fields.at(-1)).toMatchObject({ chainRoot: root(set2), aspRoot: root(set1) })
+		expect(fields.at(-1)).toMatchObject({ chainRoot: root(set2), aspRoot: root(set1), apiRoot: root(set1), fetched: false })
 		expect(fields.at(-1)?.why).toContain("do not hash")
 		expect(fields.at(-1)?.next).toContain("request floor")
 		for (const ms of [300_001, 599_999]) expect(await at(ms)).toEqual({ post: false, reason: "asp_deferred" })
-		expect([s.fetches, s.record.sequence, book.body("latest")]).toEqual([2, 1n, latest])
+		expect([s.roots, s.fetches, s.record.sequence, book.body("latest")]).toEqual([2, 1, 1n, latest])
 		s.aspLeaves = set2
 		expect((await at(600_000)).post).toBe(true)
+		expect([s.roots, s.fetches]).toEqual([3, 2])
 
-		// A fetch that fails uses the allowance too.
-		const aspLeaves = ports.aspLeaves
-		ports.aspLeaves = async () => {
-			s.fetches++
+		// An attempt that fails uses the allowance too.
+		const aspRoot = ports.aspRoot
+		ports.aspRoot = async () => {
+			s.roots++
 			throw new Error("HTTP 503")
 		}
 		s.chainRoot = root(set1)
 		step(1n)
 		expect(await at(900_000)).toEqual({ post: false, reason: "error" })
 		expect(await at(900_001)).toEqual({ post: false, reason: "asp_deferred" })
-		ports.aspLeaves = aspLeaves
+		ports.aspRoot = aspRoot
 		s.aspLeaves = set1
 		expect((await at(1_200_000)).post).toBe(true)
-		expect(s.fetches).toBe(5)
+		expect([s.roots, s.fetches]).toEqual([5, 3])
 
-		// A reset is fetched again once; when its post fails, a retry at the same clear reuses that list.
+		// A reset downloads again once; when its post fails, a retry at the same clear reuses that list.
 		reset()
 		step(1n)
 		const post = ports.post
@@ -267,20 +284,49 @@ describe("a tick", () => {
 		}
 		expect(await at(1_500_000)).toEqual({ post: false, reason: "error" })
 		expect(await at(1_500_030)).toEqual({ post: false, reason: "error" })
-		expect([attempts, s.fetches]).toEqual([[5n, 5n], 6])
+		expect([attempts, s.fetches]).toEqual([[5n, 5n], 4])
 		// A second reset with no post between drops the list fetched since the first, within the floor.
 		reset()
 		ports.post = post
 		expect(await at(1_500_060)).toEqual({ post: false, reason: "asp_deferred" })
 		expect((await at(1_800_000)).post).toBe(true)
-		expect([s.fetches, s.record.sequence]).toEqual([7, 6n])
+		expect([s.fetches, s.record.sequence]).toEqual([5, 6n])
 
-		// A size mismatch drops the list, and the feed is asked again only past the floor.
+		// A size mismatch drops the list although the API's root is unchanged, and downloads again only past the floor.
 		s.record = { ...s.record, poolSize: 9n }
 		expect(await at(1_800_030)).toEqual({ post: false, reason: "size_mismatch" })
 		expect(await at(1_800_060)).toEqual({ post: false, reason: "asp_deferred" })
 		expect(await at(2_100_000)).toEqual({ post: false, reason: "size_mismatch" })
-		expect(s.fetches).toBe(8)
+		expect(s.fetches).toBe(6)
+	})
+
+	it("never posts a set it holds once the API's root has moved on", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
+		expect((await bot.tick()).post).toBe(true)
+		// The API moves to set2 while the chain's root is one it never served: set2 is downloaded and held.
+		advance(root([5n].map(aspLeaf)), set2)
+		expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
+		// The chain reaches set2's root after the API moved on to set3: the held set2 is not the API's current set.
+		advance(root(set2), set3)
+		expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
+		advance(root(set3), set3)
+		expect((await bot.tick()).post).toBe(true)
+		expect([s.record.poolRoot, s.fetches]).toEqual([root(set3), 3])
+	})
+
+	it("posts a held set the root endpoint still names, with no download, although the leaves endpoint moved on", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
+		expect((await bot.tick()).post).toBe(true)
+		advance(root([5n].map(aspLeaf)), set2)
+		expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
+		// The root endpoint still answers set2's root while the leaves endpoint serves set3; finalized reaches set2.
+		s.apiRoot = root(set2)
+		advance(root(set2), set3)
+		const fetches = s.fetches
+		expect((await bot.tick()).post).toBe(true)
+		expect([s.record.poolRoot, s.record.poolSize, s.fetches]).toEqual([root(set2), 3n, fetches])
 	})
 
 	it("serves a post's sequence while the post awaits its checkpoint, and moves /latest only after it", async () => {
@@ -307,5 +353,71 @@ describe("a tick", () => {
 		checkpoint()
 		expect((await tick).post).toBe(true)
 		expect(sequenceOf(book.body("latest"))).toBe(2n)
+	})
+})
+
+describe("the 11-28 burst on a fake clock", () => {
+	const at = (hms: string) => Date.parse(`2026-11-28T${hms}Z`) / 1000
+	const hms = (t: number) => new Date(t * 1000).toISOString().slice(11, 19)
+	// The pool1 operator's root updates that day; the API serves the newest from the second it lands.
+	const UPDATES = ["10:15:36", "10:19:24", "10:28:12", "10:29:24", "10:37:00", "10:38:12", "10:41:00", "10:41:12"].map(at)
+	// The selected finalized block's age observed that day.
+	const LAG = 870
+	// sets[k] is current from the k-th update on; each update approves one more leaf.
+	const sets = UPDATES.map((_, i) => [...set2, ...Array.from({ length: i + 1 }, (_, j) => aspLeaf(100n + BigInt(j)))])
+	sets.unshift(set2)
+	const setAt = (t: number) => sets[UPDATES.filter((u) => u <= t).length] as bigint[]
+	const R = sets.map(root)
+
+	it("downloads once per new API root, asks at most once per floor, and posts a new root only when the API serves it", async () => {
+		let t = at("10:09:00")
+		let record: RootRecord = { sequence: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+		const requests: { kind: "root" | "leaves"; at: string; root: bigint }[] = []
+		const posts: { at: string; poolRoot: bigint; rootTime: string; apiRoot: bigint }[] = []
+		const ports: Ports = {
+			tip: async () => ({ number: t, hash: "0x01", time: BigInt(t) }),
+			record: async () => record,
+			poster: async () => SELF,
+			selectL1: async () => ({ number: BigInt(t - LAG), hash: `0x${(t - LAG).toString(16)}`, timestamp: BigInt(t - LAG) }),
+			aspRootAt: async (e) => root(setAt(Number(e.timestamp))),
+			aspRoot: async () => {
+				requests.push({ kind: "root", at: hms(t), root: root(setAt(t)) })
+				return root(setAt(t))
+			},
+			aspLeaves: async () => {
+				requests.push({ kind: "leaves", at: hms(t), root: root(setAt(t)) })
+				return setAt(t)
+			},
+			birthLeaves: async () => [],
+			post: async (a: PostArgs) => {
+				record = { ...a }
+				posts.push({ at: hms(t), poolRoot: a.poolRoot, rootTime: hms(Number(a.rootTime)), apiRoot: root(setAt(t)) })
+				return { inclusionTime: BigInt(t) + 72n }
+			},
+			log: () => {},
+		}
+		const bot = new Poster(ports, new SnapshotBook(), {
+			self: SELF,
+			inclusionMarginSec: 300n,
+			aspFloorMs: 300_000,
+			now: () => t * 1000,
+		})
+		for (; t <= at("11:05:00"); t += 30) await bot.tick()
+
+		const leaves = requests.filter((r) => r.kind === "leaves")
+		expect(leaves).toEqual([
+			{ kind: "leaves", at: "10:09:00", root: R[0] },
+			{ kind: "leaves", at: "10:30:30", root: R[4] },
+			{ kind: "leaves", at: "10:40:30", root: R[6] },
+			{ kind: "leaves", at: "10:45:30", root: R[8] },
+		])
+		const asks = requests.filter((r) => r.kind === "root").map((r) => r.at)
+		expect(asks).toEqual(["10:09:00", "10:30:30", "10:35:30", "10:40:30", "10:45:30", "10:50:30", "10:55:30", "11:00:30"])
+		// Each new root posts at once, carrying the set the API serves at that tick and its finalized block's time.
+		const firsts = posts.filter((p, i) => i === 0 || p.poolRoot !== posts[i - 1]?.poolRoot)
+		expect(firsts).toEqual([
+			{ at: "10:09:00", poolRoot: R[0], rootTime: "09:54:30", apiRoot: R[0] },
+			{ at: "11:00:30", poolRoot: R[8], rootTime: "10:46:00", apiRoot: R[8] },
+		])
 	})
 })

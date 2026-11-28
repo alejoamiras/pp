@@ -14,7 +14,7 @@ import { type Hex, readRootRecord } from "@pp/label-paths"
 import { labelledTokenArtifact } from "@pp/labelled-token"
 import { BaseError, ContractFunctionRevertedError, createPublicClient, http, parseAbi } from "viem"
 import { botSecret, localBotAccounts } from "./accounts"
-import { fetchLeaves } from "./asp"
+import { fetchLeaves, fetchRoot } from "./asp"
 import { liveBirthSource } from "./births/live"
 import { BirthReader } from "./births/reader"
 import type { L1Block, PostArgs } from "./decide"
@@ -48,6 +48,7 @@ export type LiveSpec = {
 	postTimeoutSec: number
 	/** The intake's secret is read only when `tokens` is non-empty. */
 	secrets: { poster: Hex; intake?: Hex }
+	aspRoot(): Promise<bigint>
 	aspLeaves(): Promise<bigint[]>
 	onPosted?(p: LivePost): void
 	/** Refuse, before the poster's account deploys, unless the registry names the derived poster and intake. */
@@ -207,6 +208,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 			poster: (at) => role("poster", at),
 			selectL1: (aztecTime) => selectBlock(l1.blocks, s.tag, aztecTime),
 			aspRootAt: (e) => aspRootAt(l1, s.aspRegistry, e),
+			aspRoot: s.aspRoot,
 			aspLeaves: s.aspLeaves,
 			birthLeaves: births.birthLeaves,
 			async post(a: PostArgs) {
@@ -262,6 +264,7 @@ export async function livePorts(c: BotConfig, log: Ports["log"]): Promise<Live &
 			gas: "ceiling",
 			postTimeoutSec: 120,
 			secrets: { poster: botSecret("poster", c.stackRunId), intake: botSecret("intake", c.stackRunId) },
+			aspRoot: () => fetchRoot(c.manifest.pool.aspApiUrl),
 			aspLeaves: () => fetchLeaves(c.manifest.pool.aspApiUrl),
 		},
 		log,

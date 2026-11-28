@@ -21,6 +21,7 @@ describe("readiness over this process's own posts", () => {
 			poster: async () => 0xb07n,
 			selectL1: async () => ({ number: l1, hash: "0x0a", timestamp: 1_900n }),
 			aspRootAt: async () => ROOT,
+			aspRoot: async () => ROOT,
 			aspLeaves: async () => LEAVES,
 			birthLeaves: async () => [],
 			post: async (a) => {

@@ -5,7 +5,7 @@ import { type Hex, MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { claimRows, releaseNamed } from "@pp/run-isolation/ports"
 import { CleanupStack } from "@pp/run-isolation/process"
 import { createPublicClient, http } from "viem"
-import { type AspScope, BOT_PRODUCT, fetchScopedLeaves, isBotUserAgent } from "./asp"
+import { type AspScope, BOT_PRODUCT, fetchScopedLeaves, fetchScopedRoot, isBotUserAgent } from "./asp"
 import type { L1Tag } from "./l1"
 import { type LivePost, liveFrom } from "./live"
 import { ownPosts } from "./own-posts"
@@ -79,11 +79,15 @@ function checkAspConfig(c: StandaloneBotConfig): void {
 		throw new RangeError(`userAgent must be printable ASCII of at most 128 characters starting with ${BOT_PRODUCT}`)
 }
 
+const scopeOf = (d: StandaloneBotConfig["deployment"]): AspScope => ({ chainId: d.chainId, entrypoint: d.entrypoint })
+
 /** The bot's leaves for its pool, which a multi-pool ASP API tells apart only by the scope. */
-export const scopedLeaves = (d: StandaloneBotConfig["deployment"], userAgent?: string) => {
-	const scope: AspScope = { chainId: d.chainId, entrypoint: d.entrypoint }
-	return () => fetchScopedLeaves(d.aspApiUrl, scope, { userAgent })
-}
+export const scopedLeaves = (d: StandaloneBotConfig["deployment"], userAgent?: string) => () =>
+	fetchScopedLeaves(d.aspApiUrl, scopeOf(d), { userAgent })
+
+/** The root the ASP API claims for the bot's pool, under the same scope and User-Agent as its leaves. */
+export const scopedRoot = (d: StandaloneBotConfig["deployment"], userAgent?: string) => () =>
+	fetchScopedRoot(d.aspApiUrl, scopeOf(d), { userAgent })
 
 /** A post's margin plus the lag of `tag` behind the head beyond the registry's bound skips every post; warn, never refuse. */
 async function warnMargin(c: StandaloneBotConfig, tag: L1Tag, log: Ports["log"]): Promise<void> {
@@ -94,8 +98,8 @@ async function warnMargin(c: StandaloneBotConfig, tag: L1Tag, log: Ports["log"])
 		log("margin_warning", { inclusionMarginSec: c.inclusionMarginSec, tagLagSec: lag, bound: MAX_OBSERVATION_LAG })
 }
 
-/** The operator's term for its API: at most one leaves request per pool every 5 minutes. */
-export const ASP_LEAVES_FLOOR_MS = 300_000
+/** The operator's terms for its API: the root at most once per pool every 5 minutes, the leaves only when it changes. */
+export const ASP_FLOOR_MS = 300_000
 
 /** How long an abort waits for the in-flight step once the wallet under it has stopped. */
 const DRAIN_MS = 10_000
@@ -266,6 +270,7 @@ async function run(
 			gas: "node",
 			postTimeoutSec: c.postTimeoutSec,
 			secrets: { poster: s.poster.toString() as Hex, ...(s.intake ? { intake: s.intake.toString() as Hex } : {}) },
+			aspRoot: scopedRoot(d, c.userAgent),
 			aspLeaves: scopedLeaves(d, c.userAgent),
 			onPosted: own.posted,
 			checkRoles: true,
@@ -281,7 +286,7 @@ async function run(
 	const poster = new Poster(tracked.ports, book, {
 		self: live.self,
 		inclusionMarginSec: BigInt(c.inclusionMarginSec),
-		leavesFloorMs: ASP_LEAVES_FLOOR_MS,
+		aspFloorMs: ASP_FLOOR_MS,
 	})
 	const served = () => (o.signal.aborted ? undefined : own.served())
 	const runner = new Runner({

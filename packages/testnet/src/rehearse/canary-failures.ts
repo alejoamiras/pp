@@ -188,7 +188,7 @@ async function approve(c: Ctx): Promise<{ root: bigint; block: bigint }> {
 /**
  * Two approvals while the bot reads `finalized` below both; then `finalized` moves to the first one's
  * block, where the registry holds its root while the ASP already serves the second one's leaves. The bot
- * must report that as the wait for approval finality, and post the second root once `finalized` covers it.
+ * must report the API as ahead of the finalized block, and post the second root once `finalized` covers it.
  */
 async function approvalFinality(c: Ctx): Promise<void> {
 	c.pin.at = (await c.l1.getBlock({ blockTag: "finalized" })).number
@@ -196,15 +196,15 @@ async function approvalFinality(c: Ctx): Promise<void> {
 	const second = await approve(c)
 	if (second.block <= first.block) throw new Error(`both approvals landed in L1 block ${first.block}`)
 	c.pin.at = first.block
-	const test = (e: Event) => e.event === "approval-finality-wait" && BigInt(String(e.aspRoot)) === second.root
-	const wait = await untilEvent(c.bot.log, { what: "approval-finality-wait", test }, c.bot.bot, FINALITY_EVENT_MS)
+	const test = (e: Event) => e.event === "asp-ahead-of-finalized" && BigInt(String(e.aspRoot)) === second.root
+	const wait = await untilEvent(c.bot.log, { what: "asp-ahead-of-finalized", test }, c.bot.bot, FINALITY_EVENT_MS)
 	c.pin.at = second.block
 	const reached = await untilEvent(c.bot.log, "approval-finality-reached", c.bot.bot, FINALITY_EVENT_MS)
 	c.pin.at = undefined
 	expectAll(
 		"approval finality",
 		{
-			"the wait names the finalized root": BigInt(String(wait.chainRoot)) === first.root,
+			"the report names the finalized root": BigInt(String(wait.chainRoot)) === first.root,
 			"the post carries the second root": BigInt(String(reached.poolRoot)) === second.root,
 		},
 		{ first, second, wait, reached },
