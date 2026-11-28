@@ -1,19 +1,32 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
-import { type AspSnapshot, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import { type AspSnapshot, MAX_ROOT_AGE, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 
-type Held = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint; body: string }
+type Held = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint; rootTime: bigint; body: string }
 
-/** Snapshots this process can back: the ones it posted and the record it found current at start. */
+/** Snapshots this process can back: the ones it posted and the record it found current at start, while a transaction can use them. */
 export class SnapshotBook {
 	private readonly held = new Map<bigint, Held>()
 	private current: bigint | null = null
 
-	/** Throws if the snapshot's roots do not rebuild. */
-	hold(s: AspSnapshot): void {
+	/** `rootTime` is the record's, which bounds how long a spend can use it. Throws if the snapshot's roots do not rebuild. */
+	hold(s: AspSnapshot, rootTime: bigint): void {
 		const body = serializeAspSnapshot(s)
 		const [poolSize, birthSize] = [BigInt(s.poolLeaves.length), BigInt(s.birthLeaves.length)]
-		this.held.set(s.sequence, { poolRoot: s.poolRoot, birthRoot: s.birthRoot, poolSize, birthSize, body })
+		this.held.set(s.sequence, { poolRoot: s.poolRoot, birthRoot: s.birthRoot, poolSize, birthSize, rootTime, body })
+	}
+
+	/**
+	 * Drops the bodies no transaction can still use. A record serves anchors up to `rootTime + 1800` and
+	 * their spends land by `rootTime + MAX_ROOT_AGE`, so a body goes once that is before `now`, Aztec's
+	 * time. The record at `recordSequence`, `/latest`'s and any newer sequence (a send not yet
+	 * checkpointed) stay whatever their age.
+	 */
+	prune(now: bigint, recordSequence: bigint): void {
+		for (const [sequence, h] of this.held) {
+			if (sequence >= recordSequence || sequence === this.current) continue
+			if (h.rootTime + MAX_ROOT_AGE < now) this.held.delete(sequence)
+		}
 	}
 
 	has(sequence: bigint): boolean {

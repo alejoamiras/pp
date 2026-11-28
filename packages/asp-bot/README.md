@@ -73,6 +73,12 @@ A post's sequence is served from the moment the bot sends it, because the record
 the post is in a proposed block. `/latest` moves at the checkpoint. A 404 means this process does not
 hold that sequence.
 
+A sequence is held while a transaction can still use it. A record serves anchors up to its root time
+plus 1800 s, and their spends land by root time plus 3600 s (`MAX_ROOT_AGE`). Each tick therefore
+drops every body whose root time plus 3600 s is before the Aztec tip's time. The current record's
+body, `/latest`'s and those of sends not yet checkpointed stay at any age. At a post every 300 s that
+is about 13 bodies.
+
 ## Running it
 
 `startBot(config)` starts the bot in its own process group and resolves once `/latest` serves. The

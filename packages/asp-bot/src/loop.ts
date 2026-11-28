@@ -99,6 +99,7 @@ export class Poster {
 		this.resetAt = resetAt
 		// Before any other read can fail: after `set_poster` clears the roots, `/latest` must stop serving.
 		this.book.setCurrent(record)
+		this.book.prune(tip.time, record.sequence)
 		const poster = await p.poster(tip.hash)
 		if (poster !== this.opts.self) return this.halt("not_poster", { poster: `0x${poster.toString(16)}` })
 		const e = await p.selectL1(tip.time)
@@ -137,7 +138,7 @@ export class Poster {
 			return d
 		}
 		// Held first: the record names the sequence once the post is proposed, before `post` resolves at the checkpoint.
-		this.book.hold({ sequence: d.args.sequence, poolRoot: root, birthRoot, poolLeaves: pool.leaves, birthLeaves })
+		this.book.hold({ sequence: d.args.sequence, poolRoot: root, birthRoot, poolLeaves: pool.leaves, birthLeaves }, d.args.rootTime)
 		const { inclusionTime } = await p.post(d.args)
 		this.book.setCurrent(d.args)
 		this.lastReadTime = tip.time
@@ -184,7 +185,8 @@ export class Poster {
 			record.poolSize === BigInt(pool.leaves.length) &&
 			record.birthSize === BigInt(birthLeaves.length)
 		if (record.sequence > 0n && ours && !this.book.has(record.sequence)) {
-			this.book.hold({ sequence: record.sequence, poolRoot: pool.root, birthRoot, poolLeaves: pool.leaves, birthLeaves })
+			const s = { sequence: record.sequence, poolRoot: pool.root, birthRoot, poolLeaves: pool.leaves, birthLeaves }
+			this.book.hold(s, record.rootTime)
 		}
 		this.book.setCurrent(record)
 	}
