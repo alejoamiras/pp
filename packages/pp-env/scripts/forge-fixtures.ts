@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-// Runs the pinned forge on pp-env's fixture contracts, with their dependencies remapped to wherever
-// the package manager installed them: `bun scripts/forge-fixtures.ts test -vv`.
+// Runs the pinned forge on pp-env's fixture contracts, with their dependencies linked into the
+// project: `bun scripts/forge-fixtures.ts test -vv`.
 import { FIXTURES_DIR, fixtureForge, withFixtureLock } from "../src/env/deploy.ts"
 import { forgeBin } from "../src/env/tools.ts"
 

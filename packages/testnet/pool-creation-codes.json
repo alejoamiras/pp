@@ -34,5 +34,5 @@
 	"VerifierArtifacts.sol:Transact5x3Verifier": "0x4d83f18a7ba4d93c6e1e96d589ffc618b2b4a0159d585ba0d790d3e971b36ae0",
 	"VerifierArtifacts.sol:Transact5x4Verifier": "0x50832600b1fc65b866e6cda65380dcb63d23ea5f38e4717398b294253cee4f02",
 	"VerifierArtifacts.sol:Transact5x5Verifier": "0x07aac38cd826007437e1e11d91192a1b5f65bfd35081b47da0d730e0aeeae48a",
-	"TestToken.sol:TestToken": "0x9342a3ea1ffcb5c2f1b6f4de6026ecaf420acd9db309a97ef2c2dd368e84ec4b"
+	"TestToken.sol:TestToken": "0x1835b14c4c54496e2e0384ce850783e1e623ab939d5244abd2e614c2935c792e"
 }
