@@ -941,6 +941,22 @@ test("no workflow or action installs Foundry through foundryup or foundry-toolch
 	}
 })
 
+// CI's bridge builds, the L1 suites and `demo:prepare` each write the pins; a bump must reach all three.
+test("the forge library pins agree wherever they are written", () => {
+	const pin = /\b(?:foundry-rs\/forge-std|OpenZeppelin\/openzeppelin-contracts)@[0-9a-f]+/g
+	const files = [
+		".github/actions/bridge-evm-build/action.yml",
+		"contracts/bridge/evm/scripts/install-libs.sh",
+		"packages/local-stack/src/prepare.ts",
+	]
+	const pins = files.map((file) => (readFileSync(join(ROOT, file), "utf8").match(pin) ?? []).sort())
+	expect(pins[0]).toEqual([
+		expect.stringMatching(/^OpenZeppelin\/openzeppelin-contracts@[0-9a-f]{40}$/),
+		expect.stringMatching(/^foundry-rs\/forge-std@[0-9a-f]{40}$/),
+	])
+	for (const [i, p] of pins.entries()) expect(p, files[i]).toEqual(pins[0] as string[])
+})
+
 test("the unit-test workflow runs this suite", () => {
 	const steps: { run?: string }[] = workflow("_unit-tests.yml").jobs["unit-tests"].steps
 	expect(steps.map((step) => step.run)).toContain("bun run test:ci-gating")
