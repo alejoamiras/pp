@@ -397,6 +397,27 @@ describe("seed's balance check", () => {
 	}, 60_000)
 })
 
+describe("verify-deployment", () => {
+	it("refuses a check it would drop, and any argument after the file, before it reads the file", async () => {
+		const home = scratchHome()
+		const poolOnly = "refused: argv: --pool-only checks the pool alone: drop --opened, --bot and --label"
+		const runs: [string[], string][] = [
+			[["--pool-only", "--opened"], poolOnly],
+			[["--pool-only", "--bot"], poolOnly],
+			[["--pool-only", "--bot", "--label", "1", "--min-sequence", "5"], poolOnly],
+			[["--", "--opened"], "refused: argv: verify-deployment takes the deployment file alone, then its flags"],
+			[["--bot", "--min-sequence", "5"], "refused: argv: --min-sequence bounds the --label check: pass --label too"],
+		]
+		const got = await Promise.all(
+			runs.map(async ([args]) => {
+				const r = await cli("verify-deployment", ["no-such-file.json", ...args], home)
+				return [args, r.code, r.out.trim()]
+			}),
+		)
+		expect(got).toEqual(runs.map(([args, refusal]) => [args, 2, refusal]))
+	}, 30_000)
+})
+
 describe("an operator target", () => {
 	// Every address holds other code than the operator block pins, and every getter returns nothing.
 	const MOVED = { eth_getCode: "0x6000", eth_getStorageAt: word(0), eth_call: "0x" }

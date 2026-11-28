@@ -1,9 +1,10 @@
-// verify-deployment <deployment file> [--pool-only] [--bot] [--label <decimal> --min-sequence <n>] [--rehearse <manifest> | --rehearse-fork <url>]
+// verify-deployment <deployment file> [--pool-only | --opened] [--bot] [--label <decimal> --min-sequence <n>] [--rehearse <manifest> | --rehearse-fork <url>]
 // Read-only. --pool-only: the pool's code (the own pool's against the build, an operator's against its
 // `operator` block), its bindings, roles and asset config.
 // Otherwise also the bridge: the factory's creation transaction, the token class, the registry roles,
-// entries paused and `checkBeforeOpen`; with --bot, the record against the registry's root and its
-// block; with --label, that label ACTIVE in the bot's latest snapshot at or after --min-sequence.
+// entries paused (open with --opened, which refuses paused ones) and `checkBeforeOpen`; with --bot, the
+// record against the registry's root and its block; with --label, that label ACTIVE in the bot's latest
+// snapshot at or after --min-sequence.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { checkBeforeOpen } from "@pp/bridge-core/deploy"
 import { labelState, parseAspSnapshot, readRootRecord } from "@pp/label-paths"
@@ -13,10 +14,12 @@ import { checkOperator } from "../operator"
 import type { TestnetDeployment } from "../schema"
 import {
 	checkDeployBlock,
-	checkEntriesPaused,
+	checkEntries,
 	checkFactoryCreation,
+	checkHeadKept,
 	checkPoolBindings,
 	checkRecordRoot,
+	latestHead,
 	OWN_ASSET,
 	VerifyError,
 } from "../verify"
@@ -45,7 +48,7 @@ async function checkPool(d: WithPool, l1: Parameters<typeof checkPoolBindings>[0
 	report("deploy-block", { deployBlock: p.deployBlock, initializedAt: await checkDeployBlock(l1, p) })
 }
 
-async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0], node: unknown): Promise<void> {
+async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0], node: unknown, entries: "paused" | "open"): Promise<void> {
 	const b = d.bridge
 	await checkFactoryCreation(l1, b.factoryTx, b.factory, {
 		deployer: d.expected.l1Deployer,
@@ -60,9 +63,11 @@ async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0],
 	const token = await n.getContract(AztecAddress.fromStringUnsafe(b.token))
 	if (BigInt(token?.currentContractClassId.toString() ?? 0) !== BigInt(d.expected.tokenClassId))
 		throw new VerifyError("token class", `${token?.currentContractClassId ?? "no contract"}, the file names ${d.expected.tokenClassId}`)
-	await checkEntriesPaused(l1, b.factory)
+	const head = await latestHead(l1)
+	await checkEntries(l1, b.factory, entries, head)
 	await checkBeforeOpen(openContextOf(d, l1, node))
-	report("bridge", { factory: b.factory, token: b.token, paused: true })
+	await checkHeadKept(l1, head)
+	report("bridge", { factory: b.factory, token: b.token, paused: entries === "paused" })
 }
 
 async function checkBot(d: Full, l1: Parameters<typeof checkPoolBindings>[0], label?: bigint, minSequence?: bigint): Promise<void> {
@@ -87,15 +92,21 @@ const decimalArg = (name: string, v: unknown): bigint | undefined => {
 }
 
 await main(async () => {
-	const { file, mode, values } = cliArgs(process.argv.slice(2), {
+	const { file, mode, values, rest } = cliArgs(process.argv.slice(2), {
 		"pool-only": { type: "boolean" },
+		opened: { type: "boolean" },
 		bot: { type: "boolean" },
 		label: { type: "string" },
 		"min-sequence": { type: "string" },
 	})
+	if (rest.length > 0) throw new GuardError("argv", "verify-deployment takes the deployment file alone, then its flags")
 	const label = decimalArg("label", values.label)
 	const minSequence = decimalArg("min-sequence", values["min-sequence"])
 	if (label !== undefined && !values.bot) throw new GuardError("argv", "--label reads the bot's snapshot: pass --bot too")
+	if (minSequence !== undefined && label === undefined)
+		throw new GuardError("argv", "--min-sequence bounds the --label check: pass --label too")
+	if (values["pool-only"] && (values.opened || values.bot))
+		throw new GuardError("argv", "--pool-only checks the pool alone: drop --opened, --bot and --label")
 	if (values["pool-only"]) {
 		const { d, l1 } = await guarded(file, mode, ["expected", "pool"], false)
 		await checkPool(d, l1)
@@ -103,7 +114,7 @@ await main(async () => {
 	}
 	const { d, l1, node } = await guarded(file, mode, ["expected", "pool", "bridge"], true)
 	await checkPool(d, l1)
-	await checkBridge(d, l1, node)
+	await checkBridge(d, l1, node, values.opened ? "open" : "paused")
 	if (values.bot) await checkBot(d, l1, label, minSequence)
 	report("verified", { target: d.target })
 	return 0

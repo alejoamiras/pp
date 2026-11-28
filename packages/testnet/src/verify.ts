@@ -197,9 +197,32 @@ export async function checkFactoryCreation(l1: PublicClient, txHash: Hex, factor
 	sameAddress("factory guardian", guardian, want.guardian)
 }
 
-export async function checkEntriesPaused(l1: PublicClient, factory: Address): Promise<void> {
-	if (!(await l1.readContract({ address: factory, abi: FACTORY_ABI, functionName: "entriesPaused" })))
-		throw new VerifyError("entries", "open: a deployment is verified paused, and only `open` opens it")
+/** An L1 block by number and hash, for reads that must hold on the canonical chain. */
+export type Head = { number: bigint; hash: Hex }
+
+export async function latestHead(l1: PublicClient): Promise<Head> {
+	const b = await l1.getBlock({ blockTag: "latest" })
+	return { number: b.number, hash: b.hash }
+}
+
+/**
+ * `head` is still the canonical block at its height: a read at its hash did not see a reorged-out state.
+ * @throws VerifyError `l1 head` when another block is at that height; the read's own error when none is
+ */
+export async function checkHeadKept(l1: PublicClient, head: Head): Promise<void> {
+	if ((await l1.getBlock({ blockNumber: head.number })).hash !== head.hash)
+		throw new VerifyError("l1 head", `block ${head.number} was reorged during the check`)
+}
+
+/**
+ * The factory's entries are `want` at `head`: paused until `open`, and open when verified with
+ * `--opened` after it. Holds only once {@link checkHeadKept} passes for the same head.
+ */
+export async function checkEntries(l1: PublicClient, factory: Address, want: "paused" | "open", head: Head): Promise<void> {
+	const paused = await l1.readContract({ address: factory, abi: FACTORY_ABI, functionName: "entriesPaused", blockHash: head.hash })
+	if (paused && want === "open") throw new VerifyError("entries", "paused: `--opened` verifies a deployment after `open`")
+	if (!paused && want === "paused")
+		throw new VerifyError("entries", "open: a deployment is verified paused until `open`, and with `--opened` after it")
 }
 
 /** The record's pool root is the registry's latest root at the record's L1 block, and its time that block's. */

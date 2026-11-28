@@ -10,7 +10,7 @@ vi.mock("./creation", async (actual) => {
 	return { ...real, CREATION_CODES: { PortalFactory: { hash: real.creationCodeHash(code), size: size(code) } } }
 })
 
-const { checkDeployBlock, checkDepositDebit, checkFactoryCreation } = await import("./verify")
+const { checkDeployBlock, checkDepositDebit, checkEntries, checkFactoryCreation, checkHeadKept } = await import("./verify")
 
 const a = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address
 const CREATED_AT = 100n
@@ -60,6 +60,26 @@ describe("the factory's creation transaction", () => {
 		await expect(check(l1(concat(["0x60806040526004361062", meta("01"), args(want)])))).rejects.toThrow(/^factory creation code/)
 		await expect(check(l1(concat([BODY, meta("01"), args({ ...want, guardian: a(9) })])))).rejects.toThrow(/^factory guardian/)
 		await expect(check(l1(concat([BODY, meta("01"), args({ ...want, lifetimeCap: 1n })])))).rejects.toThrow(/^factory cap/)
+	})
+})
+
+describe("the entries", () => {
+	const HEAD = { number: 7n, hash: `0x${"11".repeat(32)}` as Hex }
+	// Answers only at the head's hash, so a read at latest fails the test.
+	const paused = (p: boolean) =>
+		({ readContract: async ({ blockHash }: { blockHash?: Hex }) => (blockHash === HEAD.hash ? p : !p) }) as unknown as PublicClient
+
+	it("are verified paused by default and open with --opened, at one head, and neither mode accepts the other state", async () => {
+		await expect(checkEntries(paused(true), FACTORY, "paused", HEAD)).resolves.toBeUndefined()
+		await expect(checkEntries(paused(false), FACTORY, "open", HEAD)).resolves.toBeUndefined()
+		await expect(checkEntries(paused(false), FACTORY, "paused", HEAD)).rejects.toThrow(/^entries: open/)
+		await expect(checkEntries(paused(true), FACTORY, "open", HEAD)).rejects.toThrow(/^entries: paused/)
+	})
+
+	it("hold only while the head they were read at is still canonical", async () => {
+		const canonical = (hash: Hex) => ({ getBlock: async () => ({ number: HEAD.number, hash }) }) as unknown as PublicClient
+		await expect(checkHeadKept(canonical(HEAD.hash), HEAD)).resolves.toBeUndefined()
+		await expect(checkHeadKept(canonical(`0x${"22".repeat(32)}`), HEAD)).rejects.toThrow(/^l1 head: block 7 was reorged/)
 	})
 })
 

@@ -1,7 +1,8 @@
 /**
  * Rehearsal part 2, on a running local stack (`PP_STACK_MANIFEST`): `addresses`, `deploy`,
- * `verify-deployment`, `bot` stopped and restarted, `verify-deployment --bot`, `open`, the canary with its
- * shield, and `pause`, all through the real CLIs with `--rehearse` and anvil's well-known keys, never the
+ * `verify-deployment` (and `--opened` refused while paused), `bot` stopped and restarted,
+ * `verify-deployment --bot`, `open`, `verify-deployment` refused and `--opened --bot` passing on the
+ * opened entries, the canary with its shield, and `pause`, all through the real CLIs with `--rehearse` and anvil's well-known keys, never the
  * key file; then the guardian's and the canary sender's gas against their budgets. The bot and the canary
  * reach the stack's ASP through a recording front, and the run lists every request each made.
  */
@@ -24,7 +25,7 @@ import { aspLines, type Mark } from "./asp-log"
 import { budgetCheck, gasBySender } from "./gas"
 import { type Recorded, type Recorder, startRecorder } from "./recorder"
 import { type Event, startCli, untilEvent } from "./runner"
-import { assertNoKeyIn, expectedOf, loadScratch, must, promote, type Scratch, writeScratch } from "./scratch"
+import { assertNoKeyIn, expectedOf, loadScratch, must, promote, refuses, type Scratch, writeScratch } from "./scratch"
 
 const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
 const ANVIL_MNEMONIC = "test test test test test test test test test test test junk"
@@ -173,6 +174,7 @@ export async function stopBot(s: Scratch, b: { bot: OwnedChild; log: string }): 
 export async function deployBridge(s: Scratch): Promise<`0x${string}`> {
 	promote(s, await must(s, "deploy", [s.file]), "deployed")
 	await must(s, "verify-deployment", [s.file])
+	await refuses(s, "verify-deployment", [s.file, "--opened"], /failed: entries: paused/)
 	return loadScratch(s).bridge?.factory as `0x${string}`
 }
 
@@ -239,6 +241,11 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		// The record against the registry; the canary itself checks its label at `--min-sequence`.
 		await must(s, "verify-deployment", [s.file, "--bot"])
 		await must(s, "open", [s.file, "--factory", factory])
+		await refuses(s, "verify-deployment", [s.file], /failed: entries: open/)
+		const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
+		const bridge = opened.find((e) => e.event === "bridge")
+		if (bridge?.paused !== false || !opened.some((e) => e.event === "bot-record"))
+			throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and a bot record`)
 		mark("canary")
 		const canaryRun = await canary(s, second.ready)
 		mark("pause, bot 2 stop")

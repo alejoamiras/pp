@@ -26,6 +26,14 @@ export async function must(s: Scratch, name: string, args: readonly string[], en
 	return r.events
 }
 
+/** Runs `name`, which must exit non-zero with output matching `why`. */
+export async function refuses(s: Scratch, name: string, args: readonly string[], why: RegExp): Promise<void> {
+	const r = await runCli(name, [...args, ...s.modeArgs], s.env)
+	s.outputs.push(r.out)
+	if (r.code === 0 || !why.test(r.out)) throw new Error(`${name} should refuse with ${why}; it exited ${r.code}:\n${r.out.trim()}`)
+	s.log(`[${s.tag}] ${name} refused: ${r.out.trim().split("\n").at(-1)?.slice(0, 160)}`)
+}
+
 export const writeScratch = (s: Scratch, d: TestnetDeployment) => writeFileSync(s.file, serializeDeployment(d))
 export const loadScratch = (s: Scratch) => parseDeployment(JSON.parse(readFileSync(s.file, "utf8")))
 
