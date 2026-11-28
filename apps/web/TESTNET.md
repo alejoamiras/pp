@@ -13,9 +13,10 @@ URLs.
   `bun run --cwd packages/pp-env fetch`. The browser check (step 3) needs Playwright's Chromium:
   `apps/web/node_modules/.bin/playwright install chromium` (add `--with-deps` once on a fresh
   machine; it installs system packages and needs root).
-- **The deployment file:** the own pool's is `packages/testnet/deployments/testnet-own.json`, with its
-  `pool` and `bridge` sections; pool1's is not in this repository yet. Use a file only if
-  `verify-deployment` passed on it before the factory was opened with `open`.
+- **The deployment file:** the own pool's is `packages/testnet/deployments/testnet-own.json` and
+  pool1's is `packages/testnet/deployments/testnet-pool1.json`, each with its `pool` and `bridge`
+  sections. Use a file only if `verify-deployment` passed on it before the factory was opened with
+  `open`.
 - **The testnet services:** the deployment's operator runs `bot` on the host, and for the own pool
   also `asp --owner <canary owner> --owner <demo owner>`: the mock ASP approves only the deposits of
   the owners it is given, each the file's canary owner or demo owner. These and the other commands
@@ -141,6 +142,114 @@ The same steps serve the operator's poolId 1 from a `pool1` deployment file. Onl
 - So a deposit shows as approved only once `serve` has fetched a new root and then the leaves under it:
   up to about 10 minutes after the operator approves it. A `502` on an `/asp/` route lasts until that
   route's next request, up to 5 minutes (an hour for the public key).
+- The bot posts a root only once Sepolia has finalized it (about 13 minutes) while the operator's API
+  still names it, and asks the API at most once every 5 minutes. The operator updates its root after
+  each batch of deposits, often several times in a few minutes, so after other people deposit in the
+  operator's pool the bot posts again only about 15 to 20 minutes after the operator's last root
+  update. Until that post, a deposit approved since the last one shows as "Not found in the latest
+  list" ("Not enabled yet" once shielded), and Send and Unshield stay closed for it.
+
+### Entries
+
+pool1's entries are paused, and they stay paused until the owner opens them. Opening and pausing each
+take the guardian's key from the key file. Run them from the repository's root, with `<factory>` the
+file's `bridge.factory`. To open:
+
+```sh
+bun packages/testnet/src/cli/open.ts packages/testnet/deployments/testnet-pool1.json --factory <factory>
+```
+
+To pause:
+
+```sh
+bun packages/testnet/src/cli/pause.ts packages/testnet/deployments/testnet-pool1.json --factory <factory>
+```
+
+`pause` exits 0 only once the pause is final. After a `pause-failed` line, follow
+`packages/testnet/README.md`.
+
+### pool1's bot and app as user units
+
+On the host, pool1's bot and app run as transient units of your systemd user manager, so they keep
+running after the shell that started them ends. They have no restart policy: a unit that stops stays
+stopped until you start it again. Linger is off, so your user manager, and the units with it, stop when
+your last session on the host ends; each unit stops the way `stop` below does.
+
+Start both from the root of a checkout of their own (`git worktree add --detach <dir> <commit>`, then
+`bun install --frozen-lockfile`), which nothing rebuilds or switches while they run. Each unit's
+environment is `PATH` alone (and `PP_CIRCUITS_DIR` for the app), and each appends its output to a log
+under `~/.cache/pp/testnet/pool1/serve/`. If `systemctl --user` answers "No medium found", run
+`export XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
+
+The bot, on the file's loopback port, which it claims in `~/.agents/ports.md`:
+
+```sh
+mkdir -p ~/.cache/pp/testnet/pool1/serve
+systemd-run --user --unit=pp-pool1-bot --description="pp pool1 ASP bot" \
+  -p KillMode=mixed -p TimeoutStopSec=90 -p Restart=no \
+  -p StandardOutput=append:"$HOME/.cache/pp/testnet/pool1/serve/bot.log" \
+  -p StandardError=append:"$HOME/.cache/pp/testnet/pool1/serve/bot.log" \
+  --working-directory="$PWD" \
+  /usr/bin/env -i PATH="$HOME/.bun/bin:/usr/bin:/bin" "$HOME/.bun/bin/bun" \
+  packages/testnet/src/cli/bot.ts packages/testnet/deployments/testnet-pool1.json
+```
+
+It is ready at its first post, when `bot.log` shows `bot-ready`. With no `HOME` in its environment, the
+prover keeps its 16 MB of setup files in `.bb-crs/` in that checkout.
+
+The app: build and check it with steps 1 to 3 above, with three changes:
+- `DEPLOYMENT` names the pool1 file;
+- step 2 uses `--outDir dist-testnet-pool1` in place of `dist-testnet`;
+- step 3's two checks each get `--outDir dist-testnet-pool1`, and the smoke runs offline.
+
+Then, in the same shell, with `PP_CIRCUITS_DIR` set by step 1:
+
+```sh
+systemd-run --user --unit=pp-pool1-app --description="pp pool1 app server" \
+  -p KillMode=mixed -p TimeoutStopSec=90 -p Restart=no \
+  -p StandardOutput=append:"$HOME/.cache/pp/testnet/pool1/serve/serve.log" \
+  -p StandardError=append:"$HOME/.cache/pp/testnet/pool1/serve/serve.log" \
+  --working-directory="$PWD/apps/web" \
+  /usr/bin/env -i PATH="$HOME/.bun/bin:/usr/bin:/bin" PP_CIRCUITS_DIR="$PP_CIRCUITS_DIR" \
+  "$HOME/.bun/bin/bun" scripts/serve.ts --outDir dist-testnet-pool1 \
+  --deployment "$PWD/packages/testnet/deployments/testnet-pool1.json" \
+  --host 127.0.0.1 --port 28601 --claim
+```
+
+It claims port 28601, beside the own pool's 28600, and refuses to start for the reasons in step 4.
+Forward and open `localhost:28601` the way "Open it on your laptop" does for 28600. It is a different
+site to your wallets and to the page's saved progress.
+
+To see either one, run `systemctl --user status pp-pool1-bot` (or `pp-pool1-app`): it shows the
+state and the main pid. Then read the end of its log:
+
+```sh
+tail -n 20 ~/.cache/pp/testnet/pool1/serve/bot.log
+```
+
+To stop either one:
+
+```sh
+systemctl --user stop pp-pool1-bot
+```
+
+This sends SIGTERM to the main process alone, and SIGKILL to whatever of the unit still runs once it
+has exited. The bot stops its prover, removes its store in `/dev/shm` and releases its port row, then
+logs `bot-stopped`. The app releases its port row. Never stop the bot by signalling its process group:
+that stops the prover under it, and the bot then hangs instead of exiting. After a clean stop the unit
+is gone, and the start command above starts it again. A unit whose process exits non-zero, a refusal
+at start included, stays as `failed`, with the reason at the end of its log. Run
+`systemctl --user reset-failed pp-pool1-bot` (or `pp-pool1-app`) before starting it again.
+
+A restart costs this:
+- **The bot** keeps nothing but its log. It rebuilds its births and its record from the chain, and serves
+  the registry's current snapshot once it has, before its first post; earlier sequences' snapshots
+  answer `404`. It posts once Sepolia finalizes a block newer than the record's, a few minutes after
+  the start. That first post
+  asks the operator's API for the root and the leaves, however recently the stopped bot asked, so leave
+  5 minutes between restarts.
+- **The app** forgets its request windows, so the first request of each kind that a page makes goes to
+  the operator straight away. Leave 5 minutes between restarts here too.
 
 ## Leave the pool
 
