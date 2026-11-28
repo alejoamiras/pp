@@ -49,13 +49,13 @@ setInterval(() => {}, 1_000)
 `,
 )
 
-// "drain" stops TEARDOWN_MS after its SIGTERM; "ignore" never stops on it.
+// "drain" stops its teardown (argv, default TEARDOWN_MS) after its SIGTERM; "ignore" never stops on it.
 const COMMAND = join(dir, "command.mjs")
 writeFileSync(
 	COMMAND,
 	`import { spawn } from "node:child_process"
 import { appendFileSync } from "node:fs"
-const [mode, log] = process.argv.slice(2)
+const [mode, log, teardown] = process.argv.slice(2)
 spawn(process.execPath, [${JSON.stringify(HELPER)}, log], { stdio: "ignore" })
 process.on("SIGTERM", () => {
 	appendFileSync(log, "command-sigterm\\n")
@@ -63,24 +63,26 @@ process.on("SIGTERM", () => {
 	setTimeout(() => {
 		appendFileSync(log, "command-exit\\n")
 		process.exit(0)
-	}, ${TEARDOWN_MS})
+	}, Number(teardown ?? ${TEARDOWN_MS}))
 })
 setInterval(() => {}, 1_000)
 `,
 )
 
-// A parent that runs one command in a watched group holding one row, and holds until killed. With
-// "stop" it starts killGroup on the group once the helper is ready, without waiting for it.
+// A parent that runs one command in a watched group holding one row, with the launcher grace and the
+// command's teardown given, and holds until killed. With "stop" it starts killGroup on the group once the
+// helper is ready, without waiting for it.
 const PARENT = join(dir, "parent.mjs")
 writeFileSync(
 	PARENT,
 	`import { existsSync, writeFileSync } from "node:fs"
 import { claimRows } from ${JSON.stringify(join(import.meta.dir, "ports.ts"))}
 import { killGroup, spawnOwned } from ${JSON.stringify(join(import.meta.dir, "process.ts"))}
-const [runId, log, then] = process.argv.slice(2)
+const [runId, log, then, graceMs, teardown] = process.argv.slice(2)
 await claimRows(runId, { "stop-order": 40201 }, process.pid)
-const owned = spawnOwned(process.execPath, [${JSON.stringify(COMMAND)}, "drain", log], log + ".out", { ...process.env }, {
+const owned = spawnOwned(process.execPath, [${JSON.stringify(COMMAND)}, "drain", log, teardown], log + ".out", { ...process.env }, {
 	release: [{ port: 40201, service: "stop-order", owner: runId }],
+	graceMs: Number(graceMs),
 })
 while (!existsSync(log + ".ready")) await new Promise((r) => setTimeout(r, 20))
 if (then === "stop") void killGroup(owned, 30_000)
@@ -140,6 +142,9 @@ describe.skipIf(!proc)("the graceful stop reaches a helper only after its comman
 		expect(killed).toEqual([expect.stringMatching(/^command \d+ under launcher \d+$/)])
 	}, 30_000)
 
+	// "stop": the parent dies 3 s after the command's SIGTERM, and the command takes 6 s; the launcher's 5 s
+	// grace counted from that SIGTERM would SIGKILL it at 5 s, counted from the parent's death it has until 8 s.
+	const timings = { hold: { graceMs: 5_000, teardown: TEARDOWN_MS, gap: 0 }, stop: { graceMs: 5_000, teardown: 6_000, gap: 3_000 } }
 	for (const then of ["hold", "stop"] as const) {
 		test.concurrent(then === "hold"
 			? "orphaned: the launcher stops the group itself, then frees its row"
@@ -147,7 +152,8 @@ describe.skipIf(!proc)("the graceful stop reaches a helper only after its comman
 			const run = mkdtempSync(join(dir, `orphan-${then}-`))
 			const [registry, log] = [join(run, "ports.md"), join(run, "command.log")]
 			const runId = `stop-order-${then}-${process.pid}`
-			const p = Bun.spawn([process.execPath, PARENT, runId, log, then], {
+			const t = timings[then]
+			const p = Bun.spawn([process.execPath, PARENT, runId, log, then, String(t.graceMs), String(t.teardown)], {
 				env: { ...process.env, PP_PORTS_REGISTRY: registry },
 				stdout: "inherit",
 				stderr: "inherit",
@@ -156,9 +162,10 @@ describe.skipIf(!proc)("the graceful stop reaches a helper only after its comman
 			const pgid = Number(await until(() => (existsSync(`${log}.pgid`) ? readFileSync(`${log}.pgid`, "utf8") : undefined), 20_000))
 			groups.push(pgid)
 			if (then === "stop") await until(() => (lines(log).includes("command-sigterm") ? true : undefined), 10_000)
+			await Bun.sleep(t.gap)
 			p.kill("SIGKILL")
 			await p.exited
-			expect(await groupGone(pgid, 15_000)).toBe(true)
+			expect(await groupGone(pgid, 20_000)).toBe(true)
 			expect(lines(log).sort()).toEqual(["command-exit", "command-sigterm", "helper after-command"])
 			const rows = readFileSync(registry, "utf8")
 				.split("\n")

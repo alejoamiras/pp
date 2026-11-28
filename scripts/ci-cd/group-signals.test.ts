@@ -22,14 +22,48 @@ const SHELL = /\.(?:sh|ya?ml)$/
 type Hit = { at: number; text: string }
 
 const FORCED = /^(?:["'`]SIGKILL["'`]|0|9)$/
-const PROCESS_KILL = /process\.kill\(\s*(-\([^)]*\)|-[^,()]+|0)\s*(?:,\s*([^()]*?))?\s*\)/g
-const SIGNAL_GROUP = /\bsignalGroup\(\s*[^,()]+,\s*([^()]*?)\s*\)/g
+const CALLS = /\bprocess\.kill\s*\(|\bsignalGroup\s*\(/g
+const QUOTES = new Set(['"', "'", "`"])
+const OPENERS = new Set(["(", "[", "{"])
+const CLOSERS = new Set([")", "]", "}"])
+
+/** Where the string literal opening at `at` closes, past escaped quotes. */
+function closingQuote(text: string, at: number): number {
+	let i = at + 1
+	while (i < text.length && text[i] !== text[at]) i += text[i] === "\\" ? 2 : 1
+	return i
+}
+
+/** The top-level arguments of the call whose "(" is at `open`, and where it closes; undefined if it never does. */
+function callArgs(text: string, open: number): { args: string[]; end: number } | undefined {
+	const args: string[] = []
+	let depth = 0
+	let start = open + 1
+	for (let i = open; i < text.length; i++) {
+		const c = text[i] as string
+		if (QUOTES.has(c)) i = closingQuote(text, i)
+		else if (OPENERS.has(c)) depth++
+		else if (CLOSERS.has(c) && --depth === 0) {
+			args.push(text.slice(start, i).trim())
+			return { args, end: i + 1 }
+		} else if (c === "," && depth === 1) {
+			args.push(text.slice(start, i).trim())
+			start = i + 1
+		}
+	}
+	return undefined
+}
 
 /** `process.kill` on a negative pid or 0, and `signalGroup`, unless the signal is a literal SIGKILL or 0. */
 function sourceHits(text: string): Hit[] {
 	const hits: Hit[] = []
-	for (const m of text.matchAll(PROCESS_KILL)) if (!FORCED.test((m[2] ?? "").trim())) hits.push({ at: m.index, text: m[0] })
-	for (const m of text.matchAll(SIGNAL_GROUP)) if (!FORCED.test(m[1].trim())) hits.push({ at: m.index, text: m[0] })
+	for (const m of text.matchAll(CALLS)) {
+		const call = callArgs(text, m.index + m[0].length - 1)
+		if (call === undefined) continue
+		const [target = "", signal = ""] = call.args
+		const group = m[0].startsWith("signalGroup") || target.startsWith("-") || target === "0"
+		if (group && !FORCED.test(signal)) hits.push({ at: m.index, text: text.slice(m.index, call.end) })
+	}
 	return hits
 }
 
@@ -37,8 +71,10 @@ const SHELL_KILL = /(?:^|[\s;&|(`/])kill((?:[ \t]+[^\s;&|)`#]+)+)/gm
 const SHELL_FORCED = new Set(["KILL", "SIGKILL", "9", "0"])
 
 /** A shell `kill` aimed at a group (`-<pgid>` or 0) with any signal but KILL, 9 or 0; TERM when none is named. */
-function shellHits(text: string): Hit[] {
+function shellHits(original: string): Hit[] {
 	const hits: Hit[] = []
+	// A continued line joins the next; same length, so offsets still point into the original.
+	const text = original.replaceAll("\\\n", "  ")
 	for (const m of text.matchAll(SHELL_KILL)) {
 		const args = m[1]
 			.trim()
@@ -69,6 +105,10 @@ test("the matchers catch a graceful group signal in every spelling and pass SIGK
 		"process.kill(process.pid, s)",
 		'signalGroup(pgid, "SIGKILL")',
 		"signalGroup(g, 0)",
+		'process.kill(-Number(pgid), "SIGTERM")',
+		'signalGroup(Number(pgid), "SIGTERM")',
+		'process.kill(-Number(pgid), "SIGKILL")',
+		'process.kill(\n\t-pgid,\n\t"SIGTERM",\n)',
 	]
 	expect(source.map((s) => `${s}: ${sourceHits(s).length}`)).toEqual([
 		'process.kill(-pgid, "SIGTERM"): 1',
@@ -83,6 +123,10 @@ test("the matchers catch a graceful group signal in every spelling and pass SIGK
 		"process.kill(process.pid, s): 0",
 		'signalGroup(pgid, "SIGKILL"): 0',
 		"signalGroup(g, 0): 0",
+		'process.kill(-Number(pgid), "SIGTERM"): 1',
+		'signalGroup(Number(pgid), "SIGTERM"): 1',
+		'process.kill(-Number(pgid), "SIGKILL"): 0',
+		'process.kill(\n\t-pgid,\n\t"SIGTERM",\n): 1',
 	])
 	const shell = [
 		"kill -TERM -- -$PGID",
@@ -98,6 +142,7 @@ test("the matchers catch a graceful group signal in every spelling and pass SIGK
 		"stop with: kill -TERM $SANDBOX_PID (the leader alone)",
 		"kill -s KILL -- -1",
 		"pkill -f anvil",
+		"kill -TERM \\\n  -- -$PGID",
 	]
 	expect(shell.map((s) => `${s}: ${shellHits(s).length}`)).toEqual([
 		"kill -TERM -- -$PGID: 1",
@@ -113,6 +158,7 @@ test("the matchers catch a graceful group signal in every spelling and pass SIGK
 		"stop with: kill -TERM $SANDBOX_PID (the leader alone): 0",
 		"kill -s KILL -- -1: 0",
 		"pkill -f anvil: 0",
+		"kill -TERM \\\n  -- -$PGID: 1",
 	])
 })
 
