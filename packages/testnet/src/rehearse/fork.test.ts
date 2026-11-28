@@ -21,7 +21,7 @@ vi.mock("@pp/run-isolation/ports", async (actual) => ({
 	releasePorts,
 }))
 
-const { forkRehearsal } = await import("./fork")
+const { cliEnv, forkRehearsal } = await import("./fork")
 
 describe("a failed fork rehearsal", () => {
 	it("releases its port rows and deletes its scratch home, keeping its logs", async () => {
@@ -33,5 +33,21 @@ describe("a failed fork rehearsal", () => {
 		expect(releasePorts).toHaveBeenCalledWith(runId)
 		expect([existsSync(dir), existsSync(join(dir, "home"))]).toEqual([true, false])
 		expect(lines.at(-1)).toMatch(/scratch home .* deleted/)
+	})
+})
+
+describe("the environment a fork part runs its CLIs in", () => {
+	it("carries PP_FORGE when it is set, and no other ambient variable but PATH", () => {
+		const base = {
+			PATH: "/bin",
+			HOME: homedir(),
+			PP_TESTNET_SCRATCH_HOME: join("run", "home"),
+			PP_TESTNET_RUN_ROOT: join("run", "runs"),
+		}
+		expect(cliEnv("run", { PATH: "/bin", PP_FORGE: "/tools/forge", PP_ANVIL: "/tools/anvil", SEED: "1" })).toEqual({
+			...base,
+			PP_FORGE: "/tools/forge",
+		})
+		expect(cliEnv("run", { PATH: "/bin" })).toEqual(base)
 	})
 })

@@ -171,6 +171,21 @@ export type OnFork = {
 }
 
 /**
+ * The environment a fork part runs its CLIs in: PATH, HOME, its scratch home and run root, and PP_FORGE
+ * when set. pp-env takes forge from PP_FORGE, else from ~/.cache/pp/tools, never from PATH, and a CI
+ * runner's pinned forge is on PATH and in PP_FORGE only.
+ */
+export function cliEnv(dir: string, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	return {
+		PATH: from.PATH,
+		HOME: homedir(),
+		PP_TESTNET_SCRATCH_HOME: join(dir, "home"),
+		PP_TESTNET_RUN_ROOT: join(dir, "runs"),
+		...(from.PP_FORGE === undefined ? {} : { PP_FORGE: from.PP_FORGE }),
+	}
+}
+
+/**
  * Runs `body` on an anvil fork of Sepolia at its last finalized block, with a scratch home for `keys`.
  * On success the run's directory goes; on failure only its scratch home does, and its logs stay.
  */
@@ -184,12 +199,7 @@ export async function onFork<T>(runId: string, tag: string, log: (line: string) 
 		const live = createPublicClient({ transport: http(own.network.l1Rpc), ccipRead: false })
 		const block = (await live.getBlock({ blockTag: "finalized" })).number
 		const fork = await startForkAnvil({ endpoint: own.network.l1Rpc, block, runId, dataDir: dir, cleanup })
-		const env = {
-			PATH: process.env.PATH,
-			HOME: homedir(),
-			PP_TESTNET_SCRATCH_HOME: join(dir, "home"),
-			PP_TESTNET_RUN_ROOT: join(dir, "runs"),
-		}
+		const env = cliEnv(dir)
 		log(`[${tag}] Sepolia fork at block ${block}`)
 		const out = await body({ runId, dir, block, fork, env, cleanup })
 		rmSync(dir, { recursive: true, force: true })
