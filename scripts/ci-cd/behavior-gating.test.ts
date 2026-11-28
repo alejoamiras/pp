@@ -387,6 +387,8 @@ describe("CI aggregator check names", () => {
 			const wf = workflow(file)
 			expect(wf.jobs.status?.name, `${file}: jobs.status.name`).toBe(name)
 			expect(wf.jobs.status?.if, `${file}: the aggregator must always run`).toBe("always()")
+			// A required check cancelled by a stalled checkout blocks the merge until someone re-runs it.
+			expect(wf.jobs.status?.["timeout-minutes"], `${file}: room for a stalled checkout`).toBe(10)
 		}
 	})
 

@@ -90,7 +90,7 @@ jobs:
     if: always()
     needs: [changes, actionlint, shellcheck]
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - name: Aggregate results
         env:
