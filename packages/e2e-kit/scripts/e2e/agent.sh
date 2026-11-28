@@ -60,11 +60,15 @@ if [ "${1:-}" = "reap" ]; then
     statedir=$(dirname "$pidfile")
     # A number alone is not ownership: the kernel recycles pids, so the group's leader must still be
     # the sandbox command this run started, named by its own artifacts dir, or the file is stale.
-    args=$(ps -o args= -p "$pgid" 2>/dev/null || true)
-    # Compared canonically: the boot may have spelled the state dir with a trailing or doubled slash.
+    # The leader's own argv, NUL-separated: `ps` joins it with spaces, which a state dir may contain. The
+    # path is compared canonically, as the boot may have spelled the dir with a trailing or doubled slash.
     artifacts=""
-    if [[ "$args" == *" --artifacts "* ]]; then artifacts=$(realpath -m -- "${args##* --artifacts }"); fi
-    if [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null && [ -n "$artifacts" ] && [ "$artifacts" = "$(realpath -m -- "$statedir/sandbox")" ]; then
+    if [[ "$pgid" =~ ^[0-9]+$ ]] && mapfile -d '' -t argv <"/proc/$pgid/cmdline" 2>/dev/null; then
+      for ((i = 0; i + 1 < ${#argv[@]}; i++)); do
+        if [ "${argv[i]}" = "--artifacts" ]; then artifacts=$(realpath -m -- "${argv[i + 1]}"); fi
+      done
+    fi
+    if [ -n "$artifacts" ] && kill -0 -- "-$pgid" 2>/dev/null && [ "$artifacts" = "$(realpath -m -- "$statedir/sandbox")" ]; then
       found=1
       echo "[e2e] reaping sandbox pgid $pgid ($(dirname "$pidfile"))"
       # A stop that failed keeps the record and the rows, so a later reap can try again.

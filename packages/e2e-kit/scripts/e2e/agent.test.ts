@@ -169,13 +169,19 @@ test("reap fails when a stack it finds does not stop cleanly", () => {
 
 // The boot names its artifacts "$STATE_DIR/sandbox", so a state dir given with a trailing slash shows up
 // doubled in the leader's arguments.
-for (const slash of ["", "/"]) {
-	test(`reap finds a sandbox recorded under PP_E2E_STATE_DIR${slash ? " with a trailing slash" : ""}, and keeps its record when the stop fails`, async () => {
+// A dir name holding " --artifacts " splits wrongly once `ps` has joined the argv with spaces.
+const SPELLINGS = [
+	["custom-state", ""],
+	["custom-state", "/"],
+	["team --artifacts snapshot", ""],
+] as const
+for (const [name, slash] of SPELLINGS) {
+	test(`reap finds a sandbox recorded under PP_E2E_STATE_DIR "${name}${slash}", and keeps its record when the stop fails`, async () => {
 		const base = join(homedir(), ".cache", "pp", "e2e-kit")
 		mkdirSync(base, { recursive: true })
 		const root = mkdtempSync(join(base, "agent-"))
 		const kit = join(root, "repo", "packages", "e2e-kit")
-		const [bin, state] = [join(root, "bin"), join(root, "custom-state")]
+		const [bin, state] = [join(root, "bin"), join(root, name)]
 		mkdirSync(join(kit, "scripts", "e2e"), { recursive: true })
 		mkdirSync(bin)
 		mkdirSync(state)

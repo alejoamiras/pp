@@ -8,12 +8,17 @@ import { afterAll, describe, expect, it, vi } from "vitest"
 import { type BotConfig, startBot } from "./handle"
 
 // The real stop always runs; `failNext` only reports it as failed, as when a member outlives SIGKILL.
-const seam = vi.hoisted(() => ({ failNext: false }))
+// `throwNext` rejects before any signal, as a transient /proc read error (EMFILE) can.
+const seam = vi.hoisted(() => ({ failNext: false, throwNext: false }))
 vi.mock("@pp/run-isolation/process", async (original) => {
 	const real = await original<typeof import("@pp/run-isolation/process")>()
 	return {
 		...real,
 		killGroup: async (...a: Parameters<typeof real.killGroup>) => {
+			if (seam.throwNext) {
+				seam.throwNext = false
+				throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" })
+			}
 			const gone = await real.killGroup(...a)
 			if (!seam.failNext) return gone
 			seam.failNext = false
@@ -135,6 +140,24 @@ describe("startBot", () => {
 		await bot.stop()
 		expect(released).toEqual([c.runId])
 		expect(existsSync(c.dataDir as string)).toBe(false)
+	})
+
+	it("retries a stop whose group stop threw, and cleans up then", async () => {
+		const c = config("throw")
+		const released: string[] = []
+		const bot = await startBot(c, {
+			command: [process.execPath, FAKE, "stubborn"],
+			killAfterMs: 300,
+			releasePorts: async (id) => {
+				released.push(id)
+			},
+		})
+		seam.throwNext = true
+		await expect(bot.stop()).rejects.toThrow("EMFILE")
+		expect(released).toEqual([])
+		await bot.stop()
+		expect(released).toEqual([c.runId])
+		expect(groupAlive(bot.pgid)).toBe(false)
 	})
 
 	it("never releases twice: a stop that failed after the release keeps its rejection", async () => {

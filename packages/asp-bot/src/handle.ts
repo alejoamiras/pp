@@ -178,8 +178,13 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 			// The bot stops on either; its group (the PXE's bb helpers) is signalled only once it has gone.
 			child.stdin?.end()
 			// A member still running may hold the port or the store: both stay, as the launcher leaves its rows.
-			// Only this failure is retried: once the rows are released, a new bot may claim them under the same id.
-			if (!(await killGroup(owned, o.killAfterMs ?? 30_000))) {
+			// Only a failed group stop is retried: once the rows are released, a new bot may claim them under
+			// the same id.
+			const gone = await killGroup(owned, o.killAfterMs ?? 30_000).catch((e: unknown) => {
+				stopping = undefined
+				throw e
+			})
+			if (!gone) {
 				stopping = undefined
 				throw new Error(`asp-bot's group ${pgid} outlived SIGKILL; its port rows and ${dataDir} stay`)
 			}
