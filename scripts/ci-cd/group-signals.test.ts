@@ -27,11 +27,16 @@ const QUOTES = new Set(['"', "'", "`"])
 const OPENERS = new Set(["(", "[", "{"])
 const CLOSERS = new Set([")", "]", "}"])
 
-/** Where the string literal opening at `at` closes, past escaped quotes. */
-function closingQuote(text: string, at: number): number {
-	let i = at + 1
-	while (i < text.length && text[i] !== text[at]) i += text[i] === "\\" ? 2 : 1
-	return i
+/** The last character of the string literal or comment that starts at `at`, or `at` when none does. */
+function skipLiteral(text: string, at: number): number {
+	const c = text[at] as string
+	if (QUOTES.has(c)) {
+		let i = at + 1
+		while (i < text.length && text[i] !== c) i += text[i] === "\\" ? 2 : 1
+		return i
+	}
+	const end = text.startsWith("/*", at) ? text.indexOf("*/", at + 2) + 1 : text.startsWith("//", at) ? text.indexOf("\n", at) - 1 : at
+	return end < at ? text.length : end
 }
 
 /** The top-level arguments of the call whose "(" is at `open`, and where it closes; undefined if it never does. */
@@ -41,7 +46,8 @@ function callArgs(text: string, open: number): { args: string[]; end: number } |
 	let start = open + 1
 	for (let i = open; i < text.length; i++) {
 		const c = text[i] as string
-		if (QUOTES.has(c)) i = closingQuote(text, i)
+		const skipped = skipLiteral(text, i)
+		if (skipped !== i) i = skipped
 		else if (OPENERS.has(c)) depth++
 		else if (CLOSERS.has(c) && --depth === 0) {
 			args.push(text.slice(start, i).trim())
@@ -54,13 +60,27 @@ function callArgs(text: string, open: number): { args: string[]; end: number } |
 	return undefined
 }
 
+/** An argument without its comments, and unwrapped from any parentheses around the whole of it. */
+function bare(arg: string): string {
+	let a = arg
+		.replaceAll(/\/\*[\s\S]*?\*\//g, " ")
+		.replaceAll(/\/\/[^\n]*/g, " ")
+		.trim()
+	while (a.startsWith("(")) {
+		const inner = callArgs(a, 0)
+		if (inner?.end !== a.length || inner.args.length !== 1) break
+		a = inner.args[0] as string
+	}
+	return a
+}
+
 /** `process.kill` on a negative pid or 0, and `signalGroup`, unless the signal is a literal SIGKILL or 0. */
 function sourceHits(text: string): Hit[] {
 	const hits: Hit[] = []
 	for (const m of text.matchAll(CALLS)) {
 		const call = callArgs(text, m.index + m[0].length - 1)
 		if (call === undefined) continue
-		const [target = "", signal = ""] = call.args
+		const [target = "", signal = ""] = call.args.map(bare)
 		const group = m[0].startsWith("signalGroup") || target.startsWith("-") || target === "0"
 		if (group && !FORCED.test(signal)) hits.push({ at: m.index, text: text.slice(m.index, call.end) })
 	}
@@ -73,8 +93,11 @@ const SHELL_FORCED = new Set(["KILL", "SIGKILL", "9", "0"])
 /** A shell `kill` aimed at a group (`-<pgid>` or 0) with any signal but KILL, 9 or 0; TERM when none is named. */
 function shellHits(original: string): Hit[] {
 	const hits: Hit[] = []
-	// A continued line joins the next; same length, so offsets still point into the original.
-	const text = original.replaceAll("\\\n", "  ")
+	// The shell drops each "\\\n" outright; padding the joined line's end keeps every later offset in place.
+	const text = original.replaceAll(/(?:[^\n]*\\\n)+[^\n]*/g, (run) => {
+		const joined = run.replaceAll("\\\n", "")
+		return joined + " ".repeat(run.length - joined.length)
+	})
 	for (const m of text.matchAll(SHELL_KILL)) {
 		const args = m[1]
 			.trim()
@@ -109,6 +132,11 @@ test("the matchers catch a graceful group signal in every spelling and pass SIGK
 		'signalGroup(Number(pgid), "SIGTERM")',
 		'process.kill(-Number(pgid), "SIGKILL")',
 		'process.kill(\n\t-pgid,\n\t"SIGTERM",\n)',
+		'process.kill((-pgid), "SIGTERM")',
+		'process.kill(/* group */ -pgid, "SIGTERM")',
+		'process.kill(-pgid, /* don\'t */ "SIGTERM")',
+		'process.kill(-pgid, /* forced */ "SIGKILL")',
+		'process.kill(-pgid, // forced\n\t"SIGKILL")',
 	]
 	expect(source.map((s) => `${s}: ${sourceHits(s).length}`)).toEqual([
 		'process.kill(-pgid, "SIGTERM"): 1',
@@ -127,6 +155,11 @@ test("the matchers catch a graceful group signal in every spelling and pass SIGK
 		'signalGroup(Number(pgid), "SIGTERM"): 1',
 		'process.kill(-Number(pgid), "SIGKILL"): 0',
 		'process.kill(\n\t-pgid,\n\t"SIGTERM",\n): 1',
+		'process.kill((-pgid), "SIGTERM"): 1',
+		'process.kill(/* group */ -pgid, "SIGTERM"): 1',
+		'process.kill(-pgid, /* don\'t */ "SIGTERM"): 1',
+		'process.kill(-pgid, /* forced */ "SIGKILL"): 0',
+		'process.kill(-pgid, // forced\n\t"SIGKILL"): 0',
 	])
 	const shell = [
 		"kill -TERM -- -$PGID",
@@ -143,6 +176,7 @@ test("the matchers catch a graceful group signal in every spelling and pass SIGK
 		"kill -s KILL -- -1",
 		"pkill -f anvil",
 		"kill -TERM \\\n  -- -$PGID",
+		'kill -TERM -- -\\\n"$PGID"',
 	]
 	expect(shell.map((s) => `${s}: ${shellHits(s).length}`)).toEqual([
 		"kill -TERM -- -$PGID: 1",
@@ -159,6 +193,7 @@ test("the matchers catch a graceful group signal in every spelling and pass SIGK
 		"kill -s KILL -- -1: 0",
 		"pkill -f anvil: 0",
 		"kill -TERM \\\n  -- -$PGID: 1",
+		'kill -TERM -- -\\\n"$PGID": 1',
 	])
 })
 
