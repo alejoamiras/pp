@@ -2,7 +2,7 @@ import { type ChildProcess, type IOType, spawn } from "node:child_process"
 import { closeSync, mkdirSync, openSync } from "node:fs"
 import { dirname } from "node:path"
 import { type RowRef, registryPath } from "./ports.ts"
-import { groupAlive, killCommandOf, LAUNCHER, type StopHead, type StopOptions, stopGroup } from "./process-group.ts"
+import { groupAlive, KILL_SETTLE_MS, killCommandOf, LAUNCHER, type StopHead, type StopOptions, stopGroup } from "./process-group.ts"
 import type { WatchSpec } from "./watch.ts"
 
 /** What a watched group's leader does once the process that spawned it has died. */
@@ -155,13 +155,17 @@ function ownedHead(owned: OwnedChild, pid: number): StopHead {
 /**
  * Ends the group `owned` leads, and nothing else, by `stopGroup`'s policy: the graceful signal (`o.signal`,
  * default SIGTERM) to the leader alone, which a launcher forwards to its command; the rest of the group only
- * once the command has gone; SIGKILL only past `graceMs`. Resolves with whether the group is gone. Calls
- * while one is under way share it, so the leader never gets a second graceful signal.
+ * once the command has gone; SIGKILL only past `graceMs`. Resolves with whether the group is gone, once
+ * `owned`'s exit has been observed, so `exitReason()` is set. Calls while one is under way share it, so the
+ * leader never gets a second graceful signal.
  */
-export function killGroup(owned: OwnedChild, graceMs = 5_000, o: StopOptions = {}): Promise<boolean> {
+export async function killGroup(owned: OwnedChild, graceMs = 5_000, o: StopOptions = {}): Promise<boolean> {
 	const pid = owned.child.pid
-	if (pid === undefined) return Promise.resolve(true)
-	return stopGroup(pid, ownedHead(owned, pid), graceMs, o)
+	if (pid === undefined) return true
+	const gone = await stopGroup(pid, ownedHead(owned, pid), graceMs, o)
+	// A stop already under way for this pgid, started by number, waited for that leader, not for this child.
+	if (!owned.hasExited()) await exitedWithin(owned, KILL_SETTLE_MS)
+	return gone && owned.hasExited()
 }
 
 const SIGNALS = ["SIGINT", "SIGTERM"] as const

@@ -345,11 +345,11 @@ async function runStop(pgid: number, head: StopHead, graceMs: number, o: StopRun
 	}
 	// The group stops running before the runtime reports a SIGKILLed head's exit, and a caller reads how it ended next.
 	if (head.running()) await head.exited(KILL_SETTLE_MS)
-	return gone
+	return gone && !head.running()
 }
 
 /** SIGKILL's own time to finish, which no grace bounds: the kernel frees a large heap in seconds on a busy host. */
-const KILL_SETTLE_MS = 5_000
+export const KILL_SETTLE_MS = 5_000
 
 const stopping = new Map<number, Promise<boolean>>()
 

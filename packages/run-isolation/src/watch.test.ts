@@ -147,3 +147,38 @@ describe.skipIf(!proc)("a watched group dies with the process that spawned it", 
 		}, 60_000)
 	}
 })
+
+// A parent that claims a row, starts a watched command whose spawn throws at once (an empty file name), and
+// exits before the launcher gets that far.
+const QUITTER = `
+import { writeFileSync } from "node:fs"
+import { claimRows } from ${JSON.stringify(join(import.meta.dir, "ports.ts"))}
+import { spawnWatched } from ${JSON.stringify(join(import.meta.dir, "process.ts"))}
+const [runId, pidFile] = process.argv.slice(2)
+await claimRows(runId, { "watch-q": 40103 }, process.pid)
+const c = spawnWatched("", [], { stdio: ["ignore", "ignore", "ignore"] }, { release: [{ port: 40103, service: "watch-q", owner: runId }] })
+writeFileSync(pidFile, String(c.pid))
+process.exit(0)
+`
+
+describe.skipIf(!proc)("an orphaned launcher whose command cannot be spawned still frees its row", () => {
+	for (const runtime of RUNTIMES) {
+		test(`under ${runtime}`, async () => {
+			const run = mkdtempSync(join(dir, `quit-${runtime}-`))
+			const [registry, pidFile, script] = ["ports.md", "pid", "quitter.mjs"].map((f) => join(run, f))
+			writeFileSync(script, QUITTER)
+			const runId = `watch-quit-${runtime}-${process.pid}`
+			const p = Bun.spawn([runtime, ...flagsOf(runtime), script, runId, pidFile], {
+				env: { ...process.env, PP_PORTS_REGISTRY: registry },
+				stdout: "inherit",
+				stderr: "inherit",
+			})
+			parents.push(p)
+			expect(await p.exited).toBe(0)
+			const launcher = Number(readFileSync(pidFile, "utf8"))
+			groups.push(launcher)
+			expect(await groupGone(launcher, 10_000)).toBe(true)
+			expect(rows(registry, runId)).toEqual([])
+		}, 30_000)
+	}
+})

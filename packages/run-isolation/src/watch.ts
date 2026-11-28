@@ -53,6 +53,28 @@ const HELD = ["SIGTERM", "SIGINT", "SIGHUP"] as const
 const forwarders = new Map(HELD.map((s) => [s, () => forward(s)] as const))
 for (const [s, listener] of forwarders) process.on(s, listener)
 
+const commandExited = (ms: number) =>
+	new Promise<void>((resolve) => {
+		if (!commandRuns()) return resolve()
+		const timer = setTimeout(resolve, Math.max(0, ms))
+		child?.once("exit", () => {
+			clearTimeout(timer)
+			resolve()
+		})
+	})
+
+/**
+ * The command as `stopGroup` drives it, from this group's own leader: no other group can be named here.
+ * Defined before the spawn, whose synchronous failure can already take the orphan path.
+ */
+const head: StopHead = {
+	running: commandRuns,
+	signal: forward,
+	exited: commandExited,
+	killCommand: () => (commandRuns() && child?.kill("SIGKILL") ? `command ${child.pid}` : undefined),
+	owns: () => true,
+}
+
 let spawned: ChildProcess
 try {
 	spawned = spawn(spec.cmd, spec.args, { stdio: "inherit" })
@@ -93,25 +115,6 @@ async function release(): Promise<boolean> {
 	const rows = spec.release.map((r) => `${r.service} ${r.port} (${r.owner})`).join(", ")
 	say(`could not release ${rows} from ${spec.registry}; remove them by hand`)
 	return false
-}
-
-const commandExited = (ms: number) =>
-	new Promise<void>((resolve) => {
-		if (!commandRuns()) return resolve()
-		const timer = setTimeout(resolve, Math.max(0, ms))
-		child?.once("exit", () => {
-			clearTimeout(timer)
-			resolve()
-		})
-	})
-
-/** The command as `stopGroup` drives it, from this group's own leader: no other group can be named here. */
-const head: StopHead = {
-	running: commandRuns,
-	signal: forward,
-	exited: commandExited,
-	killCommand: () => (commandRuns() && child?.kill("SIGKILL") ? `command ${child.pid}` : undefined),
-	owns: () => true,
 }
 
 async function parentGone(): Promise<void> {

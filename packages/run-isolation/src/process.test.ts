@@ -3,8 +3,8 @@ import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { killGroup, own, spawnOwned } from "./process.ts"
-import { groupAlive, signalGroup } from "./process-group.ts"
+import { killGroup, type OwnedChild, own, spawnOwned } from "./process.ts"
+import { groupAlive, type ProcFs, type StopHead, signalGroup, stopGroup } from "./process-group.ts"
 
 const parent = join(homedir(), ".cache/pp/run-isolation")
 mkdirSync(parent, { recursive: true })
@@ -85,13 +85,55 @@ test("a grace shorter than SIGKILL takes to finish still waits for it", async ()
 	const owned = own(child)
 	const pgid = child.pid as number
 	try {
-		await new Promise((r) => child.stdout?.once("data", r))
+		// SIGKILL comes at about 60 ms and the check ends 50 ms later; on this host the heap takes ~330 ms to free.
+		let ready = false
+		const printed = new Promise((r) => child.stdout?.once("data", r)).then(() => (ready = true))
+		await Promise.race([printed, owned.exited, Bun.sleep(20_000)])
+		expect(ready).toBe(true)
 		expect(await killGroup(owned, 50)).toBe(true)
 		expect(groupAlive(pgid)).toBe(false)
 	} finally {
 		signalGroup(pgid, "SIGKILL")
 	}
 }, 30_000)
+
+test("a killGroup that joins a stop already under way still waits for its own child's exit", async () => {
+	// The stop under way, started by number, ends at once on an empty group (a sleep this test owns); the
+	// joining caller's child reports its exit 300 ms later.
+	const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" })
+	const pgid = sleeper.pid as number
+	const noMembers: ProcFs = {
+		readdir: () => [],
+		readFile: () => {
+			throw new Error("gone")
+		},
+	}
+	const ended: StopHead = {
+		running: () => false,
+		signal: () => {},
+		exited: async () => {},
+		killCommand: () => undefined,
+		owns: () => true,
+	}
+	let reason: string | undefined
+	const exited = Bun.sleep(300).then(() => {
+		reason = "killed by SIGKILL"
+	})
+	const late = {
+		child: { pid: pgid, kill: () => true },
+		exitReason: () => reason,
+		hasExited: () => reason !== undefined,
+		exited,
+	} as unknown as OwnedChild
+	try {
+		const first = stopGroup(pgid, ended, 50, {}, noMembers)
+		expect(await killGroup(late, 50)).toBe(true)
+		expect(late.exitReason()).toBe("killed by SIGKILL")
+		await first
+	} finally {
+		sleeper.kill("SIGKILL")
+	}
+})
 
 test("killGroup calls while one is under way share it, so the leader gets one SIGTERM", async () => {
 	const [ready, marks, release] = ["terms-ready", "terms", "terms-release"].map((f) => join(dir, f))
@@ -102,8 +144,8 @@ test("killGroup calls while one is under way share it, so the leader gets one SI
 	await until(ready)
 	const first = killGroup(owned)
 	await until(marks)
-	expect(killGroup(owned)).toBe(first)
+	const second = killGroup(owned)
 	writeFileSync(release, "")
-	expect(await first).toBe(true)
+	expect(await Promise.all([first, second])).toEqual([true, true])
 	expect(readFileSync(marks, "utf8").trim().split("\n")).toEqual(["t"])
 })
