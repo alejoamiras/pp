@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import {
+	appendFileSync,
 	chmodSync,
 	lstatSync,
 	mkdirSync,
@@ -12,15 +13,18 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs"
+import { type AddressInfo, createServer } from "node:net"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import {
 	claimPort,
 	claimRows,
 	OwnerHoldsRows,
+	PortClaimConflict,
 	portOwner,
 	portsOwnedBy,
 	registeredPorts,
+	registryPath,
 	releasePorts,
 	releaseRows,
 	rowsOwnedBy,
@@ -114,6 +118,78 @@ test("of two concurrent sole claims by one owner, exactly one is written", async
 	expect(claims.find((c) => c.status === "rejected")?.reason).toBeInstanceOf(OwnerHoldsRows)
 	expect(rowsOwnedBy("ports-test-sole")).toBe(1)
 	await releasePorts("ports-test-sole")
+})
+
+/** Above the kernel's `PID_MAX_LIMIT` (2^22), so no process has it. */
+const DEAD_PID = 2 ** 22 + 1
+
+async function listening(): Promise<{ port: number; close: () => Promise<unknown> }> {
+	const srv = createServer()
+	await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok))
+	return { port: (srv.address() as AddressInfo).port, close: () => new Promise((ok) => srv.close(ok)) }
+}
+
+/** `n` distinct loopback ports, free once this returns: all are held open together before any closes. */
+async function freePorts(n: number): Promise<number[]> {
+	const held = await Promise.all(Array.from({ length: n }, () => listening()))
+	await Promise.all(held.map((h) => h.close()))
+	return held.map((h) => h.port)
+}
+
+test("a dead claimer's row stands without reapDeadHolder: it may reserve its port for a run not started yet", async () => {
+	const [port] = (await freePorts(1)) as [number]
+	await claimRows("ports-test-reserver", { browser: port }, DEAD_PID)
+	await expect(claimRows("ports-test-next", { browser: port }, process.pid)).rejects.toBeInstanceOf(PortClaimConflict)
+	await releasePorts("ports-test-reserver")
+})
+
+test("reapDeadHolder drops a row only when its holder is gone, its port is free and its service is the claim's", async () => {
+	const busy = await listening()
+	const reap = { reapDeadHolder: true }
+	const [pid1, service, elsewhere, wanted, dead, live, odd] = (await freePorts(7)) as [
+		number,
+		number,
+		number,
+		number,
+		number,
+		number,
+		number,
+	]
+	try {
+		// Pid 1 is alive: signal 0 either reaches it or fails with EPERM, and either keeps the row.
+		const kept: [owner: string, port: number, service: string, pid: number][] = [
+			["ports-test-pid1", pid1, "svc", 1],
+			["ports-test-listening", busy.port, "svc", DEAD_PID],
+			["ports-test-service", service, "other", DEAD_PID],
+		]
+		for (const [owner, port, service, pid] of kept) {
+			await claimRows(owner, { [service]: port }, pid)
+			await expect(claimRows("ports-test-next", { svc: port }, process.pid, reap), owner).rejects.toBeInstanceOf(PortClaimConflict)
+			expect(rowsOwnedBy(owner), owner).toBe(1)
+			await releasePorts(owner)
+		}
+		// Only a pid in claimRows' own spelling is trusted: a hand-edited 04194305 would read as dead.
+		appendFileSync(registryPath(), `| ${odd} | svc | ports-test-odd | /w | 0${DEAD_PID} | t |\n`)
+		await expect(claimRows("ports-test-next", { svc: odd }, process.pid, reap)).rejects.toBeInstanceOf(PortClaimConflict)
+		expect(rowsOwnedBy("ports-test-odd")).toBe(1)
+		await releasePorts("ports-test-odd")
+		// A dead row of the claim's service on a port the claim does not name is not its to drop.
+		await claimRows("ports-test-elsewhere", { svc: elsewhere }, DEAD_PID)
+		await claimRows("ports-test-next", { svc: wanted }, process.pid, reap)
+		expect(rowsOwnedBy("ports-test-elsewhere")).toBe(1)
+		await releasePorts("ports-test-elsewhere")
+		// A claim refused for another of its ports leaves every row as it was, the dead one it would drop included.
+		await claimRows("ports-test-dead", { svc: dead }, DEAD_PID)
+		await claimRows("ports-test-live", { web: live }, process.pid)
+		await expect(claimRows("ports-test-next", { svc: dead, web: live }, process.pid, reap)).rejects.toBeInstanceOf(PortClaimConflict)
+		expect(rowsOwnedBy("ports-test-dead")).toBe(1)
+		await claimRows("ports-test-next", { svc: dead }, process.pid, reap)
+		expect([portOwner(dead), rowsOwnedBy("ports-test-dead")]).toEqual(["ports-test-next", 0])
+	} finally {
+		await busy.close()
+		await releasePorts("ports-test-live")
+		await releasePorts("ports-test-next")
+	}
 })
 
 const ROW = /^\| \d+ \| [^|]+ \| [^|]+ \| [^|]+ \| \d+ \| [^|]+ \|$/

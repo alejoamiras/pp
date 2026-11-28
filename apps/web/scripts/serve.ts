@@ -214,12 +214,13 @@ async function testnetFor(file: string | undefined, outDir: string, host: string
 }
 
 /**
- * Registers `port` under a fresh run id and returns its release. The registry never reaps a dead
- * owner's rows, so a hard kill leaves this one until it is released by the printed run id.
+ * Registers `port` under a fresh run id and returns its release. A hard kill leaves the row until the
+ * next `serve` on that port drops it, once this pid is gone and nothing listens there, or until it is
+ * released by the printed run id.
  */
 async function claim(port: number): Promise<() => Promise<void>> {
 	const runId = `web-testnet-${process.pid}-${Date.now().toString(36)}`
-	await claimRows(runId, { "web-testnet": port }, process.pid)
+	await claimRows(runId, { "web-testnet": port }, process.pid, { reapDeadHolder: true })
 	console.log(`serve: claimed port ${port} as ${runId}`)
 	return async () => {
 		if (!(await releaseRows(runId))) throw new Error(`serve: the port registry stayed locked; release ${runId} as TESTNET.md shows`)

@@ -244,7 +244,8 @@ async function run(
 		},
 		{ once: true },
 	)
-	await claimRows(c.runId, { "asp-bot": c.port }, process.pid)
+	// reapDeadHolder relies on the recorded pid being the listener: this process serves the port itself.
+	await claimRows(c.runId, { "asp-bot": c.port }, process.pid, { reapDeadHolder: true })
 	cleanup.push(
 		loggedStep(log, "port_release", async () => {
 			if (!(await releaseNamed([{ port: c.port, service: "asp-bot", owner: c.runId }])))
