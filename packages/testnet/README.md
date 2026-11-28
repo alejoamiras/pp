@@ -152,28 +152,30 @@ gets the stop:
    check that `ps -o args= -p <pid>` shows `…/cli/bot.ts <deployment file>`.
 2. Send that pid one SIGTERM (`kill -TERM <pid>`). Never signal its group, and never press Ctrl-C, which
    signals the terminal's whole foreground group, `bb` included.
-3. Wait for `bot-stopped`. A stop during a post lets the post finish first.
+3. Wait for `bot-stopped`. A post under way gets up to 10 s to settle once the bot's wallet has stopped;
+   the log's `drain` step says whether it did.
 
 A supervisor starts bun on `bot.ts` directly and signals the main process only: systemd's
 `KillMode=mixed`, which SIGKILLs what remains at its timeout.
 
-A bot killed outright (SIGKILL, out of memory, a crash) leaves three things:
+A bot killed outright (SIGKILL, out of memory, a crash) leaves three things. Remove each only while
+`ps -p <pid>` lists nothing (`kill -0` also fails on another user's process), and only on a host where no
+container shares `/dev/shm`: a reused pid's files belong to its new owner, and another pid namespace can
+hold the same number.
 
 - **Its wallet store**, `/dev/shm/pp-aspbot-<tag>-<pid>-<start>-*` (0700). The next bot's start removes
-  it. To remove it sooner, delete the one whose tag matches this host's other stores, while
-  `kill -0 <pid>` fails. A store named without a pid (`pp-aspbot-XXXXXX`) comes from a host where
-  `/proc` was unreadable; tell it from the bot's log.
-- **bb's rings**, `/dev/shm/bb-sync-<pid>-*`. Remove them only while `kill -0 <pid>` fails, and only on
-  a host where no container shares `/dev/shm`: a reused pid's rings belong to its new owner, and another
-  pid namespace can hold the same number.
+  it. To remove it sooner, delete the one whose tag matches this host's other stores. A store named
+  without a pid (`pp-aspbot-XXXXXX`) comes from a host where `/proc` was unreadable; tell it from the
+  bot's log.
+- **bb's rings**, `/dev/shm/bb-sync-<pid>-*`.
 - **Its port row.** The registry keeps a row it cannot prove free, so the next bot on that port refuses
-  to start. Once `kill -0 <pid>` fails and nothing holds the port, release the row by its run id:
+  to start. Once nothing holds the port, release that one row by its port, service and owner:
 
   ```sh
-  cd packages/testnet && bun -e 'import { releaseRows } from "@pp/run-isolation/ports"; console.log(await releaseRows(process.argv[1]))' pp-testnet-bot-<target>-<pid>
+  cd packages/testnet && bun -e 'import { releaseNamed } from "@pp/run-isolation/ports"; const [port, owner] = process.argv.slice(1); console.log(await releaseNamed([{ port: Number(port), service: "asp-bot", owner }]))' <port> pp-testnet-bot-<target>-<pid>
   ```
 
-  It prints `true` once that run id's rows are gone, and touches no other row.
+  It prints `true` once that row is gone, and touches no other row.
 
 ## Tests
 
