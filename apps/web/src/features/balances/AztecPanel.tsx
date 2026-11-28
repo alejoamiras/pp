@@ -1,16 +1,16 @@
 import { useApp } from "../../app/context"
 import { useAllowList, useAllowListProgress, useBalances, usePublicBalance } from "../../app/queries"
-import type { AztecAddress } from "../../data/stack-types"
+import type { AztecAddress, Origin } from "../../data/stack-types"
 import { messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { chainAge } from "../../data/model"
-import type { LabelBalance } from "../../data/ports"
 import { ActionButton, Amount, Callout, EmptyState, Panel, StateBadge, shortHex } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow } from "./LabelRow"
 import { type PublicAction, PublicRow } from "./PublicRow"
 
-export type HomeAction = { kind: LabelAction; balance: LabelBalance } | { kind: PublicAction; amount: bigint }
+/** What an action is on, never what it can spend: its dialog reads that from the live balances. */
+export type HomeAction = { kind: LabelAction; label: bigint; origin: Origin } | { kind: PublicAction }
 
 const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 
@@ -90,7 +90,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 					key={`${b.label}:${b.origin}`}
 					balance={b}
 					allow={allow.data}
-					onAction={(kind, balance) => onAction({ kind, balance })}
+					onAction={(kind, { label, origin }) => onAction({ kind, label, origin })}
 					onCheckAgain={checkAgain}
 				/>
 			))}
@@ -127,7 +127,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			<p className={CAP}>Private, by label</p>
 			<PrivateBalances account={account} onAction={onAction} />
 			<p className={CAP}>Public</p>
-			<PublicRow amount={pubRefused ? undefined : pub.data} onAction={(kind, amount) => onAction({ kind, amount })} />
+			<PublicRow amount={pubRefused ? undefined : pub.data} onAction={(kind) => onAction({ kind })} />
 		</div>
 	)
 }
