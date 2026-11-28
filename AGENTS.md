@@ -98,6 +98,7 @@ with warm package and toolchain caches.
 | Testnet, unit (spawns each key-reading command against a fake loopback L1) | `bun run --cwd packages/testnet test` | 24 s |
 | Testnet own target on a Sepolia fork (keys generated into a scratch home) | `bun run --cwd packages/testnet rehearse fork` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 50 s |
 | Testnet send path through injected faults (Sepolia fork, keyless reads) | `bun run --cwd packages/testnet rehearse send-faults` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 100 s |
+| Testnet stack parts, `stack` then `canary-failures` on one local stack (anvil keys, real proofs) | `bun run --cwd packages/testnet rehearse stack canary-failures` (after `bun run demo:prepare`) | 23 min |
 | Testnet operator target, pool1 (Sepolia fork; its ASP requests recorded at a stand-in) | `bun run --cwd packages/testnet rehearse pool1` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 28 s |
 | Testnet inputs, live (keyless reads of the pinned endpoints; forced bridge build) | `PP_FORGE=<Foundry 1.7.1 forge> bun packages/testnet/src/cli/verify-inputs.ts packages/testnet/deployments/testnet-own.json` (after pp-env's `fetch` and the L2 artifacts) | 57 s |
 | Sepolia fork, against Sepolia | `SEPOLIA_RPC_URL=<public endpoint with archive state> bun run --cwd packages/sepolia-fork test:net`, then `run` after `forge build` in `contracts/bridge/evm` (`run --prepare-only` stops before Forge) | 14 s · 5 min 15 s (the pool user's sync 4 min 15 s) |
@@ -123,9 +124,9 @@ and logs as an artifact for three days. The L1 fuzz and invariant suites are
 `contracts/bridge/evm/scripts/nightly.sh` at that package's `nightly` Foundry profile; local-stack's
 32-minute idle case is its `test:integration:long`; the Sepolia fork suite is sepolia-fork's `run`,
 against the keyless public endpoint committed in that file; testnet's fork, send-faults and pool1
-rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, whose steps
-`src/rehearse/fork-steps.ts` and `src/rehearse/operator-steps.ts` list; the real-wallet tier is
-e2e-kit's `test:real-wallet`.
+rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, and its stack
+rehearsal is `rehearse stack canary-failures` on one stack, whose steps `src/rehearse/steps.ts` and
+`src/rehearse/operator-steps.ts` list; the real-wallet tier is e2e-kit's `test:real-wallet`.
 
 ## Working in this repo
 
