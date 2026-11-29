@@ -34,7 +34,16 @@ type Gate = "preflight" | "prove" | "reprove" | "claim" | "wallet"
  * A fake session whose calls can be held at named gates. Its submit sends through the guarded wallet
  * with the driver's `handoff`, as the stack adapter will, so `sent` counts what reached the wallet.
  */
-function harness(script: { reproves?: StaleRootCode[]; submitThrows?: unknown; afterSend?: unknown; claim?: () => Promise<Sent> } = {}) {
+function harness(
+	script: {
+		reproves?: StaleRootCode[]
+		submitThrows?: unknown
+		afterSend?: unknown
+		claim?: () => Promise<Sent>
+		/** Logs each frame in `order` and runs at it. */
+		onFrame?: (ctx: LiveContext) => void
+	} = {},
+) {
 	const ctx: { -readonly [K in keyof LiveContext]: LiveContext[K] } = {
 		owner: OWNER,
 		account: SENDER,
@@ -120,7 +129,11 @@ function harness(script: { reproves?: StaleRootCode[]; submitThrows?: unknown; a
 			session,
 			deployment: { id: ctx.deployment, chainId: 31337 },
 			timer,
-			frame: async () => {},
+			frame: async () => {
+				if (!script.onFrame) return
+				order.push("frame")
+				script.onFrame(ctx)
+			},
 			context: () => ({ ...ctx, aztecAccounts: [...ctx.aztecAccounts] }),
 			canClaim: () => canClaim,
 			outstanding,
@@ -148,7 +161,7 @@ function harness(script: { reproves?: StaleRootCode[]; submitThrows?: unknown; a
 		},
 		preflight: (recipient: string = RECIPIENT) => driver.preflight(recipient, dispatch, run.signal),
 		submit: (input: SubmitInput = INPUT, flags: { acceptUncertain?: true } = {}) => driver.submit(input, dispatch, run.signal, flags),
-		check: () => driver.check({ note: NOTE, recipient: RECIPIENT }, dispatch, run.signal),
+		check: (recipient: string = RECIPIENT) => driver.check({ note: NOTE, recipient }, dispatch, run.signal),
 		claim: (r: BridgeRecordView = CLAIMABLE) => driver.claim(r, dispatch, run.signal),
 		/** What opening another bridge does: aborts the running flow and resets the screen. */
 		supersede: () => {
@@ -163,7 +176,7 @@ function harness(script: { reproves?: StaleRootCode[]; submitThrows?: unknown; a
 			dispatch({ type: "reset" })
 			driver = make()
 		},
-		follow: (r: BridgeRecordView) => driver.follow(r, dispatch, run.signal),
+		follow: (r: BridgeRecordView, signal = run.signal) => driver.follow(r, dispatch, signal),
 		machine: () => m,
 		events,
 		/** Puts the machine where a claim starts. */
@@ -371,6 +384,8 @@ describe("each refusal sends nothing", () => {
 		h.open(gate)
 		await run
 		expect(h.sent).toEqual([])
+		if (gate !== "reprove") expect(h.session.submit).not.toHaveBeenCalled()
+		if (gate === "preflight") expect(h.events.map((e) => e.type)).not.toContain("proving")
 		expect(h.machine().failure).toMatchObject({ code: "CONTEXT_CHANGED", offer: "prepare-again" })
 		expect(bridgeView(h.machine()).message).toBe("Your wallet changed; nothing was sent.")
 	})
@@ -585,7 +600,7 @@ describe("the bridge driver", () => {
 			else CHANGES.account(h.ctx)
 			h.open("wallet")
 			await run
-			expect(h.machine().failure).toMatchObject({ code: "UNCERTAIN", offer: "send-again" })
+			expect(h.machine().failure).toMatchObject({ code: "UNCERTAIN", during: "submitted", offer: "send-again" })
 		},
 	)
 
@@ -620,6 +635,94 @@ describe("the bridge driver", () => {
 		h.order.length = 0
 		await h.submit()
 		expect(h.order).toEqual(["preflight", "prove"])
+	})
+
+	test("a Submit inside the 9 minutes reuses the preflight of its connection only, and never one a failed re-run replaced", async () => {
+		const h = harness()
+		h.timer.advance(PREFLIGHT_FRESH_MS)
+		await h.preflight()
+		h.timer.advance(8 * 60_000)
+		h.order.length = 0
+		await h.submit()
+		expect(h.order).toEqual(["prove"])
+		const reconnected = harness()
+		await reconnected.preflight()
+		reconnected.ctx.epoch = 2
+		reconnected.order.length = 0
+		await reconnected.submit()
+		expect(reconnected.order).toEqual(["preflight", "prove"])
+		const elsewhere = harness()
+		const other = `0x${"2d".repeat(32)}` as AztecAddress
+		elsewhere.ctx.aztecAccounts = [RECIPIENT, other]
+		await elsewhere.preflight(other)
+		elsewhere.order.length = 0
+		await elsewhere.submit()
+		expect(elsewhere.order).toEqual(["preflight", "prove"])
+		const failed = harness()
+		await failed.preflight()
+		const ok = failed.session.preflight
+		failed.session.preflight = async () => {
+			throw new BridgeFailure("RPC_FAILED")
+		}
+		await failed.preflight()
+		failed.session.preflight = ok
+		failed.order.length = 0
+		await failed.submit()
+		expect(failed.order).toEqual(["preflight", "prove"])
+	})
+
+	test("a preflight whose connection or recipient changes before it answers fails as changed and leaves nothing to reuse", async () => {
+		for (const change of ["aztec", "recipient"] as const) {
+			const h = harness()
+			h.hold("preflight")
+			const run = h.preflight()
+			await h.reached("preflight")
+			CHANGES[change](h.ctx)
+			h.open("preflight")
+			await run
+			expect(h.machine().failure?.code, change).toBe("CONTEXT_CHANGED")
+			Object.assign(h.ctx, { epoch: 1, aztecAccounts: [RECIPIENT] })
+			h.order.length = 0
+			await h.submit()
+			expect(h.order, change).toEqual(["preflight", "prove"])
+		}
+	})
+
+	test("a preflight a newer flow replaced leaves its screen alone, whether it fails or the context changed", async () => {
+		for (const fails of [true, false]) {
+			const h = harness()
+			let answer = () => {}
+			const answered = new Promise<void>((r) => (answer = r))
+			h.session.preflight = async () => {
+				await answered
+				if (fails) throw new BridgeFailure("RPC_FAILED")
+			}
+			const run = h.preflight()
+			h.supersede()
+			CHANGES.recipient(h.ctx)
+			answer()
+			await run
+			expect(h.machine().failure).toBeNull()
+		}
+	})
+
+	test("a Submit's own preflight skips the warm-up and paints two frames before it proves; a change between them proves nothing", async () => {
+		const h = harness({ onFrame: () => {} })
+		h.session.warmUp = vi.fn(async () => {})
+		await h.submit()
+		expect(h.order).toEqual(["preflight", "frame", "frame", "prove"])
+		expect(h.session.warmUp).not.toHaveBeenCalled()
+		for (const at of [1, 2]) {
+			let n = 0
+			const c = harness({
+				onFrame: (ctx) => {
+					if (++n === at) CHANGES.aztec(ctx)
+				},
+			})
+			await c.submit()
+			expect(c.session.prove, `frame ${at}`).not.toHaveBeenCalled()
+			expect(c.machine().failure?.code).toBe("CONTEXT_CHANGED")
+		}
 	})
 
 	test("a preflight's age counts from its answer, not from the warm-up after it", async () => {
@@ -714,6 +817,41 @@ describe("the bridge driver", () => {
 		// Had the stale answer been remembered, the note would refuse this as IN_FLIGHT.
 		await h.submit(INPUT, { acceptUncertain: true })
 		expect(h.session.submit).toHaveBeenCalledTimes(2)
+	})
+
+	test("Check again does nothing while a Submit holds the note, refuses an invalid recipient, and shows a failed read unless replaced", async () => {
+		const h = harness()
+		h.hold("prove")
+		const run = h.submit()
+		await h.reached("prove")
+		const before = h.events.length
+		await expect(h.check()).resolves.toBeNull()
+		expect(h.events).toHaveLength(before)
+		h.open("prove")
+		await run
+		await h.check("0x12")
+		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code: "RECIPIENT_INVALID" })
+		for (const [err, code] of [
+			[new BridgeFailure("RPC_INCONSISTENT"), "RPC_INCONSISTENT"],
+			[new Error("socket closed"), "RPC_FAILED"],
+		] as const) {
+			h.session.records = async () => {
+				throw err
+			}
+			await expect(h.check()).resolves.toBeNull()
+			expect(h.machine().failure?.code).toBe(code)
+		}
+		let fail = () => {}
+		const failing = new Promise<void>((r) => (fail = r))
+		h.session.records = async () => {
+			await failing
+			throw new Error("late")
+		}
+		const late = h.check()
+		h.supersede()
+		fail()
+		await late
+		expect(h.events.at(-1)).toEqual({ type: "reset" })
 	})
 
 	test("a wallet rejection on claim returns to claimable", async () => {
@@ -813,6 +951,39 @@ describe("the bridge driver", () => {
 		await Promise.all([first, second])
 		await h.submit(INPUT, { acceptUncertain: true })
 		expect(h.sent).toEqual(["eth_sendTransaction", "eth_sendTransaction"])
+	})
+
+	test("follows a mined or submitted record to claimable, shows why it cannot, and leaves a replaced screen alone", async () => {
+		const h = harness()
+		h.session.waitClaimable = vi.fn(async () => {})
+		await h.follow(CLAIMABLE)
+		expect(h.session.waitClaimable).not.toHaveBeenCalled()
+		for (const step of ["mined", "submitted"] as const) await h.follow({ ...MINED, step })
+		expect(h.events.filter((e) => e.type === "claimable")).toHaveLength(2)
+		for (const [err, code] of [
+			[new BridgeFailure("RPC_INCONSISTENT"), "RPC_INCONSISTENT"],
+			[new Error("socket closed"), "NOT_CLAIMABLE"],
+		] as const) {
+			h.session.waitClaimable = async () => {
+				throw err
+			}
+			await h.follow(MINED)
+			expect(h.machine().failure?.code).toBe(code)
+		}
+		let ready = () => {}
+		const claimable = new Promise<void>((r) => (ready = r))
+		h.session.waitClaimable = () => claimable
+		const following = h.follow(MINED)
+		h.supersede()
+		ready()
+		await following
+		expect(h.events.at(-1)).toEqual({ type: "reset" })
+		const pending = harness({ claim: async (): Promise<Sent> => ({ txHash: "0xdd", status: "dropped" }) })
+		pending.atClaimable()
+		await pending.claim()
+		const seen = pending.events.length
+		await pending.follow(CLAIMABLE, AbortSignal.abort())
+		expect(pending.events).toHaveLength(seen)
 	})
 
 	test("a claim left pending when the session changes reopens as pending and is never sent again", async () => {

@@ -1,7 +1,7 @@
-import type { Address, Hash } from "viem"
+import { type Address, getAddress, type Hash } from "viem"
 import { describe, expect, test } from "vitest"
 import type { Attempt } from "../ports"
-import { type InjectedWallet, type StackL1, stackL1 } from "./l1"
+import { type InjectedWallet, reportSends, type StackL1, stackL1 } from "./l1"
 
 const TARGET = { l1ChainId: 31337, l1RpcUrl: "http://127.0.0.1:8545" }
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
@@ -64,12 +64,48 @@ describe("the stack's Ethereum port", () => {
 		const l1 = stackL1(TARGET, injected.w, { address: DEV, ready: async () => {}, provider: own.w })
 		const send = (demo: boolean) => client(l1, { sender: DEV, demo }).sendTransaction({ to: PORTAL, value: 0n })
 		// A passed check chooses nothing: a wallet holding the dev account still sends as itself.
+		expect(l1.demo?.address).toBe(DEV)
 		await l1.demo?.ready()
 		await expect(send(false)).resolves.toBe(TX)
 		expect([injected.from, own.from]).toEqual([[DEV], []])
 		await expect(send(true)).resolves.toBe(TX)
 		expect([injected.from, own.from]).toEqual([[DEV], [DEV]])
+		// The choice routes only the dev account's own sends, and only where a demo sender is built in.
+		await expect(client(l1, { sender: SENDER, demo: true }).sendTransaction({ to: PORTAL, value: 0n })).resolves.toBe(TX)
+		await expect(
+			client(stackL1(TARGET, injected.w), { sender: DEV, demo: true }).sendTransaction({ to: PORTAL, value: 0n }),
+		).resolves.toBe(TX)
+		expect([injected.from, own.from]).toEqual([[DEV, SENDER, DEV], [DEV]])
 		expect(stackL1(TARGET, injected.w).demo).toBeUndefined()
+	})
+
+	test("hears a hash only from a send method's answer, and passes every answer through as it came", async () => {
+		const sent: Hash[] = []
+		const answers: Record<string, unknown> = { eth_call: TX, eth_sendTransaction: "0x12", wallet_sendTransaction: TX }
+		const p = reportSends({ request: async ({ method }) => answers[method] }, (h) => sent.push(h))
+		for (const [method, answer] of Object.entries(answers)) await expect(p.request({ method })).resolves.toBe(answer)
+		expect(sent).toEqual([TX])
+	})
+
+	test("lists only the addresses among the wallet's accounts, when asked and as they change", async () => {
+		const listeners = new Map<string, (v: unknown) => void>()
+		const odd = ["nope", 7, { toString: () => SENDER }, SENDER.toLowerCase()]
+		const answers: Record<string, unknown> = { eth_accounts: odd, eth_requestAccounts: null }
+		const w: InjectedWallet = {
+			request: async ({ method }) => answers[method],
+			on: (event, f) => listeners.set(event, f),
+			removeListener: (event) => listeners.delete(event),
+		}
+		const l1 = stackL1(TARGET, w)
+		await expect(l1.accounts()).resolves.toEqual([getAddress(SENDER)])
+		await expect(l1.requestAccounts()).resolves.toEqual([])
+		const heard: unknown[] = []
+		const stop = [l1.onAccountsChanged((a) => heard.push(a)), l1.onChainChanged((id) => heard.push(id))]
+		listeners.get("accountsChanged")?.(odd)
+		listeners.get("chainChanged")?.("0x7a69")
+		expect(heard).toEqual([[getAddress(SENDER)], 31337])
+		for (const f of stop) f()
+		expect(listeners.size).toBe(0)
 	})
 
 	test("the signature request reaches the wallet within the call, so a check made just before it still holds", async () => {
