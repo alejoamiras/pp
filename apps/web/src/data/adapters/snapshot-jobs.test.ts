@@ -33,6 +33,7 @@ const outcome = (replies: JobReply[]) => replies.at(-1)
 describe("the allow-list worker", () => {
 	test.each([
 		["declared roots", { ...record, poolRoot: poolRoot + 1n }],
+		["declared birth root", { ...record, birthRoot: 1n }],
 		["pool list's length", { ...record, poolSize: 5n }],
 		["birth list's length", { ...record, birthSize: 1n }],
 	])("refuses a list whose %s are not the record's before hashing anything", (_, lists) => {
@@ -79,6 +80,26 @@ describe("the allow-list worker", () => {
 		expect(builds(replies)).toBe(1)
 		expect(outcome(replies)).toEqual({ kind: "failed", failure: "MISMATCH" })
 		expect(w.check(33n)).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
+	})
+
+	test("a reload the record refuses drops the list held before it, so no check answers from that one", () => {
+		const w = rig()
+		expect(w.load()).toEqual([{ kind: "loaded" }])
+		expect(w.load(text(), { ...record, poolSize: 5n })).toEqual([{ kind: "failed", failure: "MISMATCH" }])
+		expect(w.check(11n)).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
+	})
+
+	test("reports a large tree's build once per percent at most, and throws a failure that is no list's", () => {
+		const leaves = Array.from({ length: 300 }, (_, i) => aspLeaf(BigInt(i + 1)))
+		const wide: RootRecord = { ...record, poolRoot: buildLeanImt(leaves).root, poolSize: 300n }
+		const body = serializeAspSnapshot({ sequence: 7n, poolRoot: wide.poolRoot, birthRoot: 0n, poolLeaves: leaves, birthLeaves: [] })
+		const replies: JobReply[] = []
+		const jobs = snapshotJobs((r) => replies.push(r))
+		jobs.handle({ kind: "load", key: listsKey(wide), text: body, lists: wide })
+		jobs.handle({ kind: "check", key: listsKey(wide), record: wide, label: 5n, origin: 0, nowSec: 1_000n })
+		const steps = hashing(replies).length
+		expect([steps > 1, steps <= 101, outcome(replies)?.kind]).toEqual([true, true, "checked"])
+		expect(() => jobs.handle({ kind: "load", key: KEY, text: text(), lists: null as unknown as Lists })).toThrow(TypeError)
 	})
 
 	test("calls a list longer than any tree oversized, and one it cannot read a mismatch", () => {
