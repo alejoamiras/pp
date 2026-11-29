@@ -1,32 +1,43 @@
-import { describe, expect, test } from "vitest"
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { startHeartbeat } from "./heartbeat.ts"
 
 const TICK = 20
+/** Fake timers do not reach Bun.sleep. */
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 describe("heartbeat", () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
 	test("a beat longer than a tick skips the tick it overlaps and never runs twice at once", async () => {
 		const starts: number[] = []
 		let openNow = 0
 		let maxOpen = 0
-		const t0 = performance.now()
+		const t0 = Date.now()
 		const hb = startHeartbeat({
 			intervalMs: TICK,
 			slowMs: 1_000,
 			stopWaitMs: 1_000,
 			log: () => {},
 			beat: async () => {
-				starts.push(performance.now() - t0)
+				starts.push(Date.now() - t0)
 				maxOpen = Math.max(maxOpen, ++openNow)
-				await Bun.sleep(TICK * 1.3)
+				await sleep(TICK * 1.3)
 				openNow--
 			},
 		})
-		await Bun.sleep(TICK * 9)
-		await hb.stop()
+		await vi.advanceTimersByTimeAsync(TICK * 9)
+		// The beat that started on the last tick is still open; stop waits for it.
+		const stopped = hb.stop()
+		await vi.advanceTimersByTimeAsync(TICK * 2)
+		await stopped
 		expect(maxOpen).toBe(1)
-		const spacing = starts.slice(1).map((s, i) => s - (starts[i] ?? 0))
-		expect(spacing.length).toBeGreaterThanOrEqual(2)
-		for (const d of spacing) expect(d).toBeGreaterThan(TICK * 1.5)
+		// Each 26 ms beat covers the next tick, so beats land on every other tick of the fixed grid.
+		expect(starts).toEqual([1, 3, 5, 7, 9].map((n) => n * TICK))
 	})
 
 	test("counts failures in a row, resets on success, and honours due()", async () => {
@@ -43,12 +54,13 @@ describe("heartbeat", () => {
 				if (!(outcomes.shift() ?? true)) throw new Error("node down")
 			},
 		})
-		await Bun.sleep(TICK * 8)
+		await vi.advanceTimersByTimeAsync(TICK * 8)
 		await hb.stop()
+		// Eight ticks ask due() eight times; the four it allows fail, fail, pass, pass.
+		expect(dueCalls).toBe(8)
 		expect(lines.filter((l) => l.includes("node down")).map((l) => l.match(/\((\d) in a row\)/)?.[1])).toEqual(["1", "2"])
-		expect(hb.beats).toBeGreaterThanOrEqual(1)
+		expect(hb.beats).toBe(2)
 		expect(hb.failuresInARow).toBe(0)
-		expect(dueCalls).toBeGreaterThan(hb.beats + 2)
 	})
 
 	test("logs a late beat, and stop aborts it and waits at most stopWaitMs", async () => {
@@ -66,12 +78,17 @@ describe("heartbeat", () => {
 					})
 				}),
 		})
-		await Bun.sleep(TICK * 3)
-		const t = performance.now()
-		await hb.stop()
-		await hb.stop()
-		expect(performance.now() - t).toBeLessThan(200)
-		expect(aborted).toBe(true)
+		await vi.advanceTimersByTimeAsync(TICK * 3)
 		expect(lines.some((l) => l.includes("heartbeat beat open for"))).toBe(true)
+		let stopped = false
+		void hb.stop().then(() => {
+			stopped = true
+		})
+		await vi.advanceTimersByTimeAsync(49)
+		expect(aborted).toBe(true)
+		expect(stopped).toBe(false)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(stopped).toBe(true)
+		await hb.stop()
 	})
 })

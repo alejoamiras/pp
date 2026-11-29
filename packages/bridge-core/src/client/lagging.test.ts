@@ -1,5 +1,5 @@
 import { createPublicClient, custom } from "viem"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { foreignError } from "../test/client-fakes"
 import { BlockNotServedError, isLagging, isNotServed, LAGGING_RETRIES, laggingTolerant, retryLagging } from "./lagging"
 
@@ -96,13 +96,19 @@ describe("lagging-backend retries", () => {
 	})
 
 	it("waits the interval between retries", async () => {
-		let failures = 2
+		vi.useFakeTimers()
+		onTestFinished(() => {
+			vi.useRealTimers()
+		})
+		const at: number[] = []
 		const read = async () => {
-			if (failures-- > 0) throw NOT_FOUND
+			at.push(Date.now())
+			if (at.length < 3) throw NOT_FOUND
 			return "ok"
 		}
-		const started = performance.now()
-		expect(await retryLagging(40, read)).toBe("ok")
-		expect(performance.now() - started).toBeGreaterThanOrEqual(75)
+		const result = retryLagging(40, read)
+		await vi.runAllTimersAsync()
+		expect(await result).toBe("ok")
+		expect(at.slice(1).map((t, i) => t - at[i]!)).toEqual([40, 40])
 	})
 })

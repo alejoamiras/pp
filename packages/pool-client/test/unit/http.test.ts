@@ -181,21 +181,24 @@ it("caps an error answer's body too, drops one it cannot read, and reads an empt
 })
 
 it("retries a failed request three times, half a second apart, then fails with the last error", async () => {
+	vi.useFakeTimers()
 	const at: number[] = []
 	vi.stubGlobal("fetch", async () => {
-		at.push(performance.now())
+		at.push(Date.now())
 		throw new TypeError("connection refused")
 	})
 	onTestFinished(() => {
+		vi.useRealTimers()
 		vi.unstubAllGlobals()
 	})
-	const failed = await pinnedOriginHttpClient()
+	const pending = pinnedOriginHttpClient()
 		.get("http://127.0.0.1:9/x")
 		.catch((e: unknown) => e)
+	await vi.runAllTimersAsync()
+	const failed = await pending
 	expect(failed).toBeInstanceOf(HTTPRequestFailed)
 	expect(String((failed as Error).message)).toContain("connection refused")
-	expect(at).toHaveLength(4)
-	for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeGreaterThanOrEqual(450)
+	expect(at.slice(1).map((t, i) => t - at[i]!)).toEqual([500, 500, 500])
 })
 
 it("ends each attempt at the caller's timeout or signal, one aborted before the call included", async () => {
