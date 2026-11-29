@@ -77,7 +77,7 @@ block heartbeat, and actors are sponsor-deployed through bridge-core's `connectL
 | `fixtures/build-artifacts/handle.json` | placeholder handle for the build-only CI job; names no live network and holds no key |
 | `test-wallet/` | the wallet page: `profile.ts`, `wallet.ts` (embedded wallet, grant, wallet-specific RPCs), `main.ts` (the handler and the control hook `window.__ppTestWallet`), its own `vite.config.mts` |
 | `shard-reporter.ts`, `scripts/e2e/shard-plan.ts` | under `--shard`, deal whole spec files by recorded duration instead of test count |
-| `shard-durations.json` | the record `shard-plan.ts` reads; empty until the suite is sharded |
+| `shard-durations.json` | the record `shard-plan.ts` reads, taken from green browser-suite run 46309137207; re-record it from a green run with `gh run view <run-id> --log \| bun scripts/e2e/record-shard-durations.ts` |
 | `scripts/e2e/resolve-ports.ts` | claims and releases the run's ports in the host registry |
 | `scripts/e2e/stack.ts` | stack mode's `up` and `down` for the local stack's CLI process group |
 
@@ -116,8 +116,9 @@ the one place the suite differs from a real network.
 ## CI
 
 `pr-quick.yml` builds the test wallet against `fixtures/build-artifacts` on every change the kit can
-see. `web.yml` runs the whole browser suite in stack mode, the local stack included, on every change
-the app or the kit can see.
+see. `web.yml` runs the browser suite in stack mode on every change the app or the kit can see, in two
+shards balanced by `shard-durations.json`, each with its own local stack; shard 1 also runs the testnet
+server checks.
 
 ## Real wallet
 
