@@ -151,12 +151,13 @@ The same steps serve the operator's poolId 1 from a `pool1` deployment file. Onl
   route's next request, up to 5 minutes (an hour for the public key).
 - A note the page showed as "Not approved yet" before its approval can lag longer than that. Reload the
   page and sign in again.
-- The bot posts a root only once Sepolia has finalized it (about 13 minutes) while the operator's API
-  still names it, and asks the API at most once every 5 minutes. The operator updates its root after
-  each batch of deposits, often several times in a few minutes, so after other people deposit in the
-  operator's pool the bot posts again only about 15 to 20 minutes after the operator's last root
-  update. Until that post, a deposit approved since the last one shows as "Not found in the latest
-  list" ("Not enabled yet" once shielded), and Send and Unshield stay closed for it.
+- The bot posts a root only once Sepolia has finalized it (14 to 17 minutes in the canary runs) while
+  the operator's API still names it, and asks the API at most once every 5 minutes. The operator
+  updates its root after each batch of deposits, often several times in a few minutes, so after other
+  people deposit in the operator's pool the bot posts again only about 15 to 20 minutes after the
+  operator's last root update. Until that post, a deposit approved since the last one shows as "Not
+  found in the latest list" ("Not enabled yet" once shielded), and Send and Unshield stay closed for
+  it.
 
 ### Entries
 
@@ -271,25 +272,43 @@ whole label privately.
 
 ## What to expect
 
-The times below come from two sources, both from 2026-11-28:
-- one canary run per pool (`packages/testnet/reports/testnet-own-canary-2026-11-28.json` and
-  `testnet-pool1-canary-2026-11-28.json`);
-- each registry's posts on Aztec over that day, and for pool1 the operator's root updates on
-  Sepolia over the same day.
+The times below come from three sources:
+- two canary runs per pool, on 2026-11-28 and 2026-11-29
+  (`packages/testnet/reports/testnet-own-canary-2026-11-28.json`,
+  `testnet-own-canary-2026-11-29.json`, `testnet-pool1-canary-2026-11-28.json` and
+  `testnet-pool1-canary-2026-11-29.json`); only the 2026-11-29 runs also withdrew to Ethereum, once
+  from the public balance and once from a label;
+- each registry's posts on Aztec over 2026-11-28, and for pool1 the operator's root updates on
+  Sepolia over the same day;
+- for the wait after an exit, the rollup's epoch length as the public Aztec node gives it, and for
+  each canary run the slots its exits went into and when the root covering them landed on Sepolia.
 
-A canary row is one run, so its typical time is that run's and no worst case is known yet. The canary
-runs in Node and makes every proof itself; in the browser, Nulo proves the claim and the exits, and
-no browser run has been timed. None of the rows counts the time you spend in your wallets.
+A canary row gives each run's time, 2026-11-28's first. Two runs give no worst case; the one
+exception is pool1's shield, whose first run waited through a burst of root updates. The canary
+collects its exits one after another, 2 in the first run and 4 in the second, so a collect's time is
+the run's total divided by that count. The canary runs in Node and makes every proof itself; in the
+browser, Nulo proves the claim and the exits, and no browser run has been timed. None of the rows
+counts the time you spend in your wallets.
 
-The longest wait is the allow list on Aztec. The bot posts a root there only once Sepolia has
+One long wait is the allow list on Aztec. The bot posts a root there only once Sepolia has
 finalized it, so on both pools a newly approved label becomes usable on Aztec about 18 minutes after
 its approval. Until that post, Send and Unshield stay closed for it, and it reads "Not found in the
 latest list" ("Not enabled yet" once shielded). On pool1 it takes longer while the operator's root
-keeps changing. No approval came on the own pool that day, so its figure is what that day's posts
-give for one, not a timed approval.
+keeps changing. No approval came on the own pool on 2026-11-28, so its figure is what that day's
+posts give for one, not a timed approval.
 
 The page reads a label as "List out of date" once the posted root is more than 25 minutes old. While
 the bot posts, about every 6 minutes, the root is 14 to 21 minutes old.
+
+The other long wait comes after an exit, **Withdraw to Ethereum** or **Leave to Ethereum**: "Ready
+to collect" comes only once the proof of the exit's epoch lands on Sepolia. An epoch is 32 slots of
+72 seconds, 38.4 minutes. In each of the four canary runs, the epoch of its exits got a single root,
+over the whole epoch, 4.8 to 5.6 minutes after the epoch ended. So an exit waits for the rest of its
+epoch and about 5 minutes more: about 5 minutes from an epoch's last slot, about 44 minutes from its
+first. The 2026-11-28 runs exited in slots 28 to 30 of 32 and waited 8.6 and 10.0 minutes after
+their last exit; the 2026-11-29 runs exited in slots 4 to 9 and waited 34.3 and 36.9 minutes. A
+later proof is possible, though none was seen: the rollup takes an epoch's proof until the next
+epoch ends.
 
 How soon the page shows a deposit as approved is in "Get a test balance" and in the pool1 section.
 
@@ -297,27 +316,29 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 
 | Step | Typical | Worst seen |
 |---|---|---|
-| **Bridge to Aztec**: the proof, then the Sepolia transaction until mined | 34 s | — |
-| From mined to "Ready to claim" | 7 s | — |
-| **Claim on Aztec**, until the claim is checkpointed | 1.7 min | — |
+| **Bridge to Aztec**: the proof, then the Sepolia transaction until mined | 34 s, then 27 s | — |
+| From mined to "Ready to claim" | 7 s, then 9 s | — |
+| **Claim on Aztec**, until the claim is checkpointed | 1.7 min, then 1.4 min | — |
 | A newly approved label becomes usable on Aztec | about 18 min (15 to 21 min) | 90 min, around a 76-minute gap in posts |
 | A usable label reads "List out of date" | not while the bot posts | 65 min once, in that gap |
-| After a shield, until the new label reads "Funds enabled" | 32 s (it waits for the bot's next post) | — |
-| After an exit, until "Ready to collect" (the epoch proof) | 8.6 min | — |
-| **Collect on Ethereum** | 24 s | — |
+| After a shield, until the new label reads "Funds enabled" | 32 s, then 16 s (it waits for the bot's next post) | — |
+| **Withdraw to Ethereum**, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
+| After an exit, until "Ready to collect" (the epoch proof) | 8.6 min, then 34.3 min; 5 to 44 min by where the exit falls in its epoch | — |
+| **Collect on Ethereum** | 12 s, then 23 s | — |
 
 ### pool1
 
 | Step | Typical | Worst seen |
 |---|---|---|
-| **Bridge to Aztec**: the proof, then the Sepolia transaction until mined | 53 s | — |
-| From mined to "Ready to claim" | under 1 s | — |
-| **Claim on Aztec**, until the claim is checkpointed | 2.0 min | — |
-| A newly approved label becomes usable on Aztec | about 18 min while the operator's root is quiet; 25 min (median) after 12 root updates measured that day, all in bursts | 41 min, in a burst of 9 root updates |
+| **Bridge to Aztec**: the proof, then the Sepolia transaction until mined | 53 s, then 51 s | — |
+| From mined to "Ready to claim" | under 1 s, then 2 s | — |
+| **Claim on Aztec**, until the claim is checkpointed | 2.0 min, then 1.3 min | — |
+| A newly approved label becomes usable on Aztec | about 18 min while the operator's root is quiet; 25 min (median) after 12 root updates measured on 2026-11-28, all in bursts | 41 min, in a burst of 9 root updates |
 | A usable label reads "List out of date" | not while the operator's root is quiet | 22 min, during a 26-minute burst of root updates |
-| After a shield, until the new label reads "Funds enabled" | — | 24.5 min, during a burst (the run's only shield) |
-| After an exit, until "Ready to collect" (the epoch proof) | 10.0 min | — |
-| **Collect on Ethereum** | 31 s | — |
+| After a shield, until the new label reads "Funds enabled" | 33 s (second run) | 24.5 min, during a burst (first run) |
+| **Withdraw to Ethereum**, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
+| After an exit, until "Ready to collect" (the epoch proof) | 10.0 min, then 36.9 min; 5 to 44 min by where the exit falls in its epoch | — |
+| **Collect on Ethereum** | 16 s, both runs | — |
 
 ## When something fails
 
