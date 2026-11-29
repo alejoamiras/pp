@@ -84,7 +84,10 @@ export interface WalletPort {
 	 */
 	connect(option: WalletOption, confirm: ConfirmEmoji): Promise<AztecConnection>
 	disconnect(): Promise<void>
-	/** Called once per remote disconnect of the live connection, after its epoch is superseded. */
+	/**
+	 * Called once per remote disconnect of the current connection, live or still being granted, after its
+	 * epoch is superseded; a replaced connect's channel tells no one.
+	 */
 	onDisconnect(f: () => void): () => void
 }
 

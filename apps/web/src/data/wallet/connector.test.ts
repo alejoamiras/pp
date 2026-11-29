@@ -45,6 +45,10 @@ function fakeProvider(o: {
 	icon?: unknown
 	requestCapabilities?: (m: unknown) => Promise<unknown>
 	hold?: Promise<void>
+	/** Holds the channel's disconnect until it settles. */
+	disconnecting?: Promise<void>
+	/** Holds the secure channel's opening until it settles. */
+	opening?: Promise<void>
 }): Fake {
 	const fake: Fake = { provider: {} as WalletProvider, disconnects: 0, cancels: 0, drop: () => {} }
 	const wallet = { requestCapabilities: o.requestCapabilities ?? echo } as unknown as Wallet
@@ -61,8 +65,14 @@ function fakeProvider(o: {
 		type: "web",
 		name: o.name ?? "Wallet",
 		icon: o.icon as string | undefined,
-		establishSecureChannel: async () => pending,
-		disconnect: async () => void fake.disconnects++,
+		establishSecureChannel: async () => {
+			await o.opening
+			return pending
+		},
+		disconnect: async () => {
+			await o.disconnecting
+			fake.disconnects++
+		},
 		onDisconnect: (cb) => {
 			fake.drop = cb
 			return () => {
@@ -139,7 +149,8 @@ describe("the real connector", () => {
 		await connector.connect(second, async () => true)
 		answer(true)
 		expect(await codeOf(answering)).toBe("superseded")
-		expect(fake.cancels).toBe(3)
+		// A run replaced before its channel opens opens none, so only the mismatch and the run replaced mid-answer cancel.
+		expect(fake.cancels).toBe(2)
 	})
 
 	test("a grant that answers after a newer connect started is refused, and the newer connection stays live", async () => {
@@ -254,6 +265,99 @@ describe("the real connector", () => {
 		expect(onDisconnect).toHaveBeenCalledTimes(1)
 		const again = await connector.connect(options[0] as WalletOption, async () => true)
 		expect(again.epoch).toBeGreaterThan(connection.epoch + 1)
+	})
+
+	/** A provider whose grant waits: `drop` follows wallet-sdk, rejecting every request in flight before the callbacks run. */
+	function granting() {
+		let reject = (_: Error) => {}
+		const fake = fakeProvider({ requestCapabilities: () => new Promise((_, no) => (reject = no)) })
+		const drop = () => {
+			reject(new Error("Wallet disconnected"))
+			fake.drop()
+		}
+		return { fake, decline: (err: Error) => reject(err), drop }
+	}
+
+	/** A connect on `first`, replaced while it waits by a connect on another wallet that completes. */
+	async function replacedWhileWaiting(first: Fake) {
+		const next = fakeProvider({})
+		const { connector, options } = await discovered([first, next])
+		const told = vi.fn()
+		connector.onDisconnect(told)
+		const replaced = connector.connect(options[0] as WalletOption, async () => true)
+		await new Promise((r) => setTimeout(r, 0))
+		const second = await connector.connect(options[1] as WalletOption, async () => true)
+		return { connector, told, replaced, second, next }
+	}
+
+	test("a replaced run's wallet dropping tells the page nothing and leaves the newer connection live", async () => {
+		const a = granting()
+		const r = await replacedWhileWaiting(a.fake)
+		a.drop()
+		await codeOf(r.replaced)
+		expect([r.told.mock.calls.length, r.connector.current()?.epoch, r.next.disconnects]).toEqual([0, r.second.epoch, 0])
+	})
+
+	test("a replaced run whose grant its wallet's drop rejects rejects as superseded", async () => {
+		const a = granting()
+		const r = await replacedWhileWaiting(a.fake)
+		a.drop()
+		expect(await codeOf(r.replaced)).toBe("superseded")
+	})
+
+	test("a replaced run whose wallet declines its grant rejects as superseded, not denied", async () => {
+		const a = granting()
+		const declined = await replacedWhileWaiting(a.fake)
+		a.decline(new Error("Capability denied by user"))
+		expect(await codeOf(declined.replaced)).toBe("superseded")
+	})
+
+	test("a replaced run whose channel fails at its confirm rejects as superseded, not rejected", async () => {
+		let fail = (_: Error) => {}
+		const channel = await replacedWhileWaiting(fakeProvider({ hold: new Promise<void>((_, no) => (fail = no)) }))
+		fail(new ProviderError(4001, "User rejected the request."))
+		expect(await codeOf(channel.replaced)).toBe("superseded")
+	})
+
+	test("the current run's own wallet dropping mid-grant tells the page once and rejects as superseded", async () => {
+		const a = granting()
+		const { connector, options } = await discovered([a.fake])
+		const told = vi.fn()
+		connector.onDisconnect(told)
+		const pending = connector.connect(options[0] as WalletOption, async () => true)
+		await new Promise((r) => setTimeout(r, 0))
+		a.drop()
+		expect(await codeOf(pending)).toBe("superseded")
+		expect([told.mock.calls.length, connector.current()]).toEqual([1, null])
+	})
+
+	test("a connect replaced while its channel opens never shows its grid and cancels the pending channel", async () => {
+		let opened = () => {}
+		const slow = fakeProvider({ opening: new Promise<void>((r) => (opened = r)) })
+		const next = fakeProvider({})
+		const { connector, options } = await discovered([slow, next])
+		const asked = vi.fn(async () => true)
+		const replaced = connector.connect(options[0] as WalletOption, asked)
+		await new Promise((r) => setTimeout(r, 0))
+		const second = await connector.connect(options[1] as WalletOption, async () => true)
+		opened()
+		expect(await codeOf(replaced)).toBe("superseded")
+		expect([asked.mock.calls.length, slow.cancels, connector.current()?.epoch]).toEqual([0, 1, second.epoch])
+	})
+
+	test("a connect replaced while the live channel still closes opens nothing, and the newer connection stays live", async () => {
+		let closed = () => {}
+		const live = fakeProvider({ disconnecting: new Promise<void>((r) => (closed = r)) })
+		const shared = fakeProvider({})
+		const { connector, options } = await discovered([live, shared])
+		const [liveOption, sharedOption] = options as [WalletOption, WalletOption]
+		await connector.connect(liveOption, async () => true)
+		const opens = vi.spyOn(shared.provider, "establishSecureChannel")
+		const replaced = connector.connect(sharedOption, async () => true)
+		const second = await connector.connect(sharedOption, async () => true)
+		closed()
+		expect(await codeOf(replaced)).toBe("superseded")
+		expect([opens.mock.calls.length, shared.disconnects, connector.current()?.epoch]).toEqual([1, 0, second.epoch])
 	})
 
 	test("hands out the wallet only while its connection is live", async () => {
