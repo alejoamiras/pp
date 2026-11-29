@@ -69,6 +69,8 @@ describe("a birth", () => {
 			expect(await checkBirth(token, PIN, { ...b.event, ...event }, { ...b.tx, ...tx }), reason).toEqual({ ok: false, reason })
 		}
 		expect(await checkBirth(otherToken, PIN, b.event, b.tx)).toEqual({ ok: false, reason: "label_mismatch" })
+		// The pinned block itself is not above the pin.
+		expect(await checkBirth(token, PIN, b.event, { ...b.tx, block: PIN })).toEqual({ ok: true, leaf: aspLeaf(b.event.label) })
 	})
 
 	it("reads only the given tokens, dedupes, logs a refusal once, and refuses to answer while the PXE is behind", async () => {

@@ -39,7 +39,16 @@ describe("snapshot routes", () => {
 			"content-type": "application/json",
 		})
 		expect(parseAspSnapshot(JSON.parse(respond("GET", "/v1/snapshots/latest", book).body)).sequence).toBe(4n)
-		for (const path of ["/v1/snapshots/5", "/v1/snapshots/0", "/v1/snapshots/03", "/v1/snapshots/..%2Fx", "/", "/v1/snapshots"]) {
+		for (const path of [
+			"/v1/snapshots/5",
+			"/v1/snapshots/0",
+			"/v1/snapshots/03",
+			"/v1/snapshots/..%2Fx",
+			"/",
+			"/v1/snapshots",
+			"/x/v1/snapshots/3",
+			"/v1/snapshots/3x",
+		]) {
 			expect(respond("GET", path, book).status, path).toBe(404)
 		}
 		expect(respond("POST", "/v1/snapshots/latest", book).status).toBe(405)
@@ -57,6 +66,7 @@ describe("snapshot routes", () => {
 		} finally {
 			await live.close()
 		}
+		await expect(live.close()).rejects.toThrow()
 		// Another post landed under 3 with other roots: the held body lost its race.
 		book.setCurrent({ ...record(3n), poolRoot: 7n })
 		expect(respond("GET", "/v1/snapshots/3", book).status).toBe(404)
@@ -81,6 +91,14 @@ describe("snapshot routes", () => {
 		book.setCurrent({ ...record(6n), birthRoot: births.birthRoot, birthSize: 2n })
 		expect(book.servesLatest(6n)).toBe(false)
 		expect(book.body(6n)).toBeUndefined()
+		// Nor is one of the same lengths under another birth root.
+		book.hold(births, 0n)
+		book.setCurrent({ ...record(6n), birthRoot: 7n, birthSize: 1n })
+		expect(book.body(6n)).toBeUndefined()
+		// A record this process holds no body for points /latest at nothing, even once a body arrives under it.
+		book.setCurrent(record(7n))
+		book.hold(snapshot(7n), 0n)
+		expect([book.servesLatest(7n), respond("GET", "/v1/snapshots/latest", book).status]).toEqual([false, 404])
 	})
 
 	it("keeps a body while a spend can still land on its record, and the record's and a pending send's at any age", () => {
@@ -139,5 +157,24 @@ describe("block selection", () => {
 		expect((await selectBlock(src, "finalized", 1_000n + 12n * 399n))?.number).toBe(399n)
 		expect(await selectBlock(src, "finalized", 1_000n + 12n * 142n)).toBeNull()
 		expect(tags).toEqual(["finalized", "finalized", "finalized"])
+	})
+
+	it("stops at the genesis block: takes it when its time fits, and reads nothing below it", async () => {
+		const blocks = Array.from({ length: 5 }, (_, i) => ({
+			number: BigInt(i),
+			hash: "0x01" as const,
+			timestamp: 1_000n + 12n * BigInt(i),
+		}))
+		const read: bigint[] = []
+		const src: BlockSource = {
+			head: async () => blocks[4]!,
+			at: async (n) => {
+				read.push(n)
+				return blocks[Number(n)]!
+			},
+		}
+		expect((await selectBlock(src, "latest", 1_000n))?.number).toBe(0n)
+		expect(await selectBlock(src, "latest", 999n)).toBeNull()
+		expect(read.every((n) => n >= 0n)).toBe(true)
 	})
 })

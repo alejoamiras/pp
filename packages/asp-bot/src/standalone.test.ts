@@ -6,8 +6,9 @@ import { join } from "node:path"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
 import type { RootRecord } from "@pp/label-paths"
-import { claimRows, PortClaimConflict } from "@pp/run-isolation/ports"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { MAX_OBSERVATION_LAG } from "@pp/label-paths"
+import { claimRows, PortClaimConflict, releaseNamed } from "@pp/run-isolation/ports"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { DEFAULT_USER_AGENT, fetchLeaves } from "./asp"
 import { type Ports, Poster } from "./loop"
 import { SnapshotBook } from "./server"
@@ -20,6 +21,11 @@ import {
 	scopedRoot,
 	trackPosts,
 } from "./standalone"
+
+vi.mock("@pp/run-isolation/ports", async (load) => {
+	const real = await load<typeof import("@pp/run-isolation/ports")>()
+	return { ...real, releaseNamed: vi.fn(real.releaseNamed) }
+})
 
 const ENTRYPOINT = "0xeb3e3961008952348445513e418ad6f43c23ca9a"
 const LEAVES = [aspLeaf(11n), aspLeaf(22n), aspLeaf(33n)]
@@ -107,7 +113,7 @@ describe("the standalone bot", () => {
 		const parent = join(homedir(), ".cache/pp/asp-bot")
 		let dir: string
 		const saved = process.env.PP_PORTS_REGISTRY
-		const port = { first: 0, sibling: 0, shared: 0, full: 0, dead: 0 }
+		const port = { first: 0, sibling: 0, shared: 0, full: 0, dead: 0, quiet: 0, locked: 0 }
 		beforeAll(async () => {
 			mkdirSync(parent, { recursive: true })
 			dir = mkdtempSync(join(parent, "standalone-test-"))
@@ -134,10 +140,13 @@ describe("the standalone bot", () => {
 		it("refuses a port another run holds, and claims nothing of its own", async () => {
 			await claimRows("first-bot", { "asp-bot": port.first }, process.pid)
 			const signal = new AbortController().signal
+			const before = process.listeners("SIGTERM")
 			await expect(
 				runStandaloneBot(config({ port: port.first, runId: "second-bot" }), { poster: Fr.random() }, { signal }),
 			).rejects.toBeInstanceOf(PortClaimConflict)
 			expect(readFileSync(join(dir, "ports.md"), "utf8")).not.toContain("second-bot")
+			// The caller owns the signals: the bot's teardown hooks no SIGTERM handler of its own.
+			expect(process.listeners("SIGTERM")).toEqual(before)
 		})
 
 		/**
@@ -175,6 +184,7 @@ describe("the standalone bot", () => {
 			await claimRows("shared-run", { sibling: port.sibling }, process.pid)
 			const lines: { event: string; step?: unknown; at?: unknown; ms?: unknown; settled?: unknown; postInFlight?: unknown }[] = []
 			const log = (event: string, fields: Record<string, unknown>) => lines.push({ event, ...fields })
+			const started = performance.now()
 			await expect(
 				runStandaloneBot(
 					config({ port: port.shared, runId: "shared-run" }),
@@ -182,6 +192,7 @@ describe("the standalone bot", () => {
 					{ signal: abortAfterServe().signal, log },
 				),
 			).resolves.toBeUndefined()
+			const elapsed = performance.now() - started
 			const rows = readFileSync(join(dir, "ports.md"), "utf8")
 			expect(rows).toContain(`| ${port.sibling} | sibling | shared-run |`)
 			expect(rows).not.toContain(`| ${port.shared} |`)
@@ -195,11 +206,65 @@ describe("the standalone bot", () => {
 				"teardown_done",
 			])
 			expect(lines[0]?.postInFlight).toBe(false)
+			expect(lines[0]).not.toHaveProperty("postMs")
 			expect(lines[1]?.settled).toBe(true)
 			for (const l of lines) {
 				expect(Date.parse(String(l.at)), l.event).toBeGreaterThan(0)
-				if (l.event !== "teardown_signal") expect(l.ms, l.event).toBeGreaterThanOrEqual(0)
+				// Each line's time is elapsed time, so none exceeds the whole run's.
+				if (l.event !== "teardown_signal") expect(l.ms, l.event).toSatisfy((ms: number) => ms >= 0 && ms <= elapsed + 1)
 			}
+		})
+
+		it("writes its lines as JSON on stderr when given no logger", async () => {
+			const writes: string[] = []
+			const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => writes.push(String(chunk)) > 0)
+			try {
+				await runStandaloneBot(
+					config({ port: port.quiet, runId: "quiet-bot" }),
+					{ poster: Fr.random() },
+					{ signal: abortAfterServe().signal },
+				)
+			} finally {
+				spy.mockRestore()
+			}
+			const lines = writes.filter((w) => w.includes("teardown")).map((w) => JSON.parse(w) as { event: string })
+			expect(lines.map((l) => l.event)).toEqual([
+				"teardown_signal",
+				...Array.from({ length: 4 }, () => "teardown_step"),
+				"teardown_done",
+			])
+		})
+
+		it("rejects when its port row cannot be released, naming the port", async () => {
+			vi.mocked(releaseNamed).mockResolvedValueOnce(false)
+			const e = await runStandaloneBot(
+				config({ port: port.locked, runId: "locked-bot" }),
+				{ poster: Fr.random() },
+				{ signal: abortAfterServe().signal, log: () => {} },
+			).catch((x: unknown) => x)
+			expect((e as AggregateError).errors.map((x: Error) => x.message)).toEqual([
+				`the port registry stayed locked; ${port.locked} is still listed for locked-bot`,
+			])
+		})
+
+		const check =
+			(o: Partial<StandaloneBotConfig>, d: Record<string, unknown> = {}) =>
+			() =>
+				checkStandaloneConfig({ ...config(d as never), ...o }, { poster: Fr.random() })
+		const max = Number(MAX_OBSERVATION_LAG)
+
+		it.each([
+			["inclusionMarginSec", [0, max - 1], [-1, 0.5, max, Number.NaN]],
+			["postTimeoutSec", [1], [0, -1, 1.5]],
+			["port", [1, 65_535], [0, 65_536, 1.5]],
+		] as const)("refuses a %s out of range, and takes each bound", (key, taken, refused) => {
+			for (const v of taken) expect(check({ [key]: v })).not.toThrow()
+			for (const v of refused) expect(check({ [key]: v }), String(v)).toThrow(`${key} must be`)
+		})
+
+		it("takes chain id 1, and refuses an entrypoint with a prefix or given as an array", () => {
+			expect(check({}, { chainId: 1 })).not.toThrow()
+			for (const entrypoint of [`a${ENTRYPOINT}`, [ENTRYPOINT]]) expect(check({}, { entrypoint })).toThrow("entrypoint")
 		})
 
 		it("takes over the row a dead bot left on a free port", async () => {
@@ -288,6 +353,13 @@ describe("the standalone bot", () => {
 			expect(lines).toEqual([
 				expect.objectContaining({ event: "teardown_step", step: "port_release", error: "the port registry stayed locked" }),
 			])
+			const thrown = loggedStep(
+				(event, fields) => lines.push({ event, ...fields }),
+				"drain",
+				() => Promise.reject("gone"),
+			)
+			await expect(thrown()).rejects.toBe("gone")
+			expect(lines[1]).toMatchObject({ step: "drain", error: "gone" })
 		})
 
 		it("lets no logger that throws change a step's outcome", async () => {

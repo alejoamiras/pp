@@ -1,15 +1,29 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { portsOwnedBy } from "@pp/run-isolation/ports"
 import { groupAlive } from "@pp/run-isolation/process-group"
 import { afterAll, describe, expect, it, vi } from "vitest"
+import { MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { type BotConfig, startBot } from "./handle"
+import { line } from "./protocol"
 
 // The real stop always runs; `failNext` only reports it as failed, as when a member outlives SIGKILL.
 // `throwNext` rejects before any signal, as a transient /proc read error (EMFILE) can.
-const seam = vi.hoisted(() => ({ failNext: false, throwNext: false }))
+const seam = vi.hoisted(() => ({ failNext: false, throwNext: false, lockedNext: false }))
+// `lockedNext` reports the next default release as the registry's lock never coming free.
+vi.mock("@pp/run-isolation/ports", async (original) => {
+	const real = await original<typeof import("@pp/run-isolation/ports")>()
+	return {
+		...real,
+		releaseRows: async (...a: Parameters<typeof real.releaseRows>) => {
+			if (!seam.lockedNext) return real.releaseRows(...a)
+			seam.lockedNext = false
+			return false
+		},
+	}
+})
 vi.mock("@pp/run-isolation/process", async (original) => {
 	const real = await original<typeof import("@pp/run-isolation/process")>()
 	return {
@@ -202,5 +216,105 @@ describe("startBot", () => {
 		const start = startBot(c, { signal: AbortSignal.abort(new Error("already aborted")), command: [process.execPath, FAKE, "ok"] })
 		await expect(start).rejects.toThrow("already aborted")
 		expect(existsSync(c.dataDir as string), "rejected before the data dir is made").toBe(false)
+	})
+})
+
+/** A child printing `ready` for `c`, then running `rest` (JavaScript); it never reads its stdin. */
+const child = (c: BotConfig, rest: string) => [
+	process.execPath,
+	"-e",
+	`process.stdout.write(${JSON.stringify(line({ event: "ready", url: "http://127.0.0.1:1", port: 1, poster: "0x0b", birthIntake: "0x0c", runId: c.runId }))});${rest}`,
+]
+const releaseNone = async () => {}
+
+describe("startBot, edges", () => {
+	it("refuses a run id equal to the stack's and an inclusion margin outside [0, MAX_OBSERVATION_LAG)", async () => {
+		const c = config("refused")
+		const command = [process.execPath, FAKE, "ok"]
+		await expect(startBot({ ...c, runId: c.stackRunId }, { command })).rejects.toThrow("runId must differ")
+		for (const m of [-1, 0.5, Number(MAX_OBSERVATION_LAG)])
+			await expect(startBot({ ...c, inclusionMarginSec: m }, { command }), String(m)).rejects.toThrow("inclusionMarginSec must be")
+		for (const m of [0, Number(MAX_OBSERVATION_LAG) - 1]) {
+			const bot = await startBot(
+				{ ...config(`margin-${m}`), inclusionMarginSec: m },
+				{ command, removeDataOnStop: true, releasePorts: releaseNone },
+			)
+			await bot.stop()
+		}
+	})
+
+	it("times out a child that never says ready, and a post-now nobody answers; a stop fails the one still pending", async () => {
+		const quiet = config("never-ready")
+		await expect(
+			startBot(quiet, {
+				command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
+				readyTimeoutMs: 300,
+				removeDataOnStop: true,
+				releasePorts: releaseNone,
+			}),
+		).rejects.toThrow("not ready after 300 ms")
+		const c = config("deaf")
+		const bot = await startBot(c, {
+			command: child(c, "setInterval(() => {}, 1000)"),
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		await expect(bot.postNow(200)).rejects.toThrow("timeout")
+		const pending = expect(bot.postNow(60_000)).rejects.toThrow("asp-bot stopped")
+		await bot.stop()
+		await pending
+	})
+
+	it("rejects post-now at once after the child exits, and ignores a reply nobody asked for", async () => {
+		const c = config("exits")
+		const stray = JSON.stringify(line({ event: "post-now", id: 999, ok: false, reason: "x" }))
+		const bot = await startBot(c, {
+			command: child(c, `process.stdout.write(${stray}); setTimeout(() => process.exit(0), 300)`),
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		await vi.waitFor(() => expect(groupAlive(bot.pgid)).toBe(false), { timeout: 5_000 })
+		await expect(bot.postNow(5_000)).rejects.toThrow("asp-bot exited")
+		await bot.stop()
+	})
+
+	it("keeps the data dir unless asked, logs the child's stdout and stderr, and kills past killAfterMs", async () => {
+		const c = config("kept")
+		const bot = await startBot(c, {
+			command: child(
+				c,
+				`process.on("SIGTERM", () => {}); process.stdout.write("to-stdout\\n"); process.stderr.write("to-stderr\\n"); setInterval(() => {}, 1000)`,
+			),
+			killAfterMs: 300,
+			releasePorts: releaseNone,
+		})
+		await vi.waitFor(() =>
+			expect(readFileSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`), "utf8")).toContain("to-stderr"),
+		)
+		const t0 = Date.now()
+		await bot.stop()
+		expect(Date.now() - t0).toBeLessThan(15_000)
+		expect(existsSync(c.dataDir as string)).toBe(true)
+		rmSync(c.dataDir as string, { recursive: true, force: true })
+		const log = readFileSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`), "utf8")
+		expect([log.includes("to-stdout"), log.includes("to-stderr")]).toEqual([true, true])
+	})
+
+	it("defaults the data dir under the cache, and reports a release whose registry stayed locked", async () => {
+		const { dataDir: _, ...c } = config("default-dir")
+		const bot = await startBot(c, { command: [process.execPath, FAKE, "ok"], removeDataOnStop: true })
+		const dir = join(homedir(), ".cache", "pp", "asp-bot", "runs", c.runId)
+		expect(existsSync(dir)).toBe(true)
+		seam.lockedNext = true
+		// The store stays with the rows, as after any failed release.
+		await expect(bot.stop()).rejects.toThrow("stayed locked")
+		expect(existsSync(dir)).toBe(true)
+		rmSync(dir, { recursive: true, force: true })
+	})
+
+	it("rejects a command that cannot start", async () => {
+		await expect(
+			startBot(config("no-binary"), { command: ["/nonexistent/asp-bot-binary"], removeDataOnStop: true, releasePorts: releaseNone }),
+		).rejects.toThrow()
 	})
 })

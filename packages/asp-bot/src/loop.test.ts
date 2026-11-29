@@ -441,3 +441,57 @@ describe("the 11-28 burst on a fake clock", () => {
 		])
 	})
 })
+
+describe("a tick, edges", () => {
+	const poster = (ports: Ports, book = new SnapshotBook()) => new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n })
+
+	it("halts without an Ethereum block at Aztec's time, and on an empty set", async () => {
+		const { ports } = chain()
+		expect(await poster({ ...ports, selectL1: async () => null }).tick()).toEqual({ post: false, reason: "no_l1_block" })
+		expect(await poster({ ...ports, aspRootAt: async () => null }).tick()).toEqual({ post: false, reason: "empty_set" })
+	})
+
+	it("builds the birth root over the birth leaves sorted ascending", async () => {
+		const { s, ports } = chain()
+		const births = [7n, 3n, 9n, 1n, 8n, 2n, 10n, 5n, 4n, 6n]
+		await poster({ ...ports, birthLeaves: async () => [...births] }).tick()
+		expect([s.record.sequence, s.record.birthRoot]).toEqual([1n, root([...births].sort((a, b) => (a < b ? -1 : 1)))])
+	})
+
+	it("logs a skip reason other than unchanged, and the age of a post; a post's read time holds the next heartbeat back", async () => {
+		const { s, ports, advance } = chain()
+		const fields: Record<string, unknown>[] = []
+		const bot = poster({
+			...ports,
+			log: (event, f) => {
+				s.logs.push(event)
+				fields.push({ event, ...f })
+			},
+		})
+		await bot.tick()
+		expect(fields.find((f) => f.event === "posted")?.age).toBe(172n)
+		advance(root(set1), set1)
+		expect(await bot.tick()).toEqual({ post: false, reason: "unchanged" })
+		expect(s.record.sequence).toBe(1n)
+		advance(root(set2), set2)
+		s.l1 = { ...s.l1, timestamp: s.aztecTime + 1n }
+		expect(await bot.tick()).toEqual({ post: false, reason: "root_time_in_future" })
+		expect([s.logs.includes("root_time_in_future"), s.logs.includes("unchanged")]).toEqual([true, false])
+	})
+
+	it("after a restart, holds the chain's record when its roots and lengths are the lists it builds", async () => {
+		const ours = chain()
+		ours.s.record = {
+			sequence: 1n,
+			poolRoot: root(set1),
+			birthRoot: root([]),
+			l1Block: 10n,
+			rootTime: 900n,
+			poolSize: 2n,
+			birthSize: 0n,
+		}
+		const kept = new SnapshotBook()
+		await poster(ours.ports, kept).tick()
+		expect(kept.has(1n)).toBe(true)
+	})
+})
