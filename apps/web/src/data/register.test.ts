@@ -15,7 +15,7 @@ const CHAIN = 31337
  * What the wallet does once the guard lets a send through. `cancel` and `speed-up` replace the call
  * under another hash, the first with a self-transfer, the second with the same call.
  */
-type Wallet = "send" | "reject" | "lose" | "revert" | "no-receipt" | "mine-nothing" | "wrong-chain" | "cancel" | "speed-up"
+type Wallet = "send" | "reject" | "lose" | "revert" | "no-receipt" | "mine-nothing" | "wrong-chain" | "rpc-fail" | "cancel" | "speed-up"
 
 const REPLACEMENT = `0x${"e".repeat(64)}` as Hash
 const SETS_KEY: ReadonlySet<Wallet> = new Set(["send", "speed-up"])
@@ -51,6 +51,7 @@ function world(o: {
 			const wallet = o.wallets[asked.length] ?? "send"
 			// The adapter reads viem's chain check, which runs before the handoff, as `CHAIN_MISMATCH`.
 			if (wallet === "wrong-chain") throw new BridgeFailure("CHAIN_MISMATCH")
+			if (wallet === "rpc-fail") throw new Error("the RPC dropped the fee read")
 			// viem wraps whatever the provider throws, the guard's refusal included.
 			try {
 				handoff()
@@ -122,6 +123,19 @@ describe("registerOwner", () => {
 			["setAuthPolicy"],
 		],
 		["a handed-off send with no hash", { wallets: ["lose"] as Wallet[] }, { code: "UNCERTAIN" }, ["setAuthPolicy"]],
+		["an uncoded failure before the handoff", { wallets: ["rpc-fail"] as Wallet[] }, { code: "RPC_FAILED" }, []],
+		[
+			"a read failing after a sped-up first call, naming nothing yet",
+			{ wallets: ["speed-up"] as Wallet[], stepFailsAt: 2 },
+			{ code: "RPC_FAILED" },
+			["setAuthPolicy"],
+		],
+		[
+			"a read failing after a reverted first call",
+			{ wallets: ["revert"] as Wallet[], stepFailsAt: 2 },
+			{ code: "RPC_FAILED" },
+			["setAuthPolicy"],
+		],
 		["a call with no receipt", { wallets: ["no-receipt"] as Wallet[] }, { code: "TX_UNCONFIRMED", txHash: hash(1) }, ["setAuthPolicy"]],
 		[
 			"a reverted call the chain still asks for",
@@ -137,7 +151,7 @@ describe("registerOwner", () => {
 		],
 	] as const)("stops on %s", async (_, o, failure, asked) => {
 		const w = world({ wallets: [], ...o })
-		expect(await w.run()).toEqual({ ok: false, ...failure })
+		expect(await w.run()).toStrictEqual({ ok: false, ...failure })
 		expect(w.asked).toEqual(asked)
 	})
 
@@ -151,14 +165,17 @@ describe("registerOwner", () => {
 		expect(w.chain).toMatchObject({ auth: true, viewing: false })
 	})
 
-	it("refuses the second step once the owner signed out after the first receipt, the account and chain unchanged", async () => {
-		const w = world({ wallets: [] })
-		w.afterReceipt.push(() => {
-			w.ctx.now = { ...w.ctx.now, owner: null }
-		})
-		expect(await w.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: hash(1) })
-		expect(w.asked).toEqual(["setAuthPolicy"])
-	})
+	it.each([null, OTHER])(
+		"refuses the second step once the owner became %s after the first receipt, the account and chain unchanged",
+		async (owner) => {
+			const w = world({ wallets: [] })
+			w.afterReceipt.push(() => {
+				w.ctx.now = { ...w.ctx.now, owner }
+			})
+			expect(await w.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: hash(1) })
+			expect(w.asked).toEqual(["setAuthPolicy"])
+		},
+	)
 
 	it("reads a third call asked for as inconsistent, whatever replaced the second", async () => {
 		const w = world({ wallets: ["send", "speed-up"] })
@@ -169,6 +186,21 @@ describe("registerOwner", () => {
 			}),
 		)
 		expect(await w.run()).toEqual({ ok: false, code: "RPC_INCONSISTENT", txHash: REPLACEMENT, done: hash(1) })
+	})
+
+	it("refuses a wallet on another chain before reading any step", async () => {
+		const w = world({ wallets: [] })
+		w.ctx.now = { ...w.ctx.now, chainId: 1 }
+		expect(await w.run()).toStrictEqual({ ok: false, code: "CHAIN_MISMATCH" })
+		expect(w.steps).toEqual([])
+	})
+
+	it("never names a reverted call as done, even once the chain moved past it", async () => {
+		const w = world({ wallets: ["revert", "reject"] })
+		w.afterReceipt.push(() => {
+			w.chain.auth = true
+		})
+		expect(await w.run()).toStrictEqual({ ok: false, code: "WALLET_REJECTED" })
 	})
 
 	it("goes on from a call the wallet sped up, under the replacement's hash", async () => {

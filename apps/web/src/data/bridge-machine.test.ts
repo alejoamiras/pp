@@ -1,6 +1,14 @@
 import { describe, expect, test } from "vitest"
 import type { AztecAddress, BridgeRecordView } from "./stack-types"
-import { type BridgeEvent, type BridgeMachine, bridgeReducer, type Failure, initialBridge, MAX_NOTICES } from "./bridge-machine"
+import {
+	awaitsWallet,
+	type BridgeEvent,
+	type BridgeMachine,
+	bridgeReducer,
+	type Failure,
+	initialBridge,
+	MAX_NOTICES,
+} from "./bridge-machine"
 import type { Attempt } from "./ports"
 
 const recipient = `0x${"1c".repeat(32)}` as AztecAddress
@@ -60,6 +68,13 @@ describe("the bridge machine", () => {
 			[{ error: "REVERTED" }, "failed"],
 		],
 		["mined, claimable", S.mined, { type: "claimable" }, ["claimable", "ready"]],
+		["submitted, claimable", S.submitted, { type: "claimable" }, ["claimable", "ready"]],
+		[
+			"sending, a record with an unnamed error",
+			S.sending,
+			{ type: "record", record: record({ error: "LOST" }) },
+			[{ error: "UNKNOWN" }, "failed"],
+		],
 		["claimable, claiming", S.claimable, { type: "claiming" }, ["claiming", "sending"]],
 		["claiming, wallet declines", S.claiming, { type: "claim-declined" }, ["claimable", "ready"]],
 		["claiming, dropped", S.claiming, { type: "claim-pending", txHash: "0xaa" }, ["claiming", "pending"]],
@@ -109,6 +124,19 @@ describe("the bridge machine", () => {
 		["proving out of order", S.idle, { type: "proving" }],
 		["a failure after claimed", S.claimed, fail("UNKNOWN", "none")],
 		["a record after claimed", S.claimed, { type: "record", record: record("mined") }],
+		["preflighted out of order", S.idle, { type: "preflighted", binding }],
+		["invalidate during a Submit's preflight", () => bridgeReducer(S.starting(), { type: "preflight" }), { type: "invalidate" }],
+		["invalidate on a reopened record", () => run({ type: "record", record: record("mined") }), { type: "invalidate" }],
+		["Submit on a reopened record", () => run({ type: "record", record: record("mined") }), { type: "submit", attempt }],
+		["proved out of order", S.idle, { type: "proved" }],
+		["a re-proof outside sending", S.idle, { type: "reproving", code: "ASP_ROOT_STALE" }],
+		["a handoff while claiming", S.claiming, { type: "handoff" }],
+		["a hash before the handoff", S.sending, { type: "sent", txHash: `0x${"ab".repeat(32)}` }],
+		["a decline while idle", S.idle, { type: "declined" }],
+		["claimable before the send", S.sending, { type: "claimable" }],
+		["a claim decline outside a claim", S.claimable, { type: "claim-declined" }],
+		["a pending claim before claimable", S.mined, { type: "claim-pending", txHash: null }],
+		["claimed before claiming", S.claimable, { type: "claimed" }],
 	] as const)("ignores %s", (_name, from, event) => {
 		const before = from()
 		expect(bridgeReducer(before, event as BridgeEvent)).toBe(before)
@@ -121,5 +149,18 @@ describe("the bridge machine", () => {
 		expect(where(m)).toEqual(["prepared", "sending"])
 		expect(m.notices).toHaveLength(MAX_NOTICES)
 		expect(m.notices.at(-1)).toEqual({ kind: "refused", code: "SENDER_IS_OWNER" })
+	})
+
+	test("awaits the wallet only after the handoff and until it returns a hash", () => {
+		const sent = bridgeReducer(S.submitted(), { type: "sent", txHash: `0x${"ab".repeat(32)}` })
+		expect([S.sending(), S.submitted(), sent].map(awaitsWallet)).toEqual([false, true, false])
+	})
+
+	test("a reverted record's failure carries its hash only when it has one", () => {
+		const l1TxHash = `0x${"cd".repeat(32)}` as const
+		const failed = (r: BridgeRecordView) => bridgeReducer(S.sending(), { type: "record", record: r }).failure
+		const reverted = { code: "REVERTED", during: "submitted", offer: "prove-again" }
+		expect(failed({ ...record({ error: "REVERTED" }), l1TxHash })).toStrictEqual({ ...reverted, l1TxHash })
+		expect(failed(record({ error: "REVERTED" }))).toStrictEqual(reverted)
 	})
 })

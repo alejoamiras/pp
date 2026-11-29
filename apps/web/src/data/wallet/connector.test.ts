@@ -4,7 +4,8 @@ import { describe, expect, test, vi } from "vitest"
 import type { PublicTarget } from "../../build/target"
 import type { AztecAddress } from "../stack-types"
 import { stageManifest } from "../capabilities"
-import { createRealConnector, type Discover } from "./connector"
+import { ProviderError } from "../errors"
+import { asConnectError, createRealConnector, type Discover } from "./connector"
 import { ConnectError, type WalletOption } from "./types"
 
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
@@ -143,6 +144,14 @@ describe("the real connector", () => {
 		expect([d.code, r.code]).toEqual(["denied", "rejected"])
 		expect(`${d.message}${r.message}`).not.toContain("sentinel")
 		expect(denied.disconnects + rejected.disconnects).toBe(2)
+	})
+
+	test("names a wallet's coded failures and passes any other through as it came", () => {
+		const named = (e: unknown) => (e instanceof ConnectError ? e.code : "raw")
+		const kinds = [4100, 4900, 4901, 4200].map((code) => named(asConnectError(new ProviderError(code, "x"))))
+		expect(kinds).toEqual(["unauthorized", "disconnected", "disconnected", "raw"])
+		const other = new Error("boom")
+		expect([asConnectError(other), asConnectError(null)]).toStrictEqual([other, null])
 	})
 
 	test("keeps names and icons only in safe forms", async () => {
