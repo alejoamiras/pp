@@ -713,6 +713,25 @@ describe("CI behavior-gating guard", () => {
 		}
 	})
 
+	// The job's guard compares the report with this list, so a file the list misses fails only after a
+	// stack boot; here it fails in seconds, as does a pinned title its file no longer holds.
+	test("local-stack runs every asp-bot integration file and pins each file's cases", () => {
+		const step = workflow("local-stack.yml").jobs["asp-bot"].steps.find((s: { name?: string }) => s.name === "Integration suites")
+		expect(step.run, "the step runs the package script on every file it includes").not.toMatch(/\.test\.ts/)
+		const cases: Record<string, string[]> = JSON.parse(step.env.CASES)
+		const pkg = join(ROOT, "packages/asp-bot")
+		const files = (readdirSync(join(pkg, "test/integration"), { recursive: true }) as string[])
+			.filter((f) => f.endsWith(".integration.test.ts"))
+			.map((f) => `test/integration/${f}`)
+			.sort()
+		expect(Object.keys(cases).sort()).toEqual(files)
+		for (const [file, titles] of Object.entries(cases)) {
+			const source = readFileSync(join(pkg, file), "utf8")
+			expect(titles.length, file).toBeGreaterThan(0)
+			for (const title of titles) expect(source, `${file} holds ${title}`).toContain(JSON.stringify(title))
+		}
+	})
+
 	test("pool-client covers its package, pp-env whole, the shared test config, and every action its jobs call", () => {
 		const poolClient = filtersOf("pool-client.yml")["pool-client"]
 		const jobs = workflow("pool-client.yml").jobs
