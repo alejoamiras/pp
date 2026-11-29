@@ -376,6 +376,17 @@ export const SUITES: Suite[] = [
 			count: rehearseListedAll(ON_STACK_PARTS),
 		},
 	},
+	// packages/labelled-token owns the cases: the token across three PXEs on one local network, from
+	// discovery with no registered sender to births. Not bounded here: its global setup boots detached
+	// groups, stops them and checks nothing is left. No listing either: `vitest list` runs that setup.
+	// Owning the network runs its idle and expiry cases, which an attached run skips.
+	{
+		name: "labelled-token-net",
+		cwd: "packages/labelled-token",
+		command: ["bun", "run", "test:net"],
+		passed: vitestPassed,
+		expected: 17,
+	},
 ]
 
 /** Why a finished suite failed, or undefined when it passed. */
