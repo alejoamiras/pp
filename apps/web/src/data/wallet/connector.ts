@@ -165,6 +165,8 @@ function connectorState(t: PublicTarget, discover: Discover) {
 
 export function createRealConnector(t: PublicTarget, manifest: Manifest, discover: Discover = sdkDiscover): RealConnector {
 	const s = connectorState(t, discover)
+	/** A run replaced while it waited rejects as superseded whatever failed: the page has let it go. */
+	const failureOf = (mine: number, err: unknown) => (mine === s.run ? asConnectError(err) : supersededError())
 
 	async function verify(mine: number, pending: PendingConnection, confirm: ConfirmEmoji): Promise<void> {
 		try {
@@ -186,7 +188,9 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			s.unsubscribe.delete(provider)
 			off()
 			if (s.live === provider) s.drop()
-			if (mine === s.run) s.run++
+			// A replaced run's channel is no longer the page's: it is cleaned up, and nobody is told.
+			if (mine !== s.run) return
+			s.run++
 			for (const f of [...s.listeners]) f()
 		})
 		s.unsubscribe.set(provider, off)
@@ -203,7 +207,7 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			return wallet
 		} catch (err) {
 			await s.release(provider, mine)
-			throw asConnectError(err)
+			throw failureOf(mine, err)
 		}
 	}
 
@@ -219,13 +223,14 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			return { epoch: mine, walletName: option.name, accounts: granted.accounts, grant: granted }
 		} catch (err) {
 			await s.release(provider, mine)
-			throw asConnectError(err)
+			throw failureOf(mine, err)
 		}
 	}
 
 	async function connect(option: WalletOption, confirm: ConfirmEmoji): Promise<AztecConnection> {
 		const mine = ++s.run
 		await s.releaseLive()
+		s.assertCurrent(mine)
 		const provider = s.providers.get(option.key)
 		if (!provider) throw new ConnectError("no-wallet", "That wallet is no longer available. Search again.")
 		const wallet = await openChannel(mine, provider, confirm)
