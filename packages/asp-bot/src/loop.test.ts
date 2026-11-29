@@ -479,6 +479,21 @@ describe("a tick, edges", () => {
 		expect([s.logs.includes("root_time_in_future"), s.logs.includes("unchanged")]).toEqual([true, false])
 	})
 
+	it("logs a thrown non-Error as itself, and never holds a list whose posted root is 0 to a length", async () => {
+		const { s, ports } = chain()
+		const errors: unknown[] = []
+		const log: Ports["log"] = (event, f) => {
+			if (event === "tick_failed") errors.push(f?.error)
+		}
+		const failing = async () => {
+			throw "anvil down"
+		}
+		expect(await poster({ ...ports, log, selectL1: failing }).tick()).toEqual({ post: false, reason: "error" })
+		expect(errors).toEqual(["anvil down"])
+		s.record = { ...s.record, birthSize: 3n }
+		expect(await poster(ports).tick()).not.toMatchObject({ reason: "size_mismatch" })
+	})
+
 	it("after a restart, holds the chain's record when its roots and lengths are the lists it builds", async () => {
 		const ours = chain()
 		ours.s.record = {

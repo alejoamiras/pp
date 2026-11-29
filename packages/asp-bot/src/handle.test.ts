@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events"
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -42,6 +43,7 @@ vi.mock("@pp/run-isolation/process", async (original) => {
 })
 
 const FAKE = fileURLToPath(new URL("../test/fake-child.ts", import.meta.url))
+const CACHE_LOGS = join(homedir(), ".cache", "pp", "asp-bot", "logs")
 const runIds: string[] = []
 
 function config(tag: string): BotConfig {
@@ -274,8 +276,77 @@ describe("startBot, edges", () => {
 			releasePorts: releaseNone,
 		})
 		await vi.waitFor(() => expect(groupAlive(bot.pgid)).toBe(false), { timeout: 5_000 })
-		await expect(bot.postNow(5_000)).rejects.toThrow("asp-bot exited")
+		await expect(bot.postNow(5_000)).rejects.toThrow("asp-bot exited (0)")
 		await bot.stop()
+	})
+
+	it("names the exit code or the signal of a child that dies before ready or after, and leaves no listener on the caller's signal", async () => {
+		for (const [tag, body, named] of [
+			["exit-3", "process.exit(3)", "exited (3) before ready"],
+			["killed-early", "process.kill(process.pid, 'SIGKILL')", "exited (SIGKILL) before ready"],
+		] as const)
+			await expect(
+				startBot(config(tag), { command: [process.execPath, "-e", body], removeDataOnStop: true, releasePorts: releaseNone }),
+				tag,
+			).rejects.toThrow(named)
+		const c = config("killed-late")
+		const signal = new AbortController().signal
+		const bot = await startBot(c, {
+			command: child(c, "setTimeout(() => process.kill(process.pid, 'SIGKILL'), 300)"),
+			signal,
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		expect(getEventListeners(signal, "abort")).toHaveLength(0)
+		await vi.waitFor(() => expect(groupAlive(bot.pgid)).toBe(false), { timeout: 5_000 })
+		await expect(bot.postNow(5_000)).rejects.toThrow("asp-bot exited (SIGKILL)")
+		await bot.stop()
+	})
+
+	it("logs stdout after the child closes stderr, stops a child deaf to SIGTERM by closing its stdin, and takes a data dir already gone", async () => {
+		const c = config("stdin-stop")
+		const bot = await startBot(c, {
+			command: child(
+				c,
+				`process.on("SIGTERM", () => {}); require("node:fs").closeSync(2); setTimeout(() => process.stdout.write("after-stderr\\n"), 200); process.stdin.on("end", () => process.exit(0)); process.stdin.resume()`,
+			),
+			killAfterMs: 10_000,
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		const log = join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`)
+		await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain("after-stderr"))
+		rmSync(c.dataDir as string, { recursive: true, force: true })
+		const t0 = Date.now()
+		await bot.stop()
+		expect(Date.now() - t0).toBeLessThan(5_000)
+	})
+
+	it("hands the child an empty PATH and the account's home when the caller's environment has neither", async () => {
+		const c = config("bare-env")
+		const saved = { PATH: process.env.PATH, HOME: process.env.HOME }
+		delete process.env.PATH
+		delete process.env.HOME
+		const home = homedir()
+		try {
+			const bot = await startBot(c, {
+				command: child(
+					c,
+					`console.log(JSON.stringify({ env: [process.env.PATH ?? null, process.env.HOME ?? null] })); setInterval(() => {}, 1000)`,
+				),
+				removeDataOnStop: true,
+				releasePorts: releaseNone,
+			})
+			const log = join(CACHE_LOGS, `${c.runId}.log`)
+			await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain('{"env":'))
+			const seen = readFileSync(log, "utf8")
+				.split("\n")
+				.find((l) => l.startsWith('{"env":'))
+			await bot.stop()
+			expect(JSON.parse(seen ?? "{}").env).toEqual(["", home])
+		} finally {
+			Object.assign(process.env, saved)
+		}
 	})
 
 	it("keeps the data dir unless asked, logs the child's stdout and stderr, and kills past killAfterMs", async () => {

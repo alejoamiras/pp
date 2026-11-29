@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
@@ -113,7 +114,7 @@ describe("the standalone bot", () => {
 		const parent = join(homedir(), ".cache/pp/asp-bot")
 		let dir: string
 		const saved = process.env.PP_PORTS_REGISTRY
-		const port = { first: 0, sibling: 0, shared: 0, full: 0, dead: 0, quiet: 0, locked: 0 }
+		const port = { first: 0, sibling: 0, shared: 0, full: 0, dead: 0, quiet: 0, locked: 0, real: 0 }
 		beforeAll(async () => {
 			mkdirSync(parent, { recursive: true })
 			dir = mkdtempSync(join(parent, "standalone-test-"))
@@ -213,6 +214,23 @@ describe("the standalone bot", () => {
 				// Each line's time is elapsed time, so none exceeds the whole run's.
 				if (l.event !== "teardown_signal") expect(l.ms, l.event).toSatisfy((ms: number) => ms >= 0 && ms <= elapsed + 1)
 			}
+		})
+
+		it("leaves no listener on a real signal it was aborted through", async () => {
+			const controller = new AbortController()
+			const signal = controller.signal
+			const check = signal.throwIfAborted.bind(signal)
+			let checks = 0
+			signal.throwIfAborted = () => {
+				if (++checks === 2) controller.abort(new DOMException("aborted", "AbortError"))
+				check()
+			}
+			await runStandaloneBot(
+				config({ port: port.real, runId: "real-signal-bot" }),
+				{ poster: Fr.random() },
+				{ signal, log: () => {} },
+			)
+			expect(getEventListeners(signal, "abort")).toHaveLength(0)
 		})
 
 		it("writes its lines as JSON on stderr when given no logger", async () => {
