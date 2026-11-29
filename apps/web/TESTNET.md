@@ -109,7 +109,9 @@ file path it is given is absolute.
    ```
 
    `<pool.entrypoint>` is that value in the deployment file. Both must print `200`. A `502` means
-   that service gave no usable answer: it is down, or `serve`'s log names what it sent instead.
+   that service gave no usable answer: it is down, or `serve`'s log names what it sent instead. On
+   another port (pool1's app is on 28601), put that port in both the `Host` header and the URL: a
+   `Host` naming another port is answered `421`.
 
 ## Open it on your laptop
 
@@ -123,7 +125,8 @@ file path it is given is absolute.
    and the page's saved bridge progress belong to it. Another port or `127.0.0.1` is a new site to both.
 3. In MetaMask, select the owner account, then press **Sign in with Ethereum** on the page. MetaMask
    asks to connect this site, then to sign.
-4. Connect Nulo from the page, and check that the codes match.
+4. Press **Connect Aztec wallet** and choose Nulo. The page shows nine symbols: press **They match** only
+   if Nulo shows the same nine, in the same order, and **They differ** otherwise.
 
 ## Get a test balance
 
@@ -381,7 +384,7 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | "The Aztec node serves L1 chain …; this app is built for …" | The node is on another network or rollup | Report it: the deployment file is out of date |
 | "That wallet is no longer available. Search again." | Nulo is closed or locked | Open Nulo, unlock it, search again |
 | "A network request failed. Try again." | A request to the node, Sepolia or the services failed | Run the two `curl` checks ("Start the app on the host", step 5); a `502` names the service, and `serve`'s log says why. The public node and RPC also rate-limit: wait a minute |
-| The prover stops with an error | `serve` could not verify the proving files (it logs `proving files unavailable`) | Check `PP_CIRCUITS_DIR`, and run `fetch` again |
+| "The bridge stopped. The proving files did not load or did not match what this app expects, …" | `serve` could not verify the proving files: it answers them `503 proving files unavailable` and logs `serve: <cid>: <reason>` | Check `PP_CIRCUITS_DIR`, and run `fetch` again |
 
 ## Stopping
 
