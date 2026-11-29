@@ -269,6 +269,56 @@ In the pinned Nulo release, a ragequit asked for after a private exit never open
 until it is reloaded. When testing by hand, do the ragequit before any private exit, or exit the
 whole label privately.
 
+## What to expect
+
+The times below come from two sources, both from 2026-11-28:
+- one canary run per pool (`packages/testnet/reports/testnet-own-canary-2026-11-28.json` and
+  `testnet-pool1-canary-2026-11-28.json`);
+- each registry's posts on Aztec over that day, and for pool1 the operator's root updates on
+  Sepolia over the same day.
+
+A canary row is one run, so its typical time is that run's and no worst case is known yet. The canary
+runs in Node and makes every proof itself; in the browser, Nulo proves the claim and the exits, and
+no browser run has been timed. None of the rows counts the time you spend in your wallets.
+
+The longest wait is the allow list on Aztec. The bot posts a root there only once Sepolia has
+finalized it, so on both pools a newly approved label becomes usable on Aztec about 18 minutes after
+its approval. Until that post, Send and Unshield stay closed for it, and it reads "Not found in the
+latest list" ("Not enabled yet" once shielded). On pool1 it takes longer while the operator's root
+keeps changing. No approval came on the own pool that day, so its figure is what that day's posts
+give for one, not a timed approval.
+
+The page reads a label as "List out of date" once the posted root is more than 25 minutes old. While
+the bot posts, about every 6 minutes, the root is 14 to 21 minutes old.
+
+How soon the page shows a deposit as approved is in "Get a test balance" and in the pool1 section.
+
+### The own pool
+
+| Step | Typical | Worst seen |
+|---|---|---|
+| **Bridge to Aztec**: the proof, then the Sepolia transaction until mined | 34 s | — |
+| From mined to "Ready to claim" | 7 s | — |
+| **Claim on Aztec**, until the claim is checkpointed | 1.7 min | — |
+| A newly approved label becomes usable on Aztec | about 18 min (15 to 21 min) | 90 min, around a 76-minute gap in posts |
+| A usable label reads "List out of date" | not while the bot posts | 65 min once, in that gap |
+| After a shield, until the new label reads "Funds enabled" | 32 s (it waits for the bot's next post) | — |
+| After an exit, until "Ready to collect" (the epoch proof) | 8.6 min | — |
+| **Collect on Ethereum** | 24 s | — |
+
+### pool1
+
+| Step | Typical | Worst seen |
+|---|---|---|
+| **Bridge to Aztec**: the proof, then the Sepolia transaction until mined | 53 s | — |
+| From mined to "Ready to claim" | under 1 s | — |
+| **Claim on Aztec**, until the claim is checkpointed | 2.0 min | — |
+| A newly approved label becomes usable on Aztec | about 18 min while the operator's root is quiet; 25 min (median) after 12 root updates measured that day, all in bursts | 41 min, in a burst of 9 root updates |
+| A usable label reads "List out of date" | not while the operator's root is quiet | 22 min, during a 26-minute burst of root updates |
+| After a shield, until the new label reads "Funds enabled" | — | 24.5 min, during a burst (the run's only shield) |
+| After an exit, until "Ready to collect" (the epoch proof) | 10.0 min | — |
+| **Collect on Ethereum** | 31 s | — |
+
 ## When something fails
 
 | You see | It means | Do this |
