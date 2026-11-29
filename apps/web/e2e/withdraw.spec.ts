@@ -8,14 +8,22 @@
  */
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { TxHash } from "@aztec-labs/aztec.js/tx"
-import { createBridgeClient, type KeyValueStore } from "@pp/bridge-core"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
-import { createPublicClient, erc20Abi, http } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { formatAmount, plainAmount } from "../src/ui/format"
 import { approvedNote, seededStack } from "./stack"
-import { amountOf, bridgeAndClaim, expectNoAccountInPublic, stepLog, submitted, watchPage } from "./support"
+import {
+	amountOf,
+	assetBalance,
+	bridgeAndClaim,
+	exitRow,
+	expectNoAccountInPublic,
+	stackClient,
+	stepLog,
+	submitted,
+	watchPage,
+} from "./support"
 
 test.use({ family: "withdraw", cells: 1, spares: 0 })
 test.skip(({ run }) => run.mode !== "stack", "the sandbox build withdraws in the fixture world, which the unit suite covers")
@@ -23,11 +31,6 @@ test.skip(({ run }) => run.mode !== "stack", "the sandbox build withdraws in the
 /** The bridge's, the claim's and the collect's waits are the ragequit spec's; the label's check is the unshield spec's. */
 const WAIT = { claimable: 60_000, claimed: 90_000, active: 30_000, sent: 60_000, read: 30_000, ready: 180_000, settled: 30_000 }
 const step = stepLog("withdraw-spec")
-
-function memoryJournal(): KeyValueStore {
-	const m = new Map<string, string>()
-	return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) }
-}
 
 // Fails if the page's private exit (the sponsor, then the hub's exit_private with the checked path) does
 // not go through the wallet SDK and the test wallet, if the landed transaction publishes any public log
@@ -70,7 +73,7 @@ test("withdraws part of a checked label to a fresh payee through the private exi
 	expect((await node.getTxReceipt(hash)).hasExecutionSucceeded(), "the exit's public check passed").toBe(true)
 	await expectNoAccountInPublic(node, hash.toString(), s.manifest.bridge.hub, actor.address)
 
-	const client = createBridgeClient({ manifest: s.manifest, journal: memoryJournal() })
+	const client = stackClient(s)
 	const [ticket, ...none] = await client.exitTickets({ payee })
 	expect(none, "one ticket to the payee").toEqual([])
 	expect(ticket).toMatchObject({ kind: "public", payee, amount: withdrawn })
@@ -85,8 +88,7 @@ test("withdraws part of a checked label to a fresh payee through the private exi
 	step("balances read")
 
 	await page.getByRole("button", { name: "Exits" }).click()
-	const deployment = `${s.manifest.chainId}:${s.manifest.bridge.portal}:${s.manifest.bridge.hub}`.toLowerCase()
-	const exit = page.locator(`[data-testid="exit-row"][data-key="${deployment}:${ticket.l2TxHash}:${ticket.messageIndexInTx}"]`)
+	const exit = exitRow(page, s, ticket)
 	await expect(exit).toHaveAttribute("data-status", "ready", { timeout: WAIT.ready })
 	step("ticket ready")
 	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
@@ -95,8 +97,6 @@ test("withdraws part of a checked label to a fresh payee through the private exi
 	await expect(exit).toHaveAttribute("data-status", "settled", { timeout: WAIT.settled })
 	step("collected")
 
-	const reads = createPublicClient({ transport: http(s.manifest.l1Rpc) })
-	const paid = await reads.readContract({ address: s.manifest.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [payee] })
-	expect(paid, "the payee holds exactly the withdrawal").toBe(withdrawn)
+	expect(await assetBalance(s, payee), "the payee holds exactly the withdrawal").toBe(withdrawn)
 	await watch.clean()
 })
