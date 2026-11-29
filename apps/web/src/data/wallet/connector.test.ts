@@ -146,6 +146,13 @@ describe("the real connector", () => {
 		expect(denied.disconnects + rejected.disconnects).toBe(2)
 	})
 
+	test("refuses a grant with no account and releases its channel", async () => {
+		const none = fakeProvider({ requestCapabilities: async (m) => ({ ...(await echo(m)), granted: [] }) })
+		const { connector, options } = await discovered([none])
+		expect(await codeOf(connector.connect(options[0] as WalletOption, async () => true))).toBe("no-accounts")
+		expect([none.disconnects, connector.current()]).toEqual([1, null])
+	})
+
 	test("names a wallet's coded failures and passes any other through as it came", () => {
 		const named = (e: unknown) => (e instanceof ConnectError ? e.code : "raw")
 		const kinds = [4100, 4900, 4901, 4200].map((code) => named(asConnectError(new ProviderError(code, "x"))))
