@@ -572,7 +572,12 @@ describe("CI behavior-gating guard", () => {
 		expect(wf.jobs.changes.outputs.web).toBe("${{ steps.override.outputs.full || steps.filter.outputs.web }}")
 		for (const job of ["build", "e2e"]) expect(wf.jobs[job].if, job).toBe("needs.changes.outputs.web == 'true'")
 		expect(wf.jobs.status.needs, "web-status waits on exactly the gate's jobs").toEqual(["changes", "build", "e2e"])
-		expect(wf.jobs.e2e.steps.map((step: { run?: string }) => step.run)).toContain("bun run --cwd apps/web e2e")
+		// Every shard runs the kit's planner over the same spec list, so the shards are disjoint and complete.
+		const shards: number[] = wf.jobs.e2e.strategy.matrix.shard
+		expect(shards).toEqual(shards.map((_, i) => i + 1))
+		const suite = wf.jobs.e2e.steps.find((step: { name?: string }) => step.name === "Browser suite")
+		expect(suite.run).toBe('bun run --cwd apps/web e2e --shard="$SHARD/$SHARDS"')
+		expect(suite.env.SHARDS).toBe("${{ strategy.job-total }}")
 	})
 
 	test("web pins every external action to a commit and never persists the checkout token", () => {
@@ -629,6 +634,7 @@ describe("CI behavior-gating guard", () => {
 				(wf) => {
 					wf.jobs.changes.outputs.kit = wf.jobs.changes.outputs.web
 					wf.jobs.build.if = "needs.changes.outputs.kit == 'true'"
+					wf.jobs.e2e.needs = [...wf.jobs.e2e.needs, "build"]
 				},
 				/e2e: give the jobs it waits on its own if/,
 			],

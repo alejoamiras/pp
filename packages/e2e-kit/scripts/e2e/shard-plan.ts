@@ -55,7 +55,7 @@ export function planShards(specs: readonly SpecFile[], total: number, record: Du
 const LOG_LINE = /^([^\t]+)\t[^\t]*\t(\S+) (.*)$/
 const RUNNING = /^Running \d+ tests? using \d+ workers?/
 const TEST_END = /^\s*([✓✘-])\s+\d+ \[[^\]]+\] › /
-/** Playwright prints a location relative to `testDir`, the same path the reporter keys files by. */
+/** Playwright prints a location relative to the config's directory; the reporter keys files relative to `testDir`. */
 const SPEC_AT = /^(.+?\.spec\.ts):\d+:\d+ › /
 
 type LogEvent =
@@ -68,15 +68,16 @@ const unattributable = ({ job, text }: { job: string; text: string }) =>
 
 /** A job's `Running N tests` line, a test's result line, a result line whose location does not parse, or
  *  null for any other line. */
-function readLine(line: string): LogEvent | null {
+function readLine(line: string, specRoot: string): LogEvent | null {
 	const [, job, stamp, text] = LOG_LINE.exec(line) ?? []
 	if (!job || !stamp || text === undefined) return null
 	const at = Date.parse(stamp.replace(/(\.\d{3})\d+/, "$1"))
 	if (RUNNING.test(text)) return { job, at, kind: "start" }
 	const [end, mark] = TEST_END.exec(text) ?? []
 	if (!end) return null
-	const [, file] = SPEC_AT.exec(text.slice(end.length)) ?? []
-	if (!file) return { kind: "unreadable", job, text }
+	const [, printed] = SPEC_AT.exec(text.slice(end.length)) ?? []
+	if (!printed?.startsWith(specRoot)) return { kind: "unreadable", job, text }
+	const file = printed.slice(specRoot.length)
 	if (mark === "✘") throw new Error(`shard-plan: ${file} failed in ${job}; record from a green run`)
 	return { job, at, kind: "test", file, text }
 }
@@ -85,14 +86,16 @@ function readLine(line: string): LogEvent | null {
  * Reads `gh run view <id> --log` of a green browser-suite run. A test costs the gap since the previous
  * test ended in its job (or since the job's `Running N tests` line), so a file's seconds include its
  * worker start and actor pool, which the reporter's own durations leave out.
- * @throws on a failed test, whose time is not its cost; on a test line it cannot attribute, whose time
- *   would land on the next test; or on a log with no test lines.
+ * @param specRoot `testDir` as the log prints it, relative to the config's directory and with a trailing
+ *   slash (`../../apps/web/e2e/`); each location loses it, so the record keys files as the reporter plans them.
+ * @throws on a failed test, whose time is not its cost; on a test line it cannot attribute (a location
+ *   outside `specRoot` included), whose time would land on the next test; or on a log with no test lines.
  */
-export function recordDurations(log: string): Durations {
+export function recordDurations(log: string, specRoot = ""): Durations {
 	const last = new Map<string, number>()
 	const files = new Map<string, { tests: number; seconds: number }>()
 	for (const line of log.split("\n")) {
-		const event = readLine(line)
+		const event = readLine(line, specRoot)
 		if (!event) continue
 		if (event.kind === "unreadable") throw unattributable(event)
 		if (event.kind === "test") {

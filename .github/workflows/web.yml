@@ -115,12 +115,20 @@ jobs:
       - name: Stack build guard
         run: bun run --cwd apps/web check:stack-build
 
+  # Shards of the browser suite, each its own runner and stack, split by the kit's recorded spec
+  # durations (packages/e2e-kit/shard-durations.json); its shard reporter fails a shard that does not
+  # run exactly its planned tests. They start beside build instead of after it: web-status needs both.
   e2e:
-    name: Browser suite
-    needs: [changes, build]
+    name: Browser suite (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [changes]
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # The slowest measured shard took 7.5 min; the rest is room for a cold pool fetch or browser install.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,8 +149,9 @@ jobs:
       # serve --deployment's own refusals (Host, origin-form targets, its build, the loopback bind) and its
       # proxy's isolation, against counting fake upstreams, on a testnet build of each fixture file; for
       # pool1, the operator's allowance, counted at a fake proxy that sends nothing on. The circuit files
-      # it serves come from the pool checkout above.
+      # it serves come from the pool checkout above. It needs no stack, so one shard runs it.
       - name: Testnet server
+        if: matrix.shard == 1
         run: |
           PP_CIRCUITS_DIR="$(bun -e 'import { checkout } from "./packages/pp-env/src/env/checkout.ts"; console.log(checkout().circuits)')"
           export PP_CIRCUITS_DIR
@@ -159,13 +168,15 @@ jobs:
       - name: Browser suite
         env:
           PP_E2E_STATE_DIR: ${{ runner.temp }}/web-e2e
-        run: bun run --cwd apps/web e2e
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: bun run --cwd apps/web e2e --shard="$SHARD/$SHARDS"
 
       - name: Upload the Playwright report and logs on failure
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: web-e2e
+          name: web-e2e-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/web-e2e/playwright-report
             ${{ runner.temp }}/web-e2e/test-results
