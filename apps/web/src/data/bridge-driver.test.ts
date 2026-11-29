@@ -667,16 +667,22 @@ describe("the bridge driver", () => {
 		expect(h.sent).toEqual(["eth_sendTransaction"])
 	})
 
-	test("a Submit 9 minutes or more after preflight preflights again first", async () => {
+	test("a Submit reuses a preflight up to 9 minutes old and preflights again after that, or once a Submit handed it off", async () => {
 		const h = harness()
 		await h.preflight()
 		h.timer.advance(PREFLIGHT_FRESH_MS)
+		h.order.length = 0
 		await h.submit({ ...INPUT, note: { ...NOTE, commitment: 8n } })
-		expect(h.order).toEqual(["preflight", "prove"])
-		h.timer.advance(PREFLIGHT_FRESH_MS + 1)
+		expect(h.order).toEqual(["prove"])
 		h.order.length = 0
 		await h.submit()
 		expect(h.order).toEqual(["preflight", "prove"])
+		const stale = harness()
+		await stale.preflight()
+		stale.timer.advance(PREFLIGHT_FRESH_MS + 1)
+		stale.order.length = 0
+		await stale.submit()
+		expect(stale.order).toEqual(["preflight", "prove"])
 	})
 
 	test("a Submit inside the 9 minutes reuses the preflight of its connection only, and never one a failed re-run replaced", async () => {
