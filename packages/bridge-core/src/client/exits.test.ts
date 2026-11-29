@@ -100,8 +100,10 @@ describe("settleWith", () => {
 	it("refuses a proving ticket and returns an existing settlement without sending", async () => {
 		const send = vi.fn(async () => TX)
 		await expect(settleWith(reads({ witness: false }), T, send)).rejects.toThrow(/EXIT_NOT_READY/)
-		expect(await settleWith(reads({ settled: [TX] }), T, send)).toBe(TX)
+		const done = reads({ settled: [TX] })
+		expect(await settleWith(done, T, send)).toBe(TX)
 		expect(send).not.toHaveBeenCalled()
+		expect(done.pin).toHaveBeenCalledOnce()
 	})
 
 	it("returns the other payer's transaction when a race reverts its own send", async () => {
@@ -117,6 +119,16 @@ describe("settleWith", () => {
 				throw new Error("reverted")
 			}),
 		).rejects.toThrow("reverted")
+		// Only this client's own error proves a broadcast; any other error is re-read for a race.
+		for (const failure of [
+			new BridgeClientError("UNCERTAIN", { source: "InsufficientFundsError" }),
+			Object.assign(new Error("relay failed"), { l1TxHash: TX }),
+		])
+			expect(
+				await settleWith(reads({ settled: [null, other] }), T, async () => {
+					throw failure
+				}),
+			).toBe(other)
 	})
 
 	it("re-derives the witness at the re-read's own header: an event at the pair once the ticket is gone is not its settlement", async () => {

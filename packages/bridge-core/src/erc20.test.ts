@@ -1,4 +1,4 @@
-import { type Address, encodeAbiParameters, type Hex, padHex, type PublicClient } from "viem"
+import { type Address, encodeAbiParameters, type Hex, hexToBytes, padHex, type PublicClient } from "viem"
 import { describe, expect, it, vi } from "vitest"
 import { type Erc20CallResult, type Erc20Client, Erc20MetadataError, readErc20Balances, readErc20Metadata } from "./erc20"
 
@@ -114,7 +114,50 @@ describe("readErc20Metadata", () => {
 	})
 })
 
+describe("readErc20Metadata at the factory window's edges", () => {
+	const words = (...parts: Hex[]): Hex => `0x${parts.map((p) => p.slice(2)).join("")}`
+	const hello = padHex("0x68656c6c6f", { dir: "right", size: 32 })
+	const nameOf = async (name: Hex) => (await readErc20Metadata(fakeClient([], { [NAME]: name, [DECIMALS]: word(18) }), TOKEN)).nameRaw
+
+	it("keeps all of a bytes32 word with no zero byte", async () => {
+		const full: Hex = `0x${"41".repeat(32)}`
+		expect(await nameOf(full)).toEqual(hexToBytes(full))
+	})
+
+	it("takes no bytes from an offset other than 0x20 even when the next word is a length", async () => {
+		expect(await nameOf(words(word(0x40), word(5), word(5), hello))).toEqual(new Uint8Array(0))
+	})
+
+	it("takes the data after the length word when the length is too large to be a number, as the factory reads its window", async () => {
+		expect(await nameOf(words(word(32), word(2n ** 40n), hello))).toEqual(hexToBytes(hello))
+	})
+
+	it("takes no bytes from a non-empty string whose data word is cut short, and the data once the word is whole", async () => {
+		expect(await nameOf(words(word(32), word(1), "0x61"))).toEqual(new Uint8Array(0))
+		expect(await nameOf(words(word(32), word(5), hello.slice(0, 64) as Hex))).toEqual(new Uint8Array(0))
+		expect(await nameOf(words(word(32), word(5), hello))).toEqual(new TextEncoder().encode("hello"))
+	})
+
+	it("refuses an ABI string as decimals, takes 255, and names its error", async () => {
+		const asString = await readErc20Metadata(fakeClient([], { [DECIMALS]: abiString("18") }), TOKEN).catch((e: Error) => e)
+		expect(asString).toBeInstanceOf(Erc20MetadataError)
+		expect((asString as Error).name).toBe("Erc20MetadataError")
+		expect((await readErc20Metadata(fakeClient([], { [DECIMALS]: word(255) }), TOKEN)).decimals).toBe(255)
+	})
+
+	it("shows a name of exactly the display limit without an ellipsis", async () => {
+		const meta = await readErc20Metadata(fakeClient([], { [NAME]: abiString("A".repeat(256)), [DECIMALS]: word(18) }), TOKEN)
+		expect(meta.name).toBe("A".repeat(256))
+	})
+})
+
 describe("readErc20Balances", () => {
+	it("asks the batch to report each failure in place", async () => {
+		const client = fakeClient([ok(1n)])
+		await readErc20Balances(client, OWNER, [TOKEN])
+		expect(client.multicall).toHaveBeenCalledWith(expect.objectContaining({ allowFailure: true }))
+	})
+
 	it("maps one batch and reports a failing token as zero", async () => {
 		const a = "0x1111111111111111111111111111111111111111" as Address
 		const b = "0x2222222222222222222222222222222222222222" as Address

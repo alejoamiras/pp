@@ -60,6 +60,10 @@ describe("lagging-backend retries", () => {
 		["a lagging message under another code", { code: -32000, message: "block not found: 0xba826f" }],
 		["geth's own header error, not cited", { code: -32000, message: "header not found" }],
 		["a lagging message with no code", new Error("block not found: 0xba826f")],
+		["a lagging message with text before it", { code: -32001, message: `upstream: ${NOT_FOUND.message}` }],
+		["a lagging message with text after it", { code: -32001, message: `${NOT_FOUND.message}; try later` }],
+		["a head message with text before it", { code: -32602, message: `upstream: ${BEYOND_HEAD.message}` }],
+		["a head message with text after it", { code: -32602, message: `${BEYOND_HEAD.message} (pruned)` }],
 	])("does not retry %s", async (_, answer) => {
 		const t = clientFailing(answer)
 		await expect(call(t.client)).rejects.toBeDefined()
@@ -79,5 +83,25 @@ describe("lagging-backend retries", () => {
 		)
 		expect(isLagging(foreign)).toBe(true)
 		expect(isLagging(foreignError(["ResourceNotFoundRpcError", { code: -32001, details: "resource not found" }]))).toBe(false)
+	})
+
+	it("reads the message when there are no details, walks eight links of a chain and no more, and stops at a null cause", () => {
+		expect(isLagging({ ...NOT_FOUND })).toBe(true)
+		const chain = (links: number) =>
+			foreignError(...Array.from({ length: links - 1 }, () => ["Wrapper"] as [string]), ["Rpc", NOT_FOUND])
+		expect(isLagging(chain(8))).toBe(true)
+		expect(isLagging(chain(9))).toBe(false)
+		expect(isLagging({ code: 1, message: "x", cause: null })).toBe(false)
+	})
+
+	it("waits the interval between retries", async () => {
+		let failures = 2
+		const read = async () => {
+			if (failures-- > 0) throw NOT_FOUND
+			return "ok"
+		}
+		const started = performance.now()
+		expect(await retryLagging(40, read)).toBe("ok")
+		expect(performance.now() - started).toBeGreaterThanOrEqual(75)
 	})
 })

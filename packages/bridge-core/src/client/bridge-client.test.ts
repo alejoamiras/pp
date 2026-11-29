@@ -151,6 +151,20 @@ describe("createBridgeClient", () => {
 		expect(pool.notes).not.toHaveBeenCalled()
 	})
 
+	it("reports a binding read that fails as RPC_FAILED, and a hub with no binding for the asset as DEPLOYMENT_MISMATCH", async () => {
+		const failing = setup()
+		failing.readContract.mockImplementation(async (q: { functionName: string }) => {
+			if (q.functionName === "L2_HUB") throw new Error("socket hang up")
+			return BINDINGS[q.functionName]
+		})
+		await expect(failing.client.records(await openSession())).rejects.toMatchObject({ code: "RPC_FAILED" })
+		const unbound = setup()
+		unbound.node.getPublicStorageAt.mockImplementation(async (_block: unknown, contract: { toString(): string }) =>
+			BigInt(contract.toString()) === BigInt(HUB) ? Fr.ZERO : new Fr(10n ** 18n),
+		)
+		await expect(unbound.client.records(await openSession())).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
+	})
+
 	it("finds a portal created after the head viem's block-number read would share", async () => {
 		const t = setup({ createdAt: 150n, viemHead: 120n })
 		expect(await t.client.records(await openSession(fakePool()))).toEqual([])
@@ -303,6 +317,15 @@ describe("createBridgeClient", () => {
 		path.index = 0
 		const call = (await built).calls.find((c) => c.name === "exit_private")
 		expect(call?.args.slice(1, 7).map((x) => x.toBigInt())).toEqual([0xbeefn, 1n, 3n, 1n, 1n, 5n])
+	})
+
+	it("refuses to wait for a claim when the deployment check fails", async () => {
+		const t = setup({ chainId: 1 })
+		const receipt = { messageKey: toHex(1n, { size: 32 }) } as BridgeReceipt
+		await expect(t.client.waitClaimable(receipt, { signal: AbortSignal.timeout(5_000) })).rejects.toMatchObject({
+			code: "CHAIN_MISMATCH",
+		})
+		expect(t.node.getL1ToL2MessageIndex).not.toHaveBeenCalled()
 	})
 
 	it("refuses a public exit when the deployment check fails", async () => {

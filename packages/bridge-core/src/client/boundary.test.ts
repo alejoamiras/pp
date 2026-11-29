@@ -5,7 +5,7 @@ import { BaseError, ContractFunctionExecutionError, ContractFunctionRevertedErro
 import { describe, expect, it, vi } from "vitest"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { CLAIM_KEY, foreignError, SIGNATURE } from "../test/client-fakes"
-import { guarded, isUserRejection, translate } from "./boundary"
+import { guarded, innermostSource, isUserRejection, translate } from "./boundary"
 import { BridgeClientError } from "./errors"
 
 const MAPPED: Record<PoolClientErrorCode, object> = {
@@ -111,8 +111,34 @@ describe("error boundary", () => {
 		])
 	})
 
+	it("takes a kind only from an identifier that is not a bare hex run, and from a class only through a function", () => {
+		const named = (name: unknown) => translate(Object.assign(new Error("x"), { name })).source
+		expect(named("has space")).toBeUndefined()
+		expect(named(["Abc"])).toBeUndefined()
+		expect(named("abcdef0123456789")).toBeUndefined()
+		expect(named("Fail0123456789abcdef")).toBe("Fail0123456789abcdef")
+		expect(named("abcdef0123456789Zz")).toBe("abcdef0123456789Zz")
+		expect(innermostSource({ constructor: { name: "Forged" } })).toEqual({})
+		expect(translate("thrown string").source).toBeUndefined()
+	})
+
+	it("reads at most 32 links of a cause chain", () => {
+		const links = Array.from({ length: 33 }, (_, i) => Object.assign(new Error("x"), { name: `N${i}` }))
+		for (let i = 0; i < 32; i++) Object.assign(links[i]!, { cause: links[i + 1] })
+		expect(innermostSource(links[0])).toEqual({ source: "N31" })
+	})
+
+	it("names a revert only by a contract error, and a lower code only when it is an identifier", () => {
+		const reverted = foreignError(["ContractFunctionRevertedError", { data: { errorName: "bridgeFromPool" } }])
+		expect([translate(reverted).code, translate(reverted).revert]).toEqual(["SIMULATION_REVERTED", undefined])
+		expect(translate(new PoolClientError("BRAND_NEW" as never, "x"))).toMatchObject({ code: "RPC_FAILED", source: "BRAND_NEW" })
+		expect(translate(new PoolClientError("brand new" as never, "x"))).toMatchObject({ code: "RPC_FAILED", source: "PoolClientError" })
+		expect(translate(new SpecRangeError("bad code" as never, "f"))).toMatchObject({ code: "SPEND_MISMATCH", source: "SpecRangeError" })
+	})
+
 	it("refuses detail values outside each field's allowed set, and translate still never throws", () => {
 		expect(() => new BridgeClientError("REVERTED", { l1TxHash: "0x12" as Hex })).toThrow(TypeError)
+		expect(() => new BridgeClientError("REVERTED", { l1TxHash: `0x${"1".repeat(65)}` })).toThrow(TypeError)
 		expect(() => new BridgeClientError("SPEND_MISMATCH", { check: "opening" as never })).toThrow(TypeError)
 		expect(() => new BridgeClientError("NOPE" as never)).toThrow(TypeError)
 		const forged = Object.assign(new BridgeClientError("UNCERTAIN"), { code: "NOPE", l1TxHash: `${SALT}` })

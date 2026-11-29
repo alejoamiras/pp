@@ -66,6 +66,8 @@ async function fixture() {
 	}
 }
 
+type Fixture = Awaited<ReturnType<typeof fixture>>
+
 describe("manifest v2 (strict, self-deriving)", () => {
 	it("accepts a coherent manifest and derives every token", async () => {
 		const m = await parseManifestV2Strict(await fixture())
@@ -105,6 +107,48 @@ describe("manifest v2 (strict, self-deriving)", () => {
 		const raw = await fixture()
 		raw.bridge.l2.hub.constructorArgs = [TOKEN_CLASS_ID, "0x0000000000000000000000000000000000000009", ASP_REGISTRY]
 		expect(() => parseManifestV2(raw)).toThrow(/hub constructorArgs must be \[tokenClassId, factory, aspRegistry\]/)
+	})
+
+	it("rejects hub constructor args that differ in the class id, the registry or the count, and another constructor", async () => {
+		for (const args of [
+			[ASP_REGISTRY, FACTORY, ASP_REGISTRY],
+			[TOKEN_CLASS_ID, FACTORY, TOKEN_CLASS_ID],
+			[TOKEN_CLASS_ID, FACTORY, ASP_REGISTRY, ASP_REGISTRY],
+		]) {
+			const raw = await fixture()
+			raw.bridge.l2.hub.constructorArgs = args
+			expect(() => parseManifestV2(raw), String(args.length)).toThrow(/hub constructorArgs must be/)
+		}
+		const init = await fixture()
+		init.bridge.l2.hub.constructorArtifact = "init"
+		expect(() => parseManifestV2(init)).toThrow(/the hub has one constructor/)
+	})
+
+	it("requires a source contract for a permissionless-mint token only", async () => {
+		const unsourced = ({ sourceContract: _, ...t }: Fixture["bridge"]["tokens"][number]) => t
+		const minted = await fixture()
+		minted.bridge.tokens = [unsourced(minted.bridge.tokens[0]!)] as Fixture["bridge"]["tokens"]
+		expect(() => parseManifestV2(minted)).toThrow(/required for permissionless-mint/)
+		const canonical = await fixture()
+		canonical.bridge.tokens = [{ ...unsourced(canonical.bridge.tokens[0]!), source: "canonical" }] as Fixture["bridge"]["tokens"]
+		expect(() => parseManifestV2(canonical)).not.toThrow()
+	})
+
+	const field = (m: Fixture, key: "guardian" | "aspRegistry" | "tokenClassId" | "tokenArtifactSha256", f: (v: string) => string) => {
+		if (key === "guardian") m.bridge.l1.guardian = f(m.bridge.l1.guardian)
+		else m.bridge.l2[key] = f(m.bridge.l2[key])
+	}
+	it.each([
+		["guardian", /20-byte 0x hex address/],
+		["aspRegistry", /32-byte 0x hex address/],
+		["tokenClassId", /32-byte 0x hex word/],
+		["tokenArtifactSha256", /tokenArtifactSha256/],
+	] as const)("rejects a %s with a prefix or one digit too many", async (key, message) => {
+		for (const f of [(v: string) => `a${v}`, (v: string) => `${v}0`]) {
+			const raw = await fixture()
+			field(raw, key, f)
+			expect(() => parseManifestV2(raw)).toThrow(message)
+		}
 	})
 
 	it("rejects duplicate tokens and unknown keys", async () => {

@@ -72,6 +72,10 @@ describe("exitPrivatePayload", () => {
 		expect(p.feePayer?.equals(await sponsoredFpcAddress())).toBe(true)
 	})
 
+	it("takes label 1, the lowest a label can be", async () => {
+		await expect(exitPrivatePayload({ deployment: D, node: node() }, request({ label: 1n }))).resolves.toBeDefined()
+	})
+
 	const refused = vectors.rejections
 		.filter((r) => r.fn === "exitContent")
 		.map((r) => [r.name, { payee: payeeOf(r.args.payee!), amount: BigInt(r.args.amount!) }, r.error] as const)
@@ -85,6 +89,7 @@ describe("exitPrivatePayload", () => {
 			"PayeeChecksum",
 		] as const,
 		["label 0", { label: 0n }, "LabelOutOfRange"] as const,
+		["a label that is not a bigint", { label: 5 as unknown as bigint }, "LabelOutOfRange"] as const,
 		["a label of p", { label: BN254_P }, "LabelOutOfRange"] as const,
 		["a path deeper than 18", { path: deep }, "DepthOutOfRange"] as const,
 		["an index bit at or above the depth", { path: { ...PATH, index: 2 } }, "IndexOutOfRange"] as const,

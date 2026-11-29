@@ -1,4 +1,6 @@
 import {
+	BaseError,
+	ContractFunctionRevertedError,
 	createPublicClient,
 	custom,
 	encodeAbiParameters,
@@ -13,7 +15,7 @@ import { describe, expect, it, vi } from "vitest"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { headRequest } from "../test/client-fakes"
 import { bridgeMessageKey } from "./messages"
-import { type ResolverClient, type ResolverDeployment, resolveNullifier, revertCause } from "./resolve"
+import { bridgedReceipts, type ResolverClient, type ResolverDeployment, resolveNullifier, revertCause } from "./resolve"
 
 const D: ResolverDeployment = {
 	portal: "0x00000000000000000000000000000000000000a1",
@@ -77,6 +79,26 @@ describe("resolveNullifier", () => {
 		expect(spent.readContract.mock.calls[0]?.[0]).toMatchObject({ functionName: "spentNullifiers", blockNumber: 200n })
 		expect(await resolveNullifier(client({ head: 200n }).c, D, INTENT, false)).toEqual({ kind: "open" })
 	})
+
+	it("ignores a removed log, and splits a scan one block past a window without overlap", async () => {
+		const removed = { ...(await bridgedLog(150n, INTENT.secretHash)), removed: true }
+		expect(await resolveNullifier(client({ head: 200n, log: removed }).c, D, INTENT, false)).toEqual({ kind: "open" })
+		const { c, getLogs } = client({ head: D.deployBlock + 10_000n })
+		await resolveNullifier(c, D, INTENT, false)
+		expect(getLogs.mock.calls.map(([q]) => [q.fromBlock, q.toBlock])).toEqual([
+			[100n, 10_099n],
+			[10_100n, 10_100n],
+		])
+	})
+})
+
+describe("bridgedReceipts", () => {
+	it("reads nothing for no nullifiers", async () => {
+		const { c, getLogs } = client({ head: 200n })
+		const request = vi.spyOn(c, "request")
+		expect(await bridgedReceipts(c, D, [])).toEqual([])
+		expect([request.mock.calls.length, getLogs.mock.calls.length]).toEqual([0, 0])
+	})
 })
 
 describe("revertCause", () => {
@@ -114,5 +136,52 @@ describe("revertCause", () => {
 		})
 		const real = replay(() => node.call({ to: D.portal, data: "0x1234", blockNumber: 150n }))
 		expect(await revertCause(real, COPY, (d) => (d === "0xbc158616" ? "ASP_ROOT_STALE" : null))).toBe("ASP_ROOT_STALE")
+	})
+
+	const stale = (d: Hex) => (d === "0xdeadbeef" ? "ASP_ROOT_STALE" : null)
+
+	it("replays at the parent block, and never a contract creation or a block-0 transaction", async () => {
+		const r = replay(async () => ({}))
+		await revertCause(r, COPY, stale)
+		expect(r.call).toHaveBeenCalledWith(expect.objectContaining({ blockNumber: 150n, to: D.portal }))
+		const creation = { ...r, getTransaction: async () => ({ ...tx, to: null }) } as unknown as ResolverClient
+		const genesis = { ...r, getTransactionReceipt: async () => ({ blockNumber: 0n }) } as unknown as ResolverClient
+		for (const c of [creation, genesis]) expect(await revertCause(c, COPY, () => "ASP_ROOT_STALE")).toBeNull()
+		expect(r.call).toHaveBeenCalledOnce()
+	})
+
+	it("finds the revert bytes nested in a raw error, on a decoded revert, or as an inner error's data.data", async () => {
+		const throwing = (e: unknown) => replay(async () => Promise.reject(e))
+		expect(await revertCause(throwing(new RawContractError({ data: { data: "0xdeadbeef" } })), COPY, stale)).toBe("ASP_ROOT_STALE")
+		const decoded = new ContractFunctionRevertedError({ abi: [], data: "0xdeadbeef", functionName: "bridge" })
+		expect(await revertCause(throwing(decoded), COPY, stale)).toBe("ASP_ROOT_STALE")
+		const node = createPublicClient({
+			transport: custom({
+				async request() {
+					throw Object.assign(new Error("execution reverted"), { code: 3, data: { data: "0xdeadbeef" } })
+				},
+			}),
+		})
+		expect(
+			await revertCause(
+				replay(() => node.call({ to: D.portal, data: "0x1234" })),
+				COPY,
+				stale,
+			),
+		).toBe("ASP_ROOT_STALE")
+	})
+
+	it("is null, asking nothing of the code table, for a revert without hex bytes or an error viem did not build", async () => {
+		const always = vi.fn(() => "ASP_ROOT_STALE" as const)
+		const nonHex = new BaseError("reverted", { cause: Object.assign(new Error("inner"), { data: "execution reverted" }) })
+		for (const e of [nonHex, new Error("socket hang up")])
+			expect(
+				await revertCause(
+					replay(async () => Promise.reject(e)),
+					COPY,
+					always,
+				),
+			).toBeNull()
+		expect(always).not.toHaveBeenCalled()
 	})
 })

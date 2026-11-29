@@ -58,6 +58,10 @@ describe("prepareBridgeSpend", () => {
 				(e: unknown) => (e as { code: string }).code,
 			)
 		expect(await call(s, { portal: OWNER })).toBe("DEPLOYMENT_MISMATCH")
+		expect(await call(s, { portal: OWNER.toLowerCase() as `0x${string}` })).toBe("DEPLOYMENT_MISMATCH")
+		// The session's own portal, but not an address: it lower-cases to the portal all the same.
+		expect(await call(s, { portal: PORTAL.replace("0x", "0X") as `0x${string}` })).toBe("DEPLOYMENT_MISMATCH")
+		expect(await call(s, { portal: [PORTAL] as unknown as `0x${string}` })).toBe("DEPLOYMENT_MISMATCH")
 		expect(await call(s, { recipient: await offCurveAddress() })).toBe("RECIPIENT_INVALID")
 		expect(await call({ ...s }, {})).toBe("FORGED_SESSION")
 		expect(pool.prepareSpend).not.toHaveBeenCalled()

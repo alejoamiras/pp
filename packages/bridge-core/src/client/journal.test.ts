@@ -65,19 +65,47 @@ describe("journal sealing", () => {
 		expect((await journal.read(NULLIFIER)).record).toEqual(record({ evicted: true, amount }))
 	})
 
-	it("rejects a sealed plaintext with an extra field", async () => {
+	const plain = { v: 1, nullifier: "1", recipient: RECIPIENT, amount: "1", attempts: [] }
+	it.each([
+		["an extra field", { ...plain, salt: "9" }, 12],
+		["a decimal with a leading zero", { ...plain, amount: "01" }, 12],
+		["a hash with a prefix before 0x", { ...plain, recipient: `ab${RECIPIENT}` }, 12],
+		["a hash one digit too long", { ...plain, recipient: `${RECIPIENT}0` }, 12],
+		["a nonce of 16 bytes", plain, 16],
+	])("rejects a value sealed under the right key with %s", async (_, body, ivBytes) => {
 		const keys = await deriveJournalKeys(KEY)
 		const key = `${STORAGE_PREFIX}x`
-		const iv = crypto.getRandomValues(new Uint8Array(12))
-		const extra = JSON.stringify({ v: 1, nullifier: "1", recipient: RECIPIENT, amount: "1", attempts: [], salt: "9" })
+		const iv = crypto.getRandomValues(new Uint8Array(ivBytes))
 		const ct = await crypto.subtle.encrypt(
 			{ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(key) },
 			keys.seal,
-			new TextEncoder().encode(extra),
+			new TextEncoder().encode(JSON.stringify(body)),
 		)
 		const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u))
 		const value = JSON.stringify({ v: 1, iv: b64(iv), ct: b64(new Uint8Array(ct)) })
 		expect(await openRecord(keys, key, value)).toBeNull()
+	})
+
+	it("opens a stored value of any other envelope shape to null, without throwing", async () => {
+		const keys = await deriveJournalKeys(KEY)
+		for (const value of ["5", '{"v":2}', '{"v":1,"iv":"AAAA"}', "not json"]) expect(await openRecord(keys, "k", value)).toBeNull()
+	})
+
+	it("derives keys that cannot be exported, names a nullifier by all 32 bytes, and refuses one outside them", async () => {
+		const keys = await deriveJournalKeys(KEY)
+		expect([keys.seal.extractable, keys.id.extractable]).toEqual([false, false])
+		const top = 2n ** 248n
+		expect(await recordId(keys, DEPLOYMENT, 1n + top)).not.toBe(await recordId(keys, DEPLOYMENT, 1n))
+		await expect(recordId(keys, DEPLOYMENT, 2n ** 256n - 1n)).resolves.toBeDefined()
+		for (const n of [-1n, 2n ** 256n]) await expect(recordId(keys, DEPLOYMENT, n)).rejects.toBeInstanceOf(RangeError)
+	})
+
+	it("keeps each deployment's records apart in one store", async () => {
+		const keys = await deriveJournalKeys(KEY)
+		const store = memoryStore()
+		const other = new Journal(store, keys, DEPLOYMENT.replace(/^31337/, "1"))
+		await new Journal(store, keys, DEPLOYMENT).write(record())
+		expect(await other.read(NULLIFIER)).toEqual({ raw: null, record: null })
 	})
 
 	it("restores exactly what was there before a rejected attempt, unless another write came after", async () => {
