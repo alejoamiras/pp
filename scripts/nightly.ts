@@ -370,7 +370,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/testnet",
 		command: ["bun", "run", "rehearse", ...ON_STACK_PARTS],
 		passed: rehearsedSequence(ON_STACK_PARTS.map((part) => [part, "steps"] as const)),
-		expected: 22,
+		expected: 23,
 		list: {
 			argv: ["bash", "-c", ON_STACK_PARTS.map((part) => `bun scripts/rehearse.ts ${part} --list`).join(" && ")],
 			count: rehearseListedAll(ON_STACK_PARTS),

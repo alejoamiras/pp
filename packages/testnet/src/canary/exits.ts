@@ -1,6 +1,7 @@
 /**
- * The canary's exits after its burns: each burn's ticket, the wait for an Outbox root to cover it, the
- * settle and the check of what the portal paid. `canary --settle` runs the same path from burn hashes.
+ * The canary's exits after its burns, ragequits and exits alike: each burn's ticket, the wait for an
+ * Outbox root to cover it, the settle and the check of what the portal paid. `canary --settle` runs the
+ * same path from burn hashes.
  */
 import { TxHash } from "@aztec-labs/stdlib/tx"
 import { type BridgeClient, type ExitStatus, type ExitTicket, PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
@@ -103,28 +104,33 @@ export async function waitEpochProof(
 	}
 }
 
-/** A burn the canary sent, or a hash `--settle` was given; `amount` and `label` are known only for the former. */
-export type Burn = { txHash: Hex; amount?: bigint; label?: bigint; block?: number }
+/**
+ * A burn the canary sent, or a hash `--settle` was given; `kind`, `amount` and `label` are known only for
+ * the former. A ragequit has a label; an exit, public or private, has a ticket of kind `public` and none.
+ */
+export type Burn = { txHash: Hex; kind?: ExitTicket["kind"]; amount?: bigint; label?: bigint; block?: number }
+
+/** Whether `t` is what `b` burned, as far as `b` is known. */
+function burned(b: Burn, t: ExitTicket): boolean {
+	if ((b.kind ?? t.kind) !== t.kind || (b.amount ?? t.amount) !== t.amount) return false
+	return t.kind === "ragequit" ? (b.label ?? t.label) === t.label : b.label === undefined
+}
 
 /**
- * Each burn's ticket: the ragequit ticket its transaction made to `payee`. A burn without one yet is
- * `missing`; one with several, or with another amount or label than it burned, is not the canary's.
+ * Each burn's ticket: the one ticket, ragequit or exit, its transaction made to `payee`. A burn without one
+ * yet is `missing`; one with several, or with another kind, amount or label than it burned, is not the canary's.
  * @throws CanaryError `RPC_INCONSISTENT`
  */
 export function ticketsOf(burns: readonly Burn[], tickets: readonly ExitTicket[], payee: Address): { found: ExitTicket[]; missing: Hex[] } {
 	const found: ExitTicket[] = []
 	const missing: Hex[] = []
 	for (const b of burns) {
-		const mine = tickets.filter(
-			(t) => BigInt(t.l2TxHash) === BigInt(b.txHash) && t.kind === "ragequit" && isAddressEqual(t.payee, payee),
-		)
-		const [t, ...more] = mine
+		const [t, ...more] = tickets.filter((t) => BigInt(t.l2TxHash) === BigInt(b.txHash) && isAddressEqual(t.payee, payee))
 		if (!t) {
 			missing.push(b.txHash)
 			continue
 		}
-		const exact = t.kind === "ragequit" && (b.amount ?? t.amount) === t.amount && (b.label ?? t.label) === t.label
-		if (more.length || !exact)
+		if (more.length || !burned(b, t))
 			throw new CanaryError("FAILED", "RPC_INCONSISTENT", `L2 tx ${b.txHash} shows another ticket than its burn`)
 		found.push(t)
 	}

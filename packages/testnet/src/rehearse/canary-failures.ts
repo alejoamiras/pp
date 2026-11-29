@@ -4,7 +4,8 @@
  * from outside behind a loopback proxy. Two approvals while the bot's `finalized` trails `latest`,
  * reported as the wait for approval finality; a self-transfer the node refuses, which ends the canary red
  * before any burn; an Outbox that shows no root, so the canary exits 3, then `canary --settle` over every
- * burn it listed; an interrupted canary, then `pause`.
+ * burn it listed; a canary interrupted once its public exit landed, then `canary --settle` over that burn;
+ * an interrupted canary, then `pause`.
  */
 import { randomBytes } from "node:crypto"
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -27,7 +28,7 @@ const CANARY_MS = 20 * 60_000
 const FINALITY_EVENT_MS = 15 * 60_000
 
 export type CanaryFailuresResult = Record<
-	"approvalFinality" | "refusedSelfTransfer" | "exit3ThenSettle" | "interruptedThenPause",
+	"approvalFinality" | "refusedSelfTransfer" | "exit3ThenSettle" | "interruptedExitThenSettle" | "interruptedThenPause",
 	number
 > & {
 	steps: string[]
@@ -265,16 +266,17 @@ async function exit3ThenSettle(c: Ctx): Promise<void> {
 	c.s.log(`[${c.s.tag}] the canary exited 3 listing ${listed.length} burns; --settle settled each`)
 }
 
-/** SIGINT once a burn has landed: the report lists every burn unsettled; `pause` then pauses the entries. */
-async function interruptedThenPause(c: Ctx): Promise<void> {
-	const landedBurn = {
-		what: "a landed burn",
-		test: (e: Event) => e.event === "l2-sent" && e.step === "burn" && e.outcome === "checkpointed",
+/** Runs a canary until the send `step` lands, then interrupts it; returns the run and that send's hash. */
+async function interruptedAt(c: Ctx, name: string, step: string): Promise<{ run: CanaryRun; landed: string }> {
+	const landed = {
+		what: `a landed ${step}`,
+		test: (e: Event) => e.event === "l2-sent" && e.step === step && e.outcome === "checkpointed",
 	}
-	const run = await canaryRun(c, "canary-interrupted", {
+	let hash = ""
+	const run = await canaryRun(c, name, {
 		variant: c.files.outbox,
 		during: async (log, child) => {
-			await untilEvent(log, landedBurn, child, CANARY_MS)
+			hash = String((await untilEvent(log, landed, child, CANARY_MS)).txHash)
 			// The canary alone, not its group: the group's leader only waits on it, and its prover child
 			// must end with it, which the check that nothing of the group outlives it then shows.
 			const leader = child.child.pid as number
@@ -283,6 +285,43 @@ async function interruptedThenPause(c: Ctx): Promise<void> {
 			process.kill(canary.pid, "SIGINT")
 		},
 	})
+	return { run, landed: hash }
+}
+
+/**
+ * SIGINT once the public exit has landed: the report lists its burn unsettled, and `canary --settle` of
+ * the listed burns settles it through the exit's own settle, which `ExitSettled` with label 0 shows.
+ */
+async function interruptedExitThenSettle(c: Ctx): Promise<void> {
+	const { run, landed } = await interruptedAt(c, "canary-interrupted-exit", "exitPublic")
+	const burns = burnsOf(run.report)
+	const listed = listedOf(run.events)
+	expectAll(
+		"a canary interrupted at its public exit",
+		{
+			"exit 1": run.code === 1,
+			"error class INTERRUPTED": run.report.errorClass === "INTERRUPTED",
+			"the public exit is a burn": burns.some((b) => b.toLowerCase() === landed.toLowerCase()),
+			"every burn listed unsettled": sameHashes(listed, burns) && sameHashes((run.report.unsettled ?? []) as string[], burns),
+			"nothing settled": run.report.settles === undefined,
+		},
+		run.report,
+	)
+	const events = await must(c.s, "canary", [c.s.file, "--settle", ...listed])
+	const report = events.find((e) => e.event === "canary-report")
+	const settled = events.filter((e) => e.event === "settled").map((e) => e.l2TxHash)
+	expectAll(
+		"canary --settle of the exit",
+		{ PASS: report?.exitClass === "PASS", "each listed burn settled": sameHashes(settled, listed) },
+		events,
+	)
+	c.s.outputs.push(readFileSync(String(report?.path), "utf8"))
+	c.s.log(`[${c.s.tag}] the canary interrupted at its public exit listed ${listed.length} burns; --settle settled each`)
+}
+
+/** SIGINT once a ragequit burn has landed: the report lists every burn unsettled; `pause` then pauses the entries. */
+async function interruptedThenPause(c: Ctx): Promise<void> {
+	const { run } = await interruptedAt(c, "canary-interrupted", "burn")
 	const burns = burnsOf(run.report)
 	expectAll(
 		"an interrupted canary",
@@ -319,6 +358,7 @@ export async function canaryFailuresRehearsal(manifestPath: string, log: (line: 
 			approvalFinality: await timed("approval finality", () => approvalFinality(c)),
 			refusedSelfTransfer: await timed("refused self-transfer", () => refusedSelfTransfer(c)),
 			exit3ThenSettle: await timed("exit 3, then --settle", () => exit3ThenSettle(c)),
+			interruptedExitThenSettle: await timed("interrupted at an exit, then --settle", () => interruptedExitThenSettle(c)),
 			interruptedThenPause: await timed("interrupted, then pause", () => interruptedThenPause(c)),
 		}
 		await step("bot stops", () => stopBot(r.s, c.bot))

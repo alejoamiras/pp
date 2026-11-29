@@ -79,21 +79,28 @@ function recordChecks(c: CanaryContext, step: string, k: Omit<CheckedSpend, "out
 	})
 }
 
-/** A checked spend of the holder's `label` notes, built by `build` from the label's path, required to land. */
+/**
+ * A checked spend of the holder's `label` notes, built by `build` from the label's path, required to land.
+ * `beforeSend` sees the proof once its checks passed, before its broadcast.
+ */
 export async function spendLabel(
 	c: CanaryContext,
 	h: Holder,
 	step: string,
 	at: { label: bigint; origin: Origin; post: BlockRef },
 	build: (path: LabelPath) => Promise<ExecutionPayload>,
-): Promise<void> {
+	beforeSend?: (proven: ProvenTx) => void,
+): Promise<SendOutcome & { status: "checkpointed" }> {
 	let provingMs: number | undefined
 	const r = await checkedSpend(
 		c.spendIo,
 		{ ...at, minSequence: c.minSequence, budgetSec: PROVING_BUDGET_SEC },
 		{
 			prove: async (path) => h.account.prove(await build(path)),
-			send: (proven) => sendProven(c, step, proven, provingMs),
+			send: (proven) => {
+				beforeSend?.(proven)
+				return sendProven(c, step, proven, provingMs)
+			},
 			onChecked: (k) => {
 				provingMs = k.provingMs
 				recordChecks(c, step, k)
@@ -101,6 +108,7 @@ export async function spendLabel(
 		},
 	)
 	landed(r.outcome, step)
+	return r.outcome
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))

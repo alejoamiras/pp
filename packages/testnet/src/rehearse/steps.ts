@@ -49,6 +49,7 @@ export const CANARY_FAILURES_STEPS = [
 	"approval finality",
 	"refused self-transfer",
 	"exit 3, then --settle",
+	"interrupted at an exit, then --settle",
 	"interrupted, then pause",
 	"bot stops",
 	"no key left",

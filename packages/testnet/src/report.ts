@@ -60,6 +60,8 @@ export const STEPS = [
 	"deployClaim",
 	"selfTransfer",
 	"shield",
+	"exitPublic",
+	"exitPrivate",
 	"ragequit",
 	"epochProof",
 	"settle",

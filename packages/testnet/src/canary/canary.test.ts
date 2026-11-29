@@ -5,6 +5,7 @@ import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Lo
 import { describe, expect, it } from "vitest"
 import { GuardError } from "../guards"
 import { scratchHome } from "../test-support"
+import { shieldOf } from "./amounts"
 import { canaryArgs } from "./args"
 import {
 	EPOCH_PROOF_BUDGET_MS,
@@ -92,18 +93,49 @@ const ticket = (tx: number, o: Partial<{ payee: Address; amount: bigint; label: 
 	messageIndexInTx: 0,
 })
 
+/** A public exit's ticket, which a private exit's also is. */
+const exitTicket = (tx: number, amount = 1n): ExitTicket => ({
+	kind: "public",
+	token: h(9),
+	payee: a(7),
+	amount,
+	l2TxHash: h(tx),
+	messageIndexInTx: 0,
+})
+
+describe("the run's amounts", () => {
+	it("takes a shield only when the bridged amount also funds both exits", () => {
+		expect([shieldOf({ bridge: 4n, shield: 2n }), shieldOf({ bridge: 3n })]).toEqual([2n, 1n])
+		for (const amounts of [{ bridge: 3n, shield: 2n }, { bridge: 2n }, { bridge: 10n, shield: 0n }])
+			expect(() => shieldOf(amounts)).toThrow(GuardError)
+	})
+})
+
 describe("burns and their tickets", () => {
-	it("finds each burn's one ragequit ticket to the payee by hash, and lists burns without one", () => {
-		const tickets = [ticket(1), ticket(2, { payee: a(8) }), { ...ticket(3), kind: "public" as const }]
-		expect(ticketsOf([{ txHash: h(1), amount: 50n, label: 11n }, { txHash: h(2) }, { txHash: h(3) }], tickets, a(7))).toEqual({
-			found: [ticket(1)],
-			missing: [h(2), h(3)],
-		})
+	it("finds each burn's one ticket to the payee by hash, ragequit or exit, and lists burns without one", () => {
+		const tickets = [ticket(1), ticket(2, { payee: a(8) }), exitTicket(3), exitTicket(4), ticket(5)]
+		const burns = [
+			{ txHash: h(1), kind: "ragequit" as const, amount: 50n, label: 11n },
+			{ txHash: h(2) },
+			{ txHash: h(3), kind: "public" as const, amount: 1n },
+		]
+		expect(ticketsOf(burns, tickets, a(7))).toEqual({ found: [ticket(1), exitTicket(3)], missing: [h(2)] })
+		// `--settle` knows only the hashes: either kind is the burn's.
+		expect(ticketsOf([{ txHash: h(4) }, { txHash: h(5) }], tickets, a(7)).found).toEqual([exitTicket(4), ticket(5)])
 	})
 
-	it("refuses a burn whose transaction shows another amount, another label or two tickets", () => {
-		for (const tickets of [[ticket(1, { amount: 49n })], [ticket(1, { label: 12n })], [ticket(1), ticket(1)]])
-			expect(() => ticketsOf([{ txHash: h(1), amount: 50n, label: 11n }], tickets, a(7))).toThrow(/RPC_INCONSISTENT/)
+	it("refuses a burn whose transaction shows another kind, amount or label, or two tickets", () => {
+		const ragequit = { txHash: h(1), kind: "ragequit" as const, amount: 50n, label: 11n }
+		const exit = { txHash: h(1), kind: "public" as const, amount: 1n }
+		const cases: [typeof ragequit | typeof exit, ExitTicket[]][] = [
+			[ragequit, [ticket(1, { amount: 49n })]],
+			[ragequit, [ticket(1, { label: 12n })]],
+			[ragequit, [ticket(1), ticket(1)]],
+			[ragequit, [exitTicket(1, 50n)]],
+			[exit, [ticket(1, { amount: 1n })]],
+			[exit, [exitTicket(1, 2n)]],
+		]
+		for (const [burn, tickets] of cases) expect(() => ticketsOf([burn], tickets, a(7))).toThrow(/RPC_INCONSISTENT/)
 	})
 
 	it("accepts a settle only when the portal's ExitSettled pays the ticket's payee, amount and label", () => {
@@ -121,6 +153,9 @@ describe("burns and their tickets", () => {
 		expect(paysTicket([log({})], portal, ticket(1))).toBe(true)
 		for (const wrong of [{ address: a(0x98) }, { payee: a(8) }, { amount: 49n }, { label: 12n }])
 			expect(paysTicket([log(wrong)], portal, ticket(1))).toBe(false)
+		// An exit's settle carries label 0.
+		expect(paysTicket([log({ amount: 1n, label: 0n })], portal, exitTicket(1))).toBe(true)
+		expect(paysTicket([log({ amount: 1n })], portal, exitTicket(1))).toBe(false)
 	})
 })
 

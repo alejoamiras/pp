@@ -22,8 +22,7 @@ export async function burnTickets(c: ExitContext, reads = TICKET_READS): Promise
 		const all = await c.client.exitTickets({ payee: c.payee, ...(fromBlock === undefined ? {} : { fromBlock }) })
 		const { found, missing } = ticketsOf(c.burns, all, c.payee)
 		if (!missing.length) return found
-		if (i >= reads)
-			throw new CanaryError("FAILED", "TICKET_NOT_FOUND", `no ragequit ticket to ${c.payee} from L2 tx ${missing.join(", ")}`)
+		if (i >= reads) throw new CanaryError("FAILED", "TICKET_NOT_FOUND", `no exit ticket to ${c.payee} from L2 tx ${missing.join(", ")}`)
 		await sleep(TICKET_PAUSE_MS)
 	}
 }
@@ -55,10 +54,14 @@ export async function epochThenSettle(c: ExitContext, tickets: readonly ExitTick
 	)
 }
 
-/** `canary --settle`: the listed burns' tickets to the canary owner, settled once an Outbox root covers each. */
+/**
+ * `canary --settle`: every listed burn's ticket to the canary owner, settled once an Outbox root covers
+ * each. A listed burn with no ticket does not hold up the others: it stays unsettled, and is named after.
+ * @throws CanaryError `TICKET_NOT_FOUND` after the settles, naming each listed burn without a ticket
+ */
 export async function settleListed(c: ExitContext): Promise<void> {
 	const { found, missing } = ticketsOf(c.burns, await c.client.exitTickets({ payee: c.payee }), c.payee)
-	if (missing.length)
-		throw new CanaryError("FAILED", "TICKET_NOT_FOUND", `no ragequit ticket to ${c.payee} from L2 tx ${missing.join(", ")}`)
+	if (missing.length) c.log(`no exit ticket from L2 tx ${missing.join(", ")}; settling the other ${found.length}`)
 	await epochThenSettle(c, found)
+	if (missing.length) throw new CanaryError("FAILED", "TICKET_NOT_FOUND", `no exit ticket to ${c.payee} from L2 tx ${missing.join(", ")}`)
 }

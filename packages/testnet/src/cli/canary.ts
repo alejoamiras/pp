@@ -13,7 +13,8 @@ import { l1AddressOf } from "../accounts"
 import { canaryArgs, CANARY_OPTIONS, type CanaryArgs } from "../canary/args"
 import { bridgeClientOf, type CanaryContext, type ExitContext, type Full, unsettledOf } from "../canary/context"
 import { type Burn, epochProofBudgetMs } from "../canary/exits"
-import { DEFAULT_SHIELD, runCanary } from "../canary/run"
+import { shieldOf } from "../canary/amounts"
+import { runCanary } from "../canary/run"
 import { settleListed } from "../canary/settle"
 import { liveSpendIo } from "../checked-transfer"
 import { GuardError, type Mode, readKeys } from "../guards"
@@ -54,9 +55,8 @@ async function canary(file: string, mode: Mode, a: Extract<CanaryArgs, { kind: "
 	const g = await guarded(file, mode, SECTIONS, true)
 	const { d } = g
 	await checkOperator(g.l1, d)
-	const shield = d.expected.amounts.shield ?? DEFAULT_SHIELD
-	if (shield < 1n || shield > d.expected.amounts.bridge)
-		throw new GuardError("amounts", `amounts.shield ${shield} must lie in [1, amounts.bridge]`)
+	// Before any key is read: the bridged amount must fund the shield and both exits.
+	shieldOf(d.expected.amounts)
 	const keys = readKeys(RUN_KEYS.canary, mode, { env: process.env }, l1AddressOf)
 	const ownerKey = keys.CANARY_OWNER_KEY as Hex
 	const owner = l1AddressOf(ownerKey)
@@ -97,7 +97,7 @@ function describe(e: unknown): string {
 	return e instanceof Error ? `${e.name}: ${e.message.split("\n")[0]}` : "failed"
 }
 
-/** Step 11: the report, on every outcome; exits 1 and 3 list every unsettled burn. */
+/** Step 13: the report, on every outcome; exits 1 and 3 list every unsettled burn. */
 function finish(r: CanaryReport, s: State, failure: unknown): number {
 	const outcome = outcomeOf(failure)
 	const unsettled = unsettledOf(s)
