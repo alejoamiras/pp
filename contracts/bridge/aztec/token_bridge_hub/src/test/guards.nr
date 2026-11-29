@@ -43,3 +43,11 @@ unconstrained fn _ragequit_ticket_only_self() {
         ),
     );
 }
+
+// Every entry point checks the constructor ran; a hub deployed without it would answer from unset state.
+#[test(should_fail_with = "Not initialized")]
+unconstrained fn uninitialized_hub_refuses_calls() {
+    let mut h = setup();
+    let bare = h.env.deploy("TokenBridgeHub").without_initializer();
+    let _ = h.env.view_public(TokenBridgeHub::at(bare).token_for(ERC20_A));
+}

@@ -1,6 +1,14 @@
 use crate::LabelledToken;
 use asp_registry::{AspRootRegistry, label_check::LabelPath};
-use aztec::{protocol::address::AztecAddress, test::helpers::test_environment::TestEnvironment};
+use aztec::{
+    ephemeral::EphemeralArray,
+    event::EventSelector,
+    oracle::message_processing::get_tx_effects,
+    protocol::{
+        address::AztecAddress, constants::DOM_SEP__EVENT_LOG_TAG, hash::compute_log_tag, traits::ToField,
+    },
+    test::helpers::{test_environment::TestEnvironment, txe_oracles::get_last_tx_effects},
+};
 use bridge_stub::BridgeStub;
 
 pub global NAME: str<31> = "Labelled USD0000000000000000000";
@@ -145,5 +153,23 @@ pub unconstrained fn assert_labels<let N: u32>(
     assert_eq(got.len(), N);
     for i in 0..N {
         assert(got.get(i) == want[i]);
+    }
+}
+
+/// The tag an event with this signature carries as its log's first field.
+pub fn event_tag<let N: u32>(signature: str<N>) -> Field {
+    compute_log_tag(EventSelector::from_signature(signature).to_field(), DOM_SEP__EVENT_LOG_TAG)
+}
+
+/// Asserts the last transaction's public logs are exactly `expected`: each log's length, emitting
+/// contract, tag and fields, in emission order.
+pub unconstrained fn assert_public_logs<let N: u32>(s: Setup, expected: [Field; N]) {
+    let tx_hash = get_last_tx_effects().tx_hash;
+    let effect = s.env.utility_context(|_| get_tx_effects(EphemeralArray::from_array([tx_hash])).get(0)).unwrap();
+    assert_eq(effect.revert_code, 0);
+    let logs = effect.public_logs;
+    assert_eq(logs.length, N, "public log count");
+    for i in 0..N {
+        assert_eq(logs.payload[i], expected[i]);
     }
 }

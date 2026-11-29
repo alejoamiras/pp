@@ -146,3 +146,11 @@ unconstrained fn set_birth_intake_emits_birth_intake_changed() {
     assert_eq(logs.len(), 1);
     assert_eq(logs.get(0), [s.poster.to_field()]);
 }
+
+// Every entry point checks the constructor ran; a registry deployed without it would answer from unset state.
+#[test(should_fail_with = "Not initialized")]
+unconstrained fn uninitialized_registry_refuses_calls() {
+    let mut s = setup();
+    let bare = s.env.deploy("AspRootRegistry").without_initializer();
+    let _ = s.env.view_public(AspRootRegistry::at(bare).get_admin());
+}
