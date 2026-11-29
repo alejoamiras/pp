@@ -15,7 +15,6 @@ import {
 	openBridgeSession,
 	PORTAL_FACTORY_ABI,
 	prepareBridgeSpend,
-	ragequitChunks,
 } from "@pp/bridge-core"
 import { secretDerivationTypedData } from "@pp/pool-client"
 import { circuitsDir } from "@pp/pool-client/testing"
@@ -29,14 +28,12 @@ import { remember } from "../redact"
 import { CanaryError } from "../report"
 import { tokenView } from "../token"
 import type { CanaryContext } from "./context"
+import { EXIT_AMOUNT, shieldOf } from "./amounts"
 import type { Burn } from "./exits"
 import { type Holder, landed, PROVING_BUDGET_SEC, proveAndLand, sendProven, spendLabel, until } from "./l2"
 import { burnTickets, epochThenSettle } from "./settle"
+import { countedByLabel, sweepLabels } from "./sweep"
 
-/** Shields move this many base units when the file sets no `amounts.shield`. */
-export const DEFAULT_SHIELD = 1n
-/** Each exit, public and private, burns this many base units to the owner. */
-export const EXIT_AMOUNT = 1n
 const CLAIMABLE_BUDGET_MS = 10 * 60_000
 const BIRTH_ROOT_BUDGET_MS = 30 * 60_000
 const BIRTH_ROOT_POLL_MS = 15_000
@@ -240,7 +237,7 @@ async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, pos
 	await c.report.step("selfTransfer", () =>
 		spendLabel(c, h, "selfTransfer", { label: poolLabel, origin: 0, post }, (path) => h.token.transfer(self, 1n, poolLabel, path)),
 	)
-	const amount = c.d.expected.amounts.shield ?? DEFAULT_SHIELD
+	const amount = shieldOf(c.d.expected.amounts)
 	await c.report.step("shield", async () => {
 		await spendLabel(c, h, "unshield", { label: poolLabel, origin: 0, post }, (path) =>
 			h.token.unshield(amount + EXIT_AMOUNT, poolLabel, path),
@@ -291,25 +288,14 @@ async function exitPrivate(c: CanaryContext, h: Holder, poolLabel: bigint, post:
 	if (sent.burn) sent.burn.block = blockOf(out)
 }
 
-/** Burns `label`'s notes in exact chunks; each burn's hash enters the report before its broadcast. */
-async function burnLabel(c: CanaryContext, h: Holder, label: bigint): Promise<void> {
-	let notes = await h.token.values(label)
-	while (notes.length) {
-		const amount = ragequitChunks(notes)[0] as bigint
-		const t0 = performance.now()
-		const proven = await h.account.prove(await c.client.ragequitPayload({ payee: c.payee, amount, label }))
-		const burn = recordBurn(c, proven, { kind: "ragequit", amount, label })
-		const out = await sendProven(c, "burn", proven, performance.now() - t0)
-		landed(out, "burn")
-		burn.block = blockOf(out)
-		const left = total(notes) - amount
-		notes = await until(
-			() => h.token.values(label),
-			(vs) => total(vs) === left,
-			"RPC_INCONSISTENT",
-			`a landed burn of ${amount} never left the notes`,
-		)
-	}
+/** Ragequits exactly `amount` of `label`'s notes; the burn's hash enters the report before its broadcast. */
+async function burnOnce(c: CanaryContext, h: Holder, label: bigint, amount: bigint): Promise<void> {
+	const t0 = performance.now()
+	const proven = await h.account.prove(await c.client.ragequitPayload({ payee: c.payee, amount, label }))
+	const burn = recordBurn(c, proven, { kind: "ragequit", amount, label })
+	const out = await sendProven(c, "burn", proven, performance.now() - t0)
+	landed(out, "burn")
+	burn.block = blockOf(out)
 }
 
 /**
@@ -324,14 +310,15 @@ async function ragequitAll(c: CanaryContext, h: Holder, bridged: bigint): Promis
 		"NOTES_NOT_SYNCED",
 		`the wallet never showed the ${left} left of the bridged ${bridged} in its notes`,
 	)
-	for (const label of new Set(rows.filter((r) => r.balance > 0n).map((r) => r.label))) await burnLabel(c, h, label)
+	const io = { values: (label: bigint) => h.token.values(label), burn: (label: bigint, amount: bigint) => burnOnce(c, h, label, amount) }
+	await sweepLabels(io, countedByLabel(rows))
 }
 
 const ownerBalance = (c: CanaryContext) =>
 	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
 
-/** Steps 11 and 12, then the owner's balance delta against what the burns carried. */
-async function exitAll(c: CanaryContext): Promise<void> {
+/** Steps 11 and 12, then the owner's balance delta against what the burns carried, and that against the bridge. */
+async function exitAll(c: CanaryContext, bridged: bigint): Promise<void> {
 	// Read before any ticket can be settled: none is until its epoch is proven.
 	const before = await ownerBalance(c)
 	await epochThenSettle(c, await burnTickets(c))
@@ -339,6 +326,9 @@ async function exitAll(c: CanaryContext): Promise<void> {
 	const burned = total(c.burns.map((b) => b.amount ?? 0n))
 	c.report.set("balanceDelta", delta)
 	if (delta !== burned) throw new CanaryError("FAILED", "BALANCE_DELTA", `the owner received ${delta}, the burns carried ${burned}`)
+	// Hardening: the holder is fresh and the sweep burns every label the wallet counted to zero, so the
+	// burns carry exactly what was bridged; anything less is a note left behind.
+	if (burned !== bridged) throw new CanaryError("FAILED", "SWEEP_INCOMPLETE", `the burns carried ${burned} of the bridged ${bridged}`)
 }
 
 /** Steps 1 to 12; step 13, the report, is the caller's on every outcome. */
@@ -355,7 +345,7 @@ export async function runCanary(c: CanaryContext): Promise<void> {
 		await c.report.step("exitPublic", () => exitPublic(c, h))
 		await c.report.step("exitPrivate", () => exitPrivate(c, h, note.label, post))
 		await c.report.step("ragequit", () => ragequitAll(c, h, bridged.receipt.amount))
-		await exitAll(c)
+		await exitAll(c, bridged.receipt.amount)
 	} finally {
 		stopFinality()
 		await h.device.stop()

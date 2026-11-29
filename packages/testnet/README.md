@@ -102,7 +102,7 @@ hashes and allowlisted URLs only. A guard refusal exits 2 before any key is read
 | `open --factory <address>` | guardian | opens entries once every check before opening passes and the guardian holds gas for this open and three pauses at twice today's estimate, and for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
 | `pause --factory <address> [--nonce <n> [--replace --pending <hash>]]` | guardian | pauses entries; done only when finalized |
 | `canary --min-sequence <s> --post <txHash>` | canary owner, canary sender | the end-to-end canary: bridge, claim, checked spends, a shield, a public and a private exit of one base unit each, the ragequit of the rest, and every burn settled; exit 3 when the epoch proof is not seen in time |
-| `canary --settle <l2TxHash>…` | canary sender | settles burns an earlier canary left, ragequits and exits alike |
+| `canary --settle <l2TxHash>…` | canary sender | settles burns an earlier canary left, ragequits and exits alike: every one with a ticket, then fails naming any without one, which stay listed unsettled |
 
 `pause` prints a `pause-failed` line with a code and the nonce to act on. After PAUSE_BLOCKED, run
 `pause --nonce <n>`. After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing

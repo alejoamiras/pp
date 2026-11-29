@@ -5,6 +5,7 @@ import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Lo
 import { describe, expect, it } from "vitest"
 import { GuardError } from "../guards"
 import { scratchHome } from "../test-support"
+import { shieldOf } from "./amounts"
 import { canaryArgs } from "./args"
 import {
 	EPOCH_PROOF_BUDGET_MS,
@@ -100,6 +101,14 @@ const exitTicket = (tx: number, amount = 1n): ExitTicket => ({
 	amount,
 	l2TxHash: h(tx),
 	messageIndexInTx: 0,
+})
+
+describe("the run's amounts", () => {
+	it("takes a shield only when the bridged amount also funds both exits", () => {
+		expect([shieldOf({ bridge: 4n, shield: 2n }), shieldOf({ bridge: 3n })]).toEqual([2n, 1n])
+		for (const amounts of [{ bridge: 3n, shield: 2n }, { bridge: 2n }, { bridge: 10n, shield: 0n }])
+			expect(() => shieldOf(amounts)).toThrow(GuardError)
+	})
 })
 
 describe("burns and their tickets", () => {
