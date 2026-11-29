@@ -1,7 +1,15 @@
-import { afterAll, describe, expect, it } from "bun:test"
+import { afterAll, describe, expect, it, spyOn } from "bun:test"
 import { createWalletClient, type Hex, http, keccak256, parseTransaction } from "viem"
 import { type Handler, SENDER, STRANGER, type StubAnswer, signed, stub } from "./send-path.fixtures.ts"
-import { checkEnvelope, classifySend, SendPath, type SendPathError, type SendPathOptions, sendThrough } from "./send-path.ts"
+import {
+	checkEnvelope,
+	classifySend,
+	classifyThrown,
+	SendPath,
+	type SendPathError,
+	type SendPathOptions,
+	sendThrough,
+} from "./send-path.ts"
 
 const read = stub()
 const send = stub()
@@ -78,8 +86,27 @@ describe("an endpoint's answer to a send", () => {
 		["alloy: message parts are case-sensitive", 200, rpcError(-32000, "Rate Limit exceeded"), "final"],
 		["HTTP 502", 502, "Bad Gateway", "ambiguous"],
 		["an unreadable body", 200, "<html>", "ambiguous"],
+		["already known, then more words", 200, rpcError(-32000, "already known: 0x12"), "final"],
+		["a null error beside the local hash", 200, JSON.stringify({ jsonrpc: "2.0", id: 1, error: null, result: HASH }), "admitted"],
+		["alloy: -32012 with credits alone", 200, rpcError(-32012, "out of credits"), "refused"],
+		["undefined in a message on a code with no part", 200, rpcError(-32000, "undefined opcode"), "final"],
+		["HTTP 500", 500, "Internal Server Error", "ambiguous"],
+		["HTTP 499", 499, "Client Closed Request", "final"],
 	])("%s", (_, status, text, kind) => {
 		expect(String(classifySend(status as number, text as string, HASH).kind)).toBe(kind as string)
+	})
+
+	it("words a final answer with no message by its code alone, and takes only a refused connection as refused", () => {
+		const final = classifySend(200, JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000 } }), HASH)
+		expect(final).toMatchObject({ kind: "final", detail: "-32000 " })
+		const thrown = (code?: string, e: object = new TypeError("x")) =>
+			classifyThrown(code === undefined ? e : Object.assign(e, { code }))
+		expect([thrown("ConnectionRefused"), thrown("ECONNREFUSED", {})].map((o) => o.kind)).toEqual(["refused", "refused"])
+		expect([thrown("ECONNRESET"), thrown(), classifyThrown("x")]).toEqual([
+			{ kind: "ambiguous", detail: "TypeError ECONNRESET" },
+			{ kind: "ambiguous", detail: "TypeError" },
+			{ kind: "ambiguous", detail: "a broken connection" },
+		])
 	})
 })
 
@@ -357,6 +384,153 @@ describe("a send", () => {
 		expect(await p.visible(hash)).toBeGreaterThanOrEqual(100)
 		expect(send.sends()).toEqual([raw, raw])
 		p.close()
+	})
+
+	it("refuses bytes that do not decode or carry no chain id in words naming why, and takes a sender anywhere in its list", async () => {
+		await expect(checkEnvelope("0x1234", 11155111, [SENDER.address])).rejects.toThrow("refused: the raw transaction does not decode (")
+		const unprotected = await SENDER.signTransaction({ type: "legacy", nonce: 1, gas: 21_000n, gasPrice: 2n, to: STRANGER.address })
+		await expect(checkEnvelope(unprotected, 11155111, [SENDER.address])).rejects.toThrow("is for chain none, not 11155111")
+		const tx = await checkEnvelope(await signed(3), 11155111, [STRANGER.address, SENDER.address])
+		expect(tx.sender.toLowerCase()).toBe(SENDER.address.toLowerCase())
+	})
+
+	it("raises only a head count of one of its senders below one past its last admitted send", async () => {
+		send.set((m, p) => (m === "eth_sendRawTransaction" ? { result: keccak256(p[0] as Hex) } : { result: null }))
+		const p = path()
+		await p.send(await signed(60))
+		const head = (who: unknown, count: string, tag = "latest") => p.floorCount([who, tag], count)
+		expect([
+			head(SENDER.address, "0x5"),
+			head(SENDER.address, "0x3D", "pending"),
+			head(SENDER.address, "0x40"),
+			head(5, "0x5"),
+		]).toEqual(["0x3d", "0x3D", "0x40", "0x5"])
+		expect(p.visible(HASH)).toBeInstanceOf(Promise)
+		const { request } = sendThrough((_: unknown) => ({ request: async (_r: { method: string; params?: unknown }) => "0x1" }), p)(0)
+		for (const params of [undefined, [5]])
+			await expect(request({ method: "eth_sendRawTransaction", params })).rejects.toThrow("refused: no raw transaction")
+		p.close()
+	})
+
+	it("sends nothing for a sender already stopped, and a stop cuts an attempt under way", async () => {
+		send.set((m, p) => (m === "eth_sendRawTransaction" ? { hangMs: 1_000, result: keccak256(p[0] as Hex) } : { result: null }))
+		const p = path({ attemptTimeoutMs: 2_000, budgetMs: 3_000 })
+		await expect(p.send(await signed(61), AbortSignal.abort())).rejects.toThrow("was not admitted: its sender stopped")
+		expect(send.sends()).toEqual([])
+		const stop = new AbortController()
+		setTimeout(() => stop.abort(), 50)
+		await expect(p.send(await signed(62), stop.signal)).rejects.toThrow("was not admitted: its sender stopped")
+		p.close()
+	})
+
+	it("ends as closed, not out of budget, when it closes during the attempt its budget ends on", async () => {
+		read.set(() => ({ result: null }))
+		send.set((m) => (m === "eth_sendRawTransaction" ? { hangMs: 290, status: 429 } : { result: null }))
+		const p = path({ budgetMs: 300, attemptTimeoutMs: 1_000 })
+		setTimeout(() => p.close(), 100)
+		await expect(p.send(await signed(63))).rejects.toThrow("was not admitted: the send path closed")
+	})
+
+	it("backs off doubling inside its budget, and cuts its last attempt at the budget's end", async () => {
+		const raw = await signed(69)
+		send.set((m) => (m === "eth_sendRawTransaction" ? { status: 429 } : { result: null }))
+		await expect(path().send(raw)).rejects.toThrow("was not admitted within 600 ms")
+		expect(send.sends().length).toBeWithin(6, 10)
+		send.set((m) => (m === "eth_sendRawTransaction" ? { hangMs: 1_000, result: keccak256(raw) } : { result: null }))
+		await expect(path({ budgetMs: 300, attemptTimeoutMs: 2_000 }).send(raw)).rejects.toThrow("was not admitted within 300 ms")
+	})
+
+	it("leaves no backoff timer or abort listener behind, and a stop cuts the backoff short", async () => {
+		send.set((m) => (m === "eth_sendRawTransaction" ? { status: 429 } : { result: null }))
+		const stop = new AbortController()
+		const spies = [spyOn(stop.signal, "addEventListener"), spyOn(stop.signal, "removeEventListener")]
+		const [timers, cleared] = [spyOn(globalThis, "setTimeout"), spyOn(globalThis, "clearTimeout")]
+		const p = path({ delayMs: 50, budgetMs: 5_000 })
+		const sending = p.send(await signed(68), stop.signal).catch((e: Error) => e.message)
+		while (send.sends().length < 3) await Bun.sleep(5)
+		await Bun.sleep(20)
+		const t0 = Date.now()
+		stop.abort()
+		expect(await sending).toMatch(/its sender stopped/)
+		const elapsed = Date.now() - t0
+		const named = (calls: unknown[][], at: number) => calls.filter((c) => (c[at] as () => void).name === "done")
+		const pauses = timers.mock.calls.flatMap((c, i) => ((c[0] as () => void).name === "done" ? [timers.mock.results[i]?.value] : []))
+		const [added, removed] = spies.map((s) => named(s.mock.calls, 1).length)
+		const allCleared = pauses.every((t) => cleared.mock.calls.some((c) => c[0] === t))
+		for (const s of [...spies, timers, cleared]) s.mockRestore()
+		expect([elapsed < 100, added, removed, allCleared]).toEqual([true, pauses.length, pauses.length, true])
+		p.close()
+	})
+
+	it("journals each lookup's finding, and a raw transaction an answer echoes cut to its length", async () => {
+		const raw = await signed(64)
+		const dead = stub()
+		dead.stop()
+		send.set((m) => (m === "eth_sendRawTransaction" ? { error: { code: -32000, message: `bad ${raw}` } } : { result: null }))
+		const events: string[] = []
+		await expect(path({ readUrl: dead.url, journal: (e) => events.push(`${e.endpoint} ${e.event}`) }).send(raw)).rejects.toThrow(
+			"refused",
+		)
+		expect(events).toEqual([
+			"send attempt 1: sending",
+			`send attempt 1: final (-32000 bad ${raw.slice(0, 10)}…(${(raw.length - 2) / 2} bytes))`,
+			"read lookup: refused",
+			"send lookup: not found",
+		])
+		send.set((m, p) => (m === "eth_sendRawTransaction" ? { result: keccak256(p[0] as Hex) } : { result: null }))
+		const blind = path({ readUrl: dead.url, visibilityMs: 20, visibilityPollMs: 5, rePushes: 0 })
+		expect(await blind.visible(await blind.send(await signed(72)))).toBeUndefined()
+	})
+
+	it("journals why each watch ended: seen, out of re-pushes, a re-push answered otherwise, or its sender stopped", async () => {
+		const events: string[] = []
+		const journal = (e: { endpoint: string; event: string }) => e.endpoint === "read" && events.push(e.event)
+		const watched = { visibilityPollMs: 5, journal }
+		let shown = ""
+		const admit = (m: string, p: unknown[]) => (m === "eth_sendRawTransaction" ? { result: keccak256(p[0] as Hex) } : { result: null })
+		send.set(admit)
+		read.set((m, p) => (m === "eth_getTransactionByHash" && p[0] === shown ? { result: { hash: p[0] } } : { result: null }))
+		const seen = path({ ...watched, visibilityMs: 1_000 })
+		shown = keccak256(await signed(65))
+		expect(await seen.visible(await seen.send(await signed(65)))).toBeLessThan(1_000)
+		expect(events.at(-1)).toMatch(/^visible after \d{1,3} ms$/)
+		const t0 = Date.now()
+		const once = path({ ...watched, visibilityMs: 100, rePushes: 1 })
+		expect(await once.visible(await once.send(await signed(66)))).toBeUndefined()
+		expect([Date.now() - t0 >= 190, read.calls.length < 100, events.at(-1)]).toEqual([true, true, "not visible after 1 re-pushes"])
+		const four = path({ ...watched, visibilityMs: 20 })
+		expect(await four.visible(await four.send(await signed(67)))).toBeUndefined()
+		expect(events.at(-1)).toBe("not visible after 4 re-pushes")
+		let n = 0
+		send.set((m, p) =>
+			m !== "eth_sendRawTransaction"
+				? { result: null }
+				: ++n === 1
+					? { result: keccak256(p[0] as Hex) }
+					: { status: 400, body: "no" },
+		)
+		const refused = path({ ...watched, visibilityMs: 30 })
+		expect(await refused.visible(await refused.send(await signed(70)))).toBeUndefined()
+		expect(events.at(-1)).toBe("watch ended: a re-push was answered final")
+		send.set(admit)
+		const stop = new AbortController()
+		const [refs, original] = [[] as boolean[], globalThis.setTimeout]
+		const timers = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+			const t = original(fn, ms)
+			if (ms === 7) queueMicrotask(() => refs.push(t.hasRef()))
+			return t
+		}) as typeof setTimeout)
+		const stopped = path({ visibilityMs: 60_000, visibilityPollMs: 7, journal })
+		const hash = await stopped.send(await signed(71), stop.signal)
+		await Bun.sleep(30)
+		stop.abort()
+		timers.mockRestore()
+		expect([await stopped.visible(hash), events.at(-1), refs.length > 0 && !refs.includes(true)]).toEqual([
+			undefined,
+			"watch closed",
+			true,
+		])
+		for (const p of [seen, once, four, refused, stopped]) p.close()
 	})
 })
 

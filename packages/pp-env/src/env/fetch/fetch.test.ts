@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { parseCeremonyTable } from "./ceremony.ts"
-import { sha256Hex, treeDigest } from "./digest.ts"
+import { zkeyCircuit } from "../pins.ts"
+import { listFiles, sha256Hex, treeDigest } from "./digest.ts"
 import { assertBuiltHere, cacheParent, publish } from "./index.ts"
 import { downloadVerified, type LfsPointer, parsePointer, requestBatch } from "./lfs.ts"
 
@@ -168,6 +169,20 @@ describe("publishing a staged tree", () => {
 			await rm(dir, { recursive: true, force: true })
 		}
 	})
+})
+
+test("the tree's files include every subdirectory's and leave out what skip names; a zkey's circuit is read from a whole path", async () => {
+	const dir = await scratch()
+	try {
+		await mkdir(join(dir, "sub", "deep"), { recursive: true })
+		await writeFile(join(dir, "sub", "deep", "a.sol"), "A")
+		await writeFile(join(dir, "skip.me"), "x")
+		expect(await listFiles(dir, (rel) => rel === "skip.me")).toEqual([join("sub", "deep", "a.sol")])
+	} finally {
+		await rm(dir, { recursive: true, force: true })
+	}
+	const zkey = "packages/circuits/build/commitment/groth16_pkey.zkey"
+	expect([zkeyCircuit(zkey), zkeyCircuit(`${zkey}.part`)]).toEqual(["commitment", undefined])
 })
 
 test("tree digest changes when a file's bytes or a symlink's target change", async () => {
