@@ -7,8 +7,8 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { connectL2 } from "@pp/bridge-core/sandbox"
 import { type Hex, readRootRecord } from "@pp/label-paths"
 import { claimPort, registryPath, releaseRows } from "@pp/run-isolation/ports"
-import { describe, expect, it } from "vitest"
-import { botSecret } from "../../src/accounts"
+import { beforeAll, describe, expect, it } from "vitest"
+import { actorAddressOf, botSecret } from "../../src/accounts"
 import type { StandaloneBotConfig } from "../../src/standalone"
 import { approve, deployRegistry } from "./support"
 
@@ -18,7 +18,13 @@ const RUN = process.env.PP_BOT_INTEGRATION === "1" && MANIFEST !== undefined
 const DRIVER = fileURLToPath(new URL("./standalone-driver.ts", import.meta.url))
 const READY_TIMEOUT_MS = 840_000
 
-type Manifest = { l1Rpc: string; aztecNode: string; chainId: number; pool: { aspRegistry: Hex; entrypoint: Hex; aspApiUrl: string } }
+type Manifest = {
+	l1Rpc: string
+	aztecNode: string
+	chainId: number
+	pool: { aspRegistry: Hex; entrypoint: Hex; aspApiUrl: string }
+	bridge?: { token: Hex }
+}
 type Ready = { url: string; post: { sequence: string; txHash: Hex; l2Block: number } }
 
 /** A port free in the host registry and on loopback now, released for the bot to claim itself. */
@@ -46,6 +52,40 @@ function readyOf(child: ReturnType<typeof spawn>, stderr: string[]): Promise<Rea
 	})
 }
 
+const configOf = (m: Manifest, registry: Hex, runId: string, port: number, tokens: Hex[] = []): StandaloneBotConfig => ({
+	deployment: {
+		l1Rpc: m.l1Rpc,
+		aztecNode: m.aztecNode,
+		aspApiUrl: m.pool.aspApiUrl,
+		aspRegistry: m.pool.aspRegistry,
+		entrypoint: m.pool.entrypoint,
+		chainId: m.chainId,
+		registry,
+		tokens,
+	},
+	runId,
+	port,
+	inclusionMarginSec: 300,
+	postTimeoutSec: 600,
+})
+
+/** Runs the driver to its exit, sending SIGTERM past `ms`; resolves with its exit code and stderr. */
+function exitOf(config: StandaloneBotConfig, secrets: { poster: Hex; intake?: Hex }, ms = 300_000) {
+	const stderr: string[] = []
+	const child = spawn(process.execPath, [DRIVER], {
+		stdio: ["ignore", "ignore", "pipe"],
+		env: { ...process.env, PP_STANDALONE_TEST: JSON.stringify({ config, ...secrets }) },
+	})
+	child.stderr?.on("data", (b: Buffer) => stderr.push(b.toString()))
+	const timer = setTimeout(() => child.kill("SIGTERM"), ms)
+	return new Promise<{ code: number | null; stderr: string }>((ok) =>
+		child.once("close", (code) => {
+			clearTimeout(timer)
+			ok({ code, stderr: stderr.join("") })
+		}),
+	)
+}
+
 const storesOf = (pid: number) => readdirSync("/dev/shm").filter((n) => n.startsWith("pp-aspbot-") && n.includes(`-${pid}-`))
 
 describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
@@ -56,22 +96,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		await approve(m.pool.aspApiUrl, 0x5eed11n)
 		const l2 = await connectL2(m.aztecNode)
 		const registry = await deployRegistry(l2, stackRunId)
-		const config: StandaloneBotConfig = {
-			deployment: {
-				l1Rpc: m.l1Rpc,
-				aztecNode: m.aztecNode,
-				aspApiUrl: m.pool.aspApiUrl,
-				aspRegistry: m.pool.aspRegistry,
-				entrypoint: m.pool.entrypoint,
-				chainId: m.chainId,
-				registry,
-				tokens: [],
-			},
-			runId,
-			port: await freePort(),
-			inclusionMarginSec: 300,
-			postTimeoutSec: 600,
-		}
+		const config = configOf(m, registry, runId, await freePort())
 		const stderr: string[] = []
 		const child = spawn(process.execPath, [DRIVER], {
 			stdio: ["ignore", "pipe", "pipe"],
@@ -96,5 +121,34 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		expect(await exited).toBe(0)
 		expect(readFileSync(registryPath(), "utf8")).not.toContain(runId)
 		expect(storesOf(child.pid as number)).toEqual([])
+	})
+})
+
+describe.skipIf(!RUN)("the standalone bot's start-up refusals against the local stack", () => {
+	const stackRunId = `it-standalone-roles-${process.pid}-${randomBytes(3).toString("hex")}`
+	const other = `${stackRunId}-other`
+	let m: Manifest
+	let registry: Hex
+
+	beforeAll(async () => {
+		m = JSON.parse(readFileSync(MANIFEST as string, "utf8")) as Manifest
+		registry = await deployRegistry(await connectL2(m.aztecNode), stackRunId)
+	})
+
+	it("exits on a registry whose poster is not the poster secret's account", async () => {
+		const poster = botSecret("poster", other)
+		const { code, stderr } = await exitOf(configOf(m, registry, `${stackRunId}-poster`, await freePort()), { poster })
+		expect(stderr).toContain(`the registry's poster is not 0x${BigInt(await actorAddressOf(poster)).toString(16)}`)
+		expect(code).toBe(1)
+	})
+
+	it("exits on a registry whose birth intake is not the intake secret's account", async () => {
+		const token = m.bridge?.token
+		if (!token) throw new Error("the stack's manifest names no labelled token")
+		const intake = botSecret("intake", other)
+		const config = configOf(m, registry, `${stackRunId}-intake`, await freePort(), [token])
+		const { code, stderr } = await exitOf(config, { poster: botSecret("poster", stackRunId), intake })
+		expect(stderr).toContain(`the registry's birth intake is not ${await actorAddressOf(intake)}`)
+		expect(code).toBe(1)
 	})
 })
