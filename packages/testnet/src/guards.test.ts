@@ -250,8 +250,24 @@ describe("the guards", () => {
 		)
 	})
 
-	it("refuses a uid the password database has no entry for", () => {
+	it("refuses a uid the password database has no entry for, and any uid on a host without getent", () => {
 		expect(() => accountHome(2_147_483_646)).toThrow("the password database has no home for uid 2147483646")
+		const uid = process.getuid?.() ?? -1
+		const path = process.env.PATH
+		// A missing directory, not "": Bun searches a default PATH when PATH is empty and finds getent.
+		process.env.PATH = join(scratchHome(), "no-bin")
+		try {
+			expect(() => accountHome(uid)).toThrow(
+				expect.objectContaining({
+					name: "GuardError",
+					guard: "keys",
+					message: `keys: the password database has no home for uid ${uid}`,
+				}),
+			)
+		} finally {
+			if (path === undefined) delete process.env.PATH
+			else process.env.PATH = path
+		}
 	})
 
 	it("reads the key file live and on a fork (a scratch one only), the environment on the local stack, and never echoes a value", () => {
