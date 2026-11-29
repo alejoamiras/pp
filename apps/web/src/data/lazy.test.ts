@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test, vi } from "vitest"
 import { BridgeFailure, codeOf } from "./errors"
 import { importChunk, loadOnce } from "./lazy"
-import { connectErrorMessage } from "./wallet/types"
+import { connectErrorMessage, noAccountsError } from "./wallet/types"
 
 describe("loadOnce", () => {
 	test("shares a running load and keeps a resolved one", async () => {
@@ -23,6 +23,26 @@ describe("loadOnce", () => {
 		await expect(b).rejects.toBe(failed)
 		expect(await get()).toBe(7)
 		expect(await get()).toBe(7)
+		expect(load).toHaveBeenCalledTimes(2)
+	})
+
+	test("a load that fails after a newer one started leaves the newer one shared", async () => {
+		let release: (v: number) => void = () => {}
+		let starts = 0
+		const load = vi.fn((): Promise<number> => {
+			// The first load starts a second through the same getter, as a chunk importing its own entry would.
+			if (++starts === 1) {
+				get().catch(() => {})
+				return new Promise<number>((r) => (release = r))
+			}
+			return Promise.reject(new Error("the inner load failed"))
+		})
+		const get = loadOnce(load)
+		const outer = get()
+		await new Promise((r) => setTimeout(r, 0))
+		const again = get()
+		release(7)
+		expect(await Promise.all([outer, again])).toEqual([7, 7])
 		expect(load).toHaveBeenCalledTimes(2)
 	})
 })
@@ -54,5 +74,6 @@ describe("importChunk", () => {
 		const err = await importChunk(Promise.reject(new TypeError("Failed to fetch"))).catch((e: unknown) => e)
 		expect(connectErrorMessage(err)).toBe("A part of this page failed to load. Reload the page.")
 		expect(connectErrorMessage(new TypeError("Failed to fetch"))).toBe("Something went wrong while connecting. Try again.")
+		expect(connectErrorMessage(noAccountsError())).toBe("The wallet granted no account. Allow at least one, then try again.")
 	})
 })

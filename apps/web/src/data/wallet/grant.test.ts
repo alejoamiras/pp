@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import { type AztecAction, stageManifest } from "../capabilities"
 import { canDispatch } from "../actions"
 import type { AztecAddress } from "../stack-types"
-import { grantedAccounts, MAX_GRANTED_ACCOUNTS, parseGrant } from "./grant"
+import { grantedAccounts, MAX_GRANTED_ACCOUNTS, parseGrant, scopeKey } from "./grant"
 
 const address = (n: number) => `0x${n.toString(16).padStart(64, "0")}`
 
@@ -88,5 +88,14 @@ describe("the granted accounts", () => {
 			granted: [{ type: "accounts", canGet: true, accounts: Array.from({ length: 40 }, (_, i) => ({ item: address(i + 1) })) }],
 		}
 		expect(grantedAccounts(many)).toHaveLength(MAX_GRANTED_ACCOUNTS)
+	})
+
+	test("an answer's scopes are read up to 1024 distinct entries, so a requested one past them is refused", () => {
+		const fee = address(0xc3) as AztecAddress
+		const scope = (fn: string) => ({ contract: fee, function: fn })
+		const request = { capabilities: [{ type: "transaction", scope: [scope("first"), scope("second")] }] }
+		const decoys = Array.from({ length: 1023 }, (_, i) => ({ contract: address(0x1000 + i), function: "other" }))
+		const granted = parseGrant(request, { granted: [{ type: "transaction", scope: [...decoys, scope("first"), scope("second")] }] })
+		expect([...granted.scopes]).toEqual([scopeKey("transaction", fee, "first")])
 	})
 })

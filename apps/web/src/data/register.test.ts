@@ -177,15 +177,37 @@ describe("registerOwner", () => {
 		},
 	)
 
-	it("reads a third call asked for as inconsistent, whatever replaced the second", async () => {
-		const w = world({ wallets: ["send", "speed-up"] })
+	it.each([
+		["replaced", "speed-up", REPLACEMENT],
+		["reverted", "revert", hash(2)],
+	] as const)("reads a third call asked for as inconsistent, the second %s", async (_, second, txHash) => {
+		const w = world({ wallets: ["send", second] })
 		// At the second receipt, a reorg drops the first call.
 		w.afterReceipt.push(() =>
 			w.afterReceipt.push(() => {
 				w.chain.auth = false
 			}),
 		)
-		expect(await w.run()).toEqual({ ok: false, code: "RPC_INCONSISTENT", txHash: REPLACEMENT, done: hash(1) })
+		expect(await w.run()).toEqual({ ok: false, code: "RPC_INCONSISTENT", txHash, done: hash(1) })
+	})
+
+	it("refuses a sign-in with no account as not the owner, before reading any step", async () => {
+		const w = world({ wallets: [] })
+		w.ctx.now = { ...w.ctx.now, account: null }
+		expect(await w.run()).toStrictEqual({ ok: false, code: "REGISTER_FROM_OWNER" })
+		expect(w.steps).toEqual([])
+	})
+
+	it("sends through the demo sender while the page keeps it chosen, and refuses the next step once it does not", async () => {
+		const kept = world({ wallets: [] })
+		kept.ctx.now = { ...kept.ctx.now, demo: true }
+		expect(await kept.run()).toEqual({ ok: true })
+		const dropped = world({ wallets: [] })
+		dropped.ctx.now = { ...dropped.ctx.now, demo: true }
+		dropped.afterReceipt.push(() => {
+			dropped.ctx.now = { ...dropped.ctx.now, demo: false }
+		})
+		expect(await dropped.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: hash(1) })
 	})
 
 	it("refuses a wallet on another chain before reading any step", async () => {

@@ -202,6 +202,24 @@ describe("the token's checked spends", () => {
 		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
 
+	test("a record read that fails with a code of its own keeps that code", async () => {
+		const r = rig()
+		const current = vi.fn().mockRejectedValue(new AllowListError("LIST_TIMEOUT"))
+		const spend = through(r, current, vi.fn()).unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())
+		await expect(spend).rejects.toMatchObject({ code: "LIST_TIMEOUT" })
+	})
+
+	test("only the allow list's own no-list refusal reads as stale; any other failure of a check comes through as it was", async () => {
+		for (const failure of [new AllowListError("LIST_UNAVAILABLE"), undefined]) {
+			const r = rig()
+			const current = vi.fn().mockResolvedValue({ record: posted, nowSec: 2n })
+			const check = vi.fn().mockRejectedValue(failure)
+			const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())
+			await expect(spend).rejects.toBe(failure)
+			expect(r.wallet.sendTx).not.toHaveBeenCalled()
+		}
+	})
+
 	test("a label absent from the first record proceeds on the record that moved in during its check and holds it", async () => {
 		const r = rig()
 		const next = { ...posted, sequence: 2n, poolRoot: 10n, rootTime: 2n }

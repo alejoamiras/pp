@@ -54,6 +54,46 @@ describe("the page's delegating prover", () => {
 		await expect(verified).resolves.toBe(true)
 	})
 
+	test("a settled proof's deadline, once it passes, ends no worker", async () => {
+		const timer = virtualTimer()
+		const { workers, spawn } = fakeWorkers()
+		const prover = delegatingProver(spawn, timer, DEADLINE)
+		const done = prover.fullProve(...PROVE_ARGS)
+		workers[0]?.pending[0]?.("proof")
+		await expect(done).resolves.toBe("proof")
+		timer.advance(DEADLINE)
+		await new Promise((r) => setTimeout(r, 0))
+		expect(workers[0]?.terminated).toBe(false)
+	})
+
+	test("a call still pending on an ended worker times out at its deadline and leaves the worker that replaced it alone", async () => {
+		const timer = virtualTimer()
+		// Workers that keep a call pending after they end, against WorkerProver's contract: the deadline must not lean on it.
+		const workers: { terminated: boolean; settle: ((v: unknown) => void)[] }[] = []
+		const spawn = (): WorkerProver => {
+			const w = { terminated: false, settle: [] as ((v: unknown) => void)[] }
+			workers.push(w)
+			const call = () => new Promise<unknown>((resolve) => w.settle.push(resolve)) as Promise<never>
+			return {
+				fullProve: call,
+				verify: call,
+				terminate: () => {
+					w.terminated = true
+				},
+			}
+		}
+		const prover = delegatingProver(spawn, timer, DEADLINE)
+		const stale = prover.fullProve(...PROVE_ARGS)
+		timer.advance(DEADLINE / 2)
+		prover.cancel()
+		const fresh = prover.verify(...VERIFY_ARGS)
+		timer.advance(DEADLINE / 2)
+		await expect(stale).rejects.toMatchObject({ code: "PROVE_TIMEOUT" })
+		expect(workers.map((w) => w.terminated)).toEqual([true, false])
+		workers[1]?.settle[0]?.(true)
+		await expect(fresh).resolves.toBe(true)
+	})
+
 	test("cancel ends the worker, its pending proof fails as the worker's error, and the next proof gets a new worker", async () => {
 		const { workers, spawn } = fakeWorkers()
 		const prover = delegatingProver(spawn, virtualTimer(), DEADLINE)

@@ -52,4 +52,18 @@ describe("the node check", () => {
 		expect(await codeOf(check(replying(info("31337", 7))))).toBe("node-unreachable")
 		expect(await codeOf(check(replying({ error: { code: -32601 } })))).toBe("node-unreachable")
 	})
+
+	test("tells a node that does not answer from one whose answer it cannot read", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const down: typeof fetch = async () => {
+			throw new TypeError("Failed to fetch")
+		}
+		const messages = await Promise.all(
+			[check(down), check(replying({ error: { code: -32601 } }))].map((p) => p.catch((e: Error) => e.message)),
+		)
+		expect(messages).toEqual([
+			"The Aztec node does not answer. Check that the network is up, then try again.",
+			"The Aztec node sent an answer this app cannot read.",
+		])
+	})
 })
