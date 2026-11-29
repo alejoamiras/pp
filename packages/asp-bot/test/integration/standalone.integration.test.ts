@@ -7,10 +7,10 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { connectL2 } from "@pp/bridge-core/sandbox"
 import { type Hex, readRootRecord } from "@pp/label-paths"
 import { claimPort, registryPath, releaseRows } from "@pp/run-isolation/ports"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, onTestFinished } from "vitest"
 import { actorAddressOf, botSecret } from "../../src/accounts"
 import type { StandaloneBotConfig } from "../../src/standalone"
-import { approve, deployRegistry } from "./support"
+import { approve, deployRegistry, recordRpc } from "./support"
 
 // Run through `bun run test:integration`, which boots the stack and sets PP_STACK_MANIFEST.
 const MANIFEST = process.env.PP_STACK_MANIFEST
@@ -96,7 +96,9 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		await approve(m.pool.aspApiUrl, 0x5eed11n)
 		const l2 = await connectL2(m.aztecNode)
 		const registry = await deployRegistry(l2, stackRunId)
-		const config = configOf(m, registry, runId, await freePort())
+		const l1 = await recordRpc(`${stackRunId}-l1`, m.l1Rpc)
+		onTestFinished(() => l1.close())
+		const config = configOf({ ...m, l1Rpc: l1.url }, registry, runId, await freePort())
 		const stderr: string[] = []
 		const child = spawn(process.execPath, [DRIVER], {
 			stdio: ["ignore", "pipe", "pipe"],
@@ -121,6 +123,14 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		expect(await exited).toBe(0)
 		expect(readFileSync(registryPath(), "utf8")).not.toContain(runId)
 		expect(storesOf(child.pid as number)).toEqual([])
+		// No tag in the config: the margin check's head read is the one `latest`; the rest, block selection
+		// included, carry the default.
+		const tags = l1.calls
+			.filter((c) => c.method === "eth_getBlockByNumber")
+			.map((c) => c.params?.[0])
+			.filter((t) => typeof t === "string" && !t.startsWith("0x"))
+		expect(tags.filter((t) => t !== "finalized")).toEqual(["latest"])
+		expect(tags.filter((t) => t === "finalized").length).toBeGreaterThanOrEqual(2)
 	})
 })
 
