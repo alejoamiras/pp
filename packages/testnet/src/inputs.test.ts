@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { encodeAbiParameters, type PublicClient } from "viem"
 import { describe, expect, it } from "vitest"
-import { checkForge, probeL1, probeNode, resolveForge, treeCheck } from "./inputs"
+import { checkClassIds, checkForge, probeL1, probeNode, resolveForge, treeCheck } from "./inputs"
 import { parseDeployment } from "./schema"
 import { scratchHome } from "./test-support"
 
@@ -19,6 +19,7 @@ describe("the forge binary", () => {
 		chmodSync(fake, 0o755)
 		expect(resolveForge({ PP_FORGE: "/elsewhere/forge", PATH: dir })).toBe("/elsewhere/forge")
 		expect(resolveForge({ PATH: `/nonexistent:${dir}` })).toBe(fake)
+		expect(resolveForge({})).toBeUndefined()
 		expect(checkForge(fake)).toMatchObject({
 			ok: false,
 			detail: expect.stringMatching(/has sha256 [0-9a-f]{64}, the committed forge Version: 1\.7\.1/),
@@ -41,7 +42,7 @@ describe("the working tree", () => {
 
 const HASH = `0x${"ab".repeat(32)}` as const
 
-function fakeL1(rollup: string, calls: unknown[]) {
+function fakeL1(rollup: string, calls: unknown[], finalized = 999_900n) {
 	return {
 		getBlockNumber: async () => 1_000_000n,
 		getLogs: async (a: unknown) => {
@@ -49,7 +50,7 @@ function fakeL1(rollup: string, calls: unknown[]) {
 			return []
 		},
 		getBlock: async (a: { blockNumber?: bigint; blockTag?: string }) =>
-			a.blockTag === "finalized" ? { number: 999_900n, hash: HASH } : { number: a.blockNumber, hash: HASH },
+			a.blockTag === "finalized" ? { number: finalized, hash: HASH } : { number: a.blockNumber, hash: HASH },
 		request: async (a: unknown) => {
 			calls.push(["call", a])
 			return encodeAbiParameters([{ type: "address" }], [rollup as `0x${string}`])
@@ -84,5 +85,60 @@ describe("the endpoint probes", () => {
 		expect(await probeNode(node("0x01"), own)).toMatchObject({ ok: true })
 		expect(reads).toHaveLength(1)
 		expect(await probeNode(node("0x02"), own)).toMatchObject({ ok: false, detail: expect.stringMatching(/came back as 0x02/) })
+	})
+
+	it("L1: takes finalized at head, fails it past head, and reports a failed read by its first line", async () => {
+		expect(await probeL1(fakeL1(own.network.rollup, [], 1_000_000n), own)).toMatchObject({ ok: true })
+		expect(await probeL1(fakeL1(own.network.rollup, [], 1_000_001n), own)).toEqual({
+			name: "l1-probe",
+			ok: false,
+			detail: "finalized 1000001 is past head 1000000",
+		})
+		const failing = (reason: unknown) => ({ getBlockNumber: () => Promise.reject(reason) }) as unknown as PublicClient
+		expect((await probeL1(failing(new Error("down\nmore")), own)).detail).toBe("down")
+		expect((await probeL1(failing("refused"), own)).detail).toBe("refused")
+	})
+
+	it("Aztec node: fails with no latest block, a block not found by hash, or a failed read by its first line", async () => {
+		const latest = { blockHash: { toString: () => "0x01" }, header: { globalVariables: { blockNumber: 7 } } }
+		const node = (data: (p: unknown) => Promise<unknown>) => ({ getBlockData: data, getPublicStorageAt: async () => ({}) }) as never
+		expect(
+			(
+				await probeNode(
+					node(async () => undefined),
+					own,
+				)
+			).detail,
+		).toBe("the node returned no latest block")
+		expect(
+			(
+				await probeNode(
+					node(async (p) => (p === "latest" ? latest : undefined)),
+					own,
+				)
+			).detail,
+		).toBe("block 0x01 read by hash came back as nothing")
+		expect(
+			(
+				await probeNode(
+					node(() => Promise.reject(new Error("down\nmore"))),
+					own,
+				)
+			).detail,
+		).toBe("down")
+		expect(
+			(
+				await probeNode(
+					node(() => Promise.reject("refused")),
+					own,
+				)
+			).detail,
+		).toBe("refused")
+	})
+})
+
+describe("the class ids", () => {
+	it("the committed class ids are the ones the labelled token, hub and ASP registry artifacts derive", async () => {
+		expect(await checkClassIds()).toEqual({ name: "class-ids", ok: true, detail: "3 classes" })
 	})
 })

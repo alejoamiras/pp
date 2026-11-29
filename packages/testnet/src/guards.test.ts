@@ -16,7 +16,7 @@ import {
 	type Mode,
 	readKeys,
 } from "./guards"
-import { keyFilePath } from "./keyfile"
+import { generateKey, keyFilePath } from "./keyfile"
 import { redact } from "./redact"
 import { scratchHome, writeKeyFile } from "./test-support"
 import { toStackManifest } from "./manifest"
@@ -159,6 +159,37 @@ describe("the guards", () => {
 		expect(() => assertTransport(own, fork, false)).toThrow(refusedBy("transport"))
 	})
 
+	it("names what each transport refusal is about: the chain, the fork's own L1, a rehearsal endpoint off loopback, the send URL", () => {
+		const local = offline({ l1ChainId: 31337, l1Rpc: "http://127.0.0.1:8545", aztecNode: "http://127.0.0.1:8080" })
+		expect(() => assertTransport(local, LIVE, true)).toThrow("the file names chain 31337, this mode signs on 11155111")
+		const fork: Mode = { kind: "rehearse-fork", url: "http://127.0.0.1:9545" }
+		expect(() => assertTransport(offline({ l1Rpc: "http://127.0.0.1:9546" }), fork, false)).toThrow(
+			"a fork rehearsal signs only on the loopback anvil it started, not http://127.0.0.1:9546",
+		)
+		const remote: Mode = { kind: "rehearse-fork", url: "https://fork.example" }
+		expect(() => assertTransport(offline({ l1Rpc: remote.url }), remote, false)).toThrow(
+			"a fork rehearsal signs only on the loopback anvil it started, not https://fork.example",
+		)
+		const stack: Mode = { kind: "rehearse", manifest: stackManifest(local.network) }
+		const at = (n: Partial<TestnetDeployment["network"]>) => offline({ ...local.network, ...n })
+		expect(() => assertTransport(at({ l1Rpc: "https://l1.example" }), stack, false)).toThrow(
+			"a rehearsal's L1 must be loopback, not https://l1.example",
+		)
+		expect(() => assertTransport(at({ aztecNode: "https://node.example" }), stack, true)).toThrow(
+			"a rehearsal's node must be loopback, not https://node.example",
+		)
+		// An L1-only command is not held to a loopback node, only to the stack's.
+		expect(() => assertTransport(at({ aztecNode: "https://node.example" }), stack, false)).toThrow(
+			"the file's node https://node.example is not the stack's http://127.0.0.1:8080",
+		)
+		expect(() => assertTransport(withNetwork({ l1SendRpc: own.network.l1Rpc }), LIVE, true)).toThrow(
+			`${own.network.l1Rpc} is not the pinned L1 send URL`,
+		)
+		expect(() => assertTransport(local, REHEARSE, false)).toThrow(/manifest \/m\.json cannot be read: ENOENT/)
+		const pool1 = parseDeployment(committed.find(([f]) => f === "testnet-pool1.json")?.[1])
+		expect(() => assertTransport({ ...pool1, pool: undefined }, LIVE, true)).not.toThrow()
+	})
+
 	it("refuses every L2 command on a fork, whose node would be the real testnet's", () => {
 		const fork: Mode = { kind: "rehearse-fork", url: "http://127.0.0.1:9545" }
 		expect(() => assertTransport(offline({ l1Rpc: fork.url }), fork, true)).toThrow(/local stack with --rehearse/)
@@ -207,12 +238,46 @@ describe("the guards", () => {
 		},
 	)
 
+	it("refuses a node on another L1 chain or rollup version, naming both", async () => {
+		const n = own.network
+		const addresses = { rollupAddress: n.rollup, registryAddress: n.l1Registry, inboxAddress: n.inbox, outboxAddress: n.outbox }
+		const info = { l1ChainId: n.l1ChainId, rollupVersion: n.rollupVersion, l1ContractAddresses: addresses }
+		await expect(assertNode({ getNodeInfo: async () => ({ ...info, l1ChainId: 1 }) }, own)).rejects.toThrow(
+			`the node follows chain 1, not ${n.l1ChainId}`,
+		)
+		await expect(assertNode({ getNodeInfo: async () => ({ ...info, rollupVersion: n.rollupVersion + 1 }) }, own)).rejects.toThrow(
+			`rollup version ${n.rollupVersion + 1}, not ${n.rollupVersion}`,
+		)
+	})
+
+	it("refuses a uid the password database has no entry for, and any uid on a host without getent", () => {
+		expect(() => accountHome(2_147_483_646)).toThrow("the password database has no home for uid 2147483646")
+		const uid = process.getuid?.() ?? -1
+		const path = process.env.PATH
+		// A missing directory, not "": Bun searches a default PATH when PATH is empty and finds getent.
+		process.env.PATH = join(scratchHome(), "no-bin")
+		try {
+			expect(() => accountHome(uid)).toThrow(
+				expect.objectContaining({
+					name: "GuardError",
+					guard: "keys",
+					message: `keys: the password database has no home for uid ${uid}`,
+				}),
+			)
+		} finally {
+			if (path === undefined) delete process.env.PATH
+			else process.env.PATH = path
+		}
+	})
+
 	it("reads the key file live and on a fork (a scratch one only), the environment on the local stack, and never echoes a value", () => {
 		const key = generatePrivateKey()
 		const spec = [{ name: "GUARDIAN_KEY", kind: "l1" }] as const
 		const home = scratchHome()
 		const file = writeKeyFile(home, [`GUARDIAN_KEY=${key}`])
 		expect(readKeys(spec, LIVE, { env: { PP_REHEARSE_GUARDIAN_KEY: key }, file }, addressOf)).toEqual({ GUARDIAN_KEY: key })
+		// Only a fork rehearsal is held to a scratch key file.
+		expect(readKeys(spec, LIVE, { env: {}, file, accountHome: home }, addressOf)).toEqual({ GUARDIAN_KEY: key })
 		expect(readKeys(spec, FORK, { env: {}, file, accountHome: scratchHome() }, addressOf)).toEqual({ GUARDIAN_KEY: key })
 		const scratch = { PP_TESTNET_SCRATCH_HOME: home }
 		expect(readKeys(spec, FORK, { env: scratch, accountHome: scratchHome() }, addressOf)).toEqual({ GUARDIAN_KEY: key })
@@ -234,5 +299,19 @@ describe("the guards", () => {
 			GUARDIAN_KEY: anvilKey,
 		})
 		expect(redact(`echo ${key} ${key.slice(2).toUpperCase()}`)).toBe("echo [redacted] [redacted]")
+	})
+
+	it("on the local stack, refuses a missing or malformed variable by name, and checks only L1 keys against anvil's", () => {
+		const poster = [{ name: "BOT_POSTER_SECRET", kind: "l2" }] as const
+		expect(() => readKeys([{ name: "GUARDIAN_KEY", kind: "l1" }], REHEARSE, { env: {} }, addressOf)).toThrow(
+			"PP_REHEARSE_GUARDIAN_KEY is not set to a valid l1 key",
+		)
+		expect(() => readKeys(poster, REHEARSE, { env: { PP_REHEARSE_BOT_POSTER_SECRET: "SENTINEL" } }, addressOf)).toThrow(
+			"PP_REHEARSE_BOT_POSTER_SECRET is not set to a valid l2 key",
+		)
+		const secret = generateKey("l2")
+		expect(readKeys(poster, REHEARSE, { env: { PP_REHEARSE_BOT_POSTER_SECRET: secret } }, addressOf)).toEqual({
+			BOT_POSTER_SECRET: secret,
+		})
 	})
 })
