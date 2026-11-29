@@ -4,8 +4,12 @@ This runbook opens the app in your own browser against Sepolia and the public Az
 own pool's deployment or the operator's pool1 ("The operator's pool" below). Everything runs on one
 host. Your laptop reaches it through one forwarded port.
 
-Nothing here needs a key. The build reads only the deployment file, which holds public addresses and
-URLs.
+The app and its build need no key: the build reads only the deployment file, which holds public
+addresses and URLs. The operator's commands named here (`bot`, `asp`, `seed`, `open` and `pause`) each
+read their keys from the key file inside the command; none takes a key as an argument or prints one. A
+key never goes on a command line, into a log or a message, or into any file but the key file. The only
+keys you handle are the two you read yourself from the key file and import into MetaMask ("What you
+need").
 
 ## What you need
 
@@ -20,17 +24,28 @@ URLs.
   required open; without `--opened` it refuses an opened deployment.
 - **The testnet services:** the deployment's operator runs `bot` on the host, and for the own pool
   also `asp --owner <canary owner> --owner <demo owner>`: the mock ASP approves only the deposits of
-  the owners it is given, each the file's canary owner or demo owner. These and the other commands
+  the owners it is given, each the file's canary owner (`expected.canaryOwner`, the canary's account)
+  or demo owner (`expected.demoOwner`, the hand test's owner). These and the other commands
   named here (`verify-deployment`, `open`, `seed`) are `@pp/testnet`'s:
   `bun packages/testnet/src/cli/<command>.ts <deployment file>`; see `packages/testnet/README.md`.
+  On pool1 a bridge also needs the entries open, which the operator does ("Entries", under "The
+  operator's pool").
 - **On your laptop:** Chrome with two extensions.
   - **MetaMask** on Sepolia, with two accounts:
     - the **owner**, who holds the pool note;
     - a **sender**, funded with Sepolia ETH, which pays for the bridge.
     The bridge refuses the owner as the sender: that would link the owner to the bridge.
+    For the hand test these are the file's demo owner and demo sender. You read their keys,
+    `DEMO_OWNER_KEY` and `DEMO_SENDER_KEY`, from the key file in your own terminal and import them into
+    MetaMask; no command prints or hands over either ([Keys](../../packages/testnet/README.md#keys)).
   - **Nulo** v1.3.0, switched to its built-in **Testnet** network (Settings → Networks → Switch).
 
 ## Start the app on the host
+
+If the deployment's operator already runs the app and its services, skip this section and the unit
+commands under "The operator's pool": go straight to "Open it on your laptop", on the port the operator
+gives you (this guide uses 28600 for the own pool and 28601 for pool1). Never stop a `serve` or a unit
+you did not start.
 
 Run every command from the repository's root. `bun run --cwd apps/web` runs in `apps/web`, so every
 file path it is given is absolute.
@@ -43,7 +58,7 @@ file path it is given is absolute.
    export PP_CIRCUITS_DIR=$(bun -e 'import { checkout } from "./packages/pp-env/src/env/checkout.ts"; console.log(checkout().circuits)')
    ```
 
-2. Build the app. Stop `serve` first if it runs: it holds the headers it loaded at start.
+2. Build the app. If a `serve` you started runs, stop it first: it holds the headers it loaded at start.
 
    ```sh
    PP_DEPLOYMENT="$DEPLOYMENT" \
@@ -60,7 +75,7 @@ file path it is given is absolute.
    ```
 
    For pool1, run the smoke offline instead. A live smoke runs a server of its own, which would ask the
-   operator again within the 5 minutes that `serve` in step 4 also counts:
+   operator again within the 5 minutes that pool1's running app server also counts:
 
    ```sh
    bun run --cwd apps/web test:testnet-smoke -- --target "$DEPLOYMENT" --no-upstreams
@@ -118,21 +133,27 @@ A balance needs two things:
   Sepolia transactions from the owner, paid in its ETH, one MetaMask prompt each: the key that
   authorises its spends, then the key senders encrypt its notes to. The notes show once both have
   mined.
-- **A pool note deposited for the owner.** If your owner account is the canary owner, the canary
-  deposit (`seed`, without `--recipient`) is that note. If it is the demo owner, the deployment's
-  operator runs `seed --demo`, which registers the demo owner (paid by its own key) and deposits for
-  it. For any other owner, once it is registered, the operator runs `seed --recipient <owner
-  address>`; `--recipient` refuses the canary owner. The mock ASP then approves the note.
+- **A pool note deposited for the owner.** For the demo owner, the deployment's operator runs
+  `seed --demo`, which registers the demo owner (paid by its own key) and deposits for it. For any
+  other owner, once it is registered, the operator runs `seed --recipient <owner address>`;
+  `--recipient` refuses the canary owner. The mock ASP then approves the note. Do not sign in as the
+  canary owner: its notes (`seed` without a flag) are the canary's. Each canary run takes the first
+  approved note of at least the file's `amounts.bridge` whose label is active, and bridges that amount
+  of it, which in both committed deployment files is the whole note.
 
 A note the page has already shown as "Not approved yet" (one deposited while the page was open, or
 approved only after you signed in) can keep showing that after its approval, with no **Bridge to
 Aztec**. On the own pool this lasts until you reload: reload the page and sign in again, and the note
-reads "Approved". A note approved before you sign in needs no reload.
+reads "Approved". A note approved before you sign in needs no reload, unless the page failed to read
+its deposit's time from Sepolia, which is rare; a reload clears that too.
 
 ## The operator's pool (pool1)
 
-The same steps serve the operator's poolId 1 from a `pool1` deployment file. Only the ASP differs:
+The same steps serve the operator's poolId 1 from a `pool1` deployment file. Only the ASP and the
+entries differ:
 
+- The entries are paused unless the deployment's operator has opened them, and a bridge needs them
+  open ("Entries" below).
 - The host runs `bot` only. There is no mock ASP and no `asp --owner`: deposits are approved by the
   operator's ASP.
 - `serve` asks the operator's ASP API (`https://api-dev.0xbow.io`) itself, within the limits the
@@ -161,9 +182,10 @@ The same steps serve the operator's poolId 1 from a `pool1` deployment file. Onl
 
 ### Entries
 
-pool1's entries are paused, and they stay paused until the owner opens them. Opening and pausing each
-take the guardian's key from the key file. Run them from the repository's root, with `<factory>` the
-file's `bridge.factory`. To open:
+pool1's entries stay paused until the deployment's operator opens them: ask the operator to run `open`
+before you bridge, and `pause` once you are done. Opening and pausing each take the guardian's key from
+the key file. The operator runs them from the repository's root, with `<factory>` the file's
+`bridge.factory`. To open:
 
 ```sh
 bun packages/testnet/src/cli/open.ts packages/testnet/deployments/testnet-pool1.json --factory <factory>
@@ -235,7 +257,7 @@ Forward and open `localhost:28601` the way "Open it on your laptop" does for 286
 site to your wallets and to the page's saved progress.
 
 To see either one, run `systemctl --user status pp-pool1-bot` (or `pp-pool1-app`): it shows the
-state and the main pid. Then read the end of its log:
+state and the main pid. Then read the end of its log (`serve.log` for the app):
 
 ```sh
 tail -n 20 ~/.cache/pp/testnet/pool1/serve/bot.log
@@ -308,7 +330,7 @@ epoch and about 5 minutes more: about 5 minutes from an epoch's last slot, about
 first. The 2026-11-28 runs exited in slots 28 to 30 of 32 and waited 8.6 and 10.0 minutes after
 their last exit; the 2026-11-29 runs exited in slots 4 to 9 and waited 34.3 and 36.9 minutes. A
 later proof is possible, though none was seen: the rollup takes an epoch's proof until the next
-epoch ends.
+epoch ends, so at most about 77 minutes after an exit in an epoch's first slot.
 
 How soon the page shows a deposit as approved is in "Get a test balance" and in the pool1 section.
 
@@ -344,9 +366,10 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 
 | You see | It means | Do this |
 |---|---|---|
-| The page does not load | The forward is down, or `serve` stopped | Restart the `ssh` line; check `serve` on the host |
+| The page does not load | The forward is down, or `serve` stopped | Restart the `ssh` line; check `serve` on the host, or ask its operator |
 | "Connect your Ethereum wallet first." | MetaMask has shared no account with this site | Press **Sign in with Ethereum** and approve MetaMask's request ("Open it on your laptop", step 3) |
 | "Your Ethereum wallet is on another network. …" | MetaMask is not on Sepolia | Switch MetaMask to Sepolia |
+| "The bridge would fail on Ethereum, so nothing was sent." | The bridge's check on Sepolia failed after the proof; paused entries give this | Ask the deployment's operator whether the entries are open ("Entries"), then bridge again |
 | "Switch your Ethereum wallet to a separate account: …" | The owner is selected to pay for a bridge | Select the sender account in MetaMask |
 | "Select your signed-in account in your Ethereum wallet: the keystore registers …" | Another account is selected while registering | Select the owner account in MetaMask, then press **Register** |
 | "The pool's keystore holds other keys for this account, …" | The owner registered with another app's keys | Sign in with an owner this app registered, or a fresh one |
@@ -362,7 +385,8 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 
 ## Stopping
 
-Stop `serve` with Ctrl-C. It releases its port claim. After a hard kill the claim stays until the
+Stop a `serve` you started with Ctrl-C, which releases its port claim; leave one you did not start to
+its operator. After a hard kill the claim stays until the
 next `serve --claim` on that port drops it, once `kill -0 <pid>` fails with "No such process" (a
 zombie not yet reaped still counts as alive) and a TCP listener can open on `127.0.0.1:<port>`. To
 release it sooner, under the same conditions, use the run id `serve` printed. A failure with
