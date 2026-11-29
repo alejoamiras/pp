@@ -375,6 +375,7 @@ describe("the shield", () => {
 		expect(balance).toHaveBeenCalledWith(ME)
 		expect(neverHanded).not.toHaveBeenCalled()
 		expect(spent.wallet.sendTx).not.toHaveBeenCalled()
+		await expect(shield(rig("2c"), unchecked(), on(), async () => 5n)).resolves.toMatchObject({ status: "success" })
 	})
 })
 

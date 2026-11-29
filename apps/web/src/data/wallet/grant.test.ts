@@ -49,6 +49,10 @@ describe("the grant's permission flags", () => {
 			),
 		)
 		expect(wildScopes).toMatchObject({ contracts: [], scopes: new Set() })
+		const malformed = answer((c) =>
+			c.type === "contracts" ? { ...c, contracts: null } : c.type === "transaction" ? { type: c.type } : c,
+		)
+		expect([usable(parseGrant(request, malformed)), parseGrant(request, { granted: null }).contracts]).toEqual([[], []])
 	})
 })
 
@@ -79,6 +83,7 @@ describe("the granted accounts", () => {
 		}
 		expect(grantedAccounts(answer)).toEqual([address(1), address(2)])
 		expect(grantedAccounts({ granted: "everything" })).toEqual([])
+		expect([{ granted: [] }, { granted: [{ type: "accounts", canGet: true, accounts: null }] }].map(grantedAccounts)).toEqual([[], []])
 		const many = {
 			granted: [{ type: "accounts", canGet: true, accounts: Array.from({ length: 40 }, (_, i) => ({ item: address(i + 1) })) }],
 		}

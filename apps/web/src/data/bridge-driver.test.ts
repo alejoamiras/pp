@@ -146,7 +146,7 @@ function harness(script: { reproves?: StaleRootCode[]; submitThrows?: unknown; a
 		denyClaim: () => {
 			canClaim = false
 		},
-		preflight: () => driver.preflight(RECIPIENT, dispatch, run.signal),
+		preflight: (recipient: string = RECIPIENT) => driver.preflight(recipient, dispatch, run.signal),
 		submit: (input: SubmitInput = INPUT, flags: { acceptUncertain?: true } = {}) => driver.submit(input, dispatch, run.signal, flags),
 		check: () => driver.check({ note: NOTE, recipient: RECIPIENT }, dispatch, run.signal),
 		claim: (r: BridgeRecordView = CLAIMABLE) => driver.claim(r, dispatch, run.signal),
@@ -177,7 +177,12 @@ const CHANGES = {
 	account: (c: LiveContext) => Object.assign(c, { account: OTHER, selected: OTHER }),
 	chain: (c: LiveContext) => Object.assign(c, { chainId: 1 }),
 	aztec: (c: LiveContext) => Object.assign(c, { epoch: 2 }),
+	owner: (c: LiveContext) => Object.assign(c, { owner: OTHER }),
+	deployment: (c: LiveContext) => Object.assign(c, { deployment: "1:portal:hub" }),
+	recipient: (c: LiveContext) => Object.assign(c, { aztecAccounts: [] }),
 } as const
+const CHANGE_KINDS = Object.keys(CHANGES) as (keyof typeof CHANGES)[]
+const HELD_CHANGES = (["preflight", "prove", "reprove"] as const).flatMap((gate) => CHANGE_KINDS.map((change) => [gate, change] as const))
 
 describe("each refusal sends nothing", () => {
 	test("a failed preflight stops the Submit that re-runs it", async () => {
@@ -231,6 +236,12 @@ describe("each refusal sends nothing", () => {
 		["invalid recipient", () => {}, { ...INPUT, recipient: "0x1234" }, "RECIPIENT_INVALID"],
 		["recipient outside the wallet", () => {}, { ...INPUT, recipient: `0x${"2d".repeat(32)}` }, "RECIPIENT_NOT_IN_WALLET"],
 		["amount above the note", () => {}, { ...INPUT, amount: 101n }, "AMOUNT_INVALID"],
+		["a zero amount", () => {}, { ...INPUT, amount: 0n }, "AMOUNT_INVALID"],
+		["a note the pool withdrew", () => {}, { ...INPUT, note: { ...NOTE, status: "revoked" } }, "NOTE_NOT_BRIDGEABLE"],
+		["an empty note", () => {}, { ...INPUT, note: { ...NOTE, value: 0n } }, "NOTE_NOT_BRIDGEABLE"],
+		["a closed session", (h: ReturnType<typeof harness>) => Object.assign(h.ctx, { owner: null }), INPUT, "SESSION_CLOSED"],
+		["no Ethereum account", (h: ReturnType<typeof harness>) => Object.assign(h.ctx, { account: null }), INPUT, "NO_SENDER"],
+		["no Aztec connection", (h: ReturnType<typeof harness>) => Object.assign(h.ctx, { epoch: null }), INPUT, "RECIPIENT_NOT_IN_WALLET"],
 	] as const)("%s", async (_name, arrange, input, code) => {
 		const h = harness()
 		arrange(h)
@@ -351,11 +362,7 @@ describe("each refusal sends nothing", () => {
 		expect(h.sent).toEqual(["eth_sendTransaction"])
 	})
 
-	test.each(
-		(["preflight", "prove", "reprove"] as const).flatMap((gate) =>
-			(["account", "chain", "aztec"] as const).map((change) => [gate, change] as const),
-		),
-	)("a change while %s is held (%s) sends nothing", async (gate, change) => {
+	test.each(HELD_CHANGES)("a change while %s is held (%s) sends nothing", async (gate, change) => {
 		const h = harness(gate === "reprove" ? { reproves: ["ASP_ROOT_STALE"] } : {})
 		h.hold(gate)
 		const run = h.submit()
@@ -368,7 +375,7 @@ describe("each refusal sends nothing", () => {
 		expect(bridgeView(h.machine()).message).toBe("Your wallet changed; nothing was sent.")
 	})
 
-	test.each(["account", "chain", "aztec"] as const)("a change while the claim build is held (%s) sends nothing", async (change) => {
+	test.each(CHANGE_KINDS)("a change while the claim build is held (%s) sends nothing", async (change) => {
 		const h = harness()
 		h.atClaimable()
 		h.hold("claim")
@@ -440,6 +447,53 @@ describe("each refusal sends nothing", () => {
 		expect(h.session.claim).not.toHaveBeenCalled()
 		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code: "NOT_GRANTED" })
 	})
+
+	test("a Submit of the whole note or of one base unit goes through", async () => {
+		for (const amount of [NOTE.value, 1n]) expect(await harness().submit({ ...INPUT, amount })).toEqual(MINED)
+	})
+
+	test("a claim goes through with the Ethereum wallet still selected as it started, or still unselected", async () => {
+		for (const selected of [SENDER, null]) {
+			const h = harness()
+			h.ctx.selected = selected
+			h.atClaimable()
+			await h.claim()
+			expect(h.machine().step).toBe("claimed")
+		}
+	})
+
+	test("a preflight refuses an invalid recipient, one outside the wallet and a missing connection before asking the session", async () => {
+		const cases = [
+			["0x1234", () => {}, "RECIPIENT_INVALID"],
+			[RECIPIENT, CHANGES.recipient, "RECIPIENT_NOT_IN_WALLET"],
+			[RECIPIENT, (c: LiveContext) => Object.assign(c, { epoch: null }), "RECIPIENT_NOT_IN_WALLET"],
+		] as const
+		for (const [recipient, arrange, code] of cases) {
+			const h = harness()
+			arrange(h.ctx)
+			await h.preflight(recipient)
+			expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code })
+			expect(h.order).toEqual([])
+		}
+	})
+
+	test.each(["aztec", "recipient"] as const)(
+		"a change (%s) before the preflight answers fails it, and the next Submit preflights again",
+		async (change) => {
+			const h = harness()
+			const before = { epoch: h.ctx.epoch, aztecAccounts: h.ctx.aztecAccounts }
+			h.hold("preflight")
+			const run = h.preflight()
+			await h.reached("preflight")
+			CHANGES[change](h.ctx)
+			h.open("preflight")
+			await run
+			expect(h.machine().failure).toMatchObject({ code: "CONTEXT_CHANGED", during: "preparing" })
+			Object.assign(h.ctx, before)
+			await h.submit()
+			expect(h.order.filter((g) => g === "preflight")).toHaveLength(2)
+		},
+	)
 })
 
 describe("the bridge driver", () => {
@@ -487,6 +541,9 @@ describe("the bridge driver", () => {
 		expect(h.session.cancelProve).toHaveBeenCalledTimes(1)
 		await h.submit()
 		expect(h.sent).toEqual(["eth_sendTransaction"])
+		// A finished run's abort must not cancel whatever proof runs next.
+		h.supersede()
+		expect(h.session.cancelProve).toHaveBeenCalledTimes(1)
 	})
 
 	test("an on-chain revert asks the user to prove again", async () => {
@@ -500,6 +557,57 @@ describe("the bridge driver", () => {
 			stale: "STATE_ROOT_STALE",
 		})
 		expect(h.session.submit).toHaveBeenCalledTimes(1)
+	})
+
+	test("a failure before the handoff reads as exactly what it was, with a hash only when it has one", async () => {
+		const failed = async (submitThrows?: unknown) => {
+			const h = harness(submitThrows ? { submitThrows } : {})
+			if (!submitThrows) h.session.prove = vi.fn(() => Promise.reject(new Error("the worker died")))
+			await h.submit()
+			return h.machine().failure
+		}
+		const l1TxHash = `0x${"ef".repeat(32)}` as const
+		expect(await failed()).toStrictEqual({ code: "PROVE_FAILED", during: "preparing", offer: "prove-again" })
+		expect(await failed(new Error("socket closed"))).toStrictEqual({ code: "RPC_FAILED", during: "prepared", offer: "prove-again" })
+		expect(await failed(new BridgeFailure("STALE"))).toStrictEqual({ code: "STALE", during: "prepared", offer: "prove-again" })
+		const reverted = await failed(new BridgeFailure("REVERTED", { l1TxHash }))
+		expect(reverted).toStrictEqual({ code: "REVERTED", during: "submitted", offer: "prove-again", l1TxHash })
+	})
+
+	test.each(["grant", "account"] as const)(
+		"an uncoded failure after the handoff reads UNCERTAIN even once the %s changed",
+		async (what) => {
+			const h = harness({ afterSend: new Error("receipt lookup failed") })
+			h.hold("wallet")
+			const run = h.submit()
+			await h.reached("wallet")
+			if (what === "grant") h.denyClaim()
+			else CHANGES.account(h.ctx)
+			h.open("wallet")
+			await run
+			expect(h.machine().failure).toMatchObject({ code: "UNCERTAIN", offer: "send-again" })
+		},
+	)
+
+	test("a note consumed elsewhere never sends again; an expired pre-check is run again and any other failure keeps it", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("CONSUMED_ELSEWHERE") })
+		await h.submit()
+		await h.submit()
+		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code: "CONSUMED_ELSEWHERE" })
+		expect(h.session.submit).toHaveBeenCalledTimes(1)
+		for (const [code, preflights] of [
+			["PREFLIGHT_REQUIRED", 2],
+			["STALE", 1],
+		] as const) {
+			const p = harness({ submitThrows: new BridgeFailure(code) })
+			await p.preflight()
+			await p.submit()
+			await p.submit()
+			expect(
+				p.order.filter((g) => g === "preflight"),
+				code,
+			).toHaveLength(preflights)
+		}
 	})
 
 	test("a Submit more than 9 minutes after preflight preflights again first", async () => {
@@ -629,6 +737,7 @@ describe("the bridge driver", () => {
 			},
 			null,
 		],
+		["claim unconfirmed with no hash", async (): Promise<Sent> => ({ status: "unconfirmed" }), null],
 	] as const)("a %s stays pending and is never sent again", async (_name, claim, txHash) => {
 		const h = harness({ claim })
 		h.atClaimable()
@@ -636,6 +745,59 @@ describe("the bridge driver", () => {
 		expect([h.machine().step, h.machine().phase, h.machine().claimTx]).toEqual(["claiming", "pending", txHash])
 		await h.claim()
 		expect(h.session.claim).toHaveBeenCalledTimes(1)
+	})
+
+	test.each([
+		["a closed session", (c: LiveContext) => Object.assign(c, { owner: null }), "SESSION_CLOSED"],
+		["another chain", CHANGES.chain, "CHAIN_MISMATCH"],
+		["a recipient outside the wallet", CHANGES.recipient, "RECIPIENT_NOT_IN_WALLET"],
+		["no Aztec connection", (c: LiveContext) => Object.assign(c, { epoch: null }), "RECIPIENT_NOT_IN_WALLET"],
+	] as const)("a claim from %s is refused before the wallet is asked", async (_name, arrange, code) => {
+		const h = harness()
+		h.atClaimable()
+		arrange(h.ctx)
+		await h.claim()
+		expect(h.session.claim).not.toHaveBeenCalled()
+		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code })
+	})
+
+	test("a second claim while the first is out is ignored", async () => {
+		const h = harness()
+		h.atClaimable()
+		h.hold("claim")
+		const first = h.claim()
+		await h.reached("claim")
+		await h.claim()
+		h.open("claim")
+		await first
+		expect(h.session.claim).toHaveBeenCalledTimes(1)
+	})
+
+	test("a claim that fails before its handoff, or reverts, shows why and leaves the record claimable again", async () => {
+		const failure = async (err: unknown) => {
+			const h = harness()
+			h.session.claim = vi.fn(() => Promise.reject(err))
+			h.atClaimable()
+			await h.claim()
+			const shown = h.machine().failure
+			await h.claim()
+			expect(h.session.claim).toHaveBeenCalledTimes(2)
+			return shown
+		}
+		expect(await failure(new ProviderError(4001, "User rejected the request."))).toBeNull()
+		expect(await failure(new BridgeFailure("FEE_PATH_FAILED"))).toMatchObject({ code: "FEE_PATH_FAILED", offer: "claim" })
+		expect(await failure(new Error("simulation failed"))).toMatchObject({ code: "CLAIM_FAILED", offer: "claim" })
+		for (const reason of ["assertion failed", undefined]) {
+			const h = harness({ claim: async () => ({ txHash: "0xcc", status: "reverted", block: 9, ...(reason ? { reason } : {}) }) })
+			h.atClaimable()
+			await h.claim()
+			expect(h.machine().failure).toStrictEqual({
+				code: "CLAIM_REVERTED",
+				during: "claiming",
+				offer: "claim",
+				...(reason ? { reason } : {}),
+			})
+		}
 	})
 
 	test("a send whose wallet request is still out when the session changes blocks its note under the next one until it settles", async () => {

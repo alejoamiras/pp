@@ -1,8 +1,9 @@
 import type { Hash } from "viem"
 import { describe, expect, test } from "vitest"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
-import type { L1TxState } from "./ports"
-import { reconcile } from "./reconcile"
+import { BridgeFailure } from "./errors"
+import type { L1TxState, Session } from "./ports"
+import { priorAttempt, readPool, reconcile } from "./reconcile"
 
 const RECIPIENT = `0x${"1c".repeat(32)}` as AztecAddress
 const note = (commitment: bigint): PoolNoteView => ({
@@ -39,6 +40,7 @@ describe("reconciling bridge records", () => {
 			record("landed-unseen", 12n, { l1TxHash: hash(12) }),
 			record("spent-reverted", 13n, { l1TxHash: hash(13) }),
 			record("unindexed", 14n, { l1TxHash: hash(14) }),
+			record("spent-pending", 15n, { l1TxHash: hash(15) }),
 		]
 		const recovered = [
 			record("landed", 5n, { l1TxHash: hash(5), step: "mined" }),
@@ -46,7 +48,7 @@ describe("reconciling bridge records", () => {
 		]
 		const notes = new Map([
 			...[1n, 2n, 3n, 4n, 5n, 10n].map((n) => [n, note(10n + n)] as const),
-			...[6n, 12n, 13n].map((n) => [n, { ...note(10n + n), status: "spent" }] as const),
+			...[6n, 12n, 13n, 15n].map((n) => [n, { ...note(10n + n), status: "spent" }] as const),
 		])
 		const txs = new Map<Hash, L1TxState>([
 			[hash(2), "unknown"],
@@ -56,6 +58,7 @@ describe("reconciling bridge records", () => {
 			[hash(12), "mined"],
 			[hash(13), "reverted"],
 			[hash(14), "mined"],
+			[hash(15), "pending"],
 		])
 		const r = reconcile(records, recovered, notes, txs)
 		// A mined hash with no verified event waits, even once its note reads spent or the snapshot lacks it
@@ -71,7 +74,8 @@ describe("reconciling bridge records", () => {
 			["verified", "mined"],
 			["forgotten", "mined"],
 		])
-		expect(r.consumed.map((b) => b.id)).toEqual(["gone", "spent-reverted"])
+		// Pending at the RPC is in flight only while the note is unspent.
+		expect(r.consumed.map((b) => b.id)).toEqual(["gone", "spent-reverted", "spent-pending"])
 		// A note this page is sending owns its hashless record; one pending at the RPC stays in flight.
 		const live = reconcile(records, recovered, notes, txs, new Set([11n, 13n]))
 		expect([[...live.sending.keys()], [...live.uncertain.keys()], [...live.inFlight.keys()]]).toEqual([
@@ -79,5 +83,40 @@ describe("reconciling bridge records", () => {
 			[12n, 20n],
 			[13n, 14n, 22n],
 		])
+	})
+})
+
+/** A session whose note `10 + n` has nullifier `n`, and whose RPC answers `tx` for every hash. */
+const session = (records: BridgeRecordView[], notes: PoolNoteView[], recovered: BridgeRecordView[] = [], tx: L1TxState = "unknown") =>
+	({
+		nullifierOf: async (c: bigint) => c - 10n,
+		records: async () => records,
+		notes: async () => notes,
+		recover: async () => recovered,
+		l1TxState: async () => tx,
+	}) as unknown as Session
+
+describe("reading one note's attempt", () => {
+	test("an open record the chain has not seen answers with the journal's own copy", async () => {
+		const mine = record("mine", 1n, { l1TxHash: hash(1) })
+		const elsewhere = [record("elsewhere", 2n, { step: "mined" })]
+		expect(await priorAttempt(session([mine], [note(11n)], elsewhere, "pending"), 11n)).toEqual({ kind: "in-flight", record: mine })
+	})
+
+	test("readPool shows notes only without the bridge part or any account, and maps each open record to its note", async () => {
+		const notes = [note(11n)]
+		const failing = (code: "BRIDGE_UNAVAILABLE" | "RPC_FAILED") => ({
+			...session([], notes),
+			records: async () => {
+				throw new BridgeFailure(code)
+			},
+		})
+		expect(await readPool(failing("BRIDGE_UNAVAILABLE"), [RECIPIENT])).toMatchObject({ notes, bridges: [], bridgeUnavailable: true })
+		await expect(readPool(failing("RPC_FAILED"), [RECIPIENT])).rejects.toBeInstanceOf(BridgeFailure)
+		expect(await readPool(session([], notes), [])).toMatchObject({ notes, bridges: [], bridgeUnavailable: false })
+		const mine = record("mine", 1n, { l1TxHash: hash(1) })
+		const records = [mine, record("old", 1n, { step: "claimed" }), record("orphan", 99n, { l1TxHash: hash(99) })]
+		const pool = await readPool(session(records, notes, [], "pending"), [])
+		expect([[...pool.inFlight.keys()], [...pool.noteOf], pool.bridgeUnavailable]).toEqual([[11n], [["mine", notes[0]]], false])
 	})
 })

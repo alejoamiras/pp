@@ -35,6 +35,7 @@ type Exit = {
 	label?: bigint
 	path?: LabelPath
 	fpc?: AztecAddress
+	feePayer?: AztecAddress
 	extra?: boolean
 	/** Fields to change on the sponsor's call, or on the exit's. */
 	sponsor?: Partial<FunctionCall>
@@ -70,7 +71,7 @@ async function hubExit(
 		one(w.witness, p.authWitnesses),
 		one(w.capsule, p.capsules),
 		one(w.hashedArgs, p.extraHashedArgs),
-		p.feePayer,
+		w.feePayer ? sdk(w.feePayer) : p.feePayer,
 	)
 }
 
@@ -125,6 +126,7 @@ describe("withdrawals to Ethereum", () => {
 			["another payee", { payee: `0x${"cd".repeat(20)}` }],
 			["another amount", { amount: 6n }],
 			["another fee payer", { fpc: OTHER }],
+			["another fee payer on the payload alone", { feePayer: OTHER }],
 			["an extra call", { extra: true }],
 			["the sponsor routed as a public call", { sponsor: { type: FunctionType.PUBLIC } }],
 			["another function name on the exit's selector", { exit: { name: "exit" } }],

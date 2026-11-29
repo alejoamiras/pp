@@ -1,9 +1,10 @@
 import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "./stack-types"
 import { canDispatch, dispatchRefusal, guardAztec, NotGrantedError } from "./actions"
-import { type AztecAction, stageManifest } from "./capabilities"
+import { type AztecAction, requiredScopes, stageManifest } from "./capabilities"
 import type { AztecPort } from "./ports"
 import { parseGrant } from "./wallet/grant"
+import type { Grant } from "./wallet/types"
 
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
 const T = { hub: at(0xa1), token: at(0xb2), sponsoredFpc: at(0xc3) }
@@ -63,6 +64,25 @@ describe("dispatch", () => {
 		expect(parseGrant(request, wild)).toMatchObject({ contracts: [], scopes: new Set() })
 		const pattern = answer((caps) => caps.map((c) => (c.type === "contracts" ? { ...c, contracts: "*" } : c)))
 		expect(allowed(pattern, "claim")).toBe(false)
+		const none = { contracts: [], scopes: new Set() }
+		const scoped = (edit: (s: Cap[]) => Cap[]) =>
+			answer((cs) => cs.map((c) => (c.type === "transaction" ? { ...c, scope: edit(c.scope as Cap[]) } : c)))
+		const wildIn = (patch: Cap) => scoped((s) => s.map((p, i) => (i ? p : { ...p, ...patch })))
+		for (const patch of [{ contract: "*" }, { function: "*" }])
+			expect(parseGrant(request, wildIn(patch)), Object.keys(patch)[0]).toMatchObject(none)
+		expect(parseGrant(request, pattern)).toMatchObject(none)
+		expect(parseGrant({ capabilities: [...request.capabilities, { type: "transaction", scope: "*" }] }, answer())).toMatchObject(none)
+		// Every send rides the sponsor's call: without its send scope no send goes out, while a view still may.
+		const noSponsor = scoped((s) => s.filter((p) => p.contract !== T.sponsoredFpc))
+		expect([...SENDS, "publicBalance" as const].map((a) => allowed(noSponsor, a))).toEqual([false, false, false, false, true])
+	})
+
+	test("refuses with no grant, outside the stage, or off the granted contracts", () => {
+		const scopes = new Set([...requiredScopes("claim", T), ...requiredScopes("shield", T)])
+		const can = (g: Grant | null, a: AztecAction) => canDispatch(g, a, "2b", T)
+		const all: Grant = { accounts: [], contracts: [T.hub, T.token], scopes }
+		const refused = [can(all, "shield"), can(null, "claim"), can({ ...all, contracts: [T.token] }, "claim")]
+		expect([can(all, "claim"), ...refused]).toEqual([true, false, false, false])
 	})
 
 	test("the guarded port refuses before calling the inner port", async () => {

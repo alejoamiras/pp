@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { isWalletRefusal, ProviderError, REFUSAL_SHAPES } from "./errors"
+import { isUserRejection, isWalletRefusal, ProviderError, providerCode, REFUSAL_SHAPES } from "./errors"
 
 /** The released wallet's Reject, as wallet-sdk 6.0.0's extension transport throws it; the trace id varies. */
 const envelope = (walletErrorCode: string, code = 4001, over: Record<string, unknown> = {}) =>
@@ -31,11 +31,20 @@ describe("the refusals trusted past the handoff", () => {
 		["the envelope's wallet code under another code", envelope("USER_REJECTED", -32603)],
 		["the envelope under other wording", envelope("USER_REJECTED", 4001, { message: "Request failed" })],
 		["the envelope with no trace id", envelope("USER_REJECTED", 4001, { data: { walletErrorCode: "USER_REJECTED" } })],
+		["the envelope with no data", envelope("USER_REJECTED", 4001, { data: null })],
 		["the envelope inside a longer message", new Error(`relay failed: ${envelope("USER_REJECTED").message}`)],
 		["the kit wallet's injected failure, JSON-quoted", new Error(JSON.stringify("test wallet: injected failure of sendTx"))],
 		["a 4001 only in the cause", new Error("send failed", { cause: new ProviderError(4001, "no") })],
 		["nothing thrown as an object", "User rejected"],
 	])("%s may hide a broadcast", (_, err) => {
 		expect(isWalletRefusal(err)).toBe(false)
+	})
+})
+
+describe("reading a failure before the handoff", () => {
+	test("a user's no is read from the wallet's wording too; only EIP-1193's five codes are provider codes", () => {
+		const said = (message: string) => isUserRejection(new Error(message))
+		expect([said("MetaMask: User denied transaction signature."), said("execution reverted")]).toEqual([true, false])
+		expect([4001, 4100, 4200, 4900, 4901, 4002].map((code) => providerCode({ code }))).toEqual([4001, 4100, 4200, 4900, 4901, null])
 	})
 })
