@@ -6,8 +6,10 @@ host. Your laptop reaches it through one forwarded port.
 
 The app and its build need no key: the build reads only the deployment file, which holds public
 addresses and URLs. The operator's commands named here (`bot`, `asp`, `seed`, `open` and `pause`) each
-read their keys from the key file inside the command, and no step has you paste, print or pass a key.
-The two keys you import into MetaMask are your own read of that file ("What you need").
+read their keys from the key file inside the command; none takes a key as an argument or prints one. A
+key never goes on a command line, into a log or a message, or into any file but the key file. The only
+keys you handle are the two you read yourself from the key file and import into MetaMask ("What you
+need").
 
 ## What you need
 
@@ -135,8 +137,9 @@ A balance needs two things:
   `seed --demo`, which registers the demo owner (paid by its own key) and deposits for it. For any
   other owner, once it is registered, the operator runs `seed --recipient <owner address>`;
   `--recipient` refuses the canary owner. The mock ASP then approves the note. Do not sign in as the
-  canary owner: its notes (`seed` without a flag) are the canary's, and each canary run takes its
-  first approved one and bridges it in full.
+  canary owner: its notes (`seed` without a flag) are the canary's. Each canary run takes the first
+  approved note of at least the file's `amounts.bridge` whose label is active, and bridges that amount
+  of it, which in both committed deployment files is the whole note.
 
 A note the page has already shown as "Not approved yet" (one deposited while the page was open, or
 approved only after you signed in) can keep showing that after its approval, with no **Bridge to
