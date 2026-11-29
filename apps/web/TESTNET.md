@@ -313,7 +313,7 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | **Bridge to Aztec**: the proof, then the Sepolia transaction until mined | 53 s | — |
 | From mined to "Ready to claim" | under 1 s | — |
 | **Claim on Aztec**, until the claim is checkpointed | 2.0 min | — |
-| A newly approved label becomes usable on Aztec | about 18 min while the operator's root is quiet; 25 min (median) after the day's 12 root updates, all in bursts | 41 min, in a burst of 9 root updates |
+| A newly approved label becomes usable on Aztec | about 18 min while the operator's root is quiet; 25 min (median) after 12 root updates measured that day, all in bursts | 41 min, in a burst of 9 root updates |
 | A usable label reads "List out of date" | not while the operator's root is quiet | 22 min, during a 26-minute burst of root updates |
 | After a shield, until the new label reads "Funds enabled" | — | 24.5 min, during a burst (the run's only shield) |
 | After an exit, until "Ready to collect" (the epoch proof) | 10.0 min | — |
