@@ -12,6 +12,10 @@ describe("a send's binding", () => {
 		let ctx: SendContext = { account: null, chainId: null, epoch: null, aztecAccounts: [] }
 		const live = () => ctx
 		expect(() => bindAztecSend(live, ME)).toThrow(expect.objectContaining({ code: "CONTEXT_CHANGED" }))
+		for (const half of [{ epoch: 3 }, { aztecAccounts: [ME] }])
+			expect(() => bindAztecSend(() => ({ ...ctx, ...half }), ME), JSON.stringify(half)).toThrow(
+				expect.objectContaining({ code: "CONTEXT_CHANGED" }),
+			)
 		ctx = { ...ctx, epoch: 3, aztecAccounts: [ME] }
 		const on = bindAztecSend(live, ME)
 		expect(on.epoch).toBe(3)

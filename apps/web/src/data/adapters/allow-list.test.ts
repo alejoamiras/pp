@@ -137,6 +137,22 @@ describe("the stack's allow list", () => {
 		expect(check).toMatchObject({ nowSec: 1_500n + PROVING_BUDGET_SEC })
 	})
 
+	test("refuses a block answer whose hash or time is not in the node's exact form, reading no record", async () => {
+		const forms: [string, unknown][] = [
+			[`${hash(40)}0`, 1_500],
+			[`x${hash(40)}`, 1_500],
+			[hash(40), " 1500"],
+			[hash(40), "1500 "],
+		]
+		for (const [h, timestamp] of forms) {
+			const r = rig()
+			r.s.blocks.set(h, { timestamp: timestamp as number, record: recordOf(7n) })
+			r.s.tip = h
+			await expect(r.port.current(), `${h} ${timestamp}`).rejects.toThrow("unexpected answer")
+			expect(r.s.rpc.map((q) => q.method)).toEqual(["node_getBlockData"])
+		}
+	})
+
 	test("the same roots under a new sequence cost no download and no load", async () => {
 		const r = rig()
 		r.s.snapshots.set(7n, body(7n))

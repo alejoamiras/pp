@@ -153,7 +153,7 @@ function memoryStorage(seed: Record<string, string> = {}): PageStorage & { data:
 }
 
 /** A stack session over fakes at the bridge client, the Ethereum client and the Aztec wallet. */
-function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1">> = {}) {
+function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | "manifest">> = {}) {
 	const aztecWallet = freshWallet()
 	let held: HeldWallet | null = { epoch: 1, wallet: aztecWallet.asWallet, grant: GRANT }
 	const gate: { reached: () => void; open: Promise<void>; release: () => void } = {
@@ -339,6 +339,13 @@ describe("the stack session", () => {
 		r.client.submit.mockRejectedValueOnce(new BridgeClientError("RPC_FAILED", { source: "UserRejectedRequestError" }))
 		const declined = await session.submit(await session.prove(a), a, hooks()).catch((e: unknown) => e)
 		expect(isUserRejection(declined)).toBe(true)
+		// A receipt that neither the journal nor the chain names is no record.
+		r.client.submit.mockResolvedValueOnce({ ...RECEIPT, nullifier: 99n })
+		await expect(session.submit(await session.prove(a), a, hooks())).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		const { bridge: _bridge, ...unbridged } = MANIFEST
+		expect(() => rig({ manifest: unbridged as SessionDeps["manifest"] }).sessions()).toThrow(
+			expect.objectContaining({ code: "DEPLOYMENT_MISMATCH" }),
+		)
 	})
 
 	test("preflight hands the bridge client only the live connection's three calls, and simulations the grant allows", async () => {
@@ -374,6 +381,27 @@ describe("the stack session", () => {
 		await session.waitClaimable("r1", signal)
 		expect(r.client.waitClaimable).toHaveBeenCalledWith(RECEIPT, { signal })
 		await expect(session.waitClaimable("unknown", signal)).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		r.client.records.mockResolvedValueOnce([
+			{ id: "r2", nullifier: 9n, recipient: { toString: () => "not hex" }, amount: 70n, step: "mined" },
+		])
+		await expect(session.records()).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	test("a closed session refuses each step before the bridge client or the wallet is asked", async () => {
+		const r = rig()
+		const session = await r.open()
+		session.close()
+		const claim = { epoch: 1, handoff: () => {} }
+		const steps = [
+			() => session.preflight(RECIPIENT, 1),
+			() => session.prove(attempt(1)),
+			() => session.submit({} as never, attempt(1), hooks()),
+			() => session.claim("r1", claim),
+		]
+		for (const step of steps) await expect(step()).rejects.toMatchObject({ code: "SESSION_CLOSED" })
+		expect([r.client.preflight, r.client.submit, r.client.claimPayload, r.prepare].map((f) => f.mock.calls.length)).toEqual([
+			0, 0, 0, 0,
+		])
 	})
 
 	test("warms up only the circuit the app proves", async () => {
@@ -467,6 +495,11 @@ describe("the stack session", () => {
 
 	test("the journal keeps to the app's prefix, and forgetting deletes only it", async () => {
 		const r = rig()
+		const store = journalStore(r.storage)
+		store.setItem("pp.bridge.j0.y", "read back")
+		expect(store.getItem("pp.bridge.j0.y")).toBe("read back")
+		store.removeItem("pp.bridge.j0.y")
+		expect([...r.storage.data.keys()]).toEqual(["other"])
 		journalStore(r.storage).setItem("pp.bridge.j1.x", "sealed")
 		expect([...r.storage.data.keys()]).toEqual(["other", `${JOURNAL_PREFIX}pp.bridge.j1.x`])
 		await r.sessions().forget()
@@ -595,6 +628,18 @@ describe("registration through the stack session", () => {
 		] as const) {
 			const { r } = registering({ step: async () => Promise.reject(new PoolClientError(poolCode, "x")) })
 			await expect((await r.open()).registrationStep()).rejects.toMatchObject({ code })
+		}
+	})
+
+	test("passes any other failure through as it came: another pool-client code, or a plain error that names one", async () => {
+		const plain = (code: string) => Object.assign(new Error("not the pool client"), { code })
+		for (const failure of [new PoolClientError("ARTIFACT_MISMATCH", "x"), plain("KEYSTORE_MISMATCH")]) {
+			const { r } = registering({ step: async () => Promise.reject(failure) })
+			await expect((await r.open()).registrationStep()).rejects.toBe(failure)
+		}
+		for (const failure of [new PoolClientError("KEYSTORE_MISMATCH", "x"), plain("ARTIFACT_MISMATCH")]) {
+			vi.mocked(createArtifacts).mockReturnValueOnce({ ensure: async () => Promise.reject(failure) } as never)
+			await expect((await rig().open()).warmUp()).rejects.toBe(failure)
 		}
 	})
 

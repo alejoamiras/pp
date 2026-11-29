@@ -1,4 +1,4 @@
-import { type FunctionCall, FunctionType } from "@aztec-labs/aztec.js/abi"
+import { type FunctionCall, FunctionSelector, FunctionType } from "@aztec-labs/aztec.js/abi"
 import { AztecAddress as SdkAddress, EthAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
@@ -130,6 +130,8 @@ describe("withdrawals to Ethereum", () => {
 			["an extra call", { extra: true }],
 			["the sponsor routed as a public call", { sponsor: { type: FunctionType.PUBLIC } }],
 			["another function name on the exit's selector", { exit: { name: "exit" } }],
+			["the exit's name on another selector", { exit: { selector: FunctionSelector.empty() } }],
+			["an exit call with its arguments dropped", { exit: { args: [] } }],
 			["a static exit call", { exit: { isStatic: true } }],
 			["an exit call that hides its sender", { exit: { hideMsgSender: true } }],
 			["a witness no call takes", { witness: true }],

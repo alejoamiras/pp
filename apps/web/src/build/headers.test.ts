@@ -124,6 +124,10 @@ describe("security headers", () => {
 	test("read back from their file, and any other file is refused", () => {
 		const headers = securityHeaders(TARGET)
 		expect(parseHeaderFile(JSON.stringify(headers))).toEqual(headers)
+		// One wallet origin, and an L1 RPC on the node's origin: each list holds a single origin.
+		const single = securityHeaders({ ...TARGET, walletUrls: ["http://127.0.0.1:9001/"], l1RpcUrl: "http://127.0.0.1:8080/l1" })
+		expect(single["Content-Security-Policy"]).toContain("frame-src http://127.0.0.1:9001;")
+		expect(parseHeaderFile(JSON.stringify(single))).toEqual(single)
 		const { "Referrer-Policy": _dropped, ...missing } = headers
 		for (const bad of [
 			"{",
@@ -154,6 +158,10 @@ describe("security headers", () => {
 			csp.replace("connect-src 'self' ", "connect-src 'self' data: data: "),
 			csp.replace("connect-src 'self' http://127.0.0.1:8080 http://127.0.0.1:8545", "connect-src 'self' data:"),
 			`${csp}; script-src *`,
+			csp.replace("connect-src 'self' ", "connect-src "),
+			csp.replace("base-uri ", "base-url "),
+			csp.replace("frame-src http://127.0.0.1:9001 http://127.0.0.1:9002", "frame-src"),
+			csp.replace("frame-src http://127.0.0.1:9001 http://127.0.0.1:9002", "frame-src http://127.0.0.1:9001 https://*"),
 		]
 		for (const policy of policies)
 			expect(() => parseHeaderFile(JSON.stringify({ ...headers, "Content-Security-Policy": policy })), policy).toThrow(

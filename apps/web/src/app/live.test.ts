@@ -15,6 +15,14 @@ const RECIPIENT = `0x${"1c".repeat(32)}` as AztecAddress
 const DEPLOYMENT = "31337:portal:hub"
 const CLAIMABLE: BridgeRecordView = { id: "r1", nullifier: 9n, recipient: RECIPIENT, amount: 70n, step: "claimable" }
 
+test("the wallet's own account sends unless the demo sender is both built in and chosen", () => {
+	const built = createLiveStore(DEPLOYMENT, DEV)
+	const absent = createLiveStore(DEPLOYMENT)
+	built.set({ account: SENDER })
+	absent.set({ account: SENDER, demo: true })
+	expect([built.context().account, absent.context().account]).toEqual([SENDER, SENDER])
+})
+
 test("with the demo sender chosen, a claim still pins the wallet's own Ethereum selection", async () => {
 	const live = createLiveStore(DEPLOYMENT, DEV)
 	live.set({ owner: OWNER, account: SENDER, chainId: 31337, epoch: 1, aztecAccounts: [RECIPIENT], demo: true })
