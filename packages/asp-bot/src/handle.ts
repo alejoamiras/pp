@@ -163,6 +163,11 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 
 	const channel = postNowChannel(child)
 	child.once("exit", (code, signal) => channel.close(`asp-bot exited (${signal ?? code}); log: ${logPath}`))
+	// A line still buffered when the child dies fails its flush with EPIPE; no later command can reach it either.
+	child.stdin?.on("error", (e) => {
+		channel.close(`asp-bot stdin: ${e.message}; log: ${logPath}`)
+		if (log.writable) log.write(`[asp-bot] stdin: ${e.message}\n`)
+	})
 	let onReady: ((e: ReadyEvent) => void) | undefined
 	createInterface({ input: child.stdout as NodeJS.ReadableStream }).on("line", (text) => {
 		log.write(`${text}\n`)

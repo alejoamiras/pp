@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { portsOwnedBy } from "@pp/run-isolation/ports"
 import { groupAlive } from "@pp/run-isolation/process-group"
-import { afterAll, describe, expect, it, vi } from "vitest"
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest"
 import { MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { type BotConfig, startBot } from "./handle"
 import { line } from "./protocol"
@@ -265,6 +265,34 @@ describe("startBot, edges", () => {
 		const pending = expect(bot.postNow(60_000)).rejects.toThrow("asp-bot stopped")
 		await bot.stop()
 		await pending
+	})
+
+	it("stops a child that dies while a post-now line is still buffered for its stdin, raising nothing", async () => {
+		const c = config("buffered")
+		const bot = await startBot(c, {
+			command: child(c, "setInterval(() => {}, 1000)"),
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		onTestFinished(() => bot.stop())
+		const uncaught: unknown[] = []
+		const record = (e: unknown) => uncaught.push(e)
+		process.on("uncaughtException", record)
+		try {
+			const pending = expect(bot.postNow(60_000)).rejects.toThrow("asp-bot stopped")
+			const stopped = bot.stop()
+			// stop() has ended stdin and sent SIGTERM; this thread waits for the child to die before the line's flush.
+			const hold = new Int32Array(new SharedArrayBuffer(4))
+			const deadline = Date.now() + 5_000
+			while (groupAlive(bot.pgid) && Date.now() < deadline) Atomics.wait(hold, 0, 0, 10)
+			await stopped
+			await pending
+			await new Promise((r) => setTimeout(r, 50))
+		} finally {
+			process.off("uncaughtException", record)
+		}
+		expect(uncaught).toEqual([])
+		expect(readFileSync(join(CACHE_LOGS, `${c.runId}.log`), "utf8")).toContain("[asp-bot] stdin: EPIPE")
 	})
 
 	it("rejects post-now at once after the child exits, and ignores a reply nobody asked for", async () => {
