@@ -66,6 +66,26 @@ describe("LeanIMT", () => {
 		expect(code(() => buildLeanImt([1n, 0n]))).toBe("FieldOutOfRange")
 	})
 
+	it("takes exactly 2^18 leaves, and leaves up to p − 1 but not p", () => {
+		// The first hash shows the build passed every check; stopping there keeps the row fast.
+		const stop = () => {
+			throw new Error("hashing")
+		}
+		expect(() => buildLeanImt(Array<bigint>(2 ** MAX_DEPTH).fill(1n), { onProgress: stop })).toThrow("hashing")
+		expect(() => buildLeanImt([1n, BN254_P - 1n], { onProgress: stop })).toThrow("hashing")
+		// A lone leaf is never hashed, so only the build's own check can refuse it.
+		expect(code(() => buildLeanImt([BN254_P]))).toBe("FieldOutOfRange")
+	})
+
+	it("gives a path only for a leaf the tree holds, by its integer index", () => {
+		const built = buildLeanImt(leaves(3))
+		for (const index of [-1, 3, 1.5, Number.NaN])
+			expect(
+				code(() => built.path(index)),
+				String(index),
+			).toBe("IndexOutOfRange")
+	})
+
 	it("a built tree ignores later edits to the leaves array", () => {
 		const input = [aspLeaf(1n)]
 		const tree = buildLeanImt(input)
@@ -86,6 +106,8 @@ describe("LeanIMT", () => {
 	it.each([
 		["depth 19", () => leanImtRoot(leaf, withPath({ depth: 19 })), "DepthOutOfRange"],
 		["fractional depth", () => leanImtRoot(leaf, withPath({ depth: 1.5 })), "DepthOutOfRange"],
+		["a negative depth", () => leanImtRoot(leaf, withPath({ depth: -1, index: 0 })), "DepthOutOfRange"],
+		["a negative index", () => leanImtRoot(leaf, withPath({ index: -1 })), "IndexOutOfRange"],
 		["an index bit at depth", () => leanImtRoot(leaf, withPath({ index: good.index | (1 << good.depth) })), "IndexOutOfRange"],
 		["fractional index", () => leanImtRoot(leaf, withPath({ index: 0.5 })), "IndexOutOfRange"],
 		["17 siblings", () => leanImtRoot(leaf, withPath({ siblings: good.siblings.slice(1) })), "SiblingOutOfRange"],
