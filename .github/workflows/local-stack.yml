@@ -160,13 +160,19 @@ jobs:
           retention-days: 7
 
   bridge-stack:
-    # bridge-core's stack suite, then demo:smoke, against one stack this job boots and stops
-    # (scripts/with-stack.ts).
-    name: bridge stack suite
+    # bridge-core's stack suite in shards, each against a stack its own job boots and stops
+    # (scripts/with-stack.ts). vitest's --shard gives each leg a disjoint part of the files and
+    # together all of them; the last leg also runs demo:smoke. bridge-cases checks the merged reports.
+    name: bridge stack suite (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     if: needs.changes.outputs.stack == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # The step's 19 plus 6 for setup.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -181,38 +187,75 @@ jobs:
       - uses: ./.github/actions/bridge-evm-build
 
       - name: Stack suite and smoke
-        # Twice the measured step time (boot, cases, smoke, teardown), rounded up to whole minutes.
-        timeout-minutes: 30
+        # Twice the slowest measured step time (boot, cases, smoke, teardown), rounded up to whole minutes.
+        timeout-minutes: 19
         working-directory: packages/bridge-core
-        # A required case that was skipped, filtered or renamed fails check-cases. S6u, S7u and E1u
-        # run at the unit layer, so their report joins the stack's.
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
         run: |
           start=$(date +%s)
+          commands=("bun run test:integration:stack -- --shard=$SHARD/$SHARDS --reporter=verbose --reporter=json --outputFile.json=$GITHUB_WORKSPACE/stack-$SHARD.json")
+          if [ "$SHARD" -eq "$SHARDS" ]; then commands+=("bun scripts/demo-smoke.ts"); fi
           set +e
-          bun scripts/with-stack.ts \
-            "bun run test:integration:stack -- --reporter=verbose --reporter=json --outputFile.json=$GITHUB_WORKSPACE/stack.json" \
-            "bun scripts/demo-smoke.ts" 2>&1 | tee "$GITHUB_WORKSPACE/stack.log"
+          bun scripts/with-stack.ts "${commands[@]}" 2>&1 | tee "$GITHUB_WORKSPACE/stack.log"
           status=${PIPESTATUS[0]}
           set -e
-          echo "bridge stack wall-clock: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$status" -eq 0 ] || exit "$status"
-          bun --bun vitest run src/client/submit.test.ts src/client/exits.test.ts \
-            --reporter=json --outputFile.json="$GITHUB_WORKSPACE/unit.json"
-          bun scripts/check-cases.ts bridge "$GITHUB_WORKSPACE/stack.json" "$GITHUB_WORKSPACE/unit.json"
+          echo "bridge stack $SHARD/$SHARDS wall-clock: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Keep this shard's report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge-stack-report-${{ matrix.shard }}
+          path: stack-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Upload stack logs on failure
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: bridge-stack-logs
+          name: bridge-stack-logs-${{ matrix.shard }}
           path: |
             stack.log
-            stack.json
-            unit.json
+            stack-${{ matrix.shard }}.json
             ~/.cache/pp/bridge-sandbox/logs/*.log
             ~/.cache/pp/asp-bot/logs/*.log
           if-no-files-found: ignore
           retention-days: 7
+
+  bridge-cases:
+    # A required case that was skipped, filtered or renamed fails check-cases. It reads every shard's
+    # report, so a case in no shard fails too; S6u, S7u and E1u run at the unit layer, so their report
+    # joins them.
+    name: bridge stack cases
+    needs: [changes, bridge-stack]
+    if: needs.changes.outputs.stack == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bridge-stack-report-*
+          path: reports
+          merge-multiple: true
+
+      - name: Every bridge case passed
+        working-directory: packages/bridge-core
+        run: |
+          shopt -s nullglob
+          reports=("$GITHUB_WORKSPACE"/reports/stack-*.json)
+          [ "${#reports[@]}" -eq 2 ] || { echo "expected 2 shard reports, found ${#reports[@]}"; exit 1; }
+          bun --bun vitest run src/client/submit.test.ts src/client/exits.test.ts \
+            --reporter=json --outputFile.json="$GITHUB_WORKSPACE/unit.json"
+          bun scripts/check-cases.ts bridge "${reports[@]}" "$GITHUB_WORKSPACE/unit.json"
 
   asp-bot:
     # Every asp-bot integration file, in one vitest run against one stack this job boots and stops
@@ -298,7 +341,7 @@ jobs:
   status:
     name: local-stack-status
     if: always()
-    needs: [changes, stack, bridge-stack, asp-bot]
+    needs: [changes, stack, bridge-stack, bridge-cases, asp-bot]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -311,4 +354,5 @@ jobs:
         run: |
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bridge-stack.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bridge-cases.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.asp-bot.result }}"

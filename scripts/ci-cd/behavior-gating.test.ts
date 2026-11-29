@@ -742,6 +742,20 @@ describe("CI behavior-gating guard", () => {
 		}
 	})
 
+	// A shard count the cases job does not expect fails there only after every shard's stack boot.
+	test("local-stack shards the bridge stack suite and checks the cases of every shard's report", () => {
+		const jobs = workflow("local-stack.yml").jobs
+		const shards: number[] = jobs["bridge-stack"].strategy.matrix.shard
+		expect(shards).toEqual(shards.map((_, i) => i + 1))
+		const suite = jobs["bridge-stack"].steps.find((s: { name?: string }) => s.name === "Stack suite and smoke")
+		expect(suite.env.SHARDS).toBe("${{ strategy.job-total }}")
+		expect(suite.run).toContain("--shard=$SHARD/$SHARDS")
+		expect(jobs["bridge-cases"].needs).toEqual(["changes", "bridge-stack"])
+		const check = jobs["bridge-cases"].steps.find((s: { name?: string }) => s.name === "Every bridge case passed")
+		expect(Number(/"\$\{#reports\[@\]\}" -eq (\d+)/.exec(check.run)?.[1]), "reports the cases job expects").toBe(shards.length)
+		expect(check.run).toContain('check-cases.ts bridge "${reports[@]}"')
+	})
+
 	// The job's guard compares the report with this list, so a file the list misses fails only after a
 	// stack boot; here it fails in seconds, as does a pinned title its file no longer holds.
 	test("local-stack runs every asp-bot integration file and pins each file's cases", () => {
