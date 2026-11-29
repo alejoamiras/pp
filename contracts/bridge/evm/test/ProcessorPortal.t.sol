@@ -134,12 +134,19 @@ contract ProcessorPortalTest is PortalFixture {
 
     function test_bridge_refusesAnyPaymentButExact() public {
         uint256 amount = 1000;
-        MockPoolVault.Mode[4] memory modes =
-            [MockPoolVault.Mode.ShortPay, MockPoolVault.Mode.OverPay, MockPoolVault.Mode.NoPay, MockPoolVault.Mode.OtherToken];
-        uint256[4] memory received = [amount - 1, amount + 1, 0, 0];
+        MockPoolVault.Mode[5] memory modes = [
+            MockPoolVault.Mode.ShortPay,
+            MockPoolVault.Mode.OverPay,
+            MockPoolVault.Mode.NoPay,
+            MockPoolVault.Mode.OtherToken,
+            MockPoolVault.Mode.Seize
+        ];
+        uint256[5] memory received = [amount - 1, amount + 1, 0, 0, 0];
         PlainERC20 other = new PlainERC20("O", "O");
         other.mint(address(vault), amount);
         vault.setOtherToken(other);
+        // Held funds for Seize to take: a balance that falls is refused as receiving nothing.
+        token.mint(address(portal), 1);
         for (uint256 i; i < modes.length; ++i) {
             vault.setMode(modes[i], 1);
             (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, amount, SECRET_HASH);

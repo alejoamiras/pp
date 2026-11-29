@@ -120,11 +120,14 @@ contract ProcessorPortalFuzzTest is PortalFixture {
         (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, amount, SECRET_HASH);
         _snapshot();
 
+        // Seize pays nothing and takes from the portal's held funds, so its balance falls.
+        bool paidNothing =
+            m == MockPoolVault.Mode.NoPay || m == MockPoolVault.Mode.OtherToken || m == MockPoolVault.Mode.Seize;
         if (m == MockPoolVault.Mode.ShortPay) {
             vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.InexactPayment.selector, amount, amount - delta));
         } else if (m == MockPoolVault.Mode.OverPay) {
             vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.InexactPayment.selector, amount, amount + delta));
-        } else if (m == MockPoolVault.Mode.NoPay || m == MockPoolVault.Mode.OtherToken) {
+        } else if (paidNothing) {
             vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.InexactPayment.selector, amount, 0));
         } else if (m == MockPoolVault.Mode.Reenter) {
             vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
