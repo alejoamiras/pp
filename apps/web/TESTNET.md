@@ -124,6 +124,11 @@ A balance needs two things:
   it. For any other owner, once it is registered, the operator runs `seed --recipient <owner
   address>`; `--recipient` refuses the canary owner. The mock ASP then approves the note.
 
+A note the page has already shown as "Not approved yet" (one deposited while the page was open, or
+approved only after you signed in) can keep showing that after its approval, with no **Bridge to
+Aztec**. On the own pool this lasts until you reload: reload the page and sign in again, and the note
+reads "Approved". A note approved before you sign in needs no reload.
+
 ## The operator's pool (pool1)
 
 The same steps serve the operator's poolId 1 from a `pool1` deployment file. Only the ASP differs:
@@ -144,6 +149,8 @@ The same steps serve the operator's poolId 1 from a `pool1` deployment file. Onl
 - So a deposit shows as approved only once `serve` has fetched a new root and then the leaves under it:
   up to about 10 minutes after the operator approves it. A `502` on an `/asp/` route lasts until that
   route's next request, up to 5 minutes (an hour for the public key).
+- A note the page showed as "Not approved yet" before its approval can lag longer than that. Reload the
+  page and sign in again.
 - The bot posts a root only once Sepolia has finalized it (about 13 minutes) while the operator's API
   still names it, and asks the API at most once every 5 minutes. The operator updates its root after
   each batch of deposits, often several times in a few minutes, so after other people deposit in the
@@ -272,7 +279,8 @@ whole label privately.
 | "Switch your Ethereum wallet to a separate account: …" | The owner is selected to pay for a bridge | Select the sender account in MetaMask |
 | "Select your signed-in account in your Ethereum wallet: the keystore registers …" | Another account is selected while registering | Select the owner account in MetaMask, then press **Register** |
 | "The pool's keystore holds other keys for this account, …" | The owner registered with another app's keys | Sign in with an owner this app registered, or a fresh one |
-| On pool1, a deposit the operator approved still shows as unapproved | `serve` asks the operator's ASP for the root and the leaves at most once every 5 minutes each | Wait up to 10 minutes, then press Refresh |
+| A note still shows "Not approved yet" after its approval | The page showed the note before the approval; on the own pool it keeps that status until reloaded, and on pool1 it can lag | Reload the page and sign in again |
+| On pool1, a deposit the operator approved still shows as unapproved | `serve` asks the operator's ASP for the root and the leaves at most once every 5 minutes each | Wait up to 10 minutes, then press Refresh; if the page showed the note before the approval, reload it and sign in again |
 | "Allow list #… being reset: wait for its next post" | The registry's poster was replaced, which clears the list until the new poster posts | Wait for the next post, then press Refresh; leaving to Ethereum still works |
 | A ragequit after a private exit never opens | The pinned Nulo release does not open it ("Leave the pool") | Reload the page |
 | "The Aztec node does not answer. …" | The public testnet node is unreachable | Wait, then try again |
