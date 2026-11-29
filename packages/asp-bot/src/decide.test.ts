@@ -53,6 +53,9 @@ describe("decide", () => {
 		for (const [name, input, reason] of rows) expect(reasonOf({ lastReadTime: null, ...input }), name).toBe(reason)
 		expect(reasonOf({ lastReadTime: null, aztecTime: 5_240n + 1_800n - 144n })).toBe("post")
 		expect(reasonOf({ poolRoot: 12n, e: { ...base.e, number: 100n, timestamp: 5_000n } })).toBe("post")
+		// post_root allows a root time equal to its block's time and lists of exactly 2^18.
+		expect(reasonOf({ lastReadTime: null, e: { ...base.e, timestamp: base.aztecTime } })).toBe("post")
+		expect(reasonOf({ poolSize: 2n ** 18n, birthRoot: 9n, birthSize: 2n ** 18n })).toBe("post")
 	})
 
 	it("postNow posts a changed root or a newer Ethereum block, and otherwise says why not", () => {

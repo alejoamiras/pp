@@ -80,6 +80,8 @@ describe("snapshots", () => {
 			["zero leaf", (w) => ({ ...w, poolLeaves: ["0"] }), "OutOfRange"],
 			["leaf ≥ p", (w) => ({ ...w, poolLeaves: [BN254_P.toString()] }), "OutOfRange"],
 			["too many leaves", (w) => ({ ...w, poolLeaves: Array(MAX_LEAVES + 1).fill("1") }), "TooManyLeaves"],
+			// Counted before any is read, so an oversized list never reaches BigInt.
+			["too many unreadable leaves", (w) => ({ ...w, poolLeaves: Array(MAX_LEAVES + 1).fill("x") }), "TooManyLeaves"],
 			["sequence 0", (w) => ({ ...w, sequence: "0" }), "OutOfRange"],
 			["unknown key", (w) => ({ ...w, cid: "x" }), "Malformed"],
 			["missing key", ({ birthLeaves: _, ...w }) => w, "Malformed"],
@@ -103,5 +105,7 @@ describe("snapshots", () => {
 			const shallow = errorOf(() => parseAspSnapshotUnverified(mutate(wire)))
 			expect((shallow as SnapshotError | undefined)?.code, name).toBe(code === "RootMismatch" ? undefined : code)
 		}
+		expect(parseAspSnapshotUnverified({ ...wire, poolLeaves: Array(MAX_LEAVES).fill("1") }).poolLeaves).toHaveLength(MAX_LEAVES)
+		expect(() => serializeAspSnapshot({ ...snap, poolRoot: 1n })).toThrow(expect.objectContaining({ code: "RootMismatch" }))
 	})
 })

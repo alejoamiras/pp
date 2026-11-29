@@ -1,4 +1,4 @@
-import { hashTypedData, parseSignature, serializeCompactSignature, signatureToCompactSignature, slice } from "viem"
+import { type Hex, hashTypedData, parseSignature, serializeCompactSignature, signatureToCompactSignature, slice } from "viem"
 import { describe, expect, it } from "vitest"
 import { deriveKeys, normaliseSignature, secretDerivationTypedData, verifySigner } from "../../src/keys.ts"
 import { anvilAccount, derivationSignature } from "../support/users.ts"
@@ -20,7 +20,9 @@ describe("the user's signature", () => {
 	it("refuses other lengths, another signer, and another message, without echoing the signature", async () => {
 		const full = await derivationSignature(13)
 		const short = slice(full, 0, 63)
-		expect(() => normaliseSignature(short)).toThrow(expect.objectContaining({ code: "SIGNATURE_INVALID" }))
+		// 66 bytes would parse as a compact signature from its first 64; 64 non-hex bytes would not parse at all.
+		for (const bad of [short, `${full}00` as Hex, `0x${"zz".repeat(64)}` as Hex])
+			expect(() => normaliseSignature(bad)).toThrow(expect.objectContaining({ code: "SIGNATURE_INVALID" }))
 		await expect(verifySigner(user.address, await derivationSignature(12))).rejects.toMatchObject({ code: "SIGNATURE_INVALID" })
 		const other = await user.signMessage({ message: "something else" })
 		const err = await verifySigner(user.address, other).catch((e: Error) => e)

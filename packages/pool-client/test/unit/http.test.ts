@@ -130,6 +130,101 @@ it("reads a relative URL, as a page may pass, against the page", async () => {
 	expect(fetched).toEqual(["/asp/public-key", "/asp/big"])
 })
 
+/** Stubs `fetch` with one answer per path, for statuses and bodies a real server will not send. */
+function answering(answers: Record<string, () => Response>): string {
+	vi.stubGlobal("fetch", async (url: string) => answers[new URL(url).pathname]!())
+	onTestFinished(() => {
+		vi.unstubAllGlobals()
+	})
+	return "http://127.0.0.1:9"
+}
+
+it("refuses every 3xx and a browser's opaque redirect, and reads the statuses either side as answers", async () => {
+	const base = answering({
+		"/299": () => Response.json({ status: 299 }, { status: 299 }),
+		"/300": () => new Response(null, { status: 300 }),
+		"/399": () => new Response(null, { status: 399 }),
+		"/400": () => new Response(null, { status: 400 }),
+		// A browser hides a manual redirect's status: 0, not ok, no body.
+		"/opaque": () => ({ type: "opaqueredirect", status: 0, ok: false, statusText: "", body: null }) as unknown as Response,
+	})
+	const client = pinnedOriginHttpClient()
+	expect(await client.get(`${base}/299`)).toEqual({ status: 299 })
+	for (const path of ["/300", "/399", "/opaque"]) await expect(client.get(`${base}${path}`)).rejects.toThrow(/answered a redirect/)
+	const bad = await client.get(`${base}/400`).catch((e: unknown) => e)
+	expect(bad).toBeInstanceOf(HTTPResponseError)
+	expect(bad).toMatchObject({ status: 400 })
+})
+
+it("caps an error answer's body too, drops one it cannot read, and reads an empty or exactly 16 MiB body", async () => {
+	const base = answering({
+		"/big": () => new Response(new Uint8Array(17 * MiB), { status: 404 }),
+		"/broken": () =>
+			new Response(
+				new ReadableStream({
+					pull(c) {
+						c.error(new Error("connection reset"))
+					},
+				}),
+				{ status: 404 },
+			),
+		"/empty": () => new Response(null, { status: 204 }),
+		"/cap": () => new Response(new Uint8Array(16 * MiB)),
+	})
+	const client = pinnedOriginHttpClient()
+	await expect(client.get(`${base}/big`)).rejects.toThrow(/answered more than 16777216 bytes/)
+	const broken = await client.get(`${base}/broken`).catch((e: unknown) => e)
+	expect(broken).toBeInstanceOf(HTTPResponseError)
+	expect(broken).toMatchObject({ status: 404, body: undefined })
+	expect(await client.getBinary(`${base}/empty`)).toEqual(new Uint8Array())
+	expect((await client.getBinary(`${base}/cap`)).byteLength).toBe(16 * MiB)
+})
+
+it("retries a failed request three times, half a second apart, then fails with the last error", async () => {
+	const at: number[] = []
+	vi.stubGlobal("fetch", async () => {
+		at.push(performance.now())
+		throw new TypeError("connection refused")
+	})
+	onTestFinished(() => {
+		vi.unstubAllGlobals()
+	})
+	const failed = await pinnedOriginHttpClient()
+		.get("http://127.0.0.1:9/x")
+		.catch((e: unknown) => e)
+	expect(failed).toBeInstanceOf(HTTPRequestFailed)
+	expect(String((failed as Error).message)).toContain("connection refused")
+	expect(at).toHaveLength(4)
+	for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeGreaterThanOrEqual(450)
+})
+
+it("ends each attempt at the caller's timeout or signal, one aborted before the call included", async () => {
+	// Settles only on abort, so an attempt that ignores the caller's options hangs past the test's timeout.
+	vi.stubGlobal(
+		"fetch",
+		(_url: string, init: RequestInit) =>
+			new Promise((_, reject) => {
+				const signal = init.signal!
+				if (signal.aborted) reject(new Error("aborted"))
+				signal.addEventListener("abort", () => reject(new Error("aborted")))
+			}),
+	)
+	onTestFinished(() => {
+		vi.unstubAllGlobals()
+	})
+	const client = pinnedOriginHttpClient()
+	const later = new AbortController()
+	setTimeout(() => later.abort(), 20)
+	const ended = await Promise.all(
+		[
+			client.get("http://127.0.0.1:9/timeout", { timeout: 20 }),
+			client.get("http://127.0.0.1:9/aborted", { signal: AbortSignal.abort() }),
+			client.get("http://127.0.0.1:9/later", { signal: later.signal }),
+		].map((p) => p.catch((e: unknown) => e)),
+	)
+	for (const e of ended) expect(e).toBeInstanceOf(HTTPRequestFailed)
+})
+
 it("rejects a body it cannot serialise instead of throwing", async () => {
 	await expect(pinnedOriginHttpClient().post("http://127.0.0.1:9/", { amount: 1n })).rejects.toBeInstanceOf(TypeError)
 })

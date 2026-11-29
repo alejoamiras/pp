@@ -67,6 +67,8 @@ async function sessionOn(publicClient: PublicClient) {
 it("starts note discovery at the pool's deploy block, never at genesis", async () => {
 	const { reads, publicClient } = prunedChain()
 	const { sdk } = await sessionOn(publicClient)
+	// Its own floor as well as the RPC adapter's: the SDK's fallback never fires for a cursor at 0x0.
+	expect(sdk.noteManager.getSyncCursor()).toBe(toHex(deployBlock))
 	await sdk.session.discoverNotes()
 	const vault = reads.filter((r) => r.address?.toLowerCase() === pool.poolVault)
 	expect(vault[0]?.fromBlock).toBe(toHex(deployBlock))

@@ -37,3 +37,13 @@ it("reads all four views at the one block it fetched", async () => {
 	expect(blocks).toEqual([77n, 77n, 77n, 77n])
 	expect(staleRoot(roots, reads)).toBeNull()
 })
+
+it("refuses a block with no number instead of reading each view at whatever block is latest", async () => {
+	const reader: RootReader = {
+		getBlock: async () => ({ number: null, timestamp: now }),
+		readContract: async () => {
+			throw new Error("read without a block")
+		},
+	}
+	await expect(readRoots(reader, {} as PoolConfig, roots)).rejects.toThrow(/has no number/)
+})
