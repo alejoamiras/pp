@@ -173,6 +173,10 @@ export function seeder(env: UpEnv) {
 			await test.increaseTime({ seconds })
 			await test.mine({ blocks: 1 })
 		},
+		/** Mines `blocks` empty blocks in one request. */
+		async mine(blocks: number) {
+			await createTestClient({ chain, transport, mode: "anvil" }).mine({ blocks })
+		},
 	}
 }
 
