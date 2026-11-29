@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { DEFAULT_CIRCUIT_MANIFEST } from "@0xbow/privacy-pools-v2-sdk"
-import { afterAll, describe, expect, it, vi } from "vitest"
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest"
 import type { ArtifactFile } from "../../src/errors.ts"
 import { type ArtifactSource, artifactsFor, CIRCUIT_BUNDLES, createArtifacts, type PinnedCircuit } from "../../src/runtime/artifacts.ts"
 import { openPoolClient } from "../../src/index.ts"
@@ -117,10 +117,11 @@ describe("the gateway reader", () => {
 		fx: Fixture,
 		body: (signal: AbortSignal, onCancel: () => void) => ReadableStream<Uint8Array>,
 		onCancel: () => void,
+		headers: Record<string, string> = {},
 	): typeof fetch =>
 		(async (input: string | URL | Request, init?: RequestInit) => {
 			if (!String(input).endsWith(fx.circuits.fake_a.provingKey)) return fetchFrom(fx)(input)
-			return new Response(body(init!.signal!, onCancel))
+			return new Response(body(init!.signal!, onCancel), { headers })
 		}) as typeof fetch
 
 	it("cuts off a body with no Content-Length once it passes the pinned size", async () => {
@@ -153,6 +154,64 @@ describe("the gateway reader", () => {
 		await expect(artifacts.ensure("fake_a")).rejects.toThrow(/provingKey.*no complete body within 100 ms/)
 		expect(performance.now() - t0).toBeLessThan(2_000)
 	})
+
+	it("refuses a declared length above the pin before reading the body, and takes one equal to it", async () => {
+		const fx = fixture()
+		const seen = { pulled: 0, cancelled: false }
+		const declaring = (length: number) =>
+			streamingFetch(
+				fx,
+				(_, onCancel) =>
+					new ReadableStream<Uint8Array>(
+						{
+							pull(c) {
+								seen.pulled++
+								c.enqueue(fx.served.fake_a!.provingKey.slice())
+								c.close()
+							},
+							cancel: onCancel,
+						},
+						{ highWaterMark: 0 },
+					),
+				() => (seen.cancelled = true),
+				{ "content-length": String(length) },
+			)
+		const gateway = { kind: "gateway", urls: [GATEWAY] } as const
+		await expect(artifactsFor(gateway, fx.circuits, { fetch: declaring(17) }).ensure("fake_a")).rejects.toThrow(
+			/declared length exceeds the pinned 16 bytes/,
+		)
+		expect(seen).toEqual({ pulled: 0, cancelled: true })
+		await artifactsFor(gateway, fx.circuits, { fetch: declaring(16) }).ensure("fake_a")
+	})
+
+	it("reads through the global fetch by default, under a deadline that does not cut it short", async () => {
+		const fx = fixture()
+		vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+			await new Promise((r) => setTimeout(r, 20))
+			init?.signal?.throwIfAborted()
+			return fetchFrom(fx)(input)
+		})
+		onTestFinished(() => {
+			vi.unstubAllGlobals()
+		})
+		await artifactsFor({ kind: "gateway", urls: [GATEWAY] }, fx.circuits).ensure("fake_a")
+	})
+})
+
+it("refuses a circuit it holds no pin for, even from a directory that has its files", async () => {
+	const fx = fixture()
+	const path = join(scratch.path, String(dirs++))
+	materialise(path, fx)
+	const { fake_a: _, ...unpinned } = fx.circuits
+	await expect(artifactsFor({ kind: "dir", path }, unpinned).ensure("fake_a")).rejects.toMatchObject({
+		code: "ARTIFACT_MISMATCH",
+		circuit: "fake_a",
+	})
+})
+
+it("refuses a source of an unknown kind", () => {
+	const ftp = { kind: "ftp", urls: [GATEWAY] } as unknown as ArtifactSource
+	expect(() => createArtifacts(ftp)).toThrow(expect.objectContaining({ code: "ARTIFACT_MISMATCH" }))
 })
 
 describe("circuit bundles", () => {

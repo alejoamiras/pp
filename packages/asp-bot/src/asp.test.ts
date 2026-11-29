@@ -5,7 +5,7 @@ import { BN254_P } from "@pp/bridge-spec"
 import { MAX_LEAVES } from "@pp/label-paths"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import pkg from "../package.json" with { type: "json" }
-import { DEFAULT_USER_AGENT, fetchLeaves, fetchScopedLeaves, fetchScopedRoot, MAX_BODY_BYTES } from "./asp"
+import { BOT_PRODUCT, DEFAULT_USER_AGENT, fetchLeaves, fetchScopedLeaves, fetchScopedRoot, isBotUserAgent, MAX_BODY_BYTES } from "./asp"
 
 const SCOPE = { chainId: 11155111, entrypoint: "0x3191ed61bc961667f368600caf147f08cffa2559" } as const
 const servers: { close(): void; closeAllConnections(): void }[] = []
@@ -135,7 +135,40 @@ describe("the ASP API client", () => {
 			[`0x${"f".repeat(64)}`, 2n ** 256n - 1n],
 		] as const)
 			expect(await fetchScopedRoot((await api(json({ root }))).url, SCOPE)).toBe(want)
-		for (const root of [5, `0x${"f".repeat(65)}`, "1".repeat(79), "-1", null])
+		// " 0x12" is a root BigInt would read, but not one of the two spellings.
+		for (const root of [5, `0x${"f".repeat(65)}`, "1".repeat(79), "-1", null, " 0x12"])
 			await expect(fetchScopedRoot((await api(json({ root }))).url, SCOPE)).rejects.toThrow("not a decimal or 0x root")
+	})
+
+	it("takes leaves only as a list of decimal strings of field elements from 1, up to the list limit itself", async () => {
+		const leavesOf = async (body: unknown) => failure(fetchLeaves((await api(json(body))).url))
+		// A JSON number past 2^53 is still decimal digits once stringified, with its value already rounded.
+		for (const body of [{}, { leaves: "1" }, { leaves: ["1", "0x10"] }, { leaves: [5] }])
+			expect(await leavesOf(body), JSON.stringify(body)).toBe("association-set/leaves: not a list of decimal strings")
+		expect(await leavesOf({ leaves: ["1", "0"] })).toBe("association-set/leaves: a leaf is outside [1, p)")
+		const full = await api(json({ leaves: Array(MAX_LEAVES).fill("1") }))
+		expect(await fetchLeaves(full.url)).toHaveLength(MAX_LEAVES)
+	})
+
+	it("reads an answer of exactly the cap, declared and streamed", async () => {
+		const body = Buffer.from(`{"leaves":["1"]}`.padEnd(MAX_BODY_BYTES, " "))
+		// writeHead without a length would send it chunked, declaring nothing.
+		const asp = await api((_, res) => res.writeHead(200, { "content-length": String(body.length) }).end(body))
+		expect(await fetchLeaves(asp.url)).toEqual([1n])
+		expect(asp.requests).toHaveLength(1)
+	})
+
+	it("resolves the endpoint below the API's path, with or without its trailing slash", async () => {
+		const asp = await api(json({ leaves: ["1"] }))
+		for (const base of [`${asp.url}/v1`, `${asp.url}/v1/`]) await fetchLeaves(base)
+		expect(asp.requests.map((r) => r.url)).toEqual(["/v1/association-set/leaves", "/v1/association-set/leaves"])
+	})
+})
+
+describe("isBotUserAgent", () => {
+	it("takes the bot's product token up to 128 characters, and refuses anything that is not a string", () => {
+		const of = (length: number) => `${BOT_PRODUCT}/${"1".repeat(length - BOT_PRODUCT.length - 1)}`
+		expect([isBotUserAgent(of(128)), isBotUserAgent(of(129))]).toEqual([true, false])
+		for (const ua of [undefined, null, 128, ["pp-aztec-bridge-bot"]]) expect(isBotUserAgent(ua), String(ua)).toBe(false)
 	})
 })

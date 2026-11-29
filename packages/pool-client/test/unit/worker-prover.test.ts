@@ -56,3 +56,12 @@ it("rejects pending and later calls once the worker fails or is terminated", asy
 	expect(other.terminated).toBe(true)
 	await expect(inFlight).rejects.toThrow("prover worker terminated")
 })
+
+it("ignores a reply no call waits on, and rejects pending calls on a message it cannot read", async () => {
+	const port = Object.assign(new EventTarget(), { postMessage() {} })
+	const prover = workerProver(port as ProverPort)
+	const pending = prover.fullProve({}, new Uint8Array(), new Uint8Array())
+	port.dispatchEvent(new MessageEvent("message", { data: { id: 99, ok: true, value: null } }))
+	port.dispatchEvent(new Event("messageerror"))
+	await expect(pending).rejects.toThrow("prover worker sent a message that could not be read")
+})

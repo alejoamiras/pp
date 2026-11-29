@@ -30,6 +30,9 @@ it("opens the change only from a successful receipt whose own Transacted log nam
 	const own = transacted([spend.change.commitment], [spend.nullifier])
 
 	expect(changeInReceipt(receipt([own, change]), spend.nullifier, pool, keys)).toEqual(spend.change)
+	// The other party's output comes first and does not open to this client.
+	const foreign = note(nd!.hint, `${nd!.data.slice(0, -2)}${nd!.data.endsWith("00") ? "01" : "00"}` as Hex)
+	expect(changeInReceipt(receipt([own, foreign, change]), spend.nullifier, pool, keys)).toEqual(spend.change)
 	// Another spend's receipt: its note opens to this client, but under a different nullifier.
 	expect(
 		changeInReceipt(receipt([transacted([spend.change.commitment], [spend.nullifier + 1n]), change]), spend.nullifier, pool, keys),
