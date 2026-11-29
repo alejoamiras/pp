@@ -90,6 +90,8 @@ describe("error boundary", () => {
 		expect(translate(reverted("CapExceeded"))).toMatchObject({ code: "SIMULATION_REVERTED", revert: "CapExceeded" })
 		const forged = translate(reverted("PrivateOpening_12345"))
 		expect([forged.code, forged.revert]).toEqual(["SIMULATION_REVERTED", undefined])
+		const callable = foreignError(["ContractFunctionRevertedError", { data: Object.assign(() => {}, { errorName: "CapExceeded" }) }])
+		expect(translate(callable).revert).toBeUndefined()
 		const cyclic = foreignError(["TransactionExecutionError"])
 		Object.assign(cyclic, { cause: cyclic })
 		expect([isUserRejection(cyclic), translate(cyclic).code]).toEqual([false, "RPC_FAILED"])

@@ -174,4 +174,23 @@ describe("awaitL1Receipt", () => {
 		await expect(reverted).rejects.toThrow(/reverted on-chain/)
 		expect(waits).toBe(1)
 	})
+
+	test("retries a rejection that only looks like a revert because it is not an Error", async () => {
+		let waits = 0
+		const lookalike = { message: "transaction 0xabc reverted on-chain" }
+		const e = await awaitL1Receipt(
+			{
+				waitForTransactionReceipt: async () => {
+					waits++
+					throw lookalike
+				},
+				getTransactionReceipt: async () => {
+					throw new Error("not found")
+				},
+			},
+			HASH,
+			{ attempts: 2, waitMs: noWait },
+		).catch((x: unknown) => x)
+		expect([waits, (e as Error).cause]).toEqual([2, lookalike])
+	})
 })

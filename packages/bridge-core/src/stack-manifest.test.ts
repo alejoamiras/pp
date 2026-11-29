@@ -127,7 +127,7 @@ describe("stack manifest", () => {
 	})
 
 	it("requireBlocks names the blocks a manifest lacks", () => {
-		expect(() => requireBlocks(POOL_ONLY, ["bridge"])).toThrow("stack manifest has no bridge block")
+		expect(() => requireBlocks(POOL_ONLY, ["bridge"])).toThrow(/^stack manifest has no bridge block$/)
 		expect(() => requireBlocks(POOL_ONLY, ["bridge", "bot"])).toThrow("no bridge, bot blocks")
 		expect(requireBlocks(FULL, ["bridge", "bot", "artifacts"]).bridge.hub).toBe(aztec(8))
 	})

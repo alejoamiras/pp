@@ -64,6 +64,7 @@ describe("lagging-backend retries", () => {
 		["a lagging message with text after it", { code: -32001, message: `${NOT_FOUND.message}; try later` }],
 		["a head message with text before it", { code: -32602, message: `upstream: ${BEYOND_HEAD.message}` }],
 		["a head message with text after it", { code: -32602, message: `${BEYOND_HEAD.message} (pruned)` }],
+		["a message that is not a string", { code: -32001, message: { toString: () => NOT_FOUND.message } }],
 	])("does not retry %s", async (_, answer) => {
 		const t = clientFailing(answer)
 		await expect(call(t.client)).rejects.toBeDefined()

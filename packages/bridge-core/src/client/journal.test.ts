@@ -63,6 +63,8 @@ describe("journal sealing", () => {
 			expect(value).not.toContain(field)
 		}
 		expect((await journal.read(NULLIFIER)).record).toEqual(record({ evicted: true, amount }))
+		await journal.write(record({ attempts: [{}] }))
+		expect(Object.keys((await journal.read(NULLIFIER)).record?.attempts[0] ?? { missing: 1 })).toEqual([])
 	})
 
 	const plain = { v: 1, nullifier: "1", recipient: RECIPIENT, amount: "1", attempts: [] }

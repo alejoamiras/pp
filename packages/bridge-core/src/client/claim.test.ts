@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { changeCommitment, deriveClaimSalt } from "@pp/bridge-spec"
 import { toHex } from "viem"
@@ -83,10 +84,33 @@ describe("waitClaimable", () => {
 			}),
 			getBlockData: vi.fn(async () => ({ header: { state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 64n } } } })),
 		}
-		await waitClaimable(node, receipt(), { signal: new AbortController().signal })
+		const live = new AbortController()
+		await waitClaimable(node, receipt(), { signal: live.signal })
 		expect(reads).toHaveLength(2)
 		expect(reads[1]! - reads[0]!).toBeGreaterThanOrEqual(1_000)
+		expect(getEventListeners(live.signal, "abort")).toHaveLength(0)
 	}, 20_000)
+
+	it("leaves no timer and no listener on the caller's signal after an abort in the poll delay or during a stalled read", async () => {
+		vi.useFakeTimers()
+		try {
+			const node = { getL1ToL2MessageIndex: vi.fn(async () => undefined), getBlockData: vi.fn(async () => undefined) }
+			const abort = new AbortController()
+			const outcome = waitClaimable(node, receipt(), { signal: abort.signal }).catch((e: { code?: string }) => e.code)
+			await vi.advanceTimersByTimeAsync(100)
+			expect(node.getL1ToL2MessageIndex).toHaveBeenCalledOnce()
+			abort.abort()
+			expect(await outcome).toBe("RPC_FAILED")
+			expect([vi.getTimerCount(), getEventListeners(abort.signal, "abort").length]).toEqual([0, 0])
+		} finally {
+			vi.useRealTimers()
+		}
+		const stalled = new AbortController()
+		const read = abortable(new Promise(() => {}), stalled.signal)
+		stalled.abort(new Error("gone"))
+		await expect(read).rejects.toThrow("gone")
+		expect(getEventListeners(stalled.signal, "abort")).toHaveLength(0)
+	})
 
 	it("rejects an abort that lands inside the poll delay at once, and a signal aborted before the first read without reading", async () => {
 		const node = {

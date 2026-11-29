@@ -165,6 +165,14 @@ describe("createBridgeClient", () => {
 		await expect(unbound.client.records(await openSession())).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
 	})
 
+	it("stops the scan for the portal's creation at the first window holding it", async () => {
+		const t = setup()
+		t.chain.head = 25_000n
+		expect(await t.client.records(await openSession(fakePool()))).toEqual([])
+		const factory = manifest().bridge!.factory
+		expect(t.reader.getLogs.mock.calls.filter(([q]) => q.address === factory)).toHaveLength(1)
+	})
+
 	it("finds a portal created after the head viem's block-number read would share", async () => {
 		const t = setup({ createdAt: 150n, viemHead: 120n })
 		expect(await t.client.records(await openSession(fakePool()))).toEqual([])

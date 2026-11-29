@@ -172,6 +172,13 @@ describe("readErc20Balances", () => {
 		expect(client.multicall).toHaveBeenCalledTimes(1)
 	})
 
+	it("takes a balance only from a success that carries a bigint", async () => {
+		const a = "0x1111111111111111111111111111111111111111" as Address
+		const b = "0x2222222222222222222222222222222222222222" as Address
+		const client = fakeClient([ok("5"), { status: "failure", error: new Error("x"), result: 9n } as Erc20CallResult])
+		expect([...(await readErc20Balances(client, OWNER, [a, b])).values()]).toEqual([0n, 0n])
+	})
+
 	it("makes no request for an empty token set", async () => {
 		const client = fakeClient([])
 		expect(await readErc20Balances(client, OWNER, [])).toEqual(new Map())

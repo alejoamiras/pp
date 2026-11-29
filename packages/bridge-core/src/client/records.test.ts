@@ -44,6 +44,14 @@ async function setup() {
 }
 
 describe("records", () => {
+	it("gives a record with no sent attempt no l1TxHash key", async () => {
+		const t = await setup()
+		await t.keep([{}])
+		const [view] = await records(t.ctx, t.session)
+		expect(Object.keys(view ?? { missing: 1 })).not.toContain("l1TxHash")
+		expect(view).toBeDefined()
+	})
+
 	it("derives each step from the chain and drops a record once it reports it claimed", async () => {
 		const t = await setup()
 		t.chain.pending.add(hash(1))

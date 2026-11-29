@@ -311,6 +311,30 @@ describe("exit tickets", () => {
 		expect((await exitReads(c).pin()).number).toBe(300n)
 	})
 
+	it("reads an ExitSettled without a payee as one that does not pay the ticket", async () => {
+		const { c, state } = await world()
+		state.posted = true
+		const [ragequit] = await exitTickets(c, {})
+		const w = await witnessOf(c, ragequit!)
+		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		state.settled.push({ ...settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n), payee: undefined as never })
+		await expect(status(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	it("reads headers without their transactions, and stops the ExitSettled scan at the first window holding it", async () => {
+		const { c, state, reader } = await world()
+		state.posted = true
+		state.head = 25_000n
+		const [ragequit] = await exitTickets(c, {})
+		const w = await witnessOf(c, ragequit!)
+		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
+		expect(await status(c, ragequit!)).toBe("settled")
+		expect(reader.getLogs).toHaveBeenCalledOnce()
+		const headers = reader.request.mock.calls.filter(([r]) => r.method === "eth_getBlockByNumber")
+		expect(headers.length > 0 && headers.every(([r]) => r.params[1] === false)).toBe(true)
+	})
+
 	it("reads proving until an Outbox root covers the ticket, then ready, and settled only for its exact (epoch, leafId)", async () => {
 		const { c, state } = await world()
 		const [ragequit] = await exitTickets(c, {})

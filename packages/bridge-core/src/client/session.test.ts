@@ -90,7 +90,7 @@ describe("BridgeSession", () => {
 		expect(vi.mocked(openPoolClient).mock.calls[0]?.[0]).toMatchObject({ signature: SIGNATURE })
 	})
 
-	it("refuses a manifest without a bridge before opening the pool client, and hands the pool client a given prover", async () => {
+	it("refuses a manifest without a bridge before opening the pool client, and hands the pool client a given prover, else no prover key", async () => {
 		vi.mocked(openPoolClient).mockClear()
 		const a = { manifest: manifest(), l1Address: OWNER, signature: SIGNATURE as Hex, artifacts: {} as never }
 		await expect(openBridgeSession({ ...a, manifest: { ...a.manifest, bridge: undefined } })).rejects.toBeInstanceOf(BridgeClientError)
@@ -99,5 +99,8 @@ describe("BridgeSession", () => {
 		vi.mocked(openPoolClient).mockResolvedValueOnce(fakePool() as never)
 		await openBridgeSession({ ...a, prover })
 		expect(vi.mocked(openPoolClient).mock.calls[0]?.[0]).toMatchObject({ prover })
+		vi.mocked(openPoolClient).mockResolvedValueOnce(fakePool() as never)
+		await openBridgeSession(a)
+		expect(Object.keys(vi.mocked(openPoolClient).mock.calls[1]?.[0] ?? { missing: 1 })).not.toContain("prover")
 	})
 })

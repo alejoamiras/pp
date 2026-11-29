@@ -24,9 +24,11 @@ describe("assertBridgeSpend", () => {
 	it("refuses a secret hash of more than 64 digits, even one whose extra digit is a leading zero", async () => {
 		const s = snapshotSpend(await bridgeSpend(await randomRecipient()))
 		const padded = { ...s, secretHash: `0x0${s.secretHash.slice(2)}` as const }
-		await expect(assertBridgeSpend(padded, fakePool(), CLAIM_KEY, { portal: PORTAL, asset: ASSET })).rejects.toMatchObject({
-			code: "SPEND_MISMATCH",
-			check: "secretHash",
-		})
+		const prefixed = { ...s, secretHash: `a${s.secretHash}` as `0x${string}` }
+		for (const bad of [padded, prefixed])
+			await expect(assertBridgeSpend(bad, fakePool(), CLAIM_KEY, { portal: PORTAL, asset: ASSET })).rejects.toMatchObject({
+				code: "SPEND_MISMATCH",
+				check: "secretHash",
+			})
 	})
 })
