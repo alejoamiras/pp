@@ -1,7 +1,8 @@
 /**
  * The canary's run: a fresh Aztec account bridges the owner's approved note, deploys and claims in one
  * sponsored transaction, makes checked private spends of its pool label and of a shielded birth label,
- * ragequits the whole balance to the owner and settles every burn on Ethereum.
+ * exits one base unit from its public balance and one from its pool label, ragequits the rest to the
+ * owner and settles every burn on Ethereum.
  */
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { TxHash } from "@aztec-labs/stdlib/tx"
@@ -28,11 +29,14 @@ import { remember } from "../redact"
 import { CanaryError } from "../report"
 import { tokenView } from "../token"
 import type { CanaryContext } from "./context"
+import type { Burn } from "./exits"
 import { type Holder, landed, PROVING_BUDGET_SEC, proveAndLand, sendProven, spendLabel, until } from "./l2"
 import { burnTickets, epochThenSettle } from "./settle"
 
 /** Shields move this many base units when the file sets no `amounts.shield`. */
 export const DEFAULT_SHIELD = 1n
+/** Each exit, public and private, burns this many base units to the owner. */
+export const EXIT_AMOUNT = 1n
 const CLAIMABLE_BUDGET_MS = 10 * 60_000
 const BIRTH_ROOT_BUDGET_MS = 30 * 60_000
 const BIRTH_ROOT_POLL_MS = 15_000
@@ -227,7 +231,10 @@ async function waitBirthRoot(c: CanaryContext, born: bigint): Promise<void> {
 	c.report.wait("birthRoot", performance.now() - t0)
 }
 
-/** Steps 6 and 7: a checked self-transfer of the pool label; then unshield, shield, the birth root and a checked spend of the birth. */
+/**
+ * Steps 6 and 7: a checked self-transfer of the pool label; then unshield, shield, the birth root and a
+ * checked spend of the birth. The unshield leaves `EXIT_AMOUNT` public for step 8.
+ */
 async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, post: BlockRef): Promise<void> {
 	const self = h.account.address
 	await c.report.step("selfTransfer", () =>
@@ -235,7 +242,9 @@ async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, pos
 	)
 	const amount = c.d.expected.amounts.shield ?? DEFAULT_SHIELD
 	await c.report.step("shield", async () => {
-		await spendLabel(c, h, "unshield", { label: poolLabel, origin: 0, post }, (path) => h.token.unshield(amount, poolLabel, path))
+		await spendLabel(c, h, "unshield", { label: poolLabel, origin: 0, post }, (path) =>
+			h.token.unshield(amount + EXIT_AMOUNT, poolLabel, path),
+		)
 		await proveAndLand(c, h, "shield", await h.token.shield(amount))
 		const born = await bornLabel(h)
 		await waitBirthRoot(c, born)
@@ -245,6 +254,43 @@ async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, pos
 
 const total = (vs: readonly bigint[]) => vs.reduce((s, v) => s + v, 0n)
 
+/** Enters `proven` as a burn in the context and the report; its hash is on file before its broadcast. */
+function recordBurn(c: CanaryContext, proven: ProvenTx, burn: Omit<Burn, "txHash" | "block">): Burn {
+	const b: Burn = { txHash: proven.txHash.toString() as Hex, ...burn }
+	c.burns.push(b)
+	c.report.push("burns", { txHash: b.txHash, amount: burn.amount })
+	return b
+}
+
+const blockOf = (out: { receipt: { blockNumber?: unknown } }) =>
+	out.receipt.blockNumber === undefined ? undefined : Number(out.receipt.blockNumber)
+
+/** Step 8: the hub's public exit of the `EXIT_AMOUNT` the unshield left public. */
+async function exitPublic(c: CanaryContext, h: Holder): Promise<void> {
+	const t0 = performance.now()
+	const proven = await h.account.prove(await c.client.exitPublicPayload({ payee: c.payee, amount: EXIT_AMOUNT }))
+	const burn = recordBurn(c, proven, { kind: "public", amount: EXIT_AMOUNT })
+	const out = await sendProven(c, "exitPublic", proven, performance.now() - t0)
+	landed(out, "exitPublic")
+	burn.block = blockOf(out)
+}
+
+/** Step 9: the hub's private exit of `EXIT_AMOUNT` of the pool label, a checked spend like step 6. */
+async function exitPrivate(c: CanaryContext, h: Holder, poolLabel: bigint, post: BlockRef): Promise<void> {
+	const sent: { burn?: Burn } = {}
+	const out = await spendLabel(
+		c,
+		h,
+		"exitPrivate",
+		{ label: poolLabel, origin: 0, post },
+		(path) => c.client.exitPrivatePayload({ payee: c.payee, amount: EXIT_AMOUNT, label: poolLabel, path }),
+		(proven) => {
+			sent.burn = recordBurn(c, proven, { kind: "public", amount: EXIT_AMOUNT })
+		},
+	)
+	if (sent.burn) sent.burn.block = blockOf(out)
+}
+
 /** Burns `label`'s notes in exact chunks; each burn's hash enters the report before its broadcast. */
 async function burnLabel(c: CanaryContext, h: Holder, label: bigint): Promise<void> {
 	let notes = await h.token.values(label)
@@ -252,13 +298,10 @@ async function burnLabel(c: CanaryContext, h: Holder, label: bigint): Promise<vo
 		const amount = ragequitChunks(notes)[0] as bigint
 		const t0 = performance.now()
 		const proven = await h.account.prove(await c.client.ragequitPayload({ payee: c.payee, amount, label }))
-		const txHash = proven.txHash.toString() as Hex
-		const burn: (typeof c.burns)[number] = { txHash, amount, label }
-		c.burns.push(burn)
-		c.report.push("burns", { txHash, amount })
+		const burn = recordBurn(c, proven, { kind: "ragequit", amount, label })
 		const out = await sendProven(c, "burn", proven, performance.now() - t0)
 		landed(out, "burn")
-		burn.block = out.receipt.blockNumber === undefined ? undefined : Number(out.receipt.blockNumber)
+		burn.block = blockOf(out)
 		const left = total(notes) - amount
 		notes = await until(
 			() => h.token.values(label),
@@ -270,15 +313,16 @@ async function burnLabel(c: CanaryContext, h: Holder, label: bigint): Promise<vo
 }
 
 /**
- * Step 8: once the wallet shows every note (its transfers to itself keep the bridged total), the
- * whole balance to the owner, label by label.
+ * Step 10: once the wallet shows every note (its transfers to itself keep the bridged total, less what
+ * the exits burned), the whole private balance to the owner, label by label.
  */
 async function ragequitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<void> {
+	const left = bridged - total(c.burns.map((b) => b.amount ?? 0n))
 	const rows = await until(
 		() => h.token.labels(),
-		(rs) => total(rs.map((r) => r.balance)) === bridged,
+		(rs) => total(rs.map((r) => r.balance)) === left,
 		"NOTES_NOT_SYNCED",
-		`the wallet never showed the bridged ${bridged} in its notes`,
+		`the wallet never showed the ${left} left of the bridged ${bridged} in its notes`,
 	)
 	for (const label of new Set(rows.filter((r) => r.balance > 0n).map((r) => r.label))) await burnLabel(c, h, label)
 }
@@ -286,7 +330,7 @@ async function ragequitAll(c: CanaryContext, h: Holder, bridged: bigint): Promis
 const ownerBalance = (c: CanaryContext) =>
 	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
 
-/** Steps 9 and 10, then the owner's balance delta against what the burns carried. */
+/** Steps 11 and 12, then the owner's balance delta against what the burns carried. */
 async function exitAll(c: CanaryContext): Promise<void> {
 	// Read before any ticket can be settled: none is until its epoch is proven.
 	const before = await ownerBalance(c)
@@ -297,7 +341,7 @@ async function exitAll(c: CanaryContext): Promise<void> {
 	if (delta !== burned) throw new CanaryError("FAILED", "BALANCE_DELTA", `the owner received ${delta}, the burns carried ${burned}`)
 }
 
-/** Steps 1 to 10; step 11, the report, is the caller's on every outcome. */
+/** Steps 1 to 12; step 13, the report, is the caller's on every outcome. */
 export async function runCanary(c: CanaryContext): Promise<void> {
 	const { post, session, note } = await c.report.step("attach", () => attach(c))
 	const h = await c.report.step("account", () => freshHolder(c))
@@ -308,6 +352,8 @@ export async function runCanary(c: CanaryContext): Promise<void> {
 		await c.report.step("claimable", () => claimable(c, bridged.receipt))
 		await c.report.step("deployClaim", () => deployAndClaim(c, h, session, bridged.receipt))
 		await checkedSpends(c, h, note.label, post)
+		await c.report.step("exitPublic", () => exitPublic(c, h))
+		await c.report.step("exitPrivate", () => exitPrivate(c, h, note.label, post))
 		await c.report.step("ragequit", () => ragequitAll(c, h, bridged.receipt.amount))
 		await exitAll(c)
 	} finally {

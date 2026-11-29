@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from "node:fs"
+import { readdirSync, readFileSync, statSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { BridgeClientError } from "@pp/bridge-core"
 import { describe, expect, it } from "vitest"
 import { GuardError } from "./errors"
@@ -36,6 +37,16 @@ describe("the canary's report", () => {
 			checks: [{ step: "selfTransfer", marginSec: "412", failed: ["margin"] }],
 			burns: [{ txHash: "0xab", amount: "5" }],
 		})
+	})
+
+	it("rewrites each committed live report unchanged, so a report from before the exit steps still parses", () => {
+		const dir = fileURLToPath(new URL("../reports/", import.meta.url))
+		const files = readdirSync(dir).filter((f) => f.endsWith(".json"))
+		expect(files.length).toBeGreaterThanOrEqual(2)
+		for (const f of files) {
+			const text = readFileSync(`${dir}${f}`, "utf8")
+			expect(reportText(JSON.parse(text)), f).toBe(text)
+		}
 	})
 
 	it("writes report.json 0600 with the outcome, timing a step that throws", async () => {

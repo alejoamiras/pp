@@ -97,7 +97,7 @@ function describe(e: unknown): string {
 	return e instanceof Error ? `${e.name}: ${e.message.split("\n")[0]}` : "failed"
 }
 
-/** Step 11: the report, on every outcome; exits 1 and 3 list every unsettled burn. */
+/** Step 13: the report, on every outcome; exits 1 and 3 list every unsettled burn. */
 function finish(r: CanaryReport, s: State, failure: unknown): number {
 	const outcome = outcomeOf(failure)
 	const unsettled = unsettledOf(s)
