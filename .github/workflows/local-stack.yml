@@ -214,14 +214,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  bot-births:
-    # The asp-bot's births and revocation suite, with its own registry and labelled token, against
-    # one stack this job boots and stops (packages/asp-bot/scripts/with-stack.ts).
-    name: asp-bot births and revocation suite
+  asp-bot:
+    # Every asp-bot integration file, in one vitest run against one stack this job boots and stops
+    # (packages/asp-bot/scripts/with-stack.ts). The files run one after another.
+    name: asp-bot integration suites
     needs: changes
     if: needs.changes.outputs.stack == 'true'
     runs-on: ubuntu-latest
-    # The step's 12 plus the stack job's 6 for the same setup, which took 54 s on warm caches.
+    # The step's 12 plus 6 for setup, which took 54 s on warm caches.
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -236,32 +236,60 @@ jobs:
 
       - uses: ./.github/actions/bridge-evm-build
 
-      - name: Births and revocation suite
-        # Twice the measured step time (boot, cases, teardown), rounded up to whole minutes.
+      - name: Integration suites
+        # Twice the slowest measured step time (boot, cases, teardown), rounded up to whole minutes.
         timeout-minutes: 12
         working-directory: packages/asp-bot
-        # The suite skips itself without a stack, so a skipped, missing or renamed case fails here.
+        # Each file skips itself without a stack. The report must hold exactly these files, each with
+        # exactly these cases passed, so a case skipped, filtered, renamed or added without its title
+        # here fails, and so does a file added or removed. behavior-gating.test.ts checks the list
+        # against the files on disk.
+        env:
+          CASES: |
+            {
+              "test/integration/births.integration.test.ts": [
+                "B1 a shield's label is ABSENT until the bot posts its birth, then ACTIVE, and spends on the bot's path",
+                "B2 the bot's log, snapshots and ready fields carry no birth secret, owner or intake key",
+                "R1 after the bot posts a revocation, a transfer under the revoked label fails check_label and one under a live label lands"
+              ],
+              "test/integration/bot.integration.test.ts": [
+                "serves the posted snapshot, whose pool root is the L1 root at the posted block",
+                "stop leaves no group member, port row or run directory",
+                "exits on a registry address with no instance on the node",
+                "exits on a token address with no instance on the node",
+                "exits on a token whose instance runs another class",
+                "halts with empty_set on an L1 registry that holds no association set, and posts nothing",
+                "logs any other failure of the L1 root read as a failed tick, not as an empty set"
+              ],
+              "test/integration/standalone.integration.test.ts": [
+                "posts with keys given as values, reports its own checkpointed post, and stops on a signal leaving no port row or store",
+                "exits on a registry whose poster is not the poster secret's account",
+                "exits on a registry whose birth intake is not the intake secret's account"
+              ]
+            }
         run: |
           start=$(date +%s)
           set +e
-          bun run test:integration test/integration/births.integration.test.ts \
-            --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/births.json" 2>&1 | tee "$GITHUB_WORKSPACE/births.log"
+          bun run test:integration \
+            --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/asp-bot.json" 2>&1 | tee "$GITHUB_WORKSPACE/asp-bot.log"
           status=${PIPESTATUS[0]}
           set -e
-          echo "asp-bot births and revocation wall-clock: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "asp-bot integration wall-clock: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$status" -eq 0 ] || exit "$status"
-          jq -e '.success and .numFailedTests == 0 and .numPendingTests == 0 and .numTodoTests == 0 and .numPassedTests == 3
-            and ([.testResults[].assertionResults[] | select(.status == "passed") | .title | split(" ")[0]] | sort) == ["B1", "B2", "R1"]' \
-            "$GITHUB_WORKSPACE/births.json"
+          jq -e --argjson want "$CASES" '.success and .numFailedTests == 0 and .numPendingTests == 0 and .numTodoTests == 0
+            and ([.testResults[] | {key: (.name | sub("^.*/packages/asp-bot/"; "")),
+                value: ([.assertionResults[] | select(.status == "passed") | .title] | sort)}] | from_entries)
+              == ($want | map_values(sort))' \
+            "$GITHUB_WORKSPACE/asp-bot.json"
 
       - name: Upload stack logs on failure
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: asp-bot-births-logs
+          name: asp-bot-logs
           path: |
-            births.log
-            births.json
+            asp-bot.log
+            asp-bot.json
             ~/.cache/pp/bridge-sandbox/logs/*.log
             ~/.cache/pp/asp-bot/logs/*.log
           if-no-files-found: ignore
@@ -270,7 +298,7 @@ jobs:
   status:
     name: local-stack-status
     if: always()
-    needs: [changes, stack, bridge-stack, bot-births]
+    needs: [changes, stack, bridge-stack, asp-bot]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -283,4 +311,4 @@ jobs:
         run: |
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack.result }}"
           bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bridge-stack.result }}"
-          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bot-births.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.asp-bot.result }}"
