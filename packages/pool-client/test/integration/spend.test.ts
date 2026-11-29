@@ -1,9 +1,20 @@
-import { type Address, type Hex, parseSignature, serializeCompactSignature, signatureToCompactSignature, toHex } from "viem"
-import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest"
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { type Address, type Hex, hexToBigInt, parseSignature, serializeCompactSignature, signatureToCompactSignature, toHex } from "viem"
+import { afterAll, beforeAll, describe, expect, inject, it, onTestFinished, vi } from "vitest"
 import { deriveKeys } from "../../src/keys.ts"
-import { openPoolClient, type PoolClient, type PreparedSpend, spendRevertCode } from "../../src/index.ts"
+import {
+	type ChangeOpening,
+	openPoolClient,
+	type PoolClient,
+	type PoolConfig,
+	type PreparedSpend,
+	type SpendRequest,
+	spendRevertCode,
+} from "../../src/index.ts"
+import { TransactOrchestrator } from "../../src/sdk.ts"
 import { poolConfig, type UpEnv } from "../support/env.ts"
-import { circuitsDir } from "../support/paths.ts"
+import { circuitsDir, scratchDir } from "../support/paths.ts"
 import { type Seeder, seeder } from "@pp/pool-client/testing"
 
 const env = JSON.parse(inject("poolEnv")) as UpEnv
@@ -12,8 +23,10 @@ const pool = poolConfig(env)
 const SUBMITTER = 11
 const DATA: Hex = "0xc0ffee"
 
-const open = (address: Address, signature: Hex): Promise<PoolClient> =>
-	openPoolClient({ pool, l1Address: address, signature, artifacts: { kind: "dir", path: circuitsDir() } })
+const open = (address: Address, signature: Hex, over: Partial<PoolConfig> = {}, circuits = circuitsDir()): Promise<PoolClient> =>
+	openPoolClient({ pool: { ...pool, ...over }, l1Address: address, signature, artifacts: { kind: "dir", path: circuits } })
+
+type Prepared = Awaited<ReturnType<TransactOrchestrator["prepareTransact"]>>
 
 const withSignal = (s: PreparedSpend, row: number, v: bigint): PreparedSpend => ({
 	...s,
@@ -30,12 +43,23 @@ const flipNoteByte = (s: PreparedSpend): PreparedSpend => {
 	}
 }
 
+/** The inclusive block range of a JSON-RPC body that asks the vault for logs. */
+function vaultLogRange(body: unknown): [bigint, bigint] | undefined {
+	if (typeof body !== "string") return undefined
+	const { method, params } = JSON.parse(body) as { method?: string; params?: [{ address?: string; fromBlock: Hex; toBlock: Hex }] }
+	const [filter] = params ?? []
+	if (method !== "eth_getLogs" || filter?.address?.toLowerCase() !== pool.poolVault.toLowerCase()) return undefined
+	return [hexToBigInt(filter.fromBlock), hexToBigInt(filter.toBlock)]
+}
+
 type User = Awaited<ReturnType<Seeder["user"]>>
 
 describe("pool-client against pp-env up", () => {
 	const t0 = performance.now()
 	const consoleCalls: unknown[][] = []
 	const aspRequests: string[] = []
+	/** Each `eth_getLogs` range asked of the vault, inclusive. */
+	const vaultLogRanges: [bigint, bigint][] = []
 	let seed: Seeder
 	let stubA: Address
 	let stubB: Address
@@ -45,6 +69,9 @@ describe("pool-client against pp-env up", () => {
 	let note12: { label: bigint; commitment: bigint }
 	let client13: PoolClient
 	let first: PreparedSpend
+	let late: { label: bigint; commitment: bigint }
+	let reloaded: PoolClient
+	let rest: ChangeOpening
 
 	async function refused(stub: Address, spend: PreparedSpend, errorName: string): Promise<Hex | undefined> {
 		const sim = await seed.simulate(stub, spend, SUBMITTER)
@@ -59,6 +86,8 @@ describe("pool-client against pp-env up", () => {
 		vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
 			const url = String(input instanceof Request ? input.url : input)
 			if (url.startsWith(env.aspUrl) && !url.includes("/admin/")) aspRequests.push(new URL(url).pathname)
+			const range = new URL(url, "http://_").href === new URL(pool.l1Rpc).href ? vaultLogRange(init?.body) : undefined
+			if (range) vaultLogRanges.push(range)
 			return realFetch(input, init)
 		})
 		seed = seeder(env)
@@ -173,7 +202,89 @@ describe("pool-client against pp-env up", () => {
 		)
 	})
 
-	it("7. logged nothing secret, and never asked the ASP about one label", () => {
+	it("7. refuses a request or block number it cannot read, another account's signature, and an RPC on another chain", async () => {
+		const ok = { note: first.change.commitment, amount: 1n, processor: stubA, data: DATA }
+		for (const bad of [
+			{ ...ok, note: 1 },
+			{ ...ok, amount: 1 },
+		])
+			await expect(client13.prepareSpend(bad as unknown as SpendRequest)).rejects.toThrow(/^note and amount must be bigints$/)
+		await expect(client13.prepareSpend({ ...ok, data: "0xzz" })).rejects.toThrow(/^data must be hex of whole bytes$/)
+		for (const after of [-1n, 1])
+			await expect(client13.registrationStep(after as bigint)).rejects.toThrow(/^after must be a block number$/)
+		expect(await client13.registrationStep(0n)).toEqual({ status: "registered" })
+		await expect(open(u13.address, u12.signature)).rejects.toMatchObject({ code: "SIGNATURE_INVALID" })
+		await expect(open(u13.address, u13.signature, { chainId: pool.chainId + 1 })).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
+	})
+
+	it("8. refuses a note until the ASP approves it, then an amount outside (0, value], and a note in another asset", async () => {
+		late = await u13.deposit(5n)
+		const ask = (c: PoolClient, amount: bigint) => c.prepareSpend({ note: late.commitment, amount, processor: stubA, data: DATA })
+		await expect(ask(client13, 1n)).rejects.toMatchObject({ code: "NOTE_NOT_APPROVED" })
+		await seed.approveLabel(late.label)
+		reloaded = await open(u13.address, u13.signature)
+		for (const amount of [0n, 6n]) await expect(ask(reloaded, amount)).rejects.toMatchObject({ code: "AMOUNT_OUT_OF_RANGE" })
+		expect(await ask(reloaded, 1n)).toMatchObject({ amount: 1n, spentCommitment: late.commitment })
+		await expect(ask(await open(u13.address, u13.signature, { asset: stubA }), 1n)).rejects.toMatchObject({ code: "ASSET_MISMATCH" })
+	})
+
+	it("9. refuses a spend whose change the SDK altered or left out, and a circuit file that differs from its pin", async () => {
+		const ask = (c: PoolClient) => c.prepareSpend({ note: late.commitment, amount: 2n, processor: stubA, data: DATA })
+		const honest = TransactOrchestrator.prototype.prepareTransact
+		const sdk = vi.spyOn(TransactOrchestrator.prototype, "prepareTransact")
+		onTestFinished(() => sdk.mockRestore())
+		const answer = (edit: (r: Prepared) => Prepared) =>
+			sdk.mockImplementationOnce(async function (this: TransactOrchestrator, p) {
+				return edit(await honest.call(this, p))
+			})
+		answer((r) => ({ ...r, changePendingNotes: r.changePendingNotes.map((c) => ({ ...c, value: toHex(BigInt(c.value) + 1n) })) }))
+		await expect(ask(reloaded)).rejects.toMatchObject({ code: "SPEND_CHECK_FAILED" })
+		answer((r) => ({ ...r, changePendingNotes: [] }))
+		await expect(ask(reloaded)).rejects.toMatchObject({ code: "SPEND_CHECK_FAILED", check: "shape" })
+		expect(sdk).toHaveBeenCalledTimes(2)
+
+		// The circuit's own files, but for one byte of its verification key.
+		const altered = scratchDir("altered-circuit")
+		onTestFinished(altered.remove)
+		const [from, to] = [join(circuitsDir(), "transact_1x1"), join(altered.path, "transact_1x1")]
+		mkdirSync(to)
+		for (const f of readdirSync(from)) if (f !== "groth16_vkey.json") symlinkSync(join(from, f), join(to, f))
+		const vkey = readFileSync(join(from, "groth16_vkey.json"))
+		vkey[0]! ^= 1
+		writeFileSync(join(to, "groth16_vkey.json"), vkey)
+		const client = await open(u13.address, u13.signature, {}, altered.path)
+		await expect(ask(client)).rejects.toMatchObject({ code: "ARTIFACT_MISMATCH", circuit: "transact_1x1", file: "verificationKey" })
+	})
+
+	it("10. finds a spend's change through log windows of at most 10,000 blocks up to the head, and only a change of its own", async () => {
+		await expect(client13.changeOpening(1n)).rejects.toMatchObject({ code: "NULLIFIER_NOT_FOUND" })
+		const client12 = await open(u12.address, u12.signature)
+		await expect(client12.changeOpening(first.nullifier)).rejects.toMatchObject({ code: "NULLIFIER_NOT_FOUND" })
+
+		await seed.mine(10_000)
+		const s = await reloaded.prepareSpend({ note: late.commitment, amount: 3n, processor: stubA, data: DATA })
+		await seed.submit(stubA, s, SUBMITTER)
+		rest = s.change
+		const head = hexToBigInt(await seed.client.request({ method: "eth_blockNumber" }))
+		// Nothing mines unasked, so the spend is the head block, which opens the second window.
+		const windowed = await open(u13.address, u13.signature, { deployBlock: head - 10_000n })
+		vaultLogRanges.length = 0
+		expect(await windowed.changeOpening(s.nullifier)).toEqual(s.change)
+		expect(vaultLogRanges).toEqual([
+			[head - 10_000n, head - 1n],
+			[head, head],
+		])
+	})
+
+	it("11. reads the chain again before proving, so a note its owner spent from another client reads as spent", async () => {
+		const other = await open(u13.address, u13.signature)
+		expect(await other.notes()).toContainEqual(expect.objectContaining({ commitment: rest.commitment, status: "approved" }))
+		const request = { note: rest.commitment, amount: 1n, processor: stubA, data: DATA }
+		await seed.submit(stubA, await reloaded.prepareSpend(request), SUBMITTER)
+		await expect(other.prepareSpend(request)).rejects.toMatchObject({ code: "NOTE_NOT_APPROVED" })
+	})
+
+	it("12. logged nothing secret, and never asked the ASP about one label", () => {
 		const secrets = [u13, u12].flatMap((u) => {
 			const { keystore } = deriveKeys(u.address, u.signature)
 			return [
