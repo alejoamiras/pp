@@ -613,6 +613,29 @@ describe("CI behavior-gating guard", () => {
 		}
 	})
 
+	// Both suites skip without the forge artifacts, and this is the one job that builds them.
+	test("the forge job runs every artifact pin behind its artifact checks, and its filter covers the creation list", () => {
+		const step = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
+		const lines: string[] = step.run
+			.trim()
+			.split("\n")
+			.filter((l: string) => !l.trim().startsWith("#"))
+		const runs = [
+			"bun run --cwd packages/bridge-core test -- factory-abi",
+			"bun run --cwd packages/testnet test -- src/creation.test.ts",
+		]
+		const lastCheck = lines.findLastIndex((l) => l.startsWith("test -f "))
+		for (const run of runs) expect(lines.indexOf(run), run).toBeGreaterThan(lastCheck)
+		expect(lines[0], "the checks come first").toMatch(/^test -f contracts\/bridge\/evm\/out\/PortalFactory\.sol\//)
+		const contracts = filtersOf("bridge-contracts.yml").contracts
+		for (const path of [
+			"packages/testnet/creation-codes.json",
+			"packages/testnet/src/creation.ts",
+			"packages/testnet/src/creation.test.ts",
+		])
+			expect(contracts, path).toContain(path)
+	})
+
 	// A job must re-run when anything it executes changes, including an action reached only through
 	// another action's script or through a called workflow.
 	test("each gated job's filters cover every file of every local action it runs", () => {
