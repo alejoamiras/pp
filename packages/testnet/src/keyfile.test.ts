@@ -165,6 +165,8 @@ describe("the key names", () => {
 	})
 
 	it("no command holds the guardian key together with another key", () => {
+		const guardians = Object.entries(RUN_KEYS).filter(([, specs]) => specs.some((s) => s.name === "GUARDIAN_KEY"))
+		expect(guardians.map(([run]) => run)).toEqual(["open", "pause"])
 		for (const [run, specs] of Object.entries(RUN_KEYS))
 			if (specs.some((s) => s.name === "GUARDIAN_KEY"))
 				expect(

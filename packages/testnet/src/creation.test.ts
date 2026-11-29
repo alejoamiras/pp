@@ -20,6 +20,10 @@ describe("creation-code hashes", () => {
 		expect(stripMetadata(concat([body, meta("01")]))).toBe(body)
 		expect(creationCodeHash(concat([body, meta("01")]))).toBe(creationCodeHash(concat([body, meta("02")])))
 		expect(() => stripMetadata(concat(["0x01", numberToHex(9, { size: 2 })]))).toThrow(/overruns/)
+		expect(() => stripMetadata("0x010002")).toThrow(/overruns/)
+		expect([stripMetadata("0x0000"), stripMetadata("0xaa0001")]).toEqual(["0x", "0x"])
+		for (const short of ["0x", "0x01"] as const) expect(() => stripMetadata(short)).toThrow(/shorter than its metadata/)
+		expect(buildMismatch(join(scratchHome(), "no-build"))).toMatch(/^PortalFactory: unreadable \(ENOENT: /)
 	})
 
 	// The build is forge's output, which only the contracts job and a prepared checkout have.

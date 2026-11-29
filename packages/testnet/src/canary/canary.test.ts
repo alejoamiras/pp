@@ -34,9 +34,16 @@ describe("canary arguments", () => {
 			[{ post: h(1) }, []],
 			[{ "min-sequence": "0", post: h(1) }, []],
 			[{ "min-sequence": "7", post: "0x1234" }, []],
+			[{ "min-sequence": "7", post: `x${h(1)}` }, []],
+			[{ "min-sequence": "7", post: `${h(1)}0` }, []],
+			[{ "min-sequence": "7", post: [h(1)] }, []],
+			[{ "min-sequence": "07", post: h(1) }, []],
+			[{ "min-sequence": "7x", post: h(1) }, []],
+			[{ "min-sequence": 7, post: h(1) }, []],
 			[{ "min-sequence": "7", post: h(1) }, [h(2)]],
 			[{ settle: true }, []],
 			[{ settle: true, post: h(1) }, [h(2)]],
+			[{ settle: true, "min-sequence": "7" }, [h(2)]],
 			[{ settle: true }, ["SENTINEL-NOT-A-HASH"]],
 			[{ settle: true }, [h(2), h(2).toUpperCase().replace("0X", "0x")]],
 			[{ "min-sequence": "7", post: h(1) }, [], { kind: "rehearse-fork", url: "http://127.0.0.1:9545" }],
@@ -194,6 +201,9 @@ describe("the epoch-proof wait", () => {
 			EPOCH_PROOF_BUDGET_MS,
 			40_000,
 			EPOCH_PROOF_BUDGET_MS,
+		])
+		expect([EPOCH_PROOF_BUDGET_MS, epochProofBudgetMs(rehearse, { PP_TESTNET_EPOCH_PROOF_BUDGET_MS: "" })]).toEqual([
+			4_500_000, 4_500_000,
 		])
 		for (const bad of ["0", "-1", "1e5", "40s"])
 			expect(() => epochProofBudgetMs(rehearse, { PP_TESTNET_EPOCH_PROOF_BUDGET_MS: bad })).toThrow(GuardError)

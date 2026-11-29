@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { basename, delimiter, dirname, resolve } from "node:path"
 import { expect, it } from "vitest"
-import { parseDeployment } from "./schema"
+import { parseDeployment, serializeDeployment } from "./schema"
 
 const IMPORT =
 	/^(?:import|export)\s+(?!type\b)(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+"([^"]+)"|^import\s+"([^"]+)"/gm
@@ -66,4 +66,21 @@ it("refuses the zero address in an address field", () => {
 	expect(parseDeployment(file).network.rollup).toBe(network.rollup)
 	const zero = { ...file, network: { ...network, rollup: `0x${"0".repeat(40)}` } }
 	expect(() => parseDeployment(zero)).toThrow(/network\.rollup: the zero address/)
+})
+
+it("refuses an own file with an operator section, or without its postman, pool deployer, access router or relay", () => {
+	const file = (name: string) => JSON.parse(readFileSync(resolve(import.meta.dirname, `../deployments/${name}.json`), "utf8"))
+	const own = file("testnet-own")
+	const without = (section: string, field: string) => ({ ...own, [section]: { ...own[section], [field]: undefined } })
+	expect(() => parseDeployment({ ...own, operator: file("testnet-pool1").operator })).toThrow(
+		/operator: the own pool has no operator section/,
+	)
+	for (const [section, field] of [
+		["expected", "aspPostman"],
+		["expected", "poolDeployer"],
+		["pool", "accessRouter"],
+		["pool", "relay"],
+	])
+		expect(() => parseDeployment(without(section, field))).toThrow(new RegExp(`${section}: the own pool names`))
+	expect(() => serializeDeployment(without("pool", "relay"))).toThrow(/the own pool names its access router and relay/)
 })
