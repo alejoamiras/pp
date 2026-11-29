@@ -1,11 +1,11 @@
-import { MAX_ROOT_AGE, SPEND_WINDOW } from "@pp/label-paths"
+import { MAX_ROOT_AGE, SPEND_WINDOW, serializeAspSnapshot } from "@pp/label-paths"
 import type { Hex } from "viem"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 
 const { labelState } = vi.hoisted(() => ({ labelState: vi.fn(() => "ACTIVE") }))
 vi.mock("@pp/label-paths", async (actual) => ({ ...(await actual<typeof import("@pp/label-paths")>()), labelState }))
 
-const { assessSpend, freshnessMargin, readL1Root } = await import("./checked-transfer")
+const { activePath, assessSpend, freshnessMargin, liveSpendIo, readL1Root } = await import("./checked-transfer")
 type SpendFacts = Parameters<typeof assessSpend>[0]
 
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
@@ -28,6 +28,7 @@ const passing = (): SpendFacts => ({
 describe("a checked spend's checks at its anchor", () => {
 	it("passes, reporting the margin and parity, when every check holds", () => {
 		expect(assessSpend(passing())).toEqual({ failed: [], margin: 400n, parity: { poolRoot: true, rootTime: true } })
+		expect(assessSpend({ ...passing(), anchor: { ...passing().anchor, number: 100 } }).failed).toEqual([])
 	})
 
 	it("names exactly the check each disagreement breaks", () => {
@@ -77,5 +78,39 @@ describe("the record's parity read", () => {
 			["eth_getBlockByNumber", true],
 			["eth_call", { blockHash: h(0xabc) }],
 		])
+		expect(calls[0]).toEqual(["eth_getBlockByNumber", ["0x384", false]])
+		const headless = { request: async () => null }
+		await expect(readL1Root(headless as never, "0x0000000000000000000000000000000000000013", 900n)).rejects.toMatchObject({
+			errorClass: "RPC_EVIDENCE_MISSING",
+		})
+	})
+})
+
+describe("the live spend reads", () => {
+	it("maps the tip's block, and reads the bot's snapshot by sequence: a 404 is none, any other failure BOT_SNAPSHOT", async () => {
+		const asked: string[] = []
+		const replies = [new Response("{}", { status: 404 }), new Response("{}", { status: 503 })]
+		replies.push(new Response(serializeAspSnapshot(passing().snapshot)))
+		vi.stubGlobal("fetch", async (url: string) => {
+			asked.push(String(url))
+			return replies.shift()
+		})
+		onTestFinished(() => {
+			vi.unstubAllGlobals()
+		})
+		const block = { blockHash: { toString: () => h(7) }, header: { globalVariables: { timestamp: 99n } } }
+		const io = (b?: unknown) =>
+			liveSpendIo({ node: { getBlockNumber: async () => 7, getBlockData: async () => b }, botUrl: "http://bot.test" } as never)
+		expect([await io(block).tip(), await io().tip(), await io().snapshot(5n)]).toEqual([
+			{ number: 7, hash: h(7), timestamp: 99n },
+			undefined,
+			undefined,
+		])
+		await expect(io().snapshot(6n)).rejects.toMatchObject({ errorClass: "BOT_SNAPSHOT" })
+		expect([await io().snapshot(5n), asked]).toEqual([
+			passing().snapshot,
+			["5", "6", "5"].map((n) => `http://bot.test/v1/snapshots/${n}`),
+		])
+		expect(await activePath({ tip: async () => undefined } as never, 7n, 0, 120n)).toBeUndefined()
 	})
 })

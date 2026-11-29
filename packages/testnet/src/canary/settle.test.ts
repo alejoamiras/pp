@@ -3,7 +3,7 @@ import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Lo
 import { describe, expect, it } from "vitest"
 import { CanaryReport } from "../report"
 import { scratchHome } from "../test-support"
-import type { ExitContext } from "./context"
+import { type ExitContext, unsettledOf } from "./context"
 import { settleListed } from "./settle"
 
 const h = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
@@ -81,6 +81,12 @@ function chain() {
 }
 
 describe("canary --settle", () => {
+	it("lists the burns not yet settled in their order, matching a settled hash in any letter case", () => {
+		const upper = h(10).toUpperCase().replace("0X", "0x") as Hex
+		const burns = [{ txHash: h(3) }, { txHash: upper }, { txHash: h(2) }]
+		expect(unsettledOf({ burns, settled: new Set([h(10)]) })).toEqual([h(3), h(2)])
+	})
+
 	it("settles every listed burn with a ticket, then fails naming the burn without one", async () => {
 		const ch = chain()
 		ch.tickets.push(exitTicket(1))

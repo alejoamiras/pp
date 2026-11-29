@@ -16,11 +16,13 @@ describe("the canary's report", () => {
 			exitClass: "FAILED",
 			errorClass: `leaked ${secret}`,
 			oneTx: true,
+			oneTxError: { key: secret },
+			balanceDelta: [1n, { key: secret }],
 			claimSalt: "0x01",
 			signature: "0x02",
 			steps: { bridge: 12, unknownStep: 3 },
 			waits: { epochProof: 1500, approval: "soon" },
-			burns: [{ txHash: "0xab", amount: 5n, secret }],
+			burns: [{ txHash: "0xab", amount: 5n, secret }, null],
 			checks: [{ step: "selfTransfer", marginSec: 412n, salt: 9n, failed: ["margin"] }],
 			unsettled: ["0xab"],
 			sends: [{ step: "burn", txHash: "0xab", receipt: { raw: true } }],
@@ -35,8 +37,9 @@ describe("the canary's report", () => {
 			waits: { epochProof: 1500 },
 			sends: [{ step: "burn", txHash: "0xab" }],
 			checks: [{ step: "selfTransfer", marginSec: "412", failed: ["margin"] }],
-			burns: [{ txHash: "0xab", amount: "5" }],
+			burns: [{ txHash: "0xab", amount: "5" }, {}],
 		})
+		expect(reportText({ steps: { bridge: "slow" }, waits: {} })).toBe("{}\n")
 	})
 
 	it("rewrites each committed live report unchanged, so a report from before the exit steps still parses", () => {
@@ -53,6 +56,9 @@ describe("the canary's report", () => {
 		const dir = scratchHome()
 		const r = new CanaryReport(dir, { command: "canary", target: "own", l1ChainId: 11155111 })
 		await expect(r.step("bridge", () => Promise.reject(new Error("x")))).rejects.toThrow("x")
+		r.set("oneTx", true)
+		for (const n of [1n, 2n]) r.push("burns", { txHash: "0xab", amount: n })
+		r.wait("claimable", 1234.4)
 		const path = r.finish(outcomeOf(new CanaryError("EPOCH_PROOF_TIMEOUT", "EPOCH_PROOF_TIMEOUT", "late")))
 		expect(statSync(path).mode & 0o777).toBe(0o600)
 		const written = JSON.parse(readFileSync(path, "utf8"))
@@ -61,7 +67,16 @@ describe("the canary's report", () => {
 			exitClass: "EPOCH_PROOF_TIMEOUT",
 			exitCode: 3,
 			steps: { bridge: expect.any(Number) },
+			oneTx: true,
+			burns: [
+				{ txHash: "0xab", amount: "1" },
+				{ txHash: "0xab", amount: "2" },
+			],
+			waits: { claimable: 1234 },
+			errorClass: "EPOCH_PROOF_TIMEOUT",
+			endedAt: expect.any(String),
 		})
+		expect(written.steps.bridge).toBeLessThan(1_000)
 	})
 })
 
@@ -74,8 +89,12 @@ describe("exit classes", () => {
 			[new CanaryError("I10_UNRESOLVED", "I10_UNRESOLVED", "dropped"), "I10_UNRESOLVED", 1, "I10_UNRESOLVED"],
 			[new BridgeClientError("FEE_PATH_FAILED"), "FAILED", 1, "FEE_PATH_FAILED"],
 			[new TypeError("library text"), "FAILED", 1, "TypeError"],
+			[Object.assign(new Error("x"), { name: "0xdeadbeef: Leak" }), "FAILED", 1, "Error"],
+			[Object.assign(new Error("x"), { name: "Leak 0xdeadbeef" }), "FAILED", 1, "Error"],
+			["0xdeadbeef", "FAILED", 1, "Error"],
+			[{ name: "Leak" }, "FAILED", 1, "Error"],
 		]
 		for (const [e, exitClass, exitCode, errorClass] of cases)
-			expect(outcomeOf(e)).toEqual({ exitClass, exitCode, ...(errorClass === undefined ? {} : { errorClass }) })
+			expect(outcomeOf(e)).toStrictEqual({ exitClass, exitCode, ...(errorClass === undefined ? {} : { errorClass }) })
 	})
 })

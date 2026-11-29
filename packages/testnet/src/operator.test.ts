@@ -1,5 +1,15 @@
 import { EIP1967_IMPLEMENTATION_SLOT, routeSlot } from "@pp/sepolia-fork/pins"
-import { type Address, ContractFunctionRevertedError, getAddress, type Hex, keccak256, pad, toBytes } from "viem"
+import {
+	type Address,
+	BaseError,
+	ContractFunctionRevertedError,
+	ContractFunctionZeroDataError,
+	getAddress,
+	type Hex,
+	keccak256,
+	pad,
+	toBytes,
+} from "viem"
 import { describe, expect, it } from "vitest"
 import { checkOperator, type OperatorReader, operatorDrift } from "./operator"
 import type { TestnetDeployment } from "./schema"
@@ -140,6 +150,32 @@ describe("the operator re-read", () => {
 		await expect(checkOperator(c.reader, { target: "pool1", operator, pool })).rejects.toThrow(
 			/operator: .*code\.vault\.implementation, code\.vault\.implementationCodeHash, depositVerifier\.verifier \(reverted\), ragequitVerifier\.verifier \(reverted\), vault\.paused \(reverted\) differ/,
 		)
+	})
+
+	it("reads an empty route slot and missing code as empty, an unanswered getter as drift, and throws a transport failure", async () => {
+		const c = chain()
+		c.storage.delete(`${PROXIES.vault}:${routeSlot(1n, 1n)}`)
+		for (const getter of ["keystore", "ACCESS_ROUTER", "assets"]) c.reverts.add(getter)
+		const answer = c.reader.readContract
+		const fail = new Map<string, Error>([["aspRegistry", new ContractFunctionZeroDataError({ functionName: "aspRegistry" })]])
+		c.reader.readContract = async (a) => {
+			if (fail.has(a.functionName)) throw fail.get(a.functionName)
+			return answer(a)
+		}
+		const drift = await operatorDrift(c.reader, operator, pool, BLOCK)
+		expect(drift).toEqual(
+			expect.arrayContaining([
+				"transactRoute1x1.codeHash",
+				"vault.accessRouter (reverted)",
+				"asset (reverted)",
+				"wiring.vault.keystore (reverted)",
+				"wiring.vault.aspRegistry (returned nothing)",
+			]),
+		)
+		for (const e of [new Error("socket hang up"), new BaseError("HTTP 502")]) {
+			fail.set("paused", e)
+			await expect(operatorDrift(c.reader, operator, pool, BLOCK)).rejects.toBe(e)
+		}
 	})
 
 	it("refuses an operator target with no operator block or a moved pool, and leaves the own target alone", async () => {

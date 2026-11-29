@@ -173,6 +173,11 @@ describe("recipientsOf", () => {
 		const expected = { guardian: a(0), canaryOwner: a(2), canarySender: a(3) } as Parameters<typeof recipientsOf>[0]
 		expect(() => recipientsOf(expected)).toThrow("guardian is the zero address")
 		expect(recipientsOf({ ...expected, guardian: a(1) }).map((r) => r.role)).toEqual(["guardian", "canaryOwner", "canarySender"])
+		const all = recipientsOf({ ...expected, guardian: a(1), poolDeployer: a(5), aspPostman: a(6) })
+		expect(all.slice(0, 2)).toEqual([
+			{ role: "poolDeployer", address: a(5) },
+			{ role: "aspPostman", address: a(6) },
+		])
 	})
 
 	it("adds each demo account the file names under the same rules: no zero address, one top-up per address", () => {

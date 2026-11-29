@@ -1,4 +1,4 @@
-import { type Address, concat, encodeAbiParameters, type Hex, keccak256, numberToHex, type PublicClient, size } from "viem"
+import { type Address, concat, encodeAbiParameters, type Hex, keccak256, maxUint256, numberToHex, type PublicClient, size } from "viem"
 import { describe, expect, it, vi } from "vitest"
 
 const meta = (seed: string): Hex => concat([keccak256(`0x${seed}`), numberToHex(32, { size: 2 })])
@@ -10,7 +10,16 @@ vi.mock("./creation", async (actual) => {
 	return { ...real, CREATION_CODES: { PortalFactory: { hash: real.creationCodeHash(code), size: size(code) } } }
 })
 
-const { checkDeployBlock, checkDepositDebit, checkEntries, checkFactoryCreation, checkHeadKept } = await import("./verify")
+const {
+	checkDeployBlock,
+	checkDepositDebit,
+	checkEntries,
+	checkFactoryCreation,
+	checkHeadKept,
+	checkPoolBindings,
+	checkRecordRoot,
+	OWN_ASSET,
+} = await import("./verify")
 
 const a = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address
 const CREATED_AT = 100n
@@ -60,6 +69,20 @@ describe("the factory's creation transaction", () => {
 		await expect(check(l1(concat(["0x60806040526004361062", meta("01"), args(want)])))).rejects.toThrow(/^factory creation code/)
 		await expect(check(l1(concat([BODY, meta("01"), args({ ...want, guardian: a(9) })])))).rejects.toThrow(/^factory guardian/)
 		await expect(check(l1(concat([BODY, meta("01"), args({ ...want, lifetimeCap: 1n })])))).rejects.toThrow(/^factory cap/)
+		for (const [field, o] of [
+			["registry", { registry: a(9) }],
+			["hub", { hub: `0x${"cd".repeat(32)}` }],
+			["pool", { pool: a(9) }],
+		] as const)
+			await expect(check(l1(concat([BODY, meta("01"), args({ ...want, ...o })])))).rejects.toThrow(new RegExp(`^factory ${field}:`))
+		const created = (tx: object, receipt: object) =>
+			({
+				getTransaction: async () => ({ from: want.deployer, to: null, input: concat([BODY, meta("01"), args(want)]), ...tx }),
+				getTransactionReceipt: async () => ({ contractAddress: FACTORY, blockNumber: CREATED_AT, ...receipt }),
+			}) as unknown as PublicClient
+		await expect(check(created({ to: a(8) }, {}))).rejects.toThrow(/^factory creation: .* is not a contract creation/)
+		await expect(check(created({}, { contractAddress: null }))).rejects.toThrow(/^factory creation: .* is not a contract creation/)
+		await expect(check(created({}, { contractAddress: a(8) }))).rejects.toThrow(/^factory address/)
 	})
 })
 
@@ -86,14 +109,17 @@ describe("the entries", () => {
 describe("the deploy block", () => {
 	const D = 5_000_000n
 	const pool = { poolVault: a(6), keystore: a(7), entrypoint: a(8), aspRegistry: a(9), asset: a(10), deployBlock: D }
-	const chain = (o: { codeAt?: Address; logsAt?: bigint; pruned?: boolean } = {}) =>
+	const chain = (o: { codeAt?: Address; logsAt?: bigint | null; pruned?: boolean; head?: bigint; logsFail?: boolean } = {}) =>
 		({
 			getCode: async ({ address }: { address: Address }) => {
 				if (o.pruned) throw new Error("pruned history unavailable")
-				return address === o.codeAt ? "0x60806040" : undefined
+				return address === o.codeAt ? "0x60806040" : address === pool.keystore ? "0x" : undefined
 			},
-			getBlockNumber: async () => D + 20_000n,
-			getLogs: async () => (o.logsAt === undefined ? [] : [{ blockNumber: o.logsAt }]),
+			getBlockNumber: async () => o.head ?? D + 20_000n,
+			getLogs: async () => {
+				if (o.logsFail) throw new Error("range too large\nmore")
+				return o.logsAt === undefined ? [] : [{ blockNumber: o.logsAt }]
+			},
 		}) as unknown as PublicClient
 
 	it("passes when no pool contract predates it and the vault's Initialized log is served from it", async () => {
@@ -105,6 +131,12 @@ describe("the deploy block", () => {
 		await expect(checkDeployBlock(chain({ pruned: true }), pool)).rejects.toThrow(/serves no state at block 4999999/)
 		await expect(checkDeployBlock(chain(), pool)).rejects.toThrow(/no Initialized log in blocks 5000000 to 5009999/)
 		await expect(checkDeployBlock(chain({ logsAt: 1n }), { ...pool, deployBlock: 0n })).rejects.toThrow(/scan from genesis/)
+		await expect(checkDeployBlock(chain({ logsFail: true }), pool)).rejects.toThrow(
+			/serves no logs from block 5000000: range too large$/,
+		)
+		await expect(checkDeployBlock(chain({ logsAt: null }), pool)).rejects.toThrow(/no Initialized log/)
+		await expect(checkDeployBlock(chain({ head: D + 10_000n }), pool)).rejects.toThrow(/in blocks 5000000 to 5009999$/)
+		await expect(checkDeployBlock(chain({ head: D + 5n }), pool)).rejects.toThrow(/in blocks 5000000 to 5000005$/)
 	})
 })
 
@@ -118,5 +150,60 @@ describe("the deposit's debit", () => {
 		await expect(check(config({ vettingFeeBPS: 150n }), 100n, 102n)).rejects.toThrow(/^deposit amounts: a note of 100 debits 101/)
 		await expect(check(config({ vettingFeeBPS: 0n, enabled: false }), 100n, 100n)).rejects.toThrow(/enabled false/)
 		await expect(check(config({ vettingFeeBPS: 0n, minAmount: 101n }), 100n, 100n)).rejects.toThrow(/minimum 101/)
+	})
+})
+
+describe("the pool's bindings", () => {
+	const P = { poolVault: a(11), entrypoint: a(12), aspRegistry: a(13), keystore: a(14), asset: a(15), accessRouter: a(16) }
+	const WIRED = {
+		[`${P.entrypoint}:poolVault`]: P.poolVault,
+		[`${P.poolVault}:aspRegistry`]: P.aspRegistry,
+		[`${P.poolVault}:keystore`]: P.keystore,
+	}
+	const client = (o: { wire?: Record<string, Address>; holds?: boolean; config?: object } = {}) =>
+		({
+			readContract: async ({ address, functionName }: { address: Address; functionName: string }) => {
+				if (functionName === "hasRole") return o.holds ?? true
+				if (functionName === "assets")
+					return { enabled: true, minAmount: 1n, vettingFeeBPS: 0n, maxRelayFee: maxUint256, ...o.config }
+				return { ...WIRED, ...o.wire }[`${address}:${functionName}`]
+			},
+		}) as never
+	const bind = (c: never, postman: Address | undefined, asset = OWN_ASSET, p: object = P) =>
+		checkPoolBindings(c, { ...P, ...p }, postman, asset)
+
+	it("passes a pool wired as the file names, reading the postman's role only with a postman and a router", async () => {
+		await bind(client(), a(17))
+		await bind(client({ holds: false }), undefined)
+		await bind(client({ holds: false }), a(17), OWN_ASSET, { accessRouter: undefined })
+		await bind(client({ config: { maxRelayFee: 5n } }), a(17), { ...OWN_ASSET, maxRelayFee: undefined })
+	})
+
+	it("names the first binding that differs", async () => {
+		const refused: [never, string][] = [
+			[client({ wire: { [`${P.entrypoint}:poolVault`]: a(99) } }), "entrypoint.poolVault"],
+			[client({ wire: { [`${P.poolVault}:aspRegistry`]: a(99) } }), "vault.aspRegistry"],
+			[client({ wire: { [`${P.poolVault}:keystore`]: a(99) } }), "vault.keystore"],
+			[client({ holds: false }), "postman role"],
+			...[{ enabled: false }, { minAmount: 2n }, { vettingFeeBPS: 1n }, { maxRelayFee: 5n }].map(
+				(config) => [client({ config }), "asset config"] as [never, string],
+			),
+		]
+		for (const [c, check] of refused) await expect(bind(c, a(17))).rejects.toMatchObject({ check })
+	})
+})
+
+describe("the record's root", () => {
+	it("is the registry's latest root at the record's L1 block, and its time that block's", async () => {
+		const at: unknown[] = []
+		const l1 = {
+			readContract: async (q: { blockNumber: bigint }) => at.push(q.blockNumber) && 7n,
+			getBlock: async (q: { blockNumber: bigint }) => at.push(q.blockNumber) && { timestamp: 99n },
+		} as never
+		const r = { poolRoot: 7n, l1Block: 900n, rootTime: 99n }
+		await checkRecordRoot(l1, a(6), r)
+		await expect(checkRecordRoot(l1, a(6), { ...r, poolRoot: 8n })).rejects.toMatchObject({ check: "record root" })
+		await expect(checkRecordRoot(l1, a(6), { ...r, rootTime: 98n })).rejects.toMatchObject({ check: "record time" })
+		expect(new Set(at)).toEqual(new Set([900n]))
 	})
 })
