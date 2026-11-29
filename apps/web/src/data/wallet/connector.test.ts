@@ -47,6 +47,8 @@ function fakeProvider(o: {
 	hold?: Promise<void>
 	/** Holds the channel's disconnect until it settles. */
 	disconnecting?: Promise<void>
+	/** Holds the secure channel's opening until it settles. */
+	opening?: Promise<void>
 }): Fake {
 	const fake: Fake = { provider: {} as WalletProvider, disconnects: 0, cancels: 0, drop: () => {} }
 	const wallet = { requestCapabilities: o.requestCapabilities ?? echo } as unknown as Wallet
@@ -63,7 +65,10 @@ function fakeProvider(o: {
 		type: "web",
 		name: o.name ?? "Wallet",
 		icon: o.icon as string | undefined,
-		establishSecureChannel: async () => pending,
+		establishSecureChannel: async () => {
+			await o.opening
+			return pending
+		},
 		disconnect: async () => {
 			await o.disconnecting
 			fake.disconnects++
@@ -324,6 +329,20 @@ describe("the real connector", () => {
 		a.drop()
 		expect(await codeOf(pending)).toBe("superseded")
 		expect([told.mock.calls.length, connector.current()]).toEqual([1, null])
+	})
+
+	test("a connect replaced while its channel opens never shows its grid and cancels the pending channel", async () => {
+		let opened = () => {}
+		const slow = fakeProvider({ opening: new Promise<void>((r) => (opened = r)) })
+		const next = fakeProvider({})
+		const { connector, options } = await discovered([slow, next])
+		const asked = vi.fn(async () => true)
+		const replaced = connector.connect(options[0] as WalletOption, asked)
+		await new Promise((r) => setTimeout(r, 0))
+		const second = await connector.connect(options[1] as WalletOption, async () => true)
+		opened()
+		expect(await codeOf(replaced)).toBe("superseded")
+		expect([asked.mock.calls.length, slow.cancels, connector.current()?.epoch]).toEqual([0, 1, second.epoch])
 	})
 
 	test("a connect replaced while the live channel still closes opens nothing, and the newer connection stays live", async () => {
