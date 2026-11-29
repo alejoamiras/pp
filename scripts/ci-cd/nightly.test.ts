@@ -18,6 +18,7 @@ import {
 	rehearsedSequence,
 	rehearsedSteps,
 	SUITES,
+	type Suite,
 	sepoliaForkPassed,
 	verdict,
 	vitestListed,
@@ -132,6 +133,9 @@ test("every bounded suite has a pull-request listing, and one the check cannot d
 		"bridge-spec-properties",
 		"bridge-spec-fresh-vectors",
 		"bridge-client-model",
+		"asp-bot-properties",
+		"web-properties",
+		"testnet-properties",
 		"testnet-fork-rehearsal",
 		"testnet-send-faults-rehearsal",
 		"testnet-pool1-rehearsal",
@@ -155,6 +159,25 @@ test("every bounded suite has a pull-request listing, and one the check cannot d
 		"src/x.test.ts",
 		"--json",
 	])
+})
+
+/** The files no suite names as an argument, from its `cwd`, while running at ten times their pull-request runs. */
+const unrunProperties = (files: string[], suites: Suite[]): string[] =>
+	files.filter((f) => !suites.some((s) => s.env?.FC_RUNS_SCALE === "10" && s.command.some((arg) => join(s.cwd, arg) === f)))
+
+test("every tracked property file runs in a nightly suite at ten times its runs", () => {
+	const git = spawnSync("git", ["ls-files", "--", "*.property.test.ts"], { cwd: ROOT, encoding: "utf8" })
+	expect(git.status).toBe(0)
+	const files = git.stdout.split("\n").filter(Boolean)
+	expect(files.length).toBeGreaterThan(0)
+	expect(unrunProperties(files, SUITES)).toEqual([])
+	// Each file counts only through its own suite's argument: taken out of it, that file alone is reported.
+	for (const f of files) {
+		const without = SUITES.map((s) => ({ ...s, command: s.command.filter((arg) => join(s.cwd, arg) !== f) }))
+		expect(unrunProperties(files, without), f).toEqual([f])
+	}
+	const unscaled = SUITES.map((s) => ({ ...s, env: { ...s.env, FC_RUNS_SCALE: "1" } }))
+	expect(unrunProperties(files, unscaled)).toEqual(files)
 })
 
 test("a listing counts only vitest's JSON array", () => {
