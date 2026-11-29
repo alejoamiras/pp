@@ -29,4 +29,18 @@ describe("the stack's chain clock", () => {
 		await expect(stackClock(l1, NODE, node(-1)).aztecProven()).rejects.toThrow(/unexpected answer/)
 		await expect(stackClock(l1, NODE, node(null)).aztecProven()).rejects.toThrow(/unexpected answer/)
 	})
+
+	test("takes a number only as the whole string, unsigned and without leading zeros, and a proven block only while exact", async () => {
+		for (const timestamp of ["-5", "007"])
+			await expect(stackClock(l1, NODE, answering(block(timestamp))).aztecNow(), timestamp).rejects.toThrow(/unexpected answer/)
+		for (const result of ["-5", "007", "9999999999999999"]) {
+			const proven = stackClock(l1, NODE, answering({ jsonrpc: "2.0", id: 1, result })).aztecProven()
+			await expect(proven, result).rejects.toThrow(/unexpected answer/)
+		}
+	})
+
+	test("an HTTP error is an error whatever its body says", async () => {
+		const failing = (async () => new Response(JSON.stringify(block("1700000000")), { status: 503 })) as typeof fetch
+		await expect(stackClock(l1, NODE, failing).aztecNow()).rejects.toThrow("node_getBlockData: HTTP 503")
+	})
 })

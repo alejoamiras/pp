@@ -38,6 +38,12 @@ const SEND_AND_SIGN = [
 ]
 
 describe("the guarded EIP-1193 wrapper", () => {
+	test("passes a signature through as the wallet gave it: only a send must answer with a transaction hash", async () => {
+		const signature = `0x${"ef".repeat(65)}`
+		const guarded = guardedProvider({ request: async () => signature }, () => {})
+		expect(await guarded.request({ method: "personal_sign", params: [] })).toBe(signature)
+	})
+
 	test("forwards no send or sign method once the context changed, refusing each as a definitive no", async () => {
 		const { wallet, seen } = recordingWallet()
 		for (const method of SEND_AND_SIGN) {

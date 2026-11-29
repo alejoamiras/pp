@@ -137,6 +137,12 @@ describe("the exits adapter", () => {
 		}
 	})
 
+	test("burns nothing when the label's notes make no chunk at all, as with no notes and no amount", async () => {
+		const r = rig([])
+		await expect(r.ragequit(undefined as unknown as bigint)).rejects.toMatchObject({ code: "NO_EXACT_CHUNKS" })
+		expect(r.client.ragequitPayload).not.toHaveBeenCalled()
+	})
+
 	const CHANGES = {
 		"connection replaced": (r: ReturnType<typeof rig>) => {
 			r.ctx.epoch = 4
