@@ -76,6 +76,13 @@ describe("recordDurations", () => {
 		})
 	})
 
+	it("keys a file relative to the spec root the log prints, and cannot attribute a location outside it", () => {
+		const printed = log.replaceAll("› a.spec.ts", "› ../../app/e2e/a.spec.ts").replaceAll("› c.spec.ts", "› ../../app/e2e/c.spec.ts")
+		const rooted = printed.replace("› b c.spec.ts", "› ../../app/e2e/b c.spec.ts")
+		expect(recordDurations(rooted, "../../app/e2e/")).toEqual(recordDurations(log))
+		expect(() => recordDurations(printed, "../../app/e2e/")).toThrow("cannot attribute")
+	})
+
 	it("refuses a failed test, a test line it cannot attribute, and a log with no test lines", () => {
 		const failed = log.replace("✓   2", "✘   2")
 		expect(() => recordDurations(failed)).toThrow("record from a green run")
