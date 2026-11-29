@@ -84,15 +84,16 @@ jobs:
           pipx install "halmos==$(cat contracts/bridge/evm/halmos.version)"
           bash contracts/bridge/evm/scripts/check-halmos.sh
 
-      # The hand-written ABI consts bridge-core ships to the browser are pinned against the forge
-      # artifacts by vitest — which the unit-test job runs WITHOUT artifacts (it skips). This is the
-      # one place both exist.
+      # The hand-written ABI consts bridge-core ships to the browser, and the creation-code list a keyed
+      # testnet deploy refuses to broadcast without, are pinned against the forge artifacts by vitest —
+      # which the unit-test job runs WITHOUT artifacts (they skip). This is the one place both exist.
       - name: ABI pins (bridge-core ↔ forge artifacts)
         run: |
           # The pin suites skip when the artifacts are absent; here that would be a silent pass.
           test -f contracts/bridge/evm/out/PortalFactory.sol/PortalFactory.json
           test -f contracts/bridge/evm/out/ProcessorPortalImpl.sol/ProcessorPortalImpl.json
           bun run --cwd packages/bridge-core test -- factory-abi
+          bun run --cwd packages/testnet test -- src/creation.test.ts
 
   # contracts/crates.json decides which Noir gates run on which crate; a new crate is one entry there.
   # The matrices carry no `if:`: an empty one fails its job instead of skipping it green.
