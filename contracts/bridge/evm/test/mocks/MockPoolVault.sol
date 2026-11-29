@@ -5,6 +5,7 @@ import {IERC20} from "@oz/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@oz/token/ERC20/utils/SafeERC20.sol";
 
 import {IPrivacyPoolVault} from "../../src/interfaces/IPrivacyPoolVault.sol";
+import {PlainERC20} from "./MetadataERC20s.sol";
 
 /// An ERC-20-only subset of Privacy Pools v2's `PoolVault.transact`: the processor, context-binding,
 /// nullifier-replay and token-id checks, and the payout to the caller. No proof, root or
@@ -20,7 +21,8 @@ contract MockPoolVault is IPrivacyPoolVault {
         NoPay,
         OtherToken,
         Reenter,
-        Revert
+        Revert,
+        Seize
     }
 
     uint256 internal constant P = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
@@ -89,6 +91,12 @@ contract MockPoolVault is IPrivacyPoolVault {
         }
         // forge-lint: disable-next-line(unsafe-typecast)
         IERC20 token = IERC20(address(uint160(raw)));
+        if (mode == Mode.Seize) {
+            // Pays nothing, and the token takes up to `delta` from the caller mid-call.
+            uint256 held = token.balanceOf(msg.sender);
+            PlainERC20(address(token)).burn(msg.sender, delta < held ? delta : held);
+            return;
+        }
         if (mode == Mode.ShortPay) amount -= delta;
         else if (mode == Mode.OverPay) amount += delta;
         else if (mode == Mode.NoPay) amount = 0;

@@ -20,6 +20,7 @@ import {
     NonAsciiNameERC20,
     PlainERC20,
     ReentrantNameERC20,
+    RevertedMetadataERC20,
     StringDecimalsERC20,
     WeirdDecimalsERC20
 } from "./mocks/MetadataERC20s.sol";
@@ -172,6 +173,14 @@ contract PortalFactoryTest is Test {
         factory.createPortal(address(t));
         assertEq(factory.registrationOf(address(t)).nameWord, bytes32(0));
         assertEq(factory.registrationOf(address(t)).symbolWord, word("HEAD"));
+    }
+
+    /// A reverted read is empty whatever its revert data, even data shaped like a string or a word.
+    function test_createPortal_revertedMetadataIsEmpty() public {
+        RevertedMetadataERC20 t = new RevertedMetadataERC20();
+        factory.createPortal(address(t));
+        assertEq(factory.registrationOf(address(t)).nameWord, bytes32(0));
+        assertEq(factory.registrationOf(address(t)).symbolWord, bytes32(0));
     }
 
     function test_createPortal_reentrantNameFailsClosed() public {
