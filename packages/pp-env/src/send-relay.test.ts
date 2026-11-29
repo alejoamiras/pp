@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test"
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { appendFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { withFileLock } from "@pp/run-isolation/lock"
@@ -340,9 +340,15 @@ describe("the send relay", () => {
 			() => "cut",
 		)
 		while (read.calls.length === 0) await Bun.sleep(5)
+		const registry = join(dir, "ports.md")
+		const row = (await readFile(registry, "utf8")).split("\n").find((l) => l.includes("send-relay-test-6")) as string
 		const t0 = Date.now()
 		await own.stop()
 		expect([Date.now() - t0 < 1_000, await pending]).toEqual([true, "cut"])
+		// The same owner holding the same port again, as another relay of this process may: a second stop leaves its row.
+		await appendFile(registry, `${row}\n`)
+		await own.stop()
+		expect(await readFile(registry, "utf8")).toContain(row)
 		admitAll()
 		await expect(own.path.send(await signed(70))).rejects.toThrow("the send path closed")
 	})

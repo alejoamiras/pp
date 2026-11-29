@@ -398,14 +398,27 @@ describe("a send", () => {
 		send.set((m, p) => (m === "eth_sendRawTransaction" ? { result: keccak256(p[0] as Hex) } : { result: null }))
 		const p = path()
 		await p.send(await signed(60))
-		const head = (who: unknown, count: string, tag = "latest") => p.floorCount([who, tag], count)
+		await p.send(await signed(59))
+		const head = (who: unknown, count: unknown, ...tag: string[]) => p.floorCount([who, ...tag], count)
 		expect([
 			head(SENDER.address, "0x5"),
 			head(SENDER.address, "0x3D", "pending"),
-			head(SENDER.address, "0x40"),
-			head(5, "0x5"),
-		]).toEqual(["0x3d", "0x3D", "0x40", "0x5"])
+			head(SENDER.address, "0x40", "latest"),
+			head(SENDER.address, null, "latest"),
+			head(5, "0x5", "latest"),
+			head(STRANGER.address, "0x1", "latest"),
+			p.floorCount(undefined, "0x5"),
+		]).toEqual(["0x3d", "0x3D", "0x40", null, "0x5", "0x1", "0x5"])
 		expect(p.visible(HASH)).toBeInstanceOf(Promise)
+		const defaults = new SendPath({ readUrl: read.url, sendUrl: send.url, chainId: 11155111, senders: [] }).o
+		expect(defaults).toMatchObject({
+			budgetMs: 35_000,
+			attemptTimeoutMs: 10_000,
+			delayMs: 500,
+			visibilityMs: 30_000,
+			visibilityPollMs: 2_000,
+			rePushes: 4,
+		})
 		const { request } = sendThrough((_: unknown) => ({ request: async (_r: { method: string; params?: unknown }) => "0x1" }), p)(0)
 		for (const params of [undefined, [5]])
 			await expect(request({ method: "eth_sendRawTransaction", params })).rejects.toThrow("refused: no raw transaction")
@@ -480,6 +493,12 @@ describe("a send", () => {
 		send.set((m, p) => (m === "eth_sendRawTransaction" ? { result: keccak256(p[0] as Hex) } : { result: null }))
 		const blind = path({ readUrl: dead.url, visibilityMs: 20, visibilityPollMs: 5, rePushes: 0 })
 		expect(await blind.visible(await blind.send(await signed(72)))).toBeUndefined()
+		send.set((m, p) => (m === "eth_sendRawTransaction" ? { error: { code: -32000, message: "bad" } } : { result: { hash: p[0] } }))
+		const found: string[] = []
+		const known = path({ journal: (e) => found.push(e.event) })
+		await known.send(await signed(73))
+		expect(found).toContain("lookup: found")
+		for (const p of [blind, known]) p.close()
 	})
 
 	it("journals why each watch ended: seen, out of re-pushes, a re-push answered otherwise, or its sender stopped", async () => {
@@ -496,8 +515,16 @@ describe("a send", () => {
 		expect(events.at(-1)).toMatch(/^visible after \d{1,3} ms$/)
 		const t0 = Date.now()
 		const once = path({ ...watched, visibilityMs: 100, rePushes: 1 })
-		expect(await once.visible(await once.send(await signed(66)))).toBeUndefined()
-		expect([Date.now() - t0 >= 190, read.calls.length < 100, events.at(-1)]).toEqual([true, true, "not visible after 1 re-pushes"])
+		const raw66 = await signed(66)
+		await once.send(raw66)
+		expect(await once.visible(await once.send(raw66))).toBeUndefined()
+		const pushed = send.sends().filter((r) => r === raw66).length
+		expect([Date.now() - t0 >= 190, read.calls.length < 100, events.at(-1), pushed]).toEqual([
+			true,
+			true,
+			"not visible after 1 re-pushes",
+			3,
+		])
 		const four = path({ ...watched, visibilityMs: 20 })
 		expect(await four.visible(await four.send(await signed(67)))).toBeUndefined()
 		expect(events.at(-1)).toBe("not visible after 4 re-pushes")
