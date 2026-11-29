@@ -1,0 +1,202 @@
+{
+	"version": 1,
+	"command": "canary",
+	"target": "pool1",
+	"l1ChainId": 11155111,
+	"startedAt": "2026-11-29T06:49:26.363Z",
+	"endedAt": "2026-11-29T07:40:38.612Z",
+	"exitClass": "PASS",
+	"exitCode": 0,
+	"oneTx": true,
+	"bridgeL1Tx": "0xda226d1e00169fc55d12cbcd2de29c46a876c2fbc7cdd8a09546ad8c62a97f86",
+	"bridgeL1Block": "12235203",
+	"balanceDelta": "1000000",
+	"steps": {
+		"attach": 8466,
+		"account": 1666,
+		"bridge": 51361,
+		"claimable": 2068,
+		"deployClaim": 78559,
+		"selfTransfer": 72563,
+		"shield": 287530,
+		"exitPublic": 72022,
+		"exitPrivate": 73142,
+		"ragequit": 146642,
+		"epochProof": 2212662,
+		"settle": 63336
+	},
+	"waits": {
+		"claimable": 2068,
+		"bridgeFinality": 823964,
+		"birthRoot": 32928,
+		"epochProof": 2212661
+	},
+	"sends": [
+		{
+			"step": "deployClaim",
+			"txHash": "0x29c666e821bd147aab81278bf4fcde3cb14f467aa10237724a0bffd39959aa0e",
+			"provingMs": 12645,
+			"inclusionMs": 5067,
+			"checkpointMs": 46837,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "selfTransfer",
+			"txHash": "0x0a437320c641e90b7be2794b83660fee348576db71519635828774ed67138eb4",
+			"provingMs": 9652,
+			"inclusionMs": 2755,
+			"checkpointMs": 57515,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "unshield",
+			"txHash": "0x221d9c718b1ffd51ef02a83c1b1a7cdd6122ace31c9aebddefaa6ebe2f66c079",
+			"provingMs": 9479,
+			"inclusionMs": 4931,
+			"checkpointMs": 55376,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "shield",
+			"txHash": "0x282f3493a5faba5e91bd6ff7cc7228beead78eb4e8b682c6bf7bd35a613f3900",
+			"provingMs": 10050,
+			"inclusionMs": 7021,
+			"checkpointMs": 55460,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "birthTransfer",
+			"txHash": "0x015783ef918efcabadf8f19dfe499372af3c800f8a1d1c597514c0833a15e474",
+			"provingMs": 9258,
+			"inclusionMs": 13416,
+			"checkpointMs": 83408,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "exitPublic",
+			"txHash": "0x24b6ec4d2e2ee7ed69b65bbd84c5caad31e7774d65dcaa7132bd697562c76766",
+			"provingMs": 7257,
+			"inclusionMs": 5022,
+			"checkpointMs": 59739,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "exitPrivate",
+			"txHash": "0x142c784b714a4e0c2bdf1abb17d2fd32351da0e1947b5a1d23b6fc7c9fadd8fe",
+			"provingMs": 11767,
+			"inclusionMs": 3421,
+			"checkpointMs": 55423,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "burn",
+			"txHash": "0x248d44cf0f07a35fe9281c817e4b4a16db2585fd788dcfd31e8f4ae5c831605f",
+			"provingMs": 8089,
+			"inclusionMs": 4914,
+			"checkpointMs": 55677,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "burn",
+			"txHash": "0x18b5e93f9794f17f61ddd86db0cbd62be80b687a253fc7dd218c7543274cfd65",
+			"provingMs": 7797,
+			"inclusionMs": 4911,
+			"checkpointMs": 57534,
+			"outcome": "checkpointed"
+		}
+	],
+	"checks": [
+		{
+			"step": "selfTransfer",
+			"txHash": "0x0a437320c641e90b7be2794b83660fee348576db71519635828774ed67138eb4",
+			"anchorBlock": 79831,
+			"anchorTime": "1795935180",
+			"sequence": "190",
+			"l1Block": "12235146",
+			"l1BlockHash": "0xea268a6b789c50c7d02316d4dc8876872c53f1988e0ca9484c2cb566a79b151e",
+			"poolRootParity": true,
+			"rootTimeParity": true,
+			"marginSec": "912",
+			"failed": []
+		},
+		{
+			"step": "unshield",
+			"txHash": "0x221d9c718b1ffd51ef02a83c1b1a7cdd6122ace31c9aebddefaa6ebe2f66c079",
+			"anchorBlock": 79834,
+			"anchorTime": "1795935252",
+			"sequence": "190",
+			"l1Block": "12235146",
+			"l1BlockHash": "0xea268a6b789c50c7d02316d4dc8876872c53f1988e0ca9484c2cb566a79b151e",
+			"poolRootParity": true,
+			"rootTimeParity": true,
+			"marginSec": "840",
+			"failed": []
+		},
+		{
+			"step": "birthTransfer",
+			"txHash": "0x015783ef918efcabadf8f19dfe499372af3c800f8a1d1c597514c0833a15e474",
+			"anchorBlock": 79847,
+			"anchorTime": "1795935396",
+			"sequence": "191",
+			"l1Block": "12235146",
+			"l1BlockHash": "0xea268a6b789c50c7d02316d4dc8876872c53f1988e0ca9484c2cb566a79b151e",
+			"poolRootParity": true,
+			"rootTimeParity": true,
+			"marginSec": "696",
+			"failed": []
+		},
+		{
+			"step": "exitPrivate",
+			"txHash": "0x142c784b714a4e0c2bdf1abb17d2fd32351da0e1947b5a1d23b6fc7c9fadd8fe",
+			"anchorBlock": 79855,
+			"anchorTime": "1795935540",
+			"sequence": "191",
+			"l1Block": "12235146",
+			"l1BlockHash": "0xea268a6b789c50c7d02316d4dc8876872c53f1988e0ca9484c2cb566a79b151e",
+			"poolRootParity": true,
+			"rootTimeParity": true,
+			"marginSec": "552",
+			"failed": []
+		}
+	],
+	"burns": [
+		{
+			"txHash": "0x24b6ec4d2e2ee7ed69b65bbd84c5caad31e7774d65dcaa7132bd697562c76766",
+			"amount": "1"
+		},
+		{
+			"txHash": "0x142c784b714a4e0c2bdf1abb17d2fd32351da0e1947b5a1d23b6fc7c9fadd8fe",
+			"amount": "1"
+		},
+		{
+			"txHash": "0x248d44cf0f07a35fe9281c817e4b4a16db2585fd788dcfd31e8f4ae5c831605f",
+			"amount": "999997"
+		},
+		{
+			"txHash": "0x18b5e93f9794f17f61ddd86db0cbd62be80b687a253fc7dd218c7543274cfd65",
+			"amount": "1"
+		}
+	],
+	"settles": [
+		{
+			"l2TxHash": "0x24b6ec4d2e2ee7ed69b65bbd84c5caad31e7774d65dcaa7132bd697562c76766",
+			"l1TxHash": "0x472cceb72a788f206a0f8cf2f14354a9ca9bf25350ade4e2361b14b49005d365",
+			"amount": "1"
+		},
+		{
+			"l2TxHash": "0x142c784b714a4e0c2bdf1abb17d2fd32351da0e1947b5a1d23b6fc7c9fadd8fe",
+			"l1TxHash": "0xec9eeb941760396b4fa2ad092deaf5706f372d46b078d8ae8793d0ede3a708f9",
+			"amount": "1"
+		},
+		{
+			"l2TxHash": "0x248d44cf0f07a35fe9281c817e4b4a16db2585fd788dcfd31e8f4ae5c831605f",
+			"l1TxHash": "0xad73aa41ce45940cb0c945fa4178f472c2d62d35406ce28d7ff92450b6bae67d",
+			"amount": "999997"
+		},
+		{
+			"l2TxHash": "0x18b5e93f9794f17f61ddd86db0cbd62be80b687a253fc7dd218c7543274cfd65",
+			"l1TxHash": "0xf333d84e2a485a57672a81cad0df71f24372315830b3f0b30f8eecb12419db23",
+			"amount": "1"
+		}
+	]
+}
