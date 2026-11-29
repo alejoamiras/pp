@@ -6,7 +6,7 @@ import type { BridgeClient, BridgeReceipt, BridgeSession, openBridgeSession, Pre
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import { openPoolClient, PoolClientError, secretDerivationTypedData } from "@pp/pool-client"
 import { createArtifacts } from "@pp/pool-client/circuits"
-import { type Address, type Hash, type Hex, TransactionNotFoundError, TransactionReceiptNotFoundError } from "viem"
+import { type Address, BaseError, type Hash, type Hex, TransactionNotFoundError, TransactionReceiptNotFoundError } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
 import { virtualTimer } from "../../test-utils/timer"
@@ -387,6 +387,27 @@ describe("the stack session", () => {
 		await expect(session.records()).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
+	test("a claim reads the records it has not seen, a recovered record stays claimable, and a receipt is found in the journal or else on the chain", async () => {
+		const r = rig()
+		const signal = new AbortController().signal
+		const first = await r.open()
+		await first.waitClaimable("r1", signal)
+		r.client.records.mockResolvedValueOnce([
+			{ id: "r2", nullifier: 8n, recipient: { toString: () => RECIPIENT }, amount: 70n, step: "submitted" },
+		])
+		await expect(first.waitClaimable("r2", signal)).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		const second = await r.open()
+		await second.recover(RECIPIENT)
+		const reads = r.client.records.mock.calls.length
+		await second.waitClaimable("r1", signal)
+		expect(r.client.records.mock.calls.length).toBe(reads)
+		const a = attempt(1)
+		r.client.records.mockResolvedValueOnce([])
+		expect(await second.submit(await second.prove(a), a, hooks())).toMatchObject({ id: "r1" })
+		r.client.recover.mockResolvedValueOnce([])
+		expect(await second.submit(await second.prove(a), a, hooks())).toMatchObject({ id: "r1" })
+	})
+
 	test("a closed session refuses each step before the bridge client or the wallet is asked", async () => {
 		const r = rig()
 		const session = await r.open()
@@ -397,6 +418,8 @@ describe("the stack session", () => {
 			() => session.prove(attempt(1)),
 			() => session.submit({} as never, attempt(1), hooks()),
 			() => session.claim("r1", claim),
+			() => session.registrationStep(),
+			() => session.sendRegistration({ function: "setAuthPolicy", from: OWNER, to: OWNER, data: "0x01", value: 0n }, () => {}),
 		]
 		for (const step of steps) await expect(step()).rejects.toMatchObject({ code: "SESSION_CLOSED" })
 		expect([r.client.preflight, r.client.submit, r.client.claimPayload, r.prepare].map((f) => f.mock.calls.length)).toEqual([
@@ -660,6 +683,16 @@ describe("registration through the stack session", () => {
 		await expect((await elsewhere.r.open()).sendRegistration(call(OWNER), handoff)).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
 		expect(elsewhere.sends).toEqual([])
 		expect(handoff).toHaveBeenCalledTimes(1)
+	})
+
+	test("sends as the owner, never the demo sender, and passes a wallet failure that is neither a no nor the chain check through as it came", async () => {
+		const open = (async () => ({ l1Address: OWNER, pool: {} })) as unknown as typeof openBridgeSession
+		for (const failure of [new Error("not viem's"), new BaseError("the node is down")]) {
+			const settleWallet = vi.fn(() => ({ chain: undefined, sendTransaction: async () => Promise.reject(failure) }))
+			const session = await rig({ open, l1: { settleWallet } as unknown as SessionDeps["l1"] }).open()
+			await expect(session.sendRegistration(call(OWNER), () => {})).rejects.toBe(failure)
+			expect(settleWallet).toHaveBeenCalledWith({ sender: OWNER, demo: false }, expect.any(Function))
+		}
 	})
 
 	test("asks the wallet once when viem would retry a failed send through wallet_sendTransaction, and the run reads it as uncertain", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { isUserRejection, isWalletRefusal, ProviderError, providerCode, REFUSAL_SHAPES } from "./errors"
+import { codeOf, isUserRejection, isWalletRefusal, ProviderError, providerCode, REFUSAL_SHAPES } from "./errors"
 
 /** The released wallet's Reject, as wallet-sdk 6.0.0's extension transport throws it; the trace id varies. */
 const envelope = (walletErrorCode: string, code = 4001, over: Record<string, unknown> = {}) =>
@@ -33,6 +33,9 @@ describe("the refusals trusted past the handoff", () => {
 		["the envelope with no trace id", envelope("USER_REJECTED", 4001, { data: { walletErrorCode: "USER_REJECTED" } })],
 		["the envelope with no data", envelope("USER_REJECTED", 4001, { data: null })],
 		["the envelope inside a longer message", new Error(`relay failed: ${envelope("USER_REJECTED").message}`)],
+		["the envelope behind a leading space", new Error(` ${envelope("USER_REJECTED").message}`)],
+		["a message that is no string", { message: 4001 }],
+		["null thrown", null],
 		["the kit wallet's injected failure, JSON-quoted", new Error(JSON.stringify("test wallet: injected failure of sendTx"))],
 		["a 4001 only in the cause", new Error("send failed", { cause: new ProviderError(4001, "no") })],
 		["nothing thrown as an object", "User rejected"],
@@ -42,6 +45,13 @@ describe("the refusals trusted past the handoff", () => {
 })
 
 describe("reading a failure before the handoff", () => {
+	test("a provider code is read through six levels of cause at most, and a page code only from the closed set on an object", () => {
+		const nested = (depth: number): unknown =>
+			depth === 1 ? new ProviderError(4001, "no") : new Error("wrapped", { cause: nested(depth - 1) })
+		expect([providerCode(nested(6)), providerCode(nested(7))]).toEqual([4001, null])
+		expect([codeOf(null), codeOf({ code: "ENOENT" }), codeOf({ code: "NOT_CLAIMABLE" })]).toEqual([null, null, "NOT_CLAIMABLE"])
+	})
+
 	test("a user's no is read from the wallet's wording too; only EIP-1193's five codes are provider codes", () => {
 		const said = (message: string) => isUserRejection(new Error(message))
 		expect([said("MetaMask: User denied transaction signature."), said("execution reverted")]).toEqual([true, false])
