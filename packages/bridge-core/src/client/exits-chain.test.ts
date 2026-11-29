@@ -60,7 +60,7 @@ type Settled = {
 	leafId: bigint
 	tx: Hash
 	block: bigint
-	blockHash?: Hash
+	blockHash?: Hash | null
 	payee: Address
 	amount: bigint
 	label: bigint
@@ -132,7 +132,8 @@ async function world() {
 		getPublicLogsByTags: vi.fn(async (q: { tags: Tag[]; fromBlock?: number }) => [
 			logs.filter((l) => l.tag.equals(q.tags[0]!) && l.blockNumber >= (q.fromBlock ?? 0)),
 		]),
-		getTxReceipt: vi.fn(async (h: TxHash) => {
+		// The node leaves the effect out unless asked for it.
+		getTxReceipt: vi.fn(async (h: TxHash, o?: { includeTxEffect?: boolean }) => {
 			const tx = h.toString() as Hex
 			const msgs = messages[tx]
 			if (!msgs) return { status: TxStatus.DROPPED, txHash: h }
@@ -142,7 +143,7 @@ async function world() {
 				epochNumber: 1,
 				blockNumber: blocks[tx],
 				txIndexInBlock: 0,
-				txEffect: { l2ToL1Msgs: msgs },
+				...(o?.includeTxEffect ? { txEffect: { l2ToL1Msgs: msgs } } : {}),
 			}
 		}),
 		getL2ToL1Messages: vi.fn(async () => [epoch]),
@@ -186,7 +187,7 @@ async function world() {
 					args: { payee: s.payee, amount: s.amount, label: s.label, epoch: s.epoch, leafId: s.leafId },
 					transactionHash: s.tx,
 					blockNumber: s.block,
-					blockHash: s.blockHash ?? hashOf(s.block),
+					blockHash: s.blockHash === undefined ? hashOf(s.block) : s.blockHash,
 					removed: false,
 				})),
 		),
@@ -274,6 +275,66 @@ describe("exit tickets", () => {
 		])
 	})
 
+	it("starts at fromBlock, orders tickets by block whichever event kind came first, and refuses a transaction read without its effect", async () => {
+		const { c, node } = await world()
+		expect((await exitTickets(c, { fromBlock: 6n })).map((t) => t.l2TxHash)).toEqual([TX_B, TX_B, TX_B])
+		const read = node.getPublicLogsByTags.getMockImplementation()!
+		node.getPublicLogsByTags.mockImplementation(async (q) =>
+			(await read(q)).map((page) => page.map((l) => ({ ...l, blockNumber: l.blockNumber === 5 ? 7 : l.blockNumber }))),
+		)
+		expect((await exitTickets(c, {})).map((t) => t.l2TxHash)).toEqual([TX_B, TX_B, TX_B, TX_A])
+		node.getTxReceipt.mockImplementationOnce(async (h) => ({ status: TxStatus.PROPOSED, txHash: h }) as never)
+		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	it("reads a ticket as proving while its transaction comes back without its effect", async () => {
+		const { c, state, node } = await world()
+		state.posted = true
+		const [ragequit] = await exitTickets(c, {})
+		node.getTxReceipt.mockImplementationOnce(async (h) => ({ status: TxStatus.PROPOSED, txHash: h }) as never)
+		expect(await status(c, ragequit!)).toBe("proving")
+		expect(await status(c, ragequit!)).toBe("ready")
+	})
+
+	it("names a block by its hex number, and retries a header that has a hash but no number yet", async () => {
+		const { c, state, reader } = await world()
+		state.posted = true
+		const [ragequit] = await exitTickets(c, {})
+		const w = await witnessOf(c, ragequit!)
+		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
+		expect(await status(c, ragequit!)).toBe("settled")
+		const named = reader.request.mock.calls.filter(([r]) => r.method === "eth_getBlockByNumber").map(([r]) => r.params[0])
+		expect(named).toContain(numberToHex(250n))
+		expect(named.every((n) => typeof n === "string")).toBe(true)
+		reader.request.mockResolvedValueOnce({ number: null, hash: toHex(1n, { size: 32 }) } as never)
+		expect((await exitReads(c).pin()).number).toBe(300n)
+	})
+
+	it("reads an ExitSettled without a payee as one that does not pay the ticket", async () => {
+		const { c, state } = await world()
+		state.posted = true
+		const [ragequit] = await exitTickets(c, {})
+		const w = await witnessOf(c, ragequit!)
+		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		state.settled.push({ ...settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n), payee: undefined as never })
+		await expect(status(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	it("reads headers without their transactions, and stops the ExitSettled scan at the first window holding it", async () => {
+		const { c, state, reader } = await world()
+		state.posted = true
+		state.head = 25_000n
+		const [ragequit] = await exitTickets(c, {})
+		const w = await witnessOf(c, ragequit!)
+		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
+		expect(await status(c, ragequit!)).toBe("settled")
+		expect(reader.getLogs).toHaveBeenCalledOnce()
+		const headers = reader.request.mock.calls.filter(([r]) => r.method === "eth_getBlockByNumber")
+		expect(headers.length > 0 && headers.every(([r]) => r.params[1] === false)).toBe(true)
+	})
+
 	it("reads proving until an Outbox root covers the ticket, then ready, and settled only for its exact (epoch, leafId)", async () => {
 		const { c, state } = await world()
 		const [ragequit] = await exitTickets(c, {})
@@ -304,11 +365,12 @@ describe("exit tickets", () => {
 	})
 
 	it.each([
-		["payee", { payee: SENDER }],
-		["amount", { amount: BigInt(RQ.amount) + 1n }],
-		["label", { label: 0n }],
-		["block hash than the canonical header's", { blockHash: toHex(1n, { size: 32 }) }],
-	])("refuses the exact pair's ExitSettled with another %s", async (_, change) => {
+		["another payee", { payee: SENDER }],
+		["another amount", { amount: BigInt(RQ.amount) + 1n }],
+		["another label", { label: 0n }],
+		["another block hash than the canonical header's", { blockHash: toHex(1n, { size: 32 }) }],
+		["no block hash", { blockHash: null }],
+	])("refuses the exact pair's ExitSettled with %s", async (_, change) => {
 		const { c, state } = await world()
 		state.posted = true
 		const [ragequit] = await exitTickets(c, {})
@@ -341,6 +403,8 @@ describe("settle", () => {
 			const args = [...head(t), w!.epoch, w!.numCheckpointsInEpoch, w!.leafIndex, w!.path]
 			expect(reader.simulateContract).toHaveBeenCalledWith(expect.objectContaining({ address: PORTAL, functionName: fn, args }))
 			expect(writeContract).toHaveBeenCalledOnce()
+			// A wallet client without a chain sends with null, which viem reads as no chain to assert.
+			expect(writeContract).toHaveBeenCalledWith(expect.objectContaining({ chain: null }))
 			expect(reader.waitForTransactionReceipt).toHaveBeenCalledWith(expect.objectContaining({ timeout: c.timing.receiptTimeoutMs }))
 			expect(tx).toBe(state.settled[0]?.tx)
 			expect(await status(c, t)).toBe("settled")
@@ -454,6 +518,38 @@ describe("settle", () => {
 		;(l1 as { getChainId: () => Promise<number> }).getChainId = async () => 1
 		await expect(settle(c, ragequit!, l1)).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
 		expect(writeContract).not.toHaveBeenCalled()
+	})
+
+	it("refuses a wallet without an account, and one whose own chain is another, then settles from one on the deployment's chain", async () => {
+		const { c, state, l1, writeContract } = await world()
+		state.posted = true
+		const [ragequit] = await exitTickets(c, {})
+		const wallet = l1 as unknown as Record<string, unknown>
+		await expect(settle(c, ragequit!, { ...wallet, account: undefined } as never)).rejects.toMatchObject({
+			code: "RPC_FAILED",
+			source: "AccountNotFoundError",
+		})
+		await expect(settle(c, ragequit!, { ...wallet, chain: { id: 1 } } as never)).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
+		expect(writeContract).not.toHaveBeenCalled()
+		const chain = { id: D.chainId }
+		expect(await settle(c, ragequit!, { ...wallet, chain } as never)).toBe(state.settled[0]?.tx)
+		expect(writeContract).toHaveBeenCalledWith(expect.objectContaining({ chain }))
+	})
+
+	it.each([
+		["success", "RPC_INCONSISTENT"],
+		["reverted", "REVERTED"],
+	])("reads its own receipt with status %s and no ExitSettled as %s, keeping the hash", async (receiptStatus, code) => {
+		const { c, state, reader, l1, writeContract } = await world()
+		state.posted = true
+		const [t] = await exitTickets(c, {})
+		const ours = toHex(0xd0n, { size: 32 })
+		writeContract.mockImplementationOnce(async () => ours)
+		reader.waitForTransactionReceipt.mockImplementationOnce(async () => {
+			state.head += 1n
+			return { status: receiptStatus, transactionHash: ours, blockNumber: state.head }
+		})
+		await expect(settle(c, t!, l1)).rejects.toMatchObject({ code, l1TxHash: ours })
 	})
 })
 

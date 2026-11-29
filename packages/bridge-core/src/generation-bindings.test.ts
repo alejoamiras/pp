@@ -77,6 +77,7 @@ describe("assertGenerationBindings", () => {
 		for (const [key, wrong] of cases) {
 			const err = await assertGenerationBindings(chain({ [key]: wrong }).client, expected, "first-path").catch((e) => e)
 			expect(err, key).toBeInstanceOf(BindingMismatchError)
+			expect(err.name, key).toBe("BindingMismatchError")
 			expect(err.actual, key).toBe(String(wrong))
 			expect(err.message, key).toMatch(/^first-path: /)
 		}

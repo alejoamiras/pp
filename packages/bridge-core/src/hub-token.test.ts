@@ -21,6 +21,9 @@ const REGISTRY = AztecAddress.fromBigIntUnsafe(0x7e57n)
 describe("hub token keystone", () => {
 	it("salts with the ERC-20 address", () => {
 		expect(hubTokenSalt(ERC20).toString()).toBe("0x00000000000000000000000000000000000000000000000000000000000e2c20")
+		// BigInt would take each of these: the leading space, the 21st byte.
+		for (const bad of ["0x12", ` ${ERC20}`, `${ERC20}0`])
+			expect(() => hubTokenSalt(bad), bad).toThrow("erc20 must be a 20-byte hex address")
 	})
 
 	it.each([

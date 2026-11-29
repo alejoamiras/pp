@@ -3,7 +3,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import { describe, expect, it } from "vitest"
-import { hubBindingAt, hubTokenOfSlot } from "./hub-l2"
+import { hubBindingAt, hubTokenFor, hubTokenOfSlot } from "./hub-l2"
 
 const ERC20 = "0x00000000000000000000000000000000000e2c20"
 const L2_TOKEN = `0x${"11".repeat(32)}`
@@ -31,5 +31,17 @@ describe("hub binding from public storage", () => {
 
 	it("an unwritten slot reads as zero, which is no binding", async () => {
 		expect(await hubBindingAt(fakeNode(Fr.ZERO), HUB, ERC20)).toBeUndefined()
+	})
+})
+
+describe("hub binding from a simulation", () => {
+	const hubAnswering = (answer: unknown) =>
+		({ methods: { token_for: () => ({ simulate: async () => answer }) } }) as unknown as Parameters<typeof hubTokenFor>[0]
+	const FROM = `0x${"22".repeat(32)}`
+
+	it("reads the binding whether the simulation wraps it in `result` or not, and zero as no binding", async () => {
+		expect(await hubTokenFor(hubAnswering({ result: Fr.fromString(L2_TOKEN) }), ERC20, FROM)).toBe(L2_TOKEN)
+		expect(await hubTokenFor(hubAnswering(Fr.fromString(L2_TOKEN)), ERC20, FROM)).toBe(L2_TOKEN)
+		expect(await hubTokenFor(hubAnswering({ result: Fr.ZERO }), ERC20, FROM)).toBeUndefined()
 	})
 })

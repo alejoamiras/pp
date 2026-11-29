@@ -20,6 +20,8 @@ describe("callPayload", () => {
 		const [call] = (await callPayload(tokenBridgeHubArtifact, HUB, "ragequit", [TOKEN, PAYEE, 1n, 5n])).calls
 		expect(call?.type).toBe(FunctionType.PRIVATE)
 		expect(call?.name).toBe("ragequit")
+		// The hub burns the caller's own notes, so it must see who called.
+		expect(call?.hideMsgSender).toBe(false)
 	})
 
 	it("refuses a name the artifact does not have", async () => {

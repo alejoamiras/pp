@@ -54,5 +54,18 @@ describe("register keystone", () => {
 
 	it("rejects a non-uint8 decimals before hashing", () => {
 		expect(() => registerContentHash(TOKEN, PORTAL, NAME_WORD, SYMBOL_WORD, 256)).toThrow("uint8")
+		for (const d of [-1, 1.5, Number.NaN])
+			expect(() => registerContentHash(TOKEN, PORTAL, NAME_WORD, SYMBOL_WORD, d), String(d)).toThrow("uint8")
+		for (const d of [0, 255]) expect(() => registerContentHash(TOKEN, PORTAL, NAME_WORD, SYMBOL_WORD, d), String(d)).not.toThrow()
+	})
+
+	it("keeps exactly 0x20 to 0x7e, reads a full word without a terminator, and takes an 0X prefix", async () => {
+		expect(Array.from(sanitizeWordBytes(new Uint8Array([0x1f, 0x20, 0x7e, 0x7f])))).toEqual([0x5f, 0x20, 0x7e, 0x5f])
+		const full = "A".repeat(31)
+		expect(fromWord(toWord(utf8(full)))).toBe(full)
+		const upper = (h: string) => h.replace("0x", "0X")
+		expect(await registerContentHash(upper(TOKEN), upper(PORTAL), upper(NAME_WORD), upper(SYMBOL_WORD), 18)).toBe(
+			await registerContentHash(TOKEN, PORTAL, NAME_WORD, SYMBOL_WORD, 18),
+		)
 	})
 })

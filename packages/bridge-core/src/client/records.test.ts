@@ -44,6 +44,14 @@ async function setup() {
 }
 
 describe("records", () => {
+	it("gives a record with no sent attempt no l1TxHash key", async () => {
+		const t = await setup()
+		await t.keep([{}])
+		const [view] = await records(t.ctx, t.session)
+		expect(Object.keys(view ?? { missing: 1 })).not.toContain("l1TxHash")
+		expect(view).toBeDefined()
+	})
+
 	it("derives each step from the chain and drops a record once it reports it claimed", async () => {
 		const t = await setup()
 		t.chain.pending.add(hash(1))
@@ -106,7 +114,34 @@ describe("records", () => {
 	})
 })
 
+describe("records, errors", () => {
+	it("reports an own mined send with no bridge event as RPC_INCONSISTENT, and a note spent elsewhere as CONSUMED_ELSEWHERE", async () => {
+		const t = await setup()
+		await t.keep([{ l1TxHash: hash(1) }])
+		t.chain.receipts.set(hash(1), { status: "success", blockNumber: t.chain.head, transactionHash: hash(1) })
+		expect((await records(t.ctx, t.session))[0]).toMatchObject({ step: { error: "RPC_INCONSISTENT" }, l1TxHash: hash(1) })
+		t.chain.receipts.delete(hash(1))
+		t.chain.spentAt = 150n
+		expect((await records(t.ctx, t.session))[0]?.step).toEqual({ error: "CONSUMED_ELSEWHERE" })
+	})
+})
+
 describe("recover", () => {
+	it("reads only spent notes, and skips an event for a nullifier it did not ask for", async () => {
+		const t = await setup()
+		await t.chain.land(t.spend.secretHash, hash(1), t.spend.proof.pubSignals)
+		const signals = t.spend.proof.pubSignals
+		await t.chain.land(t.spend.secretHash, hash(2), [[(signals[0]?.[0] ?? 0n) + 1n], ...signals.slice(1)])
+		// An endpoint that ignores the nullifier filter.
+		const getLogs = (async (q: { fromBlock: bigint; toBlock: bigint }) =>
+			t.chain.logs.filter((l) => l.blockNumber >= q.fromBlock && l.blockNumber <= q.toBlock)) as never
+		const ctx = { ...t.ctx, reader: { ...t.chain.reader, getLogs } }
+		expect((await recover(ctx, t.session, t.recipient)).map((r) => r.nullifier)).toEqual([NULLIFIER])
+		const [note] = await t.pool.notes()
+		t.pool.notes.mockResolvedValue([{ ...note!, status: "approved" as never }])
+		expect(await recover(t.ctx, t.session, t.recipient)).toEqual([])
+	})
+
 	it("finds the recipient's unclaimed bridge with records()'s id, and nothing for another recipient or once claimed", async () => {
 		const t = await setup()
 		await t.keep([{ l1TxHash: hash(1) }])

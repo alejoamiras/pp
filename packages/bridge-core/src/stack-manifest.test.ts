@@ -41,8 +41,9 @@ describe("stack manifest", () => {
 		expect(parseStackManifest(JSON.parse(text))).toEqual(m)
 	})
 
-	it("writes bigints as decimal strings", () => {
+	it("writes bigints as decimal strings, and refuses to write a manifest it would not read", () => {
 		expect(decoded(FULL).bridge).toMatchObject({ deployBlock: "18446744073709551617" })
+		expect(() => serializeStackManifest({ ...POOL_ONLY, l1Rpc: "http://10.0.0.5:8545" })).toThrow("l1Rpc: chain 31337")
 	})
 
 	it.each([
@@ -79,6 +80,43 @@ describe("stack manifest", () => {
 			{ ...decoded(FULL), bridge: { ...(decoded(FULL).bridge as object), hub: `0x${"cd".repeat(31)}` } },
 			"bridge.hub:",
 		],
+		[
+			"an address with a prefix",
+			{ ...decoded(POOL_ONLY), pool: { ...(decoded(POOL_ONLY).pool as object), asset: `a${evm(5)}` } },
+			"pool.asset:",
+		],
+		[
+			"an address one digit long",
+			{ ...decoded(POOL_ONLY), pool: { ...(decoded(POOL_ONLY).pool as object), asset: `${evm(5)}0` } },
+			"pool.asset:",
+		],
+		[
+			"an Aztec address with a prefix",
+			{ ...decoded(FULL), bot: { ...(decoded(FULL).bot as object), poster: `a${aztec(11)}` } },
+			"bot.poster:",
+		],
+		[
+			"an Aztec address one digit long",
+			{ ...decoded(FULL), bot: { ...(decoded(FULL).bot as object), poster: `${aztec(11)}0` } },
+			"bot.poster:",
+		],
+		[
+			"a block with a leading zero",
+			{ ...decoded(POOL_ONLY), pool: { ...(decoded(POOL_ONLY).pool as object), deployBlock: "018" } },
+			"pool.deployBlock:",
+		],
+		[
+			"a block in hex",
+			{ ...decoded(POOL_ONLY), pool: { ...(decoded(POOL_ONLY).pool as object), deployBlock: "0x12" } },
+			"pool.deployBlock:",
+		],
+		[
+			"a non-loopback bot URL on chain 31337",
+			{ ...decoded(FULL), bot: { ...(decoded(FULL).bot as object), url: "http://10.0.0.5:1" } },
+			"bot.url: chain 31337",
+		],
+		["a scheme that ends in http", { ...decoded(POOL_ONLY), chainId: 11155111, l1Rpc: "xhttp://rpc.example.org" }, "l1Rpc:"],
+		["a scheme that starts with https", { ...decoded(POOL_ONLY), chainId: 11155111, l1Rpc: "httpsx://rpc.example.org" }, "l1Rpc:"],
 	])("refuses %s, naming the field", (_name, json, field) => {
 		expect(() => parseStackManifest(json)).toThrow(field)
 	})
@@ -89,7 +127,7 @@ describe("stack manifest", () => {
 	})
 
 	it("requireBlocks names the blocks a manifest lacks", () => {
-		expect(() => requireBlocks(POOL_ONLY, ["bridge"])).toThrow("stack manifest has no bridge block")
+		expect(() => requireBlocks(POOL_ONLY, ["bridge"])).toThrow(/^stack manifest has no bridge block$/)
 		expect(() => requireBlocks(POOL_ONLY, ["bridge", "bot"])).toThrow("no bridge, bot blocks")
 		expect(requireBlocks(FULL, ["bridge", "bot", "artifacts"]).bridge.hub).toBe(aztec(8))
 	})

@@ -5,7 +5,7 @@ import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { describe, expect, it, vi } from "vitest"
 import { DEPLOYMENT, offCurveAddress, randomRecipient } from "../test/client-fakes"
 import { sponsoredFpcAddress } from "./payload"
-import { Preflights, preflight } from "./preflight"
+import { PREFLIGHT_TTL_MS, Preflights, preflight } from "./preflight"
 
 async function setup(o: { listed?: boolean; fpc?: boolean; simulates?: boolean; network?: readonly [number, bigint] } = {}) {
 	const recipient = await randomRecipient()
@@ -55,5 +55,31 @@ describe("preflight", () => {
 		const r = name === "an invalid point" ? await offCurveAddress() : t.recipient
 		expect(await t.code(r)).toBe(expected)
 		expect(() => t.preflights.require(DEPLOYMENT.id, r)).toThrow(expect.objectContaining({ code: "PREFLIGHT_REQUIRED" }))
+	})
+})
+
+describe("the preflight record", () => {
+	const required = expect.objectContaining({ code: "PREFLIGHT_REQUIRED" })
+	const network = { chainId: BigInt(DEPLOYMENT.chainId), version: DEPLOYMENT.rollupVersion }
+
+	it("lives until just before its expiry, and stays gone once expired even when the clock steps back", async () => {
+		const t = await setup()
+		let now = 1_000
+		const p = new Preflights(() => now)
+		p.record(DEPLOYMENT.id, t.recipient, t.wallet, network)
+		now += PREFLIGHT_TTL_MS - 1
+		expect(() => p.require(DEPLOYMENT.id, t.recipient)).not.toThrow()
+		now += 1
+		expect(() => p.require(DEPLOYMENT.id, t.recipient)).toThrow(required)
+		now -= 1
+		expect(() => p.require(DEPLOYMENT.id, t.recipient)).toThrow(required)
+	})
+
+	it("is consumed once", async () => {
+		const t = await setup()
+		const p = new Preflights()
+		p.record(DEPLOYMENT.id, t.recipient, t.wallet, network)
+		await p.consume(DEPLOYMENT.id, t.recipient)
+		await expect(p.consume(DEPLOYMENT.id, t.recipient)).rejects.toMatchObject({ code: "PREFLIGHT_REQUIRED" })
 	})
 })

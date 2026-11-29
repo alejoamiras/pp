@@ -1,5 +1,17 @@
 import { PoolClientError } from "@pp/pool-client"
-import { ContractFunctionRevertedError, createWalletClient, custom, defineChain, type Hash, toHex, UserRejectedRequestError } from "viem"
+import {
+	ContractFunctionRevertedError,
+	createWalletClient,
+	custom,
+	defineChain,
+	encodeErrorResult,
+	type Hash,
+	hexToBigInt,
+	RawContractError,
+	toFunctionSelector,
+	toHex,
+	UserRejectedRequestError,
+} from "viem"
 import { describe, expect, it, vi } from "vitest"
 import {
 	aztecWallet,
@@ -525,6 +537,88 @@ describe("submit: stale proofs", () => {
 		const failed = submit(t.ctx, t.spend, t.chain.wallet(), t.session)
 		await expect(failed).rejects.toMatchObject({ code: "RPC_FAILED", source: "ProofGenerationFailed" })
 		expect(t.ctx.reprove).toHaveBeenCalledTimes(1)
+		expect(t.chain.writeContract).not.toHaveBeenCalled()
+	})
+})
+
+describe("submit: what decides before the send", () => {
+	it("refuses a wallet without an account, on another chain by either read, or a recipient never preflighted, before simulating", async () => {
+		const t = await setup()
+		const base = t.chain.wallet() as unknown as Record<string, unknown>
+		const wallet = (o: Record<string, unknown>) => ({ ...base, ...o }) as never
+		const noAccount = await submit(t.ctx, t.spend, wallet({ account: undefined }), t.session).catch((e: unknown) => e)
+		expect(noAccount).toMatchObject({ code: "RPC_FAILED", source: "AccountNotFoundError" })
+		expect(await code(submit(t.ctx, t.spend, wallet({ getChainId: async () => 1 }), t.session))).toBe("CHAIN_MISMATCH")
+		expect(await code(submit(t.ctx, t.spend, wallet({ chain: { id: 1 } }), t.session))).toBe("CHAIN_MISMATCH")
+		expect(await code(submit(t.ctx, await bridgeSpend(await randomRecipient()), t.chain.wallet(), t.session))).toBe(
+			"PREFLIGHT_REQUIRED",
+		)
+		expect(t.chain.simulate).not.toHaveBeenCalled()
+		// A wallet client without a chain sends with null, which viem reads as no chain to assert.
+		await expect(submit(t.ctx, t.spend, wallet({ chain: undefined }), t.session)).resolves.toMatchObject({ amount: 70n })
+		expect(t.chain.writeContract.mock.calls[0]?.[0]).toMatchObject({ chain: null })
+	})
+
+	it("passes a failed log read through when no earlier attempt mined", async () => {
+		const t = await setup()
+		await held(t, [{}])
+		const failure = Object.assign(new Error("connection refused"), { name: "HttpRequestError" })
+		Object.assign(t.chain.reader, { getLogs: vi.fn(async () => Promise.reject(failure)) })
+		const e = await submit(t.ctx, t.spend, t.chain.wallet(), t.session).catch((x: unknown) => x)
+		expect(e).toMatchObject({ code: "RPC_FAILED", source: "HttpRequestError" })
+	})
+
+	it("re-proves only on a stale root from pool-client itself, never on another failed check or a look-alike code", async () => {
+		const t = await setup()
+		t.pool.assertFresh.mockRejectedValueOnce(new PoolClientError("SPEND_CHECK_FAILED", "x", { check: "nullifier" }))
+		await expect(submit(t.ctx, t.spend, t.chain.wallet(), t.session)).rejects.toMatchObject({
+			code: "SPEND_MISMATCH",
+			check: "nullifier",
+		})
+		t.pool.assertFresh.mockRejectedValueOnce(Object.assign(new Error("x"), { code: "ASP_ROOT_STALE" }))
+		expect(await code(submit(t.ctx, t.spend, t.chain.wallet(), t.session))).toBe("RPC_FAILED")
+		expect(t.ctx.reprove).not.toHaveBeenCalled()
+		expect(t.chain.writeContract).not.toHaveBeenCalled()
+	})
+
+	it("re-proves on the vault's stale-root revert in the simulation, and reads other revert bytes as a revert", async () => {
+		const t = await setup()
+		const onReprove = vi.fn()
+		t.chain.simulate.mockRejectedValueOnce(new RawContractError({ data: toFunctionSelector("PoolVault_InvalidASPRoot()") }))
+		await expect(submit(t.ctx, t.spend, t.chain.wallet(), t.session, { onReprove })).resolves.toMatchObject({ amount: 70n })
+		expect(onReprove.mock.calls).toEqual([["ASP_ROOT_STALE"]])
+
+		const u = await setup()
+		u.chain.simulate.mockRejectedValueOnce(new RawContractError({ data: "0x12345678" }))
+		expect(await code(submit(u.ctx, u.spend, u.chain.wallet(), u.session))).toBe("SIMULATION_REVERTED")
+		const data = encodeErrorResult({ abi: PROCESSOR_PORTAL_ABI, errorName: "EntriesPaused" })
+		u.chain.simulate.mockRejectedValueOnce(
+			new ContractFunctionRevertedError({ abi: PROCESSOR_PORTAL_ABI, data, functionName: "bridgeFromPool" }),
+		)
+		const named = await submit(u.ctx, u.spend, u.chain.wallet(), u.session).catch((x: unknown) => x)
+		expect(named).toMatchObject({ code: "SIMULATION_REVERTED", revert: "EntriesPaused" })
+		expect(u.chain.writeContract).not.toHaveBeenCalled()
+	})
+
+	it.each<[string, (s: PreparedBridgeSpend) => Promise<PreparedBridgeSpend>]>([
+		[
+			"the proof's nullifier",
+			async (s) => ({
+				...s,
+				nullifier: s.nullifier + 1n,
+				proof: { ...s.proof, pubSignals: [[s.nullifier + 1n], ...s.proof.pubSignals.slice(1)] },
+			}),
+		],
+		["the recipient", async (s) => ({ ...s, recipient: await randomRecipient() })],
+		["the note", async (s) => ({ ...s, spentCommitment: s.spentCommitment + 1n })],
+		["the claim salt", async (s) => ({ ...s, claimSalt: s.claimSalt + 1n })],
+		["the secret hash", async (s) => ({ ...s, secretHash: toHex(hexToBigInt(s.secretHash) + 1n, { size: 32 }) })],
+	])("refuses a re-proof that changes %s, with zero sends", async (_, change) => {
+		const t = await setup()
+		t.pool.assertFresh.mockRejectedValueOnce(new PoolClientError("ASP_ROOT_STALE", "x"))
+		vi.mocked(t.ctx.reprove).mockResolvedValueOnce(await change(t.spend))
+		const e = await submit(t.ctx, t.spend, t.chain.wallet(), t.session).catch((x: unknown) => x)
+		expect(e).toMatchObject({ code: "SPEND_MISMATCH", check: "request" })
 		expect(t.chain.writeContract).not.toHaveBeenCalled()
 	})
 })
