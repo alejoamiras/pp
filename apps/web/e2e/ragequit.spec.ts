@@ -6,13 +6,11 @@
  * and the SponsoredFPC. Estimated 3 min, measured 1.0 min alone and 1.5 min inside the suite on a
  * loaded 192-core host, the actor's setup not counted.
  */
-import { createBridgeClient, type KeyValueStore } from "@pp/bridge-core"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
-import { createPublicClient, erc20Abi, http } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { approvedNote, seededStack } from "./stack"
-import { bridgeAndClaim, stepLog, submitted, watchPage } from "./support"
+import { assetBalance, bridgeAndClaim, exitRow, stackClient, stepLog, submitted, watchPage } from "./support"
 
 test.use({ family: "ragequit", cells: 1, spares: 0 })
 test.skip(({ run }) => run.mode !== "stack", "the sandbox build exits in the fixture world, which the unit suite covers")
@@ -25,11 +23,6 @@ test.skip(({ run }) => run.mode !== "stack", "the sandbox build exits in the fix
 const WAIT = { claimable: 60_000, claimed: 90_000, sent: 60_000, ready: 180_000, settled: 30_000 }
 
 const step = stepLog("ragequit-spec")
-
-function memoryJournal(): KeyValueStore {
-	const m = new Map<string, string>()
-	return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) }
-}
 
 // Fails if the hub's ragequit sent through the wallet's grant breaks in the browser bundle, if the page
 // cannot list the ticket from the hub's public events or read its Outbox witness under the CSP, if the
@@ -64,7 +57,7 @@ test("leaves a claimed label to Ethereum, lists its ticket from the chain and co
 	step("ragequit sent")
 	expect(await submitted(frame), "the claim and the ragequit, each once").toHaveLength(2)
 
-	const client = createBridgeClient({ manifest: s.manifest, journal: memoryJournal() })
+	const client = stackClient(s)
 	const [ticket, ...none] = await client.exitTickets({ payee })
 	expect(none, "one ticket to the payee").toEqual([])
 	expect(ticket).toMatchObject({ kind: "ragequit", payee, amount, label: note.label })
@@ -72,8 +65,7 @@ test("leaves a claimed label to Ethereum, lists its ticket from the chain and co
 
 	await dialog.getByRole("button", { name: "Close" }).click()
 	await page.getByRole("button", { name: "Exits" }).click()
-	const deployment = `${s.manifest.chainId}:${s.manifest.bridge.portal}:${s.manifest.bridge.hub}`.toLowerCase()
-	const row = page.locator(`[data-testid="exit-row"][data-key="${deployment}:${ticket.l2TxHash}:${ticket.messageIndexInTx}"]`)
+	const row = exitRow(page, s, ticket)
 	await expect(row).toHaveAttribute("data-status", "ready", { timeout: WAIT.ready })
 	step("ticket ready")
 	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
@@ -85,8 +77,6 @@ test("leaves a claimed label to Ethereum, lists its ticket from the chain and co
 	step("collected")
 
 	expect(await client.exitStatus(ticket)).toBe("settled")
-	const reads = createPublicClient({ transport: http(s.manifest.l1Rpc) })
-	const paid = await reads.readContract({ address: s.manifest.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [payee] })
-	expect(paid, "the payee holds exactly the exit").toBe(amount)
+	expect(await assetBalance(s, payee), "the payee holds exactly the exit").toBe(amount)
 	await watch.clean()
 })

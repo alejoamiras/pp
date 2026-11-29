@@ -1,19 +1,21 @@
 /**
  * What the web specs share: the watch every test ends on (zero CSP violations, zero page errors), the
  * wallet frame and its control hook, the connect flow, the pool sign-in and a bridge claimed to the
- * connected account, and what a landed private exit may make public. A function passed to `evaluate`
- * runs in the page, so each one reaches its hook on its own.
+ * connected account, exit tickets read apart from the page and their rows, a payee's asset on Ethereum,
+ * and what a landed private exit may make public. A function passed to `evaluate` runs in the page, so
+ * each one reaches its hook on its own.
  */
 import type { AztecNode } from "@aztec-labs/aztec.js/node"
 import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { computeFeePayerBalanceLeafSlot } from "@aztec-labs/protocol-contracts/fee-juice"
 import type { Frame, Locator, Page } from "@playwright/test"
-import { sponsoredFpcAddress } from "@pp/bridge-core"
+import { type BridgeClient, createBridgeClient, type ExitTicket, sponsoredFpcAddress } from "@pp/bridge-core"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import type { L1WalletControl } from "@pp/e2e-kit/fixtures/l1-wallet.ts"
 import { expect } from "@pp/e2e-kit/fixtures/test.ts"
 import type { TestWalletControl } from "@pp/e2e-kit/test-wallet/globals"
 import type { PoolNoteView } from "@pp/pool-client"
+import { type Address, createPublicClient, erc20Abi, http } from "viem"
 import { formatAmount, plainAmount } from "../src/ui/format"
 import type { seededStack } from "./stack"
 
@@ -175,6 +177,29 @@ export async function bridgeAndClaim(
 	const row = page.locator(`[data-testid="label-row"][data-label="${o.note.label}"]`)
 	await expect(row).toContainText(formatAmount(o.amount, o.s.decimals, 2), { timeout: 30_000 })
 	return { frame, row }
+}
+
+/** Bridge-core's client on the stack, reading tickets from the chain apart from the page; its journal lives as long as the test. */
+export function stackClient(s: Seeded): BridgeClient {
+	const m = new Map<string, string>()
+	const journal = {
+		getItem: (k: string) => m.get(k) ?? null,
+		setItem: (k: string, v: string) => void m.set(k, v),
+		removeItem: (k: string) => void m.delete(k),
+	}
+	return createBridgeClient({ manifest: s.manifest, journal })
+}
+
+/** The Exits screen's row for `ticket`, keyed as the screen keys it: deployment, transaction, message index. */
+export function exitRow(page: Page, s: Seeded, ticket: ExitTicket): Locator {
+	const deployment = `${s.manifest.chainId}:${s.manifest.bridge.portal}:${s.manifest.bridge.hub}`.toLowerCase()
+	return page.locator(`[data-testid="exit-row"][data-key="${deployment}:${ticket.l2TxHash}:${ticket.messageIndexInTx}"]`)
+}
+
+/** What `holder` holds of the pool's asset on Ethereum. */
+export function assetBalance(s: Seeded, holder: Address): Promise<bigint> {
+	const reads = createPublicClient({ transport: http(s.manifest.l1Rpc), ccipRead: false })
+	return reads.readContract({ address: s.manifest.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [holder] })
 }
 
 /**
