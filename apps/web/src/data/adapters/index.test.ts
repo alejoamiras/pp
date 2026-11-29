@@ -3,7 +3,7 @@ import { BridgeFailure } from "../errors"
 import type { DataSource } from "../source"
 import type { AztecAddress } from "../stack-types"
 
-vi.mock("../../target", () => ({
+const mocked = vi.hoisted(() => ({
 	target: {
 		nodeUrl: "http://127.0.0.1:8080",
 		stack: {
@@ -22,22 +22,29 @@ vi.mock("../../target", () => ({
 			sponsoredFpc: `0x${"0".repeat(62)}77`,
 			demoSender: null,
 			botUrl: "http://127.0.0.1:9",
-		},
+		} as Record<string, unknown> | null,
 	},
 }))
+vi.mock("../../target", () => mocked)
 vi.mock("./l1", () => ({ stackL1: () => ({ reads: {} }) }))
 vi.mock("./clock", () => ({ stackClock: () => ({}) }))
 vi.mock("./token", () => ({ readToken: async () => ({ decimals: 18, symbol: "T" }) }))
 
 /** What the aztec chunk's build step throws once, after the import succeeded. */
 let buildFailure: Error | null = null
+/** The live wallet the adapters read, as index.ts hands it to the aztec chunk; and what the connector holds. */
+let liveWallet: (() => unknown) | null = null
+let heldWallet: unknown = null
+/** The allow list's own progress callback, and its answer to a Check again. */
+let allowProgress: ((p: unknown) => void) | null = null
 
 /** Each lazily loaded chunk, as the page would get it once its fetch succeeds. */
 const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> = {
 	aztec: {
 		path: "./aztec",
 		module: {
-			aztecDeps: () => {
+			aztecDeps: (_node: string, _deployment: unknown, current: () => unknown) => {
+				liveWallet = current
 				const err = buildFailure
 				buildFailure = null
 				if (err) throw err
@@ -60,9 +67,19 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 	},
 	"allow-list": {
 		path: "./allow-list",
-		module: { browserWorker: {}, stackAllowList: () => ({ current: async () => "record", onProgress: () => () => {} }) },
+		module: {
+			browserWorker: {},
+			stackAllowList: () => ({
+				current: async () => "record",
+				onProgress: (f: (p: unknown) => void) => {
+					allowProgress = f
+					return () => {}
+				},
+				checkAgain: () => false,
+			}),
+		},
 	},
-	connector: { path: "../wallet/connector", module: { createRealConnector: () => ({ current: () => null }) } },
+	connector: { path: "../wallet/connector", module: { createRealConnector: () => ({ current: () => heldWallet }) } },
 }
 
 const failing = new Set<string>()
@@ -71,6 +88,9 @@ const failing = new Set<string>()
 beforeEach(() => {
 	failing.clear()
 	buildFailure = null
+	liveWallet = null
+	heldWallet = null
+	allowProgress = null
 	vi.resetModules()
 	for (const [name, { path, module }] of Object.entries(CHUNKS))
 		vi.doMock(path, () => {
@@ -112,4 +132,37 @@ test("a build step that fails after its chunk loaded keeps its own error, and th
 	buildFailure = own
 	await expect(source.aztec.notesByLabel(OWNER, 1n)).rejects.toBe(own)
 	await expect(source.aztec.notesByLabel(OWNER, 1n)).resolves.toEqual([5n])
+})
+
+test("a stack build will not load without its stack target, or with a hub that is no Aztec address", async () => {
+	const stack = mocked.target.stack as { manifest: { bridge: object } }
+	try {
+		mocked.target.stack = null
+		await expect(import("./index")).rejects.toThrow("a stack build was built without a stack target")
+		vi.resetModules()
+		mocked.target.stack = { ...stack, manifest: { ...stack.manifest, bridge: { ...stack.manifest.bridge, hub: "0x22" } } }
+		await expect(import("./index")).rejects.toThrow("stack target: bridge.hub is not an Aztec address")
+	} finally {
+		mocked.target.stack = stack
+	}
+})
+
+test("the adapters see the connection's wallet only once the connector holds one", async () => {
+	const source = await (await import("./index")).loadSource()
+	await source.aztec.notesByLabel(OWNER, 1n)
+	expect(liveWallet?.()).toBeNull()
+	await source.wallet()
+	heldWallet = { epoch: 1 }
+	expect(liveWallet?.()).toEqual({ epoch: 1 })
+})
+
+test("Check again is allowed before the allow list loads and asks it after; its progress reaches the page's listeners", async () => {
+	const source = await (await import("./index")).loadSource()
+	const view = { record: {}, nowSec: 0n } as never
+	expect(source.allowList.checkAgain(view)).toBe(true)
+	const seen: unknown[] = []
+	source.allowList.onProgress((p) => seen.push(p))
+	await source.allowList.current()
+	allowProgress?.({ hashed: 1, total: 2 })
+	expect([seen, source.allowList.checkAgain(view)]).toEqual([[{ hashed: 1, total: 2 }], false])
 })

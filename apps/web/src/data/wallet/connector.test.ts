@@ -205,6 +205,8 @@ describe("the real connector", () => {
 		expect(kinds).toEqual(["unauthorized", "disconnected", "disconnected", "raw"])
 		const other = new Error("boom")
 		expect([asConnectError(other), asConnectError(null)]).toStrictEqual([other, null])
+		const own = new ConnectError("unauthorized", "the user rejected nothing here")
+		expect(asConnectError(own)).toBe(own)
 	})
 
 	test("keeps names and icons only in safe forms", async () => {
@@ -289,6 +291,55 @@ describe("the real connector", () => {
 		const second = await connector.connect(options[1] as WalletOption, async () => true)
 		return { connector, told, replaced, second, next }
 	}
+
+	/** One wallet connected twice: the first run's grant waits for `grant`, the second run's channel for `open`. */
+	function connectedTwice() {
+		let grant = () => {}
+		let open = () => {}
+		const firstGrant = new Promise<void>((r) => (grant = r))
+		const secondOpen = new Promise<void>((r) => (open = r))
+		let grants = 0
+		const fake = fakeProvider({ requestCapabilities: (m) => (grants++ === 0 ? firstGrant.then(() => echo(m)) : echo(m)) })
+		const establish = fake.provider.establishSecureChannel.bind(fake.provider)
+		let opens = 0
+		fake.provider.establishSecureChannel = async (appId) => {
+			if (opens++ === 1) await secondOpen
+			return establish(appId)
+		}
+		return { fake, grant, open }
+	}
+
+	test("a replaced run on the same wallet never tears down the channel a newer run opened there", async () => {
+		const w = connectedTwice()
+		w.open()
+		const { connector, options } = await discovered([w.fake])
+		const first = connector.connect(options[0] as WalletOption, async () => true)
+		await new Promise((r) => setTimeout(r, 0))
+		const second = await connector.connect(options[0] as WalletOption, async () => true)
+		w.grant()
+		expect(await codeOf(first)).toBe("superseded")
+		expect([connector.current()?.epoch, w.fake.disconnects]).toEqual([second.epoch, 0])
+	})
+
+	test("a drop the replaced run hears while a newer run reopens the same wallet leaves that run its channel to close", async () => {
+		const w = connectedTwice()
+		const { connector, options } = await discovered([w.fake])
+		const told = vi.fn()
+		connector.onDisconnect(told)
+		const first = connector.connect(options[0] as WalletOption, async () => true)
+		await new Promise((r) => setTimeout(r, 0))
+		const second = connector.connect(options[0] as WalletOption, async () => true)
+		await new Promise((r) => setTimeout(r, 0))
+		// The first run is subscribed, and the second is still opening its channel.
+		w.fake.drop()
+		w.open()
+		const { epoch } = await second
+		w.grant()
+		expect(await codeOf(first)).toBe("superseded")
+		expect([told.mock.calls.length, connector.current()?.epoch, w.fake.disconnects]).toEqual([0, epoch, 0])
+		await connector.disconnect()
+		expect([connector.current(), w.fake.disconnects]).toEqual([null, 1])
+	})
 
 	test("a replaced run's wallet dropping tells the page nothing and leaves the newer connection live", async () => {
 		const a = granting()

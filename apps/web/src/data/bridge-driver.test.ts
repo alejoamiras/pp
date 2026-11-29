@@ -177,6 +177,7 @@ function harness(
 			driver = make()
 		},
 		follow: (r: BridgeRecordView, signal = run.signal) => driver.follow(r, dispatch, signal),
+		holdNotes: (notes: ReadonlySet<bigint>) => driver.hold(notes),
 		machine: () => m,
 		events,
 		/** Puts the machine where a claim starts. */
@@ -587,6 +588,21 @@ describe("the bridge driver", () => {
 		expect(await failed(new BridgeFailure("STALE"))).toStrictEqual({ code: "STALE", during: "prepared", offer: "prove-again" })
 		const reverted = await failed(new BridgeFailure("REVERTED", { l1TxHash }))
 		expect(reverted).toStrictEqual({ code: "REVERTED", during: "submitted", offer: "prove-again", l1TxHash })
+		for (const nothing of [null, undefined]) {
+			const h = harness()
+			h.session.submit = vi.fn(() => Promise.reject(nothing))
+			await h.submit()
+			expect(h.machine().failure, String(nothing)).toStrictEqual({ code: "RPC_FAILED", during: "prepared", offer: "prove-again" })
+		}
+		for (const [readFailure, code] of [
+			[new BridgeFailure("RPC_INCONSISTENT"), "RPC_INCONSISTENT"],
+			[new Error("socket closed"), "RPC_FAILED"],
+		] as const) {
+			const h = harness()
+			h.session.records = () => Promise.reject(readFailure)
+			await h.submit()
+			expect(h.machine().failure).toStrictEqual({ code, during: "preparing", offer: "prove-again" })
+		}
 	})
 
 	test.each(["grant", "account"] as const)(
@@ -623,6 +639,32 @@ describe("the bridge driver", () => {
 				code,
 			).toHaveLength(preflights)
 		}
+	})
+
+	test("a session closed during the proof reads as changed, a note reconciliation holds refuses a Submit, and a newer preflight does not stop a handoff", async () => {
+		const closed = harness()
+		closed.hold("prove")
+		const run = closed.submit()
+		await closed.reached("prove")
+		Object.assign(closed.ctx, { owner: null })
+		closed.open("prove")
+		await run
+		expect(closed.machine().failure).toMatchObject({ code: "CONTEXT_CHANGED" })
+
+		const held = harness()
+		held.holdNotes(new Set([NOTE.commitment]))
+		await held.submit()
+		expect(held.events.at(-1)).toEqual({ type: "refused", code: "IN_FLIGHT" })
+		expect(held.session.prove).not.toHaveBeenCalled()
+
+		const h = harness()
+		const send = h.session.submit
+		h.session.submit = vi.fn(async (...args: Parameters<Session["submit"]>) => {
+			void h.preflight()
+			return send(...args)
+		})
+		expect(await h.submit()).toEqual(MINED)
+		expect(h.sent).toEqual(["eth_sendTransaction"])
 	})
 
 	test("a Submit more than 9 minutes after preflight preflights again first", async () => {
@@ -775,7 +817,7 @@ describe("the bridge driver", () => {
 		const record = await h.submit()
 		expect(h.session.prove).not.toHaveBeenCalled()
 		if (code === null) expect([record?.step, h.machine().step]).toEqual(["mined", "mined"])
-		else expect(h.machine().failure?.code).toBe(code)
+		else expect([h.machine().failure?.code, record]).toEqual([code, null])
 	})
 
 	test.each([
