@@ -667,7 +667,7 @@ describe("the bridge driver", () => {
 		expect(h.sent).toEqual(["eth_sendTransaction"])
 	})
 
-	test("a Submit more than 9 minutes after preflight preflights again first", async () => {
+	test("a Submit 9 minutes or more after preflight preflights again first", async () => {
 		const h = harness()
 		await h.preflight()
 		h.timer.advance(PREFLIGHT_FRESH_MS)

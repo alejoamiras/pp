@@ -1,17 +1,8 @@
 import { describe, expect, it } from "vitest"
-import { BN254_P, SpecRangeError } from "./fields"
+import { BN254_P } from "./fields"
 import { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "./hash"
 import { assertLeanImtMember, buildLeanImt, type LabelPath, leanImtRoot, MAX_DEPTH } from "./lean-imt"
-
-const code = (f: () => unknown) => {
-	try {
-		f()
-	} catch (e) {
-		if (e instanceof SpecRangeError) return e.code
-		throw e
-	}
-	return "no error"
-}
+import { code } from "./test-support"
 
 describe("circom Poseidon (poseidon-lite) against the spike's circomlibjs-checked values", () => {
 	it("pins hash_1, hash_2 and the pool formulas", () => {

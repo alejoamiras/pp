@@ -66,119 +66,82 @@ function stateDir(): string {
 	return mkdtempSync(join(base, "stack-owner-"))
 }
 
+/** `body` on a fresh state dir and a fake CLI group running `script`; the group ends and the dir goes after it. */
+async function withFakeCli(body: (g: { dir: string; pgid: number; record: string }) => Promise<void>, script?: string): Promise<void> {
+	const dir = stateDir()
+	const pgid = fakeCli(script)
+	try {
+		await body({ dir, pgid, record: join(dir, "stack.pid") })
+	} finally {
+		await endGroup(pgid, GRACE_MS)
+		rmSync(dir, { recursive: true, force: true })
+	}
+}
+
 describe.skipIf(!existsSync("/proc/self/stat"))("down, on a live group", () => {
-	test("leaves a group whose leader's start time differs from the record, and keeps the record", async () => {
-		const dir = stateDir()
-		const pgid = fakeCli()
-		try {
-			const record = join(dir, "stack.pid")
+	test("leaves a group whose leader's start time differs from the record, and keeps the record", () =>
+		withFakeCli(async ({ pgid, record }) => {
 			writeFileSync(record, `${pgid} ${Number(startTime(pgid)) + 1} ${pidNamespace()}\n`)
 			await stopRecorded(record, CLI, GRACE_MS)
 			expect(groupAlive(pgid)).toBe(true)
 			expect(existsSync(record)).toBe(true)
-		} finally {
-			await endGroup(pgid, GRACE_MS)
-			rmSync(dir, { recursive: true, force: true })
-		}
-	})
+		}))
 
-	test("leaves a live group recorded under another pid namespace, and keeps the record", async () => {
-		const dir = stateDir()
-		const pgid = fakeCli()
-		try {
-			const record = join(dir, "stack.pid")
+	test("leaves a live group recorded under another pid namespace, and keeps the record", () =>
+		withFakeCli(async ({ pgid, record }) => {
 			recordGroup(record, pgid, undefined, () => "another-boot/pid:[1]/")
 			await stopRecorded(record, CLI, GRACE_MS)
 			expect(groupAlive(pgid)).toBe(true)
 			expect(existsSync(record)).toBe(true)
-		} finally {
-			await endGroup(pgid, GRACE_MS)
-			rmSync(dir, { recursive: true, force: true })
-		}
-	})
+		}))
 
-	test("ends a recorded group whose leader is gone while a member it left keeps running, and drops the record", async () => {
-		const dir = stateDir()
-		const pgid = fakeCli("sleep 60 & :")
-		try {
-			const record = join(dir, "stack.pid")
+	test("ends a recorded group whose leader is gone while a member it left keeps running, and drops the record", () =>
+		withFakeCli(async ({ pgid, record }) => {
 			recordGroup(record, pgid)
 			await untilReaped(pgid)
 			expect(groupAlive(pgid)).toBe(true)
 			await stopRecorded(record, CLI, GRACE_MS)
 			expect(groupAlive(pgid)).toBe(false)
 			expect(existsSync(record)).toBe(false)
-		} finally {
-			await endGroup(pgid, GRACE_MS)
-			rmSync(dir, { recursive: true, force: true })
-		}
-	})
+		}, "sleep 60 & :"))
 
-	test("ends the group it recorded at spawn while the CLI has logged nothing yet, and drops the record", async () => {
-		const dir = stateDir()
-		const pgid = fakeCli()
-		try {
-			const record = join(dir, "stack.pid")
+	test("ends the group it recorded at spawn while the CLI has logged nothing yet, and drops the record", () =>
+		withFakeCli(async ({ dir, pgid, record }) => {
 			recordGroup(record, pgid)
 			expect(existsSync(join(dir, "stack.log"))).toBe(false)
 			await stopRecorded(record, CLI, GRACE_MS)
 			expect(groupAlive(pgid)).toBe(false)
 			expect(existsSync(record)).toBe(false)
-		} finally {
-			await endGroup(pgid, GRACE_MS)
-			rmSync(dir, { recursive: true, force: true })
-		}
-	})
+		}))
 })
 
 describe.skipIf(!existsSync("/proc/self/stat"))("a boot that failed", () => {
 	const boot = (recorded: boolean, unreaped: boolean) => ({ recorded, unreaped, cli: CLI, graceMs: GRACE_MS })
 
-	test("leaves a recorded pgid that a stranger now leads, and keeps the record", async () => {
-		const dir = stateDir()
-		const stranger = fakeCli()
-		try {
-			const record = join(dir, "stack.pid")
+	test("leaves a recorded pgid that a stranger now leads, and keeps the record", () =>
+		withFakeCli(async ({ pgid: stranger, record }) => {
 			// The CLI exited and was reaped; its pid now names another process.
 			writeFileSync(record, `${stranger} ${Number(startTime(stranger)) + 1} ${pidNamespace()}\n`)
 			await abandonBoot(record, stranger, boot(true, false))
 			expect(groupAlive(stranger)).toBe(true)
 			expect(existsSync(record)).toBe(true)
-		} finally {
-			await endGroup(stranger, GRACE_MS)
-			rmSync(dir, { recursive: true, force: true })
-		}
-	})
+		}))
 
-	test("ends the recorded group while it is still the CLI's, and drops the record", async () => {
-		const dir = stateDir()
-		const pgid = fakeCli()
-		try {
-			const record = join(dir, "stack.pid")
+	test("ends the recorded group while it is still the CLI's, and drops the record", () =>
+		withFakeCli(async ({ pgid, record }) => {
 			recordGroup(record, pgid)
 			await abandonBoot(record, pgid, boot(true, false))
 			expect(groupAlive(pgid)).toBe(false)
 			expect(existsSync(record)).toBe(false)
-		} finally {
-			await endGroup(pgid, GRACE_MS)
-			rmSync(dir, { recursive: true, force: true })
-		}
-	})
+		}))
 
-	test("with no record written, signals the group only while the CLI is unreaped", async () => {
-		const dir = stateDir()
-		const pgid = fakeCli()
-		try {
-			const record = join(dir, "stack.pid")
+	test("with no record written, signals the group only while the CLI is unreaped", () =>
+		withFakeCli(async ({ pgid, record }) => {
 			await abandonBoot(record, pgid, boot(false, false))
 			expect(groupAlive(pgid)).toBe(true)
 			await abandonBoot(record, pgid, boot(false, true))
 			expect(groupAlive(pgid)).toBe(false)
-		} finally {
-			await endGroup(pgid, GRACE_MS)
-			rmSync(dir, { recursive: true, force: true })
-		}
-	})
+		}))
 })
 
 const listen = (port: number) =>

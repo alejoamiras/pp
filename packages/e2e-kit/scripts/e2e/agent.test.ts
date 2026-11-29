@@ -157,25 +157,25 @@ function passedRun(o: { down: number; release: number; reap?: boolean }) {
 	return { status: run.status, out: run.stdout + run.stderr, calls: made, state }
 }
 
+const STOP = "scripts/e2e/stack.ts down"
+const RELEASE = "scripts/e2e/resolve-ports.ts --release"
+
 describe("a run whose tests passed", () => {
-	test("exits 0 when the stack stops and the ports go back", () => {
-		const r = passedRun({ down: 0, release: 0 })
-		expect(r.status, r.out).toBe(0)
-		expect(r.calls).toContain(`scripts/e2e/stack.ts down ${r.state}`)
-		expect(r.calls).toContain(`scripts/e2e/resolve-ports.ts --release ${r.state}`)
-	})
-
-	test("fails when the stack does not stop cleanly, and still returns the ports", () => {
-		const r = passedRun({ down: 1, release: 0 })
-		expect(r.status, r.out).toBe(1)
-		expect(r.out).toContain("the teardown failed")
-		expect(r.calls).toContain(`scripts/e2e/resolve-ports.ts --release ${r.state}`)
-	})
-
-	test("fails when its ports are not released", () => {
-		const r = passedRun({ down: 0, release: 1 })
-		expect(r.status, r.out).toBe(1)
-		expect(r.out).toContain("were not released")
+	test.each([
+		["exits 0 when the stack stops and the ports go back", { down: 0, release: 0 }, 0, [], [STOP, RELEASE]],
+		[
+			"fails when the stack does not stop cleanly, and still returns the ports",
+			{ down: 1, release: 0 },
+			1,
+			["the teardown failed"],
+			[RELEASE],
+		],
+		["fails when its ports are not released", { down: 0, release: 1 }, 1, ["were not released"], []],
+	] as const)("%s", (_, fakes, status, said, called) => {
+		const r = passedRun(fakes)
+		expect(r.status, r.out).toBe(status)
+		for (const text of said) expect(r.out).toContain(text)
+		for (const call of called) expect(r.calls).toContain(`${call} ${r.state}`)
 	})
 })
 

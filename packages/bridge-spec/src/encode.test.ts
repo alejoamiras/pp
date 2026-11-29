@@ -9,8 +9,9 @@ import {
 	ragequitContentPreimageV1,
 	ragequitContentV1,
 } from "./encode"
-import { BN254_P, SpecRangeError, toHex, U128_MAX } from "./fields"
+import { BN254_P, toHex, U128_MAX } from "./fields"
 import { TAG_STRINGS, TAGS, tagWord } from "./tags"
+import { code } from "./test-support"
 
 const P = BN254_P
 
@@ -19,16 +20,6 @@ async function webSha256ToField(hex: Hex): Promise<bigint> {
 	const bytes = Uint8Array.from(Buffer.from(hex.slice(2), "hex"))
 	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
 	return BigInt(`0x${Buffer.from(digest.subarray(0, 31)).toString("hex")}`)
-}
-
-const code = (f: () => unknown) => {
-	try {
-		f()
-	} catch (e) {
-		if (e instanceof SpecRangeError) return e.code
-		throw e
-	}
-	return "no error"
 }
 
 describe("tags", () => {

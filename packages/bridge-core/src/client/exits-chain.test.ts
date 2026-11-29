@@ -24,7 +24,7 @@ import {
 	UserRejectedRequestError,
 } from "viem"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
-import { DEPLOYMENT, HUB, PORTAL, SENDER } from "../test/client-fakes"
+import { DEPLOYMENT, HUB, payeeOf, PORTAL, SENDER } from "../test/client-fakes"
 import { l1Reader } from "./bridge-client"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
@@ -214,12 +214,6 @@ async function world() {
 	const l1 = { account: { address: SENDER, type: "json-rpc" }, chain: undefined, getChainId: vi.fn(async () => 31337), writeContract }
 	const c = { deployment: D, reader, node, timing: { receiptTimeoutMs: 1_000, pollingIntervalMs: 1 } } as unknown as ExitContext
 	return { c, state, node, reader, l1: l1 as never, writeContract }
-}
-
-/** A vector's payee word as an address; a word of 2^160 or more becomes 21 bytes, which the encoder refuses as it refuses the word. */
-const payeeOf = (word: string): Address => {
-	const v = BigInt(word)
-	return `0x${v.toString(16).padStart(v < 2n ** 160n ? 40 : 42, "0")}`
 }
 
 const status = async (c: ExitContext, t: ExitTicket) => exitStatusOf(await exitState(exitReads(c), t))
