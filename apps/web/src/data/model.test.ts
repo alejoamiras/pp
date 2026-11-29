@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from "vitest"
 import type { PoolNoteView } from "./stack-types"
-import { allowListAge, chainAge, poolNotesView } from "./model"
+import { type BridgeMachine, bridgeReducer, initialBridge, type Notice } from "./bridge-machine"
+import { messageOf } from "./errors"
+import { allowListAge, bridgeView, chainAge, poolNotesView } from "./model"
 
 const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"]): PoolNoteView => ({
 	commitment,
@@ -43,6 +45,28 @@ describe("view models", () => {
 			[4n, "Approval withdrawn", false],
 			[5n, "Leaving the pool", false],
 			[8n, "Unknown", false],
+		])
+	})
+
+	test("the step bar marks the steps before the current one done, a failure marks the step it stopped, and notices keep their words", () => {
+		const marks = (m: BridgeMachine) => bridgeView(m).steps.map((s) => s.status)
+		const mined: BridgeMachine = { ...initialBridge, step: "mined", phase: "waiting" }
+		expect([marks(mined), bridgeView(mined).message, bridgeView(mined).offer]).toEqual([
+			["done", "done", "done", "current", "todo", "todo"],
+			null,
+			null,
+		])
+		const failed = bridgeReducer(mined, { type: "failed", failure: { code: "NOT_CLAIMABLE", during: "mined", offer: "none" } })
+		const view = bridgeView(failed)
+		expect([marks(failed), view.message, view.offer]).toEqual([
+			["done", "done", "done", "failed", "todo", "todo"],
+			messageOf("NOT_CLAIMABLE"),
+			"none",
+		])
+		const notices: Notice[] = [{ kind: "refused", code: "NOT_CLAIMABLE" }, { kind: "claim-declined" }]
+		expect(bridgeView({ ...initialBridge, notices }).log).toEqual([
+			messageOf("NOT_CLAIMABLE"),
+			"The wallet declined the claim. Claim again when you are ready.",
 		])
 	})
 })

@@ -80,15 +80,18 @@ function chain() {
 	return { s, fetchFn, post }
 }
 
-/** In-process workers over the real job code; `hold` keeps every check unanswered. */
+/** In-process workers over the real job code; `hold` keeps every check unanswered until `release`. */
 function workers(o: { hold?: boolean } = {}) {
-	const made: { requests: JobRequest[]; terminated: boolean; crash(): void }[] = []
+	const made: { requests: JobRequest[]; terminated: boolean; crash(): void; release(): void }[] = []
 	const factory = (): JobWorker => {
 		let crash = () => {}
-		const log = { requests: [] as JobRequest[], terminated: false, crash: () => crash() }
-		made.push(log)
 		let reply: Parameters<JobWorker["onReply"]>[0] = () => {}
 		const jobs = snapshotJobs((r) => reply(r))
+		const release = () => {
+			for (const req of log.requests) if (req.kind === "check") jobs.handle(req)
+		}
+		const log = { requests: [] as JobRequest[], terminated: false, crash: () => crash(), release }
+		made.push(log)
 		return {
 			post(req) {
 				log.requests.push(req)
@@ -118,6 +121,8 @@ function rig(o: { hold?: boolean } = {}) {
 }
 
 afterEach(() => void vi.unstubAllGlobals())
+
+const flush = () => new Promise((r) => setTimeout(r, 0))
 
 describe("the stack's allow list", () => {
 	test("reads the record and its time at one block hash, and fetches the snapshot that record names", async () => {
@@ -153,14 +158,39 @@ describe("the stack's allow list", () => {
 		}
 	})
 
+	test("refuses a node answer that is not ok, whatever its body says, and reads no record", async () => {
+		const block = { result: { blockHash: hash(40), header: { globalVariables: { timestamp: 1_500 } } } }
+		const asked: unknown[] = []
+		const failing = (async (url: string) => {
+			asked.push(url)
+			return Response.json(block, { status: 503 })
+		}) as typeof fetch
+		vi.stubGlobal("fetch", failing)
+		const port = stackAllowList({
+			nodeUrl: NODE,
+			registry: REGISTRY,
+			botUrl: BOT,
+			timer: virtualTimer(),
+			worker: workers().factory,
+			fetch: failing,
+		})
+		await expect(port.current()).rejects.toThrow("node_getBlockData: HTTP 503")
+		expect(asked).toHaveLength(1)
+	})
+
 	test("the same roots under a new sequence cost no download and no load", async () => {
 		const r = rig()
 		r.s.snapshots.set(7n, body(7n))
+		const progress: unknown[] = []
+		r.port.onProgress((p) => progress.push(p))
 		await r.port.check({ record: recordOf(7n), nowSec: 1_100n }, 11n, 0)
 		const heartbeat: AllowListView = { record: recordOf(8n, 1_300n), nowSec: 1_400n }
 		await expect(r.port.check(heartbeat, 22n, 0)).resolves.toMatchObject({ state: "ACTIVE" })
 		await expect(r.port.check(heartbeat, 33n, 0)).resolves.toEqual({ state: "ABSENT" })
 		expect([r.s.bot, r.w.loads(), r.w.made.length]).toEqual([["/v1/snapshots/7"], 1, 1])
+		// The tree build's progress reaches the listeners, and every check ends by clearing it.
+		expect(progress).toContainEqual(expect.objectContaining({ hashed: 1 }))
+		expect(progress.at(-1)).toBeNull()
 	})
 
 	test("after a 404 reads the latest record and retries once, with its sequence", async () => {
@@ -244,7 +274,9 @@ describe("the stack's allow list", () => {
 		await expect(r.port.check({ ...view, nowSec: 1_200n }, 11n, 0)).rejects.toMatchObject({ code: "LIST_MISMATCH" })
 		expect(r.s.bot).toHaveLength(1)
 		expect(r.port.checkAgain(view)).toBe(false)
-		r.timer.advance(5_000)
+		r.timer.advance(4_999)
+		expect(r.port.checkAgain(view)).toBe(false)
+		r.timer.advance(1)
 		expect(r.port.checkAgain(view)).toBe(true)
 		await expect(r.port.check(view, 11n, 0)).rejects.toMatchObject({ code: "LIST_MISMATCH", retryInMs: 10_000 })
 		expect(r.s.bot).toHaveLength(2)
@@ -265,7 +297,12 @@ describe("the stack's allow list", () => {
 		const r = rig()
 		const whole = JSON.parse(body(7n)) as { poolLeaves: string[] }
 		r.s.snapshots.set(7n, JSON.stringify({ ...whole, poolLeaves: [whole.poolLeaves[0], String(aspLeaf(55n))] }))
-		await expect(r.port.check({ record: recordOf(7n), nowSec: 1_100n }, 22n, 0)).rejects.toMatchObject({ code: "LIST_MISMATCH" })
+		const view = { record: recordOf(7n), nowSec: 1_100n }
+		await expect(r.port.check(view, 22n, 0)).rejects.toMatchObject({ code: "LIST_MISMATCH" })
+		r.timer.advance(5_000)
+		expect(r.port.checkAgain(view)).toBe(true)
+		await expect(r.port.check(view, 22n, 0)).rejects.toMatchObject({ code: "LIST_MISMATCH" })
+		expect(r.s.bot).toHaveLength(2)
 	})
 
 	test("Cancel ends the worker and the running check; the stopped list waits for a Check again", async () => {
@@ -274,17 +311,22 @@ describe("the stack's allow list", () => {
 		const view = { record: recordOf(7n), nowSec: 1_100n }
 		const held = r.port.check(view, 11n, 0)
 		const queued = r.port.check(view, 22n, 0)
+		const other = r.port.check({ record: { ...recordOf(8n), poolSize: 3n }, nowSec: 1_100n }, 11n, 0)
 		await vi.waitFor(() => expect(r.w.made[0]?.requests.some((q) => q.kind === "check")).toBe(true))
 		r.port.cancel()
 		await expect(held).rejects.toMatchObject({ code: "LIST_CANCELLED" })
 		await expect(queued).rejects.toMatchObject({ code: "LIST_CANCELLED" })
+		await expect(other).rejects.toMatchObject({ code: "LIST_CANCELLED" })
 		expect(r.w.made[0]?.terminated).toBe(true)
 		await expect(r.port.check(view, 11n, 0)).rejects.toMatchObject({ code: "LIST_CANCELLED", retryInMs: 0 })
 		expect(r.s.bot).toHaveLength(1)
 		expect(r.port.checkAgain(view)).toBe(true)
-		void r.port.check(view, 11n, 0).catch(() => {})
-		await vi.waitFor(() => expect(r.w.made).toHaveLength(2))
+		const again = r.port.check(view, 11n, 0)
+		await vi.waitFor(() => expect(r.w.made[1]?.requests.map((q) => q.kind)).toEqual(["load", "check"]))
 		expect(r.s.bot).toHaveLength(2)
+		r.w.made[0]?.release()
+		r.w.made[0]?.crash()
+		expect(await Promise.race([again.then(String, String), flush().then(() => "pending")])).toBe("pending")
 	})
 
 	test("a worker that dies fails its check as unavailable, frees the queue behind it, and the next check starts a new one", async () => {
@@ -305,13 +347,51 @@ describe("the stack's allow list", () => {
 		await expect(queued).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
 	})
 
-	test("Cancel also ends a download still under way", async () => {
+	test("a worker that dies between checks has the list loaded into the next one", async () => {
+		const r = rig()
+		r.s.snapshots.set(7n, body(7n))
+		const view = { record: recordOf(7n), nowSec: 1_100n }
+		await expect(r.port.check(view, 11n, 0)).resolves.toMatchObject({ state: "ACTIVE" })
+		r.w.made[0]?.crash()
+		await expect(r.port.check(view, 22n, 0)).resolves.toMatchObject({ state: "ACTIVE" })
+		expect(r.w.made[1]?.requests.map((q) => q.kind)).toEqual(["load", "check"])
+	})
+
+	test("Cancel also ends a download still under way, and the stop does not lengthen the list's next backoff", async () => {
 		const r = rig()
 		r.s.holdBot = true
-		const downloading = r.port.check({ record: recordOf(7n), nowSec: 1_100n }, 11n, 0)
+		const view = { record: recordOf(7n), nowSec: 1_100n }
+		const downloading = r.port.check(view, 11n, 0)
 		await vi.waitFor(() => expect(r.s.bot).toHaveLength(1))
 		r.port.cancel()
 		await expect(downloading).rejects.toMatchObject({ code: "LIST_CANCELLED" })
 		expect(r.w.made).toEqual([])
+		r.s.holdBot = false
+		r.s.snapshots.set(7n, body(7n, poolRoot + 1n))
+		expect(r.port.checkAgain(view)).toBe(true)
+		await expect(r.port.check(view, 11n, 0)).rejects.toMatchObject({ code: "LIST_MISMATCH", retryInMs: 5_000 })
+	})
+
+	test("a worker that answers a check without a result, or cannot start, fails the check as unavailable", async () => {
+		const r = rig()
+		r.s.snapshots.set(7n, body(7n))
+		const loose = (): JobWorker => {
+			let reply: Parameters<JobWorker["onReply"]>[0] = () => {}
+			return {
+				post: () => queueMicrotask(() => reply({ kind: "loaded" })),
+				onReply: (f) => {
+					reply = f
+				},
+				onError() {},
+				terminate() {},
+			}
+		}
+		const broken = (): JobWorker => {
+			throw new Error("no worker")
+		}
+		for (const worker of [loose, broken]) {
+			const port = stackAllowList({ nodeUrl: NODE, registry: REGISTRY, botUrl: BOT, timer: r.timer, worker, fetch: r.fetchFn })
+			await expect(port.check({ record: recordOf(7n), nowSec: 1_100n }, 11n, 0)).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
+		}
 	})
 })
