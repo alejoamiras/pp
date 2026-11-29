@@ -3,11 +3,13 @@ use crate::{
     note::ORIGIN_POOL,
     test::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT, SOLO_ROOT},
-        utils::{assert_labels, L, mint, post_now, public_balance, setup, Setup, unshield},
+        utils::{
+            assert_labels, assert_public_logs, event_tag, L, mint, post_now, public_balance, setup, Setup, unshield,
+        },
     },
 };
 use asp_registry::label_check::{AnchorRoots, TreeRoot};
-use aztec::protocol::{address::AztecAddress, traits::FromField};
+use aztec::protocol::{address::AztecAddress, traits::{FromField, ToField}};
 use bridge_stub::BridgeStub;
 
 global SENTINEL: Field = 0x1ea7e01501975545617c2e694d931cb576b691a4a867fed81ebd3264;
@@ -99,4 +101,38 @@ unconstrained fn burn_public_for_exit_burns() {
 unconstrained fn burn_public_for_exit_failure_not_minter() {
     let s = unshielded();
     s.env.call_public(s.user, LabelledToken::at(s.token).burn_public_for_exit(s.user, 20));
+}
+
+#[test(should_fail_with = "zero amount")]
+unconstrained fn burn_public_for_exit_failure_zero_amount() {
+    let s = unshielded();
+    s.env.call_public(s.user, BridgeStub::at(s.stub).ragequit_public(s.token, 0));
+}
+
+// Every entry point checks the constructor ran; a token deployed without it would answer from unset state.
+#[test(should_fail_with = "Not initialized")]
+unconstrained fn uninitialized_token_refuses_calls() {
+    let mut s = setup();
+    let bare = s.env.deploy("LabelledToken").without_initializer();
+    let _ = s.env.view_public(LabelledToken::at(bare).decimals());
+}
+
+// The public credit logs the transfer out of private; the registry read logs nothing.
+#[test]
+unconstrained fn unshield_logs_the_credit() {
+    let s = unshielded();
+    assert_public_logs(
+        s,
+        [4, s.token.to_field(), event_tag("Transfer((Field),(Field),u128)"), SENTINEL, s.user.to_field(), 20],
+    );
+}
+
+#[test]
+unconstrained fn transfer_public_logs_the_transfer() {
+    let s = unshielded();
+    transfer_public(s, s.admin, 15);
+    assert_public_logs(
+        s,
+        [4, s.token.to_field(), event_tag("Transfer((Field),(Field),u128)"), s.user.to_field(), s.admin.to_field(), 15],
+    );
 }

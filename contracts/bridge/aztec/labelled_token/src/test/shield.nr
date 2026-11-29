@@ -7,8 +7,8 @@ use crate::{
     test::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
         utils::{
-            assert_labels, balance, exit_checked, L, labels, mint, post, post_now, public_balance, ragequit, setup,
-            Setup, setup_with_registry, transfer, unshield,
+            assert_labels, assert_public_logs, balance, event_tag, exit_checked, L, labels, mint, post, post_now,
+            public_balance, ragequit, setup, Setup, setup_with_registry, transfer, unshield,
         },
     },
 };
@@ -23,17 +23,21 @@ use aztec::{
             DOM_SEP__PUBLIC_INITIALIZATION_NULLIFIER, DOM_SEP__SILOED_NULLIFIER,
         },
         hash::compute_siloed_nullifier,
-        traits::FromField,
+        traits::{FromField, ToField},
     },
     test::helpers::txe_oracles::get_last_tx_effects,
 };
 use pp_hash::{
     birth::{
-        birth_label, birth_nullifier, DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL, DOM_SEP__PP_BIRTH_NULLIFIER,
+        birth_id, birth_label, birth_nullifier, DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL,
+        DOM_SEP__PP_BIRTH_NULLIFIER,
     },
     hash_1,
     MAX_DEPTH,
 };
+
+/// The `from`/`to` a transfer between public and private balances logs for the private side.
+global SENTINEL: Field = 0x1ea7e01501975545617c2e694d931cb576b691a4a867fed81ebd3264;
 
 /// `user` holds 50 publicly, unshielded from a pool note.
 unconstrained fn funded() -> Setup {
@@ -292,4 +296,20 @@ fn birth_separators_distinct_from_aztec_nr() {
             assert(ours[i] != theirs[j]);
         }
     }
+}
+
+// The public debit logs the birth id the bot approves the label by, then the transfer into private.
+#[test]
+unconstrained fn shield_debit_logs_the_birth() {
+    let s = funded();
+    shield(s, 40);
+    let b = announcements(s, s.admin).get(0);
+    assert_public_logs(
+        s,
+        [
+            4, s.token.to_field(), event_tag("ShieldDebited(Field,(Field),u128)"), birth_id(b.label, b.secret),
+            s.user.to_field(), 40, 4, s.token.to_field(), event_tag("Transfer((Field),(Field),u128)"),
+            s.user.to_field(), SENTINEL, 40,
+        ],
+    );
 }

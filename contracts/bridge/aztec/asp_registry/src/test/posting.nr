@@ -1,5 +1,4 @@
 use crate::AspRootRegistry::{self, ListSizes, RootPosted, RootRecord};
-use crate::label_check::MAX_OBSERVATION_LAG;
 use crate::test::utils::{
     BIRTH_ROOT, current, event_logs, POOL_ROOT, post_at, post_roots_at, post_sized_at, raw_sizes, setup, sizes,
 };
@@ -160,17 +159,18 @@ unconstrained fn post_root_rejects_future_root_time() {
     post_at(s, s.poster, s.t0, 1, 100, s.t0 + 1);
 }
 
+// Literal on purpose: the 30-minute lag is protocol, and a test written against the constant moves with it.
 #[test]
 unconstrained fn post_root_accepts_lag_at_limit() {
     let s = setup();
-    post_at(s, s.poster, s.t0, 1, 100, s.t0 - MAX_OBSERVATION_LAG);
-    assert_eq(current(s).root_time, s.t0 - MAX_OBSERVATION_LAG);
+    post_at(s, s.poster, s.t0, 1, 100, s.t0 - 1800);
+    assert_eq(current(s).root_time, s.t0 - 1800);
 }
 
 #[test(should_fail_with = "observation too old")]
 unconstrained fn post_root_rejects_lag_past_limit() {
     let s = setup();
-    post_at(s, s.poster, s.t0, 1, 100, s.t0 - MAX_OBSERVATION_LAG - 1);
+    post_at(s, s.poster, s.t0, 1, 100, s.t0 - 1801);
 }
 
 #[test]
