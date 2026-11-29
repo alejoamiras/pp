@@ -39,4 +39,42 @@ describe("liveBirthSource", () => {
 			[true, txHash, cursor],
 		])
 	})
+
+	it("reads announcements through the given block, and maps a receipt's outcome, block and nullifiers", async () => {
+		const asked: { toBlock?: unknown; scopes?: unknown }[] = []
+		const wallet = {
+			getPrivateEvents: async (_meta: unknown, filter: { toBlock: unknown; scopes: unknown }) => {
+				asked.push(filter)
+				return [{ event: { label: 1n }, metadata: { txHash: { toString: () => txHash } } }]
+			},
+		}
+		const receipts: Record<string, unknown>[] = []
+		const options: unknown[] = []
+		const src = await liveBirthSource({
+			wallet: wallet as never,
+			node: {
+				getTxReceipt: async (_hash: unknown, o: unknown) => {
+					options.push(o)
+					return receipts.shift()
+				},
+			} as never,
+			intake: owner,
+			artifact: labelledTokenArtifact,
+			syncedBlock: async () => 7,
+			blockHash: async () => "0x07",
+		})
+		expect(await src.announcements(token, 9)).toEqual([{ event: { label: 1n }, txHash }])
+		// The wallet's bound is exclusive.
+		expect(asked.map((f) => [Number(f.toBlock), f.scopes])).toEqual([[10, [owner]]])
+
+		receipts.push(
+			{ executionResult: TxExecutionResult.SUCCESS, blockNumber: 7, txEffect: { nullifiers: [{ toBigInt: () => 0x5n }] } },
+			{ executionResult: TxExecutionResult.REVERTED },
+		)
+		node.pages.push({ events: [] }, { events: [] })
+		expect(await src.tx(token, txHash)).toEqual({ success: true, block: 7, nullifiers: [0x5n], debits: [] })
+		// Not yet in a block, and no effect read.
+		expect(await src.tx(token, txHash)).toEqual({ success: false, block: Number.POSITIVE_INFINITY, nullifiers: [], debits: [] })
+		expect(options).toEqual([{ includeTxEffect: true }, { includeTxEffect: true }])
+	})
 })

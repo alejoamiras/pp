@@ -9,6 +9,13 @@ const LEAVES = [aspLeaf(11n), aspLeaf(22n)]
 const ROOT = buildLeanImt(LEAVES).root
 
 describe("readiness over this process's own posts", () => {
+	it("has none and serves none before its first post, and none no longer once it posted", () => {
+		const own = ownPosts(new SnapshotBook())
+		expect([own.none(), own.served()]).toEqual([true, undefined])
+		own.posted({ sequence: 1n, txHash: "0xab", l2Block: 11 })
+		expect(own.none()).toBe(false)
+	})
+
 	it("follows the newest own post when the read after the first one failed and a second one landed", async () => {
 		const book = new SnapshotBook()
 		const own = ownPosts(book)

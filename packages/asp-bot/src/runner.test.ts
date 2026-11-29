@@ -50,5 +50,8 @@ describe("the runner", () => {
 		now += IDLE_TICK_MS
 		await r.step()
 		expect(ticks).toHaveLength(5)
+		// The idle wait counts again from that tick.
+		await r.step()
+		expect(ticks).toHaveLength(5)
 	})
 })

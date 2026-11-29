@@ -69,6 +69,8 @@ describe("a birth", () => {
 			expect(await checkBirth(token, PIN, { ...b.event, ...event }, { ...b.tx, ...tx }), reason).toEqual({ ok: false, reason })
 		}
 		expect(await checkBirth(otherToken, PIN, b.event, b.tx)).toEqual({ ok: false, reason: "label_mismatch" })
+		// The pinned block itself is not above the pin.
+		expect(await checkBirth(token, PIN, b.event, { ...b.tx, block: PIN })).toEqual({ ok: true, leaf: aspLeaf(b.event.label) })
 	})
 
 	it("reads only the given tokens, dedupes, logs a refusal once, and refuses to answer while the PXE is behind", async () => {
@@ -87,6 +89,20 @@ describe("a birth", () => {
 
 		const behind = new BirthReader(source([a], PIN - 1).src, [token], () => {})
 		await expect(behind.leaves(AT)).rejects.toThrow("behind the pinned block 10")
+	})
+
+	it("reads a transaction once however many announcements it carries", async () => {
+		const a = await birth(token, "0xa1", 0x5ec0n)
+		const sameTx = { ...(await birth(token, "0xa1", 0x5ec3n)), tx: a.tx }
+		const { src } = source([a, sameTx])
+		const read = src.tx
+		let reads = 0
+		src.tx = async (t, h) => {
+			reads++
+			return read(t, h)
+		}
+		await new BirthReader(src, [token], () => {}).leaves(AT)
+		expect(reads).toBe(1)
 	})
 
 	it("refuses a set read across a change of its pinned block", async () => {
