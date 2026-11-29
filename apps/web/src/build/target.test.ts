@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterAll, describe, expect, test } from "vitest"
 import { bunRun, envWithout, scratchDir } from "../../scripts/proc"
-import { type PublicTarget, resolveTarget, type TargetEnv } from "./target"
+import { attempt, demoSenderModule, type PublicTarget, resolveTarget, type TargetEnv } from "./target"
 
 /** One distinct value per field the handle holds but the bundle must never carry. */
 const SENTINELS = {
@@ -147,7 +147,7 @@ describe("the build target", () => {
 				committedHandle: "/nonexistent",
 				sponsoredFpc: FPC,
 				demoSender,
-			}).stack?.demoSender
+			})
 		const remote = {
 			...MANIFEST,
 			chainId: 11155111,
@@ -156,9 +156,12 @@ describe("the build target", () => {
 			pool: { ...MANIFEST.pool, aspApiUrl: "https://asp.example" },
 			bot: { ...MANIFEST.bot, url: "https://bot.example" },
 		}
-		expect(withSender(MANIFEST, SENDER)).toBe(SENDER)
-		expect(withSender(remote, SENDER)).toBeNull()
-		expect(() => withSender(MANIFEST, SENDER.toLowerCase())).toThrow(/demo sender/)
+		expect(withSender(MANIFEST, SENDER).stack?.demoSender).toBe(SENDER)
+		expect(withSender(remote, SENDER).stack?.demoSender).toBeNull()
+		for (const bad of [SENDER.toLowerCase(), "0x123"]) expect(() => withSender(MANIFEST, bad), bad).toThrow(/demo sender/)
+		// Only a target that carries the sender bundles the real one.
+		const modules = [withSender(MANIFEST, SENDER), withSender(remote, SENDER), { stack: null }].map(demoSenderModule)
+		expect(modules).toEqual(["demo-sender.ts", "demo-sender.stub.ts", "demo-sender.stub.ts"])
 	})
 
 	test("refuses a stack manifest the schema, the target's URL rule or the build mode does not accept", () => {
@@ -175,6 +178,7 @@ describe("the build target", () => {
 			["an L1 RPC URL with a key in its userinfo", () => stack(remote)],
 			["no SponsoredFPC address", () => stack(MANIFEST, null)],
 			["a SponsoredFPC address that is not 32-byte hex", () => stack(MANIFEST, A20("fc"))],
+			["a SponsoredFPC address with a 65th digit", () => stack(MANIFEST, `${FPC}0`)],
 			["PP_DATA=fixtures beside a manifest", () => local({ PP_STACK_MANIFEST: manifestFile(MANIFEST), PP_DATA: "fixtures" })],
 			["PP_DATA=stack with no manifest", () => local({ PP_DATA: "stack", PP_WEB_WALLETS: WALLETS[0] })],
 		]
@@ -191,6 +195,8 @@ describe("the build target", () => {
 			["no handle.json", { ...ok, PP_SANDBOX_ARTIFACTS: disposable("empty") }],
 			["no wallets", { ...ok, PP_WEB_WALLETS: " , " }],
 			["a wallet URL with credentials", { ...ok, PP_WEB_WALLETS: "http://u:p@127.0.0.1:1/" }],
+			["a wallet URL with only a password", { ...ok, PP_WEB_WALLETS: "http://:key@127.0.0.1:1/" }],
+			["a one-letter wallet entry", { ...ok, PP_WEB_WALLETS: `${WALLETS[0]},x` }],
 			["two wallets on one origin", { ...ok, PP_WEB_WALLETS: "http://127.0.0.1:1/?a,http://127.0.0.1:1/?b" }],
 			["a node URL that is not http", withHandle({ nodeUrl: "ws://127.0.0.1:1" })],
 			["an L1 RPC URL with a key in its userinfo", withHandle({ anvilUrl: "https://key@rpc.example" })],
@@ -203,6 +209,17 @@ describe("the build target", () => {
 			["a testnet deployment file", { ...ok, PP_DEPLOYMENT: "/deployments/testnet-own.json" }],
 		]
 		for (const [label, env] of cases) expect(() => local(env), label).toThrow(/build target/)
+		const { PP_WEB_WALLETS: _wallets, ...walletless } = ok
+		for (const env of [walletless, { ...ok, PP_WEB_WALLETS: " , " }]) expect(() => local(env)).toThrow(/lists no wallet URL/)
+		const unreadable = disposable("not-json")
+		writeFileSync(join(unreadable, "handle.json"), "{")
+		expect(() => local({ ...ok, PP_SANDBOX_ARTIFACTS: unreadable })).toThrow(/handle\.json is not JSON/)
+		const thrown = (value: unknown) => () =>
+			attempt("x", () => {
+				throw value
+			})
+		expect(thrown(new Error("bad"))).toThrow("build target: x bad")
+		expect(thrown("not an Error")).toThrow("build target: x not an Error")
 		const fixtureBuild = { local: false, env: { PP_DEPLOYMENT: "" }, committedHandle: join(artifacts(HANDLE), "handle.json") }
 		expect(() => resolveTarget(fixtureBuild), "an empty one, in a fixture build").toThrow(/PP_DEPLOYMENT/)
 	})
