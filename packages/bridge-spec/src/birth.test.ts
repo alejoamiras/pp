@@ -7,7 +7,20 @@ import {
 	DOM_SEP__PP_BIRTH_ID,
 	DOM_SEP__PP_BIRTH_LABEL,
 	DOM_SEP__PP_BIRTH_NULLIFIER,
+	DOM_SEP__PP_REQUEST_COMPLETION,
+	DOM_SEP__PP_REQUEST_KEY,
+	DOM_SEP__PP_REQUEST_LABEL,
+	DOM_SEP__PP_REQUEST_NULLIFIER,
+	DOM_SEP__PP_REQUEST_VALIDITY,
+	requestCompletion,
+	requestKeyHash,
+	requestLabel,
+	requestNullifier,
+	requestValidity,
 	siloedBirthNullifier,
+	siloedRequestCompletion,
+	siloedRequestNullifier,
+	siloedRequestValidity,
 } from "./birth"
 import { BN254_P, SpecRangeError, U128_MAX } from "./fields"
 import { tagWord } from "./tags"
@@ -15,6 +28,16 @@ import { tagWord } from "./tags"
 const token = AztecAddress.fromBigIntUnsafe(0x7001n)
 const owner = AztecAddress.fromBigIntUnsafe(0x0e01n)
 const birthSecret = 0x5ec0n
+
+const reject = (f: () => unknown) => {
+	try {
+		f()
+	} catch (e) {
+		if (e instanceof SpecRangeError) return e
+		throw e
+	}
+	throw new Error("no error")
+}
 
 describe("birth hashes", () => {
 	it("the separators are the ASCII words pbl1, pbn1, pbi1", () => {
@@ -42,16 +65,6 @@ describe("birth hashes", () => {
 		}
 	})
 
-	const reject = (f: () => unknown) => {
-		try {
-			f()
-		} catch (e) {
-			if (e instanceof SpecRangeError) return e
-			throw e
-		}
-		throw new Error("no error")
-	}
-
 	it("refuses an amount above u128 and a label ≥ p", () => {
 		expect(reject(() => birthLabel({ token, owner, amount: U128_MAX + 1n, birthSecret })).code).toBe("AmountOutOfRange")
 		expect(reject(() => birthId({ label: BN254_P, birthSecret })).code).toBe("FieldOutOfRange")
@@ -60,6 +73,61 @@ describe("birth hashes", () => {
 	it("a birth secret ≥ p is refused without echoing it", () => {
 		const secret = BN254_P + 0x5ec4e7n
 		for (const f of [() => birthNullifier({ owner, birthSecret: secret }), () => birthId({ label: 1n, birthSecret: secret })]) {
+			const err = reject(f)
+			expect([err.code, err.value]).toEqual(["FieldOutOfRange", undefined])
+			for (const text of [err.message, JSON.stringify(err)]) {
+				expect(text).not.toContain(secret.toString())
+				expect(text).not.toContain(secret.toString(16))
+			}
+		}
+	})
+})
+
+describe("request hashes", () => {
+	const intake = AztecAddress.fromBigIntUnsafe(0x1a7an)
+	const commitment = 0xc0ffeen
+
+	it("the separators are the ASCII words prl1, prn1, prk1, prv1, prc1", () => {
+		const seps = [
+			DOM_SEP__PP_REQUEST_LABEL,
+			DOM_SEP__PP_REQUEST_NULLIFIER,
+			DOM_SEP__PP_REQUEST_KEY,
+			DOM_SEP__PP_REQUEST_VALIDITY,
+			DOM_SEP__PP_REQUEST_COMPLETION,
+		]
+		expect(seps.map(BigInt)).toEqual(["prl1", "prn1", "prk1", "prv1", "prc1"].map(tagWord))
+	})
+
+	// Frozen: the shared vectors bind the same functions to Noir `pp_hash::birth`.
+	it("pins the label, the key hash and the inner and siloed nullifiers", async () => {
+		const keyHash = requestKeyHash({ key: 0x6e7n })
+		expect(requestLabel({ token, birthSecret })).toBe(0x1bf17143bb07bd15e3a539d220e453820ecfdb8a584177ab58d3a030c708b75cn)
+		expect(requestNullifier({ birthSecret })).toBe(0x1885b6b113726ac792521dc3512ec0a7e40ead84c74d5d4724feac38208e69a5n)
+		expect(await siloedRequestNullifier({ token, birthSecret })).toBe(
+			0x25d371e670c89ccf535b368aaea5f2e008f0a2f9638327e3aa3c529d750fca23n,
+		)
+		expect(keyHash).toBe(0x19f58da696965443c2feb3f29b9641135c0088b3c927eef1f55563d385f0a2bbn)
+		expect(requestValidity({ commitment, keyHash, intake })).toBe(0x23b21b064896ee7d5d1a997f6787d31e98d637be86e04c7834dcb9e1dd2f2cd4n)
+		expect(await siloedRequestValidity({ token, commitment, keyHash, intake })).toBe(
+			0x89707a3a2e883c530895dcf6d1e384eb57e6f256e202cf254b8630d9434ea23n,
+		)
+		expect(requestCompletion({ commitment })).toBe(0xa111ebff700f72dc23fb0b7bf537ba6b363f1f4898a9d87f7622b4c1f378592n)
+		expect(await siloedRequestCompletion({ token, commitment })).toBe(
+			0x398af58c373798ebe198fa1e36499ba9fffe805ab37aa341488a6ee74fff198n,
+		)
+	})
+
+	it("each input moves the validity nullifier", () => {
+		const base = requestValidity({ commitment, keyHash: 1n, intake })
+		const other = AztecAddress.fromBigIntUnsafe(0x9n)
+		for (const changed of [{ commitment: commitment + 1n }, { keyHash: 2n }, { intake: other }]) {
+			expect(requestValidity({ commitment, keyHash: 1n, intake, ...changed })).not.toBe(base)
+		}
+	})
+
+	it("a key or birth secret ≥ p is refused without echoing it", () => {
+		const secret = BN254_P + 0x6e7n
+		for (const f of [() => requestKeyHash({ key: secret }), () => requestLabel({ token, birthSecret: secret })]) {
 			const err = reject(f)
 			expect([err.code, err.value]).toEqual(["FieldOutOfRange", undefined])
 			for (const text of [err.message, JSON.stringify(err)]) {

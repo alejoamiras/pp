@@ -1,7 +1,7 @@
 /**
- * Hashes of a label born on Aztec by a shield, mirrored by Noir `pp_hash::birth`. The bot recomputes
- * them to approve a birth, so a drift leaves valid births pending. Importing this module initialises
- * Barretenberg; the package root never imports it.
+ * Hashes of a label born on Aztec, by a shield or by a paid request, mirrored by Noir `pp_hash::birth`.
+ * The bot recomputes them to approve a birth, so a drift leaves valid births pending. Importing this
+ * module initialises Barretenberg; the package root never imports it.
  */
 import { poseidon2HashWithSeparator } from "@aztec-labs/foundation/crypto/sync"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
@@ -36,4 +36,57 @@ export async function siloedBirthNullifier(a: { token: AztecAddress; owner: Azte
 /** `birth_id = poseidon2_hash_with_separator([label′, birth_secret], DOM_SEP__PP_BIRTH_ID)`, emitted by the shield's public debit. */
 export function birthId(a: { label: bigint; birthSecret: bigint }): bigint {
 	return poseidon2HashWithSeparator([new Fr(assertField(a.label, "label")), secretFr(a.birthSecret)], DOM_SEP__PP_BIRTH_ID).toBigInt()
+}
+
+/** Frozen `u32` separators ("prl1", "prn1", "prk1", "prv1", "prc1"). */
+export const DOM_SEP__PP_REQUEST_LABEL = 0x70726c31
+export const DOM_SEP__PP_REQUEST_NULLIFIER = 0x70726e31
+export const DOM_SEP__PP_REQUEST_KEY = 0x70726b31
+export const DOM_SEP__PP_REQUEST_VALIDITY = 0x70727631
+export const DOM_SEP__PP_REQUEST_COMPLETION = 0x70726331
+
+/** A request's label, `poseidon2_hash_with_separator([token, birth_secret], DOM_SEP__PP_REQUEST_LABEL)`. */
+export function requestLabel(a: { token: AztecAddress; birthSecret: bigint }): bigint {
+	return poseidon2HashWithSeparator([a.token, secretFr(a.birthSecret)], DOM_SEP__PP_REQUEST_LABEL).toBigInt()
+}
+
+/** The inner nullifier of a request's birth; the protocol silos it by the token's address. */
+export function requestNullifier(a: { birthSecret: bigint }): bigint {
+	return poseidon2HashWithSeparator([secretFr(a.birthSecret)], DOM_SEP__PP_REQUEST_NULLIFIER).toBigInt()
+}
+
+/** The siloed request nullifier, which the opening transaction carries. */
+export async function siloedRequestNullifier(a: { token: AztecAddress; birthSecret: bigint }): Promise<bigint> {
+	return (await siloNullifier(a.token, new Fr(requestNullifier(a)))).toBigInt()
+}
+
+/** The hash of a request's payment key, which the intake sees; the key itself travels only in the code. */
+export function requestKeyHash(a: { key: bigint }): bigint {
+	return poseidon2HashWithSeparator([new Fr(assertField(a.key, "key", true))], DOM_SEP__PP_REQUEST_KEY).toBigInt()
+}
+
+/** The inner validity nullifier an opening pushes: the commitment, the key's hash and the intake. */
+export function requestValidity(a: { commitment: bigint; keyHash: bigint; intake: AztecAddress }): bigint {
+	const fields = [new Fr(assertField(a.commitment, "commitment")), new Fr(assertField(a.keyHash, "keyHash")), a.intake]
+	return poseidon2HashWithSeparator(fields, DOM_SEP__PP_REQUEST_VALIDITY).toBigInt()
+}
+
+/** The siloed validity nullifier, which the opening transaction carries. */
+export async function siloedRequestValidity(a: {
+	token: AztecAddress
+	commitment: bigint
+	keyHash: bigint
+	intake: AztecAddress
+}): Promise<bigint> {
+	return (await siloNullifier(a.token, new Fr(requestValidity(a)))).toBigInt()
+}
+
+/** The inner completion nullifier a payment pushes, once per commitment. */
+export function requestCompletion(a: { commitment: bigint }): bigint {
+	return poseidon2HashWithSeparator([new Fr(assertField(a.commitment, "commitment"))], DOM_SEP__PP_REQUEST_COMPLETION).toBigInt()
+}
+
+/** The siloed completion nullifier, which the paying transaction carries. */
+export async function siloedRequestCompletion(a: { token: AztecAddress; commitment: bigint }): Promise<bigint> {
+	return (await siloNullifier(a.token, new Fr(requestCompletion(a)))).toBigInt()
 }
