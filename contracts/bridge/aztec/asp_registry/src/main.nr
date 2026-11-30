@@ -2,15 +2,16 @@ pub mod label_check;
 mod test;
 
 // The latest ASP roots on Aztec, attested by one poster: `pool_root` is Ethereum's ASP root at
-// `l1_block` (checkable there), `birth_root` approves labels born on Aztec (checkable nowhere). The
-// admin can only replace the poster, which clears the record, and set the birth intake.
+// `l1_block` (checkable there), `birth_root` approves labels born on Aztec (checkable nowhere), and
+// `root` joins them; a checked spend proves its label against `root` alone. The admin can only replace
+// the poster, which clears the record, and set the birth intake.
 
 use aztec::macros::aztec;
 
 #[aztec]
 pub contract AspRootRegistry {
     use crate::label_check::MAX_OBSERVATION_LAG;
-    use pp_hash::MAX_DEPTH;
+    use pp_hash::{hash_2, MAX_SUBTREE_DEPTH};
     use aztec::{
         macros::{events::event, functions::{external, initializer, view}, storage::storage},
         protocol::{address::AztecAddress, traits::{Deserialize, Packable, Serialize}},
@@ -25,6 +26,9 @@ pub contract AspRootRegistry {
         pub birth_root: Field,
         pub l1_block: u64,
         pub root_time: u64,
+        /// `hash_2([pool_root, birth_root])`, or 0 in a cleared record. Last, so every other field keeps
+        /// its storage offset.
+        pub root: Field,
     }
 
     // Events keep the order of several updates in one block, which a storage read at its end loses.
@@ -38,6 +42,7 @@ pub contract AspRootRegistry {
         pub birth_root: Field,
         pub l1_block: u64,
         pub root_time: u64,
+        pub root: Field,
         pub pool_size: u32,
         pub birth_size: u32,
     }
@@ -56,8 +61,8 @@ pub contract AspRootRegistry {
     // slots; the registry has no maps. "list_sizes" in ASCII.
     pub global SIZES_SLOT: Field = 0x6c6973745f73697a6573;
 
-    // The most leaves a label path can prove membership in.
-    global MAX_LIST_SIZE: u32 = 1 << MAX_DEPTH;
+    // The most leaves one subtree, and so one list, can hold.
+    global MAX_LIST_SIZE: u32 = 1 << MAX_SUBTREE_DEPTH;
 
     /// `sequence` is the cleared record's own, one past the record the reset replaced; the next post
     /// takes the one after it.
@@ -77,7 +82,7 @@ pub contract AspRootRegistry {
         admin: PublicImmutable<AztecAddress, Context>,
         poster: PublicMutable<AztecAddress, Context>,
         // Stored with its hash so a private read proves one slot instead of one per field.
-        current: PublicMutable<WithHash<RootRecord, 5>, Context>,
+        current: PublicMutable<WithHash<RootRecord, 6>, Context>,
         birth_intake: PublicMutable<AztecAddress, Context>,
     }
 
@@ -118,11 +123,16 @@ pub contract AspRootRegistry {
         assert(pool_size != 0, "zero pool size");
         assert((birth_size == 0) == (birth_root == 0), "birth size and root disagree");
         assert((pool_size <= MAX_LIST_SIZE) & (birth_size <= MAX_LIST_SIZE), "size too large");
+        let root = hash_2([pool_root, birth_root]);
+        // A cleared record's 0 means "nothing posted"; no post may look like one.
+        assert(root != 0, "zero root");
         self.storage.current.write(WithHash::new(
-            RootRecord { sequence, pool_root, birth_root, l1_block, root_time },
+            RootRecord { sequence, pool_root, birth_root, l1_block, root_time, root },
         ));
         self.context.storage_write(SIZES_SLOT, ListSizes { pool: pool_size, birth: birth_size });
-        self.emit(RootPosted { sequence, pool_root, birth_root, l1_block, root_time, pool_size, birth_size });
+        self.emit(
+            RootPosted { sequence, pool_root, birth_root, l1_block, root_time, root, pool_size, birth_size },
+        );
     }
 
     /// A dead address freezes posting. Clearing the block and the time lets the next poster recover
@@ -134,7 +144,7 @@ pub contract AspRootRegistry {
         assert(self.msg_sender() == self.storage.admin.read(), "not admin");
         let sequence = self.storage.current.read().get_value().sequence + 1;
         self.storage.current.write(WithHash::new(
-            RootRecord { sequence, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0 },
+            RootRecord { sequence, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0 },
         ));
         self.context.storage_write(SIZES_SLOT, ListSizes { pool: 0, birth: 0 });
         self.storage.poster.write(next);

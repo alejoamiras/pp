@@ -2,8 +2,9 @@ use crate::AspRootRegistry::{self, ListSizes, RootPosted, RootRecord};
 use crate::test::utils::{
     BIRTH_ROOT, current, event_logs, POOL_ROOT, post_at, post_roots_at, post_sized_at, raw_sizes, setup, sizes,
 };
+use pp_hash::hash_2;
 
-// 2^18, the deepest tree a label path proves membership in.
+// 2^18, the most leaves one subtree holds.
 global MAX_SIZE: u32 = 262144;
 
 #[test]
@@ -12,8 +13,27 @@ unconstrained fn post_root_accepts_first_post() {
     post_at(s, s.poster, s.t0, 1, 100, s.t0 - 10);
     assert_eq(
         current(s),
-        RootRecord { sequence: 1, pool_root: POOL_ROOT, birth_root: BIRTH_ROOT, l1_block: 100, root_time: s.t0 - 10 },
+        RootRecord {
+            sequence: 1,
+            pool_root: POOL_ROOT,
+            birth_root: BIRTH_ROOT,
+            l1_block: 100,
+            root_time: s.t0 - 10,
+            root: hash_2([POOL_ROOT, BIRTH_ROOT]),
+        },
     );
+}
+
+// Each post binds `root` to the parts it carries, so a repost that moves either part moves the root.
+#[test]
+unconstrained fn post_root_sets_combined_root() {
+    let s = setup();
+    post_roots_at(s, s.poster, s.t0, 1, POOL_ROOT, BIRTH_ROOT, 100, s.t0);
+    assert_eq(current(s).root, hash_2([POOL_ROOT, BIRTH_ROOT]));
+    post_roots_at(s, s.poster, s.t0 + 1, 2, POOL_ROOT, BIRTH_ROOT + 1, 101, s.t0 + 1);
+    assert_eq(current(s).root, hash_2([POOL_ROOT, BIRTH_ROOT + 1]));
+    post_roots_at(s, s.poster, s.t0 + 2, 3, POOL_ROOT + 1, BIRTH_ROOT + 1, 102, s.t0 + 2);
+    assert_eq(current(s).root, hash_2([POOL_ROOT + 1, BIRTH_ROOT + 1]));
 }
 
 #[test(should_fail_with = "not poster")]
@@ -53,6 +73,7 @@ unconstrained fn post_root_accepts_zero_birth_root() {
     let s = setup();
     post_roots_at(s, s.poster, s.t0, 1, POOL_ROOT, 0, 100, s.t0);
     assert_eq(current(s).birth_root, 0);
+    assert_eq(current(s).root, hash_2([POOL_ROOT, 0]));
     assert_eq(sizes(s).birth, 0);
 }
 
@@ -180,7 +201,7 @@ unconstrained fn views_return_constructor_values() {
     assert_eq(s.env.view_public(r.get_admin()), s.admin);
     assert_eq(s.env.view_public(r.get_poster()), s.poster);
     assert_eq(s.env.view_public(r.get_birth_intake()), s.intake);
-    assert_eq(current(s), RootRecord { sequence: 0, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0 });
+    assert_eq(current(s), RootRecord { sequence: 0, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0 });
     assert_eq(sizes(s), ListSizes { pool: 0, birth: 0 });
 }
 
@@ -188,8 +209,8 @@ unconstrained fn views_return_constructor_values() {
 unconstrained fn post_root_emits_root_posted() {
     let s = setup();
     post_sized_at(s, s.poster, s.t0, 1, 0xa1, 0xb2, 0xc3, s.t0 - 4, 7, 6);
-    let logs = event_logs::<RootPosted, 7>(s);
+    let logs = event_logs::<RootPosted, 8>(s);
     assert_eq(logs.len(), 1);
     // Literal fields, so a reordered event declaration fails here instead of changing both sides.
-    assert_eq(logs.get(0), [1, 0xa1, 0xb2, 0xc3, (s.t0 - 4) as Field, 7, 6]);
+    assert_eq(logs.get(0), [1, 0xa1, 0xb2, 0xc3, (s.t0 - 4) as Field, hash_2([0xa1, 0xb2]), 7, 6]);
 }

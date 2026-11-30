@@ -6,7 +6,7 @@ use crate::test::utils::{
     ERC20_B, NAME_B, PORTAL_B, SYMBOL_B, DECIMALS,
 };
 use aztec::protocol::{address::AztecAddress, traits::FromField};
-use labelled_token::{LabelledToken, note::ORIGIN_POOL};
+use labelled_token::LabelledToken;
 use pp_hash::hash_2;
 
 #[test]
@@ -19,7 +19,7 @@ unconstrained fn claim_from_pool_mints_under_the_label() {
     claim(h, user, a, d, leaf);
     let labels = h.env.execute_utility(LabelledToken::at(a).private_balances_by_label(user, 0));
     assert_eq(labels.len(), 1);
-    assert_eq(labels.get(0), (d.label, ORIGIN_POOL, d.amount));
+    assert_eq(labels.get(0), (d.label, d.amount));
     assert_eq(h.env.execute_utility(LabelledToken::at(a).balance_of_private(user)), d.amount);
 }
 

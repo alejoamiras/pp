@@ -29,6 +29,7 @@ const TARGET: Record<string, string> = {
 	commitment: "commitment",
 	aspLeaf: "leaf",
 	leanImt: "root",
+	combinedRoot: "root",
 	claimKey: "key",
 	claimSalt: "salt",
 	claimSecretHash: "secretHash",
@@ -174,6 +175,7 @@ const NR_SECTION_OF: Record<string, string> = {
 	v1_commitment: "commitment",
 	v1_asp_leaf: "aspLeaf",
 	v1_lean_imt: "leanImt",
+	v1_combined_root: "combinedRoot",
 	v1_claim_secret_hash: "claimSecretHash",
 	v1_birth: "birth",
 }

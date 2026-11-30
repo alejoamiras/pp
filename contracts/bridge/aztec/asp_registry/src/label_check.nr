@@ -23,48 +23,31 @@ pub global MAX_ROOT_AGE: u64 = 3600;
 // these spends share their expiry offset with other transactions.
 pub global SPEND_WINDOW: u64 = 1800;
 
-pub global ORIGIN_POOL: u8 = 0;
-pub global ORIGIN_BIRTH: u8 = 1;
-
 #[derive(Deserialize, Eq, Serialize)]
 pub struct TreeRoot {
     pub root: Field,
     pub time: u64,
 }
 
-/// Both trees, so a public step can compare them without naming the origin. Each tree carries its own
-/// time, which today is the record's single `root_time`.
-#[derive(Deserialize, Eq, Serialize)]
-pub struct AnchorRoots {
-    pub pool: TreeRoot,
-    pub birth: TreeRoot,
+/// The one call a checked spend makes: `label` is in the tree whose root the record at the anchor
+/// posted, and that record is fresh; returns that root and its time. Callers must pass their own
+/// immutable registry, never an argument; the constrained common label of every note they spend; and,
+/// for an unshield, emit its effects only while `context.in_revertible_phase()`, then pass the returned
+/// root unchanged to an `only_self` step that calls `assert_current` before the credit.
+pub fn check_label(context: &mut PrivateContext, registry: AztecAddress, label: Field, path: LabelPath) -> TreeRoot {
+    // A depth-0 path proves a leaf equal to the root; refusing it keeps every proof off a collision
+    // between `hash_1` and the `hash_2` that builds the root.
+    assert(path.depth != 0, "path depth zero");
+    let anchored = fresh_root(context, registry);
+    assert_lean_imt_member(hash_1([label]), path, anchored.root);
+    anchored
 }
 
-/// The one call a checked spend makes: `label` is in the `origin` tree of the record at the anchor,
-/// which is fresh; returns both trees for the unshield's public step. Callers must pass their own
-/// immutable registry, never an argument; the constrained common origin and label of every note they
-/// spend; and, for an unshield, emit its effects only while `context.in_revertible_phase()`, then
-/// pass the result unchanged to an `only_self` step that calls `assert_current` before the credit.
-pub fn check_label(
-    context: &mut PrivateContext,
-    registry: AztecAddress,
-    origin: u8,
-    label: Field,
-    path: LabelPath,
-) -> AnchorRoots {
-    let (root, roots) = fresh_roots(context, registry, origin);
-    assert_lean_imt_member(hash_1([label]), path, root);
-    roots
-}
-
-/// For the unshield's `only_self` public step, enqueued with the roots its private check returned:
-/// they must still be the registry's current pair.
-pub unconstrained fn assert_current(context: PublicContext, registry: AztecAddress, roots: AnchorRoots) {
+/// For the unshield's `only_self` public step, enqueued with the root its private check returned: it
+/// must still be the registry's current root.
+pub unconstrained fn assert_current(context: PublicContext, registry: AztecAddress, anchored_root: Field) {
     let current = AspRootRegistry::at(registry).get_current().view(context);
-    assert(
-        (current.pool_root == roots.pool.root) & (current.birth_root == roots.birth.root),
-        "roots changed",
-    );
+    assert(current.root == anchored_root, "root changed");
     // Implied on a real network by the private check plus the expiry; kept so this step stands alone.
     assert(current.root_time + MAX_ROOT_AGE >= context.timestamp(), "current root too old");
 }
@@ -81,34 +64,24 @@ pub fn birth_intake_at_anchor(context: &mut PrivateContext, registry: AztecAddre
     intake
 }
 
-/// The origin's root, which the caller must prove the label's membership against, and both trees for
-/// the public step.
-pub(crate) fn fresh_roots(context: &mut PrivateContext, registry: AztecAddress, origin: u8) -> (Field, AnchorRoots) {
+/// The root of the record at the anchor, which must be posted and fresh, with that record's time.
+pub(crate) fn fresh_root(context: &mut PrivateContext, registry: AztecAddress) -> TreeRoot {
     assert(!registry.is_zero(), "registry unset");
-    assert(origin <= ORIGIN_BIRTH, "unknown origin");
     let record = record_at_anchor(context, registry);
-    let root = if origin == ORIGIN_POOL { record.pool_root } else { record.birth_root };
-    // Zero also means nothing posted as of the anchor: before the first post, or since a poster change.
-    assert(root != 0, "root unset");
+    // Zero means nothing posted as of the anchor: before the first post, or since a poster change.
+    assert(record.root != 0, "root unset");
     let anchor = context.get_anchor_block_header().timestamp();
     // Holds only through `post_root`'s `root_time <= now`; a record dated after its anchor would
     // stretch the freshness window.
     assert(record.root_time <= anchor, "root after anchor");
     assert(record.root_time + MAX_ROOT_AGE >= anchor + SPEND_WINDOW, "root too old");
     context.set_expiration_timestamp(anchor + SPEND_WINDOW);
-    let time = record.root_time;
-    (
-        root,
-        AnchorRoots {
-            pool: TreeRoot { root: record.pool_root, time },
-            birth: TreeRoot { root: record.birth_root, time },
-        },
-    )
+    TreeRoot { root: record.root, time: record.root_time }
 }
 
-/// The whole record for either origin, so the witness requests are the same whichever tree is used.
+/// The whole record, read through its stored hash: one slot proven instead of one per field.
 pub(crate) fn record_at_anchor(context: &mut PrivateContext, registry: AztecAddress) -> RootRecord {
-    WithHash::<RootRecord, 5>::historical_public_storage_read(
+    WithHash::<RootRecord, 6>::historical_public_storage_read(
         context.get_anchor_block_header(),
         registry,
         AspRootRegistry::storage_layout().current.slot,

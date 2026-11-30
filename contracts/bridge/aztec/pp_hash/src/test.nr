@@ -39,9 +39,20 @@ fn three_leaf_tree_by_hand() {
     assert_lean_imt_member(l0, path(0, []), l0);
 }
 
+// The deepest path a combined root takes: an 18-level subtree path plus the top level.
+#[test]
+fn depth_19_is_accepted() {
+    let siblings = [7; MAX_DEPTH];
+    let mut node = hash_1([1]);
+    for i in 0..MAX_DEPTH {
+        node = hash_2([node, siblings[i]]);
+    }
+    assert(lean_imt_root(hash_1([1]), LabelPath { index: 0, depth: 19, siblings }) == node);
+}
+
 #[test(should_fail_with = "DepthOutOfRange")]
-fn depth_19_is_refused() {
-    let _ = lean_imt_root(1, LabelPath { index: 0, depth: 19, siblings: [0; MAX_DEPTH] });
+fn depth_20_is_refused() {
+    let _ = lean_imt_root(1, LabelPath { index: 0, depth: 20, siblings: [0; MAX_DEPTH] });
 }
 
 #[test(should_fail_with = "IndexOutOfRange")]

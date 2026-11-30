@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { BN254_P } from "./fields"
 import { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "./hash"
-import { assertLeanImtMember, buildLeanImt, type LabelPath, leanImtRoot, MAX_DEPTH } from "./lean-imt"
+import { assertLeanImtMember, buildLeanImt, type LabelPath, leanImtRoot, MAX_DEPTH, MAX_SUBTREE_DEPTH } from "./lean-imt"
 import { code } from "./test-support"
 
 describe("circom Poseidon (poseidon-lite) against the spike's circomlibjs-checked values", () => {
@@ -50,7 +50,7 @@ describe("LeanIMT", () => {
 		const empty = buildLeanImt([])
 		expect(empty.root).toBe(0n)
 		expect(code(() => empty.path(0))).toBe("EmptyTree")
-		expect(code(() => buildLeanImt(Array<bigint>(2 ** MAX_DEPTH + 1).fill(1n)))).toBe("TreeTooLarge")
+		expect(code(() => buildLeanImt(Array<bigint>(2 ** MAX_SUBTREE_DEPTH + 1).fill(1n)))).toBe("TreeTooLarge")
 	})
 
 	it("refuses a zero leaf, which zk-kit would treat as an absent right child", () => {
@@ -62,7 +62,7 @@ describe("LeanIMT", () => {
 		const stop = () => {
 			throw new Error("hashing")
 		}
-		expect(() => buildLeanImt(Array<bigint>(2 ** MAX_DEPTH).fill(1n), { onProgress: stop })).toThrow("hashing")
+		expect(() => buildLeanImt(Array<bigint>(2 ** MAX_SUBTREE_DEPTH).fill(1n), { onProgress: stop })).toThrow("hashing")
 		expect(() => buildLeanImt([1n, BN254_P - 1n], { onProgress: stop })).toThrow("hashing")
 		// A lone leaf is never hashed, so only the build's own check can refuse it.
 		expect(code(() => buildLeanImt([BN254_P]))).toBe("FieldOutOfRange")
@@ -95,13 +95,13 @@ describe("LeanIMT", () => {
 	}
 
 	it.each([
-		["depth 19", () => leanImtRoot(leaf, withPath({ depth: 19 })), "DepthOutOfRange"],
+		["depth 20", () => leanImtRoot(leaf, withPath({ depth: 20 })), "DepthOutOfRange"],
 		["fractional depth", () => leanImtRoot(leaf, withPath({ depth: 1.5 })), "DepthOutOfRange"],
 		["a negative depth", () => leanImtRoot(leaf, withPath({ depth: -1, index: 0 })), "DepthOutOfRange"],
 		["a negative index", () => leanImtRoot(leaf, withPath({ index: -1 })), "IndexOutOfRange"],
 		["an index bit at depth", () => leanImtRoot(leaf, withPath({ index: good.index | (1 << good.depth) })), "IndexOutOfRange"],
 		["fractional index", () => leanImtRoot(leaf, withPath({ index: 0.5 })), "IndexOutOfRange"],
-		["17 siblings", () => leanImtRoot(leaf, withPath({ siblings: good.siblings.slice(1) })), "SiblingOutOfRange"],
+		["18 siblings", () => leanImtRoot(leaf, withPath({ siblings: good.siblings.slice(1) })), "SiblingOutOfRange"],
 		["a sparse siblings array", () => leanImtRoot(7n, { index: 0, depth: 0, siblings: Array<bigint>(MAX_DEPTH) }), "FieldOutOfRange"],
 		[
 			"a non-zero sibling past depth",

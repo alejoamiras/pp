@@ -2,7 +2,7 @@
 // hub that burned first would fail with the token's message (`Balance too low` or `zero amount`)
 // rather than the expected pre-burn one.
 
-use crate::test::utils::{deposit, fund, Hub, PORTAL_A, post_pool_root, register_a, setup_with_asp};
+use crate::test::utils::{deposit, fund, Hub, only_pool_label, PORTAL_A, post_pool_root, register_a, setup_with_asp};
 use crate::TokenBridgeHub;
 use aztec::{
     ephemeral::EphemeralArray,
@@ -15,12 +15,12 @@ use aztec::{
     test::helpers::txe_oracles::get_last_tx_effects,
 };
 use labelled_token::LabelledToken;
-use pp_hash::{hash_1, LabelPath};
+use pp_hash::hash_1;
 
 global PAYEE: EthAddress = EthAddress::from_field(0xbeef);
 
 /// A registered token and an account holding 10 of it publicly and nothing privately: the claim's
-/// label is the registry's only pool label, so its depth-0 path is the empty one.
+/// label is the registry's only pool label, so its path is the join alone.
 unconstrained fn public_holder() -> (Hub, AztecAddress, AztecAddress) {
     let mut h = setup_with_asp();
     let user = h.env.create_light_account();
@@ -29,8 +29,7 @@ unconstrained fn public_holder() -> (Hub, AztecAddress, AztecAddress) {
     d.amount = 10;
     fund(h, token, PORTAL_A, user, d);
     post_pool_root(h, hash_1([d.label]));
-    let path = LabelPath { index: 0, depth: 0, siblings: [0; 18] };
-    h.env.call_private(user, LabelledToken::at(token).unshield(10, d.label, path));
+    h.env.call_private(user, LabelledToken::at(token).unshield(10, d.label, only_pool_label()));
     assert_eq(public_balance(h, token, user), 10);
     (h, user, token)
 }

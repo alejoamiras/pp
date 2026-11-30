@@ -28,6 +28,7 @@ const NOIR_ROWS: Record<string, number> = {
 	v1_commitment: 17,
 	v1_asp_leaf: 17,
 	v1_lean_imt: 31,
+	v1_combined_root: 16,
 	v1_claim_secret_hash: 8,
 	v1_birth: 12,
 }

@@ -1,6 +1,6 @@
 use crate::{
     LabelledToken,
-    note::{LabelledNote, ORIGIN_POOL},
+    note::LabelledNote,
     test::utils::{assert_labels, balance, K, L, mint, ragequit, setup, Setup, values},
 };
 use aztec::{
@@ -20,7 +20,7 @@ unconstrained fn credit_labels(s: Setup, owner: AztecAddress, n: u32) {
             let set = PrivateSet::new(context, slot, owner);
             let mut out = BoundedVec::new();
             for k in i..end {
-                out.push(set.insert(LabelledNote { label: 0x1000 + k as Field, origin: ORIGIN_POOL, value: 1 }));
+                out.push(set.insert(LabelledNote { label: 0x1000 + k as Field, value: 1 }));
             }
             out
         });
@@ -58,8 +58,7 @@ unconstrained fn private_balances_by_label_aggregates_pages() {
     assert_eq(all.len(), 3);
     let mut total = 0 as u128;
     for i in 0..3 {
-        let (_, origin, sum) = all.get(i);
-        assert_eq(origin, ORIGIN_POOL);
+        let (_, sum) = all.get(i);
         assert_eq(sum, 40);
         total += sum;
     }
@@ -82,7 +81,7 @@ unconstrained fn private_balances_by_label_lists_past_256_labels() {
         assert_eq(page.len(), std::cmp::min(16, n - seen));
         for j in 0..page.len() {
             let i = seen + j;
-            assert(page.get(j) == (0x1000 + i as Field, ORIGIN_POOL, 1));
+            assert(page.get(j) == (0x1000 + i as Field, 1));
         }
         seen += page.len();
     }
@@ -114,10 +113,10 @@ unconstrained fn per_label_sums_conserved() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 30, K);
-    assert_labels(s, s.user, [(L, ORIGIN_POOL, 50), (K, ORIGIN_POOL, 30)]);
+    assert_labels(s, s.user, [(L, 50), (K, 30)]);
     ragequit(s, s.user, 20, L);
-    assert_labels(s, s.user, [(K, ORIGIN_POOL, 30), (L, ORIGIN_POOL, 30)]);
+    assert_labels(s, s.user, [(K, 30), (L, 30)]);
     mint(s, s.user, 5, L);
     ragequit(s, s.user, 30, K);
-    assert_labels(s, s.user, [(L, ORIGIN_POOL, 35)]);
+    assert_labels(s, s.user, [(L, 35)]);
 }

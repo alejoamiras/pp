@@ -18,7 +18,7 @@ import {
 } from "./encode"
 import { hexBytes, SpecRangeError, toHex, U160_LIMIT } from "./fields"
 import { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "./hash"
-import { assertLeanImtMember, type LabelPath, leanImtRoot } from "./lean-imt"
+import { assertLeanImtMember, combinedPath, combineRoots, type LabelPath, leanImtRoot, POOL_SIDE, type Side } from "./lean-imt"
 import { TAGS, tagWord } from "./tags"
 
 /**
@@ -31,12 +31,13 @@ const FLOORS: Record<string, number> = {
 	in: 73,
 	out: 69,
 	ragequit: 71,
-	rejections: 30,
+	rejections: 37,
 	hash1: 20,
 	hash2: 19,
 	commitment: 17,
 	aspLeaf: 17,
 	leanImt: 31,
+	combinedRoot: 16,
 	claimKey: 7,
 	claimSalt: 8,
 	claimSecretHash: 8,
@@ -54,6 +55,7 @@ const TS_REJECTION_CODES = [
 	"SiblingOutOfRange",
 	"ZeroRoot",
 	"NotMember",
+	"SideOutOfRange",
 ]
 
 type Row = Record<string, string | number | string[] | readonly string[]>
@@ -86,6 +88,8 @@ const REJECT: Record<string, (a: Row) => unknown> = {
 	ragequitContent: (a) => ragequitContentV1({ payee: payeeOf(a.payee), amount: b(a.amount), label: b(a.label) }),
 	leanImtRoot: (a) => leanImtRoot(b(a.leaf), pathOf(a)),
 	assertLeanImtMember: (a) => assertLeanImtMember(b(a.leaf), pathOf(a), b(a.root)),
+	combineRoots: (a) => combineRoots(b(a.pool), b(a.birth)),
+	combinedPath: (a) => combinedPath(pathOf(a), a.side as Side, b(a.other)),
 	birthLabel: (a) => birthLabel({ token: aztec(a.token), owner: aztec(a.owner), amount: b(a.amount), birthSecret: b(a.birthSecret) }),
 }
 
@@ -167,6 +171,25 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			expect(leanImtRoot(b(r.leaf), pathOf(r)), at).toBe(b(r.root))
 			expect(
 				codeOf(() => assertLeanImtMember(b(r.leaf), pathOf(r), b(r.root))),
+				at,
+			).toBe("no rejection")
+		})
+	})
+
+	it("combinedRoot", () => {
+		forEachRow("combinedRoot", (r, at) => {
+			const [pool, birth, full] = [b(r.poolRoot), b(r.birthRoot), pathOf(r)]
+			expect(combineRoots(pool, birth), at).toBe(b(r.root))
+			// The subtree path the row extends: drop the join level, then rebuild it from the side.
+			const top = full.depth - 1
+			const sub = { index: full.index % 2 ** top, depth: top, siblings: full.siblings.map((x, i) => (i === top ? 0n : x)) }
+			const side = r.side as Side
+			const [own, other] = side === POOL_SIDE ? [pool, birth] : [birth, pool]
+			expect(leanImtRoot(b(r.leaf), sub), `${at} subtree`).toBe(own)
+			expect(combinedPath(sub, side, other), at).toEqual(full)
+			expect(leanImtRoot(b(r.leaf), full), at).toBe(b(r.root))
+			expect(
+				codeOf(() => assertLeanImtMember(b(r.leaf), full, b(r.root))),
 				at,
 			).toBe("no rejection")
 		})

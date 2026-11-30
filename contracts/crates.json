@@ -21,7 +21,7 @@
 			"kind": "contract",
 			"parity": true,
 			"txe": {
-				"floor": 21,
+				"floor": 22,
 				"stage": ["contracts/bridge/aztec/asp_registry/target/asp_registry-AspRootRegistry.json"]
 			}
 		},
@@ -31,7 +31,7 @@
 			"kind": "contract",
 			"parity": true,
 			"txe": {
-				"floor": 79,
+				"floor": 75,
 				"stage": [
 					"contracts/bridge/aztec/bridge_stub/target/bridge_stub-BridgeStub.json",
 					"contracts/bridge/aztec/asp_registry/target/asp_registry-AspRootRegistry.json"
@@ -46,7 +46,7 @@
 			"parity": true,
 			"nargo": { "check": "packages/bridge-spec/vectors/nargo-check.ts" }
 		},
-		{ "name": "pp_hash", "path": "contracts/bridge/aztec/pp_hash", "kind": "lib", "nargo": { "floor": 8 } },
+		{ "name": "pp_hash", "path": "contracts/bridge/aztec/pp_hash", "kind": "lib", "nargo": { "floor": 9 } },
 		{ "name": "bridge_message", "path": "contracts/bridge/aztec/bridge_message", "kind": "lib" },
 		{ "name": "claim_secret", "path": "contracts/bridge/aztec/claim_secret", "kind": "lib" },
 		{ "name": "register_hash", "path": "contracts/bridge/aztec/register_hash", "kind": "lib" }

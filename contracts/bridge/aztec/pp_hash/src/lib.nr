@@ -8,11 +8,14 @@ mod test;
 use aztec::protocol::traits::{Deserialize, Serialize};
 use poseidon::poseidon::bn254;
 
-pub global MAX_DEPTH: u32 = 18;
+/// The deepest path: a subtree path plus the level that joins the pool and birth subtrees.
+pub global MAX_DEPTH: u32 = 19;
+/// The deepest path inside one subtree, so each list holds at most `2^MAX_SUBTREE_DEPTH` leaves.
+pub global MAX_SUBTREE_DEPTH: u32 = 18;
 
-/// A path in `@zk-kit/lean-imt`'s proof format. `depth` counts siblings (a lone left child is promoted
-/// unhashed, so it is not the tree height); bit `i` of `index` is 1 when the node is the right child at
-/// level `i`; siblings past `depth` are 0. The note's origin, not the path, selects the tree.
+/// A path in `@zk-kit/lean-imt`'s proof format, ending at the registry's posted root. `depth` counts
+/// siblings (a lone left child is promoted unhashed, so it is not the tree height); bit `i` of `index`
+/// is 1 when the node is the right child at level `i`; siblings past `depth` are 0.
 #[derive(Deserialize, Eq, Serialize)]
 pub struct LabelPath {
     pub index: u32,
@@ -30,7 +33,7 @@ pub fn hash_2(inputs: [Field; 2]) -> Field {
     bn254::hash_2(inputs)
 }
 
-/// The root `path` implies for `leaf`. Asserts `depth <= 18`, `index < 2^depth` and zero siblings past
+/// The root `path` implies for `leaf`. Asserts `depth <= 19`, `index < 2^depth` and zero siblings past
 /// `depth`, so the padding is canonical. Equal siblings leave that level's direction bit free: a path
 /// proves membership, never a position.
 pub fn lean_imt_root(leaf: Field, path: LabelPath) -> Field {
