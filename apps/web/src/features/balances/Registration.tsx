@@ -14,6 +14,7 @@ import type { Session } from "../../data/ports"
 import { type RegisterResult, registerOwner } from "../../data/register"
 import type { RegistrationCall } from "../../data/stack-types"
 import { ActionButton, Callout, shortHex } from "../../ui"
+import { SwitchNetwork } from "../connect/SwitchNetwork"
 
 type Failed = Extract<RegisterResult, { ok: false }>
 
@@ -94,10 +95,11 @@ function RegisterStep({ session, next, onCheck }: { session: Session; next: Regi
 					The pool's keystore does not hold both of {shortHex(session.owner)}'s keys yet. Registering sends {calls} from that
 					account, paid in its ETH: one sets the key that authorises your spends, one the key senders encrypt your notes to.
 				</p>
-				<div>
+				<div className="flex flex-wrap items-start gap-2">
 					<ActionButton variant="primary" disabledReason={block} onClick={register}>
 						Register
 					</ActionButton>
+					<SwitchNetwork variant="secondary" />
 				</div>
 				{failed && !busy ? <RegisterFailed failed={failed} onCheck={onCheck} /> : null}
 			</div>

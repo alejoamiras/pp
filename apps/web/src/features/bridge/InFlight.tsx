@@ -2,6 +2,7 @@ import { useApp } from "../../app/context"
 import type { BridgeMachine } from "../../data/bridge-machine"
 import { bridgeView } from "../../data/model"
 import { ActionButton, Amount, Callout, type CrossingState, Facts, LabelChip, LabelCrossing, shortHex, Stepper } from "../../ui"
+import { WrongNetwork } from "../connect/SwitchNetwork"
 import { FailureCallout } from "./Failure"
 import { NoticeLog } from "./NoticeLog"
 
@@ -93,6 +94,8 @@ export function InFlight() {
 			) : null}
 			<Stepper steps={view.steps} label="Bridge steps" />
 			<NoticeLog lines={view.log} />
+			{/* Claim refuses on another Ethereum network with only a notice, so the switch sits here. */}
+			{m.step === "claimable" ? <WrongNetwork then="claim" /> : null}
 			{m.failure ? <FailureCallout failure={m.failure} /> : <NowPanel m={m} />}
 			{m.step === "claimable" && m.phase === "ready" ? <NextYou /> : null}
 			{m.step === "claimed" ? (

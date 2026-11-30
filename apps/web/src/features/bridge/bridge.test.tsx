@@ -618,9 +618,21 @@ describe("stops and blocks", () => {
 		act(() => app.control.setL1Chain(1))
 		await waitFor(() => expect(form().getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" }).disabled).toBe(true))
 		form().getByText(messageOf("CHAIN_MISMATCH"))
-		act(() => app.control.setL1Chain(31337))
+		await app.user.click(screen.getByRole("button", { name: "Switch to the local chain (31337)" }))
+		await waitFor(() => expect(screen.queryByTestId("switch-network")).toBeNull())
 		await submit(app)
 		await landed()
+	})
+
+	test("a claim on another chain offers the switch beside its refusal, and claims once the wallet is back", async () => {
+		const app = await claimable()
+		act(() => app.control.setL1Chain(1))
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText(messageOf("CHAIN_MISMATCH"), { exact: false })
+		await app.user.click(screen.getByRole("button", { name: "Switch to the local chain (31337)" }))
+		await waitFor(() => expect(screen.queryByTestId("switch-network")).toBeNull())
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec under the same label.")
 	})
 
 	describe("an Aztec wallet that disconnects", () => {

@@ -1,6 +1,7 @@
 import { useApp } from "../../app/context"
 import type { BridgeMachine } from "../../data/bridge-machine"
 import { ActionButton, Callout, formatAmount, LabelCrossing, Panel } from "../../ui"
+import { WrongNetwork } from "../connect/SwitchNetwork"
 import { BridgeForm } from "./BridgeForm"
 import { InFlight } from "./InFlight"
 
@@ -66,7 +67,12 @@ export function BridgeScreen() {
 				</div>
 				<ActionButton onClick={() => go("home")}>Back to balances</ActionButton>
 			</div>
-			{mode === "form" && note ? <BridgeForm note={note} /> : null}
+			{mode === "form" && note ? (
+				<div className="grid gap-4">
+					<WrongNetwork then="submit" />
+					<BridgeForm note={note} />
+				</div>
+			) : null}
 			{mode === "proving" ? <ProvingPause label={note?.label} /> : null}
 			{mode === "flight" ? <InFlight /> : null}
 		</Panel>

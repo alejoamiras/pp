@@ -5,6 +5,7 @@ import { useLive } from "../../app/live"
 import { messageOf } from "../../data/errors"
 import type { ExitView } from "../../data/ports"
 import { ActionButton, Amount, Callout, Facts, Modal, shortHex } from "../../ui"
+import { SwitchNetwork } from "../connect/SwitchNetwork"
 
 /** The sender a confirmed collect is bound to; `asOwner` is the user's explicit yes to sending from the pool owner's address. */
 export interface CollectFrom {
@@ -146,6 +147,7 @@ export function CollectReview({
 				>
 					Collect
 				</ActionButton>
+				<SwitchNetwork variant="secondary" />
 			</div>
 		</Modal>
 	)

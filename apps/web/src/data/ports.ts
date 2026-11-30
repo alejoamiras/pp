@@ -65,6 +65,13 @@ export interface L1Port {
 	signTypedData(owner: Address, td: TypedDataDefinition): Promise<Hex>
 	onAccountsChanged(f: (accounts: Address[]) => void): () => void
 	onChainChanged(f: (chainId: number) => void): () => void
+	/**
+	 * Asks the wallet to switch to the target's chain, first adding it when the wallet does not know it
+	 * and the target's RPC is one a wallet may keep; only on a user's click. The answer says nothing
+	 * about the wallet's chain, which only `onChainChanged` reports. `declined` on the user's no,
+	 * `manual` when the wallet cannot be asked here. @throws `NO_SENDER` with no wallet.
+	 */
+	switchChain(): Promise<"asked" | "declined" | "manual">
 	/** A local-stack build's dev account, which a bridge may send from with no wallet once `ready` resolves. */
 	readonly demo?: { readonly address: Address; ready(): Promise<void> }
 }

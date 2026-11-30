@@ -3,6 +3,7 @@ import { useLive } from "../../app/live"
 import { chainName } from "../../data/chain"
 import { messageOf } from "../../data/errors"
 import { ActionButton, Callout } from "../../ui"
+import { WrongNetwork } from "./SwitchNetwork"
 
 /** Why Sign in waits while the wallet has not told the page its network: the signature would be refused. */
 export const NETWORK_UNKNOWN = "Your wallet has not said which network it is on yet. Unlock it, or reload the page."
@@ -35,11 +36,7 @@ export function EthereumSignIn() {
 				Sign in with the Ethereum account that owns your pool notes. Signing derives your pool keys in this page; it sends nothing
 				and costs nothing.
 			</p>
-			{wrongChain ? (
-				<Callout tone="attn" title="Your Ethereum wallet is on another network">
-					It is on {chainName(chainId)}. Switch it to {chainName(target)}, then sign in.
-				</Callout>
-			) : null}
+			<WrongNetwork then="sign in" />
 			{status.kind === "error" ? (
 				<Callout tone="bad" title="Not signed in" role="alert">
 					{messageOf(status.code)}

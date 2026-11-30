@@ -128,6 +128,60 @@ describe("the stack's Ethereum port", () => {
 		await expect(l1.requestAccounts()).rejects.toMatchObject({ code: "NO_SENDER" })
 	})
 
+	const SEPOLIA = { l1ChainId: 11155111, l1RpcUrl: "https://rpc.sepolia.example" }
+	const SWITCH = { method: "wallet_switchEthereumChain", params: [{ chainId: "0xaa36a7" }] }
+	const ADD = {
+		method: "wallet_addEthereumChain",
+		params: [
+			{
+				chainId: "0xaa36a7",
+				chainName: "Sepolia",
+				nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+				rpcUrls: [SEPOLIA.l1RpcUrl],
+			},
+		],
+	}
+	const LOCAL_SWITCH = { method: "wallet_switchEthereumChain", params: [{ chainId: "0x7a69" }] }
+	const CHAIN = { method: "eth_chainId" }
+	const no = (code: number) => Object.assign(new Error(`refused ${code}`), { code })
+	const mobile = (code: number) => Object.assign(new Error("Internal error"), { code: -32603, data: { originalError: { code } } })
+	test.each([
+		["switches a known chain", SEPOLIA, [null], "asked", [SWITCH]],
+		[
+			"adds an unknown chain with the build's own RPC, then switches",
+			SEPOLIA,
+			[no(4902), null, "0x1", null],
+			"asked",
+			[SWITCH, ADD, CHAIN, SWITCH],
+		],
+		["asks no second switch of a wallet the add already moved", SEPOLIA, [no(4902), null, "0xaa36a7"], "asked", [SWITCH, ADD, CHAIN]],
+		[
+			"reads MetaMask Mobile's nested 4902 as an unknown chain",
+			SEPOLIA,
+			[mobile(4902), null, "0xaa36a7"],
+			"asked",
+			[SWITCH, ADD, CHAIN],
+		],
+		["stops at the user's no to the switch, nested or not", SEPOLIA, [mobile(4001)], "declined", [SWITCH]],
+		["stops at the user's no to the add", SEPOLIA, [no(4902), no(4001)], "declined", [SWITCH, ADD]],
+		["never adds a local stack's loopback chain", TARGET, [no(4902)], "manual", [LOCAL_SWITCH]],
+		["leaves a wallet that cannot switch to the user", SEPOLIA, [no(4200)], "manual", [SWITCH]],
+	] as const)("a network switch %s", async (_, target, answers, outcome, requests) => {
+		const seen: unknown[] = []
+		const queue: unknown[] = [...answers]
+		const w: InjectedWallet = {
+			async request(a) {
+				seen.push(a.params === undefined ? { method: a.method } : a)
+				if (queue.length === 0) throw new Error(`${a.method} unexpected`)
+				const next = queue.shift()
+				if (next instanceof Error) throw next
+				return next
+			},
+		}
+		await expect(stackL1(target, w).switchChain()).resolves.toBe(outcome)
+		expect(seen).toEqual(requests)
+	})
+
 	test("asking for accounts is eth_requestAccounts, which a wallet may answer with a prompt", async () => {
 		const on = wallet(TARGET.l1ChainId)
 		const asked = {
