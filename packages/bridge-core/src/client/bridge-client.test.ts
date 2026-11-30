@@ -249,6 +249,8 @@ describe("createBridgeClient", () => {
 			simulateTx: vi.fn(async () => ({})),
 		}
 		await t.client.preflight({ recipient, wallet: wallet as never })
+		const pair = [await bridgeSpend(recipient), await bridgeSpend(recipient, { note: 1 })]
+		await expect(t.client.submitBatch(pair, t.chain.wallet(), session)).rejects.toMatchObject({ code: "STAGE_UNSUPPORTED" })
 		expect(await t.client.submit(await bridgeSpend(recipient), t.chain.wallet(), session)).toMatchObject({ amount: 70n })
 	})
 
@@ -294,6 +296,8 @@ describe("createBridgeClient", () => {
 		expectTypeOf<keyof Parameters<typeof prepareBridgeSpend>[1]>().toEqualTypeOf<"note" | "amount" | "portal" | "recipient">()
 		expectTypeOf<keyof Parameters<BridgeClient["preflight"]>[0]>().toEqualTypeOf<"recipient" | "wallet">()
 		expectTypeOf<keyof SubmitOptions>().toEqualTypeOf<"onReprove" | "acceptUncertain">()
+		expectTypeOf<keyof NonNullable<Parameters<BridgeClient["submitBatch"]>[3]>>().toEqualTypeOf<"onReprove">()
+		expectTypeOf<Parameters<BridgeClient["claimCall"]>>().toEqualTypeOf<[BridgeSession, BridgeReceipt]>()
 		expectTypeOf<keyof WaitClaimableOptions>().toEqualTypeOf<"forceBlock" | "signal">()
 		expectTypeOf<Parameters<BridgeClient["claimPayload"]>>().toEqualTypeOf<[BridgeSession, BridgeReceipt]>()
 		expectTypeOf<Parameters<BridgeClient["recover"]>>().toEqualTypeOf<[BridgeSession, AztecAddress]>()

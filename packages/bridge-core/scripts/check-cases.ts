@@ -37,6 +37,10 @@ export const CASE_GROUPS = {
 		"X1",
 		"X2",
 		"BT1",
+		"M1",
+		"M2",
+		"M3",
+		"M4",
 	],
 	"local-stack": ["L1"],
 } as const satisfies Record<string, readonly string[]>

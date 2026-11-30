@@ -2,10 +2,9 @@ import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { type Address, createPublicClient, type Hash, http, type WalletClient } from "viem"
-import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import type { StackManifest } from "../stack-manifest"
 import { guarded, translate } from "./boundary"
-import { abortable, type ClaimNode, claimPayload, type WaitClaimableOptions, waitClaimable } from "./claim"
+import { abortable, type ClaimNode, claimCall, claimPayload, type WaitClaimableOptions, waitClaimable } from "./claim"
 import { type ClientDeployment, type DeploymentNode, type DeploymentReader, namedDeployment, verifyDeployment } from "./deployment"
 import { type ExitPrivateNode, type ExitPrivateRequest, exitPrivatePayload } from "./exit-private"
 import { exitPublicPayload } from "./exit-public"
@@ -17,7 +16,8 @@ import { type PreflightNode, type PreflightWallet, Preflights, preflight } from 
 import { prepareBridgeSpend } from "./prepare"
 import { type RecordsContext, records, recover } from "./records"
 import type { BridgeSession } from "./session"
-import { type SubmitContext, type SubmitOptions, type SubmitReader, submit } from "./submit"
+import { type SubmitOptions, type SubmitReader, submit } from "./submit"
+import { type BatchContext, type BatchItem, type BatchOptions, portalCapacity, submitBatch } from "./submit-batch"
 import { type ClientTiming, clientTiming, LOCAL_TIMING } from "./timing"
 import type { BridgeReceipt, BridgeRecordView, ExitStatus, ExitTicket, PreparedBridgeSpend } from "./types"
 
@@ -35,6 +35,11 @@ export interface BridgeClient {
 	/** Sends a checked bridge spend; see `submit` for the checks, the journal and the outcome codes. */
 	submit(spend: PreparedBridgeSpend, l1: WalletClient, s: BridgeSession, o?: SubmitOptions): Promise<BridgeReceipt>
 	/**
+	 * Sends 2..`maxBatch` checked spends to one recipient in one Ethereum transaction and returns each
+	 * one's outcome; see `submitBatch` for the checks, the journal and the outcome codes.
+	 */
+	submitBatch(spends: readonly PreparedBridgeSpend[], l1: WalletClient, s: BridgeSession, o?: BatchOptions): Promise<readonly BatchItem[]>
+	/**
 	 * How many spends one send may carry, and what the portal still accepts before its lifetime cap,
 	 * read live: `LIFETIME_CAP - grossAccepted`, 0 at or past the cap.
 	 * @throws BridgeClientError `RPC_FAILED` when the capacity read fails
@@ -44,6 +49,11 @@ export interface BridgeClient {
 	waitClaimable(r: BridgeReceipt, o?: WaitClaimableOptions): Promise<void>
 	/** The hub's `claim_from_pool` call for `r`, paid by the SponsoredFPC, for the recipient's wallet to send. */
 	claimPayload(s: BridgeSession, r: BridgeReceipt): Promise<ExecutionPayload>
+	/**
+	 * The hub's `claim_from_pool` call for `r` with no fee payment, so up to `MAX_BATCH` of them merge
+	 * into one transaction that pays once through the SponsoredFPC. Never log it: it carries the claim salt.
+	 */
+	claimCall(s: BridgeSession, r: BridgeReceipt): Promise<ExecutionPayload>
 	/** `recipient`'s unclaimed bridges of the session's notes, from chain data alone. */
 	recover(s: BridgeSession, recipient: AztecAddress): Promise<(BridgeReceipt & { id: string })[]>
 	/** The session's journal records, pending ones included, each with its step read from the chain. */
@@ -139,7 +149,7 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		return verified
 	}
 	const { receiptTimeoutMs } = timing
-	const submitContext = async (): Promise<SubmitContext> => ({
+	const submitContext = async (): Promise<BatchContext> => ({
 		deployment: await deployment(),
 		reader,
 		store,
@@ -167,15 +177,11 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	return Object.freeze({
 		preflight: async (a) => preflight({ deployment: await deployment(), node, preflights }, a),
 		submit: (spend, l1, s, o) => submit(submitContext, spend, l1, s, o),
+		submitBatch: (spends, l1, s, o) => submitBatch(submitContext, spends, l1, s, o),
 		batchLimits: () =>
 			guarded(async () => {
 				const d = await deployment()
-				const portal = { address: d.portal, abi: PROCESSOR_PORTAL_ABI } as const
-				const [cap, gross] = await Promise.all([
-					reader.readContract({ ...portal, functionName: "LIFETIME_CAP" }),
-					reader.readContract({ ...portal, functionName: "grossAccepted" }),
-				])
-				return { maxBatch: d.maxBatch, capacity: cap > gross ? cap - gross : 0n }
+				return { maxBatch: d.maxBatch, capacity: await portalCapacity(reader, d.portal) }
 			}),
 		waitClaimable: async (r, o) => {
 			await abortable(deployment(), o?.signal).catch((e: unknown) => {
@@ -184,6 +190,7 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 			return waitClaimable(node, r, o)
 		},
 		claimPayload: async (s, r) => claimPayload(await deployment(), s, r),
+		claimCall: async (s, r) => claimCall(await deployment(), s, r),
 		recover: async (s, recipient) => recover(await recordsContext(), s, recipient),
 		records: async (s) => records(await recordsContext(), s),
 		ragequitPayload: (a) => payload(() => ({ payee: a.payee, amount: a.amount, label: a.label }), ragequitPayload),
