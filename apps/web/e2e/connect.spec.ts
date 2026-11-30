@@ -18,7 +18,7 @@ test.use({ family: "connect", cells: 3, spares: 0 })
 const FIXTURE_NOTE = "4097"
 
 // Fails if the page or the wallet frame is not cross-origin isolated, the served headers drift from
-// the built ones, or the SDK, Radix or zod trip the CSP.
+// the built ones, the SDK, Radix or zod trip the CSP, or a label-state badge runs into its meaning.
 test("connects the plain wallet in an isolated page and frame, under the CSP, sending nothing", async ({ page, run, actor }) => {
 	const watch = await watchPage(page)
 
@@ -30,6 +30,18 @@ test("connects the plain wallet in an isolated page and frame, under the CSP, se
 	expect(served["content-security-policy"]).toBe(built["Content-Security-Policy"])
 	expect(served["content-security-policy"]).toContain(`frame-src ${run.testWalletOrigins.plain} ${run.testWalletOrigins.full}`)
 	expect(await page.evaluate(() => crossOriginIsolated)).toBe(true)
+
+	// jsdom does no layout: only a browser shows a badge wider than its column.
+	const legend = page.getByRole("region", { name: "Label states" })
+	await expect(legend).toBeVisible()
+	const rows = await legend.getByRole("listitem").all()
+	expect(rows).not.toHaveLength(0)
+	for (const row of rows) {
+		const badge = row.locator("[data-tone]")
+		const [box, meaning] = await Promise.all([badge.boundingBox(), row.locator(":scope > span").nth(1).boundingBox()])
+		if (!box || !meaning) throw new Error(`legend row "${await badge.innerText()}" has no layout box`)
+		expect(box.x + box.width, `"${await badge.innerText()}" ends before its meaning starts`).toBeLessThanOrEqual(meaning.x)
+	}
 
 	const frame = await connectWallet(page, { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address })
 	expect(await frame.evaluate(() => crossOriginIsolated)).toBe(true)
