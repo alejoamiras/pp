@@ -2,8 +2,9 @@
 
 The web app for the label bridge. It shows a pool balance by label, bridges part of a pool note to
 Aztec under the same label, connects an Aztec wallet through the wallet SDK, waits for the bridge and
-claims it, lists private balances by label with their allow-list state, and sends privately,
-unshields, shields, leaves to Ethereum (ragequit), withdraws to Ethereum from a label or from the
+claims it, lists private balances by label with their allow-list state, sends privately from as
+many labels as a payment takes (up to four per transaction, one wallet approval each), unshields,
+shields, leaves to Ethereum (ragequit), withdraws to Ethereum from a label or from the
 public balance, and collects exits on Ethereum.
 
 Every screen runs on an in-memory fixture world behind the data ports in `src/data/ports.ts`. The
@@ -19,8 +20,9 @@ public balance, the private send, the unshield, the shield, the ragequit and bot
 Ethereum through the connected wallet, and the exit tickets, their status and their collection
 through bridge-core's client. The allow list is the registry's record and its time read at one Aztec
 block, with each label checked against the bot's snapshot of that record's lists in one Web Worker
-(see below). A private send, an unshield or a withdrawal from a label checks its label again right
-before it is built and sends nothing for a label the latest list does not hold. A withdrawal from a
+(see below). A private send, an unshield or a withdrawal from a label checks its labels again right
+before it is built, a transaction's labels all against one record, and sends nothing for a label the
+latest list does not hold. A withdrawal from a
 label is the hub's private exit: Ethereum sees the payee and the amount but not the label, and its
 public calls do not name the Aztec account. These spends, the shield and the public withdrawal are
 paid by the SponsoredFPC. On the local stack

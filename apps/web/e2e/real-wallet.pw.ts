@@ -2,7 +2,7 @@
  * The pinned release of the real wallet, driven through its own windows behind the browser-level
  * fence (run with `bun run --cwd packages/e2e-kit test:real-wallet`). Serial: each test builds on
  * the state the previous one left. The wallet holds two accounts and grants both; every flow runs
- * from the first, and the last test pays the second. Payer: anvil's seeded accounts on L1, the
+ * from the first, and the last two tests pay the second. Payer: anvil's seeded accounts on L1, the
  * SponsoredFPC on Aztec; the wallet's accounts never hold Fee Juice.
  */
 import type { Page } from "@playwright/test"
@@ -39,6 +39,8 @@ const READ_MS = 60_000
 const ACTION_MS = 60_000
 /** The other account's tab reading a private send through the wallet; measured at about 6 s. */
 const DISCOVERED_MS = 2 * 60_000
+/** The stack's allow-list bot approving a shield: it ticks on each Aztec block and at least every 30 s. */
+const APPROVED_MS = 3 * 60_000
 
 /**
  * A test's cap: its waits in sequence, plus two minutes for the steps between them. Approval ends
@@ -52,6 +54,8 @@ function capOf(...waits: number[]): number {
 let claimed: { label: bigint; amount: bigint; init: bigint } | undefined
 /** What `withdraws` left in the first account for `pays the other account`. */
 let left: { label: bigint; amount: bigint } | undefined
+/** What `pays the other account` left: the label's change with the first account, its credit with the second. */
+let paid: { from: string; to: string; label: bigint; change: bigint; credit: bigint } | undefined
 
 /** The account the app has selected; `aztec-account` matches one tab per granted account. */
 async function selectedAccount(page: Page): Promise<string> {
@@ -353,4 +357,77 @@ test("pays the other account", async ({ realWallet: rw, run }) => {
 	await expect(amountOf(row)).toHaveText(credit, { timeout: DISCOVERED_MS })
 	rw.log(`the other account's tab read the note ${((Date.now() - switched) / 1000).toFixed(1)} s after the switch`)
 	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the transfer").toHaveLength(5)
+	paid = { from, to, label: left.label, change: left.amount - sent, credit: sent }
+})
+
+/** Unshields `amount` of `label` and shields all of it back into a new label, each approved in the wallet; returns the new label's row. */
+async function birthFrom(rw: RealWallet, label: bigint, amount: bigint, decimals: number) {
+	const page = rw.appPage
+	const dialog = page.getByTestId("action-dialog")
+	await page.locator(`[data-testid="label-row"][data-label="${label}"]`).getByRole("button", { name: "Unshield" }).click()
+	await dialog.getByLabel(/Amount/).fill(plainAmount(amount, decimals))
+	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Unshield" }).click())
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await page.getByTestId("public-row").getByRole("button", { name: "Shield", exact: true }).click()
+	await expect(dialog.getByLabel(/Amount/)).toBeVisible()
+	await dialog.getByRole("button", { name: "All" }).click()
+	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Shield", exact: true }).click())
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
+	await dialog.getByRole("button", { name: "Close" }).click()
+	const birth = page.locator(`[data-testid="label-row"]:not([data-label="${label}"])`)
+	await expect(birth).toHaveCount(1, { timeout: READ_MS })
+	await expect(birth).toHaveAttribute("data-state", "ACTIVE", { timeout: APPROVED_MS })
+	return birth
+}
+
+// Fails if the wallet refuses, cannot prove or cannot send one transaction that pays from two labels
+// behind one sponsored payment, if that takes more than one approval or one send, or if the other
+// account's tab does not read both labels' notes.
+test("pays the other account from two labels in one transaction", async ({ realWallet: rw, run }) => {
+	test.setTimeout(
+		capOf(EXECUTE_APPROVAL_MS, PROVED_MS, EXECUTE_APPROVAL_MS, PROVED_MS, APPROVED_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS),
+	)
+	if (!paid) throw new Error("pays the other account left nothing to send")
+	const { from, to, label, change, credit } = paid
+	const page = rw.appPage
+	const s = await seededStack(run)
+	const shown = (v: bigint) => `${formatAmount(v, s.decimals, 2)}${s.symbol}`
+	const moved = change / 2n
+	expect(moved, "the change splits into two labels").toBeGreaterThan(0n)
+	await page.locator(`[data-testid="aztec-account"][data-address="${from}"]`).click()
+	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", from)
+	const row = page.locator(`[data-testid="label-row"][data-label="${label}"]`)
+	await expect(amountOf(row)).toHaveText(shown(change), { timeout: READ_MS })
+	const born = await (await birthFrom(rw, label, moved, s.decimals)).getAttribute("data-label")
+	expect(rw.node.sentTxHashes(), "the unshield and the shield went out once each").toHaveLength(7)
+
+	// Everything both labels hold is more than either holds, so the plan takes both, in one transaction.
+	const dialog = page.getByTestId("action-dialog")
+	await page.getByTestId("connect-panel").getByRole("button", { name: "Send", exact: true }).click()
+	await dialog.locator(`[data-testid="own-recipient"][data-address="${to}"]`).click()
+	await dialog.getByRole("button", { name: "All" }).click()
+	const preview = dialog.getByTestId("send-preview")
+	await expect(preview).toContainText("1 approval in your wallet")
+	await expect(preview.locator("[data-label]")).toHaveCount(2)
+	const start = Date.now()
+	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Send", exact: true }).click())
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
+	rw.log(`two-label send approved to sent in ${((Date.now() - start) / 1000).toFixed(1)} s`)
+	const sent = rw.node.sentTxHashes()
+	expect(sent, "one approval sent exactly one more transaction").toHaveLength(8)
+	const tx = await rw.chain.sentTx(sent[7] ?? "")
+	const sponsorship = await rw.chain.sponsorship(tx)
+	expect(tx.succeeded, "the two-label send succeeded").toBe(true)
+	expect(sponsorship.written, "the SponsoredFPC paid the fee").toBe(sponsorship.before - sponsorship.fee)
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(page.getByTestId("label-row")).toHaveCount(0, { timeout: READ_MS })
+
+	await page.locator(`[data-testid="aztec-account"][data-address="${to}"]`).click()
+	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", to)
+	await expect(amountOf(row)).toHaveText(shown(credit + change - moved), { timeout: DISCOVERED_MS })
+	await expect(amountOf(page.locator(`[data-testid="label-row"][data-label="${born}"]`))).toHaveText(shown(moved), {
+		timeout: DISCOVERED_MS,
+	})
+	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the two-label send").toHaveLength(8)
 })
