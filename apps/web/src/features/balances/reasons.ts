@@ -11,9 +11,9 @@ import type { TxAction } from "../../data/tx"
  * checked spends only.
  */
 export function useActionReason() {
-	const { refusal, tx, connection } = useApp()
+	const { refusal, tx, aztecAccount } = useApp()
 	return (action: AztecAction & TxAction, label?: LabelView | null): string | undefined => {
-		const code = refusal(action) ?? tx.blocked(action, connection?.accounts[0] ?? null)
+		const code = refusal(action) ?? tx.blocked(action, aztecAccount)
 		if (code !== null) return messageOf(code)
 		if (label === undefined || action === "ragequit") return undefined
 		if (label === null) return "Reading the allow list…"

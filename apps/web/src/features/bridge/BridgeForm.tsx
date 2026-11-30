@@ -9,6 +9,7 @@ import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
 import { parseAmount } from "../../data/parse"
 import { ActionButton, Amount, Callout, Facts, Field, LabelChip, plainAmount, shortHex } from "../../ui"
+import { OwnerTag } from "../connect/OwnerTag"
 import { FailureCallout } from "./Failure"
 
 /** The account a bridge sends from: the local demo's dev account once chosen, else the wallet's selected one. */
@@ -35,14 +36,17 @@ function submitBlock(
 /** Preflight runs on its own once a recipient is connected, and again after any change voids it. */
 function useAutoPreflight(m: BridgeMachine, recipient: string | null, epoch: number | null) {
 	const { bridge } = useApp()
-	const { preflight, invalidate } = bridge
+	const { preflight, invalidate, restart, checkedFor } = bridge
 	useEffect(() => {
 		if (m.step === "preparing" && m.phase === "idle" && m.failure === null && recipient && epoch !== null) preflight(recipient)
 	}, [m.step, m.phase, m.failure, recipient, epoch, preflight])
 	useEffect(() => {
 		const b = m.binding
+		const asked = checkedFor()
 		if (b && (b.recipient !== recipient || b.epoch !== epoch)) invalidate()
-	}, [m.binding, recipient, epoch, invalidate])
+		// A check still running, or failed, for another account precedes any Submit, so nothing was sent: start over.
+		else if (m.attempt === null && asked !== null && asked !== recipient && (m.phase === "preflight" || m.failure !== null)) restart()
+	}, [m.binding, m.attempt, m.phase, m.failure, recipient, epoch, invalidate, restart, checkedFor])
 }
 
 /** With no dev account to send from, the bridge's sender is a second wallet account, which needs ETH of its own. */
@@ -107,19 +111,20 @@ function SenderCheck({ now, sender }: { now: Live; sender: Address | null }) {
 }
 
 export function BridgeForm({ note }: { note: PoolNoteView }) {
-	const { bridge, live, source, connection, refusal } = useApp()
+	const { bridge, live, source, aztecAccount: recipient, refusal } = useApp()
 	const now = useLive(live)
 	const { decimals, symbol } = source.deployment
 	const m = bridge.machine
 	const [text, setText] = useState(() => (bridge.subject?.amount ? plainAmount(bridge.subject.amount, decimals) : ""))
 	const parsed = parseAmount(text, decimals)
 	const amount = parsed !== null && parsed > 0n && parsed <= note.value ? parsed : null
-	const recipient = connection?.accounts[0] ?? null
 	useAutoPreflight(m, recipient, now.epoch)
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
 	const block = claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient, amount)
 	const lastNotice = bridgeView(m).log.at(-1)
+	// A failure's offers act on the attempt it came from, whichever account is picked now.
+	const into = m.failure && m.attempt ? m.attempt.recipient : recipient
 	return (
 		<div className="grid gap-4" data-testid="bridge-form" data-phase={m.phase}>
 			<Field
@@ -142,7 +147,7 @@ export function BridgeForm({ note }: { note: PoolNoteView }) {
 						value: <Amount value={note.value - (amount ?? 0n)} decimals={decimals} symbol={symbol} />,
 					},
 					{ key: "from", term: "Sent from (Ethereum)", value: sender ? shortHex(sender) : "—", mono: true },
-					{ key: "to", term: "Into (Aztec)", value: recipient ? shortHex(recipient) : "—", mono: true },
+					{ key: "to", term: "Into (Aztec)", value: into ? <OwnerTag address={into} /> : "—" },
 				]}
 			/>
 			{m.failure ? (

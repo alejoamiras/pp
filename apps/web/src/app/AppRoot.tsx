@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useState } from "react"
 import type { DataSource } from "../data/source"
+import { accountName } from "../data/wallet/types"
 import { nextFrame } from "../data/timer"
 import { BridgeScreen } from "../features/bridge/BridgeScreen"
 import { DetailsButton } from "../features/details/Details"
@@ -25,9 +26,8 @@ const SECTIONS: { key: View; label: string }[] = [
 ]
 
 function Header() {
-	const { live, connection } = useApp()
+	const { live, connection, aztecAccount: aztec } = useApp()
 	const { account } = useLive(live)
-	const aztec = connection?.accounts[0]
 	return (
 		<header className="flex flex-wrap items-center justify-between gap-3">
 			<div>
@@ -36,7 +36,15 @@ function Header() {
 			</div>
 			<div className="flex flex-wrap items-center gap-1.5">
 				{account ? <ConnectionPill name="Ethereum" value={shortHex(account)} title={account} /> : null}
-				{aztec ? <ConnectionPill name="Aztec" value={shortHex(aztec)} title={aztec} /> : null}
+				{aztec && connection ? (
+					<ConnectionPill
+						name="Aztec"
+						wallet={connection.walletName}
+						alias={accountName(connection, aztec)}
+						value={shortHex(aztec)}
+						title={aztec}
+					/>
+				) : null}
 				<DetailsButton />
 			</div>
 		</header>

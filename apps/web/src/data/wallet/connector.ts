@@ -15,7 +15,7 @@ import type { FunctionScope, Manifest } from "../capabilities"
 import { isUserRejection, providerCode } from "../errors"
 import type { WalletPort } from "../ports"
 import { sanitizeWalletIcon, sanitizeWalletName } from "./display"
-import { parseGrant } from "./grant"
+import { grantedAliases, parseGrant } from "./grant"
 import { assertNodeServesTarget } from "./node-check"
 import {
 	type AztecConnection,
@@ -220,7 +220,8 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			if (granted.accounts.length === 0) throw noAccountsError()
 			s.live = provider
 			s.held = { epoch: mine, wallet, grant: granted }
-			return { epoch: mine, walletName: option.name, accounts: granted.accounts, grant: granted }
+			const aliases = grantedAliases(answer, granted.accounts)
+			return { epoch: mine, walletName: option.name, accounts: granted.accounts, aliases, grant: granted }
 		} catch (err) {
 			await s.release(provider, mine)
 			throw failureOf(mine, err)

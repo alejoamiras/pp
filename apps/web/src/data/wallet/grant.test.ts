@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest"
 import { type AztecAction, stageManifest } from "../capabilities"
 import { canDispatch } from "../actions"
 import type { AztecAddress } from "../stack-types"
-import { grantedAccounts, MAX_GRANTED_ACCOUNTS, parseGrant, scopeKey } from "./grant"
+import { ACCOUNT_ALIAS_MAX, grantedAccounts, grantedAliases, MAX_GRANTED_ACCOUNTS, parseGrant, scopeKey } from "./grant"
+import { accountName } from "./types"
 
 const address = (n: number) => `0x${n.toString(16).padStart(64, "0")}`
 
@@ -88,6 +89,34 @@ describe("the granted accounts", () => {
 			granted: [{ type: "accounts", canGet: true, accounts: Array.from({ length: 40 }, (_, i) => ({ item: address(i + 1) })) }],
 		}
 		expect(grantedAccounts(many)).toHaveLength(MAX_GRANTED_ACCOUNTS)
+	})
+
+	test("aliases are read for granted accounts only, from each one's first entry, cleaned and capped as text", () => {
+		const [a, b, c, d, e] = [1, 2, 3, 4, 5].map((n) => address(n) as AztecAddress)
+		const answer = {
+			granted: [
+				{
+					type: "accounts",
+					canGet: true,
+					accounts: [
+						{ alias: "Main‮​", item: a },
+						{ alias: "x".repeat(40), item: b },
+						{ alias: "Again", item: a },
+						{ alias: "Not granted", item: c },
+						{ alias: 7, item: d },
+						{ alias: "Later", item: d },
+						{ alias: " ​ ", item: e },
+					],
+				},
+			],
+		}
+		const aliases = grantedAliases(answer, [a, b, d, e])
+		expect([...aliases]).toEqual([
+			[a, "Main"],
+			[b, `${"x".repeat(ACCOUNT_ALIAS_MAX)}…`],
+		])
+		expect([a, d, e].map((x) => accountName({ accounts: [a, b, d, e], aliases }, x))).toEqual(["Main", "Account 3", "Account 4"])
+		expect(grantedAliases({ granted: "everything" }, [a]).size).toBe(0)
 	})
 
 	test("an answer's scopes are read up to 1024 distinct entries, so a requested one past them is refused", () => {

@@ -52,6 +52,24 @@ function useDriver({ source, live, session, claimRefusal, frame }: Omit<Deps, "s
 	)
 }
 
+/**
+ * The recipient check, remembering whom the run's latest one was asked for: that outlives the form,
+ * which unmounts on Balances, and stops counting once a fresh run aborts the signal it was asked under.
+ */
+function usePreflight(driver: BridgeDriver | null, dispatch: Dispatch, run: RefObject<AbortController>) {
+	const checked = useRef<{ recipient: string; signal: AbortSignal } | null>(null)
+	const preflight = useCallback(
+		(recipient: string) => {
+			const { signal } = run.current
+			checked.current = { recipient, signal }
+			void driver?.preflight(recipient, dispatch, signal)
+		},
+		[driver, dispatch, run],
+	)
+	const checkedFor = useCallback(() => (checked.current && !checked.current.signal.aborted ? checked.current.recipient : null), [])
+	return { preflight, checkedFor }
+}
+
 interface CheckDeps {
 	driver: BridgeDriver | null
 	dispatch: Dispatch
@@ -101,6 +119,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const [subject, setSubject] = useState<BridgeSubject | null>(null)
 	const run = useRef(new AbortController())
 	const driver = useDriver(deps)
+	const { preflight, checkedFor } = usePreflight(driver, dispatch, run)
 	const fresh = useCallback(() => {
 		run.current.abort()
 		run.current = new AbortController()
@@ -186,7 +205,8 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		check,
 		recheck,
 		claim,
-		preflight: useCallback((recipient: string) => void driver?.preflight(recipient, dispatch, run.current.signal), [driver]),
+		preflight,
+		checkedFor,
 		invalidate: useCallback(() => dispatch({ type: "invalidate" }), []),
 		/** Back to a fresh form for the same note. */
 		restart: useCallback(() => void fresh(), [fresh]),

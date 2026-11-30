@@ -1,7 +1,8 @@
 import { useApp } from "../../app/context"
 import type { BridgeMachine } from "../../data/bridge-machine"
 import { bridgeView } from "../../data/model"
-import { ActionButton, Amount, Callout, type CrossingState, Facts, LabelChip, LabelCrossing, shortHex, Stepper } from "../../ui"
+import { ActionButton, Amount, Callout, type CrossingState, Facts, LabelChip, LabelCrossing, Stepper } from "../../ui"
+import { OwnerTag } from "../connect/OwnerTag"
 import { WrongNetwork } from "../connect/SwitchNetwork"
 import { FailureCallout } from "./Failure"
 import { NoticeLog } from "./NoticeLog"
@@ -44,10 +45,10 @@ function NowPanel({ m }: { m: BridgeMachine }) {
 
 /** The claim request, spelled out before the wallet asks. */
 function NextYou() {
-	const { bridge, source, connection } = useApp()
+	const { bridge, source, aztecAccount } = useApp()
 	const { amount, note } = bridge.subject ?? { amount: null, note: null }
 	// The claim sends from the record's recipient, which can be any of the wallet's accounts.
-	const into = bridge.machine.record?.recipient ?? connection?.accounts[0]
+	const into = bridge.machine.record?.recipient ?? bridge.machine.attempt?.recipient ?? aztecAccount
 	return (
 		<div className="grid gap-3">
 			<Callout tone="attn" eyebrow="Next, you" title="Your Aztec wallet will ask you to approve one transaction">
@@ -64,7 +65,7 @@ function NextYou() {
 									<Amount value={amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
 								),
 						},
-						{ key: "into", term: "Into", value: into ? shortHex(into) : "—", mono: true },
+						{ key: "into", term: "Into", value: into ? <OwnerTag address={into} /> : "—" },
 						{ key: "label", term: "Label", value: note ? <LabelChip label={note.label} /> : "—" },
 						{ key: "fee", term: "Fee", value: "Sponsored" },
 					]}

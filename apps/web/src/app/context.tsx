@@ -5,6 +5,7 @@ import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
 import type { AztecAction } from "../data/capabilities"
 import type { UiCode } from "../data/errors"
 import type { DataSource } from "../data/source"
+import type { AztecAddress } from "../data/stack-types"
 import type { AztecConnection } from "../data/wallet/types"
 import { type Connect, useConnect } from "../features/connect/useConnect"
 import { createLiveStore, type LiveStore } from "./live"
@@ -29,6 +30,13 @@ export interface App {
 	eth: Ethereum
 	connect: Connect
 	connection: AztecConnection | null
+	/**
+	 * The Aztec account the page reads and sends as, and bridges into: the one picked in this connection,
+	 * else its first. `null` with no connection.
+	 */
+	aztecAccount: AztecAddress | null
+	/** Picks one of the connection's accounts; any other address is ignored. */
+	selectAztecAccount(account: AztecAddress): void
 	/** The guarded port: a call the grant does not cover rejects before the port sees it. */
 	aztec: DataSource["aztec"]
 	refusal(action: AztecAction): Refusal | null
@@ -61,6 +69,15 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 	)
 	const connect = useConnect(source, onConnection)
 	const connection = connect.step.kind === "connected" ? connect.step.connection : null
+	// A pick belongs to the connection it was made in: every new connection starts on the wallet's first account.
+	const [picked, pick] = useState<{ epoch: number; account: AztecAddress } | null>(null)
+	const aztecAccount = connection === null ? null : picked?.epoch === connection.epoch ? picked.account : (connection.accounts[0] ?? null)
+	const selectAztecAccount = useCallback(
+		(account: AztecAddress) => {
+			if (connection?.accounts.includes(account)) pick({ epoch: connection.epoch, account })
+		},
+		[connection],
+	)
 	const grant = useRef(connection?.grant ?? null)
 	grant.current = connection?.grant ?? null
 	const { stage } = source.deployment
@@ -72,7 +89,7 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 		() => guardAztec(source.aztec, (a) => dispatchRefusal(grant.current, a, stage, source.deployment) === null),
 		[source, stage],
 	)
-	return { connect, connection, refusal, aztec }
+	return { connect, connection, aztecAccount, selectAztecAccount, refusal, aztec }
 }
 
 interface Props {

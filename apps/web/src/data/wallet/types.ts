@@ -30,7 +30,14 @@ export interface AztecConnection {
 	readonly walletName: string
 	/** Granted accounts, canonical and deduplicated, in the wallet's order. */
 	readonly accounts: readonly AztecAddress[]
+	/** The wallet's alias for each of `accounts` that has one (`grantedAliases`); untrusted text, interpolated only. */
+	readonly aliases: ReadonlyMap<AztecAddress, string>
 	readonly grant: Grant
+}
+
+/** What the page calls `account`: the wallet's alias, else its place in the wallet's list. */
+export function accountName(c: Pick<AztecConnection, "accounts" | "aliases">, account: AztecAddress): string {
+	return c.aliases.get(account) ?? `Account ${c.accounts.indexOf(account) + 1}`
 }
 
 /** Shows the user the verification grid; resolves whether it matches the wallet's. */

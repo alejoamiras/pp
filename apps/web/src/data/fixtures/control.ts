@@ -45,6 +45,8 @@ export interface FixtureControl {
 	setL1Chain(chainId: number): void
 	/** The next connect's grant leaves out the contract scope, as the kit's `declineNextGrant`. */
 	declineNextGrant(): void
+	/** Every later connect shares a second account, as when the person picks two in the wallet. */
+	shareSecondAccount(): void
 	/** Clears an account's keys (the owner's by default) from the fixture keystore, as for one that never registered. */
 	unregisterOwner(account?: Address): void
 	/** The Aztec wallet disconnects on its own. */
@@ -122,6 +124,10 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 		declineNextGrant: () =>
 			w.update((s) => {
 				s.declineNextGrant = true
+			}),
+		shareSecondAccount: () =>
+			w.update((s) => {
+				s.shareSecond = true
 			}),
 		unregisterOwner: (account = ACCOUNTS.owner) => {
 			if (!isAddress(account)) throw new Error(`__ppFixtures.unregisterOwner: bad address ${JSON.stringify(account)}`)

@@ -30,9 +30,9 @@ const BUTTONS: Record<Exclude<Offer, "none">, string> = {
  * passes `acceptUncertain`.
  */
 export function FailureCallout({ failure }: { failure: Failure }) {
-	const { bridge, connection } = useApp()
+	const { bridge, aztecAccount } = useApp()
 	const amount = bridge.subject?.amount ?? null
-	const recipient = bridge.subject?.recipient ?? connection?.accounts[0] ?? ""
+	const recipient = bridge.subject?.recipient ?? aztecAccount ?? ""
 	const resubmit = (acceptUncertain: boolean) => amount !== null && void bridge.submit(amount, recipient, acceptUncertain)
 	const act = (offer: Offer) => {
 		if (offer === "prepare-again") return bridge.restart()

@@ -16,9 +16,10 @@ export function Panel({ title, subtitle, aside, children, ...rest }: Props) {
 		>
 			{title ? (
 				<header className="mb-3 flex items-start justify-between gap-3">
-					<div>
+					<div className="min-w-0">
 						<h2 className="text-title font-bold tracking-[-0.01em]">{title}</h2>
-						{subtitle ? <p className="text-meta text-ink-3">{subtitle}</p> : null}
+						{/* A subtitle can carry a wallet's account alias: one long word must wrap, not widen the page. */}
+						{subtitle ? <p className="text-meta text-ink-3 [overflow-wrap:anywhere]">{subtitle}</p> : null}
 					</div>
 					{aside}
 				</header>

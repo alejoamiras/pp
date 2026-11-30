@@ -3,6 +3,7 @@ import { useAllowList, useAllowListProgress, useBalances, usePublicBalance } fro
 import type { AztecAddress, Origin } from "../../data/stack-types"
 import { messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
+import { accountName } from "../../data/wallet/types"
 import { chainAge } from "../../data/model"
 import { ActionButton, Amount, Callout, EmptyState, Panel, StateBadge, shortHex } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
@@ -133,14 +134,14 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 }
 
 export function AztecPanel({ onAction }: { onAction(a: HomeAction): void }) {
-	const { connect, connection } = useApp()
-	const account = connection?.accounts[0] ?? null
+	const { connect, connection, aztecAccount: account } = useApp()
 	return (
 		<Panel
 			data-testid="connect-panel"
 			data-state={connect.step.kind}
+			data-account={account ?? undefined}
 			title="Aztec"
-			subtitle={account ? shortHex(account) : "Private balances, by label."}
+			subtitle={account && connection ? `${accountName(connection, account)} · ${shortHex(account)}` : "Private balances, by label."}
 			aside={account ? <PrivateTotal account={account} /> : undefined}
 		>
 			<AztecConnect />
