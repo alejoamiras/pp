@@ -343,12 +343,13 @@ describe("startBot, edges", () => {
 			releasePorts: releaseNone,
 		})
 		const log = join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`)
-		await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain("after-stderr"))
+		// A cold child start under parallel workers can take seconds before the 200 ms write.
+		await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain("after-stderr"), { timeout: 10_000 })
 		rmSync(c.dataDir as string, { recursive: true, force: true })
 		const t0 = Date.now()
 		await bot.stop()
 		expect(Date.now() - t0).toBeLessThan(5_000)
-	})
+	}, 30_000)
 
 	it("hands the child an empty PATH and the account's home when the caller's environment has neither", async () => {
 		const c = config("bare-env")
@@ -366,7 +367,7 @@ describe("startBot, edges", () => {
 				releasePorts: releaseNone,
 			})
 			const log = join(CACHE_LOGS, `${c.runId}.log`)
-			await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain('{"env":'))
+			await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain('{"env":'), { timeout: 10_000 })
 			const seen = readFileSync(log, "utf8")
 				.split("\n")
 				.find((l) => l.startsWith('{"env":'))
@@ -375,7 +376,7 @@ describe("startBot, edges", () => {
 		} finally {
 			Object.assign(process.env, saved)
 		}
-	})
+	}, 30_000)
 
 	it("keeps the data dir unless asked, logs the child's stdout and stderr, and kills past killAfterMs", async () => {
 		const c = config("kept")
@@ -387,8 +388,9 @@ describe("startBot, edges", () => {
 			killAfterMs: 300,
 			releasePorts: releaseNone,
 		})
-		await vi.waitFor(() =>
-			expect(readFileSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`), "utf8")).toContain("to-stderr"),
+		await vi.waitFor(
+			() => expect(readFileSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`), "utf8")).toContain("to-stderr"),
+			{ timeout: 10_000 },
 		)
 		const t0 = Date.now()
 		await bot.stop()
@@ -397,7 +399,7 @@ describe("startBot, edges", () => {
 		rmSync(c.dataDir as string, { recursive: true, force: true })
 		const log = readFileSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`), "utf8")
 		expect([log.includes("to-stdout"), log.includes("to-stderr")]).toEqual([true, true])
-	})
+	}, 30_000)
 
 	it("defaults the data dir under the cache, and reports a release whose registry stayed locked", async () => {
 		const { dataDir: _, ...c } = config("default-dir")
