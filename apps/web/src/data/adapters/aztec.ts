@@ -10,6 +10,7 @@ import { type ExecutionPayload, TxHash, TxStatus } from "@aztec-labs/aztec.js/tx
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import type { Hex } from "viem"
+import type { AppContract } from "../capabilities"
 import { BridgeFailure, isWalletRefusal } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { parseAztecAddress, parseBalanceRow, parseU128 } from "../parse"
@@ -17,9 +18,6 @@ import type { AztecPort, AztecReceipt, Deployment, LabelBalance, Sent } from "..
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type ScopeBucket, scopeKey } from "../wallet/grant"
-
-/** The app's own contracts, the only ones it registers. */
-export type AppContract = "hub" | "token"
 
 const ARTIFACTS = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact } as const
 
@@ -44,7 +42,7 @@ export interface AztecSend {
 	readonly from: AztecAddress
 	/** Already paid by the SponsoredFPC. */
 	readonly payload: ExecutionPayload
-	/** The contracts the payload's private calls run, which the wallet must know. */
+	/** The contracts the payload's calls run, which the wallet must have registered: its action's `registeredBy`. */
 	readonly contracts: readonly AppContract[]
 	/** Runs right before the wallet is asked to send; when it throws, nothing is sent. */
 	handoff(): void

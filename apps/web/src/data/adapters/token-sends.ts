@@ -13,6 +13,7 @@ import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { rootFresh } from "@pp/label-paths"
+import { registeredBy } from "../capabilities"
 import { assertSpendable } from "../chunks"
 import { AllowListError, BridgeFailure, codeOf } from "../errors"
 import { NO_LIST_CODES, noListCode } from "../list-post"
@@ -105,13 +106,21 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 	}
 }
 
-export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, "transferPrivate" | "unshield" | "shield"> {
+type TokenSend = "transferPrivate" | "unshield" | "shield"
+
+export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend> {
 	const payloads = spendPayloads({ token: d.aztec.deployment.token, sponsoredFpc: d.sponsoredFpc })
-	const send = async (from: AztecAddress, on: AztecSendHooks, build: (wallet: Wallet) => Promise<ExecutionPayload>): Promise<Sent> => {
+	const send = async (
+		action: TokenSend,
+		from: AztecAddress,
+		on: AztecSendHooks,
+		build: (wallet: Wallet) => Promise<ExecutionPayload>,
+	): Promise<Sent> => {
 		const payload = await build(boundTo(d.aztec, on.epoch).wallet)
-		return sendThroughWallet(d.aztec, { epoch: on.epoch, from, payload, contracts: ["token"], handoff: () => on.handoff() })
+		return sendThroughWallet(d.aztec, { epoch: on.epoch, from, payload, contracts: registeredBy(action), handoff: () => on.handoff() })
 	}
 	const spend = async (
+		action: TokenSend,
 		from: AztecAddress,
 		at: { label: bigint; origin: Origin; amount: bigint },
 		on: AztecSendHooks,
@@ -121,15 +130,16 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, "transferPriv
 		// Read after the check's wait, so notes spent meanwhile (from another tab) refuse here, not in the
 		// wallet, where a failed simulation cannot be told from a send that went out.
 		assertSpendable(await d.notes(from, at.label), at.amount)
-		return send(from, on, (wallet) => build(wallet, path))
+		return send(action, from, on, (wallet) => build(wallet, path))
 	}
 	return {
-		transferPrivate: (from, a, on) => spend(from, a, on, (wallet, path) => payloads.transferPrivate(wallet, a, path)),
-		unshield: (from, a, on) => spend(from, a, on, (wallet, path) => payloads.unshield(wallet, a, path)),
+		transferPrivate: (from, a, on) =>
+			spend("transferPrivate", from, a, on, (wallet, path) => payloads.transferPrivate(wallet, a, path)),
+		unshield: (from, a, on) => spend("unshield", from, a, on, (wallet, path) => payloads.unshield(wallet, a, path)),
 		shield: async (from, amount, on) => {
 			// A balance spent since the dialog opened fails the wallet's simulation past the handoff, which holds the account.
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			return send(from, on, (wallet) => payloads.shield(wallet, amount))
+			return send("shield", from, on, (wallet) => payloads.shield(wallet, amount))
 		},
 	}
 }

@@ -39,6 +39,7 @@ import {
 	UserRejectedRequestError,
 } from "viem"
 import type { StackManifestJson } from "../../build/target"
+import { registeredBy } from "../capabilities"
 import { BridgeFailure, ProviderError, type UiCode } from "../errors"
 import { loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
@@ -300,7 +301,7 @@ function stackSession(c: Ctx): Session {
 				epoch: on.epoch,
 				from: recipient,
 				payload,
-				contracts: ["hub", "token"],
+				contracts: registeredBy("claim"),
 				handoff: on.handoff,
 			})
 		},
