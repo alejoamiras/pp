@@ -12,7 +12,7 @@ import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from ".
 import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
 import { fixtureLabelState } from "./allow-list"
 import { checkedBatch, type LabelSend } from "../send-plan"
-import type { FixtureOp } from "./faults"
+import { type FixtureOp, readGate } from "./faults"
 import type { AztecNote } from "./seed"
 import type { World } from "./world"
 
@@ -56,13 +56,13 @@ function record(w: World, sent: Sent): Sent {
 /** One wallet send: an armed fault answers like the wallet or the chain would; `effect` returns a revert reason or applies. */
 function send(w: World, op: FixtureOp, on: AztecSendHooks, effect: () => string | null): Sent | Promise<never> {
 	// A hang is a wallet that holds the request after the handoff and never answers.
-	if (w.takeHang(op)) return new Promise<never>(() => {})
+	if (w.takeHang(op)) return never()
 	const fault = w.takeFault(op)
 	if (fault === "REJECTED") throw new ProviderError(4001, "Transaction rejected by user")
 	const txHash = w.nextHex(32)
 	w.update((s) => void s.sent.aztec++)
 	on.sent?.()
-	if (fault === "PENDING") return new Promise<never>(() => {})
+	if (fault === "PENDING") return never()
 	if (fault === "DROPPED") return { txHash, status: "dropped" }
 	if (fault === "UNCONFIRMED") return { txHash, status: "unconfirmed" }
 	if (fault === "REVERTED") return record(w, { txHash, status: "reverted", block: w.aztecBlock(), reason: `${op}: reverted` })
@@ -177,17 +177,34 @@ function checkPayee(w: World, payee: Address): void {
 	if (!parsePayee(payee, w.deployment.portal).ok) throw new BridgeFailure("PAYEE_INVALID")
 }
 
+const never = () => new Promise<never>(() => {})
+
+/** The stack port's pre-handoff refusals, then one transaction that applies every part or none. */
+async function transferBatch(w: World, from: AztecAddress, { to, sends }: Parameters<AztecPort["transferBatch"]>[1], on: AztecSendHooks) {
+	const rows = checkedBatch(sends, SPONSORED_CALLS_PER_TX)
+	if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
+	for (const s of rows) assertListed(w, s.label, s.origin)
+	for (const s of rows) assertSpendable(noteValues(w, from, s.label), s.amount)
+	on.handoff()
+	return send(w, "transferPrivate", on, batchSpend(w, from, to, rows))
+}
+
 export function fixtureAztec(w: World): AztecPort {
 	return {
 		async balancesByLabel(owner) {
+			await readGate(w, "balancesByLabel")
 			const rows = await readAllPages(async (start) => balancesView(w, owner, start), BALANCES_PAGE)
 			return rows.map(parseBalanceRow).filter((b): b is LabelBalance => b !== null)
 		},
 		async notesByLabel(owner, label) {
+			await readGate(w, "notesByLabel")
 			const values = await readAllPages(async (start) => notesView(w, owner, label, start), NOTES_PAGE)
 			return values.map(parseU128).filter((v): v is bigint => v !== null)
 		},
-		publicBalance: async (owner) => publicOf(w, owner),
+		async publicBalance(owner) {
+			await readGate(w, "publicBalance")
+			return publicOf(w, owner)
+		},
 		labelsPerTx: SPONSORED_CALLS_PER_TX,
 		async transferPrivate(from, { to, amount, label, origin }, on) {
 			// The wallet refuses an address that cannot receive notes before it proves anything.
@@ -202,14 +219,7 @@ export function fixtureAztec(w: World): AztecPort {
 				checkedSpend(w, from, label, origin, amount, () => w.s.aztecNotes.push({ owner: to, label, origin, value: amount })),
 			)
 		},
-		async transferBatch(from, { to, sends }, on) {
-			const rows = checkedBatch(sends, SPONSORED_CALLS_PER_TX)
-			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
-			for (const s of rows) assertListed(w, s.label, s.origin)
-			for (const s of rows) assertSpendable(noteValues(w, from, s.label), s.amount)
-			on.handoff()
-			return send(w, "transferPrivate", on, batchSpend(w, from, to, rows))
-		},
+		transferBatch: (from, a, on) => transferBatch(w, from, a, on),
 		async unshield(from, { amount, label, origin }, on) {
 			assertListed(w, label, origin)
 			assertSpendable(noteValues(w, from, label), amount)

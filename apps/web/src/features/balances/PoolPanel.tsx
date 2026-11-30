@@ -6,7 +6,7 @@ import { messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { type NoteRow, poolNotesView } from "../../data/model"
 import type { Session } from "../../data/ports"
 import type { PoolState } from "../../data/reconcile"
-import { ActionButton, Amount, Callout, EmptyState, LabelChip, Panel, StateBadge, shortHex } from "../../ui"
+import { ActionButton, Amount, Bone, Callout, EmptyState, LabelChip, Loading, Panel, SkeletonRow, StateBadge, shortHex } from "../../ui"
 import { TITLES } from "../bridge/Failure"
 import { EthereumSignIn } from "../connect/EthereumSignIn"
 import { RegistrationGate } from "./Registration"
@@ -176,7 +176,14 @@ function NoNotes() {
 function PoolNotes({ session }: { session: Session }) {
 	const { connection, bridge } = useApp()
 	const pool = usePool(session, connection?.accounts ?? [], bridge.submitting)
-	if (pool.isPending) return <Callout tone="wait" busy role="status" title="Reading your pool notes…" />
+	if (pool.isPending)
+		return (
+			<Loading status="Reading your pool notes…" paused={pool.isPaused}>
+				<SkeletonRow>
+					<Bone box className="h-[30px] w-36" />
+				</SkeletonRow>
+			</Loading>
+		)
 	if (pool.isError)
 		return (
 			<Callout tone="bad" title="We could not read your pool notes" role="alert">

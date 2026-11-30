@@ -8,7 +8,21 @@ import { BridgeFailure, codeOf, isWalletRefusal, messageOf, PAYEE_MESSAGES, type
 import { inputPrompt, parsePayee } from "../../data/parse"
 import type { ExitView } from "../../data/ports"
 import { bindL1Send } from "../../data/sends"
-import { ActionButton, Amount, Callout, EmptyState, Field, LabelChip, Panel, StateBadge, shortHex, type Tone } from "../../ui"
+import {
+	ActionButton,
+	Amount,
+	Bone,
+	Callout,
+	EmptyState,
+	Field,
+	LabelChip,
+	Loading,
+	Panel,
+	SkeletonRow,
+	StateBadge,
+	shortHex,
+	type Tone,
+} from "../../ui"
 import { type CollectFrom, CollectReview, sameAddress, TxHashes } from "./CollectReview"
 
 const STATUS: Record<ExitStatus, { text: string; tone: Tone; note: string }> = {
@@ -230,6 +244,13 @@ export function ExitsScreen() {
 							<ActionButton onClick={() => void exits.refetch()}>Try again</ActionButton>
 						</div>
 					</Callout>
+				) : null}
+				{all.length > 0 && exits.isPending ? (
+					<Loading status="Reading your exits…" paused={exits.isPaused}>
+						<SkeletonRow lead="h-5 w-48">
+							<Bone className="my-0.5 h-3 w-2/3" />
+						</SkeletonRow>
+					</Loading>
 				) : null}
 				{exits.data?.length === 0 ? (
 					<EmptyState title="No exits yet">Exits you start from a label or your public balance show here.</EmptyState>
