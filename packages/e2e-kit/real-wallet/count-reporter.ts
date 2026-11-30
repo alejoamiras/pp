@@ -6,7 +6,7 @@
  */
 import type { FullResult, Reporter, TestCase, TestResult } from "@playwright/test/reporter"
 
-export const REAL_WALLET_TESTS = 5
+export const REAL_WALLET_TESTS = 6
 
 export default class CountReporter implements Reporter {
 	private readonly passed = new Set<string>()

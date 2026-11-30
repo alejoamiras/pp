@@ -9,9 +9,12 @@ export interface WalletDriver {
 	onboard(): Promise<void>
 	/** Adds a custom network in Settings with Developer Mode on; returns the wallet chain id its detail shows. */
 	addNetwork(name: string, nodeUrl: string): Promise<number>
+	/** Creates another account named `name` from the popup's account selector; the wallet then selects it. */
+	addAccount(name: string): Promise<void>
 	/**
 	 * From the app's connect button: the app's one Extension option, the wallet's Allow, both emoji
-	 * grids compared before either side confirms, then the capability grant. Returns the grid both showed.
+	 * grids compared before either side confirms, then the capability grant of every account the
+	 * wallet lists. Returns the grid both showed.
 	 */
 	connect(app: Page): Promise<string[]>
 	/**
@@ -124,6 +127,19 @@ export function walletDriver(context: BrowserContext, extensionId: string, passw
 			return id
 		},
 
+		async addAccount(name) {
+			const page = this.popup()
+			await goHash(page, "#/popup/general")
+			await page.getByTestId("balance-amount").waitFor({ timeout: STEP_MS })
+			await page.getByTestId("account-selector").click({ timeout: STEP_MS })
+			await page.getByTestId("accounts-popup-new").click({ timeout: STEP_MS })
+			await input(page, "account-name-input").fill(name)
+			await untilClickable(page, "new-account-submit", STEP_MS)
+			await page.getByTestId("new-account-submit").click()
+			// The selector shows the selected account's name in capitals.
+			await expect(page.getByTestId("account-selector")).toHaveText(name.toUpperCase(), { timeout: STEP_MS })
+		},
+
 		async connect(app) {
 			// The wallet answers the app's discovery only after Allow, and the app stops listening after 15 s.
 			const discovering = nextWindow("discover")
@@ -147,10 +163,11 @@ export function walletDriver(context: BrowserContext, extensionId: string, passw
 			const granting = nextWindow("capabilities")
 			await app.getByTestId("emoji-confirm").click()
 			const grant = await granting
-			const account = grant.getByTestId("cap-account-item").first()
-			await account.waitFor({ timeout: STEP_MS })
-			// The wallet preselects a lone account, and a second click would deselect it.
-			if ((await account.getAttribute("data-selected")) === null) await account.click()
+			const accounts = grant.getByTestId("cap-account-item")
+			await accounts.first().waitFor({ timeout: STEP_MS })
+			// The wallet preselects a lone account but not one of several, and a click toggles.
+			for (const account of await accounts.all()) if ((await account.getAttribute("data-selected")) === null) await account.click()
+			await expect(grant.locator('[data-testid="cap-account-item"]:not([data-selected])')).toHaveCount(0)
 			await untilClickable(grant, "cap-approve-btn", STEP_MS)
 			await grant.getByTestId("cap-approve-btn").click()
 			await closed(grant)

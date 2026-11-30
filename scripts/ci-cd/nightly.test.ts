@@ -114,25 +114,25 @@ test("the labelled-token network suite runs unbounded and unlisted, at all 17 of
 
 test("the real-wallet suite counts only its reporter's one line, at the reporter's total", () => {
 	const suite = SUITES.find((s) => s.name === "real-wallet")
-	expect(suite).toMatchObject({ cwd: "packages/e2e-kit", command: ["bun", "run", "test:real-wallet"], expected: 5 })
+	expect(suite).toMatchObject({ cwd: "packages/e2e-kit", command: ["bun", "run", "test:real-wallet"], expected: 6 })
 	expect(suite?.expected, "the suite and the kit's reporter agree on the total").toBe(REAL_WALLET_TESTS)
 	// It starts detached process groups, which a bounded suite's kill would orphan.
 	expect(suite?.command[0]).not.toBe("bash")
 	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
-	const count = expectedPassed("real-wallet", 5)
-	const ran = "  5 passed (2.1m)\nreal-wallet: 5/5 passed as expected\n[real-wallet] state in s; nothing of the run survives\n"
-	expect(count(ran)).toBe(5)
-	expect(count("\u001b[2mreal-wallet: 5/5 passed as expected\u001b[22m\n")).toBe(5)
+	const count = expectedPassed("real-wallet", 6)
+	const ran = "  6 passed (2.1m)\nreal-wallet: 6/6 passed as expected\n[real-wallet] state in s; nothing of the run survives\n"
+	expect(count(ran)).toBe(6)
+	expect(count("\u001b[2mreal-wallet: 6/6 passed as expected\u001b[22m\n")).toBe(6)
 	if (suite) {
 		expect(verdict(suite, 0, ran)).toBeUndefined()
-		expect(verdict(suite, 0, "  1 skipped\n  4 passed (2.1m)\nreal-wallet: 4/5 passed as expected\n")).toBe(
-			"real-wallet: 4 tests passed, expected 5",
+		expect(verdict(suite, 0, "  1 skipped\n  5 passed (2.1m)\nreal-wallet: 5/6 passed as expected\n")).toBe(
+			"real-wallet: 5 tests passed, expected 6",
 		)
 	}
-	expect(count("  5 passed (2.1m)\n")).toBe(0)
-	expect(count("real-wallet: 5/5 passed as expected\nreal-wallet: 5/5 passed as expected\n")).toBe(0)
-	expect(count("real-wallet: 5/6 passed as expected\n")).toBe(0)
-	expect(count("other: 5/5 passed as expected\n")).toBe(0)
+	expect(count("  6 passed (2.1m)\n")).toBe(0)
+	expect(count("real-wallet: 6/6 passed as expected\nreal-wallet: 6/6 passed as expected\n")).toBe(0)
+	expect(count("real-wallet: 6/7 passed as expected\n")).toBe(0)
+	expect(count("other: 6/6 passed as expected\n")).toBe(0)
 })
 
 test("every bounded suite has a pull-request listing, and one the check cannot derive is refused", () => {
