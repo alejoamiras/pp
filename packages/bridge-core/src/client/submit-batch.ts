@@ -118,7 +118,6 @@ async function freshenOne(run: Run, p: Planned, bridged: Map<bigint, BridgeRecei
 	return again([], new Map(), null)
 }
 
-/** A failed call's stale root, or the refusal its revert names. */
 function staleOrRefuse(data: Hex | undefined): StaleRootCode {
 	const cause = decodeReturnError(data ?? "0x")
 	if (cause.stale) return cause.stale
@@ -169,11 +168,11 @@ async function estimateBatch(run: Run, planned: Planned[], bridged: Map<bigint, 
 			if (receipt) bridged.set(spend.nullifier, receipt)
 		}
 		const live = spends.filter((s) => !bridged.has(s.nullifier))
-		return again(live, new Map(), new BridgeClientError("SIMULATION_REVERTED", reverted ?? {}))
+		return again(live, new Map(), live.length < spends.length ? null : new BridgeClientError("SIMULATION_REVERTED", reverted ?? {}))
 	}
 }
 
-/** The pool's root check for each spend, then the batch simulated; a pass that changed nothing goes to the estimate. */
+/** A pass that changed nothing goes on to the estimate. */
 async function freshenBatch(run: Run, planned: Planned[], bridged: Map<bigint, BridgeReceipt>): Promise<Ready | Again> {
 	const stale = new Map<bigint, StaleRootCode>()
 	for (const { spend } of planned) {
@@ -206,7 +205,6 @@ function batchOut(run: Run, spends: readonly PreparedBridgeSpend[], gas: bigint)
 	}
 }
 
-/** Re-proves each stale live spend for the same note, amount and recipient, one at a time. */
 async function reprove(run: Run, pass: Again): Promise<PreparedBridgeSpend[]> {
 	const live: PreparedBridgeSpend[] = []
 	for (const spend of pass.live) {
@@ -217,7 +215,6 @@ async function reprove(run: Run, pass: Again): Promise<PreparedBridgeSpend[]> {
 	return live
 }
 
-/** Refuses a send whose total exceeds what the portal still accepts, read live, then broadcasts it. */
 async function dispatch(run: Run, ready: Ready): Promise<Map<bigint, Settled>> {
 	const total = ready.planned.reduce((t, p) => t + p.spend.amount, 0n)
 	if (total > (await portalCapacity(run.ctx.reader, run.ctx.deployment.portal)))
@@ -253,8 +250,8 @@ const itemsOf = (
 
 /**
  * Checks, then freshens, the live spends until one call can go: a round re-proves every stale spend
- * at once or checks again after the estimate reverted, at most `MAX_REPROOFS` of them; a pass in
- * which spends only left as bridged costs none, since each one shrinks the call.
+ * at once or checks again after the estimate reverted, at most `MAX_REPROOFS` of them. A pass whose
+ * only change is spends leaving as bridged costs none, since each one shrinks the call.
  */
 async function sendLive(run: Run, snaps: readonly PreparedBridgeSpend[]): Promise<BatchItem[]> {
 	const bridged = new Map<bigint, BridgeReceipt>()

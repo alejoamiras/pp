@@ -43,6 +43,7 @@ export function namedDeployment(m: StackManifest): NamedDeployment {
  */
 export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode, d: NamedDeployment): Promise<ClientDeployment> {
 	return guarded(async () => {
+		const cap = batchCapOf(reader)
 		const [chainId, info] = await Promise.all([reader.getChainId(), node.getNodeInfo()])
 		if (chainId !== d.chainId || info.l1ChainId !== d.chainId) throw new BridgeClientError("CHAIN_MISMATCH")
 		const rollup = await rollupEndpointsOf({ getNodeInfo: async () => info })
@@ -66,8 +67,7 @@ export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode,
 		)
 		if (!created.length) throw new BridgeClientError("DEPLOYMENT_MISMATCH")
 		const { factory: _, ...rest } = d
-		const maxBatch = await batchCapOf(reader)
-		return { ...rest, rollupVersion: rollup.rollupVersion, outbox: rollup.outbox, id: deploymentId(d), maxBatch }
+		return { ...rest, rollupVersion: rollup.rollupVersion, outbox: rollup.outbox, id: deploymentId(d), maxBatch: await cap }
 	})
 }
 

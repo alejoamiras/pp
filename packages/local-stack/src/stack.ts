@@ -232,6 +232,7 @@ async function bootChains(o: StartStackOptions, runId: string, teardown: Teardow
 		},
 		(n) => teardown.push("network", () => stopNetwork(n)),
 	)
+	// Safe to write code here: this run started the anvil, and `refuseAttach` refused an attached endpoint.
 	await installMulticall3(net.anvilUrl)
 	console.log(`[stack] pool starting on ${net.anvilUrl}`)
 	const pool = await runStep(

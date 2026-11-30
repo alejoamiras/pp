@@ -1,5 +1,5 @@
 import { PoolClientError, spendRevertCode } from "@pp/pool-client"
-import { type Account, type Chain, type Hash, hexToBigInt, isAddressEqual, type PublicClient, type WalletClient } from "viem"
+import { type Account, type Chain, type Hash, hexToBigInt, isAddressEqual, isHash, type PublicClient, type WalletClient } from "viem"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { sendGasLimit } from "../l1-gas"
 import { type Intent, latestMined, observe, planAttempt } from "./attempts"
@@ -208,9 +208,12 @@ export async function freshness(run: Run, s: PreparedBridgeSpend): Promise<Fresh
 	}
 }
 
-/** The transaction may be out, so this never reports `RPC_FAILED`: a found event wins, anything else is `UNCERTAIN`. */
-async function afterSendFailure(run: Run, s: PreparedBridgeSpend, hash?: Hash): Promise<BridgeReceipt> {
-	const r = await resolveFor(run, s, false).catch(() => null)
+/**
+ * The transaction may be out, so this never reports `RPC_FAILED`: a found event wins, anything else is
+ * `UNCERTAIN`. `minHead` is a mined receipt's block, so a lagging head cannot hide its event.
+ */
+async function afterSendFailure(run: Run, s: PreparedBridgeSpend, hash?: Hash, minHead?: bigint): Promise<BridgeReceipt> {
+	const r = await resolveFor(run, s, false, minHead).catch(() => null)
 	if (r?.kind === "bridged") return r.receipt
 	throw new BridgeClientError("UNCERTAIN", hash ? { l1TxHash: hash } : {})
 }
@@ -280,13 +283,13 @@ async function placeAll(run: Run, planned: readonly Planned[], out: Outbound, ha
 		return (await causes)[i] ?? { stale: null }
 	}
 	return settleEach(planned, async (p, i) => {
-		if (!saved[i]) return afterSendFailure(run, p.spend, hash)
+		if (!saved[i]) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
 		// From here a transaction is mined, so a failed read is UNCERTAIN with its hash, never RPC_FAILED.
 		const resolved = await resolveFor(run, p.spend, own && receipt.status === "success", receipt.blockNumber).catch(() => null)
-		if (!resolved) return afterSendFailure(run, p.spend, hash)
+		if (!resolved) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
 		const done = outcome(resolved, hash)
 		if (done) return done
-		if (!own) return afterSendFailure(run, p.spend, hash)
+		if (!own) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
 		throw new BridgeClientError("REVERTED", { ...(await causeOf(i)), l1TxHash: hash })
 	})
 }
@@ -304,7 +307,7 @@ export async function broadcast(run: Run, planned: readonly Planned[], out: Outb
 	if ((await run.l1.getChainId()) !== run.ctx.deployment.chainId) throw new BridgeClientError("CHAIN_MISMATCH")
 	await run.ctx.preflights.consume(run.ctx.deployment.id, (planned[0] as Planned).spend.recipient)
 	const written = await writeAttempts(run, planned)
-	let hash: Hash
+	let hash: unknown
 	try {
 		hash = await out.send()
 	} catch (e) {
@@ -313,6 +316,9 @@ export async function broadcast(run: Run, planned: readonly Planned[], out: Outb
 		await restoreAll(run, planned, written)
 		throw refused
 	}
+	// A wallet can answer a broadcast with something that is no hash; each record then keeps its
+	// hashless attempt, which only a found event places.
+	if (typeof hash !== "string" || !isHash(hash)) return settleEach(planned, (p) => afterSendFailure(run, p.spend))
 	const saved = await Promise.allSettled(planned.map((p) => run.journal.write(withHash(p.plan.record, hash))))
 	return placeAll(
 		run,

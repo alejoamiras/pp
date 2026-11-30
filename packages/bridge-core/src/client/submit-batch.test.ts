@@ -18,6 +18,7 @@ import {
 	DEPLOYMENT,
 	FakeChain,
 	fakePool,
+	headRequest,
 	NETWORK,
 	openSession,
 	PORTAL,
@@ -183,7 +184,7 @@ describe("submitBatch: the send", () => {
 		for (const s of want) expect((await t.journal.read(s.nullifier)).record?.attempts).toEqual([{ l1TxHash: sendHash(1) }])
 	})
 
-	it("refuses a count outside 2..MAX_BATCH, a repeated note, two recipients or more than the deployment's maxBatch, reading nothing", async () => {
+	it("refuses a count outside 2..MAX_BATCH, a repeated note, two recipients or more than the deployment's maxBatch, before any simulation or journal write", async () => {
 		const t = await setup({ n: MAX_BATCH + 1 })
 		const [a, b] = t.spends as [PreparedBridgeSpend, PreparedBridgeSpend]
 		const elsewhere = await bridgeSpend(await randomRecipient(), { note: 9 })
@@ -269,10 +270,11 @@ describe("submitBatch: the journal", () => {
 		expect(await code(t.send())).toBe("UNCERTAIN")
 	})
 
-	it("places every record from the receipt when a hash write fails; the record left without the hash only by a found event", async () => {
+	it("places every record from the receipt when a hash write fails, behind a lagging head too; the record left without the hash only by a found event", async () => {
 		const t = await setup()
 		const second = await t.key(1)
 		t.store.cue.set = (k, nth) => k === second && nth === 2
+		Object.assign(t.chain.reader, { request: headRequest(() => t.chain.head - 1n) })
 		expect(await t.send()).toEqual(t.spends.map((s) => bridged(s, sendHash(1))))
 
 		const u = await setup()
@@ -292,6 +294,16 @@ describe("submitBatch: the journal", () => {
 			{ nullifier: b.nullifier, outcome: "uncertain", code: "UNCERTAIN", l1TxHash: sendHash(1) },
 			open(c),
 		])
+	})
+
+	it("keeps every record readable and hashless when the wallet broadcasts but answers with no hash", async () => {
+		const t = await setup()
+		t.chain.writeContract.mockImplementationOnce(async (call) => {
+			await t.landing(call, sendHash(9))
+			return "0x" as Hash
+		})
+		expect(await t.send()).toEqual(t.spends.map((s) => bridged(s, sendHash(9))))
+		for (const s of t.spends) expect((await t.journal.read(s.nullifier)).record?.attempts).toEqual([{}])
 	})
 })
 
@@ -317,6 +329,23 @@ describe("submitBatch: freshness and the outcome", () => {
 		expect(t.chain.writeContract).toHaveBeenCalledTimes(1)
 		expect(t.chain.writeContract.mock.calls[0]?.[0]).toMatchObject({ address: PORTAL, functionName: "bridgeFromPool" })
 		expect(t.ctx.reprove).not.toHaveBeenCalled()
+	})
+
+	it("lets a copy between the simulation and the estimate leave once every re-proof round is spent", async () => {
+		const t = await setup()
+		const [a, b, c] = t.spends as [PreparedBridgeSpend, PreparedBridgeSpend, PreparedBridgeSpend]
+		t.stale.set(a.nullifier, vault("PoolVault_UnknownStateRoot"))
+		vi.mocked(t.ctx.reprove).mockImplementationOnce(async (_s, spend) => spend)
+		const estimate = t.chain.reader.estimateContractGas
+		let estimates = 0
+		const estimateContractGas = async (call: never) => {
+			if (estimates++ > 0) return estimate(call)
+			await t.copy(2, COPY_B)
+			throw new RawContractError({ data: CALL_FAILED })
+		}
+		Object.assign(t.chain.reader, { estimateContractGas })
+		expect(await t.send()).toEqual([bridged(a, sendHash(1)), bridged(b, sendHash(1)), bridged(c, COPY_B)])
+		expect(t.ctx.reprove).toHaveBeenCalledTimes(MAX_REPROOFS)
 	})
 
 	it("re-proves every stale spend in one round, found by the pool or by the simulation, and reports STALE once rounds run out", async () => {
@@ -372,5 +401,16 @@ describe("submitBatch: freshness and the outcome", () => {
 		t.chain.onSend = t.landing
 		t.stale.clear()
 		expect(await t.send()).toEqual(t.spends.map((s) => bridged(s, sendHash(2))))
+	})
+
+	it("reports a note another transaction spent while the batch reverted as consumed", async () => {
+		const t = await setup({ n: 2 })
+		t.chain.onSend = (_call, hash) => {
+			t.chain.revert(hash)
+			t.chain.spentAt = t.chain.head
+		}
+		expect(await t.send()).toEqual(
+			t.spends.map((s) => ({ nullifier: s.nullifier, outcome: "consumed", code: "CONSUMED_ELSEWHERE", l1TxHash: sendHash(1) })),
+		)
 	})
 })

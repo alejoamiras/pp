@@ -110,6 +110,25 @@ describe("selectBridgeNotes", () => {
 		])
 	})
 
+	it("takes the last pick from past the batch's largest notes when a smaller one covers, and leaves it out of over-batch", () => {
+		expect(selectBridgeNotes(input([note(1n, 100n), note(2n, 60n)], { maxBatch: 1 }), 55n)).toEqual({
+			ok: true,
+			picks: [{ note: 2n, amount: 55n }],
+			left: [],
+		})
+		const five = [note(1n, 100n), note(2n, 90n), note(3n, 80n), note(4n, 70n), note(5n, 20n)]
+		expect(selectBridgeNotes(input(five), 15n)).toEqual({ ok: true, picks: [{ note: 5n, amount: 15n }], left: [] })
+		expect(selectBridgeNotes(input(five), 115n)).toEqual({
+			ok: true,
+			picks: [
+				{ note: 1n, amount: 100n },
+				{ note: 5n, amount: 15n },
+			],
+			left: [],
+		})
+		expect(selectBridgeNotes(input(five), 75n)).toMatchObject({ left: [{ note: 5n, why: "over-batch" }] })
+	})
+
 	it("caps at the portal's capacity, exactly at it included", () => {
 		expect(selectBridgeNotes(input(four, { capacity: 99n }), 100n)).toMatchObject({ ok: false, code: "OVER_BRIDGEABLE", max: 99n })
 		expect(picks(selectBridgeNotes(input(four, { capacity: 99n }), 99n))).toEqual([[2n, 99n]])

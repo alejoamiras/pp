@@ -45,7 +45,6 @@ describe("claimPayload", () => {
 		expect(call.to.equals(AztecAddress.fromStringUnsafe(HUB))).toBe(true)
 		const salt = deriveClaimSalt(CLAIM_KEY, SPENT_COMMITMENT)
 		expect(call.args.map((a) => a.toBigInt())).toEqual([BigInt(TOKEN), 70n, NULLIFIER, 8n, 5n, salt, 17n])
-		// The same call unpaid, for a caller that merges several claims and pays once.
 		const unpaid = await claimCall(t.deployment, t.s, receipt())
 		expect(unpaid.feePayer).toBeUndefined()
 		expect(unpaid.calls).toEqual([call])

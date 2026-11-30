@@ -29,7 +29,8 @@ export type SelectionInput = {
 	maxBatch: number
 }
 
-type Sorted = { usable: readonly PoolNoteView[]; left: readonly Left[] }
+/** Every usable note, largest first with ties by commitment; the others with their reasons, in input order. */
+type Sorted = { usable: readonly PoolNoteView[]; cap: number; unusable: readonly Left[] }
 
 const SILENT: ReadonlySet<PoolNoteView["status"]> = new Set(["spent", "exited"])
 
@@ -47,26 +48,28 @@ function reasonOf(n: PoolNoteView, i: SelectionInput): Left["why"] | null {
 	return null
 }
 
-/** The usable notes, largest first with ties by commitment, and the rest with their reasons, in input order. */
 function sortNotes(i: SelectionInput): Sorted {
 	const seen = new Set<bigint>()
 	const usable: PoolNoteView[] = []
-	const left: Left[] = []
+	const unusable: Left[] = []
 	for (const n of i.notes) {
 		if (seen.has(n.commitment) || SILENT.has(n.status) || n.value <= 0n) continue
 		seen.add(n.commitment)
 		const why = reasonOf(n, i)
-		if (why) left.push({ note: n.commitment, why })
+		if (why) unusable.push({ note: n.commitment, why })
 		else usable.push(n)
 	}
-	usable.sort(byValueDesc)
-	const cap = batchOf(i.maxBatch)
-	for (const n of usable.slice(cap)) left.push({ note: n.commitment, why: "over-batch" })
-	return { usable: usable.slice(0, cap), left }
+	return { usable: usable.sort(byValueDesc), cap: batchOf(i.maxBatch), unusable }
 }
 
+/** `unusable`, then the usable notes past the `cap` largest, except `but`, a note picked anyway. */
+const leftOf = (s: Sorted, but?: bigint): Left[] => [
+	...s.unusable,
+	...s.usable.slice(s.cap).flatMap((n): Left[] => (n.commitment === but ? [] : [{ note: n.commitment, why: "over-batch" }])),
+]
+
 const maxOf = (i: SelectionInput, s: Sorted) => {
-	const m = sum(s.usable)
+	const m = sum(s.usable.slice(0, s.cap))
 	const c = i.capacity > 0n ? i.capacity : 0n
 	return m < c ? m : c
 }
@@ -83,13 +86,14 @@ export function bridgeableMax(i: SelectionInput): bigint {
 export function selectBridgeNotes(i: SelectionInput, amount: bigint): Selection {
 	const s = sortNotes(i)
 	const max = maxOf(i, s)
-	if (amount <= 0n) return { ok: false, code: "INVALID_AMOUNT", max, left: s.left }
-	if (max === 0n) return { ok: false, code: "NOTHING_BRIDGEABLE", max, left: s.left }
-	if (amount > max) return { ok: false, code: "OVER_BRIDGEABLE", max, left: s.left }
+	if (amount <= 0n) return { ok: false, code: "INVALID_AMOUNT", max, left: leftOf(s) }
+	if (max === 0n) return { ok: false, code: "NOTHING_BRIDGEABLE", max, left: leftOf(s) }
+	if (amount > max) return { ok: false, code: "OVER_BRIDGEABLE", max, left: leftOf(s) }
 	let k = 1
 	while (sum(s.usable.slice(0, k)) < amount) k++
 	const whole = s.usable.slice(0, k - 1)
 	const rest = amount - sum(whole)
+	// Any note past the k − 1 largest can be the last pick, those past the cap included.
 	const last = s.usable
 		.slice(k - 1)
 		.filter((n) => n.value >= rest)
@@ -97,6 +101,6 @@ export function selectBridgeNotes(i: SelectionInput, amount: bigint): Selection 
 	return {
 		ok: true,
 		picks: [...whole.map((n) => ({ note: n.commitment, amount: n.value })), { note: last.commitment, amount: rest }],
-		left: s.left,
+		left: leftOf(s, last.commitment),
 	}
 }
