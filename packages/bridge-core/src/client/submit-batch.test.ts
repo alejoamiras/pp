@@ -272,8 +272,8 @@ describe("submitBatch: the journal", () => {
 
 	it("places every record from the receipt when a hash write fails, behind a lagging head too; the record left without the hash only by a found event", async () => {
 		const t = await setup()
-		const second = await t.key(1)
-		t.store.cue.set = (k, nth) => k === second && nth === 2
+		const last = await t.key(2)
+		t.store.cue.set = (k, nth) => k === last && nth === 2
 		Object.assign(t.chain.reader, { request: headRequest(() => t.chain.head - 1n) })
 		expect(await t.send()).toEqual(t.spends.map((s) => bridged(s, sendHash(1))))
 
@@ -294,6 +294,30 @@ describe("submitBatch: the journal", () => {
 			{ nullifier: b.nullifier, outcome: "uncertain", code: "UNCERTAIN", l1TxHash: sendHash(1) },
 			open(c),
 		])
+	})
+
+	it("still finds an earlier copy's event when the log backend has not reached the batch's block", async () => {
+		const t = await setup()
+		const [a, b, c] = t.spends as [PreparedBridgeSpend, PreparedBridgeSpend, PreparedBridgeSpend]
+		t.chain.onSend = async (_call, hash) => {
+			await t.copy(1, COPY_A)
+			t.chain.revert(hash)
+		}
+		const getLogs = t.chain.reader.getLogs as (q: { toBlock: bigint }) => Promise<unknown>
+		Object.assign(t.chain.reader, {
+			request: headRequest(() => t.chain.head - 1n),
+			getLogs: async (q: { toBlock: bigint }) => {
+				if (q.toBlock > t.chain.head - 1n) throw new Error("block range extends beyond current head")
+				return getLogs(q)
+			},
+		})
+		const uncertain = (s: PreparedBridgeSpend) => ({
+			nullifier: s.nullifier,
+			outcome: "uncertain",
+			code: "UNCERTAIN",
+			l1TxHash: sendHash(1),
+		})
+		expect(await t.send()).toEqual([uncertain(a), bridged(b, COPY_A), uncertain(c)])
 	})
 
 	it("keeps every record readable and hashless when the wallet broadcasts but answers with no hash", async () => {

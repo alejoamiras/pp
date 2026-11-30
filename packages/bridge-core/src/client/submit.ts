@@ -210,10 +210,14 @@ export async function freshness(run: Run, s: PreparedBridgeSpend): Promise<Fresh
 
 /**
  * The transaction may be out, so this never reports `RPC_FAILED`: a found event wins, anything else is
- * `UNCERTAIN`. `minHead` is a mined receipt's block, so a lagging head cannot hide its event.
+ * `UNCERTAIN`. `minHead` is a mined receipt's block, so a lagging head cannot hide its event; a log
+ * backend that has not reached it gets a second scan to the head it reports, which can still find an
+ * earlier copy's event.
  */
 async function afterSendFailure(run: Run, s: PreparedBridgeSpend, hash?: Hash, minHead?: bigint): Promise<BridgeReceipt> {
-	const r = await resolveFor(run, s, false, minHead).catch(() => null)
+	const scan = (floor?: bigint) => resolveFor(run, s, false, floor).catch(() => null)
+	let r = await scan(minHead)
+	if (r?.kind !== "bridged" && minHead !== undefined) r = await scan()
 	if (r?.kind === "bridged") return r.receipt
 	throw new BridgeClientError("UNCERTAIN", hash ? { l1TxHash: hash } : {})
 }
