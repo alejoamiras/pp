@@ -4,7 +4,7 @@
  * `BaseWallet`, which the `Wallet` interface does not offer: re-check them on every `@aztec-labs` bump.
  */
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import type { ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
+import type { BatchCall, ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import type { Fr } from "@aztec-labs/aztec.js/fields"
 import { waitForTx } from "@aztec-labs/aztec.js/node"
 import type { Tx, TxReceipt } from "@aztec-labs/aztec.js/tx"
@@ -45,6 +45,7 @@ export function importHandshake(wallet: Wallet, recipient: AztecAddress, ephX: F
 
 export interface Proven {
 	tx: Tx
+	anchorBlock: number
 	anchorTimestamp: bigint
 	expirationTimestamp: bigint
 	/** Wall-clock of the PXE's `proveTx` alone: witness generation and, on a proving wallet, the proof. */
@@ -52,7 +53,7 @@ export interface Proven {
 }
 
 /** Proves `call` as `d` sends it, fee included, without sending it, so the chain can move before the same bytes land. */
-export async function prove(d: Device, call: ContractFunctionInteraction): Promise<Proven> {
+export async function prove(d: Device, call: ContractFunctionInteraction | BatchCall): Promise<Proven> {
 	const w = internals(d.wallet)
 	await w.pxe.sync()
 	const payload = (await call.request({ fee: d.fee } as never)) as { feePayer?: AztecAddress }
@@ -61,9 +62,11 @@ export async function prove(d: Device, call: ContractFunctionInteraction): Promi
 	const start = performance.now()
 	const proven = await w.pxe.proveTx(req, { scopes: [d.from], senderForTags: d.from })
 	const provingMs = performance.now() - start
+	const anchor = proven.publicInputs.constants.anchorBlockHeader
 	return {
 		tx: await proven.toTx(),
-		anchorTimestamp: proven.publicInputs.constants.anchorBlockHeader.globalVariables.timestamp,
+		anchorBlock: Number(anchor.globalVariables.blockNumber),
+		anchorTimestamp: anchor.globalVariables.timestamp,
 		expirationTimestamp: proven.publicInputs.expirationTimestamp,
 		provingMs,
 	}

@@ -13,7 +13,7 @@ import type { Device } from "./token"
 
 type Node = L2Base["node"]
 
-async function eventMetadata(name: string, signature: string, fieldNames: string[]): Promise<EventMetadataDefinition> {
+export async function eventMetadata(name: string, signature: string, fieldNames: string[]): Promise<EventMetadataDefinition> {
 	const abiType = labelledTokenArtifact.outputs.structs.events?.find((e) => (e as { path?: string }).path === `LabelledToken::${name}`)
 	if (!abiType) throw new Error(`the token artifact declares no ${name} event`)
 	return { eventSelector: await EventSelector.fromSignature(signature), abiType: abiType as AbiType, fieldNames }
