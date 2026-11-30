@@ -7,7 +7,7 @@ import type { BridgeSession } from "../../../../src/client/session"
 import type { PreparedBridgeSpend } from "../../../../src/client/types"
 import { PROCESSOR_PORTAL_ABI } from "../../../../src/factory-abi"
 import { memoryStore } from "../../../../src/test/client-fakes"
-import { account, type Device, device, type Owner, owner, seedOf, sender, sessionOf } from "./actors"
+import { type Account, account, type Device, device, type Owner, owner, seedOf, sender, sessionOf } from "./actors"
 import { attached, l1Client } from "./stack"
 import { recordingTransport } from "./transport"
 
@@ -39,13 +39,14 @@ export function submitKit(name: string) {
 		console.log(`[${name}] timings ms: ${JSON.stringify(timings)}`)
 	})
 
-	/** One owner with notes, a client that has preflighted a recipient, and a sender over a recording transport. */
+	/** One owner with notes, a client that has preflighted a fresh account, and a sender over a recording transport. */
 	async function bridgeCase(id: string, values: readonly bigint[]) {
 		const t0 = performance.now()
 		const o: Owner = await owner(m, seed, values)
 		const session: BridgeSession = await sessionOf(m, o)
 		const client: BridgeClient = createBridgeClient({ manifest: m, journal: memoryStore().store })
-		const recipient = (await account(dev)).address
+		const holder: Account = await account(dev)
+		const recipient = holder.address
 		await client.preflight({ recipient, wallet: dev.wallet })
 		const wire = recordingTransport(m.l1Rpc)
 		const l1 = await sender(m, wire.transport)
@@ -53,7 +54,7 @@ export function submitKit(name: string) {
 			prepareBridgeSpend(session, { note: o.notes[i]!.commitment, amount, portal: m.bridge.portal, recipient: to })
 		const unspent = async () => (await session.pool.notes()).filter((n) => n.status === "approved").map((n) => n.commitment)
 		const done = () => (timings[id] = Math.round(performance.now() - t0))
-		return { o, session, client, recipient, wire, l1, prepare, unspent, done }
+		return { o, session, client, holder, recipient, wire, l1, prepare, unspent, done }
 	}
 
 	/** Sends `s` to the portal from a sender of its own, outside the client. */

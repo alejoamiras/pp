@@ -4,7 +4,7 @@ import { changeCommitment, deriveClaimSalt } from "@pp/bridge-spec"
 import { toHex } from "viem"
 import { describe, expect, it, vi } from "vitest"
 import { CLAIM_KEY, DEPLOYMENT, fakePool, NULLIFIER, openSession, PORTAL, ASSET, SPENT_COMMITMENT, HUB } from "../test/client-fakes"
-import { abortable, claimPayload, waitClaimable } from "./claim"
+import { abortable, claimCall, claimPayload, waitClaimable } from "./claim"
 import { sponsoredFpcAddress } from "./payload"
 import type { BridgeReceipt } from "./types"
 
@@ -37,7 +37,7 @@ async function setup() {
 }
 
 describe("claimPayload", () => {
-	it("calls the hub's claim_from_pool with the session-derived salt and the pool's opening, paid by the SponsoredFPC", async () => {
+	it("calls the hub's claim_from_pool with the session-derived salt and the pool's opening, paid by the SponsoredFPC; claimCall alone", async () => {
 		const t = await setup()
 		const p = await claimPayload(t.deployment, t.s, receipt())
 		expect(p.feePayer?.equals(await sponsoredFpcAddress())).toBe(true)
@@ -45,6 +45,9 @@ describe("claimPayload", () => {
 		expect(call.to.equals(AztecAddress.fromStringUnsafe(HUB))).toBe(true)
 		const salt = deriveClaimSalt(CLAIM_KEY, SPENT_COMMITMENT)
 		expect(call.args.map((a) => a.toBigInt())).toEqual([BigInt(TOKEN), 70n, NULLIFIER, 8n, 5n, salt, 17n])
+		const unpaid = await claimCall(t.deployment, t.s, receipt())
+		expect(unpaid.feePayer).toBeUndefined()
+		expect(unpaid.calls).toEqual([call])
 	})
 
 	it("refuses a nullifier no owned note has, and an opening that does not commit to the receipt's change", async () => {

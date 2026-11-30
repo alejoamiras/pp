@@ -6,6 +6,7 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./artifacts": "./src/artifacts.ts",
+		"./batch": "./src/batch.ts",
 		"./asp-registry-artifact": "./src/asp-registry-artifact.ts",
 		"./stack-manifest": "./src/stack-manifest.ts",
 		"./sandbox": "./scripts/sandbox/index.ts",

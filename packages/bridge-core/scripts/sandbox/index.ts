@@ -19,6 +19,7 @@ export {
 	startLocalNetwork,
 } from "./local-network"
 export * from "./manifest"
+export * from "./multicall3"
 export * from "./smoke"
 export * from "./forge"
 export * from "../../src/manifest-v2"

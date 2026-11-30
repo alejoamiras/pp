@@ -1,9 +1,9 @@
 import { PoolClientError, spendRevertCode } from "@pp/pool-client"
-import { type Account, type Chain, type Hash, hexToBigInt, isAddressEqual, type PublicClient, type WalletClient } from "viem"
+import { type Account, type Chain, type Hash, hexToBigInt, isAddressEqual, isHash, type PublicClient, type WalletClient } from "viem"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { sendGasLimit } from "../l1-gas"
 import { type Intent, latestMined, observe, planAttempt } from "./attempts"
-import { contractRevert, guarded, walletRefusal } from "./boundary"
+import { contractRevert, guarded, translate, walletRefusal } from "./boundary"
 import { assertBridgeSpend, snapshotSpend } from "./checks"
 import { BridgeClientError, type StaleRootCode } from "./errors"
 import { Journal, type JournalRecord, type KeyValueStore } from "./journal"
@@ -37,7 +37,7 @@ export type SubmitOptions = { onReprove?: (code: StaleRootCode) => void; acceptU
 /** A third stale result is reported, not re-proved: roots that keep moving need the user. */
 export const MAX_REPROOFS = 2
 
-type Run = {
+export type Run = {
 	ctx: SubmitContext
 	l1: WalletClient
 	account: Account
@@ -50,12 +50,28 @@ type Run = {
 
 type SendPlan = { record: JournalRecord; previous: string | null }
 
+/** A spend cleared to go out, and the record its send writes first. */
+export type Planned = { spend: PreparedBridgeSpend; plan: SendPlan }
+
+/** Why one call of a transaction that reverted mined failed, as far as a replay shows. */
+export type Cause = { stale: StaleRootCode | null; revert?: string }
+
+/**
+ * One wallet call over checked spends: `send` hands it to the wallet; `causes` replays a mined
+ * revert and names each call's cause, in plan order.
+ */
+export type Outbound = { send: () => Promise<Hash>; causes: (hash: Hash, block: bigint) => Promise<readonly Cause[]> }
+
+/** One planned spend once its send may be out: the verified receipt, or the error naming its state. */
+export type Settled = { receipt: BridgeReceipt } | { error: BridgeClientError }
+
 const STALE_CODES: ReadonlySet<string> = new Set<StaleRootCode>(["STATE_ROOT_STALE", "KEYSTORE_ROOT_STALE", "ASP_ROOT_STALE"])
 
 const staleCode = (e: unknown): StaleRootCode | null =>
 	e instanceof PoolClientError && STALE_CODES.has(e.code) ? (e.code as StaleRootCode) : null
 
-const contextOf = async (ctx: SubmitContext | (() => Promise<SubmitContext>)) => (typeof ctx === "function" ? ctx() : ctx)
+export const contextOf = async <C extends SubmitContext>(ctx: C | (() => Promise<C>)): Promise<C> =>
+	typeof ctx === "function" ? (ctx as () => Promise<C>)() : ctx
 
 // The proof's own nullifier, never the metadata field: checks have tied the two together by now.
 const intentOf = (s: PreparedBridgeSpend): Intent => ({
@@ -65,7 +81,7 @@ const intentOf = (s: PreparedBridgeSpend): Intent => ({
 })
 
 /** A re-proof refreshes roots only: the same note, amount, recipient and claim, or nothing is sent. */
-function sameSpend(was: PreparedBridgeSpend, now: PreparedBridgeSpend): PreparedBridgeSpend {
+export function sameSpend(was: PreparedBridgeSpend, now: PreparedBridgeSpend): PreparedBridgeSpend {
 	const a = intentOf(was)
 	const b = intentOf(now)
 	const same =
@@ -89,7 +105,7 @@ const bridgeIntentOf = (s: PreparedBridgeSpend): BridgeIntent => ({
  * A receipt for a verified event, a throw for another spend or an inconsistent RPC, `null` while
  * nothing landed. `hash` is the user's own transaction, when this run sent one.
  */
-function outcome(r: Resolution, hash?: Hash): BridgeReceipt | null {
+export function outcome(r: Resolution, hash?: Hash): BridgeReceipt | null {
 	const own = hash ? { l1TxHash: hash } : {}
 	if (r.kind === "bridged") return r.receipt
 	if (r.kind === "elsewhere") throw new BridgeClientError("CONSUMED_ELSEWHERE", own)
@@ -97,7 +113,7 @@ function outcome(r: Resolution, hash?: Hash): BridgeReceipt | null {
 	return null
 }
 
-const resolveFor = (run: Run, s: PreparedBridgeSpend, ownSucceeded: boolean, minHead?: bigint) =>
+export const resolveFor = (run: Run, s: PreparedBridgeSpend, ownSucceeded: boolean, minHead?: bigint) =>
 	resolveNullifier(run.ctx.reader, run.ctx.deployment, bridgeIntentOf(s), ownSucceeded, minHead)
 
 const bridgeCall = (run: Run, s: PreparedBridgeSpend) => ({
@@ -108,7 +124,7 @@ const bridgeCall = (run: Run, s: PreparedBridgeSpend) => ({
 	account: run.account,
 })
 
-async function openRun(
+export async function openRun(
 	ctx: SubmitContext,
 	l1: WalletClient,
 	account: Account | undefined,
@@ -131,7 +147,7 @@ async function openRun(
  * Whether a send may go out, judged over every earlier attempt: a verified event returns its receipt;
  * otherwise `planAttempt` decides. A record that no longer opens counts as an attempt that may land.
  */
-async function journalGuard(run: Run, s: PreparedBridgeSpend): Promise<{ receipt: BridgeReceipt } | SendPlan> {
+export async function journalGuard(run: Run, s: PreparedBridgeSpend): Promise<{ receipt: BridgeReceipt } | SendPlan> {
 	const intent = intentOf(s)
 	const accept = run.o.acceptUncertain === true
 	const { raw, record } = await run.journal.read(intent.nullifier)
@@ -158,17 +174,24 @@ async function journalGuard(run: Run, s: PreparedBridgeSpend): Promise<{ receipt
 	return { record: plan.record, previous: raw }
 }
 
+/** The pool's own root check: a stale root's code, `null` when fresh; any other failure throws. */
+export async function staleRoot(run: Run, s: PreparedBridgeSpend): Promise<StaleRootCode | null> {
+	try {
+		await run.session.pool.assertFresh(s)
+		return null
+	} catch (e) {
+		const stale = staleCode(e)
+		if (stale) return stale
+		throw e
+	}
+}
+
 type Fresh = { kind: "ready"; gas: bigint } | { kind: "stale"; stale: StaleRootCode } | { kind: "done"; receipt: BridgeReceipt }
 
 /** The pool's root check, then the real call simulated from the sender; any other revert goes to the resolver. */
-async function freshness(run: Run, s: PreparedBridgeSpend): Promise<Fresh> {
-	try {
-		await run.session.pool.assertFresh(s)
-	} catch (e) {
-		const stale = staleCode(e)
-		if (stale) return { kind: "stale", stale }
-		throw e
-	}
+export async function freshness(run: Run, s: PreparedBridgeSpend): Promise<Fresh> {
+	const root = await staleRoot(run, s)
+	if (root) return { kind: "stale", stale: root }
 	const call = bridgeCall(run, s)
 	try {
 		await run.ctx.reader.simulateContract(call)
@@ -185,9 +208,16 @@ async function freshness(run: Run, s: PreparedBridgeSpend): Promise<Fresh> {
 	}
 }
 
-/** The transaction may be out, so this never reports `RPC_FAILED`: a found event wins, anything else is `UNCERTAIN`. */
-async function afterSendFailure(run: Run, s: PreparedBridgeSpend, hash?: Hash): Promise<BridgeReceipt> {
-	const r = await resolveFor(run, s, false).catch(() => null)
+/**
+ * The transaction may be out, so this never reports `RPC_FAILED`: a found event wins, anything else is
+ * `UNCERTAIN`. `minHead` is a mined receipt's block, so a lagging head cannot hide its event; a log
+ * backend that has not reached it gets a second scan to the head it reports, which can still find an
+ * earlier copy's event.
+ */
+async function afterSendFailure(run: Run, s: PreparedBridgeSpend, hash?: Hash, minHead?: bigint): Promise<BridgeReceipt> {
+	const scan = (floor?: bigint) => resolveFor(run, s, false, floor).catch(() => null)
+	let r = await scan(minHead)
+	if (r?.kind !== "bridged" && minHead !== undefined) r = await scan()
 	if (r?.kind === "bridged") return r.receipt
 	throw new BridgeClientError("UNCERTAIN", hash ? { l1TxHash: hash } : {})
 }
@@ -196,41 +226,117 @@ function withHash(r: JournalRecord, hash: Hash): JournalRecord {
 	return { ...r, attempts: [...r.attempts.slice(0, -1), { l1TxHash: hash }] }
 }
 
-async function broadcast(run: Run, s: PreparedBridgeSpend, plan: SendPlan, gas: bigint): Promise<BridgeReceipt> {
+/** The portal call `submit` sends for one spend; a mined revert's cause comes from replaying that transaction. */
+export function direct(run: Run, s: PreparedBridgeSpend, gas: bigint): Outbound {
+	return {
+		send: () => run.l1.writeContract({ ...bridgeCall(run, s), chain: run.chain, gas }),
+		causes: async (hash) => [{ stale: await revertCause(run.ctx.reader, hash, spendRevertCode).catch(() => null) }],
+	}
+}
+
+const settleEach = <T>(xs: readonly T[], f: (x: T, i: number) => Promise<BridgeReceipt>): Promise<Settled[]> =>
+	Promise.all(
+		xs.map((x, i) =>
+			f(x, i).then(
+				(receipt) => ({ receipt }),
+				(e: unknown) => ({ error: translate(e) }),
+			),
+		),
+	)
+
+/** Each restore on its own, so one that fails leaves only its record unconfirmed; then the first failure. */
+async function restoreAll(run: Run, planned: readonly Planned[], written: readonly string[]): Promise<void> {
+	const restores = await Promise.allSettled(
+		planned.map((p, i) => run.journal.restore(p.plan.record.nullifier, p.plan.previous, written[i] as string)),
+	)
+	const failed = restores.find((r) => r.status === "rejected")
+	if (failed) throw failed.reason
+}
+
+/** Every record's hashless attempt, in order; a failed write restores the ones before it, then throws. */
+async function writeAttempts(run: Run, planned: readonly Planned[]): Promise<string[]> {
+	const written: string[] = []
+	for (const p of planned) {
+		try {
+			written.push(await run.journal.write(p.plan.record))
+		} catch (e) {
+			await restoreAll(run, planned.slice(0, written.length), written)
+			throw e
+		}
+	}
+	return written
+}
+
+/**
+ * Every spend from the receipt. A record whose hash was not saved still holds a hashless attempt, so
+ * only a found event places it; otherwise it is `UNCERTAIN`. A single send whose hash was not saved
+ * answers at once; a batch always waits, so the records that hold the hash are placed from the receipt.
+ */
+async function placeAll(run: Run, planned: readonly Planned[], out: Outbound, hash: Hash, saved: readonly boolean[]): Promise<Settled[]> {
+	const wait = planned.length > 1 || saved[0] === true
+	const receipt = wait
+		? await run.ctx.reader.waitForTransactionReceipt({ hash, timeout: run.ctx.receiptTimeoutMs }).catch(() => null)
+		: null
+	if (!receipt) return settleEach(planned, (p) => afterSendFailure(run, p.spend, hash))
+	// viem answers with a replacement's receipt when the wallet sped up or cancelled the send, and
+	// only our own transaction's success implies a bridge event.
+	const own = receipt.transactionHash === hash
+	let causes: Promise<readonly Cause[]> | undefined
+	const causeOf = async (i: number): Promise<Cause> => {
+		causes ??= out.causes(hash, receipt.blockNumber).catch(() => [])
+		return (await causes)[i] ?? { stale: null }
+	}
+	return settleEach(planned, async (p, i) => {
+		if (!saved[i]) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
+		// From here a transaction is mined, so a failed read is UNCERTAIN with its hash, never RPC_FAILED.
+		const resolved = await resolveFor(run, p.spend, own && receipt.status === "success", receipt.blockNumber).catch(() => null)
+		if (!resolved) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
+		const done = outcome(resolved, hash)
+		if (done) return done
+		if (!own) return afterSendFailure(run, p.spend, hash, receipt.blockNumber)
+		throw new BridgeClientError("REVERTED", { ...(await causeOf(i)), l1TxHash: hash })
+	})
+}
+
+/**
+ * Writes every planned record, hands `out` to the wallet once, writes its hash into every record and
+ * places each spend from the receipt. Throws only while nothing can be out: another chain, a preflight
+ * that no longer holds, a failed write or the user's refusal, after which every record written is restored.
+ */
+export async function broadcast(run: Run, planned: readonly Planned[], out: Outbound): Promise<Settled[]> {
 	// Read again through the client that signs: proving and simulation leave time for the wallet to
 	// move. Before the preflight is consumed, so a mismatch spends nothing and writes nothing; the
 	// preflight's Aztec reads stay the last ones before the send. viem's own check at the send stays,
 	// but past the handoff its error may follow a broadcast.
 	if ((await run.l1.getChainId()) !== run.ctx.deployment.chainId) throw new BridgeClientError("CHAIN_MISMATCH")
-	await run.ctx.preflights.consume(run.ctx.deployment.id, s.recipient)
-	const written = await run.journal.write(plan.record)
-	let hash: Hash
+	await run.ctx.preflights.consume(run.ctx.deployment.id, (planned[0] as Planned).spend.recipient)
+	const written = await writeAttempts(run, planned)
+	let hash: unknown
 	try {
-		hash = await run.l1.writeContract({ ...bridgeCall(run, s), chain: run.chain, gas })
+		hash = await out.send()
 	} catch (e) {
 		const refused = walletRefusal(e)
-		if (!refused) return afterSendFailure(run, s)
-		await run.journal.restore(plan.record.nullifier, plan.previous, written)
+		if (!refused) return settleEach(planned, (p) => afterSendFailure(run, p.spend))
+		await restoreAll(run, planned, written)
 		throw refused
 	}
-	const saved = await run.journal.write(withHash(plan.record, hash)).then(
-		() => true,
-		() => false,
+	// A wallet can answer a broadcast with something that is no hash; each record then keeps its
+	// hashless attempt, which only a found event places.
+	if (typeof hash !== "string" || !isHash(hash)) return settleEach(planned, (p) => afterSendFailure(run, p.spend))
+	const saved = await Promise.allSettled(planned.map((p) => run.journal.write(withHash(p.plan.record, hash))))
+	return placeAll(
+		run,
+		planned,
+		out,
+		hash,
+		saved.map((w) => w.status === "fulfilled"),
 	)
-	if (!saved) return afterSendFailure(run, s, hash)
-	const receipt = await run.ctx.reader.waitForTransactionReceipt({ hash, timeout: run.ctx.receiptTimeoutMs }).catch(() => null)
-	if (!receipt) return afterSendFailure(run, s, hash)
-	// viem answers with a replacement's receipt when the wallet sped up or cancelled the send, and
-	// only our own transaction's success implies a bridge event.
-	const own = receipt.transactionHash === hash
-	// From here a transaction is mined, so a failed read is UNCERTAIN with its hash, never RPC_FAILED.
-	const resolved = await resolveFor(run, s, own && receipt.status === "success", receipt.blockNumber).catch(() => null)
-	if (!resolved) return afterSendFailure(run, s, hash)
-	const done = outcome(resolved, hash)
-	if (done) return done
-	if (!own) return afterSendFailure(run, s, hash)
-	const stale = await revertCause(run.ctx.reader, hash, spendRevertCode).catch(() => null)
-	throw new BridgeClientError("REVERTED", { stale, l1TxHash: hash })
+}
+
+function onlyReceipt(settled: readonly Settled[]): BridgeReceipt {
+	const one = settled[0] as Settled
+	if ("receipt" in one) return one.receipt
+	throw one.error
 }
 
 /**
@@ -261,7 +367,7 @@ export function submit(
 	return guarded(async () => {
 		// Taken before the first await, so nothing the caller does afterwards changes what is checked or sent.
 		let snap = snapshotSpend(spend)
-		const release = holdNote(snap)
+		const release = holdNotes([snap])
 		try {
 			const { account, chain } = l1
 			const run = await openRun(await contextOf(ctx), l1, account, chain, s, o, snap)
@@ -271,7 +377,8 @@ export function submit(
 				if ("receipt" in guard) return guard.receipt
 				const fresh = await freshness(run, snap)
 				if (fresh.kind === "done") return fresh.receipt
-				if (fresh.kind === "ready") return await broadcast(run, snap, guard, fresh.gas)
+				if (fresh.kind === "ready")
+					return onlyReceipt(await broadcast(run, [{ spend: snap, plan: guard }], direct(run, snap, fresh.gas)))
 				if (reproofs === MAX_REPROOFS) throw new BridgeClientError("STALE", { stale: fresh.stale })
 				o.onReprove?.(fresh.stale)
 				snap = sameSpend(snap, snapshotSpend(await run.ctx.reprove(run.session, snap)))
@@ -283,19 +390,27 @@ export function submit(
 }
 
 /**
- * Invariant: within one runtime, at most one `submit` at a time reaches a wallet for a given proof
- * nullifier. The key is the nullifier alone, the one value the proof itself commits to, so no
- * caller-supplied deployment, vault or store can split it; equal nullifiers on two chains or pools
- * only queue behind each other. Separate processes or tabs are not covered: the journal has no
+ * Invariant: within one runtime, at most one `submit` or `submitBatch` at a time reaches a wallet for
+ * a given proof nullifier. The key is the nullifier alone, the one value the proof itself commits to,
+ * so no caller-supplied deployment, vault or store can split it; equal nullifiers on two chains or
+ * pools only queue behind each other. Separate processes or tabs are not covered: the journal has no
  * compare-and-set and is per deployment, so both may send, and the vault lets one land.
  */
 const running = new Set<bigint>()
 
-/** @throws BridgeClientError `SPEND_MISMATCH` (`nullifier`) when the proof's first signal is missing or is not the spend's nullifier */
-function holdNote(s: PreparedBridgeSpend): () => void {
-	const key = s.proof.pubSignals[0]?.[0]
-	if (key === undefined || key !== s.nullifier) throw new BridgeClientError("SPEND_MISMATCH", { check: "nullifier" })
-	if (running.has(key)) throw new BridgeClientError("IN_FLIGHT")
-	running.add(key)
-	return () => running.delete(key)
+/**
+ * Holds every spend's note, or none: one already held is `IN_FLIGHT`.
+ * @throws BridgeClientError `SPEND_MISMATCH` (`nullifier`) when a proof's first signal is missing or is not its spend's nullifier
+ */
+export function holdNotes(spends: readonly PreparedBridgeSpend[]): () => void {
+	const keys = spends.map((s) => {
+		const key = s.proof.pubSignals[0]?.[0]
+		if (key === undefined || key !== s.nullifier) throw new BridgeClientError("SPEND_MISMATCH", { check: "nullifier" })
+		return key
+	})
+	if (keys.some((k) => running.has(k))) throw new BridgeClientError("IN_FLIGHT")
+	for (const k of keys) running.add(k)
+	return () => {
+		for (const k of keys) running.delete(k)
+	}
 }
