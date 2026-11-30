@@ -32,7 +32,7 @@ pub contract TokenBridgeHub {
     use compressed_string::FieldCompressedString;
     use labelled_token::LabelledToken;
     use pp_hash::{hash_2, LabelPath};
-    use register_hash_lib::{BIND_HARNESS_SECRET, get_register_content_hash, REGISTER_SECRET};
+    use register_hash_lib::{get_register_content_hash, REGISTER_SECRET};
 
     // The public half of a ragequit: enough to settle it on Ethereum from chain data alone. It names
     // no Aztec account; the burn that backs it stays private.
@@ -74,7 +74,7 @@ pub contract TokenBridgeHub {
     // ── Registration ───────────────────────────────────────────────────────────────────────
 
     // Publishes the derived token instance, then binds it. Only this hub can publish an instance
-    // whose deployer is this hub, so this is the entrypoint every real caller uses.
+    // whose deployer is this hub.
     #[external("private")]
     fn register_token(
         erc20: EthAddress,
@@ -84,39 +84,7 @@ pub contract TokenBridgeHub {
         decimals: u8,
         register_leaf_index: Field,
     ) {
-        let _ = self.internal._bind(
-            erc20,
-            portal,
-            name_word,
-            symbol_word,
-            decimals,
-            register_leaf_index,
-            true,
-        );
-    }
-
-    // Publish-free variant for a harness that pre-registers the instance (the TXE cannot execute
-    // the class-registry path). It consumes with a DIFFERENT secret than the factory commits to, so
-    // on a real network no factory leaf can be spent through it — a caller who skipped the publish
-    // would otherwise bind a token nothing can construct and burn the token's one-shot leaf.
-    #[external("private")]
-    fn bind_token(
-        erc20: EthAddress,
-        portal: EthAddress,
-        name_word: Field,
-        symbol_word: Field,
-        decimals: u8,
-        register_leaf_index: Field,
-    ) {
-        let _ = self.internal._bind(
-            erc20,
-            portal,
-            name_word,
-            symbol_word,
-            decimals,
-            register_leaf_index,
-            false,
-        );
+        let _ = self.internal._bind(erc20, portal, name_word, symbol_word, decimals, register_leaf_index);
     }
 
     // The register message is consumed BEFORE anything is published or enqueued, so a wrong-metadata
@@ -130,12 +98,10 @@ pub contract TokenBridgeHub {
         symbol_word: Field,
         decimals: u8,
         register_leaf_index: Field,
-        publish: bool,
     ) -> AztecAddress {
         let l1_factory = self.storage.l1_factory.read();
         let content = get_register_content_hash(erc20, portal, name_word, symbol_word, decimals);
-        let secret = if publish { REGISTER_SECRET } else { BIND_HARNESS_SECRET };
-        self.context.consume_l1_to_l2_message(content, [secret], l1_factory, register_leaf_index);
+        self.context.consume_l1_to_l2_message(content, [REGISTER_SECRET], l1_factory, register_leaf_index);
 
         let name = word_to_str(name_word);
         let symbol = word_to_str(symbol_word);
@@ -151,9 +117,7 @@ pub contract TokenBridgeHub {
             registry,
         );
 
-        if publish {
-            publish_contract_instance_for_public_execution(self.context, token);
-        }
+        publish_contract_instance_for_public_execution(self.context, token);
         self.enqueue(LabelledToken::at(token).constructor(name, symbol, decimals, hub, registry));
         self.enqueue_self._register(erc20, portal, token);
         token
