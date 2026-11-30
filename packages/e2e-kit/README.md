@@ -76,8 +76,8 @@ block heartbeat, and actors are sponsor-deployed through bridge-core's `connectL
 | `fixtures/wallet-panel.ts` | parks the SDK's floating session panel in a corner so it covers no test id |
 | `fixtures/build-artifacts/handle.json` | placeholder handle for the build-only CI job; names no live network and holds no key |
 | `test-wallet/` | the wallet page: `profile.ts`, `wallet.ts` (embedded wallet, grant, wallet-specific RPCs), `main.ts` (the handler and the control hook `window.__ppTestWallet`), its own `vite.config.mts` |
-| `shard-reporter.ts`, `scripts/e2e/shard-plan.ts` | under `--shard`, deal whole spec files by recorded duration instead of test count |
-| `shard-durations.json` | the record `shard-plan.ts` reads, taken from green browser-suite run 46309137207; re-record it from a green run with `gh run view <run-id> --log \| bun scripts/e2e/record-shard-durations.ts` |
+| `shard-reporter.ts` | under `--shard`, deals whole spec files by recorded duration instead of test count, through the repository's shared `scripts/shard-plan.ts` |
+| `shard-durations.json`, `scripts/e2e/shard-plan.ts` | the record the reporter reads (from green browser-suite run 46309137207) and the log reader that writes it; re-record it from a green run with `gh run view <run-id> --log \| bun scripts/e2e/record-shard-durations.ts` |
 | `scripts/e2e/resolve-ports.ts` | claims and releases the run's ports in the host registry |
 | `scripts/e2e/stack.ts` | stack mode's `up` and `down` for the local stack's CLI process group |
 

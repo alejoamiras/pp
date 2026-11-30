@@ -79,6 +79,7 @@ jobs:
               - 'bun.lock'
               - 'bunfig.toml'
               - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
               - 'patches/**'
               - '.github/workflows/web.yml'
               - '.github/actions/setup-aztec/**'

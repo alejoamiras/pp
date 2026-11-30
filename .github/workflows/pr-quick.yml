@@ -44,7 +44,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # Positive-only, no `!` negations (dorny's `some`-quantifier footgun). The kit whole, with
-          # the shared vitest settings its unit tests load; the bridge-core sources, the workspace
+          # the shared vitest settings its unit tests load and the shard planner its reporter loads; the bridge-core sources, the workspace
           # libraries they import and the sandbox harness; the local stack its stack mode boots, with
           # that stack's graph and run-isolation; the hub, registry and token artifacts bridge-core
           # bundles from contracts/. Pinned by scripts/ci-cd/behavior-gating.test.ts.
@@ -52,6 +52,7 @@ jobs:
             kit:
               - 'packages/e2e-kit/**'
               - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
               - 'packages/bridge-core/src/**'
               - 'packages/bridge-core/scripts/**'
               - 'packages/bridge-core/package.json'

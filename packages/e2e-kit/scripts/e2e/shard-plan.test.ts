@@ -2,7 +2,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
-import { type Durations, planShards, recordDurations } from "./shard-plan"
+import { type Durations, planShards } from "../../../../scripts/shard-plan"
+import { recordDurations } from "./shard-plan"
 
 const kit = join(dirname(fileURLToPath(import.meta.url)), "../..")
 const RECORD = JSON.parse(readFileSync(join(kit, "shard-durations.json"), "utf8")) as Durations
@@ -26,32 +27,6 @@ describe("planShards", () => {
 
 	it("names no spec file the suite no longer has", () => {
 		expect(Object.keys(RECORD).filter((file) => !suite.some((spec) => spec.file === file))).toEqual([])
-	})
-
-	it("scales a file by its test count, prices an unknown file at the record's rate, and ignores input order", () => {
-		const record: Durations = { "a.spec.ts": { tests: 2, seconds: 100 }, "b.spec.ts": { tests: 1, seconds: 20 } }
-		const specs = [
-			{ file: "a.spec.ts", tests: 4 },
-			{ file: "b.spec.ts", tests: 1 },
-			{ file: "c.spec.ts", tests: 3 },
-		]
-		const expected = [
-			{ files: ["a.spec.ts"], seconds: 200 },
-			{ files: ["c.spec.ts", "b.spec.ts"], seconds: 140 },
-		]
-		expect(planShards(specs, 2, record)).toEqual(expected)
-		expect(planShards([...specs].reverse(), 2, record)).toEqual(expected)
-	})
-
-	it("splits by test count when the record is empty, and refuses a bad shard count or a repeated file", () => {
-		const specs = [
-			{ file: "x.spec.ts", tests: 3 },
-			{ file: "y.spec.ts", tests: 2 },
-			{ file: "z.spec.ts", tests: 2 },
-		]
-		expect(planShards(specs, 2, {}).map((shard) => shard.files)).toEqual([["x.spec.ts"], ["y.spec.ts", "z.spec.ts"]])
-		expect(() => planShards(specs, 0, {})).toThrow("not a shard count")
-		expect(() => planShards([...specs, specs[0]!], 2, {})).toThrow("listed twice")
 	})
 })
 

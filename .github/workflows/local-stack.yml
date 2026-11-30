@@ -82,6 +82,7 @@ jobs:
               - 'bun.lock'
               - 'bunfig.toml'
               - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
               - 'patches/**'
               - '.github/workflows/local-stack.yml'
               - '.github/actions/setup-aztec/**'
@@ -161,8 +162,9 @@ jobs:
 
   bridge-stack:
     # bridge-core's stack suite in shards, each against a stack its own job boots and stops
-    # (scripts/with-stack.ts). vitest's --shard gives each leg a disjoint part of the files and
-    # together all of them; the last leg also runs demo:smoke. bridge-cases checks the merged reports.
+    # (scripts/with-stack.ts). Under --shard the suite's sequencer deals whole files by
+    # test/integration/stack/shard-durations.json, each leg a disjoint part and together all of them;
+    # the last leg also runs demo:smoke. bridge-cases checks the merged reports.
     name: bridge stack suite (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     if: needs.changes.outputs.stack == 'true'

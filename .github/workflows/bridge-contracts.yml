@@ -39,8 +39,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # Positive-only, no `!` negations — the dorny `some`-quantifier footgun. Whole-package for
-          # the contracts and for bridge-core (its scripts ARE the sandbox harness); vitest.base.ts,
-          # which the integration config imports. The npm packages bridge-core imports move with
+          # the contracts and for bridge-core (its scripts ARE the sandbox harness); vitest.base.ts
+          # and scripts/shard-plan.ts, which its vitest configs import. The npm packages bridge-core imports move with
           # bun.lock.
           # Pinned by scripts/ci-cd/behavior-gating.test.ts.
           filters: |
@@ -78,6 +78,7 @@ jobs:
               - 'packages/testnet/vitest.config.ts'
               - 'packages/testnet/package.json'
               - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'
