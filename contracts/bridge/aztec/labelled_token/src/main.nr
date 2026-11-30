@@ -9,7 +9,11 @@ use aztec::macros::aztec;
 /// no registry, so a holder can always leave with the notes its wallet can find.
 #[aztec]
 pub contract LabelledToken {
-    use crate::balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, VALUES_PER_PAGE};
+    use crate::{
+        balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, VALUES_PER_PAGE},
+        note::{PartialLabelledNote, self_delivery},
+    };
+    use asp_registry::AspRootRegistry;
     use asp_registry::label_check::{
         assert_current, birth_intake_at_anchor, check_label, LabelPath, SPEND_WINDOW,
     };
@@ -21,10 +25,10 @@ pub contract LabelledToken {
         },
         oracle::random::random,
         protocol::{address::AztecAddress, traits::{Deserialize, FromField, Packable, Serialize}},
-        state_vars::{Map, Owned, PublicImmutable, PublicMutable},
+        state_vars::{Map, Owned, PublicImmutable, PublicMutable, StateVariable},
     };
     use compressed_string::FieldCompressedString;
-    use pp_hash::birth::{birth_id, birth_label, birth_nullifier};
+    use pp_hash::birth::{birth_id, birth_label, birth_nullifier, request_key_hash, request_label, request_nullifier};
 
     /// The private side of a public balance change in `Transfer`, as in aztec-standards.
     global PRIVATE_ADDRESS_MAGIC_VALUE: AztecAddress =
@@ -54,6 +58,35 @@ pub contract LabelledToken {
     struct ShieldDebited {
         birth_id: Field,
         owner: AztecAddress,
+        amount: u128,
+    }
+
+    /// A request's birth, for the registry's birth intake: the label, its secret, the payment key's hash
+    /// and the commitment the request's single `RequestPaid` will name. It names neither the recipient nor
+    /// a payer, and cannot pay.
+    #[event]
+    struct RequestAnnouncement {
+        label: Field,
+        secret: Field,
+        key_hash: Field,
+        commitment: Field,
+    }
+
+    /// The request's code, back to the recipient who opened it: a wallet's send returns no private return
+    /// value.
+    #[event]
+    struct RequestOpened {
+        commitment: Field,
+        key: Field,
+        label: Field,
+    }
+
+    /// The public side of a paid request: the payer, the amount, and the commitment it completed, which
+    /// hides the recipient and the label.
+    #[event]
+    struct RequestPaid {
+        commitment: Field,
+        payer: AztecAddress,
         amount: u128,
     }
 
@@ -194,6 +227,71 @@ pub contract LabelledToken {
         let anchor = self.context.get_anchor_block_header().timestamp();
         self.context.set_expiration_timestamp(anchor + SPEND_WINDOW);
         self.emit(BirthAnnouncement { label, secret, owner, amount }).deliver_to(intake, delivery());
+    }
+
+    /// Opens a request to pay the caller: a note under a new birth label whose amount its payer sets later.
+    /// Returns the commitment; the code a payer needs is the commitment and the payment key, delivered back
+    /// in `RequestOpened`. Neither reveals the caller or the label. The label is announced to the registry's
+    /// birth intake now and spends once the registry's root admits it, which the intake does after the
+    /// payment.
+    #[external("private")]
+    fn open_request() -> Field {
+        // A reverted app phase would keep a setup-phase opening payable while the intake refuses it.
+        assert(self.context.in_revertible_phase(), "setup phase");
+        // Safety: the recipient proves this. The birth nullifier rejects a repeated secret; a guessable key
+        // lets its guesser pay, which only spends the request.
+        let secret = unsafe { random() };
+        let key = unsafe { random() };
+        let label = request_label(self.address, secret);
+        assert(label != 0, "zero label");
+        self.context.push_nullifier_unsafe(request_nullifier(secret));
+        let owner = self.msg_sender();
+        assert(owner.is_valid(), "invalid recipient");
+        let partial = PartialLabelledNote::new(self.context, owner, label);
+        let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
+        assert(intake.is_valid(), "invalid intake");
+        let key_hash = request_key_hash(key);
+        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));
+        let anchor = self.context.get_anchor_block_header().timestamp();
+        self.context.set_expiration_timestamp(anchor + SPEND_WINDOW);
+        self.emit(RequestAnnouncement { label, secret, key_hash, commitment: partial.commitment }).deliver_to(
+            intake,
+            delivery(),
+        );
+        self.emit(RequestOpened { commitment: partial.commitment, key, label }).deliver_to(owner, self_delivery(owner));
+        partial.commitment
+    }
+
+    /// Pays `amount` of the caller's public balance into the request `commitment`, given its payment `key`.
+    /// The key stays private: the public step sees only the commitment, the payer and the amount. A request
+    /// is paid once, and only while the registry's intake is the one that received its announcement.
+    #[external("private")]
+    fn pay_request(commitment: Field, key: Field, amount: u128) {
+        // The completion nullifier must revert with the public step, so a failed payment leaves it payable.
+        assert(self.context.in_revertible_phase(), "setup phase");
+        assert(amount != 0, "zero amount");
+        let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
+        let partial = PartialLabelledNote { commitment };
+        partial.assert_valid(self.context, request_key_hash(key), intake);
+        self.context.push_nullifier_unsafe(partial.completion_nullifier());
+        self.enqueue_self.finish_pay_request(commitment, self.msg_sender(), amount, intake);
+    }
+
+    #[external("public")]
+    #[only_self]
+    fn finish_pay_request(commitment: Field, payer: AztecAddress, amount: u128, intake: AztecAddress) {
+        let current = AspRootRegistry::at(self.storage.config.read().registry).get_birth_intake().view(
+            self.context,
+        );
+        assert(current == intake, "intake changed");
+        PartialLabelledNote { commitment }.complete(
+            self.context,
+            self.storage.private_balances.get_storage_slot(),
+            amount,
+        );
+        self.internal._debit_public(payer, amount);
+        self.emit(RequestPaid { commitment, payer, amount });
+        self.emit(Transfer { from: payer, to: PRIVATE_ADDRESS_MAGIC_VALUE, amount });
     }
 
     #[external("public")]

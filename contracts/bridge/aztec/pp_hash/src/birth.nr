@@ -27,3 +27,41 @@ pub fn birth_nullifier(owner: AztecAddress, birth_secret: Field) -> Field {
 pub fn birth_id(label: Field, birth_secret: Field) -> Field {
     poseidon2_hash_with_separator([label, birth_secret], DOM_SEP__PP_BIRTH_ID)
 }
+
+/// Frozen separators: the ASCII words "prl1", "prn1", "prk1". A request's birth has its own domains, so
+/// opening one never consumes a secret a shield draws, and its label is never a shield's.
+pub global DOM_SEP__PP_REQUEST_LABEL: u32 = 0x70726c31;
+pub global DOM_SEP__PP_REQUEST_NULLIFIER: u32 = 0x70726e31;
+pub global DOM_SEP__PP_REQUEST_KEY: u32 = 0x70726b31;
+
+/// The label of a request's note. Its amount and payer are set later in public, so the label commits to
+/// neither; the single payment that names the request's commitment fixes both. The birth secret never
+/// leaves the recipient and the intake, so a payer holding the request's code cannot compute it.
+pub fn request_label(token: AztecAddress, birth_secret: Field) -> Field {
+    poseidon2_hash_with_separator([token.to_field(), birth_secret], DOM_SEP__PP_REQUEST_LABEL)
+}
+
+/// The inner nullifier of a request's birth; the protocol silos it by the token.
+pub fn request_nullifier(birth_secret: Field) -> Field {
+    poseidon2_hash_with_separator([birth_secret], DOM_SEP__PP_REQUEST_NULLIFIER)
+}
+
+/// The hash of a request's payment key: the intake sees it, while the key itself travels only in the code.
+pub fn request_key_hash(key: Field) -> Field {
+    poseidon2_hash_with_separator([key], DOM_SEP__PP_REQUEST_KEY)
+}
+
+/// Frozen separators: the ASCII words "prv1", "prc1".
+pub global DOM_SEP__PP_REQUEST_VALIDITY: u32 = 0x70727631;
+pub global DOM_SEP__PP_REQUEST_COMPLETION: u32 = 0x70726331;
+
+/// The inner nullifier an opening pushes, binding the note's commitment to the payment key's hash and to
+/// the intake that received the announcement; the protocol silos it by the token.
+pub fn request_validity(commitment: Field, key_hash: Field, intake: AztecAddress) -> Field {
+    poseidon2_hash_with_separator([commitment, key_hash, intake.to_field()], DOM_SEP__PP_REQUEST_VALIDITY)
+}
+
+/// The inner nullifier a payment pushes, so a commitment is completed once; the protocol silos it by the token.
+pub fn request_completion(commitment: Field) -> Field {
+    poseidon2_hash_with_separator([commitment], DOM_SEP__PP_REQUEST_COMPLETION)
+}

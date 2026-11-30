@@ -37,19 +37,26 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #   its brace-matched body;
 # - an EXEMPT_ONCE name appears nowhere else in the crate. The function is private, and Noir refuses
 #   a call to it from any other module, so only `nargo test` runs it.
-# `shield` is a private entrypoint, so it runs as the token. The test pushes from the token's address
-# in TXE.
-EXEMPT_CRATE=(labelled_token labelled_token)
-EXEMPT_FILE=(src/main.nr src/test/shield.nr)
+# `shield`, `open_request` and `pay_request` are private entrypoints, so they run as the token: a
+# request's birth, its validity and its completion are the token's own nullifiers. The test pushes from
+# the token's address in TXE.
+EXEMPT_CRATE=(labelled_token labelled_token labelled_token labelled_token labelled_token)
+EXEMPT_FILE=(src/main.nr src/test/shield.nr src/main.nr src/main.nr src/main.nr)
 EXEMPT_HEAD=(
 	'#[external("private")] fn shield(amount: u128) {'
 	'#[test(should_fail_with = "NullifierLeafValue is not updateable")] unconstrained fn shield_failure_repeated_secret() {'
+	'#[external("private")] fn open_request() -> Field {'
+	'#[external("private")] fn open_request() -> Field {'
+	'#[external("private")] fn pay_request(commitment: Field, key: Field, amount: u128) {'
 )
 EXEMPT_STMT=(
 	'self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));'
 	's.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));'
+	'self.context.push_nullifier_unsafe(request_nullifier(secret));'
+	'self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));'
+	'self.context.push_nullifier_unsafe(partial.completion_nullifier());'
 )
-EXEMPT_ONCE=('' shield_failure_repeated_secret)
+EXEMPT_ONCE=('' shield_failure_repeated_secret '' '' '')
 
 # Removes comments (nested block comments included, as Noir nests them) and hex-encodes each string
 # literal's contents, raw strings (`r#"…"#`) included, in one string-aware pass, so neither a comment
@@ -439,8 +446,8 @@ fixture() {
 	printf '%s' "$out" >"$dir/src/main.nr"
 }
 
-# A minimal token in the real one's shape: its two exempt statements, and an internal function that
-# runs in its caller's context.
+# A minimal token in the real one's shape: its exempt statements, and an internal function that runs
+# in its caller's context.
 TOKEN_MAIN='mod test;
 contract LabelledToken {
     #[external("private")]
@@ -448,6 +455,21 @@ contract LabelledToken {
         let owner = self.msg_sender();
         let secret = unsafe { random() };
         self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));
+    }
+
+    #[external("private")]
+    fn open_request() -> Field {
+        let secret = unsafe { random() };
+        self.context.push_nullifier_unsafe(request_nullifier(secret));
+        let partial = PartialLabelledNote::new(self.context, self.msg_sender(), secret);
+        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));
+        partial.commitment
+    }
+
+    #[external("private")]
+    fn pay_request(commitment: Field, key: Field, amount: u128) {
+        let partial = PartialLabelledNote { commitment };
+        self.context.push_nullifier_unsafe(partial.completion_nullifier());
     }
 
     #[internal("private")]
@@ -576,6 +598,13 @@ self_test() {
 	fixture token_shield_internal 's/(\n}\n)$/\n$1/'
 	token_dep token_shield_internal 's/#\[external\("private"\)\]\n    fn shield/#[internal("private")]\n    fn shield/' ''
 	expect token_shield_internal "$head0"
+	# A request's validity push moved into an internal function, which runs as its caller.
+	fixture token_request_moved 's/(\n}\n)$/\n$1/'
+	token_dep token_request_moved 's/        self\.context\.push_nullifier_unsafe\(partial\.validity\(key_hash, intake\)\);\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));\n$1/' ''
+	expect token_request_moved "$primitive; $t0: the statement pinned in EXEMPT_STMT[3] is not in that function's body exactly once; update EXEMPT_STMT[3] in the same change"
+	fixture token_pay_internal 's/(\n}\n)$/\n$1/'
+	token_dep token_pay_internal 's/#\[external\("private"\)\]\n    fn pay_request/#[internal("private")]\n    fn pay_request/' ''
+	expect token_pay_internal "$primitive; $t0: the header pinned in EXEMPT_HEAD[4] is not there exactly once; update EXEMPT_HEAD[4] in the same change"
 	fixture token_header_twice 's/(\n}\n)$/\n$1/'
 	token_dep token_header_twice 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(owner, secret\)\);\n//; s/^contract LabelledToken \{\n/mod m {\n    #[external("private")]\n    fn shield(amount: u128) {\n        self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));\n    }\n}\ncontract LabelledToken {\n/m' ''
 	expect token_header_twice "$head0"
