@@ -75,21 +75,33 @@ describe("waitClaimable", () => {
 		await expect(waiting).rejects.toMatchObject({ code: "RPC_FAILED" })
 	}, 20_000)
 
-	it("polls a message not yet indexed every POLL_MS without forceBlock, through a live signal, until it is ready", async () => {
-		const reads: number[] = []
-		const node = {
-			getL1ToL2MessageIndex: vi.fn(async () => {
-				reads.push(Date.now())
-				return reads.length < 2 ? undefined : 40n
-			}),
-			getBlockData: vi.fn(async () => ({ header: { state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 64n } } } })),
+	it("polls a message not yet indexed every POLL_MS (1.5 s) without forceBlock, through a live signal, until it is ready", async () => {
+		vi.useFakeTimers()
+		try {
+			const reads: number[] = []
+			const node = {
+				getL1ToL2MessageIndex: vi.fn(async () => {
+					reads.push(Date.now())
+					return reads.length < 2 ? undefined : 40n
+				}),
+				getBlockData: vi.fn(async () => ({ header: { state: { l1ToL2MessageTree: { nextAvailableLeafIndex: 64n } } } })),
+			}
+			const live = new AbortController()
+			let ready = false
+			const waiting = waitClaimable(node, receipt(), { signal: live.signal }).then(() => {
+				ready = true
+			})
+			await vi.advanceTimersByTimeAsync(1_499)
+			expect([reads.length, ready]).toEqual([1, false])
+			await vi.advanceTimersByTimeAsync(1)
+			await waiting
+			expect(reads).toHaveLength(2)
+			expect(reads[1]! - reads[0]!).toBe(1_500)
+			expect(getEventListeners(live.signal, "abort")).toHaveLength(0)
+		} finally {
+			vi.useRealTimers()
 		}
-		const live = new AbortController()
-		await waitClaimable(node, receipt(), { signal: live.signal })
-		expect(reads).toHaveLength(2)
-		expect(reads[1]! - reads[0]!).toBeGreaterThanOrEqual(1_000)
-		expect(getEventListeners(live.signal, "abort")).toHaveLength(0)
-	}, 20_000)
+	})
 
 	it("leaves no timer and no listener on the caller's signal after an abort in the poll delay or during a stalled read", async () => {
 		vi.useFakeTimers()

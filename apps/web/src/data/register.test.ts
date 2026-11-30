@@ -191,10 +191,13 @@ describe("registerOwner", () => {
 		expect(await w.run()).toEqual({ ok: false, code: "RPC_INCONSISTENT", txHash, done: hash(1) })
 	})
 
-	it("refuses a sign-in with no account as not the owner, before reading any step", async () => {
+	it.each([
+		["refuses a sign-in with no account as not the owner, before reading any step", { account: null }, "REGISTER_FROM_OWNER"],
+		["refuses a wallet on another chain before reading any step", { chainId: 1 }, "CHAIN_MISMATCH"],
+	] as const)("%s", async (_, now, code) => {
 		const w = world({ wallets: [] })
-		w.ctx.now = { ...w.ctx.now, account: null }
-		expect(await w.run()).toStrictEqual({ ok: false, code: "REGISTER_FROM_OWNER" })
+		w.ctx.now = { ...w.ctx.now, ...now }
+		expect(await w.run()).toStrictEqual({ ok: false, code })
 		expect(w.steps).toEqual([])
 	})
 
@@ -208,13 +211,6 @@ describe("registerOwner", () => {
 			dropped.ctx.now = { ...dropped.ctx.now, demo: false }
 		})
 		expect(await dropped.run()).toEqual({ ok: false, code: "CONTEXT_CHANGED", done: hash(1) })
-	})
-
-	it("refuses a wallet on another chain before reading any step", async () => {
-		const w = world({ wallets: [] })
-		w.ctx.now = { ...w.ctx.now, chainId: 1 }
-		expect(await w.run()).toStrictEqual({ ok: false, code: "CHAIN_MISMATCH" })
-		expect(w.steps).toEqual([])
 	})
 
 	it("never names a reverted call as done, even once the chain moved past it", async () => {

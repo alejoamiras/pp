@@ -26,6 +26,12 @@ import { type SessionPool, sessionFromPool } from "../client/session"
 import type { SubmitContext, SubmitReader } from "../client/submit"
 import { deploymentId, type PreparedBridgeSpend } from "../client/types"
 
+/** A vector's payee word as an address; a word of 2^160 or more becomes 21 bytes, which the encoder refuses as it refuses the word. */
+export const payeeOf = (word: string): Address => {
+	const v = BigInt(word)
+	return `0x${v.toString(16).padStart(v < 2n ** 160n ? 40 : 42, "0")}`
+}
+
 export const OWNER: Address = "0x00000000000000000000000000000000000000Ff"
 export const SENDER: Address = "0x00000000000000000000000000000000000000e5"
 export const SIGNATURE: Hex = `0x${"11".repeat(32)}${"22".repeat(32)}1b`

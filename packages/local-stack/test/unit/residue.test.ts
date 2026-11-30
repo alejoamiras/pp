@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { setTimeout as sleep } from "node:timers/promises"
 import type { ProcFs } from "@pp/run-isolation/process-group"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { classify, isBbHelper, look, lookAtGroups, parseCmdline, residueOf, type Seen } from "./residue.ts"
+import { classify, isBbHelper, look, lookAtGroups, parseCmdline, residueOf, type Seen } from "../integration/residue.ts"
 
 const state = (pid: number) => {
 	try {

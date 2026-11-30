@@ -5,7 +5,7 @@ import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
 import { type Address, getAddress, toHex } from "viem"
 import { beforeAll, describe, expect, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
-import { DEPLOYMENT, HUB, PORTAL } from "../test/client-fakes"
+import { DEPLOYMENT, HUB, payeeOf, PORTAL } from "../test/client-fakes"
 import type { ClientDeployment } from "./deployment"
 import { type ExitPrivateNode, exitPrivatePayload } from "./exit-private"
 import { sponsoredFpcAddress } from "./payload"
@@ -16,11 +16,6 @@ const D: ClientDeployment = { ...DEPLOYMENT, token: TOKEN, outbox: "0x0000000000
 const OUT = vectors.out[0]!
 const LABEL = 0x1abe1n
 const PATH: LabelPath = { index: 1, depth: 1, siblings: [5n, ...Array<bigint>(17).fill(0n)] }
-
-const payeeOf = (word: string): Address => {
-	const v = BigInt(word)
-	return `0x${v.toString(16).padStart(v < 2n ** 160n ? 40 : 42, "0")}`
-}
 
 let classes: { hub: string; token: string }
 beforeAll(async () => {

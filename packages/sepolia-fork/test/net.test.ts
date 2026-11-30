@@ -80,9 +80,19 @@ function manifestOf(source: string): Record<string, Record<string, string>> {
 // The older target's bundle: single-party keys whose only public record is that npm release.
 const LEGACY = TARGETS["vault-323c"].bundle
 
+/** SDK 1.0.0's tarball; a run that reaches the endpoint but not npm fails here by name, not as a digest mismatch. */
+async function sdkTarball(): Promise<Uint8Array> {
+	const res = await fetch(SDK_TARBALL, { redirect: "error" }).catch((e: unknown) => {
+		throw new Error(`registry.npmjs.org is unreachable; this suite needs it as well as the endpoint: ${String(e)}`, { cause: e })
+	})
+	if (!res.ok) throw new Error(`registry.npmjs.org answered ${res.status} for the SDK 1.0.0 tarball`)
+	return new Uint8Array(await res.arrayBuffer())
+}
+
+// Gated on the endpoint, as the nightly runs it; it also reaches npm and the public IPFS gateways.
 describe.skipIf(!endpoint)("the pre-ceremony bundle", () => {
 	test("is the manifest SDK 1.0.0 published on npm, digest for digest", async () => {
-		const tarball = new Uint8Array(await (await fetch(SDK_TARBALL, { redirect: "error" })).arrayBuffer())
+		const tarball = await sdkTarball()
 		expect(new Bun.CryptoHasher("sha256").update(tarball).digest("hex")).toBe(SDK_TARBALL_SHA256)
 		const files = await new Bun.Archive(tarball).files()
 		const manifest = manifestOf((await files.get("package/dist/index.js")?.text()) ?? "")

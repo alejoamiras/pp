@@ -4,7 +4,7 @@
  * anvil, which signs with the run's actor key. Wrong-chain, account-change and rejection cells
  * drive it through the control it returns.
  */
-import type { BrowserContext, Page } from "@playwright/test"
+import type { BrowserContext } from "@playwright/test"
 import { type Address, createWalletClient, defineChain, type Hex, http } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 
@@ -263,11 +263,6 @@ export async function installL1Wallet(context: BrowserContext, o: L1WalletOption
 			for (const p of waiting) await p.perform().then(p.resolve, p.reject)
 		},
 	}
-}
-
-/** The frame a page hosts for the test wallet, once the SDK has created it. */
-export function walletFrameOf(page: Page, walletOrigins: readonly string[]) {
-	return page.frames().find((f) => walletOrigins.includes(originOf(f.url())) && f.url().includes("profile="))
 }
 
 function originOf(url: string): string {

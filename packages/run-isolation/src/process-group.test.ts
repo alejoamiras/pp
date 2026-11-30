@@ -214,7 +214,7 @@ describe.skipIf(!proc)("stopGroup", () => {
 		}
 	})
 
-	it("gives SIGKILL at least KILL_SETTLE_MS to finish, however short the grace", async () => {
+	it("waits past a 50 ms grace for a SIGKILLed member that takes 1.5 s to go", async () => {
 		// A member keeps running 1.5 s, as a SIGKILLed process with a large heap does while the kernel frees
 		// it; a 50 ms grace alone would give up first.
 		const g = await unreapedGroup()

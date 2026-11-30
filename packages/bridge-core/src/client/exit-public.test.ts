@@ -1,7 +1,7 @@
 import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
 import { type Address, getAddress, toHex } from "viem"
 import { describe, expect, it } from "vitest"
-import { DEPLOYMENT, HUB, PORTAL } from "../test/client-fakes"
+import { DEPLOYMENT, HUB, payeeOf, PORTAL } from "../test/client-fakes"
 import type { ClientDeployment } from "./deployment"
 import { exitPublicPayload } from "./exit-public"
 import { sponsoredFpcAddress } from "./payload"
@@ -9,11 +9,6 @@ import { sponsoredFpcAddress } from "./payload"
 const TOKEN = toHex(7n, { size: 32 })
 const D: ClientDeployment = { ...DEPLOYMENT, token: TOKEN, outbox: "0x00000000000000000000000000000000000000b4" }
 const OUT = vectors.out[0]!
-
-const payeeOf = (word: string): Address => {
-	const v = BigInt(word)
-	return `0x${v.toString(16).padStart(v < 2n ** 160n ? 40 : 42, "0")}`
-}
 
 describe("exitPublicPayload", () => {
 	it("calls the hub's exit_public for the deployment's token, paid by the SponsoredFPC", async () => {
