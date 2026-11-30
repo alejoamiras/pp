@@ -6,6 +6,7 @@ import type { ExitPort, ExitView } from "../ports"
 import { selectedAccount } from "./l1"
 import type { FixtureExit } from "./seed"
 import type { World } from "./world"
+import { readGate } from "./faults"
 
 function ticketOf(w: World, e: FixtureExit): ExitTicket {
 	const base = { token: w.deployment.token, payee: e.payee, amount: e.amount, l2TxHash: e.l2TxHash, messageIndexInTx: e.messageIndexInTx }
@@ -19,7 +20,10 @@ function viewOf(w: World, e: FixtureExit): ExitView {
 
 export function fixtureExits(w: World): ExitPort {
 	return {
-		tickets: async (payee: Address) => w.s.exits.filter((e) => isAddressEqual(e.payee, payee)).map((e) => viewOf(w, e)),
+		async tickets(payee: Address) {
+			await readGate(w, "tickets")
+			return w.s.exits.filter((e) => isAddressEqual(e.payee, payee)).map((e) => viewOf(w, e))
+		},
 		async settle(t, from, on) {
 			const fault = w.takeFault("settle")
 			if (fault !== null) throw new BridgeFailure(fault as UiCode)

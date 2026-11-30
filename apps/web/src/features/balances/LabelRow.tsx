@@ -5,7 +5,7 @@ import { AllowListError, HELD_LIST_CODES, messageOf } from "../../data/errors"
 import { labelView, listFailureView } from "../../data/labels"
 import { pendingDelta } from "../../data/pending"
 import type { AllowListView, LabelBalance } from "../../data/ports"
-import { ActionButton, LabelChip, StateBadge } from "../../ui"
+import { ActionButton, Bone, LabelChip, SkeletonRow, StateBadge } from "../../ui"
 import { busyReasonId, PendingAmount } from "./Pending"
 import { useActionReason } from "./reasons"
 
@@ -117,5 +117,23 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 				{view?.can.unshield ? " Withdraw to Ethereum does not show the label." : ""}
 			</p>
 		</li>
+	)
+}
+
+/** A label row still being read: its four actions at their widths, wrapping as the real ones do, and two lines of help. */
+export function LabelRowSkeleton() {
+	return (
+		<SkeletonRow>
+			<div className="flex flex-wrap items-start gap-1.5">
+				<Bone box className="h-8 w-28" />
+				<Bone box className="h-8 w-20" />
+				<Bone box className="h-8 w-40" />
+				<Bone box className="h-8 w-56" />
+			</div>
+			<div className="grid gap-2">
+				<Bone className="h-3 w-full" />
+				<Bone className="h-3 w-1/3" />
+			</div>
+		</SkeletonRow>
 	)
 }

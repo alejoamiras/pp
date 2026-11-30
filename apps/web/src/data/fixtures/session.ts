@@ -12,6 +12,7 @@ import { BridgeFailure, ProviderError, providerCode, type UiCode } from "../erro
 import { parseAztecAddress } from "../parse"
 import type { Attempt, ClaimHooks, Proved, Sent, Session, SessionPort, SubmitHooks } from "../ports"
 import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
+import { readGate } from "./faults"
 import { ACCOUNTS, type FixtureBridge, type FixtureNote } from "./seed"
 import type { World } from "./world"
 
@@ -280,6 +281,7 @@ function makeSession(c: Ctx, signature: Hex): Session {
 		...registration(c, live),
 		async notes() {
 			live()
+			await readGate(c.w, "notes")
 			return notes(c)
 		},
 		async nullifierOf(commitment) {

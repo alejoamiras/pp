@@ -11,7 +11,7 @@ import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
 import { fixtureLabelState } from "./allow-list"
-import type { FixtureOp } from "./faults"
+import { type FixtureOp, readGate } from "./faults"
 import type { AztecNote } from "./seed"
 import type { World } from "./world"
 
@@ -55,13 +55,13 @@ function record(w: World, sent: Sent): Sent {
 /** One wallet send: an armed fault answers like the wallet or the chain would; `effect` returns a revert reason or applies. */
 function send(w: World, op: FixtureOp, on: AztecSendHooks, effect: () => string | null): Sent | Promise<never> {
 	// A hang is a wallet that holds the request after the handoff and never answers.
-	if (w.takeHang(op)) return new Promise<never>(() => {})
+	if (w.takeHang(op)) return never()
 	const fault = w.takeFault(op)
 	if (fault === "REJECTED") throw new ProviderError(4001, "Transaction rejected by user")
 	const txHash = w.nextHex(32)
 	w.update((s) => void s.sent.aztec++)
 	on.sent?.()
-	if (fault === "PENDING") return new Promise<never>(() => {})
+	if (fault === "PENDING") return never()
 	if (fault === "DROPPED") return { txHash, status: "dropped" }
 	if (fault === "UNCONFIRMED") return { txHash, status: "unconfirmed" }
 	if (fault === "REVERTED") return record(w, { txHash, status: "reverted", block: w.aztecBlock(), reason: `${op}: reverted` })
@@ -139,17 +139,24 @@ function checkPayee(w: World, payee: Address): void {
 	if (!parsePayee(payee, w.deployment.portal).ok) throw new BridgeFailure("PAYEE_INVALID")
 }
 
+const never = () => new Promise<never>(() => {})
+
 export function fixtureAztec(w: World): AztecPort {
 	return {
 		async balancesByLabel(owner) {
+			await readGate(w, "balancesByLabel")
 			const rows = await readAllPages(async (start) => balancesView(w, owner, start), BALANCES_PAGE)
 			return rows.map(parseBalanceRow).filter((b): b is LabelBalance => b !== null)
 		},
 		async notesByLabel(owner, label) {
+			await readGate(w, "notesByLabel")
 			const values = await readAllPages(async (start) => notesView(w, owner, label, start), NOTES_PAGE)
 			return values.map(parseU128).filter((v): v is bigint => v !== null)
 		},
-		publicBalance: async (owner) => publicOf(w, owner),
+		async publicBalance(owner) {
+			await readGate(w, "publicBalance")
+			return publicOf(w, owner)
+		},
 		async transferPrivate(from, { to, amount, label, origin }, on) {
 			// The wallet refuses an address that cannot receive notes before it proves anything.
 			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")

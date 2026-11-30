@@ -1,3 +1,6 @@
+import { BridgeFailure, type UiCode } from "../errors"
+import type { World } from "./world"
+
 /**
  * One-shot faults a test arms through `__ppFixtures`. Each op names the call it hits:
  *
@@ -13,6 +16,8 @@
  * - `open`, `settle`: throw the code; `hangNext("settle")` never answers after the handoff.
  * - `register`: the registration step throws the code; its calls take the `send` faults, `REVERTED`
  *   and `PENDING` at the receipt.
+ * - The reads `balancesByLabel`, `notesByLabel`, `publicBalance`, `notes` (the pool's) and `tickets`
+ *   (`readGate`): throw the code; `hangNext` holds the next call forever, as a page still loading.
  */
 export const FIXTURE_OPS = [
 	"open",
@@ -29,8 +34,20 @@ export const FIXTURE_OPS = [
 	"exitPrivate",
 	"settle",
 	"register",
+	"balancesByLabel",
+	"notesByLabel",
+	"publicBalance",
+	"notes",
+	"tickets",
 ] as const
 
 export type FixtureOp = (typeof FIXTURE_OPS)[number]
 
 export const isFixtureOp = (op: unknown): op is FixtureOp => (FIXTURE_OPS as readonly unknown[]).includes(op)
+
+/** A fixture read's one-shot faults: an armed `failNext` throws its code, an armed `hangNext` never answers. */
+export async function readGate(w: Pick<World, "takeFault" | "takeHang">, op: FixtureOp): Promise<void> {
+	const code = w.takeFault(op)
+	if (code !== null) throw new BridgeFailure(code as UiCode)
+	if (w.takeHang(op)) await new Promise<never>(() => {})
+}
