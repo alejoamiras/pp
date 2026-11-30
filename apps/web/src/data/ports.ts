@@ -268,8 +268,7 @@ export interface AllowListView {
 	nowSec: bigint
 }
 
-/** The running check's tree build: `hashed` of `total` hashes. */
-/** A running check; `total` is 0 until a tree build starts, while the list downloads and loads. */
+/** A running check's work; `total` is 0 until a tree build starts, while the list downloads and loads. */
 export interface AllowListProgress {
 	hashed: number
 	total: number
@@ -287,7 +286,10 @@ export interface AllowListPort {
 	 * @throws AllowListError
 	 */
 	check(view: AllowListView, label: bigint, origin: Origin): Promise<LabelCheck>
-	/** Called with the running check's progress whenever it moves, and `null` once nothing hashes. */
+	/**
+	 * Called with the running check's progress whenever it moves, and `null` once it ends. A check that
+	 * downloads and hashes nothing reports neither unless it runs long enough to need its Cancel.
+	 */
 	onProgress(f: (p: AllowListProgress | null) => void): () => void
 	/** Stops the running check and every queued one: each rejects with `LIST_CANCELLED`. */
 	cancel(): void

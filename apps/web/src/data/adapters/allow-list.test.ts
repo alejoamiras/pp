@@ -3,7 +3,8 @@ import { ROOT_RECORD_SLOT, type RootRecord, SIZES_SLOT, serializeAspSnapshot } f
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { virtualTimer } from "../../test-utils/timer"
 import type { AllowListView } from "../ports"
-import { type JobWorker, PROVING_BUDGET_SEC, stackAllowList } from "./allow-list"
+import { PROVING_BUDGET_SEC } from "../list-post"
+import { type JobWorker, stackAllowList } from "./allow-list"
 import { snapshotJobs } from "./snapshot-jobs"
 import type { JobRequest } from "./snapshot-protocol"
 
@@ -80,15 +81,18 @@ function chain() {
 	return { s, fetchFn, post }
 }
 
-/** In-process workers over the real job code; `hold` keeps every check unanswered until `release`. */
+/** In-process workers over the real job code; `hold` keeps each check unanswered until a `release`. */
 function workers(o: { hold?: boolean } = {}) {
 	const made: { requests: JobRequest[]; terminated: boolean; crash(): void; release(): void }[] = []
 	const factory = (): JobWorker => {
 		let crash = () => {}
 		let reply: Parameters<JobWorker["onReply"]>[0] = () => {}
 		const jobs = snapshotJobs((r) => reply(r))
+		let released = 0
 		const release = () => {
-			for (const req of log.requests) if (req.kind === "check") jobs.handle(req)
+			const checks = log.requests.filter((req) => req.kind === "check")
+			for (const req of checks.slice(released)) jobs.handle(req)
+			released = checks.length
 		}
 		const log = { requests: [] as JobRequest[], terminated: false, crash: () => crash(), release }
 		made.push(log)
@@ -178,19 +182,65 @@ describe("the stack's allow list", () => {
 		expect(asked).toHaveLength(1)
 	})
 
-	test("the same roots under a new sequence cost no download and no load", async () => {
+	test("the same roots under a new sequence cost no download, no load and no progress", async () => {
 		const r = rig()
 		r.s.snapshots.set(7n, body(7n))
 		const progress: unknown[] = []
 		r.port.onProgress((p) => progress.push(p))
 		await r.port.check({ record: recordOf(7n), nowSec: 1_100n }, 11n, 0)
+		// The download and the tree build reach the listeners from the start, and the check ends by clearing them.
+		expect(progress[0]).toEqual({ hashed: 0, total: 0 })
+		expect(progress).toContainEqual(expect.objectContaining({ hashed: 1 }))
+		expect(progress.at(-1)).toBeNull()
+		const reported = progress.length
 		const heartbeat: AllowListView = { record: recordOf(8n, 1_300n), nowSec: 1_400n }
 		await expect(r.port.check(heartbeat, 22n, 0)).resolves.toMatchObject({ state: "ACTIVE" })
 		await expect(r.port.check(heartbeat, 33n, 0)).resolves.toEqual({ state: "ABSENT" })
+		// An empty list builds no tree either.
+		await expect(r.port.check(heartbeat, 44n, 1)).resolves.toEqual({ state: "ABSENT" })
 		expect([r.s.bot, r.w.loads(), r.w.made.length]).toEqual([["/v1/snapshots/7"], 1, 1])
-		// The tree build's progress reaches the listeners, and every check ends by clearing it.
-		expect(progress).toContainEqual(expect.objectContaining({ hashed: 1 }))
-		expect(progress.at(-1)).toBeNull()
+		// Checks of a loaded list whose tree is built show nothing, so the page has no line to flash.
+		expect(progress).toHaveLength(reported)
+	})
+
+	test("a loaded list shows progress again only to build its other origin's tree", async () => {
+		const r = rig()
+		const birthLeaves = [33n, 44n].map(aspLeaf).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+		const birthRoot = buildLeanImt(birthLeaves).root
+		const record = { ...recordOf(7n), birthRoot, birthSize: 2n }
+		r.s.snapshots.set(7n, serializeAspSnapshot({ sequence: 7n, poolRoot, birthRoot, poolLeaves, birthLeaves }))
+		const view = { record, nowSec: 1_100n }
+		await expect(r.port.check(view, 11n, 0)).resolves.toMatchObject({ state: "ACTIVE" })
+		const progress: unknown[] = []
+		r.port.onProgress((p) => progress.push(p))
+		await expect(r.port.check(view, 44n, 1)).resolves.toMatchObject({ state: "ACTIVE" })
+		expect(progress).toEqual([{ hashed: 1, total: 1 }, null])
+		await expect(r.port.check(view, 33n, 1)).resolves.toMatchObject({ state: "ACTIVE" })
+		expect(progress).toHaveLength(2)
+		expect(r.w.loads()).toBe(1)
+	})
+
+	test("a check of a loaded list that runs on shows, with its Cancel, after a quiet moment", async () => {
+		const r = rig({ hold: true })
+		r.s.snapshots.set(7n, body(7n))
+		const view = { record: recordOf(7n), nowSec: 1_100n }
+		const checks = () => r.w.made[0]?.requests.filter((q) => q.kind === "check").length
+		const first = r.port.check(view, 11n, 0)
+		await vi.waitFor(() => expect(checks()).toBe(1))
+		r.w.made[0]?.release()
+		await first
+		const progress: unknown[] = []
+		r.port.onProgress((p) => progress.push(p))
+		const second = r.port.check(view, 22n, 0)
+		await vi.waitFor(() => expect(checks()).toBe(2))
+		r.timer.advance(249)
+		await flush()
+		expect(progress).toEqual([])
+		r.timer.advance(1)
+		await vi.waitFor(() => expect(progress).toEqual([{ hashed: 0, total: 0 }]))
+		r.w.made[0]?.release()
+		await expect(second).resolves.toMatchObject({ state: "ACTIVE" })
+		expect(progress).toEqual([{ hashed: 0, total: 0 }, null])
 	})
 
 	test("after a 404 reads the latest record and retries once, with its sequence", async () => {
