@@ -9,7 +9,10 @@ export interface WalletDriver {
 	onboard(): Promise<void>
 	/** Adds a custom network in Settings with Developer Mode on; returns the wallet chain id its detail shows. */
 	addNetwork(name: string, nodeUrl: string): Promise<number>
-	/** Creates another account named `name` from the popup's account selector; the wallet then selects it. */
+	/**
+	 * Creates another account named `name` from the popup's account selector, then selects the first
+	 * account again: the wallet selects a new account, and the popup's token views read the selected one.
+	 */
 	addAccount(name: string): Promise<void>
 	/**
 	 * From the app's connect button: the app's one Extension option, the wallet's Allow, both emoji
@@ -131,13 +134,22 @@ export function walletDriver(context: BrowserContext, extensionId: string, passw
 			const page = this.popup()
 			await goHash(page, "#/popup/general")
 			await page.getByTestId("balance-amount").waitFor({ timeout: STEP_MS })
-			await page.getByTestId("account-selector").click({ timeout: STEP_MS })
+			const selector = page.getByTestId("account-selector")
+			await selector.click({ timeout: STEP_MS })
+			const first = await page.getByTestId("account-item").first().getAttribute("data-account-name", { timeout: STEP_MS })
+			if (!first) throw new Error("driver: the account list shows no account before the new one")
 			await page.getByTestId("accounts-popup-new").click({ timeout: STEP_MS })
 			await input(page, "account-name-input").fill(name)
 			await untilClickable(page, "new-account-submit", STEP_MS)
 			await page.getByTestId("new-account-submit").click()
 			// The selector shows the selected account's name in capitals.
-			await expect(page.getByTestId("account-selector")).toHaveText(name.toUpperCase(), { timeout: STEP_MS })
+			await expect(selector).toHaveText(name.toUpperCase(), { timeout: STEP_MS })
+			// The account list stays open over Home once the new account's form closes.
+			const list = page.getByTestId("accounts-popup")
+			if (!(await list.isVisible())) await selector.click({ timeout: STEP_MS })
+			await list.locator(`[data-testid="account-item"][data-account-name="${first}"]`).click({ timeout: STEP_MS })
+			await expect(selector).toHaveText(first.toUpperCase(), { timeout: STEP_MS })
+			await expect(list, "selecting an account closes the list").toBeHidden({ timeout: STEP_MS })
 		},
 
 		async connect(app) {

@@ -256,7 +256,7 @@ test("ragequits", async ({ realWallet: rw, run }) => {
 	).toEqual([])
 })
 
-// Last, on a note of its own: in the pinned wallet, a ragequit requested after a private exit never opens.
+// After the ragequit, on a note of its own: in the pinned wallet, a ragequit requested after a private exit never opens.
 // Fails if the wallet refuses, cannot simulate or cannot prove the hub's private exit from the app, if
 // anyone but the SponsoredFPC pays, if its public effects name the account, if no ticket to the payee
 // comes from the exit the wallet sent, or if the wallet does not see its own change.
@@ -318,7 +318,7 @@ test("withdraws", async ({ realWallet: rw, run }) => {
 
 // The only check of the wallet's discovery across its own accounts. Fails if the wallet cannot prove
 // or send a private transfer to its other account from the app, or if that account's tab does not
-// read the note through the wallet.
+// read the note through the wallet rather than keep the sender's row.
 test("pays the other account", async ({ realWallet: rw, run }) => {
 	test.setTimeout(capOf(ACTIVE_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS, DISCOVERED_MS))
 	if (!left) throw new Error("withdraws left no balance to send")
@@ -329,6 +329,9 @@ test("pays the other account", async ({ realWallet: rw, run }) => {
 	const to = tabs.find((a) => a !== "" && a !== from)
 	if (!to) throw new Error(`no second account among the tabs ${JSON.stringify(tabs)}`)
 	const sent = left.amount / 2n
+	const change = `${formatAmount(left.amount - sent, s.decimals, 2)}${s.symbol}`
+	const credit = `${formatAmount(sent, s.decimals, 2)}${s.symbol}`
+	expect(credit, "the credit renders unlike the change, so a stale sender row fails").not.toBe(change)
 
 	const row = page.locator(`[data-testid="label-row"][data-label="${left.label}"]`)
 	await expect(row).toHaveAttribute("data-state", "ACTIVE", { timeout: ACTIVE_MS })
@@ -342,12 +345,12 @@ test("pays the other account", async ({ realWallet: rw, run }) => {
 	rw.log(`private send approved to sent in ${((Date.now() - start) / 1000).toFixed(1)} s`)
 	expect(rw.node.sentTxHashes(), "the wallet sent exactly one more transaction").toHaveLength(5)
 	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(amountOf(row)).toHaveText(`${formatAmount(left.amount - sent, s.decimals, 2)}${s.symbol}`, { timeout: READ_MS })
+	await expect(amountOf(row)).toHaveText(change, { timeout: READ_MS })
 
 	await page.locator(`[data-testid="aztec-account"][data-address="${to}"]`).click()
 	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", to)
 	const switched = Date.now()
-	await expect(amountOf(row)).toHaveText(`${formatAmount(sent, s.decimals, 2)}${s.symbol}`, { timeout: DISCOVERED_MS })
+	await expect(amountOf(row)).toHaveText(credit, { timeout: DISCOVERED_MS })
 	rw.log(`the other account's tab read the note ${((Date.now() - switched) / 1000).toFixed(1)} s after the switch`)
 	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the transfer").toHaveLength(5)
 })

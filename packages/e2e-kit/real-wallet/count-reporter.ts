@@ -1,5 +1,5 @@
 /**
- * Prints exactly one line, `real-wallet: N/5 passed as expected`, which the nightly suite parses at
+ * Prints exactly one line, `real-wallet: N/<total> passed as expected`, which the nightly suite parses at
  * the same total. A test counts only when it was expected to pass and did: a skip, a `test.fail()`,
  * a flaky retry or a `--repeat-each` copy never reaches the total. The total is constant, so a run
  * of fewer tests can only print fewer.
