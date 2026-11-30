@@ -80,7 +80,14 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 		payload: ExecutionPayload,
 		on: AztecSendHooks,
 	): Promise<Sent> =>
-		sendThroughWallet(aztec, { epoch: on.epoch, from, payload, contracts: registeredBy(action), handoff: () => on.handoff() })
+		sendThroughWallet(aztec, {
+			epoch: on.epoch,
+			from,
+			payload,
+			contracts: registeredBy(action),
+			handoff: () => on.handoff(),
+			sent: () => on.sent?.(),
+		})
 	return {
 		async exitPublic(from, a, on) {
 			const { payee, amount } = a

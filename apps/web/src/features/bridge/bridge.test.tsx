@@ -716,9 +716,10 @@ describe("stops and blocks", () => {
 	describe("the form's reasons", () => {
 		const amount = () => screen.getByLabelText(/Amount to bridge/)
 		type Step = ((app: App, lock: () => void) => unknown) | undefined
-		const rows: [branch: string, arm: ((app: App) => void) | undefined, after: Step, text: string][] = [
-			["a wallet that shares no account", undefined, (_, lock) => act(lock), messageOf("NO_SENDER")],
-			["no amount", undefined, (app) => app.user.clear(amount()), "Enter an amount first."],
+		// A missing or invalid amount is the button's own prompt; every other block is a reason under it.
+		const rows: [branch: string, arm: ((app: App) => void) | undefined, after: Step, button: string, text: string][] = [
+			["a wallet that shares no account", undefined, (_, lock) => act(lock), "Bridge to Aztec", messageOf("NO_SENDER")],
+			["no amount", undefined, (app) => app.user.clear(amount()), "Enter an amount", "Enter an amount"],
 			[
 				"an amount over the note",
 				undefined,
@@ -726,11 +727,18 @@ describe("stops and blocks", () => {
 					await app.user.clear(amount())
 					await app.user.type(amount(), "200")
 				},
+				"Enter a valid amount",
 				messageOf("AMOUNT_INVALID"),
 			],
-			["the recipient check running", (app) => app.control.hangNext("preflight"), undefined, "Checking the recipient…"],
+			[
+				"the recipient check running",
+				(app) => app.control.hangNext("preflight"),
+				undefined,
+				"Bridge to Aztec",
+				"Checking the recipient…",
+			],
 		]
-		test.each(rows)("keeps Bridge closed with %s", async (_branch, arm, after, text) => {
+		test.each(rows)("keeps Bridge closed with %s", async (_branch, arm, after, button, text) => {
 			// A locked wallet tells the page it shares no account.
 			const listeners: ((a: Address[]) => void)[] = []
 			const lockable = (s: DataSource): DataSource => ({
@@ -748,7 +756,7 @@ describe("stops and blocks", () => {
 				for (const f of listeners) f([])
 			})
 			const form = within(screen.getByTestId("bridge-form"))
-			await waitFor(() => expect(form.getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" }).disabled).toBe(true))
+			await waitFor(() => expect(form.getByRole<HTMLButtonElement>("button", { name: button }).disabled).toBe(true))
 			form.getByText(text)
 		})
 	})

@@ -259,9 +259,9 @@ describe("exits", () => {
 		await confirmCollect(app.user)
 		await app.user.click(screen.getByRole("button", { name: "Balances" }))
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
-		const again = await screen.findByRole("button", { name: "Collect on Ethereum" })
-		expect((again as HTMLButtonElement).disabled).toBe(true)
-		await app.user.click(again)
+		// The row says the collect is out in place of its button, so there is nothing to send twice.
+		await screen.findByText("Collecting on Ethereum")
+		expect(screen.queryByRole("button", { name: "Collect on Ethereum" })).toBeNull()
 		release(L2_TX)
 		const collect = () => screen.getByRole("button", { name: "Collect on Ethereum" }) as HTMLButtonElement
 		await waitFor(() => expect(collect().disabled).toBe(false))

@@ -5,9 +5,11 @@ import { messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge } from "../../data/model"
-import { ActionButton, Amount, Callout, EmptyState, Panel, StateBadge, shortHex } from "../../ui"
+import { pendingDelta, pendingPrivate } from "../../data/pending"
+import { ActionButton, Amount, Callout, EmptyState, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow } from "./LabelRow"
+import { NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
 
 /** What an action is on, never what it can spend: its dialog reads that from the live balances. */
@@ -35,31 +37,48 @@ function AllowListProgressLine() {
 	)
 }
 
-function AllowListLine() {
-	const { source } = useApp()
-	const allow = useAllowList(source, true)
-	if (allow.isError) return <StateBadge tone="bad">Allow list unreadable: refresh to try again</StateBadge>
-	if (!allow.data) return <StateBadge tone="neutral">Reading the allow list</StateBadge>
-	const { record, nowSec } = allow.data
-	const post = listPost(record)
+/**
+ * The list's state on a short badge and the rest as text that wraps: the whole sentence on one nowrap
+ * badge was wider than a phone's column and pushed the page sideways.
+ */
+function ListLine({ tone, state, detail, post }: { tone: Tone; state: string; detail?: string; post?: string }) {
 	return (
-		<span data-testid="allow-list-age" data-post={post}>
-			{post === "posted" ? (
-				<StateBadge tone="ok">{`Allow list #${record.sequence} posted ${chainAge(record.rootTime, nowSec).text}`}</StateBadge>
-			) : (
-				<StateBadge tone="wait">
-					{post === "resetting"
-						? `Allow list #${record.sequence} being reset: wait for its next post`
-						: "No allow list posted yet: wait for its first post"}
-				</StateBadge>
-			)}
+		<span
+			className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+			{...(post ? { "data-testid": "allow-list-age", "data-post": post } : {})}
+		>
+			<StateBadge tone={tone}>{state}</StateBadge> {detail ? <span className="text-meta text-ink-2">{detail}</span> : null}
 		</span>
 	)
 }
 
+function AllowListLine() {
+	const { source } = useApp()
+	const allow = useAllowList(source, true)
+	if (allow.isError) return <ListLine tone="bad" state="Allow list unreadable" detail="refresh to try again" />
+	if (!allow.data) return <ListLine tone="neutral" state="Reading the allow list" />
+	const { record, nowSec } = allow.data
+	const post = listPost(record)
+	if (post === "posted")
+		return (
+			<ListLine
+				tone="ok"
+				state={`Allow list #${record.sequence}`}
+				detail={`posted ${chainAge(record.rootTime, nowSec).text}`}
+				post={post}
+			/>
+		)
+	return post === "resetting" ? (
+		<ListLine tone="wait" state={`Allow list #${record.sequence} being reset`} detail="wait for its next post" post={post} />
+	) : (
+		<ListLine tone="wait" state="No allow list posted yet" detail="wait for its first post" post={post} />
+	)
+}
+
 function PrivateBalances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
-	const { source, aztec, refusal, refresh } = useApp()
+	const { source, aztec, refusal, refresh, tx } = useApp()
 	const refused = refusal("balances")
+	const born = pendingDelta(tx.activity, account, "new-label")
 	const balances = useBalances(aztec, account, refused === null)
 	const allow = useAllowList(source, true)
 	const checkAgain = () => {
@@ -82,7 +101,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 				</div>
 			</Callout>
 		)
-	if (balances.data.length === 0)
+	if (balances.data.length === 0 && born === 0n)
 		return <EmptyState title="No private balance on this account yet">Bridge a note from the pool to start.</EmptyState>
 	return (
 		<ul className="grid gap-2">
@@ -95,18 +114,28 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 					onCheckAgain={checkAgain}
 				/>
 			))}
+			{born === 0n ? null : <NewLabelPending delta={born} />}
 		</ul>
 	)
 }
 
 function PrivateTotal({ account }: { account: AztecAddress }) {
-	const { source, aztec, refusal } = useApp()
+	const { source, aztec, refusal, tx } = useApp()
 	const refused = refusal("balances") !== null
 	// A disabled query still hands back what an earlier connection read; a refused read shows none of it.
 	const balances = useBalances(aztec, account, !refused).data
 	if (refused || !balances) return null
-	const total = balances.reduce((sum, b) => sum + b.balance, 0n)
-	return <Amount value={total} decimals={source.deployment.decimals} symbol={source.deployment.symbol} qualifier="private" size="total" />
+	const delta = pendingPrivate(tx.activity, account)
+	const total = balances.reduce((sum, b) => sum + b.balance, delta)
+	return (
+		<Amount
+			value={total > 0n ? total : 0n}
+			decimals={source.deployment.decimals}
+			symbol={source.deployment.symbol}
+			qualifier={delta === 0n ? "private" : "private, pending"}
+			size="total"
+		/>
+	)
 }
 
 function Balances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
@@ -125,6 +154,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 				<ActionButton onClick={reread}>Refresh</ActionButton>
 			</div>
 			<AllowListProgressLine />
+			<TxStatus account={account} />
 			<p className={CAP}>Private, by label</p>
 			<PrivateBalances account={account} onAction={onAction} />
 			<p className={CAP}>Public</p>

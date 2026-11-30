@@ -46,6 +46,8 @@ export interface AztecSend {
 	readonly contracts: readonly AppContract[]
 	/** Runs right before the wallet is asked to send; when it throws, nothing is sent. */
 	handoff(): void
+	/** Runs once the wallet returns the hash, before the wait for a block. */
+	sent?(): void
 }
 
 const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
@@ -166,6 +168,7 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 		if (isWalletRefusal(err)) throw err
 		return { status: "unconfirmed" }
 	}
+	s.sent?.()
 	return settle(d.node, txHash)
 }
 

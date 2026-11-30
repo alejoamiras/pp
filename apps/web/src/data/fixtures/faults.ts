@@ -8,8 +8,9 @@
  *   hash that is never mined); `hangNext("send")` is a wallet that never answers, leaving the journal
  *   record without a transaction hash.
  * - `claim` and the token calls: `REJECTED` (the wallet says no), `REVERTED`, `DROPPED` or `UNCONFIRMED`
- *   (sent, with an outcome the page could not read).
- * - `open`, `settle`: throw the code.
+ *   (sent, with an outcome the page could not read); the token calls also take `PENDING` (sent, never in
+ *   a block), and `hangNext` is a wallet that holds the request after the handoff and never answers.
+ * - `open`, `settle`: throw the code; `hangNext("settle")` never answers after the handoff.
  * - `register`: the registration step throws the code; its calls take the `send` faults, `REVERTED`
  *   and `PENDING` at the receipt.
  */

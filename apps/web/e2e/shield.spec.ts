@@ -29,7 +29,7 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // the birth-tree path the page's worker read in a checked private transfer, or if the other account's
 // tab does not read that transfer's note through the wallet. The unit suite fakes all four; the test
 // wallet does not prove, so real proving is the real-wallet tier's.
-test("shields part of the public balance into a new label that turns Funds enabled once approved, then sends from it privately to the other account, whose tab shows it", async ({
+test("shields part of the public balance into a new label that turns Enabled once approved, then sends from it privately to the other account, whose tab shows it", async ({
 	page,
 	run,
 	actor,
@@ -97,7 +97,7 @@ test("shields part of the public balance into a new label that turns Funds enabl
 			{ timeout: WAIT.approved, intervals: [250] },
 		)
 		.toBe("ACTIVE")
-	await expect(birth).toContainText("Funds enabled")
+	await expect(birth).toContainText("Enabled")
 	step(`birth enabled, states seen: ${[...seen].join(" → ")}`)
 
 	await birth.getByRole("button", { name: "Send privately" }).click()

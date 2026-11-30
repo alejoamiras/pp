@@ -7,7 +7,7 @@ import type { BridgeMachine } from "../../data/bridge-machine"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
-import { parseAmount } from "../../data/parse"
+import { inputPrompt, parseAmount } from "../../data/parse"
 import { ActionButton, Amount, Callout, Facts, Field, LabelChip, plainAmount, shortHex } from "../../ui"
 import { OwnerTag } from "../connect/OwnerTag"
 import { FailureCallout } from "./Failure"
@@ -15,20 +15,12 @@ import { FailureCallout } from "./Failure"
 /** The account a bridge sends from: the local demo's dev account once chosen, else the wallet's selected one. */
 const senderOf = (live: Live, demo: Address | undefined): Address | null => (live.demo && demo ? demo : live.account)
 
-/** Why Submit is closed, first cause first; `undefined` when it is open. */
-function submitBlock(
-	live: Live,
-	sender: Address | null,
-	m: BridgeMachine,
-	chainId: number,
-	recipient: string | null,
-	amount: bigint | null,
-): string | undefined {
+/** Why Submit is closed, first cause first; `undefined` when it is open. A missing amount is the button's prompt, not a reason. */
+function submitBlock(live: Live, sender: Address | null, m: BridgeMachine, chainId: number, recipient: string | null): string | undefined {
 	if (!recipient) return messageOf("AZTEC_NOT_CONNECTED")
 	if (sender === null) return messageOf("NO_SENDER")
 	if (live.chainId !== chainId) return messageOf("CHAIN_MISMATCH")
 	if (live.owner !== null && isAddressEqual(sender, live.owner)) return "Switch your Ethereum wallet to a separate account first."
-	if (amount === null) return "Enter an amount first."
 	if (m.phase === "preflight") return "Checking the recipient…"
 	return m.phase === "ready" ? undefined : "Waiting for the recipient check."
 }
@@ -121,7 +113,7 @@ export function BridgeForm({ note }: { note: PoolNoteView }) {
 	useAutoPreflight(m, recipient, now.epoch)
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
-	const block = claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient, amount)
+	const block = claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient)
 	const lastNotice = bridgeView(m).log.at(-1)
 	// A failure's offers act on the attempt it came from, whichever account is picked now.
 	const into = m.failure && m.attempt ? m.attempt.recipient : recipient
@@ -162,6 +154,7 @@ export function BridgeForm({ note }: { note: PoolNoteView }) {
 					<ActionButton
 						variant="primary"
 						disabledReason={block}
+						prompt={inputPrompt(text, amount !== null, "amount")}
 						onClick={() => amount !== null && recipient && void bridge.submit(amount, recipient)}
 					>
 						Bridge to Aztec

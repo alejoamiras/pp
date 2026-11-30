@@ -3,6 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { messageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { STAGE_COPY } from "../../data/pending"
 import type { AztecPort } from "../../data/ports"
 import { connectAztec, labelRow, renderApp, signIn } from "../../test-utils/app"
 
@@ -75,7 +76,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		await waitFor(() => expect(asked).toContain(ACCOUNTS.sender))
 	})
 
-	test("once the wallet holds the request, its review stays as sent: Back is closed, and a refetch that lowers the cap leaves it", async () => {
+	test("once the wallet holds the request, the dialog shows what was sent, and a refetch that lowers the cap leaves it", async () => {
 		// Only intervals are faked, and they still advance with real time, so the wallet, the dialog and waitFor run as usual.
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
 		onTestFinished(() => void vi.useRealTimers())
@@ -98,14 +99,14 @@ describe("the label's withdrawal to Ethereum", () => {
 		await connectAztec(app.user)
 		const dialog = await openWithdraw(app)
 		const confirm = await review(app, dialog, "5")
-		expect(disabled(confirm.getByRole("button", { name: "Back" }))).toBe(false)
 		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
-		await waitFor(() => expect(disabled(confirm.getByRole("button", { name: "Back" }))).toBe(true))
+		await dialog.findByText(STAGE_COPY.wallet.title)
+		expect(dialog.queryByTestId("exit-review")).toBeNull()
 		low = true
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
 		// The public row's lowered balance shows that the refetch, the notes' included, has rendered.
 		await within(screen.getByTestId("public-row")).findByText(/^1\.00/)
-		within(dialog.getByTestId("exit-review")).getByText("5 USDC")
+		dialog.getByText("5 USDC")
 		expect(dialog.queryByLabelText(/Amount/)).toBeNull()
 	})
 
@@ -130,7 +131,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		await dialog.findByText(/^One transaction spends at most this label's 8 largest notes: up to 39 USDC\./)
 		await app.user.type(dialog.getByLabelText(/Amount/), "40")
 		await payTo(app, dialog)
-		expect(disabled(dialog.getByRole("button", { name: "Review" }))).toBe(true)
+		expect(disabled(dialog.getByRole("button", { name: "Enter a valid amount" }))).toBe(true)
 		await app.user.clear(dialog.getByLabelText(/Amount/))
 		await app.user.type(dialog.getByLabelText(/Amount/), "39")
 		await app.user.click(dialog.getByRole("button", { name: "Review" }))
@@ -174,9 +175,9 @@ describe("the label's withdrawal to Ethereum", () => {
 		const confirm = await review(app, dialog, "5")
 		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
 		await dialog.findByText(messageOf("WITHDRAW_REVERTED"))
-		// The failed dialog keeps its confirm, which goes through the send gate itself, not the row's reason.
+		// The failed dialog shows its review again, whose confirm goes through the send gate itself, not the row's reason.
 		const sent = app.control.state().sent.aztec
-		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
+		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: WITHDRAW }))
 		await dialog.findByText(messageOf("WAIT_FINALITY"))
 		expect(app.control.state().sent.aztec).toBe(sent)
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))

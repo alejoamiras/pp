@@ -2,19 +2,18 @@ import { useState } from "react"
 import { useApp } from "../../app/context"
 import type { AztecAddress } from "../../data/stack-types"
 import { messageOf, RECIPIENT_MESSAGE } from "../../data/errors"
-import { isAztecPoint, parseAztecAddress } from "../../data/parse"
+import { inputPrompt, isAztecPoint, parseAztecAddress } from "../../data/parse"
+import { changesOf } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
 import { accountName } from "../../data/wallet/types"
 import { AccountTag, ActionButton, Callout, Field, LabelChip } from "../../ui"
-import { ActionShell, AmountField, bound, SpendCapNote, useAction, useAmount, useSpendCap } from "./shared"
+import { ActionShell, AmountField, bound, SpendCapNote, useAction, useAmount, useFactsOf, useSpendCap } from "./shared"
 
 interface Props {
 	account: AztecAddress
 	balance: LabelBalance
 	onClose(): void
 }
-
-const submitReason = (sending: boolean, missing: string | null) => (sending ? "Sending…" : (missing ?? undefined))
 
 /** The connection's other accounts as one-tap recipients; nothing when it has no other. */
 function OwnAccounts({ from, chosen, onPick }: { from: AztecAddress; chosen: AztecAddress | null; onPick(a: AztecAddress): void }) {
@@ -53,14 +52,17 @@ export function SendDialog({ account, balance, onClose }: Props) {
 	const spend = useSpendCap(account, balance)
 	const amount = useAmount(spend.max)
 	const act = useAction(account)
+	const facts = useFactsOf()
 	const send = () => {
 		if (!recipient || amount.amount === null) return
 		const a = { to: recipient, amount: amount.amount, label: balance.label, origin: balance.origin }
+		const summary = [facts.label(a.label), { key: "to", term: "To", value: a.to, mono: true }, facts.amount(a.amount)]
 		const on = bound(live, account, act)
-		if (on) void act.send("transferPrivate", (guard) => aztec.transferPrivate(account, a, guard(on)), recipient)
+		// A send to the same account moves nothing on this page.
+		const changes = a.to === account ? [] : changesOf("transferPrivate", a.amount, a)
+		const r = { action: "transferPrivate", summary, amount: a.amount, changes, recipient } as const
+		if (on) void act.send(r, (guard) => aztec.transferPrivate(account, a, guard(on)))
 	}
-	const missing =
-		spend.blocked ?? (recipient === null ? "Enter the recipient first." : amount.amount === null ? "Enter an amount first." : null)
 	return (
 		<ActionShell
 			title="Send privately"
@@ -80,7 +82,12 @@ export function SendDialog({ account, balance, onClose }: Props) {
 					It goes alone in its own transaction. Send more once it lands.
 				</Callout>
 			) : null}
-			<ActionButton variant="primary" disabledReason={submitReason(act.state.kind === "sending", missing)} onClick={send}>
+			<ActionButton
+				variant="primary"
+				disabledReason={spend.blocked ?? undefined}
+				prompt={inputPrompt(to, recipient !== null, "recipient") ?? amount.prompt}
+				onClick={send}
+			>
 				Send
 			</ActionButton>
 		</ActionShell>
@@ -93,11 +100,14 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 	const spend = useSpendCap(account, balance)
 	const amount = useAmount(spend.max)
 	const act = useAction(account)
+	const facts = useFactsOf()
 	const send = () => {
 		if (amount.amount === null) return
 		const a = { amount: amount.amount, label: balance.label, origin: balance.origin }
+		const summary = [facts.label(a.label), facts.amount(a.amount), { key: "to", term: "To", value: "Your public balance" }]
 		const on = bound(live, account, act)
-		if (on) void act.send("unshield", (guard) => aztec.unshield(account, a, guard(on)))
+		const r = { action: "unshield", summary, amount: a.amount, changes: changesOf("unshield", a.amount, a) } as const
+		if (on) void act.send(r, (guard) => aztec.unshield(account, a, guard(on)))
 	}
 	return (
 		<ActionShell
@@ -111,14 +121,7 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 			<LabelChip label={balance.label} />
 			<AmountField field={amount} />
 			<SpendCapNote spend={spend} />
-			<ActionButton
-				variant="primary"
-				disabledReason={submitReason(
-					act.state.kind === "sending",
-					spend.blocked ?? (amount.amount === null ? "Enter an amount first." : null),
-				)}
-				onClick={send}
-			>
+			<ActionButton variant="primary" disabledReason={spend.blocked ?? undefined} prompt={amount.prompt} onClick={send}>
 				Unshield
 			</ActionButton>
 		</ActionShell>
@@ -130,11 +133,14 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 	const { aztec, live } = useApp()
 	const amount = useAmount(available)
 	const act = useAction(account)
+	const facts = useFactsOf()
 	const send = () => {
 		const value = amount.amount
 		if (value === null) return
+		const summary = [facts.amount(value), { key: "into", term: "Into", value: "A new private label" }]
 		const on = bound(live, account, act)
-		if (on) void act.send("shield", (guard) => aztec.shield(account, value, guard(on)))
+		const r = { action: "shield", summary, amount: value, changes: changesOf("shield", value) } as const
+		if (on) void act.send(r, (guard) => aztec.shield(account, value, guard(on)))
 	}
 	return (
 		<ActionShell
@@ -143,14 +149,10 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 			action="shield"
 			state={act.state}
 			onClose={onClose}
-			done="Shielded. The new label reads Not enabled yet until the allow list includes it, then Funds enabled."
+			done="Shielded. The new label reads Not enabled yet until the allow list includes it, then Enabled."
 		>
 			<AmountField field={amount} />
-			<ActionButton
-				variant="primary"
-				disabledReason={submitReason(act.state.kind === "sending", amount.amount === null ? "Enter an amount first." : null)}
-				onClick={send}
-			>
+			<ActionButton variant="primary" prompt={amount.prompt} onClick={send}>
 				Shield
 			</ActionButton>
 		</ActionShell>

@@ -115,7 +115,14 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend> {
 		build: (wallet: Wallet) => Promise<ExecutionPayload>,
 	): Promise<Sent> => {
 		const payload = await build(boundTo(d.aztec, on.epoch).wallet)
-		return sendThroughWallet(d.aztec, { epoch: on.epoch, from, payload, contracts: registeredBy(action), handoff: () => on.handoff() })
+		return sendThroughWallet(d.aztec, {
+			epoch: on.epoch,
+			from,
+			payload,
+			contracts: registeredBy(action),
+			handoff: () => on.handoff(),
+			sent: () => on.sent?.(),
+		})
 	}
 	const spend = async (
 		action: TokenSend,

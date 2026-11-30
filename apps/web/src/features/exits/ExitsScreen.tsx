@@ -5,7 +5,7 @@ import { type LiveStore, useLive } from "../../app/live"
 import { exitKey, useExits } from "../../app/queries"
 import type { ExitStatus } from "../../data/stack-types"
 import { BridgeFailure, codeOf, isWalletRefusal, messageOf, PAYEE_MESSAGES, type UiCode } from "../../data/errors"
-import { parsePayee } from "../../data/parse"
+import { inputPrompt, parsePayee } from "../../data/parse"
 import type { ExitView } from "../../data/ports"
 import { bindL1Send } from "../../data/sends"
 import { ActionButton, Amount, Callout, EmptyState, Field, LabelChip, Panel, StateBadge, shortHex, type Tone } from "../../ui"
@@ -131,6 +131,7 @@ function ExitRow({ view }: { view: ExitView }) {
 	const s = STATUS[view.status]
 	const fromDemo = useLive(live).demo && source.l1.demo !== undefined
 	const note = view.status === "ready" && fromDemo ? DEMO_COLLECT_NOTE : s.note
+	const collecting = view.status === "ready" && state.kind === "collecting"
 	const { ticket } = view
 	return (
 		<li
@@ -144,7 +145,7 @@ function ExitRow({ view }: { view: ExitView }) {
 					<span className="font-semibold">
 						{ticket.kind === "ragequit" ? "Leave to Ethereum (ragequit)" : "Withdraw to Ethereum"}
 					</span>
-					<LabelChip label={ticket.kind === "ragequit" ? ticket.label : null} />
+					{ticket.kind === "ragequit" ? <LabelChip label={ticket.label} /> : null}
 				</span>
 				<Amount value={ticket.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
 			</div>
@@ -154,16 +155,20 @@ function ExitRow({ view }: { view: ExitView }) {
 					to {shortHex(ticket.payee)}
 				</span>
 			</div>
-			<p className="text-xs text-ink-3">{note}</p>
-			{view.status === "ready" ? (
-				<ActionButton
-					variant="primary"
-					disabledReason={state.kind === "collecting" ? "Collecting…" : undefined}
-					onClick={() => setReviewing(true)}
-				>
-					Collect on Ethereum
-				</ActionButton>
-			) : null}
+			{collecting ? (
+				<Callout tone="wait" busy role="status" title="Collecting on Ethereum">
+					This row updates once it is mined.
+				</Callout>
+			) : (
+				<>
+					<p className="text-xs text-ink-3">{note}</p>
+					{view.status === "ready" ? (
+						<ActionButton variant="primary" onClick={() => setReviewing(true)}>
+							Collect on Ethereum
+						</ActionButton>
+					) : null}
+				</>
+			)}
 			{reviewing && view.status === "ready" ? (
 				<CollectReview
 					view={view}
@@ -193,10 +198,7 @@ function PayeeLookup({ onAdd }: { onAdd(p: Address): void }) {
 				onValue={setText}
 				error={text !== "" && !parsed.ok ? PAYEE_MESSAGES[parsed.reason] : undefined}
 				aside={
-					<ActionButton
-						disabledReason={parsed.ok ? undefined : "Enter a payee first."}
-						onClick={() => parsed.ok && onAdd(parsed.payee)}
-					>
+					<ActionButton prompt={inputPrompt(text, parsed.ok, "payee")} onClick={() => parsed.ok && onAdd(parsed.payee)}>
 						Look up
 					</ActionButton>
 				}
