@@ -75,12 +75,51 @@ describe("connect", () => {
 		act(() => app.control.setL1Chain(1))
 		await screen.findByText("Your Ethereum wallet is on another network")
 		expect(button("Sign in with Ethereum").disabled).toBe(true)
-		act(() => app.control.setL1Chain(31337))
+		await app.user.click(button("Switch to the local chain (31337)"))
+		await waitFor(() => expect(screen.queryByText("Your Ethereum wallet is on another network")).toBeNull())
+		expect(screen.queryByTestId("switch-network")).toBeNull()
 		app.control.failNext("open", "RPC_FAILED")
 		await clickSignIn(app.user)
 		await screen.findByText(messageOf("RPC_FAILED"))
 		await clickSignIn(app.user, "Sign in again")
 		await screen.findByText("Notes by label")
+	})
+
+	test("the switch trusts only the wallet's network event: a no or a success with no event leaves the callout, and a wallet that cannot switch is pointed to itself", async () => {
+		const answers: ("asked" | "declined" | "manual")[] = ["declined", "asked", "manual"]
+		const switchChain = vi.fn(async () => answers.shift() ?? "manual")
+		const app = renderApp({ patch: (s) => ({ ...s, l1: { ...s.l1, switchChain } }) })
+		act(() => app.control.setL1Chain(1))
+		await screen.findByText("Your Ethereum wallet is on another network")
+		for (const _ of ["declined", "asked"]) {
+			await app.user.click(button("Switch to the local chain (31337)"))
+			await waitFor(() => expect(button("Switch to the local chain (31337)").disabled).toBe(false))
+		}
+		expect(screen.getByText("Your Ethereum wallet is on another network")).toBeTruthy()
+		expect(screen.queryByRole("alert")).toBeNull()
+		expect(screen.queryByText(/did not switch from here/)).toBeNull()
+		await app.user.click(button("Switch to the local chain (31337)"))
+		await screen.findByText(
+			"Your wallet did not switch from here. Open it to answer any request it shows, or switch it to the local chain (31337) there.",
+		)
+		expect(switchChain).toHaveBeenCalledTimes(3)
+		expect(button("Sign in with Ethereum").disabled).toBe(true)
+	})
+
+	test("a late answer to an earlier switch request does not reopen a newer one still waiting", async () => {
+		const answers: ((o: "asked") => void)[] = []
+		const switchChain = vi.fn(() => new Promise<"asked">((r) => answers.push(r)))
+		const app = renderApp({ patch: (s) => ({ ...s, l1: { ...s.l1, switchChain } }) })
+		act(() => app.control.setL1Chain(1))
+		await app.user.click(await screen.findByRole("button", { name: "Switch to the local chain (31337)" }))
+		expect(button("Switch to the local chain (31337)").disabled).toBe(true)
+		act(() => app.control.setL1Chain(5))
+		await waitFor(() => expect(button("Switch to the local chain (31337)").disabled).toBe(false))
+		await app.user.click(button("Switch to the local chain (31337)"))
+		await act(async () => answers[0]?.("asked"))
+		expect(button("Switch to the local chain (31337)").disabled).toBe(true)
+		await act(async () => answers[1]?.("asked"))
+		expect(button("Switch to the local chain (31337)").disabled).toBe(false)
 	})
 
 	test("Sign in waits for the wallet's network, and an account event re-reads one the first read missed", async () => {

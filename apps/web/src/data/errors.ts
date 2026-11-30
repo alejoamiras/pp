@@ -267,6 +267,16 @@ export function providerCode(err: unknown): 4001 | 4100 | 4200 | 4900 | 4901 | n
 	return null
 }
 
+/** Whether `err`'s chain carries the wallet code `code`, also where MetaMask Mobile nests it under -32603 as `data.originalError`. */
+export function hasWalletCode(err: unknown, code: number): boolean {
+	for (const e of chain(err)) {
+		if (e.code === code) return true
+		const original = (e.data as { originalError?: { code?: unknown } } | undefined)?.originalError
+		if (original?.code === code) return true
+	}
+	return false
+}
+
 /** A code from the closed set, read structurally so a stack adapter's real error class passes too. */
 export function codeOf(err: unknown): UiCode | null {
 	if (typeof err !== "object" || err === null) return null

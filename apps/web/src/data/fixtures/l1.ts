@@ -58,5 +58,11 @@ export function fixtureL1(w: World): L1Port & { provider: Eip1193Provider } {
 				(a) => f([a]),
 			),
 		onChainChanged: (f) => watch(() => w.s.walletChain, f),
+		async switchChain() {
+			w.update((s) => {
+				s.walletChain = s.chainId
+			})
+			return "asked"
+		},
 	}
 }

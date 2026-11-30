@@ -3,6 +3,7 @@ import { type Failure, type Offer, RESUBMITS } from "../../data/bridge-machine"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import { ActionButton, Callout } from "../../ui"
 import { RevertLine } from "../actions/shared"
+import { SwitchNetwork } from "../connect/SwitchNetwork"
 
 export const TITLES: Partial<Record<UiCode, string>> = {
 	UNCERTAIN: "We can't see your transaction yet",
@@ -49,6 +50,8 @@ export function FailureCallout({ failure }: { failure: Failure }) {
 			{offer !== "none" ? (
 				<div className="mt-2 flex flex-wrap gap-2">
 					{offer === "send-again" ? <ActionButton onClick={() => void bridge.check()}>Check again</ActionButton> : null}
+					{/* Before the send, the form above already carries the switch. */}
+					{offer === "switch-chain" && failure.during !== "preparing" ? <SwitchNetwork variant="secondary" /> : null}
 					<ActionButton variant="primary" onClick={() => act(offer)}>
 						{BUTTONS[offer]}
 					</ActionButton>

@@ -20,11 +20,12 @@ import {
 	type PublicClient,
 	type TypedDataDefinition,
 	type Transport,
+	toHex,
 	type WalletClient,
 } from "viem"
 import type { PublicTarget } from "../../build/target"
 import { chainName } from "../chain"
-import { BridgeFailure } from "../errors"
+import { BridgeFailure, hasWalletCode, isUserRejection } from "../errors"
 import type { Attempt, L1Port, SubmitHooks } from "../ports"
 import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
 
@@ -60,6 +61,20 @@ export function reportSends(inner: Eip1193Provider, sent: (txHash: Hash) => void
 /** Accounts as the wallet lists them; anything that is not an address is dropped. */
 const addressesOf = (value: unknown): Address[] =>
 	Array.isArray(value) ? value.filter((a): a is string => typeof a === "string" && isAddress(a)).map((a) => getAddress(a)) : []
+
+const switchTo = (w: Eip1193Provider, id: number) => w.request({ method: "wallet_switchEthereumChain", params: [{ chainId: toHex(id) }] })
+
+const declined = (err: unknown): boolean => isUserRejection(err) || hasWalletCode(err, 4001)
+
+/** Adds `chain` with the build's own RPC (EIP-3085), then switches to it unless the add already did. */
+async function addAndSwitch(w: Eip1193Provider, chain: Chain, rpcUrl: string): Promise<void> {
+	const { id, name, nativeCurrency } = chain
+	await w.request({
+		method: "wallet_addEthereumChain",
+		params: [{ chainId: toHex(id), chainName: name, nativeCurrency, rpcUrls: [rpcUrl] }],
+	})
+	if (Number(await w.request({ method: "eth_chainId" })) !== id) await switchTo(w, id)
+}
 
 /**
  * The local demo's dev account, which anvil signs for: a bridge can send from a separate address with
@@ -104,6 +119,9 @@ export function stackL1(
 		wallet?.on?.(event, f)
 		return () => void wallet?.removeListener?.(event, f)
 	}
+	// A wallet keeps a chain it is given. A local stack's loopback RPC moves with each run's port, so
+	// only a public https RPC is offered; wallets refuse other schemes anyway.
+	const addable = new URL(t.l1RpcUrl).protocol === "https:"
 	return {
 		reads,
 		accounts: async () => (wallet ? addressesOf(await wallet.request({ method: "eth_accounts" })) : []),
@@ -116,6 +134,22 @@ export function stackL1(
 		},
 		onAccountsChanged: (f) => follow("accountsChanged", (v) => f(addressesOf(v))),
 		onChainChanged: (f) => follow("chainChanged", (v) => f(Number(v))),
+		async switchChain() {
+			const w = need()
+			try {
+				await switchTo(w, chain.id)
+				return "asked"
+			} catch (err) {
+				if (declined(err)) return "declined"
+				if (!addable || !hasWalletCode(err, 4902)) return "manual"
+			}
+			try {
+				await addAndSwitch(w, chain, t.l1RpcUrl)
+				return "asked"
+			} catch (err) {
+				return declined(err) ? "declined" : "manual"
+			}
+		},
 		...(demo ? { demo: { address: demo.address, ready: () => demo.ready() } } : {}),
 		spendWallet(a, assertCurrent, hooks) {
 			return createWalletClient({
