@@ -5,8 +5,9 @@
  */
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, NO_WAIT } from "@aztec-labs/aztec.js/contracts"
+import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { type AztecNode, createAztecNodeClient, waitForTx } from "@aztec-labs/aztec.js/node"
-import { type ExecutionPayload, TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
+import { type ExecutionPayload, mergeExecutionPayloads, TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import type { Hex } from "viem"
@@ -15,6 +16,7 @@ import { BridgeFailure, isWalletRefusal } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { parseAztecAddress, parseBalanceRow, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, Deployment, LabelBalance, Sent } from "../ports"
+import { CALLS_PER_TX } from "../send-plan"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type ScopeBucket, scopeKey } from "../wallet/grant"
@@ -51,6 +53,22 @@ export interface AztecSend {
 }
 
 const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
+
+/**
+ * One transaction, paid by the SponsoredFPC at `fpc`, that runs every call of `parts` in order; each part is built
+ * unpaid (`request()` with no fee). The entrypoint refuses a sixth call only inside the wallet's send, past the
+ * handoff, where a refusal reads as a send that may have gone out, so the count is checked here.
+ * @throws RangeError, before any wallet call, when the parts carry no call, more than `CALLS_PER_TX`, a fee payer of
+ *   their own, or a call to `fpc`
+ */
+export async function sponsoredBatch(fpc: AztecAddress, parts: readonly ExecutionPayload[]): Promise<ExecutionPayload> {
+	const calls = parts.flatMap((p) => p.calls)
+	if (calls.length === 0 || calls.length > CALLS_PER_TX) throw new RangeError(`a sponsored batch carries 1 to ${CALLS_PER_TX} calls`)
+	if (parts.some((p) => p.feePayer !== undefined) || calls.some((c) => parseAztecAddress(c.to) === fpc))
+		throw new RangeError("a sponsored batch takes unpaid parts: the SponsoredFPC is called once, first")
+	const fee = await new SponsoredFeePaymentMethod(sdk(fpc)).getExecutionPayload()
+	return mergeExecutionPayloads([fee, ...parts])
+}
 
 /** Whether `p` calls something, and every function it calls was granted under `bucket`. */
 export function grantedPayload(held: HeldWallet, bucket: ScopeBucket, p: Pick<ExecutionPayload, "calls">): boolean {

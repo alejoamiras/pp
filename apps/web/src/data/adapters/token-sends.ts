@@ -17,8 +17,9 @@ import { assertSpendable } from "../chunks"
 import { AllowListError, BridgeFailure, codeOf } from "../errors"
 import { NO_LIST_CODES, noListCode, spendFresh } from "../list-post"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
+import { assertBatch } from "../send-plan"
 import type { AztecAddress, LabelPath, Origin } from "../stack-types"
-import { type AztecDeps, boundTo, sendThroughWallet } from "./aztec"
+import { type AztecDeps, boundTo, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { listsKey } from "./snapshot-protocol"
 
 export interface TokenSendDeps {
@@ -36,23 +37,37 @@ const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
 
 /**
  * `label`'s path under `origin` in the latest list.
- * @throws `LABEL_ABSENT` when the list does not hold it, `LIST_STALE` when the list is too old to spend
- *   against or the record carries none, and the allow list's own `LIST_*` failures when it could not be
- *   checked or its record could not be read
+ * @throws as `checkedPaths`
  */
 export async function checkedPath(allowList: TokenSendDeps["allowList"], label: bigint, origin: Origin): Promise<LabelPath> {
+	const [path] = await checkedPaths(allowList, [{ label, origin }])
+	return path as LabelPath
+}
+
+/**
+ * Each label's path, in order, all from one record, so the spends of one transaction prove against one
+ * list.
+ * @throws `LABEL_ABSENT` when the list does not hold one of them, `LIST_STALE` when the list is too old to
+ *   spend against or the record carries none, and the allow list's own `LIST_*` failures when it could not
+ *   be checked or its record could not be read
+ */
+export async function checkedPaths(
+	allowList: TokenSendDeps["allowList"],
+	labels: readonly { label: bigint; origin: Origin }[],
+): Promise<LabelPath[]> {
 	let view = await recordNow(allowList)
 	// A check can wait behind others, a download and a tree build, while new roots land and chain time
 	// passes. What it says stands only once the record read after it still commits to the lists it was
 	// checked against, roots and lengths: a path then also needs that record young enough, and a refusal
 	// is final. A list that keeps moving past that many checks is too new to spend against yet.
 	for (let checks = 0; checks < MAX_CHECKS; checks++) {
-		const verdict = await verdictIn(allowList, view, label, origin)
+		const verdicts = await verdictsIn(allowList, view, labels)
 		const after = await recordNow(allowList)
 		if (listsKey(after.record) === listsKey(view.record)) {
-			if ("refuse" in verdict) throw new BridgeFailure(verdict.refuse)
+			const refused = verdicts.find((v) => "refuse" in v)
+			if (refused && "refuse" in refused) throw new BridgeFailure(refused.refuse)
 			if (!spendFresh(after)) throw new BridgeFailure("LIST_STALE")
-			return verdict.path
+			return verdicts.map((v) => (v as { path: LabelPath }).path)
 		}
 		view = after
 	}
@@ -68,6 +83,21 @@ const recordNow = (allowList: TokenSendDeps["allowList"]): Promise<AllowListView
 	})
 
 type Verdict = { path: LabelPath } | { refuse: "LABEL_ABSENT" | "LIST_STALE" }
+
+/** One label at a time, as the allow list queues its checks anyway, so a refusal, which refuses them all, ends the round. */
+async function verdictsIn(
+	allowList: TokenSendDeps["allowList"],
+	view: AllowListView,
+	labels: readonly { label: bigint; origin: Origin }[],
+): Promise<Verdict[]> {
+	const verdicts: Verdict[] = []
+	for (const { label, origin } of labels) {
+		const verdict = await verdictIn(allowList, view, label, origin)
+		verdicts.push(verdict)
+		if ("refuse" in verdict) break
+	}
+	return verdicts
+}
 
 async function verdictIn(allowList: TokenSendDeps["allowList"], view: AllowListView, label: bigint, origin: Origin): Promise<Verdict> {
 	// A record with no list, before the first post or while it is being reset, is a list too old to spend against.
@@ -86,18 +116,25 @@ export const pathArg = (p: LabelPath) => ({ index: p.index, depth: p.depth, sibl
 
 /**
  * The token's sends as payloads paid by the SponsoredFPC; the label spends carry a path `checkedPath`
- * read. Building one asks nothing of `wallet`; it only carries the contract handle.
+ * read. Building one asks nothing of `wallet`; it only carries the contract handle. `transferUnpaid` is
+ * one part of a `sponsoredBatch`, which adds the payment once.
  */
 export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: AztecAddress }) {
 	const fee = { paymentMethod: new SponsoredFeePaymentMethod(sdk(d.sponsoredFpc)) }
 	const token = (wallet: Wallet) => Contract.at(sdk(d.token), labelledTokenArtifact, wallet)
+	const transfer = (wallet: Wallet, a: { to: AztecAddress; amount: bigint; label: bigint }, path: LabelPath) =>
+		token(wallet).methods.transfer_private(sdk(a.to), a.amount, new Fr(a.label), pathArg(path))
 	return {
 		transferPrivate: (
 			wallet: Wallet,
 			a: { to: AztecAddress; amount: bigint; label: bigint },
 			path: LabelPath,
-		): Promise<ExecutionPayload> =>
-			token(wallet).methods.transfer_private(sdk(a.to), a.amount, new Fr(a.label), pathArg(path)).request({ fee }),
+		): Promise<ExecutionPayload> => transfer(wallet, a, path).request({ fee }),
+		transferUnpaid: (
+			wallet: Wallet,
+			a: { to: AztecAddress; amount: bigint; label: bigint },
+			path: LabelPath,
+		): Promise<ExecutionPayload> => transfer(wallet, a, path).request(),
 		unshield: (wallet: Wallet, a: { amount: bigint; label: bigint }, path: LabelPath): Promise<ExecutionPayload> =>
 			token(wallet).methods.unshield(a.amount, new Fr(a.label), pathArg(path)).request({ fee }),
 		shield: (wallet: Wallet, amount: bigint): Promise<ExecutionPayload> => token(wallet).methods.shield(amount).request({ fee }),
@@ -106,7 +143,7 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 
 type TokenSend = "transferPrivate" | "unshield" | "shield"
 
-export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend> {
+export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend | "transferBatch"> {
 	const payloads = spendPayloads({ token: d.aztec.deployment.token, sponsoredFpc: d.sponsoredFpc })
 	const send = async (
 		action: TokenSend,
@@ -140,6 +177,18 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend> {
 	return {
 		transferPrivate: (from, a, on) =>
 			spend("transferPrivate", from, a, on, (wallet, path) => payloads.transferPrivate(wallet, a, path)),
+		transferBatch: async (from, { to, sends }, on) => {
+			assertBatch(sends)
+			const paths = await checkedPaths(d.allowList, sends)
+			// As `spend`: read after the checks' wait, so notes spent meanwhile refuse before the handoff.
+			for (const s of sends) assertSpendable(await d.notes(from, s.label), s.amount)
+			return send("transferPrivate", from, on, async (wallet) =>
+				sponsoredBatch(
+					d.sponsoredFpc,
+					await Promise.all(sends.map((s, i) => payloads.transferUnpaid(wallet, { to, ...s }, paths[i] as LabelPath))),
+				),
+			)
+		},
 		unshield: (from, a, on) => spend("unshield", from, a, on, (wallet, path) => payloads.unshield(wallet, a, path)),
 		shield: async (from, amount, on) => {
 			// A balance spent since the dialog opened fails the wallet's simulation past the handoff, which holds the account.

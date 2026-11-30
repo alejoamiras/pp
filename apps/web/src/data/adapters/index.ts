@@ -109,7 +109,7 @@ const loadExits = loadOnce(
 		}),
 )
 
-type SendSide = Pick<AztecPort, "transferPrivate" | "unshield" | "shield">
+type SendSide = Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "shield">
 const loadSends = loadOnce(
 	(): Promise<SendSide> =>
 		Promise.all([importChunk(import("./token-sends")), loadAztec()]).then(([m, side]) =>
@@ -133,6 +133,7 @@ const aztec: AztecPort = {
 	notesByLabel: async (owner, label) => (await loadAztec()).port.notesByLabel(owner, label),
 	publicBalance: async (owner) => (await loadAztec()).port.publicBalance(owner),
 	transferPrivate: async (from, a, on) => (await loadSends()).transferPrivate(from, a, on),
+	transferBatch: async (from, a, on) => (await loadSends()).transferBatch(from, a, on),
 	unshield: async (from, a, on) => (await loadSends()).unshield(from, a, on),
 	shield: async (from, amount, on) => (await loadSends()).shield(from, amount, on),
 	ragequit: async (from, a, on) => (await loadExits()).exits.ragequit(from, a, on),
