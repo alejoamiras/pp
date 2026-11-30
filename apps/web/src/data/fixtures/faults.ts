@@ -13,6 +13,8 @@
  * - `open`, `settle`: throw the code; `hangNext("settle")` never answers after the handoff.
  * - `register`: the registration step throws the code; its calls take the `send` faults, `REVERTED`
  *   and `PENDING` at the receipt.
+ * - The reads `balancesByLabel`, `notesByLabel`, `publicBalance`, `notes` (the pool's) and `tickets`:
+ *   `hangNext` holds the next call forever, as a page still loading.
  */
 export const FIXTURE_OPS = [
 	"open",
@@ -29,6 +31,11 @@ export const FIXTURE_OPS = [
 	"exitPrivate",
 	"settle",
 	"register",
+	"balancesByLabel",
+	"notesByLabel",
+	"publicBalance",
+	"notes",
+	"tickets",
 ] as const
 
 export type FixtureOp = (typeof FIXTURE_OPS)[number]

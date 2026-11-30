@@ -19,7 +19,10 @@ function viewOf(w: World, e: FixtureExit): ExitView {
 
 export function fixtureExits(w: World): ExitPort {
 	return {
-		tickets: async (payee: Address) => w.s.exits.filter((e) => isAddressEqual(e.payee, payee)).map((e) => viewOf(w, e)),
+		async tickets(payee: Address) {
+			if (w.takeHang("tickets")) await new Promise<never>(() => {})
+			return w.s.exits.filter((e) => isAddressEqual(e.payee, payee)).map((e) => viewOf(w, e))
+		},
 		async settle(t, from, on) {
 			const fault = w.takeFault("settle")
 			if (fault !== null) throw new BridgeFailure(fault as UiCode)

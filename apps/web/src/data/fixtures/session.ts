@@ -280,6 +280,7 @@ function makeSession(c: Ctx, signature: Hex): Session {
 		...registration(c, live),
 		async notes() {
 			live()
+			if (c.w.takeHang("notes")) await never()
 			return notes(c)
 		},
 		async nullifierOf(commitment) {
