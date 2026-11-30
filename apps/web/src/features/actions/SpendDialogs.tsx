@@ -1,8 +1,6 @@
-import { useState } from "react"
 import { useApp } from "../../app/context"
 import type { AztecAddress } from "../../data/stack-types"
-import { messageOf, RECIPIENT_MESSAGE } from "../../data/errors"
-import { inputPrompt, isAztecPoint, parseAztecAddress } from "../../data/parse"
+import { inputPrompt } from "../../data/parse"
 import { changesOf } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
 import { ActionButton, Callout, Field, LabelChip } from "../../ui"
@@ -16,6 +14,7 @@ import {
 	useAction,
 	useAmount,
 	useFactsOf,
+	useRecipient,
 	useSpendCap,
 } from "./shared"
 
@@ -28,10 +27,7 @@ interface Props {
 /** A private transfer from this label alone, beside the panel's Send that picks the labels. */
 export function LabelSendDialog({ account, balance, onClose }: Props) {
 	const { aztec, tx, live } = useApp()
-	const [to, setTo] = useState("")
-	const typed = parseAztecAddress(to)
-	const recipient = typed !== null && isAztecPoint(typed) ? typed : null
-	const toError = to === "" || recipient ? undefined : typed === null ? RECIPIENT_MESSAGE : messageOf("RECIPIENT_INVALID")
+	const { to, setTo, recipient, error: toError } = useRecipient()
 	const spend = useSpendCap(account, balance)
 	const amount = useAmount(spend.max)
 	const act = useAction(account)
@@ -60,7 +56,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 			<OwnAccounts from={account} chosen={recipient} onPick={setTo} />
 			<AmountField field={amount} />
 			<SpendCapNote spend={spend} />
-			{recipient && tx.isNewRecipient(recipient) ? (
+			{recipient && tx.isNewRecipient(account, recipient) ? (
 				<Callout tone="attn" title="First send to this recipient">
 					{FIRST_SEND}
 				</Callout>

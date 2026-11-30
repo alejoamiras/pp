@@ -20,11 +20,11 @@ export interface SeriesStep {
 	changes: readonly Change[]
 }
 
+/** The planned `txs` as the steps the dialog runs; a send to `from` itself moves no balance this page shows. */
 export function stepsOf(txs: readonly (readonly LabelSend[])[], from: AztecAddress, to: AztecAddress): SeriesStep[] {
 	return txs.map((sends) => ({
 		sends,
 		amount: sends.reduce((sum, s) => sum + s.amount, 0n),
-		// A send to the same account moves nothing on this page.
 		changes: to === from ? [] : sends.flatMap((s) => changesOf("transferPrivate", s.amount, s)),
 	}))
 }

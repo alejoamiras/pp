@@ -1,12 +1,14 @@
+import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { useApp } from "../../app/context"
-import { useBalances } from "../../app/queries"
 import { messageOf } from "../../data/errors"
 import { STAGE_COPY } from "../../data/pending"
-import type { SendLimits, SendPlan } from "../../data/send-plan"
+import type { SendLimits, SendPlan, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Callout, Facts, LabelChip, plainAmount, Stepper, shortHex } from "../../ui"
 import type { LeftOut, SendFunds } from "./send-funds"
+
+type SendRoom = ReturnType<typeof sendMax<LeftOut>>
 import { type SeriesEnd, type SeriesStep, type StepResult, sendMinutes } from "./series"
 import { COUNT_SEEN, FailedCallout, FIRST_SEND, RevertLine, UNREAD } from "./shared"
 import type { SeriesState } from "./useSendSeries"
@@ -19,7 +21,6 @@ function useUnits() {
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
 
-/** A transaction's label sends as chips, each with what it pays. */
 function Parts({ sends }: { sends: SeriesStep["sends"] }) {
 	const units = useUnits()
 	return (
@@ -38,23 +39,23 @@ function Parts({ sends }: { sends: SeriesStep["sends"] }) {
  * Why the most this send can pay is below the private total: labels that cannot pay now, notes past a
  * label's 8 largest, and the transaction cap when it binds.
  */
-export function RoomNote({ funds, max, limits }: { funds: Extract<SendFunds, { ready: true }>; max: bigint; limits: SendLimits }) {
+export function RoomNote({ funds, room, limits }: { funds: Extract<SendFunds, { ready: true }>; room: SendRoom; limits: SendLimits }) {
 	const units = useUnits()
-	const able = funds.funds.filter((f) => "cap" in f && f.cap > 0n).length
-	const left = funds.funds.filter((f): f is Extract<typeof f, { reason: LeftOut }> => "reason" in f)
+	// The planner pays a label the wallet lists twice once.
+	const able = new Set(funds.funds.filter((f) => "cap" in f && f.cap > 0n).map((f) => f.label)).size
 	return (
 		<div className="grid gap-1.5 text-xs text-ink-3" data-testid="send-room">
 			{able > limits.labelsPerTx * limits.maxTxs ? (
 				<p>
-					Up to {units(max)} in one send ({plural(limits.maxTxs, "approval")}); send again for the rest.
+					Up to {units(room.max)} in one send ({plural(limits.maxTxs, "approval")}); send again for the rest.
 				</p>
 			) : null}
 			{funds.short ? <p>A label pays at most its 8 largest notes in one send.</p> : null}
-			{left.length > 0 ? (
+			{room.skipped.length > 0 ? (
 				<div className="grid gap-1">
 					<p>Left out now:</p>
 					<ul className="grid gap-1">
-						{left.map((f) => (
+						{room.skipped.map((f) => (
 							<li key={f.label.toString()} data-testid="left-out" className="flex flex-wrap items-center gap-2">
 								<LabelChip label={f.label} />
 								<span>
@@ -70,7 +71,7 @@ export function RoomNote({ funds, max, limits }: { funds: Extract<SendFunds, { r
 }
 
 /** Before the confirm: approvals and time first, then which labels pay, then what the recipient learns. */
-export function SendPreview({ plan, recipient }: { plan: SendPlan<LeftOut>; recipient: AztecAddress | null }) {
+export function SendPreview({ plan, from, recipient }: { plan: SendPlan<LeftOut>; from: AztecAddress; recipient: AztecAddress | null }) {
 	const { tx } = useApp()
 	return (
 		<>
@@ -88,7 +89,7 @@ export function SendPreview({ plan, recipient }: { plan: SendPlan<LeftOut>; reci
 				</ol>
 				<p className="text-xs text-ink-3">{COUNT_SEEN}</p>
 			</section>
-			{recipient && tx.isNewRecipient(recipient) ? (
+			{recipient && tx.isNewRecipient(from, recipient) ? (
 				<Callout tone="attn" title="First send to this recipient">
 					{FIRST_SEND}
 				</Callout>
@@ -151,7 +152,6 @@ export function SendProgress({ state, onStop }: { state: Extract<SeriesState, { 
 	)
 }
 
-/** The transactions that landed, each with its labels and hash. */
 function Landed({ steps, results }: { steps: readonly SeriesStep[]; results: readonly StepResult[] }) {
 	const units = useUnits()
 	const landed = steps.filter((_, k) => results[k]?.kind === "landed")
@@ -171,23 +171,20 @@ function Landed({ steps, results }: { steps: readonly SeriesStep[]; results: rea
 	)
 }
 
-/** After a paused send, the rest is offered once a read started after the user's Refresh has landed. */
+/** After a paused send, the rest is offered once the account's reads asked for by Refresh have landed. */
 function PausedRest({ account, rest, onRest }: { account: AztecAddress; rest: bigint; onRest(rest: bigint): void }) {
-	const { aztec, refresh } = useApp()
+	const client = useQueryClient()
 	const units = useUnits()
-	const balances = useBalances(aztec, account, true)
-	const [asked, setAsked] = useState<number | null>(null)
-	const read = asked !== null && balances.dataUpdatedAt > asked
+	const [read, setRead] = useState(false)
+	const refresh = () => {
+		setRead(false)
+		void client
+			.refetchQueries({ queryKey: ["aztec", account] })
+			.then(() => setRead(client.getQueryState(["aztec", account, "balances"])?.status === "success"))
+	}
 	return (
 		<div className="flex flex-wrap items-start gap-2">
-			<ActionButton
-				onClick={() => {
-					setAsked(Date.now())
-					refresh()
-				}}
-			>
-				Refresh
-			</ActionButton>
+			<ActionButton onClick={refresh}>Refresh</ActionButton>
 			<ActionButton
 				variant="primary"
 				disabledReason={read ? undefined : "Refresh first, so the next transaction sees the last one."}
@@ -233,6 +230,7 @@ function EndCallout({ end, n, total }: { end: Ended; n: number; total: bigint })
 					? `Transaction ${end.landed + 1}: ${messageOf(end.failure.code)}`
 					: "You stopped it before your wallet was asked."}
 			</p>
+			{end.failure?.txHash ? <p className="font-mono text-meta">Transaction {shortHex(end.failure.txHash)}</p> : null}
 			<RevertLine reason={end.failure?.reason} />
 		</Callout>
 	)

@@ -1,30 +1,23 @@
+import { useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { useApp } from "../../app/context"
-import { messageOf, RECIPIENT_MESSAGE } from "../../data/errors"
-import { inputPrompt, isAztecPoint, parseAztecAddress } from "../../data/parse"
 import { planSend, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
-import { ActionButton, Bone, Field, Loading, Modal, plainAmount } from "../../ui"
+import { ActionButton, Bone, Callout, Field, Loading, Modal, plainAmount } from "../../ui"
 import { useActionReason } from "../balances/reasons"
 import { useSendFunds } from "./send-funds"
 import { MAX_TXS, seriesEnd, stepsOf } from "./series"
 import { RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
-import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf } from "./shared"
+import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useRecipient } from "./shared"
 import { useSendSeries } from "./useSendSeries"
 
-/** A recipient typed or picked, checked on the curve: an address off it can receive no notes. */
-function useRecipient() {
-	const [to, setTo] = useState("")
-	const typed = parseAztecAddress(to)
-	const recipient = typed !== null && isAztecPoint(typed) ? typed : null
-	const error = to === "" || recipient ? undefined : typed === null ? RECIPIENT_MESSAGE : messageOf("RECIPIENT_INVALID")
-	return { to, setTo, recipient, error, prompt: inputPrompt(to, recipient !== null, "recipient") }
-}
+const REREADING = { ready: false, status: "Reading your labels again…", paused: false, failed: false } as const
 
-/** The amount field and what it plans; `room` is null until every label is read. */
-function useSendForm(account: AztecAddress) {
+/** The amount field and what it plans; `room` is null until every label is read, and while `stale`. */
+function useSendForm(account: AztecAddress, stale: boolean) {
 	const { aztec } = useApp()
-	const funds = useSendFunds(account)
+	const read = useSendFunds(account)
+	const funds = stale ? REREADING : read
 	const limits = { labelsPerTx: aztec.labelsPerTx, maxTxs: MAX_TXS }
 	const room = funds.ready ? sendMax(funds.funds, limits) : null
 	const amount = useAmount(room?.max ?? 0n)
@@ -35,8 +28,11 @@ function useSendForm(account: AztecAddress) {
 /** Everything the dialog keeps across a send: the form, so a failure or a remainder comes back to it filled. */
 function useSendDialog(account: AztecAddress) {
 	const { aztec, live, source } = useApp()
+	const client = useQueryClient()
 	const to = useRecipient()
-	const form = useSendForm(account)
+	// A remainder is planned from reads made after the send stopped, never from what was cached before.
+	const [stale, setStale] = useState(false)
+	const form = useSendForm(account, stale)
 	const series = useSendSeries(account)
 	const facts = useFactsOf()
 	const { state } = series
@@ -58,6 +54,8 @@ function useSendDialog(account: AztecAddress) {
 	const rest = (amount: bigint) => {
 		series.reset()
 		form.amount.setText(plainAmount(amount, source.deployment.decimals))
+		setStale(true)
+		void client.refetchQueries({ queryKey: ["aztec", account] }).then(() => setStale(false))
 	}
 	return { to, form, series, send, rest, end: state.kind === "ended" ? seriesEnd(state.series.steps, state.results) : null }
 }
@@ -76,26 +74,40 @@ function FundsSkeleton({ status, paused }: { status: string; paused: boolean }) 
 	)
 }
 
-function AmountPart({ form, recipient }: { form: Dialog["form"]; recipient: AztecAddress | null }) {
+function ReadFailed({ status, account }: { status: string; account: AztecAddress }) {
+	const client = useQueryClient()
+	return (
+		<Callout tone="bad" title="We could not read your labels" role="alert">
+			<p>{status}</p>
+			<div className="mt-2">
+				<ActionButton onClick={() => void client.refetchQueries({ queryKey: ["aztec", account] })}>Try again</ActionButton>
+			</div>
+		</Callout>
+	)
+}
+
+function AmountPart({ form, from, recipient }: { form: Dialog["form"]; from: AztecAddress; recipient: AztecAddress | null }) {
 	const { funds, room } = form
+	if (!funds.ready && funds.failed) return <ReadFailed status={funds.status} account={from} />
 	if (!funds.ready || !room) return <FundsSkeleton status={funds.ready ? "" : funds.status} paused={!funds.ready && funds.paused} />
 	return (
 		<>
 			<AmountField field={form.amount} />
-			<RoomNote funds={funds} max={room.max} limits={form.limits} />
-			{form.plan ? <SendPreview plan={form.plan} recipient={recipient} /> : null}
+			<RoomNote funds={funds} room={room} limits={form.limits} />
+			{form.plan ? <SendPreview plan={form.plan} from={from} recipient={recipient} /> : null}
 		</>
 	)
 }
 
 function SendForm({ account, d }: { account: AztecAddress; d: Dialog }) {
 	const { to, form, end } = d
-	const closed = useActionReason()("transferPrivate") ?? (form.room?.max === 0n ? "No label can pay now." : undefined)
+	const unread = !form.funds.ready && form.funds.failed ? form.funds.status : undefined
+	const closed = useActionReason()("transferPrivate") ?? unread ?? (form.room?.max === 0n ? "No label can pay now." : undefined)
 	return (
 		<>
 			<Field label="Recipient on Aztec" value={to.to} onValue={to.setTo} error={to.error} />
 			<OwnAccounts from={account} chosen={to.recipient} onPick={to.setTo} />
-			<AmountPart form={form} recipient={to.recipient} />
+			<AmountPart form={form} from={account} recipient={to.recipient} />
 			<ActionButton
 				variant="primary"
 				disabledReason={closed}

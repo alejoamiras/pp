@@ -4,9 +4,9 @@ import { type App, useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { useLabelNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
-import { BridgeFailure, codeOf, messageOf, PAYEE_MESSAGES, revertCopy, type UiCode } from "../../data/errors"
+import { BridgeFailure, codeOf, messageOf, PAYEE_MESSAGES, RECIPIENT_MESSAGE, revertCopy, type UiCode } from "../../data/errors"
 import { accountName } from "../../data/wallet/types"
-import { inputPrompt, parseAmount, parsePayee } from "../../data/parse"
+import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, LabelBalance, Sent } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
@@ -224,6 +224,15 @@ export function OwnAccounts({ from, chosen, onPick }: { from: AztecAddress; chos
 	)
 }
 
+/** A recipient typed or picked, checked on the curve: an address off it can receive no notes. */
+export function useRecipient() {
+	const [to, setTo] = useState("")
+	const typed = parseAztecAddress(to)
+	const recipient = typed !== null && isAztecPoint(typed) ? typed : null
+	const error = to === "" || recipient ? undefined : typed === null ? RECIPIENT_MESSAGE : messageOf("RECIPIENT_INVALID")
+	return { to, setTo, recipient, error, prompt: inputPrompt(to, recipient !== null, "recipient") }
+}
+
 /** A payee typed by the user: strict checksum, not zero, not the portal; prefilled with the selected account. */
 export function usePayee() {
 	const { source, live } = useApp()
@@ -285,8 +294,8 @@ export const UNREAD = "It is in an Aztec block. Your balances here update once y
 /** A first send makes a handshake per label paid, each announced under a tag from the recipient's address alone. */
 export const FIRST_SEND = "A first send to someone new is visible to anyone who knows their address."
 
-/** A transaction's effect counts (note hashes, logs) grow with each label it pays, for any send. */
-export const COUNT_SEEN = "Anyone can see how many labels this send uses; the recipient sees which."
+/** A transaction's effect counts (note hashes, logs) grow with each label it pays; an exact spend writes no change note, so the count is close, not exact. */
+export const COUNT_SEEN = "Anyone can see roughly how many labels each transaction uses; the recipient sees which."
 
 /** What a failed send says, with its hash when it has one and its revert reason when listed. */
 export function FailedCallout({ code, reason, txHash, prefix = "" }: { code: UiCode; reason?: string; txHash?: Hex; prefix?: string }) {

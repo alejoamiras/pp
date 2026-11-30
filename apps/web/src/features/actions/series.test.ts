@@ -16,7 +16,10 @@ const steps = stepsOf(
 	TO,
 )
 const landed = (read = true): StepResult => ({ kind: "landed", read })
-const failed = (code: "WALLET_REJECTED" | "TX_UNCONFIRMED" | "TX_DROPPED" | "UNKNOWN"): StepResult => ({ kind: "failed", code })
+const failed = (code: "WALLET_REJECTED" | "TX_REVERTED" | "TX_UNCONFIRMED" | "TX_DROPPED" | "UNKNOWN"): StepResult => ({
+	kind: "failed",
+	code,
+})
 
 describe("how a send ends", () => {
 	test("each step moves its labels on this page, and a send to the same account moves none", () => {
@@ -40,6 +43,7 @@ describe("how a send ends", () => {
 		["the first may have landed", [failed("UNKNOWN")], { kind: "held", landed: 0, sent: 0n }],
 		["landed unread with more to go", [landed(false)], { kind: "paused", landed: 1, sent: 50n, rest: 5n }],
 		["landed, then refused", [landed(), failed("WALLET_REJECTED")], { kind: "partial", sent: 50n, rest: 5n }],
+		["landed, then reverted", [landed(), failed("TX_REVERTED")], { kind: "partial", sent: 50n, rest: 5n }],
 		["landed, then stopped", [landed(), { kind: "stopped" }], { kind: "partial", rest: 5n, failure: null }],
 		["landed, then dropped", [landed(), failed("TX_DROPPED")], { kind: "held", landed: 1, sent: 50n }],
 		["landed, then unconfirmed", [landed(), failed("TX_UNCONFIRMED")], { kind: "held", landed: 1 }],
