@@ -11,17 +11,18 @@ global PORTAL: EthAddress = PORTAL_A;
 global NAME: str<31> = NAME_A;
 global SYMBOL: str<31> = SYMBOL_A;
 
-/// Calls the production entrypoint with `leaf` and the given words.
+/// Calls `register_token` for `ERC20` from a fresh account that holds no role.
 unconstrained fn register_token(
-    h: crate::test::utils::Hub,
+    mut h: crate::test::utils::Hub,
     portal: EthAddress,
     name_word: Field,
     symbol_word: Field,
     decimals: u8,
     leaf: Field,
 ) {
+    let stranger = h.env.create_light_account();
     h.env.call_private(
-        h.admin,
+        stranger,
         TokenBridgeHub::at(h.hub).register_token(ERC20, portal, name_word, symbol_word, decimals, leaf),
     );
 }
@@ -85,7 +86,8 @@ unconstrained fn register_with_wrong_name_word_rejected() {
 }
 
 // The factory's leaf is consumed and the publish then dies on the class nullifier the TXE never
-// mined: pins that `register_token` consumes with the factory secret and reaches the publish.
+// mined: pins that `register_token`, called by a stranger, consumes with the factory secret and
+// reaches the publish. `_register` is only_self, so a check on the registrant would sit before it.
 #[test(should_fail_with = "is reading an unknown nullifier")]
 unconstrained fn register_token_reaches_the_publish() {
     let h = setup();

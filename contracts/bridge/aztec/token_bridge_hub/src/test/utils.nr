@@ -1,9 +1,8 @@
-// TXE harness for the hub. The TXE cannot execute the protocol class-registry path the hub's
-// `register_token` takes to publish a token instance (it never mines class nullifiers), so no TXE test
-// consumes a register leaf. `register` instead pre-registers the instance through the raw deploy
-// oracle (same salt, initializer args and `deployer = hub`, constructor not called), checks it is the
-// address `derive_token` gives, and makes the two public calls `register_token` enqueues, as the hub.
-// The consume, the publish and leaf replay run on a network in bridge-core's `test:hub`.
+// TXE harness for the hub. The TXE never mines class-publication nullifiers, so `register_token`
+// cannot complete here: it consumes, then fails at the publish. `register` stands in for it: it
+// pre-registers the instance through the raw deploy oracle (`deployer = hub`, constructor not
+// called), checks it against `derive_token`, and makes the two calls `register_token` enqueues, as
+// the hub. Completed registration and leaf replay run in bridge-core's `test:hub`.
 
 use crate::TokenBridgeHub;
 use asp_registry::AspRootRegistry;
