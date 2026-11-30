@@ -14,22 +14,25 @@ export interface LabelSend {
 }
 
 /**
- * Refuses a batch no one transaction sends as asked, before anything is read.
- * @throws RangeError when `sends` holds none or more than `labelsPerTx`, a label twice (one call per label, so two
- *   never race for its notes), or an amount outside 1 to 2^128 - 1
+ * A copy of `sends` that one transaction can send as asked, taken before anything is read, so a caller's later
+ * change to its array or rows reaches neither the checks nor the payload.
+ * @throws RangeError when `sends` holds none or more than `labelsPerTx`, a label twice (two parts would race for
+ *   its notes), or an amount outside 1 to 2^128 - 1
  */
-export function assertBatch(sends: readonly LabelSend[], labelsPerTx: number): void {
-	if (sends.length === 0 || sends.length > labelsPerTx) throw new RangeError(`a batch carries 1 to ${labelsPerTx} label sends`)
-	if (new Set(sends.map((s) => s.label)).size !== sends.length) throw new RangeError("a batch pays each label once")
-	if (sends.some((s) => s.amount <= 0n || s.amount >= 1n << 128n)) throw new RangeError("a batch sends amounts of 1 to 2^128 - 1")
+export function checkedBatch(sends: readonly LabelSend[], labelsPerTx: number): LabelSend[] {
+	const rows = sends.map(({ label, origin, amount }) => ({ label, origin, amount }))
+	if (rows.length === 0 || rows.length > labelsPerTx) throw new RangeError(`a batch carries 1 to ${labelsPerTx} label sends`)
+	if (new Set(rows.map((s) => s.label)).size !== rows.length) throw new RangeError("a batch pays each label once")
+	if (rows.some((s) => s.amount <= 0n || s.amount >= 1n << 128n)) throw new RangeError("a batch sends amounts of 1 to 2^128 - 1")
+	return rows
 }
 
 /** What a label can pay now (`cap`, the sum of its 8 largest notes), or why it cannot pay. */
 export type LabelFunds<R> = { label: bigint; origin: Origin; cap: bigint } | { label: bigint; origin: Origin; reason: R }
 
 export interface SendLimits {
-	/** Label sends one transaction carries. */
-	callsPerTx: number
+	/** Label sends one transaction carries: the port's `labelsPerTx`. */
+	labelsPerTx: number
 	/** Transactions one send may take. */
 	maxTxs: number
 }
@@ -45,16 +48,16 @@ export interface SendPlan<R> {
 
 export type PlanRefusal<R> = { refuse: "AMOUNT_INVALID" | "OVER_MAX" } & Omit<SendPlan<R>, "txs">
 
-/** Largest cap first; ties by the smaller label, then origin, so equal funds always plan alike. */
-const payOrder = (a: { label: bigint; origin: Origin; cap: bigint }, b: typeof a): number =>
-	a.cap !== b.cap ? (a.cap > b.cap ? -1 : 1) : a.label !== b.label ? (a.label < b.label ? -1 : 1) : a.origin - b.origin
+/** Largest cap first; ties by the smaller label (one entry per label), so equal funds always plan alike. */
+const payOrder = (a: { label: bigint; cap: bigint }, b: typeof a): number =>
+	a.cap !== b.cap ? (a.cap > b.cap ? -1 : 1) : a.label < b.label ? -1 : 1
 
 function payers<R>(all: readonly LabelFunds<R>[], limits: SendLimits) {
 	// A label the wallet lists twice is still one set of notes: the first entry stands.
 	const funds = all.filter((f, i) => all.findIndex((g) => g.label === f.label) === i)
 	const able = funds.filter((f): f is Extract<LabelFunds<R>, { cap: bigint }> => "cap" in f && f.cap > 0n).sort(payOrder)
 	const skipped = funds.filter((f): f is Extract<LabelFunds<R>, { reason: R }> => "reason" in f)
-	const usable = able.slice(0, Math.max(0, limits.callsPerTx * limits.maxTxs))
+	const usable = able.slice(0, Math.max(0, limits.labelsPerTx * limits.maxTxs))
 	return { usable, skipped, max: usable.reduce((sum, f) => sum + f.cap, 0n) }
 }
 
@@ -66,7 +69,8 @@ export function sendMax<R>(funds: readonly LabelFunds<R>[], limits: SendLimits):
 
 /**
  * The fewest labels that pay `amount`, largest first, the last paying the remainder, cut into transactions of
- * `callsPerTx`. Fewest labels means fewest approvals, and the recipient learns fewest labels.
+ * `labelsPerTx`. Fewest labels means fewest approvals, and the recipient learns fewest labels.
+ * Refuses `AMOUNT_INVALID` for an amount of zero or less, and `OVER_MAX` for one above `max`.
  */
 export function planSend<R>(funds: readonly LabelFunds<R>[], amount: bigint, limits: SendLimits): SendPlan<R> | PlanRefusal<R> {
 	const { usable, skipped, max } = payers(funds, limits)
@@ -81,6 +85,6 @@ export function planSend<R>(funds: readonly LabelFunds<R>[], amount: bigint, lim
 		left -= pay
 	}
 	const txs: LabelSend[][] = []
-	for (let i = 0; i < sends.length; i += limits.callsPerTx) txs.push(sends.slice(i, i + limits.callsPerTx))
+	for (let i = 0; i < sends.length; i += limits.labelsPerTx) txs.push(sends.slice(i, i + limits.labelsPerTx))
 	return { txs, skipped, max }
 }

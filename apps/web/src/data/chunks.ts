@@ -45,13 +45,17 @@ export function assertSpendable(noteValues: readonly bigint[], amount: bigint): 
 	if (amount > spendCap(noteValues)) throw new BridgeFailure("OVER_NOTE_CAP")
 }
 
-/** Every amount one ragequit call can take exactly: the sums of the 1 to 8 largest notes. */
+/**
+ * Every amount one call can take exactly: the sums of the 1 to 8 largest notes, up to the first that overflows the
+ * token's u128 total. The wallet reports the notes, so their sum is not bounded by what the chain holds.
+ */
 export function singleCallAmounts(noteValues: readonly bigint[]): bigint[] {
 	const sorted = noteValues.filter((v) => v > 0n).sort(desc)
 	const out: bigint[] = []
 	let sum = 0n
 	for (const v of sorted.slice(0, MAX_NOTES_PER_BURN)) {
 		sum += v
+		if (sum >= 1n << 128n) break
 		out.push(sum)
 	}
 	return out

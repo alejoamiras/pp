@@ -125,6 +125,16 @@ describe("dispatch", () => {
 				})
 				expect(inner, `${member} without ${withheld}`).not.toHaveBeenCalled()
 			}
+		expect(guardAztec({ labelsPerTx: 7 } as unknown as AztecPort, () => false).labelsPerTx).toBe(7)
+		for (const [member] of needs) {
+			const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
+			const call = guardAztec({ [member]: inner } as unknown as AztecPort, () => true)[member] as (
+				...a: unknown[]
+			) => Promise<unknown>
+			await expect(call(ACCOUNT, {}, { epoch: 1, handoff: () => {} }), `${member} granted`).resolves.toMatchObject({
+				status: "success",
+			})
+		}
 	})
 })
 

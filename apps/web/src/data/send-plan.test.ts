@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
-import { type LabelFunds, planSend, sendMax } from "./send-plan"
+import { checkedBatch, type LabelFunds, planSend, sendMax } from "./send-plan"
 
-const LIMITS = { callsPerTx: 4, maxTxs: 3 }
+const LIMITS = { labelsPerTx: 4, maxTxs: 3 }
 const pool = (label: bigint, cap: bigint): LabelFunds<string> => ({ label, origin: 0, cap })
 const birth = (label: bigint, cap: bigint): LabelFunds<string> => ({ label, origin: 1, cap })
 const closed = (label: bigint, reason: string): LabelFunds<string> => ({ label, origin: 0, reason })
@@ -93,5 +93,30 @@ describe("a send's plan", () => {
 		expect(planSend(funds, -1n, LIMITS)).toMatchObject({ refuse: "AMOUNT_INVALID" })
 		expect(planSend(funds, 41n, LIMITS)).toMatchObject({ refuse: "OVER_MAX", max: 40n })
 		expect(planSend([], 1n, LIMITS)).toMatchObject({ refuse: "OVER_MAX", max: 0n })
+	})
+})
+
+describe("a batch the port takes", () => {
+	const row = (label: bigint, amount = 1n) => ({ label, origin: 0 as const, amount })
+
+	test("is a copy of the rows, cut to what each declares, so a later change reaches nothing", () => {
+		const given = [{ ...row(1n), to: "elsewhere" }]
+		const rows = checkedBatch(given, 4)
+		given[0] = { ...row(9n), to: "elsewhere" }
+		expect(rows).toEqual([row(1n)])
+	})
+
+	test("refuses no rows, more than the capacity, a label twice, and amounts outside 1 to 2^128 - 1", () => {
+		const max = (1n << 128n) - 1n
+		expect(checkedBatch([row(1n, max)], 1)).toEqual([row(1n, max)])
+		for (const [rows, capacity] of [
+			[[], 4],
+			[[row(1n), row(2n)], 1],
+			[[row(1n), row(1n)], 4],
+			[[row(1n, 0n)], 4],
+			[[row(1n, -1n)], 4],
+			[[row(1n, max + 1n)], 4],
+		] as const)
+			expect(() => checkedBatch(rows, capacity)).toThrow(RangeError)
 	})
 })

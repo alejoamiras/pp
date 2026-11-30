@@ -18,4 +18,12 @@ describe("ragequit chunks", () => {
 		// With no note, no spend passes the cap.
 		expect(() => assertSpendable([], 1n)).toThrow(expect.objectContaining({ code: "OVER_NOTE_CAP" }))
 	})
+
+	test("stops at the first prefix past the token's u128 total, whatever the wallet reports", () => {
+		const max = (1n << 128n) - 1n
+		expect(singleCallAmounts([max - 2n, 2n])).toEqual([max - 2n, max])
+		// The token takes the 5 before the 2, so no call takes more than the first note.
+		expect(singleCallAmounts([max - 2n, 5n, 2n])).toEqual([max - 2n])
+		expect(() => assertSpendable([max - 2n, 5n], max)).toThrow(expect.objectContaining({ code: "OVER_NOTE_CAP" }))
+	})
 })

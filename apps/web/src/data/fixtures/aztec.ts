@@ -11,7 +11,7 @@ import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
 import { fixtureLabelState } from "./allow-list"
-import { assertBatch, type LabelSend } from "../send-plan"
+import { checkedBatch, type LabelSend } from "../send-plan"
 import type { FixtureOp } from "./faults"
 import type { AztecNote } from "./seed"
 import type { World } from "./world"
@@ -98,7 +98,6 @@ function pick(
 	return { gone: new Set(picked.slice(0, used)), change: sum - amount }
 }
 
-/** Spends as `pick` chose; returns the change or a revert reason. */
 function spend(w: World, owner: AztecAddress, label: bigint, origin: Origin, amount: bigint): bigint | string {
 	const picked = pick(w, owner, label, origin, amount)
 	if (typeof picked === "string") return picked
@@ -204,12 +203,12 @@ export function fixtureAztec(w: World): AztecPort {
 			)
 		},
 		async transferBatch(from, { to, sends }, on) {
-			assertBatch(sends, SPONSORED_CALLS_PER_TX)
+			const rows = checkedBatch(sends, SPONSORED_CALLS_PER_TX)
 			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
-			for (const s of sends) assertListed(w, s.label, s.origin)
-			for (const s of sends) assertSpendable(noteValues(w, from, s.label), s.amount)
+			for (const s of rows) assertListed(w, s.label, s.origin)
+			for (const s of rows) assertSpendable(noteValues(w, from, s.label), s.amount)
 			on.handoff()
-			return send(w, "transferPrivate", on, batchSpend(w, from, to, sends))
+			return send(w, "transferPrivate", on, batchSpend(w, from, to, rows))
 		},
 		async unshield(from, { amount, label, origin }, on) {
 			assertListed(w, label, origin)

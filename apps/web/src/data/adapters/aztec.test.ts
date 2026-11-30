@@ -291,20 +291,21 @@ describe("the Aztec adapter", () => {
 })
 
 describe("a sponsored batch", () => {
-	const call = (to: AztecAddress, name: string) => ({ to: SdkAddress.fromStringUnsafe(to), name })
+	const call = (to: AztecAddress, name: string, n: number) => ({ to: SdkAddress.fromStringUnsafe(to), name, args: [new Fr(n)] })
 	const part = (i: number, o: { feePayer?: AztecAddress; to?: AztecAddress } = {}) =>
 		new ExecutionPayload(
-			[call(o.to ?? TOKEN, "transfer_private") as never],
+			[call(o.to ?? TOKEN, "transfer_private", i) as never],
 			[`witness ${i}` as never],
 			[`capsule ${i}` as never],
 			[`args ${i}` as never],
 			o.feePayer ? SdkAddress.fromStringUnsafe(o.feePayer) : undefined,
 		)
-	const names = (p: ExecutionPayload) => p.calls.map((c) => `${parseAztecAddress(c.to)}:${c.name}`)
+	const names = (p: ExecutionPayload) =>
+		p.calls.map((c) => `${parseAztecAddress(c.to)}:${c.name}:${c.args.map((a) => a.toBigInt()).join(",")}`)
 
 	test("runs the SponsoredFPC's payment once, first, then every part's calls in order, carrying what each part carries", async () => {
 		const merged = await sponsoredBatch(FPC, [part(1), part(2), part(3), part(4)])
-		expect(names(merged)).toEqual([`${FPC}:sponsor_unconditionally`, ...Array(4).fill(`${TOKEN}:transfer_private`)])
+		expect(names(merged)).toEqual([`${FPC}:sponsor_unconditionally:`, ...[1, 2, 3, 4].map((i) => `${TOKEN}:transfer_private:${i}`)])
 		expect(parseAztecAddress(merged.feePayer)).toBe(FPC)
 		expect([merged.authWitnesses, merged.capsules, merged.extraHashedArgs]).toEqual(
 			["witness", "capsule", "args"].map((k) => [1, 2, 3, 4].map((i) => `${k} ${i}`)),
@@ -320,9 +321,19 @@ describe("a sponsored batch", () => {
 	})
 
 	test("refuses, before any wallet call, a batch the entrypoint would refuse inside the wallet's send, or one that pays twice", async () => {
+		const three = new ExecutionPayload(
+			[1, 2, 3].map((n) => call(TOKEN, "transfer_private", n) as never),
+			[],
+			[],
+			[],
+			undefined,
+		)
+		const none = new ExecutionPayload([], [], [], [], undefined)
 		for (const parts of [
 			[],
+			[none],
 			[part(1), part(2), part(3), part(4), part(5)],
+			[three, part(4), part(5)],
 			[part(1, { feePayer: FPC })],
 			[part(1), part(2, { to: FPC })],
 		]) {

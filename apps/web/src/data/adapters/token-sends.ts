@@ -16,8 +16,9 @@ import { registeredBy } from "../capabilities"
 import { assertSpendable, SPONSORED_CALLS_PER_TX } from "../chunks"
 import { AllowListError, BridgeFailure, codeOf } from "../errors"
 import { NO_LIST_CODES, noListCode, spendFresh } from "../list-post"
+import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
-import { assertBatch } from "../send-plan"
+import { checkedBatch } from "../send-plan"
 import type { AztecAddress, LabelPath, Origin } from "../stack-types"
 import { type AztecDeps, boundTo, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { listsKey } from "./snapshot-protocol"
@@ -63,9 +64,11 @@ export async function checkedPaths(
 	for (let checks = 0; checks < MAX_CHECKS; checks++) {
 		const verdicts = await verdictsIn(allowList, view, labels)
 		const after = await recordNow(allowList)
-		if (listsKey(after.record) === listsKey(view.record)) {
-			const refused = verdicts.find((v) => "refuse" in v)
-			if (refused && "refuse" in refused) throw new BridgeFailure(refused.refuse)
+		const refusal = verdicts.flatMap((v) => ("refuse" in v ? [v.refuse] : []))[0]
+		// A heartbeat re-posts the same lists with a newer time: an age refusal then holds no longer.
+		const renewed = refusal === "LIST_STALE" && spendFresh(after)
+		if (listsKey(after.record) === listsKey(view.record) && !renewed) {
+			if (refusal) throw new BridgeFailure(refusal)
 			if (!spendFresh(after)) throw new BridgeFailure("LIST_STALE")
 			return verdicts.map((v) => (v as { path: LabelPath }).path)
 		}
@@ -143,6 +146,11 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 
 type TokenSend = "transferPrivate" | "unshield" | "shield"
 
+/** The token refuses a recipient off the curve only inside the wallet's simulation, past the handoff. */
+function assertRecipient(to: AztecAddress): void {
+	if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
+}
+
 export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend | "transferBatch"> {
 	const payloads = spendPayloads({ token: d.aztec.deployment.token, sponsoredFpc: d.sponsoredFpc })
 	const send = async (
@@ -175,17 +183,24 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend | "
 		return send(action, from, on, (wallet) => build(wallet, path))
 	}
 	return {
-		transferPrivate: (from, a, on) =>
-			spend("transferPrivate", from, a, on, (wallet, path) => payloads.transferPrivate(wallet, a, path)),
+		transferPrivate: async (from, a, on) => {
+			assertRecipient(a.to)
+			return spend("transferPrivate", from, a, on, (wallet, path) => payloads.transferPrivate(wallet, a, path))
+		},
 		transferBatch: async (from, { to, sends }, on) => {
-			assertBatch(sends, SPONSORED_CALLS_PER_TX)
-			const paths = await checkedPaths(d.allowList, sends)
+			const rows = checkedBatch(sends, SPONSORED_CALLS_PER_TX)
+			assertRecipient(to)
+			const paths = await checkedPaths(d.allowList, rows)
 			// As `spend`: read after the checks' wait, so notes spent meanwhile refuse before the handoff.
-			for (const s of sends) assertSpendable(await d.notes(from, s.label), s.amount)
+			for (const s of rows) assertSpendable(await d.notes(from, s.label), s.amount)
 			return send("transferPrivate", from, on, async (wallet) =>
 				sponsoredBatch(
 					d.sponsoredFpc,
-					await Promise.all(sends.map((s, i) => payloads.transferUnpaid(wallet, { to, ...s }, paths[i] as LabelPath))),
+					await Promise.all(
+						rows.map((s, i) =>
+							payloads.transferUnpaid(wallet, { to, amount: s.amount, label: s.label }, paths[i] as LabelPath),
+						),
+					),
 				),
 			)
 		},

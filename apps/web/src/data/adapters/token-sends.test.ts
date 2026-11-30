@@ -465,6 +465,18 @@ describe("a batch of label sends", () => {
 		])
 	})
 
+	test("an age refusal yields to a reread that re-posts the same lists with a newer time", async () => {
+		const at = (rootTime: bigint): AllowListView => ({ ...view(1n), record: { ...view(1n).record, rootTime }, nowSec: 5000n })
+		const current = vi.fn().mockResolvedValueOnce(at(1n)).mockResolvedValue(at(4990n))
+		const check = vi
+			.fn()
+			.mockResolvedValueOnce({ state: "STALE_ROOT", reason: "age" })
+			.mockImplementation(async (v: AllowListView, label: bigint) => pathIn(v, label))
+		const [path] = await checkedPaths({ current, check }, [LABELS[0] as (typeof LABELS)[number]])
+		expect(check.mock.calls.map(([v]) => v.record.rootTime)).toEqual([1n, 4990n])
+		expect(path?.index).toBe(5)
+	})
+
 	test("a refusal of either label refuses them all, and ends the round at the first", async () => {
 		for (const [which, checks] of [
 			[6n, 2],
@@ -501,11 +513,16 @@ describe("a batch of label sends", () => {
 
 	test("sends one transaction, the SponsoredFPC's payment then each label's transfer on its own path, with every check and read before the handoff", async () => {
 		const order: string[] = []
-		const r = batchRig(ENOUGH, order)
 		const parts = [3n, 4n, 5n].map((amount, i) => ({ label: BigInt(5 + i), origin: 0 as const, amount }))
+		// A row carrying a recipient of its own, and a caller that changes a row once the send has started.
+		const rows = [{ ...parts[0], to: at("3e") }, parts[1], parts[2]] as typeof parts
+		const r = batchRig(async (_, label) => {
+			if (label === 5n) (rows[1] as (typeof parts)[number]).amount = 999n
+			return [1000n]
+		}, order)
 		const sent = r.sends.transferBatch(
 			ME,
-			{ to: YOU, sends: parts },
+			{ to: YOU, sends: rows },
 			on(() => order.push("handoff")),
 		)
 		await expect(sent).resolves.toMatchObject({ status: "success" })
@@ -515,11 +532,11 @@ describe("a batch of label sends", () => {
 			[FPC, "sponsor_unconditionally"],
 			...Array(3).fill([TOKEN, "transfer_private"]),
 		])
-		// transfer_private(to, amount, label, path): the amount, the label and the path's index.
-		expect(payload.calls.slice(1).map((c) => c.args.slice(1, 4).map((a) => a.toBigInt()))).toEqual([
-			[3n, 5n, 5n],
-			[4n, 6n, 6n],
-			[5n, 7n, 7n],
+		// transfer_private(to, amount, label, path): every call pays the batch's recipient what was checked.
+		expect(payload.calls.slice(1).map((c) => c.args.slice(0, 4).map((a) => a.toBigInt()))).toEqual([
+			[BigInt(YOU), 3n, 5n, 5n],
+			[BigInt(YOU), 4n, 6n, 6n],
+			[BigInt(YOU), 5n, 7n, 7n],
 		])
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
@@ -535,6 +552,20 @@ describe("a batch of label sends", () => {
 		const r = batchRig(ENOUGH, order)
 		const handoff = vi.fn()
 		await expect(r.sends.transferBatch(ME, { to: YOU, sends: parts }, on(handoff))).rejects.toBeInstanceOf(RangeError)
+		expect([order, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([[], 0, 0])
+	})
+
+	test("refuses, before it checks or reads anything, a recipient the token would refuse only in the wallet", async () => {
+		const order: string[] = []
+		const r = batchRig(ENOUGH, order)
+		const handoff = vi.fn()
+		const offCurve = `0x${"0".repeat(63)}3` as AztecAddress
+		await expect(r.sends.transferBatch(ME, { to: offCurve, sends: [part(5n)] }, on(handoff))).rejects.toMatchObject({
+			code: "RECIPIENT_INVALID",
+		})
+		await expect(r.sends.transferPrivate(ME, { to: offCurve, ...part(5n) }, on(handoff))).rejects.toMatchObject({
+			code: "RECIPIENT_INVALID",
+		})
 		expect([order, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([[], 0, 0])
 	})
 

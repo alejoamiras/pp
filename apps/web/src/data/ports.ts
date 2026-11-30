@@ -226,7 +226,7 @@ export interface AztecPort {
 	readonly labelsPerTx: number
 	/**
 	 * Checked spends from up to `labelsPerTx` labels to one recipient, in one transaction: every label's path
-	 * comes from one record, and each label pays from one call.
+	 * comes from one record, and each label pays once.
 	 * @throws RangeError before anything is read when `assertBatch` refuses `sends`; `OVER_NOTE_CAP` before the
 	 *   handoff when a label's notes, read after the check, cannot pay its part; otherwise as `transferPrivate`
 	 */
