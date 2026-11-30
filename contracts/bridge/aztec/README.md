@@ -15,8 +15,8 @@ checked `unshield` fills, and sends the portal the label-0 exit message with a p
 `exit_private` sends the same message and ticket from the caller's notes in one private call: the
 token's `burn_checked_for_exit` applies `unshield`'s registry check, and its public steps run as the
 token and the hub, so a transaction paid through a fee-paying contract names no Aztec account.
-`bind_token` is the publish-free twin the TXE drives; on a real network no factory leaf can be
-spent through it (pinned). `claim_secret` and `register_hash` are the shared derivation libraries; `keystone` pins
+`register_token` is the hub's only registration entrypoint; its consume and publish run on the
+local network (`test:hub`), since the TXE cannot publish. `claim_secret` and `register_hash` are the shared derivation libraries; `keystone` pins
 them against their TypeScript and Solidity mirrors. `bridge_message` (the v1 bridge contents)
 and `pp_hash` (circom Poseidon, label paths, birth hashes) implement the wire format that
 [`packages/bridge-spec`](../../../packages/bridge-spec/README.md) specifies; keystone runs its

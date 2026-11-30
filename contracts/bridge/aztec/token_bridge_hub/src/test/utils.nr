@@ -1,8 +1,8 @@
-// TXE harness for the hub. The TXE cannot execute the protocol class-registry path the hub's
-// `register_token` takes to publish a token instance (it never mines class nullifiers), so tests
-// pre-register the instance through the raw deploy oracle — same salt, same initializer args, same
-// `deployer = hub`, constructor NOT called — and drive the publish-free `bind_token`. The hub's own
-// enqueued constructor then initializes the token exactly as in production.
+// TXE harness for the hub. The TXE never mines class-publication nullifiers, so `register_token`
+// cannot complete here: it consumes, then fails at the publish. `register` stands in for it: it
+// pre-registers the instance through the raw deploy oracle (`deployer = hub`, constructor not
+// called), checks it against `derive_token`, and makes the two calls `register_token` enqueues, as
+// the hub. Completed registration and leaf replay run in bridge-core's `test:hub`.
 
 use crate::TokenBridgeHub;
 use asp_registry::AspRootRegistry;
@@ -18,7 +18,7 @@ use bridge_message::bridge_content_v1;
 use claim_secret_lib::derive_claim_secret;
 use labelled_token::LabelledToken;
 use pp_hash::hash_2;
-use register_hash_lib::{BIND_HARNESS_SECRET, get_register_content_hash};
+use register_hash_lib::{get_register_content_hash, register_secret_hash};
 
 /// The sibling crate's committed artifact, resolved by the TXE as `<dir>/target/<pkg>-<Name>.json`.
 pub global LABELLED_TOKEN: str<46> = "../labelled_token@labelled_token/LabelledToken";
@@ -147,8 +147,7 @@ pub unconstrained fn pre_register_token(
     instance.to_address()
 }
 
-/// Injects a `register` message committed to the HARNESS secret — the only kind `bind_token`
-/// consumes. A real factory commits to `REGISTER_SECRET`, which it cannot.
+/// Injects a `register` message exactly as the factory commits it.
 pub unconstrained fn send_register_message(
     h: Hub,
     erc20: EthAddress,
@@ -158,25 +157,6 @@ pub unconstrained fn send_register_message(
     decimals: u8,
 ) -> Field {
     send_register_message_from(h, FACTORY, erc20, portal, name_word, symbol_word, decimals)
-}
-
-/// Injects a message exactly as the REAL factory commits it (secret 0) — which `bind_token` must
-/// refuse.
-pub unconstrained fn send_factory_register_message(
-    h: Hub,
-    erc20: EthAddress,
-    portal: EthAddress,
-    name_word: Field,
-    symbol_word: Field,
-    decimals: u8,
-) -> Field {
-    let content = get_register_content_hash(erc20, portal, name_word, symbol_word, decimals);
-    h.env.send_l1_to_l2_message_from_secret_hash(
-        content,
-        register_hash_lib::register_secret_hash(),
-        FACTORY,
-        h.hub,
-    )
 }
 
 pub unconstrained fn send_register_message_from(
@@ -189,12 +169,7 @@ pub unconstrained fn send_register_message_from(
     decimals: u8,
 ) -> Field {
     let content = get_register_content_hash(erc20, portal, name_word, symbol_word, decimals);
-    h.env.send_l1_to_l2_message_from_secret_hash(
-        content,
-        compute_secret_hash([BIND_HARNESS_SECRET]),
-        sender,
-        h.hub,
-    )
+    h.env.send_l1_to_l2_message_from_secret_hash(content, register_secret_hash(), sender, h.hub)
 }
 
 // ── Two-token fixtures ─────────────────────────────────────────────────────────────────────
@@ -218,12 +193,12 @@ pub unconstrained fn register(
     decimals: u8,
 ) -> AztecAddress {
     let token = pre_register_token(h, erc20, name, symbol, decimals);
-    let (name_word, symbol_word) = (word(name), word(symbol));
-    let leaf = send_register_message(h, erc20, portal, name_word, symbol_word, decimals);
-    h.env.call_private(
-        h.admin,
-        TokenBridgeHub::at(h.hub).bind_token(erc20, portal, name_word, symbol_word, decimals, leaf),
+    assert_eq(
+        token,
+        TokenBridgeHub::derive_token(h.hub, h.token_class_id, erc20, name, symbol, decimals, h.registry),
     );
+    h.env.call_public(h.hub, LabelledToken::at(token).constructor(name, symbol, decimals, h.hub, h.registry));
+    h.env.call_public(h.hub, TokenBridgeHub::at(h.hub)._register(erc20, portal, token));
     token
 }
 

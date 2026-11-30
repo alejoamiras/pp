@@ -1,8 +1,9 @@
 /**
- * The hub on a local network: the claim from a pool withdrawal (N1), the ragequit and its message
- * consumed from the real Outbox (N2), each refusal reaching a wallet by name before anything is sent
- * (N3), the same two for the public exit after an unshield (N4, N5), and the private exit's phase guard
- * and its public currency check (N7, N6). The cases share one chain and one holder, in order.
+ * The hub on a local network: the registration a relayer sends and the depositor's claim (N1), the
+ * register leaf refused a second time (N8), the ragequit and its message consumed from the real Outbox
+ * (N2), each refusal reaching a wallet by name before anything is sent (N3), the same two for the
+ * public exit after an unshield (N4, N5), and the private exit's phase guard and its public currency
+ * check (N7, N6). The cases share one chain and one holder, in order.
  */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { getPublicEvents } from "@aztec-labs/aztec.js/events"
@@ -24,11 +25,13 @@ import {
 	type Deposit,
 	exitPrivate,
 	type Holder,
+	hubMappings,
 	labelBalance,
 	newHolder,
 	postRoots,
 	proverOf,
 	publicBalance,
+	registerToken,
 	sendDeposit,
 	unshield,
 	untilConsumable,
@@ -105,8 +108,9 @@ describe("the hub on a local network", () => {
 		d = { amount: BRIDGED, nullifier: randomField(), precommitment: randomField(), label: randomField(), claimSalt: randomField() }
 	})
 
-	it("N1: register_token publishes the derived token, and the claim's note reaches the claimer's own wallet", async () => {
+	it("N1: register_token from a relayer publishes the derived token, and the depositor's claim reaches their own wallet", async () => {
 		expect(await world.base.node.getContract(world.token)).toBeDefined()
+		expect(holder.address.equals(world.base.relayer), "the registrant is not the depositor").toBe(false)
 		const { leaf, index } = await sendDeposit(world, holder.address, d)
 		const beats = await untilConsumable(world, leaf)
 		console.log(`N1: the deposit became consumable after ${beats} beat(s)`)
@@ -118,6 +122,13 @@ describe("the hub on a local network", () => {
 				"the claimed label balance",
 			),
 		).toBe(BRIDGED)
+	})
+
+	it("N8: the consumed register leaf, sent again, fails at its consume and leaves both mappings", async () => {
+		const before = await hubMappings(world, world.token)
+		expect(before).toEqual({ token: world.token.toString(), portal: world.portal.account.address.toLowerCase() })
+		await expect(registerToken(world, world.registerIndex)).rejects.toThrow(/No non-nullified L1 to L2 message found/)
+		expect(await hubMappings(world, world.token)).toEqual(before)
 	})
 
 	it("N2: the ragequit burns exactly, sends the v1 content, publishes its ticket, and the portal consumes it from the real Outbox", async () => {

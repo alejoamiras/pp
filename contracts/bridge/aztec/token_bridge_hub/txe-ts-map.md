@@ -6,24 +6,25 @@ the L1 side (`contracts/bridge/evm/test`), in `packages/bridge-spec` or in `pack
 this map is how a reviewer checks that a property is pinned on BOTH ends, not asserted on one and
 assumed on the other.
 
-The TXE cannot run the protocol class-registry path (`publish_contract_instance_for_public_execution`),
-so tests pre-register each LabelledToken instance through the raw deploy oracle and drive the
-publish-free `bind_token`. It consumes with a HARNESS secret a real factory never commits to
-(`bind_cannot_consume_a_real_factory_leaf`); `register_token` consumes with the factory secret and
-then publishes — `register_token_reaches_the_publish` pins that it gets as far as the publish's
-class-nullifier read, and the hub's local-network suite
-(`packages/bridge-core/test/integration/hub/hub.network.test.ts`, cases N1–N3) is the gate for the
-publish itself. A TXE block carries no L2→L1 message, so that suite is also where the exit message is
-checked against the real Outbox.
+The TXE never mines class-publication nullifiers, so `register_token` cannot complete there: it
+consumes, then fails at `publish_contract_instance_for_public_execution`. The `register` helper
+pre-registers each LabelledToken instance through the raw deploy oracle, checks it against
+`derive_token`, and makes the two public calls `register_token` enqueues (the token's constructor and
+`_register`) as the hub. The refusals before the publish run `register_token` itself, from a stranger,
+with factory-secret leaves, and `register_token_reaches_the_publish` pins that it consumes and gets as
+far as the publish's class-nullifier read. The hub's local-network suite
+(`packages/bridge-core/test/integration/hub/hub.network.test.ts`) is the gate for the consume and the
+publish (N1) and for leaf replay (N8). A TXE block carries no L2→L1 message, so that suite is also
+where the exit message is checked against the real Outbox.
 
 | Property | TXE (`src/test/`) | L1 / TS counterpart |
 |---|---|---|
-| The register message is `sha256ToField(register(token, portal, nameWord, symbolWord, decimals))` with secret `compute_secret_hash([0])` | `register.nr::bind_token_alone_registers`, `register_token_reaches_the_publish` | `Keystone.t.sol`, `register-hash.test.ts`, keystone crate `register_matches_l1_and_ts` / `register_secret_hash_is_pinned` |
+| The register message is `sha256ToField(register(token, portal, nameWord, symbolWord, decimals))` with secret `compute_secret_hash([0])` | `register.nr::register_token_reaches_the_publish`; N1 | `Keystone.t.sol`, `register-hash.test.ts`, keystone crate `register_matches_l1_and_ts` / `register_secret_hash_is_pinned` |
 | Only the factory's messages register (sender-keyed) | `register_from_foreign_sender_rejected` | `BlackhatFactory` F-1 (front-run yields the identical factory-sent message); `PortalFactoryInvariant` I4 (one register per portal) |
 | The portal inside the content is the one bound | `register_with_swapped_portal_rejected`, `two_tokens_register_independently` | `PortalFactory.t.sol` tuple test (`portal == predictPortal`, event/registration/message agree); `FormalFactory` `check_predictPortal_isCreate2OfInitcode` |
 | Wrong or swapped metadata fails in the private phase with no side effects (a correct retry afterwards is observable only on a network — a failed TXE call aborts the test) | `wrong_metadata_fails_before_any_side_effect`, `register_with_wrong_name_word_rejected`, `register_with_swapped_words_rejected` | `BlackhatFactory` F-4 (metadata frozen at creation) |
-| One registration per ERC-20, first wins (both the `token_of` and the `portal_of` branch); leaves cannot be replayed | `register_replay_of_same_leaf_rejected`, `second_factory_leaf_for_same_erc20_rejected`, `second_factory_leaf_with_same_words_different_portal_rejected` | `createPortal` idempotence (`PortalFactory.t.sol`, `PortalFactoryInvariant` I1) |
-| Anyone may register; the depositor's claim is unaffected | `relayer_registers_then_depositor_claims` | `BlackhatFactory` F-1 |
+| One registration per ERC-20, first wins (both the `token_of` and the `portal_of` branch, as fixtures: the factory never sends a second leaf); leaves cannot be replayed | `second_registration_for_same_erc20_rejected`, `second_registration_of_same_token_other_portal_rejected`; N8 (replay fails at the consume, mappings unchanged) | `createPortal` idempotence (`PortalFactory.t.sol`, `PortalFactoryInvariant` I1) |
+| Anyone may register; the depositor's claim is unaffected | `register_token_reaches_the_publish` (an account with no role, up to the publish); N1 (another account claims) | `BlackhatFactory` F-1 |
 | `register_token` publishes the derived token, and the claimed note reaches the claimer's own wallet | `register_token_reaches_the_publish` (up to the publish) | N1 |
 | Discovery never reverts | `discovery_reads_zero_for_unregistered` | `factory-abi.ts` `portalOf`/`tokenOf` (zero when unregistered) |
 | Every u8 decimals registers | `decimals_extremes_register` | `PortalFactory.t.sol` decimals 0/18/19/38/255 |
