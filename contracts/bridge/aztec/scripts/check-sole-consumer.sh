@@ -304,6 +304,11 @@ check_bind() {
 		{ violation "_bind does not consume [REGISTER_SECRET] from l1_factory"; return 1; }
 	[ "$(count '\bREGISTER_SECRET\b' "$src")" -eq 2 ] ||
 		{ violation "REGISTER_SECRET is named beyond its import and _bind's consume"; return 1; }
+	# The matches above can sit in a branch never taken or a loop that rebinds a name; as the body's
+	# first three statements, the consume runs on every call, with the storage-read sender.
+	local rest="${body#*\{}"
+	[[ ${rest# } == "let l1_factory = self.storage.l1_factory.read(); let content = get_register_content_hash(erc20, portal, name_word, symbol_word, decimals); self.context.consume_l1_to_l2_message(content, [REGISTER_SECRET], l1_factory, register_leaf_index);"* ]] ||
+		{ violation "_bind does not open with the factory read, the content hash and the consume"; return 1; }
 }
 
 # The recipient is the caller; the portal is the claimed token's; the commitment, secret and
@@ -389,9 +394,9 @@ CONTROL='use claim_secret_lib::derive_claim_secret;
 use register_hash_lib::{get_register_content_hash, REGISTER_SECRET};
 contract Hub {
     #[internal("private")]
-    fn _bind(erc20: EthAddress, portal: EthAddress, register_leaf_index: Field) -> AztecAddress {
+    fn _bind(erc20: EthAddress, portal: EthAddress, name_word: Field, symbol_word: Field, decimals: u8, register_leaf_index: Field) -> AztecAddress {
         let l1_factory = self.storage.l1_factory.read();
-        let content = get_register_content_hash(erc20, portal);
+        let content = get_register_content_hash(erc20, portal, name_word, symbol_word, decimals);
         self.context.consume_l1_to_l2_message(content, [REGISTER_SECRET], l1_factory, register_leaf_index);
         token
     }
@@ -677,6 +682,10 @@ self_test() {
 	expect bind_factory_shadowed "_bind rebinds l1_factory"
 	fixture bind_caller_sender 's/\[REGISTER_SECRET\], l1_factory, register_leaf_index/[REGISTER_SECRET], sender, register_leaf_index/; s/(fn _bind\(erc20: EthAddress,)/$1 sender: EthAddress,/'
 	expect bind_caller_sender "_bind does not consume [REGISTER_SECRET] from l1_factory"
+	fixture bind_consume_untaken 's/(        )(self\.context\.consume_l1_to_l2_message\(content, \[REGISTER_SECRET\], l1_factory, register_leaf_index\);)/$1if false { $2 }/'
+	expect bind_consume_untaken "_bind does not open with the factory read, the content hash and the consume"
+	fixture bind_factory_loop 's/(        )(self\.context\.consume_l1_to_l2_message\(content, \[REGISTER_SECRET\], l1_factory, register_leaf_index\);)/$1for l1_factory in [portal] { $2 }/'
+	expect bind_factory_loop "_bind does not open with the factory read, the content hash and the consume"
 
 	# claim_from_pool.
 	fixture claim_renamed 's/fn claim_from_pool\(/fn claim_from_pool_v2(/'
