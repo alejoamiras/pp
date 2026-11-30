@@ -13,9 +13,11 @@ const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 const decimals = (app: App) => app.source.deployment.decimals
 const upTo = (app: App, v: bigint) => `Up to ${plainAmount(v, decimals(app))} USDC.`
 
-// Only intervals are faked, and they still advance with real time, so the wallet, the dialog and waitFor run as usual.
-function pollEverySixSeconds() {
-	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
+// Intervals (and timeouts, when asked) are faked and still advance with real time, so the wallet, the dialog and
+// waitFor run as usual.
+function pollEverySixSeconds(timeouts = false) {
+	const also = timeouts ? (["setTimeout", "clearTimeout"] as const) : []
+	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", ...also], shouldAdvanceTime: true })
 	onTestFinished(() => void vi.useRealTimers())
 }
 
@@ -83,8 +85,10 @@ describe("an open dialog's balance", () => {
 	})
 
 	test("a balance read that fails under an open dialog leaves nothing to spend until the next good read", async () => {
-		pollEverySixSeconds()
+		// Timeouts too: the page asks a failed read once more after 1 s, which fake time steps past.
+		pollEverySixSeconds(true)
 		let failing = false
+		let failed = 0
 		const app = renderApp({
 			poll: 6_000,
 			patch: (s) => ({
@@ -92,7 +96,10 @@ describe("an open dialog's balance", () => {
 				aztec: {
 					...s.aztec,
 					balancesByLabel: async (owner) => {
-						if (failing) throw new Error("the node is unreachable")
+						if (failing) {
+							failed++
+							throw new Error("the node is unreachable")
+						}
 						return s.aztec.balancesByLabel(owner)
 					},
 				},
@@ -104,8 +111,12 @@ describe("an open dialog's balance", () => {
 		await dialog.findByText(upTo(app, opened))
 		failing = true
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
+		await waitFor(() => expect(failed).toBeGreaterThan(0))
+		await act(async () => {})
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
 		// Home has given up on the read, after its retry.
-		await screen.findByText("We could not read your private balances", {}, { timeout: 5_000 })
+		await screen.findByText("We could not read your private balances")
+		expect(failed).toBe(2)
 		await dialog.findByText(upTo(app, 0n))
 		failing = false
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
