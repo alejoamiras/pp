@@ -61,14 +61,14 @@ const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
  * @throws RangeError, before any wallet call, when the parts carry no call, more than `SPONSORED_CALLS_PER_TX`, a fee payer of
  *   their own, or a call to `fpc`
  */
-export async function sponsoredBatch(fpc: AztecAddress, given: readonly ExecutionPayload[]): Promise<ExecutionPayload> {
-	const parts = [...given]
+export async function sponsoredBatch(fpc: AztecAddress, parts: readonly ExecutionPayload[]): Promise<ExecutionPayload> {
+	const fee = await new SponsoredFeePaymentMethod(sdk(fpc)).getExecutionPayload()
+	// Checked and merged with no await between, so the merge reads the calls that were counted.
 	const calls = parts.flatMap((p) => p.calls)
 	if (calls.length === 0 || calls.length > SPONSORED_CALLS_PER_TX)
 		throw new RangeError(`a sponsored batch carries 1 to ${SPONSORED_CALLS_PER_TX} calls`)
 	if (parts.some((p) => p.feePayer !== undefined) || calls.some((c) => parseAztecAddress(c.to) === fpc))
 		throw new RangeError("a sponsored batch takes unpaid parts: the SponsoredFPC is called once, first")
-	const fee = await new SponsoredFeePaymentMethod(sdk(fpc)).getExecutionPayload()
 	return mergeExecutionPayloads([fee, ...parts])
 }
 

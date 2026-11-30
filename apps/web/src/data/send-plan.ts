@@ -27,7 +27,7 @@ export function checkedBatch(sends: readonly LabelSend[], labelsPerTx: number): 
 	return rows
 }
 
-/** What a label can pay now (`cap`, the sum of its 8 largest notes), or why it cannot pay. */
+/** What a label can pay now (`cap`, `spendCap` of its notes), or why it cannot pay. */
 export type LabelFunds<R> = { label: bigint; origin: Origin; cap: bigint } | { label: bigint; origin: Origin; reason: R }
 
 export interface SendLimits {

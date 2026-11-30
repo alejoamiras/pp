@@ -329,6 +329,10 @@ describe("a sponsored batch", () => {
 			undefined,
 		)
 		const none = new ExecutionPayload([], [], [], [], undefined)
+		const late = part(1)
+		const growing = sponsoredBatch(FPC, [late, part(2), part(3), part(4)])
+		;(late.calls as unknown[]).push(call(TOKEN, "transfer_private", 5))
+		await expect(growing, "a call added while the payment is built").rejects.toBeInstanceOf(RangeError)
 		for (const parts of [
 			[],
 			[none],
