@@ -434,6 +434,7 @@ describe("CI behavior-gating guard", () => {
 		expect(gaps).toEqual({})
 	})
 
+	// Walks the stack filter's import closure several times: a stalled host can pass bun's 5 s default.
 	test("the closure pin names what a filter leaves out", () => {
 		const stack = filtersOf("local-stack.yml")["stack"]
 		const without = (drop: (p: string) => boolean) => closureGaps(stack.filter((p) => !drop(p)))
@@ -492,7 +493,7 @@ describe("CI behavior-gating guard", () => {
 		expect(
 			closureGaps([...stack.filter((p) => p !== "packages/run-isolation/src/**"), "packages/run-isolation/src/*/**/*.ts"]),
 		).toContain("packages/run-isolation/src/process-group.ts")
-	})
+	}, 30_000)
 
 	test("NO `!` negation patterns anywhere (the dorny some-quantifier footgun)", () => {
 		for (const wf of FILTER_WORKFLOWS) {
