@@ -6,6 +6,7 @@ import {
 	classifySend,
 	classifyThrown,
 	SendPath,
+	type SendPathClock,
 	type SendPathError,
 	type SendPathOptions,
 	sendThrough,
@@ -17,18 +18,21 @@ afterAll(() => {
 	read.stop()
 	send.stop()
 })
-const path = (o: Partial<SendPathOptions> = {}) =>
-	new SendPath({
-		readUrl: read.url,
-		sendUrl: send.url,
-		chainId: 11155111,
-		senders: [SENDER.address],
-		budgetMs: 600,
-		attemptTimeoutMs: 200,
-		delayMs: 10,
-		visibilityMs: 60_000,
-		...o,
-	})
+const path = (o: Partial<SendPathOptions> = {}, clock?: SendPathClock) =>
+	new SendPath(
+		{
+			readUrl: read.url,
+			sendUrl: send.url,
+			chainId: 11155111,
+			senders: [SENDER.address],
+			budgetMs: 600,
+			attemptTimeoutMs: 200,
+			delayMs: 10,
+			visibilityMs: 60_000,
+			...o,
+		},
+		clock,
+	)
 const knownOn =
 	(hashes: string[]): Handler =>
 	(m, p) =>
@@ -269,11 +273,26 @@ describe("a send", () => {
 
 	it("gets a last attempt just before its budget ends", async () => {
 		const raw = await signed(10)
-		const start = Date.now()
-		send.set((m) =>
-			m !== "eth_sendRawTransaction" ? { result: null } : Date.now() - start < 750 ? { status: 429 } : { result: keccak256(raw) },
-		)
-		expect(await path({ budgetMs: 1_000, delayMs: 20 }).send(raw)).toBe(keccak256(raw))
+		// Time moves only when the path waits; a path that keeps waiting fails here instead of hanging.
+		let now = 0
+		let waits = 0
+		const clock: SendPathClock = {
+			now: () => now,
+			sleep: async (ms) => {
+				if (++waits > 20) throw new Error("still waiting after 20 waits")
+				now += ms
+			},
+		}
+		const at: number[] = []
+		// Refused before 750 ms and from the budget's end on: only a wait clipped to the budget admits it.
+		send.set((m) => {
+			if (m !== "eth_sendRawTransaction") return { result: null }
+			at.push(now)
+			return now >= 750 && now < 1_000 ? { result: keccak256(raw) } : { status: 429 }
+		})
+		expect(await path({ budgetMs: 1_000, delayMs: 20 }, clock).send(raw).catch(String)).toBe(keccak256(raw))
+		// Waits of 20, 40, 80, 160 and 320 ms, then 640 clipped to 280: the last attempt leaves at deadline - reserve.
+		expect(at).toEqual([0, 20, 60, 140, 300, 620, 900])
 	})
 
 	it.each([

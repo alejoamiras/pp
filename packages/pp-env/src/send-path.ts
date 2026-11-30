@@ -230,6 +230,9 @@ const pause = (ms: number, stop?: AbortSignal) =>
 		}
 		stop?.addEventListener("abort", done, { once: true })
 	})
+/** The time `attempts` reads and the waits between its attempts; tests only, and `sleep` must resolve or honor `stop`. */
+export type SendPathClock = { now: () => number; sleep: (ms: number, stop?: AbortSignal) => Promise<void> }
+const REAL_CLOCK: SendPathClock = { now: () => Date.now(), sleep: pause }
 const short = (event: string) => event.replace(LONG_HEX, (h) => `${h.slice(0, 10)}…(${(h.length - 2) / 2} bytes)`).slice(0, MAX_DETAIL)
 /** Whether an `eth_getTransactionByHash` answer names `hash`: anything else is no proof. */
 const names = (status: number, text: string, hash: Hex) => {
@@ -277,9 +280,11 @@ export class SendPath {
 	private readonly inflight = new Map<Hex, Promise<Hex>>()
 	private readonly watches = new Map<Hex, Promise<number | undefined>>()
 	private closed = false
+	private readonly clock: SendPathClock
 
-	constructor(opts: SendPathOptions) {
+	constructor(opts: SendPathOptions, clock: SendPathClock = REAL_CLOCK) {
 		this.o = resolve(opts)
+		this.clock = clock
 	}
 
 	private note(tx: SentTx, endpoint: JournalEntry["endpoint"], event: string): void {
@@ -406,21 +411,21 @@ export class SendPath {
 	}
 
 	private async attempts(raw: Hex, tx: SentTx, stop?: AbortSignal): Promise<Hex> {
-		const deadline = Date.now() + this.o.budgetMs
+		const deadline = this.clock.now() + this.o.budgetMs
 		// What the last attempt gets of the budget at least; a shorter one could not be answered.
 		const reserve = Math.min(1_000, this.o.budgetMs / 10)
 		let first: string | undefined
 		for (let n = 1; ; n++) {
 			const ended = this.ended(tx, stop)
 			if (ended) throw ended
-			const out = await this.attempt(raw, tx, n, Math.min(this.o.attemptTimeoutMs, Math.max(1, deadline - Date.now())), stop)
+			const out = await this.attempt(raw, tx, n, Math.min(this.o.attemptTimeoutMs, Math.max(1, deadline - this.clock.now())), stop)
 			const end = await this.settle(raw, tx, out, stop)
 			if (typeof end === "string") return end
 			if (end) throw end
 			first ??= "detail" in out ? out.detail : out.kind
-			const wait = Math.min(this.o.delayMs * 2 ** (n - 1), 4_000, deadline - Date.now() - reserve)
+			const wait = Math.min(this.o.delayMs * 2 ** (n - 1), 4_000, deadline - this.clock.now() - reserve)
 			if (wait < 0) break
-			await pause(wait, stop)
+			await this.clock.sleep(wait, stop)
 		}
 		const ended = this.ended(tx, stop)
 		if (ended) throw ended
