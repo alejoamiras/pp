@@ -61,7 +61,7 @@ function send(w: World, op: FixtureOp, on: AztecSendHooks, effect: () => string 
 	const txHash = w.nextHex(32)
 	w.update((s) => void s.sent.aztec++)
 	on.sent?.()
-	if (fault === "PENDING") return new Promise<never>(() => {})
+	if (fault === "PENDING") return never()
 	if (fault === "DROPPED") return { txHash, status: "dropped" }
 	if (fault === "UNCONFIRMED") return { txHash, status: "unconfirmed" }
 	if (fault === "REVERTED") return record(w, { txHash, status: "reverted", block: w.aztecBlock(), reason: `${op}: reverted` })

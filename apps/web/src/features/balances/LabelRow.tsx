@@ -120,16 +120,14 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 	)
 }
 
-/** A label row still being read: its two lines of actions and two of help, as wide panels lay them out. */
+/** A label row still being read: its four actions at their widths, wrapping as the real ones do, and two lines of help. */
 export function LabelRowSkeleton() {
 	return (
 		<SkeletonRow>
-			<div className="grid gap-1.5">
-				<div className="flex gap-1.5">
-					<Bone box className="h-8 w-28" />
-					<Bone box className="h-8 w-20" />
-					<Bone box className="h-8 w-40" />
-				</div>
+			<div className="flex flex-wrap items-start gap-1.5">
+				<Bone box className="h-8 w-28" />
+				<Bone box className="h-8 w-20" />
+				<Bone box className="h-8 w-40" />
 				<Bone box className="h-8 w-56" />
 			</div>
 			<div className="grid gap-2">

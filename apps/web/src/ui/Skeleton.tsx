@@ -3,7 +3,7 @@ import type { ReactNode } from "react"
 /** A grey block in place of content still being read: a pill for text and chips, a `box` for a button. */
 export function Bone({ className, box = false }: { className: string; box?: boolean }) {
 	const shape = box ? "rounded-control" : "rounded-full"
-	return <span className={`block animate-pulse bg-track motion-reduce:animate-none ${shape} ${className}`} />
+	return <span className={`block shrink-0 animate-pulse bg-track motion-reduce:animate-none ${shape} ${className}`} />
 }
 
 /** What a list waiting on its first read says while the browser is offline, which pauses the read. */
@@ -36,11 +36,11 @@ export function Loading({ status, paused, children }: { status: string; paused: 
 export function SkeletonRow({ lead = "h-[30px] w-[132px]", children }: { lead?: string; children?: ReactNode }) {
 	return (
 		<li data-testid="skeleton-row" className="grid gap-2 rounded-row border border-edge bg-glass-2 px-3 py-2.5">
-			<div className="flex items-center justify-between gap-2.5">
+			<div className="flex flex-wrap items-center justify-between gap-2.5">
 				<Bone className={lead} />
 				<Bone className="h-6 w-24" />
 			</div>
-			<div className="flex h-[19px] items-center gap-2">
+			<div className="flex min-h-[19px] flex-wrap items-center gap-2">
 				<Bone className="h-[19px] w-20" />
 				<Bone className="h-3 w-36" />
 			</div>
