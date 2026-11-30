@@ -1,6 +1,5 @@
 import { useApp } from "../../app/context"
 import type { AztecAddress } from "../../data/stack-types"
-import { inputPrompt } from "../../data/parse"
 import { changesOf } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
 import { ActionButton, Callout, Field, LabelChip } from "../../ui"
@@ -27,7 +26,7 @@ interface Props {
 /** A private transfer from this label alone, beside the panel's Send that picks the labels. */
 export function LabelSendDialog({ account, balance, onClose }: Props) {
 	const { aztec, tx, live } = useApp()
-	const { to, setTo, recipient, error: toError } = useRecipient()
+	const { to, setTo, recipient, error: toError, prompt: toPrompt } = useRecipient()
 	const spend = useSpendCap(account, balance)
 	const amount = useAmount(spend.max)
 	const act = useAction(account)
@@ -61,12 +60,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 					{FIRST_SEND}
 				</Callout>
 			) : null}
-			<ActionButton
-				variant="primary"
-				disabledReason={spend.blocked ?? undefined}
-				prompt={inputPrompt(to, recipient !== null, "recipient") ?? amount.prompt}
-				onClick={send}
-			>
+			<ActionButton variant="primary" disabledReason={spend.blocked ?? undefined} prompt={toPrompt ?? amount.prompt} onClick={send}>
 				Send
 			</ActionButton>
 		</ActionShell>

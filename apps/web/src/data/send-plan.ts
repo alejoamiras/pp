@@ -58,13 +58,13 @@ function payers<R>(all: readonly LabelFunds<R>[], limits: SendLimits) {
 	const able = funds.filter((f): f is Extract<LabelFunds<R>, { cap: bigint }> => "cap" in f && f.cap > 0n).sort(payOrder)
 	const skipped = funds.filter((f): f is Extract<LabelFunds<R>, { reason: R }> => "reason" in f)
 	const usable = able.slice(0, Math.max(0, limits.labelsPerTx * limits.maxTxs))
-	return { usable, skipped, max: usable.reduce((sum, f) => sum + f.cap, 0n) }
+	return { usable, skipped, max: usable.reduce((sum, f) => sum + f.cap, 0n), capped: usable.length < able.length }
 }
 
-/** The most a send can pay now, and the labels left out. */
-export function sendMax<R>(funds: readonly LabelFunds<R>[], limits: SendLimits): Omit<SendPlan<R>, "txs"> {
-	const { skipped, max } = payers(funds, limits)
-	return { skipped, max }
+/** The most a send can pay now, the labels left out, and whether the limits leave out a label that could pay. */
+export function sendMax<R>(funds: readonly LabelFunds<R>[], limits: SendLimits): Omit<SendPlan<R>, "txs"> & { capped: boolean } {
+	const { skipped, max, capped } = payers(funds, limits)
+	return { skipped, max, capped }
 }
 
 /**

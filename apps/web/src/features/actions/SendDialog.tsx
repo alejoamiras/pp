@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { useApp } from "../../app/context"
+import { ALLOW_LIST_KEY } from "../../app/queries"
 import { planSend, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Bone, Callout, Field, Loading, Modal, plainAmount } from "../../ui"
@@ -11,13 +12,10 @@ import { RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
 import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useRecipient } from "./shared"
 import { useSendSeries } from "./useSendSeries"
 
-const REREADING = { ready: false, status: "Reading your labels again…", paused: false, failed: false } as const
-
-/** The amount field and what it plans; `room` is null until every label is read, and while `stale`. */
-function useSendForm(account: AztecAddress, stale: boolean) {
+/** The amount field and what it plans; `room` is null until every label is read, and before every read answered since `since`. */
+function useSendForm(account: AztecAddress, since: number | null) {
 	const { aztec } = useApp()
-	const read = useSendFunds(account)
-	const funds = stale ? REREADING : read
+	const funds = useSendFunds(account, since)
 	const limits = { labelsPerTx: aztec.labelsPerTx, maxTxs: MAX_TXS }
 	const room = funds.ready ? sendMax(funds.funds, limits) : null
 	const amount = useAmount(room?.max ?? 0n)
@@ -30,9 +28,9 @@ function useSendDialog(account: AztecAddress) {
 	const { aztec, live, source } = useApp()
 	const client = useQueryClient()
 	const to = useRecipient()
-	// A remainder is planned from reads made after the send stopped, never from what was cached before.
-	const [stale, setStale] = useState(false)
-	const form = useSendForm(account, stale)
+	// A remainder is planned from reads that answered after its click, never from what was cached before.
+	const [since, setSince] = useState<number | null>(null)
+	const form = useSendForm(account, since)
 	const series = useSendSeries(account)
 	const facts = useFactsOf()
 	const { state } = series
@@ -54,8 +52,10 @@ function useSendDialog(account: AztecAddress) {
 	const rest = (amount: bigint) => {
 		series.reset()
 		form.amount.setText(plainAmount(amount, source.deployment.decimals))
-		setStale(true)
-		void client.refetchQueries({ queryKey: ["aztec", account] }).then(() => setStale(false))
+		setSince(Date.now())
+		// Cancels a read still out, so an answer counted after the click comes from a read started after it.
+		void client.invalidateQueries({ queryKey: ["aztec", account] })
+		void client.invalidateQueries({ queryKey: [ALLOW_LIST_KEY] })
 	}
 	return { to, form, series, send, rest, end: state.kind === "ended" ? seriesEnd(state.series.steps, state.results) : null }
 }

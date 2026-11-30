@@ -44,8 +44,22 @@ export function fundsOf({ balance, view, notes }: LabelRead): LabelFunds<LeftOut
 
 const UNREADABLE = listFailureView("LIST_UNAVAILABLE")
 
-/** Every read the Send dialog plans from, under the keys the label rows read, so neither reads twice. */
-export function useSendFunds(account: AztecAddress): SendFunds {
+interface Answered {
+	dataUpdatedAt: number
+	errorUpdatedAt: number
+	isPlaceholderData: boolean
+}
+
+/** When a query last answered, with data or a failure; 0 while it shows another query's answer as a placeholder. */
+export const answeredAt = (q: Answered): number => (q.isPlaceholderData ? 0 : Math.max(q.dataUpdatedAt, q.errorUpdatedAt))
+
+/**
+ * Every read the Send dialog plans from, under the keys the label rows read, so neither reads twice.
+ * With `since`, funds are ready only once each read they rest on answered at or after it: the balances,
+ * the allow-list record, each listed label's check and each payable label's notes. A read that cannot
+ * run (offline) or still runs keeps them reading.
+ */
+export function useSendFunds(account: AztecAddress, since: number | null = null): SendFunds {
 	const { source, aztec, refusal } = useApp()
 	const refused = refusal("balances") ?? refusal("notes")
 	const balances = useBalances(aztec, account, refused === null)
@@ -64,8 +78,10 @@ export function useSendFunds(account: AztecAddress): SendFunds {
 	if (refused !== null) return { ready: false, status: messageOf(refused), paused: false, failed: true }
 	if (balances.isError) return { ready: false, status: "We could not read your private balances.", paused: false, failed: true }
 	const paused = [balances, allow, ...checks, ...notes].some((q) => q.isPaused)
-	const reading = { ready: false, status: "Reading your labels…", paused, failed: false } as const
-	if (!balances.data) return reading
+	const used = [balances, allow, ...(allow.isError ? [] : checks), ...notes.filter((_, i) => views[i]?.can.send === true)]
+	const fresh = since === null || used.every((q) => answeredAt(q) >= since)
+	const reading = { ready: false, status: fresh ? "Reading your labels…" : "Reading your labels again…", paused, failed: false } as const
+	if (!balances.data || !fresh) return reading
 	const funds = listed.map((balance, i) => fundsOf({ balance, view: views[i] ?? null, notes: notes[i] ?? { isError: false } }))
 	if (funds.some((f) => f === null)) return reading
 	const ready = funds as LabelFunds<LeftOut>[]

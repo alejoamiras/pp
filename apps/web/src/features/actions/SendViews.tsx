@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { useApp } from "../../app/context"
+import { useBalances } from "../../app/queries"
 import { messageOf } from "../../data/errors"
 import { STAGE_COPY } from "../../data/pending"
 import type { SendLimits, SendPlan, sendMax } from "../../data/send-plan"
@@ -41,11 +42,9 @@ function Parts({ sends }: { sends: SeriesStep["sends"] }) {
  */
 export function RoomNote({ funds, room, limits }: { funds: Extract<SendFunds, { ready: true }>; room: SendRoom; limits: SendLimits }) {
 	const units = useUnits()
-	// The planner pays a label the wallet lists twice once.
-	const able = new Set(funds.funds.filter((f) => "cap" in f && f.cap > 0n).map((f) => f.label)).size
 	return (
 		<div className="grid gap-1.5 text-xs text-ink-3" data-testid="send-room">
-			{able > limits.labelsPerTx * limits.maxTxs ? (
+			{room.capped ? (
 				<p>
 					Up to {units(room.max)} in one send ({plural(limits.maxTxs, "approval")}); send again for the rest.
 				</p>
@@ -174,13 +173,15 @@ function Landed({ steps, results }: { steps: readonly SeriesStep[]; results: rea
 /** After a paused send, the rest is offered once the account's reads asked for by Refresh have landed. */
 function PausedRest({ account, rest, onRest }: { account: AztecAddress; rest: bigint; onRest(rest: bigint): void }) {
 	const client = useQueryClient()
+	const { aztec, refusal } = useApp()
+	const balances = useBalances(aztec, account, refusal("balances") === null)
 	const units = useUnits()
-	const [read, setRead] = useState(false)
+	const [asked, setAsked] = useState<number | null>(null)
+	// Only a balance read that answered after the click counts; invalidating cancels one still out.
+	const read = asked !== null && balances.isSuccess && balances.dataUpdatedAt >= asked
 	const refresh = () => {
-		setRead(false)
-		void client
-			.refetchQueries({ queryKey: ["aztec", account] })
-			.then(() => setRead(client.getQueryState(["aztec", account, "balances"])?.status === "success"))
+		setAsked(Date.now())
+		void client.invalidateQueries({ queryKey: ["aztec", account, "balances"], exact: true })
 	}
 	return (
 		<div className="flex flex-wrap items-start gap-2">

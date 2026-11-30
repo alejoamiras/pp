@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { onlineManager } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { messageOf, ProviderError } from "../../data/errors"
@@ -8,10 +9,13 @@ import type { AztecPort } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { AztecAddress } from "../../data/stack-types"
 import { connectAztec, labelRow, renderApp, seededStore } from "../../test-utils/app"
-import { shortHex } from "../../ui"
+import { OFFLINE, shortHex } from "../../ui"
 import { COUNT_SEEN, FIRST_SEND } from "./shared"
 
-afterEach(cleanup)
+afterEach(() => {
+	cleanup()
+	onlineManager.setOnline(true)
+})
 
 const OTHER = `0x${"2d".repeat(32)}` as AztecAddress
 const EXTRA = [0x1001n, 0x1002n, 0x1003n, 0x1004n] as const
@@ -49,22 +53,14 @@ function batches(step: (n: number, real: Batch, ...a: Parameters<Batch>) => Retu
 	return { calls, hashes, patch }
 }
 
-/** Holds every notes read made while `on`, until `release`. */
-function heldNotes() {
+/** Holds every read that awaits `gate` while held, until `release`. */
+function holder() {
 	let on = false
 	const waiting: (() => void)[] = []
-	const patch = (s: DataSource): DataSource => ({
-		...s,
-		aztec: {
-			...s.aztec,
-			notesByLabel: async (...a) => {
-				if (on) await new Promise<void>((r) => waiting.push(r))
-				return s.aztec.notesByLabel(...a)
-			},
-		},
-	})
 	return {
-		patch,
+		gate: async () => {
+			if (on) await new Promise<void>((r) => waiting.push(r))
+		},
 		hold: () => {
 			on = true
 		},
@@ -73,6 +69,38 @@ function heldNotes() {
 			for (const r of waiting.splice(0)) r()
 		},
 	}
+}
+
+/** Holds the notes reads made while held. */
+function heldNotes() {
+	const h = holder()
+	const patch = (s: DataSource): DataSource => ({
+		...s,
+		aztec: {
+			...s.aztec,
+			notesByLabel: async (...a) => {
+				await h.gate()
+				return s.aztec.notesByLabel(...a)
+			},
+		},
+	})
+	return { ...h, patch }
+}
+
+/** Holds the allow-list record reads made while held. */
+function heldRecord() {
+	const h = holder()
+	const patch = (s: DataSource): DataSource => ({
+		...s,
+		allowList: {
+			...s.allowList,
+			current: async () => {
+				await h.gate()
+				return s.allowList.current()
+			},
+		},
+	})
+	return { ...h, patch }
 }
 
 async function openSend(app: ReturnType<typeof renderApp>) {
@@ -100,7 +128,9 @@ describe("the Send dialog", () => {
 		notes.hold()
 		await app.user.click(screen.getByRole("button", { name: "Send" }))
 		const dialog = within(await screen.findByTestId("action-dialog"))
-		within(dialog.getByTestId("loading")).getByText("Reading your labels…")
+		const loading = dialog.getByTestId("loading")
+		within(loading).getByText("Reading your labels…")
+		expect(loading.querySelectorAll("li span").length, "the placeholder row is drawn").toBeGreaterThan(0)
 		expect(dialog.queryByLabelText(/Amount/)).toBeNull()
 		expect(disabled(dialog.getByRole("button", { name: "Reading your labels" }))).toBe(true)
 		await act(async () => notes.release())
@@ -309,7 +339,11 @@ describe("the Send dialog", () => {
 		expect(app.control.state().sent.aztec).toBe(1)
 		const rest = () => dialog.getByRole("button", { name: "Send the remaining 5 USDC" })
 		expect(disabled(rest())).toBe(true)
+		act(() => onlineManager.setOnline(false))
 		await app.user.click(dialog.getByRole("button", { name: "Refresh" }))
+		await act(async () => {})
+		expect(disabled(rest()), "offline, the Refresh reads nothing").toBe(true)
+		act(() => onlineManager.setOnline(true))
 		await act(async () => {})
 		expect(disabled(rest()), "the read Refresh asked for has not landed").toBe(true)
 		hang = false
@@ -339,24 +373,29 @@ describe("the Send dialog", () => {
 		expect(dialog.queryByRole("button", { name: /Send the remaining/ })).toBeNull()
 	})
 
+	const REVERTED = `0x${"7a".repeat(32)}` as const
+
 	test.each([
-		["the wallet declines the second transaction", "Transaction 2: The wallet declined; nothing was sent."],
-		["the user stops it before the wallet is asked", "You stopped it before your wallet was asked."],
-	])("after %s, says what went out and offers the rest, filled in and planned again", async (_, why) => {
-		const stop = why.startsWith("You")
+		["the wallet declines the second transaction", "decline", "Transaction 2: The wallet declined; nothing was sent."],
+		["the user stops it before the wallet is asked", "stop", "You stopped it before your wallet was asked."],
+		["the second transaction reverts", "revert", `Transaction 2: ${messageOf("TX_REVERTED")}`],
+	] as const)("after %s, says what went out and offers the rest, filled in and planned again", async (_, how, why) => {
+		const stop = how === "stop"
 		let release = () => {}
 		const held = new Promise<void>((r) => (release = r))
 		const b = batches(async (n, real, ...a) => {
 			if (n === 1) return real(...a)
-			if (stop) await held
-			else {
-				a[2].handoff()
-				throw new ProviderError(4001, "User rejected the request.")
+			if (stop) {
+				await held
+				return real(...a)
 			}
-			return real(...a)
+			a[2].handoff()
+			if (how === "revert") return { txHash: REVERTED, status: "reverted" as const, block: 1 }
+			throw new ProviderError(4001, "User rejected the request.")
 		})
 		const notes = heldNotes()
-		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: (s) => b.patch(notes.patch(s)) })
+		const record = heldRecord()
+		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: (s) => b.patch(notes.patch(record.patch(s))) })
 		const dialog = await openSend(app)
 		await fill(app, dialog, "75")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
@@ -368,13 +407,24 @@ describe("the Send dialog", () => {
 		alert.getByText("Partly sent")
 		alert.getByText("70 USDC of 75 USDC went out in 1 of 2 transactions. The rest was not sent.")
 		alert.getByText(why)
+		if (how === "revert") alert.getByText(`Transaction ${shortHex(REVERTED)}`)
 		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
 		await act(async () => release())
-		notes.hold()
+		act(() => onlineManager.setOnline(false))
 		await app.user.click(dialog.getByRole("button", { name: "Send the remaining 5 USDC" }))
-		dialog.getByText("Reading your labels again…")
-		expect(dialog.queryByTestId("send-preview"), "nothing is planned from reads made before the stop").toBeNull()
+		await act(async () => {})
+		within(dialog.getByTestId("loading")).getByText(OFFLINE)
+		expect(dialog.queryByTestId("send-preview"), "offline, nothing is read again, so nothing is planned").toBeNull()
+		notes.hold()
+		record.hold()
+		act(() => onlineManager.setOnline(true))
+		await dialog.findByText("Reading your labels again…")
+		// The fixture answers every other read within a tick, so 20 ms leaves only the record out.
 		await act(async () => notes.release())
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		dialog.getByText("Reading your labels again…")
+		expect(dialog.queryByTestId("send-preview"), "nothing is planned before the allow list is read after the click").toBeNull()
+		await act(async () => record.release())
 		expect(((await dialog.findByLabelText(/Amount/)) as HTMLInputElement).value).toBe("5")
 		expect((dialog.getByLabelText("Recipient on Aztec") as HTMLInputElement).value).toBe(OTHER)
 		await waitFor(() => within(dialog.getByTestId("send-preview")).getByText("1 approval in your wallet, about 1 min"))
