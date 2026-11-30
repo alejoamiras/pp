@@ -1,3 +1,4 @@
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { PoolClientError } from "@pp/pool-client"
 import {
 	ContractFunctionRevertedError,
@@ -38,14 +39,16 @@ import { useSession } from "./session"
 import { MAX_REPROOFS, submit } from "./submit"
 import type { PreparedBridgeSpend } from "./types"
 
-async function setup(o: { pool?: ReturnType<typeof fakePool>; failWrite?: (n: number) => boolean; now?: () => number } = {}) {
+async function setup(
+	o: { pool?: ReturnType<typeof fakePool>; failWrite?: (n: number) => boolean; now?: () => number; recipient?: AztecAddress } = {},
+) {
 	const pool = o.pool ?? fakePool()
 	const session = await openSession(pool)
 	const chain = new FakeChain()
 	const { store, values } = memoryStore(o.failWrite)
 	const preflights = new Preflights(o.now)
 	const ctx = context(chain, store, preflights)
-	const recipient = await randomRecipient()
+	const recipient = o.recipient ?? (await randomRecipient())
 	const wallet = aztecWallet([recipient])
 	preflights.record(DEPLOYMENT.id, recipient, wallet, NETWORK)
 	const journal = new Journal(store, useSession(session, DEPLOYMENT.id).secrets.journal, DEPLOYMENT.id)
@@ -67,15 +70,20 @@ function held(t: Setup, attempts: JournalRecord["attempts"], over: Partial<Journ
 	return t.journal.write({ nullifier: t.spend.nullifier, recipient: t.recipient.toString(), amount: t.spend.amount, attempts, ...over })
 }
 
+// The first valid address whose spend's data ends in byte 00, so a data mutation that writes a byte instead of
+// changing one fails on every run here, not once in 256.
+const DATA_ENDS_IN_00 = AztecAddress.fromBigIntUnsafe(398n)
+
 describe("submit: checks before anything is written or sent", () => {
 	it.each<[string, (s: PreparedBridgeSpend, t: Setup) => Promise<PreparedBridgeSpend>]>([
 		["salt", async (s, t) => bridgeSpend(t.recipient, { salt: s.claimSalt + 1n })],
 		["secretHash", async (s) => ({ ...s, secretHash: toHex(1n, { size: 32 }) })],
-		["data", async (s) => ({ ...s, data: `${s.data.slice(0, -2)}00` as typeof s.data })],
+		["data", async (s) => ({ ...s, data: toHex(hexToBigInt(s.data) ^ 1n, { size: 64 }) })],
 		["processor", async (s) => ({ ...s, processor: OWNER })],
 		["asset", async (s) => ({ ...s, proof: { ...s.proof, pubSignals: s.proof.pubSignals.map((r, i) => (i === 6 ? [1n] : r)) } })],
 	])("refuses a spend whose %s does not match, with zero sends and no record", async (check, mutate) => {
-		const t = await setup()
+		const t = await setup({ recipient: DATA_ENDS_IN_00 })
+		expect(t.spend.data.slice(-2)).toBe("00")
 		const e = await submit(t.ctx, await mutate(t.spend, t), t.chain.wallet(), t.session).catch((x: unknown) => x)
 		expect(e).toMatchObject({ code: "SPEND_MISMATCH", check })
 		expect(t.chain.writeContract).not.toHaveBeenCalled()
