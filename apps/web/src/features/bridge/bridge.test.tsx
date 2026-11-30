@@ -514,15 +514,21 @@ describe("stops and blocks", () => {
 		expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
 	})
 
-	test.each([
-		["prove", "NOTE_NOT_FOUND", "The bridge stopped", "Prove again"],
-		["submit", "STALE", "The bridge stopped", "Prove again"],
-		["submit", "SIMULATION_REVERTED", "The bridge stopped", "Prove again"],
-		["submit", "SPEND_MISMATCH", "The bridge stopped", "Prove again"],
-		["submit", "PREFLIGHT_REQUIRED", "The bridge stopped", "Prove again"],
-		["submit", "SENDER_IS_OWNER", "The bridge stopped", "Try again"],
-		["submit", "CONSUMED_ELSEWHERE", "This note was spent elsewhere", null],
-	] as const)("a %s that ends %s is titled %s, offers %s and sends nothing", async (op, code, title, button) => {
+	test.each(
+		(
+			[
+				["prove", "NOTE_NOT_FOUND", "The bridge stopped", "Prove again"],
+				["submit", "STALE", "The bridge stopped", "Prove again"],
+				["submit", "SIMULATION_REVERTED", "The bridge stopped", "Prove again"],
+				["submit", "SPEND_MISMATCH", "The bridge stopped", "Prove again"],
+				["submit", "PREFLIGHT_REQUIRED", "The bridge stopped", "Prove again"],
+				["submit", "SENDER_IS_OWNER", "The bridge stopped", "Try again"],
+				["submit", "CONSUMED_ELSEWHERE", "This note was spent elsewhere", null],
+			] as const
+		)
+			// The fourth column names the next step in the title only, where no button reads as "no next step".
+			.map(([op, code, title, button]) => [op, code, title, button ?? "no next step", button] as const),
+	)("a %s that ends %s is titled %s, offers %s and sends nothing", async (op, code, title, _next, button) => {
 		const app = await openBridge()
 		app.control.failNext(op, code)
 		await submit(app)
