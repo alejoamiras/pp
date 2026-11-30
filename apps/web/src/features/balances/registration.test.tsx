@@ -112,4 +112,71 @@ describe("the pool registration step", () => {
 		expect(step().getByText(messageOf("REGISTER_FROM_OWNER"))).toBeTruthy()
 		expect(control.state().sent.l1).toBe(0)
 	})
+
+	test.each(["KEYSTORE_MISMATCH", "KEYS_REGISTERED_ELSEWHERE"] as const)(
+		"a keystore read that ends %s says so with Try again, and stops a run with nothing sent",
+		async (code) => {
+			const { user, control } = unregistered()
+			// The step's read is asked twice (the page's one retry) before it shows as failed.
+			control.failNext("register", code)
+			control.failNext("register", code)
+			await clickSignIn(user)
+			await screen.findByText("We could not read your pool registration")
+			screen.getByText(messageOf(code))
+			await user.click(screen.getByRole("button", { name: "Try again" }))
+			await screen.findByTestId("register-step")
+			control.failNext("register", code)
+			await user.click(registerButton())
+			const failed = await screen.findByTestId("register-failed")
+			expect(failed.dataset.code).toBe(code)
+			expect(failed.textContent).toBe(messageOf(code))
+			expect(within(failed).queryByRole("button")).toBeNull()
+			expect(control.state().sent.l1).toBe(0)
+		},
+	)
+
+	test("a call the wallet replaced, whose key the chain still asks for, stops as replaced with the replacement's hash", async () => {
+		const other = `0x${"ab".repeat(32)}` as const
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							registrationReceipt: async (h) => {
+								const r = await session.registrationReceipt(h)
+								return r && { ...r, hash: other }
+							},
+						}
+					},
+				},
+			}),
+		})
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		app.control.failNext("send", "REVERTED")
+		await app.user.click(registerButton())
+		const failed = await screen.findByTestId("register-failed")
+		expect(failed.dataset.code).toBe("REGISTRATION_REPLACED")
+		within(failed).getByText(messageOf("REGISTRATION_REPLACED"))
+		expect(within(failed).getByTitle(other)).toBeTruthy()
+		expect(within(failed).queryByRole("button", { name: "Check again" })).toBeNull()
+		expect(registerButton().disabled).toBe(false)
+	})
+
+	test("is closed with the chain's reason while the wallet is on another chain", async () => {
+		const { user, control } = unregistered()
+		await clickSignIn(user)
+		await screen.findByTestId("register-step")
+		act(() => control.setL1Chain(1))
+		await waitFor(() => expect(registerButton().disabled).toBe(true))
+		step().getByText(messageOf("CHAIN_MISMATCH"))
+		act(() => control.setL1Chain(31337))
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		expect(control.state().sent.l1).toBe(0)
+	})
 })
