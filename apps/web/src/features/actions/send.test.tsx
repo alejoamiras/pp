@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test } from "vitest"
 import { messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
@@ -55,6 +55,9 @@ async function openSend(app: ReturnType<typeof renderApp>) {
 	await app.user.click(screen.getByRole("button", { name: "Send" }))
 	return within(await screen.findByTestId("action-dialog"))
 }
+
+/** Waits for the dialog to end in `state`: the progress callout is a status too, so a role alone could match it. */
+const ended = (state: string) => waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe(state))
 
 async function fill(app: ReturnType<typeof renderApp>, dialog: ReturnType<typeof within>, amount: string) {
 	await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
@@ -121,12 +124,35 @@ describe("the Send dialog", () => {
 		expect(steps().map((li) => li.dataset.status)).toEqual(["done", "current"])
 		expect(b.calls).toEqual([[LABELS.active, EXTRA[0], EXTRA[1], EXTRA[2]], [EXTRA[3]]])
 		await act(async () => release())
-		within(await dialog.findByRole("status")).getByText("Sent")
+		await ended("done")
+		within(dialog.getByRole("status")).getByText("Sent")
 		const sent = dialog.getAllByTestId("sent-tx")
 		expect(sent).toHaveLength(2)
 		expect(sent.map((t, i) => within(t).queryByText(shortHex(b.hashes[i] ?? "")) !== null)).toEqual([true, true])
 		expect(app.control.state().sent.aztec).toBe(2)
 		await waitFor(() => labelRow(EXTRA[3]).getByText(/^5\.00/))
+	})
+
+	test("a Stop clicked once the wallet holds a transaction, before the page shows it, stops nothing", async () => {
+		const b = batches(async (n, real, from, a, on) => {
+			if (n === 1) return real(from, a, on)
+			const stop = await screen.findByRole("button", { name: "Stop" })
+			return real(from, a, {
+				...on,
+				handoff() {
+					on.handoff()
+					// The click runs before React renders the handoff, so the button still reads Stop.
+					fireEvent.click(stop)
+				},
+			})
+		})
+		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: b.patch })
+		const dialog = await openSend(app)
+		await fill(app, dialog, "75")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await ended("done")
+		expect(app.control.state().sent.aztec).toBe(2)
+		expect(dialog.queryByRole("button", { name: /Send the remaining/ })).toBeNull()
 	})
 
 	test("stops after a landed transaction whose balances were not read in time, and offers the rest only after a Refresh reads them", async () => {
@@ -156,7 +182,8 @@ describe("the Send dialog", () => {
 		await dialog.findByText(`1 of 2: ${STAGE_COPY.included.title}`)
 		// The page waits 30 s of chain time for the read; three Ethereum blocks pass it.
 		await act(async () => app.control.advance(3))
-		within(await dialog.findByRole("status")).getByText("Paused")
+		await ended("paused")
+		within(dialog.getByRole("status")).getByText("Paused")
 		expect(app.control.state().sent.aztec).toBe(1)
 		const rest = () => dialog.getByRole("button", { name: "Send the remaining 5 USDC" })
 		expect(disabled(rest())).toBe(true)

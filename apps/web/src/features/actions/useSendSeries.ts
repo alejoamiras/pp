@@ -36,6 +36,10 @@ export function useSendSeries(from: AztecAddress) {
 	latest.current = tx
 	const [state, setState] = useState<SeriesState>({ kind: "idle" })
 	const attempt = useRef(0)
+	// A Stop clicked before the render that shows the handoff still sees "preparing": these say whether the
+	// wallet already holds the current step.
+	const stepNo = useRef(0)
+	const held = useRef(0)
 	const stopper = useRef<AbortController | null>(null)
 	const mounted = useRef(true)
 	useEffect(() => {
@@ -50,11 +54,21 @@ export function useSendSeries(from: AztecAddress) {
 
 	async function step(n: number, series: Series, step: SeriesStep, signal: AbortSignal, call: Call): Promise<StepResult> {
 		let txHash: Hex | undefined
+		const id = ++stepNo.current
 		const outcome = await latest.current.run(
 			"transferPrivate",
 			from,
 			async (hooks) => {
-				const sent = await call(step, (on) => guarded(on, () => attempt.current === n, hooks))
+				const sent = await call(step, (on) =>
+					guarded(
+						on,
+						() => attempt.current === n,
+						hooks,
+						() => {
+							held.current = id
+						},
+					),
+				)
 				txHash = sent.txHash
 				return sent
 			},
@@ -91,7 +105,7 @@ export function useSendSeries(from: AztecAddress) {
 		fail: (series: Series, code: UiCode) => setState({ kind: "ended", series, results: [{ kind: "failed", code }] }),
 		/** Ends the send before the wallet holds its current transaction; with none landed, the form comes back. */
 		stop() {
-			if (state.kind !== "sending" || state.stage !== "preparing") return
+			if (state.kind !== "sending" || state.stage !== "preparing" || held.current === stepNo.current) return
 			attempt.current++
 			stopper.current?.abort()
 			const { series, results } = state

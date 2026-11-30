@@ -39,13 +39,17 @@ export interface SendRequest {
 
 const handedOff = (s: ActionState) => s.kind === "sending" && s.stage !== "preparing"
 
-/** `on` for one attempt of `run`: its handoff refuses once `current()` is false, so nothing reaches the wallet after a stop. */
-export function guarded<H extends AztecSendHooks>(on: H, current: () => boolean, hooks: SendHooks): H {
+/**
+ * `on` for one attempt of `run`: its handoff refuses once `current()` is false, so nothing reaches the wallet
+ * after a stop. `held` runs the moment the wallet has it, before any render can show that.
+ */
+export function guarded<H extends AztecSendHooks>(on: H, current: () => boolean, hooks: SendHooks, held?: () => void): H {
 	return {
 		...on,
 		handoff() {
 			if (!current()) throw new BridgeFailure("CONTEXT_CHANGED")
 			on.handoff()
+			held?.()
 			hooks.handedOff()
 		},
 		sent() {
