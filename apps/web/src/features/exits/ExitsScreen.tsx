@@ -246,7 +246,7 @@ export function ExitsScreen() {
 					</Callout>
 				) : null}
 				{all.length > 0 && exits.isPending ? (
-					<Loading status="Reading your exits…">
+					<Loading status="Reading your exits…" paused={exits.isPaused}>
 						<SkeletonRow lead="h-5 w-48">
 							<Bone className="my-0.5 h-3 w-2/3" />
 						</SkeletonRow>

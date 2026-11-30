@@ -178,7 +178,7 @@ function PoolNotes({ session }: { session: Session }) {
 	const pool = usePool(session, connection?.accounts ?? [], bridge.submitting)
 	if (pool.isPending)
 		return (
-			<Loading status="Reading your pool notes…">
+			<Loading status="Reading your pool notes…" paused={pool.isPaused}>
 				<SkeletonRow>
 					<Bone box className="h-[30px] w-36" />
 				</SkeletonRow>

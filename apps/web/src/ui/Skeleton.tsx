@@ -6,18 +6,23 @@ export function Bone({ className, box = false }: { className: string; box?: bool
 	return <span className={`block animate-pulse bg-track motion-reduce:animate-none ${shape} ${className}`} />
 }
 
+/** What a list waiting on its first read says while the browser is offline, which pauses the read. */
+export const OFFLINE = "You are offline: this loads once you are back online."
+
 /**
  * A list on its first read: a visible status line, which still says it under reduced motion when the
  * blocks stand still, then one placeholder row shaped like the list's own, since most lists hold zero or
- * one row and a taller placeholder would collapse when they land.
+ * one row and a taller placeholder would collapse when they land. No `aria-busy`: this wrapper goes away
+ * still busy, and a reader may hold the status line's announcement until busy clears. `paused`: the
+ * read waits for the network, so the line says so and the blocks stand still.
  */
-export function Loading({ status, children }: { status: string; children: ReactNode }) {
+export function Loading({ status, paused, children }: { status: string; paused: boolean; children: ReactNode }) {
 	return (
-		<div aria-busy="true" data-testid="loading" className="grid gap-2">
+		<div data-testid="loading" data-paused={paused || undefined} className="grid gap-2">
 			<p role="status" className="text-meta text-ink-2">
-				{status}
+				{paused ? OFFLINE : status}
 			</p>
-			<ul aria-hidden="true" className="grid gap-2">
+			<ul aria-hidden="true" className={`grid gap-2 ${paused ? "[&_span]:animate-none" : ""}`}>
 				{children}
 			</ul>
 		</div>

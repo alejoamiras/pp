@@ -93,7 +93,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 		)
 	if (balances.isPending)
 		return (
-			<Loading status="Reading your private balances…">
+			<Loading status="Reading your private balances…" paused={balances.isPaused}>
 				<LabelRowSkeleton />
 			</Loading>
 		)

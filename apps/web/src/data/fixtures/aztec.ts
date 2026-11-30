@@ -11,7 +11,7 @@ import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
 import { fixtureLabelState } from "./allow-list"
-import type { FixtureOp } from "./faults"
+import { type FixtureOp, readGate } from "./faults"
 import type { AztecNote } from "./seed"
 import type { World } from "./world"
 
@@ -144,17 +144,17 @@ const never = () => new Promise<never>(() => {})
 export function fixtureAztec(w: World): AztecPort {
 	return {
 		async balancesByLabel(owner) {
-			if (w.takeHang("balancesByLabel")) await never()
+			await readGate(w, "balancesByLabel")
 			const rows = await readAllPages(async (start) => balancesView(w, owner, start), BALANCES_PAGE)
 			return rows.map(parseBalanceRow).filter((b): b is LabelBalance => b !== null)
 		},
 		async notesByLabel(owner, label) {
-			if (w.takeHang("notesByLabel")) await never()
+			await readGate(w, "notesByLabel")
 			const values = await readAllPages(async (start) => notesView(w, owner, label, start), NOTES_PAGE)
 			return values.map(parseU128).filter((v): v is bigint => v !== null)
 		},
 		async publicBalance(owner) {
-			if (w.takeHang("publicBalance")) await never()
+			await readGate(w, "publicBalance")
 			return publicOf(w, owner)
 		},
 		async transferPrivate(from, { to, amount, label, origin }, on) {
