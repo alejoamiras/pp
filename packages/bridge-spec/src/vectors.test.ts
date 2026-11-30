@@ -4,7 +4,20 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { Hex } from "viem"
 import { describe, expect, it } from "vitest"
-import { birthId, birthLabel, birthNullifier, siloedBirthNullifier } from "./birth"
+import {
+	birthId,
+	birthLabel,
+	birthNullifier,
+	requestCompletion,
+	requestKeyHash,
+	requestLabel,
+	requestNullifier,
+	requestValidity,
+	siloedBirthNullifier,
+	siloedRequestCompletion,
+	siloedRequestNullifier,
+	siloedRequestValidity,
+} from "./birth"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "./claim-secret"
 import {
@@ -42,6 +55,7 @@ const FLOORS: Record<string, number> = {
 	claimSalt: 8,
 	claimSecretHash: 8,
 	birth: 12,
+	request: 12,
 }
 const TS_REJECTION_CODES = [
 	"SecretHashOutOfRange",
@@ -222,6 +236,21 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			expect(birthNullifier({ owner, birthSecret }), at).toBe(b(r.nullifier))
 			expect(await siloedBirthNullifier({ token, owner, birthSecret }), at).toBe(b(r.siloedNullifier))
 			expect(birthId({ label, birthSecret }), at).toBe(b(r.birthId))
+		})
+	})
+
+	it("request", async () => {
+		await forEachRowAsync("request", async (r, at) => {
+			const [token, intake, birthSecret, commitment] = [aztec(r.token), aztec(r.intake), b(r.birthSecret), b(r.commitment)]
+			const keyHash = requestKeyHash({ key: b(r.key) })
+			expect(requestLabel({ token, birthSecret }), at).toBe(b(r.label))
+			expect(requestNullifier({ birthSecret }), at).toBe(b(r.nullifier))
+			expect(await siloedRequestNullifier({ token, birthSecret }), at).toBe(b(r.siloedNullifier))
+			expect(keyHash, at).toBe(b(r.keyHash))
+			expect(requestValidity({ commitment, keyHash, intake }), at).toBe(b(r.validity))
+			expect(await siloedRequestValidity({ token, commitment, keyHash, intake }), at).toBe(b(r.siloedValidity))
+			expect(requestCompletion({ commitment }), at).toBe(b(r.completion))
+			expect(await siloedRequestCompletion({ token, commitment }), at).toBe(b(r.siloedCompletion))
 		})
 	})
 })

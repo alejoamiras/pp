@@ -140,6 +140,42 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				'        assert(birth_id(label, secret) == id, f"birth[{i}]");',
 			].join("\n"),
 		),
+	request: (s) =>
+		sectionTest(
+			"request",
+			"(Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field)",
+			s.request.map((c) =>
+				tuple(
+					[
+						c.token,
+						c.birthSecret,
+						c.key,
+						c.commitment,
+						c.intake,
+						c.label,
+						c.nullifier,
+						c.siloedNullifier,
+						c.keyHash,
+						c.validity,
+						c.siloedValidity,
+						c.completion,
+						c.siloedCompletion,
+					].map(n),
+				),
+			),
+			[
+				"        let (token, secret, key, commitment, intake, label, nullifier, siloed, key_hash, validity, siloed_validity, completion, siloed_completion) = cases[i];",
+				"        let (token, intake) = (AztecAddress::from_field(token), AztecAddress::from_field(intake));",
+				'        assert(request_label(token, secret) == label, f"request[{i}]");',
+				'        assert(request_nullifier(secret) == nullifier, f"request[{i}]");',
+				'        assert(compute_siloed_nullifier(token, nullifier) == siloed, f"request[{i}]");',
+				'        assert(request_key_hash(key) == key_hash, f"request[{i}]");',
+				'        assert(request_validity(commitment, key_hash, intake) == validity, f"request[{i}]");',
+				'        assert(compute_siloed_nullifier(token, validity) == siloed_validity, f"request[{i}]");',
+				'        assert(request_completion(commitment) == completion, f"request[{i}]");',
+				'        assert(compute_siloed_nullifier(token, completion) == siloed_completion, f"request[{i}]");',
+			].join("\n"),
+		),
 }
 
 const arg = (r: Rejection, k: string) => n(r.args[k] as string)
@@ -177,9 +213,10 @@ export function noirTestNames(s: Sections): string[] {
 		"commitment",
 		"asp_leaf",
 		"lean_imt",
-		"combined_root",
+"combined_root",
 		"claim_secret_hash",
 		"birth",
+		"request",
 	]
 	return [...sections.map((x) => `v1_${x}`), ...s.rejections.flatMap((r, i) => (r.langs.includes("nr") ? [rejectionTestName(r, i)] : []))]
 }
@@ -196,7 +233,10 @@ use bridge_message::{
 };
 use claim_secret_lib::derive_claim_secret;
 use pp_hash::{assert_lean_imt_member, hash_1, hash_2, LabelPath, lean_imt_root};
-use pp_hash::birth::{birth_id, birth_label, birth_nullifier};
+use pp_hash::birth::{
+    birth_id, birth_label, birth_nullifier, request_completion, request_key_hash, request_label, request_nullifier,
+    request_validity,
+};
 `
 
 export function renderNoir(s: Sections): string {
@@ -210,9 +250,10 @@ export function renderNoir(s: Sections): string {
 		"commitment",
 		"aspLeaf",
 		"leanImt",
-		"combinedRoot",
+"combinedRoot",
 		"claimSecretHash",
 		"birth",
+		"request",
 	]
 	const tests = order.map((k) => (SECTION_TESTS[k] as (s: Sections) => string)(s))
 	return `${HEADER}\n${[...tests, ...rejectionTests(s)].join("\n\n")}\n`
