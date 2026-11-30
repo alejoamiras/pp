@@ -12,14 +12,12 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
-import { rootFresh } from "@pp/label-paths"
 import { registeredBy } from "../capabilities"
 import { assertSpendable } from "../chunks"
 import { AllowListError, BridgeFailure, codeOf } from "../errors"
-import { NO_LIST_CODES, noListCode } from "../list-post"
+import { NO_LIST_CODES, noListCode, spendFresh } from "../list-post"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
 import type { AztecAddress, LabelPath, Origin } from "../stack-types"
-import { PROVING_BUDGET_SEC } from "./allow-list"
 import { type AztecDeps, boundTo, sendThroughWallet } from "./aztec"
 import { listsKey } from "./snapshot-protocol"
 
@@ -53,7 +51,7 @@ export async function checkedPath(allowList: TokenSendDeps["allowList"], label: 
 		const after = await recordNow(allowList)
 		if (listsKey(after.record) === listsKey(view.record)) {
 			if ("refuse" in verdict) throw new BridgeFailure(verdict.refuse)
-			if (!rootFresh(after.record, after.nowSec + PROVING_BUDGET_SEC)) throw new BridgeFailure("LIST_STALE")
+			if (!spendFresh(after)) throw new BridgeFailure("LIST_STALE")
 			return verdict.path
 		}
 		view = after

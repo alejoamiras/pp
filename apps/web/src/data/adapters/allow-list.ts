@@ -9,22 +9,18 @@
 import { type Hex, readRootRecord } from "@pp/label-paths"
 import { z } from "zod"
 import { type AllowListCode, AllowListError, HELD_LIST_CODES } from "../errors"
-import { noListCode } from "../list-post"
+import { noListCode, PROVING_BUDGET_SEC } from "../list-post"
 import type { AllowListPort, AllowListProgress, AllowListView, Timer } from "../ports"
 import type { LabelCheck, Origin } from "../stack-types"
 import { type DownloadLimits, downloadSnapshot } from "./snapshot-download"
 import { type JobReply, type JobRequest, type ListFailure, listsKey } from "./snapshot-protocol"
 
-/**
- * Chain seconds a checked spend may take from the anchor to its own proof's anchor: a label is
- * `ACTIVE` only if the record is still fresh that much later.
- */
-export const PROVING_BUDGET_SEC = 300n
-
 /** The first manual retry of a failed list waits this long, each later one twice the last, up to the cap. */
 const BACKOFF_MS = 5_000
 const MAX_BACKOFF_MS = 300_000
 const NODE_TIMEOUT_MS = 10_000
+/** How long a check with nothing to download may run before it shows: past a frame, short of a wait anyone notices. */
+const QUIET_CHECK_MS = 250
 
 export interface JobWorker {
 	post(req: JobRequest): void
@@ -120,6 +116,8 @@ class StackAllowList implements AllowListPort {
 	/** The running check's abort, and where the worker's next answer goes. */
 	private active: AbortController | null = null
 	private answer: ((reply: JobReply) => void) | null = null
+	/** Whether the listeners hold progress, so a check that downloaded and hashed nothing ends without a clear. */
+	private showing = false
 	/** Bumped by Cancel, so a check queued before it never starts. */
 	private generation = 0
 	private queue: Promise<unknown> = Promise.resolve()
@@ -169,6 +167,8 @@ class StackAllowList implements AllowListPort {
 	}
 
 	private progress(p: AllowListProgress | null): void {
+		if (p === null && !this.showing) return
+		this.showing = p !== null
 		for (const f of [...this.listeners]) f(p)
 	}
 
@@ -241,6 +241,8 @@ class StackAllowList implements AllowListPort {
 	private async ensureLoaded(view: AllowListView, key: string, signal: AbortSignal): Promise<void> {
 		if (this.loaded === key) return
 		this.loaded = null
+		// Shown, with its Cancel, from the start: the download and the load come before any hash.
+		this.progress({ hashed: 0, total: 0 })
 		const text = await this.snapshotText(view, key, signal)
 		await this.ask({ kind: "load", key, text, lists: view.record }, signal)
 		this.loaded = key
@@ -252,8 +254,11 @@ class StackAllowList implements AllowListPort {
 		if (held) throw new AllowListError(held.code, this.waitLeft(key, held))
 		const abort = new AbortController()
 		this.active = abort
-		// Shown, with its Cancel, from the start: the download and the load come before any hash.
-		this.progress({ hashed: 0, total: 0 })
+		// A check of a loaded list answers in milliseconds and shows nothing; one that runs on still shows, with its Cancel.
+		const answered = new AbortController()
+		void this.d.timer.sleep(QUIET_CHECK_MS, answered.signal).then((late) => {
+			if (late && this.active === abort && !this.showing) this.progress({ hashed: 0, total: 0 })
+		})
 		try {
 			await this.ensureLoaded(view, key, abort.signal)
 			const nowSec = view.nowSec + PROVING_BUDGET_SEC
@@ -263,6 +268,7 @@ class StackAllowList implements AllowListPort {
 		} catch (err) {
 			throw this.failed(key, err instanceof AllowListError ? err.code : "LIST_UNAVAILABLE")
 		} finally {
+			answered.abort()
 			this.active = null
 			this.answer = null
 			this.progress(null)
