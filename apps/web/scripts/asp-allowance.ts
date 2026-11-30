@@ -1,6 +1,6 @@
 /**
  * The operator's limits on its ASP API, kept by the proxy for a pool that is not ours: at most one
- * upstream request per exact URL per five minutes (the public key, per hour), whatever its outcome,
+ * upstream request per exact URL per five minutes, the public key included, whatever its outcome,
  * every caller in a window sharing its one request, and the leaves kept past their window only while
  * the last root accepted from a well-formed 200 is the one they were fetched under. Per server process,
  * in memory only.
@@ -8,7 +8,6 @@
 import type { AspKind, Forwarded } from "./proxy"
 
 export const WINDOW_MS = 5 * 60_000
-export const PUBLIC_KEY_MS = 60 * 60_000
 /** The proxy forwards one spelling per route, so a target names four URLs; the cap only stops a bug growing the map. */
 export const MAX_URLS = 8
 
@@ -65,7 +64,7 @@ function malformed(kind: "root" | "leaves", body: Uint8Array): string | null {
 export function aspAllowance(fetchUp: (url: string) => Promise<Forwarded>, rootUrl: string, now: () => number = () => performance.now()) {
 	const windows = new Map<string, Window>()
 	let root: bigint | undefined
-	const fresh = (w: Window, kind: AllowedKind) => now() - w.at < (kind === "public-key" ? PUBLIC_KEY_MS : WINDOW_MS)
+	const fresh = (w: Window) => now() - w.at < WINDOW_MS
 
 	async function upstream(url: string, kind: AllowedKind): Promise<Forwarded> {
 		const r = await fetchUp(url).catch(
@@ -92,13 +91,13 @@ export function aspAllowance(fetchUp: (url: string) => Promise<Forwarded>, rootU
 		await ask(rootUrl, "root")
 		// Re-read: a caller that awaited the same root may have opened a new window meanwhile.
 		const w = windows.get(url)
-		if (w && (fresh(w, "leaves") || (w.good && w.underRoot !== undefined && w.underRoot === root))) return w.answer
+		if (w && (fresh(w) || (w.good && w.underRoot !== undefined && w.underRoot === root))) return w.answer
 		return open(url, "leaves", windows.get(rootUrl)?.good ? root : undefined)
 	}
 
 	function ask(url: string, kind: AllowedKind): Promise<Forwarded> {
 		const w = windows.get(url)
-		if (w && fresh(w, kind)) return w.answer
+		if (w && fresh(w)) return w.answer
 		return kind === "leaves" ? leaves(url) : open(url, kind)
 	}
 	return ask
