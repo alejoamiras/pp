@@ -2,6 +2,9 @@ import { beforeEach, expect, test, vi } from "vitest"
 import { BridgeFailure } from "../errors"
 import type { DataSource } from "../source"
 import type { AztecAddress } from "../stack-types"
+// Transforms index.ts's graph while the file loads, outside every case's budget: a cold first load has
+// taken 5 s on a busy host. Each case still evaluates a fresh copy after `resetModules`.
+import "./index"
 
 const mocked = vi.hoisted(() => ({
 	target: {
