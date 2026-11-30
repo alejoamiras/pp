@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test"
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { appendFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { withFileLock } from "@pp/run-isolation/lock"
-import { keccak256 } from "viem"
+import { type Hex, keccak256 } from "viem"
 import { SendPath } from "./send-path.ts"
 import { SENDER, STRANGER, signed, stub } from "./send-path.fixtures.ts"
 import { type SendRelay, startSendRelay } from "./send-relay.ts"
@@ -155,6 +155,7 @@ describe("the send relay", () => {
 			code: -32003,
 			message: "insufficient funds for gas * price + value",
 		})
+		expect(relay.failures().at(-1)?.kind).toBe("final")
 	})
 
 	it("drops its port row and stops listening when stopped", async () => {
@@ -232,5 +233,123 @@ describe("the send relay", () => {
 		expect(await requestsWhileStopping(r, 600)).toBe(0)
 		expect(await path.visible(keccak256(raw))).toBeUndefined()
 		path.close()
+	})
+
+	it("asks again only a 429 or a 5xx read, at a doubling wait inside its budget, and passes any other status as it came", async () => {
+		for (const status of [429, 500]) {
+			let n = 0
+			read.set(() => (++n === 1 ? { status } : { result: "0x10" }))
+			expect([(await call("eth_blockNumber", [])).result, n]).toEqual(["0x10", 2])
+		}
+		read.set(() => ({ status: 499, body: "nope" }))
+		const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] })
+		const res = await fetch(relay.url, { method: "POST", body })
+		expect([res.status, await res.text(), read.calls.length]).toEqual([499, "nope", 1])
+		for (const body of ["garbage", "null", "[1]", '"x"']) {
+			read.set(() => ({ body }))
+			expect((await call("eth_blockNumber", [])).error?.data).toBe("an unreadable body")
+		}
+		read.set(() => ({ error: { code: -32005 } as never }))
+		expect((await call("eth_blockNumber", [])).error?.data).toBe("-32005 ")
+		read.set(() => ({ hangMs: 1_000, result: "0x10" }))
+		expect((await call("eth_blockNumber", [])).error?.message).toBe("eth_blockNumber was not answered within 400 ms")
+		read.set(() => ({ status: 503 }))
+		const t0 = Date.now()
+		await call("eth_blockNumber", [])
+		const elapsed = Date.now() - t0
+		expect([read.calls.length <= 7, elapsed >= 300 && elapsed < 550]).toEqual([true, true])
+	})
+
+	it("refuses a send with no raw transaction, and answers an envelope refusal as its own error, kept among its failures", async () => {
+		for (const params of [undefined, [5]])
+			expect((await call("eth_sendRawTransaction", params as never)).error?.message).toBe("refused: no raw transaction")
+		const wrongChain = await call("eth_sendRawTransaction", [await signed(60, 1)])
+		expect([wrongChain.error?.code, wrongChain.error?.message]).toEqual([-32000, expect.stringContaining("is for chain 1,")])
+		expect(relay.failures().at(-1)?.kind).toBe("envelope")
+	})
+
+	it("floors a head count only from below, from receipts in a hex block of its own sends in any order, and passes odd queries", async () => {
+		admitAll()
+		const raws = [await signed(60), await signed(61), await signed(62)]
+		const [h60, h61, h62] = raws.map((r) => keccak256(r)) as [Hex, Hex, Hex]
+		for (const raw of raws) await call("eth_sendRawTransaction", [raw])
+		let [block, count, reads] = ["z0x1", "0x7", 0]
+		read.set((m, p) => {
+			reads++
+			if (m === "eth_getTransactionCount") return { result: count }
+			const hash = p?.[0] as Hex
+			if (m === "eth_getTransactionReceipt" && [h60, h61, h62].includes(hash))
+				return { result: { transactionHash: hash, blockNumber: block } }
+			return { result: m === "eth_estimateGas" ? "0x5208" : null }
+		})
+		const receipt = (hash: Hex) => call("eth_getTransactionReceipt", [hash])
+		const head = async (who = SENDER.address) => (await call("eth_getTransactionCount", [who, "latest"])).result
+		const [landed, before] = [relay.landed(), relay.lastProgressAt()]
+		for (block of ["z0x1", "0x1z"]) await receipt(h60)
+		expect(relay.landed()).toBe(landed)
+		block = "0x1"
+		await Bun.sleep(5)
+		await receipt(h60)
+		const progress = relay.lastProgressAt()
+		expect([relay.landed(), progress > before]).toEqual([landed + 1, true])
+		count = "0x3D"
+		expect(await head()).toBe("0x3D")
+		count = "0x40"
+		expect(await head()).toBe("0x40")
+		count = undefined as never
+		expect(await head()).toBeUndefined()
+		await Bun.sleep(5)
+		await receipt(h60)
+		expect(relay.lastProgressAt()).toBe(progress)
+		await receipt(h62)
+		await receipt(h61)
+		count = "0x3e"
+		expect([await head(), await head(STRANGER.address)]).toEqual(["0x3f", "0x3e"])
+		reads = 0
+		const odd = [
+			["eth_getTransactionCount", undefined],
+			["eth_getTransactionCount", [5, "latest"]],
+			["eth_getTransactionReceipt", undefined],
+			["eth_getTransactionReceipt", [5]],
+			["eth_getTransactionReceipt", [`0x${"11".repeat(32)}`]],
+			["eth_estimateGas", [{}]],
+		] as const
+		for (const [method, params] of odd) expect((await call(method, params as never)).error).toBeUndefined()
+		expect(reads).toBe(odd.length)
+	})
+
+	it("answers POST only and a batch with a batch, and on stop cuts a pending call and closes a path it made", async () => {
+		read.set((m) => ({ result: m === "eth_chainId" ? "0xaa36a7" : "0x10" }))
+		expect((await fetch(relay.url)).status).toBe(405)
+		const batch = [1, 2].map((id) => ({ jsonrpc: "2.0", id, method: id === 1 ? "eth_chainId" : "eth_blockNumber", params: [] }))
+		expect(await (await fetch(relay.url, { method: "POST", body: JSON.stringify(batch) })).json()).toEqual([
+			{ jsonrpc: "2.0", id: 1, result: "0xaa36a7" },
+			{ jsonrpc: "2.0", id: 2, result: "0x10" },
+		])
+		const own = await startSendRelay({
+			readUrl: read.url,
+			sendUrl: send.url,
+			chainId: 11155111,
+			senders: [SENDER.address],
+			owner: "send-relay-test-6",
+		})
+		expect((await call("eth_blockNumber", [], own.url)).result).toBe("0x10")
+		read.set(() => ({ hangMs: 1_500, result: "0x10" }))
+		const pending = call("eth_blockNumber", [], own.url).then(
+			() => "answered",
+			() => "cut",
+		)
+		while (read.calls.length === 0) await Bun.sleep(5)
+		const registry = join(dir, "ports.md")
+		const row = (await readFile(registry, "utf8")).split("\n").find((l) => l.includes("send-relay-test-6")) as string
+		const t0 = Date.now()
+		await own.stop()
+		expect([Date.now() - t0 < 1_000, await pending]).toEqual([true, "cut"])
+		// The same owner holding the same port again, as another relay of this process may: a second stop leaves its row.
+		await appendFile(registry, `${row}\n`)
+		await own.stop()
+		expect(await readFile(registry, "utf8")).toContain(row)
+		admitAll()
+		await expect(own.path.send(await signed(70))).rejects.toThrow("the send path closed")
 	})
 })

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { type Address, encodeAbiParameters, type Hex, keccak256, type PublicClient, padHex, toHex } from "viem"
-import { checkPoolCode } from "./code.ts"
+import { checkPoolCode, matchRuntime, verifyPoolCode } from "./code.ts"
 import type { PoolCodeTargets } from "./types.ts"
 
 const SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
@@ -96,12 +96,16 @@ function honest() {
 		}
 		return v[GETTER_ID[functionName] as string]
 	}
+	const blocks = new Set<bigint | undefined>()
 	const client = {
-		getCode: async ({ address }: { address: Address }) => code.get(address.toLowerCase()),
+		getCode: async ({ address, blockNumber }: { address: Address; blockNumber?: bigint }) => {
+			blocks.add(blockNumber)
+			return code.get(address.toLowerCase())
+		},
 		getStorageAt: async ({ address }: { address: Address }) => slots.get(address.toLowerCase()),
 		readContract: async (r: Parameters<typeof read>[0]) => read(r),
 	} as unknown as PublicClient
-	return { d, code, routes, deploy, client, fixtures: "fixtures" }
+	return { d, code, routes, slots, blocks, deploy, client, fixtures: "fixtures" }
 }
 
 let dir: string
@@ -133,13 +137,17 @@ beforeAll(async () => {
 	}
 	await put(outs.fixtures, "TestToken.sol", "TestToken", token([]))
 	await put(join(dir, "fixtures-immutable"), "TestToken.sol", "TestToken", token(["minter"]))
+	const linked = token([]).deployedBytecode
+	const linkReferences = { "src/Lib.sol": { Lib: [{ start: 0, length: 20 }] } }
+	const object = `0x__$${"ab".repeat(17)}$__${linked.object.slice(2)}`
+	await put(join(dir, "fixtures-linked"), "TestToken.sol", "TestToken", { deployedBytecode: { ...linked, object, linkReferences } })
 })
 afterAll(() => rm(dir, { recursive: true, force: true }))
 
 test("an honest deployment matches: every contract, the 27 verifiers and a legacy test token", async () => {
-	const { d, client } = honest()
+	const { d, client, blocks } = honest()
 	const matched = await checkPoolCode(client, d, 1n, outs, true)
-	expect(matched).toHaveLength(2 + 2 * UUPS.length + 27 + 1)
+	expect([matched.length, [...blocks]]).toEqual([2 + 2 * UUPS.length + 27 + 1, [1n]])
 	expect(matched.at(-1)).toEqual({ name: "TestToken", address: d.asset })
 })
 
@@ -169,7 +177,7 @@ const FAULTS: [string, (w: World) => void, RegExp][] = [
 	[
 		"an implementation whose own-address immutable is another address",
 		(w) => w.deploy(addr(15), "PoolVault", { self: addr(98), router: addr(1) }),
-		/PoolVault at \S+: proxiableUUID\(\) fails/,
+		/PoolVault at \S+: proxiableUUID\(\) fails: execution reverted: UUPSUnauthorizedCallContext\(\)$/,
 	],
 	[
 		"a relay wired to another vault",
@@ -214,10 +222,54 @@ const FAULTS: [string, (w: World) => void, RegExp][] = [
 		},
 		/TestToken carries 1 immutables and 0 are pinned/,
 	],
+	["a contract with no code", (w) => w.code.delete(addr(1).toLowerCase()), /AccessRouter at \S+ has no code/],
+	["a contract whose code is empty", (w) => w.code.set(addr(2).toLowerCase(), "0x"), /PrivacyPoolRelay at \S+ has no code/],
+	[
+		"a contract with a byte past its build",
+		(w) => w.code.set(addr(1).toLowerCase(), `${runtime("AccessRouter")}00`),
+		/AccessRouter at \S+ is not the build's: 9 bytes deployed, 8 built/,
+	],
+	[
+		"a proxy with no implementation slot",
+		(w) => w.slots.delete(addr(3).toLowerCase()),
+		/Keystore's proxy at \S+ has no implementation slot/,
+	],
+	[
+		"a test token whose linked library has no code",
+		(w) => {
+			w.code.set(addr(7).toLowerCase(), `${addr(8)}${runtime("TestToken").slice(2)}${tail("11")}` as Hex)
+			w.fixtures = "fixtures-linked"
+		},
+		/Lib at \S+ has no code/,
+	],
 ]
 
 test.each(FAULTS)("refuses %s", async (_, fault, message) => {
 	const w = honest()
 	fault(w)
 	await expect(checkPoolCode(w.client, w.d, 1n, { ...outs, fixtures: join(dir, w.fixtures) }, true)).rejects.toThrow(message)
+})
+
+test("takes link slots from the deployed bytes, and a library's own-address slot only holding its own address", () => {
+	const [lib, self] = [addr(8), addr(9)]
+	const linkReferences = { "src/Lib.sol": { Lib: [{ start: 0, length: 20 }] } }
+	const object = `0x__$${"ab".repeat(17)}$__${"00".repeat(32)}`
+	const build = { object, linkReferences, immutableReferences: { library_deploy_address: [{ start: 20, length: 32 }] } }
+	const links = [{ file: "src/Lib.sol", name: "Lib", address: lib }]
+	expect(matchRuntime(build, `${lib}${padHex(self).slice(2)}`, self)).toEqual({ links })
+	expect(matchRuntime(build, `${lib}${padHex(lib).slice(2)}`, self)).toEqual({
+		mismatch: `the library's own-address slot at byte 20 does not hold ${self}`,
+	})
+	expect(matchRuntime({ object: object.slice(0, 42), linkReferences }, lib, self)).toEqual({ links })
+})
+
+test("checks the node's chain before it reads any code", async () => {
+	const node = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: async (r) => Response.json({ jsonrpc: "2.0", id: ((await r.json()) as { id: number }).id, result: "0x1" }),
+	})
+	const rpcUrl = `http://127.0.0.1:${node.port}`
+	await expect(verifyPoolCode({ rpcUrl, chainId: 11155111, deployment: honest().d })).rejects.toThrow("the node serves chain 1")
+	node.stop(true)
 })
