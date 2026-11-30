@@ -20,7 +20,7 @@ const PINS = [
 		// `contracts/bridge/aztec/scripts/compile.sh --check` (a rebuild must derive this id).
 		name: "TokenBridgeHub",
 		path: join(CONTRACTS, "token_bridge_hub", "target", "token_bridge_hub_contract-TokenBridgeHub.json"),
-		classId: "0x02c5dfce29fefe7790af4322a4c5ebe67384f6264d4fe1eb936acd3429ad02b0",
+		classId: "0x07afd9fd585ff12bde2d34879c4b55611be3a6031cf03327f7affc69c31b97b4",
 	},
 	{
 		// The token class every hub derives; the hub's keystone vectors and the manifest pin it too.

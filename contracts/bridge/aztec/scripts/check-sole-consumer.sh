@@ -287,17 +287,21 @@ assert_bound() {
 }
 
 check_bind() {
-	local src="$1" body
+	local src="$1" body n
 	[ "$(count 'fn _bind ?\(' "$src")" -eq 1 ] || { violation "no single _bind function"; return 1; }
 	body=$(fn_body _bind "$src")
 	# The sender is the storage-bound factory, read in this body, not a parameter of that name.
 	printf '%s' "$body" | grep -qF "let l1_factory = self.storage.l1_factory.read();" ||
 		{ violation "_bind does not read l1_factory from storage"; return 1; }
-	printf '%s' "$body" | grep -qF "let secret = if publish { REGISTER_SECRET } else { BIND_HARNESS_SECRET };" ||
-		{ violation "_bind does not pick its secret from the two constants by the publish flag"; return 1; }
-	assert_bound "$body" "l1_factory secret" _bind || return 1
-	printf '%s' "$body" | grep -qE "consume_l1_to_l2_message\([a-z_]+, \[secret\], l1_factory, register_leaf_index\)" ||
-		{ violation "_bind does not consume [secret] from l1_factory"; return 1; }
+	assert_bound "$body" "l1_factory" _bind || return 1
+	# The secret is the factory's public constant, imported, and named once: a parameter or local of
+	# that name would let a caller pick it.
+	printf '%s' "$src" | grep -qE 'use register_hash_lib::\{[^}]*\bREGISTER_SECRET\b' ||
+		{ violation "the hub does not import REGISTER_SECRET from register_hash_lib"; return 1; }
+	n=$(printf '%s' "$body" | grep -oE '\bREGISTER_SECRET\b' | wc -l)
+	{ [ "$n" -eq 1 ] && printf '%s' "$body" |
+		grep -qE "consume_l1_to_l2_message\([a-z_]+, \[REGISTER_SECRET\], l1_factory, register_leaf_index\)"; } ||
+		{ violation "_bind does not consume [REGISTER_SECRET] from l1_factory"; return 1; }
 }
 
 # The recipient is the caller; the portal is the claimed token's; the commitment, secret and
@@ -380,13 +384,13 @@ check_hub() {
 
 # A minimal hub in the real one's shape. Every regression below is this source with one mutation.
 CONTROL='use claim_secret_lib::derive_claim_secret;
+use register_hash_lib::{get_register_content_hash, REGISTER_SECRET};
 contract Hub {
     #[internal("private")]
-    fn _bind(erc20: EthAddress, portal: EthAddress, register_leaf_index: Field, publish: bool) -> AztecAddress {
+    fn _bind(erc20: EthAddress, portal: EthAddress, register_leaf_index: Field) -> AztecAddress {
         let l1_factory = self.storage.l1_factory.read();
         let content = get_register_content_hash(erc20, portal);
-        let secret = if publish { REGISTER_SECRET } else { BIND_HARNESS_SECRET };
-        self.context.consume_l1_to_l2_message(content, [secret], l1_factory, register_leaf_index);
+        self.context.consume_l1_to_l2_message(content, [REGISTER_SECRET], l1_factory, register_leaf_index);
         token
     }
 
@@ -655,12 +659,16 @@ self_test() {
 	expect bind_param_factory "_bind does not read l1_factory from storage"
 	fixture bind_block_comment 's/(        )(let l1_factory = self\.storage\.l1_factory\.read\(\);)/$1\/* $2 *\//; s/(fn _bind\(erc20: EthAddress,)/$1 l1_factory: EthAddress,/'
 	expect bind_block_comment "_bind does not read l1_factory from storage"
-	fixture bind_caller_secret 's/        let secret = if publish \{ REGISTER_SECRET \} else \{ BIND_HARNESS_SECRET \};\n//; s/(fn _bind\(erc20: EthAddress,)/$1 secret: Field,/'
-	expect bind_caller_secret "_bind does not pick its secret from the two constants by the publish flag"
+	fixture bind_caller_secret 's/\[REGISTER_SECRET\], l1_factory/[secret], l1_factory/; s/(fn _bind\(erc20: EthAddress,)/$1 secret: Field,/'
+	expect bind_caller_secret "_bind does not consume [REGISTER_SECRET] from l1_factory"
+	fixture bind_secret_param 's/(fn _bind\(erc20: EthAddress,)/$1 REGISTER_SECRET: Field,/'
+	expect bind_secret_param "_bind does not consume [REGISTER_SECRET] from l1_factory"
+	fixture bind_secret_global 's/use register_hash_lib::\{get_register_content_hash, REGISTER_SECRET\};/use register_hash_lib::get_register_content_hash;\nglobal REGISTER_SECRET: Field = 7;/'
+	expect bind_secret_global "the hub does not import REGISTER_SECRET from register_hash_lib"
 	fixture bind_factory_shadowed 's/(let l1_factory = self\.storage\.l1_factory\.read\(\);\n)/$1        let l1_factory = portal;\n/'
 	expect bind_factory_shadowed "_bind rebinds l1_factory"
-	fixture bind_caller_sender 's/\[secret\], l1_factory, register_leaf_index/[secret], sender, register_leaf_index/; s/(fn _bind\(erc20: EthAddress,)/$1 sender: EthAddress,/'
-	expect bind_caller_sender "_bind does not consume [secret] from l1_factory"
+	fixture bind_caller_sender 's/\[REGISTER_SECRET\], l1_factory, register_leaf_index/[REGISTER_SECRET], sender, register_leaf_index/; s/(fn _bind\(erc20: EthAddress,)/$1 sender: EthAddress,/'
+	expect bind_caller_sender "_bind does not consume [REGISTER_SECRET] from l1_factory"
 
 	# claim_from_pool.
 	fixture claim_renamed 's/fn claim_from_pool\(/fn claim_from_pool_v2(/'

@@ -6,7 +6,7 @@
 			"kind": "contract",
 			"parity": true,
 			"nargo": { "filter": "keystone", "floor": 3 },
-			"txe": { "floor": 65 }
+			"txe": { "floor": 61 }
 		},
 		{
 			"name": "asp_registry",
