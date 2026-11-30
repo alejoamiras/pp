@@ -157,8 +157,7 @@ function ExitRow({ view }: { view: ExitView }) {
 			</div>
 			{collecting ? (
 				<Callout tone="wait" busy role="status" title="Collecting on Ethereum">
-					{fromDemo ? "Sending from the local dev account." : "Confirm it in your Ethereum wallet."} This row updates once it is
-					mined.
+					This row updates once it is mined.
 				</Callout>
 			) : (
 				<>

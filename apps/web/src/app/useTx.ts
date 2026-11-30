@@ -1,9 +1,9 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useRef, useState } from "react"
+import { type Query, type QueryClient, useQueryClient } from "@tanstack/react-query"
+import { useCallback, useMemo, useRef, useState } from "react"
 import type { Hex } from "viem"
 import type { AztecAddress } from "../data/stack-types"
 import { isWalletRefusal, type UiCode } from "../data/errors"
-import type { Activity, Change, Stage } from "../data/pending"
+import type { Activity, BalanceRead, Change, Stage } from "../data/pending"
 import type { Sent } from "../data/ports"
 import type { DataSource } from "../data/source"
 import { beforeHandoffOutcome, isFinal, MAKES_CHANGE, REVERT_WAITS_FINALITY, sentOutcome, type TxAction, type TxOutcome } from "../data/tx"
@@ -20,28 +20,54 @@ const heldCode = (u: Unsettled | undefined): UiCode | null => (u ? (u.txHash ? "
 /** A wallet that never answers a read must not hold every send: past this, the pending change is dropped unread. */
 export const READ_WAIT_MS = 30_000
 
-/** Resolves once none of `from`'s Aztec reads is fetching, so the re-read a refresh started has landed. */
-function readsLanded(client: QueryClient, from: AztecAddress): Promise<void> {
-	const busy = () => client.isFetching({ queryKey: ["aztec", from] }) > 0
-	if (!busy()) return Promise.resolve()
-	return new Promise((resolve) => {
-		const stop = client.getQueryCache().subscribe(() => {
-			if (busy()) return
-			stop()
-			resolve()
-		})
-	})
+/** Which of `from`'s balance reads `q` is, if any. */
+function balanceRead(q: Query, from: AztecAddress): BalanceRead | null {
+	const [scope, account, kind] = q.queryKey
+	return scope === "aztec" && account === from && (kind === "balances" || kind === "public") ? kind : null
 }
 
-/** Waits, at most `READ_WAIT_MS`, for the re-read of `from`'s balances that a refresh started; whether it landed. */
-async function reread(client: QueryClient, timer: DataSource["timer"], from: AztecAddress): Promise<boolean> {
+/**
+ * Follows the balance reads of `from` that a refresh has just started, for at most `READ_WAIT_MS`, and
+ * tells `onRead` of each one that lands. True only when every one landed: a read that failed, waits
+ * offline or never started leaves the balances unconfirmed.
+ */
+async function reread(client: QueryClient, timer: DataSource["timer"], from: AztecAddress, onRead: (r: BalanceRead) => void) {
+	const cache = client.getQueryCache()
+	const reads = cache.getAll().filter((q) => balanceRead(q, from) !== null && q.state.fetchStatus === "fetching")
+	if (reads.length === 0) return false
+	const landed = new Set<Query>()
 	const stop = new AbortController()
-	const landed = await Promise.race([
-		readsLanded(client, from).then(() => true),
-		timer.sleep(READ_WAIT_MS, stop.signal).then(() => false),
-	])
+	const settled = new Promise<void>((resolve) => {
+		const unsubscribe = cache.subscribe((e) => {
+			const read = reads.includes(e.query) ? balanceRead(e.query, from) : null
+			if (read !== null && e.type === "updated" && e.action.type === "success") {
+				landed.add(e.query)
+				onRead(read)
+			}
+			if (reads.every((q) => q.state.fetchStatus !== "fetching")) resolve()
+		})
+		stop.signal.addEventListener("abort", unsubscribe)
+	})
+	await Promise.race([settled, timer.sleep(READ_WAIT_MS, stop.signal)])
 	stop.abort()
-	return landed
+	return landed.size === reads.length
+}
+
+/** The send in flight as the page shows it, with the updates its run makes; each a no-op once it ended. */
+function useActivity() {
+	const [activity, setActivity] = useState<Activity | null>(null)
+	const update = useMemo(
+		() => ({
+			stage: (stage: Stage, onStage?: (s: Stage) => void) => {
+				setActivity((a) => a && { ...a, stage })
+				onStage?.(stage)
+			},
+			stopped: () => setActivity((a) => (a?.stage === "preparing" ? { ...a, stopped: true } : a)),
+			read: (r: BalanceRead) => setActivity((a) => a && { ...a, read: [...(a.read ?? []), r] }),
+		}),
+		[],
+	)
+	return [activity, setActivity, update] as const
 }
 
 /** A landed send says whether the page has read its balances since, so no copy claims a change the screen does not show. */
@@ -54,6 +80,8 @@ export interface RunOptions {
 	/** The balances it moves, shown as pending until they are read after it lands. */
 	changes: readonly Change[]
 	onStage?(stage: Stage): void
+	/** Aborted when the user stops the attempt: before the handoff, its pending change is dropped at once. */
+	signal?: AbortSignal
 }
 
 export interface SendHooks {
@@ -72,13 +100,13 @@ export interface SendHooks {
  * that transaction included or reverted. A pending receipt or a failed read keeps the hold, and one
  * with no hash holds until the page reloads. Held in memory only, and never released by a timer.
  *
- * A send that lands keeps the lock, and its pending change, until the page has read its account's
- * balances again: the change shows as pending until a read confirms it, never as settled before.
+ * A send that lands keeps the lock until the page has read its account's balances again, and each
+ * balance shows its change as pending until its own read lands: never settled before, never twice.
  */
 export function useTx(source: DataSource, refresh: () => void) {
 	const client = useQueryClient()
 	const busy = useRef(false)
-	const [activity, setActivity] = useState<Activity | null>(null)
+	const [activity, setActivity, update] = useActivity()
 	const [revertBlock, setRevertBlock] = useState<number | null>(null)
 	const [known, setKnown] = useState<ReadonlySet<AztecAddress>>(() => new Set())
 	const held = useRef(new Map<AztecAddress, Unsettled>())
@@ -121,10 +149,7 @@ export function useTx(source: DataSource, refresh: () => void) {
 
 	const attempt = useCallback(
 		async (action: TxAction, from: AztecAddress, send: (on: SendHooks) => Promise<Sent>, o: RunOptions): Promise<TxOutcome> => {
-			const stage = (s: Stage) => {
-				setActivity((a) => (a === null ? a : { ...a, stage: s }))
-				o.onStage?.(s)
-			}
+			const stage = (s: Stage) => update.stage(s, o.onStage)
 			let handed = false
 			try {
 				const sent = await send({
@@ -145,7 +170,7 @@ export function useTx(source: DataSource, refresh: () => void) {
 				return { ok: false, code: "UNKNOWN" }
 			}
 		},
-		[answered, hold],
+		[answered, hold, update],
 	)
 
 	/** Resolves once the outcome is known and, for a send that landed, once its account's balances were read again. */
@@ -155,16 +180,19 @@ export function useTx(source: DataSource, refresh: () => void) {
 			if (refused !== null) return { ok: false, code: refused }
 			busy.current = true
 			setActivity({ action, from, amount: o.amount, changes: o.changes, stage: "preparing" })
+			o.signal?.addEventListener("abort", update.stopped)
 			try {
 				const outcome = await attempt(action, from, send, o)
 				refresh()
-				return outcome.ok ? { ok: true, read: await reread(client, source.timer, from) } : outcome
+				if (!outcome.ok) return outcome
+				return { ok: true, read: await reread(client, source.timer, from, update.read) }
 			} finally {
+				o.signal?.removeEventListener("abort", update.stopped)
 				busy.current = false
 				setActivity(null)
 			}
 		},
-		[refresh, closed, attempt, client, source],
+		[refresh, closed, attempt, client, source, setActivity, update],
 	)
 
 	/** For the user's Refresh only: reads each held send's receipt and releases those included or reverted. */

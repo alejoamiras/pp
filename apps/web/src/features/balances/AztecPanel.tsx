@@ -154,7 +154,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 				<ActionButton onClick={reread}>Refresh</ActionButton>
 			</div>
 			<AllowListProgressLine />
-			<TxStatus />
+			<TxStatus account={account} />
 			<p className={CAP}>Private, by label</p>
 			<PrivateBalances account={account} onAction={onAction} />
 			<p className={CAP}>Public</p>

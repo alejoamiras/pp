@@ -32,4 +32,11 @@ describe("pending changes", () => {
 		expect(pendingDelta(a, FROM, { label: 7n, origin: 1 })).toBe(0n)
 		expect(pendingDelta(null, FROM, "public")).toBe(0n)
 	})
+
+	test("a balance read that landed after the send already carries its change, and a stopped send moves nothing", () => {
+		const read: Activity = { ...activity("unshield"), read: ["balances"] }
+		expect([pendingDelta(read, FROM, AT), pendingDelta(read, FROM, "public"), pendingPrivate(read, FROM)]).toEqual([0n, 5n, 0n])
+		const stopped: Activity = { ...activity("unshield"), stopped: true }
+		expect([pendingDelta(stopped, FROM, AT), pendingDelta(stopped, FROM, "public")]).toEqual([0n, 0n])
+	})
 })

@@ -25,7 +25,14 @@ export interface Activity {
 	amount: bigint
 	changes: readonly Change[]
 	stage: Stage
+	/** The balance reads that landed after the send did: those balances already carry its change. */
+	read?: readonly BalanceRead[]
+	/** Stopped before the wallet held it: it moves nothing, and keeps the lock only until its last read returns. */
+	stopped?: boolean
 }
+
+/** The two balance reads a send's changes show on. */
+export type BalanceRead = "balances" | "public"
 
 /** What a send in flight is waiting on, for the dialog and the balances' status line alike. */
 export const STAGE_COPY: Record<Stage, { title: string; body: string }> = {
@@ -60,16 +67,22 @@ export function changesOf(action: TxAction, amount: bigint, at?: At): Change[] {
 	}
 }
 
+const readOf = (c: Change): BalanceRead => (c.kind === "public" ? "public" : "balances")
+
+/** The changes still to show on `account`'s balances: none once stopped, and none on a read that landed after the send. */
+function unread(activity: Activity | null, account: AztecAddress | null): readonly Change[] {
+	if (activity === null || activity.from !== account || activity.stopped) return []
+	return activity.changes.filter((c) => !activity.read?.includes(readOf(c)))
+}
+
 /** The pending change to one of `account`'s balances, `0n` when none. */
 export function pendingDelta(activity: Activity | null, account: AztecAddress | null, of: At | "public" | "new-label"): bigint {
-	if (activity === null || activity.from !== account) return 0n
-	return activity.changes.reduce((sum, c) => (matches(c, of) ? sum + c.delta : sum), 0n)
+	return unread(activity, account).reduce((sum, c) => (matches(c, of) ? sum + c.delta : sum), 0n)
 }
 
 /** The pending change to `account`'s private total: every label it moves, the one a shield creates included. */
 export function pendingPrivate(activity: Activity | null, account: AztecAddress | null): bigint {
-	if (activity === null || activity.from !== account) return 0n
-	return activity.changes.reduce((sum, c) => (c.kind === "public" ? sum : sum + c.delta), 0n)
+	return unread(activity, account).reduce((sum, c) => (c.kind === "public" ? sum : sum + c.delta), 0n)
 }
 
 function matches(c: Change, of: At | "public" | "new-label"): boolean {

@@ -121,11 +121,15 @@ describe("the action dialogs", () => {
 		expect(dialog.queryByTestId("exit-review")).toBeNull()
 		dialog.getByText(STAGE_COPY.preparing.title)
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		// The stopped attempt keeps the lock until its read returns, but shows no pending change.
+		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Cancelling/)
+		expect(labelRow(LABELS.active).queryByText(/pending$/)).toBeNull()
 		await act(async () => {
 			for (const release of held.splice(0)) release()
 		})
 		expect(app.control.state().exits).toEqual([])
 		expect(dialog.queryByRole("alert")).toBeNull()
+		expect(screen.queryByTestId("tx-status")).toBeNull()
 	})
 
 	test("an unshield shows on both balances as pending through its stages, and reads done only once the balances are read again", async () => {
@@ -167,7 +171,9 @@ describe("the action dialogs", () => {
 		await act(async () => land())
 		await dialog.findByText(STAGE_COPY.included.title)
 		expect(dialog.queryByText(/^Unshielded\./)).toBeNull()
-		expect(pending()).toEqual([true, true])
+		// The private read lands first: that row carries the change once, while the public one stays pending.
+		await waitFor(() => expect(pending()).toEqual([false, true]))
+		labelRow(LABELS.active).getByText(/^35\.00/)
 		await act(async () => read())
 		await dialog.findByText(/^Unshielded\./)
 		expect(pending()).toEqual([false, false])

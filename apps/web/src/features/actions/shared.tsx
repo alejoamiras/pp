@@ -46,12 +46,14 @@ export function useAction(from: AztecAddress) {
 	const { tx } = useApp()
 	const [state, setState] = useState<ActionState>({ kind: "idle" })
 	const attempt = useRef(0)
+	const stopper = useRef<AbortController | null>(null)
 	const mounted = useRef(true)
 	useEffect(() => {
 		mounted.current = true
 		return () => {
 			mounted.current = false
 			attempt.current++
+			stopper.current?.abort()
 		}
 	}, [])
 	const setFor = (n: number, s: ActionState) => {
@@ -62,6 +64,8 @@ export function useAction(from: AztecAddress) {
 		async send(r: SendRequest, call: (guard: Guard) => Promise<Sent>): Promise<boolean> {
 			const { action, summary, amount, changes, recipient } = r
 			const n = ++attempt.current
+			stopper.current = new AbortController()
+			const { signal } = stopper.current
 			setState({ kind: "sending", stage: "preparing", summary })
 			const onStage = (stage: Stage) => setFor(n, { kind: "sending", stage, summary })
 			const outcome = await tx.run(
@@ -82,7 +86,7 @@ export function useAction(from: AztecAddress) {
 					})
 					return call(guard)
 				},
-				{ amount, changes, onStage, ...(recipient ? { recipient } : {}) },
+				{ amount, changes, onStage, signal, ...(recipient ? { recipient } : {}) },
 			)
 			setFor(n, outcome.ok ? { kind: "done", read: outcome.read } : { kind: "failed", code: outcome.code, ...detailOf(outcome) })
 			return outcome.ok && attempt.current === n
@@ -92,6 +96,7 @@ export function useAction(from: AztecAddress) {
 		stop() {
 			if (handedOff(state)) return
 			attempt.current++
+			stopper.current?.abort()
 			setState({ kind: "idle" })
 		},
 	}

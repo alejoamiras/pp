@@ -23,9 +23,10 @@ function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint> } = {}) {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
 	const { reading } = o
-	const refresh = () => void (reading && client.fetchQuery({ queryKey: ["aztec", FROM, "balances"], queryFn: () => reading }))
+	const refresh = () =>
+		void (reading && client.fetchQuery({ queryKey: ["aztec", FROM, "balances"], queryFn: () => reading }).catch(() => {}))
 	const s = o.receipts ? { ...source, receipts: o.receipts } : source
-	return { result: renderHook(() => useTx(s, refresh), { wrapper }).result, control }
+	return { result: renderHook(() => useTx(s, refresh), { wrapper }).result, control, client }
 }
 
 const landing = async (on: SendHooks): Promise<Sent> => {
@@ -99,8 +100,19 @@ test("a landed send keeps its lock and its pending change through the stages unt
 	expect(result.current.blocked("transferPrivate", FROM)).toBeNull()
 })
 
-test("a re-read that never lands lets the send go after READ_WAIT_MS, saying the balances were not read", async () => {
-	const { result, control } = tx({ reading: new Promise(() => {}) })
+test("a re-read that fails says the balances were not read", async () => {
+	const failed = Promise.reject(new Error("the wallet's read failed"))
+	failed.catch(() => {})
+	const { result } = tx({ reading: failed })
+	let outcome: unknown
+	await act(async () => {
+		outcome = await result.current.run("unshield", FROM, landing, OPTS)
+	})
+	expect(outcome).toEqual({ ok: true, read: false })
+})
+
+test("a re-read that never lands lets the send go after READ_WAIT_MS, saying the balances were not read, and stops listening", async () => {
+	const { result, control, client } = tx({ reading: new Promise(() => {}) })
 	let outcome: Promise<unknown> = Promise.resolve()
 	await act(async () => {
 		outcome = result.current.run("unshield", FROM, landing, OPTS)
@@ -110,4 +122,5 @@ test("a re-read that never lands lets the send go after READ_WAIT_MS, saying the
 	await act(async () => control.advance(Math.ceil(READ_WAIT_MS / 12_000)))
 	await expect(outcome).resolves.toEqual({ ok: true, read: false })
 	expect(result.current.activity).toBeNull()
+	expect(client.getQueryCache().hasListeners()).toBe(false)
 })
