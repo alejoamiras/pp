@@ -16,6 +16,7 @@ const token = AztecAddress.fromBigIntUnsafe(0x7001n)
 const otherToken = AztecAddress.fromBigIntUnsafe(0x7002n)
 // Wide values: a short one would turn up by chance inside the hashes the leak check searches.
 const owner = AztecAddress.fromBigIntUnsafe(0x1f2e3d4c5b6a79881726354453627180a9b8c7d6e5f40312233445566778899an)
+const intake = AztecAddress.fromBigIntUnsafe(0x0b1a2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8fn)
 const PIN = 10
 const AT = { number: PIN, hash: "0x01" }
 
@@ -41,7 +42,10 @@ function source(births: Birth[], synced = PIN, hashes: string[] = []) {
 			queried.push(t.toString())
 			return births.filter((b) => b.token.equals(t) && b.tx.block <= toBlock).map(({ event, txHash }) => ({ event, txHash }))
 		},
-		tx: async (_, txHash) => births.find((b) => b.txHash === txHash)?.tx as BirthTx,
+		debits: async (_, txHash) => births.find((b) => b.txHash === txHash)?.tx.debits ?? [],
+		requests: async () => [],
+		payments: async () => [],
+		receipt: async (_, txHash) => ({ ...(births.find((b) => b.txHash === txHash)?.tx as BirthTx), paid: [] }),
 	}
 	return { src, queried }
 }
@@ -80,14 +84,14 @@ describe("a birth", () => {
 		const elsewhere = await birth(otherToken, "0xb1", 0x5ec2n)
 		const logs: string[] = []
 		const { src, queried } = source([a, twice, forged, elsewhere])
-		const reader = new BirthReader(src, [token], (event, f) => logs.push(`${event} ${f.txHash} ${f.reason}`))
+		const reader = new BirthReader(src, [token], intake, (event, f) => logs.push(`${event} ${f.txHash} ${f.reason}`))
 
 		expect(await reader.leaves(AT)).toEqual([aspLeaf(a.event.label)])
 		expect(await reader.leaves(AT)).toEqual([aspLeaf(a.event.label)])
 		expect(queried).toEqual([token.toString(), token.toString()])
 		expect(logs).toEqual(["birth_refused 0xa3 no_debit"])
 
-		const behind = new BirthReader(source([a], PIN - 1).src, [token], () => {})
+		const behind = new BirthReader(source([a], PIN - 1).src, [token], intake, () => {})
 		await expect(behind.leaves(AT)).rejects.toThrow("behind the pinned block 10")
 	})
 
@@ -95,19 +99,23 @@ describe("a birth", () => {
 		const a = await birth(token, "0xa1", 0x5ec0n)
 		const sameTx = { ...(await birth(token, "0xa1", 0x5ec3n)), tx: a.tx }
 		const { src } = source([a, sameTx])
-		const read = src.tx
+		const [read, debits] = [src.receipt, src.debits]
 		let reads = 0
-		src.tx = async (t, h) => {
+		src.receipt = async (t, h) => {
 			reads++
 			return read(t, h)
 		}
-		await new BirthReader(src, [token], () => {}).leaves(AT)
-		expect(reads).toBe(1)
+		src.debits = async (t, h) => {
+			reads++
+			return debits(t, h)
+		}
+		await new BirthReader(src, [token], intake, () => {}).leaves(AT)
+		expect(reads).toBe(2)
 	})
 
 	it("refuses a set read across a change of its pinned block", async () => {
 		const a = await birth(token, "0xa1", 0x5ec0n)
-		const moved = new BirthReader(source([a], PIN, ["0x02"]).src, [token], () => {})
+		const moved = new BirthReader(source([a], PIN, ["0x02"]).src, [token], intake, () => {})
 		await expect(moved.leaves(AT)).rejects.toThrow("block 10 changed during the birth scan")
 	})
 
@@ -119,7 +127,7 @@ describe("a birth", () => {
 		const bad = await birth(token, "0xa2", 0x0d1c2b3a49586776859483a2b1c0d9e8f7061524334251607f8e9dacbbcadbe9n)
 		bad.event = { ...bad.event, secret: BN254_P + 7n }
 		const out: string[] = []
-		const reader = new BirthReader(source([good, bad]).src, [token], (event, f) => out.push(line({ event, ...f })))
+		const reader = new BirthReader(source([good, bad]).src, [token], intake, (event, f) => out.push(line({ event, ...f })))
 		let record: RootRecord = {
 			sequence: 0n,
 			poolRoot: 0n,

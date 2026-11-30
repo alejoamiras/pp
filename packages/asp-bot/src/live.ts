@@ -150,7 +150,7 @@ async function birthLeavesFor(
 		syncedBlock: () => wallet.syncedBlock(),
 		blockHash: async (n) => (await blockAt(node, n)).hash,
 	})
-	const reader = new BirthReader(src, tokens, log)
+	const reader = new BirthReader(src, tokens, intake, log)
 	return { birthLeaves: (tip) => reader.leaves(tip), intake: intake.toString() as Hex }
 }
 
