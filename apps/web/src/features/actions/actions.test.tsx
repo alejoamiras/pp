@@ -4,9 +4,11 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { AztecAddress } from "../../data/stack-types"
 import { BridgeFailure, messageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { STAGE_COPY } from "../../data/pending"
 import type { AztecReceipt } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { connectAztec, labelRow, renderApp, signIn } from "../../test-utils/app"
+import { TX_STATUS_ID } from "../balances/Pending"
 
 afterEach(cleanup)
 
@@ -37,7 +39,7 @@ describe("the action dialogs", () => {
 			await app.user.clear(payee)
 			await app.user.type(payee, text)
 			dialog.getByText(message)
-			expect(disabled(dialog.getByRole("button", { name: "Review" }))).toBe(true)
+			expect(disabled(dialog.getByRole("button", { name: "Enter a valid payee" }))).toBe(true)
 		}
 		await app.user.clear(payee)
 		await app.user.type(payee, ACCOUNTS.owner)
@@ -88,11 +90,10 @@ describe("the action dialogs", () => {
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
 		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: "Back" }))
 		await dialog.findByLabelText(/^1\.00 USDC/)
-		expect(disabled(dialog.getByRole("button", { name: "Review" }))).toBe(true)
-		dialog.getByText("Pick an amount first.")
+		expect(disabled(dialog.getByRole("button", { name: "Pick an amount" }))).toBe(true)
 	})
 
-	test("a ragequit holds its lock from the click: a second click waits, and Back during the note read sends nothing", async () => {
+	test("a ragequit holds its lock from the click: its review gives way to the send, and Cancel during the note read sends nothing", async () => {
 		let hold = false
 		const held: (() => void)[] = []
 		const app = renderApp({
@@ -114,16 +115,64 @@ describe("the action dialogs", () => {
 		await app.user.clear(payee)
 		await app.user.type(payee, ACCOUNTS.sender)
 		await app.user.click(await dialog.findByRole("button", { name: "Review" }))
-		const leave = () => within(dialog.getByTestId("exit-review")).getByRole("button", { name: /Leave to Ethereum/ })
 		hold = true
-		await app.user.click(leave())
-		expect(disabled(leave())).toBe(true)
-		await app.user.click(dialog.getByRole("button", { name: "Back" }))
+		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: /Leave to Ethereum/ }))
+		// The review gives way to the send, so there is nothing to click twice.
+		expect(dialog.queryByTestId("exit-review")).toBeNull()
+		dialog.getByText(STAGE_COPY.preparing.title)
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		await act(async () => {
 			for (const release of held.splice(0)) release()
 		})
 		expect(app.control.state().exits).toEqual([])
 		expect(dialog.queryByRole("alert")).toBeNull()
+	})
+
+	test("an unshield shows on both balances as pending through its stages, and reads done only once the balances are read again", async () => {
+		let land: () => void = () => {}
+		let read: () => void = () => {}
+		const landed = new Promise<void>((r) => (land = r))
+		let reread: Promise<void> | null = null
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					unshield: async (from, a, on) => {
+						on.handoff()
+						on.sent?.()
+						await landed
+						reread = new Promise((r) => (read = r))
+						return s.aztec.unshield(from, a, { epoch: on.epoch, handoff: () => {} })
+					},
+					publicBalance: async (owner) => {
+						await reread
+						return s.aztec.publicBalance(owner)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await dialog.findByText(STAGE_COPY.sent.title)
+		const pending = () => [
+			labelRow(LABELS.active).queryByText("−5.00 pending") !== null,
+			within(screen.getByTestId("public-row")).queryByText("+5.00 pending") !== null,
+		]
+		expect(pending()).toEqual([true, true])
+		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Unshielding 5\.00 USDC/)
+		await act(async () => land())
+		await dialog.findByText(STAGE_COPY.included.title)
+		expect(dialog.queryByText(/^Unshielded\./)).toBeNull()
+		expect(pending()).toEqual([true, true])
+		await act(async () => read())
+		await dialog.findByText(/^Unshielded\./)
+		expect(pending()).toEqual([false, false])
+		expect(screen.queryByTestId("tx-status")).toBeNull()
+		within(screen.getByTestId("public-row")).getByText(/^20\.00/)
 	})
 
 	test("a private send refuses the zero address and an address off the curve, neither of which can receive notes", async () => {
@@ -137,7 +186,7 @@ describe("the action dialogs", () => {
 			await app.user.clear(to)
 			await app.user.type(to, `0x${bad.toString(16).padStart(64, "0")}`)
 			dialog.getByText(messageOf("RECIPIENT_INVALID"))
-			expect(disabled(dialog.getByRole("button", { name: "Send" }))).toBe(true)
+			expect(disabled(dialog.getByRole("button", { name: "Enter a valid recipient" }))).toBe(true)
 		}
 		await app.user.clear(to)
 		await app.user.type(to, OTHER)
@@ -294,7 +343,7 @@ describe("the action dialogs", () => {
 		if (row === "Send privately") await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		const amount = dialog.getByLabelText(/Amount/)
 		await app.user.type(amount, "40")
-		expect(disabled(dialog.getByRole("button", { name: submit }))).toBe(true)
+		expect(disabled(dialog.getByRole("button", { name: "Enter a valid amount" }))).toBe(true)
 		await app.user.clear(amount)
 		await app.user.type(amount, "39")
 		await app.user.click(dialog.getByRole("button", { name: submit }))
@@ -513,7 +562,7 @@ describe("the shield dialog", () => {
 		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
-	test("a shield still out closes another row's spend with TX_BUSY", async () => {
+	test("a shield still out closes another row's spend, pointing at the status line that names it", async () => {
 		const app = renderApp({ patch: (s) => ({ ...s, aztec: { ...s.aztec, shield: () => new Promise<never>(() => {}) } }) })
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
@@ -522,8 +571,9 @@ describe("the shield dialog", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
 		// The open dialog hides the page behind it from the accessibility tree.
 		const send = labelRow(LABELS.active).getByRole("button", { name: "Send privately", hidden: true })
-		await waitFor(() =>
-			expect(document.getElementById(send.getAttribute("aria-describedby") ?? "")?.textContent).toBe(messageOf("TX_BUSY")),
+		await waitFor(() => expect(send.getAttribute("aria-describedby")).toBe(TX_STATUS_ID))
+		expect(document.getElementById(TX_STATUS_ID)?.textContent).toMatch(
+			/^Shielding 5\.00 USDC into a new label.*Other Aztec actions wait until it lands\.$/,
 		)
 	})
 
@@ -540,7 +590,7 @@ describe("the shield dialog", () => {
 		expect(app.control.state().sent.aztec).toBe(sent)
 	})
 
-	test("a new label reads Not enabled yet, then Funds enabled at the next refetch after approval, with no Refresh", async () => {
+	test("a new label reads Not enabled yet, then Enabled at the next refetch after approval, with no Refresh", async () => {
 		// Only intervals are faked, and they still advance with real time, so the wallet, the dialog and waitFor run as usual.
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
 		onTestFinished(() => void vi.useRealTimers())
@@ -576,7 +626,7 @@ describe("the shield dialog", () => {
 		const seen = reads
 		act(() => app.control.approveBirths())
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
-		await waitFor(() => labelRow(label).getByText("Funds enabled"))
+		await waitFor(() => labelRow(label).getByText("Enabled"))
 		expect(reads).toBeGreaterThan(seen)
 		await app.user.click(labelRow(label).getByRole("button", { name: "Send privately" }))
 		within(await screen.findByTestId("action-dialog")).getByRole("heading", { name: "Send privately" })

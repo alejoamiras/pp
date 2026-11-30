@@ -3,8 +3,10 @@ import { useApp } from "../../app/context"
 import { useLabelCheck } from "../../app/queries"
 import { AllowListError, HELD_LIST_CODES, messageOf } from "../../data/errors"
 import { labelView, listFailureView } from "../../data/labels"
+import { pendingDelta } from "../../data/pending"
 import type { AllowListView, LabelBalance } from "../../data/ports"
-import { ActionButton, Amount, LabelChip, StateBadge } from "../../ui"
+import { ActionButton, LabelChip, StateBadge } from "../../ui"
+import { busyReasonId, PendingAmount } from "./Pending"
 import { useActionReason } from "./reasons"
 
 export type LabelAction = "send" | "unshield" | "exit" | "ragequit"
@@ -53,7 +55,7 @@ function useLabelState(allow: AllowListView | undefined, balance: LabelBalance) 
 
 /** One label's private balance, its allow-list state in words, and what it can do. */
 export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
-	const { source, refusal } = useApp()
+	const { refusal, tx, connection } = useApp()
 	const reasonOf = useActionReason()
 	const sharedId = useId()
 	const { state, failure, view } = useLabelState(allow, balance)
@@ -62,8 +64,9 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 	// The withdrawal reads the label's notes for its cap.
 	const notes = refusal("notes")
 	const exit = (notes === null ? undefined : messageOf(notes)) ?? reasonOf("exitPrivate", view)
-	const shared = send !== undefined && send === unshield
-	const sharedWith = (reason: string | undefined) => (shared && reason === send ? sharedId : undefined)
+	const shared = send !== undefined && send === unshield && busyReasonId(send) === undefined
+	const sharedWith = (reason: string | undefined) => busyReasonId(reason) ?? (shared && reason === send ? sharedId : undefined)
+	const delta = pendingDelta(tx.activity, connection?.accounts[0] ?? null, balance)
 	return (
 		<li
 			data-testid="label-row"
@@ -73,7 +76,7 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2.5">
 				<LabelChip label={balance.label} />
-				<Amount value={balance.balance} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
+				<PendingAmount value={balance.balance} delta={delta} />
 			</div>
 			<div className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
 				{view ? (
@@ -93,7 +96,12 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 				<ActionButton disabledReason={exit} sharedReasonId={sharedWith(exit)} onClick={() => onAction("exit", balance)}>
 					Withdraw to Ethereum
 				</ActionButton>
-				<ActionButton tag="public" disabledReason={reasonOf("ragequit")} onClick={() => onAction("ragequit", balance)}>
+				<ActionButton
+					tag="public"
+					disabledReason={reasonOf("ragequit")}
+					sharedReasonId={busyReasonId(reasonOf("ragequit"))}
+					onClick={() => onAction("ragequit", balance)}
+				>
 					Leave to Ethereum (ragequit)
 				</ActionButton>
 				{view?.checkAgain ? <CheckAgain waitMs={failure?.retryInMs ?? 0} onClick={onCheckAgain} /> : null}

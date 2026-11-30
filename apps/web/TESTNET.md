@@ -346,7 +346,7 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | **Claim on Aztec**, until the claim is checkpointed | 1.7 min, then 1.4 min | — |
 | A newly approved label becomes usable on Aztec | about 18 min (15 to 21 min) | 90 min, around a 76-minute gap in posts |
 | A usable label reads "List out of date" | not while the bot posts | 65 min once, in that gap |
-| After a shield, until the new label reads "Funds enabled" | 32 s, then 16 s (it waits for the bot's next post) | — |
+| After a shield, until the new label reads "Enabled" | 32 s, then 16 s (it waits for the bot's next post) | — |
 | **Withdraw to Ethereum**, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
 | After an exit, until "Ready to collect" (the epoch proof) | 8.6 min, then 34.3 min; 5 to 44 min by where the exit falls in its epoch | — |
 | **Collect on Ethereum** | 12 s, then 23 s | — |
@@ -360,7 +360,7 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | **Claim on Aztec**, until the claim is checkpointed | 2.0 min, then 1.3 min | — |
 | A newly approved label becomes usable on Aztec | about 18 min while the operator's root is quiet; 25 min (median) after 12 root updates measured on 2026-11-28, all in bursts | 41 min, in a burst of 9 root updates |
 | A usable label reads "List out of date" | not while the operator's root is quiet | 22 min, during a 26-minute burst of root updates |
-| After a shield, until the new label reads "Funds enabled" | 33 s (second run) | 24.5 min, during a burst (first run) |
+| After a shield, until the new label reads "Enabled" | 33 s (second run) | 24.5 min, during a burst (first run) |
 | **Withdraw to Ethereum**, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
 | After an exit, until "Ready to collect" (the epoch proof) | 10.0 min, then 36.9 min; 5 to 44 min by where the exit falls in its epoch | — |
 | **Collect on Ethereum** | 16 s, both runs | — |

@@ -30,6 +30,7 @@ export function fixtureExits(w: World): ExitPort {
 			if (e.settledTx) return e.settledTx
 			if (viewOf(w, e).status !== "ready") throw new BridgeFailure("EXIT_NOT_READY")
 			on.handoff()
+			if (w.takeHang("settle")) return new Promise<never>(() => {})
 			const tx: Hash = w.nextHex(32)
 			w.update((s) => {
 				e.settledTx = tx

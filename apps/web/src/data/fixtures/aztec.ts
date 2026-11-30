@@ -9,7 +9,7 @@ import { assertSpendable, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
-import type { AztecPort, AztecReceipt, LabelBalance, ReceiptPort, Sent } from "../ports"
+import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
 import { fixtureLabelState } from "./allow-list"
 import type { FixtureOp } from "./faults"
 import type { AztecNote } from "./seed"
@@ -53,11 +53,15 @@ function record(w: World, sent: Sent): Sent {
 }
 
 /** One wallet send: an armed fault answers like the wallet or the chain would; `effect` returns a revert reason or applies. */
-function send(w: World, op: FixtureOp, effect: () => string | null): Sent {
+function send(w: World, op: FixtureOp, on: AztecSendHooks, effect: () => string | null): Sent | Promise<never> {
+	// A hang is a wallet that holds the request after the handoff and never answers.
+	if (w.takeHang(op)) return new Promise<never>(() => {})
 	const fault = w.takeFault(op)
 	if (fault === "REJECTED") throw new ProviderError(4001, "Transaction rejected by user")
 	const txHash = w.nextHex(32)
 	w.update((s) => void s.sent.aztec++)
+	on.sent?.()
+	if (fault === "PENDING") return new Promise<never>(() => {})
 	if (fault === "DROPPED") return { txHash, status: "dropped" }
 	if (fault === "UNCONFIRMED") return { txHash, status: "unconfirmed" }
 	if (fault === "REVERTED") return record(w, { txHash, status: "reverted", block: w.aztecBlock(), reason: `${op}: reverted` })
@@ -155,6 +159,7 @@ export function fixtureAztec(w: World): AztecPort {
 			return send(
 				w,
 				"transferPrivate",
+				on,
 				checkedSpend(w, from, label, origin, amount, () => w.s.aztecNotes.push({ owner: to, label, origin, value: amount })),
 			)
 		},
@@ -165,13 +170,14 @@ export function fixtureAztec(w: World): AztecPort {
 			return send(
 				w,
 				"unshield",
+				on,
 				checkedSpend(w, from, label, origin, amount, () => addPublic(w, from, amount)),
 			)
 		},
 		async shield(from, amount, on) {
 			if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 			on.handoff()
-			return send(w, "shield", () => {
+			return send(w, "shield", on, () => {
 				if (publicOf(w, from) < amount) return "public balance too low"
 				const label = BigInt(w.nextHex(31)) % BN254_P
 				addPublic(w, from, -amount)
@@ -187,7 +193,7 @@ export function fixtureAztec(w: World): AztecPort {
 			const values = ofLabel(w, from, label).map((n) => n.value)
 			if (ragequitChunks(values, amount).length !== 1) throw new BridgeFailure("NO_EXACT_CHUNKS")
 			on.handoff()
-			return send(w, "ragequit", () => {
+			return send(w, "ragequit", on, () => {
 				const origin = ofLabel(w, from, label)[0]?.origin ?? 0
 				const change = spend(w, from, label, origin, amount)
 				if (typeof change === "string") return change
@@ -199,7 +205,7 @@ export function fixtureAztec(w: World): AztecPort {
 			checkPayee(w, payee)
 			if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 			on.handoff()
-			return send(w, "exitPublic", () => {
+			return send(w, "exitPublic", on, () => {
 				if (publicOf(w, from) < amount) return "public balance too low"
 				addPublic(w, from, -amount)
 				addExit(w, { kind: "public", payee, amount, label: 0n })
@@ -214,6 +220,7 @@ export function fixtureAztec(w: World): AztecPort {
 			return send(
 				w,
 				"exitPrivate",
+				on,
 				checkedSpend(w, from, label, origin, amount, () => addExit(w, { kind: "public", payee, amount, label: 0n })),
 			)
 		},

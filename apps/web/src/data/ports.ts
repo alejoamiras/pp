@@ -134,6 +134,8 @@ export interface AztecSendHooks {
 	readonly epoch: number
 	/** Runs after the send is built and right before the Aztec wallet is asked to send; when it throws, nothing is sent. */
 	handoff(): void
+	/** Runs once the wallet returns the transaction's hash: approved, proved and sent, not yet in a block. */
+	sent?(): void
 }
 
 export type ClaimHooks = AztecSendHooks

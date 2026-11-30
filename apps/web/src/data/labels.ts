@@ -26,14 +26,12 @@ export interface LabelView {
 const CLOSED = { send: false, unshield: false, ragequit: true }
 
 export function labelView(origin: Origin, state: LabelState): LabelView {
+	// One word for both origins: where a label came from is the row's own line, not a second state.
 	if (state === "ACTIVE")
 		return {
-			text: origin === 1 ? "Funds enabled" : "Active",
+			text: "Enabled",
 			tone: "ok",
-			meaning:
-				origin === 1
-					? "A shielded label the posted allow list now includes: the list no longer holds back its sends and unshields."
-					: "In the posted allow list: sends and unshields work.",
+			meaning: "In the posted allow list: Send and Unshield work.",
 			can: { send: true, unshield: true, ragequit: true },
 			reason: "",
 			checkAgain: false,

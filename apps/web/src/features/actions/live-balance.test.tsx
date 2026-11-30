@@ -81,7 +81,7 @@ describe("an open dialog's balance", () => {
 		)
 		await dialog.findByText(upTo(app, opened - 10_000_000n))
 		await app.user.type(dialog.getByLabelText(/Amount/), plainAmount(opened, decimals(app)))
-		expect(disabled(dialog.getByRole("button", { name: "Shield" }))).toBe(true)
+		expect(disabled(dialog.getByRole("button", { name: "Enter a valid amount" }))).toBe(true)
 	})
 
 	test("a balance read that fails under an open dialog leaves nothing to spend until the next good read", async () => {

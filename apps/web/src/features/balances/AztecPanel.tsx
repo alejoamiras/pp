@@ -5,9 +5,11 @@ import { messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge } from "../../data/model"
+import { pendingDelta, pendingPrivate } from "../../data/pending"
 import { ActionButton, Amount, Callout, EmptyState, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow } from "./LabelRow"
+import { NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
 
 /** What an action is on, never what it can spend: its dialog reads that from the live balances. */
@@ -74,8 +76,9 @@ function AllowListLine() {
 }
 
 function PrivateBalances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
-	const { source, aztec, refusal, refresh } = useApp()
+	const { source, aztec, refusal, refresh, tx } = useApp()
 	const refused = refusal("balances")
+	const born = pendingDelta(tx.activity, account, "new-label")
 	const balances = useBalances(aztec, account, refused === null)
 	const allow = useAllowList(source, true)
 	const checkAgain = () => {
@@ -98,7 +101,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 				</div>
 			</Callout>
 		)
-	if (balances.data.length === 0)
+	if (balances.data.length === 0 && born === 0n)
 		return <EmptyState title="No private balance on this account yet">Bridge a note from the pool to start.</EmptyState>
 	return (
 		<ul className="grid gap-2">
@@ -111,18 +114,28 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 					onCheckAgain={checkAgain}
 				/>
 			))}
+			{born === 0n ? null : <NewLabelPending delta={born} />}
 		</ul>
 	)
 }
 
 function PrivateTotal({ account }: { account: AztecAddress }) {
-	const { source, aztec, refusal } = useApp()
+	const { source, aztec, refusal, tx } = useApp()
 	const refused = refusal("balances") !== null
 	// A disabled query still hands back what an earlier connection read; a refused read shows none of it.
 	const balances = useBalances(aztec, account, !refused).data
 	if (refused || !balances) return null
-	const total = balances.reduce((sum, b) => sum + b.balance, 0n)
-	return <Amount value={total} decimals={source.deployment.decimals} symbol={source.deployment.symbol} qualifier="private" size="total" />
+	const delta = pendingPrivate(tx.activity, account)
+	const total = balances.reduce((sum, b) => sum + b.balance, delta)
+	return (
+		<Amount
+			value={total > 0n ? total : 0n}
+			decimals={source.deployment.decimals}
+			symbol={source.deployment.symbol}
+			qualifier={delta === 0n ? "private" : "private, pending"}
+			size="total"
+		/>
+	)
 }
 
 function Balances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
@@ -141,6 +154,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 				<ActionButton onClick={reread}>Refresh</ActionButton>
 			</div>
 			<AllowListProgressLine />
+			<TxStatus />
 			<p className={CAP}>Private, by label</p>
 			<PrivateBalances account={account} onAction={onAction} />
 			<p className={CAP}>Public</p>

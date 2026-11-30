@@ -70,6 +70,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				payload,
 				contracts: registeredBy("ragequit"),
 				handoff: () => on.handoff(),
+				sent: () => on.sent?.(),
 			})
 		},
 		async tickets(payee) {

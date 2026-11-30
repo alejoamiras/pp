@@ -116,3 +116,7 @@ export function parseU128(value: unknown): bigint | null {
 	const n = typeof value === "bigint" ? value : typeof value === "number" && Number.isSafeInteger(value) ? BigInt(value) : null
 	return n !== null && n >= 0n && n < 1n << 128n ? n : null
 }
+
+/** What a form's button asks for while a typed field is not `valid` yet; `undefined` once it is. */
+export const inputPrompt = (text: string, valid: boolean, noun: "amount" | "payee" | "recipient"): string | undefined =>
+	valid ? undefined : text === "" ? `Enter ${noun === "amount" ? "an" : "a"} ${noun}` : `Enter a valid ${noun}`

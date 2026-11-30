@@ -64,6 +64,19 @@ describe("ui", () => {
 		expect(button.getAttribute("aria-describedby")).toBe(screen.getByText("Send opens once the label is approved").id)
 	})
 
+	it("an ActionButton's prompt is its name with no reason line, and a reason wins over it", () => {
+		const { container, rerender } = render(<ActionButton prompt="Enter an amount">Send</ActionButton>)
+		const button = screen.getByRole<HTMLButtonElement>("button", { name: "Enter an amount" })
+		expect([button.disabled, button.hasAttribute("aria-describedby"), container.textContent]).toEqual([true, false, "Enter an amount"])
+		rerender(
+			<ActionButton prompt="Enter an amount" disabledReason="Reading this label's notes…">
+				Send
+			</ActionButton>,
+		)
+		expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true)
+		screen.getByText("Reading this label's notes…")
+	})
+
 	it("Amount never shows a tiny non-zero value as 0", () => {
 		const { container } = render(<Amount value={1n} decimals={18} symbol="USDC" />)
 		const shown = (container.textContent ?? "").replace("USDC", "")

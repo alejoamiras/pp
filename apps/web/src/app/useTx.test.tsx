@@ -7,19 +7,31 @@ import { afterEach, expect, test, vi } from "vitest"
 import { BridgeFailure } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { ACCOUNTS } from "../data/fixtures/seed"
+import type { Stage } from "../data/pending"
 import type { ReceiptPort, Sent } from "../data/ports"
-import { useTx } from "./useTx"
+import { READ_WAIT_MS, type SendHooks, useTx } from "./useTx"
 
 afterEach(cleanup)
 
 const FROM = ACCOUNTS.aztec
 const TX_HASH: Hex = `0x${"ab".repeat(32)}`
+const OPTS = { amount: 5n, changes: [] }
 
-function tx(receipts?: ReceiptPort) {
-	const { source } = createFixtureSource(null)
+/** `reading` is the account's balance read a refresh starts after a send; it lands when that promise settles. */
+function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint> } = {}) {
+	const { source, control } = createFixtureSource(null)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-	return renderHook(() => useTx(receipts ? { ...source, receipts } : source, () => {}), { wrapper }).result
+	const { reading } = o
+	const refresh = () => void (reading && client.fetchQuery({ queryKey: ["aztec", FROM, "balances"], queryFn: () => reading }))
+	const s = o.receipts ? { ...source, receipts: o.receipts } : source
+	return { result: renderHook(() => useTx(s, refresh), { wrapper }).result, control }
+}
+
+const landing = async (on: SendHooks): Promise<Sent> => {
+	on.handedOff()
+	on.sent()
+	return { status: "success", txHash: TX_HASH }
 }
 
 test.each([
@@ -27,16 +39,17 @@ test.each([
 	{ when: "before the handoff", handed: false, error: new BridgeFailure("PAGE_LOAD_FAILED"), code: "NOT_SENT", held: null },
 	{ when: "past the handoff", handed: true, error: new Error("the node's socket closed"), code: "UNKNOWN", held: "TX_UNSETTLED_NO_HASH" },
 ])("$error.message thrown $when reads $code and holds the account: $held", async ({ handed, error, code, held }) => {
-	const result = tx()
-	const failing = (handedOff: () => void): Promise<Sent> => {
-		if (handed) handedOff()
+	const { result } = tx()
+	const failing = (on: SendHooks): Promise<Sent> => {
+		if (handed) on.handedOff()
 		return Promise.reject(error)
 	}
 	let outcome: unknown
 	await act(async () => {
-		outcome = await result.current.run("unshield", FROM, failing)
+		outcome = await result.current.run("unshield", FROM, failing, OPTS)
 	})
 	expect(outcome).toEqual({ ok: false, code })
+	expect(result.current.activity).toBeNull()
 	expect(result.current.blocked("unshield", FROM)).toBe(held)
 })
 
@@ -45,12 +58,17 @@ test("check returns nothing for a receipt read whose chunk failed to load: the s
 		.fn<ReceiptPort["aztec"]>()
 		.mockRejectedValueOnce(new BridgeFailure("PAGE_LOAD_FAILED"))
 		.mockResolvedValueOnce({ status: "success" })
-	const result = tx({ aztec })
+	const { result } = tx({ receipts: { aztec } })
 	await act(async () => {
-		await result.current.run("unshield", FROM, async (handedOff) => {
-			handedOff()
-			return { status: "unconfirmed", txHash: TX_HASH }
-		})
+		await result.current.run(
+			"unshield",
+			FROM,
+			async (on) => {
+				on.handedOff()
+				return { status: "unconfirmed", txHash: TX_HASH }
+			},
+			OPTS,
+		)
 	})
 	expect(result.current.blocked("unshield", FROM)).toBe("TX_UNSETTLED")
 	await act(async () => {
@@ -62,4 +80,34 @@ test("check returns nothing for a receipt read whose chunk failed to load: the s
 	})
 	expect(aztec.mock.calls).toEqual([[TX_HASH], [TX_HASH]])
 	expect(result.current.blocked("unshield", FROM)).toBe(null)
+})
+
+test("a landed send keeps its lock and its pending change through the stages until its account's balances are read again", async () => {
+	let land: (v: bigint) => void = () => {}
+	const { result } = tx({ reading: new Promise((r) => (land = r)) })
+	const stages: Stage[] = []
+	let outcome: Promise<unknown> = Promise.resolve()
+	await act(async () => {
+		outcome = result.current.run("unshield", FROM, landing, { ...OPTS, onStage: (s) => stages.push(s) })
+	})
+	expect(stages).toEqual(["wallet", "sent", "included"])
+	expect(result.current.activity?.stage).toBe("included")
+	expect(result.current.blocked("transferPrivate", FROM)).toBe("TX_BUSY")
+	await act(async () => land(1n))
+	await expect(outcome).resolves.toEqual({ ok: true, read: true })
+	expect(result.current.activity).toBeNull()
+	expect(result.current.blocked("transferPrivate", FROM)).toBeNull()
+})
+
+test("a re-read that never lands lets the send go after READ_WAIT_MS, saying the balances were not read", async () => {
+	const { result, control } = tx({ reading: new Promise(() => {}) })
+	let outcome: Promise<unknown> = Promise.resolve()
+	await act(async () => {
+		outcome = result.current.run("unshield", FROM, landing, OPTS)
+	})
+	expect(result.current.activity?.stage).toBe("included")
+	// The fixture clock moves 12 s per Ethereum block.
+	await act(async () => control.advance(Math.ceil(READ_WAIT_MS / 12_000)))
+	await expect(outcome).resolves.toEqual({ ok: true, read: false })
+	expect(result.current.activity).toBeNull()
 })

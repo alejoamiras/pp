@@ -121,7 +121,7 @@ describe("home", () => {
 	test("a reset list reads as being reset and closes every spend with no Check again; Refresh after the next post opens them", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
-		await waitFor(() => labelRow(LABELS.active).getByText("Active"))
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		act(() => app.control.resetAllowList())
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		expect(await allowLine("Allow list #129 being reset")).toBe("Allow list #129 being reset wait for its next post")
@@ -138,12 +138,12 @@ describe("home", () => {
 		act(() => app.control.approveBirths())
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		expect(await allowLine("Allow list #130")).toBe("Allow list #130 posted just now (chain time)")
-		await waitFor(() => labelRow(LABELS.active).getByText("Active"))
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		for (const name of ["Send privately", "Withdraw to Ethereum"])
 			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
 	})
 
-	test("a list failure the adapter holds goes before a label's earlier Active, so its spends close", async () => {
+	test("a list failure the adapter holds goes before a label's earlier Enabled, so its spends close", async () => {
 		let held = false
 		const app = renderApp({
 			patch: (s) => ({
@@ -156,7 +156,7 @@ describe("home", () => {
 			}),
 		})
 		await connectAztec(app.user)
-		await waitFor(() => labelRow(LABELS.active).getByText("Active"))
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		held = true
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		await waitFor(() => labelRow(LABELS.active).getByText("Allow list does not match the chain"))
@@ -226,7 +226,7 @@ describe("home", () => {
 		},
 	)
 
-	test("an unavailable list after an Active check keeps Active and its spends open", async () => {
+	test("an unavailable list after an Enabled check keeps Enabled and its spends open", async () => {
 		let calls = 0
 		let down = false
 		const app = renderApp({
@@ -242,13 +242,13 @@ describe("home", () => {
 			}),
 		})
 		await connectAztec(app.user)
-		await waitFor(() => labelRow(LABELS.active).getByText("Active"))
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		const before = calls
 		down = true
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		await waitFor(() => expect(calls).toBeGreaterThan(before))
 		await act(() => new Promise((r) => setTimeout(r, 20)))
-		labelRow(LABELS.active).getByText("Active")
+		labelRow(LABELS.active).getByText("Enabled")
 		expect(screen.queryByText("Allow list unavailable")).toBeNull()
 		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))).toBe(false)
 	})
