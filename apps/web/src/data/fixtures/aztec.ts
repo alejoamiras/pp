@@ -5,7 +5,7 @@
  */
 import type { Address } from "viem"
 import type { AztecAddress, Origin } from "../stack-types"
-import { assertSpendable, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
+import { assertSpendable, MAX_NOTES_PER_BURN, ragequitChunks, SPONSORED_CALLS_PER_TX } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
@@ -189,6 +189,7 @@ export function fixtureAztec(w: World): AztecPort {
 			return values.map(parseU128).filter((v): v is bigint => v !== null)
 		},
 		publicBalance: async (owner) => publicOf(w, owner),
+		labelsPerTx: SPONSORED_CALLS_PER_TX,
 		async transferPrivate(from, { to, amount, label, origin }, on) {
 			// The wallet refuses an address that cannot receive notes before it proves anything.
 			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
@@ -203,12 +204,12 @@ export function fixtureAztec(w: World): AztecPort {
 			)
 		},
 		async transferBatch(from, { to, sends }, on) {
-			assertBatch(sends)
+			assertBatch(sends, SPONSORED_CALLS_PER_TX)
 			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
 			for (const s of sends) assertListed(w, s.label, s.origin)
 			for (const s of sends) assertSpendable(noteValues(w, from, s.label), s.amount)
 			on.handoff()
-			return send(w, "transferPrivate", batchSpend(w, from, to, sends))
+			return send(w, "transferPrivate", on, batchSpend(w, from, to, sends))
 		},
 		async unshield(from, { amount, label, origin }, on) {
 			assertListed(w, label, origin)

@@ -4,6 +4,9 @@ import { BridgeFailure } from "./errors"
 /** `burn_for_exit` consumes at most this many notes per call. */
 export const MAX_NOTES_PER_BURN = 8
 
+/** App calls one sponsored transaction carries: the account entrypoint runs five, and the SponsoredFPC's payment is one. */
+export const SPONSORED_CALLS_PER_TX = 4
+
 const desc = (a: bigint, b: bigint) => (a > b ? -1 : a < b ? 1 : 0)
 
 /**

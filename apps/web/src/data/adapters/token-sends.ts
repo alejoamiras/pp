@@ -13,7 +13,7 @@ import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { registeredBy } from "../capabilities"
-import { assertSpendable } from "../chunks"
+import { assertSpendable, SPONSORED_CALLS_PER_TX } from "../chunks"
 import { AllowListError, BridgeFailure, codeOf } from "../errors"
 import { NO_LIST_CODES, noListCode, spendFresh } from "../list-post"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
@@ -178,7 +178,7 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend | "
 		transferPrivate: (from, a, on) =>
 			spend("transferPrivate", from, a, on, (wallet, path) => payloads.transferPrivate(wallet, a, path)),
 		transferBatch: async (from, { to, sends }, on) => {
-			assertBatch(sends)
+			assertBatch(sends, SPONSORED_CALLS_PER_TX)
 			const paths = await checkedPaths(d.allowList, sends)
 			// As `spend`: read after the checks' wait, so notes spent meanwhile refuse before the handoff.
 			for (const s of sends) assertSpendable(await d.notes(from, s.label), s.amount)

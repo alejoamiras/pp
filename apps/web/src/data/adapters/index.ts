@@ -13,6 +13,7 @@ import { demoSender } from "#demo-sender"
 import { getAddress } from "viem"
 import { target } from "../../target"
 import { stageManifest } from "../capabilities"
+import { SPONSORED_CALLS_PER_TX } from "../chunks"
 import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
 import type { AllowListPort, AztecPort, Deployment, ExitPort, SessionPort } from "../ports"
@@ -132,6 +133,7 @@ const aztec: AztecPort = {
 	balancesByLabel: async (owner) => (await loadAztec()).port.balancesByLabel(owner),
 	notesByLabel: async (owner, label) => (await loadAztec()).port.notesByLabel(owner, label),
 	publicBalance: async (owner) => (await loadAztec()).port.publicBalance(owner),
+	labelsPerTx: SPONSORED_CALLS_PER_TX,
 	transferPrivate: async (from, a, on) => (await loadSends()).transferPrivate(from, a, on),
 	transferBatch: async (from, a, on) => (await loadSends()).transferBatch(from, a, on),
 	unshield: async (from, a, on) => (await loadSends()).unshield(from, a, on),

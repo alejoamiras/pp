@@ -13,16 +13,13 @@ export interface LabelSend {
 	amount: bigint
 }
 
-/** Label sends one sponsored transaction carries: the account entrypoint runs five calls, and the SponsoredFPC's payment is one. */
-export const CALLS_PER_TX = 4
-
 /**
  * Refuses a batch no one transaction sends as asked, before anything is read.
- * @throws RangeError when `sends` holds none or more than `CALLS_PER_TX`, a label twice (one call per label, so two
+ * @throws RangeError when `sends` holds none or more than `labelsPerTx`, a label twice (one call per label, so two
  *   never race for its notes), or an amount outside 1 to 2^128 - 1
  */
-export function assertBatch(sends: readonly LabelSend[]): void {
-	if (sends.length === 0 || sends.length > CALLS_PER_TX) throw new RangeError(`a batch carries 1 to ${CALLS_PER_TX} label sends`)
+export function assertBatch(sends: readonly LabelSend[], labelsPerTx: number): void {
+	if (sends.length === 0 || sends.length > labelsPerTx) throw new RangeError(`a batch carries 1 to ${labelsPerTx} label sends`)
 	if (new Set(sends.map((s) => s.label)).size !== sends.length) throw new RangeError("a batch pays each label once")
 	if (sends.some((s) => s.amount <= 0n || s.amount >= 1n << 128n)) throw new RangeError("a batch sends amounts of 1 to 2^128 - 1")
 }

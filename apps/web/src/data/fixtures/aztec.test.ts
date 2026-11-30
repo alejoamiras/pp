@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest"
+import { approveBirths } from "./allow-list"
 import { fixtureAztec } from "./aztec"
 import { ACCOUNTS, LABELS } from "./seed"
 import { createWorld } from "./world"
@@ -45,4 +46,40 @@ describe("the fixture Aztec port", () => {
 			expect(handoff).not.toHaveBeenCalled()
 		},
 	)
+
+	test("a batch pays every label's part in one transaction, and a fault or a revert at inclusion leaves every label as it was", async () => {
+		const w = createWorld({ chainId: 31337, storage: null })
+		approveBirths(w)
+		const aztec = fixtureAztec(w)
+		const [from, to] = [ACCOUNTS.aztec, ACCOUNTS.aztec2]
+		const sends = [
+			{ label: LABELS.active, origin: 0 as const, amount: 30_000_000n },
+			{ label: LABELS.shielded, origin: 1 as const, amount: 2_000_000n },
+		]
+		const before = structuredClone(w.s.aztecNotes)
+		w.update((s) => void s.faults.fail.push({ op: "transferPrivate", code: "REVERTED" }))
+		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: () => {} })).resolves.toMatchObject({
+			status: "reverted",
+		})
+		// The later label leaves the list between the handoff and inclusion: the token's own check reverts the whole transaction.
+		const revoke = () => w.update((s) => void (s.allowList.birth = s.allowList.birth.filter((l) => l !== LABELS.shielded)))
+		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: revoke })).resolves.toMatchObject({ status: "reverted" })
+		expect(w.s.aztecNotes).toEqual(before)
+		approveBirths(w)
+		w.update((s) => void s.allowList.birth.push(LABELS.shielded))
+		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: () => {} })).resolves.toMatchObject({
+			status: "success",
+		})
+		const held = (owner: typeof from) => w.s.aztecNotes.filter((n) => n.owner === owner).map((n) => [n.label, n.value])
+		expect(held(to)).toEqual([
+			[LABELS.active, 30_000_000n],
+			[LABELS.shielded, 2_000_000n],
+		])
+		expect(held(from)).toEqual(
+			expect.arrayContaining([
+				[LABELS.active, 10_000_000n],
+				[LABELS.shielded, 10_500_000n],
+			]),
+		)
+	})
 })

@@ -108,6 +108,7 @@ describe("dispatch", () => {
 	test("a send that reads before its handoff, or sends several functions, needs every one of them granted", async () => {
 		const needs: [keyof AztecPort, AztecAction[]][] = [
 			["transferPrivate", ["transferPrivate", "notes"]],
+			["transferBatch", ["transferPrivate", "notes"]],
 			["unshield", ["unshield", "notes"]],
 			["ragequit", ["ragequit", "notes"]],
 			["shield", ["shield", "publicBalance"]],

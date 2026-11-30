@@ -220,7 +220,12 @@ export interface AztecPort {
 		on: AztecSendHooks,
 	): Promise<Sent>
 	/**
-	 * Checked spends from up to `CALLS_PER_TX` labels to one recipient, in one transaction: every label's path
+	 * Label sends one `transferBatch` carries. A send plans by it and its copy counts by it, so an adapter
+	 * that carries more needs no screen change.
+	 */
+	readonly labelsPerTx: number
+	/**
+	 * Checked spends from up to `labelsPerTx` labels to one recipient, in one transaction: every label's path
 	 * comes from one record, and each label pays from one call.
 	 * @throws RangeError before anything is read when `assertBatch` refuses `sends`; `OVER_NOTE_CAP` before the
 	 *   handoff when a label's notes, read after the check, cannot pay its part; otherwise as `transferPrivate`
