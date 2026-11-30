@@ -18,6 +18,8 @@ const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"])
 
 const isDisabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 const reasonOf = (el: HTMLElement) => document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent
+/** The allow-list line whose badge reads `state`, as one sentence. */
+const allowLine = async (state: string) => (await screen.findByText(state)).parentElement?.textContent
 
 describe("home", () => {
 	test("no bridge for pending, revoked, exiting or zero-value notes; only an approved note with a value offers one", async () => {
@@ -93,7 +95,7 @@ describe("home", () => {
 	test("ABSENT and STALE_ROOT close Send and Unshield with their reason, ragequit stays open, and the list's age is chain time", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
-		await screen.findByText("Allow list #128 posted 4 min ago (chain time)")
+		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 4 min ago (chain time)")
 		const bridged = labelRow(LABELS.revoked)
 		bridged.getByText("Not found in the latest list")
 		expect(reasonOf(bridged.getByRole("button", { name: "Send privately" }))).toBe(
@@ -122,7 +124,7 @@ describe("home", () => {
 		await waitFor(() => labelRow(LABELS.active).getByText("Active"))
 		act(() => app.control.resetAllowList())
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
-		await screen.findByText("Allow list #129 being reset: wait for its next post")
+		expect(await allowLine("Allow list #129 being reset")).toBe("Allow list #129 being reset wait for its next post")
 		await waitFor(() => labelRow(LABELS.active).getByText("Allow list being reset"))
 		const active = labelRow(LABELS.active)
 		for (const name of ["Send privately", "Withdraw to Ethereum"])
@@ -135,7 +137,7 @@ describe("home", () => {
 
 		act(() => app.control.approveBirths())
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
-		await screen.findByText("Allow list #130 posted just now (chain time)")
+		expect(await allowLine("Allow list #130")).toBe("Allow list #130 posted just now (chain time)")
 		await waitFor(() => labelRow(LABELS.active).getByText("Active"))
 		for (const name of ["Send privately", "Withdraw to Ethereum"])
 			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
@@ -352,7 +354,7 @@ describe("home", () => {
 			}),
 		})
 		await connectAztec(app.user)
-		await screen.findByText("No allow list posted yet: wait for its first post")
+		expect(await allowLine("No allow list posted yet")).toBe("No allow list posted yet wait for its first post")
 		await waitFor(() => labelRow(LABELS.active).getByText("No allow list yet"))
 	})
 
@@ -377,7 +379,7 @@ describe("home", () => {
 		await waitFor(() => expect(reads).toBe(1))
 		await act(async () => {})
 		await act(() => vi.advanceTimersByTimeAsync(1_000))
-		await screen.findByText("Allow list unreadable: refresh to try again")
+		expect(await allowLine("Allow list unreadable")).toBe("Allow list unreadable refresh to try again")
 		expect(reads).toBe(2)
 	})
 })

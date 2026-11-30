@@ -5,7 +5,7 @@ import { messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge } from "../../data/model"
-import { ActionButton, Amount, Callout, EmptyState, Panel, StateBadge, shortHex } from "../../ui"
+import { ActionButton, Amount, Callout, EmptyState, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow } from "./LabelRow"
 import { type PublicAction, PublicRow } from "./PublicRow"
@@ -35,25 +35,41 @@ function AllowListProgressLine() {
 	)
 }
 
+/**
+ * The list's state on a short badge and the rest as text that wraps: the whole sentence on one nowrap
+ * badge was wider than a phone's column and pushed the page sideways.
+ */
+function ListLine({ tone, state, detail, post }: { tone: Tone; state: string; detail?: string; post?: string }) {
+	return (
+		<span
+			className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+			{...(post ? { "data-testid": "allow-list-age", "data-post": post } : {})}
+		>
+			<StateBadge tone={tone}>{state}</StateBadge> {detail ? <span className="text-meta text-ink-2">{detail}</span> : null}
+		</span>
+	)
+}
+
 function AllowListLine() {
 	const { source } = useApp()
 	const allow = useAllowList(source, true)
-	if (allow.isError) return <StateBadge tone="bad">Allow list unreadable: refresh to try again</StateBadge>
-	if (!allow.data) return <StateBadge tone="neutral">Reading the allow list</StateBadge>
+	if (allow.isError) return <ListLine tone="bad" state="Allow list unreadable" detail="refresh to try again" />
+	if (!allow.data) return <ListLine tone="neutral" state="Reading the allow list" />
 	const { record, nowSec } = allow.data
 	const post = listPost(record)
-	return (
-		<span data-testid="allow-list-age" data-post={post}>
-			{post === "posted" ? (
-				<StateBadge tone="ok">{`Allow list #${record.sequence} posted ${chainAge(record.rootTime, nowSec).text}`}</StateBadge>
-			) : (
-				<StateBadge tone="wait">
-					{post === "resetting"
-						? `Allow list #${record.sequence} being reset: wait for its next post`
-						: "No allow list posted yet: wait for its first post"}
-				</StateBadge>
-			)}
-		</span>
+	if (post === "posted")
+		return (
+			<ListLine
+				tone="ok"
+				state={`Allow list #${record.sequence}`}
+				detail={`posted ${chainAge(record.rootTime, nowSec).text}`}
+				post={post}
+			/>
+		)
+	return post === "resetting" ? (
+		<ListLine tone="wait" state={`Allow list #${record.sequence} being reset`} detail="wait for its next post" post={post} />
+	) : (
+		<ListLine tone="wait" state="No allow list posted yet" detail="wait for its first post" post={post} />
 	)
 }
 

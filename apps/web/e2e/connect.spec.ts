@@ -18,7 +18,8 @@ test.use({ family: "connect", cells: 3, spares: 0 })
 const FIXTURE_NOTE = "4097"
 
 // Fails if the page or the wallet frame is not cross-origin isolated, the served headers drift from
-// the built ones, the SDK, Radix or zod trip the CSP, or a label-state badge runs into its meaning.
+// the built ones, the SDK, Radix or zod trip the CSP, a label-state badge runs into its meaning, or
+// the connected page scrolls sideways at a phone's width.
 test("connects the plain wallet in an isolated page and frame, under the CSP, sending nothing", async ({ page, run, actor }) => {
 	const watch = await watchPage(page)
 
@@ -46,6 +47,11 @@ test("connects the plain wallet in an isolated page and frame, under the CSP, se
 	const frame = await connectWallet(page, { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address })
 	expect(await frame.evaluate(() => crossOriginIsolated)).toBe(true)
 	expect(await submitted(frame)).toEqual([])
+
+	await page.setViewportSize({ width: 390, height: 844 })
+	await expect(page.getByTestId("allow-list-age")).toBeVisible()
+	const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+	expect(overflow, "px the connected page scrolls sideways at 390 px").toBe(0)
 	await watch.clean()
 })
 
