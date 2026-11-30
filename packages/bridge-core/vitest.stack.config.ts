@@ -1,5 +1,6 @@
 import { defineConfig } from "vitest/config"
 import { sharedTest } from "../../vitest.base"
+import ShardByDuration from "./test/integration/stack/shard-sequencer"
 
 /*
  * The bridge's suite against one running local stack, attached through PP_STACK_MANIFEST only: it
@@ -14,6 +15,7 @@ export default defineConfig({
 		include: ["test/integration/stack/**/*.stack.test.ts"],
 		globalSetup: ["./test/integration/stack/global-setup.ts"],
 		fileParallelism: false,
+		sequence: { sequencer: ShardByDuration },
 		testTimeout: 600_000,
 		hookTimeout: 600_000,
 		reporters: ["verbose"],

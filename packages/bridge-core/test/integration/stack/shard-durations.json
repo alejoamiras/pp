@@ -1,0 +1,50 @@
+{
+	"test/integration/stack/births.stack.test.ts": {
+		"tests": 1,
+		"seconds": 41
+	},
+	"test/integration/stack/bridge.stack.test.ts": {
+		"tests": 3,
+		"seconds": 64
+	},
+	"test/integration/stack/cli.stack.test.ts": {
+		"tests": 1,
+		"seconds": 48
+	},
+	"test/integration/stack/deploy.stack.test.ts": {
+		"tests": 3,
+		"seconds": 44
+	},
+	"test/integration/stack/exit.stack.test.ts": {
+		"tests": 2,
+		"seconds": 72
+	},
+	"test/integration/stack/journal.stack.test.ts": {
+		"tests": 3,
+		"seconds": 81
+	},
+	"test/integration/stack/open-later.stack.test.ts": {
+		"tests": 2,
+		"seconds": 50
+	},
+	"test/integration/stack/path.stack.test.ts": {
+		"tests": 1,
+		"seconds": 26
+	},
+	"test/integration/stack/private-exit.stack.test.ts": {
+		"tests": 1,
+		"seconds": 32
+	},
+	"test/integration/stack/public-exit.stack.test.ts": {
+		"tests": 1,
+		"seconds": 32
+	},
+	"test/integration/stack/reprove.stack.test.ts": {
+		"tests": 3,
+		"seconds": 75
+	},
+	"test/integration/stack/submit.stack.test.ts": {
+		"tests": 4,
+		"seconds": 106
+	}
+}
