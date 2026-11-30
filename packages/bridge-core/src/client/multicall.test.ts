@@ -1,10 +1,11 @@
 import { POOL_VAULT_ERRORS_ABI } from "@pp/pool-client"
-import { decodeFunctionData, encodeErrorResult, type Hex, toHex } from "viem"
+import { decodeFunctionData, encodeErrorResult, type Hex, keccak256, size, toHex } from "viem"
 import { describe, expect, it } from "vitest"
+import { MULTICALL3_RUNTIME } from "../../scripts/sandbox/multicall3"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { PORTAL } from "../test/client-fakes"
 import { decodeReturnError } from "./boundary"
-import { type BatchSpend, batchCall, MULTICALL3, MULTICALL3_ABI } from "./multicall"
+import { type BatchSpend, batchCall, MULTICALL3, MULTICALL3_ABI, MULTICALL3_CODEHASH } from "./multicall"
 
 const spend = (n: bigint): BatchSpend => ({
 	proof: {
@@ -18,6 +19,11 @@ const spend = (n: bigint): BatchSpend => ({
 	},
 	noteData: [{ hint: toHex(n, { size: 32 }), data: toHex(n, { size: 2 }) }],
 	secretHash: toHex(n + 7n, { size: 32 }),
+})
+
+it("pins the hash of the runtime the local stack installs", () => {
+	expect(keccak256(MULTICALL3_RUNTIME)).toBe(MULTICALL3_CODEHASH)
+	expect(size(MULTICALL3_RUNTIME)).toBe(3808)
 })
 
 describe("batchCall", () => {

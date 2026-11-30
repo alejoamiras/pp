@@ -1,12 +1,14 @@
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
-import { type Address, getAbiItem, type Hex, type PublicClient } from "viem"
+import { type Address, getAbiItem, type Hex, keccak256, type PublicClient } from "viem"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { assertGenerationBindings, BindingMismatchError, type BindingsClient, rollupEndpointsOf } from "../generation-bindings"
 import { hubBindingAt } from "../hub-l2"
 import type { StackManifest } from "../stack-manifest"
 import { guarded } from "./boundary"
 import { BridgeClientError } from "./errors"
+import { MULTICALL3, MULTICALL3_CODEHASH } from "./multicall"
 import { freshHead, windowedLogs } from "./resolve"
+import { MAX_BATCH } from "./select"
 import { bridgeOf } from "./session"
 import { type BridgeDeployment, deploymentId } from "./types"
 
@@ -15,8 +17,11 @@ const PORTAL_CREATED = getAbiItem({ abi: PORTAL_FACTORY_ABI, name: "PortalCreate
 /** What a manifest names for one bridge generation, copied out of it. */
 export type NamedDeployment = Omit<BridgeDeployment, "rollupVersion"> & { factory: Address; hub: Hex }
 
-/** A checked deployment; `outbox` is the Outbox the portal and the node both name. */
-export type ClientDeployment = BridgeDeployment & { id: string; outbox: Address }
+/**
+ * A checked deployment; `outbox` is the Outbox the portal and the node both name. `maxBatch` is how
+ * many spends one send may carry: `MAX_BATCH` when Multicall3's pinned code is at its address, else 1.
+ */
+export type ClientDeployment = BridgeDeployment & { id: string; outbox: Address; maxBatch: number }
 
 export type DeploymentReader = BindingsClient & Pick<PublicClient, "getChainId" | "request" | "getLogs">
 
@@ -61,6 +66,20 @@ export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode,
 		)
 		if (!created.length) throw new BridgeClientError("DEPLOYMENT_MISMATCH")
 		const { factory: _, ...rest } = d
-		return { ...rest, rollupVersion: rollup.rollupVersion, outbox: rollup.outbox, id: deploymentId(d) }
+		const maxBatch = await batchCapOf(reader)
+		return { ...rest, rollupVersion: rollup.rollupVersion, outbox: rollup.outbox, id: deploymentId(d), maxBatch }
 	})
+}
+
+/**
+ * `MAX_BATCH` when the code at `MULTICALL3` hashes to the pinned runtime; 1 when it is absent, other
+ * or unreadable. Never throws, so a single bridge never depends on Multicall3.
+ */
+async function batchCapOf(reader: Pick<PublicClient, "request">): Promise<number> {
+	try {
+		const code = await reader.request({ method: "eth_getCode", params: [MULTICALL3, "latest"] })
+		return typeof code === "string" && code.length > 2 && keccak256(code as Hex) === MULTICALL3_CODEHASH ? MAX_BATCH : 1
+	} catch {
+		return 1
+	}
 }

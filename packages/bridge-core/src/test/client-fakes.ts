@@ -69,7 +69,7 @@ export function manifest(hub: Hex = HUB): StackManifest {
 	}
 }
 
-export const DEPLOYMENT: ResolverDeployment & { id: string } = {
+export const DEPLOYMENT: ResolverDeployment & { id: string; maxBatch: number } = {
 	portal: PORTAL,
 	chainId: 31337,
 	hub: HUB,
@@ -78,6 +78,7 @@ export const DEPLOYMENT: ResolverDeployment & { id: string } = {
 	poolVault: VAULT,
 	deployBlock: 100n,
 	id: deploymentId({ chainId: 31337, portal: PORTAL, hub: HUB }),
+	maxBatch: 1,
 }
 
 export function fakePool() {

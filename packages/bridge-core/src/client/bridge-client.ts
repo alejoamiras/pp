@@ -2,6 +2,7 @@ import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { type Address, createPublicClient, type Hash, http, type WalletClient } from "viem"
+import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import type { StackManifest } from "../stack-manifest"
 import { guarded, translate } from "./boundary"
 import { abortable, type ClaimNode, claimPayload, type WaitClaimableOptions, waitClaimable } from "./claim"
@@ -33,6 +34,12 @@ export interface BridgeClient {
 	preflight(a: { recipient: AztecAddress; wallet: PreflightWallet }): Promise<void>
 	/** Sends a checked bridge spend; see `submit` for the checks, the journal and the outcome codes. */
 	submit(spend: PreparedBridgeSpend, l1: WalletClient, s: BridgeSession, o?: SubmitOptions): Promise<BridgeReceipt>
+	/**
+	 * How many spends one send may carry, and what the portal still accepts before its lifetime cap,
+	 * read live: `LIFETIME_CAP - grossAccepted`, 0 at or past the cap.
+	 * @throws BridgeClientError `RPC_FAILED` when the capacity read fails
+	 */
+	batchLimits(): Promise<{ maxBatch: number; capacity: bigint }>
 	/** Resolves once the bridge's message can be consumed on L2. */
 	waitClaimable(r: BridgeReceipt, o?: WaitClaimableOptions): Promise<void>
 	/** The hub's `claim_from_pool` call for `r`, paid by the SponsoredFPC, for the recipient's wallet to send. */
@@ -160,6 +167,16 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	return Object.freeze({
 		preflight: async (a) => preflight({ deployment: await deployment(), node, preflights }, a),
 		submit: (spend, l1, s, o) => submit(submitContext, spend, l1, s, o),
+		batchLimits: () =>
+			guarded(async () => {
+				const d = await deployment()
+				const portal = { address: d.portal, abi: PROCESSOR_PORTAL_ABI } as const
+				const [cap, gross] = await Promise.all([
+					reader.readContract({ ...portal, functionName: "LIFETIME_CAP" }),
+					reader.readContract({ ...portal, functionName: "grossAccepted" }),
+				])
+				return { maxBatch: d.maxBatch, capacity: cap > gross ? cap - gross : 0n }
+			}),
 		waitClaimable: async (r, o) => {
 			await abortable(deployment(), o?.signal).catch((e: unknown) => {
 				throw translate(e)

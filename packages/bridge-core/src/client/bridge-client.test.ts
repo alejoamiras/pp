@@ -19,12 +19,14 @@ import {
 	randomRecipient,
 	VAULT,
 } from "../test/client-fakes"
+import { MULTICALL3_RUNTIME } from "../../scripts/sandbox/multicall3"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
 import { type BridgeClient, bridgeClientOver, type ClientIo, clientIo, createBridgeClient } from "./bridge-client"
 import type { WaitClaimableOptions } from "./claim"
 import { BridgeClientError } from "./errors"
 import type { ExitContext } from "./exits-chain"
 import type { prepareBridgeSpend } from "./prepare"
+import { MAX_BATCH } from "./select"
 import type { BridgeSession } from "./session"
 import type { SubmitOptions } from "./submit"
 import { type ClientTiming, LOCAL_TIMING, PUBLIC_CHAIN_TIMING } from "./timing"
@@ -68,6 +70,8 @@ type Setup = {
 	/** The head viem's `getBlockNumber` serves at any `cacheTime`: its cache, or another caller's request in flight. */
 	viemHead?: bigint
 	timing?: ClientTiming
+	/** What `eth_getCode` answers at Multicall3's address; an Error makes the read fail. Unset, the read fails. */
+	code?: Hex | Error
 }
 
 function setup(o: Setup = {}) {
@@ -86,8 +90,14 @@ function setup(o: Setup = {}) {
 	)
 	const getBlockNumber = async () => o.viemHead ?? chain.head
 	const waitForTransactionReceipt = vi.fn(chain.reader.waitForTransactionReceipt)
+	const request = async (q: { method: string }) => {
+		if (q.method !== "eth_getCode") return (chain.reader.request as (q: unknown) => Promise<unknown>)(q)
+		if (o.code === undefined || o.code instanceof Error) throw o.code ?? new Error("unexpected eth_getCode")
+		return o.code
+	}
 	const reader = {
 		...chain.reader,
+		request,
 		getChainId: vi.fn(async () => o.chainId ?? 31337),
 		readContract,
 		getLogs,
@@ -213,6 +223,33 @@ describe("createBridgeClient", () => {
 		mutable.proof.pubSignals[5] = [1n]
 		expect(await sent).toMatchObject({ amount: 70n })
 		expect(t.chain.writeContract.mock.calls[0]?.[0].args[2]).not.toBe(mutable.secretHash)
+	})
+
+	it("batches up to MAX_BATCH where Multicall3's pinned code is, and reads the portal's capacity live", async () => {
+		const t = setup({ code: MULTICALL3_RUNTIME, reads: { grossAccepted: 10n ** 24n - 5n } })
+		expect(await t.client.batchLimits()).toEqual({ maxBatch: MAX_BATCH, capacity: 5n })
+		t.readContract.mockImplementation(async (q: { functionName: string }) =>
+			q.functionName === "grossAccepted" ? 10n ** 24n + 1n : BINDINGS[q.functionName],
+		)
+		expect(await t.client.batchLimits()).toEqual({ maxBatch: MAX_BATCH, capacity: 0n })
+	})
+
+	it.each<[string, Hex | Error]>([
+		["no code", "0x"],
+		["other code", "0x6001"],
+		["a failed read", new Error("socket hang up")],
+	])("with %s at Multicall3's address, sends one spend at a time and still submits", async (_, code) => {
+		const t = setup({ code })
+		expect((await t.client.batchLimits()).maxBatch).toBe(1)
+		const session = await openSession()
+		const recipient = await randomRecipient()
+		const wallet = {
+			...aztecWallet([recipient]),
+			getChainInfo: vi.fn(async () => ({ chainId: new Fr(31337), version: new Fr(1) })),
+			simulateTx: vi.fn(async () => ({})),
+		}
+		await t.client.preflight({ recipient, wallet: wallet as never })
+		expect(await t.client.submit(await bridgeSpend(recipient), t.chain.wallet(), session)).toMatchObject({ amount: 70n })
 	})
 
 	it.each([
