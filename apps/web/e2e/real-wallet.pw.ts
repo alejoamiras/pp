@@ -1,8 +1,9 @@
 /**
  * The pinned release of the real wallet, driven through its own windows behind the browser-level
- * fence (run with `bun run --cwd packages/e2e-kit test:real-wallet`). Serial, one account: each
- * test builds on the state the previous one left. Payer: anvil's seeded accounts on L1, the
- * SponsoredFPC on Aztec; the wallet's account never holds Fee Juice.
+ * fence (run with `bun run --cwd packages/e2e-kit test:real-wallet`). Serial: each test builds on
+ * the state the previous one left. The wallet holds two accounts and grants both; every flow runs
+ * from the first, and the last test pays the second. Payer: anvil's seeded accounts on L1, the
+ * SponsoredFPC on Aztec; the wallet's accounts never hold Fee Juice.
  */
 import type { Page } from "@playwright/test"
 import { createBridgeClient, type KeyValueStore } from "@pp/bridge-core"
@@ -36,6 +37,8 @@ const ACTIVE_MS = 60_000
 const READ_MS = 60_000
 /** The kit's action timeout: a click waits this long for its button to enable (the bridge's recipient check, the exit's notes). */
 const ACTION_MS = 60_000
+/** The other account's tab reading a private send through the wallet; measured at about 6 s. */
+const DISCOVERED_MS = 2 * 60_000
 
 /**
  * A test's cap: its waits in sequence, plus two minutes for the steps between them. Approval ends
@@ -47,6 +50,15 @@ function capOf(...waits: number[]): number {
 
 /** What `claims` left for `ragequits`: the serial tests share this worker. */
 let claimed: { label: bigint; amount: bigint; init: bigint } | undefined
+/** What `withdraws` left in the first account for `pays the other account`. */
+let left: { label: bigint; amount: bigint } | undefined
+
+/** The account the app has selected; `aztec-account` matches one tab per granted account. */
+async function selectedAccount(page: Page): Promise<string> {
+	const account = await page.getByTestId("connect-panel").getAttribute("data-account")
+	if (!account) throw new Error("the app shows no connected account")
+	return account
+}
 
 function sendSeq(rw: RealWallet, n: number): number {
 	const seq = rw.node.calls().filter((c) => c.name === "sendTx")[n]?.seq
@@ -86,6 +98,7 @@ test("boot", async ({ realWallet: rw }) => {
 	await rw.driver.onboard()
 	const id = await rw.driver.addNetwork("pp-local", rw.node.url)
 	expect(id, "the wallet chain id the stack's network gets").toBe(rw.expectedChainId)
+	await rw.driver.addAccount("Savings")
 	await expect
 		.poll(() => rw.node.calls().some((c) => c.name === "getNodeInfo"), {
 			message: "the wallet reaches the stack through the recording proxy",
@@ -98,7 +111,9 @@ test("connects", async ({ realWallet: rw }) => {
 	await rw.appPage.goto(`${rw.appOrigin}/`)
 	const grid = await rw.driver.connect(rw.appPage)
 	rw.log(`connected; both sides showed ${grid.join("")}`)
-	await expect(rw.appPage.getByTestId("aztec-account")).toHaveCount(1)
+	const tabs = rw.appPage.getByTestId("aztec-account")
+	await expect(tabs, "one tab per granted account").toHaveCount(2)
+	rw.log(`tabs ${JSON.stringify(await tabs.allTextContents())}`)
 	expect(await rw.appPage.evaluate(() => crossOriginIsolated), "the app stays cross-origin isolated with the wallet loaded").toBe(true)
 })
 
@@ -111,8 +126,7 @@ test("claims", async ({ realWallet: rw, run }, testInfo) => {
 	const s = await seededStack(run)
 	const note = await approvedNote(s.pool)
 	const amount = (note.value * 7n) / 10n
-	const account = await page.getByTestId("aztec-account").getAttribute("data-address")
-	if (!account) throw new Error("the app shows no connected account")
+	const account = await selectedAccount(page)
 	expect(await rw.chain.sponsorFeeJuice(), "the SponsoredFPC holds Fee Juice").toBeGreaterThan(0n)
 	expect(await rw.chain.feeJuice(account), "the wallet's account holds no Fee Juice").toBe(0n)
 	expect(rw.node.sentTxHashes(), "the wallet has sent nothing yet").toEqual([])
@@ -242,7 +256,7 @@ test("ragequits", async ({ realWallet: rw, run }) => {
 	).toEqual([])
 })
 
-// Last, on a note of its own: in the pinned wallet, a ragequit requested after a private exit never opens.
+// After the ragequit, on a note of its own: in the pinned wallet, a ragequit requested after a private exit never opens.
 // Fails if the wallet refuses, cannot simulate or cannot prove the hub's private exit from the app, if
 // anyone but the SponsoredFPC pays, if its public effects name the account, if no ticket to the payee
 // comes from the exit the wallet sent, or if the wallet does not see its own change.
@@ -260,8 +274,7 @@ test("withdraws", async ({ realWallet: rw, run }) => {
 	const withdrawn = amount / 2n
 	const payee = privateKeyToAccount(generatePrivateKey()).address
 	await page.getByRole("button", { name: "Balances" }).click()
-	const account = await page.getByTestId("aztec-account").getAttribute("data-address")
-	if (!account) throw new Error("the app shows no connected account")
+	const account = await selectedAccount(page)
 
 	expect(rw.node.sentTxHashes(), "the claim and the ragequit are the wallet's only sends so far").toHaveLength(2)
 	const screen = await bridgeAndClaimInWallet(rw, s, note, amount)
@@ -300,4 +313,44 @@ test("withdraws", async ({ realWallet: rw, run }) => {
 		timeout: READ_MS,
 	})
 	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the exit").toHaveLength(4)
+	left = { label: note.label, amount: amount - withdrawn }
+})
+
+// The only check of the wallet's discovery across its own accounts. Fails if the wallet cannot prove
+// or send a private transfer to its other account from the app, or if that account's tab does not
+// read the note through the wallet rather than keep the sender's row.
+test("pays the other account", async ({ realWallet: rw, run }) => {
+	test.setTimeout(capOf(ACTIVE_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS, DISCOVERED_MS))
+	if (!left) throw new Error("withdraws left no balance to send")
+	const page = rw.appPage
+	const s = await seededStack(run)
+	const from = await selectedAccount(page)
+	const tabs = await page.getByTestId("aztec-account").evaluateAll((els) => els.map((e) => e.getAttribute("data-address") ?? ""))
+	const to = tabs.find((a) => a !== "" && a !== from)
+	if (!to) throw new Error(`no second account among the tabs ${JSON.stringify(tabs)}`)
+	const sent = left.amount / 2n
+	const change = `${formatAmount(left.amount - sent, s.decimals, 2)}${s.symbol}`
+	const credit = `${formatAmount(sent, s.decimals, 2)}${s.symbol}`
+	expect(credit, "the credit renders unlike the change, so a stale sender row fails").not.toBe(change)
+
+	const row = page.locator(`[data-testid="label-row"][data-label="${left.label}"]`)
+	await expect(row).toHaveAttribute("data-state", "ACTIVE", { timeout: ACTIVE_MS })
+	await row.getByRole("button", { name: "Send privately" }).click()
+	const dialog = page.getByTestId("action-dialog")
+	await dialog.locator(`[data-testid="own-recipient"][data-address="${to}"]`).click()
+	await dialog.getByLabel(/Amount/).fill(plainAmount(sent, s.decimals))
+	const start = Date.now()
+	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Send", exact: true }).click())
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
+	rw.log(`private send approved to sent in ${((Date.now() - start) / 1000).toFixed(1)} s`)
+	expect(rw.node.sentTxHashes(), "the wallet sent exactly one more transaction").toHaveLength(5)
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(amountOf(row)).toHaveText(change, { timeout: READ_MS })
+
+	await page.locator(`[data-testid="aztec-account"][data-address="${to}"]`).click()
+	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", to)
+	const switched = Date.now()
+	await expect(amountOf(row)).toHaveText(credit, { timeout: DISCOVERED_MS })
+	rw.log(`the other account's tab read the note ${((Date.now() - switched) / 1000).toFixed(1)} s after the switch`)
+	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the transfer").toHaveLength(5)
 })
