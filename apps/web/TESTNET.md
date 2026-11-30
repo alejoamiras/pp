@@ -382,7 +382,9 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | A ragequit after a private exit never opens | The pinned Nulo release does not open it ("Leave the pool") | Reload the page |
 | "The Aztec node does not answer. …" | The public testnet node is unreachable | Wait, then try again |
 | "The Aztec node serves L1 chain …; this app is built for …" | The node is on another network or rollup | Report it: the deployment file is out of date |
-| "That wallet is no longer available. Search again." | Nulo is closed or locked | Open Nulo, unlock it, search again |
+| "That wallet is no longer available. Search again." | The wallet you chose is not in the page's latest search | Open Nulo, unlock it, search again |
+| "The wallet has not authorized this app. Unlock it, then try again." | The wallet refused the request as unauthorized | Unlock Nulo, then connect again |
+| "The wallet disconnected. Open it, then try again." | The wallet reported that it disconnected | Open Nulo, then connect again |
 | "A network request failed. Try again." | A request to the node, Sepolia or the services failed | Run the two `curl` checks ("Start the app on the host", step 5); a `502` names the service, and `serve`'s log says why. The public node and RPC also rate-limit: wait a minute |
 | "The bridge stopped. The proving files did not load or did not match what this app expects, …" | `serve` could not verify the proving files: it answers them `503 proving files unavailable` and logs `serve: <cid>: <reason>` | Check `PP_CIRCUITS_DIR`, and run `fetch` again |
 
