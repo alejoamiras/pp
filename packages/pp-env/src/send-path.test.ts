@@ -465,9 +465,24 @@ describe("a send", () => {
 
 	it("backs off doubling inside its budget, and cuts its last attempt at the budget's end", async () => {
 		const raw = await signed(69)
-		send.set((m) => (m === "eth_sendRawTransaction" ? { status: 429 } : { result: null }))
-		await expect(path().send(raw)).rejects.toThrow("was not admitted within 600 ms")
-		expect(send.sends().length).toBeWithin(6, 10)
+		// Each attempt costs 1 ms of clock time, as a real one costs some; the waits are the clock's sleeps.
+		let now = 0
+		const waits: number[] = []
+		const clock: SendPathClock = {
+			now: () => now,
+			sleep: async (ms) => {
+				if (waits.push(ms) > 20) throw new Error("still waiting after 20 waits")
+				now += ms
+			},
+		}
+		send.set((m) => {
+			if (m !== "eth_sendRawTransaction") return { result: null }
+			now += 1
+			return { status: 429 }
+		})
+		await expect(path({}, clock).send(raw)).rejects.toThrow("was not admitted within 600 ms")
+		// Doubling from 10 ms, then 320 clipped to what the 600 ms budget leaves before its 60 ms reserve.
+		expect([waits, send.sends().length]).toEqual([[10, 20, 40, 80, 160, 224], 7])
 		send.set((m) => (m === "eth_sendRawTransaction" ? { hangMs: 1_000, result: keccak256(raw) } : { result: null }))
 		await expect(path({ budgetMs: 300, attemptTimeoutMs: 2_000 }).send(raw)).rejects.toThrow("was not admitted within 300 ms")
 	})
