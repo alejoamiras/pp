@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "./stack-types"
 import { canDispatch, dispatchRefusal, guardAztec, NotGrantedError } from "./actions"
 import { type AztecAction, requiredScopes, stageManifest } from "./capabilities"
-import type { AztecPort } from "./ports"
+import type { AztecPort, Stage } from "./ports"
 import { parseGrant } from "./wallet/grant"
 import type { Grant } from "./wallet/types"
 
@@ -51,9 +51,10 @@ describe("dispatch", () => {
 			caps.map((c) => (c.type === "transaction" ? { ...c, scope: (c.scope as Cap[]).filter((s) => s.function !== "unshield") } : c)),
 		)
 		expect(allowed(dropUnshield, "unshield")).toBe(false)
-		// A dropped scope on the token withdraws the whole contract: its other calls close too.
+		// A dropped scope on the token withdraws the whole contract: its other calls close too, and so does
+		// the claim, whose call runs the token.
 		expect(allowed(dropUnshield, "transferPrivate")).toBe(false)
-		expect(allowed(dropUnshield, "claim")).toBe(true)
+		expect(allowed(dropUnshield, "claim")).toBe(false)
 		const more = answer((caps) =>
 			caps.map((c) =>
 				c.type === "transaction"
@@ -123,5 +124,45 @@ describe("dispatch", () => {
 				})
 				expect(inner, `${member} without ${withheld}`).not.toHaveBeenCalled()
 			}
+	})
+})
+
+describe("the contracts an action's call registers", () => {
+	const STAGES: Stage[] = ["2a", "2b", "2c", "2d", "2e"]
+	/** A wallet's answer to `stage`'s request that grants it as asked, except for `contracts` when given. */
+	function grantAt(stage: Stage, contracts?: AztecAddress[]): Grant {
+		const req = stageManifest(stage, T)
+		const granted = req.capabilities.map((c) =>
+			c.type === "accounts"
+				? { ...c, accounts: [{ item: sdkAddress(ACCOUNT) }] }
+				: c.type === "contracts" && contracts
+					? { ...c, contracts: contracts.map(sdkAddress) }
+					: c,
+		)
+		return parseGrant(req, { granted })
+	}
+
+	test("a grant that keeps the hub and drops the token refuses the four hub actions, whose calls run the token", () => {
+		const hubOnly = grantAt("2e", [T.hub])
+		expect(hubOnly.contracts).toEqual([T.hub])
+		const hubActions = ["claim", "ragequit", "exitPublic", "exitPrivate"] as const
+		expect(hubActions.map((a) => dispatchRefusal(hubOnly, a, "2e", T))).toEqual(hubActions.map(() => "NOT_GRANTED"))
+	})
+
+	// The stage that first requests each action, written out rather than read from the table.
+	test.each<[AztecAction, Stage]>([
+		["balances", "2a"],
+		["notes", "2a"],
+		["claim", "2a"],
+		["ragequit", "2a"],
+		["publicBalance", "2b"],
+		["transferPrivate", "2b"],
+		["unshield", "2b"],
+		["shield", "2c"],
+		["exitPublic", "2d"],
+		["exitPrivate", "2e"],
+	])("a full grant at every stage leaves %s as it was: allowed from stage %s on", (action, from) => {
+		const got = STAGES.map((s) => dispatchRefusal(grantAt(s), action, s, T))
+		expect(got).toEqual(STAGES.map((s) => (s >= from ? null : "STAGE_UNSUPPORTED")))
 	})
 })

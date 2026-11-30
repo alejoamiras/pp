@@ -11,6 +11,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { BridgeClient } from "@pp/bridge-core"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { registeredBy } from "../capabilities"
 import { assertSpendable } from "../chunks"
 import { BridgeFailure } from "../errors"
 import { parseAztecAddress } from "../parse"
@@ -72,8 +73,14 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 		name,
 		args: [SdkAddress.fromStringUnsafe(token), ...args],
 	})
-	const send = (aztec: AztecDeps, from: AztecAddress, payload: ExecutionPayload, on: AztecSendHooks): Promise<Sent> =>
-		sendThroughWallet(aztec, { epoch: on.epoch, from, payload, contracts: ["hub", "token"], handoff: () => on.handoff() })
+	const send = (
+		aztec: AztecDeps,
+		action: "exitPublic" | "exitPrivate",
+		from: AztecAddress,
+		payload: ExecutionPayload,
+		on: AztecSendHooks,
+	): Promise<Sent> =>
+		sendThroughWallet(aztec, { epoch: on.epoch, from, payload, contracts: registeredBy(action), handoff: () => on.handoff() })
 	return {
 		async exitPublic(from, a, on) {
 			const { payee, amount } = a
@@ -81,7 +88,7 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 			await expectPayload(payload, d.sponsoredFpc, hubCall("exit_public", [EthAddress.fromString(payee), amount]))
 			// A balance spent since the form fails the wallet's simulation past the handoff, which holds the account.
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			return send(d.aztec, from, payload, on)
+			return send(d.aztec, "exitPublic", from, payload, on)
 		},
 		async exitPrivate(from, a, on) {
 			const { payee, amount, label } = a
@@ -94,7 +101,7 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 			)
 			// The notes as they are now: one spend takes at most the label's 8 largest.
 			assertSpendable(await d.notes(from, label), amount)
-			return send(d.aztec, from, payload, on)
+			return send(d.aztec, "exitPrivate", from, payload, on)
 		},
 	}
 }

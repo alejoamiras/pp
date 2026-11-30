@@ -2,7 +2,7 @@
  * The action layer: an Aztec call goes out only when the stage's request named it and the wallet's
  * answer granted every scope it needs. A refusal throws before the port is called.
  */
-import { type AztecAction, actionContract, type CapabilityTargets, inStage, requiredScopes } from "./capabilities"
+import { type AztecAction, type CapabilityTargets, inStage, registeredBy, requiredScopes } from "./capabilities"
 import type { AztecPort, Stage } from "./ports"
 import type { Grant } from "./wallet/types"
 
@@ -20,7 +20,7 @@ export class NotGrantedError extends Error {
  */
 export function canDispatch(grant: Grant | null, action: AztecAction, stage: Stage, t: CapabilityTargets): boolean {
 	if (grant === null || !inStage(action, stage)) return false
-	if (!grant.contracts.includes(actionContract(action, t))) return false
+	if (!registeredBy(action).every((c) => grant.contracts.includes(t[c]))) return false
 	return requiredScopes(action, t).every((k) => grant.scopes.has(k))
 }
 

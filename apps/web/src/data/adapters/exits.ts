@@ -12,6 +12,7 @@ import {
 	ragequitChunks,
 } from "@pp/bridge-core"
 import type { StackManifestJson } from "../../build/target"
+import { registeredBy } from "../capabilities"
 import { BridgeFailure } from "../errors"
 import { parseAztecAddress } from "../parse"
 import type { AztecPort, Deployment, ExitPort, ExitView } from "../ports"
@@ -63,7 +64,13 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 			const [chunk, ...more] = ragequitChunks(await d.notes(from, label), amount)
 			if (chunk === undefined || more.length > 0) throw new BridgeFailure("NO_EXACT_CHUNKS")
 			const payload = await client.ragequitPayload({ payee, amount: chunk, label })
-			return sendThroughWallet(d.aztec, { epoch: on.epoch, from, payload, contracts: ["hub", "token"], handoff: () => on.handoff() })
+			return sendThroughWallet(d.aztec, {
+				epoch: on.epoch,
+				from,
+				payload,
+				contracts: registeredBy("ragequit"),
+				handoff: () => on.handoff(),
+			})
 		},
 		async tickets(payee) {
 			const found = await client.exitTickets({ payee })
