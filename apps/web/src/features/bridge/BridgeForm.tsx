@@ -23,7 +23,7 @@ function submitBlock(
 	recipient: string | null,
 	amount: bigint | null,
 ): string | undefined {
-	if (!recipient) return "Connect your Aztec wallet first."
+	if (!recipient) return messageOf("AZTEC_NOT_CONNECTED")
 	if (sender === null) return messageOf("NO_SENDER")
 	if (live.chainId !== chainId) return messageOf("CHAIN_MISMATCH")
 	if (live.owner !== null && isAddressEqual(sender, live.owner)) return "Switch your Ethereum wallet to a separate account first."

@@ -25,7 +25,7 @@ function useBridgeBlock(unavailable = false): string | undefined {
 	const { connection, refusal, bridge } = useApp()
 	const held = useScreenHeld()
 	if (unavailable) return messageOf("BRIDGE_UNAVAILABLE")
-	if (!connection) return "Connect your Aztec wallet first: the bridge pays into its account."
+	if (!connection) return messageOf("AZTEC_NOT_CONNECTED")
 	if (refusal("claim") !== null) return "Your Aztec wallet did not allow claiming. Connect again and allow it."
 	if (bridge.subject && BUSY.has(bridge.machine.phase)) return "Finish the bridge in progress first."
 	return held

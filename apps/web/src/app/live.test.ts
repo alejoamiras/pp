@@ -46,7 +46,7 @@ test("with the demo sender chosen, a claim still pins the wallet's own Ethereum 
 		timer: virtualTimer(),
 		frame: async () => {},
 		context: live.context,
-		canClaim: () => true,
+		claimRefusal: () => null,
 	})
 	const events: BridgeEvent[] = []
 	const run = driver.claim(CLAIMABLE, (e) => events.push(e), new AbortController().signal)

@@ -52,7 +52,7 @@ async function page(store: KeyValue) {
 		timer: world.timer,
 		frame: async () => {},
 		context: ctx,
-		canClaim: () => true,
+		claimRefusal: () => null,
 	})
 	let m: BridgeMachine = initialBridge
 	const dispatch = (e: Parameters<typeof bridgeReducer>[1]) => {

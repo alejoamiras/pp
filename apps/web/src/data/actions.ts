@@ -24,14 +24,13 @@ export function canDispatch(grant: Grant | null, action: AztecAction, stage: Sta
 	return requiredScopes(action, t).every((k) => grant.scopes.has(k))
 }
 
-/** Why `action` cannot be dispatched, for the disabled button's reason; `null` when it can. */
-export function dispatchRefusal(
-	grant: Grant | null,
-	action: AztecAction,
-	stage: Stage,
-	t: CapabilityTargets,
-): "STAGE_UNSUPPORTED" | "NOT_GRANTED" | null {
+/** Why an action cannot be dispatched: the stage never requests it, no Aztec wallet is connected, or its grant leaves it out. */
+export type Refusal = "STAGE_UNSUPPORTED" | "AZTEC_NOT_CONNECTED" | "NOT_GRANTED"
+
+/** Why `action` cannot be dispatched, for the disabled button's reason; `null` when it can. `grant` is `null` with no connection. */
+export function dispatchRefusal(grant: Grant | null, action: AztecAction, stage: Stage, t: CapabilityTargets): Refusal | null {
 	if (!inStage(action, stage)) return "STAGE_UNSUPPORTED"
+	if (grant === null) return "AZTEC_NOT_CONNECTED"
 	return canDispatch(grant, action, stage, t) ? null : "NOT_GRANTED"
 }
 

@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import type { BridgeRecordView, PoolNoteView } from "../data/stack-types"
+import type { Refusal } from "../data/actions"
 import { type BridgeDriver, createBridgeDriver, createOutstanding, type Dispatch } from "../data/bridge-driver"
 import { bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
 import type { Session } from "../data/ports"
@@ -20,7 +21,7 @@ interface Deps {
 	source: DataSource
 	live: LiveStore
 	session: Session | null
-	canClaim(): boolean
+	claimRefusal(): Refusal | null
 	frame(): Promise<void>
 	/** After a send or a claim settles, so the reads catch up. */
 	settled(): void
@@ -28,11 +29,11 @@ interface Deps {
 
 /**
  * One driver per open session, all sharing the page's outstanding wallet requests, which outlive the
- * session that issued them. `canClaim` is read at each check, so a new grant applies at once.
+ * session that issued them. `claimRefusal` is read at each check, so a new grant applies at once.
  */
-function useDriver({ source, live, session, canClaim, frame }: Omit<Deps, "settled">) {
-	const claimAllowed = useRef(canClaim)
-	claimAllowed.current = canClaim
+function useDriver({ source, live, session, claimRefusal, frame }: Omit<Deps, "settled">) {
+	const refused = useRef(claimRefusal)
+	refused.current = claimRefusal
 	const [outstanding] = useState(createOutstanding)
 	return useMemo(
 		() =>
@@ -44,7 +45,7 @@ function useDriver({ source, live, session, canClaim, frame }: Omit<Deps, "settl
 						timer: source.timer,
 						frame,
 						context: live.context,
-						canClaim: () => claimAllowed.current(),
+						claimRefusal: () => refused.current(),
 					})
 				: null,
 		[outstanding, session, source, live, frame],

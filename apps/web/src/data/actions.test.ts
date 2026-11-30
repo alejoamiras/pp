@@ -32,6 +32,12 @@ describe("dispatch", () => {
 		expect(dispatchRefusal(parseGrant(request, answer()), "exitPublic", "2b", T)).toBe("STAGE_UNSUPPORTED")
 	})
 
+	test("tells no wallet apart from a grant that leaves the action out, with the stage still checked first", () => {
+		expect(dispatchRefusal(null, "claim", "2b", T)).toBe("AZTEC_NOT_CONNECTED")
+		expect(dispatchRefusal(parseGrant(request, answer(without("transaction"))), "claim", "2b", T)).toBe("NOT_GRANTED")
+		expect(dispatchRefusal(null, "exitPublic", "2b", T)).toBe("STAGE_UNSUPPORTED")
+	})
+
 	test("refuses every send when the grant lacks the transaction scope, and every dry run when it lacks simulation", () => {
 		const noTx = answer(without("transaction"))
 		for (const a of SENDS) expect(allowed(noTx, a), a).toBe(false)
