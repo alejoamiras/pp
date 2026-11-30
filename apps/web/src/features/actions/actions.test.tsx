@@ -513,6 +513,20 @@ describe("the shield dialog", () => {
 		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
+	test("a shield still out closes another row's spend with TX_BUSY", async () => {
+		const app = renderApp({ patch: (s) => ({ ...s, aztec: { ...s.aztec, shield: () => new Promise<never>(() => {}) } }) })
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openShield(app)
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+		// The open dialog hides the page behind it from the accessibility tree.
+		const send = labelRow(LABELS.active).getByRole("button", { name: "Send privately", hidden: true })
+		await waitFor(() =>
+			expect(document.getElementById(send.getAttribute("aria-describedby") ?? "")?.textContent).toBe(messageOf("TX_BUSY")),
+		)
+	})
+
 	test("a shield the public balance no longer covers is refused before the wallet is asked", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)

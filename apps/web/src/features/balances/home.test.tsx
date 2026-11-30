@@ -319,4 +319,65 @@ describe("home", () => {
 		act(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))
 		await waitFor(() => expect(reads).toBeGreaterThan(before))
 	})
+
+	test.each([
+		["no Aztec wallet", false, messageOf("AZTEC_NOT_CONNECTED")],
+		["a bridge in progress", true, "Finish the bridge in progress first."],
+	] as const)("a note's Bridge stays closed with %s", async (_branch, opened, reason) => {
+		const app = renderApp()
+		await signIn(app.user)
+		if (opened) {
+			await connectAztec(app.user)
+			app.control.hangNext("preflight")
+			await app.user.click(noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }))
+			await waitFor(() => expect(screen.getByTestId("bridge-form").dataset.phase).toBe("preflight"))
+			await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		}
+		const bridge = await waitFor(() => noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }))
+		expect(isDisabled(bridge)).toBe(true)
+		expect(reasonOf(bridge)).toBe(reason)
+	})
+
+	test("a list never posted says it waits for its first post, and each label reads No allow list yet", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					current: async () => {
+						const v = await s.allowList.current()
+						return { ...v, record: { ...v.record, poolRoot: 0n, sequence: 0n } }
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findByText("No allow list posted yet: wait for its first post")
+		await waitFor(() => labelRow(LABELS.active).getByText("No allow list yet"))
+	})
+
+	test("an allow list that cannot be read says so once the page's retry fails too", async () => {
+		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					current: () => {
+						reads++
+						return Promise.reject(new Error("node down"))
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await waitFor(() => expect(reads).toBe(1))
+		await act(async () => {})
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		await screen.findByText("Allow list unreadable: refresh to try again")
+		expect(reads).toBe(2)
+	})
 })
