@@ -55,7 +55,7 @@ function useLabelState(allow: AllowListView | undefined, balance: LabelBalance) 
 
 /** One label's private balance, its allow-list state in words, and what it can do. */
 export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
-	const { refusal, tx, connection } = useApp()
+	const { refusal, tx, aztecAccount } = useApp()
 	const reasonOf = useActionReason()
 	const sharedId = useId()
 	const { state, failure, view } = useLabelState(allow, balance)
@@ -66,7 +66,7 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 	const exit = (notes === null ? undefined : messageOf(notes)) ?? reasonOf("exitPrivate", view)
 	const shared = send !== undefined && send === unshield && busyReasonId(send) === undefined
 	const sharedWith = (reason: string | undefined) => busyReasonId(reason) ?? (shared && reason === send ? sharedId : undefined)
-	const delta = pendingDelta(tx.activity, connection?.accounts[0] ?? null, balance)
+	const delta = pendingDelta(tx.activity, aztecAccount, balance)
 	return (
 		<li
 			data-testid="label-row"

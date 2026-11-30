@@ -3,7 +3,8 @@ import { messageOf } from "../../data/errors"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecAddress } from "../../data/stack-types"
 import type { TxAction } from "../../data/tx"
-import { Amount, Callout, formatAmount, StateBadge, shortHex } from "../../ui"
+import { accountName } from "../../data/wallet/types"
+import { Amount, Callout, formatAmount, StateBadge } from "../../ui"
 
 /** The status line's id: an action closed only by the send in flight points here rather than repeat why. */
 export const TX_STATUS_ID = "aztec-tx-status"
@@ -20,13 +21,23 @@ const TITLE: Record<TxAction, (amount: string) => string> = {
 	exitPrivate: (a) => `Withdrawing ${a} to Ethereum`,
 }
 
-/** The send in flight from this page, from the click until its balances are read again; `account` is the one on screen. */
+/**
+ * The send in flight from this page, from the click until its balances are read again; `account` is the
+ * one on screen. A send from an account the current connection does not share shows no details.
+ */
 export function TxStatus({ account }: { account: AztecAddress }) {
-	const { source, tx } = useApp()
+	const { source, tx, connection } = useApp()
 	const a = tx.activity
 	if (a === null) return null
 	const { decimals, symbol } = source.deployment
 	const what = TITLE[a.action](`${formatAmount(a.amount, decimals)} ${symbol}`)
+	const title =
+		connection === null || !connection.accounts.includes(a.from)
+			? "Your last Aztec transaction is still out"
+			: a.from === account
+				? what
+				: `${what} from ${accountName(connection, a.from)}`
+	const waits = a.stage === "included" ? "until your balances are read" : "until it lands"
 	return (
 		<div id={TX_STATUS_ID} data-testid="tx-status" data-stage={a.stopped ? "stopped" : a.stage}>
 			{a.stopped ? (
@@ -34,8 +45,8 @@ export function TxStatus({ account }: { account: AztecAddress }) {
 					Other Aztec actions wait until the read it started returns.
 				</Callout>
 			) : (
-				<Callout tone="wait" busy role="status" title={a.from === account ? what : `${what} from ${shortHex(a.from)}`}>
-					{STAGE_COPY[a.stage].title}. Other Aztec actions wait until it lands.
+				<Callout tone="wait" busy role="status" title={title}>
+					{STAGE_COPY[a.stage].title}. Other Aztec actions wait {waits}.
 				</Callout>
 			)}
 		</div>

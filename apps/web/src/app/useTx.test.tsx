@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, renderHook } from "@testing-library/react"
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import type { Hex } from "viem"
 import { afterEach, expect, test, vi } from "vitest"
@@ -28,6 +28,8 @@ function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint> } = {}) {
 	const s = o.receipts ? { ...source, receipts: o.receipts } : source
 	return { result: renderHook(() => useTx(s, refresh), { wrapper }).result, control, client }
 }
+
+const BALANCES = ["aztec", FROM, "balances"]
 
 const landing = async (on: SendHooks): Promise<Sent> => {
 	on.handedOff()
@@ -123,4 +125,50 @@ test("a re-read that never lands lets the send go after READ_WAIT_MS, saying the
 	await expect(outcome).resolves.toEqual({ ok: true, read: false })
 	expect(result.current.activity).toBeNull()
 	expect(client.getQueryCache().hasListeners()).toBe(false)
+})
+
+test("a balance read that lands while the send is out gives way once its data changed, as a poll can see the send first", async () => {
+	const { result, client } = tx()
+	const poll = (balance: bigint) =>
+		act(() => client.fetchQuery({ queryKey: BALANCES, queryFn: async () => [{ label: 7n, origin: 0, balance }] }))
+	await poll(40n)
+	let land: () => void = () => {}
+	const landed = new Promise<void>((r) => (land = r))
+	let outcome: Promise<unknown> = Promise.resolve()
+	await act(async () => {
+		const send = async (on: SendHooks): Promise<Sent> => {
+			await landing(on)
+			await landed
+			return { status: "success", txHash: TX_HASH }
+		}
+		outcome = result.current.run("unshield", FROM, send, OPTS)
+	})
+	await poll(40n)
+	expect(result.current.activity?.read).toBeUndefined()
+	await poll(35n)
+	expect(result.current.activity?.read).toEqual(["balances"])
+	await act(async () => land())
+	await outcome
+})
+
+test("a read already out with no data when the send lands is dropped and read again", async () => {
+	const { result, client } = tx({ reading: Promise.resolve(1n) })
+	void client.fetchQuery({ queryKey: BALANCES, queryFn: () => new Promise<bigint>(() => {}) }).catch(() => {})
+	let outcome: unknown
+	await act(async () => {
+		outcome = await result.current.run("unshield", FROM, landing, OPTS)
+	})
+	expect(outcome).toEqual({ ok: true, read: true })
+})
+
+test("a re-read whose queries are cleared, as a forget does, lets the send go at once, unread", async () => {
+	const { result, client } = tx({ reading: new Promise(() => {}) })
+	let outcome: Promise<unknown> = Promise.resolve()
+	await act(async () => {
+		outcome = result.current.run("unshield", FROM, landing, OPTS)
+	})
+	await waitFor(() => expect(client.isFetching({ queryKey: BALANCES })).toBe(1))
+	await act(async () => client.clear())
+	await expect(outcome).resolves.toEqual({ ok: true, read: false })
+	expect(result.current.activity).toBeNull()
 })

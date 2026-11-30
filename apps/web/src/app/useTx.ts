@@ -26,37 +26,74 @@ function balanceRead(q: Query, from: AztecAddress): BalanceRead | null {
 	return scope === "aztec" && account === from && (kind === "balances" || kind === "public") ? kind : null
 }
 
+/** What the page shows of a send besides its stage: the user stopped it, or one of its balances was read. */
+interface Marks {
+	stopped(): void
+	read(r: BalanceRead): void
+}
+
 /**
- * Follows the balance reads of `from` that a refresh has just started, for at most `READ_WAIT_MS`, and
- * tells `onRead` of each one that lands. True only when every one landed: a read that failed, waits
- * offline or never started leaves the balances unconfirmed.
+ * Follows one send from its click until `end`: the user's stop, and `from`'s balance reads. A read
+ * already carries the send once it lands with data changed since the click (a poll can see the send
+ * before its receipt does; structural sharing keeps an unchanged read's data reference), or once a read
+ * started after the send landed lands at all.
  */
-async function reread(client: QueryClient, timer: DataSource["timer"], from: AztecAddress, onRead: (r: BalanceRead) => void) {
+function watchSend(client: QueryClient, from: AztecAddress, signal: AbortSignal | undefined, mark: Marks) {
 	const cache = client.getQueryCache()
-	const reads = cache.getAll().filter((q) => balanceRead(q, from) !== null && q.state.fetchStatus === "fetching")
-	if (reads.length === 0) return false
+	const ours = (q: Query) => balanceRead(q, from) !== null
+	const base = new Map(cache.findAll({ predicate: ours }).map((q) => [q, q.state.data]))
+	const marked = new Set<BalanceRead>()
+	const after = new Set<Query>()
 	const landed = new Set<Query>()
-	const stop = new AbortController()
-	const settled = new Promise<void>((resolve) => {
-		const unsubscribe = cache.subscribe((e) => {
-			const read = reads.includes(e.query) ? balanceRead(e.query, from) : null
-			if (read !== null && e.type === "updated" && e.action.type === "success") {
-				landed.add(e.query)
-				onRead(read)
+	let wake = () => {}
+	const unsubscribe = cache.subscribe((e) => {
+		const read = balanceRead(e.query, from)
+		if (read === null) return
+		if (e.type === "updated" && e.action.type === "success") {
+			if (after.has(e.query)) landed.add(e.query)
+			if ((after.has(e.query) || e.query.state.data !== base.get(e.query)) && !marked.has(read)) {
+				marked.add(read)
+				mark.read(read)
 			}
-			if (reads.every((q) => q.state.fetchStatus !== "fetching")) resolve()
-		})
-		stop.signal.addEventListener("abort", unsubscribe)
+		}
+		wake()
 	})
-	await Promise.race([settled, timer.sleep(READ_WAIT_MS, stop.signal)])
-	stop.abort()
-	return landed.size === reads.length
+	signal?.addEventListener("abort", mark.stopped)
+	return {
+		/**
+		 * Once the send landed: drops the reads started before it, refreshes, and waits at most
+		 * `READ_WAIT_MS` for the reads the refresh started. True only when every one landed: a read that
+		 * failed, waits offline, was removed or never started leaves the balances unconfirmed.
+		 */
+		async settle(timer: DataSource["timer"], refresh: () => void): Promise<boolean> {
+			await client.cancelQueries({ predicate: ours })
+			refresh()
+			const reads = cache.findAll({ predicate: ours, fetchStatus: "fetching" })
+			for (const q of reads) after.add(q)
+			if (reads.length === 0) return false
+			const open = (q: Query) => !landed.has(q) && q.state.fetchStatus === "fetching" && cache.get(q.queryHash) === q
+			const stop = new AbortController()
+			const settled = new Promise<void>((resolve) => {
+				wake = () => {
+					if (!reads.some(open)) resolve()
+				}
+				wake()
+			})
+			await Promise.race([settled, timer.sleep(READ_WAIT_MS, stop.signal)])
+			stop.abort()
+			return reads.every((q) => landed.has(q))
+		},
+		end() {
+			unsubscribe()
+			signal?.removeEventListener("abort", mark.stopped)
+		},
+	}
 }
 
 /** The send in flight as the page shows it, with the updates its run makes; each a no-op once it ended. */
 function useActivity() {
 	const [activity, setActivity] = useState<Activity | null>(null)
-	const update = useMemo(
+	const update = useMemo<Marks & { stage(stage: Stage, onStage?: (s: Stage) => void): void }>(
 		() => ({
 			stage: (stage: Stage, onStage?: (s: Stage) => void) => {
 				setActivity((a) => a && { ...a, stage })
@@ -180,14 +217,14 @@ export function useTx(source: DataSource, refresh: () => void) {
 			if (refused !== null) return { ok: false, code: refused }
 			busy.current = true
 			setActivity({ action, from, amount: o.amount, changes: o.changes, stage: "preparing" })
-			o.signal?.addEventListener("abort", update.stopped)
+			const watch = watchSend(client, from, o.signal, update)
 			try {
 				const outcome = await attempt(action, from, send, o)
+				if (outcome.ok) return { ok: true, read: await watch.settle(source.timer, refresh) }
 				refresh()
-				if (!outcome.ok) return outcome
-				return { ok: true, read: await reread(client, source.timer, from, update.read) }
+				return outcome
 			} finally {
-				o.signal?.removeEventListener("abort", update.stopped)
+				watch.end()
 				busy.current = false
 				setActivity(null)
 			}

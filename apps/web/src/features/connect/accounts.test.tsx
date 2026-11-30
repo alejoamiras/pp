@@ -3,6 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test } from "vitest"
 import { messageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { STAGE_COPY } from "../../data/pending"
 import { labelRow, noteRow, renderApp, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 
@@ -128,5 +129,23 @@ describe("several Aztec accounts", () => {
 		const form = await pickDuringBridge(app, B)
 		await waitFor(() => expect(form.dataset.phase).toBe("ready"))
 		expect([screen.queryByTestId("bridge-failure"), within(form).queryByTitle(B) !== null]).toEqual([null, true])
+	})
+
+	test("a send from one account shows its pending change on that account only, and the other's tab names it", async () => {
+		const app = renderApp()
+		await connectBoth(app)
+		await screen.findAllByTestId("label-row")
+		act(() => app.control.hangNext("unshield"))
+		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await dialog.findByText(STAGE_COPY.wallet.title)
+		await app.user.click(dialog.getByRole("button", { name: "Close" }))
+		const pending = () => within(screen.getByTestId("public-row")).queryByText(/pending$/)
+		expect(pending()).not.toBeNull()
+		await app.user.click(tab(B))
+		expect(pending()).toBeNull()
+		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Unshielding 5\.00 USDC from Fixture account/)
 	})
 })

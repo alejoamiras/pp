@@ -8,9 +8,9 @@ export type PublicAction = "shield" | "withdraw"
 
 /** The public balance carries no label; `amount` is `undefined` while unread or not granted. */
 export function PublicRow({ amount, onAction }: { amount: bigint | undefined; onAction(kind: PublicAction, amount: bigint): void }) {
-	const { tx, connection } = useApp()
+	const { tx, aztecAccount } = useApp()
 	const reasonOf = useActionReason()
-	const delta = pendingDelta(tx.activity, connection?.accounts[0] ?? null, "public")
+	const delta = pendingDelta(tx.activity, aztecAccount, "public")
 	const unread = amount === undefined ? "Your public balance has not been read yet." : undefined
 	const empty = amount === 0n ? "Your public balance is empty." : undefined
 	const shieldReason = reasonOf("shield") ?? unread ?? empty

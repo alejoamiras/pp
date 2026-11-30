@@ -124,11 +124,7 @@ export function useFactsOf() {
 	const { source } = useApp()
 	const { decimals, symbol } = source.deployment
 	return {
-		amount: (amount: bigint | null): Fact => ({
-			key: "amount",
-			term: "Amount",
-			value: amount === null ? "—" : `${plainAmount(amount, decimals)} ${symbol}`,
-		}),
+		amount: (amount: bigint): Fact => ({ key: "amount", term: "Amount", value: `${plainAmount(amount, decimals)} ${symbol}` }),
 		label: (label: bigint): Fact => ({ key: "label", term: "Label", value: <LabelChip label={label} /> }),
 	}
 }
