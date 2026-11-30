@@ -152,6 +152,19 @@ describe("the operator's ASP allowance", () => {
 		expect(r.calls[URL.root]).toBe(2)
 	})
 
+	test("asks for the public key again once its five minutes are up, as for every URL", async () => {
+		const r = rig()
+		for (const [t, calls] of [
+			[0, 1],
+			[5 * MIN - 1, 1],
+			[5 * MIN, 2],
+		]) {
+			r.at(t as number)
+			await r.ask(URL.key, "public-key")
+			expect(r.calls[URL.key], `at ${t} ms`).toBe(calls)
+		}
+	})
+
 	test("refuses a URL past its fixed number without asking", async () => {
 		const r = rig()
 		for (let i = 0; i < MAX_URLS; i++) await r.ask(`${URL.snapshot}&n=${i}`, "snapshot")
