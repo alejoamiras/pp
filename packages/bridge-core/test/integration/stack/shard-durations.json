@@ -1,4 +1,8 @@
 {
+	"test/integration/stack/batch.stack.test.ts": {
+		"tests": 4,
+		"seconds": 250
+	},
 	"test/integration/stack/births.stack.test.ts": {
 		"tests": 1,
 		"seconds": 41

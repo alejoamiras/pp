@@ -17,6 +17,7 @@ import { refuseAttach } from "./attach.ts"
 import { BeatPolicy, type ChainView, type L1Tx } from "./beat-policy.ts"
 import { type Heartbeat, startHeartbeat } from "./heartbeat.ts"
 import { buildManifest } from "./manifest.ts"
+import { installMulticall3 } from "./multicall3.ts"
 import { nodeInfo, nodeRpc } from "./node-rpc.ts"
 import { assertPrerequisites } from "./prerequisites.ts"
 import { createRunDir, newRunId, RUNS_DIR, removeRunDir, writeAtomic } from "./run-dir.ts"
@@ -231,6 +232,8 @@ async function bootChains(o: StartStackOptions, runId: string, teardown: Teardow
 		},
 		(n) => teardown.push("network", () => stopNetwork(n)),
 	)
+	// Safe to write code here: this run started the anvil, and `refuseAttach` refused an attached endpoint.
+	await installMulticall3(net.anvilUrl)
 	console.log(`[stack] pool starting on ${net.anvilUrl}`)
 	const pool = await runStep(
 		o,

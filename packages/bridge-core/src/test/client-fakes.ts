@@ -69,7 +69,7 @@ export function manifest(hub: Hex = HUB): StackManifest {
 	}
 }
 
-export const DEPLOYMENT: ResolverDeployment & { id: string } = {
+export const DEPLOYMENT: ResolverDeployment & { id: string; maxBatch: number } = {
 	portal: PORTAL,
 	chainId: 31337,
 	hub: HUB,
@@ -78,6 +78,7 @@ export const DEPLOYMENT: ResolverDeployment & { id: string } = {
 	poolVault: VAULT,
 	deployBlock: 100n,
 	id: deploymentId({ chainId: 31337, portal: PORTAL, hub: HUB }),
+	maxBatch: 1,
 }
 
 export function fakePool() {
@@ -98,10 +99,18 @@ export function fakePool() {
 
 export const openSession = (pool: SessionPool = fakePool(), m: StackManifest = manifest()) => sessionFromPool(pool, m, OWNER, SIGNATURE)
 
-/** A spend whose bridge-side fields are canonical for `recipient`; pool-side checks are the fake pool's. */
-export async function bridgeSpend(recipient: AztecAddress, o: { amount?: bigint; salt?: bigint } = {}): Promise<PreparedBridgeSpend> {
+/**
+ * A spend whose bridge-side fields are canonical for `recipient`; pool-side checks are the fake pool's.
+ * `note` picks another note of the owner: its commitment and nullifier are the defaults plus `note`.
+ */
+export async function bridgeSpend(
+	recipient: AztecAddress,
+	o: { amount?: bigint; salt?: bigint; note?: number } = {},
+): Promise<PreparedBridgeSpend> {
 	const amount = o.amount ?? 70n
-	const claimSalt = o.salt ?? deriveClaimSalt(CLAIM_KEY, SPENT_COMMITMENT)
+	const spentCommitment = SPENT_COMMITMENT + BigInt(o.note ?? 0)
+	const nullifier = NULLIFIER + BigInt(o.note ?? 0)
+	const claimSalt = o.salt ?? deriveClaimSalt(CLAIM_KEY, spentCommitment)
 	const secretHash = toHex(await claimSecretHash(claimSalt, recipient), { size: 32 })
 	const change = { commitment: 9n, precommitment: 8n, label: 5n, value: 30n }
 	return {
@@ -112,13 +121,13 @@ export async function bridgeSpend(recipient: AztecAddress, o: { amount?: bigint;
 				[5n, 6n],
 			],
 			pC: [7n, 8n],
-			pubSignals: [[NULLIFIER], [change.commitment], [10n], [11n], [12n], [amount], [hexToBigInt(ASSET)], [13n]],
+			pubSignals: [[nullifier], [change.commitment], [10n], [11n], [12n], [amount], [hexToBigInt(ASSET)], [13n]],
 		},
 		noteData: [{ hint: toHex(1n, { size: 32 }), data: "0xab" }],
 		processor: PORTAL,
 		data: bridgeDataV1(secretHash),
-		nullifier: NULLIFIER,
-		spentCommitment: SPENT_COMMITMENT,
+		nullifier,
+		spentCommitment,
 		change,
 		amount,
 		asset: ASSET,

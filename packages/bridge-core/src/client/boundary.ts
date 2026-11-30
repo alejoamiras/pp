@@ -1,8 +1,9 @@
 import { OutboxAbi } from "@aztec-foundation/l1-artifacts/OutboxAbi"
 import { SpecRangeError } from "@pp/bridge-spec"
-import { PoolClientError } from "@pp/pool-client"
+import { POOL_VAULT_ERRORS_ABI, PoolClientError, spendRevertCode } from "@pp/pool-client"
+import { decodeErrorResult, type Hex } from "viem"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "../factory-abi"
-import { BridgeClientError, isSpendCheckName, rebuildError } from "./errors"
+import { BridgeClientError, isSpendCheckName, rebuildError, type StaleRootCode } from "./errors"
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
@@ -110,6 +111,25 @@ export function contractRevert(e: unknown): { revert?: string } | null {
 	const data = field(found, "data")
 	const name = typeof data === "object" && data !== null ? field(data, "errorName") : undefined
 	return typeof name === "string" && REVERT_NAMES.has(name) ? { revert: name } : {}
+}
+
+const RETURN_ERRORS = [...PROCESSOR_PORTAL_ABI, ...PORTAL_FACTORY_ABI, ...POOL_VAULT_ERRORS_ABI].filter((i) => i.type === "error")
+// viem also decodes `Error(string)` and `Panic(uint256)`, which name no error of ours.
+const RETURN_NAMES: ReadonlySet<string> = new Set(RETURN_ERRORS.map((i) => i.name))
+
+/**
+ * The cause in one call's raw revert data, as `aggregate3` with `allowFailure: true` returns it:
+ * `stale` when the pool refused a proof's root (a hint to re-prove, matched by selector), and
+ * `revert` naming the portal, factory or pool error when the data decodes to one.
+ */
+export function decodeReturnError(data: Hex): { stale: StaleRootCode | null; revert?: string } {
+	const stale = spendRevertCode(data)
+	try {
+		const { errorName } = decodeErrorResult({ abi: RETURN_ERRORS, data })
+		return RETURN_NAMES.has(errorName) ? { stale, revert: errorName } : { stale }
+	} catch {
+		return { stale }
+	}
 }
 
 /** viem's wrappers around a send's error: they add context and say nothing about whether it was broadcast. */

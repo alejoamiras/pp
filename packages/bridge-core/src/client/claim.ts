@@ -90,13 +90,14 @@ async function spentCommitmentOf(pool: SessionPool, nullifier: bigint): Promise<
 }
 
 /**
- * The hub call that claims `r` to the account that sends it, paid by the SponsoredFPC. The claim
- * salt derives inside the session from the spent note and the change opening comes from the pool,
- * so it works after a reload and from a fresh device. The payload carries the salt: never log it.
+ * The hub call that claims `r` to the account that sends it, with no fee payment: the caller merges
+ * it, alone or beside other claims, with the payment it sends. The claim salt derives inside the
+ * session from the spent note and the change opening comes from the pool, so it works after a reload
+ * and from a fresh device. The payload carries the salt: never log it.
  * @throws BridgeClientError `NOTE_NOT_FOUND` when no owned note has `r.nullifier`; `OPENING_MISMATCH`
  *   when the pool's change opening does not commit to `r.changeCommitment`
  */
-export function claimPayload(d: ClaimDeployment, s: unknown, r: BridgeReceipt): Promise<ExecutionPayload> {
+export function claimCall(d: ClaimDeployment, s: unknown, r: BridgeReceipt): Promise<ExecutionPayload> {
 	return guarded(async () => {
 		const { session, secrets } = useSession(s, d.id)
 		const { nullifier, amount, leafIndex, changeCommitment: committed } = r
@@ -105,6 +106,11 @@ export function claimPayload(d: ClaimDeployment, s: unknown, r: BridgeReceipt): 
 		if (changeCommitment(opening.precommitment, opening.label) !== committed) throw new BridgeClientError("OPENING_MISMATCH")
 		const claimSalt = deriveClaimSalt(secrets.claimKey, spent)
 		const args = [AztecAddress.fromStringUnsafe(d.token), amount, nullifier, opening.precommitment, opening.label, claimSalt, leafIndex]
-		return sponsored(await callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(d.hub), "claim_from_pool", args))
+		return callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(d.hub), "claim_from_pool", args)
 	})
+}
+
+/** `claimCall` paid by the SponsoredFPC, for the recipient's wallet to send alone; it throws as `claimCall` does. */
+export function claimPayload(d: ClaimDeployment, s: unknown, r: BridgeReceipt): Promise<ExecutionPayload> {
+	return guarded(async () => sponsored(await claimCall(d, s, r)))
 }
