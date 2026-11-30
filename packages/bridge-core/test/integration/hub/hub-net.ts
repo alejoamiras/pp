@@ -50,6 +50,8 @@ export interface World {
 	registry: AztecAddress
 	hub: AztecAddress
 	token: AztecAddress
+	/** The Inbox index of the factory's register message the deployer consumed for `token`. */
+	registerIndex: bigint
 }
 
 export interface Holder {
@@ -170,18 +172,22 @@ export async function bootWorld(net: { anvilUrl: string; nodeUrl: string }): Pro
 		registry,
 		hub: hubInstance.address,
 		token: AztecAddress.ZERO,
+		registerIndex: 0n,
 	}
-	world.token = await registerToken(world, tokenClassId.toString())
-	return world
-}
-
-async function registerToken(world: World, tokenClassId: string): Promise<AztecAddress> {
 	const content = await registerContentHash(ERC20, world.portal.account.address, WORDS.nameWord, WORDS.symbolWord, WORDS.decimals)
 	const { leaf, index } = await sendToHub(world, world.factory, content, (await registerSecretHash()).toBigInt())
 	await untilConsumable(world, leaf)
 	// The wallet simulates the token's enqueued constructor, so it must know the instance first.
-	const instance = await deriveHubTokenInstance(world.hub, ERC20, WORDS, tokenClassId, world.registry)
+	const instance = await deriveHubTokenInstance(world.hub, ERC20, WORDS, tokenClassId.toString(), world.registry)
 	await teach(world.base.wallet, instance, labelledTokenArtifact)
+	await registerToken(world, index)
+	world.token = instance.address
+	world.registerIndex = index
+	return world
+}
+
+/** `register_token` for the suite's ERC-20 and words, consuming the register leaf at `index`, as the deployer. */
+export async function registerToken(world: World, index: bigint): Promise<void> {
 	const hub = await Contract.at(world.hub, tokenBridgeHubArtifact, world.base.wallet)
 	await hub.methods
 		.register_token(
@@ -193,7 +199,18 @@ async function registerToken(world: World, tokenClassId: string): Promise<AztecA
 			new Fr(index),
 		)
 		.send(deployOpts(world.base) as never)
-	return instance.address
+}
+
+/** The hub's two mappings for the suite's ERC-20 and `token`, read as the deployer. */
+export async function hubMappings(world: World, token: AztecAddress): Promise<{ token: string; portal: string }> {
+	const hub = await Contract.at(world.hub, tokenBridgeHubArtifact, world.base.wallet)
+	const from = { from: world.base.relayer } as never
+	const value = (r: unknown) => String((r as { result?: unknown }).result ?? r)
+	const [tokenOf, portalOf] = await Promise.all([
+		hub.methods.token_for(EthAddress.fromString(ERC20)).simulate(from),
+		hub.methods.portal_for(token).simulate(from),
+	])
+	return { token: value(tokenOf), portal: value(portalOf) }
 }
 
 /** A fresh account in a wallet of its own, which knows the hub and the token. */
