@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, describe, expect, test, vi } from "vitest"
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { PoolNoteView } from "../../data/stack-types"
 import { AllowListError, BridgeFailure, messageOf } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
-import { connectAztec, labelRow, noteRow, renderApp, signIn } from "../../test-utils/app"
+import { clickSignIn, connectAztec, labelRow, noteRow, renderApp, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
 
@@ -201,5 +201,122 @@ describe("home", () => {
 		expect(cancel).toHaveBeenCalledOnce()
 		act(() => progress?.(null))
 		expect(screen.queryByTestId("allow-list-progress")).toBeNull()
+	})
+
+	test.each([
+		["LIST_TIMEOUT", "Allow list timed out", true],
+		["LIST_OVERSIZED", "Allow list too large", true],
+		["LIST_CANCELLED", "Check stopped", true],
+		["LIST_UNAVAILABLE", "Allow list unavailable", false],
+	] as const)(
+		"a first check that ends %s says %s and closes the spends; Check again only after a held code",
+		async (code, text, again) => {
+			const app = renderApp({
+				patch: (s) => ({ ...s, allowList: { ...s.allowList, check: async () => Promise.reject(new AllowListError(code)) } }),
+			})
+			await connectAztec(app.user)
+			await waitFor(() => labelRow(LABELS.active).getByText(text))
+			const row = labelRow(LABELS.active)
+			row.getByText(messageOf(code), { exact: false })
+			for (const name of ["Send privately", "Unshield"]) expect(isDisabled(row.getByRole("button", { name }))).toBe(true)
+			expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+			expect(row.queryByRole("button", { name: "Check again" }) !== null).toBe(again)
+		},
+	)
+
+	test("an unavailable list after an Active check keeps Active and its spends open", async () => {
+		let calls = 0
+		let down = false
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					check: (view, label, origin) => {
+						if (label === LABELS.active) calls++
+						return down ? Promise.reject(new AllowListError("LIST_UNAVAILABLE")) : s.allowList.check(view, label, origin)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await waitFor(() => labelRow(LABELS.active).getByText("Active"))
+		const before = calls
+		down = true
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		await waitFor(() => expect(calls).toBeGreaterThan(before))
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		labelRow(LABELS.active).getByText("Active")
+		expect(screen.queryByText("Allow list unavailable")).toBeNull()
+		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))).toBe(false)
+	})
+
+	test("a failed read of the pool notes says so, and Try again reads them", async () => {
+		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		let down = true
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							notes: () => {
+								reads++
+								return down ? Promise.reject(new Error("rpc down")) : session.notes()
+							},
+						}
+					},
+				},
+			}),
+		})
+		await clickSignIn(app.user)
+		await waitFor(() => expect(reads).toBe(1))
+		await act(async () => {})
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		await screen.findByText("We could not read your pool notes")
+		expect(reads).toBe(2)
+		down = false
+		await app.user.click(screen.getByRole("button", { name: "Try again" }))
+		await waitFor(() => noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }))
+		expect(screen.queryByText("We could not read your pool notes")).toBeNull()
+	})
+
+	test("a tab that comes back into view reads the pool notes again, and one going hidden does not", async () => {
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							notes: () => {
+								reads++
+								return session.notes()
+							},
+						}
+					},
+				},
+			}),
+		})
+		await signIn(app.user)
+		await waitFor(() => noteRow(0x1001n))
+		const before = reads
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+		onTestFinished(() => visibility.mockRestore())
+		act(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		expect(reads).toBe(before)
+		visibility.mockReturnValue("visible")
+		act(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))
+		await waitFor(() => expect(reads).toBeGreaterThan(before))
 	})
 })

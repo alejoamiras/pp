@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, describe, expect, test, vi } from "vitest"
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { ExitStatus, ExitTicket } from "../../data/stack-types"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
@@ -305,5 +305,74 @@ describe("exits", () => {
 		await waitFor(() => expect((collect as HTMLButtonElement).disabled).toBe(false))
 		await confirmCollect(app.user, collect)
 		await screen.findByText(messageOf("CONTEXT_CHANGED"))
+	})
+
+	test("a failed read of the exits says so, and Try again reads them; an empty answer reads No exits yet", async () => {
+		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		let down = true
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				exits: {
+					...s.exits,
+					tickets: async () => {
+						reads++
+						return down ? Promise.reject(new Error("rpc down")) : []
+					},
+				},
+			}),
+		})
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await waitFor(() => expect(reads).toBe(1))
+		await act(async () => {})
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		await screen.findByText("We could not read your exits")
+		expect(reads).toBe(2)
+		down = false
+		await app.user.click(screen.getByRole("button", { name: "Try again" }))
+		await screen.findByText("No exits yet")
+		expect(screen.queryByText("We could not read your exits")).toBeNull()
+	})
+
+	test.each(["EXIT_NOT_READY", "TICKET_NOT_FOUND"] as const)(
+		"a collect the chain refuses with %s is Not collected, in the code's words, with nothing sent",
+		async (code) => {
+			const app = renderApp({
+				patch: (s) => ({
+					...s,
+					exits: { tickets: async () => oneReady(s.deployment), settle: async () => Promise.reject(new BridgeFailure(code)) },
+				}),
+			})
+			await app.user.click(screen.getByRole("button", { name: "Exits" }))
+			await confirmCollect(app.user)
+			const alert = within(await screen.findByRole("alert"))
+			alert.getByText("Not collected")
+			alert.getByText(messageOf(code))
+			expect(alert.queryByText(/Transaction/)).toBeNull()
+			expect(screen.getByTestId("exit-row").dataset.status).toBe("ready")
+			expect(app.control.state().sent.l1).toBe(0)
+		},
+	)
+
+	test("the review closes Collect with the chain's reason while the wallet is on another chain", async () => {
+		const app = renderApp({ patch: (s) => ({ ...s, exits: { ...s.exits, tickets: async () => oneReady(s.deployment) } }) })
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		act(() => app.control.setL1Chain(1))
+		await app.user.click(await screen.findByRole("button", { name: "Collect on Ethereum" }))
+		const collect = () => review().getByRole<HTMLButtonElement>("button", { name: "Collect" })
+		await waitFor(() => expect(collect().disabled).toBe(true))
+		review().getByText(messageOf("CHAIN_MISMATCH"))
+		act(() => app.control.setL1Chain(31337))
+		await waitFor(() => expect(collect().disabled).toBe(false))
+	})
+
+	test("with no Ethereum account and no payee entered, the screen says there is no payee to look up", async () => {
+		const app = renderApp({ patch: (s) => ({ ...s, l1: { ...s.l1, accounts: async () => [] } }) })
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await screen.findByText("No payee to look up")
+		expect(screen.queryByText("No exits yet")).toBeNull()
 	})
 })

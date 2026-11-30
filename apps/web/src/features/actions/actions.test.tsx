@@ -2,9 +2,10 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { AztecAddress } from "../../data/stack-types"
-import { messageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
+import { BridgeFailure, messageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { AztecReceipt } from "../../data/ports"
+import type { DataSource } from "../../data/source"
 import { connectAztec, labelRow, renderApp, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
@@ -434,6 +435,32 @@ describe("the action dialogs", () => {
 		proven = REVERT_BLOCK
 		await readAgain()
 		await waitFor(() => expect(held()).toBe(false))
+	})
+
+	test.each([
+		["TX_DROPPED", "Not confirmed", "DROPPED"],
+		["TX_REVERTED", "It did not go through", "REVERTED"],
+		["LABEL_ABSENT", "It did not go through", null],
+		["LIST_STALE", "It did not go through", null],
+		["OVER_NOTE_CAP", "It did not go through", null],
+	] as const)("a private send that ends %s is titled %s and says why", async (code, title, fault) => {
+		// A null fault is a refusal before the wallet is asked, as the adapter makes when the list or the notes moved.
+		const refuse = (s: DataSource): DataSource => ({
+			...s,
+			aztec: { ...s.aztec, transferPrivate: async () => Promise.reject(new BridgeFailure(code)) },
+		})
+		const app = renderApp(fault ? {} : { patch: refuse })
+		if (fault) app.control.failNext("transferPrivate", fault)
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Send privately")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		const alert = within(await dialog.findByRole("alert"))
+		alert.getByText(title)
+		alert.getByText(messageOf(code))
+		expect(app.control.state().sent.aztec).toBe(fault ? 1 : 0)
 	})
 })
 

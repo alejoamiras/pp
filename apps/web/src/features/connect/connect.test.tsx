@@ -9,6 +9,7 @@ import { FAKE_SIGNATURE } from "../../data/fixtures/l1"
 import { ACCOUNTS } from "../../data/fixtures/seed"
 import type { L1Port } from "../../data/ports"
 import type { DataSource } from "../../data/source"
+import { emojiMismatchError } from "../../data/wallet/types"
 import { shortHex } from "../../ui"
 import { clickSignIn, connectAztec, renderApp } from "../../test-utils/app"
 
@@ -346,5 +347,30 @@ describe("the shell", () => {
 		await act(async () => answer(FAKE_SIGNATURE))
 		expect(screen.queryByText("Notes by label")).toBeNull()
 		screen.getByRole("button", { name: "Sign in with Ethereum" })
+	})
+
+	test("codes that differ connect nothing and say so; Search again finds the wallet, and They match connects", async () => {
+		const app = renderApp()
+		await app.user.click(screen.getByTestId("connect-button"))
+		await app.user.click(await screen.findByTestId("wallet-option"))
+		await app.user.click(await screen.findByTestId("emoji-reject"))
+		expect((await screen.findByTestId("connect-error")).textContent).toBe(emojiMismatchError().message)
+		expect(screen.queryByTestId("aztec-account")).toBeNull()
+		await app.user.click(screen.getByTestId("connect-retry"))
+		await app.user.click(await screen.findByTestId("wallet-option"))
+		await app.user.click(await screen.findByTestId("emoji-confirm"))
+		await screen.findByTestId("aztec-account")
+	})
+
+	test("with no wallet answering, the search says so, and Cancel closes the dialog with nothing connected", async () => {
+		const app = renderApp({ patch: (s) => ({ ...s, wallet: async () => ({ ...(await s.wallet()), discover: async () => {} }) }) })
+		await app.user.click(screen.getByTestId("connect-button"))
+		const status = () => screen.getByTestId("discovery-status")
+		await waitFor(() => expect(status().dataset.done).toBe("true"))
+		expect(status().textContent).toBe("No wallet answered. Open your wallet, then search again.")
+		expect(screen.queryByTestId("wallet-option")).toBeNull()
+		await app.user.click(screen.getByTestId("connect-cancel"))
+		await waitFor(() => expect(screen.queryByTestId("connect-dialog")).toBeNull())
+		expect(screen.queryByTestId("aztec-account")).toBeNull()
 	})
 })
