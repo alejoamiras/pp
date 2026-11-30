@@ -17,6 +17,7 @@ import type {
 	RootRecord,
 	StaleRootCode,
 } from "./stack-types"
+import type { LabelSend } from "./send-plan"
 import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types"
 
 /**
@@ -218,6 +219,20 @@ export interface AztecPort {
 		a: { to: AztecAddress; amount: bigint; label: bigint; origin: Origin },
 		on: AztecSendHooks,
 	): Promise<Sent>
+	/**
+	 * Label sends one `transferBatch` carries. A send plans by it and its copy counts by it, so an adapter
+	 * that carries more needs no screen change.
+	 */
+	readonly labelsPerTx: number
+	/**
+	 * Checked spends from up to `labelsPerTx` labels to one recipient, in one transaction: every label's path
+	 * comes from one record, and each label pays once.
+	 * @throws before anything is read, RangeError when `sends` holds none or more than `labelsPerTx`, a label twice,
+	 *   or an amount outside 1 to 2^128 - 1, and `RECIPIENT_INVALID` for a recipient off the curve; `OVER_NOTE_CAP`
+	 *   before the handoff when a label's notes, read after the check, cannot pay its part; otherwise as
+	 *   `transferPrivate`
+	 */
+	transferBatch(from: AztecAddress, a: { to: AztecAddress; sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
 	/** A checked spend, as `transferPrivate`. */
 	unshield(from: AztecAddress, a: { amount: bigint; label: bigint; origin: Origin }, on: AztecSendHooks): Promise<Sent>
 	/**

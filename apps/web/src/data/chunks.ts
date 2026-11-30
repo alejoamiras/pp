@@ -4,6 +4,9 @@ import { BridgeFailure } from "./errors"
 /** `burn_for_exit` consumes at most this many notes per call. */
 export const MAX_NOTES_PER_BURN = 8
 
+/** App calls one sponsored transaction carries: the account entrypoint runs five, and the SponsoredFPC's payment is one. */
+export const SPONSORED_CALLS_PER_TX = 4
+
 const desc = (a: bigint, b: bigint) => (a > b ? -1 : a < b ? 1 : 0)
 
 /**
@@ -42,13 +45,17 @@ export function assertSpendable(noteValues: readonly bigint[], amount: bigint): 
 	if (amount > spendCap(noteValues)) throw new BridgeFailure("OVER_NOTE_CAP")
 }
 
-/** Every amount one ragequit call can take exactly: the sums of the 1 to 8 largest notes. */
+/**
+ * Every amount one call can take exactly: the sums of the 1 to 8 largest notes, up to the first that overflows the
+ * token's u128 total. The wallet reports the notes, so their sum is not bounded by what the chain holds.
+ */
 export function singleCallAmounts(noteValues: readonly bigint[]): bigint[] {
 	const sorted = noteValues.filter((v) => v > 0n).sort(desc)
 	const out: bigint[] = []
 	let sum = 0n
 	for (const v of sorted.slice(0, MAX_NOTES_PER_BURN)) {
 		sum += v
+		if (sum >= 1n << 128n) break
 		out.push(sum)
 	}
 	return out

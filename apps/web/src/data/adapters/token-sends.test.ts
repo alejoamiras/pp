@@ -5,13 +5,13 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { describe, expect, test, vi } from "vitest"
 import { stageManifest } from "../capabilities"
 import { AllowListError, codeOf } from "../errors"
-import type { AllowListPort, AztecSendHooks, Stage } from "../ports"
+import type { AllowListPort, AllowListView, AztecSendHooks, Stage } from "../ports"
 import type { AztecAddress, LabelCheck } from "../stack-types"
 import { beforeHandoffOutcome } from "../tx"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
-import { stackTokenSends } from "./token-sends"
+import { checkedPaths, stackTokenSends, type TokenSendDeps } from "./token-sends"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME, YOU] = [at("08"), at("09"), at("0c"), at("1c"), at("2d")]
@@ -426,6 +426,155 @@ describe("a read or build that fails before the handoff", () => {
 		expect(String(err)).toMatch(cause)
 		expect(codeOf(err)).toBeNull()
 		expect(beforeHandoffOutcome(err)).toEqual({ ok: false, code: "NOT_SENT" })
+		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+	})
+})
+
+describe("a batch of label sends", () => {
+	const view = (sequence: bigint): AllowListView => ({
+		record: { sequence, poolRoot: 8n + sequence, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n },
+		nowSec: 2n,
+	})
+	/** An ACTIVE path naming the label (its index) and the record it was checked against (its first sibling). */
+	const pathIn = (v: AllowListView, label: bigint): LabelCheck => ({
+		state: "ACTIVE",
+		path: { index: Number(label), depth: 1, siblings: [v.record.sequence, ...Array(17).fill(0n)] },
+	})
+	const LABELS = [
+		{ label: 5n, origin: 0 as const },
+		{ label: 6n, origin: 1 as const },
+	]
+
+	test("builds every path from one record, checking them all again when the record moves during a later label's check", async () => {
+		let sequence = 1n
+		const current = vi.fn(async () => view(sequence))
+		const check = vi.fn(async (v: AllowListView, label: bigint) => {
+			if (label === 6n) sequence = 2n
+			return pathIn(v, label)
+		})
+		const paths = await checkedPaths({ current, check }, LABELS)
+		expect(check.mock.calls.map(([v, label]) => [v.record.sequence, label])).toEqual([
+			[1n, 5n],
+			[1n, 6n],
+			[2n, 5n],
+			[2n, 6n],
+		])
+		expect(paths.map((p) => [p.index, p.siblings[0]])).toEqual([
+			[5, 2n],
+			[6, 2n],
+		])
+	})
+
+	test("an age refusal yields to a reread that re-posts the same lists with a newer time", async () => {
+		const at = (rootTime: bigint): AllowListView => ({ ...view(1n), record: { ...view(1n).record, rootTime }, nowSec: 5000n })
+		const current = vi.fn().mockResolvedValueOnce(at(1n)).mockResolvedValue(at(4990n))
+		const check = vi
+			.fn()
+			.mockResolvedValueOnce({ state: "STALE_ROOT", reason: "age" })
+			.mockImplementation(async (v: AllowListView, label: bigint) => pathIn(v, label))
+		const [path] = await checkedPaths({ current, check }, [LABELS[0] as (typeof LABELS)[number]])
+		expect(check.mock.calls.map(([v]) => v.record.rootTime)).toEqual([1n, 4990n])
+		expect(path?.index).toBe(5)
+	})
+
+	test("a refusal of either label refuses them all, and ends the round at the first", async () => {
+		for (const [which, checks] of [
+			[6n, 2],
+			[5n, 1],
+		] as const) {
+			const check = vi.fn(
+				async (v: AllowListView, label: bigint): Promise<LabelCheck> => (label === which ? { state: "ABSENT" } : pathIn(v, label)),
+			)
+			await expect(checkedPaths({ current: async () => view(1n), check }, LABELS)).rejects.toMatchObject({ code: "LABEL_ABSENT" })
+			expect(check).toHaveBeenCalledTimes(checks)
+		}
+	})
+
+	const batchRig = (notes: TokenSendDeps["notes"] = ENOUGH, order: string[] = []) => {
+		const r = rig()
+		const sends = stackTokenSends({
+			aztec: r.aztec,
+			allowList: {
+				current: async () => view(1n),
+				check: async (v, label) => {
+					order.push(`check ${label}`)
+					return pathIn(v, label)
+				},
+			},
+			sponsoredFpc: FPC,
+			notes: async (owner, label) => {
+				order.push(`notes ${label}`)
+				return notes(owner, label)
+			},
+			publicBalance: PUBLIC,
+		})
+		return { ...r, sends }
+	}
+
+	test("sends one transaction, the SponsoredFPC's payment then each label's transfer on its own path, with every check and read before the handoff", async () => {
+		const order: string[] = []
+		const parts = [3n, 4n, 5n].map((amount, i) => ({ label: BigInt(5 + i), origin: 0 as const, amount }))
+		// A row carrying a recipient of its own, and a caller that changes a row once the send has started.
+		const rows = [{ ...parts[0], to: at("3e") }, parts[1], parts[2]] as typeof parts
+		const r = batchRig(async (_, label) => {
+			if (label === 5n) (rows[1] as (typeof parts)[number]).amount = 999n
+			return [1000n]
+		}, order)
+		const sent = r.sends.transferBatch(
+			ME,
+			{ to: YOU, sends: rows },
+			on(() => order.push("handoff")),
+		)
+		await expect(sent).resolves.toMatchObject({ status: "success" })
+		expect(order).toEqual(["check 5", "check 6", "check 7", "notes 5", "notes 6", "notes 7", "handoff"])
+		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
+		expect(payload.calls.map((c) => [c.to.toString(), c.name])).toEqual([
+			[FPC, "sponsor_unconditionally"],
+			...Array(3).fill([TOKEN, "transfer_private"]),
+		])
+		// transfer_private(to, amount, label, path): every call pays the batch's recipient what was checked.
+		expect(payload.calls.slice(1).map((c) => c.args.slice(0, 4).map((a) => a.toBigInt()))).toEqual([
+			[BigInt(YOU), 3n, 5n, 5n],
+			[BigInt(YOU), 4n, 6n, 6n],
+			[BigInt(YOU), 5n, 7n, 7n],
+		])
+		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
+	})
+
+	const part = (label: bigint, amount = 1n) => ({ label, origin: 0 as const, amount })
+	test.each([
+		["no label", []],
+		["a label twice", [part(5n), part(5n)]],
+		["a zero amount", [part(5n), part(6n, 0n)]],
+		["a fifth label", [5n, 6n, 7n, 8n, 9n].map((l) => part(l))],
+	])("refuses %s before it checks or reads anything", async (_, parts) => {
+		const order: string[] = []
+		const r = batchRig(ENOUGH, order)
+		const handoff = vi.fn()
+		await expect(r.sends.transferBatch(ME, { to: YOU, sends: parts }, on(handoff))).rejects.toBeInstanceOf(RangeError)
+		expect([order, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([[], 0, 0])
+	})
+
+	test("refuses, before it checks or reads anything, a recipient the token would refuse only in the wallet", async () => {
+		const order: string[] = []
+		const r = batchRig(ENOUGH, order)
+		const handoff = vi.fn()
+		const offCurve = `0x${"0".repeat(63)}3` as AztecAddress
+		await expect(r.sends.transferBatch(ME, { to: offCurve, sends: [part(5n)] }, on(handoff))).rejects.toMatchObject({
+			code: "RECIPIENT_INVALID",
+		})
+		await expect(r.sends.transferPrivate(ME, { to: offCurve, ...part(5n) }, on(handoff))).rejects.toMatchObject({
+			code: "RECIPIENT_INVALID",
+		})
+		expect([order, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([[], 0, 0])
+	})
+
+	test("refuses before the handoff a label whose notes, read after the checks, cannot pay its part", async () => {
+		const r = batchRig(async (_, label) => (label === 6n ? [2n] : [1000n]))
+		const handoff = vi.fn()
+		await expect(r.sends.transferBatch(ME, { to: YOU, sends: [part(5n), part(6n, 3n)] }, on(handoff))).rejects.toMatchObject({
+			code: "OVER_NOTE_CAP",
+		})
 		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
 })

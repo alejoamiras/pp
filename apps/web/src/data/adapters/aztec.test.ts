@@ -1,17 +1,28 @@
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { stageManifest } from "../capabilities"
 import type { Hex } from "viem"
 import { ProviderError } from "../errors"
+import { parseAztecAddress } from "../parse"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
-import { type AztecDeps, entries, grantedPayload, noteValues, readReceipt, registerScoped, sendThroughWallet, stackAztec } from "./aztec"
+import {
+	type AztecDeps,
+	entries,
+	grantedPayload,
+	noteValues,
+	readReceipt,
+	registerScoped,
+	sendThroughWallet,
+	sponsoredBatch,
+	stackAztec,
+} from "./aztec"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME, STRANGER] = [at("08"), at("09"), at("0c"), at("1c"), at("2d")]
@@ -276,5 +287,61 @@ describe("the Aztec adapter", () => {
 		const gone = { ...receipt(false), isMined: () => false, isDropped: () => true }
 		dropped.node.getTxReceipt.mockRejectedValueOnce(new Error("node down")).mockResolvedValueOnce(gone)
 		await expect(send(dropped)).resolves.toEqual({ txHash: at("dd"), status: "dropped" })
+	})
+})
+
+describe("a sponsored batch", () => {
+	const call = (to: AztecAddress, name: string, n: number) => ({ to: SdkAddress.fromStringUnsafe(to), name, args: [new Fr(n)] })
+	const part = (i: number, o: { feePayer?: AztecAddress; to?: AztecAddress } = {}) =>
+		new ExecutionPayload(
+			[call(o.to ?? TOKEN, "transfer_private", i) as never],
+			[`witness ${i}` as never],
+			[`capsule ${i}` as never],
+			[`args ${i}` as never],
+			o.feePayer ? SdkAddress.fromStringUnsafe(o.feePayer) : undefined,
+		)
+	const names = (p: ExecutionPayload) =>
+		p.calls.map((c) => `${parseAztecAddress(c.to)}:${c.name}:${c.args.map((a) => a.toBigInt()).join(",")}`)
+
+	test("runs the SponsoredFPC's payment once, first, then every part's calls in order, carrying what each part carries", async () => {
+		const merged = await sponsoredBatch(FPC, [part(1), part(2), part(3), part(4)])
+		expect(names(merged)).toEqual([`${FPC}:sponsor_unconditionally:`, ...[1, 2, 3, 4].map((i) => `${TOKEN}:transfer_private:${i}`)])
+		expect(parseAztecAddress(merged.feePayer)).toBe(FPC)
+		expect([merged.authWitnesses, merged.capsules, merged.extraHashedArgs]).toEqual(
+			["witness", "capsule", "args"].map((k) => [1, 2, 3, 4].map((i) => `${k} ${i}`)),
+		)
+		const manifest = stageManifest("2b", { hub: HUB, token: TOKEN, sponsoredFpc: FPC })
+		const held = {
+			...rig().held,
+			grant: parseGrant(manifest, {
+				granted: manifest.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: ME }] } : c)),
+			}),
+		}
+		expect(grantedPayload(held, "transaction", merged), "four transfers and one payment need no scope beyond one transfer's").toBe(true)
+	})
+
+	test("refuses, before any wallet call, a batch the entrypoint would refuse inside the wallet's send, or one that pays twice", async () => {
+		const three = new ExecutionPayload(
+			[1, 2, 3].map((n) => call(TOKEN, "transfer_private", n) as never),
+			[],
+			[],
+			[],
+			undefined,
+		)
+		const none = new ExecutionPayload([], [], [], [], undefined)
+		const late = part(1)
+		const growing = sponsoredBatch(FPC, [late, part(2), part(3), part(4)])
+		;(late.calls as unknown[]).push(call(TOKEN, "transfer_private", 5))
+		await expect(growing, "a call added while the payment is built").rejects.toBeInstanceOf(RangeError)
+		for (const parts of [
+			[],
+			[none],
+			[part(1), part(2), part(3), part(4), part(5)],
+			[three, part(4), part(5)],
+			[part(1, { feePayer: FPC })],
+			[part(1), part(2, { to: FPC })],
+		]) {
+			await expect(sponsoredBatch(FPC, parts)).rejects.toBeInstanceOf(RangeError)
+		}
 	})
 })
