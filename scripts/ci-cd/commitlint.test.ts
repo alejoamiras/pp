@@ -42,13 +42,14 @@ describe("commitlint-own.sh", () => {
 	git("merge", "-q", "--no-ff", "-m", "chore: merge main into bridge-v1", "main")
 	const lint = () => run([join(ROOT, "scripts/ci-cd/commitlint-own.sh"), "sync", "bridge-v1", "main"], dir)
 
+	// Spawns git and commitlint: a stalled host can pass bun's 5 s default.
 	test("a sync lints only its merge commit, not main's history", () => {
 		expect(git("rev-list", "bridge-v1..sync").split("\n")).toHaveLength(3)
 		const r = lint()
 		expect(r.stdout.match(/^--- /gm)).toHaveLength(1)
 		expect(r.stdout).toContain("chore: merge main into bridge-v1")
 		expect(r.status, r.stdout + r.stderr).toBe(0)
-	})
+	}, 30_000)
 
 	test("a bad commit of the PR's own still fails", () => {
 		commit("Fix: Capitalised subject")

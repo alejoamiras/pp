@@ -56,6 +56,7 @@ test("the matcher catches every spelling of a keyed URL and passes the keyless e
 	])
 })
 
+// Reads every file git lists, about 20 MiB: a stalled host has taken 6 s, past bun's 5 s default.
 test("no file in the tree holds a dRPC key", () => {
 	expect(files.length).toBeGreaterThan(180)
 	const hits = files.flatMap((path) => {
@@ -63,4 +64,4 @@ test("no file in the tree holds a dRPC key", () => {
 		return count > 0 ? [`${path}: ${count}`] : []
 	})
 	expect(hits).toEqual([])
-})
+}, 30_000)
