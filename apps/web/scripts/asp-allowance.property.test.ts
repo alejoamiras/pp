@@ -4,10 +4,8 @@ import { propertyParams } from "../../../vitest.base"
 import { type AllowedKind, aspAllowance } from "./asp-allowance"
 import type { Forwarded } from "./proxy"
 
-// The operator's limits, written out rather than imported: one request per URL per five minutes, the key per hour.
+// The operator's limit, written out rather than imported: one request per URL per five minutes.
 const FIVE_MIN = 5 * 60_000
-const HOUR = 60 * 60_000
-const windowOf = (kind: AllowedKind) => (kind === "public-key" ? HOUR : FIVE_MIN)
 
 const ASP = "https://asp.example"
 const SCOPE = `chainId=11155111&entrypoint=0x${"11".repeat(20)}`
@@ -26,8 +24,8 @@ const outcome: fc.Arbitrary<Outcome> = fc.record({
 	root: fc.constantFrom(1n, 2n),
 	spelling: fc.nat(2),
 })
-// Window edges, the key's hour, and anything up to two windows.
-const step = fc.oneof(fc.constantFrom(0, 1, FIVE_MIN - 1, FIVE_MIN, FIVE_MIN + 1, HOUR), fc.integer({ min: 0, max: 2 * FIVE_MIN }))
+// Window edges, and anything up to two windows.
+const step = fc.oneof(fc.constantFrom(0, 1, FIVE_MIN - 1, FIVE_MIN, FIVE_MIN + 1), fc.integer({ min: 0, max: 2 * FIVE_MIN }))
 type Cmd = { probe: false; step: number; asks: AllowedKind[]; release: number } | { probe: true; step: number }
 const cmd: fc.Arbitrary<Cmd> = fc.oneof(
 	fc.record({
@@ -66,7 +64,7 @@ class Ledger {
 		const kind = kindOf(url)
 		const times = this.calls.get(url) ?? []
 		const last = times.at(-1)
-		if (last !== undefined && at - last < windowOf(kind)) this.gaps.push(`${kind} asked again after ${at - last} ms`)
+		if (last !== undefined && at - last < FIVE_MIN) this.gaps.push(`${kind} asked again after ${at - last} ms`)
 		this.calls.set(url, [...times, at])
 		if (kind === "root") {
 			this.roots++

@@ -161,8 +161,8 @@ entries differ:
   operator's ASP.
 - `serve` asks the operator's ASP API (`https://api-dev.0xbow.io`) itself, within the limits the
   operator set for automated clients:
-  - each ASP request goes out at most once every 5 minutes (the public key once an hour), whatever
-    its answer, and every tab shares that answer;
+  - each ASP request goes out at most once every 5 minutes, the public key included, whatever its
+    answer, and every tab shares that answer;
   - once their 5 minutes are up, asking for the leaves first asks for the root (within the root's own
     5 minutes), and the leaves held are kept only if they were fetched under the last root `serve`
     accepted from a well-formed `200` (an answer that differs only in the root's spelling or its other
@@ -172,7 +172,7 @@ entries differ:
   - the limits are kept per `serve` process: a restart starts them over.
 - So a deposit shows as approved only once `serve` has fetched a new root and then the leaves under it:
   up to about 10 minutes after the operator approves it. A `502` on an `/asp/` route lasts until that
-  route's next request, up to 5 minutes (an hour for the public key).
+  route's next request, up to 5 minutes.
 - A note the page showed as "Not approved yet" before its approval can lag longer than that. Reload the
   page and sign in again.
 - The bot posts a root only once Sepolia has finalized it (14 to 17 minutes in the canary runs) while

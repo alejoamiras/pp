@@ -52,7 +52,7 @@ describe("the operator's ASP allowance", () => {
 			r.at(t)
 			await Promise.all(Array.from({ length: 5 }, poll))
 		}
-		expect(r.calls).toEqual({ [URL.root]: 2, [URL.leaves]: 1, [URL.key]: 1, [URL.snapshot]: 2 })
+		expect(r.calls).toEqual({ [URL.root]: 2, [URL.leaves]: 1, [URL.key]: 2, [URL.snapshot]: 2 })
 	})
 
 	test("leaves follow the root for a page that only asks for the leaves", async () => {
@@ -150,20 +150,6 @@ describe("the operator's ASP allowance", () => {
 		r.at(5 * MIN)
 		expect(await text(r.ask(URL.root, "root"))).toBe("socket hang up")
 		expect(r.calls[URL.root]).toBe(2)
-	})
-
-	test("asks for the public key once an hour", async () => {
-		const r = rig()
-		for (const [t, calls] of [
-			[0, 1],
-			[5 * MIN, 1],
-			[60 * MIN - 1, 1],
-			[60 * MIN, 2],
-		]) {
-			r.at(t as number)
-			await r.ask(URL.key, "public-key")
-			expect(r.calls[URL.key], `at ${t} ms`).toBe(calls)
-		}
 	})
 
 	test("refuses a URL past its fixed number without asking", async () => {
