@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, describe, expect, test } from "vitest"
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { messageOf } from "../../data/errors"
+import type { DataSource } from "../../data/source"
 import { clickSignIn, renderApp, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
@@ -9,8 +10,8 @@ afterEach(cleanup)
 const step = () => within(screen.getByTestId("register-step"))
 const registerButton = () => step().getByRole<HTMLButtonElement>("button", { name: "Register" })
 
-function unregistered() {
-	const app = renderApp()
+function unregistered(patch?: (s: DataSource) => DataSource) {
+	const app = renderApp(patch ? { patch } : {})
 	app.control.unregisterOwner()
 	return app
 }
@@ -116,12 +117,34 @@ describe("the pool registration step", () => {
 	test.each(["KEYSTORE_MISMATCH", "KEYS_REGISTERED_ELSEWHERE"] as const)(
 		"a keystore read that ends %s says so with Try again, and stops a run with nothing sent",
 		async (code) => {
-			const { user, control } = unregistered()
-			// The step's read is asked twice (the page's one retry) before it shows as failed.
+			// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+			onTestFinished(() => void vi.useRealTimers())
+			let reads = 0
+			const { user, control } = unregistered((s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							registrationStep: (after) => {
+								reads++
+								return session.registrationStep(after)
+							},
+						}
+					},
+				},
+			}))
 			control.failNext("register", code)
 			control.failNext("register", code)
 			await clickSignIn(user)
+			await waitFor(() => expect(reads).toBe(1))
+			await act(async () => {})
+			await act(() => vi.advanceTimersByTimeAsync(1_000))
 			await screen.findByText("We could not read your pool registration")
+			expect(reads).toBe(2)
 			screen.getByText(messageOf(code))
 			await user.click(screen.getByRole("button", { name: "Try again" }))
 			await screen.findByTestId("register-step")
