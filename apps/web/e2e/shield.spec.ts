@@ -26,9 +26,10 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 // Fails if the wallet's execution refuses the stage's grant or the shield's payload, if the bot never
 // approves the birth or the page's refetch does not show it without a reload, or if the token refuses
-// the birth-tree path the page's worker read in a checked private transfer. The unit suite fakes all
-// three; the test wallet does not prove, so real proving is the real-wallet tier's.
-test("shields part of the public balance into a new label that turns Funds enabled once approved, then sends from it privately", async ({
+// the birth-tree path the page's worker read in a checked private transfer, or if the other account's
+// tab does not read that transfer's note through the wallet. The unit suite fakes all four; the test
+// wallet does not prove, so real proving is the real-wallet tier's.
+test("shields part of the public balance into a new label that turns Funds enabled once approved, then sends from it privately to the other account, whose tab shows it", async ({
 	page,
 	run,
 	actor,
@@ -100,7 +101,9 @@ test("shields part of the public balance into a new label that turns Funds enabl
 	step(`birth enabled, states seen: ${[...seen].join(" → ")}`)
 
 	await birth.getByRole("button", { name: "Send privately" }).click()
-	await dialog.getByLabel("Recipient on Aztec").fill(recipient ?? "")
+	// The grant shares both of the file's accounts, so the other one is a one-tap recipient.
+	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
+	await expect(dialog.getByLabel("Recipient on Aztec")).toHaveValue(recipient ?? "")
 	await dialog.getByLabel(/Amount/).fill(plainAmount(sent, s.decimals))
 	step("start")
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
@@ -118,5 +121,14 @@ test("shields part of the public balance into a new label that turns Funds enabl
 	await expect(amountOf(birth)).toHaveText(shown(shielded - sent), { timeout: WAIT.read })
 	await expect(amountOf(row)).toHaveText(shown(amount - unshielded), { timeout: WAIT.read })
 	step("balances read")
+
+	// The recipient's tab reads its own notes through the wallet: the transfer arrives there under the birth's label.
+	const born = await birth.getAttribute("data-label")
+	await page.locator(`[data-testid="aztec-account"][data-address="${recipient}"]`).click()
+	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", recipient ?? "")
+	const arrived = page.locator(`[data-testid="label-row"][data-label="${born}"]`)
+	await expect(amountOf(arrived)).toHaveText(shown(sent), { timeout: WAIT.read })
+	await expect(page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)).toHaveCount(0)
+	step("arrival read on the recipient's tab")
 	await watch.clean()
 })

@@ -23,6 +23,8 @@ export const ACCOUNTS = {
 	owner: eth("0x7a3e5c0de1b2a3c4d5e6f708192a3b4c5d6e91cd"),
 	sender: eth("0x51c0ffee00a1b2c3d4e5f60718293a4b5c6de2a4"),
 	aztec: az("1c4f", "e9b4"),
+	/** Shared only after `shareSecondAccount`; a Grumpkin x, so it can receive notes. */
+	aztec2: az("2b7d", "a7c2"),
 }
 
 export function fixtureDeployment(chainId: number): Deployment {
@@ -118,6 +120,8 @@ export interface WorldState {
 	counter: number
 	sent: { l1: number; aztec: number }
 	declineNextGrant: boolean
+	/** Every later connect shares `ACCOUNTS.aztec2` after `ACCOUNTS.aztec`. */
+	shareSecond?: boolean
 	/** Which of each Ethereum account's two keys the keystore holds, by lower-case address; an account absent here is registered. */
 	keystore?: Record<string, { authPolicy: boolean; viewingKey: boolean }>
 }

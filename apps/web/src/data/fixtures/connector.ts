@@ -6,7 +6,7 @@
  */
 import type { Manifest } from "../capabilities"
 import type { WalletPort } from "../ports"
-import { parseGrant } from "../wallet/grant"
+import { grantedAliases, parseGrant } from "../wallet/grant"
 import { type AztecConnection, emojiMismatchError, noAccountsError, supersededError, type WalletOption } from "../wallet/types"
 import { ACCOUNTS } from "./seed"
 import type { World } from "./world"
@@ -14,10 +14,14 @@ import type { World } from "./world"
 const OPTION: WalletOption = { key: 0, id: "fixture-wallet", name: "Fixture wallet", kind: "web" }
 const EMOJI = ["🔵", "🦋", "🎯", "🐼", "🌟", "🎲", "🦊", "🐸", "💎"] as const
 
-function answerTo(manifest: Manifest, declining: boolean): unknown {
+function answerTo(manifest: Manifest, declining: boolean, shareSecond: boolean): unknown {
+	const accounts = [
+		{ alias: "Fixture account", item: ACCOUNTS.aztec },
+		...(shareSecond ? [{ alias: "Fixture savings", item: ACCOUNTS.aztec2 }] : []),
+	]
 	const granted = manifest.capabilities
 		.filter((c) => !(declining && c.type === "contracts"))
-		.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ alias: "Fixture account", item: ACCOUNTS.aztec }] } : c))
+		.map((c) => (c.type === "accounts" ? { ...c, accounts } : c))
 	return { version: "1.0", granted, wallet: { name: "Fixture wallet", version: "0.0.0" } }
 }
 
@@ -40,10 +44,12 @@ export function fixtureConnector(w: World, manifest: Manifest): WalletPort & { r
 				w.update((s) => {
 					s.declineNextGrant = false
 				})
-			const grant = parseGrant(manifest, answerTo(manifest, declining))
+			const answer = answerTo(manifest, declining, w.s.shareSecond === true)
+			const grant = parseGrant(manifest, answer)
 			if (grant.accounts.length === 0) throw noAccountsError()
 			live = true
-			return { epoch: mine, walletName: OPTION.name, accounts: grant.accounts, grant }
+			const aliases = grantedAliases(answer, grant.accounts)
+			return { epoch: mine, walletName: OPTION.name, accounts: grant.accounts, aliases, grant }
 		},
 		async disconnect() {
 			run++

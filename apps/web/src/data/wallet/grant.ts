@@ -4,6 +4,7 @@
  */
 import type { AztecAddress } from "../stack-types"
 import { parseAztecAddress } from "../parse"
+import { sanitizeWalletName } from "./display"
 import type { Grant } from "./types"
 
 /** Bound on the granted list: wallet-controlled input. */
@@ -94,6 +95,29 @@ export function grantedAccounts(answer: unknown): AztecAddress[] {
 		const address = parseAztecAddress(fieldOf(entry, "item"))
 		if (address !== null && !out.includes(address)) out.push(address)
 		if (out.length === MAX_GRANTED_ACCOUNTS) break
+	}
+	return out
+}
+
+/** Graphemes of a wallet's account alias the page shows. */
+export const ACCOUNT_ALIAS_MAX = 24
+
+/**
+ * The wallet's alias for each of `accounts`, from the first entry naming it, through `sanitizeWalletName`
+ * at `ACCOUNT_ALIAS_MAX`. An account whose first entry has no string alias, or one blank once cleaned,
+ * is absent. Still untrusted text: interpolate it only.
+ */
+export function grantedAliases(answer: unknown, accounts: readonly AztecAddress[]): ReadonlyMap<AztecAddress, string> {
+	const out = new Map<AztecAddress, string>()
+	const seen = new Set<AztecAddress>()
+	for (const entry of grantedAccountsEntries(answer)) {
+		const address = parseAztecAddress(fieldOf(entry, "item"))
+		if (address === null || seen.has(address) || !accounts.includes(address)) continue
+		seen.add(address)
+		const alias = fieldOf(entry, "alias")
+		const shown = typeof alias === "string" ? sanitizeWalletName(alias, ACCOUNT_ALIAS_MAX) : ""
+		if (shown !== "") out.set(address, shown)
+		if (seen.size === accounts.length) break
 	}
 	return out
 }

@@ -9,11 +9,8 @@ type LabelHomeAction = Extract<HomeAction, { label: bigint }>
 type PublicHomeAction = Exclude<HomeAction, LabelHomeAction>
 type DialogProps<A> = { account: AztecAddress; action: A; onClose(): void }
 
-/** The dialog for one Home action, from the connected Aztec account; nothing opens without one. */
-export function ActionDialogs({ action, onClose }: { action: HomeAction; onClose(): void }) {
-	const { connection } = useApp()
-	const account = connection?.accounts[0]
-	if (!account) return null
+/** The dialog for one Home action, from `account`: the one the panel showed when the action was clicked. */
+export function ActionDialogs({ account, action, onClose }: { account: AztecAddress; action: HomeAction; onClose(): void }) {
 	return "label" in action ? (
 		<LabelActionDialog account={account} action={action} onClose={onClose} />
 	) : (
