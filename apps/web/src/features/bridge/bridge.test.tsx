@@ -3,7 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { getAddress } from "viem"
 import { afterEach, describe, expect, test } from "vitest"
 import { BridgeFailure, messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import type { Attempt } from "../../data/ports"
+import type { Attempt, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { LABELS } from "../../data/fixtures/seed"
 import { connectAztec, labelRow, memoryStore, noteRow, renderApp, signIn } from "../../test-utils/app"
@@ -600,5 +600,83 @@ describe("stops and blocks", () => {
 		act(() => app.control.setL1Chain(31337))
 		await submit(app)
 		await landed()
+	})
+
+	describe("an Aztec wallet that disconnects", () => {
+		/** The fixture session with `op` held until `release`. */
+		function held(op: "submit" | "waitClaimable" | "claim") {
+			let open = () => {}
+			const gate = new Promise<void>((r) => {
+				open = r
+			})
+			const patch = (s: DataSource): DataSource => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						const real = session[op] as (...args: unknown[]) => Promise<unknown>
+						const later = async (...args: unknown[]) => {
+							await gate
+							return real.apply(session, args)
+						}
+						return { ...session, [op]: later } as Session
+					},
+				},
+			})
+			return { patch, release: () => act(async () => open()) }
+		}
+		const lastNotice = async () => (await screen.findAllByRole("listitem")).at(-1)?.textContent
+
+		test("keeps the form's Bridge closed with the connect sentence, not a refusal", async () => {
+			const app = await openBridge()
+			act(() => app.control.disconnectAztec())
+			const bridge = () =>
+				within(screen.getByTestId("bridge-form")).getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
+			await waitFor(() => expect(bridge().disabled).toBe(true))
+			expect(document.getElementById(bridge().getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+				messageOf("AZTEC_NOT_CONNECTED"),
+			)
+		})
+
+		test("before the send's handoff, stops as a changed wallet with nothing sent", async () => {
+			const { patch, release } = held("submit")
+			const app = await openBridge(memoryStore(), patch)
+			await submit(app)
+			await screen.findByText(/Checking the proof against the chain/)
+			act(() => app.control.disconnectAztec())
+			await release()
+			await expectStop("CONTEXT_CHANGED", "Your wallet changed", "Start again")
+			expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
+		})
+
+		test.each([
+			["during the wait for Aztec", true],
+			["once the claim is ready", false],
+		])("%s, then Claim, says to connect the wallet and sends nothing", async (_when, inWait) => {
+			const { patch, release } = held("waitClaimable")
+			const app = await openBridge(memoryStore(), patch)
+			await submit(app)
+			await landed()
+			if (inWait) act(() => app.control.disconnectAztec())
+			act(() => app.control.advance(6))
+			await release()
+			await screen.findByText("Next, you")
+			if (!inWait) act(() => app.control.disconnectAztec())
+			await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+			expect(await lastNotice()).toBe(messageOf("AZTEC_NOT_CONNECTED"))
+			expect(app.control.state().sent.aztec).toBe(0)
+		})
+
+		test("before the claim's handoff, stops as a changed wallet, offers Claim again and sends nothing", async () => {
+			const { patch, release } = held("claim")
+			const app = await claimable(patch)
+			await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+			await screen.findByText(/Approve the claim in your Aztec wallet/)
+			act(() => app.control.disconnectAztec())
+			await release()
+			await expectStop("CONTEXT_CHANGED", "Your wallet changed", "Claim again")
+			expect(app.control.state().sent.aztec).toBe(0)
+		})
 	})
 })

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 import type { Address, Hash } from "viem"
-import { dispatchRefusal, guardAztec } from "../data/actions"
+import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
 import type { AztecAction } from "../data/capabilities"
 import type { UiCode } from "../data/errors"
 import type { DataSource } from "../data/source"
@@ -31,7 +31,7 @@ export interface App {
 	connection: AztecConnection | null
 	/** The guarded port: a call the grant does not cover rejects before the port sees it. */
 	aztec: DataSource["aztec"]
-	refusal(action: AztecAction): Extract<UiCode, "STAGE_UNSUPPORTED" | "NOT_GRANTED"> | null
+	refusal(action: AztecAction): Refusal | null
 	bridge: BridgeFlow
 	tx: Tx
 	view: View
@@ -91,7 +91,7 @@ export function AppProvider({ source, frame, children }: Props) {
 	const refresh = useCallback(() => void queryClient.invalidateQueries(), [queryClient])
 	const tx = useTx(source, refresh)
 	const session = eth.status.kind === "in" ? eth.status.session : null
-	const bridge = useBridgeFlow({ source, live, session, canClaim: () => side.refusal("claim") === null, frame, settled: refresh })
+	const bridge = useBridgeFlow({ source, live, session, claimRefusal: () => side.refusal("claim"), frame, settled: refresh })
 	const pool = usePool(session, side.connection?.accounts ?? [], bridge.submitting).data
 	const { hold } = bridge
 

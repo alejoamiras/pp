@@ -556,7 +556,7 @@ describe("a claim's handoff", () => {
 			timer: virtualTimer(),
 			frame: async () => {},
 			context: () => ({ ...ctx }),
-			canClaim: () => granted,
+			claimRefusal: () => (granted ? null : "NOT_GRANTED"),
 		})
 		const claim = () => driver.claim(RECORD, (e) => events.push(e.type), new AbortController().signal)
 		return { ...r, ctx, events, claim, revoke: () => (granted = false) }

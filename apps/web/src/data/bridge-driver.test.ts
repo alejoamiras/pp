@@ -135,7 +135,7 @@ function harness(
 				script.onFrame(ctx)
 			},
 			context: () => ({ ...ctx, aztecAccounts: [...ctx.aztecAccounts] }),
-			canClaim: () => canClaim,
+			claimRefusal: () => (canClaim ? null : "NOT_GRANTED"),
 			outstanding,
 		})
 	let driver = make()

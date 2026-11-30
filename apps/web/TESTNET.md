@@ -385,6 +385,7 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | "That wallet is no longer available. Search again." | The wallet you chose is not in the page's latest search | Open Nulo, unlock it, search again |
 | "The wallet has not authorized this app. Unlock it, then try again." | The wallet refused the request as unauthorized | Unlock Nulo, then connect again |
 | "The wallet disconnected. Open it, then try again." | The wallet reported that it disconnected | Open Nulo, then connect again |
+| "Connect your Aztec wallet first." | No Aztec wallet is connected to the page: none was, or Nulo disconnected or locked during a bridge | Open Nulo and press **Connect Aztec wallet**, then press the button again |
 | "A network request failed. Try again." | A request to the node, Sepolia or the services failed | Run the two `curl` checks ("Start the app on the host", step 5); a `502` names the service, and `serve`'s log says why. The public node and RPC also rate-limit: wait a minute |
 | "The bridge stopped. The proving files did not load or did not match what this app expects, …" | `serve` could not verify the proving files: it answers them `503 proving files unavailable` and logs `serve: <cid>: <reason>` | Check `PP_CIRCUITS_DIR`, and run `fetch` again |
 

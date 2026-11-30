@@ -6,6 +6,7 @@
  */
 import { type Address, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
+import type { Refusal } from "./actions"
 import type { BridgeEvent, Failure } from "./bridge-machine"
 import { offerFor, RESUBMITS } from "./bridge-machine"
 import { codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
@@ -65,11 +66,23 @@ export function assertCurrent(a: Attempt, ctx: LiveContext): void {
 
 /**
  * A run the page replaced (another bridge opened, a sign-out) is stopped like a changed context, and
- * so is one whose claim grant was withdrawn: the bridged funds could not be claimed from this page.
+ * so is one whose claim grant was withdrawn or whose Aztec wallet left: the bridged funds could not be
+ * claimed from this page.
  */
 function assertLive(st: State, a: Attempt, signal: AbortSignal): void {
-	if (signal.aborted || !st.deps.canClaim()) throw new ContextChanged()
+	if (signal.aborted || st.deps.claimRefusal() !== null) throw new ContextChanged()
 	assertCurrent(a, st.deps.context())
+}
+
+/**
+ * Why a run stopped on the page's own checks before its handoff, or `null`. A wallet that left is a
+ * changed context, as its attempt's epoch is gone; only a connected wallet's grant refuses.
+ */
+function stoppedBefore(st: State, current: boolean): "NOT_GRANTED" | "CONTEXT_CHANGED" | null {
+	const refused = st.deps.claimRefusal()
+	if (refused === "AZTEC_NOT_CONNECTED") return "CONTEXT_CHANGED"
+	if (refused !== null) return "NOT_GRANTED"
+	return current ? null : "CONTEXT_CHANGED"
 }
 
 /**
@@ -115,8 +128,8 @@ export interface DriverDeps {
 	/** Resolves after the next paint. */
 	frame(): Promise<void>
 	context(): LiveContext
-	/** Whether the wallet granted the claim (requested and granted). */
-	canClaim(): boolean
+	/** Why the claim cannot be dispatched (no Aztec wallet, or a grant that leaves it out), or `null`. */
+	claimRefusal(): Refusal | null
 }
 
 export interface SubmitInput {
@@ -258,8 +271,8 @@ function remember(st: State, code: UiCode, note: bigint): void {
 /** What a failed Submit means; nothing here resends. */
 function outcome(st: State, err: unknown, a: Attempt, during: Failure["during"], handedOff: boolean): BridgeEvent {
 	if (err instanceof ProveTimeout) return failure("PROVE_TIMEOUT", "preparing")
-	if (!handedOff && !st.deps.canClaim()) return failure("NOT_GRANTED", during)
-	if (!handedOff && !isCurrent(a, st.deps.context())) return failure("CONTEXT_CHANGED", during)
+	const stopped = handedOff ? null : stoppedBefore(st, isCurrent(a, st.deps.context()))
+	if (stopped !== null) return failure(stopped, during)
 	if (handedOff && isWalletRefusal(err)) return { type: "declined" }
 	// Past the handoff, an error without a code may hide a sent transaction with no hash: UNCERTAIN.
 	const code = codeOf(err) ?? (handedOff ? "UNCERTAIN" : during === "preparing" ? "PROVE_FAILED" : "RPC_FAILED")
@@ -288,8 +301,7 @@ function refusalOf(st: State, input: SubmitInput, ctx: LiveContext): UiCode | nu
 	const closed = st.closed.get(n)
 	if (closed !== undefined) return closed
 	if (st.inFlight.has(n)) return "IN_FLIGHT"
-	if (!st.deps.canClaim()) return "NOT_GRANTED"
-	return submitRefusal(input, ctx, st.deps.deployment.chainId)
+	return st.deps.claimRefusal() ?? submitRefusal(input, ctx, st.deps.deployment.chainId)
 }
 
 const PRIOR_CODES: Record<Exclude<PriorKind, "bridge">, UiCode> = {
@@ -431,7 +443,8 @@ async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, s
 }
 
 function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): UiCode | null {
-	if (!st.deps.canClaim()) return "NOT_GRANTED"
+	const refused = st.deps.claimRefusal()
+	if (refused !== null) return refused
 	if (ctx.owner === null) return "SESSION_CLOSED"
 	if (ctx.chainId !== st.deps.deployment.chainId) return "CHAIN_MISMATCH"
 	if (ctx.epoch === null || !ctx.aztecAccounts.includes(record.recipient)) return "RECIPIENT_NOT_IN_WALLET"
@@ -442,8 +455,8 @@ function claimOutcome(st: State, err: unknown, c: ClaimContext, handedOff: boole
 	// Past the handoff, only a trusted refusal shape is a no; anything else may hide a claim that went out.
 	if (handedOff) return isWalletRefusal(err) ? { type: "claim-declined" } : { type: "claim-pending", txHash: null }
 	if (isUserRejection(err)) return { type: "claim-declined" }
-	if (!st.deps.canClaim()) return failure("NOT_GRANTED", "claiming", { offer: "claim" })
-	if (!claimCurrent(c, st.deps.context())) return failure("CONTEXT_CHANGED", "claiming", { offer: "claim" })
+	const stopped = stoppedBefore(st, claimCurrent(c, st.deps.context()))
+	if (stopped !== null) return failure(stopped, "claiming", { offer: "claim" })
 	return failure(codeOf(err) ?? "CLAIM_FAILED", "claiming", { offer: "claim" })
 }
 
@@ -471,7 +484,7 @@ async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, si
 	dispatch({ type: "claiming" })
 	let handedOff = false
 	const handoff = () => {
-		if (signal.aborted || !st.deps.canClaim() || !claimCurrent(c, st.deps.context())) throw new ContextChanged()
+		if (signal.aborted || st.deps.claimRefusal() !== null || !claimCurrent(c, st.deps.context())) throw new ContextChanged()
 		handedOff = true
 	}
 	let event: BridgeEvent
