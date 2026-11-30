@@ -6,14 +6,18 @@ import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge } from "../../data/model"
 import { pendingDelta, pendingPrivate } from "../../data/pending"
-import { ActionButton, Amount, Callout, EmptyState, Loading, Panel, StateBadge, shortHex, type Tone } from "../../ui"
+import { ActionButton, Amount, Callout, Disclosure, EmptyState, Loading, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
-import { NewLabelPending, TxStatus } from "./Pending"
+import { busyReasonId, NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
+import { useActionReason } from "./reasons"
 
-/** What an action is on, never what it can spend: its dialog reads that from the live balances. */
-export type HomeAction = { kind: LabelAction; label: bigint; origin: Origin } | { kind: PublicAction }
+/**
+ * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`
+ * pays from whichever labels it takes.
+ */
+export type HomeAction = { kind: LabelAction; label: bigint; origin: Origin } | { kind: PublicAction } | { kind: "send" }
 
 const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 
@@ -124,6 +128,29 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	)
 }
 
+/** The account's one Send, once it holds a label; which labels pay is the dialog's to work out. */
+function SendButton({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
+	const { aztec, refusal } = useApp()
+	const reasonOf = useActionReason()
+	const refused = refusal("balances") !== null
+	const balances = useBalances(aztec, account, !refused)
+	if (refused || !balances.data || balances.data.length === 0) return null
+	const notes = refusal("notes")
+	const reason = reasonOf("transferPrivate") ?? (notes === null ? undefined : messageOf(notes))
+	return (
+		<div>
+			<ActionButton
+				variant="primary"
+				disabledReason={reason}
+				sharedReasonId={busyReasonId(reason)}
+				onClick={() => onAction({ kind: "send" })}
+			>
+				Send
+			</ActionButton>
+		</div>
+	)
+}
+
 function PrivateTotal({ account }: { account: AztecAddress }) {
 	const { source, aztec, refusal, tx } = useApp()
 	const refused = refusal("balances") !== null
@@ -160,8 +187,11 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			</div>
 			<AllowListProgressLine />
 			<TxStatus account={account} />
-			<p className={CAP}>Private, by label</p>
-			<PrivateBalances account={account} onAction={onAction} />
+			<p className={CAP}>Private</p>
+			<SendButton account={account} onAction={onAction} />
+			<Disclosure title="Notes" data-testid="notes">
+				<PrivateBalances account={account} onAction={onAction} />
+			</Disclosure>
 			<p className={CAP}>Public</p>
 			<PublicRow amount={pubRefused ? undefined : pub.data} onAction={(kind) => onAction({ kind })} />
 		</div>

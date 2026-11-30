@@ -100,7 +100,7 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await expect(birth).toContainText("Enabled")
 	step(`birth enabled, states seen: ${[...seen].join(" → ")}`)
 
-	await birth.getByRole("button", { name: "Send privately" }).click()
+	await birth.getByRole("button", { name: "Send from this label" }).click()
 	// The grant shares both of the file's accounts, so the other one is a one-tap recipient.
 	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
 	await expect(dialog.getByLabel("Recipient on Aztec")).toHaveValue(recipient ?? "")

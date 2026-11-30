@@ -5,13 +5,15 @@ import { useLive } from "../../app/live"
 import { useLabelNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
 import { BridgeFailure, codeOf, messageOf, PAYEE_MESSAGES, revertCopy, type UiCode } from "../../data/errors"
+import { accountName } from "../../data/wallet/types"
 import { inputPrompt, parseAmount, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, LabelBalance, Sent } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
-import type { TxAction, TxOutcome } from "../../data/tx"
-import { ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
+import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
+import type { SendHooks } from "../../app/useTx"
+import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
 
 /**
  * Past `preparing` the wallet holds the request, so closing the dialog no longer stops the send.
@@ -36,6 +38,22 @@ export interface SendRequest {
 }
 
 const handedOff = (s: ActionState) => s.kind === "sending" && s.stage !== "preparing"
+
+/** `on` for one attempt of `run`: its handoff refuses once `current()` is false, so nothing reaches the wallet after a stop. */
+export function guarded<H extends AztecSendHooks>(on: H, current: () => boolean, hooks: SendHooks): H {
+	return {
+		...on,
+		handoff() {
+			if (!current()) throw new BridgeFailure("CONTEXT_CHANGED")
+			on.handoff()
+			hooks.handedOff()
+		},
+		sent() {
+			on.sent?.()
+			hooks.sent()
+		},
+	}
+}
 
 /**
  * Runs one send through the page's send lock and keeps its outcome for the dialog. The lock is taken
@@ -68,26 +86,13 @@ export function useAction(from: AztecAddress) {
 			const { signal } = stopper.current
 			setState({ kind: "sending", stage: "preparing", summary })
 			const onStage = (stage: Stage) => setFor(n, { kind: "sending", stage, summary })
-			const outcome = await tx.run(
-				action,
-				from,
-				(hooks) => {
-					const guard: Guard = (on) => ({
-						...on,
-						handoff() {
-							if (attempt.current !== n) throw new BridgeFailure("CONTEXT_CHANGED")
-							on.handoff()
-							hooks.handedOff()
-						},
-						sent() {
-							on.sent?.()
-							hooks.sent()
-						},
-					})
-					return call(guard)
-				},
-				{ amount, changes, onStage, signal, ...(recipient ? { recipient } : {}) },
-			)
+			const outcome = await tx.run(action, from, (hooks) => call((on) => guarded(on, () => attempt.current === n, hooks)), {
+				amount,
+				changes,
+				onStage,
+				signal,
+				...(recipient ? { recipient } : {}),
+			})
 			setFor(n, outcome.ok ? { kind: "done", read: outcome.read } : { kind: "failed", code: outcome.code, ...detailOf(outcome) })
 			return outcome.ok && attempt.current === n
 		},
@@ -102,7 +107,7 @@ export function useAction(from: AztecAddress) {
 	}
 }
 
-const detailOf = (o: Extract<TxOutcome, { ok: false }>) => ({
+export const detailOf = (o: Extract<TxOutcome, { ok: false }>) => ({
 	...(o.reason ? { reason: o.reason } : {}),
 	...(o.txHash ? { txHash: o.txHash } : {}),
 })
@@ -130,7 +135,7 @@ export function useFactsOf() {
 }
 
 /** The send bound to the connection that lists `account` at the click, or `null` with the dialog failed. */
-export function bound(live: App["live"], account: AztecAddress, act: ReturnType<typeof useAction>): AztecSendHooks | null {
+export function bound(live: App["live"], account: AztecAddress, act: { fail(code: UiCode): void }): AztecSendHooks | null {
 	try {
 		return bindAztecSend(live.get, account)
 	} catch (err) {
@@ -185,6 +190,33 @@ export function AmountField({ field, label = "Amount" }: { field: ReturnType<typ
 			hint={`Up to ${plainAmount(field.max, decimals)} ${symbol}.`}
 			aside={<ActionButton onClick={() => field.setText(plainAmount(field.max, decimals))}>All</ActionButton>}
 		/>
+	)
+}
+
+/** The connection's other accounts as one-tap recipients; nothing when it has no other. */
+export function OwnAccounts({ from, chosen, onPick }: { from: AztecAddress; chosen: AztecAddress | null; onPick(a: AztecAddress): void }) {
+	const { connection } = useApp()
+	const others = connection?.accounts.filter((a) => a !== from) ?? []
+	if (!connection || others.length === 0) return null
+	return (
+		<fieldset className="grid min-w-0 gap-1.5">
+			<legend className="text-meta text-ink-3">Or send to one of your other accounts:</legend>
+			<div className="flex flex-wrap gap-1.5">
+				{others.map((a) => (
+					<button
+						key={a}
+						type="button"
+						data-testid="own-recipient"
+						data-address={a}
+						aria-pressed={a === chosen}
+						onClick={() => onPick(a)}
+						className="flex min-w-0 cursor-pointer rounded-control border-2 border-transparent p-0.5 aria-pressed:border-ink focus-visible:outline-2 focus-visible:outline-ink"
+					>
+						<AccountTag name={accountName(connection, a)} address={a} />
+					</button>
+				))}
+			</div>
+		</fieldset>
 	)
 }
 
@@ -244,10 +276,27 @@ interface ShellProps {
 }
 
 /** A landed send whose balances the page could not read in time: say only what is known. */
-const UNREAD = "It is in an Aztec block. Your balances here update once your wallet's read catches up; Refresh reads them again."
+export const UNREAD = "It is in an Aztec block. Your balances here update once your wallet's read catches up; Refresh reads them again."
 
-/** Outcomes where the transaction may be on Aztec: never titled as one that did not go through. */
-const UNCONFIRMED: ReadonlySet<UiCode> = new Set(["TX_UNCONFIRMED", "TX_DROPPED", "UNKNOWN"])
+/** A first send makes a handshake per label paid, each announced under a tag from the recipient's address alone. */
+export const FIRST_SEND = "A first send to someone new is visible to anyone who knows their address."
+
+/** A transaction's effect counts (note hashes, logs) grow with each label it pays, for any send. */
+export const COUNT_SEEN = "Anyone can see how many labels this send uses; the recipient sees which."
+
+/** What a failed send says, with its hash when it has one and its revert reason when listed. */
+export function FailedCallout({ code, reason, txHash, prefix = "" }: { code: UiCode; reason?: string; txHash?: Hex; prefix?: string }) {
+	return (
+		<Callout tone="bad" title={UNCONFIRMED.has(code) ? "Not confirmed" : "It did not go through"} role="alert">
+			<p>
+				{prefix}
+				{messageOf(code)}
+			</p>
+			{txHash ? <p className="font-mono text-meta">Transaction {shortHex(txHash)}</p> : null}
+			<RevertLine reason={reason} />
+		</Callout>
+	)
+}
 
 /**
  * While a send is out, its form gives way to what it carries: an editable form would show values other
@@ -287,13 +336,7 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 			) : (
 				children
 			)}
-			{state.kind === "failed" ? (
-				<Callout tone="bad" title={UNCONFIRMED.has(state.code) ? "Not confirmed" : "It did not go through"} role="alert">
-					<p>{messageOf(state.code)}</p>
-					{state.txHash ? <p className="font-mono text-meta">Transaction {shortHex(state.txHash)}</p> : null}
-					<RevertLine reason={state.reason} />
-				</Callout>
-			) : null}
+			{state.kind === "failed" ? <FailedCallout {...state} /> : null}
 			<div className="flex justify-end">
 				<ActionButton onClick={onClose}>{state.kind === "done" || handedOff(state) ? "Close" : "Cancel"}</ActionButton>
 			</div>

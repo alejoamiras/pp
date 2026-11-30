@@ -2,7 +2,7 @@
  * Reads, through TanStack Query; every transaction invalidates them all. Keys name what they read and
  * for whom, so a sign-out can drop the pool side alone.
  */
-import { type Query, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type Query, type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useRef, useSyncExternalStore } from "react"
 import type { Address } from "viem"
 import type { AztecAddress, LabelCheck, Origin } from "../data/stack-types"
@@ -43,8 +43,16 @@ export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null,
 	})
 }
 
+const labelNotes = (aztec: AztecPort, account: AztecAddress, label: bigint, enabled = true) =>
+	queryOptions({ queryKey: ["aztec", account, "notes", label.toString()], queryFn: () => aztec.notesByLabel(account, label), enabled })
+
 export function useLabelNotes(aztec: AztecPort, account: AztecAddress, label: bigint) {
-	return useQuery({ queryKey: ["aztec", account, "notes", label.toString()], queryFn: () => aztec.notesByLabel(account, label) })
+	return useQuery(labelNotes(aztec, account, label))
+}
+
+/** Each label's notes under the key `useLabelNotes` reads, so a dialog and a row share one read; `enabled[i]` gates label i. */
+export function useLabelsNotes(aztec: AztecPort, account: AztecAddress, labels: readonly bigint[], enabled: readonly boolean[]) {
+	return useQueries({ queries: labels.map((label, i) => labelNotes(aztec, account, label, enabled[i] ?? false)) })
 }
 
 export const ALLOW_LIST_KEY = "allow-list"
@@ -64,7 +72,16 @@ export function useAllowList(source: DataSource, enabled: boolean) {
  * again; any other change shows no answer until its own.
  */
 export function useLabelCheck(source: DataSource, view: AllowListView | undefined, label: bigint, origin: Origin) {
+	return useQuery(labelCheck(useQueryClient(), source, view, label, origin))
+}
+
+/** `useLabelCheck` for each of `labels`, under the same keys. */
+export function useLabelChecks(source: DataSource, view: AllowListView | undefined, labels: readonly { label: bigint; origin: Origin }[]) {
 	const client = useQueryClient()
+	return useQueries({ queries: labels.map((l) => labelCheck(client, source, view, l.label, l.origin)) })
+}
+
+function labelCheck(client: QueryClient, source: DataSource, view: AllowListView | undefined, label: bigint, origin: Origin) {
 	const r = view?.record
 	const lists = [
 		ALLOW_LIST_KEY,
@@ -77,13 +94,13 @@ export function useLabelCheck(source: DataSource, view: AllowListView | undefine
 		label.toString(),
 		origin,
 	]
-	return useQuery({
+	return queryOptions({
 		// Both times last, so `lists` finds this label's checks of the same lists at any time.
 		queryKey: [...lists, r?.rootTime.toString(), view?.nowSec.toString()],
 		queryFn: () => source.allowList.check(view as AllowListView, label, origin),
 		enabled: view !== undefined,
 		retry: false,
-		placeholderData: () => {
+		placeholderData: (): LabelCheck | undefined => {
 			const last = view && lastSettled(client, lists)
 			return last && standsAt(last, view) ? last : undefined
 		},

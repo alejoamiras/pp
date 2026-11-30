@@ -3,16 +3,18 @@ import { useBalances, usePublicBalance } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
 import type { HomeAction } from "../balances/AztecPanel"
 import { LabelExitDialog, RagequitDialog, WithdrawDialog } from "./ExitDialogs"
-import { SendDialog, ShieldDialog, UnshieldDialog } from "./SpendDialogs"
+import { SendDialog } from "./SendDialog"
+import { LabelSendDialog, ShieldDialog, UnshieldDialog } from "./SpendDialogs"
 
 type LabelHomeAction = Extract<HomeAction, { label: bigint }>
-type PublicHomeAction = Exclude<HomeAction, LabelHomeAction>
+type PublicHomeAction = Exclude<HomeAction, LabelHomeAction | { kind: "send" }>
 type DialogProps<A> = { account: AztecAddress; action: A; onClose(): void }
 
 /** The dialog for one Home action, from `account`: the one the panel showed when the action was clicked. */
 export function ActionDialogs({ account, action, onClose }: { account: AztecAddress; action: HomeAction; onClose(): void }) {
-	return "label" in action ? (
-		<LabelActionDialog account={account} action={action} onClose={onClose} />
+	if ("label" in action) return <LabelActionDialog account={account} action={action} onClose={onClose} />
+	return action.kind === "send" ? (
+		<SendDialog account={account} onClose={onClose} />
 	) : (
 		<PublicActionDialog account={account} action={action} onClose={onClose} />
 	)
@@ -33,8 +35,8 @@ function LabelActionDialog({ account, action, onClose }: DialogProps<LabelHomeAc
 	const { label, origin } = action
 	const balance = { label, origin, balance: listed?.find((b) => b.label === label && b.origin === origin)?.balance ?? 0n }
 	switch (action.kind) {
-		case "send":
-			return <SendDialog account={account} balance={balance} onClose={onClose} />
+		case "send-label":
+			return <LabelSendDialog account={account} balance={balance} onClose={onClose} />
 		case "unshield":
 			return <UnshieldDialog account={account} balance={balance} onClose={onClose} />
 		case "ragequit":

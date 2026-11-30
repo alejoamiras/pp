@@ -1,0 +1,49 @@
+import { describe, expect, test } from "vitest"
+import type { AztecAddress } from "../../data/stack-types"
+import { type StepResult, seriesEnd, stepsOf } from "./series"
+
+const FROM = `0x${"01".repeat(32)}` as AztecAddress
+const TO = `0x${"02".repeat(32)}` as AztecAddress
+const steps = stepsOf(
+	[
+		[
+			{ label: 1n, origin: 0, amount: 30n },
+			{ label: 2n, origin: 1, amount: 20n },
+		],
+		[{ label: 3n, origin: 0, amount: 5n }],
+	],
+	FROM,
+	TO,
+)
+const landed = (read = true): StepResult => ({ kind: "landed", read })
+const failed = (code: "WALLET_REJECTED" | "TX_UNCONFIRMED" | "TX_DROPPED" | "UNKNOWN"): StepResult => ({ kind: "failed", code })
+
+describe("how a send ends", () => {
+	test("each step moves its labels on this page, and a send to the same account moves none", () => {
+		expect(steps.map((s) => [s.amount, s.changes.map((c) => c.kind === "label" && [c.label, c.origin, c.delta])])).toEqual([
+			[
+				50n,
+				[
+					[1n, 0, -30n],
+					[2n, 1, -20n],
+				],
+			],
+			[5n, [[3n, 0, -5n]]],
+		])
+		expect(stepsOf([[{ label: 1n, origin: 0, amount: 1n }]], FROM, FROM)[0]?.changes).toEqual([])
+	})
+
+	test.each([
+		["all landed and read", [landed(), landed()], { kind: "done", read: true }],
+		["all landed, the last unread", [landed(), landed(false)], { kind: "done", read: false }],
+		["the first refused", [failed("WALLET_REJECTED")], { kind: "failed" }],
+		["the first may have landed", [failed("UNKNOWN")], { kind: "held", landed: 0, sent: 0n }],
+		["landed unread with more to go", [landed(false)], { kind: "paused", landed: 1, sent: 50n, rest: 5n }],
+		["landed, then refused", [landed(), failed("WALLET_REJECTED")], { kind: "partial", sent: 50n, rest: 5n }],
+		["landed, then stopped", [landed(), { kind: "stopped" }], { kind: "partial", rest: 5n, failure: null }],
+		["landed, then dropped", [landed(), failed("TX_DROPPED")], { kind: "held", landed: 1, sent: 50n }],
+		["landed, then unconfirmed", [landed(), failed("TX_UNCONFIRMED")], { kind: "held", landed: 1 }],
+	] as const)("%s", (_, results, want) => {
+		expect(seriesEnd(steps, results)).toMatchObject(want)
+	})
+})

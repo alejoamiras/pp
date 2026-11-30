@@ -1,0 +1,266 @@
+import { useEffect, useState } from "react"
+import { useApp } from "../../app/context"
+import { useBalances } from "../../app/queries"
+import { messageOf } from "../../data/errors"
+import { STAGE_COPY } from "../../data/pending"
+import type { SendLimits, SendPlan } from "../../data/send-plan"
+import type { AztecAddress } from "../../data/stack-types"
+import { ActionButton, Callout, Facts, LabelChip, plainAmount, Stepper, shortHex } from "../../ui"
+import type { LeftOut, SendFunds } from "./send-funds"
+import { type SeriesEnd, type SeriesStep, type StepResult, sendMinutes } from "./series"
+import { COUNT_SEEN, FailedCallout, FIRST_SEND, RevertLine, UNREAD } from "./shared"
+import type { SeriesState } from "./useSendSeries"
+
+function useUnits() {
+	const { source } = useApp()
+	const { decimals, symbol } = source.deployment
+	return (amount: bigint) => `${plainAmount(amount, decimals)} ${symbol}`
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
+
+/** A transaction's label sends as chips, each with what it pays. */
+function Parts({ sends }: { sends: SeriesStep["sends"] }) {
+	const units = useUnits()
+	return (
+		<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+			{sends.map((s) => (
+				<span key={s.label.toString()} className="flex items-center gap-1.5 text-meta">
+					<LabelChip label={s.label} />
+					{units(s.amount)}
+				</span>
+			))}
+		</div>
+	)
+}
+
+/**
+ * Why the most this send can pay is below the private total: labels that cannot pay now, notes past a
+ * label's 8 largest, and the transaction cap when it binds.
+ */
+export function RoomNote({ funds, max, limits }: { funds: Extract<SendFunds, { ready: true }>; max: bigint; limits: SendLimits }) {
+	const units = useUnits()
+	const able = funds.funds.filter((f) => "cap" in f && f.cap > 0n).length
+	const left = funds.funds.filter((f): f is Extract<typeof f, { reason: LeftOut }> => "reason" in f)
+	return (
+		<div className="grid gap-1.5 text-xs text-ink-3" data-testid="send-room">
+			{able > limits.labelsPerTx * limits.maxTxs ? (
+				<p>
+					Up to {units(max)} in one send ({plural(limits.maxTxs, "approval")}); send again for the rest.
+				</p>
+			) : null}
+			{funds.short ? <p>A label pays at most its 8 largest notes in one send.</p> : null}
+			{left.length > 0 ? (
+				<div className="grid gap-1">
+					<p>Left out now:</p>
+					<ul className="grid gap-1">
+						{left.map((f) => (
+							<li key={f.label.toString()} data-testid="left-out" className="flex flex-wrap items-center gap-2">
+								<LabelChip label={f.label} />
+								<span>
+									{units(f.reason.balance)}: {f.reason.text}
+								</span>
+							</li>
+						))}
+					</ul>
+				</div>
+			) : null}
+		</div>
+	)
+}
+
+/** Before the confirm: approvals and time first, then which labels pay, then what the recipient learns. */
+export function SendPreview({ plan, recipient }: { plan: SendPlan<LeftOut>; recipient: AztecAddress | null }) {
+	const { tx } = useApp()
+	return (
+		<>
+			<section data-testid="send-preview" className="grid gap-2 rounded-control bg-glass-2 px-3 py-2.5">
+				<p className="text-ui font-semibold">
+					{plural(plan.txs.length, "approval")} in your wallet, about {sendMinutes(plan.txs.map((sends) => ({ sends })))} min
+				</p>
+				<ol className="grid gap-2">
+					{plan.txs.map((sends, i) => (
+						<li key={sends[0]?.label.toString() ?? i} data-testid="send-preview-tx" className="grid gap-1">
+							{plan.txs.length > 1 ? <span className="text-cap font-semibold text-ink-3">Transaction {i + 1}</span> : null}
+							<Parts sends={sends} />
+						</li>
+					))}
+				</ol>
+				<p className="text-xs text-ink-3">{COUNT_SEEN}</p>
+			</section>
+			{recipient && tx.isNewRecipient(recipient) ? (
+				<Callout tone="attn" title="First send to this recipient">
+					{FIRST_SEND}
+				</Callout>
+			) : null}
+		</>
+	)
+}
+
+function Elapsed({ since }: { since: number }) {
+	const [now, setNow] = useState(() => Date.now())
+	useEffect(() => {
+		const id = setInterval(() => setNow(Date.now()), 1_000)
+		return () => clearInterval(id)
+	}, [])
+	const s = Math.max(0, Math.floor((now - since) / 1_000))
+	return (
+		<span className="font-mono">
+			{Math.floor(s / 60)}:{String(s % 60).padStart(2, "0")}
+		</span>
+	)
+}
+
+const hashOf = (r: StepResult | undefined) => (r && r.kind !== "stopped" && r.txHash ? shortHex(r.txHash) : undefined)
+
+/** While a send is out: what it carries, one segment per transaction, and the current one's stage. */
+export function SendProgress({ state, onStop }: { state: Extract<SeriesState, { kind: "sending" }>; onStop(): void }) {
+	const { series, results, stage, since } = state
+	const n = series.steps.length
+	const at = results.length
+	const copy = STAGE_COPY[stage]
+	const after =
+		at < n - 1 ? " Closing this window does not stop this one, but sends none after it." : " Closing this window does not stop it."
+	return (
+		<>
+			<Facts facts={series.summary} />
+			{n > 1 ? (
+				<Stepper
+					label="Transactions"
+					steps={series.steps.map((_, k) => ({
+						key: String(k),
+						name: `Transaction ${k + 1} of ${n}`,
+						status: k < at ? "done" : k === at ? "current" : "todo",
+						...(k < at && hashOf(results[k]) ? { meta: hashOf(results[k]) } : {}),
+					}))}
+				/>
+			) : null}
+			<Callout tone="wait" busy role="status" title={n > 1 ? `${at + 1} of ${n}: ${copy.title}` : copy.title}>
+				{copy.body}
+				{stage === "preparing" ? null : after}
+				<span className="mt-1 block text-meta">
+					Keep this page open · <Elapsed since={since} />
+				</span>
+			</Callout>
+			{stage === "preparing" ? (
+				<div>
+					<ActionButton onClick={onStop}>Stop</ActionButton>
+				</div>
+			) : null}
+		</>
+	)
+}
+
+/** The transactions that landed, each with its labels and hash. */
+function Landed({ steps, results }: { steps: readonly SeriesStep[]; results: readonly StepResult[] }) {
+	const units = useUnits()
+	const landed = steps.filter((_, k) => results[k]?.kind === "landed")
+	if (landed.length === 0) return null
+	return (
+		<ol className="grid gap-2">
+			{landed.map((s, k) => (
+				<li key={hashOf(results[k]) ?? k} data-testid="sent-tx" className="grid gap-1 rounded-control bg-glass-2 px-3 py-2">
+					<span className="flex flex-wrap justify-between gap-2 text-meta font-semibold">
+						{units(s.amount)}
+						<span className="font-mono font-normal text-ink-3">{hashOf(results[k]) ?? ""}</span>
+					</span>
+					<Parts sends={s.sends} />
+				</li>
+			))}
+		</ol>
+	)
+}
+
+/** After a paused send, the rest is offered once a read started after the user's Refresh has landed. */
+function PausedRest({ account, rest, onRest }: { account: AztecAddress; rest: bigint; onRest(rest: bigint): void }) {
+	const { aztec, refresh } = useApp()
+	const units = useUnits()
+	const balances = useBalances(aztec, account, true)
+	const [asked, setAsked] = useState<number | null>(null)
+	const read = asked !== null && balances.dataUpdatedAt > asked
+	return (
+		<div className="flex flex-wrap items-start gap-2">
+			<ActionButton
+				onClick={() => {
+					setAsked(Date.now())
+					refresh()
+				}}
+			>
+				Refresh
+			</ActionButton>
+			<ActionButton
+				variant="primary"
+				disabledReason={read ? undefined : "Refresh first, so the next transaction sees the last one."}
+				onClick={() => onRest(rest)}
+			>
+				Send the remaining {units(rest)}
+			</ActionButton>
+		</div>
+	)
+}
+
+type Ended = Exclude<SeriesEnd, { kind: "failed" }>
+
+/** What went out and why the rest did not, in the page's words. */
+function EndCallout({ end, n, total }: { end: Ended; n: number; total: bigint }) {
+	const units = useUnits()
+	if (end.kind === "done")
+		return (
+			<Callout tone="ok" title="Sent" role="status">
+				{end.read ? "The transfer is on Aztec. The recipient sees each part under its own label." : UNREAD}
+			</Callout>
+		)
+	const out = `${units(end.sent)} of ${units(total)} went out in ${end.landed} of ${n} transactions.`
+	if (end.kind === "held")
+		return (
+			<>
+				<FailedCallout {...end.failure} prefix={n > 1 ? `Transaction ${end.landed + 1} of ${n}: ` : ""} />
+				{end.landed > 0 ? <p className="text-meta text-ink-2">{out}</p> : null}
+			</>
+		)
+	if (end.kind === "paused")
+		return (
+			<Callout tone="wait" title="Paused" role="status">
+				{out} The last one is in an Aztec block, but your balances were not read in time, so the rest was not sent. Refresh them,
+				then send the remaining {units(end.rest)}.
+			</Callout>
+		)
+	return (
+		<Callout tone="attn" title="Partly sent" role="alert">
+			<p>{out} The rest was not sent.</p>
+			<p>
+				{end.failure
+					? `Transaction ${end.landed + 1}: ${messageOf(end.failure.code)}`
+					: "You stopped it before your wallet was asked."}
+			</p>
+			<RevertLine reason={end.failure?.reason} />
+		</Callout>
+	)
+}
+
+interface EndProps {
+	end: Ended
+	account: AztecAddress
+	steps: readonly SeriesStep[]
+	results: readonly StepResult[]
+	onRest(rest: bigint): void
+}
+
+/** How a send ended once anything of it landed or may have: what went out, and what may still be sent. */
+export function SendEnd({ end, account, steps, results, onRest }: EndProps) {
+	const units = useUnits()
+	return (
+		<>
+			<EndCallout end={end} n={steps.length} total={steps.reduce((sum, s) => sum + s.amount, 0n)} />
+			<Landed steps={steps} results={results} />
+			{end.kind === "partial" ? (
+				<div>
+					<ActionButton variant="primary" onClick={() => onRest(end.rest)}>
+						Send the remaining {units(end.rest)}
+					</ActionButton>
+				</div>
+			) : null}
+			{end.kind === "paused" ? <PausedRest account={account} rest={end.rest} onRest={onRest} /> : null}
+		</>
+	)
+}

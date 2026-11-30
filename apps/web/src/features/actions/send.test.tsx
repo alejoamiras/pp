@@ -1,0 +1,223 @@
+// @vitest-environment jsdom
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, describe, expect, test } from "vitest"
+import { messageOf, ProviderError } from "../../data/errors"
+import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { STAGE_COPY } from "../../data/pending"
+import type { AztecPort } from "../../data/ports"
+import type { DataSource } from "../../data/source"
+import type { AztecAddress } from "../../data/stack-types"
+import { connectAztec, labelRow, renderApp, seededStore } from "../../test-utils/app"
+import { shortHex } from "../../ui"
+import { COUNT_SEEN, FIRST_SEND } from "./shared"
+
+afterEach(cleanup)
+
+const OTHER = `0x${"2d".repeat(32)}` as AztecAddress
+const EXTRA = [0x1001n, 0x1002n, 0x1003n, 0x1004n] as const
+const usdc = (n: number) => BigInt(Math.round(n * 1e6))
+const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
+
+/** The seed (Enabled 40, Not enabled yet 12.5, Not found 6) and up to four more Enabled labels, each from its notes. */
+const withLabels = (notes: readonly (readonly number[])[]) =>
+	seededStore((s) => {
+		notes.forEach((values, i) => {
+			const label = EXTRA[i] as bigint
+			for (const v of values) s.aztecNotes.push({ owner: ACCOUNTS.aztec, label, origin: 0, value: usdc(v) })
+			s.allowList.pool.push(label)
+		})
+	})
+
+type Batch = AztecPort["transferBatch"]
+
+/** Each batch the dialog sends, by its labels, through `step` (the fixture's own send unless it says otherwise). */
+function batches(step: (n: number, real: Batch, ...a: Parameters<Batch>) => ReturnType<Batch> = (_, real, ...a) => real(...a)) {
+	const calls: bigint[][] = []
+	const hashes: string[] = []
+	const patch = (s: DataSource): DataSource => ({
+		...s,
+		aztec: {
+			...s.aztec,
+			transferBatch: async (...a: Parameters<Batch>) => {
+				calls.push(a[1].sends.map((x) => x.label))
+				const sent = await step(calls.length, s.aztec.transferBatch, ...a)
+				if (sent.txHash) hashes.push(sent.txHash)
+				return sent
+			},
+		},
+	})
+	return { calls, hashes, patch }
+}
+
+async function openSend(app: ReturnType<typeof renderApp>) {
+	await connectAztec(app.user)
+	await screen.findAllByTestId("label-row")
+	await app.user.click(screen.getByRole("button", { name: "Send" }))
+	return within(await screen.findByTestId("action-dialog"))
+}
+
+async function fill(app: ReturnType<typeof renderApp>, dialog: ReturnType<typeof within>, amount: string) {
+	await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+	await app.user.type(await dialog.findByLabelText(/Amount/), amount)
+}
+
+describe("the Send dialog", () => {
+	test("waits on a skeleton until every label is read, with the rows under Notes, open", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		expect((screen.getByTestId("notes") as HTMLDetailsElement).open).toBe(true)
+		app.control.hangNext("notesByLabel")
+		await app.user.click(screen.getByRole("button", { name: "Send" }))
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		dialog.getByText("Reading your labels…")
+		expect(dialog.queryByLabelText(/Amount/)).toBeNull()
+		expect(disabled(dialog.getByRole("button", { name: "Reading your labels" }))).toBe(true)
+	})
+
+	test("leads with approvals and time, says which labels it leaves out and why, and why the max is below the total", async () => {
+		const app = renderApp({ store: withLabels([[10], [10], [10], [2, 1, 1, 1, 1, 1, 1, 1, 1]]) })
+		const dialog = await openSend(app)
+		// 40 + 10 + 10 + 10, and the last label's 8 largest notes: 9 of its 10.
+		await dialog.findByText("Up to 79 USDC.")
+		const room = within(dialog.getByTestId("send-room"))
+		room.getByText("A label pays at most its 8 largest notes in one send.")
+		expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toEqual([
+			"12.5 USDC: Not enabled yet",
+			"6 USDC: Not found in the latest list",
+		])
+		await fill(app, dialog, "79")
+		const preview = within(dialog.getByTestId("send-preview"))
+		preview.getByText("2 approvals in your wallet, about 3 min")
+		expect(preview.getAllByTestId("send-preview-tx").map((t) => t.querySelectorAll("[data-label]").length)).toEqual([4, 1])
+		preview.getByText(COUNT_SEEN)
+		dialog.getByText(FIRST_SEND)
+		await app.user.clear(dialog.getByLabelText(/Amount/))
+		await app.user.type(dialog.getByLabelText(/Amount/), "40")
+		within(dialog.getByTestId("send-preview")).getByText("1 approval in your wallet, about 1 min")
+	})
+
+	test("counts by the port's labels per transaction, and says when three transactions cap the max", async () => {
+		// Four labels can pay, but three transactions of one carry only the three largest.
+		const app = renderApp({ store: withLabels([[10], [10], [10]]), patch: (s) => ({ ...s, aztec: { ...s.aztec, labelsPerTx: 1 } }) })
+		const dialog = await openSend(app)
+		await dialog.findByText("Up to 60 USDC.")
+		within(dialog.getByTestId("send-room")).getByText("Up to 60 USDC in one send (3 approvals); send again for the rest.")
+	})
+
+	test("runs one transaction after another, each with its own stage, and ends Sent with every hash", async () => {
+		let release = () => {}
+		const second = new Promise<void>((r) => (release = r))
+		const b = batches(async (n, real, ...a) => {
+			if (n === 2) await second
+			return real(...a)
+		})
+		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: b.patch })
+		const dialog = await openSend(app)
+		await fill(app, dialog, "75")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await dialog.findByText(`2 of 2: ${STAGE_COPY.preparing.title}`)
+		const steps = () => dialog.getAllByRole("listitem").filter((li) => li.dataset.status)
+		expect(steps().map((li) => li.dataset.status)).toEqual(["done", "current"])
+		expect(b.calls).toEqual([[LABELS.active, EXTRA[0], EXTRA[1], EXTRA[2]], [EXTRA[3]]])
+		await act(async () => release())
+		within(await dialog.findByRole("status")).getByText("Sent")
+		const sent = dialog.getAllByTestId("sent-tx")
+		expect(sent).toHaveLength(2)
+		expect(sent.map((t, i) => within(t).queryByText(shortHex(b.hashes[i] ?? "")) !== null)).toEqual([true, true])
+		expect(app.control.state().sent.aztec).toBe(2)
+		await waitFor(() => labelRow(EXTRA[3]).getByText(/^5\.00/))
+	})
+
+	test("stops after a landed transaction whose balances were not read in time, and offers the rest only after a Refresh reads them", async () => {
+		let hang = false
+		let read = () => {}
+		const app = renderApp({
+			store: withLabels([[10], [10], [10], [10]]),
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					balancesByLabel: async (owner) => {
+						if (hang) await new Promise<void>((r) => (read = r))
+						return s.aztec.balancesByLabel(owner)
+					},
+					transferBatch: async (...a) => {
+						const sent = await s.aztec.transferBatch(...a)
+						hang = true
+						return sent
+					},
+				},
+			}),
+		})
+		const dialog = await openSend(app)
+		await fill(app, dialog, "75")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await dialog.findByText(`1 of 2: ${STAGE_COPY.included.title}`)
+		// The page waits 30 s of chain time for the read; three Ethereum blocks pass it.
+		await act(async () => app.control.advance(3))
+		within(await dialog.findByRole("status")).getByText("Paused")
+		expect(app.control.state().sent.aztec).toBe(1)
+		const rest = () => dialog.getByRole("button", { name: "Send the remaining 5 USDC" })
+		expect(disabled(rest())).toBe(true)
+		hang = false
+		await act(async () => read())
+		expect(disabled(rest()), "a read that was out before the Refresh does not count").toBe(true)
+		await app.user.click(dialog.getByRole("button", { name: "Refresh" }))
+		await waitFor(() => expect(disabled(rest())).toBe(false))
+	})
+
+	test("offers nothing more after a transaction that may still land, and keeps the landed one's hash", async () => {
+		const unsure = `0x${"5e".repeat(32)}` as const
+		const b = batches(async (n, real, ...a) => {
+			if (n === 1) return real(...a)
+			a[2].handoff()
+			return { txHash: unsure, status: "unconfirmed" as const }
+		})
+		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: b.patch })
+		const dialog = await openSend(app)
+		await fill(app, dialog, "75")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		const alert = within(await dialog.findByRole("alert"))
+		alert.getByText("Not confirmed")
+		alert.getByText(`Transaction 2 of 2: ${messageOf("TX_UNCONFIRMED")}`)
+		alert.getByText(`Transaction ${shortHex(unsure)}`)
+		dialog.getByText("70 USDC of 75 USDC went out in 1 of 2 transactions.")
+		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
+		expect(dialog.queryByRole("button", { name: /Send the remaining/ })).toBeNull()
+	})
+
+	test.each([
+		["the wallet declines the second transaction", "Transaction 2: The wallet declined; nothing was sent."],
+		["the user stops it before the wallet is asked", "You stopped it before your wallet was asked."],
+	])("after %s, says what went out and offers the rest, filled in and planned again", async (_, why) => {
+		const stop = why.startsWith("You")
+		let release = () => {}
+		const held = new Promise<void>((r) => (release = r))
+		const b = batches(async (n, real, ...a) => {
+			if (n === 1) return real(...a)
+			if (stop) await held
+			else {
+				a[2].handoff()
+				throw new ProviderError(4001, "User rejected the request.")
+			}
+			return real(...a)
+		})
+		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: b.patch })
+		const dialog = await openSend(app)
+		await fill(app, dialog, "75")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		if (stop) await app.user.click(await dialog.findByRole("button", { name: "Stop" }))
+		const alert = within(await dialog.findByRole("alert"))
+		alert.getByText("Partly sent")
+		alert.getByText("70 USDC of 75 USDC went out in 1 of 2 transactions. The rest was not sent.")
+		alert.getByText(why)
+		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
+		await act(async () => release())
+		await app.user.click(dialog.getByRole("button", { name: "Send the remaining 5 USDC" }))
+		expect((dialog.getByLabelText(/Amount/) as HTMLInputElement).value).toBe("5")
+		expect((dialog.getByLabelText("Recipient on Aztec") as HTMLInputElement).value).toBe(OTHER)
+		await waitFor(() => within(dialog.getByTestId("send-preview")).getByText("1 approval in your wallet, about 1 min"))
+		expect(app.control.state().sent.aztec, "nothing reached the wallet after the stop").toBe(1)
+	})
+})

@@ -1,0 +1,102 @@
+import { useEffect, useRef, useState } from "react"
+import type { Hex } from "viem"
+import { useApp } from "../../app/context"
+import type { UiCode } from "../../data/errors"
+import type { Stage } from "../../data/pending"
+import type { Sent } from "../../data/ports"
+import type { AztecAddress } from "../../data/stack-types"
+import type { Fact } from "../../ui"
+import type { SeriesStep, StepResult } from "./series"
+import { detailOf, type Guard, guarded } from "./shared"
+
+/** A send as fixed at the click: its transactions, to whom, and what the dialog shows while it is out. */
+export interface Series {
+	steps: readonly SeriesStep[]
+	recipient: AztecAddress
+	summary: readonly Fact[]
+}
+
+/** `since`: when the current step started, for its elapsed time. */
+export type SeriesState =
+	| { kind: "idle" }
+	| { kind: "sending"; series: Series; results: readonly StepResult[]; stage: Stage; since: number }
+	| { kind: "ended"; series: Series; results: readonly StepResult[] }
+
+type Call = (step: SeriesStep, guard: Guard) => Promise<Sent>
+
+/**
+ * Runs a send's transactions one at a time through the page's send lock, each as its own `run`, and
+ * starts the next only after the last landed and its balances were read. Stop, before the wallet holds
+ * the current one, ends the send there; closing the dialog stops it before the next wallet ask, while
+ * one the wallet already holds goes on as any send does.
+ */
+export function useSendSeries(from: AztecAddress) {
+	const { tx } = useApp()
+	const latest = useRef(tx)
+	latest.current = tx
+	const [state, setState] = useState<SeriesState>({ kind: "idle" })
+	const attempt = useRef(0)
+	const stopper = useRef<AbortController | null>(null)
+	const mounted = useRef(true)
+	useEffect(() => {
+		mounted.current = true
+		return () => {
+			mounted.current = false
+			attempt.current++
+			stopper.current?.abort()
+		}
+	}, [])
+	const live = (n: number) => mounted.current && attempt.current === n
+
+	async function step(n: number, series: Series, step: SeriesStep, signal: AbortSignal, call: Call): Promise<StepResult> {
+		let txHash: Hex | undefined
+		const outcome = await latest.current.run(
+			"transferPrivate",
+			from,
+			async (hooks) => {
+				const sent = await call(step, (on) => guarded(on, () => attempt.current === n, hooks))
+				txHash = sent.txHash
+				return sent
+			},
+			{
+				amount: step.amount,
+				changes: step.changes,
+				signal,
+				recipient: series.recipient,
+				onStage: (stage) => live(n) && setState((s) => (s.kind === "sending" ? { ...s, stage } : s)),
+			},
+		)
+		if (outcome.ok) return { kind: "landed", read: outcome.read, ...(txHash ? { txHash } : {}) }
+		const hash = outcome.txHash ?? txHash
+		return { kind: "failed", code: outcome.code, ...detailOf(outcome), ...(hash ? { txHash: hash } : {}) }
+	}
+
+	return {
+		state,
+		async start(series: Series, call: Call): Promise<void> {
+			const n = ++attempt.current
+			stopper.current = new AbortController()
+			const { signal } = stopper.current
+			const results: StepResult[] = []
+			for (const s of series.steps) {
+				setState({ kind: "sending", series, results: [...results], stage: "preparing", since: Date.now() })
+				const r = await step(n, series, s, signal, call)
+				if (!live(n)) return
+				results.push(r)
+				if (r.kind !== "landed" || !r.read) break
+			}
+			setState({ kind: "ended", series, results })
+		},
+		/** The click could not bind the send to the connection: nothing was asked. */
+		fail: (series: Series, code: UiCode) => setState({ kind: "ended", series, results: [{ kind: "failed", code }] }),
+		/** Ends the send before the wallet holds its current transaction; with none landed, the form comes back. */
+		stop() {
+			if (state.kind !== "sending" || state.stage !== "preparing") return
+			attempt.current++
+			stopper.current?.abort()
+			const { series, results } = state
+			setState(results.length === 0 ? { kind: "idle" } : { kind: "ended", series, results: [...results, { kind: "stopped" }] })
+		},
+		reset: () => setState({ kind: "idle" }),
+	}
+}

@@ -56,7 +56,7 @@ describe("several Aztec accounts", () => {
 		const app = renderApp()
 		await connectBoth(app)
 		await screen.findAllByTestId("label-row")
-		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))
+		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))
 		const dialog = within(await screen.findByTestId("action-dialog"))
 		const own = dialog.getAllByTestId("own-recipient")
 		expect(own.map((b) => b.dataset.address)).toEqual([B])

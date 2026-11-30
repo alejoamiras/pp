@@ -98,7 +98,7 @@ describe("home", () => {
 		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 4 min ago (chain time)")
 		const bridged = labelRow(LABELS.revoked)
 		bridged.getByText("Not found in the latest list")
-		expect(reasonOf(bridged.getByRole("button", { name: "Send privately" }))).toBe(
+		expect(reasonOf(bridged.getByRole("button", { name: "Send from this label" }))).toBe(
 			"Send and Unshield wait until the label is found in the allow list",
 		)
 		expect(isDisabled(bridged.getByRole("button", { name: "Unshield" }))).toBe(true)
@@ -106,8 +106,10 @@ describe("home", () => {
 		bridged.getByRole("button", { name: "Check again" })
 		const shielded = labelRow(LABELS.shielded)
 		shielded.getByText("Not enabled yet")
-		expect(reasonOf(shielded.getByRole("button", { name: "Send privately" }))).toBe("Send and Unshield open once the label is approved")
-		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))).toBe(false)
+		expect(reasonOf(shielded.getByRole("button", { name: "Send from this label" }))).toBe(
+			"Send and Unshield open once the label is approved",
+		)
+		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false)
 
 		// Half an hour of chain time later, a proof could outlive the list's hour: too old to spend against.
 		act(() => app.control.advance(150))
@@ -127,7 +129,7 @@ describe("home", () => {
 		expect(await allowLine("Allow list #129 being reset")).toBe("Allow list #129 being reset wait for its next post")
 		await waitFor(() => labelRow(LABELS.active).getByText("Allow list being reset"))
 		const active = labelRow(LABELS.active)
-		for (const name of ["Send privately", "Withdraw to Ethereum"])
+		for (const name of ["Send from this label", "Withdraw to Ethereum"])
 			expect(reasonOf(active.getByRole("button", { name }))).toBe("Send and Unshield wait for the next allow-list post")
 		expect(isDisabled(active.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
 		expect(active.queryByRole("button", { name: "Check again" })).toBeNull()
@@ -139,7 +141,7 @@ describe("home", () => {
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		expect(await allowLine("Allow list #130")).toBe("Allow list #130 posted just now (chain time)")
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
-		for (const name of ["Send privately", "Withdraw to Ethereum"])
+		for (const name of ["Send from this label", "Withdraw to Ethereum"])
 			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
 	})
 
@@ -160,7 +162,7 @@ describe("home", () => {
 		held = true
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		await waitFor(() => labelRow(LABELS.active).getByText("Allow list does not match the chain"))
-		for (const name of ["Send privately", "Unshield", "Withdraw to Ethereum"])
+		for (const name of ["Send from this label", "Unshield", "Withdraw to Ethereum"])
 			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(true)
 	})
 
@@ -187,7 +189,7 @@ describe("home", () => {
 		const row = await waitFor(() => labelRow(LABELS.active))
 		await waitFor(() => row.getByText("Allow list does not match the chain"))
 		row.getByText(messageOf("LIST_MISMATCH"), { exact: false })
-		expect(isDisabled(row.getByRole("button", { name: "Send privately" }))).toBe(true)
+		expect(isDisabled(row.getByRole("button", { name: "Send from this label" }))).toBe(true)
 		expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
 		const again = () => labelRow(LABELS.active).getByRole("button", { name: "Check again" })
 		expect(isDisabled(again())).toBe(true)
@@ -220,7 +222,7 @@ describe("home", () => {
 			await waitFor(() => labelRow(LABELS.active).getByText(text))
 			const row = labelRow(LABELS.active)
 			row.getByText(messageOf(code), { exact: false })
-			for (const name of ["Send privately", "Unshield"]) expect(isDisabled(row.getByRole("button", { name }))).toBe(true)
+			for (const name of ["Send from this label", "Unshield"]) expect(isDisabled(row.getByRole("button", { name }))).toBe(true)
 			expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
 			expect(row.queryByRole("button", { name: "Check again" }) !== null).toBe(again)
 		},
@@ -250,7 +252,7 @@ describe("home", () => {
 		await act(() => new Promise((r) => setTimeout(r, 20)))
 		labelRow(LABELS.active).getByText("Enabled")
 		expect(screen.queryByText("Allow list unavailable")).toBeNull()
-		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))).toBe(false)
+		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false)
 	})
 
 	test("a failed read of the pool notes says so, and Try again reads them", async () => {

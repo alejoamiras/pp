@@ -335,7 +335,7 @@ test("pays the other account", async ({ realWallet: rw, run }) => {
 
 	const row = page.locator(`[data-testid="label-row"][data-label="${left.label}"]`)
 	await expect(row).toHaveAttribute("data-state", "ACTIVE", { timeout: ACTIVE_MS })
-	await row.getByRole("button", { name: "Send privately" }).click()
+	await row.getByRole("button", { name: "Send from this label" }).click()
 	const dialog = page.getByTestId("action-dialog")
 	await dialog.locator(`[data-testid="own-recipient"][data-address="${to}"]`).click()
 	await dialog.getByLabel(/Amount/).fill(plainAmount(sent, s.decimals))

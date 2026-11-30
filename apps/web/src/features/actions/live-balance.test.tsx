@@ -56,7 +56,7 @@ describe("an open dialog's balance", () => {
 		})
 		await connectAztec(app.user)
 		const opened = await activeTotal(app)
-		const dialog = await open(app, onLabel("Send privately"))
+		const dialog = await open(app, onLabel("Send from this label"))
 		await dialog.findByText(upTo(app, opened))
 		arrived = true
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
@@ -107,7 +107,7 @@ describe("an open dialog's balance", () => {
 		})
 		await connectAztec(app.user)
 		const opened = await activeTotal(app)
-		const dialog = await open(app, onLabel("Send privately"))
+		const dialog = await open(app, onLabel("Send from this label"))
 		await dialog.findByText(upTo(app, opened))
 		failing = true
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
@@ -143,7 +143,7 @@ describe("an open dialog's balance", () => {
 		})
 		await connectAztec(app.user)
 		// Both rows have read their balances and offer their actions before anything is counted.
-		await waitFor(() => expect([disabled(onPublic("Shield")()), disabled(onLabel("Send privately")())]).toEqual([false, false]))
+		await waitFor(() => expect([disabled(onPublic("Shield")()), disabled(onLabel("Send from this label")())]).toEqual([false, false]))
 		const atShield = { ...reads }
 		const shield = await open(app, onPublic("Shield"))
 		await waitFor(() => expect(reads.public).toBe(atShield.public + 1))
@@ -151,7 +151,7 @@ describe("an open dialog's balance", () => {
 		await app.user.click(shield.getByRole("button", { name: "Cancel" }))
 		await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
 		const atSend = { ...reads }
-		await open(app, onLabel("Send privately"))
+		await open(app, onLabel("Send from this label"))
 		await waitFor(() => expect(reads.labels).toBe(atSend.labels + 1))
 		expect(reads.public, "opening Send reads no public balance").toBe(atSend.public)
 	})
