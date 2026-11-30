@@ -6,9 +6,9 @@ import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge } from "../../data/model"
 import { pendingDelta, pendingPrivate } from "../../data/pending"
-import { ActionButton, Amount, Callout, EmptyState, Panel, StateBadge, shortHex, type Tone } from "../../ui"
+import { ActionButton, Amount, Callout, EmptyState, Loading, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
-import { type LabelAction, LabelRow } from "./LabelRow"
+import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
 import { NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
 
@@ -91,7 +91,12 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 				{refused === "NOT_GRANTED" ? PARTIAL_GRANT : messageOf(refused)}
 			</Callout>
 		)
-	if (balances.isPending) return <Callout tone="wait" busy role="status" title="Reading your private balances…" />
+	if (balances.isPending)
+		return (
+			<Loading status="Reading your private balances…">
+				<LabelRowSkeleton />
+			</Loading>
+		)
 	if (balances.isError)
 		return (
 			<Callout tone="bad" title="We could not read your private balances" role="alert">
