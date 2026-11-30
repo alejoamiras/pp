@@ -62,7 +62,10 @@ describe("the fixture Aztec port", () => {
 			status: "reverted",
 		})
 		// The later label leaves the list between the handoff and inclusion: the token's own check reverts the whole transaction.
-		const revoke = () => w.update((s) => void (s.allowList.birth = s.allowList.birth.filter((l) => l !== LABELS.shielded)))
+		const revoke = () =>
+			w.update((s) => {
+				s.allowList.birth = s.allowList.birth.filter((l) => l !== LABELS.shielded)
+			})
 		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: revoke })).resolves.toMatchObject({ status: "reverted" })
 		expect(w.s.aztecNotes).toEqual(before)
 		approveBirths(w)
