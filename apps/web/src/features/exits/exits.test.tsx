@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, describe, expect, test, vi } from "vitest"
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { ExitStatus, ExitTicket } from "../../data/stack-types"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
@@ -308,15 +308,29 @@ describe("exits", () => {
 	})
 
 	test("a failed read of the exits says so, and Try again reads them; an empty answer reads No exits yet", async () => {
+		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
 		let down = true
+		let reads = 0
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				exits: { ...s.exits, tickets: async () => (down ? Promise.reject(new Error("rpc down")) : []) },
+				exits: {
+					...s.exits,
+					tickets: async () => {
+						reads++
+						return down ? Promise.reject(new Error("rpc down")) : []
+					},
+				},
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
-		await screen.findByText("We could not read your exits", {}, { timeout: 5_000 })
+		await waitFor(() => expect(reads).toBe(1))
+		await act(async () => {})
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		await screen.findByText("We could not read your exits")
+		expect(reads).toBe(2)
 		down = false
 		await app.user.click(screen.getByRole("button", { name: "Try again" }))
 		await screen.findByText("No exits yet")

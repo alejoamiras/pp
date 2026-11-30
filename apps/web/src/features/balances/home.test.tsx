@@ -252,7 +252,11 @@ describe("home", () => {
 	})
 
 	test("a failed read of the pool notes says so, and Try again reads them", async () => {
+		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
 		let down = true
+		let reads = 0
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
@@ -260,13 +264,23 @@ describe("home", () => {
 					...s.sessions,
 					async open(a) {
 						const session = await s.sessions.open(a)
-						return { ...session, notes: () => (down ? Promise.reject(new Error("rpc down")) : session.notes()) }
+						return {
+							...session,
+							notes: () => {
+								reads++
+								return down ? Promise.reject(new Error("rpc down")) : session.notes()
+							},
+						}
 					},
 				},
 			}),
 		})
 		await clickSignIn(app.user)
-		await screen.findByText("We could not read your pool notes", {}, { timeout: 5_000 })
+		await waitFor(() => expect(reads).toBe(1))
+		await act(async () => {})
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		await screen.findByText("We could not read your pool notes")
+		expect(reads).toBe(2)
 		down = false
 		await app.user.click(screen.getByRole("button", { name: "Try again" }))
 		await waitFor(() => noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }))
