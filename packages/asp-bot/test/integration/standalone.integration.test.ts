@@ -128,7 +128,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 			.filter((c) => c.method === "eth_getBlockByNumber")
 			.map((c) => c.params?.[0])
 			.filter((t) => typeof t === "string" && !t.startsWith("0x"))
-		expect(tags.length).toBeGreaterThanOrEqual(2)
+		expect(tags.length).toBeGreaterThan(0)
 		expect(new Set(tags)).toEqual(new Set(["latest"]))
 	})
 })

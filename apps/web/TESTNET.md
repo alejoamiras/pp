@@ -178,9 +178,11 @@ entries differ:
 - The bot posts the root the operator's API serves as soon as a recent Sepolia block holds it, without
   waiting for finality, and asks the API at most once every 5 minutes. A root the API serves before
   that block holds it waits for the next ask, so expect a post within about 10 minutes of the
-  operator's root update (an estimate; no canary run has timed it yet). Until that post, a deposit
-  approved since the last one shows as "Not found in the latest list" ("Not enabled yet" once
-  shielded), and Send and Unshield stay closed for it.
+  operator's last root update (an estimate; no canary run has timed it yet). While the operator
+  updates its root more often than every minute or two, no ask finds the two in step, and the bot
+  posts once the updates pause. Until that post, a deposit approved since the last one shows as "Not
+  found in the latest list" ("Not enabled yet" once shielded), and Send and Unshield stay closed for
+  it.
 
 ### Entries
 
@@ -318,9 +320,10 @@ One wait is the allow list on Aztec. Until the bot posts a root that holds a new
 Send and Unshield stay closed for it, and it reads "Not found in the latest list" ("Not enabled yet"
 once shielded). The allow-list rows below were measured while the bot waited for Sepolia finality:
 about 18 minutes after an approval, longer on pool1 while the operator's root kept changing. The bot
-no longer waits, and should post within about 10 minutes of an approval, bursts included (an
-estimate; no canary run has timed it yet). No approval came on the own pool on 2026-11-28, so its
-figure is what that day's posts give for one, not a timed approval.
+no longer waits, and should post within about 10 minutes of the operator's last root update (an
+estimate; no canary run has timed it yet), later while updates come more often than every minute or
+two. No approval came on the own pool on 2026-11-28, so its figure is what that day's posts give for
+one, not a timed approval.
 
 The page reads a label as "List out of date" once the posted root is more than 25 minutes old. With
 the finality wait, the root was 14 to 21 minutes old while the bot posted, about every 6 minutes;
