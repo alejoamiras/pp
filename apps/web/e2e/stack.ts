@@ -10,7 +10,7 @@ import { readRootRecord } from "@pp/label-paths"
 import { openPoolClient, type PoolNoteView } from "@pp/pool-client"
 import { type Owner, owner, seedOf } from "@pp/bridge-core/stack-actors"
 import { anvilAccount, circuitsDir, derivationSignature } from "@pp/pool-client/testing"
-import { createPublicClient, http } from "viem"
+import { createPublicClient, http, parseAbi } from "viem"
 
 export async function seededStack(run: RunEnv) {
 	const stack = stackRun(run)
@@ -52,13 +52,19 @@ export async function ownPoolUser(s: Awaited<ReturnType<typeof seededStack>>, va
 	return own
 }
 
+const ASP_ROOT = parseAbi(["function latestASPRoot() view returns (uint256)"])
+
 /**
- * The registry record's list sizes. Neither list shrinks on the stack, so the sizes tell which posts have
- * landed: a shield's birth adds one to `birth` once the bot approves it, a pool approval one to `pool`.
+ * Whether the registry's record carries the pool's association-set root on Ethereum now, which the
+ * allow-list bot copies into it: once it does, every pool approval made so far has posted.
  */
-export async function listSizes(s: Awaited<ReturnType<typeof seededStack>>): Promise<{ pool: bigint; birth: bigint }> {
-	const r = await readRootRecord({ aztecNode: s.manifest.aztecNode, registry: s.manifest.bridge.registry })
-	return { pool: r.poolSize, birth: r.birthSize }
+export async function poolRootPosted(s: Awaited<ReturnType<typeof seededStack>>): Promise<boolean> {
+	const l1 = createPublicClient({ transport: http(s.manifest.l1Rpc) })
+	const [onL1, record] = await Promise.all([
+		l1.readContract({ address: s.manifest.pool.aspRegistry, abi: ASP_ROOT, functionName: "latestASPRoot" }),
+		readRootRecord({ aztecNode: s.manifest.aztecNode, registry: s.manifest.bridge.registry }),
+	])
+	return record.poolRoot === onL1
 }
 
 /** The seeded user's first approved note with value left; a bridged note's change counts. */

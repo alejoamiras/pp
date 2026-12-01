@@ -9,7 +9,7 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import type { PoolNoteView } from "@pp/pool-client"
 import { formatAmount, plainAmount } from "../src/ui/format"
-import { listSizes, ownPoolUser, seededStack } from "./stack"
+import { ownPoolUser, poolRootPosted, seededStack } from "./stack"
 import { amountOf, bridgeAndClaim, holdNext, releaseHeld, stepLog, submitted, walletCalls, watchPage } from "./support"
 
 test.use({ family: "shield", cells: 2, spares: 0 })
@@ -33,7 +33,7 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // both labels in one `transfer_private_labels` call behind the sponsored payment, through the grant, or
 // if the other tab does not read both labels' notes. The unit suite fakes
 // every one; the test wallet does not prove, so real proving is the real-wallet tier's.
-test("shields part of the public balance into a new label that turns Enabled once approved, shields to the other account, sends from the label privately to it, then pays both labels to it in one Send, and that tab shows them all", async ({
+test("shields part of the public balance into a new label that turns Enabled once approved, sends from the label privately to the other account, pays both labels to it in one Send, shields to it, and that tab shows them all", async ({
 	page,
 	run,
 	actor,
@@ -80,8 +80,6 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await dialog.getByRole("button", { name: "Close" }).click()
 	await expect(amountOf(publicRow)).toHaveText(shown(unshielded), { timeout: WAIT.read })
 
-	// Each of the two shields below announces a birth, which the bot approves in a post of its own.
-	const births = (await listSizes(s)).birth
 	await publicRow.getByRole("button", { name: "Shield", exact: true }).click()
 	await dialog.getByLabel(/Amount/).fill(plainAmount(shielded, s.decimals))
 	step("start")
@@ -93,18 +91,6 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await expect(birth).toHaveCount(1, { timeout: WAIT.read })
 	await expect(amountOf(birth)).toHaveText(shown(shielded))
 
-	await publicRow.getByRole("button", { name: "Shield", exact: true }).click()
-	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
-	await expect(dialog.getByLabel("To on Aztec")).toHaveValue(recipient ?? "")
-	await expect(dialog.getByText("This payment can be linked to this account")).toBeVisible()
-	await dialog.getByLabel(/Amount/).fill(plainAmount(gift, s.decimals))
-	step("start")
-	await dialog.getByRole("button", { name: "Shield", exact: true }).click()
-	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
-	step("shield to the other account sent")
-	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - shielded - gift), { timeout: WAIT.read })
-	await expect(birth).toHaveCount(1)
 	// The bot may approve before the page's first read, so a correct build can skip "Not enabled yet".
 	const seen = new Set<string | null>()
 	await expect
@@ -136,20 +122,12 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	step("start")
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect.poll(() => walletCalls(frame, "sendTx"), { timeout: WAIT.sent }).toBe(asked + 1)
-	// Read once the send is held, so only the deposit's approval can add to it. With the list cadence at 0
-	// the bot posts each change on its own, and the second shield's birth may still be on its way: release
-	// once the record carries both, or a post landing after it would move the list under the second try too.
-	const listed = (await listSizes(s)).pool
+	// The stack's bot posts each list change on the next block, and the page retries a checked send once,
+	// so no other post may land under this send: the only birth so far is Enabled, and the shield to the
+	// other account comes after both sends. Release once the record carries the pool's root with the
+	// deposit's approval in it; a post landing later would move the list under the second try too.
 	await ownPoolUser(s, [10n ** BigInt(s.decimals)])
-	await expect
-		.poll(
-			async () => {
-				const now = await listSizes(s)
-				return now.pool > listed && now.birth >= births + 2n
-			},
-			{ timeout: WAIT.approved, intervals: [500] },
-		)
-		.toBe(true)
+	await expect.poll(() => poolRootPosted(s), { timeout: WAIT.approved, intervals: [500] }).toBe(true)
 	step("allow list moved under the held send")
 	expect(await releaseHeld(frame)).toBe(1)
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
@@ -158,7 +136,7 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	step("transfer sent")
 
 	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - shielded - gift), { timeout: WAIT.read })
+	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - shielded), { timeout: WAIT.read })
 	await expect(amountOf(birth)).toHaveText(shown(shielded - sent), { timeout: WAIT.read })
 	await expect(amountOf(row)).toHaveText(shown(amount - unshielded), { timeout: WAIT.read })
 	step("balances read")
@@ -174,14 +152,27 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
 	step("two-label send sent")
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(page.getByTestId("label-row")).toHaveCount(0, { timeout: WAIT.read })
+
+	await publicRow.getByRole("button", { name: "Shield", exact: true }).click()
+	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
+	await expect(dialog.getByLabel("To on Aztec")).toHaveValue(recipient ?? "")
+	await expect(dialog.getByText("This payment can be linked to this account")).toBeVisible()
+	await dialog.getByLabel(/Amount/).fill(plainAmount(gift, s.decimals))
+	step("start")
+	await dialog.getByRole("button", { name: "Shield", exact: true }).click()
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	step("shield to the other account sent")
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - shielded - gift), { timeout: WAIT.read })
+	await expect(page.getByTestId("label-row")).toHaveCount(0)
 
 	const txs = await submitted(frame)
 	expect(txs, "the claim, the unshield, both shields and both transfers, each once: a failed label check reaches no node").toHaveLength(6)
 	expect(new Set(txs.map((tx) => tx.hash)).size, "six distinct transactions").toBe(6)
 	const node = createAztecNodeClient(s.manifest.aztecNode)
 	for (const tx of txs) expect((await node.getTxReceipt(TxHash.fromString(tx.hash))).hasExecutionSucceeded(), tx.hash).toBe(true)
-	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(page.getByTestId("label-row")).toHaveCount(0, { timeout: WAIT.read })
 
 	// The recipient's tab reads its own notes through the wallet: each label arrives under its own row.
 	await page.locator(`[data-testid="aztec-account"][data-address="${recipient}"]`).click()
