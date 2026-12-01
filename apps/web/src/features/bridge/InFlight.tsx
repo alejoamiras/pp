@@ -20,6 +20,7 @@ import { WrongNetwork } from "../connect/SwitchNetwork"
 import { FailureCallout } from "./Failure"
 import { NoticeLog } from "./NoticeLog"
 import { PickRow, PickRows, usePickLabels } from "./Picks"
+import { useClaimReason } from "./reasons"
 
 const NOW: Record<string, { title: string; body: string }> = {
 	prepared: { title: "Checking the proof against the chain", body: "Your Ethereum wallet will ask you to send the bridge." },
@@ -55,6 +56,7 @@ function NowPanel({ m }: { m: BridgeMachine }) {
 /** The claim request, spelled out before the wallet asks. */
 function NextYou() {
 	const { bridge, source } = useApp()
+	const claimReason = useClaimReason()
 	const { note, recipient } = bridge.subject ?? { note: null, recipient: null }
 	// An adopted earlier record claims its own amount, whatever Submit typed.
 	const amount = bridge.machine.record?.amount ?? bridge.subject?.amount ?? null
@@ -82,7 +84,11 @@ function NextYou() {
 					]}
 				/>
 			</Callout>
-			<ActionButton variant="primary" onClick={() => void bridge.claim()}>
+			<ActionButton
+				variant="primary"
+				disabledReason={claimReason(bridge.machine.record?.recipient)}
+				onClick={() => void bridge.claim()}
+			>
 				Claim on Aztec
 			</ActionButton>
 		</div>
@@ -123,6 +129,7 @@ function BatchProving({ batch, proving }: { batch: BatchRun; proving: boolean })
  */
 function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 	const { bridge, source } = useApp()
+	const claimReason = useClaimReason()
 	const labelOf = usePickLabels()
 	const { decimals, symbol } = source.deployment
 	const exact = (value: bigint) => `${plainAmount(value, decimals)} ${symbol}`
@@ -163,7 +170,7 @@ function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 				<p className="mt-2 font-semibold">Your Aztec wallet does not show these amounts: check them here.</p>
 			</Callout>
 			{action ? (
-				<ActionButton variant="primary" onClick={() => void bridge.claimMain()}>
+				<ActionButton variant="primary" disabledReason={claimReason(into)} onClick={() => void bridge.claimMain()}>
 					Claim on Aztec
 				</ActionButton>
 			) : null}

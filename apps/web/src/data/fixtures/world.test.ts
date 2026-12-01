@@ -9,6 +9,7 @@ import { FAKE_SIGNATURE, fixtureL1, selectedAccount } from "./l1"
 import { ACCOUNTS, LABELS } from "./seed"
 import { fixtureSessions } from "./session"
 import { createWorld, type KeyValue } from "./world"
+import { createSendLock } from "../send-lock"
 
 function memoryStore(): KeyValue & { dump(): string } {
 	const m = new Map<string, string>()
@@ -46,13 +47,14 @@ async function page(store: KeyValue) {
 		aztecAccounts: [ACCOUNTS.aztec],
 	})
 	const driver = createBridgeDriver({
-		outstanding: createOutstanding(),
+		outstanding: createOutstanding(createSendLock()),
 		session: opened.session,
 		deployment: world.deployment,
 		timer: world.timer,
 		frame: async () => {},
 		context: ctx,
 		claimRefusal: () => null,
+		sendRefusal: () => null,
 	})
 	let m: BridgeMachine = initialBridge
 	const dispatch = (e: Parameters<typeof bridgeReducer>[1]) => {

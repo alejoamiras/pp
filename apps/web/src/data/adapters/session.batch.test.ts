@@ -7,6 +7,7 @@ import type { Address, Hash, Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
 import { createBridgeDriver, createOutstanding } from "../bridge-driver"
+import { createSendLock } from "../send-lock"
 import type { BatchPick, BridgeEvent } from "../bridge-machine"
 import { stageManifest } from "../capabilities"
 import { BridgeFailure } from "../errors"
@@ -256,7 +257,7 @@ describe("the stack session's batches", () => {
 		r.client.recover.mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
 		const deployment = attempt(1, 7n).deployment
 		const driver = createBridgeDriver({
-			outstanding: createOutstanding(),
+			outstanding: createOutstanding(createSendLock()),
 			session: r.session,
 			deployment: { id: deployment, chainId: 31337 },
 			timer: { now: () => 0, sleep: async () => true },
@@ -272,6 +273,7 @@ describe("the stack session's batches", () => {
 				aztecAccounts: [RECIPIENT],
 			}),
 			claimRefusal: () => null,
+			sendRefusal: () => null,
 		})
 		const events: BridgeEvent[] = []
 		const pick: BatchPick = { note: 7n, amount: 70n, state: "bridged", record, claim: "ready" }

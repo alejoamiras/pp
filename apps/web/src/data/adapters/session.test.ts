@@ -11,6 +11,7 @@ import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
 import { virtualTimer } from "../../test-utils/timer"
 import { createBridgeDriver, createOutstanding, type LiveContext } from "../bridge-driver"
+import { createSendLock } from "../send-lock"
 import { stageManifest } from "../capabilities"
 import { isUserRejection, isWalletRefusal, ProviderError } from "../errors"
 import type { Attempt, Proved, SubmitHooks } from "../ports"
@@ -550,13 +551,14 @@ describe("a claim's handoff", () => {
 		let granted = true
 		const events: string[] = []
 		const driver = createBridgeDriver({
-			outstanding: createOutstanding(),
+			outstanding: createOutstanding(createSendLock()),
 			session,
 			deployment: { id: DEPLOYMENT_ID, chainId: 31337 },
 			timer: virtualTimer(),
 			frame: async () => {},
 			context: () => ({ ...ctx }),
 			claimRefusal: () => (granted ? null : "NOT_GRANTED"),
+			sendRefusal: () => null,
 		})
 		const claim = () => driver.claim(RECORD, (e) => events.push(e.type), new AbortController().signal)
 		return { ...r, ctx, events, claim, revoke: () => (granted = false) }

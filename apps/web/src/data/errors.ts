@@ -32,6 +32,7 @@ export type AppCode =
 	| "TX_UNSETTLED_NO_HASH"
 	| "WAIT_FINALITY"
 	| "TX_BUSY"
+	| "CLAIM_BUSY"
 	| "BRIDGE_UNAVAILABLE"
 	| AllowListCode
 	| "LABEL_ABSENT"
@@ -127,6 +128,7 @@ const MESSAGES: Record<UiCode, string> = {
 	WAIT_FINALITY:
 		"Send, Shield, Unshield, Withdraw and Request a payment wait for finality: the reverted transaction's block must be finalized first. Refresh to check.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
+	CLAIM_BUSY: "Wait for your claim on Aztec to finish: the page sends one Aztec transaction at a time.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",
 	LIST_TIMEOUT: "The allow list took too long to download, so no label was checked. Check again.",
 	LIST_MISMATCH: "The allow list the server sent does not match the one on chain, so no label was checked against it.",

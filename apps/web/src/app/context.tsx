@@ -5,6 +5,7 @@ import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
 import type { AztecAction } from "../data/capabilities"
 import type { UiCode } from "../data/errors"
 import { holdsOf } from "../data/reconcile"
+import { createSendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
 import type { AztecAddress } from "../data/stack-types"
 import type { AztecConnection } from "../data/wallet/types"
@@ -107,9 +108,19 @@ export function AppProvider({ source, frame, children }: Props) {
 	const [view, go] = useState<View>("home")
 	const [payees, setPayees] = useState<readonly Address[]>([])
 	const refresh = useCallback(() => void queryClient.invalidateQueries(), [queryClient])
-	const tx = useTx(source, refresh)
+	const [sendLock] = useState(createSendLock)
+	const tx = useTx(source, refresh, sendLock)
 	const session = eth.status.kind === "in" ? eth.status.session : null
-	const bridge = useBridgeFlow({ source, live, session, claimRefusal: () => side.refusal("claim"), frame, settled: refresh })
+	const bridge = useBridgeFlow({
+		source,
+		live,
+		session,
+		claimRefusal: () => side.refusal("claim"),
+		sendLock,
+		sendRefusal: tx.claimBlocked,
+		frame,
+		settled: refresh,
+	})
 	const pool = usePool(session, side.connection?.accounts ?? [], bridge.submitting).data
 	const { hold } = bridge
 
