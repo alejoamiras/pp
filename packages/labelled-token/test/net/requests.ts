@@ -105,8 +105,8 @@ export async function requestPaid(node: Node, token: AztecAddress, o: { fromBloc
 }
 
 /**
- * Proves and sends `count` (at most 5, the account entrypoint's limit) openings in one tx by `d`, which must land,
- * and resolves once `d`'s wallet holds every code it opened.
+ * Proves and sends `count` openings in one tx by `d`, which must land, and resolves once `d`'s wallet holds
+ * every code it opened. The account entrypoint takes five calls and a sponsored fee takes one of them.
  */
 export async function openRequests(
 	d: Device & { token: Contract },

@@ -10,7 +10,6 @@ export type Admitted = { leaf: bigint; label: bigint; commitment: bigint; openin
 export type Refuse = (event: "request_refused" | "payment_refused", txHash: string, reason: string) => void
 
 type Scan = {
-	src: BirthSource
 	token: AztecAddress
 	intake: AztecAddress
 	pin: BirthPin
@@ -37,7 +36,7 @@ export async function scanRequests(
 		receipts.set(txHash, read)
 		return read
 	}
-	const scan: Scan = { src, token, intake, pin, refuse, receipt }
+	const scan: Scan = { token, intake, pin, refuse, receipt }
 	const valid: Admitted[] = []
 	for (const f of distinct(await src.requests(token, pin.number))) {
 		if (!requestFieldsValid(f.event)) {
