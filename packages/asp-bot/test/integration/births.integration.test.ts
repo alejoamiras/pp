@@ -33,7 +33,7 @@ import { createPublicClient, http, parseAbi } from "viem"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { botSecret } from "../../src/accounts"
 import { liveBirthSource } from "../../src/births/live"
-import { BirthReader } from "../../src/births/reader"
+import { BirthReader, type BirthSource } from "../../src/births/reader"
 import { type BotHandle, type BotManifest, startBot } from "../../src/index"
 import { checkpointedTip } from "../../src/tip"
 import { approve, deployRegistry, revoke } from "./support"
@@ -320,7 +320,16 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			},
 			blockHash: async (n) => (await base.node.getBlockData(BlockNumber(n)))?.blockHash.toString() ?? "",
 		})
-		const reader = new BirthReader(src, [deployed.token.address], desk.intake, () => {})
+		let announced = 0
+		const seen: BirthSource = {
+			...src,
+			requests: async (token, toBlock) => {
+				const found = await src.requests(token, toBlock)
+				announced = found.length
+				return found
+			},
+		}
+		const reader = new BirthReader(seen, [deployed.token.address], desk.intake, () => {})
 		/** One scan at the checkpointed tip, after one that brings the PXE level with it. */
 		const scan = async () => {
 			const tip = await checkpointedTip(base.node)
@@ -328,13 +337,15 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			reads.clear()
 			const start = performance.now()
 			const leaves = await reader.leaves(tip)
-			return { ms: Math.round(performance.now() - start), receipts: reads.get("getTxReceipt") ?? 0, leaves: leaves.length }
+			const ms = Math.round(performance.now() - start)
+			return { ms, receipts: reads.get("getTxReceipt") ?? 0, leaves: leaves.length, announced }
 		}
 		const before = await scan()
 		const opening = performance.now()
 		for (let i = 0; i < BACKLOG / PER_TX; i++) await openRequests(alice, base.node, PER_TX)
 		const openedSec = Math.round((performance.now() - opening) / 1000)
-		const after = await scan()
+		// The measured scan must see every new opening, or an empty query would pass for a cheap one.
+		const after = await settled(scan, (r) => r.announced === before.announced + BACKLOG, "a scan holding the whole backlog")
 		// stderr directly: vitest under `bun --bun` drops console output from test files.
 		process.stderr.write(
 			`backlog: ${BACKLOG} unpaid requests opened in ${BACKLOG / PER_TX} txs (${openedSec} s); birth scan ${before.ms} ms -> ${after.ms} ms; ` +
