@@ -37,6 +37,8 @@ function world() {
 	const approved = new Set<Hex>()
 	const failingLookups = new Set<Hex>()
 	let head = DEPLOY
+	/** Runs once inside the next association-set read, while a sync is waiting on it. */
+	let whileSyncWaits: (() => Promise<void>) | undefined
 	const noteManager = new NoteManager({})
 	noteManager.setSyncCursor(toHex(DEPLOY) as Hex)
 
@@ -97,7 +99,14 @@ function world() {
 				},
 				getEventSnapshot: async () => ({ snapshotBlockNumber: toHex(DEPLOY), deposits: [], transacts: [], ragequits: [] }),
 			},
-			aspClient: { getAssociationSetLeaves: async () => [...approved] },
+			aspClient: {
+				async getAssociationSetLeaves() {
+					const hook = whileSyncWaits
+					whileSyncWaits = undefined
+					await hook?.()
+					return [...approved]
+				},
+			},
 		} as unknown as DiscoveryConfig)
 	const discovery = discoveryOn(ours)
 	const depositor = new PoolSessionDeposit({
@@ -158,6 +167,9 @@ function world() {
 		/** What a received note's import stores: the sender's copy, under whatever spelling it carries. */
 		receive: (copy: object, commitment: Hex) => exporter.importReceivedNote({ ...copy, commitment } as unknown as ReceivedNote),
 		reorgOut: (d: Deposit) => deposits.splice(deposits.indexOf(d), 1),
+		whileNextSyncWaits(hook: () => Promise<void>) {
+			whileSyncWaits = hook
+		},
 		async sync() {
 			head += 1n
 			await discovery.discoverNotes()
@@ -197,7 +209,7 @@ describe("a pending deposit's promotion", () => {
 		expect(w.status(d.commitment)).toBe(NoteStatus.ACTIVE)
 	})
 
-	it("is not inherited by an imported copy under another spelling, nor by the same note stored again", async () => {
+	it("is not inherited by an imported copy under another spelling, a note stored again, or a note re-keyed", async () => {
 		const w = world()
 		const d = await w.depositElsewhere(1n)
 		await w.sync()
@@ -209,6 +221,27 @@ describe("a pending deposit's promotion", () => {
 
 		w.noteManager.deleteNote(d.commitment)
 		await w.receive(copy, d.commitment)
+		await w.sync()
+		expect(w.status(d.commitment)).toBe(NoteStatus.PENDING)
+
+		const e = await w.depositElsewhere(2n)
+		await w.sync()
+		w.noteManager.updateNote(e.commitment, word(0x9999n), "0x5")
+		w.approve(e)
+		await w.sync()
+		expect(w.status(word(0x9999n))).toBe(NoteStatus.PENDING)
+	})
+
+	it("is read from the note stored when the sync decides, not one that replaced it while the sync waited", async () => {
+		const w = world()
+		const d = await w.depositElsewhere(1n)
+		await w.sync()
+		const copy = { ...w.copyOf(d), createdAtBlock: "0x1" }
+		w.approve(d)
+		w.whileNextSyncWaits(async () => {
+			w.noteManager.deleteNote(d.commitment)
+			await w.receive(copy, d.commitment)
+		})
 		await w.sync()
 		expect(w.status(d.commitment)).toBe(NoteStatus.PENDING)
 	})
