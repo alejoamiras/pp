@@ -72,8 +72,11 @@ export interface Shielded {
 	receipt: TxReceipt
 }
 
-/** Proves `d`'s shield of `amount` and sends it; the proof carries its anchor and expiry. Resolves once mined, reverted or not. */
-export async function shield(d: Device & { token: Contract }, node: Node, amount: bigint): Promise<Shielded> {
-	const proven = await prove(d, d.token.methods.shield(amount))
+/**
+ * Proves `d`'s shield of `amount` into a note for `to` (default `d` itself) and sends it; the proof
+ * carries its anchor and expiry. Resolves once mined, reverted or not.
+ */
+export async function shield(d: Device & { token: Contract }, node: Node, amount: bigint, to: AztecAddress = d.from): Promise<Shielded> {
+	const proven = await prove(d, d.token.methods.shield(to, amount))
 	return { proven, receipt: await land(node, proven) }
 }

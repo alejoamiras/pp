@@ -48,7 +48,11 @@ unconstrained fn funded() -> Setup {
 }
 
 unconstrained fn shield(s: Setup, amount: u128) {
-    s.env.call_private(s.user, LabelledToken::at(s.token).shield(amount));
+    shield_to(s, s.user, amount);
+}
+
+unconstrained fn shield_to(s: Setup, to: AztecAddress, amount: u128) {
+    s.env.call_private(s.user, LabelledToken::at(s.token).shield(to, amount));
 }
 
 // aztec-nr keeps its binding to TXE's private-event store crate-private; the sizes are its own.
@@ -124,6 +128,43 @@ unconstrained fn shield_creates_birth_note() {
     assert_labels(s, s.user, [(b.label, 40)]);
     let siloed = compute_siloed_nullifier(s.token, birth_nullifier(s.user, b.secret));
     assert(effects.nullifiers.any(|n| n == siloed));
+}
+
+// Only the note moves: the debit, the label, the birth nullifier and the announcement name the payer.
+#[test]
+unconstrained fn shield_to_other_delivers_to_recipient() {
+    let mut s = funded();
+    let to = s.env.create_light_account();
+    shield_to(s, to, 30);
+    let effects = get_last_tx_effects();
+    let b = announcements(s, s.admin).get(0);
+    assert_public_logs(
+        s,
+        [
+            4, s.token.to_field(), event_tag("ShieldDebited(Field,(Field),u128)"), birth_id(b.label, b.secret),
+            s.user.to_field(), 30, 4, s.token.to_field(), event_tag("Transfer((Field),(Field),u128)"),
+            s.user.to_field(), SENTINEL, 30,
+        ],
+    );
+    assert_eq(public_balance(s, s.user), 20);
+    assert((b.owner == s.user) & (b.amount == 30));
+    assert_eq(b.label, birth_label(s.token, s.user, 30, b.secret));
+    assert_labels(s, to, [(b.label, 30)]);
+    assert_eq(labels(s, s.user).len(), 0);
+    let siloed = compute_siloed_nullifier(s.token, birth_nullifier(s.user, b.secret));
+    assert(effects.nullifiers.any(|n| n == siloed));
+}
+
+#[test(should_fail_with = "zero recipient")]
+unconstrained fn shield_failure_zero_recipient() {
+    let s = funded();
+    shield_to(s, AztecAddress::zero(), 20);
+}
+
+#[test(should_fail_with = "invalid recipient")]
+unconstrained fn shield_failure_invalid_recipient() {
+    let s = funded();
+    shield_to(s, AztecAddress::from_field(3), 20);
 }
 
 #[test]

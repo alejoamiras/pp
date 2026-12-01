@@ -17,25 +17,25 @@ describe("the stack's chain clock", () => {
 		await expect(stackClock(l1, NODE, answering(block("1"))).l1Now()).resolves.toBe(1_700_000_100n)
 	})
 
-	test("asks the node for its proven block; an answer that is no block number is an error", async () => {
+	test("asks the node for its finalized block; an answer that is no block number is an error", async () => {
 		const asked: unknown[] = []
 		const node = (result: unknown): typeof fetch =>
 			(async (_url: string, init: RequestInit) => {
 				asked.push(JSON.parse(init.body as string))
 				return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }))
 			}) as typeof fetch
-		await expect(stackClock(l1, NODE, node(41)).aztecProven()).resolves.toBe(41)
-		expect(asked).toEqual([expect.objectContaining({ method: "node_getBlockNumber", params: ["proven"] })])
-		await expect(stackClock(l1, NODE, node(-1)).aztecProven()).rejects.toThrow(/unexpected answer/)
-		await expect(stackClock(l1, NODE, node(null)).aztecProven()).rejects.toThrow(/unexpected answer/)
+		await expect(stackClock(l1, NODE, node(41)).aztecFinalized()).resolves.toBe(41)
+		expect(asked).toEqual([expect.objectContaining({ method: "node_getBlockNumber", params: ["finalized"] })])
+		await expect(stackClock(l1, NODE, node(-1)).aztecFinalized()).rejects.toThrow(/unexpected answer/)
+		await expect(stackClock(l1, NODE, node(null)).aztecFinalized()).rejects.toThrow(/unexpected answer/)
 	})
 
-	test("takes a number only as the whole string, unsigned and without leading zeros, and a proven block only while exact", async () => {
+	test("takes a number only as the whole string, unsigned and without leading zeros, and a finalized block only while exact", async () => {
 		for (const timestamp of ["-5", "007"])
 			await expect(stackClock(l1, NODE, answering(block(timestamp))).aztecNow(), timestamp).rejects.toThrow(/unexpected answer/)
 		for (const result of ["-5", "007", "9999999999999999"]) {
-			const proven = stackClock(l1, NODE, answering({ jsonrpc: "2.0", id: 1, result })).aztecProven()
-			await expect(proven, result).rejects.toThrow(/unexpected answer/)
+			const finalized = stackClock(l1, NODE, answering({ jsonrpc: "2.0", id: 1, result })).aztecFinalized()
+			await expect(finalized, result).rejects.toThrow(/unexpected answer/)
 		}
 	})
 

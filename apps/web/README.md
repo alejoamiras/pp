@@ -4,7 +4,8 @@ The web app for the label bridge. It shows a pool balance by label, bridges part
 Aztec under the same label, connects an Aztec wallet through the wallet SDK, waits for the bridge and
 claims it, lists private balances by label with their allow-list state, sends privately from as
 many labels as a payment takes (up to four per transaction, one wallet approval each), unshields,
-shields, leaves to Ethereum (ragequit), withdraws to Ethereum from a label or from the
+shields to this account or another (saying first what a payment to another address links), leaves to
+Ethereum (ragequit), withdraws to Ethereum from a label or from the
 public balance, and collects exits on Ethereum.
 
 Every screen runs on an in-memory fixture world behind the data ports in `src/data/ports.ts`. The

@@ -221,7 +221,8 @@ export function fixtureAztec(w: World): AztecPort {
 				checkedSpend(w, from, label, amount, () => addPublic(w, from, amount)),
 			)
 		},
-		async shield(from, amount, on) {
+		async shield(from, { to, amount }, on) {
+			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
 			if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 			on.handoff()
 			return send(w, "shield", on, () => {
@@ -229,7 +230,7 @@ export function fixtureAztec(w: World): AztecPort {
 				const label = BigInt(w.nextHex(31)) % BN254_P
 				addPublic(w, from, -amount)
 				w.update((s) => {
-					s.aztecNotes.push({ owner: from, label, value: amount })
+					s.aztecNotes.push({ owner: to, label, value: amount })
 					s.allowList.pendingBirths.push(label)
 				})
 				return null

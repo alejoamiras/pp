@@ -21,7 +21,8 @@ export type TokenView = {
 	values(label: bigint): Promise<bigint[]>
 	transfer(to: AztecAddress, amount: bigint, label: bigint, path: LabelPath): Promise<ExecutionPayload>
 	unshield(amount: bigint, label: bigint, path: LabelPath): Promise<ExecutionPayload>
-	shield(amount: bigint): Promise<ExecutionPayload>
+	/** A shield of the account's public `amount` into a note for `to`. */
+	shield(to: AztecAddress, amount: bigint): Promise<ExecutionPayload>
 }
 
 /** A simulation's `BoundedVec` value as its rows, whether or not the wallet wraps it in `{ result }`. */
@@ -73,6 +74,6 @@ export function tokenView(wallet: unknown, token: AztecAddress, owner: AztecAddr
 			),
 		transfer: (to, amount, label, path) => call("transfer_private", to, amount, new Fr(label), pathArg(path)),
 		unshield: (amount, label, path) => call("unshield", amount, new Fr(label), pathArg(path)),
-		shield: (amount) => call("shield", amount),
+		shield: (to, amount) => call("shield", to, amount),
 	}
 }

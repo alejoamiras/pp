@@ -38,17 +38,21 @@ export function beforeHandoffOutcome(err: unknown): TxOutcome {
 }
 
 /**
- * A reverted unshield or private exit leaves the account's notes in a state the wallet settles only once
- * that block is final, so a change-making spend before then could clash with it. Final means the node's proven block
- * has reached it; an unread proven block is not final.
+ * Each constrained delivery from an account proves the one before it, so a revert that dropped one makes the
+ * account's next delivery fail in the wallet until that block is final. Final means the node's finalized block
+ * has reached it, as the wallet's PXE frees a reverted tx's delivery only then; an unread one is not final.
  */
-export const isFinal = (revertBlock: number, proven: number | undefined): boolean => proven !== undefined && proven >= revertBlock
-
-/** Actions that spend notes and make change; an exact-chunk ragequit leaves none. */
-export const MAKES_CHANGE: ReadonlySet<TxAction> = new Set(["transferPrivate", "unshield", "exitPrivate"])
+export const isFinal = (revertBlock: number, finalized: number | undefined): boolean => finalized !== undefined && finalized >= revertBlock
 
 /**
- * Change-making spends whose public step re-checks the label's roots, so they can land reverted after
- * the wallet proved them; such a revert holds `MAKES_CHANGE` until its block is final.
+ * Actions with a constrained delivery from the account: change, or a shield's note and announcement. An
+ * exact-chunk ragequit has none.
  */
-export const REVERT_WAITS_FINALITY: ReadonlySet<TxAction> = new Set(["unshield", "exitPrivate"])
+export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unshield", "exitPrivate", "shield"])
+
+/**
+ * Delivering actions whose public step can revert after the wallet proved them: unshield and exit re-check
+ * the label's roots, and a shield's debit fails over the public balance. Such a revert holds `DELIVERS`
+ * until its block is final.
+ */
+export const REVERT_WAITS_FINALITY: ReadonlySet<TxAction> = new Set(["unshield", "exitPrivate", "shield"])

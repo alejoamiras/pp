@@ -444,19 +444,19 @@ describe("the action dialogs", () => {
 		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false))
 	})
 
-	test("the finality hold lasts until the node's proven block reaches the revert's block, and through a failed read of it", async () => {
+	test("the finality hold lasts until the node's finalized block reaches the revert's block, and through a failed read of it", async () => {
 		const REVERT_BLOCK = 40
-		let proven: number | null = REVERT_BLOCK - 1
+		let finalized: number | null = REVERT_BLOCK - 1
 		let reads = 0
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
 				clock: {
 					...s.clock,
-					aztecProven: async () => {
+					aztecFinalized: async () => {
 						reads++
-						if (proven === null) throw new Error("the node is unreachable")
-						return proven
+						if (finalized === null) throw new Error("the node is unreachable")
+						return finalized
 					},
 				},
 				aztec: { ...s.aztec, unshield: async () => ({ txHash: "0x01", status: "reverted", block: REVERT_BLOCK }) },
@@ -470,7 +470,7 @@ describe("the action dialogs", () => {
 		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))
-		/** Reads the proven block again, and waits until that read has settled on screen. */
+		/** Reads the finalized block again, and waits until that read has settled on screen. */
 		const readAgain = async () => {
 			const before = reads
 			await app.user.click(screen.getByRole("button", { name: "Refresh" }))
@@ -479,15 +479,15 @@ describe("the action dialogs", () => {
 		}
 		await waitFor(() => labelRow(LABELS.active).getByText(messageOf("WAIT_FINALITY")))
 
-		// Three Aztec slots of chain time pass while the node cannot say what is proven: the hold stays.
-		proven = null
+		// Three Aztec slots of chain time pass while the node cannot say what is finalized: the hold stays.
+		finalized = null
 		act(() => app.control.advance(18))
 		await readAgain()
 		expect(held()).toBe(true)
-		proven = REVERT_BLOCK - 1
+		finalized = REVERT_BLOCK - 1
 		await readAgain()
 		expect(held()).toBe(true)
-		proven = REVERT_BLOCK
+		finalized = REVERT_BLOCK
 		await readAgain()
 		await waitFor(() => expect(held()).toBe(false))
 	})
@@ -550,10 +550,10 @@ describe("the shield dialog", () => {
 				...s,
 				aztec: {
 					...s.aztec,
-					shield: async (from, amount, on) => {
+					shield: async (from, a, on) => {
 						entered = true
 						await held
-						return s.aztec.shield(from, amount, on)
+						return s.aztec.shield(from, a, on)
 					},
 				},
 			}),
@@ -589,7 +589,9 @@ describe("the shield dialog", () => {
 		const dialog = await openShield(app)
 		await app.user.type(dialog.getByLabelText(/Amount/), "15")
 		// Elsewhere, 10 of the 15 the dialog opened with leaves the public balance.
-		await act(() => app.source.aztec.shield(ACCOUNTS.aztec, 10_000_000n, { epoch: 0, handoff: () => {} }))
+		await act(() =>
+			app.source.aztec.shield(ACCOUNTS.aztec, { to: ACCOUNTS.aztec, amount: 10_000_000n }, { epoch: 0, handoff: () => {} }),
+		)
 		const sent = app.control.state().sent.aztec
 		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
 		await dialog.findByText(messageOf("OVER_PUBLIC_BALANCE"))

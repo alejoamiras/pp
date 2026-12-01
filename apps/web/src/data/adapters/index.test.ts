@@ -114,7 +114,7 @@ test.each([
 	{
 		chunk: "token-sends",
 		read: "a shield",
-		call: (s: DataSource) => s.aztec.shield(OWNER, 1n, {} as never),
+		call: (s: DataSource) => s.aztec.shield(OWNER, { to: OWNER, amount: 1n }, {} as never),
 		loaded: { status: "success" },
 	},
 	{ chunk: "session", read: "the sessions", call: (s: DataSource) => s.sessions.forget(), loaded: "forgotten" },

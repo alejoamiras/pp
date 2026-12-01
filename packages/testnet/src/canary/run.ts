@@ -265,7 +265,7 @@ async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, pos
 	const amount = shieldOf(c.d.expected.amounts)
 	await c.report.step("shield", async () => {
 		await spendLabel(c, h, "unshield", { label: poolLabel, post }, (path) => h.token.unshield(amount + EXIT_AMOUNT, poolLabel, path))
-		await proveAndLand(c, h, "shield", await h.token.shield(amount))
+		await proveAndLand(c, h, "shield", await h.token.shield(self, amount))
 		const born = await bornLabel(h, poolLabel)
 		await waitBirthRoot(c, born)
 		await spendLabel(c, h, "birthTransfer", { label: born, post }, (path) => h.token.transfer(self, 1n, born, path))

@@ -90,8 +90,8 @@ async function fund(h: Holder, amount: bigint, change: bigint) {
 }
 
 /** A shield that must land, with the expiry every shield sets. */
-async function landShield(h: Holder, amount: bigint): Promise<Shielded> {
-	const s = await shield(h, base.node, amount)
+async function landShield(h: Holder, amount: bigint, to: AztecAddress = h.from): Promise<Shielded> {
+	const s = await shield(h, base.node, amount, to)
 	expect(s.proven.expirationTimestamp).toBe(s.proven.anchorTimestamp + SPEND_WINDOW)
 	expect(s.receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
 	return s
@@ -154,7 +154,9 @@ describe("births", () => {
 		// Each constrained delivery proves its predecessor's sequence nullifier, which the revert dropped,
 		// so the owner's next one fails until the revert is final. An attached network may be there.
 		if (inject("ownsNetwork")) {
-			await expect(carol.token.methods.shield(5n).send(sendOpts(carol) as never)).rejects.toThrow(/reading an unknown nullifier/)
+			await expect(carol.token.methods.shield(carol.from, 5n).send(sendOpts(carol) as never)).rejects.toThrow(
+				/reading an unknown nullifier/,
+			)
 		}
 		const reverted = Number(receipt.blockNumber)
 		for (let i = 0; i < 10 && Number(await base.node.getBlockNumber("finalized")) < reverted; i++) await heartbeat()
@@ -164,7 +166,7 @@ describe("births", () => {
 	})
 
 	test("after the intake moves, a new shield announces only to the new intake, and one proven before the move to the old", async () => {
-		const early = await prove(bob, bob.token.methods.shield(6n))
+		const early = await prove(bob, bob.token.methods.shield(bob.from, 6n))
 		expect(early.expirationTimestamp).toBe(early.anchorTimestamp + SPEND_WINDOW)
 		await registry.setIntake(nextIntake)
 		await landShield(alice, 7n)
@@ -179,6 +181,26 @@ describe("births", () => {
 			[carol.from.toString(), 5n],
 			[bob.from.toString(), 6n],
 		])
+	})
+
+	test("a recipient device started after a shield paid to it finds the note; the debit names the payer", async () => {
+		const secret = freshActorSecret()
+		const to = await actorAddress(base.wallet, secret)
+		const { receipt } = await landShield(alice, 5n, to)
+		const peer = await connectPeer(nodeUrl)
+		const actor = await createActor(peer.wallet, base.node, peer.fee, secret)
+		expect(actor.address.toString()).toBe(to.toString())
+		const { token } = await attach({ wallet: peer.wallet, from: to, fee: peer.fee }, deployed)
+		const [row] = await settled(
+			() => labels(token, to),
+			(v) => v.length === 1,
+			"the recipient's note",
+		)
+		const [label, amount] = row as [bigint, bigint]
+		expect(amount).toBe(5n)
+		const debits = await shieldDebits(base.node, deployed.token.address, receipt.txHash)
+		expect(debits.map((d) => [d.owner.toString(), d.amount])).toEqual([[alice.from.toString(), 5n]])
+		expect((await labels(alice.token, alice.from)).some(([l]) => l === label)).toBe(false)
 	})
 })
 

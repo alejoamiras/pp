@@ -66,7 +66,7 @@ describe("births", () => {
 			await send(dev, from, await tokenCall("unshield", [25n, new Fr(label), pathArg(pool)]))
 			expect([await labelRows(dev, from), await publicBalance(dev, from)]).toEqual([[[label, 35n]], 25n])
 
-			const shield = await send(dev, from, await tokenCall("shield", [25n]))
+			const shield = await send(dev, from, await tokenCall("shield", [from, 25n]))
 			const rows = await settled(
 				() => labelRows(dev, from),
 				(r) => r.some(([l]) => l !== label),

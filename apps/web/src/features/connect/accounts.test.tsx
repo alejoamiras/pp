@@ -3,6 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test } from "vitest"
 import { messageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { SHIELD_ELSEWHERE } from "../actions/SpendDialogs"
 import { STAGE_COPY } from "../../data/pending"
 import { labelRow, noteRow, renderApp, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
@@ -50,6 +51,55 @@ describe("several Aztec accounts", () => {
 		await connectBoth(app)
 		expect(tab(A).getAttribute("aria-pressed")).toBe("true")
 		expect(screen.getByTestId("connect-panel").dataset.account).toBe(A)
+	})
+
+	test("a shield to the other account is one tap, says what it links, adds no row here and shows on that tab", async () => {
+		const app = renderApp()
+		await connectBoth(app)
+		const rows = (await screen.findAllByTestId("label-row")).length
+		const shield = () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
+		await waitFor(() => expect(shield().getAttribute("aria-disabled")).not.toBe("true"))
+		await app.user.click(shield())
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		const to = dialog.getByLabelText("To on Aztec") as HTMLInputElement
+		expect([to.value, dialog.queryByText(SHIELD_ELSEWHERE)]).toEqual([A, null])
+		await app.user.click(dialog.getByTestId("own-recipient"))
+		expect(to.value).toBe(B)
+		dialog.getByText(SHIELD_ELSEWHERE)
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+		await dialog.findByText(/^Shielded\. The recipient sees/)
+		const born = app.control.state().balances.filter((b) => b.owner === B)
+		expect(born.map((b) => b.value)).toEqual(["5000000"])
+
+		await app.user.click(dialog.getByRole("button", { name: "Close" }))
+		expect(screen.getAllByTestId("label-row")).toHaveLength(rows)
+		await app.user.click(tab(B))
+		await waitFor(() => expect(labelRow(BigInt(born[0]?.label ?? "")).getByText("Not enabled yet")).toBeDefined())
+	})
+
+	test.each([
+		["to this account shows a pending new label and private total", false],
+		["to the other account shows only the public debit as pending", true],
+	])("a shield %s while the wallet holds it", async (_, other) => {
+		const app = renderApp()
+		await connectBoth(app)
+		await screen.findAllByTestId("label-row")
+		act(() => app.control.hangNext("shield"))
+		const shield = () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
+		await waitFor(() => expect(shield().getAttribute("aria-disabled")).not.toBe("true"))
+		await app.user.click(shield())
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		if (other) await app.user.click(dialog.getByTestId("own-recipient"))
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+		await dialog.findByText(STAGE_COPY.wallet.title)
+		await app.user.click(dialog.getByRole("button", { name: "Close" }))
+		expect([
+			within(screen.getByTestId("public-row")).queryByText("−5.00 pending") !== null,
+			screen.queryByTestId("new-label-pending") !== null,
+			screen.queryByText(/ private, pending$/) !== null,
+		]).toEqual([true, !other, !other])
 	})
 
 	test("a private send to the other account is one tap, and the funds show on that account's tab", async () => {

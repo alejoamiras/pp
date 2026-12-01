@@ -342,14 +342,19 @@ describe("the token's checked spends", () => {
 })
 
 describe("the shield", () => {
-	test("sends shield(amount) paid by the SponsoredFPC with no label path, handing off right before the wallet sends", async () => {
+	test("sends shield(to, amount) paid by the SponsoredFPC with no label path, handing off right before the wallet sends", async () => {
 		const unchecked = () => ({ current: vi.fn(), check: vi.fn() })
 		const shield = (
 			r: ReturnType<typeof rig>,
 			allowList: ReturnType<typeof unchecked>,
 			hooks: AztecSendHooks,
 			publicBalance = PUBLIC,
-		) => stackTokenSends({ aztec: r.aztec, allowList, sponsoredFpc: FPC, notes: ENOUGH, publicBalance }).shield(ME, 5n, hooks)
+		) =>
+			stackTokenSends({ aztec: r.aztec, allowList, sponsoredFpc: FPC, notes: ENOUGH, publicBalance }).shield(
+				ME,
+				{ to: YOU, amount: 5n },
+				hooks,
+			)
 
 		const r = rig("2c")
 		const list = unchecked()
@@ -371,7 +376,7 @@ describe("the shield", () => {
 			[FPC, "sponsor_unconditionally"],
 			[TOKEN, "shield"],
 		])
-		expect(payload.calls[1]?.args.map((a) => a.toBigInt())).toEqual([5n])
+		expect(payload.calls[1]?.args.map((a) => a.toBigInt())).toEqual([BigInt(YOU), 5n])
 		expect(payload.feePayer?.toString()).toBe(FPC)
 		expect([list.current, list.check].map((f) => f.mock.calls.length)).toEqual([0, 0])
 
@@ -418,7 +423,7 @@ describe("a read or build that fails before the handoff", () => {
 		})
 		const handoff = vi.fn()
 		const a = { amount: 5n, label: 77n }
-		const sent = op === "shield" ? sends.shield(ME, 5n, on(handoff)) : sends.unshield(ME, a, on(handoff))
+		const sent = op === "shield" ? sends.shield(ME, { to: ME, amount: 5n }, on(handoff)) : sends.unshield(ME, a, on(handoff))
 		const err = await sent.then(
 			() => null,
 			(e: unknown) => e,
@@ -503,7 +508,10 @@ describe("a batch of label sends", () => {
 				order.push(`notes ${label}`)
 				return notes(owner, label)
 			},
-			publicBalance: PUBLIC,
+			publicBalance: async () => {
+				order.push("public")
+				return PUBLIC()
+			},
 		})
 		return { ...r, sends }
 	}
@@ -563,6 +571,7 @@ describe("a batch of label sends", () => {
 		await expect(r.sends.transferPrivate(ME, { to: offCurve, ...part(5n) }, on(handoff))).rejects.toMatchObject({
 			code: "RECIPIENT_INVALID",
 		})
+		await expect(r.sends.shield(ME, { to: offCurve, amount: 5n }, on(handoff))).rejects.toMatchObject({ code: "RECIPIENT_INVALID" })
 		expect([order, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([[], 0, 0])
 	})
 
