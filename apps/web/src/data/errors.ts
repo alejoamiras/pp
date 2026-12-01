@@ -32,6 +32,7 @@ export type AppCode =
 	| "TX_UNSETTLED_NO_HASH"
 	| "WAIT_FINALITY"
 	| "TX_BUSY"
+	| "CLAIM_BUSY"
 	| "BRIDGE_UNAVAILABLE"
 	| AllowListCode
 	| "LABEL_ABSENT"
@@ -115,20 +116,21 @@ const MESSAGES: Record<UiCode, string> = {
 	NO_SENDER: "Connect your Ethereum wallet first.",
 	TX_REVERTED: "The transaction reverted on Aztec. Refresh your balances, then try again.",
 	UNSHIELD_REVERTED:
-		"The unshield reverted: the fee was paid; your notes are safe. Sending, unshielding and withdrawing from a label wait until that transaction is final.",
+		"The unshield reverted: the fee was paid; your notes are safe. Sending, unshielding, withdrawing from a label and claiming wait until that transaction is final.",
 	WITHDRAW_REVERTED:
-		"The withdrawal reverted: the fee was paid; your notes are safe. Sending, unshielding and withdrawing from a label wait until that transaction is final.",
+		"The withdrawal reverted: the fee was paid; your notes are safe. Sending, unshielding, withdrawing from a label and claiming wait until that transaction is final.",
 	TX_DROPPED:
-		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending from this account waits until Refresh reads it included.",
+		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNCONFIRMED:
-		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending from this account waits until Refresh reads it included.",
+		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNSETTLED:
-		"Your last send from this account may still land on Aztec. Sending waits until Refresh reads that transaction included or reverted, so the same funds cannot go out twice.",
+		"Your last send from this account may still land on Aztec. Sending and claiming wait until Refresh on Balances reads that transaction included or reverted, so the same funds cannot go out twice.",
 	TX_UNSETTLED_NO_HASH:
-		"Your last send from this account may have gone out, and the page has no transaction to check. Sending stays closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
+		"Your last send from this account may have gone out, and the page has no transaction to check. Sending and claiming stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
 	WAIT_FINALITY:
-		"Send, Shield, Unshield, Withdraw and Request a payment wait for finality: the reverted transaction's block must be finalized first. Refresh to check.",
+		"Send, Shield, Unshield, Withdraw, Request a payment and Claim wait for finality: the reverted transaction's block must be finalized first. Refresh on Balances to check.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
+	CLAIM_BUSY: "Wait for your claim on Aztec to finish: the page sends one Aztec transaction at a time.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",
 	LIST_TIMEOUT: "The allow list took too long to download, so no label was checked. Check again.",
 	LIST_MISMATCH: "The allow list the server sent does not match the one on chain, so no label was checked against it.",

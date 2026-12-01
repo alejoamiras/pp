@@ -15,6 +15,7 @@ import type { HeldWallet } from "./wallet/connector"
 import { parseGrant } from "./wallet/grant"
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
+import { createSendLock } from "./send-lock"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME] = [at("08"), at("09"), at("0c"), at("1c")]
@@ -114,7 +115,8 @@ function rig(ans: unknown) {
 		frame: async () => {},
 		context: () => ctx,
 		claimRefusal: () => dispatchRefusal(grant, "claim", "2a", T),
-		outstanding: createOutstanding(),
+		sendRefusal: () => null,
+		outstanding: createOutstanding(createSendLock()),
 	})
 	let m: BridgeMachine = initialBridge
 	const events: BridgeEvent[] = []

@@ -14,6 +14,7 @@ import { batchStage, pickActions } from "./model"
 import type { Attempt, BatchPort } from "./ports"
 import { holdsOf, readPool } from "./reconcile"
 import type { PoolNoteView } from "./stack-types"
+import { createSendLock } from "./send-lock"
 
 const USDC = 1_000_000n
 /** The seeded approved note, and three more, so one bridge can take four. */
@@ -59,7 +60,7 @@ async function page(store: KeyValue = memoryStore()) {
 		aztecAccounts: [ACCOUNTS.aztec],
 	})
 	const session = opened.session
-	const outstanding = createOutstanding()
+	const outstanding = createOutstanding(createSendLock())
 	const driver = createBridgeDriver({
 		outstanding,
 		session,
@@ -68,6 +69,7 @@ async function page(store: KeyValue = memoryStore()) {
 		frame: async () => {},
 		context: ctx,
 		claimRefusal: () => null,
+		sendRefusal: () => null,
 	})
 	let m: BridgeMachine = initialBridge
 	const events: BridgeEvent[] = []
@@ -516,6 +518,16 @@ describe("a bridge of several notes", () => {
 		await q.driver.claimBatch(q.picks(), q.dispatch, q.signal)
 		expect(claim).not.toHaveBeenCalled()
 		expect(q.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+	})
+
+	test("a claim chunk while a token send holds the page's Aztec send is refused with TX_BUSY and claims nothing", async () => {
+		const p = await copiedAndReady()
+		const claim = vi.spyOn(p.batchPort, "claim")
+		const release = p.outstanding.lock.take("send")
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim).not.toHaveBeenCalled()
+		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "TX_BUSY" })
+		release?.()
 	})
 
 	test("a single Send again while a claim chunk is out is refused before any read or proof", async () => {

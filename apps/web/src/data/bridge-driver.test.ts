@@ -11,11 +11,12 @@ import {
 } from "./bridge-driver"
 import { type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
 import { openOwnerSession } from "./chain"
-import { BridgeFailure, ProviderError } from "./errors"
+import { BridgeFailure, ProviderError, type UiCode } from "./errors"
 import { bridgeView } from "./model"
 import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort } from "./ports"
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
+import { createSendLock } from "./send-lock"
 
 const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
@@ -122,8 +123,9 @@ function harness(
 	}
 	const timer = virtualTimer()
 	let canClaim = true
+	let waits: UiCode | null = null
 	// One per page, as `useBridgeFlow` keeps it: every driver the page creates shares it.
-	const outstanding = createOutstanding()
+	const outstanding = createOutstanding(createSendLock())
 	const make = () =>
 		createBridgeDriver({
 			session,
@@ -136,6 +138,7 @@ function harness(
 			},
 			context: () => ({ ...ctx, aztecAccounts: [...ctx.aztecAccounts] }),
 			claimRefusal: () => (canClaim ? null : "NOT_GRANTED"),
+			sendRefusal: () => waits,
 			outstanding,
 		})
 	let driver = make()
@@ -159,10 +162,18 @@ function harness(
 		denyClaim: () => {
 			canClaim = false
 		},
+		/** What the page's other Aztec sends answer for a claim into any recipient. */
+		claimWaits: (code: UiCode | null) => {
+			waits = code
+		},
+		lock: outstanding.lock,
 		preflight: (recipient: string = RECIPIENT) => driver.preflight(recipient, dispatch, run.signal),
 		submit: (input: SubmitInput = INPUT, flags: { acceptUncertain?: true } = {}) => driver.submit(input, dispatch, run.signal, flags),
 		check: (recipient: string = RECIPIENT) => driver.check({ note: NOTE, recipient }, dispatch, run.signal),
 		claim: (r: BridgeRecordView = CLAIMABLE) => driver.claim(r, dispatch, run.signal),
+		/** A claim under `signal`, as a callback from a run the page already replaced would make. */
+		claimOn: (signal: AbortSignal, r: BridgeRecordView = CLAIMABLE) => driver.claim(r, dispatch, signal),
+		signal: () => run.signal,
 		/** What opening another bridge does: aborts the running flow and resets the screen. */
 		supersede: () => {
 			run.abort()
@@ -415,6 +426,59 @@ describe("each refusal sends nothing", () => {
 		await run
 		expect(h.sent).toEqual([])
 		expect(h.machine().failure).toMatchObject({ code: "NOT_GRANTED", offer: "claim" })
+	})
+
+	test("a claim holds the page's send lock until its outcome, so a second claim meanwhile waits with CLAIM_BUSY", async () => {
+		const h = harness()
+		h.atClaimable()
+		h.hold("claim")
+		const run = h.claim()
+		await h.reached("claim")
+		expect(h.lock.holder()).toBe("claim")
+		await h.claim({ ...CLAIMABLE, id: "r2" })
+		expect(h.events.at(-1)).toEqual({ type: "refused", code: "CLAIM_BUSY" })
+		h.open("claim")
+		await run
+		expect(h.session.claim).toHaveBeenCalledTimes(1)
+		expect(h.lock.holder()).toBeNull()
+	})
+
+	test("a claim abandoned before its handoff frees the page's send at once and sends nothing", async () => {
+		const h = harness()
+		h.atClaimable()
+		h.hold("claim")
+		const run = h.claim()
+		await h.reached("claim")
+		expect(h.lock.holder()).toBe("claim")
+		h.supersede()
+		expect(h.lock.holder()).toBeNull()
+		h.open("claim")
+		await run
+		expect(h.sent).toEqual([])
+	})
+
+	test("a claim started under a run already replaced never holds the page's send", async () => {
+		const h = harness()
+		h.atClaimable()
+		const stale = h.signal()
+		h.supersede()
+		h.hold("claim")
+		const run = h.claimOn(stale)
+		await h.reached("claim")
+		expect(h.lock.holder()).toBeNull()
+		h.open("claim")
+		await run
+		expect(h.sent).toEqual([])
+	})
+
+	test("a claim the page's other Aztec sends hold is refused with their reason and sends nothing", async () => {
+		const h = harness()
+		h.atClaimable()
+		h.claimWaits("WAIT_FINALITY")
+		await h.claim()
+		expect(h.events.at(-1)).toEqual({ type: "refused", code: "WAIT_FINALITY" })
+		expect(h.session.claim).not.toHaveBeenCalled()
+		expect(h.lock.holder()).toBeNull()
 	})
 
 	test("a claim is bound to the connection it started under", async () => {

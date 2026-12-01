@@ -6,6 +6,7 @@ import type { ClaimHooks, Session } from "../data/ports"
 import type { AztecAddress, BridgeRecordView } from "../data/stack-types"
 import { virtualTimer } from "../test-utils/timer"
 import { createLiveStore } from "./live"
+import { createSendLock } from "../data/send-lock"
 
 const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
@@ -40,13 +41,14 @@ test("with the demo sender chosen, a claim still pins the wallet's own Ethereum 
 		},
 	} as unknown as Session
 	const driver = createBridgeDriver({
-		outstanding: createOutstanding(),
+		outstanding: createOutstanding(createSendLock()),
 		session,
 		deployment: { id: DEPLOYMENT, chainId: 31337 },
 		timer: virtualTimer(),
 		frame: async () => {},
 		context: live.context,
 		claimRefusal: () => null,
+		sendRefusal: () => null,
 	})
 	const events: BridgeEvent[] = []
 	const run = driver.claim(CLAIMABLE, (e) => events.push(e), new AbortController().signal)

@@ -9,12 +9,14 @@ import { createFixtureSource } from "../data/fixtures"
 import { ACCOUNTS } from "../data/fixtures/seed"
 import type { Stage } from "../data/pending"
 import type { ReceiptPort, Sent } from "../data/ports"
+import { createSendLock } from "../data/send-lock"
 import type { AztecAddress } from "../data/stack-types"
 import { READ_WAIT_MS, type SendHooks, useTx } from "./useTx"
 
 afterEach(cleanup)
 
 const FROM = ACCOUNTS.aztec
+const OTHER = `0x${"2d".repeat(32)}` as AztecAddress
 const TX_HASH: Hex = `0x${"ab".repeat(32)}`
 const OPTS = { amount: 5n, changes: [] }
 
@@ -39,7 +41,8 @@ function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint>; tips?: { pro
 	// The proven tip is no clock method: a page that reads it, as one did, lifts a hold the PXE still keeps.
 	const clock = tips && { ...source.clock, aztecProven: tip(tips.proven), aztecFinalized: tip(tips.finalized) }
 	const s = clock ? { ...withReceipts, clock } : withReceipts
-	return { result: renderHook(() => useTx(s, refresh), { wrapper }).result, control, client, reads }
+	const lock = createSendLock()
+	return { result: renderHook(() => useTx(s, refresh, lock), { wrapper }).result, control, client, reads, lock }
 }
 
 const BALANCES = ["aztec", FROM, "balances"]
@@ -67,10 +70,30 @@ test.each([
 	expect(outcome).toEqual({ ok: false, code })
 	expect(result.current.activity).toBeNull()
 	expect(result.current.blocked("unshield", FROM)).toBe(held)
+	expect(result.current.claimBlocked(FROM), "a claim into the held account waits too").toBe(held)
+	expect(result.current.claimBlocked(OTHER), "a hold is its own account's").toBeNull()
+})
+
+test("while a claim holds the page's send, a token send is refused with CLAIM_BUSY before the wallet is asked", async () => {
+	const { result, lock } = tx()
+	let release = (): void => {}
+	act(() => {
+		release = lock.take("claim") ?? release
+	})
+	expect(result.current.blocked("unshield", FROM)).toBe("CLAIM_BUSY")
+	const send = vi.fn(landing)
+	let outcome: unknown
+	await act(async () => {
+		outcome = await result.current.run("unshield", FROM, send, OPTS)
+	})
+	expect(outcome).toEqual({ ok: false, code: "CLAIM_BUSY" })
+	expect(send).not.toHaveBeenCalled()
+	act(() => release())
+	expect(result.current.blocked("unshield", FROM)).toBeNull()
 })
 
 test.each(["shield", "unshield"] as const)(
-	"a reverted %s holds a shield and a private send until its block is finalized, not proven",
+	"a reverted %s holds a shield, a private send and a claim until its block is finalized, not proven",
 	async (action) => {
 		let finalized = 39
 		const { result, client, reads } = tx({ tips: { proven: () => 40, finalized: () => finalized } })
@@ -82,15 +105,34 @@ test.each(["shield", "unshield"] as const)(
 		await act(async () => {
 			await result.current.run(action, FROM, reverting, OPTS)
 		})
-		const held = () => [result.current.blocked("shield", FROM), result.current.blocked("transferPrivate", FROM)]
+		const held = () => [
+			result.current.blocked("shield", FROM),
+			result.current.blocked("transferPrivate", FROM),
+			result.current.claimBlocked(FROM),
+		]
 		await waitFor(() => expect(reads.count).toBe(1))
 		await act(async () => {})
-		expect(held()).toEqual(["WAIT_FINALITY", "WAIT_FINALITY"])
+		expect(held()).toEqual(["WAIT_FINALITY", "WAIT_FINALITY", "WAIT_FINALITY"])
 		finalized = 40
 		await act(() => client.refetchQueries({ queryKey: ["clock", "aztec"] }))
-		await waitFor(() => expect(held()).toEqual([null, null]))
+		await waitFor(() => expect(held()).toEqual([null, null, null]))
 	},
 )
+
+test("a revert already holds a claim when the send lock frees, before the page renders it", async () => {
+	const { result } = tx()
+	const reverting = async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		on.sent()
+		return { status: "reverted", txHash: TX_HASH, block: 40 }
+	}
+	let early: unknown
+	await act(async () => {
+		await result.current.run("unshield", FROM, reverting, OPTS)
+		early = result.current.claimBlocked(FROM)
+	})
+	expect(early).toBe("WAIT_FINALITY")
+})
 
 test("a recipient is known per sender, as a first contact's handshake is", async () => {
 	const { result } = tx()

@@ -16,6 +16,7 @@ import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, typ
 import { parseAztecAddress } from "./parse"
 import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
 import { checkAttempt, type Found, type PriorKind, priorAttempt } from "./reconcile"
+import { busyCode, type SendLock } from "./send-lock"
 
 /** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
 export const PROVE_DEADLINE_MS = 60_000
@@ -153,9 +154,11 @@ export interface Outstanding {
 	readonly claims: Map<string, Hex | null>
 	/** A claim of several records under way: the next is built only once it settles, since note delivery is ordered across transactions. */
 	readonly chunk: { running: boolean }
+	/** The page's one Aztec send, shared with its token sends: a claim holds it from its refusal checks to its outcome. */
+	readonly lock: SendLock
 }
 
-export const createOutstanding = (): Outstanding => ({ sends: new Set(), claims: new Map(), chunk: { running: false } })
+export const createOutstanding = (lock: SendLock): Outstanding => ({ sends: new Set(), claims: new Map(), chunk: { running: false }, lock })
 
 export interface DriverDeps {
 	outstanding: Outstanding
@@ -167,6 +170,11 @@ export interface DriverDeps {
 	context(): LiveContext
 	/** Why the claim cannot be dispatched (no Aztec wallet, or a grant that leaves it out), or `null`. */
 	claimRefusal(): Refusal | null
+	/**
+	 * Why a claim into `recipient` waits for the page's other Aztec sends, read now (`useTx`'s
+	 * `claimBlocked`): the lock, a send from it that may still land, or the finality wait.
+	 */
+	sendRefusal(recipient: AztecAddress): UiCode | null
 }
 
 export interface SubmitInput {
@@ -237,6 +245,7 @@ interface State {
 	closed: Map<bigint, UiCode>
 	claims: Map<string, Hex | null>
 	chunk: { running: boolean }
+	lock: SendLock
 	/**
 	 * The signal of the batch send under way, from a main Submit's first read or a Send the rest to its
 	 * settle. One goes at a time, and never beside a claim chunk; a replaced one, its signal aborted, can
@@ -572,7 +581,15 @@ function claimRefusal(st: State, record: BridgeRecordView, ctx: LiveContext): Ui
 	if (ctx.owner === null) return "SESSION_CLOSED"
 	if (ctx.chainId !== st.deps.deployment.chainId) return "CHAIN_MISMATCH"
 	if (ctx.epoch === null || !ctx.aztecAccounts.includes(record.recipient)) return "RECIPIENT_NOT_IN_WALLET"
-	return null
+	return st.deps.sendRefusal(record.recipient)
+}
+
+/** Takes the page's Aztec send for a claim of `record`, or dispatches why it cannot go and returns `null`. */
+function startClaim(st: State, record: BridgeRecordView, ctx: LiveContext, dispatch: Dispatch): (() => void) | null {
+	const refusal = claimRefusal(st, record, ctx)
+	const release = refusal === null ? st.lock.take("claim") : null
+	if (release === null) dispatch({ type: "refused", code: refusal ?? busyCode(st.lock.holder() ?? "send") })
+	return release
 }
 
 function claimOutcome(st: State, err: unknown, c: ClaimContext, handedOff: boolean): BridgeEvent {
@@ -600,9 +617,24 @@ const claimContext = (st: State, ctx: LiveContext, recipient: AztecAddress): Cla
 	recipient,
 })
 
-/** Sends through `send` behind the claim's handoff check and reads what came of it; nothing here resends. */
-async function sendClaim(st: State, c: ClaimContext, signal: AbortSignal, send: (on: ClaimHooks) => Promise<Sent>): Promise<BridgeEvent> {
+/**
+ * Sends through `send` behind the claim's handoff check and reads what came of it; nothing here resends.
+ * `release` frees the page's Aztec send once the send settles, or at once when the run is aborted before
+ * the handoff, which then refuses, so nothing can reach the wallet.
+ */
+async function sendClaim(
+	st: State,
+	c: ClaimContext,
+	signal: AbortSignal,
+	send: (on: ClaimHooks) => Promise<Sent>,
+	release: () => void,
+): Promise<BridgeEvent> {
 	let handedOff = false
+	const abandoned = () => {
+		if (!handedOff) release()
+	}
+	signal.addEventListener("abort", abandoned, { once: true })
+	if (signal.aborted) abandoned()
 	const handoff = () => {
 		if (signal.aborted || st.deps.claimRefusal() !== null || !claimCurrent(c, st.deps.context())) throw new ContextChanged()
 		handedOff = true
@@ -611,18 +643,26 @@ async function sendClaim(st: State, c: ClaimContext, signal: AbortSignal, send: 
 		return sentOutcome(await send({ epoch: c.epoch, handoff }))
 	} catch (err) {
 		return claimOutcome(st, err, c, handedOff)
+	} finally {
+		signal.removeEventListener("abort", abandoned)
+		release()
 	}
 }
 
 async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal): Promise<void> {
 	if (st.claims.has(record.id)) return
 	const ctx = st.deps.context()
-	const refusal = claimRefusal(st, record, ctx)
-	if (refusal !== null) return dispatch({ type: "refused", code: refusal })
-	const c = claimContext(st, ctx, record.recipient)
-	st.claims.set(record.id, null)
-	dispatch({ type: "claiming" })
-	const event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on))
+	const release = startClaim(st, record, ctx, dispatch)
+	if (release === null) return
+	let event: BridgeEvent
+	try {
+		const c = claimContext(st, ctx, record.recipient)
+		st.claims.set(record.id, null)
+		dispatch({ type: "claiming" })
+		event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on), release)
+	} finally {
+		release()
+	}
 	// A pending claim keeps its record blocked: the page never resends it.
 	if (event.type === "claim-pending") st.claims.set(record.id, event.txHash)
 	else st.claims.delete(record.id)
@@ -1028,22 +1068,23 @@ async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Disp
 	if (!first || st.chunk.running) return
 	if (batchRunning(st)) return dispatch({ type: "refused", code: "IN_FLIGHT" })
 	const ctx = st.deps.context()
-	const refusal = claimRefusal(st, first.record, ctx)
-	if (refusal !== null) return dispatch({ type: "refused", code: refusal })
-	const c = claimContext(st, ctx, first.record.recipient)
+	const release = startClaim(st, first.record, ctx, dispatch)
+	if (release === null) return
 	const ids = chunk.map((p) => p.record.id)
-	st.chunk.running = true
-	for (const id of ids) st.claims.set(id, null)
-	dispatch({ type: "picks", picks: chunk.map((p) => ({ note: p.note, claim: "sending" })) })
 	let event: BridgeEvent
 	let reread: PickPatch[] = []
 	const claimed = new Set<string>()
 	try {
-		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on).catch(noteClaimed(claimed)))
+		const c = claimContext(st, ctx, first.record.recipient)
+		st.chunk.running = true
+		for (const id of ids) st.claims.set(id, null)
+		dispatch({ type: "picks", picks: chunk.map((p) => ({ note: p.note, claim: "sending" })) })
+		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on).catch(noteClaimed(claimed)), release)
 		// Read while the chunk still counts as out, so no batch send starts before its events land.
 		if (event.type === "failed" && !signal.aborted) reread = await rereadChunk(st, chunk, claimed)
 	} finally {
 		st.chunk.running = false
+		release()
 	}
 	// A pending claim keeps every record of its chunk blocked: the page never resends them.
 	for (const id of ids) {
@@ -1059,7 +1100,7 @@ async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Disp
  * batch calls do the same for the picks of one bridge of several notes, which the machine keeps.
  */
 export function createBridgeDriver(deps: DriverDeps) {
-	const { sends: active, claims, chunk } = deps.outstanding
+	const { sends: active, claims, chunk, lock } = deps.outstanding
 	const st: State = {
 		deps,
 		seq: 0,
@@ -1070,6 +1111,7 @@ export function createBridgeDriver(deps: DriverDeps) {
 		closed: new Map(),
 		claims,
 		chunk,
+		lock,
 		batchRun: null,
 	}
 	return {

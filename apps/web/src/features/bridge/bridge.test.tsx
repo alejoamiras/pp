@@ -3,13 +3,15 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { type Address, getAddress } from "viem"
 import { afterEach, describe, expect, test } from "vitest"
 import { BridgeFailure, messageOf, revertCopy, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
-import type { Attempt, Session } from "../../data/ports"
+import type { Attempt, Sent, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { connectAztec, labelRow, memoryStore, noteRow, renderApp, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 
 afterEach(cleanup)
+
+const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 
 /** The seeded approved note: 100 of the token under one label. */
 const NOTE = 0x1001n
@@ -635,6 +637,58 @@ describe("stops and blocks", () => {
 		await screen.findByText("The wallet declined the claim. Claim again when you are ready.")
 		expect(app.control.state().sent.aztec).toBe(0)
 		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec under the same label.")
+	})
+
+	test("while a claim is out, Home's sends wait with the claim's reason and open once it settles", async () => {
+		let settle = () => {}
+		const app = await claimable(
+			sessionWith((session) => ({
+				claim: (id, on) =>
+					new Promise<Sent>((resolve, reject) => {
+						settle = () => void session.claim(id, on).then(resolve, reject)
+					}),
+			})),
+		)
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("Approve the claim in your Aztec wallet")
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		const row = () => labelRow(LABELS.active)
+		const closed = () => ["Send from this label", "Unshield"].map((name) => disabled(row().getByRole("button", { name })))
+		await waitFor(() => row().getAllByText(messageOf("CLAIM_BUSY")))
+		expect(closed()).toEqual([true, true])
+		await act(async () => settle())
+		await waitFor(() => expect(closed()).toEqual([false, false]))
+		expect(app.control.state().sent.aztec).toBe(1)
+	})
+
+	test("while a send from Home is out, the claim waits with its reason, and claims once the send settles", async () => {
+		let settle = () => {}
+		const app = await claimable((s) => ({
+			...s,
+			aztec: {
+				...s.aztec,
+				unshield: (_from, _a, on) => {
+					on.handoff()
+					return new Promise<Sent>((resolve) => {
+						settle = () => resolve({ txHash: `0x${"5e".repeat(32)}`, status: "success" })
+					})
+				},
+			},
+		}))
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await app.user.click(await dialog.findByRole("button", { name: "Close" }))
+		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
+		const claim = () => screen.getByRole<HTMLButtonElement>("button", { name: "Claim on Aztec" })
+		expect(claim().disabled).toBe(true)
+		within(screen.getByTestId("bridge-screen")).getByText(messageOf("TX_BUSY"))
+		await act(async () => settle())
+		await waitFor(() => expect(claim().disabled).toBe(false), { timeout: 5_000 })
+		await app.user.click(claim())
 		await screen.findByText("The funds are on Aztec under the same label.")
 	})
 

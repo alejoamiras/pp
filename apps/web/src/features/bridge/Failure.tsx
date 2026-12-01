@@ -11,6 +11,7 @@ import { RevertLine } from "../actions/shared"
 import { OwnerTag } from "../connect/OwnerTag"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
 import { PickRows } from "./Picks"
+import { useClaimReason } from "./reasons"
 
 export const TITLES: Partial<Record<UiCode, string>> = {
 	UNCERTAIN: "We can't see your transaction yet",
@@ -112,14 +113,25 @@ function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actio
 				<div className="mt-2 flex flex-wrap gap-2">
 					{check ? <ActionButton onClick={() => void bridge.check()}>Check again</ActionButton> : null}
 					{actions.includes("switch-chain") ? <SwitchNetwork variant="secondary" /> : null}
-					{primary ? (
-						<ActionButton variant="primary" onClick={() => act(primary[0])}>
-							{primary[1]}
-						</ActionButton>
-					) : null}
+					{primary ? <PrimaryAction action={primary[0]} label={primary[1]} onClick={() => act(primary[0])} /> : null}
 				</div>
 			) : null}
 		</Callout>
+	)
+}
+
+/** A stop's primary button; Claim again says why it waits, as the driver would refuse the claim. */
+function PrimaryAction({ action, label, onClick }: { action: ScreenAction; label: string; onClick(): void }) {
+	const { bridge } = useApp()
+	const claimReason = useClaimReason()
+	return (
+		<ActionButton
+			variant="primary"
+			disabledReason={action === "claim" ? claimReason(bridge.machine.record?.recipient) : undefined}
+			onClick={onClick}
+		>
+			{label}
+		</ActionButton>
 	)
 }
 
@@ -164,6 +176,7 @@ function PickActions({ pick, batch }: { pick: BatchPick; batch: BatchRun }) {
 /** The actions on every note of one kind at once, as the screen's actions allow; Send the rest waits while a claim is out. */
 function BatchActions({ batch }: { batch: BatchRun }) {
 	const { bridge } = useApp()
+	const claimReason = useClaimReason()
 	const allowed = bridge.screen.actions
 	const claimable = allowed.includes("claim") ? readyChunk(batch.picks, SPONSORED_CALLS_PER_TX) : []
 	const open = batch.running ? [] : batch.picks.filter((p) => pickActions(p).includes("send-rest"))
@@ -172,7 +185,11 @@ function BatchActions({ batch }: { batch: BatchRun }) {
 	return (
 		<div className="mt-2 flex flex-wrap gap-2" data-testid="batch-actions">
 			{claimable.length > 0 ? (
-				<ActionButton variant="primary" onClick={() => void bridge.claimMain()}>
+				<ActionButton
+					variant="primary"
+					disabledReason={claimReason(claimable[0]?.record.recipient ?? batch.recipient)}
+					onClick={() => void bridge.claimMain()}
+				>
 					{counted(claimable.length, "Claim 1 note", "Claim N notes")}
 				</ActionButton>
 			) : null}

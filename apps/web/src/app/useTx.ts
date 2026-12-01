@@ -1,10 +1,11 @@
 import { type Query, type QueryClient, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useMemo, useRef, useState } from "react"
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import type { Hex } from "viem"
 import type { AztecAddress } from "../data/stack-types"
 import { isWalletRefusal, type UiCode } from "../data/errors"
 import type { Activity, BalanceRead, Change, Stage } from "../data/pending"
 import type { Sent } from "../data/ports"
+import { busyCode, type SendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
 import { beforeHandoffOutcome, DELIVERS, isFinal, REVERT_WAITS_FINALITY, sentOutcome, type TxAction, type TxOutcome } from "../data/tx"
 import { useAztecFinalized } from "./queries"
@@ -129,28 +130,17 @@ export interface SendHooks {
 }
 
 /**
- * One Aztec send at a time from this page, so a first send to a new recipient always goes alone; and
- * after a shield, an unshield or a private exit reverts, no delivering send until the node's finalized block
- * reaches the block it reverted in. A failed read of the finalized block keeps the wait.
- *
- * A send that may still land holds its account: no send from it until a Refresh the user makes reads
- * that transaction included or reverted. A pending receipt or a failed read keeps the hold, and one
- * with no hash holds until the page reloads. Held in memory only, and never released by a timer.
- *
- * A send that lands keeps the lock until the page has read its account's balances again, and each
- * balance shows its change as pending until its own read lands: never settled before, never twice.
+ * Why a send from an account waits apart from the lock: one from it that may still land (`heldBy`, read
+ * now; `holds`, as rendered), or the finality wait after a revert.
  */
-export function useTx(source: DataSource, refresh: () => void) {
-	const client = useQueryClient()
-	const busy = useRef(false)
-	const [activity, setActivity, update] = useActivity()
+function useWaits(source: DataSource) {
+	// Also kept in a ref: the send lock frees before the next render, and a guard read in between must
+	// already count the revert.
+	const revert = useRef<number | null>(null)
 	const [revertBlock, setRevertBlock] = useState<number | null>(null)
-	// A first contact's handshake is per sender and recipient, so a pair is known once a send between them landed.
-	const [known, setKnown] = useState<ReadonlySet<string>>(() => new Set())
 	const held = useRef(new Map<AztecAddress, Unsettled>())
 	const [holds, setHolds] = useState<ReadonlyMap<AztecAddress, Unsettled>>(() => new Map())
 	const finalized = useAztecFinalized(source, revertBlock !== null).data
-	const waitingFinality = revertBlock !== null && !isFinal(revertBlock, finalized)
 
 	const hold = useCallback((from: AztecAddress, u: Unsettled | null) => {
 		if (u === null) held.current.delete(from)
@@ -159,19 +149,78 @@ export function useTx(source: DataSource, refresh: () => void) {
 	}, [])
 
 	const reverted = useCallback((action: TxAction, block: number) => {
-		if (REVERT_WAITS_FINALITY.has(action)) setRevertBlock((b) => Math.max(b ?? 0, block))
+		if (!REVERT_WAITS_FINALITY.has(action)) return
+		revert.current = Math.max(revert.current ?? 0, block)
+		setRevertBlock(revert.current)
 	}, [])
+
+	const waiting = useCallback(() => revert.current !== null && !isFinal(revert.current, finalized), [finalized])
 
 	const closed = useCallback(
 		(action: TxAction, u: Unsettled | undefined): UiCode | null =>
-			heldCode(u) ?? (DELIVERS.has(action) && waitingFinality ? "WAIT_FINALITY" : null),
-		[waitingFinality],
+			heldCode(u) ?? (DELIVERS.has(action) && waiting() ? "WAIT_FINALITY" : null),
+		[waiting],
 	)
+
+	const heldBy = useCallback((from: AztecAddress) => held.current.get(from), [])
+
+	/** For the user's Refresh only: reads each held send's receipt and releases those included or reverted. */
+	const check = useCallback(async () => {
+		await Promise.all(
+			[...held.current].map(async ([from, u]) => {
+				if (!u.txHash) return
+				const r = await source.receipts.aztec(u.txHash).catch(() => null)
+				if (r === null || r.status === "pending" || held.current.get(from) !== u) return
+				if (r.status === "reverted") reverted(u.action, r.block)
+				hold(from, null)
+			}),
+		)
+	}, [source, hold, reverted])
+	return { holds, hold, reverted, closed, heldBy, check, waiting }
+}
+
+/**
+ * One Aztec send at a time from this page: token sends and the bridge's claims take one `SendLock`, so
+ * a first send to a new recipient always goes alone and no send is proved while another is out. After
+ * a shield, an unshield or a private exit reverts, no delivering send, claims included, until the node's
+ * finalized block reaches the block it reverted in. A failed read of the finalized block keeps the wait.
+ *
+ * A send that may still land holds its account: no send from it until a Refresh the user makes reads
+ * that transaction included or reverted. A pending receipt or a failed read keeps the hold, and one
+ * with no hash holds until the page reloads. Held in memory only, and never released by a timer.
+ *
+ * A send that lands keeps the lock until the page has read its account's balances again, and each
+ * balance shows its change as pending until its own read lands: never settled before, never twice.
+ */
+export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
+	const client = useQueryClient()
+	const holder = useSyncExternalStore(lock.subscribe, lock.holder)
+	const [activity, setActivity, update] = useActivity()
+	// A first contact's handshake is per sender and recipient, so a pair is known once a send between them landed.
+	const [known, setKnown] = useState<ReadonlySet<string>>(() => new Set())
+	const { holds, hold, reverted, closed, heldBy, check, waiting } = useWaits(source)
 
 	const blocked = useCallback(
 		(action: TxAction, from: AztecAddress | null): UiCode | null =>
-			activity !== null ? "TX_BUSY" : closed(action, from === null ? undefined : holds.get(from)),
-		[activity, holds, closed],
+			activity !== null
+				? "TX_BUSY"
+				: holder !== null
+					? busyCode(holder)
+					: closed(action, from === null ? undefined : holds.get(from)),
+		[activity, holder, holds, closed],
+	)
+
+	/**
+	 * Why a claim into `recipient` waits, read now: a claim is a delivering send from that account, so it
+	 * waits for the lock, for a send from it that may still land, and for the finality wait.
+	 */
+	const claimBlocked = useCallback(
+		(recipient: AztecAddress): UiCode | null => {
+			const out = lock.holder()
+			if (out !== null) return busyCode(out)
+			return heldCode(heldBy(recipient)) ?? (waiting() ? "WAIT_FINALITY" : null)
+		},
+		[lock, heldBy, waiting],
 	)
 
 	const answered = useCallback(
@@ -214,39 +263,35 @@ export function useTx(source: DataSource, refresh: () => void) {
 	/** Resolves once the outcome is known and, for a send that landed, once its account's balances were read again. */
 	const run = useCallback(
 		async (action: TxAction, from: AztecAddress, send: (on: SendHooks) => Promise<Sent>, o: RunOptions): Promise<RunOutcome> => {
-			const refused = busy.current ? "TX_BUSY" : closed(action, held.current.get(from))
-			if (refused !== null) return { ok: false, code: refused }
-			busy.current = true
-			setActivity({ action, from, amount: o.amount, changes: o.changes, stage: "preparing" })
-			const watch = watchSend(client, from, o.signal, update)
+			const out = lock.holder()
+			const refused = out !== null ? busyCode(out) : closed(action, heldBy(from))
+			const release = refused === null ? lock.take("send") : null
+			if (release === null) return { ok: false, code: refused ?? "TX_BUSY" }
+			let watch: ReturnType<typeof watchSend> | undefined
 			try {
+				setActivity({ action, from, amount: o.amount, changes: o.changes, stage: "preparing" })
+				watch = watchSend(client, from, o.signal, update)
 				const outcome = await attempt(action, from, send, o)
 				if (outcome.ok) return { ok: true, read: await watch.settle(source.timer, refresh) }
 				refresh()
 				return outcome
 			} finally {
-				watch.end()
-				busy.current = false
+				watch?.end()
+				release()
 				setActivity(null)
 			}
 		},
-		[refresh, closed, attempt, client, source, setActivity, update],
+		[refresh, closed, heldBy, attempt, client, source, setActivity, update, lock],
 	)
 
-	/** For the user's Refresh only: reads each held send's receipt and releases those included or reverted. */
-	const check = useCallback(async () => {
-		await Promise.all(
-			[...held.current].map(async ([from, u]) => {
-				if (!u.txHash) return
-				const r = await source.receipts.aztec(u.txHash).catch(() => null)
-				if (r === null || r.status === "pending" || held.current.get(from) !== u) return
-				if (r.status === "reverted") reverted(u.action, r.block)
-				hold(from, null)
-			}),
-		)
-	}, [source, hold, reverted])
-
-	return { run, blocked, check, activity, isNewRecipient: (from: AztecAddress, to: AztecAddress) => !known.has(`${from}:${to}`) }
+	return {
+		run,
+		blocked,
+		claimBlocked,
+		check,
+		activity,
+		isNewRecipient: (from: AztecAddress, to: AztecAddress) => !known.has(`${from}:${to}`),
+	}
 }
 
 export type Tx = ReturnType<typeof useTx>

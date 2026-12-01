@@ -1,6 +1,6 @@
 import type { BridgePick } from "@pp/bridge-core/batch"
 import { type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
-import type { BridgeRecordView, PoolNoteView } from "../data/stack-types"
+import type { AztecAddress, BridgeRecordView, PoolNoteView } from "../data/stack-types"
 import type { Refusal } from "../data/actions"
 import {
 	type Bridgeable,
@@ -12,8 +12,9 @@ import {
 	shownOf,
 } from "../data/bridge-driver"
 import { type BatchPick, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
-import { BridgeFailure } from "../data/errors"
+import { BridgeFailure, type UiCode } from "../data/errors"
 import type { Session } from "../data/ports"
+import type { SendLock } from "../data/send-lock"
 import { screenMode } from "../data/screen"
 import type { DataSource } from "../data/source"
 import type { LiveStore } from "./live"
@@ -57,6 +58,10 @@ interface Deps {
 	live: LiveStore
 	session: Session | null
 	claimRefusal(): Refusal | null
+	/** The page's Aztec send lock, which its token sends take too. */
+	sendLock: SendLock
+	/** Why a claim into `recipient` waits for the page's other Aztec sends (`useTx`'s `claimBlocked`). */
+	sendRefusal(recipient: AztecAddress): UiCode | null
 	frame(): Promise<void>
 	/** After a send or a claim settles, so the reads catch up. */
 	settled(): void
@@ -64,12 +69,15 @@ interface Deps {
 
 /**
  * One driver per open session, all sharing the page's outstanding wallet requests, which outlive the
- * session that issued them. `claimRefusal` is read at each check, so a new grant applies at once.
+ * session that issued them. `claimRefusal` and `sendRefusal` are read at each check, so a new grant or
+ * hold applies at once.
  */
-function useDriver({ source, live, session, claimRefusal, frame }: Omit<Deps, "settled">) {
+function useDriver({ source, live, session, claimRefusal, sendLock, sendRefusal, frame }: Omit<Deps, "settled">) {
 	const refused = useRef(claimRefusal)
 	refused.current = claimRefusal
-	const [outstanding] = useState(createOutstanding)
+	const waits = useRef(sendRefusal)
+	waits.current = sendRefusal
+	const [outstanding] = useState(() => createOutstanding(sendLock))
 	return useMemo(
 		() =>
 			session
@@ -81,6 +89,7 @@ function useDriver({ source, live, session, claimRefusal, frame }: Omit<Deps, "s
 						frame,
 						context: live.context,
 						claimRefusal: () => refused.current(),
+						sendRefusal: (recipient) => waits.current(recipient),
 					})
 				: null,
 		[outstanding, session, source, live, frame],
