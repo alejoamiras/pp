@@ -85,7 +85,9 @@ function wanted(i: DecideInput): Decision | null {
 	if (i.poolRoot !== i.record.poolRoot || i.birthRoot !== i.record.birthRoot) {
 		// Every change moves the root a client's path proves against, so changes are batched. A heartbeat now
 		// would carry the new lists too, so it waits with them.
-		return i.postNow || changeDue(i.aztecTime, i.lastChangeReadTime, i.listCadenceSec, i.record.rootTime) ? null : skip("list_held")
+		// A cleared record serves no list, so its first post has no path to protect.
+		if (i.postNow || i.record.poolRoot === 0n) return null
+		return changeDue(i.aztecTime, i.lastChangeReadTime, i.listCadenceSec, i.record.rootTime) ? null : skip("list_held")
 	}
 	const newer = i.e.number > i.record.l1Block
 	if (i.postNow) return newer ? null : skip("no_newer_block")

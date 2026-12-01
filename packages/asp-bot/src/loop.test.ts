@@ -1,5 +1,5 @@
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
-import { MAX_ROOT_AGE, parseAspSnapshot, type RootRecord } from "@pp/label-paths"
+import { MAX_OBSERVATION_LAG, MAX_ROOT_AGE, parseAspSnapshot, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 import type { L1Block, PostArgs } from "./decide"
 import { type Ports, Poster } from "./loop"
@@ -425,6 +425,8 @@ describe("the 11-28 burst on a fake clock", () => {
 		}
 		const requests: { kind: "root" | "leaves"; at: string; root: bigint }[] = []
 		const posts: { at: string; poolRoot: bigint; rootTime: string; apiRoot: bigint }[] = []
+		const landed: { at: number; rootTime: number }[] = []
+		const broken: string[] = []
 		const ports: Ports = {
 			tip: async () => ({ number: t, hash: "0x01", time: BigInt(t) }),
 			record: async () => record,
@@ -440,10 +442,16 @@ describe("the 11-28 burst on a fake clock", () => {
 				return setAt(t)
 			},
 			birthLeaves: async () => [],
+			// The registry's rules, and the Ethereum root at the posted block, which the bot must never misstate.
 			post: async (a: PostArgs) => {
+				const inclusion = BigInt(t) + 72n
+				if (a.poolRoot !== root(setAt(Number(a.rootTime)))) broken.push(`${hms(t)}: root not the block's`)
+				if (a.l1Block < record.l1Block || a.rootTime < record.rootTime) broken.push(`${hms(t)}: regressed`)
+				if (inclusion - a.rootTime > MAX_OBSERVATION_LAG) broken.push(`${hms(t)}: lag`)
 				record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
+				landed.push({ at: Number(inclusion), rootTime: Number(a.rootTime) })
 				posts.push({ at: hms(t), poolRoot: a.poolRoot, rootTime: hms(Number(a.rootTime)), apiRoot: root(setAt(t)) })
-				return { inclusionTime: BigInt(t) + 72n }
+				return { inclusionTime: inclusion }
 			},
 			log: () => {},
 		}
@@ -454,13 +462,15 @@ describe("the 11-28 burst on a fake clock", () => {
 			now: () => t * 1000,
 			listCadenceSec,
 		})
+		// The age a client sees: of the newest post landed by then, 72 s after its send.
 		let maxAge = 0
 		for (; t <= at("11:05:00"); t += 30) {
 			await bot.tick()
-			maxAge = Math.max(maxAge, t - Number(record.rootTime))
+			const seen = landed.filter((l) => l.at <= t).at(-1)
+			if (seen) maxAge = Math.max(maxAge, t - seen.rootTime)
 		}
 		const firsts = posts.filter((p, i) => i === 0 || p.poolRoot !== posts[i - 1]?.poolRoot)
-		return { requests, posts, firsts, maxAge }
+		return { requests, posts, firsts, maxAge, broken }
 	}
 
 	it("downloads once per new API root, asks at most once per floor, and posts a new root only when the API serves it", async () => {
@@ -499,6 +509,7 @@ describe("the 11-28 burst on a fake clock", () => {
 		] as const) {
 			const once = await burst(0n, updates)
 			const held = await burst(BigInt(cadence), updates)
+			expect([...once.broken, ...held.broken]).toEqual([])
 			if (once.maxAge < 1_500) expect(held.maxAge).toBeLessThan(1_500)
 			expect(held.maxAge).toBeLessThanOrEqual(once.maxAge + cadence)
 			// The age release may post sooner than the cadence; at 600 these schedules never need it.
@@ -574,6 +585,91 @@ describe("a tick, edges", () => {
 		expect((await bot.tick()).post).toBe(false)
 		s.aztecTime = 1_000n + 600n
 		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(set3), poolSize: 4n } })
+	})
+
+	it("with a cadence, posts a held change at the block it matched when an attempt finds no match, unless that block is gone", async () => {
+		const set4 = [1n, 2n, 3n, 4n, 5n].map(aspLeaf)
+		for (const reorged of [false, true]) {
+			const { s, ports, advance } = chain()
+			const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+			expect((await bot.tick()).post).toBe(true)
+			advance(root(set2), set2)
+			expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+			const matched = s.l1.number
+			// Ethereum moves on to set3 while the API already serves set4: no set matches the selected block.
+			advance(root(set3), set4)
+			ports.aspRootAt = async (e) => {
+				if (e.number !== matched) return s.chainRoot
+				if (reorged) throw new Error("block not canonical")
+				return root(set2)
+			}
+			s.aztecTime = 1_600n
+			if (reorged) {
+				expect(await bot.tick()).toEqual({ post: false, reason: "matched_block_gone" })
+				expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
+				expect(s.record.sequence).toBe(1n)
+			} else {
+				expect((await bot.tick()).post).toBe(true)
+				expect(s.record).toMatchObject({ sequence: 2n, poolRoot: root(set2), l1Block: matched })
+			}
+		}
+	})
+
+	it("with a cadence, waits for a deferred attempt while the root is fresh, and stops waiting once it is 1200 s old", async () => {
+		const set4 = [1n, 2n, 3n, 4n, 5n].map(aspLeaf)
+		const { s, ports, advance } = chain()
+		s.l1 = { ...s.l1, timestamp: 600n }
+		const bot = new Poster(ports, new SnapshotBook(), {
+			self: SELF,
+			inclusionMarginSec: 144n,
+			listCadenceSec: 900n,
+			aspFloorMs: 300_000,
+			now: () => Number(s.aztecTime) * 1000,
+		})
+		expect((await bot.tick()).post).toBe(true)
+		advance(root(set2), set2)
+		s.aztecTime = 1_300n
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		const matched = s.l1.number
+		advance(root(set3), set4)
+		ports.aspRootAt = async (e) => (e.number === matched ? root(set2) : s.chainRoot)
+		// Inside the floor, a newer set may yet match and batch with the held one.
+		expect(await bot.tick()).toEqual({ post: false, reason: "asp_deferred" })
+		s.aztecTime = 1_700n
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		// Deferred again, but the record's root (600) is now 1200 s old.
+		s.aztecTime = 1_800n
+		expect((await bot.tick()).post).toBe(true)
+		expect(s.record).toMatchObject({ sequence: 2n, poolRoot: root(set2), l1Block: matched })
+	})
+
+	it("starts the cadence from a change post whose send failed but which landed", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+		expect((await bot.tick()).post).toBe(true)
+		advance(root(set2), set2)
+		s.aztecTime = 1_600n
+		const post = ports.post
+		ports.post = async (a) => {
+			await post(a)
+			throw new Error("inclusion block unreadable")
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		ports.post = post
+		expect(s.record.poolRoot).toBe(root(set2))
+		advance(root(set3), set3)
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+	})
+
+	it("posts at once after set_poster clears the record, even during a hold", async () => {
+		const { s, ports, advance, reset } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+		expect((await bot.tick()).post).toBe(true)
+		advance(root(set2), set2)
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		reset()
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, poolRoot: root(set2) } })
+		expect(s.record.sequence).toBe(3n)
 	})
 
 	it("after a restart, holds the chain's record when its roots and lengths are the lists it builds", async () => {

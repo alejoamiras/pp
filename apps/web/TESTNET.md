@@ -181,12 +181,15 @@ entries differ:
   operator's last root update (an estimate; no canary run has timed it yet). An ask posts only when
   the selected block, a minute or two old, already holds the root the API serves, so while the
   operator updates its root faster than that, the post can wait until the updates pause.
-- pool1's bot also posts list changes at most once every 10 minutes (`botListCadenceSec: 600` in its
-  deployment file), and each post carries every change since the last. A label approved or shielded
-  just after a change post waits up to 10 minutes for the next, usually overlapping the wait for the
-  ask; a shield's label, which needs no ask, now takes up to 10 minutes instead of about 30 seconds.
-  The bot sends no heartbeat while a change waits, so the posted root gets up to about 12 minutes old
-  before the next post, under the page's 25 minutes. Until that post, a deposit approved since the last one shows as "Not found in the latest list" ("Not enabled
+- pool1's bot also aims to post list changes at most once every 10 minutes (`botListCadenceSec: 600`
+  in its deployment file), each post carrying every change it can match by then. A label approved or
+  shielded just after a change post waits up to about 10 minutes for the next, usually overlapping the
+  wait for the ask; a shield's label, which needs no ask, takes up to about 10 minutes instead of about
+  30 seconds. The bot sends no heartbeat while a change waits, so in steady operation the posted root
+  gets up to about 12 minutes old before the next post. While the operator's root moves faster than
+  the bot can match, it posts the last root it matched, which can leave a newer approval for a later
+  post; a waiting change goes out once the posted root is 20 minutes old, under the page's 25. Until
+  that post, a deposit approved since the last one shows as "Not found in the latest list" ("Not enabled
   yet" once shielded), and Send and Unshield stay closed for it.
 
 ### Entries
@@ -377,8 +380,9 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | **Collect on Ethereum** | 16 s, both runs | — |
 
 These pool1 rows predate its bot's 10-minute cadence for list changes: a new label, approved or
-shielded, can now wait up to 10 minutes more for its post. While a change waits, the bot skips its
-heartbeats, so between posts the posted root ages up to about 12 minutes, not 6.
+shielded, can now wait up to about 10 minutes more for its post. While a change waits, the bot skips
+its heartbeats, so in steady operation the posted root ages up to about 12 minutes between posts, not
+6.
 
 ## When something fails
 

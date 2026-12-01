@@ -23,31 +23,45 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
    the bot would post it again. Two resets in flight land in either order; each advances the
    sequence, and the one that executes last sets the poster.
 5. Posts when the pool root or the birth root changed, or when 300 s of Aztec chain time passed since
-   the last post, with the length of each list. With the standalone's `listCadenceSec` (0 by default,
-   and always 0 under `startBot`), a change instead waits until that much Aztec chain time has passed
-   since the read of this process's last list-changing post, and the post then carries every change
-   since. Every change moves the root that a client's path proves against, so fewer changes leave fewer
-   paths stale between a client's read and its wallet's anchor. A heartbeat would carry the waiting
-   change, so it waits too, and posts can be up to the cadence apart. When the change falls due while
-   no set matches the selected block, as while the operator's root moves faster than that block's lag,
-   the bot posts the last set it matched, at the newest block where it matched: holding a change never
-   costs a post the bot could have made. A held change also posts once the record's root is 1200 s old,
-   leaving 300 s of the 1500 s a client proving for 300 s allows, so a hold never shows a list out of
-   date that posting at once would not have. The hold lives in memory, so after a restart the first
-   change posts at once. Before sending, it checks the registry's `post_root`
+   the last post, with the length of each list. Before sending, it checks the registry's `post_root`
    assertions itself (sequence, non-zero root, monotonic block and time, observation lag ≤ 1800 s,
    lengths), so a refused post is a logged skip, not a failed transaction.
 
 Each length is the one the bot built its root from, so the record commits the list the bot saw: a
 feed that lied when the bot posted is not caught by any client (see `@pp/label-paths`).
 
+### The list cadence
+
+Every change to either list moves the root that a client's path proves against, so a change landing
+between a client's path read and its wallet's anchor fails that spend. The standalone's
+`listCadenceSec` (0 by default, and always 0 under `startBot`) batches changes:
+
+- A change waits until that much Aztec chain time has passed since the read of this process's last
+  list-changing post, then posts with every change the bot can match by then. A post whose send
+  failed but which landed counts, once the record shows it. After `set_poster` clears the record, the
+  first post goes at once.
+- A heartbeat would carry the waiting change, so it waits too, and posts can be up to the cadence
+  apart.
+- When an attempt at the ASP API finds no set matching the selected block, as while the operator's
+  root moves faster than that block's lag, the bot posts the last set it matched, at the newest block
+  where it matched: a due change, or a heartbeat of the posted lists. It first reads that block's root
+  again with `requireCanonical` and posts nothing if a reorg dropped it (`matched_block_gone`). An
+  approval newer than that block waits for a later post. A deferred attempt waits for its floor
+  instead, since the next attempt may match a newer set to batch.
+- A held change also posts once the record's root is 1200 s old, leaving 300 s of the 1500 s a client
+  proving for 300 s allows.
+- The hold lives in memory, so after a restart the first change posts at once.
+
+Holding a change therefore never costs a post the bot could have made, and the bot's unit tests
+replay bursts of operator updates to show that no list goes stale that posting each change at once
+would keep fresh. A bot without a cadence behaves as before.
+
 **Known limit: Ethereum reorgs.** The standalone does not wait for finality, so a root reaches Aztec
 minutes after the operator publishes it, and a reorg can still undo it on Ethereum. The bot reads the
 root at the selected block's hash with `requireCanonical`, so the tick fails on a node that has seen
 that block reorged out. The root then passes the same leaf and posting checks as any other, but its
 block's canonicality is never checked again: the record keeps the root, naming a block that may no
-longer be canonical, until a later post replaces it. A held change posted at the block where its set
-matched is not checked again either. If the reorg drops the operator's update for
+longer be canonical, until a later post replaces it. If the reorg drops the operator's update for
 good, the labels it added stay usable as under any posted root: private sends anchored to that record
 by its root time plus 1800 s land until their expiry, at most root time plus 3600 s, and an unshield
 or a screened exit lands while the registry's current root is still the one it anchored to. After a
