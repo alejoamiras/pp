@@ -134,6 +134,9 @@ the bot alone, then to the rest of its group (the PXE's bb helpers) once it has 
 store. On the local network, the poster and
 intake accounts derive from the stack's run id (`localBotAccounts`), so no key is configured.
 
+Either runner refuses to start while the Aztec logger (`LOG_LEVEL`) is below info for any module: the
+bot's PXE decrypts the intake's births, and the SDK logs decrypted events and notes at verbose and debug.
+
 ## The ASP API
 
 The bot reads the API's root from `GET /association-set/root` and the pool's leaves from

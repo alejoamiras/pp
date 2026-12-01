@@ -21,6 +21,7 @@ import type { L1Block, PostArgs } from "./decide"
 import type { BotConfig } from "./handle"
 import { type BlockSource, type L1Tag, selectBlock } from "./l1"
 import type { Ports } from "./loop"
+import { assertQuietAztecLogs } from "./log-level"
 import { checkpointedTip } from "./tip"
 
 const ASP_REGISTRY_ABI = parseAbi(["function latestASPRoot() view returns (uint256)", "error ASPRegistry_EmptyAssociationSet()"])
@@ -101,6 +102,7 @@ class BotWallet extends EmbeddedWallet {
 }
 
 async function walletFor(s: LiveSpec, node: Node) {
+	assertQuietAztecLogs()
 	const wallet = await BotWallet.create(s.aztecNode, {
 		pxeConfig: { proverEnabled: s.proverEnabled, dataDirectory: s.store },
 	})
