@@ -17,6 +17,10 @@ A redeploy on a target is a new file with `generation: <n>` (2 or more; a file w
 first) and its own `botPort`. Its runs go to `~/.cache/pp/testnet/<target>-g<n>/<run>/` and its bot's
 run id carries `<target>-g<n>`, so the earlier generation's journal, bot and pause stay its own.
 
+`network.botListCadenceSec`, at most 900, is the least Aztec chain time between two of the bot's
+list-changing posts; absent, each change posts at once (see `@pp/asp-bot`). pool1's generation 2 sets
+600; the own pool, whose lists change only with its owner's deposits and shields, sets none.
+
 An operator target's `operator` block records the pool as it was reviewed, at the block it names: each
 contract's proxy and implementation with their code hashes, the vault's deposit and ragequit verifiers
 with theirs, its 1x1 transact route and the asset's config. `deploy`, `seed`, `open` and `canary` read

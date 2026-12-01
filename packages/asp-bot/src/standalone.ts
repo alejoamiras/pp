@@ -5,6 +5,7 @@ import { type Hex, MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { claimRows, releaseNamed } from "@pp/run-isolation/ports"
 import { CleanupStack } from "@pp/run-isolation/process"
 import { type AspScope, BOT_PRODUCT, fetchScopedLeaves, fetchScopedRoot, isBotUserAgent } from "./asp"
+import { MAX_LIST_CADENCE_SEC } from "./decide"
 import { type LivePost, liveFrom } from "./live"
 import { ownPosts } from "./own-posts"
 import { Poster, type Ports } from "./loop"
@@ -33,6 +34,8 @@ export type StandaloneBotConfig = {
 	port: number
 	inclusionMarginSec: number
 	postTimeoutSec: number
+	/** The least Aztec chain time between two list-changing posts, in [0, MAX_LIST_CADENCE_SEC]; default 0, each change at once. */
+	listCadenceSec?: number
 	/** Sent with every ASP API request; default `pp-aztec-bridge-bot/<version>`. Must start with that product token. */
 	userAgent?: string
 }
@@ -58,6 +61,9 @@ export function checkStandaloneConfig(c: StandaloneBotConfig, s: BotSecrets): vo
 		throw new RangeError(`inclusionMarginSec must be in [0, ${MAX_OBSERVATION_LAG}): ${margin}`)
 	if (!Number.isSafeInteger(c.postTimeoutSec) || c.postTimeoutSec <= 0)
 		throw new RangeError(`postTimeoutSec must be positive: ${c.postTimeoutSec}`)
+	const cadence = c.listCadenceSec ?? 0
+	if (!Number.isSafeInteger(cadence) || cadence < 0 || cadence > MAX_LIST_CADENCE_SEC)
+		throw new RangeError(`listCadenceSec must be in [0, ${MAX_LIST_CADENCE_SEC}]: ${cadence}`)
 	if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65_535) throw new RangeError(`port must be in [1, 65535]: ${c.port}`)
 	if (c.deployment.tokens.length > 0 !== (s.intake !== undefined))
 		throw new RangeError("secrets.intake is required with tokens and refused without them")
@@ -274,6 +280,7 @@ async function run(
 		self: live.self,
 		inclusionMarginSec: BigInt(c.inclusionMarginSec),
 		aspFloorMs: ASP_FLOOR_MS,
+		listCadenceSec: BigInt(c.listCadenceSec ?? 0),
 	})
 	const served = () => (o.signal.aborted ? undefined : own.served())
 	const runner = new Runner({

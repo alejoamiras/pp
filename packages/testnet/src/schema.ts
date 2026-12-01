@@ -33,6 +33,8 @@ const decimal = z
 	.regex(/^(0|[1-9][0-9]*)$/, "expected a non-negative decimal string")
 	.transform((s) => BigInt(s))
 const port = z.number().int().min(1024).max(65_535)
+/** `@pp/asp-bot`'s `MAX_LIST_CADENCE_SEC`, copied so this entry imports no bot code; a test pins the two. */
+export const MAX_BOT_LIST_CADENCE_SEC = 900
 const url = z.url({ protocol: /^https?$/, error: "expected an http(s) URL" })
 
 /** Transport is checked per mode by `assertTransport`: pinned URLs on Sepolia, loopback in a rehearsal. */
@@ -51,6 +53,8 @@ const networkSchema = z
 		aztecNode: url,
 		/** The bot's snapshot server, on loopback. */
 		botPort: port,
+		/** The least Aztec chain time between two of the bot's list-changing posts; absent or 0 posts each change at once. */
+		botListCadenceSec: z.number().int().min(0).max(MAX_BOT_LIST_CADENCE_SEC).optional(),
 		/** The own pool's mock ASP, on loopback; operator targets use the operator's API. */
 		aspPort: port.optional(),
 	})

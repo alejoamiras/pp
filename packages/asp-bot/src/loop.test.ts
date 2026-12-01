@@ -402,12 +402,16 @@ describe("the 11-28 burst on a fake clock", () => {
 	// The selected `latest` block's age: the checkpointed Aztec tip's time trails the wall clock by up to two 72 s slots.
 	const LAG = 144
 	// sets[k] is current from the k-th update on; each update approves one more leaf.
-	const sets = UPDATES.map((_, i) => [...set2, ...Array.from({ length: i + 1 }, (_, j) => aspLeaf(100n + BigInt(j)))])
-	sets.unshift(set2)
-	const setAt = (t: number) => sets[UPDATES.filter((u) => u <= t).length] as bigint[]
-	const R = sets.map(root)
+	const setsOf = (updates: number[]) => [
+		set2,
+		...updates.map((_, i) => [...set2, ...Array.from({ length: i + 1 }, (_, j) => aspLeaf(100n + BigInt(j)))]),
+	]
+	const R = setsOf(UPDATES).map(root)
 
-	it("downloads once per new API root, asks at most once per floor, and posts a new root only when the API serves it", async () => {
+	/** Ticks every 30 s from 10:09 to 11:05; `maxAge` is the record's largest root age at a tick. */
+	async function burst(listCadenceSec = 0n, updates = UPDATES) {
+		const sets = setsOf(updates)
+		const setAt = (t: number) => sets[updates.filter((u) => u <= t).length] as bigint[]
 		let t = at("10:09:00")
 		let record: RootRecord = {
 			sequence: 0n,
@@ -448,9 +452,19 @@ describe("the 11-28 burst on a fake clock", () => {
 			inclusionMarginSec: 300n,
 			aspFloorMs: 300_000,
 			now: () => t * 1000,
+			listCadenceSec,
 		})
-		for (; t <= at("11:05:00"); t += 30) await bot.tick()
+		let maxAge = 0
+		for (; t <= at("11:05:00"); t += 30) {
+			await bot.tick()
+			maxAge = Math.max(maxAge, t - Number(record.rootTime))
+		}
+		const firsts = posts.filter((p, i) => i === 0 || p.poolRoot !== posts[i - 1]?.poolRoot)
+		return { requests, posts, firsts, maxAge }
+	}
 
+	it("downloads once per new API root, asks at most once per floor, and posts a new root only when the API serves it", async () => {
+		const { requests, firsts } = await burst()
 		const leaves = requests.filter((r) => r.kind === "leaves")
 		expect(leaves).toEqual([
 			{ kind: "leaves", at: "10:09:00", root: R[0] },
@@ -464,7 +478,6 @@ describe("the 11-28 burst on a fake clock", () => {
 		expect(asks).toEqual(["10:09:00", "10:18:00", "10:23:00", "10:31:00", "10:36:00", "10:41:00", "10:46:00"])
 		// A root the API serves ahead of the selected block (R4 at 10:31, R7 at 10:41) waits one floor; the
 		// last update posts within 5 minutes.
-		const firsts = posts.filter((p, i) => i === 0 || p.poolRoot !== posts[i - 1]?.poolRoot)
 		expect(firsts).toEqual([
 			{ at: "10:09:00", poolRoot: R[0], rootTime: "10:06:36", apiRoot: R[0] },
 			{ at: "10:18:00", poolRoot: R[1], rootTime: "10:15:36", apiRoot: R[1] },
@@ -472,6 +485,27 @@ describe("the 11-28 burst on a fake clock", () => {
 			{ at: "10:36:00", poolRoot: R[4], rootTime: "10:33:36", apiRoot: R[4] },
 			{ at: "10:46:00", poolRoot: R[8], rootTime: "10:43:36", apiRoot: R[8] },
 		])
+	})
+
+	it("in a burst, posts list changes at most once per cadence, and never leaves a list stale that posting each at once would not", async () => {
+		const every = (step: number) => Array.from({ length: Math.floor(1560 / step) + 1 }, (_, i) => at("10:15:00") + i * step)
+		// Every 250 s, a held change falls due when the selected block no longer holds it, and posts at the block it
+		// matched. Every 190 s at the largest cadence, the root's age ends the hold that follows such a post.
+		for (const [updates, cadence] of [
+			[UPDATES, 600],
+			[every(160), 600],
+			[every(250), 600],
+			[every(190), 900],
+		] as const) {
+			const once = await burst(0n, updates)
+			const held = await burst(BigInt(cadence), updates)
+			if (once.maxAge < 1_500) expect(held.maxAge).toBeLessThan(1_500)
+			expect(held.maxAge).toBeLessThanOrEqual(once.maxAge + cadence)
+			// The age release may post sooner than the cadence; at 600 these schedules never need it.
+			if (cadence === 900) continue
+			const times = held.firsts.map((p) => at(p.at))
+			for (let i = 1; i < times.length; i++) expect((times[i] as number) - (times[i - 1] as number)).toBeGreaterThanOrEqual(cadence)
+		}
 	})
 })
 
@@ -525,6 +559,21 @@ describe("a tick, edges", () => {
 		expect(errors).toEqual(["anvil down"])
 		s.record = { ...s.record, birthSize: 3n }
 		expect(await poster(ports).tick()).not.toMatchObject({ reason: "size_mismatch" })
+	})
+
+	it("holds list changes for the cadence on chain time, logs the hold once, and posts them all in one post", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+		expect((await bot.tick()).post).toBe(true)
+		advance(root(set2), set2)
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		advance(root(set3), set3)
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		expect(s.logs.filter((l) => l === "list_held")).toHaveLength(1)
+		s.aztecTime = 1_000n + 599n
+		expect((await bot.tick()).post).toBe(false)
+		s.aztecTime = 1_000n + 600n
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(set3), poolSize: 4n } })
 	})
 
 	it("after a restart, holds the chain's record when its roots and lengths are the lists it builds", async () => {

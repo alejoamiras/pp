@@ -11,7 +11,8 @@
 		"l1Rpc": "https://sepolia.gateway.tenderly.co",
 		"l1SendRpc": "https://ethereum-sepolia-rpc.publicnode.com",
 		"aztecNode": "https://aztec-testnet.drpc.org",
-		"botPort": 48605
+		"botPort": 48605,
+		"botListCadenceSec": 600
 	},
 	"target": "pool1",
 	"generation": 2,

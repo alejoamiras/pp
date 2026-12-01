@@ -1,6 +1,6 @@
 import { combineRoots } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
-import { type DecideInput, decide, type SkipReason } from "./decide"
+import { type DecideInput, decide, MAX_HELD_ROOT_AGE_SEC, type SkipReason } from "./decide"
 
 const record = {
 	sequence: 4n,
@@ -21,6 +21,8 @@ const base: DecideInput = {
 	poolSize: 3n,
 	birthSize: 0n,
 	lastReadTime: 5_100n,
+	lastChangeReadTime: null,
+	listCadenceSec: 0n,
 	postNow: false,
 	inclusionMarginSec: 144n,
 }
@@ -43,6 +45,23 @@ describe("decide", () => {
 		expect(reasonOf({ lastReadTime: base.aztecTime - 299n })).toBe("unchanged")
 		expect(reasonOf({ lastReadTime: null })).toBe("post")
 		expect(reasonOf({ lastReadTime: null, e: { ...base.e, number: 100n, timestamp: 5_000n } })).toBe("unchanged")
+	})
+
+	it("holds a list change until listCadenceSec of chain time since the last change post's read, heartbeats with it", () => {
+		const held = { listCadenceSec: 600n, lastChangeReadTime: base.aztecTime - 599n }
+		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n })).toBe("list_held")
+		expect(reasonOf({ ...held, birthRoot: 9n, birthSize: 1n, lastReadTime: null })).toBe("list_held")
+		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, lastChangeReadTime: base.aztecTime - 600n })).toBe("post")
+		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, lastChangeReadTime: null })).toBe("post")
+		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, listCadenceSec: 0n })).toBe("post")
+		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, postNow: true })).toBe("post")
+		// A record whose root is 1200 s old takes the change at once, cadence or not.
+		const aged = (rootTime: bigint) => reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, record: { ...record, rootTime } })
+		expect(MAX_HELD_ROOT_AGE_SEC).toBe(1_200n)
+		expect(aged(base.aztecTime - 1_199n)).toBe("list_held")
+		expect(aged(base.aztecTime - 1_200n)).toBe("post")
+		// Unchanged lists still heartbeat on their own clock.
+		expect(reasonOf({ ...held, lastReadTime: base.aztecTime - 300n })).toBe("post")
 	})
 
 	it("mirrors every post_root assertion before sending", () => {

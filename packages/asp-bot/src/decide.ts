@@ -1,7 +1,19 @@
-import { type Hex, MAX_LEAVES, MAX_OBSERVATION_LAG, type RootRecord } from "@pp/label-paths"
+import { type Hex, MAX_LEAVES, MAX_OBSERVATION_LAG, MAX_ROOT_AGE, type RootRecord, SPEND_WINDOW } from "@pp/label-paths"
 
 /** Re-post unchanged roots once this much Aztec chain time has passed since the last landed post's read. */
 export const HEARTBEAT_SEC = 300n
+
+/**
+ * A held change posts once the record's root is this old, whatever the cadence. A client that proves for
+ * up to 300 s needs the root under `MAX_ROOT_AGE - SPEND_WINDOW - 300` = 1500 s old; 300 s more lets the post land.
+ */
+export const MAX_HELD_ROOT_AGE_SEC = MAX_ROOT_AGE - SPEND_WINDOW - 600n
+
+/**
+ * The largest `listCadenceSec`: an ordinary hold, which starts on a root a few minutes old at most, then
+ * ends by the cadence before `MAX_HELD_ROOT_AGE_SEC`.
+ */
+export const MAX_LIST_CADENCE_SEC = 900
 
 const U64_LIMIT = 2n ** 64n
 
@@ -22,6 +34,10 @@ export type DecideInput = {
 	birthSize: bigint
 	/** The read time `A` of this process's last landed post; `null` before its first. */
 	lastReadTime: bigint | null
+	/** The read time `A` of this process's last landed post that changed a list; `null` before its first. */
+	lastChangeReadTime: bigint | null
+	/** The least Aztec chain time between two list-changing posts; 0 posts each change at once. */
+	listCadenceSec: bigint
 	postNow: boolean
 	inclusionMarginSec: bigint
 }
@@ -38,6 +54,7 @@ export type PostArgs = {
 
 export type SkipReason =
 	| "unchanged"
+	| "list_held"
 	| "no_newer_block"
 	| "zero_pool_root"
 	| "record_ahead"
@@ -54,9 +71,22 @@ export type Decision = { post: true; args: PostArgs } | { post: false; reason: S
 
 const skip = (reason: SkipReason): Decision => ({ post: false, reason })
 
+/**
+ * Whether a list change may post at `aztecTime`, an Aztec block time read at a tick's pin like
+ * `lastChangeReadTime`; `rootTime` is the record's.
+ */
+export function changeDue(aztecTime: bigint, lastChangeReadTime: bigint | null, listCadenceSec: bigint, rootTime: bigint): boolean {
+	if (lastChangeReadTime === null || aztecTime - lastChangeReadTime >= listCadenceSec) return true
+	return aztecTime - rootTime >= MAX_HELD_ROOT_AGE_SEC
+}
+
 /** Whether to post, by the roots and by chain time; never by wall time, which a frozen local chain ignores. */
 function wanted(i: DecideInput): Decision | null {
-	if (i.poolRoot !== i.record.poolRoot || i.birthRoot !== i.record.birthRoot) return null
+	if (i.poolRoot !== i.record.poolRoot || i.birthRoot !== i.record.birthRoot) {
+		// Every change moves the root a client's path proves against, so changes are batched. A heartbeat now
+		// would carry the new lists too, so it waits with them.
+		return i.postNow || changeDue(i.aztecTime, i.lastChangeReadTime, i.listCadenceSec, i.record.rootTime) ? null : skip("list_held")
+	}
 	const newer = i.e.number > i.record.l1Block
 	if (i.postNow) return newer ? null : skip("no_newer_block")
 	// A heartbeat on the same Ethereum block keeps `root_time`, so it would refresh nothing.

@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { basename, delimiter, dirname, resolve } from "node:path"
 import { expect, it } from "vitest"
-import { generationName, parseDeployment, serializeDeployment } from "./schema"
+import { MAX_LIST_CADENCE_SEC } from "@pp/asp-bot"
+import { generationName, MAX_BOT_LIST_CADENCE_SEC, parseDeployment, serializeDeployment } from "./schema"
 
 const IMPORT =
 	/^(?:import|export)\s+(?!type\b)(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+"([^"]+)"|^import\s+"([^"]+)"/gm
@@ -90,4 +91,13 @@ it("names a later generation's runs apart from the first, and refuses generation
 	expect(generationName(parseDeployment(file))).toBe("pool1")
 	expect(generationName(parseDeployment({ ...file, generation: 2 }))).toBe("pool1-g2")
 	expect(() => parseDeployment({ ...file, generation: 1 })).toThrow(/generation/)
+})
+
+it("takes the bot's list cadence up to the bot's own bound, and pool1's generation 2 sets 600", () => {
+	const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-pool1-g2.json"), "utf8"))
+	expect(MAX_BOT_LIST_CADENCE_SEC).toBe(MAX_LIST_CADENCE_SEC)
+	expect(parseDeployment(file).network.botListCadenceSec).toBe(600)
+	const at = (botListCadenceSec: number) => ({ ...file, network: { ...file.network, botListCadenceSec } })
+	expect(parseDeployment(at(MAX_LIST_CADENCE_SEC)).network.botListCadenceSec).toBe(MAX_LIST_CADENCE_SEC)
+	for (const v of [MAX_LIST_CADENCE_SEC + 1, -1, 1.5]) expect(() => parseDeployment(at(v)), String(v)).toThrow(/botListCadenceSec/)
 })
