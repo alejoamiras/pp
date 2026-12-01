@@ -1,7 +1,8 @@
 /**
  * The fixture token and hub on Aztec. The views page by `start` and their answers go through the same
  * parsers a wallet's would; the sends apply the contracts' rules the screens depend on: a checked spend
- * needs an ACTIVE label, a spend takes at most 8 notes, a ragequit only an exact chunk.
+ * needs an ACTIVE label, a spend takes at most 8 notes, a ragequit only an exact chunk, a request is
+ * paid once and only with its key.
  */
 import type { Address } from "viem"
 import type { AztecAddress } from "../stack-types"
@@ -10,6 +11,7 @@ import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
+import { parseOpenedRequests } from "../request-code"
 import { fixtureLabelState } from "./allow-list"
 import { checkedBatch, type LabelSend } from "../send-plan"
 import { type FixtureOp, readGate } from "./faults"
@@ -53,7 +55,7 @@ function record(w: World, sent: Sent): Sent {
 }
 
 /** One wallet send: an armed fault answers like the wallet or the chain would; `effect` returns a revert reason or applies. */
-function send(w: World, op: FixtureOp, on: AztecSendHooks, effect: () => string | null): Sent | Promise<never> {
+function send(w: World, op: FixtureOp, on: AztecSendHooks, effect: (txHash: `0x${string}`) => string | null): Sent | Promise<never> {
 	// A hang is a wallet that holds the request after the handoff and never answers.
 	if (w.takeHang(op)) return never()
 	const fault = w.takeFault(op)
@@ -65,13 +67,52 @@ function send(w: World, op: FixtureOp, on: AztecSendHooks, effect: () => string 
 	if (fault === "DROPPED") return { txHash, status: "dropped" }
 	if (fault === "UNCONFIRMED") return { txHash, status: "unconfirmed" }
 	if (fault === "REVERTED") return record(w, { txHash, status: "reverted", block: w.aztecBlock(), reason: `${op}: reverted` })
-	const reason = effect()
+	const reason = effect(txHash)
 	return record(w, reason === null ? { txHash, status: "success" } : { txHash, status: "reverted", block: w.aztecBlock(), reason })
 }
 
 /** The node's read of a send this world made; any other hash is not included. */
 export function fixtureReceipts(w: World): ReceiptPort {
-	return { aztec: async (txHash) => included.get(w)?.get(txHash) ?? { status: "pending" } }
+	return {
+		aztec: async (txHash) => included.get(w)?.get(txHash) ?? { status: "pending" },
+		async requestStatus(commitment) {
+			await readGate(w, "requestStatus")
+			return w.s.requests?.some((r) => r.commitment === commitment && r.paid) ? "paid" : "waiting"
+		},
+	}
+}
+
+/** A distinct field that spans the field's width, as a real one does, so a test can search for it by value. */
+const freshField = (w: World) => (BigInt(w.nextHex(31)) * 0x2b7d9e3c51f0a7c2d4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4dn) % BN254_P
+
+function openRequest(w: World, owner: AztecAddress, txHash: `0x${string}`): null {
+	const [commitment, key, label] = [freshField(w), freshField(w), freshField(w)]
+	w.update((s) => {
+		s.requests = [...(s.requests ?? []), { owner, commitment, key, label, txHash }]
+	})
+	return null
+}
+
+/** The pre-handoff refusals the stack port makes: the balance read again, the chain's payment, then the token's dry run. */
+function assertPayable(w: World, from: AztecAddress, { code, amount }: Parameters<AztecPort["payRequest"]>[1]): void {
+	if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
+	const request = w.s.requests?.find((r) => r.commitment === code.commitment)
+	if (request?.paid) throw new BridgeFailure("REQUEST_PAID")
+	if (request?.key !== code.key) throw new BridgeFailure("REQUEST_UNKNOWN")
+}
+
+/** The payment's public step: the payer's debit, the note completed under the request's label, which waits for approval. */
+function payRequest(w: World, from: AztecAddress, commitment: bigint, amount: bigint): string | null {
+	const request = w.s.requests?.find((r) => r.commitment === commitment)
+	if (!request || request.paid) return "request already paid"
+	if (publicOf(w, from) < amount) return "public balance too low"
+	addPublic(w, from, -amount)
+	w.update((s) => {
+		request.paid = { payer: from, amount }
+		s.aztecNotes.push({ owner: request.owner, label: request.label, value: amount })
+		s.allowList.pendingBirths.push(request.label)
+	})
+	return null
 }
 
 /** The largest notes of one label until `amount`, at most 8, and the change; or a revert reason. Changes nothing. */
@@ -179,6 +220,26 @@ async function transferBatch(w: World, from: AztecAddress, { to, sends }: Parame
 	return send(w, "transferPrivate", on, batchSpend(w, from, to, rows))
 }
 
+/** The opener's wallet lists its codes as a wallet answers `getPrivateEvents`, through the same parser. */
+function requestSends(w: World): Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> {
+	return {
+		async openRequest(from, on) {
+			on.handoff()
+			return send(w, "openRequest", on, (txHash) => openRequest(w, from, txHash))
+		},
+		async payRequest(from, a, on) {
+			assertPayable(w, from, a)
+			on.handoff()
+			return send(w, "payRequest", on, () => payRequest(w, from, a.code.commitment, a.amount))
+		},
+		async requestCodes(owner) {
+			await readGate(w, "requestCodes")
+			const held = (w.s.requests ?? []).filter((r) => r.owner === owner)
+			return parseOpenedRequests(held.map(({ commitment, key, txHash }) => ({ event: { commitment, key }, metadata: { txHash } })))
+		},
+	}
+}
+
 export function fixtureAztec(w: World): AztecPort {
 	return {
 		async balancesByLabel(owner) {
@@ -258,6 +319,7 @@ export function fixtureAztec(w: World): AztecPort {
 				return null
 			})
 		},
+		...requestSends(w),
 		async exitPrivate(from, { payee, amount, label }, on) {
 			checkPayee(w, payee)
 			assertListed(w, label)

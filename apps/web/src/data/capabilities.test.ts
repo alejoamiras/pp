@@ -8,7 +8,9 @@ const fn = (contract: AztecAddress, f: string) => ({ contract, function: f })
 const sponsor = fn(T.sponsoredFpc, "sponsor_unconditionally")
 const views = [fn(T.token, "private_balances_by_label"), fn(T.token, "private_notes_by_label")]
 
-const manifest = (simulated: object[], sent: object[]) => ({
+const events = { type: "data", privateEvents: { contracts: [T.token] } }
+
+const manifest = (simulated: object[], sent: object[], data: object[] = [events]) => ({
 	version: "1.0",
 	metadata: { name: "pp", version: "0.1.0" },
 	capabilities: [
@@ -16,20 +18,21 @@ const manifest = (simulated: object[], sent: object[]) => ({
 		{ type: "contracts", contracts: [T.hub, T.token], canRegister: true, canGetMetadata: true },
 		{ type: "simulation", transactions: { scope: [...simulated, sponsor] }, utilities: { scope: views } },
 		{ type: "transaction", scope: [...sent, sponsor] },
+		...data,
 	],
 })
 
 const A = [fn(T.hub, "claim_from_pool"), fn(T.hub, "ragequit")]
 const B = [fn(T.token, "transfer_private"), fn(T.token, "transfer_private_labels"), fn(T.token, "unshield")]
-const C = [fn(T.token, "shield")]
+const C = [fn(T.token, "shield"), fn(T.token, "open_request"), fn(T.token, "pay_request")]
 const D = [fn(T.hub, "exit_public")]
 const E = [fn(T.hub, "exit_private")]
 const PUBLIC = fn(T.token, "balance_of_public")
 
 describe("the stage manifests", () => {
 	test.each([
-		["2a", manifest(A, A)],
-		["2b", manifest([...A, PUBLIC, ...B], [...A, ...B])],
+		["2a", manifest(A, A, [])],
+		["2b", manifest([...A, PUBLIC, ...B], [...A, ...B], [])],
 		["2c", manifest([...A, PUBLIC, ...B, ...C], [...A, ...B, ...C])],
 		["2d", manifest([...A, PUBLIC, ...B, ...C, ...D], [...A, ...B, ...C, ...D])],
 		["2e", manifest([...A, PUBLIC, ...B, ...C, ...D, ...E], [...A, ...B, ...C, ...D, ...E])],

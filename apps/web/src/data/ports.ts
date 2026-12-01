@@ -17,6 +17,7 @@ import type {
 	StaleRootCode,
 } from "./stack-types"
 import type { UiCode } from "./errors"
+import type { OpenedRequest, RequestCode } from "./request-code"
 import type { LabelSend } from "./send-plan"
 import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types"
 
@@ -293,6 +294,24 @@ export interface AztecPort {
 	 * @throws `OVER_NOTE_CAP` before the handoff when the label's 8 largest notes, read again, cannot cover `amount`
 	 */
 	exitPrivate(from: AztecAddress, a: { payee: Address; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
+	/**
+	 * Opens a payment request to `from` under a fresh birth label. The send's answer carries only its hash:
+	 * the code comes back to `from`'s wallet as a private event, which `requestCodes` reads.
+	 */
+	openRequest(from: AztecAddress, on: AztecSendHooks): Promise<Sent>
+	/**
+	 * Pays `amount` of `from`'s public balance into the request `code` names; `from` and the amount are public.
+	 * @throws before the handoff, `OVER_PUBLIC_BALANCE` when the public balance, read again, is below
+	 *   `amount`, `REQUEST_PAID` when the chain already shows its payment, and `REQUEST_UNKNOWN` when the
+	 *   token's dry run finds no opening of it under the registry's current intake
+	 */
+	payRequest(from: AztecAddress, a: { code: RequestCode; amount: bigint }, on: AztecSendHooks): Promise<Sent>
+	/**
+	 * Every request whose code `owner`'s wallet holds, each with the send that opened it; entries the wallet
+	 * answers malformed are dropped.
+	 * @throws `EVENTS_UNREADABLE` when the wallet answers in a shape aztec.js refuses
+	 */
+	requestCodes(owner: AztecAddress): Promise<OpenedRequest[]>
 }
 
 /** Identical exits in one transaction differ only by their message index. */
@@ -366,6 +385,12 @@ export type AztecReceipt = { status: "success" } | { status: "reverted"; block: 
 export interface ReceiptPort {
 	/** @throws on a failed read, which tells the page nothing */
 	aztec(txHash: Hex): Promise<AztecReceipt>
+	/**
+	 * Whether the token has logged a payment of request `commitment`. The node is asked for every payment
+	 * the token logged, never for this one.
+	 * @throws on a failed read
+	 */
+	requestStatus(commitment: bigint): Promise<"paid" | "waiting">
 }
 
 /** Waits that are not chain time (the prove deadline, the preflight's age), injected so tests run them virtually. */

@@ -2,7 +2,8 @@
  * The in-memory world every fixture port reads and writes. Time is chain time: Ethereum moves 12 s per
  * block, Aztec lands a block every six, and nothing moves until `advance` mines. The virtual timer the
  * driver's waits use runs on the same blocks. The state is copied to `sessionStorage` after every
- * change, so a reload mid-bridge resumes; it holds no signature, key, salt or proof.
+ * change, so a reload mid-bridge resumes; it holds no signature, signing key, salt or proof. The request
+ * codes it keeps are its fixture wallet's.
  */
 import type { StaleRootCode } from "../stack-types"
 import type { ChainClock, Deployment, Timer } from "../ports"

@@ -130,15 +130,17 @@ const freshListed = (stdout: string): number => Number(/^fresh vectors: (\d+) te
 export const sepoliaForkPassed = (output: string): number => Number(/^sepolia-fork: (\d+) fork cases passed/m.exec(output)?.[1] ?? 0)
 
 /**
- * Reads the one `<suite>: N/<total> passed as expected` line a count reporter prints. A second such line,
- * or a total other than `total`, counts 0: the reporter and the suite must agree on how many tests exist.
+ * Reads the one line a count reporter prints: `<suite>: N/<total> passed as expected`, or `<suite>: N passed,
+ * expected <total>` when N differs. A second such line, or a total other than `total`, counts 0: the reporter
+ * and the suite must agree on how many tests exist.
  */
 export const expectedPassed =
 	(suite: string, total: number) =>
 	(output: string): number => {
-		const lines = [...Bun.stripANSI(output).matchAll(/^(.+): (\d+)\/(\d+) passed as expected$/gm)].filter((m) => m[1] === suite)
+		const line = /^(.+): (?:(\d+)\/(\d+) passed as expected|(\d+) passed, expected (\d+))$/gm
+		const lines = [...Bun.stripANSI(output).matchAll(line)].filter((m) => m[1] === suite)
 		const only = lines.length === 1 ? lines[0] : undefined
-		return only && Number(only[3]) === total ? Number(only[2]) : 0
+		return only && Number(only[3] ?? only[5]) === total ? Number(only[2] ?? only[4]) : 0
 	}
 
 type StepsField = "asp" | "cases" | "steps"

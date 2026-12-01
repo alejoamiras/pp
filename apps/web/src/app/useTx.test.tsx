@@ -109,7 +109,7 @@ test("check returns nothing for a receipt read whose chunk failed to load: the s
 		.fn<ReceiptPort["aztec"]>()
 		.mockRejectedValueOnce(new BridgeFailure("PAGE_LOAD_FAILED"))
 		.mockResolvedValueOnce({ status: "success" })
-	const { result } = tx({ receipts: { aztec } })
+	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
 	await act(async () => {
 		await result.current.run(
 			"unshield",

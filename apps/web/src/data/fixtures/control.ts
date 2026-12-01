@@ -23,6 +23,8 @@ export interface FixtureSnapshot {
 	bridges: { id: string; amount: string; label: string; state: string; l1TxHash?: string }[]
 	exits: { l2TxHash: string; messageIndexInTx: number; kind: string; amount: string; settled: boolean }[]
 	allowList: { sequence: string; pendingBirths: number }
+	/** No key: a code is read from the page, as a person copies it. */
+	requests: { owner: string; commitment: string; paid: boolean }[]
 	sent: { l1: number; aztec: number }
 }
 
@@ -84,6 +86,7 @@ function snapshot(w: World): FixtureSnapshot {
 			settled: e.settledTx !== undefined,
 		})),
 		allowList: { sequence: str(s.allowList.sequence), pendingBirths: s.allowList.pendingBirths.length },
+		requests: (s.requests ?? []).map((r) => ({ owner: r.owner, commitment: str(r.commitment), paid: r.paid !== undefined })),
 		sent: { ...s.sent },
 	}
 }

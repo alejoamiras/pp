@@ -1,34 +1,38 @@
 {
 	"bridge.spec.ts": {
-		"tests": 3,
-		"seconds": 110
+		"tests": 4,
+		"seconds": 215
 	},
 	"connect.spec.ts": {
 		"tests": 3,
-		"seconds": 48
+		"seconds": 55
 	},
 	"pool.spec.ts": {
 		"tests": 1,
-		"seconds": 5
+		"seconds": 8
 	},
 	"ragequit.spec.ts": {
 		"tests": 1,
-		"seconds": 45
+		"seconds": 57
+	},
+	"request.spec.ts": {
+		"tests": 1,
+		"seconds": 84
 	},
 	"shield.spec.ts": {
 		"tests": 1,
-		"seconds": 67
+		"seconds": 92
 	},
 	"unshield.spec.ts": {
 		"tests": 1,
-		"seconds": 41
+		"seconds": 55
 	},
 	"withdraw-public.spec.ts": {
 		"tests": 1,
-		"seconds": 51
+		"seconds": 59
 	},
 	"withdraw.spec.ts": {
 		"tests": 1,
-		"seconds": 43
+		"seconds": 54
 	}
 }

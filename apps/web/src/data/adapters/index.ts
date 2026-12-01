@@ -2,8 +2,8 @@
  * The stack behind `#data`: the deployment and endpoints from the build's stack target, the asset's
  * decimals and symbol from the factory's registration, Ethereum through the page's injected wallet, chain time from both chains, the owner's session over
  * pool-client and the bridge client, the token's views, its checked spends and the ragequit through
- * the connected Aztec wallet, exit tickets over the bridge client, and the allow list from the
- * registry's record and the bot's snapshots, checked in a worker.
+ * the connected Aztec wallet, payment requests through it and the node, exit tickets over the bridge
+ * client, and the allow list from the registry's record and the bot's snapshots, checked in a worker.
  *
  * Everything that carries aztec.js, the contract artifacts, the bridge client or the allow list's
  * reader loads on first use, so the main chunk stays free of them. A failed load is not kept here: the
@@ -15,7 +15,7 @@ import { target } from "../../target"
 import { stageManifest } from "../capabilities"
 import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
-import type { AllowListPort, AztecPort, Deployment, ExitPort, SessionPort } from "../ports"
+import type { AllowListPort, AztecPort, Deployment, ExitPort, ReceiptPort, SessionPort } from "../ports"
 import { checkedBatch } from "../send-plan"
 import type { DataSource } from "../source"
 import type { AztecAddress } from "../stack-types"
@@ -124,6 +124,18 @@ const loadSends = loadOnce(
 		),
 )
 
+type RequestSide = Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> & Pick<ReceiptPort, "requestStatus">
+const loadRequests = loadOnce(
+	(): Promise<RequestSide> =>
+		Promise.all([importChunk(import("./requests")), loadAztec()]).then(([m, side]) =>
+			m.stackRequests({
+				aztec: side.deps,
+				sponsoredFpc: deployment.sponsoredFpc,
+				publicBalance: (owner) => side.port.publicBalance(owner),
+			}),
+		),
+)
+
 const sessions: SessionPort = {
 	open: async (a) => (await loadSessions()).open(a),
 	forget: async () => (await loadSessions()).forget(),
@@ -144,6 +156,9 @@ const aztec: AztecPort = {
 	ragequit: async (from, a, on) => (await loadExits()).exits.ragequit(from, a, on),
 	exitPublic: async (from, a, on) => (await loadExits()).withdraw.exitPublic(from, a, on),
 	exitPrivate: async (from, a, on) => (await loadExits()).withdraw.exitPrivate(from, a, on),
+	openRequest: async (from, on) => (await loadRequests()).openRequest(from, on),
+	payRequest: async (from, a, on) => (await loadRequests()).payRequest(from, a, on),
+	requestCodes: async (owner) => (await loadRequests()).requestCodes(owner),
 }
 const exits: ExitPort = {
 	tickets: async (payee) => (await loadExits()).exits.tickets(payee),
@@ -184,7 +199,10 @@ const allowList: AllowListPort = {
 const ports: Omit<DataSource, "deployment"> = {
 	mode: "stack",
 	clock: stackClock(l1.reads, target.nodeUrl),
-	receipts: { aztec: async (txHash) => (await aztecChunk()).readReceipt((await loadAztec()).deps.node, txHash) },
+	receipts: {
+		aztec: async (txHash) => (await aztecChunk()).readReceipt((await loadAztec()).deps.node, txHash),
+		requestStatus: async (commitment) => (await loadRequests()).requestStatus(commitment),
+	},
 	timer: browserTimer,
 	l1,
 	sessions,

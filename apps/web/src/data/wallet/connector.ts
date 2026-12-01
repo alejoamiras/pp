@@ -79,7 +79,7 @@ const scopes = (list: FunctionScope[]) => list.map((s) => ({ contract: AztecAddr
 
 /** The same request with the SDK's address class in place of the hex the app carries. */
 export function toSdkManifest(m: Manifest): AppCapabilities {
-	const [accounts, contracts, simulation, transaction] = m.capabilities
+	const [accounts, contracts, simulation, transaction, data] = m.capabilities
 	return {
 		version: m.version,
 		metadata: { ...m.metadata },
@@ -92,6 +92,14 @@ export function toSdkManifest(m: Manifest): AppCapabilities {
 				utilities: { scope: scopes(simulation.utilities.scope) },
 			},
 			{ type: "transaction", scope: scopes(transaction.scope) },
+			...(data
+				? [
+						{
+							type: "data" as const,
+							privateEvents: { contracts: data.privateEvents.contracts.map((c) => AztecAddress.fromStringUnsafe(c)) },
+						},
+					]
+				: []),
 		],
 	}
 }

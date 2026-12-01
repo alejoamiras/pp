@@ -5,6 +5,7 @@
 import { type Query, type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useRef, useSyncExternalStore } from "react"
 import type { Address } from "viem"
+import { codeOf } from "../data/errors"
 import type { AztecAddress, LabelCheck } from "../data/stack-types"
 import { listPost, spendFresh } from "../data/list-post"
 import type { AllowListProgress, AllowListView, AztecPort, ExitView, Session } from "../data/ports"
@@ -42,6 +43,45 @@ export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null,
 		queryKey: ["aztec", account, "public"],
 		queryFn: () => aztec.publicBalance(account as AztecAddress),
 		enabled: enabled && account !== null,
+	})
+}
+
+/** The one read that holds a request's key: it stays in this cache, never in a pending record or a log. */
+export const requestsKey = (account: AztecAddress | null) => ["aztec", account, "requests"] as const
+
+const EVENTS_UNREADABLE = "EVENTS_UNREADABLE"
+const unreadable = (q: { state: { error: unknown } }) => codeOf(q.state.error) === EVENTS_UNREADABLE
+
+/**
+ * The account's request codes, shared by `useQuery` and `fetchQuery`: a `fetchQuery` without this `retry`
+ * takes the client's default and retries a refusal that only a newer wallet changes.
+ */
+export const requestCodesQuery = (aztec: AztecPort, account: AztecAddress | null) =>
+	queryOptions({
+		queryKey: requestsKey(account),
+		queryFn: () => aztec.requestCodes(account as AztecAddress),
+		retry: (failures: number, err: unknown) => failures < 1 && codeOf(err) !== EVENTS_UNREADABLE,
+	})
+
+/** Stops reading on its own (poll, focus, reconnect) once the wallet cannot decode the events; an action still reads again. */
+export function useRequestCodes(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
+	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
+	return useQuery({
+		...requestCodesQuery(aztec, account),
+		enabled: enabled && account !== null,
+		refetchInterval: (q) => (unreadable(q) || typeof poll !== "number" ? false : poll),
+		refetchOnWindowFocus: (q) => !unreadable(q),
+		refetchOnReconnect: (q) => !unreadable(q),
+	})
+}
+
+/** A paid request stays paid, so its status stops polling once read. */
+export function useRequestStatus(source: DataSource, commitment: bigint) {
+	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
+	return useQuery({
+		queryKey: ["request-status", commitment.toString()],
+		queryFn: () => source.receipts.requestStatus(commitment),
+		refetchInterval: (q) => (q.state.data === "paid" || typeof poll !== "number" ? false : poll),
 	})
 }
 

@@ -6,7 +6,7 @@
  * `<state>/real-wallet/` and is deleted by it; nothing else is.
  */
 import { randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { test as base, type BrowserContext, expect, type Page, type TestInfo } from "@playwright/test"
@@ -22,6 +22,7 @@ import { type EgressRecorder, type Listener, startEgressRecorder, startOwnedProb
 import { fetchWallet, readWalletPin } from "./fetch-wallet"
 import { snapshotOwned } from "./inventory"
 import { declaredRefusals, launchWallet, type WalletLaunch } from "./launch"
+import { LOCAL_WALLET_ENV, localWalletBuild } from "./local-build"
 import { type NodeRecorder, startNodeRecorder } from "./node-recorder"
 import { cacheHashes, pinnedCache, seedCache, startSeedServer } from "./seed"
 
@@ -162,8 +163,14 @@ async function prepare(run: RunEnv, dir: string, log: (s: string) => void): Prom
 	const profileDir = join(dir, "profile")
 	snapshotOwned(run.stateDir, knownPorts, profileDir)
 	const extensionDir = join(dir, "extension")
-	await fetchWallet(readWalletPin(), { cacheDir: join(homedir(), ".cache/pp/wallets"), extensionDir })
-	log(`wallet ${readWalletPin().version} unpacked`)
+	const local = localWalletBuild()
+	if (local) {
+		cpSync(local, extensionDir, { recursive: true })
+		log(`wallet copied from the unpacked build ${LOCAL_WALLET_ENV} names`)
+	} else {
+		await fetchWallet(readWalletPin(), { cacheDir: join(homedir(), ".cache/pp/wallets"), extensionDir })
+		log(`wallet ${readWalletPin().version} unpacked`)
+	}
 	const seed = await prepareCrs(readCrsPin(), join(dir, "crs"))
 	log("proving points prepared and checked")
 	return { dir, extensionDir, profileDir, seed, stack, knownPorts }

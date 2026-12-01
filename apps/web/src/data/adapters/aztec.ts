@@ -28,7 +28,7 @@ const SEND_TIMEOUT_S = 180
 
 export interface AztecDeps {
 	deployment: Pick<Deployment, AppContract | "chainId">
-	node: Pick<AztecNode, "getContract" | "getTxReceipt" | "getNodeInfo">
+	node: Pick<AztecNode, "getContract" | "getTxReceipt" | "getNodeInfo" | "getPublicLogsByTags">
 	/** The live connection's wallet, or `null`. */
 	current(): HeldWallet | null
 }

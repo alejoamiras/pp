@@ -11,13 +11,14 @@ import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
 import { busyReasonId, NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
-import { useSendReason } from "./reasons"
+import { useRequestReason, useSendReason } from "./reasons"
+import { Requests } from "./Requests"
 
 /**
  * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`
- * pays from whichever labels it takes.
+ * pays from whichever labels it takes; `request` opens a payment request to the account.
  */
-export type HomeAction = { kind: LabelAction; label: bigint } | { kind: PublicAction } | { kind: "send" }
+export type HomeAction = { kind: LabelAction; label: bigint } | { kind: PublicAction } | { kind: "send" } | { kind: "request" }
 
 const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 
@@ -150,6 +151,21 @@ function SendButton({ account, onAction }: { account: AztecAddress; onAction(a: 
 	)
 }
 
+function RequestSection({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
+	const reason = useRequestReason()()
+	return (
+		<>
+			<p className={CAP}>Requests</p>
+			<div>
+				<ActionButton disabledReason={reason} sharedReasonId={busyReasonId(reason)} onClick={() => onAction({ kind: "request" })}>
+					Request a payment
+				</ActionButton>
+			</div>
+			<Requests account={account} />
+		</>
+	)
+}
+
 function PrivateTotal({ account }: { account: AztecAddress }) {
 	const { source, aztec, refusal, tx } = useApp()
 	const refused = refusal("balances") !== null
@@ -193,6 +209,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			</Disclosure>
 			<p className={CAP}>Public</p>
 			<PublicRow amount={pubRefused ? undefined : pub.data} onAction={(kind) => onAction({ kind })} />
+			<RequestSection account={account} onAction={onAction} />
 		</div>
 	)
 }

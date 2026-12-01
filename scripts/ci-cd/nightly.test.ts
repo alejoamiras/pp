@@ -128,13 +128,15 @@ test("the real-wallet suite counts only its reporter's one line, at the reporter
 	expect(count("\u001b[2mreal-wallet: 8/8 passed as expected\u001b[22m\n")).toBe(8)
 	if (suite) {
 		expect(verdict(suite, 0, ran)).toBeUndefined()
-		expect(verdict(suite, 0, "  1 skipped\n  7 passed (2.1m)\nreal-wallet: 7/8 passed as expected\n")).toBe(
+		expect(verdict(suite, 0, "  1 skipped\n  7 passed (2.1m)\nreal-wallet: 7 passed, expected 8\n")).toBe(
 			"real-wallet: 7 tests passed, expected 8",
 		)
+		expect(verdict(suite, 0, "  9 passed (2.1m)\nreal-wallet: 9 passed, expected 8\n")).toBe("real-wallet: 9 tests passed, expected 8")
 	}
 	expect(count("  8 passed (2.1m)\n")).toBe(0)
 	expect(count("real-wallet: 8/8 passed as expected\nreal-wallet: 8/8 passed as expected\n")).toBe(0)
 	expect(count("real-wallet: 8/9 passed as expected\n")).toBe(0)
+	expect(count("real-wallet: 8 passed, expected 9\n")).toBe(0)
 	expect(count("other: 8/8 passed as expected\n")).toBe(0)
 })
 
