@@ -40,6 +40,7 @@ export type AppCode =
 	| "OVER_TX_LIMIT"
 	| "OVER_PUBLIC_BALANCE"
 	| "LIST_STALE"
+	| "LIST_MOVED"
 	| "KEYSTORE_MISMATCH"
 	| "KEYS_REGISTERED_ELSEWHERE"
 	| "REGISTER_FROM_OWNER"
@@ -116,9 +117,9 @@ const MESSAGES: Record<UiCode, string> = {
 	NO_SENDER: "Connect your Ethereum wallet first.",
 	TX_REVERTED: "The transaction reverted on Aztec. Refresh your balances, then try again.",
 	UNSHIELD_REVERTED:
-		"The unshield reverted: the fee was paid; your notes are safe. Sending, unshielding, withdrawing from a label and claiming wait until that transaction is final.",
+		"The unshield reverted, which can happen when the allow list changes before it lands. Nothing was spent, and the fee was sponsored. Try again once that transaction is final: sending, unshielding, withdrawing from a label and claiming wait until then.",
 	WITHDRAW_REVERTED:
-		"The withdrawal reverted: the fee was paid; your notes are safe. Sending, unshielding, withdrawing from a label and claiming wait until that transaction is final.",
+		"The withdrawal reverted, which can happen when the allow list changes before it lands. Nothing was spent, and the fee was sponsored. Try again once that transaction is final: sending, unshielding, withdrawing from a label and claiming wait until then.",
 	TX_DROPPED:
 		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNCONFIRMED:
@@ -144,6 +145,7 @@ const MESSAGES: Record<UiCode, string> = {
 		"This label's notes changed, and one transaction can no longer spend that amount, so nothing was sent. Check the amount and try again.",
 	OVER_TX_LIMIT: "These labels don't fit in one transaction, so nothing was sent. Review the send again.",
 	LIST_STALE: "The allow list is out of date, so nothing was sent. Wait for its next post.",
+	LIST_MOVED: "The allow list changed while your send was being proved, so nothing was sent. Try again.",
 	OVER_PUBLIC_BALANCE: "Your public balance no longer covers that amount, so nothing was sent. Refresh, check the amount and try again.",
 	KEYSTORE_MISMATCH: "The pool on chain reads another keystore than this app's deployment, so nothing was sent. Reload the page.",
 	KEYS_REGISTERED_ELSEWHERE:
@@ -210,7 +212,7 @@ export const reprovingMessage = (code: StaleRootCode): string => `A root changed
  * public step.
  */
 const REVERTS = [
-	["roots changed", "The allow list changed before the transaction landed. Check the label again, then retry."],
+	["root changed", "The allow list changed before the transaction landed. Check the label again, then retry."],
 	["current root too old", "The allow list grew too old before the transaction landed. Wait for its next post, then retry."],
 ] as const
 
@@ -288,6 +290,57 @@ export const REFUSAL_SHAPES: readonly { readonly wallet: string; matches(e: Reco
 		},
 	},
 ]
+
+/**
+ * The token's label check failing in the wallet's execution of a checked spend, per tested wallet, read
+ * on the thrown error itself. The check runs only in the spend's private execution, and a transaction
+ * exists only once that execution is proved, so this failure sent nothing. The released wallet (1.3.0)
+ * answers it with the opaque -32603 every internal failure of its send shares, so it has no entry: its
+ * failure holds like any other.
+ */
+export const NOT_MEMBER_SHAPES: readonly { readonly wallet: string; matches(e: Record<string, unknown>): boolean }[] = [
+	{
+		// The iframe handler answers with the failure's message, and the provider throws `new Error(JSON.stringify(it))`.
+		// Measured: the PXE's assertion, then the context its operation queue appends, led by the transaction request.
+		wallet: "wallet-sdk 6.0.0 iframe transport (the kit's test wallet)",
+		matches: (e) => {
+			const message = jsonString(e.message)
+			return message !== null && PXE_NOT_MEMBER.test(message)
+		},
+	},
+]
+
+const PXE_NOT_MEMBER =
+	/^Assertion failed: NotMember 'assert\(computed == root, "NotMember"\)'\nContext:\nTxExecutionRequest\(0x[0-9a-f]{64} called 0x[0-9a-f]{8}\)(\n[^\n]*)*$/
+
+/** The string a JSON string literal encodes, else `null`. */
+function jsonString(text: unknown): string | null {
+	if (typeof text !== "string" || !text.startsWith('"')) return null
+	try {
+		const parsed: unknown = JSON.parse(text)
+		return typeof parsed === "string" ? parsed : null
+	} catch {
+		return null
+	}
+}
+
+/** Whether `err` is one of `NOT_MEMBER_SHAPES`: past the handoff, the only failure besides a refusal that proves nothing was sent. */
+export function isNotMember(err: unknown): boolean {
+	if (typeof err !== "object" || err === null) return false
+	const e = err as Record<string, unknown>
+	return NOT_MEMBER_SHAPES.some((s) => s.matches(e))
+}
+
+/**
+ * A failure past the handoff that the page proved sent nothing, so the attempt reads as one refused
+ * before it. `failure` is what the attempt ended on, and what the page names.
+ */
+export class NothingSent extends Error {
+	constructor(readonly failure: unknown) {
+		super("nothing was sent")
+		this.name = "NothingSent"
+	}
+}
 
 /** Whether `err` is a refusal past the handoff: one of `REFUSAL_SHAPES`, else the send may have gone out. */
 export function isWalletRefusal(err: unknown): boolean {

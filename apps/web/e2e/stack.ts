@@ -6,10 +6,12 @@
 import { readFileSync } from "node:fs"
 import { fromWord, parseStackManifest, readRegistration, requireBlocks } from "@pp/bridge-core"
 import { type RunEnv, stackRun } from "@pp/e2e-kit/env.ts"
+import { readRootRecord } from "@pp/label-paths"
 import { openPoolClient, type PoolNoteView } from "@pp/pool-client"
 import { type Owner, owner, seedOf } from "@pp/bridge-core/stack-actors"
 import { anvilAccount, circuitsDir, derivationSignature } from "@pp/pool-client/testing"
 import { createPublicClient, http } from "viem"
+import { listsKey } from "../src/data/adapters/snapshot-protocol"
 
 export async function seededStack(run: RunEnv) {
 	const stack = stackRun(run)
@@ -49,6 +51,11 @@ export async function ownPoolUser(s: Awaited<ReturnType<typeof seededStack>>, va
 		await new Promise((r) => setTimeout(r, 1_000))
 	}
 	return own
+}
+
+/** The lists the registry's current record commits to, compared as the page compares them. */
+export async function listsNow(s: Awaited<ReturnType<typeof seededStack>>): Promise<string> {
+	return listsKey(await readRootRecord({ aztecNode: s.manifest.aztecNode, registry: s.manifest.bridge.registry }))
 }
 
 /** The seeded user's first approved note with value left; a bridged note's change counts. */

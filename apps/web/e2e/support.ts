@@ -71,6 +71,33 @@ export function submitted(frame: Frame): ReturnType<TestWalletControl["submitted
 	})
 }
 
+/** How many times `frame`'s wallet was asked for `method` since it loaded. */
+export function walletCalls(frame: Frame, method: string): Promise<number> {
+	return frame.evaluate((m) => {
+		const control = window.__ppTestWallet
+		if (!control) throw new Error("the wallet frame exposes no __ppTestWallet")
+		return control.calls()[m] ?? 0
+	}, method)
+}
+
+/** Arms `frame`'s wallet: its next `method` call parks unanswered until `releaseHeld`. */
+export function holdNext(frame: Frame, method: string): Promise<void> {
+	return frame.evaluate((m) => {
+		const control = window.__ppTestWallet
+		if (!control) throw new Error("the wallet frame exposes no __ppTestWallet")
+		control.holdNext(m)
+	}, method)
+}
+
+/** Runs every call `frame`'s wallet holds as if it had never been held; how many there were. */
+export function releaseHeld(frame: Frame): Promise<number> {
+	return frame.evaluate(() => {
+		const control = window.__ppTestWallet
+		if (!control) throw new Error("the wallet frame exposes no __ppTestWallet")
+		return control.release()
+	})
+}
+
 /** Arms the session frame's wallet: its next grant leaves out the contract scope. */
 export function declineNextGrant(frame: Frame): Promise<void> {
 	return frame.evaluate(() => {

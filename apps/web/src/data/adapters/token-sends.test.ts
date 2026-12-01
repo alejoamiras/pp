@@ -5,8 +5,9 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { describe, expect, test, vi } from "vitest"
 import { withRoot } from "../../test-utils/record"
+import { kitNotMember, NOT_MEMBER_MESSAGE } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
-import { AllowListError, codeOf } from "../errors"
+import { AllowListError, codeOf, NothingSent } from "../errors"
 import type { AllowListPort, AllowListView, AztecSendHooks, Stage } from "../ports"
 import type { AztecAddress, LabelCheck } from "../stack-types"
 import { beforeHandoffOutcome } from "../tx"
@@ -154,7 +155,8 @@ describe("the token's checked spends", () => {
 			publicBalance: PUBLIC,
 		})
 		await sends.unshield(ME, { amount: 5n, label: 77n }, on())
-		expect([check.mock.calls.length, settled.mock.calls.length]).toEqual([1, 2])
+		// The check's two reads, then the one right before the handoff.
+		expect([check.mock.calls.length, settled.mock.calls.length]).toEqual([1, 3])
 		let root = 20n
 		const moving = vi.fn(async () => view(root, root++))
 		check.mockClear()
@@ -281,7 +283,7 @@ describe("the token's checked spends", () => {
 		const through = (later: bigint) =>
 			sendsOf({
 				aztec: r.aztec,
-				allowList: { current: vi.fn().mockResolvedValueOnce(read(2n)).mockResolvedValueOnce(read(later)), check },
+				allowList: { current: vi.fn().mockResolvedValueOnce(read(2n)).mockResolvedValue(read(later)), check },
 				sponsoredFpc: FPC,
 				notes: ENOUGH,
 				publicBalance: PUBLIC,
@@ -620,5 +622,115 @@ describe("a batch of label sends", () => {
 			code: "OVER_NOTE_CAP",
 		})
 		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+	})
+})
+
+describe("a checked spend the allow list moves under", () => {
+	const view = (sequence: bigint): AllowListView => ({
+		record: withRoot({ sequence, poolRoot: 8n + sequence, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
+		nowSec: 2n,
+	})
+	/** A record that moves to the next on `move`; each path names the record it was checked against in its first sibling. */
+	function moving(notes: TokenSendDeps["notes"] = ENOUGH) {
+		const r = rig()
+		let sequence = 1n
+		const check = vi.fn(
+			async (v: AllowListView, label: bigint): Promise<LabelCheck> => ({
+				state: "ACTIVE",
+				path: { index: Number(label), depth: 1, siblings: [v.record.sequence, ...Array(18).fill(0n)] },
+			}),
+		)
+		const allowList = { current: async () => view(sequence), check }
+		const sends = sendsOf({ aztec: r.aztec, allowList, sponsoredFpc: FPC, notes, publicBalance: PUBLIC })
+		const move = () => {
+			sequence++
+		}
+		return { wallet: r.wallet, sends, check, move }
+	}
+	type Sends = ReturnType<typeof moving>["sends"]
+	/** Each flow, and where its sent call carries the first sibling of its (first) path. */
+	const FLOWS: [string, (s: Sends, hooks: AztecSendHooks) => Promise<unknown>, number][] = [
+		["a private send", (s, hooks) => s.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, hooks), 5],
+		[
+			"a two-label send",
+			(s, hooks) =>
+				s.transferBatch(
+					ME,
+					{
+						to: YOU,
+						sends: [
+							{ label: 5n, amount: 3n },
+							{ label: 6n, amount: 4n },
+						],
+					},
+					hooks,
+				),
+			19,
+		],
+		["an unshield", (s, hooks) => s.unshield(ME, { amount: 5n, label: 77n }, hooks), 4],
+	]
+	const siblings = (m: ReturnType<typeof moving>, at: number) =>
+		m.wallet.sendTx.mock.calls.map(([p]) => (p as ExecutionPayload).calls[1]?.args[at]?.toBigInt())
+	/** The first proof meets the next record, as a wallet that syncs past the page's read does, and fails its label check. */
+	const failsOnce = (m: ReturnType<typeof moving>) =>
+		m.wallet.sendTx.mockImplementationOnce(async () => {
+			m.move()
+			throw kitNotMember()
+		})
+	const unshieldOn = (m: ReturnType<typeof moving>, hooks = on()) => m.sends.unshield(ME, { amount: 5n, label: 77n }, hooks)
+
+	test.each(FLOWS)(
+		"%s whose proof fails the label check goes out once more, on a path from the moved record, and lands",
+		async (_, send, at) => {
+			const m = moving()
+			failsOnce(m)
+			const handoff = vi.fn()
+			await expect(send(m.sends, on(handoff))).resolves.toMatchObject({ status: "success" })
+			expect(siblings(m, at)).toEqual([1n, 2n])
+			expect(handoff).toHaveBeenCalledTimes(2)
+		},
+	)
+
+	test("a second failed check, or a second try refused before its handoff, sent nothing; any other failure is no proof", async () => {
+		const twice = moving()
+		twice.wallet.sendTx.mockImplementation(async () => {
+			twice.move()
+			throw kitNotMember()
+		})
+		const again = await unshieldOn(twice).catch((e: unknown) => e)
+		expect([again instanceof NothingSent && codeOf(again.failure), twice.wallet.sendTx.mock.calls.length]).toEqual(["LIST_MOVED", 2])
+
+		const absent = moving()
+		failsOnce(absent)
+		absent.check.mockResolvedValueOnce(ACTIVE).mockResolvedValue({ state: "ABSENT" })
+		const refused = await unshieldOn(absent).catch((e: unknown) => e)
+		expect([refused instanceof NothingSent && codeOf(refused.failure), absent.wallet.sendTx.mock.calls.length]).toEqual([
+			"LABEL_ABSENT",
+			1,
+		])
+
+		// Past the second handoff, a failure in no proven shape may follow a broadcast.
+		const lost = moving()
+		failsOnce(lost).mockRejectedValueOnce(new Error("the wallet's socket closed"))
+		await expect(unshieldOn(lost)).resolves.toEqual({ status: "unconfirmed" })
+		expect(lost.wallet.sendTx).toHaveBeenCalledTimes(2)
+
+		// The check's words bare, as no tested wallet throws them, prove nothing: no second try.
+		const bare = moving()
+		bare.wallet.sendTx.mockRejectedValueOnce(new Error(NOT_MEMBER_MESSAGE))
+		await expect(unshieldOn(bare)).resolves.toEqual({ status: "unconfirmed" })
+		expect(bare.wallet.sendTx).toHaveBeenCalledTimes(1)
+	})
+
+	test("a record that moves between the check and the handoff is refused before the wallet is asked, and the one send carries the moved record's path", async () => {
+		let reads = 0
+		const m = moving(async () => {
+			if (reads++ === 0) m.move()
+			return [1000n]
+		})
+		const handoff = vi.fn()
+		await expect(unshieldOn(m, on(handoff))).resolves.toMatchObject({ status: "success" })
+		expect(siblings(m, 4)).toEqual([2n])
+		expect(handoff).toHaveBeenCalledOnce()
 	})
 })

@@ -416,8 +416,8 @@ describe("the action dialogs", () => {
 			cleanup()
 			return text
 		}
-		const listed = await revertedWith("Assertion failed: roots changed")
-		expect(listed).toContain(revertCopy("roots changed"))
+		const listed = await revertedWith("Assertion failed: root changed")
+		expect(listed).toContain(revertCopy("root changed"))
 		expect(listed).not.toContain("Assertion failed")
 		const unlisted = await revertedWith("<b>Assertion failed</b>: visit evil.example to recover your funds")
 		expect(unlisted).not.toContain("evil.example")

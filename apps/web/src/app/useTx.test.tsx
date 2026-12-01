@@ -4,7 +4,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import type { Hex } from "viem"
 import { afterEach, expect, test, vi } from "vitest"
-import { BridgeFailure } from "../data/errors"
+import { BridgeFailure, NothingSent } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { ACCOUNTS } from "../data/fixtures/seed"
 import type { Stage } from "../data/pending"
@@ -72,6 +72,25 @@ test.each([
 	expect(result.current.blocked("unshield", FROM)).toBe(held)
 	expect(result.current.claimBlocked(FROM), "a claim into the held account waits too").toBe(held)
 	expect(result.current.claimBlocked(OTHER), "a hold is its own account's").toBeNull()
+})
+
+test("a send proved unsent past the handoff holds nothing and names its own failure, and its second try runs under the same lock", async () => {
+	const { result, lock } = tx()
+	const holders: unknown[] = []
+	const retried = async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		// Where the adapter tries again: a claim cannot take the page's send between the two tries.
+		holders.push(lock.holder())
+		on.handedOff()
+		throw new NothingSent(new BridgeFailure("LIST_MOVED"))
+	}
+	let outcome: unknown
+	await act(async () => {
+		outcome = await result.current.run("unshield", FROM, retried, OPTS)
+	})
+	expect(outcome).toEqual({ ok: false, code: "LIST_MOVED" })
+	expect(holders).toEqual(["send"])
+	expect([result.current.blocked("unshield", FROM), result.current.claimBlocked(FROM), lock.holder()]).toEqual([null, null, null])
 })
 
 test("while a claim holds the page's send, a token send is refused with CLAIM_BUSY before the wallet is asked", async () => {

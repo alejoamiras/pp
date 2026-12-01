@@ -13,7 +13,7 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/a
 import type { Hex } from "viem"
 import type { AppContract } from "../capabilities"
 import { SPONSORED_CALLS_PER_TX } from "../chunks"
-import { BridgeFailure, isWalletRefusal } from "../errors"
+import { BridgeFailure, isNotMember, isWalletRefusal, NothingSent } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { parseAztecAddress, parseBalanceRow, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, Deployment, LabelBalance, Sent } from "../ports"
@@ -46,6 +46,11 @@ export interface AztecSend {
 	readonly payload: ExecutionPayload
 	/** The contracts the payload's calls run, which the wallet must have registered: its action's `registeredBy`. */
 	readonly contracts: readonly AppContract[]
+	/**
+	 * Reads again what the payload proves against, beside the last reads before the handoff; when it
+	 * throws, nothing is sent.
+	 */
+	unmoved?(): Promise<void>
 	/** Runs right before the wallet is asked to send; when it throws, nothing is sent. */
 	handoff(): void
 	/** Runs once the wallet returns the hash, before the wait for a block. */
@@ -164,17 +169,19 @@ function sameChain(chain: Chain, node: { l1ChainId: number; rollupVersion: numbe
 }
 
 /**
- * One Aztec send. Every refusal is thrown before `handoff`, so the caller knows nothing was sent. The
- * grant is the connect's snapshot, and a wallet can drop an account or move to another rollup over the
- * same channel without disconnecting, so its own answers are read again, its accounts last. The scopes
- * it granted cannot be read back without asking the user again; they stay the connect's.
+ * One Aztec send. Every refusal is thrown before `handoff`, so the caller knows nothing was sent; past
+ * it, only the wallet's no and a `NothingSent` are thrown. The grant is the connect's snapshot, and a
+ * wallet can drop an account or move to another rollup over the same channel without disconnecting, so
+ * its own answers are read again, its accounts last. The scopes it granted cannot be read back without
+ * asking the user again; they stay the connect's.
+ * @throws `NothingSent` over `LIST_MOVED` past the handoff when the wallet's execution failed the label check
  */
 export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sent> {
 	const first = boundTo(d, s.epoch)
 	if (!first.grant.accounts.includes(s.from)) throw new BridgeFailure("RECIPIENT_NOT_IN_WALLET")
 	if (!grantedPayload(first, "transaction", s.payload)) throw new BridgeFailure("NOT_GRANTED")
 	await registerScoped(d, first, s.contracts)
-	const [chain, node] = await Promise.all([first.wallet.getChainInfo(), d.node.getNodeInfo()])
+	const [chain, node] = await Promise.all([first.wallet.getChainInfo(), d.node.getNodeInfo(), s.unmoved?.()])
 	const accounts = await first.wallet.getAccounts()
 	// Nothing awaits between the last read, these checks, the handoff and the wallet call.
 	assertWalletStill(accounts, chain, node, d, s.from)
@@ -184,8 +191,9 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 	try {
 		;({ txHash } = await held.wallet.sendTx(s.payload, { from: sdk(s.from), wait: NO_WAIT }))
 	} catch (err) {
-		// The wallet's no sent nothing; any other failure past the handoff may follow a broadcast.
+		// The wallet's no and a failed label check sent nothing; any other failure past the handoff may follow a broadcast.
 		if (isWalletRefusal(err)) throw err
+		if (isNotMember(err)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
 		return { status: "unconfirmed" }
 	}
 	s.sent?.()
