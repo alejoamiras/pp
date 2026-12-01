@@ -90,7 +90,7 @@ describe("the canary's attach and account steps", () => {
 		)
 	})
 
-	it("fails on more births than counted shields or a snapshot that is not the record's, and goes on when history is indeterminate", async () => {
+	it("fails on more births than counted shields, a shield history not served whole, or a snapshot that is not the record's", async () => {
 		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
 		onTestFinished(() => quiet.mockRestore())
 		const over = { overlap: [], shields: { kind: "counted", count: 1n }, birthBound: "over", headroom: 1n }
@@ -102,14 +102,18 @@ describe("the canary's attach and account steps", () => {
 				() => m.watchLists.mockRejectedValue(new SnapshotError("SizeMismatch", "birthSize")),
 				/^BOT_SNAPSHOT: SizeMismatch/,
 			],
-			["indeterminate", () => m.watchLists.mockResolvedValue(unknown), "no account"],
+			[
+				"indeterminate",
+				() => m.watchLists.mockResolvedValue(unknown),
+				/^SHIELD_HISTORY_MISSING: no whole ShieldDebited history from block 1 through block \d+: pruned$/,
+			],
 		]
 		for (const [name, arrange, refusal] of cases) {
 			m.openBridgeSession.mockClear()
 			arrange()
 			await expect(runCanary(context(vi.fn(async () => {})) as never), name).rejects.toThrow(refusal)
-			// A refusal at the watch opens no session; an indeterminate count goes on to it.
-			expect(m.openBridgeSession.mock.calls.length, name).toBe(name === "indeterminate" ? 1 : 0)
+			// A refusal at the watch opens no session.
+			expect(m.openBridgeSession.mock.calls.length, name).toBe(0)
 		}
 	})
 })

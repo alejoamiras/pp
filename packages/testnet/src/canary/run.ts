@@ -28,7 +28,7 @@ import { toStackManifest } from "../manifest"
 import { remember } from "../redact"
 import { CanaryError } from "../report"
 import { tokenView } from "../token"
-import { liveShieldLogs, watchFields, watchLists } from "../watch"
+import { liveShieldLogs, shieldShortfall, watchFields, watchLists } from "../watch"
 import type { CanaryContext } from "./context"
 import { EXIT_AMOUNT, shieldOf } from "./amounts"
 import type { Burn } from "./exits"
@@ -86,7 +86,10 @@ async function approvedNote(c: CanaryContext, s: BridgeSession) {
 	)
 }
 
-/** Step 1's list watch at the tip's record: a leaf in both lists is reported; more births than shields fails. */
+/**
+ * Step 1's list watch at the tip's record: a leaf in both lists is reported; more births than shields
+ * fails, and so does a shield history the node did not serve whole.
+ */
 async function watch(c: CanaryContext): Promise<void> {
 	const tip = await c.spendIo.tip()
 	if (!tip) throw new CanaryError("FAILED", "RPC_EVIDENCE_MISSING", "the node serves no tip")
@@ -97,8 +100,8 @@ async function watch(c: CanaryContext): Promise<void> {
 		throw e instanceof SnapshotError ? new CanaryError("FAILED", "BOT_SNAPSHOT", e.message) : e
 	})
 	report("lists", watchFields(record, w))
-	if (w.birthBound === "over" && w.shields.kind === "counted")
-		throw new CanaryError("FAILED", "BIRTHS_OVER_SHIELDS", `${record.birthSize} births declared, ${w.shields.count} shields landed`)
+	const short = shieldShortfall(record, w, tip.number)
+	if (short) throw new CanaryError("FAILED", short.kind === "over" ? "BIRTHS_OVER_SHIELDS" : "SHIELD_HISTORY_MISSING", short.message)
 }
 
 /** Step 1. Every attach check already ran in the guards; entries must be open and the bot's post checkpointed. */

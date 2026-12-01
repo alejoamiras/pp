@@ -26,7 +26,7 @@ import {
 	OWN_ASSET,
 	VerifyError,
 } from "../verify"
-import { liveShieldLogs, stillCanonical, watchFields, watchLists } from "../watch"
+import { liveShieldLogs, shieldShortfall, stillCanonical, watchFields, watchLists } from "../watch"
 import { openContextOf } from "./context"
 import { cliArgs, guarded, main, report } from "./common"
 
@@ -85,8 +85,8 @@ async function snapshotAt(d: Full, at: bigint) {
 type At = { number: number; hash: `0x${string}` }
 
 /**
- * Both list checks at the tip's record; more births declared than shields landed fails. Returns the
- * record's snapshot, verified against it.
+ * Both list checks at the tip's record; more births declared than shields landed fails, and so does a
+ * shield history the node did not serve whole. Returns the record's snapshot, verified against it.
  */
 async function checkLists(d: Full, node: BotNode, record: Awaited<ReturnType<typeof readRootRecord>>, at: At) {
 	const snapshot = await snapshotAt(d, record.sequence)
@@ -94,8 +94,8 @@ async function checkLists(d: Full, node: BotNode, record: Awaited<ReturnType<typ
 		throw e instanceof SnapshotError ? new VerifyError("bot snapshot", e.message) : e
 	})
 	report("bot-lists", watchFields(record, w))
-	if (w.birthBound === "over" && w.shields.kind === "counted")
-		throw new VerifyError("birth size", `${record.birthSize} births declared, ${w.shields.count} shields landed`)
+	const short = shieldShortfall(record, w, at.number)
+	if (short) throw new VerifyError(short.kind === "over" ? "birth size" : "shield history", short.message)
 	return snapshot
 }
 
@@ -115,8 +115,8 @@ async function checkBot(
 	await checkRecordRoot(l1, d.pool.aspRegistry, record)
 	report("bot-record", { sequence: record.sequence, l1Block: record.l1Block })
 	const snapshot = await checkLists(d, node, record, at)
-	// A reorg after the record read leaves the verdicts on a discarded block, and its log scan reads
-	// indeterminate, which passes; so the block is checked again once every read is done.
+	// A reorg during the reads leaves the verdicts on a discarded block, so the block is checked again
+	// once every read is done.
 	if (!(await stillCanonical(node, at)))
 		throw new VerifyError("bot record", `block ${at.number} was replaced during the check: run it again`)
 	if (label === undefined) return

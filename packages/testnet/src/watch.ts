@@ -149,3 +149,19 @@ export const watchFields = (record: RootRecord, w: Watch): Record<string, string
 	birthBound: w.birthBound,
 	birthHeadroom: w.headroom,
 })
+
+/**
+ * Why `w`, read through block `block`, ends a check: more births declared than shields landed, or a
+ * shield history the node did not serve whole, which bounds nothing. Undefined when the shields cover
+ * the births.
+ */
+export function shieldShortfall(
+	record: RootRecord,
+	w: Watch,
+	block: number,
+): { kind: "over" | "indeterminate"; message: string } | undefined {
+	if (w.shields.kind === "indeterminate")
+		return { kind: "indeterminate", message: `no whole ShieldDebited history from block 1 through block ${block}: ${w.shields.reason}` }
+	if (w.birthBound === "over") return { kind: "over", message: `${record.birthSize} births declared, ${w.shields.count} shields landed` }
+	return undefined
+}

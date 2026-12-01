@@ -1,7 +1,17 @@
 import type { EventCursor } from "@aztec-labs/aztec.js/events"
 import { type AspSnapshot, combineRoots, MAX_LEAVES, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
-import { birthBound, birthHeadroom, countShields, listOverlap, liveShieldLogs, type ShieldLogIo, stillCanonical } from "./watch"
+import {
+	birthBound,
+	birthHeadroom,
+	countShields,
+	listOverlap,
+	liveShieldLogs,
+	type ShieldLogIo,
+	shieldShortfall,
+	stillCanonical,
+	type Watch,
+} from "./watch"
 
 // A one-leaf list's root is its leaf, so these snapshots verify without a hash. A record's root is its
 // lists' unless given.
@@ -94,6 +104,19 @@ describe("the list watch", () => {
 		expect(await stillCanonical(serving(at.hash) as never, at)).toBe(true)
 		expect(await stillCanonical(serving(`0x${"0b".repeat(32)}`) as never, at)).toBe(false)
 		expect(await stillCanonical(serving() as never, at)).toBe(false)
+	})
+
+	it("ends a check on more births than shields or on a history not served whole, as verify-deployment and the canary do", () => {
+		const w = (shields: Watch["shields"]): Watch => ({ overlap: [], shields, birthBound: birthBound(record(), shields), headroom: 1n })
+		expect(shieldShortfall(record(), w({ kind: "counted", count: 1n }), 40)).toBeUndefined()
+		expect(shieldShortfall(record({ birthSize: 2n }), { ...w({ kind: "counted", count: 1n }), birthBound: "over" }, 40)).toEqual({
+			kind: "over",
+			message: "2 births declared, 1 shields landed",
+		})
+		expect(shieldShortfall(record(), w({ kind: "indeterminate", reason: "the node serves no block 1" }), 40)).toEqual({
+			kind: "indeterminate",
+			message: "no whole ShieldDebited history from block 1 through block 40: the node serves no block 1",
+		})
 	})
 
 	it("gives the births the list can still take", () => {
