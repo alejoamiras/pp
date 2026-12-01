@@ -18,6 +18,7 @@ export class RegistryAddressError extends Error {
 
 const ADDRESS = /^0x[0-9a-f]{64}$/
 const HASH = /^0x[0-9a-fA-F]{64}$/
+const DECIMAL = /^(0|[1-9][0-9]*)$/
 const FIELD = /^0x[0-9a-fA-F]{1,64}$/
 const U64_LIMIT = 2n ** 64n
 const U32_LIMIT = 2n ** 32n
@@ -39,20 +40,37 @@ async function rpc<T>(url: string, method: string, params: unknown[]): Promise<T
 	return reply.result as T
 }
 
-async function blockHash(url: string, at: number | Hex | undefined): Promise<Hex> {
-	let param: unknown = "latest"
+type Anchor = { number: number; hash: Hex }
+type BlockData = { blockHash?: unknown; header?: { globalVariables?: { blockNumber?: unknown } } }
+
+function blockParam(at: number | Hex | undefined): unknown {
 	if (typeof at === "number") {
 		if (!Number.isSafeInteger(at) || at < 0) throw new RangeError(`at: not a block number: ${at}`)
-		param = at
-	} else if (at !== undefined) {
-		if (!HASH.test(at)) throw new RangeError(`at: not a block hash: ${at}`)
-		param = { hash: at }
+		return at
 	}
-	const hash = (await rpc<{ blockHash?: unknown } | null>(url, "node_getBlockData", [param]))?.blockHash
-	if (typeof hash !== "string" || !HASH.test(hash)) throw new Error(`node_getBlockData: no block for ${String(at ?? "latest")}`)
+	if (at === undefined) return "latest"
+	if (!HASH.test(at)) throw new RangeError(`at: not a block hash: ${at}`)
+	return { hash: at }
+}
+
+/** A block-data answer's height and hash; undefined when either is missing or malformed. */
+function anchorOf(data: BlockData | null): Anchor | undefined {
+	const hash = data?.blockHash
+	const n = data?.header?.globalVariables?.blockNumber
+	const number = typeof n === "number" ? n : typeof n === "string" && DECIMAL.test(n) ? Number(n) : Number.NaN
+	if (typeof hash !== "string" || !HASH.test(hash) || !Number.isSafeInteger(number) || number < 0) return undefined
+	return { number, hash: hash as Hex }
+}
+
+/** The block `at` names (default the latest) by height and hash, refused when the node answers for another block. */
+async function blockAnchor(url: string, at: number | Hex | undefined): Promise<Anchor> {
+	const anchor = anchorOf(await rpc<BlockData | null>(url, "node_getBlockData", [blockParam(at)]))
+	if (!anchor) throw new Error(`node_getBlockData: no block for ${String(at ?? "latest")}`)
 	// A bare-hash lookup resolves hash, then height, then block in separate reads, so a reorg between them answers for another block.
-	if (typeof at === "string" && hash.toLowerCase() !== at.toLowerCase()) throw new Error(`node_getBlockData: answered ${hash} for ${at}`)
-	return hash as Hex
+	if (typeof at === "string" && anchor.hash.toLowerCase() !== at.toLowerCase())
+		throw new Error(`node_getBlockData: answered ${anchor.hash} for ${at}`)
+	if (typeof at === "number" && anchor.number !== at) throw new Error(`node_getBlockData: answered block ${anchor.number} for ${at}`)
+	return anchor
 }
 
 function decode(v: unknown, field: string, limit: bigint): bigint {
@@ -81,23 +99,22 @@ export function checkRootRecord(r: RootRecord): void {
 
 /**
  * The registry's record and list lengths, keyless, by plain JSON-RPC to an Aztec node. `at` (a block
- * number or hash; default the latest block) is resolved to one block hash first, and all eight slots are
- * read at it, so the lengths are the ones posted with the roots; a hash the node answers for another
- * block throws. Throws `RegistryAddressError` before any
- * request for a malformed `registry`, an `Error` naming the JSON-RPC method on a node error or an
- * out-of-range value, and what `checkRootRecord` throws for a record the registry cannot hold.
- * Aztec 6.0.0's node checks the hash, then reads each slot by block number, so a reorg during the call can
- * mix two blocks' values; `checkRootRecord` refuses most such mixes, and a read after the reorg settles
- * sees one block.
+ * number or hash; default the latest block) is resolved to one block's height and hash first, and all
+ * eight slots are read at both, so the lengths are the ones posted with the roots. Aztec 6.0.0's node
+ * checks `{ number, hash }` against the block it resolves and reads that block's own snapshot, so a reorg
+ * during the call throws rather than mixing blocks; a bare hash it does not check. Throws
+ * `RegistryAddressError` before any request for a malformed `registry`, an `Error` naming the JSON-RPC
+ * method on a node error, an out-of-range value or a block other than the one asked for, and what
+ * `checkRootRecord` throws for a record the registry cannot hold.
  */
 export async function readRootRecord(a: { aztecNode: string; registry: Hex; at?: number | Hex }): Promise<RootRecord> {
 	if (typeof a.registry !== "string" || !ADDRESS.test(a.registry) || BigInt(a.registry) >= BN254_P)
 		throw new RegistryAddressError(a.registry)
-	const hash = await blockHash(a.aztecNode, a.at)
+	const anchor = await blockAnchor(a.aztecNode, a.at)
 	const slots = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
 	const raw = await Promise.all(
 		slots.map((s) =>
-			rpc<unknown>(a.aztecNode, "node_getPublicStorageAt", [{ hash }, a.registry, `0x${s.toString(16).padStart(64, "0")}`]),
+			rpc<unknown>(a.aztecNode, "node_getPublicStorageAt", [anchor, a.registry, `0x${s.toString(16).padStart(64, "0")}`]),
 		),
 	)
 	const record = {

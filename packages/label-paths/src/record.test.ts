@@ -27,7 +27,7 @@ function fakeNode(reply: (c: Call) => unknown): Call[] {
 }
 
 const nodeWith = (values: bigint[]) => (c: Call) => {
-	if (c.method === "node_getBlockData") return { result: { blockHash: HASH } }
+	if (c.method === "node_getBlockData") return { result: { blockHash: HASH, header: { globalVariables: { blockNumber: 12 } } } }
 	const slot = BigInt(c.params[2] as string)
 	return { result: `0x${(values[SLOTS.indexOf(slot)] as bigint).toString(16)}` }
 }
@@ -50,7 +50,8 @@ describe("readRootRecord", () => {
 		})
 		expect(calls[0]).toMatchObject({ method: "node_getBlockData", params: [12] })
 		const reads = calls.slice(1)
-		expect(reads.map((c) => c.params[0])).toEqual(Array(8).fill({ hash: HASH }))
+		// Height and hash: the node checks that pair against the block it reads, and a bare hash it does not.
+		expect(reads.map((c) => c.params[0])).toEqual(Array(8).fill({ number: 12, hash: HASH }))
 		expect(reads.map((c) => BigInt(c.params[2] as string))).toEqual(SLOTS)
 
 		calls.length = 0
@@ -72,6 +73,7 @@ describe("readRootRecord", () => {
 			`answered ${HASH} for ${asked}`,
 		)
 		expect(other.map((c) => c.method)).toEqual(["node_getBlockData"])
+		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY, at: 13 })).rejects.toThrow("answered block 12 for 13")
 		const upper = `0x${HASH.slice(2).toUpperCase()}` as Hex
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY, at: upper })).resolves.toMatchObject({ root: ROOT })
 

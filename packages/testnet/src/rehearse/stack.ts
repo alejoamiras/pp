@@ -327,7 +327,7 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		const canaryRun = await step("canary on generation 2", () => canary(g2.s, g2Bot.ready))
 		mark("pause, bots stop")
 		const pauseFrom = await l1.getBlockNumber()
-		await step("pause generation 1; generation 2 stays open", async () => {
+		await step("pause generation 1; generation 2 stays open, its shields counted", async () => {
 			await must(s, "pause", [s.file, "--factory", factory])
 			await refuses(s, "verify-deployment", [s.file, "--opened"], /failed: entries: paused/)
 			await openedWithShields(g2.s)

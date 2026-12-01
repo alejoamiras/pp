@@ -40,7 +40,7 @@ export const STACK_STEPS = [
 	"generation 2: bot posts beside bot 2",
 	"generation 2: verify-deployment --bot, open, --opened --bot",
 	"canary on generation 2",
-	"pause generation 1; generation 2 stays open",
+	"pause generation 1; generation 2 stays open, its shields counted",
 	"both bots stop",
 	"no key left",
 	"ASP requests",

@@ -37,7 +37,7 @@ const body = (sequence: bigint, declared = poolRoot) =>
  * `snapshots`; every request is logged.
  */
 function chain() {
-	const blocks = new Map<string, { timestamp: number; record: RootRecord }>()
+	const blocks = new Map<string, { number?: number; timestamp: number; record: RootRecord }>()
 	const snapshots = new Map<bigint, string>()
 	const s = {
 		tip: "",
@@ -65,7 +65,9 @@ function chain() {
 		if (method === "node_getBlockData") {
 			const h = at(params[0])
 			const b = blocks.get(h)
-			const answer = Response.json({ result: b ? { blockHash: h, header: { globalVariables: { timestamp: b.timestamp } } } : null })
+			const answer = Response.json({
+				result: b ? { blockHash: h, header: { globalVariables: { blockNumber: b.number, timestamp: b.timestamp } } } : null,
+			})
 			const next = s.afterBlockData
 			s.afterBlockData = null
 			next?.()
@@ -76,7 +78,7 @@ function chain() {
 		return Response.json({ result: field(values[SLOTS.indexOf(BigInt(params[2] as string))] as bigint) })
 	}) as typeof fetch
 	const post = (n: number, timestamp: number, record: RootRecord) => {
-		blocks.set(hash(n), { timestamp, record })
+		blocks.set(hash(n), { number: n, timestamp, record })
 		s.tip = hash(n)
 	}
 	return { s, fetchFn, post }
@@ -140,7 +142,7 @@ describe("the stack's allow list", () => {
 		expect(view).toEqual({ record: recordOf(7n), nowSec: 1_500n })
 		const storage = r.s.rpc.filter((q) => q.method === "node_getPublicStorageAt")
 		expect(storage).toHaveLength(8)
-		for (const q of storage) expect(q.params[0]).toEqual({ hash: hash(40) })
+		for (const q of storage) expect(q.params[0]).toEqual({ number: 40, hash: hash(40) })
 		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
 		expect(r.s.bot).toEqual(["/v1/snapshots/7"])
 		const check = r.w.made[0]?.requests.find((q) => q.kind === "check")
