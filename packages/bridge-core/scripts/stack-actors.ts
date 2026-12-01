@@ -44,6 +44,8 @@ export async function fundedIndex(m: BridgeStack): Promise<number> {
 
 export type Note = { label: bigint; commitment: bigint; value: bigint }
 export type Owner = {
+	/** Its mnemonic index, for a wallet that signs as it (`anvilKey`). */
+	index: number
 	address: Hex
 	signature: Hex
 	notes: Note[]
@@ -54,10 +56,11 @@ export type Owner = {
 
 /** A pool user holding one approved note per value; `registered: false` leaves its keystore unregistered and holds no notes. */
 export async function owner(m: BridgeStack, seed: Seeder, values: readonly bigint[], o: { registered?: boolean } = {}): Promise<Owner> {
-	const user = await seed.user(await fundedIndex(m))
+	const index = await fundedIndex(m)
+	const user = await seed.user(index)
 	const notes: Note[] = []
 	if (o.registered === false)
-		return { address: user.address, signature: user.signature, notes, register: user.register, deposit: user.deposit }
+		return { index, address: user.address, signature: user.signature, notes, register: user.register, deposit: user.deposit }
 	await seed.mint(
 		user.address,
 		values.reduce((a, b) => a + b, 0n),
@@ -68,7 +71,7 @@ export async function owner(m: BridgeStack, seed: Seeder, values: readonly bigin
 		await seed.approveLabel(label)
 		notes.push({ label, commitment, value })
 	}
-	return { address: user.address, signature: user.signature, notes, register: user.register, deposit: user.deposit }
+	return { index, address: user.address, signature: user.signature, notes, register: user.register, deposit: user.deposit }
 }
 
 export const sessionOf = (m: BridgeStack, o: Pick<Owner, "address" | "signature">) =>

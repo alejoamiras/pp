@@ -16,6 +16,7 @@ import type {
 	RootRecord,
 	StaleRootCode,
 } from "./stack-types"
+import type { UiCode } from "./errors"
 import type { LabelSend } from "./send-plan"
 import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types"
 
@@ -140,6 +141,49 @@ export interface AztecSendHooks {
 
 export type ClaimHooks = AztecSendHooks
 
+/** What one batch send says of one of its notes once a transaction may be out. */
+export type BatchOutcome =
+	| { note: bigint; outcome: "bridged"; record: BridgeRecordView }
+	| {
+			note: bigint
+			/** `open`: the batch reverted and the note is unspent; `uncertain`: a send may still land; `consumed`: spent elsewhere. */
+			outcome: "open" | "uncertain" | "consumed"
+			code: UiCode
+			/** The journal's record of the note, when the session could read one. */
+			record?: BridgeRecordView
+			l1TxHash?: Hash
+			stale?: StaleRootCode | null
+			/** Untrusted text from the chain: a decoded revert's name. */
+			reason?: string
+	  }
+
+export interface BatchLimits {
+	/** The pool asset the deployment bridges. */
+	asset: Address
+	/** Notes one send may carry: 1 where Multicall3's pinned code is missing. */
+	maxBatch: number
+	/** What the portal still accepts before its lifetime cap, read live. */
+	capacity: bigint
+}
+
+/** Several notes in one Ethereum transaction, and their claims in one Aztec transaction. */
+export interface BatchPort {
+	limits(): Promise<BatchLimits>
+	/**
+	 * Sends 2 to `maxBatch` proofs, each only under the attempt it was made for, from one sender to one
+	 * recipient, in one transaction. Throws only while nothing can be out: a refusal, a root that stayed
+	 * stale, or the wallet's no, which restores every record (one whose restore failed stays hashless).
+	 * Once a transaction may be out, resolves with one outcome per proof, in order.
+	 */
+	submit(ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<readonly BatchOutcome[]>
+	/**
+	 * Claims 1 to `SPONSORED_CALLS_PER_TX` records of one recipient in one sponsored transaction.
+	 * @throws RangeError for a count outside that or a second recipient, and `NOT_CLAIMABLE` for a record
+	 *   claimed already or not found, both before the handoff
+	 */
+	claim(ids: readonly string[], on: ClaimHooks): Promise<Sent>
+}
+
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */
 export interface Session {
 	readonly owner: Address
@@ -187,6 +231,8 @@ export interface Session {
 	 * transaction that mined: another than the one asked for when the wallet replaced it.
 	 */
 	registrationReceipt(hash: Hash): Promise<{ status: "success" | "reverted"; blockNumber: bigint; hash: Hash } | null>
+	/** Absent where the session sends one note at a time. */
+	readonly batch?: BatchPort
 	close(): void
 }
 

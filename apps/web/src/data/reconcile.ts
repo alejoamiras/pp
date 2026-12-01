@@ -35,7 +35,8 @@ export interface PoolState {
 	bridgeUnavailable: boolean
 }
 
-const GONE: ReadonlySet<PoolNoteStatus> = new Set(["spent", "exiting", "exited"])
+/** Statuses of a note no bridge can spend again. */
+export const GONE: ReadonlySet<PoolNoteStatus> = new Set(["spent", "exiting", "exited"])
 
 const isOpen = (r: BridgeRecordView) => typeof r.step !== "object" && r.step !== "claimed"
 
@@ -86,6 +87,14 @@ export function reconcile(
 	return { bridges, inFlight: open["in-flight"], uncertain: open.uncertain, sending, consumed }
 }
 
+/** What the driver holds from a reading, for `hold`: the notes pending at the RPC, and those unconfirmed or still sending. */
+export function holdsOf(p: Pick<PoolState, "inFlight" | "uncertain" | "sending"> | undefined): {
+	inFlight: ReadonlySet<bigint>
+	unsettled: ReadonlySet<bigint>
+} {
+	return { inFlight: new Set(p?.inFlight.keys()), unsettled: new Set([...(p?.uncertain.keys() ?? []), ...(p?.sending.keys() ?? [])]) }
+}
+
 export interface Prior {
 	kind: PriorKind
 	/** The chain's copy when `recover` found it, else the journal's. */
@@ -93,10 +102,14 @@ export interface Prior {
 }
 
 /**
- * What Check again found for a note: a `Prior`, a `closed` record (the note's last, when none is open),
- * or, with no record at all, what the chain shows for the note.
+ * What Check again found for a note: a `Prior`, a `closed` record (the note's last, when none is open)
+ * with whether the same reading shows the note unspent, or, with no record at all, what the chain shows
+ * for the note.
  */
-export type Found = { kind: "bridge" | "closed"; record: BridgeRecordView } | { kind: Exclude<PriorKind, "bridge"> }
+export type Found =
+	| { kind: "bridge"; record: BridgeRecordView }
+	| { kind: "closed"; record: BridgeRecordView; unspent: boolean }
+	| { kind: Exclude<PriorKind, "bridge"> }
 
 async function journalOf(session: Session, commitment: bigint) {
 	const [nullifier, records, notes] = await Promise.all([session.nullifierOf(commitment), session.records(), session.notes()])
@@ -127,7 +140,7 @@ export async function checkAttempt(session: Session, commitment: bigint, recipie
 	const open = mine.find(isOpen)
 	if (open) return readOpen(session, open, unspent)
 	const last = mine.at(-1)
-	if (last) return { kind: "closed", record: last }
+	if (last) return { kind: "closed", record: last, unspent }
 	const seen = (await session.recover(recipient)).find((x) => x.nullifier === nullifier)
 	if (seen) return { kind: "bridge", record: seen }
 	return { kind: unspent ? "uncertain" : "consumed" }

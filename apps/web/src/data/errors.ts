@@ -17,6 +17,8 @@ export type AppCode =
 	| "AZTEC_NOT_CONNECTED"
 	| "AMOUNT_INVALID"
 	| "NOTE_NOT_BRIDGEABLE"
+	| "OVER_BRIDGEABLE"
+	| "SELECTION_CHANGED"
 	| "PAYEE_INVALID"
 	| "SESSION_CLOSED"
 	| "NO_SENDER"
@@ -100,6 +102,8 @@ const MESSAGES: Record<UiCode, string> = {
 	AZTEC_NOT_CONNECTED: "Connect your Aztec wallet first.",
 	AMOUNT_INVALID: "Enter an amount above zero and at most the note's value.",
 	NOTE_NOT_BRIDGEABLE: "Only approved notes with a value can be bridged.",
+	OVER_BRIDGEABLE: "One bridge cannot carry that much now; nothing was sent. Enter at most the amount shown.",
+	SELECTION_CHANGED: "The notes this bridge would spend changed since the form showed them; nothing was sent. Check the form, then send.",
 	PAYEE_INVALID: "That payee cannot receive an exit: use a checksummed Ethereum address that is neither zero nor the portal.",
 	SESSION_CLOSED: "Sign in with Ethereum first.",
 	NO_SENDER: "Connect your Ethereum wallet first.",
@@ -148,7 +152,10 @@ const MESSAGES: Record<UiCode, string> = {
 	UNKNOWN: "Something went wrong, and we can't tell whether anything was sent. Reload to check.",
 }
 
-const KNOWN_CODES: ReadonlySet<string> = new Set(Object.keys(MESSAGES))
+/** Every code the page can show, from the one table that must name each. */
+export const UI_CODES = Object.keys(MESSAGES) as readonly UiCode[]
+
+const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
 export const messageOf = (code: UiCode): string => MESSAGES[code]
 
@@ -290,15 +297,25 @@ export function codeOf(err: unknown): UiCode | null {
 export class BridgeFailure extends Error {
 	readonly stale?: StaleRootCode | null
 	readonly l1TxHash?: `0x${string}`
+	/** On a claim's `NOT_CLAIMABLE`: the record ids the chain read as claimed. */
+	readonly claimed?: readonly string[]
 	constructor(
 		readonly code: UiCode,
-		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}` } = {},
+		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}`; claimed?: readonly string[] } = {},
 	) {
 		super(code)
 		this.name = "BridgeFailure"
 		if (extra.stale !== undefined) this.stale = extra.stale
 		if (extra.l1TxHash !== undefined) this.l1TxHash = extra.l1TxHash
+		if (extra.claimed !== undefined) this.claimed = extra.claimed
 	}
+}
+
+/** The record ids a claim's `NOT_CLAIMABLE` names as read claimed; empty for any other error. */
+export function claimedOf(err: unknown): ReadonlySet<string> {
+	if (codeOf(err) !== "NOT_CLAIMABLE") return new Set()
+	const ids = (err as { claimed?: unknown }).claimed
+	return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [])
 }
 
 /** Why a label could not be checked; `retryInMs` is how long a manual Check again must wait. */

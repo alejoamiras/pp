@@ -2,9 +2,10 @@
  * The bridge on a stack build, against the local stack's seeded pool: a real proof in the page, the
  * spend sent from a separate Ethereum account (the injected wallet switched to the stack's sender, or
  * the build's own demo sender), and the claim sent through the test wallet from a fresh Aztec account,
- * paid by the SponsoredFPC. The tests share the stack's pool, so each picks the first note with value
- * left; the last one sends nothing, so the pool spec still finds both labels. Payer: anvil's dev accounts
- * and the SponsoredFPC. Estimated 4 min, measured 3.4 min on a 192-core host, the actors' setup included.
+ * paid by the SponsoredFPC. The tests on the seeded user share the stack's pool, so each picks the first
+ * note with value left, and the last of them sends nothing, so the pool spec still finds both labels; the
+ * batch test bridges the notes of a pool user of its own. Payer: anvil's dev accounts and the
+ * SponsoredFPC. Estimated 4 min, measured 3.5 min on a 192-core host, the actors' setup included.
  */
 import type { Page } from "@playwright/test"
 import { anvilKey } from "@pp/bridge-core/sandbox"
@@ -13,17 +14,18 @@ import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { DEMO_SENDER_ADDRESS } from "@pp/local-stack/accounts"
 import { messageOf } from "../src/data/errors"
 import { formatAmount, plainAmount } from "../src/ui/format"
-import { approvedNote, seededStack } from "./stack"
+import { approvedNote, ownPoolUser, seededStack } from "./stack"
 import { connectWallet, openForm, signInToPool, stepLog, submitted, watchPage } from "./support"
 
-test.use({ family: "bridge", cells: 3, spares: 0 })
+test.use({ family: "bridge", cells: 4, spares: 0 })
 test.skip(({ run }) => run.mode !== "stack", "the sandbox build bridges in the fixture world, which the unit suite covers")
 
 /**
  * About five times the slowest step measured on a 192-core host: proving through mined 5.3 to 8.3 s,
- * mined to claimable 1.4 to 1.9 s, the actor's deployment with the claim 10.6 to 18.8 s.
+ * mined to claimable 1.4 to 1.9 s, the actor's deployment with the claim 10.6 to 18.8 s. A batch of
+ * two proves twice before its one send.
  */
-const WAIT = { mined: 45_000, claimable: 15_000, claimed: 90_000 }
+const WAIT = { mined: 45_000, claimable: 15_000, claimed: 90_000, batch: 120_000 }
 
 const step = stepLog("bridge-spec")
 
@@ -93,6 +95,59 @@ test("bridges a pool note, claims it on Aztec and shows the balance under its la
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
 	const labelRow = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
 	await expect(labelRow).toContainText(formatAmount(amount, s.decimals, 2), { timeout: 30_000 })
+	await watch.clean()
+})
+
+// Fails if the main form cannot send two notes in one Ethereum transaction from one request to the
+// injected wallet, which signs without asking, if one Aztec transaction does not claim both, or if
+// either label's balance on Aztec is not its whole note. Its own pool user, so the seeded notes other
+// specs pin stay as they are.
+test("bridges two pool notes in one Ethereum transaction from one wallet request and claims both in one Aztec transaction", async ({
+	page,
+	run,
+	actor,
+	l1,
+}) => {
+	test.setTimeout(300_000)
+	const watch = await watchPage(page)
+	const s = await seededStack(run)
+	const unit = 10n ** BigInt(s.decimals)
+	const own = await ownPoolUser(s, [3n * unit, 2n * unit])
+	const total = own.notes.reduce((sum, n) => sum + n.value, 0n)
+	const wallet = { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address } as const
+	const screen = page.getByTestId("bridge-screen")
+	step("seeded")
+
+	await page.goto("/")
+	await l1.setAccount(anvilKey(own.index))
+	await signInToPool(page)
+	const frame = await connectWallet(page, wallet)
+	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
+	const main = page.getByTestId("bridge-main")
+	await expect(main.getByTestId("bridgeable")).toContainText(`Bridge at most ${plainAmount(total, s.decimals)} ${s.symbol} (`, {
+		timeout: 60_000,
+	})
+	await main.getByRole("button", { name: "Bridge to Aztec" }).click()
+	const form = page.getByTestId("bridge-form")
+	await form.getByLabel(/Amount to bridge/).fill(plainAmount(total, s.decimals))
+	await expect(form.getByTestId("linkage")).toContainText("These 2 notes go in one Ethereum transaction")
+	const sends = l1.calls("eth_sendTransaction")
+	step("start")
+	await form.getByRole("button", { name: "Bridge to Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-batch", "claimable", { timeout: WAIT.batch })
+	step("claimable")
+	expect(l1.calls("eth_sendTransaction") - sends, "one wallet request sent both notes").toBe(1)
+	await screen.getByRole("button", { name: "Claim on Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-batch", "claimed", { timeout: WAIT.claimed })
+	step("claimed")
+	expect(await submitted(frame), "one Aztec transaction claimed both").toHaveLength(1)
+
+	await screen.getByRole("button", { name: "Back to balances" }).last().click()
+	for (const n of own.notes)
+		await expect(page.locator(`[data-testid="label-row"][data-label="${n.label}"]`)).toContainText(
+			formatAmount(n.value, s.decimals, 2),
+			{ timeout: 30_000 },
+		)
 	await watch.clean()
 })
 

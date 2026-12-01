@@ -9,7 +9,9 @@ import type { World } from "./world"
  * - `send`: at the Ethereum send, `REVERTED` (mined and reverted, note unspent), `REJECTED` (the
  *   wallet says no), `LOST` (the request fails with no code, so it may have gone out) or `PENDING` (a
  *   hash that is never mined); `hangNext("send")` is a wallet that never answers, leaving the journal
- *   record without a transaction hash.
+ *   record without a transaction hash. A batch takes them for all its notes at once (its `PENDING`
+ *   settles each note uncertain with the hash), and also `COPIED`: its first spend lands alone under
+ *   a copier's hash, and the batch reverts.
  * - `claim` and the token calls: `REJECTED` (the wallet says no), `REVERTED`, `DROPPED` or `UNCONFIRMED`
  *   (sent, with an outcome the page could not read); the token calls also take `PENDING` (sent, never in
  *   a block), and `hangNext` is a wallet that holds the request after the handoff and never answers.

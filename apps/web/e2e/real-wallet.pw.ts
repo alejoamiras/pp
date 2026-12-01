@@ -2,11 +2,12 @@
  * The pinned release of the real wallet, driven through its own windows behind the browser-level
  * fence (run with `bun run --cwd packages/e2e-kit test:real-wallet`). Serial: each test builds on
  * the state the previous one left. The wallet holds two accounts and grants both; every flow runs
- * from the first, and the last two tests pay the second. Payer: anvil's seeded accounts on L1, the
- * SponsoredFPC on Aztec; the wallet's accounts never hold Fee Juice.
+ * from the first, and the two "pays the other account" tests pay the second. Payer: anvil's seeded
+ * accounts on L1, the SponsoredFPC on Aztec; the wallet's accounts never hold Fee Juice.
  */
 import type { Page } from "@playwright/test"
 import { createBridgeClient, type KeyValueStore } from "@pp/bridge-core"
+import { MAX_BATCH } from "@pp/bridge-core/batch"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import { EXECUTE_APPROVAL_MS } from "@pp/e2e-kit/real-wallet/driver.ts"
 import { expect, type RealWallet, refusals, test } from "@pp/e2e-kit/real-wallet/fixture.ts"
@@ -14,7 +15,7 @@ import type { PoolNoteView } from "@pp/pool-client"
 import { createPublicClient, erc20Abi, http } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { formatAmount, plainAmount } from "../src/ui/format"
-import { approvedNote, seededStack } from "./stack"
+import { approvedNote, ownPoolUser, seededStack } from "./stack"
 import { amountOf, expectNoAccountInPublic, signInToPool } from "./support"
 
 test.describe.configure({ mode: "serial" })
@@ -41,6 +42,12 @@ const ACTION_MS = 60_000
 const DISCOVERED_MS = 2 * 60_000
 /** The stack's allow-list bot approving a shield: it ticks on each Aztec block and at least every 30 s. */
 const APPROVED_MS = 3 * 60_000
+/** A pool user's registration, deposits and label approvals, sent from Node. */
+const SEED_MS = 3 * 60_000
+/** `MAX_BATCH` proofs of about 11 s each in the page, then the one send, mined and claimable. */
+const BATCH_CLAIMABLE_MS = 5 * 60_000
+/** The wallet's window that asks to approve a transaction. */
+const EXECUTE_WINDOW = "/src/popup/index.html#/windows/execute"
 
 /**
  * A test's cap: its waits in sequence, plus two minutes for the steps between them. Approval ends
@@ -430,4 +437,69 @@ test("pays the other account from two labels in one transaction", async ({ realW
 		timeout: DISCOVERED_MS,
 	})
 	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the two-label send").toHaveLength(8)
+})
+
+// On a pool user of its own, from the first account, which "claims" initialized: the cap's claims on a warm account.
+// Fails if the main form cannot send `MAX_BATCH` notes under as many labels in one Ethereum transaction
+// from one request to the injected Ethereum wallet, if the Aztec wallet needs more than one approval or
+// one transaction to claim them all, or if any label's balance on Aztec is not its whole note.
+test("bridges the most notes one bridge takes, then claims them with one approval", async ({ realWallet: rw, run }) => {
+	test.setTimeout(capOf(SEED_MS, ACTION_MS, BATCH_CLAIMABLE_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS))
+	const page = rw.appPage
+	const s = await seededStack(run)
+	const unit = 10n ** BigInt(s.decimals)
+	const own = await ownPoolUser(
+		s,
+		Array.from({ length: MAX_BATCH }, (_, i) => BigInt(i + 1) * unit),
+	)
+	const total = own.notes.reduce((sum, n) => sum + n.value, 0n)
+	const warm = await page.getByTestId("aztec-account").first().getAttribute("data-address")
+	if (!warm) throw new Error("the app lists no account")
+	await page.locator(`[data-testid="aztec-account"][data-address="${warm}"]`).click()
+	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", warm)
+	await page.getByTestId("pool-panel").getByRole("button", { name: "Sign out" }).click()
+	await rw.l1.setAccount(anvilKey(own.index))
+	await signInToPool(page)
+	const main = page.getByTestId("bridge-main")
+	await expect(main.getByTestId("bridgeable")).toContainText(`Bridge at most ${plainAmount(total, s.decimals)} ${s.symbol} (`, {
+		timeout: READ_MS,
+	})
+	await rw.l1.setAccount(anvilKey(s.stack.accounts.sender.index))
+	await main.getByRole("button", { name: "Bridge to Aztec" }).click()
+	const form = page.getByTestId("bridge-form")
+	await form.getByLabel(/Amount to bridge/).fill(plainAmount(total, s.decimals))
+	await expect(form.getByTestId("linkage")).toContainText(`These ${MAX_BATCH} notes go in one Ethereum transaction`)
+	const l1Sends = rw.l1.calls("eth_sendTransaction")
+	const walletSends = rw.node.sentTxHashes().length
+	const start = Date.now()
+	await form.getByRole("button", { name: "Bridge to Aztec" }).click()
+	const screen = page.getByTestId("bridge-screen")
+	await expect(screen).toHaveAttribute("data-batch", "claimable", { timeout: BATCH_CLAIMABLE_MS })
+	rw.log(`${MAX_BATCH} notes proved, sent and claimable in ${((Date.now() - start) / 1000).toFixed(1)} s`)
+	expect(rw.l1.calls("eth_sendTransaction") - l1Sends, "one wallet request sent every note").toBe(1)
+
+	const executes: string[] = []
+	const onPage = (p: Page) => {
+		if (p.url().includes(EXECUTE_WINDOW)) executes.push(p.url())
+	}
+	rw.context.on("page", onPage)
+	try {
+		const claimed = Date.now()
+		await rw.driver.approveExecute(() => screen.getByRole("button", { name: "Claim on Aztec" }).click())
+		await expect(screen).toHaveAttribute("data-batch", "claimed", { timeout: PROVED_MS })
+		rw.log(`${MAX_BATCH} claims approved to claimed in ${((Date.now() - claimed) / 1000).toFixed(1)} s`)
+	} finally {
+		rw.context.off("page", onPage)
+	}
+	expect(executes, "one approval window for every claim").toHaveLength(1)
+	const sent = rw.node.sentTxHashes()
+	expect(sent, "the wallet sent exactly one more transaction").toHaveLength(walletSends + 1)
+	expect((await rw.chain.sentTx(sent.at(-1) ?? "")).succeeded, "the claim succeeded").toBe(true)
+
+	await screen.getByRole("button", { name: "Back to balances" }).last().click()
+	for (const n of own.notes) {
+		const row = page.locator(`[data-testid="label-row"][data-label="${n.label}"]`)
+		await expect(amountOf(row)).toHaveText(`${formatAmount(n.value, s.decimals, 2)}${s.symbol}`, { timeout: READ_MS })
+	}
+	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the claim").toHaveLength(walletSends + 1)
 })

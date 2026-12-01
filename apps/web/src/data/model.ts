@@ -4,10 +4,21 @@
  * where time moves only with blocks.
  */
 import type { PoolNoteStatus, PoolNoteView, RootRecord } from "./stack-types"
-import type { BridgeMachine, Notice, Offer } from "./bridge-machine"
-import { messageOf, reprovingMessage } from "./errors"
+import {
+	type BatchPick,
+	type BridgeMachine,
+	type ClaimStage,
+	type Drift,
+	type Notice,
+	type Offer,
+	type PickState,
+	stalls,
+} from "./bridge-machine"
+import { chainName } from "./chain"
+import { messageOf, reprovingMessage, type UiCode } from "./errors"
 import type { ChainClock } from "./ports"
 import type { StepStatus, Tone } from "../ui"
+import { shortHex } from "../ui/format"
 
 const NOTE_COPY: Record<PoolNoteStatus, { text: string; tone: Tone } | null> = {
 	inactive: { text: "Unknown", tone: "neutral" },
@@ -100,9 +111,25 @@ export interface BridgeView {
 	log: string[]
 }
 
+/**
+ * A frozen send refused for a changed wallet: what moved, to switch back to (the account, on the
+ * network), and the owner to sign in as; when its screen showed no account, to start over instead.
+ */
+function driftText(code: UiCode, d: Drift): string {
+	const changed = messageOf(code)
+	if (d.account === null) return `${changed} Reopen the bridge from Balances.`
+	const back = [d.account ? shortHex(d.account) : null, d.chainId !== undefined ? chainName(d.chainId) : null]
+		.filter((x) => x !== null)
+		.join(" on ")
+	const owner = d.owner ? shortHex(d.owner) : null
+	if (back && owner) return `${changed} Switch your Ethereum wallet back to ${back} and sign in again as ${owner} to send it.`
+	if (back) return `${changed} Switch your Ethereum wallet back to ${back} to send it.`
+	return owner ? `${changed} Sign in again as ${owner} to send it.` : changed
+}
+
 function noticeText(n: Notice): string {
 	if (n.kind === "reproving") return reprovingMessage(n.code)
-	if (n.kind === "refused") return messageOf(n.code)
+	if (n.kind === "refused") return n.drift ? driftText(n.code, n.drift) : messageOf(n.code)
 	if (n.kind === "declined") return messageOf("WALLET_REJECTED")
 	return "The wallet declined the claim. Claim again when you are ready."
 }
@@ -121,4 +148,96 @@ export function bridgeView(m: BridgeMachine): BridgeView {
 		offer: m.failure?.offer ?? null,
 		log: m.notices.map(noticeText),
 	}
+}
+
+/**
+ * What a batch pick offers, from its own state alone. `send-rest` goes to open picks only; an
+ * unconfirmed one may still land, so it gets Check again and the single explicit retry, which only its
+ * code `IN_FLIGHT` hides. A Send again sends nothing while an earlier attempt is pending at the RPC:
+ * bridge-core refuses it `IN_FLIGHT`, `acceptUncertain` or not. A bridged pick whose wait failed gets
+ * Check again, which waits again. Claimed and closed picks offer nothing.
+ */
+export type PickAction = "claim" | "send-rest" | "check" | "retry"
+
+export function pickActions(p: BatchPick): readonly PickAction[] {
+	if (p.state === "bridged") return p.claim === "ready" ? ["claim"] : p.claim === "unread" ? ["check"] : []
+	if (p.state === "open") return ["send-rest"]
+	if (p.state === "unconfirmed") return p.code === "IN_FLIGHT" ? ["check"] : ["check", "retry"]
+	return []
+}
+
+const PICK_COPY: Record<PickState, { text: string; tone: Tone }> = {
+	picked: { text: "In this bridge", tone: "wait" },
+	bridged: { text: "Bridged", tone: "ok" },
+	claimed: { text: "Claimed", tone: "ok" },
+	open: { text: "Not sent", tone: "attn" },
+	unconfirmed: { text: "Unconfirmed", tone: "attn" },
+	closed: { text: "Spent elsewhere", tone: "bad" },
+}
+
+const CLAIM_COPY: Record<ClaimStage, { text: string; tone: Tone }> = {
+	waiting: { text: "Bridged; waiting for Aztec", tone: "wait" },
+	ready: { text: "Ready to claim", tone: "ok" },
+	sending: { text: "Claiming", tone: "wait" },
+	pending: { text: "Claim pending", tone: "attn" },
+	unread: { text: "Bridged; could not check Aztec", tone: "attn" },
+}
+
+/** A pick's state as a word on its tone; a bridged pick shows its claim's stage. */
+export function pickBadge(p: BatchPick): { text: string; tone: Tone } {
+	return p.state === "bridged" && p.claim ? CLAIM_COPY[p.claim] : PICK_COPY[p.state]
+}
+
+/**
+ * Where a batch stands: while a run is under way, proving or sending; once it settles, `stopped` as
+ * soon as any pick did not go through or a failure stands, else the stage of its claim.
+ */
+export type BatchStage = "proving" | "sending" | "waiting" | "claimable" | "claiming" | "pending" | "claimed" | "stopped"
+
+function claimStage(picks: readonly BatchPick[]): BatchStage {
+	const stages = new Set(picks.map((p) => p.claim))
+	if (stages.has("sending")) return "claiming"
+	if (stages.has("ready")) return "claimable"
+	return stages.has("pending") ? "pending" : "waiting"
+}
+
+export function batchStage(m: BridgeMachine): BatchStage | null {
+	const b = m.batch
+	if (!b) return null
+	if (b.running) return m.failure ? "stopped" : m.step === "preparing" ? "proving" : "sending"
+	if (b.picks.every((p) => p.state === "claimed")) return "claimed"
+	if (m.failure || b.picks.some(stalls)) return "stopped"
+	return claimStage(b.picks)
+}
+
+type BatchStep = { key: string; name: string; status: StepStatus; meta?: string }
+
+/** Prove, Send and Claim at each stage; a stopped batch fails at proving, at the send when nothing went, or waits on its claim. */
+const STEPS_AT: Record<Exclude<BatchStage, "stopped">, readonly [StepStatus, StepStatus, StepStatus]> = {
+	proving: ["current", "todo", "todo"],
+	sending: ["done", "current", "todo"],
+	waiting: ["done", "done", "current"],
+	claimable: ["done", "done", "current"],
+	claiming: ["done", "done", "current"],
+	pending: ["done", "done", "current"],
+	claimed: ["done", "done", "done"],
+}
+
+function stoppedSteps(m: BridgeMachine, picks: readonly BatchPick[]): readonly [StepStatus, StepStatus, StepStatus] {
+	if (m.failure?.during === "preparing") return ["failed", "todo", "todo"]
+	return picks.some((p) => p.state === "bridged" || p.state === "claimed") ? ["done", "done", "current"] : ["done", "failed", "todo"]
+}
+
+/** A batch's three steps: every proof, its one Ethereum transaction, then the claim. */
+export function batchSteps(m: BridgeMachine): BatchStep[] {
+	const stage = batchStage(m)
+	const b = m.batch
+	if (!b || !stage) return []
+	const [prove, send, claim] = stage === "stopped" ? stoppedSteps(m, b.picks) : STEPS_AT[stage]
+	const meta = stage === "proving" ? { meta: `${Math.min(b.proved + 1, b.of)} of ${b.of}` } : {}
+	return [
+		{ key: "prove", name: "Prove", status: prove, ...meta },
+		{ key: "send", name: "Send", status: send },
+		{ key: "claim", name: "Claim", status: claim },
+	]
 }
