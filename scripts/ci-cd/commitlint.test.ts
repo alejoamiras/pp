@@ -19,8 +19,8 @@ afterAll(() => {
 const run = (args: string[], cwd: string, env: Record<string, string> = {}) =>
 	spawnSync("bash", args, { cwd, encoding: "utf8", env: { ...process.env, ...env } })
 
-describe("commitlint-own.sh", () => {
-	// main gains a commit with a bad subject after bridge-v1 branched; a sync merges it in.
+/** A scratch repository on `main` with one commit, and git run in it unsigned and without hooks. */
+function scratchRepo() {
 	const dir = tempDir()
 	const id = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" }
 	const git = (...args: string[]) => {
@@ -35,6 +35,12 @@ describe("commitlint-own.sh", () => {
 	const commit = (message: string) => git("commit", "-q", "--allow-empty", "-m", message)
 	git("init", "-q", "-b", "main")
 	commit("feat: start")
+	return { dir, git, commit }
+}
+
+describe("commitlint-own.sh", () => {
+	// main gains a commit with a bad subject after bridge-v1 branched; a sync merges it in.
+	const { dir, git, commit } = scratchRepo()
 	git("branch", "bridge-v1")
 	commit("feat(pp-env): Privacy Pools v2 on a local anvil (#5)")
 	commit("fix: a later commit on main (#8)")
@@ -56,7 +62,28 @@ describe("commitlint-own.sh", () => {
 		const r = lint()
 		expect(r.stdout).toContain("subject-case")
 		expect(r.status).toBe(1)
-	})
+	}, 30_000)
+})
+
+// GitHub reads a skip annotation only in a pull request's head commit, so an earlier commit's would pass
+// the PR's own checks and stop every workflow on the push that lands it.
+describe("commitlint-own.sh on a workflow skip annotation", () => {
+	const { dir, git, commit } = scratchRepo()
+	const lint = (base: string) => run([join(ROOT, "scripts/ci-cd/commitlint-own.sh"), "HEAD", base], dir)
+
+	test("an earlier commit's bracketed annotation or skip-checks trailer fails a clean head", () => {
+		for (const message of ["fix: tidy the lint\n\nRetried [Skip CI] once.", "fix: tidy the lint\n\n\nskip-checks: true"]) {
+			const base = git("rev-parse", "HEAD")
+			commit(message)
+			commit("fix: a clean head")
+			const r = lint(base)
+			expect(r.stderr, message).toContain("skip annotation")
+			expect(r.status, message).toBe(1)
+		}
+		const base = git("rev-parse", "HEAD")
+		commit("docs: say when a change may skip ci runs\n\nNo annotation here: [skip-ci] is not one.")
+		expect(lint(base).status).toBe(0)
+	}, 30_000)
 })
 
 describe("lint-pr-title.sh", () => {
@@ -80,6 +107,12 @@ describe("lint-pr-title.sh", () => {
 		expect(title(long)).toBe(1)
 	}, 20_000)
 
+	test("a title may carry no workflow skip annotation, in any case", () => {
+		expect(title("ci: tidy the lint [skip ci]")).toBe(1)
+		expect(title("ci: tidy the lint [Actions Skip]")).toBe(1)
+		expect(title("docs: say when a change may skip ci runs")).toBe(0)
+	}, 20_000)
+
 	test("a title shaped like shell is data", () => {
 		const dir = tempDir()
 		const marker = join(dir, "ran")
@@ -90,19 +123,7 @@ describe("lint-pr-title.sh", () => {
 
 // Why merges pass an explicit body: GitHub's default lists each squashed commit as "* <subject>".
 describe("commitlint-own.sh on a squash body GitHub wrote", () => {
-	const dir = tempDir()
-	const id = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" }
-	const git = (...args: string[]) => {
-		const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
-			cwd: dir,
-			encoding: "utf8",
-			env: { ...process.env, ...id },
-		})
-		if (r.status !== 0) throw new Error(r.stderr)
-		return r.stdout.trim()
-	}
-	git("init", "-q", "-b", "main")
-	git("commit", "-q", "--allow-empty", "-m", "feat: start")
+	const { dir, git } = scratchRepo()
 	const base = git("rev-parse", "HEAD")
 
 	test("a subject at the header limit overruns the body as a bullet, and fails", () => {
