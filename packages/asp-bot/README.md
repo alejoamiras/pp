@@ -40,8 +40,8 @@ good, the labels it added stay usable as under any posted root: private sends an
 by its root time plus 1800 s land until their expiry, at most root time plus 3600 s, and an unshield
 or a screened exit lands while the registry's current root is still the one it anchored to. After a
 reorg at or below the record's block, `post_root` takes only a block that is not below the record's
-and not before its time, and at the record's own height only one at the same time; the bot skips
-any other as `record_ahead`, `root_time_regressed` or `new_time_on_same_block`.
+and not before its time, and at the record's own height only one at the same time; the bot checks
+the same rule before every post.
 
 ## Births
 
