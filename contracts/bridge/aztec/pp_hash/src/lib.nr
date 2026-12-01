@@ -3,6 +3,7 @@
 //! Assert messages are the shared rejection names.
 
 pub mod birth;
+mod circom_poseidon;
 mod test;
 
 use aztec::protocol::traits::{Deserialize, Serialize};
@@ -23,14 +24,23 @@ pub struct LabelPath {
     pub siblings: [Field; MAX_DEPTH],
 }
 
-/// circom Poseidon over one input (the ASP leaf is `hash_1([label])`).
+/// circom Poseidon over one input (the ASP leaf is `hash_1([label])`). In a circuit it takes the pinned
+/// permutation, which costs half the library's gates; unconstrained and public code keep the library's.
 pub fn hash_1(inputs: [Field; 1]) -> Field {
-    bn254::hash_1(inputs)
+    if std::runtime::is_unconstrained() {
+        bn254::hash_1(inputs)
+    } else {
+        circom_poseidon::permute(circom_poseidon::x5_2_config(), [0, inputs[0]])[0]
+    }
 }
 
-/// circom Poseidon over two inputs (a pool commitment, a LeanIMT node).
+/// circom Poseidon over two inputs (a pool commitment, a LeanIMT node), dispatched as `hash_1`.
 pub fn hash_2(inputs: [Field; 2]) -> Field {
-    bn254::hash_2(inputs)
+    if std::runtime::is_unconstrained() {
+        bn254::hash_2(inputs)
+    } else {
+        circom_poseidon::permute(circom_poseidon::x5_3_config(), [0, inputs[0], inputs[1]])[0]
+    }
 }
 
 /// The root `path` implies for `leaf`. Asserts `depth <= 19`, `index < 2^depth` and zero siblings past

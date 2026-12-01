@@ -1,4 +1,6 @@
 use crate::{assert_lean_imt_member, hash_1, hash_2, lean_imt_root, LabelPath, MAX_DEPTH};
+use crate::circom_poseidon::{permute, permute_with, x5_2_config, x5_3_config};
+use poseidon::poseidon::bn254;
 use crate::birth::{
     birth_id, birth_label, birth_nullifier, DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL,
     DOM_SEP__PP_BIRTH_NULLIFIER,
@@ -94,4 +96,52 @@ fn birth_hashes_match_ts() {
             == 0x21cb9b4a4aa712a1146e4ae2fcee22c3a026478a38765180970396ab564bbbe9,
     );
     assert(birth_id(label, 0x5ec0) == 0x11bac41f6aee342ca7df5b45f6ee20ac2fca368a1c982b10d818ba4ab586726b);
+}
+
+// nargo runs a test without arguments as a circuit, where `hash_1` and `hash_2` take the pinned
+// permutation: each must equal the library's, over edge values and a chain of pseudo-random ones.
+#[test]
+fn pinned_poseidon_matches_library_in_circuit() {
+    assert(!std::runtime::is_unconstrained());
+    let edges: [Field; 6] = [0, 1, 2, -1, -2, 0x100000000000000000000000000000000];
+    for i in 0..edges.len() {
+        for j in 0..edges.len() {
+            assert(hash_2([edges[i], edges[j]]) == bn254::hash_2([edges[i], edges[j]]));
+        }
+        assert(hash_1([edges[i]]) == bn254::hash_1([edges[i]]));
+    }
+    let mut a = 0x0a5b;
+    let mut b = 0x1abe1;
+    for _ in 0..32 {
+        assert(hash_1([a]) == bn254::hash_1([a]));
+        assert(hash_2([a, b]) == bn254::hash_2([a, b]));
+        b = bn254::hash_2([b, a]);
+        a = bn254::hash_1([b]);
+    }
+}
+
+// The fuzzer's inputs, on the same permutation the circuit uses.
+#[test]
+fn pinned_poseidon_matches_library(a: Field, b: Field) {
+    assert(permute(x5_2_config(), [0, a])[0] == bn254::hash_1([a]));
+    assert(permute(x5_3_config(), [0, a, b])[0] == bn254::hash_2([a, b]));
+}
+
+unconstrained fn same(x: Field) -> Field {
+    x
+}
+
+unconstrained fn off_by_one(x: Field) -> Field {
+    x + 1
+}
+
+// A pin's witness is bound to its value: the honest hint proves, any other fails the circuit at the pin.
+#[test]
+fn honest_pin_hint_proves() {
+    assert(permute_with(x5_3_config(), [0, 1, 2], same)[0] == bn254::hash_2([1, 2]));
+}
+
+#[test(should_fail)]
+fn wrong_pin_hint_fails_the_circuit() {
+    let _ = permute_with(x5_3_config(), [0, 1, 2], off_by_one);
 }
