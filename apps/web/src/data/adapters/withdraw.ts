@@ -16,9 +16,9 @@ import { assertSpendable } from "../chunks"
 import { BridgeFailure } from "../errors"
 import { parseAztecAddress } from "../parse"
 import type { AztecPort, AztecSendHooks, Sent } from "../ports"
-import type { AztecAddress } from "../stack-types"
+import type { AztecAddress, LabelPath } from "../stack-types"
 import { type AztecDeps, sendThroughWallet } from "./aztec"
-import { checkedPath, pathArg, type TokenSendDeps } from "./token-sends"
+import { checkedSend, pathArg, type TokenSendDeps } from "./token-sends"
 
 export interface WithdrawDeps extends Omit<TokenSendDeps, "registry"> {
 	/** Builds `exit_public` and `exit_private` with bridge-core's refusals; nothing on it writes. */
@@ -78,13 +78,14 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 		action: "exitPublic" | "exitPrivate",
 		from: AztecAddress,
 		payload: ExecutionPayload,
-		on: AztecSendHooks,
+		on: AztecSendHooks & { unmoved?(): Promise<void> },
 	): Promise<Sent> =>
 		sendThroughWallet(aztec, {
 			epoch: on.epoch,
 			from,
 			payload,
 			contracts: registeredBy(action),
+			...(on.unmoved ? { unmoved: on.unmoved } : {}),
 			handoff: () => on.handoff(),
 			sent: () => on.sent?.(),
 		})
@@ -99,16 +100,18 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 		},
 		async exitPrivate(from, a, on) {
 			const { payee, amount, label } = a
-			const path = await checkedPath(d.allowList, label)
-			const payload = await d.client.exitPrivatePayload({ payee, amount, label, path })
-			await expectPayload(
-				payload,
-				d.sponsoredFpc,
-				hubCall("exit_private", [EthAddress.fromString(payee), amount, new Fr(label), pathArg(path)]),
-			)
-			// The notes as they are now: one spend takes at most the label's 8 largest.
-			assertSpendable(await d.notes(from, label), amount)
-			return send(d.aztec, "exitPrivate", from, payload, on)
+			return checkedSend(d.allowList, [label], on, async ([path], hooks) => {
+				const checked = path as LabelPath
+				const payload = await d.client.exitPrivatePayload({ payee, amount, label, path: checked })
+				await expectPayload(
+					payload,
+					d.sponsoredFpc,
+					hubCall("exit_private", [EthAddress.fromString(payee), amount, new Fr(label), pathArg(checked)]),
+				)
+				// The notes as they are now: one spend takes at most the label's 8 largest.
+				assertSpendable(await d.notes(from, label), amount)
+				return send(d.aztec, "exitPrivate", from, payload, hooks)
+			})
 		},
 	}
 }

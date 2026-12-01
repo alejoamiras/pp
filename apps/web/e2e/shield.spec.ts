@@ -9,8 +9,8 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import type { PoolNoteView } from "@pp/pool-client"
 import { formatAmount, plainAmount } from "../src/ui/format"
-import { seededStack } from "./stack"
-import { amountOf, bridgeAndClaim, stepLog, submitted, watchPage } from "./support"
+import { listsNow, ownPoolUser, seededStack } from "./stack"
+import { amountOf, bridgeAndClaim, holdNext, releaseHeld, stepLog, submitted, walletCalls, watchPage } from "./support"
 
 test.use({ family: "shield", cells: 2, spares: 0 })
 test.skip(({ run }) => run.mode !== "stack", "the sandbox build shields in the fixture world, which the unit suite covers")
@@ -125,9 +125,24 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
 	await expect(dialog.getByLabel("Recipient on Aztec")).toHaveValue(recipient ?? "")
 	await dialog.getByLabel(/Amount/).fill(plainAmount(sent, s.decimals))
+	// The wallet holds the send past its handoff while a pool deposit moves the allow list, so its proof
+	// anchors on a record the page's path was not read from and fails the label check before anything
+	// exists to broadcast; the page then reads a fresh path and sends once more.
+	const asked = await walletCalls(frame, "sendTx")
+	const handed = (await submitted(frame)).length
+	await holdNext(frame, "sendTx")
 	step("start")
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
+	await expect.poll(() => walletCalls(frame, "sendTx"), { timeout: WAIT.sent }).toBe(asked + 1)
+	// Read once the send is held, so only a post after the page's last read can satisfy the wait.
+	const lists = await listsNow(s)
+	await ownPoolUser(s, [10n ** BigInt(s.decimals)])
+	await expect.poll(() => listsNow(s), { timeout: WAIT.approved, intervals: [500] }).not.toBe(lists)
+	step("allow list moved under the held send")
+	expect(await releaseHeld(frame)).toBe(1)
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	expect(await walletCalls(frame, "sendTx"), "the send failed its label check once, then went out on a fresh path").toBe(asked + 2)
+	expect((await submitted(frame)).length, "only the second reached the node").toBe(handed + 1)
 	step("transfer sent")
 
 	await dialog.getByRole("button", { name: "Close" }).click()
@@ -149,7 +164,7 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	step("two-label send sent")
 
 	const txs = await submitted(frame)
-	expect(txs, "the claim, the unshield, both shields and both transfers, each once").toHaveLength(6)
+	expect(txs, "the claim, the unshield, both shields and both transfers, each once: a failed label check reaches no node").toHaveLength(6)
 	expect(new Set(txs.map((tx) => tx.hash)).size, "six distinct transactions").toBe(6)
 	const node = createAztecNodeClient(s.manifest.aztecNode)
 	for (const tx of txs) expect((await node.getTxReceipt(TxHash.fromString(tx.hash))).hasExecutionSucceeded(), tx.hash).toBe(true)

@@ -9,7 +9,9 @@ import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import type { Address } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { withRoot } from "../../test-utils/record"
+import { kitNotMember } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
+import { NothingSent } from "../errors"
 import type { AllowListPort, AztecSendHooks } from "../ports"
 import type { AztecAddress, LabelCheck, LabelPath } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
@@ -168,6 +170,32 @@ describe("withdrawals to Ethereum", () => {
 		])
 		expect(p.calls[1]?.args.slice(0, 7).map((a) => a.toBigInt())).toEqual([BigInt(TOKEN), BigInt(PAYEE), 5n, 77n, 1n, 1n, 7n])
 		expect(hooks.handoff).toHaveBeenCalledOnce()
+	})
+
+	test("a private exit whose proof fails the label check is built again on a path from the moved record and lands; a second failure sent nothing", async () => {
+		const NOT_MEMBER = kitNotMember()
+		const r = rig()
+		const record = (sequence: bigint) => ({
+			record: withRoot({ sequence, poolRoot: 8n + sequence, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
+			nowSec: 2n,
+		})
+		let sequence = 1n
+		r.allowList.current.mockImplementation(async () => record(sequence))
+		r.allowList.check.mockImplementation(async (v) => ({
+			state: "ACTIVE",
+			path: { ...ACTIVE.path, siblings: [v.record.sequence, ...ACTIVE.path.siblings.slice(1)] },
+		}))
+		r.wallet.sendTx.mockImplementationOnce(async () => {
+			sequence++
+			throw NOT_MEMBER
+		})
+		const hooks = on()
+		await expect(r.port.exitPrivate(ME, confirmed, hooks)).resolves.toMatchObject({ status: "success" })
+		expect(r.client.exitPrivatePayload.mock.calls.map(([a]) => a.path.siblings[0])).toEqual([1n, 2n])
+		expect([hooks.handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([2, 2])
+		r.wallet.sendTx.mockRejectedValue(NOT_MEMBER)
+		await expect(r.port.exitPrivate(ME, confirmed, on())).rejects.toBeInstanceOf(NothingSent)
+		expect(r.wallet.sendTx).toHaveBeenCalledTimes(4)
 	})
 
 	test("the private exit builds nothing for a label the list does not hold; a refused payee, notes that no longer cover it, or a refused handoff send nothing", async () => {

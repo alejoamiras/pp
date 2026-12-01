@@ -2,7 +2,7 @@ import { type Query, type QueryClient, useQueryClient } from "@tanstack/react-qu
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import type { Hex } from "viem"
 import type { AztecAddress } from "../data/stack-types"
-import { isWalletRefusal, type UiCode } from "../data/errors"
+import { isWalletRefusal, NothingSent, type UiCode } from "../data/errors"
 import type { Activity, BalanceRead, Change, Stage } from "../data/pending"
 import type { Sent } from "../data/ports"
 import { busyCode, type SendLock } from "../data/send-lock"
@@ -250,8 +250,9 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 				if (outcome.ok) stage("included")
 				return outcome
 			} catch (err) {
-				if (!handed) return beforeHandoffOutcome(err)
-				// Past the handoff, only a trusted refusal shape is a no; anything else may hide a send that went out.
+				// Past the handoff, only a trusted refusal shape is a no, and only what the adapter proved sent
+				// nothing reads as before it; anything else may hide a send that went out.
+				if (!handed || err instanceof NothingSent) return beforeHandoffOutcome(err instanceof NothingSent ? err.failure : err)
 				if (isWalletRefusal(err)) return { ok: false, code: "WALLET_REJECTED" }
 				hold(from, { action })
 				return { ok: false, code: "UNKNOWN" }

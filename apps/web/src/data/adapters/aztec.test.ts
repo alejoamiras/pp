@@ -7,7 +7,8 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/a
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { stageManifest } from "../capabilities"
 import type { Hex } from "viem"
-import { ProviderError } from "../errors"
+import { BridgeFailure, codeOf, NothingSent, ProviderError } from "../errors"
+import { kitNotMember, NOT_MEMBER_MESSAGE } from "../../test-utils/wallet-errors"
 import { parseAztecAddress } from "../parse"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
@@ -97,6 +98,44 @@ describe("the Aztec adapter", () => {
 		// Wording is no proof past the handoff.
 		r.wallet.sendTx.mockRejectedValueOnce(new Error("User rejected the request"))
 		await expect(send()).resolves.toEqual({ status: "unconfirmed" })
+	})
+
+	test("reads a checked spend's failed label check past the handoff as nothing sent only in a tested wallet's measured shape", async () => {
+		const r = rig()
+		const unmoved = async () => {}
+		const send = () =>
+			sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], unmoved, handoff: () => {} })
+		r.wallet.sendTx.mockRejectedValueOnce(kitNotMember())
+		const failed = await send().catch((e: unknown) => e)
+		expect(failed instanceof NothingSent && codeOf(failed.failure)).toBe("LIST_MOVED")
+		// A send that checks no label cannot fail one: the shape proves nothing there.
+		r.wallet.sendTx.mockRejectedValueOnce(kitNotMember())
+		const unchecked = sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
+		await expect(unchecked).resolves.toEqual({ status: "unconfirmed" })
+		// The words bare, without the PXE's context, with more on the assertion's line, or in the released
+		// wallet's envelope, whose shape is not measured, may follow a broadcast.
+		const [assertion, ...context] = NOT_MEMBER_MESSAGE.split("\n")
+		const envelope = { code: -32000, message: NOT_MEMBER_MESSAGE, data: { walletErrorCode: "SIMULATION_FAILED", walletTraceId: "1" } }
+		for (const other of [
+			new Error(NOT_MEMBER_MESSAGE),
+			kitNotMember(assertion),
+			kitNotMember([`${assertion} after the send`, ...context].join("\n")),
+			new Error(JSON.stringify(envelope)),
+		]) {
+			r.wallet.sendTx.mockRejectedValueOnce(other)
+			await expect(send(), other.message).resolves.toEqual({ status: "unconfirmed" })
+		}
+	})
+
+	test("reads what the payload proves against beside its last reads, and refuses before the handoff when it moved", async () => {
+		const r = rig()
+		const handoff = vi.fn()
+		const unmoved = vi.fn(async () => {
+			throw new BridgeFailure("LIST_MOVED")
+		})
+		const sent = sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], unmoved, handoff })
+		await expect(sent).rejects.toMatchObject({ code: "LIST_MOVED" })
+		expect([unmoved.mock.calls.length, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([1, 0, 0])
 	})
 
 	test("reads its own transaction's receipt as included, reverted at its block, or pending while not mined; another's is no answer", async () => {

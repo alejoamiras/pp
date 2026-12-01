@@ -14,7 +14,7 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { registeredBy } from "../capabilities"
 import { assertOneTx, assertSpendable, MAX_LABELS_PER_TX } from "../chunks"
-import { AllowListError, BridgeFailure, codeOf } from "../errors"
+import { AllowListError, BridgeFailure, codeOf, NothingSent } from "../errors"
 import { NO_LIST_CODES, noListCode, spendFresh } from "../list-post"
 import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
@@ -51,11 +51,22 @@ export async function checkedPath(allowList: TokenSendDeps["allowList"], label: 
 /**
  * Each label's path, in order, all from one record, so the spends of one transaction prove against one
  * list.
+ * @throws as `checkedLists`
+ */
+export async function checkedPaths(allowList: TokenSendDeps["allowList"], labels: readonly bigint[]): Promise<LabelPath[]> {
+	return (await checkedLists(allowList, labels)).paths
+}
+
+/**
+ * Each label's path, in order, and the record they were checked against, all of one list.
  * @throws `LABEL_ABSENT` when the list does not hold one of them, `LIST_STALE` when the list is too old to
  *   spend against or the record carries none, and the allow list's own `LIST_*` failures when it could not
  *   be checked or its record could not be read
  */
-export async function checkedPaths(allowList: TokenSendDeps["allowList"], labels: readonly bigint[]): Promise<LabelPath[]> {
+async function checkedLists(
+	allowList: TokenSendDeps["allowList"],
+	labels: readonly bigint[],
+): Promise<{ paths: LabelPath[]; record: AllowListView["record"] }> {
 	let view = await recordNow(allowList)
 	// A check can wait behind others, a download and a tree build, while new roots land and chain time
 	// passes. What it says stands only once the record read after it still commits to the lists it was
@@ -70,7 +81,7 @@ export async function checkedPaths(allowList: TokenSendDeps["allowList"], labels
 		if (listsKey(after.record) === listsKey(view.record) && !renewed) {
 			if (refusal) throw new BridgeFailure(refusal)
 			if (!spendFresh(after)) throw new BridgeFailure("LIST_STALE")
-			return verdicts.map((v) => (v as { path: LabelPath }).path)
+			return { paths: verdicts.map((v) => (v as { path: LabelPath }).path), record: after.record }
 		}
 		view = after
 	}
@@ -108,6 +119,58 @@ async function verdictIn(allowList: TokenSendDeps["allowList"], view: AllowListV
 	})
 	if (check === null || check.state === "STALE_ROOT") return { refuse: "LIST_STALE" }
 	return check.state === "ABSENT" ? { refuse: "LABEL_ABSENT" } : { path: check.path }
+}
+
+/** A checked spend's hooks: its send also reads the record again right before the handoff. */
+type CheckedHooks = AztecSendHooks & { unmoved(): Promise<void> }
+
+/**
+ * A checked spend of `labels`, tried once more inside the same send when the allow list moved under the
+ * first try before anything went out: the record read again before the handoff commits to other lists,
+ * or the wallet's execution failed the label check. Each try checks its paths and builds afresh. A second
+ * move is the user's to try again. Once the first try reached the wallet, a failure of the second before
+ * its own handoff sent nothing either, and is thrown as `NothingSent`; otherwise it is thrown as it was.
+ */
+export async function checkedSend(
+	allowList: TokenSendDeps["allowList"],
+	labels: readonly bigint[],
+	on: AztecSendHooks,
+	send: (paths: LabelPath[], on: CheckedHooks) => Promise<Sent>,
+): Promise<Sent> {
+	const attempt = async (hooks: AztecSendHooks) => {
+		const { paths, record } = await checkedLists(allowList, labels)
+		return send(paths, { ...hooks, unmoved: () => unmovedSince(allowList, record) })
+	}
+	let reached: boolean
+	try {
+		return await attempt(on)
+	} catch (err) {
+		if (codeOf(err instanceof NothingSent ? err.failure : err) !== "LIST_MOVED") throw err
+		reached = err instanceof NothingSent
+	}
+	let handed = false
+	try {
+		return await attempt({
+			...on,
+			handoff() {
+				on.handoff()
+				handed = true
+			},
+		})
+	} catch (err) {
+		throw reached && !handed && !(err instanceof NothingSent) ? new NothingSent(err) : err
+	}
+}
+
+/**
+ * Refuses with `LIST_MOVED` once the record commits to other lists than `record`, and with `LIST_STALE`
+ * once it is too old to spend against; a read that fails leaves both to the wallet's check.
+ */
+async function unmovedSince(allowList: TokenSendDeps["allowList"], record: AllowListView["record"]): Promise<void> {
+	const now = await allowList.current().catch(() => null)
+	if (now === null) return
+	if (listsKey(now.record) !== listsKey(record)) throw new BridgeFailure("LIST_MOVED")
+	if (!spendFresh(now)) throw new BridgeFailure("LIST_STALE")
 }
 
 /** A label path as the token's methods take it. */
@@ -161,7 +224,7 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, "transferPriv
 	const send = async (
 		action: TokenSend,
 		from: AztecAddress,
-		on: AztecSendHooks,
+		on: AztecSendHooks & { unmoved?(): Promise<void> },
 		build: (wallet: Wallet) => Promise<ExecutionPayload>,
 	): Promise<Sent> => {
 		const payload = await build(boundTo(d.aztec, on.epoch).wallet)
@@ -170,6 +233,7 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, "transferPriv
 			from,
 			payload,
 			contracts: registeredBy(action),
+			...(on.unmoved ? { unmoved: on.unmoved } : {}),
 			handoff: () => on.handoff(),
 			sent: () => on.sent?.(),
 		})
@@ -180,13 +244,13 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, "transferPriv
 		at: { label: bigint; amount: bigint },
 		on: AztecSendHooks,
 		build: (wallet: Wallet, path: LabelPath) => Promise<ExecutionPayload>,
-	): Promise<Sent> => {
-		const path = await checkedPath(d.allowList, at.label)
-		// Read after the check's wait, so notes spent meanwhile (from another tab) refuse here, not in the
-		// wallet, where a failed simulation cannot be told from a send that went out.
-		assertSpendable(await d.notes(from, at.label), at.amount)
-		return send(action, from, on, (wallet) => build(wallet, path))
-	}
+	): Promise<Sent> =>
+		checkedSend(d.allowList, [at.label], on, async ([path], hooks) => {
+			// Read after the check's wait, so notes spent meanwhile (from another tab) refuse here, not in the
+			// wallet, where a failed simulation cannot be told from a send that went out.
+			assertSpendable(await d.notes(from, at.label), at.amount)
+			return send(action, from, hooks, (wallet) => build(wallet, path as LabelPath))
+		})
 	return {
 		transferPrivate: async (from, a, on) => {
 			assertRecipient(a.to)
@@ -195,15 +259,14 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, "transferPriv
 		transferBatch: async (from, { to, sends }, on) => {
 			const rows = checkedBatch(sends)
 			assertRecipient(to)
-			const paths = await checkedPaths(
-				d.allowList,
-				rows.map((s) => s.label),
-			)
-			// As `spend`: read after the checks' wait, so notes spent or arrived meanwhile refuse before the handoff.
-			const parts: { notes: bigint[]; amount: bigint }[] = []
-			for (const s of rows) parts.push({ notes: await d.notes(from, s.label), amount: s.amount })
-			assertOneTx(parts)
-			return send("transferLabels", from, on, (wallet) => payloads.transferLabels(wallet, to, rows, paths))
+			const labels = rows.map((s) => s.label)
+			return checkedSend(d.allowList, labels, on, async (paths, hooks) => {
+				// As `spend`: read after the checks' wait, so notes spent or arrived meanwhile refuse before the handoff.
+				const parts: { notes: bigint[]; amount: bigint }[] = []
+				for (const s of rows) parts.push({ notes: await d.notes(from, s.label), amount: s.amount })
+				assertOneTx(parts)
+				return send("transferLabels", from, hooks, (wallet) => payloads.transferLabels(wallet, to, rows, paths))
+			})
 		},
 		unshield: (from, a, on) => spend("unshield", from, a, on, (wallet, path) => payloads.unshield(wallet, a, path)),
 		shield: async (from, { to, amount }, on) => {
