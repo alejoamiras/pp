@@ -128,8 +128,9 @@ own windows. `real-wallet/run.ts` gives the run a fresh state directory (a `mkdt
 `PP_E2E_STATE_DIR`, else of `.e2e-state/`), runs `agent.sh` on the local stack (`PP_E2E_MODE=stack`,
 so `bun run demo:prepare` first) with `PP_E2E_WALLET=real`, then fails if a listener, a port row, a
 browser process or the `real-wallet/` directory of the run survives. Playwright's output ends with
-`real-wallet: N/8 passed as expected`, which `bun run nightly real-wallet` (the suite in
-`scripts/nightly.ts`) requires at 8/8: boot, connects, claims, ragequits, withdraws, pays the other
+`real-wallet: 8/8 passed as expected`, or `real-wallet: N passed, expected 8` when the count differs,
+which `bun run nightly real-wallet` (the suite in `scripts/nightly.ts`) requires at 8/8: boot, connects,
+claims, ragequits, withdraws, pays the other
 account, pays it from two labels in one transaction, and a bridge of four notes claimed with one
 approval. The Aztec side is the
 wallet, approved in its own windows; the Ethereum side is the kit's injected wallet, signing as the

@@ -24,7 +24,17 @@ describe("count reporter", () => {
 			r.onTestEnd(tc("claims"), res("passed", 1))
 			r.onTestEnd(tc("marked-to-fail", "failed"), res("failed"))
 		})
-		expect(lines).toEqual([`real-wallet: 1/${REAL_WALLET_TESTS} passed as expected`])
+		expect(lines).toEqual([`real-wallet: 1 passed, expected ${REAL_WALLET_TESTS}`])
+	})
+
+	it("says as expected only at the total, and names a count above it plainly", () => {
+		const passing = (n: number) => (r: CountReporter) => {
+			for (let i = 0; i < n; i++) r.onTestEnd(tc(`t${i}`), res("passed"))
+		}
+		expect(printed(passing(REAL_WALLET_TESTS))).toEqual([`real-wallet: ${REAL_WALLET_TESTS}/${REAL_WALLET_TESTS} passed as expected`])
+		expect(printed(passing(REAL_WALLET_TESTS + 1))).toEqual([
+			`real-wallet: ${REAL_WALLET_TESTS + 1} passed, expected ${REAL_WALLET_TESTS}`,
+		])
 	})
 
 	it("counts one test repeated with --repeat-each once", () => {
@@ -32,6 +42,6 @@ describe("count reporter", () => {
 		const lines = printed((r) => {
 			for (const i of [0, 1, 2]) r.onTestEnd(repeat(`boot-${i}`, i), res("passed"))
 		})
-		expect(lines).toEqual([`real-wallet: 1/${REAL_WALLET_TESTS} passed as expected`])
+		expect(lines).toEqual([`real-wallet: 1 passed, expected ${REAL_WALLET_TESTS}`])
 	})
 })
