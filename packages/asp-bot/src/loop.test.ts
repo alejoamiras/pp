@@ -587,9 +587,10 @@ describe("a tick, edges", () => {
 		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(set3), poolSize: 4n } })
 	})
 
-	it("with a cadence, posts a held change at the block it matched when an attempt finds no match, unless that block is gone", async () => {
+	it("with a cadence, posts a held change at the block it matched when an attempt finds no match, once that block reads again", async () => {
 		const set4 = [1n, 2n, 3n, 4n, 5n].map(aspLeaf)
-		for (const reorged of [false, true]) {
+		// Reads of the matched block that fail: none, one (a dropped request), or every one (a reorged block).
+		for (const failing of [0, 1, Number.POSITIVE_INFINITY]) {
 			const { s, ports, advance } = chain()
 			const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
 			expect((await bot.tick()).post).toBe(true)
@@ -598,20 +599,21 @@ describe("a tick, edges", () => {
 			const matched = s.l1.number
 			// Ethereum moves on to set3 while the API already serves set4: no set matches the selected block.
 			advance(root(set3), set4)
+			let failed = 0
 			ports.aspRootAt = async (e) => {
 				if (e.number !== matched) return s.chainRoot
-				if (reorged) throw new Error("block not canonical")
+				if (failed++ < failing) throw new Error("block not canonical")
 				return root(set2)
 			}
 			s.aztecTime = 1_600n
-			if (reorged) {
-				expect(await bot.tick()).toEqual({ post: false, reason: "matched_block_gone" })
-				expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
+			for (let i = 0; i < Math.min(failing, 2); i++)
+				expect(await bot.tick()).toEqual({ post: false, reason: "matched_block_unconfirmed" })
+			if (failing === Number.POSITIVE_INFINITY) {
 				expect(s.record.sequence).toBe(1n)
-			} else {
-				expect((await bot.tick()).post).toBe(true)
-				expect(s.record).toMatchObject({ sequence: 2n, poolRoot: root(set2), l1Block: matched })
+				continue
 			}
+			expect((await bot.tick()).post).toBe(true)
+			expect(s.record).toMatchObject({ sequence: 2n, poolRoot: root(set2), l1Block: matched })
 		}
 	})
 
@@ -659,6 +661,34 @@ describe("a tick, edges", () => {
 		expect(s.record.poolRoot).toBe(root(set2))
 		advance(root(set3), set3)
 		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+	})
+
+	it("credits a landed post by its sequence and roots, across a failed retry, and never one another process made", async () => {
+		const set4 = [1n, 2n, 3n, 4n, 5n].map(aspLeaf)
+		for (const landedBy of ["us", "another"] as const) {
+			const { s, ports, advance } = chain()
+			const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+			expect((await bot.tick()).post).toBe(true)
+			advance(root(set2), set2)
+			s.aztecTime = 1_600n
+			// Two sends that throw without landing yet: set2's, then a retry carrying set3.
+			const post = ports.post
+			const sent: PostArgs[] = []
+			ports.post = async (a) => {
+				sent.push(a)
+				throw new Error("send timed out")
+			}
+			expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+			advance(root(set3), set3)
+			expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+			ports.post = post
+			// The first send lands at sequence 2, or another process lands the same roots at sequence 3.
+			const first = sent[0] as PostArgs
+			const sequence = landedBy === "us" ? first.sequence : first.sequence + 1n
+			s.record = { ...first, sequence, root: combineRoots(first.poolRoot, first.birthRoot) }
+			advance(root(set4), set4)
+			expect((await bot.tick()).post).toBe(landedBy === "another")
+		}
 	})
 
 	it("posts at once after set_poster clears the record, even during a hold", async () => {

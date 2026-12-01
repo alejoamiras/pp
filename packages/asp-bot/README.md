@@ -38,15 +38,16 @@ between a client's path read and its wallet's anchor fails that spend. The stand
 
 - A change waits until that much Aztec chain time has passed since the read of this process's last
   list-changing post, then posts with every change the bot can match by then. A post whose send
-  failed but which landed counts, once the record shows it. After `set_poster` clears the record, the
+  failed but which landed counts, once the record shows its roots at its sequence. After `set_poster` clears the record, the
   first post goes at once.
 - A heartbeat would carry the waiting change, so it waits too, and posts can be up to the cadence
   apart.
 - When an attempt at the ASP API finds no set matching the selected block, as while the operator's
   root moves faster than that block's lag, the bot posts the last set it matched, at the newest block
   where it matched: a due change, or a heartbeat of the posted lists. It first reads that block's root
-  again with `requireCanonical` and posts nothing if a reorg dropped it (`matched_block_gone`). An
-  approval newer than that block waits for a later post. A deferred attempt waits for its floor
+  again with `requireCanonical` and posts nothing until that read succeeds (`matched_block_unconfirmed`):
+  a reorged block stays unposted, a dropped request is retried on a later tick. An approval newer than
+  that block waits for a later post. A deferred attempt waits for its floor
   instead, since the next attempt may match a newer set to batch.
 - A held change also posts once the record's root is 1200 s old, leaving 300 s of the 1500 s a client
   proving for 300 s allows.

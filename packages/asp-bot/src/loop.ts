@@ -26,7 +26,7 @@ export interface Ports {
 	log(event: string, fields?: Record<string, unknown>): void
 }
 
-type Halt = "not_poster" | "no_l1_block" | "empty_set" | "asp_root_mismatch" | "size_mismatch" | "matched_block_gone"
+type Halt = "not_poster" | "no_l1_block" | "empty_set" | "asp_root_mismatch" | "size_mismatch" | "matched_block_unconfirmed"
 /** `asp_deferred`: the ASP API is needed but its request floor has not passed; not logged, since it repeats every tick. */
 export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred" | "error" }
 
@@ -65,8 +65,8 @@ export class Poster {
 	private held: Pool | null = null
 	private lastReadTime: bigint | null = null
 	private lastChangeReadTime: bigint | null = null
-	/** A list-changing post sent but not known to have landed, with its read time. */
-	private sent: { poolRoot: bigint; birthRoot: bigint; readTime: bigint } | null = null
+	/** List-changing posts sent but not known to have landed, with their read times. */
+	private pending: { sequence: bigint; poolRoot: bigint; birthRoot: bigint; readTime: bigint }[] = []
 	/** The newest selected block at which `pool` was matched, where a bot with a cadence can still post it. */
 	private poolAt: L1Block | null = null
 	/** Whether a list change has been held since the last landed post. */
@@ -166,40 +166,53 @@ export class Poster {
 			else if (d.reason !== "unchanged") p.log(d.reason, { sequence: record.sequence, l1Block: e.number })
 			return d
 		}
-		// A block matched on an earlier tick is read again before it is signed: a reorg may have dropped it.
-		if (at.earlier && (await p.aspRootAt(e).catch(() => null)) !== pool.root) {
-			this.poolAt = null
-			return this.halt("matched_block_gone", { l1Block: e.number })
-		}
+		if (at.earlier && !(await this.stillMatched(at))) return { post: false, reason: "matched_block_unconfirmed" }
 		await this.send(d, record, { pool, birthLeaves }, tip.time)
 		return d
+	}
+
+	/**
+	 * Reads a block matched on an earlier tick again before it is signed, since a reorg may have dropped it.
+	 * A failed read, as for a block no longer canonical, keeps the block for a later tick; a root that differs
+	 * forgets it.
+	 */
+	private async stillMatched(at: ListAt): Promise<boolean> {
+		const root = await this.ports.aspRootAt(at.e).catch(() => undefined)
+		if (root === at.pool.root) return true
+		if (root !== undefined) this.poolAt = null
+		this.halt("matched_block_unconfirmed", { l1Block: at.e.number, read: root !== undefined })
+		return false
 	}
 
 	/** Sends `d`'s post and, once it lands, moves the clocks it starts. */
 	private async send(d: Decision & { post: true }, record: RootRecord, lists: { pool: Pool; birthLeaves: bigint[] }, readTime: bigint) {
 		const { args } = d
 		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
-		if (changes) this.sent = { poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime }
+		if (changes) this.pending.push({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
 		// Held first: the record names the sequence once the post is proposed, before `post` resolves at the checkpoint.
 		const body = { sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, poolLeaves: lists.pool.leaves }
 		this.book.hold({ ...body, birthLeaves: lists.birthLeaves }, args.rootTime)
 		const { inclusionTime } = await this.ports.post(args)
 		this.book.setCurrent(args)
 		this.lastReadTime = readTime
-		if (changes) {
-			this.lastChangeReadTime = readTime
-			this.sent = null
-		}
+		if (changes) this.lastChangeReadTime = readTime
+		this.pending = this.pending.filter((s) => s.sequence > args.sequence)
 		const held = this.holding
 		this.holding = false
 		this.ports.log("posted", { ...args, readTime, inclusionTime, age: inclusionTime - args.rootTime, ...(held ? { held } : {}) })
 	}
 
-	/** A change post whose send failed may still have landed: the record says so, and it starts the cadence. */
+	/**
+	 * A change post whose send failed may still have landed: a record at its sequence with its roots says
+	 * so, and it starts the cadence. A pending post at or below the record's sequence can no longer land.
+	 */
 	private noteLanded(record: RootRecord): void {
-		if (!this.sent || record.poolRoot !== this.sent.poolRoot || record.birthRoot !== this.sent.birthRoot) return
-		this.lastChangeReadTime = this.sent.readTime
-		this.sent = null
+		const ours = this.pending.find(
+			(s) => s.sequence === record.sequence && s.poolRoot === record.poolRoot && s.birthRoot === record.birthRoot,
+		)
+		this.pending = this.pending.filter((s) => s.sequence > record.sequence)
+		if (!ours) return
+		if (this.lastChangeReadTime === null || ours.readTime > this.lastChangeReadTime) this.lastChangeReadTime = ours.readTime
 		this.holding = false
 	}
 
@@ -265,7 +278,7 @@ export class Poster {
 		this.poolAt = null
 		this.held = null
 		this.holding = false
-		this.sent = null
+		this.pending = []
 	}
 
 	/** Serves the current record when its roots and lengths are the lists this process holds, as after a restart. */

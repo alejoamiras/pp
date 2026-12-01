@@ -76,7 +76,7 @@ const skip = (reason: SkipReason): Decision => ({ post: false, reason })
  * `lastChangeReadTime`; `rootTime` is the record's.
  */
 export function changeDue(aztecTime: bigint, lastChangeReadTime: bigint | null, listCadenceSec: bigint, rootTime: bigint): boolean {
-	if (lastChangeReadTime === null || aztecTime - lastChangeReadTime >= listCadenceSec) return true
+	if (listCadenceSec === 0n || lastChangeReadTime === null || aztecTime - lastChangeReadTime >= listCadenceSec) return true
 	return aztecTime - rootTime >= MAX_HELD_ROOT_AGE_SEC
 }
 

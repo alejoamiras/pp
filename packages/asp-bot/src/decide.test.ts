@@ -54,6 +54,10 @@ describe("decide", () => {
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, lastChangeReadTime: base.aztecTime - 600n })).toBe("post")
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, lastChangeReadTime: null })).toBe("post")
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, listCadenceSec: 0n })).toBe("post")
+		// No cadence posts at once even when the pinned block reads earlier than the last change's.
+		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, listCadenceSec: 0n, lastChangeReadTime: base.aztecTime + 72n })).toBe(
+			"post",
+		)
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, postNow: true })).toBe("post")
 		// A record whose root is 1200 s old takes the change at once, cadence or not.
 		const aged = (rootTime: bigint) => reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, record: { ...record, rootTime } })
