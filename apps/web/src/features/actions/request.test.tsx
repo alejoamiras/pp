@@ -3,6 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { BridgeFailure, messageOf, REQUEST_CODE_MESSAGES } from "../../data/errors"
 import { ACCOUNTS } from "../../data/fixtures/seed"
+import { BN254_P } from "../../data/parse"
 import { formatRequestCode } from "../../data/request-code"
 import type { AztecPort } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
@@ -146,6 +147,44 @@ describe("payment requests", () => {
 		// Inside the client's 1 s retry backoff: an answer only a newer wallet changes is not retried.
 		await dialog.findByText("The request is open, but its code cannot be shown", undefined, { timeout: 500 })
 		expect(app.control.state().requests).toHaveLength(1)
+	})
+
+	test("the fixture refuses what the token refuses: a paused intake before anything is sent or in the public step, and a payment outside u128", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		const opened = await openedElsewhere(app)
+		act(() => app.control.pauseIntake(true))
+		const sent = app.control.state().sent.aztec
+		const dialog = await openDialog(app, "Request a payment")
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		await dialog.findByText(messageOf("INTAKE_PAUSED"))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		const paying = await pay(app, formatRequestCode(app.source.deployment.token, opened))
+		await paying.findByText(messageOf("INTAKE_PAUSED"))
+		await expect(app.source.aztec.shield(ME, { to: ME, amount: 1n }, direct)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		act(() => app.control.pauseIntake(false))
+		for (const amount of [0n, 1n << 128n])
+			await expect(app.source.aztec.payRequest(ME, { code: opened, amount }, direct)).rejects.toMatchObject({
+				code: "PAYMENT_AMOUNT_INVALID",
+			})
+		for (const code of [
+			{ ...opened, commitment: BN254_P },
+			{ ...opened, key: BN254_P },
+		])
+			await expect(app.source.aztec.payRequest(ME, { code, amount: 0n }, direct)).rejects.toThrow(RangeError)
+		expect(app.control.state().sent.aztec).toBe(sent)
+		const balance = await app.source.aztec.publicBalance(ME)
+		const pausedLate = { epoch: 0, handoff: () => app.control.pauseIntake(true) }
+		await expect(act(() => app.source.aztec.payRequest(ME, { code: opened, amount: 1n }, pausedLate))).resolves.toMatchObject({
+			status: "reverted",
+			reason: "intake changed",
+		})
+		expect([await app.source.aztec.publicBalance(ME), app.control.state().requests.some((r) => r.paid)]).toEqual([balance, false])
+		act(() => app.control.pauseIntake(false))
+		await expect(act(() => app.source.aztec.payRequest(ME, { code: opened, amount: 1n }, direct))).resolves.toMatchObject({
+			status: "success",
+		})
+		expect([await app.source.aztec.publicBalance(ME), app.control.state().sent.aztec]).toEqual([balance - 1n, sent + 2])
 	})
 
 	test("a wallet that cannot decode private events is not asked again on the poll", async () => {

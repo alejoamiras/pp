@@ -127,6 +127,8 @@ export interface WorldState {
 		pendingBirths: bigint[]
 		/** The registry's poster was replaced: the record reads cleared, the lists kept for the next post. */
 		cleared?: boolean
+		/** The registry's birth intake is zero: the token refuses shields, openings and payments. */
+		intakePaused?: boolean
 	}
 	faults: { fail: { op: FixtureOp; code: string }[]; reprove: string[]; hang: FixtureOp[] }
 	counter: number

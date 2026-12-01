@@ -48,6 +48,8 @@ export type AppCode =
 	| "PROVING_FILES_FAILED"
 	| "REQUEST_UNKNOWN"
 	| "REQUEST_PAID"
+	| "PAYMENT_AMOUNT_INVALID"
+	| "INTAKE_PAUSED"
 	| "EVENTS_UNREADABLE"
 	| "UNKNOWN"
 
@@ -156,6 +158,8 @@ const MESSAGES: Record<UiCode, string> = {
 	REQUEST_UNKNOWN:
 		"The request is not on chain yet, was opened under an earlier intake, or the code is wrong; try again in a minute if it is new. Nothing was sent.",
 	REQUEST_PAID: "This request is already paid, so nothing was sent.",
+	PAYMENT_AMOUNT_INVALID: "Enter an amount above zero that your public balance covers. Nothing was sent.",
+	INTAKE_PAUSED: "Shielding, payment requests and payments are paused on this deployment for now, so nothing was sent. Try again later.",
 	EVENTS_UNREADABLE:
 		"Your Aztec wallet can't list request codes yet. You can still open and pay requests; their codes show here once your wallet can list them.",
 	UNKNOWN: "Something went wrong, and we can't tell whether anything was sent. Reload to check.",

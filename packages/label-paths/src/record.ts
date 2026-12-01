@@ -6,6 +6,9 @@ export type Hex = `0x${string}`
 /** The registry's `current` slot: `WithHash<RootRecord, 6>` keeps the six fields here, in order, then their hash. A test pins it to the artifact. */
 export const ROOT_RECORD_SLOT = 4n
 
+/** The registry's `birth_intake` slot: zero there pauses shields, payment requests and payments. A test pins it to the artifact. */
+export const BIRTH_INTAKE_SLOT = 11n
+
 /** The registry's `SIZES_SLOT`, outside its declared storage: the pool list's length here, the birth list's one slot up. A test pins it to the source. */
 export const SIZES_SLOT = 0x6c6973745f73697a6573n
 

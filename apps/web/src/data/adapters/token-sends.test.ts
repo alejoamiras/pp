@@ -2,6 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { describe, expect, test, vi } from "vitest"
 import { withRoot } from "../../test-utils/record"
 import { stageManifest } from "../capabilities"
@@ -15,7 +16,7 @@ import type { AztecDeps } from "./aztec"
 import { checkedPaths, stackTokenSends, type TokenSendDeps } from "./token-sends"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
-const [HUB, TOKEN, FPC, ME, YOU] = [at("08"), at("09"), at("0c"), at("1c"), at("2d")]
+const [HUB, TOKEN, FPC, ME, YOU, REGISTRY] = [at("08"), at("09"), at("0c"), at("1c"), at("2d"), at("0e")]
 const T = { hub: HUB, token: TOKEN, sponsoredFpc: FPC }
 /** A label holding more than any test spends, in one note. */
 const ENOUGH = async () => [1000n]
@@ -26,6 +27,8 @@ function grantAt(stage: Stage) {
 		granted: manifest.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: ME }] } : c)),
 	})
 }
+/** The port over a registry whose birth intake is whatever the rig's node reads. */
+const sendsOf = (d: Omit<TokenSendDeps, "registry">) => stackTokenSends({ ...d, registry: REGISTRY })
 /** More public balance than any test shields. */
 const PUBLIC = async () => 1000n
 const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n, ...Array(18).fill(0n)] } }
@@ -49,6 +52,8 @@ function rig(stage: Stage = "2b") {
 			hasExecutionSucceeded: () => true,
 		})),
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
+		/** The registry's birth intake: set unless a test pauses it. */
+		getPublicStorageAt: vi.fn(async (_block: unknown, _contract: unknown, _slot: Fr) => new Fr(0x1eaen)),
 	}
 	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => live }
 	let release: (c: LabelCheck) => void = () => {}
@@ -62,10 +67,11 @@ function rig(stage: Stage = "2b") {
 		}),
 		check: () => checked,
 	}
-	const sends = stackTokenSends({ aztec, allowList, sponsoredFpc: FPC, notes: ENOUGH, publicBalance: PUBLIC })
+	const sends = sendsOf({ aztec, allowList, sponsoredFpc: FPC, notes: ENOUGH, publicBalance: PUBLIC })
 	return {
 		wallet,
 		aztec,
+		node,
 		sends,
 		release: (c: LabelCheck = ACTIVE) => release(c),
 		reconnect: () => {
@@ -120,7 +126,7 @@ describe("the token's checked spends", () => {
 		const later = { ...first, record: withRoot({ ...first.record, sequence: 2n, poolRoot: 10n }) }
 		const current = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(later)
 		const check = vi.fn().mockResolvedValueOnce(ACTIVE).mockResolvedValueOnce({ state: "ABSENT" })
-		const sends = stackTokenSends({
+		const sends = sendsOf({
 			aztec: r.aztec,
 			allowList: { current, check },
 			sponsoredFpc: FPC,
@@ -140,7 +146,7 @@ describe("the token's checked spends", () => {
 		})
 		const settled = vi.fn().mockResolvedValueOnce(view(1n, 9n)).mockResolvedValue(view(2n, 9n))
 		const check = vi.fn().mockResolvedValue(ACTIVE)
-		const sends = stackTokenSends({
+		const sends = sendsOf({
 			aztec: r.aztec,
 			allowList: { current: settled, check },
 			sponsoredFpc: FPC,
@@ -152,7 +158,7 @@ describe("the token's checked spends", () => {
 		let root = 20n
 		const moving = vi.fn(async () => view(root, root++))
 		check.mockClear()
-		const again = stackTokenSends({
+		const again = sendsOf({
 			aztec: r.aztec,
 			allowList: { current: moving, check },
 			sponsoredFpc: FPC,
@@ -170,7 +176,7 @@ describe("the token's checked spends", () => {
 
 	const posted = withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n })
 	const through = (r: ReturnType<typeof rig>, current: AllowListPort["current"], check: AllowListPort["check"]) =>
-		stackTokenSends({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes: ENOUGH, publicBalance: PUBLIC })
+		sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes: ENOUGH, publicBalance: PUBLIC })
 
 	test.each([
 		["absent", async (): Promise<LabelCheck> => ({ state: "ABSENT" })],
@@ -238,7 +244,7 @@ describe("the token's checked spends", () => {
 		})
 		const current = vi.fn().mockResolvedValueOnce(view(1n, 1n)).mockResolvedValue(view(2n, 2n))
 		const check = vi.fn().mockResolvedValue(ACTIVE)
-		const sends = stackTokenSends({
+		const sends = sendsOf({
 			aztec: r.aztec,
 			allowList: { current, check },
 			sponsoredFpc: FPC,
@@ -253,7 +259,7 @@ describe("the token's checked spends", () => {
 		const r = rig()
 		const cleared = withRoot({ sequence: 9n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n })
 		const check = vi.fn().mockResolvedValue(ACTIVE)
-		const sends = stackTokenSends({
+		const sends = sendsOf({
 			aztec: r.aztec,
 			allowList: { current: async () => ({ record: cleared, nowSec: 2n }), check },
 			sponsoredFpc: FPC,
@@ -273,7 +279,7 @@ describe("the token's checked spends", () => {
 		})
 		const check = vi.fn().mockResolvedValue(ACTIVE)
 		const through = (later: bigint) =>
-			stackTokenSends({
+			sendsOf({
 				aztec: r.aztec,
 				allowList: { current: vi.fn().mockResolvedValueOnce(read(2n)).mockResolvedValueOnce(read(later)), check },
 				sponsoredFpc: FPC,
@@ -289,7 +295,7 @@ describe("the token's checked spends", () => {
 		const r = rig()
 		const order: string[] = []
 		const handoff = vi.fn()
-		const sends = stackTokenSends({
+		const sends = sendsOf({
 			aztec: r.aztec,
 			allowList: {
 				current: async () => ({
@@ -350,7 +356,7 @@ describe("the shield", () => {
 			hooks: AztecSendHooks,
 			publicBalance = PUBLIC,
 		) =>
-			stackTokenSends({ aztec: r.aztec, allowList, sponsoredFpc: FPC, notes: ENOUGH, publicBalance }).shield(
+			sendsOf({ aztec: r.aztec, allowList, sponsoredFpc: FPC, notes: ENOUGH, publicBalance }).shield(
 				ME,
 				{ to: YOU, amount: 5n },
 				hooks,
@@ -398,6 +404,15 @@ describe("the shield", () => {
 		expect(balance).toHaveBeenCalledWith(ME)
 		expect(neverHanded).not.toHaveBeenCalled()
 		expect(spent.wallet.sendTx).not.toHaveBeenCalled()
+
+		// A zero birth intake fails the wallet's simulation past the handoff, so the page reads it first.
+		const paused = rig("2c")
+		paused.node.getPublicStorageAt.mockResolvedValue(Fr.ZERO)
+		await expect(shield(paused, unchecked(), on(neverHanded))).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		expect(paused.node.getPublicStorageAt.mock.calls).toEqual([
+			["latest", SdkAddress.fromStringUnsafe(REGISTRY), new Fr(BIRTH_INTAKE_SLOT)],
+		])
+		expect([neverHanded.mock.calls, paused.wallet.sendTx.mock.calls]).toEqual([[], []])
 		await expect(shield(rig("2c"), unchecked(), on(), async () => 5n)).resolves.toMatchObject({ status: "success" })
 	})
 })
@@ -413,7 +428,7 @@ describe("a read or build that fails before the handoff", () => {
 	] as const)("%s: never asks the wallet to send, and reads as nothing sent", async (_, reads, checked, op, cause) => {
 		const r = rig()
 		const record = withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n })
-		const sends = stackTokenSends({
+		const sends = sendsOf({
 			aztec: r.aztec,
 			allowList: { current: async () => ({ record, nowSec: 2n }), check: async () => checked },
 			sponsoredFpc: FPC,
@@ -494,7 +509,7 @@ describe("a batch of label sends", () => {
 
 	const batchRig = (notes: TokenSendDeps["notes"] = ENOUGH, order: string[] = []) => {
 		const r = rig()
-		const sends = stackTokenSends({
+		const sends = sendsOf({
 			aztec: r.aztec,
 			allowList: {
 				current: async () => view(1n),

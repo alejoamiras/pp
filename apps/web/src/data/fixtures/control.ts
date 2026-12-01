@@ -4,7 +4,7 @@
  */
 import { type Address, isAddress } from "viem"
 import type { StaleRootCode } from "../stack-types"
-import { approveBirths, resetAllowList } from "./allow-list"
+import { approveBirths, pauseIntake, resetAllowList } from "./allow-list"
 import { type FixtureOp, isFixtureOp } from "./faults"
 import { selectedAccount } from "./l1"
 import { ACCOUNTS } from "./seed"
@@ -39,6 +39,8 @@ export interface FixtureControl {
 	approveBirths(): void
 	/** Replaces the registry's poster: the record is cleared, at the next sequence, until the next post. */
 	resetAllowList(): void
+	/** Sets the registry's birth intake to zero (`true`) or back: the token then refuses shields, openings and payments. */
+	pauseIntake(paused: boolean): void
 	/** Mines `blocks` Ethereum blocks (12 s each; an Aztec block every 6). */
 	advance(blocks: number): void
 	state(): FixtureSnapshot
@@ -104,6 +106,7 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 		hangNext: (op) => w.update((s) => void s.faults.hang.push(checkOp(op))),
 		approveBirths: () => approveBirths(w),
 		resetAllowList: () => resetAllowList(w),
+		pauseIntake: (paused) => pauseIntake(w, paused === true),
 		advance(blocks) {
 			if (!Number.isSafeInteger(blocks) || blocks < 0 || blocks > MAX_ADVANCE)
 				throw new Error("__ppFixtures.advance: blocks must be an integer from 0 to 100000")
