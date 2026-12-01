@@ -1,10 +1,13 @@
-export { startMockAsp } from "./asp.ts"
+export { planMockAsp, startMockAsp } from "./asp.ts"
 export { verifyPoolCode } from "./code.ts"
 export { deployPoolOn } from "./deploy.ts"
 export type {
+	AnyDepositorPolicy,
 	CodeMatch,
 	DeployPoolOnOptions,
 	MockAsp,
+	MockAspPlan,
+	PlanMockAspOptions,
 	PoolCodeTargets,
 	SepoliaChainId,
 	SepoliaPool,

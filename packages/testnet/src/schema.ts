@@ -85,6 +85,26 @@ const expectedSchema = z
 	})
 	.strict()
 
+const positiveDecimal = decimal.refine((v) => v > 0n, "expected a positive amount")
+
+/**
+ * The own mock ASP's bounds on non-owner deposits when it approves any depositor, in the asset's base
+ * units; the ASP and the web build read the same block. Owners' deposits count toward none of them.
+ */
+const mockAspSchema = z
+	.object({
+		/** The largest note value of a non-owner deposit it approves. */
+		maxValue: positiveDecimal,
+		/** The approved non-owner notes' values never sum past this. */
+		valueCap: positiveDecimal,
+		/** The most non-owner labels it approves. */
+		labelCap: z.number().int().positive(),
+		/** The least time between two of its root post attempts. */
+		postWindowSec: z.number().int().positive(),
+	})
+	.strict()
+	.refine((m) => m.maxValue <= m.valueCap, { path: ["maxValue"], message: "maxValue exceeds valueCap" })
+
 const routeSchema = z.object({ verifier: evmAddress, selector, codeHash: word }).strict()
 const verifierSchema = z.object({ verifier: evmAddress, codeHash: word }).strict()
 
@@ -171,6 +191,7 @@ export const deploymentSchema = z
 		generation: z.number().int().min(2).optional(),
 		bundle: z.enum(["ceremony", "pre-ceremony"]),
 		expected: expectedSchema.optional(),
+		mockAsp: mockAspSchema.optional(),
 		operator: operatorSchema.optional(),
 		pool: poolSchema.optional(),
 		bridge: bridgeSchema.optional(),
@@ -187,6 +208,7 @@ type Draft = {
 	operator?: { code: Record<PoolContract, { proxy: string }>; asset: { address: string } } | undefined
 	network: { l1ChainId: number; aspPort?: number | undefined }
 	expected?: { aspPostman?: string | undefined; poolDeployer?: string | undefined } | undefined
+	mockAsp?: unknown
 	pool?:
 		| ({ aspApiUrl: string; accessRouter?: string | undefined; relay?: string | undefined; asset: string } & Record<PoolField, string>)
 		| undefined
@@ -208,6 +230,7 @@ const sameHex = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
  */
 function operatorIssues(d: Draft, issue: (path: (string | number)[], message: string) => void): void {
 	if (d.network.aspPort !== undefined) issue(["network", "aspPort"], "an operator's pool runs no mock ASP of ours")
+	if (d.mockAsp !== undefined) issue(["mockAsp"], "an operator's pool runs no mock ASP of ours")
 	if (d.pool && !isPinned("aspApi", d.pool.aspApiUrl) && !isLoopbackUrl(d.pool.aspApiUrl))
 		issue(["pool", "aspApiUrl"], `not this target's ASP URL: ${d.pool.aspApiUrl}`)
 	if (!d.pool || !d.operator) return
