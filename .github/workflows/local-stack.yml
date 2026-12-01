@@ -295,6 +295,7 @@ jobs:
               "test/integration/births.integration.test.ts": [
                 "B1 a shield's label is ABSENT until the bot posts its birth, then ACTIVE, and spends on the bot's path",
                 "B2 the bot's log, snapshots and ready fields carry no birth secret, owner or intake key",
+                "B3 a shield alice pays to bob is approved as alice's birth and spends from bob's note",
                 "Q1 a paid request's label is ABSENT until the bot admits it, then ACTIVE, and spends on the bot's path, while an unpaid one stays out",
                 "Q2 the bot's log carries no request secret, payment key, key hash or amount, and refuses no request",
                 "Q3 a backlog of unpaid requests adds no receipt read to the birth scan",
