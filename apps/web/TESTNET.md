@@ -178,11 +178,11 @@ entries differ:
 - The bot posts the root the operator's API serves as soon as a recent Sepolia block holds it, without
   waiting for finality, and asks the API at most once every 5 minutes. A root the API serves before
   that block holds it waits for the next ask, so expect a post within about 10 minutes of the
-  operator's last root update (an estimate; no canary run has timed it yet). While the operator
-  updates its root more often than every minute or two, no ask finds the two in step, and the bot
-  posts once the updates pause. Until that post, a deposit approved since the last one shows as "Not
-  found in the latest list" ("Not enabled yet" once shielded), and Send and Unshield stay closed for
-  it.
+  operator's last root update (an estimate; no canary run has timed it yet). An ask posts only when
+  the selected block, a minute or two old, already holds the root the API serves, so while the
+  operator updates its root faster than that, the post can wait until the updates pause. Until that
+  post, a deposit approved since the last one shows as "Not found in the latest list" ("Not enabled
+  yet" once shielded), and Send and Unshield stay closed for it.
 
 ### Entries
 
@@ -321,8 +321,8 @@ Send and Unshield stay closed for it, and it reads "Not found in the latest list
 once shielded). The allow-list rows below were measured while the bot waited for Sepolia finality:
 about 18 minutes after an approval, longer on pool1 while the operator's root kept changing. The bot
 no longer waits, and should post within about 10 minutes of the operator's last root update (an
-estimate; no canary run has timed it yet), later while updates come more often than every minute or
-two. No approval came on the own pool on 2026-11-28, so its figure is what that day's posts give for
+estimate; no canary run has timed it yet); while updates come faster than the selected block's lag
+of a minute or two, it can wait until they pause. No approval came on the own pool on 2026-11-28, so its figure is what that day's posts give for
 one, not a timed approval.
 
 The page reads a label as "List out of date" once the posted root is more than 25 minutes old. With

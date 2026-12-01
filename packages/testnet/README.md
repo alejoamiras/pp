@@ -129,8 +129,8 @@ the one on `seed`'s `seeded` line, and `<s>` is the bot's sequence when `seed` r
 bot's latest snapshot, at that sequence or later, holds the label ACTIVE, and until then it fails naming
 the label's state. It reads only Sepolia and the bot, never the operator's API, so it can run as often
 as you like. The bot does not wait for Sepolia finality, so it should post the approval within about
-10 minutes of the operator's last root update, later while updates come more often than every minute
-or two.
+10 minutes of the operator's last root update; while updates come faster than the selected block's
+lag of a minute or two, it can wait until they pause.
 
 After `open`, check a deployment with `verify-deployment --opened` (and `--bot`, `--label` as before).
 It runs every check of the full verify with the entries required open, and fails on paused ones.
