@@ -155,8 +155,10 @@ unconstrained fn labels_eight_slots_of_one_note() {
         fill[i] = (5, POOL_LABELS[i % 5], POOL_PATHS[i % 5]);
     }
     pay(s, s.admin, fill);
-    // 1 + 8 × (1 note + recipient + change), both pairs warm.
-    assert_eq(landed_nullifiers(), 25);
+    // 1 + 8 × (1 note + recipient + change) = 25 before squashing, both pairs warm. Slots 5 to 7 share
+    // labels 0 to 2 and spend the change slots 0 to 2 just made, so those 3 notes squash with their
+    // nullifiers.
+    assert_eq(landed_nullifiers(), 22);
 }
 
 #[test(should_fail_with = "NotMember")]
