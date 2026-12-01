@@ -1,5 +1,5 @@
 {
-	"description": "The operator's poolId 1 (its app's V8) on Sepolia, with ceremony keys and USDC. The operator section was read at the finalized block it names; every signing command re-reads it.",
+	"description": "The operator's poolId 1 (its app's V8) on Sepolia, with ceremony keys and USDC. The operator section was read at the finalized block it names; every signing command re-reads it. Generation 1: its bot, app and checks run from bridge-v1 d8748880a92d1d433b8ca0b56d8255f7669a7f73 or earlier, back to its deploy; later commits refuse its registry record and its hub class. testnet-pool1-g2.json is the next generation.",
 	"network": {
 		"l1ChainId": 11155111,
 		"rollup": "0x1f435a7f2da358caf887a470faeee7d5d5f4efba",
