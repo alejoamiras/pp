@@ -101,8 +101,9 @@ export function checkRootRecord(r: RootRecord): void {
  * The registry's record and list lengths, keyless, by plain JSON-RPC to an Aztec node. `at` (a block
  * number or hash; default the latest block) is resolved to one block's height and hash first, and all
  * eight slots are read at both, so the lengths are the ones posted with the roots. Aztec 6.0.0's node
- * checks `{ number, hash }` against the block it resolves and reads that block's own snapshot, so a reorg
- * during the call throws rather than mixing blocks; a bare hash it does not check. Throws
+ * checks `{ number, hash }` against its block at that height, then reads by height alone, so the height is
+ * resolved again after the reads: a block that replaced the anchor during the call throws; one replaced and
+ * restored within the call (A, then B, then A) is not caught. A bare hash the node does not check. Throws
  * `RegistryAddressError` before any request for a malformed `registry`, an `Error` naming the JSON-RPC
  * method on a node error, an out-of-range value or a block other than the one asked for, and what
  * `checkRootRecord` throws for a record the registry cannot hold.
@@ -117,6 +118,10 @@ export async function readRootRecord(a: { aztecNode: string; registry: Hex; at?:
 			rpc<unknown>(a.aztecNode, "node_getPublicStorageAt", [anchor, a.registry, `0x${s.toString(16).padStart(64, "0")}`]),
 		),
 	)
+	// The node checks the hash, then reads by height, so a block that replaced the anchor between the two is read unseen.
+	const after = await blockAnchor(a.aztecNode, anchor.number)
+	if (after.hash.toLowerCase() !== anchor.hash.toLowerCase())
+		throw new Error(`node_getBlockData: block ${anchor.number} became ${after.hash} while ${anchor.hash} was read`)
 	const record = {
 		sequence: decode(raw[0], "sequence", U64_LIMIT),
 		poolRoot: decode(raw[1], "poolRoot", BN254_P),

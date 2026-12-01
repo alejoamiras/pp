@@ -49,7 +49,8 @@ describe("readRootRecord", () => {
 			birthSize: 3n,
 		})
 		expect(calls[0]).toMatchObject({ method: "node_getBlockData", params: [12] })
-		const reads = calls.slice(1)
+		expect(calls[9]).toMatchObject({ method: "node_getBlockData", params: [12] })
+		const reads = calls.slice(1, 9)
 		// Height and hash: the node checks that pair against the block it reads, and a bare hash it does not.
 		expect(reads.map((c) => c.params[0])).toEqual(Array(8).fill({ number: 12, hash: HASH }))
 		expect(reads.map((c) => BigInt(c.params[2] as string))).toEqual(SLOTS)
@@ -88,6 +89,22 @@ describe("readRootRecord", () => {
 		// Two blocks' slots: the new pool root beside the old combined root.
 		fakeNode(nodeWith([7n, 112n, 222n, 99n, 1_234n, ROOT, 5n, 3n]))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("RootMismatch: root")
+	})
+
+	it("refuses a record read after another block replaced the anchor's at its height", async () => {
+		// The node passes its hash check on A, B replaces A at height 12, and every slot then reads B's own consistent record.
+		const B = `0x${"de".repeat(32)}`
+		const ofB = nodeWith([8n, 113n, 224n, 100n, 1_300n, combineRoots(113n, 224n), 6n, 4n])
+		let looked = 0
+		const calls = fakeNode((c) => {
+			if (c.method !== "node_getBlockData") return ofB(c)
+			looked++
+			return { result: { blockHash: looked === 1 ? HASH : B, header: { globalVariables: { blockNumber: 12 } } } }
+		})
+		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow(
+			`block 12 became ${B} while ${HASH} was read`,
+		)
+		expect(calls.map((c) => c.method)).toEqual(["node_getBlockData", ...Array(8).fill("node_getPublicStorageAt"), "node_getBlockData"])
 	})
 
 	it("accepts only records the registry can write: a post, or set_poster's reset", () => {

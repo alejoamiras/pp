@@ -33,7 +33,7 @@ const body = (sequence: bigint, declared = poolRoot) =>
 	})
 
 /**
- * A node that answers `latest` with `tip`, block data and storage by hash, and a bot that serves
+ * A node that answers `latest` with `tip`, block data by hash or height, storage by hash, and a bot that serves
  * `snapshots`; every request is logged.
  */
 function chain() {
@@ -61,7 +61,12 @@ function chain() {
 		const { method, params } = JSON.parse(init?.body as string) as { method: string; params: unknown[] }
 		s.rpc.push({ method, params })
 		if (s.holdNode) return new Promise<Response>(() => {})
-		const at = (p: unknown) => (p === "latest" ? s.tip : (p as { hash: string }).hash)
+		const at = (p: unknown) =>
+			p === "latest"
+				? s.tip
+				: typeof p === "number"
+					? ([...blocks].find(([, b]) => b.number === p)?.[0] ?? "")
+					: (p as { hash: string }).hash
 		if (method === "node_getBlockData") {
 			const h = at(params[0])
 			const b = blocks.get(h)
