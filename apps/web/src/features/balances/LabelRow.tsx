@@ -1,15 +1,16 @@
 import { useEffect, useId, useState } from "react"
 import { useApp } from "../../app/context"
 import { useLabelCheck } from "../../app/queries"
-import { AllowListError, HELD_LIST_CODES, messageOf } from "../../data/errors"
-import { labelView, listFailureView } from "../../data/labels"
+import { messageOf } from "../../data/errors"
 import { pendingDelta } from "../../data/pending"
 import type { AllowListView, LabelBalance } from "../../data/ports"
 import { ActionButton, Bone, LabelChip, SkeletonRow, StateBadge } from "../../ui"
+import { labelStateOf } from "./label-state"
 import { busyReasonId, PendingAmount } from "./Pending"
 import { useActionReason } from "./reasons"
 
-export type LabelAction = "send" | "unshield" | "exit" | "ragequit"
+/** `send-label`: a send from this label alone, a developer action beside the panel's Send. */
+export type LabelAction = "send-label" | "unshield" | "exit" | "ragequit"
 
 const ORIGIN = { 0: "Bridged from the pool", 1: "Born on Aztec by a shield" } as const
 const PUBLIC_EXIT = "Ragequit is public: it shows the label on Ethereum."
@@ -39,18 +40,9 @@ function CheckAgain({ waitMs, onClick }: { waitMs: number; onClick(): void }) {
 	)
 }
 
-/**
- * The label's state under `allow`, or why its list could not be checked; neither while the check runs.
- * A held failure goes before an earlier state: the adapter refuses every spend of that list until a
- * Check again, so the row must not offer one. A transient failure keeps the earlier state.
- */
 function useLabelState(allow: AllowListView | undefined, balance: LabelBalance) {
 	const { source } = useApp()
-	const check = useLabelCheck(source, allow, balance.label, balance.origin)
-	const failure = check.error instanceof AllowListError ? check.error : check.isError ? new AllowListError("LIST_UNAVAILABLE") : null
-	const state = failure && HELD_LIST_CODES.has(failure.code) ? null : (check.data?.state ?? null)
-	const view = state ? labelView(balance.origin, state) : failure ? listFailureView(failure.code) : null
-	return { state, failure, view }
+	return labelStateOf(useLabelCheck(source, allow, balance.label, balance.origin), balance.origin)
 }
 
 /** One label's private balance, its allow-list state in words, and what it can do. */
@@ -87,8 +79,8 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 				<span>{ORIGIN[balance.origin]}</span>
 			</div>
 			<div className="flex flex-wrap items-start gap-1.5">
-				<ActionButton disabledReason={send} sharedReasonId={sharedWith(send)} onClick={() => onAction("send", balance)}>
-					Send privately
+				<ActionButton disabledReason={send} sharedReasonId={sharedWith(send)} onClick={() => onAction("send-label", balance)}>
+					Send from this label
 				</ActionButton>
 				<ActionButton disabledReason={unshield} sharedReasonId={sharedWith(unshield)} onClick={() => onAction("unshield", balance)}>
 					Unshield

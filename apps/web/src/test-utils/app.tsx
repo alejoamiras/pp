@@ -8,11 +8,24 @@ import userEvent from "@testing-library/user-event"
 import { expect } from "vitest"
 import { AppRoot } from "../app/AppRoot"
 import { createFixtureSource, type KeyValue } from "../data/fixtures"
+import { encode } from "../data/fixtures/codec"
+import { seedWorld, type WorldState } from "../data/fixtures/seed"
+import { STORAGE_KEY } from "../data/fixtures/world"
 import type { DataSource } from "../data/source"
+import { target } from "../target"
 
 export function memoryStore(): KeyValue {
 	const m = new Map<string, string>()
 	return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) }
+}
+
+/** A store whose world starts as the seed with `edit` applied, as a reload over that world would find it. */
+export function seededStore(edit: (s: WorldState) => void): KeyValue {
+	const s = seedWorld(target.l1ChainId)
+	edit(s)
+	const store = memoryStore()
+	store.setItem(STORAGE_KEY, encode(s))
+	return store
 }
 
 export function renderApp(o: { store?: KeyValue; patch?: (s: DataSource) => DataSource; poll?: number } = {}) {

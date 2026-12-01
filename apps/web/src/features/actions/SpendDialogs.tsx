@@ -1,13 +1,21 @@
-import { useState } from "react"
 import { useApp } from "../../app/context"
 import type { AztecAddress } from "../../data/stack-types"
-import { messageOf, RECIPIENT_MESSAGE } from "../../data/errors"
-import { inputPrompt, isAztecPoint, parseAztecAddress } from "../../data/parse"
 import { changesOf } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
-import { accountName } from "../../data/wallet/types"
-import { AccountTag, ActionButton, Callout, Field, LabelChip } from "../../ui"
-import { ActionShell, AmountField, bound, SpendCapNote, useAction, useAmount, useFactsOf, useSpendCap } from "./shared"
+import { ActionButton, Callout, Field, LabelChip } from "../../ui"
+import {
+	ActionShell,
+	AmountField,
+	bound,
+	FIRST_SEND,
+	OwnAccounts,
+	SpendCapNote,
+	useAction,
+	useAmount,
+	useFactsOf,
+	useRecipient,
+	useSpendCap,
+} from "./shared"
 
 interface Props {
 	account: AztecAddress
@@ -15,40 +23,10 @@ interface Props {
 	onClose(): void
 }
 
-/** The connection's other accounts as one-tap recipients; nothing when it has no other. */
-function OwnAccounts({ from, chosen, onPick }: { from: AztecAddress; chosen: AztecAddress | null; onPick(a: AztecAddress): void }) {
-	const { connection } = useApp()
-	const others = connection?.accounts.filter((a) => a !== from) ?? []
-	if (!connection || others.length === 0) return null
-	return (
-		<fieldset className="grid min-w-0 gap-1.5">
-			<legend className="text-meta text-ink-3">Or send to one of your other accounts:</legend>
-			<div className="flex flex-wrap gap-1.5">
-				{others.map((a) => (
-					<button
-						key={a}
-						type="button"
-						data-testid="own-recipient"
-						data-address={a}
-						aria-pressed={a === chosen}
-						onClick={() => onPick(a)}
-						className="flex min-w-0 cursor-pointer rounded-control border-2 border-transparent p-0.5 aria-pressed:border-ink focus-visible:outline-2 focus-visible:outline-ink"
-					>
-						<AccountTag name={accountName(connection, a)} address={a} />
-					</button>
-				))}
-			</div>
-		</fieldset>
-	)
-}
-
-/** A private transfer under the same label. The page sends one transaction at a time, so a first send to a new recipient goes alone. */
-export function SendDialog({ account, balance, onClose }: Props) {
+/** A private transfer from this label alone, beside the panel's Send that picks the labels. */
+export function LabelSendDialog({ account, balance, onClose }: Props) {
 	const { aztec, tx, live } = useApp()
-	const [to, setTo] = useState("")
-	const typed = parseAztecAddress(to)
-	const recipient = typed !== null && isAztecPoint(typed) ? typed : null
-	const toError = to === "" || recipient ? undefined : typed === null ? RECIPIENT_MESSAGE : messageOf("RECIPIENT_INVALID")
+	const { to, setTo, recipient, error: toError, prompt: toPrompt } = useRecipient()
 	const spend = useSpendCap(account, balance)
 	const amount = useAmount(spend.max)
 	const act = useAction(account)
@@ -65,9 +43,9 @@ export function SendDialog({ account, balance, onClose }: Props) {
 	}
 	return (
 		<ActionShell
-			title="Send privately"
-			description="Pays another Aztec account from this label. The label travels with the funds."
-			action="send"
+			title="Send from this label"
+			description="Pays another Aztec account from this label alone. The label travels with the funds."
+			action="send-label"
 			state={act.state}
 			onClose={onClose}
 			done="The transfer is on Aztec. The recipient sees it under the same label."
@@ -77,17 +55,12 @@ export function SendDialog({ account, balance, onClose }: Props) {
 			<OwnAccounts from={account} chosen={recipient} onPick={setTo} />
 			<AmountField field={amount} />
 			<SpendCapNote spend={spend} />
-			{recipient && tx.isNewRecipient(recipient) ? (
-				<Callout tone="wait" title="First send to this recipient">
-					It goes alone in its own transaction. Send more once it lands.
+			{recipient && tx.isNewRecipient(account, recipient) ? (
+				<Callout tone="attn" title="First send to this recipient">
+					{FIRST_SEND}
 				</Callout>
 			) : null}
-			<ActionButton
-				variant="primary"
-				disabledReason={spend.blocked ?? undefined}
-				prompt={inputPrompt(to, recipient !== null, "recipient") ?? amount.prompt}
-				onClick={send}
-			>
+			<ActionButton variant="primary" disabledReason={spend.blocked ?? undefined} prompt={toPrompt ?? amount.prompt} onClick={send}>
 				Send
 			</ActionButton>
 		</ActionShell>

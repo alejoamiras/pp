@@ -1,7 +1,8 @@
 /**
- * The shield on a stack build, against the local stack, through the bot's approval and a private send.
- * Payer: anvil's dev accounts and the SponsoredFPC. Estimated 90 to 120 s, measured 1.5 min alone on a
- * 192-core host, the actors' setup not counted.
+ * The shield on a stack build, against the local stack, through the bot's approval, a private send from
+ * one label, and one Send that pays from both labels in one transaction. Payer: anvil's dev accounts and
+ * the SponsoredFPC. Estimated 110 to 140 s; measured 1.9 min alone on a 192-core host, the actors' setup
+ * not counted, of which the two-label Send and the other tab's read of it take 14 s.
  */
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { TxHash } from "@aztec-labs/aztec.js/tx"
@@ -27,9 +28,11 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // Fails if the wallet's execution refuses the stage's grant or the shield's payload, if the bot never
 // approves the birth or the page's refetch does not show it without a reload, or if the token refuses
 // the birth-tree path the page's worker read in a checked private transfer, or if the other account's
-// tab does not read that transfer's note through the wallet. The unit suite fakes all four; the test
-// wallet does not prove, so real proving is the real-wallet tier's.
-test("shields part of the public balance into a new label that turns Enabled once approved, then sends from it privately to the other account, whose tab shows it", async ({
+// tab does not read that transfer's note through the wallet. Then fails if the wallet refuses one
+// transaction that pays from both labels behind one sponsored payment (two token calls and the FPC's,
+// merged, through the grant), or if the other tab does not read both labels' notes. The unit suite fakes
+// every one; the test wallet does not prove, so real proving is the real-wallet tier's.
+test("shields part of the public balance into a new label that turns Enabled once approved, sends from it privately to the other account, then pays both labels to it in one Send, and that tab shows them", async ({
 	page,
 	run,
 	actor,
@@ -99,8 +102,10 @@ test("shields part of the public balance into a new label that turns Enabled onc
 		.toBe("ACTIVE")
 	await expect(birth).toContainText("Enabled")
 	step(`birth enabled, states seen: ${[...seen].join(" → ")}`)
+	// Read now: once the two-label Send empties both labels, no row on this tab names it.
+	const born = await birth.getAttribute("data-label")
 
-	await birth.getByRole("button", { name: "Send privately" }).click()
+	await birth.getByRole("button", { name: "Send from this label" }).click()
 	// The grant shares both of the file's accounts, so the other one is a one-tap recipient.
 	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
 	await expect(dialog.getByLabel("Recipient on Aztec")).toHaveValue(recipient ?? "")
@@ -110,25 +115,39 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
 	step("transfer sent")
 
-	const txs = await submitted(frame)
-	expect(txs, "the claim, the unshield, the shield and the transfer, each once").toHaveLength(4)
-	expect(new Set(txs.map((tx) => tx.hash)).size, "four distinct transactions").toBe(4)
-	const node = createAztecNodeClient(s.manifest.aztecNode)
-	for (const tx of txs) expect((await node.getTxReceipt(TxHash.fromString(tx.hash))).hasExecutionSucceeded(), tx.hash).toBe(true)
-
 	await dialog.getByRole("button", { name: "Close" }).click()
 	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - shielded), { timeout: WAIT.read })
 	await expect(amountOf(birth)).toHaveText(shown(shielded - sent), { timeout: WAIT.read })
 	await expect(amountOf(row)).toHaveText(shown(amount - unshielded), { timeout: WAIT.read })
 	step("balances read")
 
-	// The recipient's tab reads its own notes through the wallet: the transfer arrives there under the birth's label.
-	const born = await birth.getAttribute("data-label")
+	// Everything both labels hold is more than either holds, so the plan takes both, in one transaction.
+	await page.getByTestId("connect-panel").getByRole("button", { name: "Send", exact: true }).click()
+	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
+	await dialog.getByRole("button", { name: "All" }).click()
+	const preview = dialog.getByTestId("send-preview")
+	await expect(preview).toContainText("1 approval in your wallet")
+	await expect(preview.locator("[data-label]")).toHaveCount(2)
+	step("start")
+	await dialog.getByRole("button", { name: "Send", exact: true }).click()
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	step("two-label send sent")
+
+	const txs = await submitted(frame)
+	expect(txs, "the claim, the unshield, the shield and both transfers, each once").toHaveLength(5)
+	expect(new Set(txs.map((tx) => tx.hash)).size, "five distinct transactions").toBe(5)
+	const node = createAztecNodeClient(s.manifest.aztecNode)
+	for (const tx of txs) expect((await node.getTxReceipt(TxHash.fromString(tx.hash))).hasExecutionSucceeded(), tx.hash).toBe(true)
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(page.getByTestId("label-row")).toHaveCount(0, { timeout: WAIT.read })
+
+	// The recipient's tab reads its own notes through the wallet: each label arrives under its own row.
 	await page.locator(`[data-testid="aztec-account"][data-address="${recipient}"]`).click()
 	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", recipient ?? "")
 	const arrived = page.locator(`[data-testid="label-row"][data-label="${born}"]`)
-	await expect(amountOf(arrived)).toHaveText(shown(sent), { timeout: WAIT.read })
-	await expect(page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)).toHaveCount(0)
-	step("arrival read on the recipient's tab")
+	await expect(amountOf(arrived)).toHaveText(shown(shielded), { timeout: WAIT.read })
+	const bridged = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
+	await expect(amountOf(bridged)).toHaveText(shown(amount - unshielded), { timeout: WAIT.read })
+	step("arrivals read on the recipient's tab")
 	await watch.clean()
 })

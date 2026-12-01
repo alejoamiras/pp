@@ -183,7 +183,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		await waitFor(() => labelRow(LABELS.active).getByText(messageOf("WAIT_FINALITY")))
 		const row = labelRow(LABELS.active)
-		expect(["Send privately", "Unshield", WITHDRAW].map((name) => disabled(row.getByRole("button", { name })))).toEqual([
+		expect(["Send from this label", "Unshield", WITHDRAW].map((name) => disabled(row.getByRole("button", { name })))).toEqual([
 			true,
 			true,
 			true,

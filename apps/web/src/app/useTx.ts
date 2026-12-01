@@ -145,7 +145,8 @@ export function useTx(source: DataSource, refresh: () => void) {
 	const busy = useRef(false)
 	const [activity, setActivity, update] = useActivity()
 	const [revertBlock, setRevertBlock] = useState<number | null>(null)
-	const [known, setKnown] = useState<ReadonlySet<AztecAddress>>(() => new Set())
+	// A first contact's handshake is per sender and recipient, so a pair is known once a send between them landed.
+	const [known, setKnown] = useState<ReadonlySet<string>>(() => new Set())
 	const held = useRef(new Map<AztecAddress, Unsettled>())
 	const [holds, setHolds] = useState<ReadonlyMap<AztecAddress, Unsettled>>(() => new Map())
 	const proven = useAztecProven(source, revertBlock !== null).data
@@ -178,7 +179,7 @@ export function useTx(source: DataSource, refresh: () => void) {
 			if (mayLand(sent)) hold(from, { action, ...(sent.txHash ? { txHash: sent.txHash } : {}) })
 			const outcome = sentOutcome(action, sent)
 			if (!outcome.ok && sent.status === "reverted") reverted(action, sent.block)
-			if (outcome.ok && recipient) setKnown((k) => new Set(k).add(recipient))
+			if (outcome.ok && recipient) setKnown((k) => new Set(k).add(`${from}:${recipient}`))
 			return outcome
 		},
 		[hold, reverted],
@@ -245,7 +246,7 @@ export function useTx(source: DataSource, refresh: () => void) {
 		)
 	}, [source, hold, reverted])
 
-	return { run, blocked, check, activity, isNewRecipient: (r: AztecAddress) => !known.has(r) }
+	return { run, blocked, check, activity, isNewRecipient: (from: AztecAddress, to: AztecAddress) => !known.has(`${from}:${to}`) }
 }
 
 export type Tx = ReturnType<typeof useTx>

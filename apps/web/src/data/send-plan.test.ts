@@ -75,7 +75,10 @@ describe("a send's plan", () => {
 		expect("txs" in full && full.txs.map((tx) => tx.length)).toEqual([4, 4, 4])
 		expect("txs" in full && full.txs[2]?.at(-1)).toEqual({ label: 2n, origin: 0, amount: 3n })
 		// The 12 largest caps are 11..22; label 1 (cap 10) is past the cap and never pays.
-		expect(sendMax(thirteen, LIMITS).max).toBe(198n)
+		expect(sendMax(thirteen, LIMITS)).toMatchObject({ max: 198n, capped: true })
+		expect(sendMax(thirteen.slice(1), LIMITS).capped).toBe(false)
+		// A duplicate counts once, at its first entry, even when that entry cannot pay.
+		expect(sendMax([closed(1n, "not on the list yet"), ...thirteen], LIMITS).capped).toBe(false)
 		expect(planSend(thirteen, 199n, LIMITS)).toMatchObject({ refuse: "OVER_MAX", max: 198n })
 	})
 

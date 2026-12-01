@@ -9,6 +9,7 @@ import { createFixtureSource } from "../data/fixtures"
 import { ACCOUNTS } from "../data/fixtures/seed"
 import type { Stage } from "../data/pending"
 import type { ReceiptPort, Sent } from "../data/ports"
+import type { AztecAddress } from "../data/stack-types"
 import { READ_WAIT_MS, type SendHooks, useTx } from "./useTx"
 
 afterEach(cleanup)
@@ -54,6 +55,18 @@ test.each([
 	expect(outcome).toEqual({ ok: false, code })
 	expect(result.current.activity).toBeNull()
 	expect(result.current.blocked("unshield", FROM)).toBe(held)
+})
+
+test("a recipient is known per sender, as a first contact's handshake is", async () => {
+	const { result } = tx()
+	const to = `0x${"2d".repeat(32)}` as AztecAddress
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, landing, { ...OPTS, recipient: to })
+	})
+	expect([result.current.isNewRecipient(FROM, to), result.current.isNewRecipient(ACCOUNTS.sender as AztecAddress, to)]).toEqual([
+		false,
+		true,
+	])
 })
 
 test("check returns nothing for a receipt read whose chunk failed to load: the send stays held, and a later check reads it again", async () => {

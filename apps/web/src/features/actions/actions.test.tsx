@@ -185,7 +185,7 @@ describe("the action dialogs", () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Send privately")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		const to = dialog.getByLabelText("Recipient on Aztec")
 		for (const bad of [0n, 3n]) {
@@ -210,7 +210,7 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Send privately")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
@@ -245,7 +245,7 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Send privately")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
@@ -253,7 +253,7 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		const row = () => labelRow(LABELS.active)
 		const held = () =>
-			["Send privately", "Unshield", /Leave to Ethereum/].every((name) => disabled(row().getByRole("button", { name })))
+			["Send from this label", "Unshield", /Leave to Ethereum/].every((name) => disabled(row().getByRole("button", { name })))
 		await waitFor(() => row().getAllByText(messageOf("TX_UNSETTLED")))
 		expect(held()).toBe(true)
 		expect(reads, "only a Refresh reads the receipt").toBe(0)
@@ -270,7 +270,7 @@ describe("the action dialogs", () => {
 		expect(held()).toBe(true)
 		receipt = { status: "success" }
 		await readAgain()
-		await waitFor(() => expect(disabled(row().getByRole("button", { name: "Send privately" }))).toBe(false))
+		await waitFor(() => expect(disabled(row().getByRole("button", { name: "Send from this label" }))).toBe(false))
 	})
 
 	test("a wallet send that throws past the handoff holds its account until reload, and the wallet's own no holds nothing", async () => {
@@ -314,12 +314,12 @@ describe("the action dialogs", () => {
 		await waitFor(() => labelRow(LABELS.active).getAllByText(messageOf("TX_UNSETTLED_NO_HASH")))
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		await act(async () => {})
-		expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))).toBe(true)
+		expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(true)
 		expect(reads).toBe(0)
 	})
 
 	test.each([
-		["Send privately", "Send"],
+		["Send from this label", "Send"],
 		["Unshield", "Unshield"],
 	])("%s takes at most the label's 8 largest notes", async (row, submit) => {
 		const nine = [5, 5, 5, 5, 5, 5, 5, 4, 1].map((n) => BigInt(n) * 10n ** BigInt(6))
@@ -346,7 +346,7 @@ describe("the action dialogs", () => {
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, row)
 		await dialog.findByText(/^One transaction spends at most this label's 8 largest notes: up to 39 USDC\. Move the rest/)
-		if (row === "Send privately") await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		if (row === "Send from this label") await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		const amount = dialog.getByLabelText(/Amount/)
 		await app.user.type(amount, "40")
 		expect(disabled(dialog.getByRole("button", { name: "Enter a valid amount" }))).toBe(true)
@@ -434,14 +434,14 @@ describe("the action dialogs", () => {
 		await waitFor(() => labelRow(LABELS.active).getByText(messageOf("WAIT_FINALITY")))
 		const row = labelRow(LABELS.active)
 		expect([
-			disabled(row.getByRole("button", { name: "Send privately" })),
+			disabled(row.getByRole("button", { name: "Send from this label" })),
 			disabled(row.getByRole("button", { name: "Unshield" })),
 		]).toEqual([true, true])
 		expect(disabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
 
 		act(() => app.control.advance(12))
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
-		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))).toBe(false))
+		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false))
 	})
 
 	test("the finality hold lasts until the node's proven block reaches the revert's block, and through a failed read of it", async () => {
@@ -469,7 +469,7 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
-		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))
+		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))
 		/** Reads the proven block again, and waits until that read has settled on screen. */
 		const readAgain = async () => {
 			const before = reads
@@ -508,7 +508,7 @@ describe("the action dialogs", () => {
 		if (fault) app.control.failNext("transferPrivate", fault)
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Send privately")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
@@ -576,7 +576,7 @@ describe("the shield dialog", () => {
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
 		// The open dialog hides the page behind it from the accessibility tree.
-		const send = labelRow(LABELS.active).getByRole("button", { name: "Send privately", hidden: true })
+		const send = labelRow(LABELS.active).getByRole("button", { name: "Send from this label", hidden: true })
 		await waitFor(() => expect(send.getAttribute("aria-describedby")).toBe(TX_STATUS_ID))
 		expect(document.getElementById(TX_STATUS_ID)?.textContent).toMatch(
 			/^Shielding 5\.00 USDC into a new label.*Other Aztec actions wait until it lands\.$/,
@@ -627,14 +627,14 @@ describe("the shield dialog", () => {
 			return BigInt(born?.dataset.label ?? "")
 		})
 		await waitFor(() => labelRow(label).getByText("Not enabled yet"))
-		expect(disabled(labelRow(label).getByRole("button", { name: "Send privately" }))).toBe(true)
+		expect(disabled(labelRow(label).getByRole("button", { name: "Send from this label" }))).toBe(true)
 
 		const seen = reads
 		act(() => app.control.approveBirths())
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
 		await waitFor(() => labelRow(label).getByText("Enabled"))
 		expect(reads).toBeGreaterThan(seen)
-		await app.user.click(labelRow(label).getByRole("button", { name: "Send privately" }))
-		within(await screen.findByTestId("action-dialog")).getByRole("heading", { name: "Send privately" })
+		await app.user.click(labelRow(label).getByRole("button", { name: "Send from this label" }))
+		within(await screen.findByTestId("action-dialog")).getByRole("heading", { name: "Send from this label" })
 	})
 })

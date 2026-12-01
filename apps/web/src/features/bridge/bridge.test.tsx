@@ -268,7 +268,7 @@ describe("the bridge screen", () => {
 		// A private send whose outcome the page could not read holds the Aztec account.
 		app.control.failNext("transferPrivate", "UNCONFIRMED")
 		await screen.findAllByTestId("label-row")
-		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))
+		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))
 		const dialog = within(await screen.findByTestId("action-dialog"))
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), `0x${"2d".repeat(32)}`)

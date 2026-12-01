@@ -23,6 +23,9 @@ export function sentOutcome(action: TxAction, sent: Sent): TxOutcome {
 	return { ok: false, code: REVERTED[action] ?? "TX_REVERTED", ...(sent.reason ? { reason: sent.reason } : {}) }
 }
 
+/** Outcomes where the transaction may be on Aztec: never titled as one that did not go through, and nothing is sent after one. */
+export const UNCONFIRMED: ReadonlySet<UiCode> = new Set(["TX_UNCONFIRMED", "TX_DROPPED", "UNKNOWN"])
+
 /**
  * A throw before the handoff: the wallet's no, a coded refusal, or a failed read, build or chunk load.
  * The wallet was never asked to send, so an uncoded one or a chunk that failed to load still sent
