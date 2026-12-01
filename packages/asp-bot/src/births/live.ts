@@ -47,9 +47,9 @@ function anchorer(node: AztecNode) {
 		const data = await node.getBlockData({ hash })
 		return data && (await data.header.hash()).equals(hash) ? data.header : undefined
 	}
-	let pinned: { hash: string; header: Promise<BlockHeader> } | undefined
+	let pinned: { pin: BirthPin; header: Promise<BlockHeader> } | undefined
 	const pinHeader = (pin: BirthPin) => {
-		if (pinned?.hash !== pin.hash) {
+		if (pinned?.pin.hash !== pin.hash || pinned.pin.number !== pin.number) {
 			const header = headerOf(BlockHash.fromString(pin.hash)).then((h) => {
 				if (h?.getBlockNumber() !== pin.number) throw new Error(`node: no header for the pinned block ${pin.number}`)
 				return h
@@ -58,7 +58,7 @@ function anchorer(node: AztecNode) {
 			header.catch(() => {
 				if (pinned?.header === header) pinned = undefined
 			})
-			pinned = { hash: pin.hash, header }
+			pinned = { pin, header }
 		}
 		return pinned.header
 	}
