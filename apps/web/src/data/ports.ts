@@ -291,8 +291,8 @@ export interface AllowListPort {
 	/**
 	 * `label`'s state under `view`'s record, with its path to the record's root when `ACTIVE`, from the
 	 * snapshot of that record's lists. `ACTIVE` comes only from a list's tree built to its posted root,
-	 * `ABSENT` only once every non-empty list's tree is, and a reset record (root 0) is `ABSENT` for
-	 * every label.
+	 * `ABSENT` only once every non-empty list's tree is; an empty list holds no label. A record without
+	 * lists rejects with `LIST_NOT_POSTED` before the first post and `LIST_RESETTING` after a reset.
 	 * Checks run one at a time, in call order. A list that failed (`LIST_TIMEOUT`, `LIST_MISMATCH`,
 	 * `LIST_OVERSIZED`, `LIST_CANCELLED`) keeps failing at once, with no work, until `checkAgain`.
 	 * @throws AllowListError

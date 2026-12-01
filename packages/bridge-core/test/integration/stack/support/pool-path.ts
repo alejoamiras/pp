@@ -35,7 +35,8 @@ function by<T>(deadline: number, p: Promise<T>): Promise<T> {
 }
 
 /**
- * The pool tree's path for `label`, once a post holds it and is young enough for a checked spend.
+ * `label`'s path to the record's root, joined from whichever list holds it, once a post holds it
+ * and is young enough for a checked spend.
  * A malformed snapshot (bad JSON or a bad shape) or a bad registry address ends the wait; any other
  * failure is retried. A checked spend proven on this path holds only while no other label is
  * approved: its public step compares the root again at inclusion.

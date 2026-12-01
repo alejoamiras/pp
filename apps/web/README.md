@@ -64,9 +64,9 @@ as far as a check needs:
   KiB; a Content-Length is never trusted), by 30 s of silence and by 300 s in all. Hashing has no
   deadline: one would refuse a legal list on a slow device.
 - The snapshot's declared roots and its lists' lengths must be the record's before anything is
-  hashed. A check of a non-empty list builds its label's origin tree once and answers, found or not,
-  only once that tree has the record's root; every other label of the same list reuses it. An empty
-  list (root 0) holds no label.
+  hashed. A check builds each non-empty list's tree once: `ACTIVE` comes only from a tree built to
+  its list's posted root, `ABSENT` only once every non-empty list's tree is, and every other label
+  reuses those trees. An empty list (root 0) holds no label.
 - Work is keyed by the record's lists, both roots and both lengths, never the sequence: a root does
   not fix its list's length, and the bot's heartbeat (the same lists under a new sequence) costs no
   download and no tree build. A 404 reads the latest record and, when it keeps the lists, fetches its
