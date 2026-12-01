@@ -70,6 +70,8 @@ describe("a send's plan", () => {
 	test("a balance below what the notes pay bounds the label, which then returns change", () => {
 		expect(txsOf(planSend([funded(1n, [40n, 30n], 50n)], 50n, LIMITS))).toEqual([[[1n, 50n]]])
 		expect(sendMax([funded(1n, [40n, 30n], 50n)], LIMITS).max).toBe(50n)
+		// A balance of zero pays nothing, though the notes read lists some.
+		expect(sendMax([funded(1n, [10n], 0n)], LIMITS)).toMatchObject({ max: 0n, capped: false, skipped: [] })
 	})
 
 	test("packs whole labels by the nullifier rule: six of eight 10-unit notes carry 400 in one transaction and 480 in two", () => {
@@ -91,11 +93,13 @@ describe("a send's plan", () => {
 		const full = planSend(thirteen, 208n, { maxTxs: 2 })
 		expect("txs" in full && full.txs.map((tx) => tx.length)).toEqual([8, 5])
 		// A duplicate counts once, at its first entry, even when that entry cannot pay.
-		expect(sendMax([closed(1n, "not on the list yet"), ...thirteen], { maxTxs: 2 }).capped).toBe(false)
+		expect(sendMax([closed(1n, "not on the list yet"), ...thirteen], { maxTxs: 2 })).toMatchObject({ max: 198n, capped: false })
 	})
 
-	test("no transaction carries no label", () => {
-		expect(sendMax([capped(1n, 10n)], { maxTxs: 0 })).toMatchObject({ max: 0n, capped: true })
+	test("no transaction carries no label, nor does a limit that is not a number", () => {
+		for (const maxTxs of [0, -1, 0.5, Number.NaN])
+			expect(sendMax([capped(1n, 10n)], { maxTxs })).toMatchObject({ max: 0n, capped: true })
+		expect(sendMax([capped(1n, 10n), capped(2n, 10n)], { maxTxs: 1.5 }).max).toBe(20n)
 		expect(sendMax([closed(1n, "not on the list yet")], { maxTxs: 0 })).toMatchObject({ max: 0n, capped: false })
 		expect(planSend([capped(1n, 10n)], 1n, { maxTxs: 0 })).toMatchObject({ refuse: "OVER_MAX", max: 0n })
 	})

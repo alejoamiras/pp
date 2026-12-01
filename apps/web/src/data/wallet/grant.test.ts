@@ -18,7 +18,7 @@ describe("the grant's permission flags", () => {
 			.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ alias: "main", item: address(0x1c4f) }] } : c))
 			.map(edit),
 	})
-	const ALL: AztecAction[] = ["balances", "notes", "claim", "ragequit", "publicBalance", "transferPrivate", "unshield"]
+	const ALL: AztecAction[] = ["balances", "notes", "claim", "ragequit", "publicBalance", "transferPrivate", "transferLabels", "unshield"]
 	const usable = (g: ReturnType<typeof parseGrant>) => ALL.filter((a) => canDispatch(g, a, "2b", T))
 
 	test("an SDK-shaped grant with canGet false, canRegister false or a wildcard additionalScopes grants nothing usable", () => {

@@ -66,7 +66,7 @@ describe("the fixture Aztec port", () => {
 	test("a batch refuses before the handoff parts past the nullifier rule, and a part its notes cannot pay before that", async () => {
 		const w = createWorld({ chainId: 31337, storage: null })
 		const aztec = fixtureAztec(w)
-		const labels = [0x3a1n, 0x3a2n, 0x3a3n, 0x3a4n, 0x3a5n, 0x3a6n]
+		const labels = [0x3a1n, 0x3a2n, 0x3a3n, 0x3a4n, 0x3a5n, 0x3a6n, 0x3a7n]
 		w.update((s) => {
 			for (const label of labels) {
 				for (let i = 0; i < 8; i++) s.aztecNotes.push({ owner: ACCOUNTS.aztec, label, value: 10n })
@@ -79,7 +79,8 @@ describe("the fixture Aztec port", () => {
 		// Each part spends 8 notes and returns change: 6 count 75, 5 count 63.
 		const changed = (n: number) => labels.slice(0, n).map((label) => ({ label, amount: 75n }))
 		await expect(batch(changed(6))).rejects.toMatchObject({ code: "OVER_TX_LIMIT" })
-		await expect(batch([...changed(5), { label: 0x3a6n, amount: 81n }])).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+		// Six count 75 on their own; a seventh part its notes cannot pay is refused first.
+		await expect(batch([...changed(6), { label: 0x3a7n, amount: 81n }])).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
 		expect(handoff).not.toHaveBeenCalled()
 		await expect(batch(changed(5))).resolves.toMatchObject({ status: "success" })
 	})

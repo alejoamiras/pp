@@ -68,7 +68,7 @@ export interface PartShape {
 
 /**
  * The notes the token takes to pay `amount` (largest first, until covered, at most 8), or `null` when no
- * call can pay it (`assertSpendable` refuses the same amounts).
+ * call can pay it: an amount of zero or less, or one `assertSpendable` refuses.
  */
 export function partShape(noteValues: readonly bigint[], amount: bigint): PartShape | null {
 	if (amount <= 0n) return null

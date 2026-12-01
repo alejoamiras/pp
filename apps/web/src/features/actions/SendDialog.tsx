@@ -6,7 +6,7 @@ import { ALLOW_LIST_KEY } from "../../app/queries"
 import { planSend, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Bone, Callout, Field, Loading, Modal, plainAmount } from "../../ui"
-import { useActionReason } from "../balances/reasons"
+import { useSendReason } from "../balances/reasons"
 import { useSendFunds } from "./send-funds"
 import { MAX_TXS, seriesEnd, stepsOf } from "./series"
 import { RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
@@ -99,7 +99,7 @@ function AmountPart({ form, from, recipient }: { form: Dialog["form"]; from: Azt
 function SendForm({ account, d }: { account: AztecAddress; d: Dialog }) {
 	const { to, form, end } = d
 	const unread = !form.funds.ready && form.funds.failed ? form.funds.status : undefined
-	const closed = useActionReason()("transferPrivate") ?? unread ?? (form.room?.max === 0n ? "No label can pay now." : undefined)
+	const closed = useSendReason()() ?? unread ?? (form.room?.max === 0n ? "No label can pay now." : undefined)
 	return (
 		<>
 			<Field label="Recipient on Aztec" value={to.to} onValue={to.setTo} error={to.error} />

@@ -16,6 +16,7 @@ import { stageManifest } from "../capabilities"
 import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
 import type { AllowListPort, AztecPort, Deployment, ExitPort, SessionPort } from "../ports"
+import { checkedBatch } from "../send-plan"
 import type { DataSource } from "../source"
 import type { AztecAddress } from "../stack-types"
 import { browserTimer } from "../timer"
@@ -133,7 +134,11 @@ const aztec: AztecPort = {
 	notesByLabel: async (owner, label) => (await loadAztec()).port.notesByLabel(owner, label),
 	publicBalance: async (owner) => (await loadAztec()).port.publicBalance(owner),
 	transferPrivate: async (from, a, on) => (await loadSends()).transferPrivate(from, a, on),
-	transferBatch: async (from, a, on) => (await loadSends()).transferBatch(from, a, on),
+	// Copied before the chunk loads, so a caller's change to its rows meanwhile reaches neither the checks nor the payload.
+	transferBatch: async (from, { to, sends }, on) => {
+		const rows = checkedBatch(sends)
+		return (await loadSends()).transferBatch(from, { to, sends: rows }, on)
+	},
 	unshield: async (from, a, on) => (await loadSends()).unshield(from, a, on),
 	shield: async (from, a, on) => (await loadSends()).shield(from, a, on),
 	ragequit: async (from, a, on) => (await loadExits()).exits.ragequit(from, a, on),

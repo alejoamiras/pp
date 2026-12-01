@@ -21,3 +21,15 @@ export function useActionReason() {
 		return open ? undefined : label.reason
 	}
 }
+
+/**
+ * Why the account's Send is closed: the grant of what its batch dispatches (`transferBatch` needs `transferLabels`
+ * and `notes`), then a send in flight or one from this account that may still land. `undefined` when it is open.
+ */
+export function useSendReason() {
+	const { refusal, tx, aztecAccount } = useApp()
+	return (): string | undefined => {
+		const code = refusal("transferLabels") ?? tx.blocked("transferPrivate", aztecAccount) ?? refusal("notes")
+		return code === null ? undefined : messageOf(code)
+	}
+}

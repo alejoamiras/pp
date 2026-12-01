@@ -58,10 +58,10 @@ export interface SendPlan<R> {
 
 export type PlanRefusal<R> = { refuse: "AMOUNT_INVALID" | "OVER_MAX" } & Omit<SendPlan<R>, "txs">
 
-/** A label that can pay: the most it pays, and the part that paying it spends. */
 interface Payer {
 	label: bigint
 	cap: bigint
+	/** The part paying `cap` spends. */
 	full: PartShape
 }
 
@@ -87,8 +87,13 @@ const fits = (parts: readonly PartShape[]): boolean =>
 	parts.length <= MAX_LABELS_PER_TX &&
 	txNullifiers(parts, worstHandshakes(parts), ACCOUNT_INIT_NULLIFIERS) + CHANGE_RESERVE <= TX_NULLIFIER_BUDGET
 
-/** `able` in pay order, each with the transaction it rides in, packed next-fit until `maxTxs` transactions are full. */
+/**
+ * `able` in pay order, each with the transaction it rides in, packed next-fit until `maxTxs` transactions are full.
+ * One part alone always fits (at most 3 + 12 + 2), so a new transaction never starts over budget. A `maxTxs` that is
+ * not a whole number rounds down; `NaN` admits none.
+ */
 function packed(able: readonly Payer[], maxTxs: number): { payer: Payer; tx: number }[] {
+	const limit = Math.floor(maxTxs)
 	const out: { payer: Payer; tx: number }[] = []
 	let tx = 0
 	let parts: PartShape[] = []
@@ -98,7 +103,7 @@ function packed(able: readonly Payer[], maxTxs: number): { payer: Payer; tx: num
 			tx++
 			parts = [payer.full]
 		}
-		if (tx >= maxTxs) break
+		if (!(tx < limit)) break
 		out.push({ payer, tx })
 	}
 	return out
@@ -121,7 +126,7 @@ export function sendMax<R>(funds: readonly LabelFunds<R>[], limits: SendLimits):
 
 /**
  * The fewest labels that pay `amount`, largest first, the last paying the remainder, in the transactions `sendMax`
- * packed them into. Fewest labels means fewest approvals, and the recipient learns fewest labels.
+ * packed them into, so the recipient learns the fewest labels.
  * Refuses `AMOUNT_INVALID` for an amount of zero or less, and `OVER_MAX` for one above `max`.
  */
 export function planSend<R>(funds: readonly LabelFunds<R>[], amount: bigint, limits: SendLimits): SendPlan<R> | PlanRefusal<R> {

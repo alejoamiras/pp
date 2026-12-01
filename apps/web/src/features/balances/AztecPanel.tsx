@@ -11,7 +11,7 @@ import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
 import { busyReasonId, NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
-import { useActionReason } from "./reasons"
+import { useSendReason } from "./reasons"
 
 /**
  * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`
@@ -131,12 +131,11 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 /** The account's one Send, once it holds a label; which labels pay is the dialog's to work out. */
 function SendButton({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
 	const { aztec, refusal } = useApp()
-	const reasonOf = useActionReason()
+	const sendReason = useSendReason()
 	const refused = refusal("balances") !== null
 	const balances = useBalances(aztec, account, !refused)
 	if (refused || !balances.data || balances.data.length === 0) return null
-	const notes = refusal("notes")
-	const reason = reasonOf("transferPrivate") ?? (notes === null ? undefined : messageOf(notes))
+	const reason = sendReason()
 	return (
 		<div>
 			<ActionButton

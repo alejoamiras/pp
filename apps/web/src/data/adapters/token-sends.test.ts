@@ -589,8 +589,10 @@ describe("a batch of label sends", () => {
 		// Six exact parts of 8 notes count 63; a 15 arriving on one makes it 8 notes with change, 65.
 		const fresh = batchRig(async (_, label) => (label === 10n ? [15n, ...eight] : eight))
 		await expect(fresh.sends.transferBatch(ME, { to: YOU, sends: six }, on(handoff))).rejects.toMatchObject({ code: "OVER_TX_LIMIT" })
-		const short = batchRig(async (_, label) => (label === 10n ? [15n, ...eight] : label === 5n ? [79n] : eight))
-		await expect(short.sends.transferBatch(ME, { to: YOU, sends: six }, on(handoff))).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+		// Six parts with change count 75 on their own; a seventh its notes cannot pay is refused first.
+		const short = batchRig(async (_, label) => (label === 11n ? [79n] : eight))
+		const seven = [...[5n, 6n, 7n, 8n, 9n, 10n].map((l) => part(l, 75n)), part(11n, 80n)]
+		await expect(short.sends.transferBatch(ME, { to: YOU, sends: seven }, on(handoff))).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
 		expect([handoff.mock.calls.length, fresh.wallet.sendTx.mock.calls.length, short.wallet.sendTx.mock.calls.length]).toEqual([0, 0, 0])
 		const exact = batchRig(async () => eight)
 		await expect(exact.sends.transferBatch(ME, { to: YOU, sends: six }, on())).resolves.toMatchObject({ status: "success" })
