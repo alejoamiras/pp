@@ -39,6 +39,7 @@ await main(async () => {
 			port: d.network.botPort,
 			inclusionMarginSec: 300,
 			postTimeoutSec: 600,
+			listCadenceSec: d.network.botListCadenceSec ?? 0,
 		},
 		{ poster: Fr.fromHexString(poster), intake: Fr.fromHexString(intake) },
 		{

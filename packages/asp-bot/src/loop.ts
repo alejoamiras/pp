@@ -1,6 +1,6 @@
 import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
-import { type Decision, decide, type L1Block, type PostArgs } from "./decide"
+import { type Decision, decide, type L1Block, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
 import type { SnapshotBook } from "./server"
 
 /** The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. */
@@ -26,11 +26,13 @@ export interface Ports {
 	log(event: string, fields?: Record<string, unknown>): void
 }
 
-type Halt = "not_poster" | "no_l1_block" | "empty_set" | "asp_root_mismatch" | "size_mismatch"
+type Halt = "not_poster" | "no_l1_block" | "empty_set" | "asp_root_mismatch" | "size_mismatch" | "matched_block_unconfirmed"
 /** `asp_deferred`: the ASP API is needed but its request floor has not passed; not logged, since it repeats every tick. */
 export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred" | "error" }
 
 type Pool = { root: bigint; leaves: bigint[] }
+/** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
+type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
 const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -62,6 +64,13 @@ export class Poster {
 	/** The set the API served at the last download, matched or not; kept while the API's root stays its root. */
 	private held: Pool | null = null
 	private lastReadTime: bigint | null = null
+	private lastChangeReadTime: bigint | null = null
+	/** List-changing posts sent but not known to have landed, with their read times. */
+	private pending: { sequence: bigint; poolRoot: bigint; birthRoot: bigint; readTime: bigint }[] = []
+	/** The newest selected block at which `pool` was matched, where a bot with a cadence can still post it. */
+	private poolAt: L1Block | null = null
+	/** Whether a list change has been held since the last landed post. */
+	private holding = false
 	private lastAsk = Number.NEGATIVE_INFINITY
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
 	private resetAt: bigint | null = null
@@ -69,12 +78,19 @@ export class Poster {
 	/**
 	 * `aspFloorMs` (default 0) is the least time between two attempts at the ASP API, counted from the start
 	 * of each. An attempt asks the API's root, and downloads the leaves in the same attempt only when that
-	 * root is not the held set's. `now` (default `performance.now()`) must be monotonic.
+	 * root is not the held set's. `now` (default `performance.now()`) must be monotonic. `listCadenceSec`
+	 * (default 0) is the least Aztec chain time between two list-changing posts, read times on both sides.
 	 */
 	constructor(
 		private readonly ports: Ports,
 		private readonly book: SnapshotBook,
-		private readonly opts: { self: bigint; inclusionMarginSec: bigint; aspFloorMs?: number; now?: () => number },
+		private readonly opts: {
+			self: bigint
+			inclusionMarginSec: bigint
+			aspFloorMs?: number
+			now?: () => number
+			listCadenceSec?: bigint
+		},
 	) {}
 
 	/** One tick; the caller never runs two at once. A failed read or send is one log line and a skipped tick. */
@@ -102,13 +118,21 @@ export class Poster {
 		this.book.prune(tip.time, record.sequence)
 		const poster = await p.poster(tip.hash)
 		if (poster !== this.opts.self) return this.halt("not_poster", { poster: `0x${poster.toString(16)}` })
-		const e = await p.selectL1(tip.time)
-		if (!e) return this.halt("no_l1_block", { aztecTime: tip.time })
-		const root = await p.aspRootAt(e)
-		if (root === null) return this.halt("empty_set", { l1Block: e.number })
-		const pool = await this.poolFor(root)
-		if (pool === "deferred") return { post: false, reason: "asp_deferred" }
-		if (!pool) return { post: false, reason: "asp_root_mismatch" }
+		const selected = await p.selectL1(tip.time)
+		if (!selected) return this.halt("no_l1_block", { aztecTime: tip.time })
+		const root = await p.aspRootAt(selected)
+		if (root === null) return this.halt("empty_set", { l1Block: selected.number })
+		const at = this.listAt(await this.poolFor(root), selected, tip.time - record.rootTime)
+		if (at === "deferred") return { post: false, reason: "asp_deferred" }
+		if (!at) return { post: false, reason: "asp_root_mismatch" }
+		return this.decideOn(tip, record, at, postNow)
+	}
+
+	/** Builds the birth set as of `tip`, then decides and, when it says so, posts `at.pool` at `at.e` with it. */
+	private async decideOn(tip: AztecTip, record: RootRecord, at: ListAt, postNow: boolean): Promise<TickResult> {
+		const p = this.ports
+		const { pool, e } = at
+		this.noteLanded(record)
 		const birthLeaves = (await p.birthLeaves(tip)).sort(ascending)
 		const birthRoot = buildLeanImt(birthLeaves).root
 		// The feed must not replace a length the record already holds for its root.
@@ -120,30 +144,107 @@ export class Poster {
 			return this.halt("size_mismatch", mismatch)
 		}
 		this.holdCurrent(record, pool, birthLeaves, birthRoot)
+		// Lists the record already holds end a hold, as when a post that timed out lands later.
+		if (pool.root === record.poolRoot && birthRoot === record.birthRoot) this.holding = false
 
 		const d = decide({
 			record,
 			aztecTime: tip.time,
 			e,
-			poolRoot: root,
+			poolRoot: pool.root,
 			birthRoot,
 			poolSize: BigInt(pool.leaves.length),
 			birthSize: BigInt(birthLeaves.length),
 			lastReadTime: this.lastReadTime,
+			lastChangeReadTime: this.lastChangeReadTime,
+			listCadenceSec: this.cadence(),
 			postNow,
 			inclusionMarginSec: this.opts.inclusionMarginSec,
 		})
 		if (!d.post) {
-			if (d.reason !== "unchanged") p.log(d.reason, { sequence: record.sequence, l1Block: e.number })
+			if (d.reason === "list_held") this.hold(record, e, tip.time)
+			else if (d.reason !== "unchanged") p.log(d.reason, { sequence: record.sequence, l1Block: e.number })
 			return d
 		}
-		// Held first: the record names the sequence once the post is proposed, before `post` resolves at the checkpoint.
-		this.book.hold({ sequence: d.args.sequence, poolRoot: root, birthRoot, poolLeaves: pool.leaves, birthLeaves }, d.args.rootTime)
-		const { inclusionTime } = await p.post(d.args)
-		this.book.setCurrent(d.args)
-		this.lastReadTime = tip.time
-		p.log("posted", { ...d.args, readTime: tip.time, inclusionTime, age: inclusionTime - d.args.rootTime })
+		if (at.earlier && !(await this.stillMatched(at))) return { post: false, reason: "matched_block_unconfirmed" }
+		await this.send(d, record, { pool, birthLeaves }, tip.time)
 		return d
+	}
+
+	/**
+	 * Reads a block matched on an earlier tick again before it is signed, since a reorg may have dropped it.
+	 * A failed read, as for a block no longer canonical, keeps the block for a later tick; a root that differs
+	 * forgets it.
+	 */
+	private async stillMatched(at: ListAt): Promise<boolean> {
+		const root = await this.ports.aspRootAt(at.e).catch(() => undefined)
+		if (root === at.pool.root) return true
+		if (root !== undefined) this.poolAt = null
+		this.halt("matched_block_unconfirmed", { l1Block: at.e.number, read: root !== undefined })
+		return false
+	}
+
+	/** Sends `d`'s post and, once it lands, moves the clocks it starts. */
+	private async send(d: Decision & { post: true }, record: RootRecord, lists: { pool: Pool; birthLeaves: bigint[] }, readTime: bigint) {
+		const { args } = d
+		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
+		if (changes) this.pending.push({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
+		// Held first: the record names the sequence once the post is proposed, before `post` resolves at the checkpoint.
+		const body = { sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, poolLeaves: lists.pool.leaves }
+		this.book.hold({ ...body, birthLeaves: lists.birthLeaves }, args.rootTime)
+		const { inclusionTime } = await this.ports.post(args)
+		this.book.setCurrent(args)
+		this.lastReadTime = readTime
+		if (changes) this.lastChangeReadTime = readTime
+		this.pending = this.pending.filter((s) => s.sequence > args.sequence)
+		const held = this.holding
+		this.holding = false
+		this.ports.log("posted", { ...args, readTime, inclusionTime, age: inclusionTime - args.rootTime, ...(held ? { held } : {}) })
+	}
+
+	/**
+	 * A change post whose send failed may still have landed: a record at its sequence with its roots says
+	 * so, and it starts the cadence. A pending post at or below the record's sequence can no longer land.
+	 */
+	private noteLanded(record: RootRecord): void {
+		const ours = this.pending.find(
+			(s) => s.sequence === record.sequence && s.poolRoot === record.poolRoot && s.birthRoot === record.birthRoot,
+		)
+		this.pending = this.pending.filter((s) => s.sequence > record.sequence)
+		if (!ours) return
+		if (this.lastChangeReadTime === null || ours.readTime > this.lastChangeReadTime) this.lastChangeReadTime = ours.readTime
+		this.holding = false
+	}
+
+	private cadence(): bigint {
+		return this.opts.listCadenceSec ?? 0n
+	}
+
+	/** Logs a hold once, when it starts; the post that ends it says `held`. */
+	private hold(record: RootRecord, e: L1Block, aztecTime: bigint): void {
+		if (this.holding) return
+		this.holding = true
+		const byCadence = (this.lastChangeReadTime ?? aztecTime) + this.cadence()
+		const byAge = record.rootTime + MAX_HELD_ROOT_AGE_SEC
+		this.ports.log("list_held", { sequence: record.sequence, l1Block: e.number, dueAt: byCadence < byAge ? byCadence : byAge })
+	}
+
+	/**
+	 * The set matched at the selected block. With a cadence, when an attempt finds no set matching there,
+	 * as while the operator's root moves faster than the selected block, the last matched set at the newest
+	 * block where it matched, so a held change or a heartbeat still posts and holding never costs a post
+	 * the bot could have made. A deferred attempt waits for the floor instead, which can bring a newer set
+	 * to batch, unless the record's root is already old enough to release a hold. Without a cadence the bot
+	 * keeps its old behaviour.
+	 */
+	private listAt(matched: Pool | "deferred" | null, selected: L1Block, rootAge: bigint): ListAt | "deferred" | null {
+		if (matched !== null && matched !== "deferred") {
+			this.poolAt = selected
+			return { pool: matched, e: selected, earlier: false }
+		}
+		if (this.cadence() === 0n || !this.pool || !this.poolAt) return matched
+		if (matched === "deferred" && rootAge < MAX_HELD_ROOT_AGE_SEC) return matched
+		return { pool: this.pool, e: this.poolAt, earlier: true }
 	}
 
 	/**
@@ -174,7 +275,10 @@ export class Poster {
 
 	private drop(): void {
 		this.pool = null
+		this.poolAt = null
 		this.held = null
+		this.holding = false
+		this.pending = []
 	}
 
 	/** Serves the current record when its roots and lengths are the lists this process holds, as after a restart. */

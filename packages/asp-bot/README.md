@@ -30,6 +30,33 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 Each length is the one the bot built its root from, so the record commits the list the bot saw: a
 feed that lied when the bot posted is not caught by any client (see `@pp/label-paths`).
 
+### The list cadence
+
+Every change to either list moves the root that a client's path proves against, so a change landing
+between a client's path read and its wallet's anchor fails that spend. The standalone's
+`listCadenceSec` (0 by default, and always 0 under `startBot`) batches changes:
+
+- A change waits until that much Aztec chain time has passed since the read of this process's last
+  list-changing post, then posts with every change the bot can match by then. A post whose send
+  failed but which landed counts, once the record shows its roots at its sequence. After `set_poster` clears the record, the
+  first post goes at once.
+- A heartbeat would carry the waiting change, so it waits too, and posts can be up to the cadence
+  apart.
+- When an attempt at the ASP API finds no set matching the selected block, as while the operator's
+  root moves faster than that block's lag, the bot posts the last set it matched, at the newest block
+  where it matched: a due change, or a heartbeat of the posted lists. It first reads that block's root
+  again with `requireCanonical` and posts nothing until that read succeeds (`matched_block_unconfirmed`):
+  a reorged block stays unposted, a dropped request is retried on a later tick. An approval newer than
+  that block waits for a later post. A deferred attempt waits for its floor
+  instead, since the next attempt may match a newer set to batch.
+- A held change also posts once the record's root is 1200 s old, leaving 300 s of the 1500 s a client
+  proving for 300 s allows.
+- The hold lives in memory, so after a restart the first change posts at once.
+
+Holding a change therefore never costs a post the bot could have made, and the bot's unit tests
+replay bursts of operator updates to show that no list goes stale that posting each change at once
+would keep fresh. A bot without a cadence behaves as before.
+
 **Known limit: Ethereum reorgs.** The standalone does not wait for finality, so a root reaches Aztec
 minutes after the operator publishes it, and a reorg can still undo it on Ethereum. The bot reads the
 root at the selected block's hash with `requireCanonical`, so the tick fails on a node that has seen

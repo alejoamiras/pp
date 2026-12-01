@@ -284,6 +284,7 @@ describe("the standalone bot", () => {
 			["inclusionMarginSec", [0, max - 1], [-1, 0.5, max, Number.NaN]],
 			["postTimeoutSec", [1], [0, -1, 1.5]],
 			["port", [1, 65_535], [0, 65_536, 1.5]],
+			["listCadenceSec", [0, 900], [-1, 901, 1.5]],
 		] as const)("refuses a %s out of range, and takes each bound", (key, taken, refused) => {
 			for (const v of taken) expect(check({ [key]: v })).not.toThrow()
 			for (const v of refused) expect(check({ [key]: v }), String(v)).toThrow(`${key} must be`)
