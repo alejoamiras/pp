@@ -4,10 +4,12 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { AztecAddress } from "../../data/stack-types"
 import { BridgeFailure, messageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { createWorld } from "../../data/fixtures/world"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecReceipt } from "../../data/ports"
 import type { DataSource } from "../../data/source"
-import { connectAztec, labelRow, renderApp, signIn } from "../../test-utils/app"
+import { target } from "../../target"
+import { connectAztec, labelRow, memoryStore, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
 
 afterEach(cleanup)
@@ -28,7 +30,7 @@ describe("the action dialogs", () => {
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
 		dialog.getByText("This exit is public")
-		await app.user.click(await dialog.findByLabelText(/40\.00 USDC/))
+		await app.user.click(await dialog.findByLabelText(/^40 USDC/))
 		const payee = dialog.getByLabelText("Payee on Ethereum")
 		const refusals = [
 			["0x0000000000000000000000000000000000000000", PAYEE_MESSAGES.zero],
@@ -82,14 +84,14 @@ describe("the action dialogs", () => {
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
-		await app.user.click(await dialog.findByLabelText(/40\.00 USDC/))
+		await app.user.click(await dialog.findByLabelText(/^40 USDC/))
 		await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
 		await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
 		await app.user.click(dialog.getByRole("button", { name: "Review" }))
 		low = true
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
 		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: "Back" }))
-		await dialog.findByLabelText(/^1\.00 USDC/)
+		await dialog.findByLabelText(/^1 USDC/)
 		expect(disabled(dialog.getByRole("button", { name: "Pick an amount" }))).toBe(true)
 	})
 
@@ -110,7 +112,7 @@ describe("the action dialogs", () => {
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
-		await app.user.click(await dialog.findByLabelText(/40\.00 USDC/))
+		await app.user.click(await dialog.findByLabelText(/^40 USDC/))
 		const payee = dialog.getByLabelText("Payee on Ethereum")
 		await app.user.clear(payee)
 		await app.user.type(payee, ACCOUNTS.sender)
@@ -381,7 +383,7 @@ describe("the action dialogs", () => {
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
-		await app.user.click(await dialog.findByLabelText(/40\.00 USDC/))
+		await app.user.click(await dialog.findByLabelText(/^40 USDC/))
 		const payee = dialog.getByLabelText("Payee on Ethereum")
 		await app.user.clear(payee)
 		await app.user.type(payee, ACCOUNTS.sender)
@@ -516,6 +518,23 @@ describe("the action dialogs", () => {
 		alert.getByText(title)
 		alert.getByText(messageOf(code))
 		expect(app.control.state().sent.aztec).toBe(fault ? 1 : 0)
+	})
+
+	test("a ragequit's amount choices show each sum in full, as its review does", async () => {
+		const store = memoryStore()
+		createWorld({ chainId: target.l1ChainId, storage: store }).update(
+			(s) => void s.aztecNotes.push({ owner: ACCOUNTS.aztec, label: LABELS.active, value: 2_005_000n }),
+		)
+		const app = renderApp({ store })
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
+		await app.user.click(await dialog.findByLabelText(/^42\.005 USDC/))
+		await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+		await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.owner)
+		await app.user.click(dialog.getByRole("button", { name: "Review" }))
+		expect(dialog.getByText("Amount").nextElementSibling?.textContent).toBe("42.005 USDC")
 	})
 })
 

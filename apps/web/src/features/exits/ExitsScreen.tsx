@@ -161,7 +161,7 @@ function ExitRow({ view }: { view: ExitView }) {
 					</span>
 					{ticket.kind === "ragequit" ? <LabelChip label={ticket.label} /> : null}
 				</span>
-				<Amount value={ticket.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
+				<Amount exact value={ticket.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
 			</div>
 			<div className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
 				<StateBadge tone={s.tone}>{s.text}</StateBadge>

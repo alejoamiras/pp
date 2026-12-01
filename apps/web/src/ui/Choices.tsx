@@ -33,8 +33,8 @@ export function Choices({ legend, choices, selected, onSelect }: Props) {
 						onChange={() => onSelect(c.key)}
 						className="accent-current"
 					/>
-					<span className="grid">
-						<span className="font-semibold tabular-nums">{c.label}</span>
+					<span className="grid min-w-0">
+						<span className="font-semibold tabular-nums [overflow-wrap:anywhere]">{c.label}</span>
 						{c.note ? <span className="text-xs text-ink-3">{c.note}</span> : null}
 					</span>
 				</label>
