@@ -146,8 +146,9 @@ unconstrained fn paid() -> (Setup, AztecAddress, Announcement) {
     (s, recipient, r)
 }
 
-// Q1 and Q3: the commitment binds the recipient and the label in private; the intake learns the label,
-// its secret, the key's hash and the commitment, never the recipient or the key; nothing is spendable yet.
+// The commitment binds the recipient and the label in private. The announcement carries the label, its
+// secret, the key's hash and the commitment, never the key; it rides the recipient's handshake with the
+// intake, whose note names the recipient and links its requests. Nothing is spendable yet.
 #[test]
 unconstrained fn open_request_commits_and_announces() {
     let (s, recipient) = funded();
@@ -194,7 +195,7 @@ unconstrained fn open_request_first_opening_tags_no_owner_handshake() {
     assert_eq(code.label, announcements(s).get(0).label);
 }
 
-// Q2 and Q1: the payer sets only the amount; the note lands under the label committed in private.
+// The payer sets only the amount; the note lands under the label committed in private.
 #[test]
 unconstrained fn pay_request_lands_under_the_committed_label() {
     let (s, recipient, r) = paid();
@@ -203,7 +204,7 @@ unconstrained fn pay_request_lands_under_the_committed_label() {
     assert_eq(announcements(s).len(), 1);
 }
 
-// Q2: the payment's public effects name the payer, the amount and the commitment, never the recipient, the
+// The payment's public effects name the payer, the amount and the commitment, never the recipient, the
 // label or the key; the opening's validity nullifier, which would find the opening, is never recomputed.
 #[test]
 unconstrained fn pay_request_reveals_payer_amount_and_commitment_only() {
@@ -224,14 +225,12 @@ unconstrained fn pay_request_reveals_payer_amount_and_commitment_only() {
     let done = compute_siloed_nullifier(s.token, PartialLabelledNote { commitment: c }.completion_nullifier());
     assert(effects.nullifiers.any(|n| n == done));
     let r = announcements(s).get(0);
-    let validity = compute_siloed_nullifier(s.token, PartialLabelledNote { commitment: c }.validity(r.key_hash, s.admin));
-    for i in 0..effects.nullifiers.len() {
-        let n = effects.nullifiers.get(i);
-        assert((n != r.label) & (n != recipient.to_field()) & (n != code.key) & (n != validity));
-    }
+    let validity = PartialLabelledNote { commitment: c }.validity(r.key_hash, s.admin);
+    let hidden = [r.label, recipient.to_field(), code.key, validity].map(|x| compute_siloed_nullifier(s.token, x));
+    assert(!effects.nullifiers.any(|n| hidden.any(|h| n == h)));
 }
 
-// Q5: the code is a bearer instrument: any holder pays from its own public balance.
+// The code is a bearer instrument: any holder pays from its own public balance.
 #[test]
 unconstrained fn pay_request_by_any_code_holder() {
     let (s, recipient) = funded();
@@ -242,7 +241,7 @@ unconstrained fn pay_request_by_any_code_holder() {
     assert_eq(balance(s, recipient), 15);
 }
 
-// Q5: a request is paid once.
+// A request is paid once.
 #[test(should_fail_with = "Attempted to emit duplicate siloed nullifier")]
 unconstrained fn pay_request_failure_second_payment() {
     let (s, recipient) = funded();
@@ -251,7 +250,7 @@ unconstrained fn pay_request_failure_second_payment() {
     pay(s, s.user, code, 1);
 }
 
-// Q5: without the key, nobody pays, even knowing the commitment from the chain.
+// Without the key, nobody pays, even knowing the commitment from the chain.
 #[test(should_fail_with = "reading an unknown nullifier")]
 unconstrained fn pay_request_failure_wrong_key() {
     let (s, recipient) = funded();
@@ -259,7 +258,7 @@ unconstrained fn pay_request_failure_wrong_key() {
     pay(s, s.user, Code { commitment: code.commitment, key: code.key + 1, label: code.label }, 30);
 }
 
-// Q2: the payer cannot steer the note to another label or owner: any other commitment is unknown.
+// The payer cannot steer the note to another label or owner: any other commitment is unknown.
 #[test(should_fail_with = "reading an unknown nullifier")]
 unconstrained fn pay_request_failure_forged_commitment() {
     let (s, recipient) = funded();
@@ -306,7 +305,7 @@ unconstrained fn finish_pay_request_failure_not_self() {
     s.env.call_public(s.user, LabelledToken::at(s.token).finish_pay_request(code.commitment, s.user, 30, s.admin));
 }
 
-// Q3: a request is a birth, so a paused intake refuses it as it refuses a shield.
+// A request is a birth, so a paused intake refuses it as it refuses a shield.
 #[test(should_fail_with = "birth intake unset")]
 unconstrained fn open_request_failure_paused_intake() {
     let (s, recipient) = funded();
@@ -314,7 +313,7 @@ unconstrained fn open_request_failure_paused_intake() {
     let _ = open(s, recipient);
 }
 
-// Q4: until the registry's root admits the label, the note can only leave.
+// Until the registry's root admits the label, the note can only leave.
 #[test(should_fail_with = "NotMember")]
 unconstrained fn paid_note_failure_transfer_before_admission() {
     let (s, recipient, r) = paid();
@@ -336,7 +335,7 @@ unconstrained fn admitted() -> (Setup, AztecAddress, Announcement, LabelPath) {
     (s, recipient, r, path)
 }
 
-// Q4: once admitted, the completed note itself transfers, unshields and exits under the label check.
+// Once admitted, the completed note itself transfers, unshields and exits under the label check.
 #[test]
 unconstrained fn paid_note_transfers_once_admitted() {
     let (s, recipient, r, path) = admitted();
@@ -370,7 +369,7 @@ unconstrained fn nine_notes() -> (Setup, AztecAddress, Announcement, LabelPath) 
     (s, recipient, r, path)
 }
 
-// Q4: the eight-note cap holds for the paid label; its notes after the first split are ordinary change.
+// The eight-note cap holds for the paid label; its notes after the first split are ordinary change.
 #[test]
 unconstrained fn paid_note_spend_within_eight_notes() {
     let (s, recipient, r, path) = nine_notes();
