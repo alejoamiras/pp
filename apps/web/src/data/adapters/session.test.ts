@@ -204,6 +204,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 	const storage = memoryStorage({ other: "kept" })
 	const deps: SessionDeps = {
 		manifest: MANIFEST,
+		deposit: null,
 		reads: { getTransaction: missingTx, getTransactionReceipt: missingReceipt } as unknown as SessionDeps["reads"],
 		prover: { cancel: vi.fn() } as unknown as DelegatingProver,
 		artifacts: { kind: "gateway", urls: ["http://127.0.0.1:5173"] },
@@ -253,6 +254,7 @@ describe("the stack session", () => {
 		const r = rig()
 		const sessions = stackSessions({
 			manifest: MANIFEST,
+			deposit: null,
 			reads: {} as SessionDeps["reads"],
 			prover,
 			artifacts,
@@ -501,6 +503,7 @@ describe("the stack session", () => {
 			assertRecoverable: vi.fn(),
 			assertFresh: vi.fn(),
 			registrationStep: vi.fn(),
+			prepareDeposit: vi.fn(),
 		}
 		const pool = { notes: async () => [], prepareSpend, ...unused }
 		vi.mocked(openPoolClient).mockResolvedValue(pool as never)

@@ -143,6 +143,7 @@ async function rig() {
 	}
 	const deps: SessionDeps = {
 		manifest: MANIFEST,
+		deposit: null,
 		reads: {} as SessionDeps["reads"],
 		prover: { cancel: vi.fn() } as unknown as DelegatingProver,
 		artifacts: { kind: "gateway", urls: ["http://127.0.0.1:5173"] },

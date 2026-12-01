@@ -1,4 +1,5 @@
-import { BridgeFailure, type UiCode } from "../errors"
+import { BridgeFailure, ProviderError, type UiCode } from "../errors"
+import type { Eip1193Provider } from "../wallet/guarded-provider"
 import type { World } from "./world"
 
 /**
@@ -18,6 +19,8 @@ import type { World } from "./world"
  * - `open`, `settle`: throw the code; `hangNext("settle")` never answers after the handoff.
  * - `register`: the registration step throws the code; its calls take the `send` faults, `REVERTED`
  *   and `PENDING` at the receipt.
+ * - A deposit's proof takes `prove` (throw the code before any step); each of its steps takes the `send`
+ *   faults: `REJECTED`, `LOST` (uncertain, no hash), `PENDING` (uncertain, with a hash) and `REVERTED`.
  * - The reads `balancesByLabel`, `notesByLabel`, `publicBalance`, `notes` (the pool's), `tickets`,
  *   `requestCodes` and `requestStatus` (`readGate`): throw the code; `hangNext` holds the next call
  *   forever, as a page still loading. `requestCodes` with `EVENTS_UNREADABLE` is a wallet whose answer
@@ -53,6 +56,18 @@ export const FIXTURE_OPS = [
 export type FixtureOp = (typeof FIXTURE_OPS)[number]
 
 export const isFixtureOp = (op: unknown): op is FixtureOp => (FIXTURE_OPS as readonly unknown[]).includes(op)
+
+/** The wallet behind the guard; an armed `send` fault or hang answers here, after the guard let it through. */
+export function sendingWallet(inner: Eip1193Provider, fault: string | null, hang: boolean): Eip1193Provider {
+	return {
+		async request(args) {
+			if (fault === "REJECTED") throw new ProviderError(4001, "User rejected the request.")
+			if (fault === "LOST") throw new Error("the wallet's connection dropped")
+			if (hang) return new Promise<never>(() => {})
+			return inner.request(args)
+		},
+	}
+}
 
 /** A fixture read's one-shot faults: an armed `failNext` throws its code, an armed `hangNext` never answers. */
 export async function readGate(w: Pick<World, "takeFault" | "takeHang">, op: FixtureOp): Promise<void> {

@@ -12,7 +12,7 @@ const pool = poolConfig(env)
 /** No other suite uses this account, so it starts with no balance and no allowance. */
 const OWNER = 6
 
-it("prepares with no balance and no signer; the calls land and the client finds its note; a residual allowance gets a zero reset", async () => {
+it("prepares with no balance and no signer; the calls land, the client finds its note and sees it approved later; a residual allowance gets a zero reset", async () => {
 	const seed = seeder(env)
 	const owner = anvilAccount(OWNER).address
 	const client = await openPoolClient({
@@ -27,6 +27,9 @@ it("prepares with no balance and no signer; the calls land and the client finds 
 	await seed.mint(owner, first.debit + 1n)
 	for (const call of first.calls) await seed.send(OWNER, call)
 	expect(await client.notes()).toContainEqual(expect.objectContaining({ commitment: first.commitment, value: 40n, status: "pending" }))
+	// The approval lands after this client synced the note as pending, as it does under the app.
+	await seed.approveLabel(first.label)
+	expect(await client.notes()).toContainEqual(expect.objectContaining({ commitment: first.commitment, status: "approved" }))
 
 	const residual = encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [pool.entrypoint, 1n] })
 	await seed.send(OWNER, { from: owner, to: pool.asset, data: residual, value: 0n })

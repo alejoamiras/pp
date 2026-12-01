@@ -28,6 +28,7 @@ import { BridgeableFigure, senderOf } from "../bridge/BridgeForm"
 import { TITLES } from "../bridge/Failure"
 import { EthereumSignIn } from "../connect/EthereumSignIn"
 import { OwnerTag } from "../connect/OwnerTag"
+import { DepositEntry } from "./DepositDialog"
 import { RegistrationGate } from "./Registration"
 
 const BUSY = new Set(["starting", "proving", "sending", "preflight"])
@@ -376,11 +377,14 @@ function NoteList({ rows, pool }: { rows: readonly NoteRow[]; pool: PoolState })
 	)
 }
 
-function NoNotes() {
+function NoNotes({ session }: { session: Session }) {
+	const where = session.deposit
+		? "Mint the pool's test token and deposit it here with Mint and deposit, or sign in with the account you used before."
+		: "Deposit through the pool app, or sign in with the account you used there."
 	return (
-		<EmptyState title="No pool notes found for this account">
+		<EmptyState title="No pool notes found for this account" action={<DepositEntry session={session} variant="primary" />}>
 			This account is registered with the pool, but either it has made no deposit yet, or it deposited under another app version,
-			whose notes this app cannot read. Deposit through the pool app, or sign in with the account you used there.
+			whose notes this app cannot read. {where}
 		</EmptyState>
 	)
 }
@@ -406,11 +410,16 @@ function PoolNotes({ session }: { session: Session }) {
 			</Callout>
 		)
 	const view = poolNotesView(pool.data.notes)
-	if (view.rows.length === 0 && view.emptyCount === 0 && pool.data.bridges.length === 0) return <NoNotes />
+	if (view.rows.length === 0 && view.emptyCount === 0 && pool.data.bridges.length === 0) return <NoNotes session={session} />
 	return (
 		<div className="grid gap-3">
 			<BridgesInProgress pool={pool.data} />
 			{view.rows.length > 0 ? <MainBridge pool={pool.data} /> : null}
+			{session.deposit ? (
+				<div>
+					<DepositEntry session={session} />
+				</div>
+			) : null}
 			<p className="text-cap font-bold tracking-[0.06em] text-ink-3 uppercase">Notes by label</p>
 			<NoteList rows={view.rows} pool={pool.data} />
 			{view.emptyCount > 0 ? (

@@ -15,8 +15,9 @@ import { BridgeFailure, ProviderError, providerCode, type UiCode } from "../erro
 import { parseAztecAddress } from "../parse"
 import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Proved, Sent, Session, SessionPort, SubmitHooks } from "../ports"
 import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
-import { readGate } from "./faults"
-import { ACCOUNTS, type FixtureBridge, type FixtureNote } from "./seed"
+import { fixtureDeposit } from "./deposit"
+import { readGate, sendingWallet } from "./faults"
+import { ACCOUNTS, FIXTURE_ASSET, type FixtureBridge, type FixtureNote } from "./seed"
 import type { World } from "./world"
 
 const PREFLIGHT_MS = 10 * 60_000
@@ -55,18 +56,6 @@ function view(w: World, b: FixtureBridge): BridgeRecordView {
 		amount: b.amount,
 		step: stepOf(w, b),
 		...(b.l1TxHash ? { l1TxHash: b.l1TxHash } : {}),
-	}
-}
-
-/** The wallet behind the guard; an armed `send` fault or hang answers here, after the guard let it through. */
-function sendingWallet(inner: Eip1193Provider, fault: string | null, hang: boolean): Eip1193Provider {
-	return {
-		async request(args) {
-			if (fault === "REJECTED") throw new ProviderError(4001, "User rejected the request.")
-			if (fault === "LOST") throw new Error("the wallet's connection dropped")
-			if (hang) return never()
-			return inner.request(args)
-		},
 	}
 }
 
@@ -288,9 +277,6 @@ async function claimAll(c: Ctx, ids: readonly string[], on: ClaimHooks): Promise
 
 const claim = (c: Ctx, id: string, on: ClaimHooks): Promise<Sent> => claimAll(c, [id], on)
 
-/** The pool asset every fixture note is in. */
-const FIXTURE_ASSET: Address = "0x00000000000000000000000000000000000a55e7"
-
 function batchPort(c: Ctx, proofs: WeakMap<Proved, Attempt>, live: () => void): BatchPort {
 	const { w } = c
 	return {
@@ -481,11 +467,16 @@ function makeSession(c: Ctx, signature: Hex): Session {
 			if (b === undefined) return "unknown"
 			return b.state === "sent" ? "pending" : b.state === "reverted" ? "reverted" : "mined"
 		},
-		batch: batchPort(c, proofs, live),
+		...sendPorts(c, proofs, live),
 		close() {
 			held = null
 		},
 	}
+}
+
+/** The batch port, and the deposit port unless the world is an operator's pool. */
+function sendPorts(c: Ctx, proofs: WeakMap<Proved, Attempt>, live: () => void): Pick<Session, "batch" | "deposit"> {
+	return { batch: batchPort(c, proofs, live), ...(c.w.s.operator ? {} : { deposit: fixtureDeposit(c, live) }) }
 }
 
 export function fixtureSessions(w: World, provider: Eip1193Provider): SessionPort {

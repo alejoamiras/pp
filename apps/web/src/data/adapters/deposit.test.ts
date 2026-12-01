@@ -1,0 +1,321 @@
+import { type BridgeClient, ERC20_ABI, type openBridgeSession } from "@pp/bridge-core"
+import { PoolClientError, type PreparedDeposit } from "@pp/pool-client"
+import { type Address, decodeFunctionData, encodeFunctionData, type Hash, type Hex, isAddressEqual, parseAbi } from "viem"
+import { describe, expect, test, vi } from "vitest"
+import type { StackManifestJson } from "../../build/target"
+import { codeOf, ProviderError } from "../errors"
+import type { DepositIntent, DepositPort } from "../ports"
+import { type DepositDeps, depositPort, depositTerms } from "./deposit"
+import { type SessionDeps, stackSessions } from "./session"
+
+const OWNER: Address = "0x00000000000000000000000000000000000000A1"
+const TOKEN: Address = "0x0000000000000000000000000000000000000005"
+const ENTRYPOINT: Address = "0x0000000000000000000000000000000000000002"
+const VAULT: Address = "0x0000000000000000000000000000000000000001"
+const PORTAL: Address = "0x0000000000000000000000000000000000000007"
+const OTHER: Address = "0x00000000000000000000000000000000000000b2"
+const COMMITMENT = 77n
+const DEPOSIT_DATA: Hex = "0xdead"
+const MINT = parseAbi(["function mint(address to, uint256 amount)"])
+
+/** Fee 1%, minimum 10, so a deposit of 1,000 debits 1,010. */
+const CONFIG = { enabled: true, minAmount: 10n, vettingFeeBPS: 100n, maxRelayFee: 0n }
+
+/** What the wallet or the chain does with the next send; `speed-up` mines the same call under another hash, `cancel` a self-transfer. */
+type Wallet = "mine" | "revert" | "no-effect" | "cancel" | "speed-up" | "no-receipt" | "reject" | "lose"
+
+const approve = (amount: bigint) => encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [ENTRYPOINT, amount] })
+
+/** One chain, and the sends any port over it makes. */
+function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; config?: typeof CONFIG; underlying?: Address } = {}) {
+	const state = { balance: o.balance ?? 0n, allowance: o.allowance ?? 0n, commitments: new Map<bigint, bigint>() }
+	const sent: { to: Address; data: Hex }[] = []
+	const wallets: Wallet[] = []
+	const pending = new Map<Hash, { to: Address; data: Hex; wallet: Wallet }>()
+	const apply = (to: Address, data: Hex) => {
+		if (isAddressEqual(to, ENTRYPOINT)) {
+			state.commitments.set(COMMITMENT, 1n)
+			state.balance -= 1_010n
+			state.allowance -= 1_010n
+			return
+		}
+		const { functionName, args } = decodeFunctionData({ abi: [...ERC20_ABI, ...MINT], data })
+		if (functionName === "mint") state.balance += args[1] as bigint
+		if (functionName === "approve") state.allowance = args[1] as bigint
+	}
+	const reads = {
+		readContract: vi.fn(async ({ functionName, args }: { functionName: string; args?: readonly unknown[] }) => {
+			const answers: Record<string, () => unknown> = {
+				poolVault: () => o.vault ?? VAULT,
+				assets: () => o.config ?? CONFIG,
+				underlying: () => o.underlying ?? TOKEN,
+				balanceOf: () => state.balance,
+				allowance: () => state.allowance,
+				commitments: () => state.commitments.get(args?.[0] as bigint) ?? 0n,
+			}
+			return (answers[functionName] as () => unknown)()
+		}),
+		waitForTransactionReceipt: vi.fn(async ({ hash }: { hash: Hash }) => {
+			const p = pending.get(hash)
+			if (!p || p.wallet === "no-receipt") throw new Error("timed out")
+			if (p.wallet === "mine" || p.wallet === "speed-up") apply(p.to, p.data)
+			const replaced = p.wallet === "cancel" || p.wallet === "speed-up"
+			return {
+				status: p.wallet === "revert" ? "reverted" : "success",
+				blockNumber: 9n,
+				transactionHash: replaced ? `0x${"e".repeat(64)}` : hash,
+			}
+		}),
+	}
+	const sendTransaction = vi.fn()
+	const settleWallet = vi.fn((_from: unknown, guard: () => void) => ({
+		chain: { id: 31337 },
+		sendTransaction: sendTransaction.mockImplementation(async ({ to, data }: { to: Address; data: Hex }) => {
+			guard()
+			const wallet = wallets.shift() ?? "mine"
+			if (wallet === "reject") throw new ProviderError(4001, "User rejected the request.")
+			if (wallet === "lose") throw new Error("the wallet's connection dropped")
+			sent.push({ to, data })
+			const hash = `0x${sent.length.toString(16).padStart(64, "0")}` as Hash
+			pending.set(hash, { to, data, wallet })
+			return hash
+		}),
+	}))
+	/** pool-client's checked deposit: approvals from the allowance as it reads it now. */
+	const prepareDeposit = vi.fn(async (value: bigint): Promise<PreparedDeposit> => {
+		const debit = value + (value * CONFIG.vettingFeeBPS) / 10_000n
+		const amounts = state.allowance >= debit ? [] : state.allowance === 0n ? [debit] : [0n, debit]
+		const calls = [
+			...amounts.map((a) => ({ kind: "approve" as const, from: OWNER, to: TOKEN, data: approve(a), value: 0n as const })),
+			{ kind: "deposit" as const, from: OWNER, to: ENTRYPOINT, data: DEPOSIT_DATA, value: 0n as const },
+		]
+		return { value, fee: debit - value, debit, asset: TOKEN, commitment: COMMITMENT, label: 5n, calls }
+	})
+	let open = true
+	const port = (over: Partial<DepositDeps> = {}): DepositPort =>
+		depositPort({
+			owner: OWNER,
+			pool: { prepareDeposit },
+			reads: reads as unknown as DepositDeps["reads"],
+			l1: { settleWallet } as unknown as DepositDeps["l1"],
+			timing: { receiptTimeoutMs: 1_000, pollingIntervalMs: 10 },
+			manifest: { asset: TOKEN, entrypoint: ENTRYPOINT, poolVault: VAULT, portal: PORTAL },
+			terms: { token: TOKEN, maxValue: 5_000n },
+			open: () => open,
+			...over,
+		})
+	return { state, sent, wallets, reads, sendTransaction, prepareDeposit, port, close: () => (open = false) }
+}
+
+const refusal = (p: Promise<unknown>) => p.then(() => "resolved", codeOf)
+
+/** Runs every step in order, stopping at the first that does not end done. */
+async function runAll(port: DepositPort, intent: DepositIntent, handoff = () => {}) {
+	const outcomes = []
+	for (const s of intent.steps) {
+		const out = await port.run(intent.id, s.id, handoff)
+		outcomes.push(out.status)
+		if (out.status !== "done") break
+	}
+	return outcomes
+}
+
+describe("the deposit port", () => {
+	test("refuses an amount out of bounds before any wallet call, and a non-positive or non-bigint one before any read", async () => {
+		const c = chain()
+		const port = c.port()
+		for (const value of [0n, -1n, 1.5 as unknown as bigint]) expect(await refusal(port.quote(value))).toBe("DEPOSIT_AMOUNT_INVALID")
+		expect(await refusal(port.prepare(5_001n))).toBe("DEPOSIT_ABOVE_MAXIMUM")
+		expect(c.reads.readContract).not.toHaveBeenCalled()
+		for (const p of [port.quote(9n), port.prepare(9n)]) expect(await refusal(p)).toBe("DEPOSIT_BELOW_MINIMUM")
+		// A file with no bound caps nothing here; the entrypoint's minimum still holds.
+		expect((await c.port({ terms: { token: TOKEN, maxValue: null } }).quote(1_000_000n)).fee).toBe(10_000n)
+		expect([c.prepareDeposit.mock.calls.length, c.sendTransaction.mock.calls.length]).toEqual([0, 0])
+	})
+
+	test.each([
+		[
+			"the session's pool asset is not the build's token",
+			{ manifest: { asset: OTHER, entrypoint: ENTRYPOINT, poolVault: VAULT, portal: PORTAL } },
+			{},
+		],
+		["the entrypoint names another vault", {}, { vault: OTHER }],
+		["the entrypoint does not take the token", {}, { config: { ...CONFIG, enabled: false } }],
+		["the portal carries another token", {}, { underlying: OTHER }],
+	] as const)("refuses when %s, before proving or sending", async (_, over, onChain) => {
+		const c = chain(onChain)
+		const port = c.port(over)
+		for (const p of [port.quote(1_000n), port.prepare(1_000n)]) expect(await refusal(p)).toBe("DEPOSIT_ASSET_MISMATCH")
+		expect([c.prepareDeposit.mock.calls.length, c.sendTransaction.mock.calls.length]).toEqual([0, 0])
+	})
+
+	test("mints only the shortfall, approves as prepared, and deposits last, each done once the chain shows it", async () => {
+		const cases = [
+			[
+				{ balance: 10n, allowance: 0n },
+				[
+					["mint", 1_000n],
+					["approve", 1_010n],
+					["deposit", 1_000n],
+				],
+			],
+			[
+				{ balance: 2_000n, allowance: 5n },
+				[
+					["approve", 0n],
+					["approve", 1_010n],
+					["deposit", 1_000n],
+				],
+			],
+			[{ balance: 2_000n, allowance: 1_010n }, [["deposit", 1_000n]]],
+		] as const
+		for (const [start, steps] of cases) {
+			const c = chain(start)
+			const port = c.port()
+			expect(await port.quote(1_000n)).toEqual({
+				value: 1_000n,
+				fee: 10n,
+				debit: 1_010n,
+				balance: start.balance,
+				shortfall: start.balance < 1_010n ? 1_010n - start.balance : 0n,
+			})
+			const intent = await port.prepare(1_000n)
+			expect(intent.steps.map((s) => [s.kind, s.amount])).toEqual(steps)
+			expect(await runAll(port, intent)).toEqual(steps.map(() => "done"))
+			expect(c.sent.at(-1)).toEqual({ to: ENTRYPOINT, data: DEPOSIT_DATA })
+			expect(c.state.commitments.get(COMMITMENT)).toBe(1n)
+		}
+		const c = chain({ balance: 10n })
+		const port = c.port()
+		await runAll(port, await port.prepare(1_000n))
+		// The mint goes to the build's token, for the owner, for exactly the shortfall.
+		expect(c.sent[0]).toEqual({ to: TOKEN, data: encodeFunctionData({ abi: MINT, functionName: "mint", args: [OWNER, 1_000n] }) })
+	})
+
+	test("refuses, before the wallet is asked, a step out of sequence, another intent's, another session's or one already running", async () => {
+		const c = chain()
+		const [port, other] = [c.port(), c.port()]
+		const a = await port.prepare(1_000n)
+		const b = await port.prepare(1_000n)
+		const handoff = vi.fn()
+		const [first, second] = a.steps as [DepositIntent["steps"][0], DepositIntent["steps"][0]]
+		expect(await refusal(port.run(a.id, second.id, handoff))).toBe("DEPOSIT_STEP_REFUSED")
+		expect(await refusal(port.run(b.id, first.id, handoff))).toBe("DEPOSIT_STEP_REFUSED")
+		expect(await refusal(other.run(a.id, first.id, handoff))).toBe("DEPOSIT_STEP_REFUSED")
+		expect(await refusal(port.run("not-an-intent", first.id, handoff))).toBe("DEPOSIT_STEP_REFUSED")
+		expect([handoff.mock.calls.length, c.sendTransaction.mock.calls.length]).toEqual([0, 0])
+		// A refusal leaves the intent as it was: its next step still runs, once.
+		const running = port.run(a.id, first.id, handoff)
+		expect(await refusal(port.run(a.id, first.id, handoff))).toBe("DEPOSIT_STEP_REFUSED")
+		expect((await running).status).toBe("done")
+		expect(c.sendTransaction).toHaveBeenCalledTimes(1)
+	})
+
+	test.each([
+		["mined and reverted", "revert", { status: "failed", code: "DEPOSIT_STEP_REVERTED" }],
+		["mined without its effect", "no-effect", { status: "failed", code: "DEPOSIT_EFFECT_FAILED" }],
+		["replaced by a transaction that did something else", "cancel", { status: "failed", code: "DEPOSIT_STEP_REPLACED" }],
+		["unconfirmed within the wait", "no-receipt", { status: "uncertain", txHash: `0x${"1".padStart(64, "0")}` }],
+		["lost past the handoff", "lose", { status: "uncertain" }],
+	] as const)("a step %s ends the intent and is never sent again", async (_, wallet, outcome) => {
+		const c = chain()
+		const port = c.port()
+		const intent = await port.prepare(1_000n)
+		const [mint, next] = intent.steps as [DepositIntent["steps"][0], DepositIntent["steps"][0]]
+		c.wallets.push(wallet)
+		expect(await port.run(intent.id, mint.id, () => {})).toMatchObject(outcome)
+		for (const id of [mint.id, next.id]) expect(await refusal(port.run(intent.id, id, () => {}))).toBe("DEPOSIT_STEP_REFUSED")
+		expect(c.sendTransaction).toHaveBeenCalledTimes(1)
+	})
+
+	test("accepts a replacement only when the chain shows the step's effect, as registration does", async () => {
+		const c = chain()
+		const port = c.port()
+		const intent = await port.prepare(1_000n)
+		c.wallets.push("speed-up")
+		expect(await runAll(port, intent)).toEqual(["done", "done", "done"])
+	})
+
+	test("throws, ending the intent, only while nothing can be out: the handoff's refusal and the wallet's no", async () => {
+		const c = chain()
+		const port = c.port()
+		const changed = new Error("the wallet context changed")
+		const a = await port.prepare(1_000n)
+		const refuse = () => {
+			throw changed
+		}
+		expect(await port.run(a.id, a.steps[0]?.id as string, refuse).catch((e: unknown) => e)).toBe(changed)
+		expect(c.sendTransaction).toHaveBeenCalledTimes(1)
+		expect(c.sent).toEqual([])
+		const b = await port.prepare(1_000n)
+		c.wallets.push("reject")
+		expect(await port.run(b.id, b.steps[0]?.id as string, () => {}).catch((e: unknown) => (e as ProviderError).code)).toBe(4001)
+		for (const i of [a, b]) expect(await refusal(port.run(i.id, i.steps[0]?.id as string, () => {}))).toBe("DEPOSIT_STEP_REFUSED")
+		c.close()
+		expect(await refusal(port.quote(1_000n))).toBe("SESSION_CLOSED")
+	})
+
+	test("maps pool-client's refusals to the page's codes", async () => {
+		const c = chain()
+		c.prepareDeposit.mockRejectedValueOnce(new PoolClientError("ARTIFACT_MISMATCH", "x"))
+		c.prepareDeposit.mockRejectedValueOnce(new PoolClientError("DEPOSIT_CHECK_FAILED", "x"))
+		const port = c.port()
+		expect([await refusal(port.prepare(1_000n)), await refusal(port.prepare(1_000n))]).toEqual([
+			"PROVING_FILES_FAILED",
+			"DEPOSIT_CHECK_FAILED",
+		])
+	})
+})
+
+describe("the session's deposit", () => {
+	const A20 = (n: string) => `0x${n.repeat(20)}`
+	const MANIFEST: StackManifestJson = {
+		version: 1,
+		chainId: 31337,
+		l1Rpc: "http://127.0.0.1:8545",
+		aztecNode: "http://127.0.0.1:8080",
+		pool: {
+			poolVault: A20("01"),
+			entrypoint: A20("02"),
+			aspRegistry: A20("03"),
+			keystore: A20("04"),
+			asset: A20("05"),
+			deployBlock: "12",
+			aspApiUrl: "http://127.0.0.1:8600",
+		},
+		bridge: {
+			factory: A20("06"),
+			portal: A20("07"),
+			hub: `0x${"08".repeat(32)}`,
+			token: `0x${"09".repeat(32)}`,
+			registry: `0x${"0a".repeat(32)}`,
+			deployBlock: "34",
+		},
+	}
+
+	const open = (deposit: SessionDeps["deposit"]) =>
+		stackSessions({
+			manifest: MANIFEST,
+			deposit,
+			reads: {} as SessionDeps["reads"],
+			prover: {} as SessionDeps["prover"],
+			artifacts: { kind: "gateway", urls: ["http://127.0.0.1:5173"] },
+			l1: {} as SessionDeps["l1"],
+			aztec: {} as SessionDeps["aztec"],
+			storage: {} as SessionDeps["storage"],
+			open: (async () => ({ l1Address: OWNER, pool: {} })) as unknown as typeof openBridgeSession,
+			client: {} as BridgeClient,
+		}).open({ owner: OWNER, sign: async () => `0x${"5a".repeat(65)}` })
+
+	test("exists only where the build carries a deposit, as an operator's pool never does", async () => {
+		expect((await open(null)).deposit).toBeUndefined()
+		const port = (await open({ token: MANIFEST.pool.asset, maxValue: "1000" })).deposit
+		expect([port?.token.toLowerCase(), port?.maxValue]).toEqual([MANIFEST.pool.asset, 1_000n])
+		for (const bad of [
+			{ token: "0x05", maxValue: null },
+			{ token: MANIFEST.pool.asset, maxValue: "0" },
+			{ token: MANIFEST.pool.asset, maxValue: "1e3" },
+		])
+			expect(() => depositTerms(bad), JSON.stringify(bad)).toThrow()
+	})
+})

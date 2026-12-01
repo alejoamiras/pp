@@ -53,7 +53,22 @@ export type AppCode =
 	| "PAYMENT_AMOUNT_INVALID"
 	| "INTAKE_PAUSED"
 	| "EVENTS_UNREADABLE"
+	| DepositCode
 	| "UNKNOWN"
+
+/** Why a deposit was refused before any wallet prompt, or stopped at one of its steps. */
+export type DepositCode =
+	| "DEPOSIT_ASSET_MISMATCH"
+	| "DEPOSIT_AMOUNT_INVALID"
+	| "DEPOSIT_BELOW_MINIMUM"
+	| "DEPOSIT_ABOVE_MAXIMUM"
+	| "DEPOSIT_CHECK_FAILED"
+	| "DEPOSIT_FROM_OWNER"
+	| "DEPOSIT_STEP_REFUSED"
+	| "DEPOSIT_UNCERTAIN"
+	| "DEPOSIT_STEP_REVERTED"
+	| "DEPOSIT_EFFECT_FAILED"
+	| "DEPOSIT_STEP_REPLACED"
 
 /**
  * Why a label could not be checked. A list that timed out, did not match the chain, was larger than
@@ -166,6 +181,23 @@ const MESSAGES: Record<UiCode, string> = {
 	INTAKE_PAUSED: "Shielding, payment requests and payments are paused on this deployment for now, so nothing was sent. Try again later.",
 	EVENTS_UNREADABLE:
 		"Your Aztec wallet can't list request codes yet. You can still open and pay requests; their codes show here once your wallet can list them.",
+	DEPOSIT_ASSET_MISMATCH:
+		"The pool, its token or the bridge on chain do not match this app's deployment, so no deposit was prepared and nothing was sent. Reload the page; if this stays, the deployment needs fixing.",
+	DEPOSIT_AMOUNT_INVALID: "Enter an amount above zero. Nothing was sent.",
+	DEPOSIT_BELOW_MINIMUM: "That amount is below the pool's minimum deposit, so nothing was sent. Enter a larger amount.",
+	DEPOSIT_ABOVE_MAXIMUM: "That amount is above this pool's maximum per deposit, so nothing was sent. Enter at most the maximum shown.",
+	DEPOSIT_CHECK_FAILED: "The prepared deposit failed this page's checks, so nothing was sent. Reload the page and try again.",
+	DEPOSIT_FROM_OWNER:
+		"Select your signed-in account in your Ethereum wallet: the deposit spends that account's tokens, so only that account can send it.",
+	DEPOSIT_STEP_REFUSED: "That is not the next step of this deposit, so nothing was sent. Start the deposit again.",
+	DEPOSIT_UNCERTAIN:
+		"Your wallet may have sent this step, and the page could not confirm whether it landed, so it sent nothing more. Check your wallet's activity before you start again: a deposit started while this one still lands deposits twice.",
+	DEPOSIT_STEP_REVERTED:
+		"This step reverted on Ethereum, so the deposit stopped and nothing more was sent. Start again: the page reads your balance and allowance afresh.",
+	DEPOSIT_EFFECT_FAILED:
+		"This step mined, but the chain does not show what it should have done, so the deposit stopped and nothing more was sent. Start again: the page reads your balance and allowance afresh.",
+	DEPOSIT_STEP_REPLACED:
+		"Your wallet replaced this step with a transaction that did something else, so the deposit stopped and nothing more was sent. Start again when you are ready.",
 	UNKNOWN: "Something went wrong, and we can't tell whether anything was sent. Reload to check.",
 }
 

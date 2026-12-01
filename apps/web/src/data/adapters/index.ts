@@ -78,6 +78,7 @@ const loadSessions = loadOnce(
 		Promise.all([sessionChunk(), loadAztec()]).then(([m, side]) =>
 			m.stackSessions({
 				manifest,
+				deposit: stack.deposit,
 				reads: l1.reads,
 				prover: m.proverFor(browserTimer),
 				artifacts: { kind: "gateway", urls: [location.origin] },

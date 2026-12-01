@@ -76,8 +76,23 @@ describe("testnetTarget", () => {
 				botUrl: "/bot",
 				sponsoredFpc: FPC,
 				demoSender: null,
+				deposit: { token: "0x1000000000000000000000000000000000000005", maxValue: "1000000000" },
 			},
 		})
+	})
+
+	test("offers a deposit on the own pool alone, and only with its mock ASP's bound, which caps it", async () => {
+		const deposit = async (path: string) => (await testnetTarget(path, {}, FPC)).stack?.deposit
+		expect(await deposit(FIXTURE)).toEqual({ token: base().pool?.asset, maxValue: "1000000000" })
+		expect(await deposit(file((d) => (d.mockAsp = undefined)))).toBeNull()
+		expect(await deposit(POOL1)).toBeNull()
+		await expect(
+			testnetTarget(
+				file((d) => (d.mockAsp = base().mockAsp), POOL1),
+				{},
+				FPC,
+			),
+		).rejects.toThrow(/mockAsp/)
 	})
 
 	test("resolves in the page to a manifest the adapters accept", async () => {
@@ -145,13 +160,11 @@ describe("testnetTarget", () => {
 
 	test("takes pool1 with its ASP behind the page's origin, and only with the ceremony bundle", async () => {
 		const entrypoint = base(POOL1).pool?.entrypoint
-		expect(await testnetTarget(POOL1, {}, FPC)).toEqual(
-			await testnetTarget(
-				file((d) => (d.pool = { ...d.pool, entrypoint })),
-				{},
-				FPC,
-			),
-		)
+		const ownAsPool1 = file((d) => {
+			d.pool = { ...d.pool, entrypoint }
+			d.mockAsp = undefined
+		})
+		expect(await testnetTarget(POOL1, {}, FPC)).toEqual(await testnetTarget(ownAsPool1, {}, FPC))
 		const standIn = file((d) => (d.pool = { ...d.pool, aspApiUrl: "http://127.0.0.1:9000" }), POOL1)
 		await expect(testnetTarget(standIn, {}, FPC)).rejects.toThrow(/operator's pinned ASP API/)
 		const preCeremony = join(dir, `deployment-${n++}.json`)

@@ -1,8 +1,9 @@
 /**
  * The app's own server for a built `dist/`: every answer carries the build's `security-headers.json`
  * (a missing or invalid one stops it before it listens), unknown routes fall back to `index.html`, and
- * `/<cid>` serves the three proving files of the one circuit the app proves, so pool-client's artifact
- * gateway is the page's own origin; other pinned circuits' files answer as unknown routes.
+ * `/<cid>` serves the three proving files of each circuit the app proves, so pool-client's artifact
+ * gateway is the page's own origin: the spend's, and the deposit's unless `--deployment` names an
+ * operator's pool, whose page has no deposit. Any other pinned file answers as an unknown route.
  * Those files are read only from `PP_CIRCUITS_DIR` (the pool checkout's circuit builds, which the e2e
  * kit takes from the local stack's CLI) and checked against the pinned manifest before the first byte
  * leaves; they are GPL and never part of a build. It refuses to start unless that names an absolute
@@ -22,10 +23,10 @@ import { existsSync, readFileSync, statSync } from "node:fs"
 import { createServer, type IncomingMessage } from "node:http"
 import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { createArtifacts } from "@pp/pool-client/circuits"
+import { createArtifacts, type PinnedCircuit } from "@pp/pool-client/circuits"
 import { claimRows, releaseRows } from "@pp/run-isolation/ports"
 import { HEADER_FILE, parseHeaderFile, type SecurityHeaders } from "../src/build/headers.ts"
-import { PROVED_CIRCUIT, PROVED_PINS } from "../src/data/adapters/circuit.ts"
+import { DEPOSIT_CIRCUIT, DEPOSIT_PINS, PROVED_CIRCUIT, PROVED_PINS } from "../src/data/adapters/circuit.ts"
 import { APP_ROOT } from "./proc"
 import { TARGET_FILE } from "../src/build/plugins.ts"
 import { aspAllowance } from "./asp-allowance"
@@ -39,10 +40,14 @@ const FILES = [
 	["verificationKey", "getVerificationKey"],
 ] as const
 
-/** Each of the proved circuit's cids to the getter that yields its verified bytes. */
-const PINNED: ReadonlyMap<string, { circuit: string; get: Getter }> = new Map(
-	FILES.map(([file, get]) => [PROVED_PINS[file], { circuit: PROVED_CIRCUIT, get }] as const),
-)
+type Pinned = ReadonlyMap<string, { circuit: string; get: Getter }>
+
+/** Each served circuit's cids to the getter that yields its verified bytes. */
+function pinnedRoutes(operator: boolean): Pinned {
+	const circuits: [string, PinnedCircuit][] = [[PROVED_CIRCUIT, PROVED_PINS]]
+	if (!operator) circuits.push([DEPOSIT_CIRCUIT, DEPOSIT_PINS])
+	return new Map(circuits.flatMap(([circuit, pins]) => FILES.map(([file, get]) => [pins[file], { circuit, get }] as const)))
+}
 
 const TYPES: Readonly<Record<string, string>> = {
 	".html": "text/html; charset=utf-8",
@@ -182,13 +187,21 @@ function testnetReply(req: IncomingMessage, testnet: Testnet): Promise<Reply> | 
 	return isProxyPath(target) ? proxied(req.method, target, testnet) : null
 }
 
-async function reply(req: IncomingMessage, outDir: string, circuits: string, testnet: Testnet | null): Promise<Reply> {
+interface Served {
+	readonly outDir: string
+	/** `PP_CIRCUITS_DIR`. */
+	readonly circuits: string
+	readonly pinned: Pinned
+	readonly testnet: Testnet | null
+}
+
+async function reply(req: IncomingMessage, { outDir, circuits, pinned, testnet }: Served): Promise<Reply> {
 	const early = testnet ? testnetReply(req, testnet) : null
 	if (early !== null) return early
 	if (req.method !== "GET" && req.method !== "HEAD") return text(405, "method not allowed")
 	const pathname = new URL(req.url ?? "/", "http://serve.invalid").pathname
-	const pinned = PINNED.get(pathname.slice(1))
-	if (pinned) return pinnedReply(pathname.slice(1), pinned, circuits)
+	const pin = pinned.get(pathname.slice(1))
+	if (pin) return pinnedReply(pathname.slice(1), pin, circuits)
 	const file = distFile(outDir, pathname)
 	if (file) return fileReply(file)
 	if ((req.headers.accept ?? "").includes("text/html")) return fileReply(join(outDir, "index.html"))
@@ -245,6 +258,7 @@ async function main(): Promise<void> {
 	if (values.claim && values.deployment === undefined) throw new Error("serve: --claim goes with --deployment")
 	const circuits = circuitsDir(process.env.PP_CIRCUITS_DIR)
 	const testnet = await testnetFor(values.deployment, outDir, host, port)
+	const served: Served = { outDir, circuits, pinned: pinnedRoutes(testnet?.proxy.operator === true), testnet }
 	const headers = testnet?.headers ?? loadHeaders(outDir)
 	const release = values.claim ? await claim(port) : async () => {}
 	const stop = (code: number) =>
@@ -257,7 +271,7 @@ async function main(): Promise<void> {
 		)
 	if (values.claim) for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop(0))
 	const server = createServer((req, res) => {
-		void reply(req, outDir, circuits, testnet)
+		void reply(req, served)
 			.catch((): Reply => text(500, "internal error"))
 			.then((r) => {
 				res.writeHead(r.status, { ...headers, ...r.headers, "Content-Type": r.type, "Content-Length": Buffer.byteLength(r.body) })

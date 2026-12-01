@@ -19,6 +19,9 @@ const field = (head: string, tail: string, fill: string) => `0x${head}${fill.rep
 const az = (head: string, tail: string) => field(head, tail, "0") as AztecAddress
 const eth = (lower: string) => checksumAddress(lower as Address)
 
+/** The pool asset every fixture note is in, and the token the fixture deposit mints. */
+export const FIXTURE_ASSET: Address = "0x00000000000000000000000000000000000a55e7"
+
 export const ACCOUNTS = {
 	owner: eth("0x7a3e5c0de1b2a3c4d5e6f708192a3b4c5d6e91cd"),
 	sender: eth("0x51c0ffee00a1b2c3d4e5f60718293a4b5c6de2a4"),
@@ -138,6 +141,10 @@ export interface WorldState {
 	shareSecond?: boolean
 	/** Which of each Ethereum account's two keys the keystore holds, by lower-case address; an account absent here is registered. */
 	keystore?: Record<string, { authPolicy: boolean; viewingKey: boolean }>
+	/** The owner's pool-asset balance on Ethereum and its allowance to the entrypoint; absent reads as none of either. */
+	poolAsset?: { balance: bigint; allowance: bigint }
+	/** An operator's pool, as pool1: sessions offer no deposit. */
+	operator?: true
 }
 
 export function seedWorld(chainId: number): WorldState {
