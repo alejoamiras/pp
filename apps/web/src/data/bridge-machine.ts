@@ -77,6 +77,9 @@ const bridgedPick = (p: BatchPick): p is BridgedPick => p.state === "bridged" &&
 export const stalls = (p: BatchPick): boolean =>
 	p.state === "open" || p.state === "unconfirmed" || p.state === "closed" || p.claim === "unread"
 
+/** A claim chunk of the batch is with the Aztec wallet: no send of the batch starts until it settles. */
+export const claimOut = (b: BatchRun): boolean => b.picks.some((p) => p.claim === "sending")
+
 /**
  * The picks one claim carries: ready, accepted by `free` (the driver's check that no claim of the page
  * holds the record), of the first one's recipient, at most `max`.

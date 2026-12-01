@@ -1,5 +1,5 @@
 import { useApp } from "../../app/context"
-import { type BatchPick, type BatchRun, type Failure, type Offer, RESUBMITS, readyChunk } from "../../data/bridge-machine"
+import { type BatchPick, type BatchRun, claimOut, type Failure, type Offer, RESUBMITS, readyChunk } from "../../data/bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "../../data/chunks"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import { pickActions } from "../../data/model"
@@ -80,8 +80,13 @@ function batchTitle(b: BatchRun, f: Failure | null): string {
 	return b.picks.every((p) => p.state === "open") ? "Nothing was sent" : "Not every note went through"
 }
 
-/** An unconfirmed pick's own two: Check again reads only; Send again resends it alone, as a single bridge. */
-function PickActions({ pick }: { pick: BatchPick }) {
+const CLAIM_OUT = "Wait until the claim settles."
+
+/**
+ * An unconfirmed pick's own two: Check again reads only; Send again resends it alone, as a single
+ * bridge, and waits while a claim of the batch is out, whose answer its own screen would drop.
+ */
+function PickActions({ pick, claiming }: { pick: BatchPick; claiming: boolean }) {
 	const { bridge } = useApp()
 	const actions = pickActions(pick)
 	if (!actions.includes("check")) return null
@@ -89,7 +94,11 @@ function PickActions({ pick }: { pick: BatchPick }) {
 		<div className="flex flex-wrap gap-2">
 			<ActionButton onClick={() => void bridge.checkPick(pick)}>Check again</ActionButton>
 			{actions.includes("retry") ? (
-				<ActionButton variant="primary" onClick={() => void bridge.retryPick(pick)}>
+				<ActionButton
+					variant="primary"
+					disabledReason={claiming ? CLAIM_OUT : undefined}
+					onClick={() => void bridge.retryPick(pick)}
+				>
 					Send again
 				</ActionButton>
 			) : null}
@@ -102,7 +111,7 @@ function BatchActions({ batch }: { batch: BatchRun }) {
 	const { bridge } = useApp()
 	const claimable = batch.running ? [] : readyChunk(batch.picks, SPONSORED_CALLS_PER_TX)
 	const open = batch.running ? [] : batch.picks.filter((p) => pickActions(p).includes("send-rest"))
-	const claiming = batch.picks.some((p) => p.claim === "sending")
+	const claiming = claimOut(batch)
 	if (claimable.length === 0 && open.length === 0) return null
 	return (
 		<div className="mt-2 flex flex-wrap gap-2" data-testid="batch-actions">
@@ -114,7 +123,7 @@ function BatchActions({ batch }: { batch: BatchRun }) {
 			{open.length > 0 ? (
 				<ActionButton
 					variant={claimable.length > 0 ? "secondary" : "primary"}
-					disabledReason={claiming ? "Wait until the claim settles." : undefined}
+					disabledReason={claiming ? CLAIM_OUT : undefined}
 					onClick={() => void bridge.sendRest()}
 				>
 					{counted(open.length, "Send the 1 unsent note", "Send the N unsent notes")}
@@ -147,7 +156,7 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 				</>
 			) : null}
 			<div className="mt-2">
-				<PickRows picks={batch.picks} extra={(p) => <PickActions pick={p} />} />
+				<PickRows picks={batch.picks} extra={(p) => <PickActions pick={p} claiming={claimOut(batch)} />} />
 			</div>
 			<BatchActions batch={batch} />
 		</Callout>

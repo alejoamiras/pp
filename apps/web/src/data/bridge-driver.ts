@@ -162,9 +162,10 @@ export interface BatchInput {
 	shown?: readonly BridgePick[]
 }
 
-/** The most one bridge can carry now, and the notes it leaves out, by the rule `submitBatch` picks with. */
+/** The most one bridge can carry now, and the notes no amount picks, by the rule `submitBatch` picks with. */
 export interface Bridgeable {
 	max: bigint
+	/** Never `over-batch`: whether a note past the cap goes depends on the amount, as the last pick may be any note. */
 	left: readonly Left[]
 	/** The deployment's most notes per bridge: 1 while batches are off. */
 	maxBatch: number
@@ -388,7 +389,8 @@ function refusalOf(st: State, input: SubmitInput, ctx: LiveContext): UiCode | nu
 	const n = input.note.commitment
 	const closed = st.closed.get(n)
 	if (closed !== undefined) return closed
-	if (st.inFlight.has(n)) return "IN_FLIGHT"
+	// As for Send the rest: a claim chunk's answer belongs to the screen this run would replace.
+	if (st.inFlight.has(n) || st.chunk.running) return "IN_FLIGHT"
 	return st.deps.claimRefusal() ?? submitRefusal(input, ctx, st.deps.deployment.chainId)
 }
 
@@ -593,7 +595,8 @@ async function readSelection(st: State): Promise<Omit<SelectionInput, "busy">> {
 async function bridgeable(st: State): Promise<Bridgeable> {
 	const input = { ...(await readSelection(st)), busy: busyNotes(st) }
 	// An amount of 0 picks nothing and reports every note left out.
-	return { max: bridgeableMax(input), left: selectBridgeNotes(input, 0n).left, maxBatch: input.maxBatch, input }
+	const left = selectBridgeNotes(input, 0n).left.filter((l) => l.why !== "over-batch")
+	return { max: bridgeableMax(input), left, maxBatch: input.maxBatch, input }
 }
 
 const samePicks = (a: readonly BridgePick[], b: readonly BridgePick[]) =>
@@ -740,9 +743,11 @@ function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
 }
 
 /**
- * Where each pick stands after a run that threw. Nothing of the run was sent, but a record whose restore
- * failed keeps its hashless attempt, and the note may have bridged another way (a copy of its proof,
- * another device), so each note is read as Check again reads it, `recover` included.
+ * Where each pick stands after a run that threw. A batch's submit throws only while nothing can be out,
+ * but a run of one pick goes through `Session.submit`, which also throws once its send may be out
+ * (`UNCERTAIN`); a record whose restore failed keeps its hashless attempt; and the note may have bridged
+ * another way (a copy of its proof, another device). So each note is read as Check again reads it,
+ * `recover` included, and a record still open reads unconfirmed.
  */
 async function verifyPicks(st: State, attempts: readonly Attempt[], code: UiCode): Promise<PickPatch[]> {
 	return Promise.all(
@@ -1007,14 +1012,14 @@ export function createBridgeDriver(deps: DriverDeps) {
 	return {
 		/** Preflight and warm-up for the connected recipient, ahead of Submit. */
 		preflight: (recipient: string, dispatch: Dispatch, signal: AbortSignal) => preflight(st, recipient, dispatch, signal),
-		/** A second call for a note whose Submit is under way is ignored. */
+		/** A second call for a note whose Submit is under way is ignored; refused with `IN_FLIGHT` while a claim chunk is out. */
 		submit: (input: SubmitInput, dispatch: Dispatch, signal: AbortSignal, flags: Flags = {}) =>
 			submit(st, input, dispatch, signal, flags),
 		/** Reads only; the record when it found one to follow. */
 		check: (input: CheckInput, dispatch: Dispatch, signal: AbortSignal) => check(st, input, dispatch, signal),
 		follow: (record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal) => follow(st, record, dispatch, signal),
 		claim: (record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal) => claim(st, record, dispatch, signal),
-		/** The most the main form can bridge now and the notes it leaves out; reads the notes and the portal's capacity. */
+		/** The most the main form can bridge now and the notes no amount picks; reads the notes and the portal's capacity. */
 		bridgeable: () => bridgeable(st),
 		/**
 		 * The main form's Submit: picks the notes, then sends one as `submit` does or several in one
@@ -1038,6 +1043,8 @@ export function createBridgeDriver(deps: DriverDeps) {
 		claimBatch: (picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal) => claimBatch(st, picks, dispatch, signal),
 		/** The notes with a Submit under way here, which reconciliation must not take for unconfirmed. */
 		submitting: (): ReadonlySet<bigint> => new Set(st.active),
+		/** Whether a claim chunk of this page is out, read now rather than from the screen, which can lag it. */
+		claiming: (): boolean => st.chunk.running,
 		/**
 		 * The last reconciliation: notes pending at the RPC, each refusing a Submit until it leaves the set,
 		 * and notes unconfirmed or still sending, which a batch never picks.

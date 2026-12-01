@@ -96,18 +96,97 @@ const buttonsOf = (scope: HTMLElement) =>
 		.queryAllByRole("button")
 		.map((b) => b.textContent)
 
+/** 100, 60, 40, 30 and 20: one more note than one bridge carries. */
+const FIVE = [B60, C40, { commitment: D, label: LABELS.revoked, value: 30n * USDC }, { ...B60, commitment: E, value: 20n * USDC }]
+
+/** Each note the form says the bridge spends: its commitment, its label, what it takes and what stays. */
+const spends = () =>
+	screen
+		.getAllByTestId("spend")
+		.map((r) => [
+			r.dataset.note,
+			within(r).getByTitle(/^0x/).title,
+			within(r).getByTestId("spend-amount").textContent,
+			within(r).getByTestId("spend-change").textContent,
+		])
+
 describe("the main entry", () => {
-	test("shows the most one bridge carries, and each note it leaves out says why on its own row", async () => {
-		await home(
-			storeWith(B60, C40, { commitment: D, label: LABELS.revoked, value: 30n * USDC }, { ...B60, commitment: E, value: 20n * USDC }),
-		)
+	test("shows the most one bridge carries, and no row calls a usable note out of it, since an amount can pick any", async () => {
+		await home(storeWith(...FIVE))
 		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 230.00 USDC (up to 4 notes)"))
-		expect(noteRow(E).getByTestId("left-out").textContent).toBe("Not in the main bridge: one bridge takes the 4 largest notes.")
-		noteRow(E).getByRole("button", { name: "Bridge to Aztec" })
-		for (const n of [A, B, C, D]) expect(noteRow(n).queryByTestId("left-out")).toBeNull()
-		// A note the pool has not approved keeps its own reason, which comes first.
+		expect(screen.queryByText(/Not in the main bridge/)).toBeNull()
+		for (const n of [A, B, C, D, E]) noteRow(n).getByRole("button", { name: "Bridge to Aztec" })
+		// A note the pool has not approved keeps its own reason.
 		noteRow(0x1002n).getByText("The pool has not approved this note")
-		expect(noteRow(0x1002n).queryByTestId("left-out")).toBeNull()
+	})
+
+	test("names each note the amount spends, with its label, what it takes and what stays, and the bridge spends exactly those", async () => {
+		const app = await home(storeWith(...FIVE))
+		await openMain(app, "205")
+		await waitFor(() =>
+			expect(spends()).toEqual([
+				[A.toString(), labelHex(LABELS.bridgeable), "100 USDC", "The whole note"],
+				[B.toString(), labelHex(LABELS.active), "60 USDC", "The whole note"],
+				[C.toString(), labelHex(LABELS.shielded), "40 USDC", "The whole note"],
+				[E.toString(), labelHex(LABELS.active), "5 USDC", "15 USDC stays in the pool under this label"],
+			]),
+		)
+		await submit(app)
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		const { notes, bridges } = app.control.state()
+		const spent = notes.filter((n) => n.status === "spent").map((n) => n.commitment)
+		expect(spent.sort()).toEqual([A, B, C, E].map(String).sort())
+		expect(bridges.map((b) => b.amount).sort()).toEqual([100n, 60n, 40n, 5n].map((v) => (v * USDC).toString()).sort())
+	})
+
+	test("with batches off, the form names the one note the amount picks, past the largest, and the bridge spends it", async () => {
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => {
+				const port = session.batch as NonNullable<Session["batch"]>
+				return { batch: { ...port, limits: async () => ({ ...(await port.limits()), maxBatch: 1 }) } }
+			}),
+		)
+		await waitFor(() =>
+			expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 100.00 USDC (one note at a time)"),
+		)
+		expect(screen.queryByText(/Not in the main bridge|only the largest/)).toBeNull()
+		await openMain(app, "50")
+		await waitFor(() =>
+			expect(spends()).toEqual([[B.toString(), labelHex(LABELS.active), "50 USDC", "10 USDC stays in the pool under this label"]]),
+		)
+		await submit(app)
+		await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+		screen.getByText("From the 60.00 USDC note. 10.00 stays in the pool under the same label.")
+		expect(app.control.state().notes.find((n) => n.commitment === B.toString())?.status).toBe("spent")
+		expect(app.control.state().bridges.map((b) => b.amount)).toEqual([(50n * USDC).toString()])
+	})
+
+	test("a refused Submit of one note leaves no note in the header, which follows the form's picks for the next amount", async () => {
+		let grown = false
+		const extra = (n: PoolNoteView): PoolNoteView => ({ ...n, commitment: D, value: 55n * USDC })
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => ({
+				notes: async () => {
+					const notes = await session.notes()
+					return grown && notes[0] ? [...notes, extra(notes[0])] : notes
+				},
+			})),
+		)
+		await openMain(app, "50")
+		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+		grown = true
+		await submit(app)
+		await screen.findByText(messageOf("SELECTION_CHANGED"))
+		expect(screen.queryByText(/^From the /)).toBeNull()
+
+		const field = screen.getByLabelText(/Amount to bridge/)
+		await app.user.clear(field)
+		await app.user.type(field, "150")
+		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([A.toString(), D.toString()]))
+		expect(screen.queryByText(/^From the /)).toBeNull()
+		expect(app.control.state().sent.l1).toBe(0)
 	})
 
 	test("says before the send that one transaction links several notes and names the change; one note bridges as today", async () => {
@@ -380,5 +459,50 @@ describe("a bridge of several notes that did not all go through", () => {
 		await app.user.click(screen.getByRole("button", { name: "Claim 1 note" }))
 		await waitFor(() => expect(pickRow(A).getByText("Claiming")).toBeDefined())
 		expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send the 2 unsent notes" }).disabled).toBe(true)
+	})
+
+	test("while a claim is out, an unconfirmed note's Send again waits, a retry sends nothing, and the claim's outcome lands", async () => {
+		const answer: { gate: Promise<void> } = { gate: Promise.resolve() }
+		let open = () => {}
+		const { seen, patch } = counting()
+		const app = await home(storeWith(B60, C40), (s) =>
+			sessionWith((session) => {
+				const port = session.batch as NonNullable<Session["batch"]>
+				// The claim lands on chain at once; the wallet's answer waits for the gate.
+				return { batch: { ...port, claim: (ids, on) => port.claim(ids, on).then((sent) => answer.gate.then(() => sent)) } }
+			})(patch(s)),
+		)
+		await openMain(app, "200")
+		app.control.failNext("send", "COPIED")
+		await submit(app)
+		act(() => app.control.advance(6))
+		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 unsent notes"]))
+		app.control.failNext("send", "LOST")
+		await app.user.click(screen.getByRole("button", { name: "Send the 2 unsent notes" }))
+		await waitFor(() => expect(pickRow(B).getByText("Unconfirmed")).toBeDefined())
+		const proved = [...seen.proved]
+		const sent = app.control.state().sent
+
+		answer.gate = new Promise((r) => {
+			open = r
+		})
+		const claim = screen.getByRole("button", { name: "Claim 1 note" })
+		const again = pickRow(B).getByRole("button", { name: "Send again" })
+		// Both clicks land before a render, so Send again still looks open: the guard cannot be the button alone.
+		act(() => {
+			claim.click()
+			again.click()
+		})
+		await waitFor(() => expect(pickRow(A).getByText("Claiming")).toBeDefined())
+		expect(pickRow(B).getByRole<HTMLButtonElement>("button", { name: "Send again" }).disabled).toBe(true)
+		pickRow(B).getByText("Wait until the claim settles.")
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		expect(seen.proved).toEqual(proved)
+		expect(app.control.state().sent.l1).toBe(sent.l1)
+
+		open()
+		await waitFor(() => expect(pickRow(A).getByText("Claimed")).toBeDefined())
+		expect(app.control.state().sent).toEqual({ l1: sent.l1, aztec: 1 })
+		expect(pickRow(B).getByRole<HTMLButtonElement>("button", { name: "Send again" }).disabled).toBe(false)
 	})
 })

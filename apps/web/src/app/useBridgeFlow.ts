@@ -13,7 +13,7 @@ import type { LiveStore } from "./live"
 export interface BridgeSubject {
 	/**
 	 * The note; for a bridge read back, the spent note it came from, when the session still lists it;
-	 * for the main form, the one note its selection picked.
+	 * for the main form, the one note its selection picked, once its run has started.
 	 */
 	note: PoolNoteView | null
 	/** Fixed at Submit, or the read-back record's amount. */
@@ -179,10 +179,16 @@ function useBatch(deps: BatchDeps) {
 		async (amount: bigint, recipient: string, preview: Preview) => {
 			const picked = preview.picks.flatMap((p) => preview.notes.filter((n) => n.commitment === p.note))
 			const single = preview.picks.length === 1 ? (picked[0] ?? null) : null
-			setSubject({ note: single, amount, recipient, main: true, picked })
+			const subject: BridgeSubject = { note: null, amount, recipient, main: true, picked }
+			setSubject(subject)
 			const { signal } = run.current
 			if (!driver) return
-			const records = await driver.submitBatch({ amount, recipient, shown: preview.picks }, dispatch, signal)
+			// The note joins the subject only as its run starts, so a refusal leaves none for a later Submit's picks to contradict.
+			const started: Dispatch = (e) => {
+				if (single && e.type === "submit" && e.attempt.note === single.commitment) setSubject({ ...subject, note: single })
+				dispatch(e)
+			}
+			const records = await driver.submitBatch({ amount, recipient, shown: preview.picks }, started, signal)
 			settled()
 			const [record] = records
 			if (single && record && !signal.aborted) await driver.follow(record, dispatch, signal)
@@ -220,16 +226,19 @@ function useBatch(deps: BatchDeps) {
 		),
 		/** The next chunk of ready picks, in one Aztec transaction. */
 		claimMain: useCallback(() => onBatch((d, b, signal) => d.claimBatch(b.picks, dispatch, signal)), [onBatch, dispatch]),
-		/** Send again for one unconfirmed pick: today's single retry, with `acceptUncertain`, on its own screen. */
+		/**
+		 * Send again for one unconfirmed pick: today's single retry, with `acceptUncertain`, on its own
+		 * screen. Nothing happens while a claim chunk is out, as its own screen would drop the claim's answer.
+		 */
 		retryPick: useCallback(
 			async (pick: BatchPick) => {
 				const note = subject?.picked?.find((n) => n.commitment === pick.note)
-				if (!batch || !note) return
+				if (!driver || !batch || !note || driver.claiming()) return
 				const signal = fresh()
 				setSubject({ note, amount: pick.amount, recipient: batch.recipient })
 				await send(note, pick.amount, batch.recipient, true, signal)
 			},
-			[batch, subject, fresh, setSubject, send],
+			[driver, batch, subject, fresh, setSubject, send],
 		),
 	}
 }

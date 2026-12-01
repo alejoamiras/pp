@@ -2,7 +2,7 @@ import type { Left } from "@pp/bridge-core/batch"
 import { useApp } from "../../app/context"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
-import { awaitsWallet, type BridgeMachine } from "../../data/bridge-machine"
+import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
 import { groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
@@ -18,7 +18,7 @@ import { RegistrationGate } from "./Registration"
 const BUSY = new Set(["starting", "proving", "sending", "preflight"])
 
 /** A batch's run, or a claim of its notes, is still with a wallet or the prover, though its phase reads idle. */
-const batchBusy = (m: BridgeMachine) => m.batch !== null && (m.batch.running || m.batch.picks.some((p) => p.claim === "sending"))
+const batchBusy = (m: BridgeMachine) => m.batch !== null && (m.batch.running || claimOut(m.batch))
 
 /** Why the bridge on screen must not be replaced by another, or `undefined`. */
 function useScreenHeld(): string | undefined {
@@ -39,14 +39,12 @@ function useBridgeBlock(unavailable = false): string | undefined {
 }
 
 /**
- * Why a note is out of the main bridge, for its row. A note the pool has not approved, or one with a
- * send in flight, uncertain or under way, already says why on its row, which takes precedence.
+ * Why no amount puts a note in the main bridge, for its row. A note the pool has not approved, or one
+ * with a send in flight, uncertain or under way, already says why on its row, which takes precedence.
  */
-function leftOut(why: Left["why"], maxBatch: number): string | undefined {
+function leftOut(why: Left["why"]): string | undefined {
 	if (why === "busy") return "Not in the main bridge: another send holds it until it settles."
 	if (why === "other-asset") return "Not in the main bridge: it holds another asset."
-	if (why === "over-batch")
-		return `Not in the main bridge: one bridge takes ${maxBatch === 1 ? "only the largest note" : `the ${maxBatch} largest notes`}.`
 	return undefined
 }
 
@@ -269,10 +267,10 @@ function BridgesInProgress({ pool }: { pool: PoolState }) {
 	)
 }
 
-/** The notes by label, each left-out one saying why the main bridge leaves it, by the figure's own reading. */
+/** The notes by label, each one no amount bridges saying why, by the figure's own reading. */
 function NoteList({ rows, pool }: { rows: readonly NoteRow[]; pool: PoolState }) {
 	const figure = useBridgeable().data
-	const why = new Map(figure ? figure.left.map((l) => [l.note, leftOut(l.why, figure.maxBatch)] as const) : [])
+	const why = new Map(figure ? figure.left.map((l) => [l.note, leftOut(l.why)] as const) : [])
 	return (
 		<ul className="grid gap-2">
 			{rows.map((row) => (

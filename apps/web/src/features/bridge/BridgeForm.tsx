@@ -207,6 +207,42 @@ function changeOf(preview: Preview): { value: bigint; label: bigint } | null {
 	return last && note ? { value: note.value - last.amount, label: note.label } : null
 }
 
+/**
+ * Each note the typed amount spends, by the selection Submit re-runs before any note is held: its label,
+ * what it takes, and what stays in the pool under that label.
+ */
+function Spends({ preview }: { preview: Preview }) {
+	const { source } = useApp()
+	const { decimals, symbol } = source.deployment
+	const exact = (value: bigint) => `${plainAmount(value, decimals)} ${symbol}`
+	return (
+		<ul className="grid gap-1.5" aria-label="Notes this bridge spends" data-testid="spends">
+			{preview.picks.map((p) => {
+				const note = preview.notes.find((n) => n.commitment === p.note)
+				const change = note ? note.value - p.amount : 0n
+				return (
+					<li
+						key={p.note.toString()}
+						data-testid="spend"
+						data-note={p.note.toString()}
+						className="flex flex-wrap items-center justify-between gap-2 rounded-row border border-edge bg-glass-2 px-3 py-2"
+					>
+						{note ? <LabelChip label={note.label} /> : <span className="text-meta text-ink-3">Pool note</span>}
+						<span className="grid justify-items-end">
+							<span className="font-bold tabular-nums" data-testid="spend-amount">
+								{exact(p.amount)}
+							</span>
+							<span className="text-xs text-ink-3" data-testid="spend-change">
+								{change > 0n ? `${exact(change)} stays in the pool under this label` : "The whole note"}
+							</span>
+						</span>
+					</li>
+				)
+			})}
+		</ul>
+	)
+}
+
 /** Said before the send whenever one transaction carries several notes, since that links them in public. */
 function Linkage({ preview }: { preview: Preview }) {
 	const { source } = useApp()
@@ -253,7 +289,6 @@ export function MainForm() {
 	const [text, setText] = useState(() => (bridge.subject?.amount ? plainAmount(bridge.subject.amount, decimals) : ""))
 	const [picking, setPicking] = useState(false)
 	const { amount, preview, over, figure } = usePreview(text)
-	const change = preview ? changeOf(preview) : null
 	const send = () => {
 		if (amount === null || !preview || !gate.recipient) return
 		setPicking(true)
@@ -274,16 +309,11 @@ export function MainForm() {
 			<Facts
 				wide
 				facts={[
-					{ key: "notes", term: "Notes", value: preview ? String(preview.picks.length) : "—" },
-					{
-						key: "change",
-						term: "Stays in the pool",
-						value: <Amount value={change?.value ?? 0n} decimals={decimals} symbol={symbol} />,
-					},
 					{ key: "from", term: "Sent from (Ethereum)", value: gate.sender ? shortHex(gate.sender) : "—", mono: true },
 					{ key: "to", term: "Into (Aztec)", value: gate.into ? <OwnerTag address={gate.into} /> : "—" },
 				]}
 			/>
+			{preview ? <Spends preview={preview} /> : null}
 			{preview && preview.picks.length > 1 ? <Linkage preview={preview} /> : null}
 			<SubmitArea
 				gate={mainGate(gate, figure !== undefined, picking)}

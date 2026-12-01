@@ -53,7 +53,8 @@ function Source({ mode }: { mode: ReturnType<typeof modeOf> }) {
 	const amount = subject?.amount ?? null
 	if (mode === "batch")
 		return <p className="text-meta text-ink-3">From {m.batch?.picks.length} pool notes, in one Ethereum transaction.</p>
-	if (!note) return null
+	// The main form lists its own picks for the amount typed, which an earlier run's note could contradict.
+	if (!note || (subject?.main && mode === "form")) return null
 	return (
 		<p className="text-meta text-ink-3">
 			From the {formatAmount(note.value, decimals)} {symbol} note.

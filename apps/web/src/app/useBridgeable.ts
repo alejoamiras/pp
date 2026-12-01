@@ -3,7 +3,7 @@ import { useApp } from "./context"
 import { POOL_KEY, usePool } from "./queries"
 
 /**
- * The main form's figure and the notes it leaves out, read again after each pool read, whose
+ * The main form's figure and the notes no amount picks, read again after each pool read, whose
  * reconciliation gives the driver its busy notes. The last figure stays on screen while the next is
  * read, so the form's preview can lag the pool; `submitBatch` compares the picks it was shown with the
  * live selection before any proof.

@@ -461,6 +461,23 @@ describe("a bridge of several notes", () => {
 		expect(q.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
 	})
 
+	test("a single Send again while a claim chunk is out is refused before any read or proof", async () => {
+		const p = await copiedAndReady()
+		p.control.hangNext("claim")
+		void p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		await vi.waitFor(() => expect(p.picks()[0]?.claim).toBe("sending"))
+		const prove = vi.spyOn(p.session, "prove")
+		const records = vi.spyOn(p.session, "records")
+		const note = (await p.session.notes()).find((n) => n.commitment === B) as PoolNoteView
+		const record = await p.driver.submit({ note, amount: 60n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal, {
+			acceptUncertain: true,
+		})
+		expect(record).toBeNull()
+		expect(p.events.at(-1)).toEqual({ type: "refused", code: "IN_FLIGHT" })
+		expect(records).not.toHaveBeenCalled()
+		expect(prove).not.toHaveBeenCalled()
+	})
+
 	test("a bridged note with no record left that recover misses reads again unread with Check again, from a refused chunk or Check again, never claimed", async () => {
 		const p = await page()
 		await p.bridge(160n * USDC)
