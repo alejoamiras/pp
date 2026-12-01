@@ -5,7 +5,7 @@ import { messageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { SHIELD_ELSEWHERE } from "../actions/SpendDialogs"
 import { STAGE_COPY } from "../../data/pending"
-import { labelRow, noteRow, renderApp, signIn } from "../../test-utils/app"
+import { labelRow, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 
 afterEach(cleanup)
@@ -140,7 +140,7 @@ describe("several Aztec accounts", () => {
 	async function pickDuringBridge(app: ReturnType<typeof renderApp>, account: string): Promise<HTMLElement> {
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await app.user.click(tab(account))
-		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
+		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
 		return screen.findByTestId("bridge-form")
 	}
 

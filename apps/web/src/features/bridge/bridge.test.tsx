@@ -6,7 +6,7 @@ import { BridgeFailure, messageOf, revertCopy, UNCERTAIN_WORST_CASE, type UiCode
 import type { Attempt, Sent, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
-import { connectAztec, labelRow, memoryStore, noteRow, renderApp, signIn } from "../../test-utils/app"
+import { connectAztec, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 
 afterEach(cleanup)
@@ -450,7 +450,7 @@ describe("the bridge screen", () => {
 		await waitFor(() => noteRow(NOTE).getByText("Bridge in progress"))
 		expect(noteRow(NOTE).queryByText("We can't see your transaction yet")).toBeNull()
 		expect(noteRow(NOTE).queryAllByRole("button")).toEqual([])
-		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
+		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
 		screen.getByText("Sent: waiting for the Ethereum transaction to be mined")
 	})
 
@@ -486,7 +486,7 @@ describe("the bridge screen", () => {
 		expect(document.getElementById(open.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
 			"Your Ethereum wallet has not answered the bridge in progress yet.",
 		)
-		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
+		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
 		screen.getByText("Sent: waiting for the Ethereum transaction to be mined")
 	})
 
@@ -682,7 +682,7 @@ describe("stops and blocks", () => {
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await app.user.click(await dialog.findByRole("button", { name: "Close" }))
-		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
+		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
 		const claim = () => screen.getByRole<HTMLButtonElement>("button", { name: "Claim on Aztec" })
 		expect(claim().disabled).toBe(true)
 		within(screen.getByTestId("bridge-screen")).getByText(messageOf("TX_BUSY"))

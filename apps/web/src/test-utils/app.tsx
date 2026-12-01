@@ -52,6 +52,11 @@ export async function signIn(user: User): Promise<void> {
 	await screen.findByText("Notes by label")
 }
 
+/** The top navigation, where each view is a button and the shown one carries `aria-current="page"`. */
+export function sections() {
+	return within(screen.getByRole("navigation", { name: "Sections" }))
+}
+
 export async function connectAztec(user: User): Promise<void> {
 	await user.click(screen.getByTestId("connect-button"))
 	await user.click(await screen.findByTestId("wallet-option"))
