@@ -2,8 +2,9 @@
  * The pinned release of the real wallet, driven through its own windows behind the browser-level
  * fence (run with `bun run --cwd packages/e2e-kit test:real-wallet`). Serial: each test builds on
  * the state the previous one left. The wallet holds two accounts and grants both; every flow runs
- * from the first, and the two "pays the other account" tests pay the second. Payer: anvil's seeded
- * accounts on L1, the SponsoredFPC on Aztec; the wallet's accounts never hold Fee Juice.
+ * from the first, the two "pays the other account" tests pay the second, and `requests` runs from the
+ * second. Payer: anvil's seeded accounts on L1, the SponsoredFPC on Aztec; the wallet's accounts never
+ * hold Fee Juice.
  */
 import type { Page } from "@playwright/test"
 import { createBridgeClient, type KeyValueStore } from "@pp/bridge-core"
@@ -11,9 +12,11 @@ import { MAX_BATCH } from "@pp/bridge-core/batch"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import { EXECUTE_APPROVAL_MS } from "@pp/e2e-kit/real-wallet/driver.ts"
 import { expect, type RealWallet, refusals, test } from "@pp/e2e-kit/real-wallet/fixture.ts"
+import { LOCAL_WALLET_ENV } from "@pp/e2e-kit/real-wallet/local-build.ts"
 import type { PoolNoteView } from "@pp/pool-client"
 import { createPublicClient, erc20Abi, http } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
+import { FIND_CODE_MS } from "../src/features/actions/RequestDialogs"
 import { formatAmount, plainAmount } from "../src/ui/format"
 import { approvedNote, ownPoolUser, seededStack } from "./stack"
 import { amountOf, expectNoAccountInPublic, signInToPool } from "./support"
@@ -63,6 +66,8 @@ let claimed: { label: bigint; amount: bigint; init: bigint } | undefined
 let left: { label: bigint; amount: bigint } | undefined
 /** What `pays the other account` left: the label's change with the first account, its credit with the second. */
 let paid: { from: string; to: string; label: bigint; change: bigint; credit: bigint } | undefined
+/** What the two-label send left with the second account, which `requests` runs from. */
+let received: { account: string; label: bigint; amount: bigint; born: bigint } | undefined
 
 /** The account the app has selected; `aztec-account` matches one tab per granted account. */
 async function selectedAccount(page: Page): Promise<string> {
@@ -437,6 +442,83 @@ test("pays the other account from two labels in one transaction", async ({ realW
 		timeout: DISCOVERED_MS,
 	})
 	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the two-label send").toHaveLength(8)
+	received = { account: to, label, amount: credit + change - moved, born: BigInt(born ?? "0") }
+})
+
+// Fails if the wallet refuses the data grant or either send, cannot prove `open_request` or `pay_request`,
+// or answers `getPrivateEvents` in a shape the SDK refuses, so the page never shows the code; or if the
+// payment does not reach the account's list as paid and its wallet as a new label the bot admits.
+test("requests", async ({ realWallet: rw, run }) => {
+	test.skip(
+		!process.env[LOCAL_WALLET_ENV],
+		"needs a wallet that answers getPrivateEvents with decoded events, which the pinned 1.3.0 does not",
+	)
+	test.setTimeout(
+		capOf(
+			EXECUTE_APPROVAL_MS,
+			PROVED_MS,
+			READ_MS,
+			EXECUTE_APPROVAL_MS,
+			PROVED_MS,
+			FIND_CODE_MS,
+			EXECUTE_APPROVAL_MS,
+			PROVED_MS,
+			READ_MS,
+			APPROVED_MS,
+		),
+	)
+	if (!received) throw new Error("the two-label send left nothing with the second account")
+	const { account, label, amount, born } = received
+	const page = rw.appPage
+	const s = await seededStack(run)
+	const shown = (v: bigint) => `${formatAmount(v, s.decimals, 2)}${s.symbol}`
+	const unshielded = amount / 2n
+	const requested = unshielded / 2n
+	expect(requested, "the unshielded part pays a request").toBeGreaterThan(0n)
+	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", account)
+
+	const dialog = page.getByTestId("action-dialog")
+	const publicRow = page.getByTestId("public-row")
+	await page.locator(`[data-testid="label-row"][data-label="${label}"]`).getByRole("button", { name: "Unshield" }).click()
+	await dialog.getByLabel(/Amount/).fill(plainAmount(unshielded, s.decimals))
+	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Unshield" }).click())
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(amountOf(publicRow)).toHaveText(shown(unshielded), { timeout: READ_MS })
+
+	await page.getByTestId("connect-panel").getByRole("button", { name: "Request a payment" }).click()
+	const request = page.getByRole("dialog", { name: "Request a payment" })
+	const opened = Date.now()
+	await rw.driver.approveExecute(() => request.getByRole("button", { name: "Create the code" }).click())
+	await expect(request).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
+	await expect(request.getByTestId("request-code")).toBeVisible({ timeout: FIND_CODE_MS })
+	rw.log(`request approved to its code shown in ${((Date.now() - opened) / 1000).toFixed(1)} s`)
+	const code = (await request.getByTestId("request-code").innerText()).trim()
+	expect(code).toMatch(/^ppreq1:0x[0-9a-f]{64}:0x[0-9a-f]{64}:0x[0-9a-f]{64}$/)
+	await request.getByRole("button", { name: "Close" }).click()
+	const requestRow = page.getByRole("list", { name: "Requests" }).getByTestId("request-row")
+	await expect(requestRow).toHaveAttribute("data-status", "waiting", { timeout: READ_MS })
+
+	await publicRow.getByRole("button", { name: "Pay a request" }).click()
+	const pay = page.getByRole("dialog", { name: "Pay a request" })
+	await pay.getByLabel("Request code").fill(code)
+	await pay.getByLabel(/Amount/).fill(plainAmount(requested, s.decimals))
+	const paying = Date.now()
+	await rw.driver.approveExecute(() => pay.getByRole("button", { name: "Pay", exact: true }).click())
+	await expect(pay).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
+	rw.log(`payment approved to sent in ${((Date.now() - paying) / 1000).toFixed(1)} s`)
+	const sent = rw.node.sentTxHashes()
+	expect(sent, "the unshield, the opening and the payment went out once each").toHaveLength(11)
+	expect((await rw.chain.sentTx(sent[10] ?? "")).succeeded, "the payment succeeded").toBe(true)
+	await pay.getByRole("button", { name: "Close" }).click()
+	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - requested), { timeout: READ_MS })
+
+	await expect(requestRow).toHaveAttribute("data-status", "paid", { timeout: READ_MS })
+	const credited = page.locator(`[data-testid="label-row"]:not([data-label="${label}"]):not([data-label="${born}"])`)
+	await expect(credited).toHaveCount(1, { timeout: DISCOVERED_MS })
+	await expect(amountOf(credited)).toHaveText(shown(requested))
+	await expect(credited).toHaveAttribute("data-state", "ACTIVE", { timeout: APPROVED_MS })
+	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the payment").toHaveLength(11)
 })
 
 // On a pool user of its own, from the first account, which "claims" initialized: the cap's claims on a warm account.
