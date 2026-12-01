@@ -59,7 +59,7 @@ const ASP_ROOT = parseAbi(["function latestASPRoot() view returns (uint256)"])
  * allow-list bot copies into it: once it does, every pool approval made so far has posted.
  */
 export async function poolRootPosted(s: Awaited<ReturnType<typeof seededStack>>): Promise<boolean> {
-	const l1 = createPublicClient({ transport: http(s.manifest.l1Rpc) })
+	const l1 = createPublicClient({ transport: http(s.manifest.l1Rpc), ccipRead: false })
 	const [onL1, record] = await Promise.all([
 		l1.readContract({ address: s.manifest.pool.aspRegistry, abi: ASP_ROOT, functionName: "latestASPRoot" }),
 		readRootRecord({ aztecNode: s.manifest.aztecNode, registry: s.manifest.bridge.registry }),
