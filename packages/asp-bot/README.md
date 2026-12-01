@@ -5,8 +5,8 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 
 ## What a tick does
 
-1. Reads the registry's record and the Aztec tip, and selects one Ethereum block (`latest`, `safe` or
-   `finalized`).
+1. Reads the checkpointed Aztec tip, its number and hash from one `getChainTips` answer, and the
+   registry's record at that hash, and selects one Ethereum block (`latest`, `safe` or `finalized`).
 2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root.
 3. Rebuilds the approved birth set (see Births).
@@ -31,10 +31,10 @@ feed that lied when the bot posted is not caught by any client (see `@pp/label-p
 
 ## Births
 
-A label born on Aztec, by a labelled token's `shield`, joins the birth root once the bot approves
-it. For each token in `config.tokens`, the bot's PXE holds the intake's keys and decrypts the
-`BirthAnnouncement { label, secret, owner, amount }` events the token sends the registry's birth
-intake. It approves one only when the announcement's own transaction proves it:
+A label born on Aztec, by a labelled token's `shield` or by a paid payment request, joins the birth
+root once the bot approves it. For each token in `config.tokens`, the bot's PXE holds the intake's
+keys and decrypts the `BirthAnnouncement { label, secret, owner, amount }` events the token sends the
+registry's birth intake. It approves one only when the announcement's own transaction proves it:
 
 - the transaction succeeded, in a block at or below the tick's checkpointed block;
 - `label` equals `birthLabel(token, owner, amount, secret)` (`@pp/bridge-spec/birth`);
@@ -46,10 +46,55 @@ tick. A restart or a `set_poster` therefore loses no birth. While the PXE is beh
 checkpointed block, the tick posts nothing: a partial set would drop births from the root. Logs name
 a refused birth by its transaction hash and a reason, never by an announced field.
 
+### Payment requests
+
+A request's label takes two transactions: the opening (A), which sends the intake
+`RequestAnnouncement { label, secret, key_hash, commitment }`, and a payment (B) by any holder of
+the code, which logs `RequestPaid { commitment, payer, amount }` in public. Against the tick's pin:
+
+1. The bot pages the token's `RequestPaid` events to find candidate payments by commitment. An
+   unpaid request costs one PXE event and no receipt read; it stays pending and is not logged.
+2. It reads the announcements through the intake's PXE only, which checks each event against its
+   own transaction, and refuses one with a field outside the scalar field (`invalid_fields`).
+3. For a paid commitment, A must have succeeded at or below the pin, in a block that is the pin or
+   in the pin's archive, with an effect that is a leaf of that block's tx-effects tree (the node's
+   witnesses, verified by the bot); `label` must equal `requestLabel(token, secret)`, and A must
+   carry the siloed request nullifier and the siloed validity nullifier of the commitment, key hash
+   and the intake the bot serves.
+4. Each candidate B is checked the same way and must carry the commitment's completion nullifier.
+   The payer and amount come from B's own `RequestPaid` log for that commitment, never from the
+   event endpoint. Two standing payments refuse the request (`double_paid`); a payment above the pin
+   leaves it pending.
+5. Among the requests that stand, every label and every commitment named more than once is refused
+   (`duplicate`); an exact repeat of one event counts once.
+
+`request_refused` names A, `payment_refused` names a candidate B, each with a reason. The payer and
+amount are what a policy would screen; today the bot admits every request that stands.
+
+The pin is the checkpointed block, not the proven one. A prune of unproven blocks can drop B after a
+root admitting its label is posted, and another code holder can then pay the request with a payer
+and amount the bot never saw; nothing the bot decides depends on them today.
+
+### Pausing, resuming and rotating the intake
+
+The bot reads one intake, the one its intake secret derives.
+
+- **Pause and resume.** `set_birth_intake(0)` stops new shields, openings and payments ("birth intake
+  unset"); a payment proven before the pause reverts with "intake changed", which leaves its request
+  payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)` resumes,
+  and every code opened before the pause is payable again. Do not restart a standalone bot during
+  the pause: it refuses to start while the registry names another intake.
+- **Rotation.** Do not move to another intake while balances are outstanding. The bot restarted
+  with the new intake's secret reads only the new intake's announcements, so its next root drops
+  every label admitted under the old one, shields included. A paid request not yet admitted strands,
+  and an unpaid code can no longer be paid, since its validity nullifier names the old intake.
+  Holders keep the ragequit exit. A rotation with outstanding balances needs the old intake's keys
+  and the handoff below.
+
 ### Handing the intake to the pool operator
 
 The registry's admin calls `set_birth_intake(<their address>)`. Their script reads
-`BirthAnnouncement` with their intake key, runs the checks above, and posts the sorted
+`BirthAnnouncement` and `RequestAnnouncement` with their intake key, runs the checks above, and posts the sorted
 `hash_1(label)` set as `birth_root`. Only the poster posts, so the full handoff is
 `set_birth_intake` plus `set_poster` to their accounts. Only the previous intake's key reads the
 births announced before the switch, and `set_poster` clears the record. So the previous holder
@@ -141,6 +186,7 @@ downloads the leaves in the same attempt only when that root is not the root of 
 - Unit: `bun run --cwd packages/asp-bot test`.
 - Against the local stack (after `bun run demo:prepare` once per worktree):
   `bun run --cwd packages/asp-bot test:integration` boots `bun run demo`, deploys a registry per
-  suite and runs them end to end (about 10 minutes). `bot` checks the first post. `births` checks a
-  shield's birth, the bot's outputs, and a revocation after which a path fetched before it fails
+  suite and runs them end to end. `bot` checks the first post. `births` checks a shield's birth, a
+  paid request's birth next to an unpaid one, the bot's outputs, the birth scan's cost under a
+  backlog of unpaid requests, and a revocation after which a path fetched before it fails
   `check_label`.
