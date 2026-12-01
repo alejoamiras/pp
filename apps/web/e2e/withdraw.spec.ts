@@ -82,7 +82,7 @@ test("withdraws part of a checked label to a fresh payee through the private exi
 
 	await dialog.getByRole("button", { name: "Close" }).click()
 	// The whole figure, which a read from before the send cannot show: the change kept the label.
-	await expect(amountOf(row)).toHaveText(`${formatAmount(amount - withdrawn, s.decimals, 2)}${s.symbol}`, {
+	await expect(amountOf(row)).toHaveText(`${formatAmount(amount - withdrawn, s.decimals)}${s.symbol}`, {
 		timeout: WAIT.read,
 	})
 	step("balances read")

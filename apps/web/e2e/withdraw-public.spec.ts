@@ -41,7 +41,7 @@ test("withdraws the whole public balance, refused one unit more, to a fresh paye
 	const amount = (note.value * 7n) / 10n
 	const unshielded = amount / 2n
 	expect(unshielded, "the bridged amount leaves a public balance").toBeGreaterThan(0n)
-	const shown = (v: bigint) => `${formatAmount(v, s.decimals, 2)}${s.symbol}`
+	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
 	const payee = privateKeyToAccount(generatePrivateKey()).address
 	const wallet = { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address } as const
 	const { frame, row } = await bridgeAndClaim(page, { s, note, amount, wallet, l1, step, wait: WAIT })

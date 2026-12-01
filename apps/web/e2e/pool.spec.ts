@@ -7,7 +7,7 @@ import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { PROVED_PINS as p } from "../src/data/adapters/circuit"
 import { formatAmount, labelHex } from "../src/ui/format"
 import { seededStack } from "./stack"
-import { signInToPool, watchPage } from "./support"
+import { amountOf, signInToPool, watchPage } from "./support"
 
 test.use({ family: "pool", cells: 0, spares: 0 })
 test.skip(({ run }) => run.mode !== "stack", "the sandbox build shows the fixture world's pool, not a chain's")
@@ -18,7 +18,7 @@ test.skip(({ run }) => run.mode !== "stack", "the sandbox build shows the fixtur
 // page's own proving-file routes, or if `serve` hands out bytes other than the pinned ones.
 test("lists the seeded user's notes by label as pool-client reads them, every stack origin under the CSP", async ({ page, run }) => {
 	const watch = await watchPage(page)
-	const { manifest, pool, decimals } = await seededStack(run)
+	const { manifest, pool, decimals, symbol } = await seededStack(run)
 	const expected = (await pool.notes()).filter((n) => n.value > 0n && n.status === "approved")
 	expect(expected.length, "two approved notes with value left, a bridged note's change included").toBe(2)
 
@@ -34,7 +34,7 @@ test("lists the seeded user's notes by label as pool-client reads them, every st
 	for (const note of expected) {
 		const row = page.locator(`[data-testid="note-row"][data-commitment="${note.commitment}"]`)
 		await expect(row.locator("[data-label]")).toHaveAttribute("data-label", labelHex(note.label))
-		await expect(row).toContainText(formatAmount(note.value, decimals, 2))
+		await expect(amountOf(row)).toHaveText(`${formatAmount(note.value, decimals)}${symbol}`)
 	}
 	expect(aspStatuses, "the page read the ASP API").toContain(200)
 

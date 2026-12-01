@@ -1,28 +1,53 @@
+/** Characters a list row gives an amount, its symbol aside; every compact form fits it. */
+const ROW_WIDTH = 8
+
+/** No K: a whole part up to 999,999 fits the row grouped. */
+const UNITS = [
+	[10n ** 12n, "T"],
+	[10n ** 9n, "B"],
+	[10n ** 6n, "M"],
+] as const
+/** A thousand trillion: from it on, a row reads ">999T". */
+const CEILING = 10n ** 15n
+
+const trimZeros = (fraction: string): string => fraction.replace(/0+$/, "")
+const joined = (whole: string, fraction: string): string => (fraction ? `${whole}.${fraction}` : whole)
+
 /**
- * A base-unit amount for reading: thousands grouped, the fraction cut (never rounded) to `places`.
- * A non-zero amount below the last shown place keeps its first two significant digits instead, so
- * it never reads as nothing.
+ * A base-unit amount for a list or balance row, never beside an action, which shows `plainAmount`. It is cut,
+ * never rounded up: at 1 and above to max(2, 4 − whole digits) decimals, below 1 to four significant digits,
+ * never past the token's decimals. Trailing zeros go and thousands are grouped. It then fits an 8-character
+ * row without cutting a whole digit: a whole part too wide reads in M/B/T with up to two cut digits, and from
+ * a thousand trillion on ">999T"; a non-zero amount the row cuts to nothing reads "<0.000001", never 0.
  *
- *   formatAmount(1_005_000n, 6) === "1.00"
- *   formatAmount(5_000n, 6) === "0.005"
- *   formatAmount(12_345n, 9) === "0.000012"
+ *   formatAmount(1_234_567_890_000n, 6) === "1.23M"
+ *   formatAmount(12_345_670_000n, 6) === "12,345.6"
+ *   formatAmount(1n, 18) === "<0.000001"
  *
  * `value` must be non-negative and `decimals` a non-negative integer.
  */
-export function formatAmount(value: bigint, decimals: number, places = 2): string {
-	const lastPlace = 10n ** BigInt(Math.max(decimals - places, 0))
-	if (value === 0n || value >= lastPlace) return formatFixed(value, decimals, places)
-	const digits = value.toString().padStart(decimals, "0")
-	const lead = digits.search(/[1-9]/)
-	return `0.${digits.slice(0, Math.max(places, lead + 2)).replace(/0+$/, "")}`
+export function formatAmount(value: bigint, decimals: number): string {
+	if (value === 0n) return "0"
+	const unit = 10n ** BigInt(decimals)
+	const whole = value / unit
+	const digits = (value % unit).toString().padStart(decimals, "0")
+	if (whole === 0n) {
+		const places = Math.min(digits.search(/[1-9]/) + 4, decimals, ROW_WIDTH - 2)
+		const shown = trimZeros(digits.slice(0, places))
+		return shown ? `0.${shown}` : `<0.${"0".repeat(places - 1)}1`
+	}
+	const grouped = whole.toLocaleString("en-US")
+	if (grouped.length > ROW_WIDTH) return compact(whole)
+	const places = Math.min(Math.max(2, 4 - whole.toString().length), decimals, ROW_WIDTH - grouped.length - 1)
+	return joined(grouped, trimZeros(digits.slice(0, Math.max(places, 0))))
 }
 
-/** Grouped whole part and the fraction truncated to `places`, trailing zeros kept so columns align. */
-function formatFixed(value: bigint, decimals: number, places: number): string {
-	const divisor = 10n ** BigInt(decimals)
-	const whole = (value / divisor).toLocaleString("en-US")
-	const fraction = decimals === 0 ? "" : (value % divisor).toString().padStart(decimals, "0").slice(0, places)
-	return fraction ? `${whole}.${fraction}` : whole
+/** A whole part too wide for its row, in the largest unit it reaches, with up to two cut digits. */
+function compact(whole: bigint): string {
+	if (whole >= CEILING) return ">999T"
+	const [size, suffix] = UNITS.find(([size]) => whole >= size) ?? UNITS[2]
+	const hundredths = (whole * 100n) / size
+	return `${joined((hundredths / 100n).toString(), trimZeros((hundredths % 100n).toString().padStart(2, "0")))}${suffix}`
 }
 
 /** The exact amount as plain decimal text, for an input: no grouping, trailing fraction zeros dropped. */

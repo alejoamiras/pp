@@ -165,22 +165,22 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await dialog.findByText(STAGE_COPY.sent.title)
 		const pending = () => [
-			labelRow(LABELS.active).queryByText("−5.00 pending") !== null,
-			within(screen.getByTestId("public-row")).queryByText("+5.00 pending") !== null,
+			labelRow(LABELS.active).queryByText("−5 pending") !== null,
+			within(screen.getByTestId("public-row")).queryByText("+5 pending") !== null,
 		]
 		expect(pending()).toEqual([true, true])
-		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Unshielding 5\.00 USDC/)
+		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Unshielding 5 USDC/)
 		await act(async () => land())
 		await dialog.findByText(STAGE_COPY.included.title)
 		expect(dialog.queryByText(/^Unshielded\./)).toBeNull()
 		// The private read lands first: that row carries the change once, while the public one stays pending.
 		await waitFor(() => expect(pending()).toEqual([false, true]))
-		labelRow(LABELS.active).getByText(/^35\.00/)
+		labelRow(LABELS.active).getByText("35")
 		await act(async () => read())
 		await dialog.findByText(/^Unshielded\./)
 		expect(pending()).toEqual([false, false])
 		expect(screen.queryByTestId("tx-status")).toBeNull()
-		within(screen.getByTestId("public-row")).getByText(/^20\.00/)
+		within(screen.getByTestId("public-row")).getByText("20")
 	})
 
 	test("a private send refuses the zero address and an address off the curve, neither of which can receive notes", async () => {
@@ -600,7 +600,7 @@ describe("the shield dialog", () => {
 		const send = labelRow(LABELS.active).getByRole("button", { name: "Send from this label", hidden: true })
 		await waitFor(() => expect(send.getAttribute("aria-describedby")).toBe(TX_STATUS_ID))
 		expect(document.getElementById(TX_STATUS_ID)?.textContent).toMatch(
-			/^Shielding 5\.00 USDC into a new label.*Other Aztec actions wait until it lands\.$/,
+			/^Shielding 5 USDC into a new label.*Other Aztec actions wait until it lands\.$/,
 		)
 	})
 

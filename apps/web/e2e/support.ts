@@ -175,7 +175,7 @@ export async function bridgeAndClaim(
 	o.step("claimed")
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
 	const row = page.locator(`[data-testid="label-row"][data-label="${o.note.label}"]`)
-	await expect(row).toContainText(formatAmount(o.amount, o.s.decimals, 2), { timeout: 30_000 })
+	await expect(amountOf(row)).toHaveText(`${formatAmount(o.amount, o.s.decimals)}${o.s.symbol}`, { timeout: 30_000 })
 	return { frame, row }
 }
 

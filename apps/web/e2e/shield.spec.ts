@@ -52,7 +52,7 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	if (!note) throw new Error("the stack holds no approved note with value left")
 	// Every amount here is below 100 base units, so it has at most two significant digits, which the page
 	// prints in full: each balance it shows is the exact amount.
-	const shown = (v: bigint) => new RegExp(`^${literal(formatAmount(v, s.decimals, 2))}\\s*${literal(s.symbol)}$`)
+	const shown = (v: bigint) => new RegExp(`^${literal(formatAmount(v, s.decimals))}\\s*${literal(s.symbol)}$`)
 	const amount = (note.value * 7n) / 10n
 	const unshielded = amount / 2n
 	const shielded = unshielded / 2n

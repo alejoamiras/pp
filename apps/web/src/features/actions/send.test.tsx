@@ -217,7 +217,7 @@ describe("the Send dialog", () => {
 		expect(sent).toHaveLength(2)
 		expect(sent.map((t, i) => within(t).queryByText(shortHex(b.hashes[i] ?? "")) !== null)).toEqual([true, true])
 		expect(app.control.state().sent.aztec).toBe(2)
-		await waitFor(() => labelRow(EXTRA[5]).getByText(/^5\.00/))
+		await waitFor(() => labelRow(EXTRA[5]).getByText("5"))
 	})
 
 	test("a Stop clicked once the wallet holds a transaction, before the page shows it, stops nothing", async () => {
