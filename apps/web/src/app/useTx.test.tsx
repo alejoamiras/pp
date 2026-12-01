@@ -18,15 +18,20 @@ const FROM = ACCOUNTS.aztec
 const TX_HASH: Hex = `0x${"ab".repeat(32)}`
 const OPTS = { amount: 5n, changes: [] }
 
-/** `reading` is the account's balance read a refresh starts after a send; it lands when that promise settles. */
-function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint> } = {}) {
+/**
+ * `reading` is the account's balance read a refresh starts after a send; it lands when that promise settles.
+ * `proven` answers the node's proven block.
+ */
+function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint>; proven?: () => number } = {}) {
 	const { source, control } = createFixtureSource(null)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
 	const { reading } = o
 	const refresh = () =>
 		void (reading && client.fetchQuery({ queryKey: ["aztec", FROM, "balances"], queryFn: () => reading }).catch(() => {}))
-	const s = o.receipts ? { ...source, receipts: o.receipts } : source
+	const { proven } = o
+	const withReceipts = o.receipts ? { ...source, receipts: o.receipts } : source
+	const s = proven ? { ...withReceipts, clock: { ...source.clock, aztecProven: async () => proven() } } : withReceipts
 	return { result: renderHook(() => useTx(s, refresh), { wrapper }).result, control, client }
 }
 
@@ -55,6 +60,25 @@ test.each([
 	expect(outcome).toEqual({ ok: false, code })
 	expect(result.current.activity).toBeNull()
 	expect(result.current.blocked("unshield", FROM)).toBe(held)
+})
+
+test.each(["shield", "unshield"] as const)("a reverted %s holds a shield and a private send until its block is proven", async (action) => {
+	let proven = 39
+	const { result, client } = tx({ proven: () => proven })
+	const reverting = async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		on.sent()
+		return { status: "reverted", txHash: TX_HASH, block: 40 }
+	}
+	await act(async () => {
+		await result.current.run(action, FROM, reverting, OPTS)
+	})
+	const held = () => [result.current.blocked("shield", FROM), result.current.blocked("transferPrivate", FROM)]
+	await waitFor(() => expect(client.getQueryData(["clock", "aztec", "proven"])).toBe(39))
+	expect(held()).toEqual(["WAIT_FINALITY", "WAIT_FINALITY"])
+	proven = 40
+	await act(() => client.refetchQueries({ queryKey: ["clock", "aztec", "proven"] }))
+	await waitFor(() => expect(held()).toEqual([null, null]))
 })
 
 test("a recipient is known per sender, as a first contact's handshake is", async () => {

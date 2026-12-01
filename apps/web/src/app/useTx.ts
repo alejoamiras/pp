@@ -6,7 +6,7 @@ import { isWalletRefusal, type UiCode } from "../data/errors"
 import type { Activity, BalanceRead, Change, Stage } from "../data/pending"
 import type { Sent } from "../data/ports"
 import type { DataSource } from "../data/source"
-import { beforeHandoffOutcome, isFinal, MAKES_CHANGE, REVERT_WAITS_FINALITY, sentOutcome, type TxAction, type TxOutcome } from "../data/tx"
+import { beforeHandoffOutcome, DELIVERS, isFinal, REVERT_WAITS_FINALITY, sentOutcome, type TxAction, type TxOutcome } from "../data/tx"
 import { useAztecProven } from "./queries"
 
 /** A send from one account that may still land: `txHash` is what a Refresh reads, absent when the wallet's send threw. */
@@ -164,7 +164,7 @@ export function useTx(source: DataSource, refresh: () => void) {
 
 	const closed = useCallback(
 		(action: TxAction, u: Unsettled | undefined): UiCode | null =>
-			heldCode(u) ?? (MAKES_CHANGE.has(action) && waitingFinality ? "WAIT_FINALITY" : null),
+			heldCode(u) ?? (DELIVERS.has(action) && waitingFinality ? "WAIT_FINALITY" : null),
 		[waitingFinality],
 	)
 
