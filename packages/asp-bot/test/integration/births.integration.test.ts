@@ -354,6 +354,35 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect([after.receipts, after.leaves]).toEqual([before.receipts, before.leaves])
 	})
 
+	it("B3 a shield alice pays to bob is approved as alice's birth and spends from bob's note", async () => {
+		// Bob already holds labels from the cases above; the shield's is the one he did not.
+		const held = new Set((await labels(bob.token, bob.from)).map(([l]) => l))
+		const { receipt } = await shield(alice, base.node, 5n, bob.from)
+		expect(receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
+		const rows = await settled(
+			() => labels(bob.token, bob.from),
+			(v) => v.some(([l]) => !held.has(l)),
+			"bob's shielded note",
+		)
+		const paid = rows.find(([l]) => !held.has(l))?.[0] as bigint
+		expect(await values(bob.token, bob.from, paid)).toEqual([5n])
+		expect((await labels(alice.token, alice.from)).some(([l]) => l === paid)).toBe(false)
+		const snap = await settled(
+			() => snapshot("latest"),
+			(s) => s.birthLeaves.includes(aspLeaf(paid)),
+			"the bot's snapshot of bob's birth",
+			180_000,
+		)
+		const path = pathFor(snap, paid)
+		if (!path) throw new Error("no birth path for bob's note")
+		await bob.token.methods.transfer_private(alice.from, 2n, paid, pathArg(path)).send(sendOpts(bob) as never)
+		await settled(
+			() => values(alice.token, alice.from, paid),
+			(v) => v.length === 1 && v[0] === 2n,
+			"alice's note from bob",
+		)
+	})
+
 	it("R1 after the bot posts a revocation, a transfer under the revoked label fails check_label and one under a live label lands", async () => {
 		// Fresh labels, since an attached stack's mock ASP may hold fixed ones. An attached stack must be
 		// this run's alone: the revocation moves the ASP root that other spends prove against.

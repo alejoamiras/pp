@@ -34,7 +34,7 @@ feed that lied when the bot posted is not caught by any client (see `@pp/label-p
 A label born on Aztec, by a labelled token's `shield` or by a paid payment request, joins the birth
 root once the bot approves it. For each token in `config.tokens`, the bot's PXE holds the intake's
 keys and decrypts the `BirthAnnouncement { label, secret, owner, amount }` events the token sends the
-registry's birth intake. It approves one only when the announcement's own transaction proves it:
+registry's birth intake. For a shield, `owner` is the payer, whoever the note went to. It approves one only when the announcement's own transaction proves it:
 
 - the transaction succeeded, in a block at or below the tick's checkpointed block;
 - `label` equals `birthLabel(token, owner, amount, secret)` (`@pp/bridge-spec/birth`);
@@ -192,5 +192,5 @@ downloads the leaves in the same attempt only when that root is not the root of 
   `bun run --cwd packages/asp-bot test:integration` boots `bun run demo`, deploys a registry per
   suite and runs them end to end. `bot` checks the first post. `births` checks a shield's birth, a
   paid request's birth next to an unpaid one, the bot's outputs, the birth scan's cost under a
-  backlog of unpaid requests, and a revocation after which a path fetched before it fails
+  backlog of unpaid requests, a shield paid to another account, and a revocation after which a path fetched before it fails
   `check_label`.

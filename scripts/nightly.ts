@@ -385,7 +385,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/labelled-token",
 		command: ["bun", "run", "test:net"],
 		passed: vitestPassed,
-		expected: 23,
+		expected: 24,
 	},
 ]
 

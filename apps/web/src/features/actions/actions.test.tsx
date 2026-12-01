@@ -550,10 +550,10 @@ describe("the shield dialog", () => {
 				...s,
 				aztec: {
 					...s.aztec,
-					shield: async (from, amount, on) => {
+					shield: async (from, a, on) => {
 						entered = true
 						await held
-						return s.aztec.shield(from, amount, on)
+						return s.aztec.shield(from, a, on)
 					},
 				},
 			}),
@@ -589,7 +589,9 @@ describe("the shield dialog", () => {
 		const dialog = await openShield(app)
 		await app.user.type(dialog.getByLabelText(/Amount/), "15")
 		// Elsewhere, 10 of the 15 the dialog opened with leaves the public balance.
-		await act(() => app.source.aztec.shield(ACCOUNTS.aztec, 10_000_000n, { epoch: 0, handoff: () => {} }))
+		await act(() =>
+			app.source.aztec.shield(ACCOUNTS.aztec, { to: ACCOUNTS.aztec, amount: 10_000_000n }, { epoch: 0, handoff: () => {} }),
+		)
 		const sent = app.control.state().sent.aztec
 		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
 		await dialog.findByText(messageOf("OVER_PUBLIC_BALANCE"))

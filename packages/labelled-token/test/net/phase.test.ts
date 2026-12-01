@@ -67,7 +67,7 @@ describe("phase", () => {
 	})
 
 	test('a shield run as a setup-phase call fails in simulation with "setup phase"', async () => {
-		const shield = holder.token.methods.shield(3n)
+		const shield = holder.token.methods.shield(holder.from, 3n)
 		await shield.simulate({ from: holder.from, fee: holder.fee } as never)
 		const sponsor = holder.fee.paymentMethod as FeePaymentMethod
 		const app = holder.stub.methods.mint(deployed.token.address, holder.from, 1n, L)

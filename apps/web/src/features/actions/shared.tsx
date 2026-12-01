@@ -198,13 +198,23 @@ export function AmountField({ field, label = "Amount" }: { field: ReturnType<typ
 }
 
 /** The connection's other accounts as one-tap recipients; nothing when it has no other. */
-export function OwnAccounts({ from, chosen, onPick }: { from: AztecAddress; chosen: AztecAddress | null; onPick(a: AztecAddress): void }) {
+export function OwnAccounts({
+	from,
+	chosen,
+	onPick,
+	legend = "Or send to one of your other accounts:",
+}: {
+	from: AztecAddress
+	chosen: AztecAddress | null
+	onPick(a: AztecAddress): void
+	legend?: string
+}) {
 	const { connection } = useApp()
 	const others = connection?.accounts.filter((a) => a !== from) ?? []
 	if (!connection || others.length === 0) return null
 	return (
 		<fieldset className="grid min-w-0 gap-1.5">
-			<legend className="text-meta text-ink-3">Or send to one of your other accounts:</legend>
+			<legend className="text-meta text-ink-3">{legend}</legend>
 			<div className="flex flex-wrap gap-1.5">
 				{others.map((a) => (
 					<button
@@ -225,8 +235,8 @@ export function OwnAccounts({ from, chosen, onPick }: { from: AztecAddress; chos
 }
 
 /** A recipient typed or picked, checked on the curve: an address off it can receive no notes. */
-export function useRecipient() {
-	const [to, setTo] = useState("")
+export function useRecipient(initial = "") {
+	const [to, setTo] = useState(initial)
 	const typed = parseAztecAddress(to)
 	const recipient = typed !== null && isAztecPoint(typed) ? typed : null
 	const error = to === "" || recipient ? undefined : typed === null ? RECIPIENT_MESSAGE : messageOf("RECIPIENT_INVALID")

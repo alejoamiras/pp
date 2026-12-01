@@ -43,14 +43,14 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXEMPT_CRATE=(labelled_token labelled_token labelled_token labelled_token labelled_token)
 EXEMPT_FILE=(src/main.nr src/test/shield.nr src/main.nr src/main.nr src/main.nr)
 EXEMPT_HEAD=(
-	'#[external("private")] fn shield(amount: u128) {'
+	'#[external("private")] fn shield(to: AztecAddress, amount: u128) {'
 	'#[test(should_fail_with = "NullifierLeafValue is not updateable")] unconstrained fn shield_failure_repeated_secret() {'
 	'#[external("private")] fn open_request() -> Field {'
 	'#[external("private")] fn open_request() -> Field {'
 	'#[external("private")] fn pay_request(commitment: Field, key: Field, amount: u128) {'
 )
 EXEMPT_STMT=(
-	'self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));'
+	'self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));'
 	's.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));'
 	'self.context.push_nullifier_unsafe(request_nullifier(secret));'
 	'self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));'
@@ -451,10 +451,10 @@ fixture() {
 TOKEN_MAIN='mod test;
 contract LabelledToken {
     #[external("private")]
-    fn shield(amount: u128) {
-        let owner = self.msg_sender();
+    fn shield(to: AztecAddress, amount: u128) {
+        let payer = self.msg_sender();
         let secret = unsafe { random() };
-        self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));
+        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));
     }
 
     #[external("private")]
@@ -569,7 +569,7 @@ self_test() {
 	fixture token_control 's/(\n}\n)$/\n$1/'
 	token_dep token_control '' ''
 	check_crate "$tmp/token_control/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the control with a token is rejected" >&2; fails=$((fails + 1)); }
-	fixture hub_exempt_text 's/(\n}\n)$/\n    #[external("private")]\n    fn shield(amount: u128) {\n        self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));\n    }$1/'
+	fixture hub_exempt_text 's/(\n}\n)$/\n    #[external("private")]\n    fn shield(to: AztecAddress, amount: u128) {\n        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n    }$1/'
 	# A root named and placed as the token would be, so only the root exclusion refuses it.
 	perl -pi -e 's/^name = "hub"$/name = "labelled_token"/' "$tmp/hub_exempt_text/hub/Nargo.toml"
 	mv "$tmp/hub_exempt_text/hub" "$tmp/hub_exempt_text/labelled_token"
@@ -584,16 +584,16 @@ self_test() {
 	token_dep token_as_lib '' '' lib
 	expect token_as_lib "$off it is not a contract"
 	fixture token_second_push 's/(\n}\n)$/\n$1/'
-	token_dep token_second_push 's/(        self\.context\.push_nullifier_unsafe\(birth_nullifier\(owner, secret\)\);\n)/$1$1/' ''
+	token_dep token_second_push 's/(        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n)/$1$1/' ''
 	expect token_second_push "$stmt0"
 	fixture token_other_value 's/(\n}\n)$/\n$1/'
-	token_dep token_other_value 's/push_nullifier_unsafe\(birth_nullifier\(owner, secret\)\)/push_nullifier_unsafe(compute_l1_to_l2_message_nullifier(content, [secret]))/' ''
+	token_dep token_other_value 's/push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\)/push_nullifier_unsafe(compute_l1_to_l2_message_nullifier(content, [secret]))/' ''
 	expect token_other_value "$stmt0"
 	fixture token_internal_push 's/(\n}\n)$/\n$1/'
-	token_dep token_internal_push 's/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));\n$1/' ''
+	token_dep token_internal_push 's/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n$1/' ''
 	expect token_internal_push "$primitive"
 	fixture token_moved_push 's/(\n}\n)$/\n$1/'
-	token_dep token_moved_push 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(owner, secret\)\);\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));\n$1/' ''
+	token_dep token_moved_push 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n$1/' ''
 	expect token_moved_push "$stmt0"
 	fixture token_shield_internal 's/(\n}\n)$/\n$1/'
 	token_dep token_shield_internal 's/#\[external\("private"\)\]\n    fn shield/#[internal("private")]\n    fn shield/' ''
@@ -606,7 +606,7 @@ self_test() {
 	token_dep token_pay_internal 's/#\[external\("private"\)\]\n    fn pay_request/#[internal("private")]\n    fn pay_request/' ''
 	expect token_pay_internal "$primitive; $t0: the header pinned in EXEMPT_HEAD[4] is not there exactly once; update EXEMPT_HEAD[4] in the same change"
 	fixture token_header_twice 's/(\n}\n)$/\n$1/'
-	token_dep token_header_twice 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(owner, secret\)\);\n//; s/^contract LabelledToken \{\n/mod m {\n    #[external("private")]\n    fn shield(amount: u128) {\n        self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));\n    }\n}\ncontract LabelledToken {\n/m' ''
+	token_dep token_header_twice 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n//; s/^contract LabelledToken \{\n/mod m {\n    #[external("private")]\n    fn shield(to: AztecAddress, amount: u128) {\n        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n    }\n}\ncontract LabelledToken {\n/m' ''
 	expect token_header_twice "$head0"
 	fixture token_process 's/(\n}\n)$/\n$1/'
 	token_dep token_process 's/(        let secret =)/        let m = self.context.process_l1_to_l2_message(amount, secret);\n$1/' ''
@@ -651,10 +651,10 @@ self_test() {
 	# A raw string whose quotes hold an opening brace: lexed as plain strings, it would stretch
 	# `shield`'s body over `_spend`, whose push would then pass as `shield`'s.
 	fixture token_raw_brace 's/(\n}\n)$/\n$1/'
-	token_dep token_raw_brace 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(owner, secret\)\);\n/        let _ = r#" "{" "#;\n/; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));\n$1/' ''
+	token_dep token_raw_brace 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n/        let _ = r#" "{" "#;\n/; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n$1/' ''
 	expect token_raw_brace "$stmt0"
 	fixture token_unclosed 's/(\n}\n)$/\n$1/'
-	token_dep token_unclosed 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(owner, secret\)\);\n    \}\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));\n$1/; s/\n\}\n\z/\n/' ''
+	token_dep token_unclosed 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n    \}\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n$1/; s/\n\}\n\z/\n/' ''
 	expect token_unclosed "$primitive; $t0: the body under EXEMPT_HEAD[0] does not close"
 	fixture token_toml_multiline 's/(\n}\n)$/\n$1/'
 	token_dep token_toml_multiline '' '' lib

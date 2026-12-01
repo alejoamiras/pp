@@ -230,10 +230,12 @@ export interface AztecPort {
 	/** A checked spend, as `transferPrivate`. */
 	unshield(from: AztecAddress, a: { amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
-	 * Public balance into a new birth note under a fresh label; it spends no label, so no path is read.
-	 * @throws `OVER_PUBLIC_BALANCE` before the handoff when the public balance, read again, is below `amount`
+	 * Public balance into a new birth note for `to` under a fresh label; it spends no label, so no path is
+	 * read. The label, the public debit and the announcement name `from`; only the note goes to `to`.
+	 * @throws before the handoff, `RECIPIENT_INVALID` for a `to` off the curve and `OVER_PUBLIC_BALANCE`
+	 *   when the public balance, read again, is below `amount`
 	 */
-	shield(from: AztecAddress, amount: bigint, on: AztecSendHooks): Promise<Sent>
+	shield(from: AztecAddress, a: { to: AztecAddress; amount: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * Re-derives the one exact chunk (at most 8 largest notes) equal to `amount` from the notes as they
 	 * are right before sending, else refuses with `NO_EXACT_CHUNKS`.

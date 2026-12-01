@@ -74,7 +74,9 @@ describe("an open dialog's balance", () => {
 		const opened = await app.source.aztec.publicBalance(ACCOUNTS.aztec)
 		await dialog.findByText(upTo(app, opened))
 		// Elsewhere, 10 leaves the public balance.
-		await act(() => app.source.aztec.shield(ACCOUNTS.aztec, 10_000_000n, { epoch: 0, handoff: () => {} }))
+		await act(() =>
+			app.source.aztec.shield(ACCOUNTS.aztec, { to: ACCOUNTS.aztec, amount: 10_000_000n }, { epoch: 0, handoff: () => {} }),
+		)
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
 		await waitFor(() =>
 			expect(screen.getByTestId("public-row").textContent).toContain(formatAmount(opened - 10_000_000n, decimals(app))),

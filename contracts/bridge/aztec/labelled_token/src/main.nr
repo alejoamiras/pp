@@ -200,25 +200,31 @@ pub contract LabelledToken {
         self.emit(Transfer { from: PRIVATE_ADDRESS_MAGIC_VALUE, to: owner, amount });
     }
 
-    /// Moves `amount` of the caller's public balance into a note under a new birth label, and
-    /// announces the label to the registry's birth intake. The note spends once the registry's root
-    /// admits its label; it can be ragequit at any time.
+    /// Moves `amount` of the caller's public balance into a note for `to` under a new birth label, and
+    /// announces the label to the registry's birth intake. The label, the debit, the birth nullifier
+    /// and the announcement name the caller; only the note goes to `to`. The note spends once the
+    /// registry's root admits its label; it can be ragequit at any time.
     #[external("private")]
-    fn shield(amount: u128) {
+    fn shield(to: AztecAddress, amount: u128) {
         // The note, the birth nullifier and the announcement must revert with the public debit.
         assert(self.context.in_revertible_phase(), "setup phase");
+        assert(!to.is_zero(), "zero recipient");
+        // As for a transfer: an off-curve recipient's note is encrypted to a random key.
+        assert(to.is_valid(), "invalid recipient");
         assert(amount != 0, "zero amount");
-        let owner = self.msg_sender();
+        let payer = self.msg_sender();
         // Safety: the prover picks the secret. A repeated one hits the birth nullifier; a guessable one
         // links the label to this debit from the debit alone.
         let secret = unsafe { random() };
-        let label = birth_label(self.address, owner, amount, secret);
+        let label = birth_label(self.address, payer, amount, secret);
         // The bridge's settlement encoder rejects a zero label: such a note could never exit.
         assert(label != 0, "zero label");
-        self.enqueue_self.debit_for_shield(owner, amount, birth_id(label, secret));
+        self.enqueue_self.debit_for_shield(payer, amount, birth_id(label, secret));
         // The hub's sole-consumer guard pins this statement and `shield`'s header; change them with its exemption.
-        self.context.push_nullifier_unsafe(birth_nullifier(owner, secret));
-        self.storage.private_balances.at(owner).add(label, amount);
+        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));
+        // A first note from the caller to `to` carries a handshake that `to`'s address tags, in the same
+        // transaction as the debit that names the caller: whoever knows `to` can link the two.
+        self.storage.private_balances.at(to).add(label, amount);
         // Read at the anchor, so an intake rotation reaches proofs anchored after it; the expiry bounds
         // how long an older proof still announces to the old intake.
         let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
@@ -226,7 +232,7 @@ pub contract LabelledToken {
         assert(intake.is_valid(), "invalid intake");
         let anchor = self.context.get_anchor_block_header().timestamp();
         self.context.set_expiration_timestamp(anchor + SPEND_WINDOW);
-        self.emit(BirthAnnouncement { label, secret, owner, amount }).deliver_to(intake, delivery());
+        self.emit(BirthAnnouncement { label, secret, owner: payer, amount }).deliver_to(intake, delivery());
     }
 
     /// Opens a request to pay the caller: a note under a new birth label whose amount its payer sets later.

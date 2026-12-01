@@ -17,6 +17,10 @@ import {
 	useSpendCap,
 } from "./shared"
 
+/** What a shield to another address reveals, and the route that keeps the two apart. */
+export const SHIELD_ELSEWHERE =
+	"The first payment from this account to an address shows on chain that this account paid it, to anyone who knows that address. To keep them apart, shield to this account, then send privately in a second, separate transaction."
+
 interface Props {
 	account: AztecAddress
 	balance: LabelBalance
@@ -101,19 +105,27 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 	)
 }
 
-/** Moves public balance into a new private label, which waits for approval. */
+/** Moves public balance into a new private label, which waits for approval, for this account or another. */
 export function ShieldDialog({ account, amount: available, onClose }: { account: AztecAddress; amount: bigint; onClose(): void }) {
 	const { aztec, live } = useApp()
+	const { to, setTo, recipient, error: toError, prompt: toPrompt } = useRecipient(account)
 	const amount = useAmount(available)
 	const act = useAction(account)
 	const facts = useFactsOf()
+	const other = recipient !== null && recipient !== account
 	const send = () => {
 		const value = amount.amount
-		if (value === null) return
-		const summary = [facts.amount(value), { key: "into", term: "Into", value: "A new private label" }]
+		if (!recipient || value === null) return
+		const summary = [
+			facts.amount(value),
+			other ? { key: "to", term: "To", value: recipient, mono: true } : { key: "to", term: "To", value: "This account" },
+			{ key: "into", term: "Into", value: "A new private label" },
+		]
 		const on = bound(live, account, act)
-		const r = { action: "shield", summary, amount: value, changes: changesOf("shield", value) } as const
-		if (on) void act.send(r, (guard) => aztec.shield(account, value, guard(on)))
+		// A shield to another account adds no label to this one: only its public balance falls.
+		const changes = changesOf("shield", value).filter((c) => !other || c.kind !== "new-label")
+		const r = { action: "shield", summary, amount: value, changes } as const
+		if (on) void act.send(r, (guard) => aztec.shield(account, { to: recipient, amount: value }, guard(on)))
 	}
 	return (
 		<ActionShell
@@ -122,10 +134,21 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 			action="shield"
 			state={act.state}
 			onClose={onClose}
-			done="Shielded. The new label reads Not enabled yet until the allow list includes it, then Enabled."
+			done={
+				other
+					? "Shielded. The recipient sees a new label that reads Not enabled yet until the allow list includes it."
+					: "Shielded. The new label reads Not enabled yet until the allow list includes it, then Enabled."
+			}
 		>
+			<Field label="To on Aztec" value={to} onValue={setTo} error={toError} hint="This account unless you choose another." />
+			<OwnAccounts from={account} chosen={recipient} onPick={setTo} legend="Or shield to one of your other accounts:" />
 			<AmountField field={amount} />
-			<ActionButton variant="primary" prompt={amount.prompt} onClick={send}>
+			{other ? (
+				<Callout tone="attn" title="This payment can be linked to this account">
+					{SHIELD_ELSEWHERE}
+				</Callout>
+			) : null}
+			<ActionButton variant="primary" prompt={toPrompt ?? amount.prompt} onClick={send}>
 				Shield
 			</ActionButton>
 		</ActionShell>

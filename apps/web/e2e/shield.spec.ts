@@ -28,11 +28,12 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // Fails if the wallet's execution refuses the stage's grant or the shield's payload, if the bot never
 // approves the birth or the page's refetch does not show it without a reload, or if the token refuses
 // the birth-tree path the page's worker read in a checked private transfer, or if the other account's
-// tab does not read that transfer's note through the wallet. Then fails if the wallet refuses one
+// tab does not read that transfer's note through the wallet, or if a shield to that account adds a row
+// to this tab or never reaches that one. Then fails if the wallet refuses one
 // transaction that pays from both labels behind one sponsored payment (two token calls and the FPC's,
 // merged, through the grant), or if the other tab does not read both labels' notes. The unit suite fakes
 // every one; the test wallet does not prove, so real proving is the real-wallet tier's.
-test("shields part of the public balance into a new label that turns Enabled once approved, sends from it privately to the other account, then pays both labels to it in one Send, and that tab shows them", async ({
+test("shields part of the public balance into a new label that turns Enabled once approved, shields to the other account, sends from the label privately to it, then pays both labels to it in one Send, and that tab shows them all", async ({
 	page,
 	run,
 	actor,
@@ -56,6 +57,7 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	const unshielded = amount / 2n
 	const shielded = unshielded / 2n
 	const sent = shielded / 2n
+	const gift = sent
 	expect(sent, "the note splits in half three times").toBeGreaterThan(0n)
 	const other = pool.take()
 	const wallet = { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address } as const
@@ -88,6 +90,20 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	const birth = page.locator(`[data-testid="label-row"]:not([data-label="${note.label}"])`)
 	await expect(birth).toHaveCount(1, { timeout: WAIT.read })
 	await expect(amountOf(birth)).toHaveText(shown(shielded))
+
+	// A shield to the other account warns what it links and leaves this tab only its debit.
+	await publicRow.getByRole("button", { name: "Shield", exact: true }).click()
+	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
+	await expect(dialog.getByLabel("To on Aztec")).toHaveValue(recipient ?? "")
+	await expect(dialog.getByText("This payment can be linked to this account")).toBeVisible()
+	await dialog.getByLabel(/Amount/).fill(plainAmount(gift, s.decimals))
+	step("start")
+	await dialog.getByRole("button", { name: "Shield", exact: true }).click()
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	step("shield to the other account sent")
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - shielded - gift), { timeout: WAIT.read })
+	await expect(birth).toHaveCount(1)
 	// The bot may approve before the page's first read, so a correct build can skip "Not enabled yet".
 	const seen = new Set<string | null>()
 	await expect
@@ -116,7 +132,7 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	step("transfer sent")
 
 	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - shielded), { timeout: WAIT.read })
+	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - shielded - gift), { timeout: WAIT.read })
 	await expect(amountOf(birth)).toHaveText(shown(shielded - sent), { timeout: WAIT.read })
 	await expect(amountOf(row)).toHaveText(shown(amount - unshielded), { timeout: WAIT.read })
 	step("balances read")
@@ -134,8 +150,8 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	step("two-label send sent")
 
 	const txs = await submitted(frame)
-	expect(txs, "the claim, the unshield, the shield and both transfers, each once").toHaveLength(5)
-	expect(new Set(txs.map((tx) => tx.hash)).size, "five distinct transactions").toBe(5)
+	expect(txs, "the claim, the unshield, both shields and both transfers, each once").toHaveLength(6)
+	expect(new Set(txs.map((tx) => tx.hash)).size, "six distinct transactions").toBe(6)
 	const node = createAztecNodeClient(s.manifest.aztecNode)
 	for (const tx of txs) expect((await node.getTxReceipt(TxHash.fromString(tx.hash))).hasExecutionSucceeded(), tx.hash).toBe(true)
 	await dialog.getByRole("button", { name: "Close" }).click()
@@ -148,6 +164,8 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await expect(amountOf(arrived)).toHaveText(shown(shielded), { timeout: WAIT.read })
 	const bridged = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
 	await expect(amountOf(bridged)).toHaveText(shown(amount - unshielded), { timeout: WAIT.read })
+	const given = page.locator(`[data-testid="label-row"]:not([data-label="${born}"]):not([data-label="${note.label}"])`)
+	await expect(amountOf(given)).toHaveText(shown(gift), { timeout: WAIT.read })
 	step("arrivals read on the recipient's tab")
 	await watch.clean()
 })
