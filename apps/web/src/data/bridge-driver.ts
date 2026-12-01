@@ -634,6 +634,7 @@ async function sendClaim(
 		if (!handedOff) release()
 	}
 	signal.addEventListener("abort", abandoned, { once: true })
+	if (signal.aborted) abandoned()
 	const handoff = () => {
 		if (signal.aborted || st.deps.claimRefusal() !== null || !claimCurrent(c, st.deps.context())) throw new ContextChanged()
 		handedOff = true

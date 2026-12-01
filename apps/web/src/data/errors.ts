@@ -114,13 +114,13 @@ const MESSAGES: Record<UiCode, string> = {
 	NO_SENDER: "Connect your Ethereum wallet first.",
 	TX_REVERTED: "The transaction reverted on Aztec. Refresh your balances, then try again.",
 	UNSHIELD_REVERTED:
-		"The unshield reverted: the fee was paid; your notes are safe. Sending, unshielding and withdrawing from a label wait until that transaction is final.",
+		"The unshield reverted: the fee was paid; your notes are safe. Sending, unshielding, withdrawing from a label and claiming wait until that transaction is final.",
 	WITHDRAW_REVERTED:
-		"The withdrawal reverted: the fee was paid; your notes are safe. Sending, unshielding and withdrawing from a label wait until that transaction is final.",
+		"The withdrawal reverted: the fee was paid; your notes are safe. Sending, unshielding, withdrawing from a label and claiming wait until that transaction is final.",
 	TX_DROPPED:
-		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending from this account waits until Refresh reads it included.",
+		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNCONFIRMED:
-		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending from this account waits until Refresh reads it included.",
+		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNSETTLED:
 		"Your last send from this account may still land on Aztec. Sending and claiming wait until Refresh on Balances reads that transaction included or reverted, so the same funds cannot go out twice.",
 	TX_UNSETTLED_NO_HASH:

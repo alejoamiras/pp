@@ -171,6 +171,9 @@ function harness(
 		submit: (input: SubmitInput = INPUT, flags: { acceptUncertain?: true } = {}) => driver.submit(input, dispatch, run.signal, flags),
 		check: (recipient: string = RECIPIENT) => driver.check({ note: NOTE, recipient }, dispatch, run.signal),
 		claim: (r: BridgeRecordView = CLAIMABLE) => driver.claim(r, dispatch, run.signal),
+		/** A claim under `signal`, as a callback from a run the page already replaced would make. */
+		claimOn: (signal: AbortSignal, r: BridgeRecordView = CLAIMABLE) => driver.claim(r, dispatch, signal),
+		signal: () => run.signal,
 		/** What opening another bridge does: aborts the running flow and resets the screen. */
 		supersede: () => {
 			run.abort()
@@ -448,6 +451,20 @@ describe("each refusal sends nothing", () => {
 		await h.reached("claim")
 		expect(h.lock.holder()).toBe("claim")
 		h.supersede()
+		expect(h.lock.holder()).toBeNull()
+		h.open("claim")
+		await run
+		expect(h.sent).toEqual([])
+	})
+
+	test("a claim started under a run already replaced never holds the page's send", async () => {
+		const h = harness()
+		h.atClaimable()
+		const stale = h.signal()
+		h.supersede()
+		h.hold("claim")
+		const run = h.claimOn(stale)
+		await h.reached("claim")
 		expect(h.lock.holder()).toBeNull()
 		h.open("claim")
 		await run
