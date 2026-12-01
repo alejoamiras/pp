@@ -2,11 +2,12 @@ import { tv } from "tailwind-variants/lite"
 import { formatAmount, plainAmount } from "./format"
 
 const amount = tv({
-	base: "font-bold whitespace-nowrap tabular-nums",
+	base: "font-bold tabular-nums",
 	variants: {
 		size: { row: "text-base", total: "text-2xl tracking-[-0.02em]" },
-		// An exact amount can outgrow a phone's row, so it wraps rather than scroll the page.
-		exact: { true: "whitespace-normal [overflow-wrap:anywhere]" },
+		// An exact amount can outgrow a phone's row, so it wraps rather than scroll the page. The two
+		// whitespace classes never meet: the lite variant joins classes without resolving conflicts.
+		exact: { false: "whitespace-nowrap", true: "[overflow-wrap:anywhere]" },
 	},
 })
 

@@ -140,7 +140,11 @@ function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 				<Facts
 					wide
 					facts={[
-						{ key: "total", term: "Total", value: <span className="font-bold tabular-nums">{exact(total)}</span> },
+						{
+							key: "total",
+							term: "Total",
+							value: <span className="font-bold tabular-nums [overflow-wrap:anywhere]">{exact(total)}</span>,
+						},
 						{ key: "into", term: "Into", value: <OwnerTag address={into} /> },
 					]}
 				/>
@@ -150,7 +154,7 @@ function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 						return (
 							<li key={p.note.toString()} className="flex flex-wrap items-center justify-between gap-2">
 								{label !== undefined ? <LabelChip label={label} /> : <span>Pool note</span>}
-								<span className="font-bold tabular-nums">{exact(pickAmount(p))}</span>
+								<span className="font-bold tabular-nums [overflow-wrap:anywhere]">{exact(pickAmount(p))}</span>
 							</li>
 						)
 					})}

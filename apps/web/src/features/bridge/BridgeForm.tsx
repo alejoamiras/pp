@@ -218,7 +218,7 @@ function Spends({ preview }: { preview: Preview }) {
 					>
 						{note ? <LabelChip label={note.label} /> : <span className="text-meta text-ink-3">Pool note</span>}
 						<span className="grid justify-items-end">
-							<span className="font-bold tabular-nums" data-testid="spend-amount">
+							<span className="font-bold tabular-nums [overflow-wrap:anywhere]" data-testid="spend-amount">
 								{exact(p.amount)}
 							</span>
 							<span className="text-xs text-ink-3" data-testid="spend-change">

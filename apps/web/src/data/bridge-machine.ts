@@ -84,11 +84,12 @@ export type BridgedPick = BatchPick & { record: BridgeRecordView }
 const bridgedPick = (p: BatchPick): p is BridgedPick => p.state === "bridged" && p.record !== undefined
 
 /**
- * A pick's amount wherever the screen shows it: its record's once one settles it, which is what its claim
- * mints; while the pick can be sent again, the amount it was picked for, which that resend binds.
+ * A pick's amount wherever the screen shows it: once bridged or claimed, its record's, which its claim
+ * mints; otherwise the amount it was picked for, which a resend binds. A spent-elsewhere pick's record
+ * only shows that its note was consumed, so its amount is no part of this bridge.
  */
 export const pickAmount = (p: BatchPick): bigint =>
-	p.state === "open" || p.state === "unconfirmed" ? p.amount : (p.record?.amount ?? p.amount)
+	p.state === "bridged" || p.state === "claimed" ? (p.record?.amount ?? p.amount) : p.amount
 
 /** A pick that keeps its settled batch stopped: not sent, unconfirmed, spent elsewhere, or its claim's readiness unread. */
 export const stalls = (p: BatchPick): boolean =>
