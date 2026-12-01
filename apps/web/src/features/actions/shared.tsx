@@ -295,6 +295,10 @@ interface ShellProps {
 	onClose(): void
 	/** What happened, in the page's words, after a success. */
 	done: string
+	/** After a success whose balances were not read in time; a send that moves no balance says `done` again. */
+	unread?: string
+	/** Below the success, for what the send's outcome leads to. */
+	after?: ReactNode
 	children: ReactNode
 }
 
@@ -339,7 +343,7 @@ function SendingView({ summary, stage }: { summary: readonly Fact[]; stage: Stag
 }
 
 /** The dialog frame every action shares: its form, then the outcome with what to do next. */
-export function ActionShell({ title, description, action, state, onClose, done, children }: ShellProps) {
+export function ActionShell({ title, description, action, state, onClose, done, unread = UNREAD, after, children }: ShellProps) {
 	return (
 		<Modal
 			open
@@ -351,9 +355,12 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 			data-state={state.kind}
 		>
 			{state.kind === "done" ? (
-				<Callout tone="ok" title="Sent" role="status">
-					{state.read ? done : UNREAD}
-				</Callout>
+				<>
+					<Callout tone="ok" title="Sent" role="status">
+						{state.read ? done : unread}
+					</Callout>
+					{after}
+				</>
 			) : state.kind === "sending" ? (
 				<SendingView summary={state.summary} stage={state.stage} />
 			) : (

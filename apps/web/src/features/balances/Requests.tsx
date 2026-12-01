@@ -1,0 +1,83 @@
+import { useApp } from "../../app/context"
+import { useRequestCodes, useRequestStatus } from "../../app/queries"
+import { codeOf, messageOf } from "../../data/errors"
+import { formatRequestCode, type OpenedRequest } from "../../data/request-code"
+import type { AztecAddress } from "../../data/stack-types"
+import { ActionButton, Callout, CopyButton, EmptyState, Loading, labelHex, SkeletonRow, StateBadge, shortHex } from "../../ui"
+
+const NOT_GRANTED =
+	"Your Aztec wallet did not allow this page to read the token's private events, which carry your request codes. Disconnect, connect again, and allow the whole request."
+
+/** Its status from the token's payments, never from balance rows, which vanish once the note is spent. */
+function RequestRow({ request }: { request: OpenedRequest }) {
+	const { source } = useApp()
+	const status = useRequestStatus(source, request.commitment)
+	const state = status.data ?? (status.isError ? "unknown" : "checking")
+	return (
+		<li
+			data-testid="request-row"
+			data-commitment={request.commitment.toString()}
+			data-status={state}
+			className="grid gap-2 rounded-row border border-edge bg-glass-2 px-3 py-2.5"
+		>
+			<div className="flex flex-wrap items-center justify-between gap-2.5">
+				<span className="font-mono text-meta text-ink-2">Request {shortHex(labelHex(request.commitment))}</span>
+				{state === "paid" ? (
+					<StateBadge tone="ok">Paid</StateBadge>
+				) : state === "waiting" ? (
+					<StateBadge tone="wait">Waiting for payment</StateBadge>
+				) : state === "unknown" ? (
+					<StateBadge tone="bad">Status unknown</StateBadge>
+				) : (
+					<StateBadge tone="neutral">Checking</StateBadge>
+				)}
+			</div>
+			{state === "waiting" ? <CopyButton text={formatRequestCode(source.deployment.token, request)}>Copy code</CopyButton> : null}
+		</li>
+	)
+}
+
+/** Every request the account's wallet holds the code of. */
+export function Requests({ account }: { account: AztecAddress }) {
+	const { aztec, refusal } = useApp()
+	const refused = refusal("requestCodes")
+	const codes = useRequestCodes(aztec, account, refused === null)
+	if (refused)
+		return (
+			<Callout tone="attn" title="Your requests are hidden from this page">
+				{refused === "NOT_GRANTED" ? NOT_GRANTED : messageOf(refused)}
+			</Callout>
+		)
+	if (codes.isPending)
+		return (
+			<Loading status="Reading your requests…" paused={codes.isPaused}>
+				<SkeletonRow lead="h-5 w-40" />
+			</Loading>
+		)
+	if (codes.isError)
+		return codeOf(codes.error) === "EVENTS_UNREADABLE" ? (
+			<div data-testid="requests-unreadable">
+				<Callout tone="attn" title="Request codes are not listed here yet">
+					{messageOf("EVENTS_UNREADABLE")}
+				</Callout>
+			</div>
+		) : (
+			<Callout tone="bad" title="We could not read your requests" role="alert">
+				<p>Check that your Aztec wallet is open, then try again.</p>
+				<div className="mt-2">
+					<ActionButton onClick={() => void codes.refetch()}>Try again</ActionButton>
+				</div>
+			</Callout>
+		)
+	if (codes.data.length === 0)
+		return (
+			<EmptyState title="No payment requests yet">A request gives you a code that anyone can pay from a public balance.</EmptyState>
+		)
+	return (
+		<ul aria-label="Requests" className="grid gap-2">
+			{codes.data.map((r) => (
+				<RequestRow key={r.commitment.toString()} request={r} />
+			))}
+		</ul>
+	)
+}

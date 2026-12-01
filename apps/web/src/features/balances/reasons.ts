@@ -22,6 +22,15 @@ export function useActionReason() {
 	}
 }
 
+/** Why Request a payment is closed: the opening's grant, then the read of its code, then a send in flight or held. */
+export function useRequestReason() {
+	const { refusal, tx, aztecAccount } = useApp()
+	return (): string | undefined => {
+		const code = refusal("openRequest") ?? refusal("requestCodes") ?? tx.blocked("openRequest", aztecAccount)
+		return code === null ? undefined : messageOf(code)
+	}
+}
+
 /**
  * Why the account's Send is closed: the grant of what its batch dispatches (`transferBatch` needs `transferLabels`
  * and `notes`), then a send in flight or one from this account that may still land. `undefined` when it is open.

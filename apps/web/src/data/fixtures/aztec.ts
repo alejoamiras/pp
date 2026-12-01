@@ -82,7 +82,8 @@ export function fixtureReceipts(w: World): ReceiptPort {
 	}
 }
 
-const freshField = (w: World) => BigInt(w.nextHex(31)) % BN254_P
+/** A distinct field that spans the field's width, as a real one does, so a test can search for it by value. */
+const freshField = (w: World) => (BigInt(w.nextHex(31)) * 0x2b7d9e3c51f0a7c2d4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4dn) % BN254_P
 
 function openRequest(w: World, owner: AztecAddress, txHash: `0x${string}`): null {
 	const [commitment, key, label] = [freshField(w), freshField(w), freshField(w)]

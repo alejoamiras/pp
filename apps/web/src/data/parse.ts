@@ -120,5 +120,5 @@ export function parseU128(value: unknown): bigint | null {
 }
 
 /** What a form's button asks for while a typed field is not `valid` yet; `undefined` once it is. */
-export const inputPrompt = (text: string, valid: boolean, noun: "amount" | "payee" | "recipient"): string | undefined =>
+export const inputPrompt = (text: string, valid: boolean, noun: "amount" | "payee" | "recipient" | "request code"): string | undefined =>
 	valid ? undefined : text === "" ? `Enter ${noun === "amount" ? "an" : "a"} ${noun}` : `Enter a valid ${noun}`

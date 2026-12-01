@@ -3,21 +3,20 @@ import { useBalances, usePublicBalance } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
 import type { HomeAction } from "../balances/AztecPanel"
 import { LabelExitDialog, RagequitDialog, WithdrawDialog } from "./ExitDialogs"
+import { PayRequestDialog, RequestDialog } from "./RequestDialogs"
 import { SendDialog } from "./SendDialog"
 import { LabelSendDialog, ShieldDialog, UnshieldDialog } from "./SpendDialogs"
 
 type LabelHomeAction = Extract<HomeAction, { label: bigint }>
-type PublicHomeAction = Exclude<HomeAction, LabelHomeAction | { kind: "send" }>
+type PublicHomeAction = Exclude<HomeAction, LabelHomeAction | { kind: "send" } | { kind: "request" }>
 type DialogProps<A> = { account: AztecAddress; action: A; onClose(): void }
 
 /** The dialog for one Home action, from `account`: the one the panel showed when the action was clicked. */
 export function ActionDialogs({ account, action, onClose }: { account: AztecAddress; action: HomeAction; onClose(): void }) {
 	if ("label" in action) return <LabelActionDialog account={account} action={action} onClose={onClose} />
-	return action.kind === "send" ? (
-		<SendDialog account={account} onClose={onClose} />
-	) : (
-		<PublicActionDialog account={account} action={action} onClose={onClose} />
-	)
+	if (action.kind === "send") return <SendDialog account={account} onClose={onClose} />
+	if (action.kind === "request") return <RequestDialog account={account} onClose={onClose} />
+	return <PublicActionDialog account={account} action={action} onClose={onClose} />
 }
 
 /**
@@ -51,6 +50,7 @@ function PublicActionDialog({ account, action, onClose }: DialogProps<PublicHome
 	const { aztec, refusal } = useApp()
 	const refused = refusal("publicBalance") !== null
 	const amount = spendable(usePublicBalance(aztec, account, !refused), refused) ?? 0n
+	if (action.kind === "pay-request") return <PayRequestDialog account={account} amount={amount} onClose={onClose} />
 	return action.kind === "shield" ? (
 		<ShieldDialog account={account} amount={amount} onClose={onClose} />
 	) : (

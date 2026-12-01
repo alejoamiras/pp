@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, describe, expect, test, vi } from "vitest"
+import { BridgeFailure, messageOf, REQUEST_CODE_MESSAGES } from "../../data/errors"
+import { ACCOUNTS } from "../../data/fixtures/seed"
+import { formatRequestCode } from "../../data/request-code"
+import type { AztecPort } from "../../data/ports"
+import type { AztecAddress } from "../../data/stack-types"
+import { connectAztec, renderApp } from "../../test-utils/app"
+import { CODE_PRIVACY, FIND_CODE_MS, PAYMENT_PUBLIC } from "./RequestDialogs"
+
+/** Every pending record the page held, as each render saw it, and what each send was run with. */
+const pending = vi.hoisted(() => ({ seen: [] as unknown[] }))
+vi.mock("../../app/useTx", async (actual) => {
+	const m = await actual<typeof import("../../app/useTx")>()
+	return {
+		...m,
+		useTx: (...a: Parameters<typeof m.useTx>) => {
+			const tx = m.useTx(...a)
+			pending.seen.push(tx.activity)
+			return {
+				...tx,
+				run: (...r: Parameters<typeof tx.run>) => {
+					pending.seen.push([r[0], r[1], r[3]])
+					return tx.run(...r)
+				},
+			}
+		},
+	}
+})
+
+afterEach(() => {
+	cleanup()
+	vi.restoreAllMocks()
+})
+
+const ME = ACCOUNTS.aztec
+const isDisabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
+const direct = { epoch: 0, handoff: () => {} }
+
+async function openDialog(app: ReturnType<typeof renderApp>, name: string, scope: HTMLElement = document.body) {
+	await waitFor(() => expect(isDisabled(within(scope).getByRole("button", { name }))).toBe(false))
+	await app.user.click(within(scope).getByRole("button", { name }))
+	return within(await screen.findByRole("dialog", { name }))
+}
+
+/** A request opened from elsewhere and its code, as the fixture wallet lists it. */
+async function openedElsewhere(app: ReturnType<typeof renderApp>) {
+	await act(() => app.source.aztec.openRequest(ME, direct))
+	const codes = await app.source.aztec.requestCodes(ME)
+	const opened = codes[codes.length - 1]
+	if (!opened) throw new Error("the fixture wallet lists no request")
+	return opened
+}
+
+/** Pasted, as the field asks: typed key by key, a code's 200-odd characters cost seconds of renders. */
+async function pasteCode(app: ReturnType<typeof renderApp>, dialog: ReturnType<typeof within>, code: string) {
+	await app.user.click(dialog.getByLabelText("Request code"))
+	await app.user.paste(code)
+}
+
+async function pay(app: ReturnType<typeof renderApp>, code: string, amount = "5") {
+	const dialog = await openDialog(app, "Pay a request", screen.getByTestId("public-row"))
+	await pasteCode(app, dialog, code)
+	await app.user.type(dialog.getByLabelText(/^Amount/), amount)
+	dialog.getByText(PAYMENT_PUBLIC)
+	await app.user.click(dialog.getByRole("button", { name: "Pay" }))
+	return dialog
+}
+
+describe("payment requests", () => {
+	test("an opened request shows its code as text, waits in the list with Copy, and turns Paid once paid from a public balance", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		await screen.findByText("No payment requests yet")
+		const dialog = await openDialog(app, "Request a payment")
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		const shown = (await dialog.findByTestId("request-code")).textContent
+		const [opened] = await app.source.aztec.requestCodes(ME)
+		if (!opened) throw new Error("the fixture wallet lists no request")
+		expect(shown).toBe(formatRequestCode(app.source.deployment.token, opened))
+		dialog.getByText(CODE_PRIVACY)
+		await app.user.click(dialog.getByRole("button", { name: "Close" }))
+
+		const row = within(await screen.findByTestId("request-row"))
+		await row.findByText("Waiting for payment")
+		await app.user.click(row.getByRole("button", { name: "Copy code" }))
+		const copied = await navigator.clipboard.readText()
+		expect(copied).toBe(shown)
+		const paying = await pay(app, copied)
+		await paying.findByText(/^Paid\. /)
+		await app.user.click(paying.getByRole("button", { name: "Close" }))
+		await row.findByText("Paid")
+		expect(row.queryByRole("button", { name: "Copy code" })).toBeNull()
+		const { publicBalances, balances, requests } = app.control.state()
+		expect([publicBalances, requests.map((r) => r.paid)]).toEqual([[{ owner: ME, amount: "10000000" }], [true]])
+		expect(balances.filter((b) => b.value === "5000000")).toHaveLength(1)
+	})
+
+	test("the opening shows its own code when the wallet lists an older request first", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		const older = await openedElsewhere(app)
+		const dialog = await openDialog(app, "Request a payment")
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		const shown = (await dialog.findByTestId("request-code")).textContent
+		const [first, newer] = await app.source.aztec.requestCodes(ME)
+		if (!newer) throw new Error("the fixture wallet lists one request")
+		expect([first?.commitment, shown]).toEqual([older.commitment, formatRequestCode(app.source.deployment.token, newer)])
+	})
+
+	test("another token's code is refused as pasted; a wrong key and a paid request are refused before anything is sent", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		const opened = await openedElsewhere(app)
+		const other = `0x${"0b2d".padEnd(64, "0")}` as AztecAddress
+		const dialog = await openDialog(app, "Pay a request", screen.getByTestId("public-row"))
+		await pasteCode(app, dialog, formatRequestCode(other, opened))
+		dialog.getByText(REQUEST_CODE_MESSAGES.token)
+		expect(isDisabled(dialog.getByRole("button", { name: "Enter a valid request code" }))).toBe(true)
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+
+		const sent = app.control.state().sent.aztec
+		const wrongKey = await pay(app, formatRequestCode(app.source.deployment.token, { ...opened, key: opened.key + 1n }))
+		await wrongKey.findByText(messageOf("REQUEST_UNKNOWN"))
+		await app.user.click(wrongKey.getByRole("button", { name: "Cancel" }))
+		await act(() => app.source.aztec.payRequest(ME, { code: opened, amount: 1_000_000n }, direct))
+		const paid = await pay(app, formatRequestCode(app.source.deployment.token, opened))
+		await paid.findByText(messageOf("REQUEST_PAID"))
+		expect(app.control.state().sent.aztec).toBe(sent + 1)
+	})
+
+	test("a wallet that cannot decode private events: the list says so, opening and paying stay open, and the opening says why it shows no code", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: { ...s.aztec, requestCodes: async () => Promise.reject(new BridgeFailure("EVENTS_UNREADABLE")) },
+			}),
+		})
+		await connectAztec(app.user)
+		expect((await screen.findByTestId("requests-unreadable")).textContent).toContain(messageOf("EVENTS_UNREADABLE"))
+		expect(isDisabled(within(screen.getByTestId("public-row")).getByRole("button", { name: "Pay a request" }))).toBe(false)
+		const dialog = await openDialog(app, "Request a payment")
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		await waitFor(() => expect(screen.getByRole("dialog", { name: "Request a payment" }).dataset.state).toBe("done"))
+		// Inside the client's 1 s retry backoff: an answer only a newer wallet changes is not retried.
+		await dialog.findByText("The request is open, but its code cannot be shown", undefined, { timeout: 500 })
+		expect(app.control.state().requests).toHaveLength(1)
+	})
+
+	test("a wallet that cannot decode private events is not asked again on the poll", async () => {
+		let reads = 0
+		const requestCodes = async () => {
+			reads++
+			throw new BridgeFailure("EVENTS_UNREADABLE")
+		}
+		const app = renderApp({ poll: 50, patch: (s) => ({ ...s, aztec: { ...s.aztec, requestCodes } }) })
+		await connectAztec(app.user)
+		await screen.findByTestId("requests-unreadable")
+		const settled = reads
+		await new Promise((r) => setTimeout(r, 300))
+		expect(reads).toBe(settled)
+	})
+
+	const silent: [string, AztecPort["requestCodes"]][] = [
+		["lists nothing", async () => []],
+		["never answers", () => new Promise(() => {})],
+	]
+	test.each(silent)("the opening's dialog stops waiting past its time limit when the wallet %s", async (_, requestCodes) => {
+		const app = renderApp({ patch: (s) => ({ ...s, aztec: { ...s.aztec, requestCodes } }) })
+		await connectAztec(app.user)
+		const dialog = await openDialog(app, "Request a payment")
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		await dialog.findByText("Waiting for your wallet to list the code")
+		act(() => app.control.advance(FIND_CODE_MS / 12_000 + 1))
+		await dialog.findByText("Your wallet has not listed the code yet")
+	})
+
+	test("no pending record and no app log holds a request's key", async () => {
+		const logs: unknown[] = []
+		for (const level of ["log", "info", "warn", "error", "debug"] as const)
+			vi.spyOn(console, level).mockImplementation((...a: unknown[]) => void logs.push(a))
+		pending.seen.length = 0
+		const app = renderApp()
+		await connectAztec(app.user)
+		const dialog = await openDialog(app, "Request a payment")
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		await dialog.findByTestId("request-code")
+		await app.user.click(dialog.getByRole("button", { name: "Close" }))
+		const [opened] = await app.source.aztec.requestCodes(ME)
+		if (!opened) throw new Error("no request opened")
+		const code = formatRequestCode(app.source.deployment.token, opened)
+		const failed = await pay(app, formatRequestCode(app.source.deployment.token, { ...opened, key: opened.key + 1n }))
+		await failed.findByText(messageOf("REQUEST_UNKNOWN"))
+		await app.user.click(failed.getByRole("button", { name: "Cancel" }))
+		const paid = await pay(app, code)
+		await paid.findByText(/^Paid\. /)
+
+		const text = JSON.stringify([pending.seen, logs], (_k, v: unknown) => (typeof v === "bigint" ? `${v}n ${v.toString(16)}` : v))
+		expect(pending.seen.some((r) => r !== null && !Array.isArray(r))).toBe(true)
+		for (const key of [opened.key, opened.key + 1n]) {
+			expect(text).not.toContain(key.toString())
+			expect(text.toLowerCase()).not.toContain(key.toString(16))
+		}
+	})
+})

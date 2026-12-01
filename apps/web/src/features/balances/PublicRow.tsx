@@ -4,7 +4,7 @@ import { ActionButton } from "../../ui"
 import { busyReasonId, PendingAmount } from "./Pending"
 import { useActionReason } from "./reasons"
 
-export type PublicAction = "shield" | "withdraw"
+export type PublicAction = "shield" | "withdraw" | "pay-request"
 
 /** The public balance carries no label; `amount` is `undefined` while unread or not granted. */
 export function PublicRow({ amount, onAction }: { amount: bigint | undefined; onAction(kind: PublicAction, amount: bigint): void }) {
@@ -15,6 +15,7 @@ export function PublicRow({ amount, onAction }: { amount: bigint | undefined; on
 	const empty = amount === 0n ? "Your public balance is empty." : undefined
 	const shieldReason = reasonOf("shield") ?? unread ?? empty
 	const withdrawReason = reasonOf("exitPublic") ?? unread ?? empty
+	const payReason = reasonOf("payRequest") ?? unread ?? empty
 	return (
 		<div data-testid="public-row" className="grid gap-2 rounded-row border border-edge bg-glass-2 px-3 py-2.5">
 			{/* No chip: the section heading says it is public, and only a label gets one. The amount keeps the label rows' right edge. */}
@@ -34,12 +35,20 @@ export function PublicRow({ amount, onAction }: { amount: bigint | undefined; on
 				>
 					Withdraw to Ethereum
 				</ActionButton>
+				<ActionButton
+					disabledReason={payReason}
+					sharedReasonId={busyReasonId(payReason)}
+					onClick={() => onAction("pay-request", amount ?? 0n)}
+				>
+					Pay a request
+				</ActionButton>
 				<span className="ml-auto self-center">
 					{amount === undefined ? <span className="text-ink-3">—</span> : <PendingAmount value={amount} delta={delta} />}
 				</span>
 			</div>
 			<p className="text-xs text-ink-3">
-				Shield creates a new label that waits for approval. Withdrawing from here shows no label on Ethereum.
+				Shield creates a new label that waits for approval. Withdrawing from here shows no label on Ethereum. Paying a request shows
+				your address and the amount, never the recipient.
 			</p>
 		</div>
 	)
