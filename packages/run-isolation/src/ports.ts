@@ -17,7 +17,7 @@ import {
 } from "node:fs"
 import { createServer } from "node:net"
 import { homedir } from "node:os"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { withFileLock } from "./lock.ts"
 
@@ -123,6 +123,9 @@ function replaceRegistry(file: string, text: string): void {
 	}
 }
 
+/** Concatenated, never joined: `join` would fold a `..` in the lock path lexically. */
+const ownerFile = (lock: string) => `${lock}${sep}owner`
+
 /**
  * Takes the registry lock of the run-isolation templates' clients, which take no other: a directory
  * holding its owner's pid, broken once that pid names no process, or after 2 s without an owner file.
@@ -138,7 +141,7 @@ function takeTemplateLock(lock: string): true | undefined {
 		} catch {}
 		return undefined
 	}
-	const owner = join(lock, "owner")
+	const owner = ownerFile(lock)
 	writeFileSync(`${owner}.${process.pid}.tmp`, String(process.pid))
 	renameSync(`${owner}.${process.pid}.tmp`, owner)
 	return true
@@ -146,13 +149,15 @@ function takeTemplateLock(lock: string): true | undefined {
 
 function breakDeadTemplateLock(lock: string): void {
 	const st = statSync(lock)
-	// Every known client takes this lock as a directory; a plain file there is no one's lock.
+	// Every known client takes this lock as a directory; only a registry named `ports`, refused here, would
+	// put a live lock file at this path.
 	if (st.isFile()) return void rmSync(lock, { force: true })
 	let owner: string
 	try {
-		owner = readFileSync(join(lock, "owner"), "utf8").trim()
-	} catch {
-		if (Date.now() - st.mtimeMs > 2_000) rmSync(lock, { recursive: true, force: true })
+		owner = readFileSync(ownerFile(lock), "utf8").trim()
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT" && Date.now() - st.mtimeMs > 2_000)
+			rmSync(lock, { recursive: true, force: true })
 		return
 	}
 	// An owner file without a pid may be a live client's between creating it and writing it.
@@ -167,7 +172,7 @@ async function withTemplateLock(lock: string, fn: () => Promise<void>): Promise<
 		await fn()
 	} finally {
 		try {
-			if (readFileSync(join(lock, "owner"), "utf8").trim() === String(process.pid)) rmSync(lock, { recursive: true, force: true })
+			if (readFileSync(ownerFile(lock), "utf8").trim() === String(process.pid)) rmSync(lock, { recursive: true, force: true })
 		} catch {}
 	}
 	return true
@@ -182,8 +187,9 @@ async function withRegistry(mutate: (lines: string[]) => string[] | Promise<stri
 	if (`${basename(registry)}.lock`.toLowerCase() === TEMPLATE_LOCK)
 		throw new Error(`${registry}: its lock file would be the templates' ${TEMPLATE_LOCK}`)
 	mkdirSync(dirname(registry), { recursive: true })
-	// Beside the registry's lock file as the kernel resolves it, `..` after a symlinked directory included.
-	const templateLock = join(realpathSync(dirname(registry)), TEMPLATE_LOCK)
+	// Unnormalized, so the kernel resolves it as it resolves the lock file: path functions, realpath in Bun
+	// included, fold a `..` after a symlinked directory lexically.
+	const templateLock = `${dirname(registry)}${sep}${TEMPLATE_LOCK}`
 	const done = await withFileLock(`${registry}.lock`, { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS }, () =>
 		withTemplateLock(templateLock, async () => {
 			const file = registryFile(registry)

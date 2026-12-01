@@ -125,6 +125,31 @@ test("a write waits for the templates' ports.lock while its owner lives, breaks 
 	}
 })
 
+test("a registry reached through a symlinked directory and `..` takes the ports.lock the kernel resolves beside it", async () => {
+	const base = mkdtempSync(join(dir, "dotdot-"))
+	mkdirSync(join(base, "real/sub"), { recursive: true })
+	mkdirSync(join(base, "a"))
+	symlinkSync(join(base, "real/sub"), join(base, "a/link"))
+	// Held by a live owner where the kernel puts the registry: real/, not a/.
+	const lock = join(base, "real/ports.lock")
+	mkdirSync(lock)
+	writeFileSync(join(lock, "owner"), String(process.pid))
+	process.env.PP_PORTS_REGISTRY = `${join(base, "a/link")}/../reg.md`
+	try {
+		let settled = false
+		const claim = claimPort("ports-test-dotdot", "pp-env-test").finally(() => {
+			settled = true
+		})
+		await Bun.sleep(400)
+		expect(settled).toBe(false)
+		rmSync(lock, { recursive: true })
+		await claim
+		expect(readFileSync(join(base, "real/reg.md"), "utf8")).toContain("ports-test-dotdot")
+	} finally {
+		process.env.PP_PORTS_REGISTRY = join(dir, "ports.md")
+	}
+})
+
 test("a registry whose lock file would be the templates' ports.lock is refused", async () => {
 	process.env.PP_PORTS_REGISTRY = join(dir, "ports")
 	try {
