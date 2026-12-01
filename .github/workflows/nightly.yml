@@ -186,6 +186,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # A leg GitHub cancels because no runner took it still leaves `needs.suites.result` at success, so
+  # this job counts the legs that passed against the plan. It checks out nothing and runs no code of
+  # the tested ref, so it alone may read the run's jobs.
   status:
     name: nightly
     needs: [plan, suites]
@@ -193,11 +196,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     cache-mode: read
+    permissions:
+      actions: read
     steps:
-      - name: Every job passed
+      # Each job's latest execution, so a re-run of the failed jobs counts the legs it kept.
+      - name: Every planned leg passed
         env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest
           PLAN: ${{ needs.plan.result }}
-          SUITES: ${{ needs.suites.result }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
         run: |
-          echo "plan: $PLAN; suites: $SUITES"
-          [ "$PLAN" = success ] && [ "$SUITES" = success ]
+          echo "plan: $PLAN"
+          [ "$PLAN" = success ]
+          gh api --paginate "$JOBS" --jq '.jobs[] | "\(.conclusion) \(.name)"' > "$RUNNER_TEMP/jobs.txt"
+          cat "$RUNNER_TEMP/jobs.txt"
+          planned=$(jq '.include | length' <<< "$MATRIX")
+          passed=$(jq -r '.include[].name' <<< "$MATRIX" | { grep -cxFf - <(sed -n 's/^success //p' "$RUNNER_TEMP/jobs.txt") || true; })
+          echo "legs passed: $passed of $planned"
+          [ "$planned" -gt 0 ] && [ "$passed" -eq "$planned" ]

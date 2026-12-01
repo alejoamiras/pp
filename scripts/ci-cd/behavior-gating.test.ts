@@ -1040,10 +1040,36 @@ test("the nightly runs the tested ref's plan at one commit, sets up each tool on
 	const order = gated.map((s) => s.if)
 	expect(order.indexOf("matrix.aztec"), "ppv2-fetch takes corepack from setup-aztec's Node 24").toBeLessThan(order.indexOf("matrix.pool"))
 	expect([status?.needs, status?.if]).toEqual([["plan", "suites"], "always()"])
+})
+
+// A matrix leg GitHub cancels before any runner takes it still reads as success in `needs`, so the
+// gate counts the legs itself; the token it reads them with stays out of reach of the tested ref.
+test("the nightly gate counts every planned leg that passed, reading the run's jobs without the tested ref's code", () => {
+	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob & { permissions?: unknown }>
+	const status = jobs.status
+	expect(status?.permissions).toEqual({ actions: "read" })
+	for (const [name, job] of Object.entries(jobs)) if (name !== "status") expect(job.permissions, name).toBeUndefined()
+	// No checkout and no action: nothing of the tested ref runs beside the token.
+	expect(status?.steps.filter((s) => s.uses !== undefined)).toEqual([])
 	expect(status?.steps.map((s) => [s.env, s.run])).toEqual([
 		[
-			{ PLAN: "${{ needs.plan.result }}", SUITES: "${{ needs.suites.result }}" },
-			['echo "plan: $PLAN; suites: $SUITES"', '[ "$PLAN" = success ] && [ "$SUITES" = success ]', ""].join("\n"),
+			{
+				GH_TOKEN: "${{ github.token }}",
+				JOBS: "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest",
+				PLAN: "${{ needs.plan.result }}",
+				MATRIX: "${{ needs.plan.outputs.matrix }}",
+			},
+			[
+				'echo "plan: $PLAN"',
+				'[ "$PLAN" = success ]',
+				`gh api --paginate "$JOBS" --jq '.jobs[] | "\\(.conclusion) \\(.name)"' > "$RUNNER_TEMP/jobs.txt"`,
+				'cat "$RUNNER_TEMP/jobs.txt"',
+				"planned=$(jq '.include | length' <<< \"$MATRIX\")",
+				`passed=$(jq -r '.include[].name' <<< "$MATRIX" | { grep -cxFf - <(sed -n 's/^success //p' "$RUNNER_TEMP/jobs.txt") || true; })`,
+				'echo "legs passed: $passed of $planned"',
+				'[ "$planned" -gt 0 ] && [ "$passed" -eq "$planned" ]',
+				"",
+			].join("\n"),
 		],
 	])
 })
