@@ -662,21 +662,34 @@ describe("stops and blocks", () => {
 		expect(app.control.state().sent.aztec).toBe(1)
 	})
 
-	test("while a send from Home is out, the claim waits with its reason and nothing is claimed", async () => {
-		const app = await claimable()
+	test("while a send from Home is out, the claim waits with its reason, and claims once the send settles", async () => {
+		let settle = () => {}
+		const app = await claimable((s) => ({
+			...s,
+			aztec: {
+				...s.aztec,
+				unshield: (_from, _a, on) => {
+					on.handoff()
+					return new Promise<Sent>((resolve) => {
+						settle = () => resolve({ txHash: `0x${"5e".repeat(32)}`, status: "success" })
+					})
+				},
+			},
+		}))
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
-		app.control.hangNext("unshield")
 		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))
 		const dialog = within(await screen.findByTestId("action-dialog"))
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await app.user.click(await dialog.findByRole("button", { name: "Close" }))
 		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
-		const claim = screen.getByRole<HTMLButtonElement>("button", { name: "Claim on Aztec" })
-		expect(claim.disabled).toBe(true)
+		const claim = () => screen.getByRole<HTMLButtonElement>("button", { name: "Claim on Aztec" })
+		expect(claim().disabled).toBe(true)
 		within(screen.getByTestId("bridge-screen")).getByText(messageOf("TX_BUSY"))
-		await app.user.click(claim)
-		expect(app.control.state().sent.aztec).toBe(0)
+		await act(async () => settle())
+		await waitFor(() => expect(claim().disabled).toBe(false), { timeout: 5_000 })
+		await app.user.click(claim())
+		await screen.findByText("The funds are on Aztec under the same label.")
 	})
 
 	test("the form stays closed with the chain's reason while the wallet is on another chain, and bridges once it is back", async () => {

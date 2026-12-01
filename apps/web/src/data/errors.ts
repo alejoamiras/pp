@@ -122,11 +122,11 @@ const MESSAGES: Record<UiCode, string> = {
 	TX_UNCONFIRMED:
 		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending from this account waits until Refresh reads it included.",
 	TX_UNSETTLED:
-		"Your last send from this account may still land on Aztec. Sending waits until Refresh reads that transaction included or reverted, so the same funds cannot go out twice.",
+		"Your last send from this account may still land on Aztec. Sending and claiming wait until Refresh on Balances reads that transaction included or reverted, so the same funds cannot go out twice.",
 	TX_UNSETTLED_NO_HASH:
-		"Your last send from this account may have gone out, and the page has no transaction to check. Sending stays closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
+		"Your last send from this account may have gone out, and the page has no transaction to check. Sending and claiming stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
 	WAIT_FINALITY:
-		"Send, Shield, Unshield, Withdraw and Request a payment wait for finality: the reverted transaction's block must be finalized first. Refresh to check.",
+		"Send, Shield, Unshield, Withdraw, Request a payment and Claim wait for finality: the reverted transaction's block must be finalized first. Refresh on Balances to check.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
 	CLAIM_BUSY: "Wait for your claim on Aztec to finish: the page sends one Aztec transaction at a time.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",

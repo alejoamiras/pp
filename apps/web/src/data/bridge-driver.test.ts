@@ -440,6 +440,20 @@ describe("each refusal sends nothing", () => {
 		expect(h.lock.holder()).toBeNull()
 	})
 
+	test("a claim abandoned before its handoff frees the page's send at once and sends nothing", async () => {
+		const h = harness()
+		h.atClaimable()
+		h.hold("claim")
+		const run = h.claim()
+		await h.reached("claim")
+		expect(h.lock.holder()).toBe("claim")
+		h.supersede()
+		expect(h.lock.holder()).toBeNull()
+		h.open("claim")
+		await run
+		expect(h.sent).toEqual([])
+	})
+
 	test("a claim the page's other Aztec sends hold is refused with their reason and sends nothing", async () => {
 		const h = harness()
 		h.atClaimable()

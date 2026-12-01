@@ -617,9 +617,23 @@ const claimContext = (st: State, ctx: LiveContext, recipient: AztecAddress): Cla
 	recipient,
 })
 
-/** Sends through `send` behind the claim's handoff check and reads what came of it; nothing here resends. */
-async function sendClaim(st: State, c: ClaimContext, signal: AbortSignal, send: (on: ClaimHooks) => Promise<Sent>): Promise<BridgeEvent> {
+/**
+ * Sends through `send` behind the claim's handoff check and reads what came of it; nothing here resends.
+ * `release` frees the page's Aztec send once the send settles, or at once when the run is aborted before
+ * the handoff, which then refuses, so nothing can reach the wallet.
+ */
+async function sendClaim(
+	st: State,
+	c: ClaimContext,
+	signal: AbortSignal,
+	send: (on: ClaimHooks) => Promise<Sent>,
+	release: () => void,
+): Promise<BridgeEvent> {
 	let handedOff = false
+	const abandoned = () => {
+		if (!handedOff) release()
+	}
+	signal.addEventListener("abort", abandoned, { once: true })
 	const handoff = () => {
 		if (signal.aborted || st.deps.claimRefusal() !== null || !claimCurrent(c, st.deps.context())) throw new ContextChanged()
 		handedOff = true
@@ -628,6 +642,9 @@ async function sendClaim(st: State, c: ClaimContext, signal: AbortSignal, send: 
 		return sentOutcome(await send({ epoch: c.epoch, handoff }))
 	} catch (err) {
 		return claimOutcome(st, err, c, handedOff)
+	} finally {
+		signal.removeEventListener("abort", abandoned)
+		release()
 	}
 }
 
@@ -641,7 +658,7 @@ async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, si
 		const c = claimContext(st, ctx, record.recipient)
 		st.claims.set(record.id, null)
 		dispatch({ type: "claiming" })
-		event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on))
+		event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on), release)
 	} finally {
 		release()
 	}
@@ -1061,7 +1078,7 @@ async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Disp
 		st.chunk.running = true
 		for (const id of ids) st.claims.set(id, null)
 		dispatch({ type: "picks", picks: chunk.map((p) => ({ note: p.note, claim: "sending" })) })
-		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on).catch(noteClaimed(claimed)))
+		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on).catch(noteClaimed(claimed)), release)
 		// Read while the chunk still counts as out, so no batch send starts before its events land.
 		if (event.type === "failed" && !signal.aborted) reread = await rereadChunk(st, chunk, claimed)
 	} finally {

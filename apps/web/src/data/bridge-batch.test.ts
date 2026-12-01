@@ -520,6 +520,16 @@ describe("a bridge of several notes", () => {
 		expect(q.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
 	})
 
+	test("a claim chunk while a token send holds the page's Aztec send is refused with TX_BUSY and claims nothing", async () => {
+		const p = await copiedAndReady()
+		const claim = vi.spyOn(p.batchPort, "claim")
+		const release = p.outstanding.lock.take("send")
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim).not.toHaveBeenCalled()
+		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "TX_BUSY" })
+		release?.()
+	})
+
 	test("a single Send again while a claim chunk is out is refused before any read or proof", async () => {
 		const p = await copiedAndReady()
 		p.control.hangNext("claim")

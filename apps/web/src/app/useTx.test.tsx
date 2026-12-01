@@ -16,6 +16,7 @@ import { READ_WAIT_MS, type SendHooks, useTx } from "./useTx"
 afterEach(cleanup)
 
 const FROM = ACCOUNTS.aztec
+const OTHER = `0x${"2d".repeat(32)}` as AztecAddress
 const TX_HASH: Hex = `0x${"ab".repeat(32)}`
 const OPTS = { amount: 5n, changes: [] }
 
@@ -70,6 +71,25 @@ test.each([
 	expect(result.current.activity).toBeNull()
 	expect(result.current.blocked("unshield", FROM)).toBe(held)
 	expect(result.current.claimBlocked(FROM), "a claim into the held account waits too").toBe(held)
+	expect(result.current.claimBlocked(OTHER), "a hold is its own account's").toBeNull()
+})
+
+test("while a claim holds the page's send, a token send is refused with CLAIM_BUSY before the wallet is asked", async () => {
+	const { result, lock } = tx()
+	let release = (): void => {}
+	act(() => {
+		release = lock.take("claim") ?? release
+	})
+	expect(result.current.blocked("unshield", FROM)).toBe("CLAIM_BUSY")
+	const send = vi.fn(landing)
+	let outcome: unknown
+	await act(async () => {
+		outcome = await result.current.run("unshield", FROM, send, OPTS)
+	})
+	expect(outcome).toEqual({ ok: false, code: "CLAIM_BUSY" })
+	expect(send).not.toHaveBeenCalled()
+	act(() => release())
+	expect(result.current.blocked("unshield", FROM)).toBeNull()
 })
 
 test.each(["shield", "unshield"] as const)(
@@ -98,6 +118,21 @@ test.each(["shield", "unshield"] as const)(
 		await waitFor(() => expect(held()).toEqual([null, null, null]))
 	},
 )
+
+test("a revert already holds a claim when the send lock frees, before the page renders it", async () => {
+	const { result } = tx()
+	const reverting = async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		on.sent()
+		return { status: "reverted", txHash: TX_HASH, block: 40 }
+	}
+	let early: unknown
+	await act(async () => {
+		await result.current.run("unshield", FROM, reverting, OPTS)
+		early = result.current.claimBlocked(FROM)
+	})
+	expect(early).toBe("WAIT_FINALITY")
+})
 
 test("a recipient is known per sender, as a first contact's handshake is", async () => {
 	const { result } = tx()

@@ -134,11 +134,13 @@ export interface SendHooks {
  * now; `holds`, as rendered), or the finality wait after a revert.
  */
 function useWaits(source: DataSource) {
+	// Also kept in a ref: the send lock frees before the next render, and a guard read in between must
+	// already count the revert.
+	const revert = useRef<number | null>(null)
 	const [revertBlock, setRevertBlock] = useState<number | null>(null)
 	const held = useRef(new Map<AztecAddress, Unsettled>())
 	const [holds, setHolds] = useState<ReadonlyMap<AztecAddress, Unsettled>>(() => new Map())
 	const finalized = useAztecFinalized(source, revertBlock !== null).data
-	const waitingFinality = revertBlock !== null && !isFinal(revertBlock, finalized)
 
 	const hold = useCallback((from: AztecAddress, u: Unsettled | null) => {
 		if (u === null) held.current.delete(from)
@@ -147,13 +149,17 @@ function useWaits(source: DataSource) {
 	}, [])
 
 	const reverted = useCallback((action: TxAction, block: number) => {
-		if (REVERT_WAITS_FINALITY.has(action)) setRevertBlock((b) => Math.max(b ?? 0, block))
+		if (!REVERT_WAITS_FINALITY.has(action)) return
+		revert.current = Math.max(revert.current ?? 0, block)
+		setRevertBlock(revert.current)
 	}, [])
+
+	const waiting = useCallback(() => revert.current !== null && !isFinal(revert.current, finalized), [finalized])
 
 	const closed = useCallback(
 		(action: TxAction, u: Unsettled | undefined): UiCode | null =>
-			heldCode(u) ?? (DELIVERS.has(action) && waitingFinality ? "WAIT_FINALITY" : null),
-		[waitingFinality],
+			heldCode(u) ?? (DELIVERS.has(action) && waiting() ? "WAIT_FINALITY" : null),
+		[waiting],
 	)
 
 	const heldBy = useCallback((from: AztecAddress) => held.current.get(from), [])
@@ -170,7 +176,7 @@ function useWaits(source: DataSource) {
 			}),
 		)
 	}, [source, hold, reverted])
-	return { holds, hold, reverted, closed, heldBy, check, waitingFinality }
+	return { holds, hold, reverted, closed, heldBy, check, waiting }
 }
 
 /**
@@ -192,7 +198,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	const [activity, setActivity, update] = useActivity()
 	// A first contact's handshake is per sender and recipient, so a pair is known once a send between them landed.
 	const [known, setKnown] = useState<ReadonlySet<string>>(() => new Set())
-	const { holds, hold, reverted, closed, heldBy, check, waitingFinality } = useWaits(source)
+	const { holds, hold, reverted, closed, heldBy, check, waiting } = useWaits(source)
 
 	const blocked = useCallback(
 		(action: TxAction, from: AztecAddress | null): UiCode | null =>
@@ -212,9 +218,9 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 		(recipient: AztecAddress): UiCode | null => {
 			const out = lock.holder()
 			if (out !== null) return busyCode(out)
-			return heldCode(heldBy(recipient)) ?? (waitingFinality ? "WAIT_FINALITY" : null)
+			return heldCode(heldBy(recipient)) ?? (waiting() ? "WAIT_FINALITY" : null)
 		},
-		[lock, heldBy, waitingFinality],
+		[lock, heldBy, waiting],
 	)
 
 	const answered = useCallback(
@@ -261,15 +267,16 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 			const refused = out !== null ? busyCode(out) : closed(action, heldBy(from))
 			const release = refused === null ? lock.take("send") : null
 			if (release === null) return { ok: false, code: refused ?? "TX_BUSY" }
-			setActivity({ action, from, amount: o.amount, changes: o.changes, stage: "preparing" })
-			const watch = watchSend(client, from, o.signal, update)
+			let watch: ReturnType<typeof watchSend> | undefined
 			try {
+				setActivity({ action, from, amount: o.amount, changes: o.changes, stage: "preparing" })
+				watch = watchSend(client, from, o.signal, update)
 				const outcome = await attempt(action, from, send, o)
 				if (outcome.ok) return { ok: true, read: await watch.settle(source.timer, refresh) }
 				refresh()
 				return outcome
 			} finally {
-				watch.end()
+				watch?.end()
 				release()
 				setActivity(null)
 			}
