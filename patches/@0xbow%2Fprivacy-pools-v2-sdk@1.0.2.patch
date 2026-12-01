@@ -1,0 +1,126 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 4d7eff77c388ebc9eed7239420c9936131218dda..c830568efc0b067ee42b5f2fd43e91da837cd777 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -2479,6 +2479,7 @@ var PoolSessionDeposit = class {
+           spentAtBlock: null,
+           txHash: txReceipt.txHash
+         });
++        recordVaultConfirmed(this.noteManager, result.pendingNote.commitment);
+       }
+     }
+     return txReceipt;
+@@ -5252,6 +5253,7 @@ var PoolSessionNoteManager = class {
+         spentAtBlock: null,
+         txHash: entry.txHash
+       });
++      recordVaultConfirmed(this.noteManager, entry.pendingNote.commitment);
+     });
+     await this.noteManager.flush();
+     this.logger?.debug("Registered externally-broadcast notes as PENDING", {
+@@ -5492,6 +5494,7 @@ var PoolSessionNoteDiscovery = class {
+           txHash: disc.txHash
+         };
+         this.noteManager.addNote(note);
++        recordVaultConfirmed(this.noteManager, note.commitment);
+         notes.push(note);
+         if (disc.paymentId) {
+           pendingFulfillments.push({
+@@ -5812,7 +5815,7 @@ var PoolSessionNoteDiscovery = class {
+     );
+     const onChain = promotable.length > 0 ? await this.promotionEvidence(statusSnapshot, snapshotBlockNumber, toBlockNumber) : /* @__PURE__ */ new Set();
+     for (const note of promotable) {
+-      if (!onChain.has(note.commitment)) {
++      if (!onChain.has(note.commitment) && !isVaultConfirmed(this.noteManager, note.commitment)) {
+         this.logger?.warn(
+           "Vetted note stays PENDING: no on-chain evidence for its commitment",
+           { commitment: note.commitment }
+@@ -6928,6 +6931,17 @@ async function resolveCommitmentTimestamp(poolVaultInteractor, commitment, opts
+   const lookup = await lookupCommitmentTimestamp(poolVaultInteractor, commitment, opts);
+   return lookup.status === "found" ? lookup.timestamp : null;
+ }
++// Commitments this process read as non-zero in vault storage before storing their note as PENDING: chain
++// evidence for promotion that outlives the sync cursor. Only those reads write it, never caller input.
++var vaultConfirmedCommitments = /* @__PURE__ */ new WeakMap();
++function recordVaultConfirmed(noteManager, commitment) {
++  let confirmed = vaultConfirmedCommitments.get(noteManager);
++  if (!confirmed) vaultConfirmedCommitments.set(noteManager, confirmed = /* @__PURE__ */ new Set());
++  confirmed.add(BigInt(commitment));
++}
++function isVaultConfirmed(noteManager, commitment) {
++  return vaultConfirmedCommitments.get(noteManager)?.has(BigInt(commitment)) ?? false;
++}
+ async function settleRelayerQuotes(relayers, fetch2, logger) {
+   const settled = await Promise.allSettled(relayers.map(fetch2));
+   const result = [];
+@@ -10606,6 +10620,7 @@ var PoolSessionSwapDeposit = class {
+       spentAtBlock: null,
+       txHash: txReceipt.txHash
+     });
++    recordVaultConfirmed(this.noteManager, result.pendingNote.commitment);
+   }
+ };
+ var ETHEREUM_MAINNET_CHAIN_ID = 1;
+diff --git a/dist/index.js b/dist/index.js
+index 5b7f9ebf8df8f5941331c380c981caa90a6229dd..3014a8d0fc049aeae142b1ebb7c6619b4dac8c43 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -2472,6 +2472,7 @@ var PoolSessionDeposit = class {
+           spentAtBlock: null,
+           txHash: txReceipt.txHash
+         });
++        recordVaultConfirmed(this.noteManager, result.pendingNote.commitment);
+       }
+     }
+     return txReceipt;
+@@ -5245,6 +5246,7 @@ var PoolSessionNoteManager = class {
+         spentAtBlock: null,
+         txHash: entry.txHash
+       });
++      recordVaultConfirmed(this.noteManager, entry.pendingNote.commitment);
+     });
+     await this.noteManager.flush();
+     this.logger?.debug("Registered externally-broadcast notes as PENDING", {
+@@ -5485,6 +5487,7 @@ var PoolSessionNoteDiscovery = class {
+           txHash: disc.txHash
+         };
+         this.noteManager.addNote(note);
++        recordVaultConfirmed(this.noteManager, note.commitment);
+         notes.push(note);
+         if (disc.paymentId) {
+           pendingFulfillments.push({
+@@ -5805,7 +5808,7 @@ var PoolSessionNoteDiscovery = class {
+     );
+     const onChain = promotable.length > 0 ? await this.promotionEvidence(statusSnapshot, snapshotBlockNumber, toBlockNumber) : /* @__PURE__ */ new Set();
+     for (const note of promotable) {
+-      if (!onChain.has(note.commitment)) {
++      if (!onChain.has(note.commitment) && !isVaultConfirmed(this.noteManager, note.commitment)) {
+         this.logger?.warn(
+           "Vetted note stays PENDING: no on-chain evidence for its commitment",
+           { commitment: note.commitment }
+@@ -6921,6 +6924,17 @@ async function resolveCommitmentTimestamp(poolVaultInteractor, commitment, opts
+   const lookup = await lookupCommitmentTimestamp(poolVaultInteractor, commitment, opts);
+   return lookup.status === "found" ? lookup.timestamp : null;
+ }
++// Commitments this process read as non-zero in vault storage before storing their note as PENDING: chain
++// evidence for promotion that outlives the sync cursor. Only those reads write it, never caller input.
++var vaultConfirmedCommitments = /* @__PURE__ */ new WeakMap();
++function recordVaultConfirmed(noteManager, commitment) {
++  let confirmed = vaultConfirmedCommitments.get(noteManager);
++  if (!confirmed) vaultConfirmedCommitments.set(noteManager, confirmed = /* @__PURE__ */ new Set());
++  confirmed.add(BigInt(commitment));
++}
++function isVaultConfirmed(noteManager, commitment) {
++  return vaultConfirmedCommitments.get(noteManager)?.has(BigInt(commitment)) ?? false;
++}
+ async function settleRelayerQuotes(relayers, fetch2, logger) {
+   const settled = await Promise.allSettled(relayers.map(fetch2));
+   const result = [];
+@@ -10599,6 +10613,7 @@ var PoolSessionSwapDeposit = class {
+       spentAtBlock: null,
+       txHash: txReceipt.txHash
+     });
++    recordVaultConfirmed(this.noteManager, result.pendingNote.commitment);
+   }
+ };
+ var ETHEREUM_MAINNET_CHAIN_ID = 1;

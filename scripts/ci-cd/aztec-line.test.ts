@@ -606,13 +606,15 @@ test("a lock key under a governed name must resolve that package, at its line ve
 	}
 })
 
-test("every patched dependency names the foundation version, so its patch still applies", () => {
+test("every patched dependency names its line's version and the one the lockfile installs, so its patch still applies", () => {
 	const patched = Object.entries(manifest("package.json").patchedDependencies ?? {})
 	expect(patched.length).toBeGreaterThan(0)
+	const installed = lockOf("bun.lock").packages
 	for (const [key, file] of patched) {
 		const at = key.lastIndexOf("@")
-		expect(expectedVersion(key.slice(0, at)), key).toBe(FOUNDATION)
-		expect(key.slice(at + 1), key).toBe(FOUNDATION)
+		const [name, version] = [key.slice(0, at), key.slice(at + 1)]
+		if (name.startsWith("@aztec")) expect(expectedVersion(name), key).toBe(version)
+		expect(installed[name]?.[0], key).toBe(key)
 		expect(existsSync(join(ROOT, file)), file).toBe(true)
 	}
 })
