@@ -65,6 +65,16 @@ describe("readRootRecord", () => {
 		}
 		expect(calls).toEqual([])
 
+		// Asked for one block, the node answers for another (a reorg between its reads): nothing is read.
+		const other = fakeNode(node)
+		const asked = `0x${"cd".repeat(32)}` as Hex
+		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY, at: asked })).rejects.toThrow(
+			`answered ${HASH} for ${asked}`,
+		)
+		expect(other.map((c) => c.method)).toEqual(["node_getBlockData"])
+		const upper = `0x${HASH.slice(2).toUpperCase()}` as Hex
+		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY, at: upper })).resolves.toMatchObject({ root: ROOT })
+
 		fakeNode((c) => (c.method === "node_getBlockData" ? node(c) : { error: { message: "pruned" } }))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("node_getPublicStorageAt: pruned")
 		fakeNode((c) => (c.method === "node_getBlockData" ? node(c) : { result: `0x1${"0".repeat(16)}` }))

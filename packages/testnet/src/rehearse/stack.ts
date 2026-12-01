@@ -61,7 +61,7 @@ export type CanarySummary = { oneTx: boolean; marginSec: string[]; parity: boole
 type RoleGas = Partial<Record<FundedRole, bigint>>
 
 export type StackResult = {
-	/** Each generation's spend: the first's blocks before the second's deploy, then the rest. */
+	/** Each generation's spend: the second's from its deploy to the first's pause, the first's every other block. */
 	gas: { g1: RoleGas; g2: RoleGas }
 	firstPost: bigint
 	restartPost: bigint

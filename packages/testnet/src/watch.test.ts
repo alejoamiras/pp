@@ -1,20 +1,14 @@
 import type { EventCursor } from "@aztec-labs/aztec.js/events"
-import { type AspSnapshot, MAX_LEAVES, type RootRecord } from "@pp/label-paths"
+import { type AspSnapshot, combineRoots, MAX_LEAVES, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
-import { birthBound, birthHeadroom, countShields, listOverlap, liveShieldLogs, type ShieldLogIo } from "./watch"
+import { birthBound, birthHeadroom, countShields, listOverlap, liveShieldLogs, type ShieldLogIo, stillCanonical } from "./watch"
 
-// A one-leaf list's root is its leaf, so these snapshots verify without a hash.
-const record = (o: Partial<RootRecord> = {}): RootRecord => ({
-	sequence: 4n,
-	root: 99n,
-	poolRoot: 5n,
-	birthRoot: 6n,
-	l1Block: 10n,
-	rootTime: 1_700_000_000n,
-	poolSize: 1n,
-	birthSize: 1n,
-	...o,
-})
+// A one-leaf list's root is its leaf, so these snapshots verify without a hash. A record's root is its
+// lists' unless given.
+const record = (o: Partial<RootRecord> = {}): RootRecord => {
+	const r = { sequence: 4n, poolRoot: 5n, birthRoot: 6n, l1Block: 10n, rootTime: 1_700_000_000n, poolSize: 1n, birthSize: 1n, ...o }
+	return { ...r, root: o.root ?? combineRoots(r.poolRoot, r.birthRoot) }
+}
 const snapshot = (o: Partial<AspSnapshot> = {}): AspSnapshot => ({
 	sequence: 4n,
 	poolRoot: 5n,
@@ -52,6 +46,7 @@ describe("the list watch", () => {
 		expect(() => listOverlap(record({ birthRoot: 8n }), snapshot())).toThrow(/RootMismatch/)
 		expect(() => listOverlap(record(), snapshot({ birthRoot: 8n }))).toThrow(/RootMismatch/)
 		expect(() => listOverlap(record({ birthSize: 2n }), snapshot())).toThrow(/SizeMismatch/)
+		expect(() => listOverlap(record({ root: 99n }), snapshot())).toThrow("RootMismatch: root")
 	})
 
 	it("counts shields through the record's block across pages, and alarms on more births than shields", async () => {
@@ -89,6 +84,16 @@ describe("the list watch", () => {
 		expect([q?.referenceBlock.number, q?.referenceBlock.hash.toString()]).toEqual([40, at.hash])
 		expect(queries[0]).toMatchObject({ fromBlock: 1, toBlock: 41 })
 		expect(String(queries[0]?.contractAddress)).toBe(token)
+	})
+
+	it("knows the record's block only while the node serves that hash at its height", async () => {
+		const at = { number: 40, hash: `0x${"0a".repeat(32)}` }
+		const serving = (hash?: string) => ({
+			getBlockData: async () => (hash === undefined ? undefined : { blockHash: { toString: () => hash } }),
+		})
+		expect(await stillCanonical(serving(at.hash) as never, at)).toBe(true)
+		expect(await stillCanonical(serving(`0x${"0b".repeat(32)}`) as never, at)).toBe(false)
+		expect(await stillCanonical(serving() as never, at)).toBe(false)
 	})
 
 	it("gives the births the list can still take", () => {

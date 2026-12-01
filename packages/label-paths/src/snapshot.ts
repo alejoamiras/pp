@@ -154,11 +154,13 @@ export function rootFresh(r: Pick<RootRecord, "rootTime">, nowSec: bigint): bool
 }
 
 /**
- * Throws `SnapshotError("RootMismatch", "root")` unless `r.root` is the root the registry stores for its
- * lists: 0 for a reset, else the hash of both. A path is built to that hash, and a proof checks it
- * against `r.root`, so a record that disagrees would read `ACTIVE` for a path no proof accepts.
+ * Throws `SnapshotError("RootMismatch")` unless `r.root` is the root the registry stores for its lists:
+ * 0 for a reset, which also clears the birth root, else the hash of both. A path is built to that hash,
+ * and a proof checks it against `r.root`, so a record that disagrees would read `ACTIVE` for a path no
+ * proof accepts.
  */
 export function assertRecordRoot(r: Pick<RootRecord, "root" | "poolRoot" | "birthRoot">): void {
+	if (r.poolRoot === 0n && r.birthRoot !== 0n) throw new SnapshotError("RootMismatch", "birthRoot")
 	if (r.root !== (r.poolRoot === 0n ? 0n : combineRoots(r.poolRoot, r.birthRoot))) throw new SnapshotError("RootMismatch", "root")
 }
 

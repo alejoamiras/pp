@@ -6,6 +6,7 @@ export type { Hex } from "./record"
 export { checkRootRecord, RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
 export type { AspSnapshot, LabelState, RootRecord, SnapshotErrorCode } from "./snapshot"
 export {
+	assertRecordRoot,
 	assertSizes,
 	labelState,
 	MAX_LEAVES,
@@ -18,3 +19,4 @@ export {
 	verifySnapshot,
 } from "./snapshot"
 export type { LabelPath } from "@pp/bridge-spec"
+export { combineRoots } from "@pp/bridge-spec"

@@ -26,7 +26,7 @@ import {
 	OWN_ASSET,
 	VerifyError,
 } from "../verify"
-import { liveShieldLogs, watchFields, watchLists } from "../watch"
+import { liveShieldLogs, stillCanonical, watchFields, watchLists } from "../watch"
 import { openContextOf } from "./context"
 import { cliArgs, guarded, main, report } from "./common"
 
@@ -115,6 +115,10 @@ async function checkBot(
 	await checkRecordRoot(l1, d.pool.aspRegistry, record)
 	report("bot-record", { sequence: record.sequence, l1Block: record.l1Block })
 	const snapshot = await checkLists(d, node, record, at)
+	// A reorg after the record read leaves the verdicts on a discarded block, and its log scan reads
+	// indeterminate, which passes; so the block is checked again once every read is done.
+	if (!(await stillCanonical(node, at)))
+		throw new VerifyError("bot record", `block ${at.number} was replaced during the check: run it again`)
 	if (label === undefined) return
 	if (minSequence !== undefined && record.sequence < minSequence)
 		throw new VerifyError("record sequence", `${record.sequence}, below --min-sequence ${minSequence}`)

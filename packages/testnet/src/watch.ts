@@ -13,7 +13,15 @@ import { BlockHash } from "@aztec-labs/stdlib/block"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import type { PublicLogsQuery } from "@aztec-labs/stdlib/logs"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
-import { type AspSnapshot, assertSizes, MAX_LEAVES, type RootRecord, SnapshotError, verifySnapshot } from "@pp/label-paths"
+import {
+	type AspSnapshot,
+	assertRecordRoot,
+	assertSizes,
+	MAX_LEAVES,
+	type RootRecord,
+	SnapshotError,
+	verifySnapshot,
+} from "@pp/label-paths"
 
 /**
  * The leaves in both lists of `s`, once `s` is verified as the snapshot of `record`: its sequence, both
@@ -26,6 +34,7 @@ export function listOverlap(record: RootRecord, s: AspSnapshot): bigint[] {
 	verifySnapshot(s)
 	if (s.poolRoot !== record.poolRoot) throw new SnapshotError("RootMismatch", "poolRoot")
 	if (s.birthRoot !== record.birthRoot) throw new SnapshotError("RootMismatch", "birthRoot")
+	assertRecordRoot(record)
 	assertSizes(record, s)
 	const pool = new Set(s.poolLeaves)
 	return s.birthLeaves.filter((leaf) => pool.has(leaf))
@@ -114,6 +123,12 @@ export function liveShieldLogs(
 			return { count: events.length, next: nextCursor }
 		},
 	}
+}
+
+/** Whether the node still serves block `at.hash` at height `at.number`; false once a reorg replaced it or the node dropped it. */
+export async function stillCanonical(node: Pick<AztecNode, "getBlockData">, at: { number: number; hash: string }): Promise<boolean> {
+	const data = await node.getBlockData(BlockNumber(at.number))
+	return data !== undefined && data.blockHash.toString().toLowerCase() === at.hash.toLowerCase()
 }
 
 export type Watch = { overlap: bigint[]; shields: ShieldCount; birthBound: BirthBound; headroom: bigint }

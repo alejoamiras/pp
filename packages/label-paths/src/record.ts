@@ -50,6 +50,8 @@ async function blockHash(url: string, at: number | Hex | undefined): Promise<Hex
 	}
 	const hash = (await rpc<{ blockHash?: unknown } | null>(url, "node_getBlockData", [param]))?.blockHash
 	if (typeof hash !== "string" || !HASH.test(hash)) throw new Error(`node_getBlockData: no block for ${String(at ?? "latest")}`)
+	// A bare-hash lookup resolves hash, then height, then block in separate reads, so a reorg between them answers for another block.
+	if (typeof at === "string" && hash.toLowerCase() !== at.toLowerCase()) throw new Error(`node_getBlockData: answered ${hash} for ${at}`)
 	return hash as Hex
 }
 
@@ -80,7 +82,8 @@ export function checkRootRecord(r: RootRecord): void {
 /**
  * The registry's record and list lengths, keyless, by plain JSON-RPC to an Aztec node. `at` (a block
  * number or hash; default the latest block) is resolved to one block hash first, and all eight slots are
- * read at it, so the lengths are the ones posted with the roots. Throws `RegistryAddressError` before any
+ * read at it, so the lengths are the ones posted with the roots; a hash the node answers for another
+ * block throws. Throws `RegistryAddressError` before any
  * request for a malformed `registry`, an `Error` naming the JSON-RPC method on a node error or an
  * out-of-range value, and what `checkRootRecord` throws for a record the registry cannot hold.
  * Aztec 6.0.0's node checks the hash, then reads each slot by block number, so a reorg during the call can
