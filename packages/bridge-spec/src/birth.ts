@@ -67,7 +67,7 @@ export function requestKeyHash(a: { key: bigint }): bigint {
 
 /** The inner validity nullifier an opening pushes: the commitment, the key's hash and the intake. */
 export function requestValidity(a: { commitment: bigint; keyHash: bigint; intake: AztecAddress }): bigint {
-	const fields = [new Fr(assertField(a.commitment, "commitment")), new Fr(assertField(a.keyHash, "keyHash")), a.intake]
+	const fields = [new Fr(assertField(a.commitment, "commitment")), new Fr(assertField(a.keyHash, "keyHash", true)), a.intake]
 	return poseidon2HashWithSeparator(fields, DOM_SEP__PP_REQUEST_VALIDITY).toBigInt()
 }
 

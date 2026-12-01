@@ -125,9 +125,13 @@ describe("request hashes", () => {
 		}
 	})
 
-	it("a key or birth secret ≥ p is refused without echoing it", () => {
+	it("a key, key hash or birth secret ≥ p is refused without echoing it", () => {
 		const secret = BN254_P + 0x6e7n
-		for (const f of [() => requestKeyHash({ key: secret }), () => requestLabel({ token, birthSecret: secret })]) {
+		for (const f of [
+			() => requestKeyHash({ key: secret }),
+			() => requestValidity({ commitment, keyHash: secret, intake }),
+			() => requestLabel({ token, birthSecret: secret }),
+		]) {
 			const err = reject(f)
 			expect([err.code, err.value]).toEqual(["FieldOutOfRange", undefined])
 			for (const text of [err.message, JSON.stringify(err)]) {
