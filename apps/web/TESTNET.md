@@ -175,13 +175,12 @@ entries differ:
   route's next request, up to 5 minutes.
 - A note the page showed as "Not approved yet" before its approval can lag longer than that. Reload the
   page and sign in again.
-- The bot posts a root only once Sepolia has finalized it (14 to 17 minutes in the canary runs) while
-  the operator's API still names it, and asks the API at most once every 5 minutes. The operator
-  updates its root after each batch of deposits, often several times in a few minutes, so after other
-  people deposit in the operator's pool the bot posts again only about 15 to 20 minutes after the
-  operator's last root update. Until that post, a deposit approved since the last one shows as "Not
-  found in the latest list" ("Not enabled yet" once shielded), and Send and Unshield stay closed for
-  it.
+- The bot posts the root the operator's API serves as soon as a recent Sepolia block holds it, without
+  waiting for finality, and asks the API at most once every 5 minutes. A root the API serves before
+  that block holds it waits for the next ask, so expect a post within about 10 minutes of the
+  operator's root update (an estimate; no canary run has timed it yet). Until that post, a deposit
+  approved since the last one shows as "Not found in the latest list" ("Not enabled yet" once
+  shielded), and Send and Unshield stay closed for it.
 
 ### Entries
 
@@ -283,8 +282,8 @@ at start included, stays as `failed`, with the reason at the end of its log. Run
 A restart costs this:
 - **The bot** keeps nothing but its log. It rebuilds its births and its record from the chain, and serves
   the registry's current snapshot once it has, before its first post; earlier sequences' snapshots
-  answer `404`. It posts once Sepolia finalizes a block newer than the record's, a few minutes after
-  the start. That first post asks the operator's API for the root and the leaves, however recently
+  answer `404`. It posts once Sepolia has a block newer than the record's, a few minutes after the
+  start. That first post asks the operator's API for the root and the leaves, however recently
   the stopped bot asked, so leave 5 minutes between restarts.
 - **The app** forgets its request windows, so the first request of each kind that a page makes goes to
   the operator straight away. Leave 5 minutes between restarts here too.
@@ -315,15 +314,17 @@ the run's total divided by that count. The canary runs in Node and makes every p
 browser, Nulo proves the claim and the exits, and no browser run has been timed. None of the rows
 counts the time you spend in your wallets.
 
-One long wait is the allow list on Aztec. The bot posts a root there only once Sepolia has
-finalized it, so on both pools a newly approved label becomes usable on Aztec about 18 minutes after
-its approval. Until that post, Send and Unshield stay closed for it, and it reads "Not found in the
-latest list" ("Not enabled yet" once shielded). On pool1 it takes longer while the operator's root
-keeps changing. No approval came on the own pool on 2026-11-28, so its figure is what that day's
-posts give for one, not a timed approval.
+One wait is the allow list on Aztec. Until the bot posts a root that holds a newly approved label,
+Send and Unshield stay closed for it, and it reads "Not found in the latest list" ("Not enabled yet"
+once shielded). The allow-list rows below were measured while the bot waited for Sepolia finality:
+about 18 minutes after an approval, longer on pool1 while the operator's root kept changing. The bot
+no longer waits, and should post within about 10 minutes of an approval, bursts included (an
+estimate; no canary run has timed it yet). No approval came on the own pool on 2026-11-28, so its
+figure is what that day's posts give for one, not a timed approval.
 
-The page reads a label as "List out of date" once the posted root is more than 25 minutes old. While
-the bot posts, about every 6 minutes, the root is 14 to 21 minutes old.
+The page reads a label as "List out of date" once the posted root is more than 25 minutes old. With
+the finality wait, the root was 14 to 21 minutes old while the bot posted, about every 6 minutes;
+without it, a post's root is a few minutes old when it lands.
 
 The other long wait comes after an exit, **Withdraw to Ethereum** or **Leave to Ethereum**: "Ready
 to collect" comes only once the proof of the exit's epoch lands on Sepolia. An epoch is 32 slots of

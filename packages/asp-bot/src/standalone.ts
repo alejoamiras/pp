@@ -4,9 +4,7 @@ import { ownedWalletStore } from "@pp/bridge-core/sandbox"
 import { type Hex, MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { claimRows, releaseNamed } from "@pp/run-isolation/ports"
 import { CleanupStack } from "@pp/run-isolation/process"
-import { createPublicClient, http } from "viem"
 import { type AspScope, BOT_PRODUCT, fetchScopedLeaves, fetchScopedRoot, isBotUserAgent } from "./asp"
-import type { L1Tag } from "./l1"
 import { type LivePost, liveFrom } from "./live"
 import { ownPosts } from "./own-posts"
 import { Poster, type Ports } from "./loop"
@@ -35,8 +33,6 @@ export type StandaloneBotConfig = {
 	port: number
 	inclusionMarginSec: number
 	postTimeoutSec: number
-	/** Default "finalized". */
-	tag?: L1Tag
 	/** Sent with every ASP API request; default `pp-aztec-bridge-bot/<version>`. Must start with that product token. */
 	userAgent?: string
 }
@@ -88,15 +84,6 @@ export const scopedLeaves = (d: StandaloneBotConfig["deployment"], userAgent?: s
 /** The root the ASP API claims for the bot's pool, under the same scope and User-Agent as its leaves. */
 export const scopedRoot = (d: StandaloneBotConfig["deployment"], userAgent?: string) => () =>
 	fetchScopedRoot(d.aspApiUrl, scopeOf(d), { userAgent })
-
-/** A post's margin plus the lag of `tag` behind the head beyond the registry's bound skips every post; warn, never refuse. */
-async function warnMargin(c: StandaloneBotConfig, tag: L1Tag, log: Ports["log"]): Promise<void> {
-	const l1 = createPublicClient({ transport: http(c.deployment.l1Rpc), ccipRead: false })
-	const [head, tagged] = await Promise.all([l1.getBlock({ blockTag: "latest" }), l1.getBlock({ blockTag: tag })])
-	const lag = head.timestamp - tagged.timestamp
-	if (BigInt(c.inclusionMarginSec) + lag >= MAX_OBSERVATION_LAG)
-		log("margin_warning", { inclusionMarginSec: c.inclusionMarginSec, tagLagSec: lag, bound: MAX_OBSERVATION_LAG })
-}
 
 /** The operator's terms for its API: the root at most once per pool every 5 minutes, the leaves only when it changes. */
 export const ASP_FLOOR_MS = 300_000
@@ -192,7 +179,7 @@ export function loggedStep(log: Ports["log"], step: string, fn: () => Promise<Re
 
 /**
  * Runs the poster, the snapshot server and the birth reader in this process, with keys given as
- * values: the L1 tag `c.tag`, proving on, the node's gas estimate. Claims exactly `c.port` in the host
+ * values: Ethereum's `latest` block, proving on, the node's gas estimate. Claims exactly `c.port` in the host
  * registry before binding it on 127.0.0.1, and keeps the wallet store on a tmpfs it allocates. Reads
  * no stdin. Resolves once `o.signal` aborts and the server, the wallet, the store and the port row are
  * gone, at any stage of the start; a start that fails removes them too. Nothing is called back after
@@ -232,7 +219,6 @@ async function run(
 	cleanup: CleanupStack,
 ): Promise<void> {
 	const log = o.log
-	const tag = c.tag ?? "finalized"
 	const d = c.deployment
 	let postingSince = (): number | undefined => undefined
 	o.signal.addEventListener(
@@ -265,7 +251,8 @@ async function run(
 	const live = await liveFrom(
 		{
 			...d,
-			tag,
+			// Not finalized: a reorg can undo a posted root (README, "Known limit: Ethereum reorgs").
+			tag: "latest",
 			store,
 			proverEnabled: true,
 			gas: "node",
@@ -283,7 +270,6 @@ async function run(
 	const tracked = trackPosts(live.ports)
 	postingSince = tracked.postingSince
 	o.signal.throwIfAborted()
-	await warnMargin(c, tag, log)
 	const poster = new Poster(tracked.ports, book, {
 		self: live.self,
 		inclusionMarginSec: BigInt(c.inclusionMarginSec),

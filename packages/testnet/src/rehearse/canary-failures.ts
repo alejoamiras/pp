@@ -1,8 +1,8 @@
 /**
- * Rehearsal part `canary-failures`, on a running local stack (`PP_STACK_MANIFEST`): the bot's wait for
- * approval finality and the canary's failure exits, through the real CLIs with `--rehearse`, each staged
- * from outside behind a loopback proxy. Two approvals while the bot's `finalized` trails `latest`,
- * reported as the wait for approval finality; a self-transfer the node refuses, which ends the canary red
+ * Rehearsal part `canary-failures`, on a running local stack (`PP_STACK_MANIFEST`): the bot's post of an
+ * approval Ethereum has not finalized and the canary's failure exits, through the real CLIs with
+ * `--rehearse`, each staged from outside behind a loopback proxy. An approval above the bot's held
+ * `finalized`, which the bot still posts; a self-transfer the node refuses, which ends the canary red
  * before any burn; an Outbox that shows no root, so the canary exits 3, then `canary --settle` over every
  * burn it listed; a canary interrupted once its public exit landed, then `canary --settle` over that burn;
  * an interrupted canary, then `pause`.
@@ -24,11 +24,11 @@ import { CANARY_FAILURES_STEPS, stepsOf } from "./steps"
 /** A rehearsal's exit 3: three or so 15 s polls of an Outbox that never shows a root. */
 const EXIT_3_BUDGET_MS = 40_000
 const CANARY_MS = 20 * 60_000
-/** Each finality event follows a new root, which the bot fetches no sooner than its 5-minute leaves floor. */
-const FINALITY_EVENT_MS = 15 * 60_000
+/** The bot asks the ASP API no sooner than its 5-minute floor, then posts. */
+const APPROVAL_POST_MS = 10 * 60_000
 
 export type CanaryFailuresResult = Record<
-	"approvalFinality" | "refusedSelfTransfer" | "exit3ThenSettle" | "interruptedExitThenSettle" | "interruptedThenPause",
+	"approvalBeforeFinality" | "refusedSelfTransfer" | "exit3ThenSettle" | "interruptedExitThenSettle" | "interruptedThenPause",
 	number
 > & {
 	steps: string[]
@@ -192,31 +192,23 @@ async function approve(c: Ctx): Promise<{ root: bigint; block: bigint }> {
 	return { root: BigInt(body.root), block: blockNumber }
 }
 
-/**
- * Two approvals while the bot reads `finalized` below both; then `finalized` moves to the first one's
- * block, where the registry holds its root while the ASP already serves the second one's leaves. The bot
- * must report the API as ahead of the finalized block, and post the second root once `finalized` covers it.
- */
-async function approvalFinality(c: Ctx): Promise<void> {
-	c.pin.at = (await c.l1.getBlock({ blockTag: "finalized" })).number
-	const first = await approve(c)
-	const second = await approve(c)
-	if (second.block <= first.block) throw new Error(`both approvals landed in L1 block ${first.block}`)
-	c.pin.at = first.block
-	const test = (e: Event) => e.event === "asp-ahead-of-finalized" && BigInt(String(e.aspRoot)) === second.root
-	const wait = await untilEvent(c.bot.log, { what: "asp-ahead-of-finalized", test }, c.bot.bot, FINALITY_EVENT_MS)
-	c.pin.at = second.block
-	const reached = await untilEvent(c.bot.log, "approval-finality-reached", c.bot.bot, FINALITY_EVENT_MS)
+/** The bot's L1 proxy holds `finalized` below an approval; the bot must still post the approval's root. */
+async function approvalBeforeFinality(c: Ctx): Promise<void> {
+	const pinned = (await c.l1.getBlock({ blockTag: "finalized" })).number
+	c.pin.at = pinned
+	const approval = await approve(c)
+	const test = (e: Event) => e.event === "posted" && BigInt(String(e.poolRoot)) === approval.root
+	const posted = await untilEvent(c.bot.log, { what: "the approval's post", test }, c.bot.bot, APPROVAL_POST_MS)
 	c.pin.at = undefined
 	expectAll(
-		"approval finality",
+		"approval before finality",
 		{
-			"the report names the finalized root": BigInt(String(wait.chainRoot)) === first.root,
-			"the post carries the second root": BigInt(String(reached.poolRoot)) === second.root,
+			"the approval is above the held finalized block": approval.block > pinned,
+			"the post reads a block that holds the approval": BigInt(String(posted.l1Block)) >= approval.block,
 		},
-		{ first, second, wait, reached },
+		{ pinned, approval, posted },
 	)
-	c.s.log(`[${c.s.tag}] approval finality waited ${reached.waitedMs} ms; sequence ${reached.sequence} posted the second root`)
+	c.s.log(`[${c.s.tag}] sequence ${posted.sequence} posted the approval from L1 block ${posted.l1Block}; finalized held at ${pinned}`)
 }
 
 /** The node refuses the canary's checked self-transfer: the canary must end red with no burn. */
@@ -355,7 +347,7 @@ export async function canaryFailuresRehearsal(manifestPath: string, log: (line: 
 	try {
 		const c = await step("deploy, open, bot", () => setUp(r, manifestPath, cleanup))
 		const cases = {
-			approvalFinality: await timed("approval finality", () => approvalFinality(c)),
+			approvalBeforeFinality: await timed("approval before finality", () => approvalBeforeFinality(c)),
 			refusedSelfTransfer: await timed("refused self-transfer", () => refusedSelfTransfer(c)),
 			exit3ThenSettle: await timed("exit 3, then --settle", () => exit3ThenSettle(c)),
 			interruptedExitThenSettle: await timed("interrupted at an exit, then --settle", () => interruptedExitThenSettle(c)),
