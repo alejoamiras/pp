@@ -9,7 +9,7 @@ import { type BridgePick, bridgeableMax, type Left, type SelectionInput, selectB
 import { type Address, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import type { Refusal } from "./actions"
-import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Failure, PickPatch } from "./bridge-machine"
+import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Drift, Failure, PickPatch } from "./bridge-machine"
 import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
@@ -49,6 +49,38 @@ export class ContextChanged extends Error {
 class ProveTimeout extends Error {}
 
 const same = (a: Address | null, b: Address) => a !== null && isAddressEqual(a, b)
+
+const sameOrNone = (a: Address | null, b: Address | null) => (a === null || b === null ? a === b : isAddressEqual(a, b))
+
+/**
+ * The Ethereum side a frozen screen shows, which a send from that screen must still find. No epoch:
+ * no screen shows it, and every wallet event bumps it.
+ */
+export interface ShownContext {
+	readonly owner: Address | null
+	readonly account: Address | null
+	readonly demo: boolean
+	readonly chainId: number | null
+	readonly deployment: string
+}
+
+export const shownOf = (ctx: LiveContext): ShownContext => ({
+	owner: ctx.owner,
+	account: ctx.account,
+	demo: ctx.demo,
+	chainId: ctx.chainId,
+	deployment: ctx.deployment,
+})
+
+const holds = (shown: ShownContext, ctx: LiveContext): boolean =>
+	sameOrNone(shown.owner, ctx.owner) &&
+	sameOrNone(shown.account, ctx.account) &&
+	shown.demo === ctx.demo &&
+	shown.chainId === ctx.chainId &&
+	shown.deployment === ctx.deployment
+
+/** Whether the wallets stand as `at` caught them, in every field an attempt freezes or a send checks. */
+const sameContext = (at: LiveContext, ctx: LiveContext): boolean => holds(shownOf(at), ctx) && at.epoch === ctx.epoch
 
 /** Whether `a` still describes the wallets as they are. */
 export function isCurrent(a: Attempt, ctx: LiveContext): boolean {
@@ -177,6 +209,8 @@ export type Dispatch = (e: BridgeEvent) => void
 
 interface Flags {
 	acceptUncertain?: true
+	/** What the frozen screen sending this shows; a send whose wallets moved off it is refused before any hold. */
+	shown?: ShownContext
 }
 
 interface Binding {
@@ -384,6 +418,24 @@ const ownScreen =
 		if (!signal.aborted) dispatch(e)
 	}
 
+const refusalEvent = (code: UiCode | null): BridgeEvent | null => (code === null ? null : { type: "refused", code })
+
+/**
+ * The refusal of a frozen send whose wallets moved off what its screen shows, or `null`. It names what
+ * moved of that screen's account, owner and network, for the person to switch back to.
+ */
+function drifted(st: State, shown: ShownContext | undefined): BridgeEvent | null {
+	if (!shown) return null
+	const ctx = st.deps.context()
+	if (holds(shown, ctx)) return null
+	const drift: Drift = {
+		...(sameOrNone(shown.account, ctx.account) ? {} : { account: shown.account }),
+		...(shown.owner !== null && !sameOrNone(shown.owner, ctx.owner) ? { owner: shown.owner } : {}),
+		...(shown.chainId !== null && shown.chainId !== ctx.chainId ? { chainId: shown.chainId } : {}),
+	}
+	return { type: "refused", code: "CONTEXT_CHANGED", drift }
+}
+
 /** Nothing here answers for an uncertain note from memory: its journal and the chain decide, in `priorOutcome` and `Session.submit`. */
 function refusalOf(st: State, input: SubmitInput, ctx: LiveContext): UiCode | null {
 	const n = input.note.commitment
@@ -471,9 +523,9 @@ async function submit(
 	if (st.active.has(n)) return null
 	const emit = ownScreen(dispatch, signal)
 	const ctx = st.deps.context()
-	const refusal = refusalOf(st, input, ctx)
+	const refusal = drifted(st, flags.shown) ?? refusalEvent(refusalOf(st, input, ctx))
 	if (refusal !== null) {
-		emit({ type: "refused", code: refusal })
+		emit(refusal)
 		return null
 	}
 	st.active.add(n)
@@ -627,7 +679,9 @@ async function pickAndSend(st: State, input: BatchInput, dispatch: Dispatch, sig
 		emit({ type: "refused", code })
 		return []
 	}
-	const early = batchRefusal(st, input, st.deps.context())
+	// The context the form showed at the click, taken before any await, as `submit` freezes it.
+	const clicked = st.deps.context()
+	const early = batchRefusal(st, input, clicked)
 	if (early !== null) return refuse(early)
 	let read: Omit<SelectionInput, "busy">
 	try {
@@ -636,7 +690,9 @@ async function pickAndSend(st: State, input: BatchInput, dispatch: Dispatch, sig
 		emit(failure(codeOf(err) ?? "RPC_FAILED", "preparing"))
 		return []
 	}
-	// The context and the holds as they are after the reads; nothing awaits from here to the freeze.
+	// The context and the holds as they are after the reads; nothing awaits from here to the freeze, so
+	// the attempt freezes the context the click took.
+	if (!sameContext(clicked, st.deps.context())) return refuse("CONTEXT_CHANGED")
 	const refused = batchRefusal(st, input, st.deps.context())
 	if (refused !== null) return refuse(refused)
 	const picks = selectBridgeNotes({ ...read, busy: busyNotes(st) }, input.amount)
@@ -813,13 +869,20 @@ function restRefusal(st: State, batch: BatchRun, open: readonly BatchPick[]): Ui
 	return null
 }
 
-async function sendRest(st: State, batch: BatchRun, dispatch: Dispatch, signal: AbortSignal): Promise<readonly BridgeRecordView[]> {
+async function sendRest(
+	st: State,
+	batch: BatchRun,
+	dispatch: Dispatch,
+	signal: AbortSignal,
+	shown?: ShownContext,
+): Promise<readonly BridgeRecordView[]> {
 	const emit = ownScreen(dispatch, signal)
 	const open = batch.picks.filter((p) => p.state === "open")
 	if (batch.running || open.length === 0) return []
-	const refused = restRefusal(st, batch, open)
+	// Nothing awaits from here to `runBatch`'s freeze.
+	const refused = drifted(st, shown) ?? refusalEvent(restRefusal(st, batch, open))
 	if (refused !== null) {
-		emit({ type: "refused", code: refused })
+		emit(refused)
 		return []
 	}
 	return asBatchRun(st, signal, () => runBatch(st, open, batch.recipient, emit, signal))
@@ -1012,7 +1075,10 @@ export function createBridgeDriver(deps: DriverDeps) {
 	return {
 		/** Preflight and warm-up for the connected recipient, ahead of Submit. */
 		preflight: (recipient: string, dispatch: Dispatch, signal: AbortSignal) => preflight(st, recipient, dispatch, signal),
-		/** A second call for a note whose Submit is under way is ignored; refused with `IN_FLIGHT` while a claim chunk is out. */
+		/**
+		 * A second call for a note whose Submit is under way is ignored; refused with `IN_FLIGHT` while a claim
+		 * chunk is out, and with `CONTEXT_CHANGED` once the wallets moved off `flags.shown`.
+		 */
 		submit: (input: SubmitInput, dispatch: Dispatch, signal: AbortSignal, flags: Flags = {}) =>
 			submit(st, input, dispatch, signal, flags),
 		/** Reads only; the record when it found one to follow. */
@@ -1029,9 +1095,11 @@ export function createBridgeDriver(deps: DriverDeps) {
 		submitBatch: (input: BatchInput, dispatch: Dispatch, signal: AbortSignal) => submitBatch(st, input, dispatch, signal),
 		/**
 		 * Send the rest: only a settled batch's open picks, at the amounts they were picked for. Refused
-		 * with `IN_FLIGHT` while another batch send or a claim chunk is under way.
+		 * with `IN_FLIGHT` while another batch send or a claim chunk is under way, and with `CONTEXT_CHANGED`
+		 * once the wallets moved off `shown`.
 		 */
-		sendRest: (batch: BatchRun, dispatch: Dispatch, signal: AbortSignal) => sendRest(st, batch, dispatch, signal),
+		sendRest: (batch: BatchRun, dispatch: Dispatch, signal: AbortSignal, shown?: ShownContext) =>
+			sendRest(st, batch, dispatch, signal, shown),
 		/** Check again for one pick; reads only. The record when it found the bridge. */
 		checkPick: (pick: BatchPick, recipient: AztecAddress, dispatch: Dispatch, signal: AbortSignal) =>
 			checkPick(st, pick, recipient, dispatch, signal),

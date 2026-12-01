@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { type BatchPick, type BridgeMachine, initialBridge, type Offer, offerFor, type PlainStep } from "./bridge-machine"
+import { type BatchPick, type BridgeMachine, bridgeReducer, initialBridge, type Offer, offerFor, type PlainStep } from "./bridge-machine"
 import { UI_CODES, type UiCode } from "./errors"
 import type { Attempt } from "./ports"
 import { type Screen, type ScreenAction, screenMode } from "./screen"
@@ -73,6 +73,18 @@ describe("screenMode", () => {
 		["a form before Submit", initialBridge, false, LIVE],
 		["the recipient check", { ...initialBridge, phase: "preflight" }, false, LIVE],
 		["a form ready to send", { ...initialBridge, phase: "ready" }, false, LIVE],
+		[
+			"a Submit refused before any hold, as for a changed wallet",
+			bridgeReducer({ ...initialBridge, phase: "ready" }, { type: "refused", code: "CONTEXT_CHANGED" }),
+			false,
+			LIVE,
+		],
+		[
+			"a frozen resend refused for a changed wallet",
+			bridgeReducer(failed("UNCERTAIN", "preparing"), { type: "refused", code: "CONTEXT_CHANGED", drift: { account: null } }),
+			false,
+			{ mode: "frozen", view: "failure", actions: ["check", "send-again"] },
+		],
 		["Submit picking its notes", { ...initialBridge, phase: "ready" }, true, { mode: "frozen", view: "picking", actions: [] }],
 		["proving", { ...initialBridge, phase: "proving", attempt }, false, { mode: "frozen", view: "proving", actions: [] }],
 		[

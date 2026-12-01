@@ -1,11 +1,14 @@
+import type { Address } from "viem"
 import { useApp } from "../../app/context"
 import { type BatchPick, type BatchRun, claimOut, type Failure, readyChunk } from "../../data/bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "../../data/chunks"
 import { messageOf, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import { pickActions } from "../../data/model"
+import { parseAztecAddress } from "../../data/parse"
 import type { ScreenAction } from "../../data/screen"
-import { ActionButton, Callout } from "../../ui"
+import { ActionButton, Amount, Callout, Facts, shortHex } from "../../ui"
 import { RevertLine } from "../actions/shared"
+import { OwnerTag } from "../connect/OwnerTag"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
 import { PickRows } from "./Picks"
 
@@ -29,34 +32,70 @@ const PRIMARY: readonly (readonly [ScreenAction, string])[] = [
 ]
 
 /**
+ * What an Ethereum send from a frozen screen binds, from its snapshot: the account it sends from, the
+ * Aztec account it bridges into, and, where nothing else on the screen shows it, the amount.
+ */
+export function SendFacts({ amount, sender, recipient }: { amount?: bigint | null; sender: Address | null; recipient: string | null }) {
+	const { source } = useApp()
+	const { decimals, symbol } = source.deployment
+	const into = recipient ? parseAztecAddress(recipient) : null
+	const sum =
+		amount === undefined
+			? []
+			: [
+					{
+						key: "amount",
+						term: "Amount",
+						value: amount === null ? "—" : <Amount value={amount} decimals={decimals} symbol={symbol} />,
+					},
+				]
+	return (
+		<Facts
+			wide
+			facts={[
+				...sum,
+				{ key: "from", term: "Sent from (Ethereum)", value: sender ? shortHex(sender) : "—", mono: true },
+				{ key: "to", term: "Into (Aztec)", value: into ? <OwnerTag address={into} /> : "—" },
+			]}
+		/>
+	)
+}
+
+/** The actions that send the frozen subject again on Ethereum. */
+const RESENDS: ReadonlySet<ScreenAction> = new Set(["send-again", "prove-again", "try-again"])
+
+/**
  * A stopped bridge: what happened, what was not sent, and the buttons `actions` allows, each acting on
  * the frozen subject; on a live form only Start again, which acts on nothing frozen. After `UNCERTAIN`, Check again
- * reads the journal and the chain and sends nothing; Send again passes `acceptUncertain`. With
- * `batch`, each of its notes instead, as `BatchFailure` shows them.
+ * reads the journal and the chain and sends nothing; Send again passes `acceptUncertain`. A resend
+ * binds the context the screen shows. `resendFacts` puts what a resend binds beside its button, for a
+ * screen that shows it nowhere else. With `batch`, each of its notes instead, as `BatchFailure` shows them.
  */
 export function FailureCallout({
 	failure,
 	batch,
 	actions = [],
+	resendFacts = false,
 }: {
 	failure: Failure | null
 	batch?: BatchRun | null
 	actions?: readonly ScreenAction[]
+	resendFacts?: boolean
 }) {
 	if (batch) return <BatchFailure batch={batch} failure={failure} />
-	return failure ? <OneFailure failure={failure} actions={actions} /> : null
+	return failure ? <OneFailure failure={failure} actions={actions} resendFacts={resendFacts} /> : null
 }
 
-function OneFailure({ failure, actions }: { failure: Failure; actions: readonly ScreenAction[] }) {
+function OneFailure({ failure, actions, resendFacts }: { failure: Failure; actions: readonly ScreenAction[]; resendFacts: boolean }) {
 	const { bridge } = useApp()
-	const { amount = null, recipient = null } = bridge.subject ?? {}
 	const act = (a: ScreenAction) => {
 		if (a === "start-again") return bridge.restart()
 		if (a === "claim") return void bridge.claim()
-		if (amount !== null && recipient !== null) void bridge.submit(amount, recipient, a === "send-again")
+		void bridge.resend(a === "send-again")
 	}
 	const primary = PRIMARY.find(([a]) => actions.includes(a))
 	const check = actions.includes("check")
+	const s = bridge.subject
 	return (
 		<Callout tone="bad" title={TITLES[failure.code] ?? "The bridge stopped"} role="alert">
 			<p data-testid="bridge-failure" data-code={failure.code}>
@@ -64,6 +103,11 @@ function OneFailure({ failure, actions }: { failure: Failure; actions: readonly 
 			</p>
 			<RevertLine reason={failure.reason} />
 			{actions.includes("send-again") ? <p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p> : null}
+			{resendFacts && actions.some((a) => RESENDS.has(a)) ? (
+				<div className="mt-2" data-testid="resend-facts">
+					<SendFacts amount={s?.amount ?? null} sender={s?.shown?.account ?? null} recipient={s?.recipient ?? null} />
+				</div>
+			) : null}
 			{primary || check ? (
 				<div className="mt-2 flex flex-wrap gap-2">
 					{check ? <ActionButton onClick={() => void bridge.check()}>Check again</ActionButton> : null}
@@ -152,6 +196,7 @@ function BatchActions({ batch }: { batch: BatchRun }) {
  * takes verified-open notes only.
  */
 export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Failure | null }) {
+	const { bridge } = useApp()
 	const unsure = batch.picks.some((p) => pickActions(p).includes("retry"))
 	return (
 		<Callout tone="bad" title={batchTitle(batch, failure)} role="alert">
@@ -169,6 +214,9 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 			) : null}
 			<div className="mt-2">
 				<PickRows picks={batch.picks} extra={(p) => <PickActions pick={p} batch={batch} />} />
+			</div>
+			<div className="mt-2" data-testid="batch-send-facts">
+				<SendFacts sender={bridge.subject?.shown?.account ?? null} recipient={batch.recipient} />
 			</div>
 			<BatchActions batch={batch} />
 		</Callout>

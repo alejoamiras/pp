@@ -1,3 +1,4 @@
+import type { Address } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { groupBridges } from "./bridge-group"
 import { createBridgeDriver, createOutstanding, type LiveContext, READY_TOGETHER_MS } from "./bridge-driver"
@@ -45,10 +46,12 @@ async function page(store: KeyValue = memoryStore()) {
 	})
 	if (!opened.ok) throw new Error(opened.code)
 	control.selectL1Account("sender")
+	/** A sender the fixture wallet cannot select, standing in for its selection once set. */
+	let switched: Address | null = null
 	const ctx = (): LiveContext => ({
 		owner: ACCOUNTS.owner,
-		account: ACCOUNTS[world.s.selected],
-		selected: ACCOUNTS[world.s.selected],
+		account: switched ?? ACCOUNTS[world.s.selected],
+		selected: switched ?? ACCOUNTS[world.s.selected],
 		demo: false,
 		chainId: world.s.walletChain,
 		deployment: world.deployment.id,
@@ -86,6 +89,9 @@ async function page(store: KeyValue = memoryStore()) {
 		machine: () => m,
 		picks: (): readonly BatchPick[] => m.batch?.picks ?? [],
 		bridge: (amount: bigint) => driver.submitBatch({ amount, recipient: ACCOUNTS.aztec }, dispatch, signal),
+		switchSender: (account: Address) => {
+			switched = account
+		},
 		/** The world's journal and chain records, copied. */
 		bridges: () => world.s.bridges.map((b) => ({ ...b })),
 	}
@@ -373,6 +379,57 @@ describe("a bridge of several notes", () => {
 		expect(notes).toHaveBeenCalledTimes(reads)
 		expect(p.control.state().sent.l1).toBe(1)
 	})
+
+	test.each([
+		["one note", 50n * USDC],
+		["two notes", 150n * USDC],
+	])(
+		"a switch to another eligible sender while Submit reads its notes (%s) is refused CONTEXT_CHANGED, holding nothing and never asking the wallet",
+		async (_, amount) => {
+			const p = await page()
+			const limits = p.batchPort.limits.bind(p.batchPort)
+			vi.spyOn(p.batchPort, "limits").mockImplementation(async () => {
+				p.switchSender("0x00000000000000000000000000000000000000c3")
+				return limits()
+			})
+			const prove = vi.spyOn(p.session, "prove")
+			expect(await p.bridge(amount)).toEqual([])
+			expect(p.events).toEqual([{ type: "refused", code: "CONTEXT_CHANGED" }])
+			expect([prove.mock.calls.length, p.driver.submitting().size, p.control.state().sent]).toEqual([0, 0, { l1: 0, aztec: 0 }])
+		},
+	)
+
+	test.each(["a single resend", "Send the rest"] as const)(
+		"%s from a frozen screen, once the wallet switched to another eligible sender, is refused CONTEXT_CHANGED naming the account it showed, before any proof or send",
+		async (path) => {
+			const p = await page()
+			// What the frozen screen showed: the separate sender, before the switch.
+			const shown = {
+				owner: ACCOUNTS.owner,
+				account: ACCOUNTS.sender,
+				demo: false,
+				chainId: p.world.s.walletChain,
+				deployment: p.world.deployment.id,
+			}
+			if (path === "Send the rest") {
+				p.control.failNext("send", "REJECTED")
+				await p.bridge(160n * USDC)
+				expect(p.picks().map((x) => x.state)).toEqual(["open", "open"])
+			}
+			const prove = vi.spyOn(p.session, "prove")
+			const sent = p.control.state().sent
+			p.switchSender("0x00000000000000000000000000000000000000c3")
+			const [note] = await p.session.notes()
+			const batch = p.machine().batch
+			if (path === "Send the rest" && batch) await p.driver.sendRest(batch, p.dispatch, p.signal, shown)
+			else
+				await p.driver.submit({ note: note as PoolNoteView, amount: 50n * USDC, recipient: ACCOUNTS.aztec }, p.dispatch, p.signal, {
+					shown,
+				})
+			expect(p.events.at(-1)).toEqual({ type: "refused", code: "CONTEXT_CHANGED", drift: { account: ACCOUNTS.sender } })
+			expect([prove.mock.calls.length, p.driver.submitting().size, p.control.state().sent]).toEqual([0, 0, sent])
+		},
+	)
 
 	test("a chunk refused for a record claimed elsewhere marks it claimed from the refusal, so the next chunk leaves it out and the batch reaches claimed", async () => {
 		const p = await page()

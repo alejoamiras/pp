@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
+import { chainName } from "../../data/chain"
 import { BridgeFailure, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { nullifierOf } from "../../data/fixtures/session"
@@ -441,7 +442,264 @@ describe("the bridge screen, live or frozen", () => {
 		await screen.findByText("Next, you")
 		expect(screen.getByText("Into").nextElementSibling?.textContent).toContain(shortHex(ACCOUNTS.aztec2))
 	})
+
+	test("while Submit reads its notes, the frozen form names the sender Submit froze, beside its recipient", async () => {
+		const reads = heldReads()
+		const app = await home(storeWith(B60), reads.patch)
+		await openMain(app, "160")
+		await screen.findByTestId("linkage")
+		await waitFor(() => expect(formButton().disabled).toBe(false))
+		reads.hold()
+		await app.user.click(formButton())
+		await screen.findByText("Picking the notes…")
+		expect([fact("Sent from (Ethereum)"), fact("Into (Aztec)")]).toEqual([
+			shortHex(ACCOUNTS.sender),
+			expect.stringContaining(shortHex(ACCOUNTS.aztec)),
+		])
+		reads.open()
+		await waitFor(() => expect(stage()).toBe("waiting"))
+	})
+
+	test("a Submit after a stop that picks again shows its notes being picked, not the earlier stop", async () => {
+		const reads = heldReads()
+		const app = await home(storeWith(B60), reads.patch)
+		await openMain(app, "50")
+		app.control.failNext("prove", "PROVE_FAILED")
+		await submit(app)
+		await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("PROVE_FAILED"))
+		reads.hold()
+		await submit(app)
+		await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/Amount to bridge/).readOnly).toBe(true))
+		expect(screen.queryByTestId("bridge-failure")).toBeNull()
+		screen.getByText("Picking the notes…")
+		reads.open()
+		await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+	})
+
+	test("a bridge that adopts an earlier record of 40 against a typed 50 shows 40 in the header, the source line and the claim card", async () => {
+		const nullifier = nullifierOf(B)
+		const store = storeWith(B60)
+		createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
+			s.bridges.push({
+				id: `fx-${nullifier.toString(16)}`,
+				owner: ACCOUNTS.owner,
+				note: B,
+				nullifier,
+				recipient: ACCOUNTS.aztec,
+				label: LABELS.active,
+				amount: 40n * USDC,
+				l1TxHash: `0x${"ee".repeat(32)}`,
+				state: "mined",
+				minedAtAztecBlock: 0,
+			})
+		})
+		// Hidden from the pool's reads until Submit, so the selection still picks its note.
+		let shown = false
+		const unseen = <T extends { nullifier: bigint }>(rs: T[]) => rs.filter((r) => shown || r.nullifier !== nullifier)
+		const app = await home(
+			store,
+			sessionWith((session) => ({
+				records: async () => unseen(await session.records()),
+				recover: async (recipient) => unseen(await session.recover(recipient)),
+			})),
+		)
+		await openMain(app, "50")
+		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+		shown = true
+		await submit(app)
+		act(() => app.control.advance(6))
+		await screen.findByText("Next, you")
+		expect([screen.getByRole("heading", { level: 2 }).textContent, screen.getByText(/^From the /).textContent, fact("Claim")]).toEqual([
+			"40.00 USDC to Aztec",
+			"From the 60.00 USDC note. 20.00 stays in the pool under the same label.",
+			"40.00USDC",
+		])
+		expect(app.control.state().sent.l1).toBe(0)
+	})
+
+	test.each([
+		["Prove again", "after its proof failed", openFailedProof],
+		["Send again", "after an earlier attempt read unconfirmed", openUnconfirmed],
+	] as const)(
+		"a frozen form's %s %s, once the wallet switched, is refused naming the account it showed, and proves and sends nothing",
+		async (button, _, open) => {
+			const app = await open()
+			const proved = app.attempts.length
+			act(() => app.control.selectL1Account("owner"))
+			await app.user.click(within(screen.getByTestId("bridge-form")).getByRole("button", { name: button }))
+			await screen.findByText(switchBack(ACCOUNTS.sender))
+			expect([app.attempts.length, app.control.state().sent.l1]).toEqual([proved, 0])
+		},
+	)
+
+	test("a frozen form's Prove again after only the network moved is refused naming that network, with no account to switch to", async () => {
+		const app = await openFailedProof()
+		const proved = app.attempts.length
+		act(() => app.control.setL1Chain(target.l1ChainId + 1))
+		await app.user.click(within(screen.getByTestId("bridge-form")).getByRole("button", { name: "Prove again" }))
+		await screen.findByText(
+			`${messageOf("CONTEXT_CHANGED")} Switch your Ethereum wallet back to ${chainName(target.l1ChainId)} to send it.`,
+		)
+		expect([app.attempts.length, app.control.state().sent.l1]).toEqual([proved, 0])
+	})
+
+	test.each(["a note's Send again", "Send the rest"] as const)(
+		"on a batch screen, %s once the wallet switched is refused naming the account the screen showed, and proves and sends nothing",
+		async (path) => {
+			const proving = attempts()
+			const app = await home(storeWith(B60, C40), proving.patch)
+			await openMain(app, path === "Send the rest" ? "200" : "160")
+			app.control.failNext("send", path === "Send the rest" ? "COPIED" : "LOST")
+			await submit(app)
+			const facts = within(await screen.findByTestId("batch-send-facts"))
+			expect(facts.getByText("Sent from (Ethereum)").nextElementSibling?.textContent).toBe(shortHex(ACCOUNTS.sender))
+			const [proved, sent] = [proving.seen.length, app.control.state().sent]
+			act(() => app.control.selectL1Account("owner"))
+			const button =
+				path === "Send the rest"
+					? await screen.findByRole("button", { name: "Send the 2 unsent notes" })
+					: pickRow(B).getByRole("button", { name: "Send again" })
+			await app.user.click(button)
+			await screen.findByText(switchBack(ACCOUNTS.sender))
+			expect([proving.seen.length, app.control.state().sent]).toEqual([proved, sent])
+		},
+	)
+
+	test("a stop on the flight view that offers a resend shows the amount, sender and recipient that resend binds", async () => {
+		const app = await home(memoryStore())
+		await app.user.click(noteRow(A).getByRole("button", { name: "Bridge to Aztec" }))
+		await app.user.type(screen.getByLabelText(/Amount to bridge/), "50")
+		app.control.failNext("submit", "RPC_FAILED")
+		await submit(app)
+		const facts = within(await screen.findByTestId("resend-facts"))
+		const value = (term: string) => facts.getByText(term).nextElementSibling?.textContent
+		expect([value("Amount"), value("Sent from (Ethereum)"), value("Into (Aztec)")]).toEqual([
+			"50.00USDC",
+			shortHex(ACCOUNTS.sender),
+			expect.stringContaining(shortHex(ACCOUNTS.aztec)),
+		])
+		screen.getByRole("button", { name: "Prove again" })
+	})
+
+	test("an adopted earlier record read reverted by Check again shows the typed amount its Prove again resends, and that resend binds it", async () => {
+		const app = await openUnconfirmed(40n * USDC)
+		app.revert()
+		await app.user.click(screen.getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("REVERTED"))
+		expect([screen.getByRole("heading", { level: 2 }).textContent, screen.getByText(/^From the /).textContent]).toEqual([
+			"50.00 USDC to Aztec",
+			"From the 60.00 USDC note. 10.00 stays in the pool under the same label.",
+		])
+		const facts = within(screen.getByTestId("resend-facts"))
+		const value = (term: string) => facts.getByText(term).nextElementSibling?.textContent
+		expect([value("Amount"), value("Sent from (Ethereum)")]).toEqual(["50.00USDC", shortHex(ACCOUNTS.sender)])
+		await app.user.click(screen.getByRole("button", { name: "Prove again" }))
+		await waitFor(() => expect(app.attempts.at(-1)).toEqual({ note: B, amount: 50n * USDC, sender: ACCOUNTS.sender }))
+	})
 })
+
+/** The notice a frozen send refused for a changed wallet shows: the account its screen showed, to switch back to. */
+const switchBack = (account: string) =>
+	`${messageOf("CONTEXT_CHANGED")} Switch your Ethereum wallet back to ${shortHex(account)} to send it.`
+
+/** Every attempt the session is asked to prove: its note, amount and sender. */
+function attempts() {
+	const seen: { note: bigint; amount: bigint; sender: string }[] = []
+	const patch = sessionWith((session) => ({
+		prove: (a) => {
+			seen.push({ note: a.note, amount: a.amount, sender: a.sender })
+			return session.prove(a)
+		},
+	}))
+	return { seen, patch }
+}
+
+/** The one-note form for the seeded 100 with 50 typed, stopped by a failed proof on its frozen form. */
+async function openFailedProof() {
+	const proving = attempts()
+	const app = await home(memoryStore(), proving.patch)
+	await app.user.click(noteRow(A).getByRole("button", { name: "Bridge to Aztec" }))
+	await app.user.type(screen.getByLabelText(/Amount to bridge/), "50")
+	app.control.failNext("prove", "PROVE_FAILED")
+	await submit(app)
+	await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("PROVE_FAILED"))
+	return { ...app, attempts: proving.seen }
+}
+
+/**
+ * The main form with 50 typed over the 60, whose earlier attempt of `earlier`, hidden from the pool's
+ * reads until Submit, reads unconfirmed; `revert` then shows that attempt reverted.
+ */
+async function openUnconfirmed(earlier = 50n * USDC) {
+	const nullifier = nullifierOf(B)
+	const store = storeWith(B60)
+	createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
+		s.bridges.push({
+			id: `fx-${nullifier.toString(16)}`,
+			owner: ACCOUNTS.owner,
+			note: B,
+			nullifier,
+			recipient: ACCOUNTS.aztec,
+			label: LABELS.active,
+			amount: earlier,
+			state: "pending",
+			minedAtAztecBlock: 0,
+		})
+	})
+	const proving = attempts()
+	let shown = false
+	let reverted = false
+	const app = await home(store, (s) =>
+		proving.patch(
+			sessionWith((session) => ({
+				records: async () =>
+					(await session.records())
+						.filter((r) => shown || r.nullifier !== nullifier)
+						.map((r) => (reverted && r.nullifier === nullifier ? { ...r, step: { error: "REVERTED" as const } } : r)),
+			}))(s),
+		),
+	)
+	await openMain(app, "50")
+	await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+	shown = true
+	await submit(app)
+	await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("UNCERTAIN"))
+	return {
+		...app,
+		attempts: proving.seen,
+		revert: () => {
+			reverted = true
+		},
+	}
+}
+
+/** A session whose next `limits` read, once `hold` is called, waits for `open`. */
+function heldReads() {
+	const read: { gate: Promise<void> | null; open(): void } = { gate: null, open: () => {} }
+	const patch = sessionWith((session) => {
+		const port = session.batch as NonNullable<Session["batch"]>
+		return {
+			batch: {
+				...port,
+				limits: async () => {
+					const gate = read.gate
+					read.gate = null
+					await gate
+					return port.limits()
+				},
+			},
+		}
+	})
+	const hold = () => {
+		read.gate = new Promise((r) => {
+			read.open = r
+		})
+	}
+	return { patch, hold, open: () => read.open() }
+}
+
+/** The value beside a fact's term on screen. */
+const fact = (term: string) => screen.getAllByText(term).find((e) => e.tagName === "DT")?.nextElementSibling?.textContent
 
 describe("a bridge of several notes", () => {
 	test("proving says i of N with each note proved, proving or queued, and that nothing is sent before the wallet asks", async () => {

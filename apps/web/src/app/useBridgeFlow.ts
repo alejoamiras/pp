@@ -2,7 +2,15 @@ import type { BridgePick } from "@pp/bridge-core/batch"
 import { type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import type { BridgeRecordView, PoolNoteView } from "../data/stack-types"
 import type { Refusal } from "../data/actions"
-import { type Bridgeable, type BridgeDriver, createBridgeDriver, createOutstanding, type Dispatch } from "../data/bridge-driver"
+import {
+	type Bridgeable,
+	type BridgeDriver,
+	createBridgeDriver,
+	createOutstanding,
+	type Dispatch,
+	type ShownContext,
+	shownOf,
+} from "../data/bridge-driver"
 import { type BatchPick, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
 import { BridgeFailure } from "../data/errors"
 import type { Session } from "../data/ports"
@@ -24,6 +32,12 @@ export interface BridgeSubject {
 	amount: bigint | null
 	/** Fixed at Submit, or the read-back record's; a resend keeps it, as the journal's intent must match. */
 	recipient: string | null
+	/**
+	 * The Ethereum side the screen shows and its frozen sends bind, from the store the driver reads. A
+	 * Submit takes it in the same task as the driver's own capture, before either awaits, so it is what
+	 * the attempt freezes; a bridge read back takes it as it opens. Absent before any Submit.
+	 */
+	shown?: ShownContext
 	/** The main form, where the page picks the notes. */
 	main?: true
 	/** The notes the main form's Submit picked, for their labels and a single resend. */
@@ -99,10 +113,11 @@ interface CheckDeps {
 	run: RefObject<AbortController>
 	subject: BridgeSubject | null
 	setSubject(s: BridgeSubject): void
+	shownNow(): ShownContext
 }
 
 /** Check again, which reads the journal and the chain and never proves or sends. */
-function useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject }: CheckDeps) {
+function useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, shownNow }: CheckDeps) {
 	const look = useCallback(
 		async (note: PoolNoteView, recipient: string, signal: AbortSignal) => {
 			if (!driver) return
@@ -121,28 +136,33 @@ function useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject }
 		recheck: useCallback(
 			async (note: PoolNoteView, record: BridgeRecordView) => {
 				const signal = fresh()
-				setSubject({ note, amount: record.amount, recipient: record.recipient })
+				setSubject({ note, amount: record.amount, recipient: record.recipient, shown: shownNow() })
 				dispatch({ type: "failed", failure: { code: "UNCERTAIN", during: "preparing", offer: offerFor("UNCERTAIN") } })
 				await look(note, record.recipient, signal)
 			},
-			[fresh, setSubject, dispatch, look],
+			[fresh, setSubject, dispatch, look, shownNow],
 		),
 	}
 }
 
-type Send = (note: PoolNoteView, amount: bigint, recipient: string, acceptUncertain: boolean, signal: AbortSignal) => Promise<void>
+type Send = (
+	note: PoolNoteView,
+	amount: bigint,
+	recipient: string,
+	acceptUncertain: boolean,
+	signal: AbortSignal,
+	shown?: ShownContext,
+) => Promise<void>
 
-/** One note's Submit through the driver, then the reads catch up and the record is followed. */
+/** One note's Submit through the driver, then the reads catch up and the record is followed; `shown` binds a frozen screen's context. */
 function useSend(driver: BridgeDriver | null, dispatch: Dispatch, settled: () => void): Send {
 	return useCallback(
-		async (note, amount, recipient, acceptUncertain, signal) => {
+		async (note, amount, recipient, acceptUncertain, signal, shown) => {
 			if (!driver) return
-			const record = await driver.submit(
-				{ note, amount, recipient },
-				dispatch,
-				signal,
-				acceptUncertain ? { acceptUncertain: true } : {},
-			)
+			const record = await driver.submit({ note, amount, recipient }, dispatch, signal, {
+				...(acceptUncertain ? { acceptUncertain: true } : {}),
+				...(shown ? { shown } : {}),
+			})
 			settled()
 			if (record && !signal.aborted) await driver.follow(record, dispatch, signal)
 		},
@@ -163,6 +183,8 @@ interface BatchDeps {
 	/** Notes whose claim wait started in this run; `fresh` clears it, and Check again takes its pick's note out. */
 	following: RefObject<Set<bigint>>
 	setPicking(picking: boolean): void
+	/** The context the driver would freeze now, from the store it reads. */
+	shownNow(): ShownContext
 }
 
 /**
@@ -170,12 +192,12 @@ interface BatchDeps {
  * until the driver's first answer (a run's start, a refusal or a stop); the note joins the subject only
  * as a one-note run starts, so a refusal leaves none behind for a later Submit's picks to contradict.
  */
-function useSubmitMain({ driver, dispatch, setSubject, run, settled, setPicking }: BatchDeps) {
+function useSubmitMain({ driver, dispatch, setSubject, run, settled, setPicking, shownNow }: BatchDeps) {
 	return useCallback(
 		async (amount: bigint, recipient: string, preview: Preview) => {
 			const picked = preview.picks.flatMap((p) => preview.notes.filter((n) => n.commitment === p.note))
 			const single = preview.picks.length === 1 ? (picked[0] ?? null) : null
-			const subject: BridgeSubject = { note: null, amount, recipient, main: true, picked, picks: preview.picks }
+			const subject: BridgeSubject = { note: null, amount, recipient, shown: shownNow(), main: true, picked, picks: preview.picks }
 			setSubject(subject)
 			const { signal } = run.current
 			if (!driver) return
@@ -192,7 +214,7 @@ function useSubmitMain({ driver, dispatch, setSubject, run, settled, setPicking 
 			const [record] = records
 			if (single && record && !signal.aborted) await driver.follow(record, dispatch, signal)
 		},
-		[driver, dispatch, run, setSubject, settled, setPicking],
+		[driver, dispatch, run, setSubject, settled, setPicking, shownNow],
 	)
 }
 
@@ -211,6 +233,7 @@ function useFollowBatch({ driver, dispatch, machine, run, following }: BatchDeps
 /** The main form's bridge and the actions on a batch's picks, each on the run that is current. */
 function useBatch(deps: BatchDeps) {
 	const { driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following } = deps
+	const shown = subject?.shown
 	useFollowBatch(deps)
 	const batch = machine.batch
 	const submitMain = useSubmitMain(deps)
@@ -233,8 +256,8 @@ function useBatch(deps: BatchDeps) {
 			[driver],
 		),
 		submitMain,
-		/** Send the rest: the settled batch's open picks, at their amounts. */
-		sendRest: useCallback(() => onBatch((d, b, signal) => d.sendRest(b, dispatch, signal)), [onBatch, dispatch]),
+		/** Send the rest: the settled batch's open picks, at their amounts, from the context the batch screen shows. */
+		sendRest: useCallback(() => onBatch((d, b, signal) => d.sendRest(b, dispatch, signal, shown)), [onBatch, dispatch, shown]),
 		/** Check again for one unconfirmed pick, or one whose wait failed, which `useFollowBatch` then waits on again; reads only. */
 		checkPick: useCallback(
 			(pick: BatchPick) => {
@@ -247,17 +270,64 @@ function useBatch(deps: BatchDeps) {
 		claimMain: useCallback(() => onBatch((d, b, signal) => d.claimBatch(b.picks, dispatch, signal)), [onBatch, dispatch]),
 		/**
 		 * Send again for one unconfirmed pick: today's single retry, with `acceptUncertain`, on its own
-		 * screen. Nothing happens while a claim chunk is out, as its own screen would drop the claim's answer.
+		 * screen, from the context the batch screen showed. Nothing happens while a claim chunk is out, as
+		 * its own screen would drop the claim's answer.
 		 */
 		retryPick: useCallback(
 			async (pick: BatchPick) => {
 				const note = subject?.picked?.find((n) => n.commitment === pick.note)
 				if (!driver || !batch || !note || driver.claiming()) return
 				const signal = fresh()
-				setSubject({ note, amount: pick.amount, recipient: batch.recipient })
-				await send(note, pick.amount, batch.recipient, true, signal)
+				setSubject({ note, amount: pick.amount, recipient: batch.recipient, ...(shown ? { shown } : {}) })
+				await send(note, pick.amount, batch.recipient, true, signal, shown)
 			},
-			[driver, batch, subject, fresh, setSubject, send],
+			[driver, batch, subject, fresh, setSubject, send, shown],
+		),
+	}
+}
+
+interface SingleDeps {
+	subject: BridgeSubject | null
+	setSubject(s: BridgeSubject): void
+	run: RefObject<AbortController>
+	fresh(): AbortSignal
+	send: Send
+	shownNow(): ShownContext
+}
+
+/** One note's sends: a live Submit and a pool Send again take the context at the click; a frozen resend binds the subject's. */
+function useSingle({ subject, setSubject, run, fresh, send, shownNow }: SingleDeps) {
+	return {
+		/** The live per-note form's Submit: the context is taken at the click, as the driver freezes it. */
+		submit: useCallback(
+			async (amount: bigint, recipient: string) => {
+				const note = subject?.note
+				if (!note) return
+				setSubject({ note, amount, recipient, shown: shownNow() })
+				await send(note, amount, recipient, false, run.current.signal)
+			},
+			[subject, setSubject, send, run, shownNow],
+		),
+		/**
+		 * A frozen stop's Send again, Prove again or Try again: the subject's note, amount and recipient,
+		 * bound to the context its screen shows, which stays as it was.
+		 */
+		resend: useCallback(
+			async (acceptUncertain: boolean) => {
+				const s = subject
+				if (!s?.note || s.amount === null || s.recipient === null) return
+				await send(s.note, s.amount, s.recipient, acceptUncertain, run.current.signal, s.shown)
+			},
+			[subject, send, run],
+		),
+		/** Sends a bridge the page could not confirm again, with `acceptUncertain`. */
+		retry: useCallback(
+			async (note: PoolNoteView, record: BridgeRecordView) => {
+				const signal = fresh()
+				setSubject({ note, amount: record.amount, recipient: record.recipient, shown: shownNow() })
+				await send(note, record.amount, record.recipient, true, signal)
+			},
+			[fresh, setSubject, send, shownNow],
 		),
 	}
 }
@@ -275,6 +345,9 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const following = useRef(new Set<bigint>())
 	const driver = useDriver(deps)
 	const { preflight, checkedFor } = usePreflight(driver, dispatch, run)
+	// The driver's `context` is this same `live.context` (`useDriver`).
+	const { live } = deps
+	const shownNow = useCallback(() => shownOf(live.context()), [live])
 	const fresh = useCallback(() => {
 		run.current.abort()
 		run.current = new AbortController()
@@ -303,36 +376,16 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		(record: BridgeRecordView, note: PoolNoteView | null) => {
 			const signal = fresh()
 			dispatch({ type: "record", record })
-			setSubject({ note, amount: record.amount, recipient: record.recipient })
+			setSubject({ note, amount: record.amount, recipient: record.recipient, shown: shownNow() })
 			void driver?.follow(record, dispatch, signal)
 		},
-		[driver, fresh],
+		[driver, fresh, shownNow],
 	)
 
 	const send = useSend(driver, dispatch, settled)
-
-	const submit = useCallback(
-		async (amount: bigint, recipient: string, acceptUncertain = false) => {
-			const note = subject?.note
-			if (!note) return
-			setSubject({ note, amount, recipient })
-			await send(note, amount, recipient, acceptUncertain, run.current.signal)
-		},
-		[subject, send],
-	)
-
-	/** Sends a bridge the page could not confirm again, with `acceptUncertain`. */
-	const retry = useCallback(
-		async (note: PoolNoteView, record: BridgeRecordView) => {
-			const signal = fresh()
-			setSubject({ note, amount: record.amount, recipient: record.recipient })
-			await send(note, record.amount, record.recipient, true, signal)
-		},
-		[fresh, send],
-	)
-
-	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject })
-	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking })
+	const { submit, resend, retry } = useSingle({ subject, setSubject, run, fresh, send, shownNow })
+	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, shownNow })
+	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking, shownNow })
 
 	const claim = useCallback(async () => {
 		if (!driver || !machine.record) return
@@ -348,6 +401,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		open,
 		resume,
 		submit,
+		resend,
 		retry,
 		check,
 		recheck,

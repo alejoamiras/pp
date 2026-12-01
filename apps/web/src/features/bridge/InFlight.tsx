@@ -55,7 +55,9 @@ function NowPanel({ m }: { m: BridgeMachine }) {
 /** The claim request, spelled out before the wallet asks. */
 function NextYou() {
 	const { bridge, source } = useApp()
-	const { amount, note, recipient } = bridge.subject ?? { amount: null, note: null, recipient: null }
+	const { note, recipient } = bridge.subject ?? { note: null, recipient: null }
+	// An adopted earlier record claims its own amount, whatever Submit typed.
+	const amount = bridge.machine.record?.amount ?? bridge.subject?.amount ?? null
 	// The claim sends from the record's recipient, which can be any of the wallet's accounts.
 	const into = bridge.machine.record?.recipient ?? bridge.machine.attempt?.recipient ?? (recipient ? parseAztecAddress(recipient) : null)
 	return (
@@ -291,7 +293,7 @@ export function InFlight() {
 			<NoticeLog lines={view.log} />
 			{/* Claim refuses on another Ethereum network with only a notice, so the switch sits here. */}
 			{m.step === "claimable" ? <WrongNetwork then="claim" /> : null}
-			{m.failure ? <FailureCallout failure={m.failure} actions={bridge.screen.actions} /> : <NowPanel m={m} />}
+			{m.failure ? <FailureCallout failure={m.failure} actions={bridge.screen.actions} resendFacts /> : <NowPanel m={m} />}
 			{!m.failure && bridge.screen.actions.includes("claim") ? <NextYou /> : null}
 			{m.step === "claimed" ? (
 				<div className="grid justify-items-start gap-3">

@@ -3,7 +3,7 @@
  * driver (`bridge-driver.ts`) dispatches the events; an event that does not fit the current state
  * leaves it unchanged, which is how a second Submit is ignored.
  */
-import type { Hash, Hex } from "viem"
+import type { Address, Hash, Hex } from "viem"
 import type { AztecAddress, BridgeRecordView, BridgeStep, StaleRootCode } from "./stack-types"
 import type { UiCode } from "./errors"
 import type { Attempt } from "./ports"
@@ -34,9 +34,19 @@ export interface PreflightBinding {
 	at: number
 }
 
+/**
+ * What a frozen send refused for a changed wallet names to switch back to, each only once it moved: the
+ * account its screen showed (`null`: it showed none), the owner, and the network.
+ */
+export interface Drift {
+	account?: Address | null
+	owner?: Address
+	chainId?: number
+}
+
 export type Notice =
 	| { kind: "reproving"; code: StaleRootCode }
-	| { kind: "refused"; code: UiCode }
+	| { kind: "refused"; code: UiCode; drift?: Drift }
 	| { kind: "declined" }
 	| { kind: "claim-declined" }
 
@@ -132,7 +142,7 @@ export type BridgeEvent =
 	| { type: "preflight" }
 	| { type: "preflighted"; binding: PreflightBinding }
 	| { type: "invalidate" }
-	| { type: "refused"; code: UiCode }
+	| { type: "refused"; code: UiCode; drift?: Drift }
 	| { type: "submit"; attempt: Attempt }
 	| { type: "proving" }
 	| { type: "proved" }
@@ -288,7 +298,7 @@ const HANDLERS: Handlers = {
 		at(s, "preparing", "preflight") ? { ...s, phase: s.attempt || s.batch?.running ? "starting" : "ready", binding: e.binding } : s,
 	invalidate: (s) =>
 		at(s, "preparing", "idle", "preflight", "ready") && s.attempt === null ? { ...s, phase: "idle", binding: null } : s,
-	refused: (s, e) => notice(s, { kind: "refused", code: e.code }),
+	refused: (s, e) => notice(s, { kind: "refused", code: e.code, ...(e.drift ? { drift: e.drift } : {}) }),
 	submit: (s, e) =>
 		canSubmit(s)
 			? { ...s, step: "preparing", phase: "starting", attempt: e.attempt, failure: null, record: null, l1TxHash: null, batch: null }

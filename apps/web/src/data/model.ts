@@ -4,10 +4,21 @@
  * where time moves only with blocks.
  */
 import type { PoolNoteStatus, PoolNoteView, RootRecord } from "./stack-types"
-import { type BatchPick, type BridgeMachine, type ClaimStage, type Notice, type Offer, type PickState, stalls } from "./bridge-machine"
-import { messageOf, reprovingMessage } from "./errors"
+import {
+	type BatchPick,
+	type BridgeMachine,
+	type ClaimStage,
+	type Drift,
+	type Notice,
+	type Offer,
+	type PickState,
+	stalls,
+} from "./bridge-machine"
+import { chainName } from "./chain"
+import { messageOf, reprovingMessage, type UiCode } from "./errors"
 import type { ChainClock } from "./ports"
 import type { StepStatus, Tone } from "../ui"
+import { shortHex } from "../ui/format"
 
 const NOTE_COPY: Record<PoolNoteStatus, { text: string; tone: Tone } | null> = {
 	inactive: { text: "Unknown", tone: "neutral" },
@@ -100,9 +111,25 @@ export interface BridgeView {
 	log: string[]
 }
 
+/**
+ * A frozen send refused for a changed wallet: what moved, to switch back to (the account, on the
+ * network), and the owner to sign in as; when its screen showed no account, to start over instead.
+ */
+function driftText(code: UiCode, d: Drift): string {
+	const changed = messageOf(code)
+	if (d.account === null) return `${changed} Reopen the bridge from Balances.`
+	const back = [d.account ? shortHex(d.account) : null, d.chainId !== undefined ? chainName(d.chainId) : null]
+		.filter((x) => x !== null)
+		.join(" on ")
+	const owner = d.owner ? shortHex(d.owner) : null
+	if (back && owner) return `${changed} Switch your Ethereum wallet back to ${back} and sign in again as ${owner} to send it.`
+	if (back) return `${changed} Switch your Ethereum wallet back to ${back} to send it.`
+	return owner ? `${changed} Sign in again as ${owner} to send it.` : changed
+}
+
 function noticeText(n: Notice): string {
 	if (n.kind === "reproving") return reprovingMessage(n.code)
-	if (n.kind === "refused") return messageOf(n.code)
+	if (n.kind === "refused") return n.drift ? driftText(n.code, n.drift) : messageOf(n.code)
 	if (n.kind === "declined") return messageOf("WALLET_REJECTED")
 	return "The wallet declined the claim. Claim again when you are ready."
 }

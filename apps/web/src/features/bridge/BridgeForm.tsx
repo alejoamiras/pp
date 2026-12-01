@@ -5,16 +5,16 @@ import { useApp } from "../../app/context"
 import { type Live, useLive } from "../../app/live"
 import { useBridgeable } from "../../app/useBridgeable"
 import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
-import type { AztecAddress, PoolNoteView } from "../../data/stack-types"
+import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
-import { inputPrompt, parseAmount, parseAztecAddress } from "../../data/parse"
+import { inputPrompt, parseAmount } from "../../data/parse"
 import { ActionButton, Amount, Bone, Callout, Facts, Field, formatAmount, LabelChip, plainAmount, shortHex } from "../../ui"
 import { OwnerTag } from "../connect/OwnerTag"
-import { FailureCallout } from "./Failure"
+import { FailureCallout, SendFacts } from "./Failure"
 
 /** The account a bridge sends from: the local demo's dev account once chosen, else the wallet's selected one. */
 const senderOf = (live: Live, demo: Address | undefined): Address | null => (live.demo && demo ? demo : live.account)
@@ -307,24 +307,26 @@ export function MainForm() {
 	)
 }
 
-/** What Submit froze: its amount, its picks with the notes they spend, and its recipient. */
-function snapshotOf(s: BridgeSubject | null): { amount: bigint | null; preview: Preview | null; recipient: AztecAddress | null } {
+/** What Submit froze: its amount, and its picks with the notes they spend. */
+function snapshotOf(s: BridgeSubject | null): { amount: bigint | null; preview: Preview | null } {
 	const amount = s?.amount ?? null
-	const recipient = s?.recipient ? parseAztecAddress(s.recipient) : null
-	if (s?.picks && s.picked) return { amount, recipient, preview: { picks: s.picks, notes: s.picked } }
+	if (s?.picks && s.picked) return { amount, preview: { picks: s.picks, notes: s.picked } }
 	const one = s?.note && amount !== null ? { picks: [{ note: s.note.commitment, amount }], notes: [s.note] } : null
-	return { amount, recipient, preview: one }
+	return { amount, preview: one }
 }
 
 /**
  * Either form, frozen on what Submit froze while its notes are picked or after a stop before any send:
- * read-only, it shows only the subject, and the only buttons are the stop's own.
+ * read-only, it shows only the subject, what a resend binds included, and the only buttons are the
+ * stop's own. A stop's last notice shows beside it, so a refused resend says why.
  */
 export function FrozenForm() {
 	const { bridge, source } = useApp()
 	const { subject, machine: m, screen } = bridge
 	const { decimals, symbol } = source.deployment
-	const { amount, preview, recipient } = snapshotOf(subject)
+	const { amount, preview } = snapshotOf(subject)
+	const stopped = screen.mode === "frozen" && screen.view === "failure"
+	const lastNotice = stopped ? bridgeView(m).log.at(-1) : undefined
 	return (
 		<div className="grid gap-4" data-testid="bridge-form" data-phase={m.phase}>
 			<Field
@@ -333,16 +335,21 @@ export function FrozenForm() {
 				onValue={() => {}}
 				readOnly
 			/>
-			<Facts wide facts={[{ key: "to", term: "Into (Aztec)", value: recipient ? <OwnerTag address={recipient} /> : "—" }]} />
+			<SendFacts sender={subject?.shown?.account ?? null} recipient={subject?.recipient ?? null} />
 			{preview ? <Spends preview={preview} /> : null}
 			{preview && preview.picks.length > 1 ? <Linkage preview={preview} /> : null}
-			{m.failure ? (
+			{stopped ? (
 				<FailureCallout failure={m.failure} actions={screen.actions} />
 			) : (
 				<ActionButton variant="primary" disabledReason="Picking the notes…">
 					Bridge to Aztec
 				</ActionButton>
 			)}
+			{lastNotice ? (
+				<Callout tone="attn" role="status">
+					{lastNotice}
+				</Callout>
+			) : null}
 		</div>
 	)
 }

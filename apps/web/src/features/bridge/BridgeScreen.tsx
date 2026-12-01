@@ -1,5 +1,5 @@
 import { useApp } from "../../app/context"
-import type { BridgeMachine } from "../../data/bridge-machine"
+import { type BridgeMachine, RESUBMITS } from "../../data/bridge-machine"
 import { batchStage } from "../../data/model"
 import type { Screen } from "../../data/screen"
 import { ActionButton, Callout, formatAmount, LabelCrossing, Panel } from "../../ui"
@@ -47,7 +47,7 @@ function Source({ mode }: { mode: View }) {
 	const { decimals, symbol } = source.deployment
 	const { subject, machine: m } = bridge
 	const note = subject?.note ?? null
-	const amount = subject?.amount ?? null
+	const amount = amountOf(m, subject)
 	if (mode === "batch")
 		return <p className="text-meta text-ink-3">From {m.batch?.picks.length} pool notes, in one Ethereum transaction.</p>
 	// The main form lists its own picks, live or frozen.
@@ -62,9 +62,14 @@ function Source({ mode }: { mode: View }) {
 	)
 }
 
-/** The amount on screen: the bridge's, or a batch's notes together. */
+/**
+ * The amount on screen: a batch's notes together; else the record's once there is one, as an adopted
+ * record keeps its own; else, and whenever the stop offers a resend, which sends it, Submit's.
+ */
 function amountOf(m: BridgeMachine, subject: { amount: bigint | null } | null): bigint | null {
-	return m.batch ? m.batch.picks.reduce((sum, p) => sum + p.amount, 0n) : (subject?.amount ?? null)
+	if (m.batch) return m.batch.picks.reduce((sum, p) => sum + p.amount, 0n)
+	const resends = m.failure !== null && RESUBMITS.has(m.failure.offer)
+	return (resends ? null : m.record?.amount) ?? subject?.amount ?? null
 }
 
 function Form({ screen }: { screen: Screen }) {
