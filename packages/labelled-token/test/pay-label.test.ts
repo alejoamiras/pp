@@ -3,7 +3,8 @@ import { join, relative } from "node:path"
 import { describe, expect, test } from "vitest"
 
 // `pay_label` spends `owner`'s notes with no authorization witness, so its safety is a source property:
-// only the token calls it, from one place, passing that call's own caller as `owner`.
+// only the token calls it, by name and from one place, passing that call's own caller as `owner`, and it
+// debits `owner` and no one else.
 
 const SRC = join(import.meta.dirname, "../../../contracts/bridge/aztec/labelled_token/src")
 
@@ -93,21 +94,28 @@ function topLevel(code: string): string {
 		.join("")
 }
 
-/** Each violation of the pin over `sources` (file → cleaned code), production files only. */
-function violations(sources: Record<string, string>): string[] {
+const PARAMS = "owner: AztecAddress, to: AztecAddress, amount: u128, label: Field, path: LabelPath"
+const BODY = "let _ = self.internal._checked_debit(owner, amount, label, path); self.storage.private_balances.at(to).add(label, amount);"
+// A call built from a selector names no function in the source, and `clean` hex-encodes a signature string.
+const BY_SELECTOR = /\b(FunctionSelector|from_signature|(static_)?call_(private|public)_function\w*)\b/
+
+/** What `pay_label` itself must keep: its attribute, its parameters in order and its body. */
+function declaration(main: string): string[] {
 	const found: string[] = []
-	const all = Object.entries(sources)
-	const decl = all.filter(([, c]) => /\bfn pay_label ?\(/.test(c))
-	if (decl.length !== 1) return [`pay_label is declared ${decl.length} times`]
-	const [, main] = decl[0] as [string, string]
 	const at = (/\bfn pay_label ?\(/.exec(main) as RegExpExecArray).index
 	const head = main.slice(0, at).split(/[;}]/).at(-1) ?? ""
 	if (!/#\[only_self\]/.test(head)) found.push("pay_label lost #[only_self]")
-	const uses = all.reduce((n, [, c]) => n + (c.match(/\bpay_label\b/g)?.length ?? 0), 0) - 1
-	if (uses !== 1) found.push(`pay_label has ${uses} call sites, not 1`)
+	if (part(main, "pay_label", "(")?.trim() !== PARAMS) found.push("pay_label's parameters changed")
+	if (part(main, "pay_label", "{")?.trim() !== BODY) found.push("pay_label's body changed")
+	return found
+}
+
+/** How the entry's one call passes `owner`: a local bound once, at top level, to the entry's caller. */
+function caller(main: string): string[] {
 	const entry = part(main, "transfer_private_labels", "{") ?? ""
 	const call = /\bpay_label ?\( ?([a-z_][a-z0-9_]*) ?,/.exec(entry)
-	if (!call) return [...found, "transfer_private_labels does not call pay_label with a local as owner"]
+	if (!call) return ["transfer_private_labels does not call pay_label with a local as owner"]
+	const found: string[] = []
 	const owner = call[1] as string
 	const named = new RegExp(`\\b${owner}\\b`)
 	if (named.test(part(main, "transfer_private_labels", "(") ?? "")) found.push(`${owner} is a parameter of transfer_private_labels`)
@@ -118,6 +126,19 @@ function violations(sources: Record<string, string>): string[] {
 		found.push(`${owner} is not bound once, immutably, to self.msg_sender() before the call`)
 	if (new RegExp(`(^|[^.\\w])${owner} ?(=[^=]|[-+*/|&^]=)`).test(entry.replace(/\blet [^;]*;/g, ""))) found.push(`${owner} is reassigned`)
 	return found
+}
+
+/** Each violation of the pin over `sources` (file → cleaned code), production files only. */
+function violations(sources: Record<string, string>): string[] {
+	const all = Object.entries(sources)
+	const found = all.filter(([, c]) => BY_SELECTOR.test(c)).map(([file]) => `${file} builds a call from a selector`)
+	const decl = all.filter(([, c]) => /\bfn pay_label ?\(/.test(c))
+	if (decl.length !== 1) return [`pay_label is declared ${decl.length} times`]
+	const [, main] = decl[0] as [string, string]
+	found.push(...declaration(main))
+	const uses = all.reduce((n, [, c]) => n + (c.match(/\bpay_label\b/g)?.length ?? 0), 0) - 1
+	if (uses !== 1) found.push(`pay_label has ${uses} call sites, not 1`)
+	return [...found, ...caller(main)]
 }
 
 /** A production source: not the `test` module, as a file or a directory. */
@@ -170,6 +191,27 @@ describe("pay_label pin", () => {
 			.replace("let owner = self.msg_sender();", "")
 			.replace("assert(used != 0", "let owner = self.msg_sender(); assert(used != 0")
 		expect(violations({ ...real, "main.nr": late })).toEqual([unbound])
+		// The call passes the entry's caller first: swapped parameters would debit the recipient.
+		expect(
+			violations(
+				mutate("fn pay_label(owner: AztecAddress, to: AztecAddress,", "fn pay_label(to: AztecAddress, owner: AztecAddress,"),
+			),
+		).toEqual(["pay_label's parameters changed"])
+		expect(
+			violations(
+				mutate(
+					"_checked_debit(owner, amount, label, path); self.storage.private_balances.at(to)",
+					"_checked_debit(to, amount, label, path); self.storage.private_balances.at(to)",
+				),
+			),
+		).toEqual(["pay_label's body changed"])
+		const bySelector = (call: string) => violations({ ...real, "extra.nr": clean(`fn f() { ${call}; }`) })
+		for (const call of [
+			'self.context.call_private_function(self.address, FunctionSelector::from_signature("pay_label((Field),(Field),u128,Field,(Field))"), args)',
+			"self.context.call_private_function_with_args_hash(self.address, FunctionSelector::from_field(0x2a), h, false)",
+			"self.context.static_call_private_function(a, s, args)",
+		])
+			expect(bySelector(call), call).toEqual(["extra.nr builds a call from a selector"])
 	})
 
 	test("only the test module is left out", () => {
