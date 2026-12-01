@@ -78,6 +78,30 @@ describe("several Aztec accounts", () => {
 		await waitFor(() => expect(labelRow(BigInt(born[0]?.label ?? "")).getByText("Not enabled yet")).toBeDefined())
 	})
 
+	test.each([
+		["to this account shows a pending new label and private total", false],
+		["to the other account shows only the public debit as pending", true],
+	])("a shield %s while the wallet holds it", async (_, other) => {
+		const app = renderApp()
+		await connectBoth(app)
+		await screen.findAllByTestId("label-row")
+		act(() => app.control.hangNext("shield"))
+		const shield = () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
+		await waitFor(() => expect(shield().getAttribute("aria-disabled")).not.toBe("true"))
+		await app.user.click(shield())
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		if (other) await app.user.click(dialog.getByTestId("own-recipient"))
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+		await dialog.findByText(STAGE_COPY.wallet.title)
+		await app.user.click(dialog.getByRole("button", { name: "Close" }))
+		expect([
+			within(screen.getByTestId("public-row")).queryByText("−5.00 pending") !== null,
+			screen.queryByTestId("new-label-pending") !== null,
+			screen.queryByText(/ private, pending$/) !== null,
+		]).toEqual([true, !other, !other])
+	})
+
 	test("a private send to the other account is one tap, and the funds show on that account's tab", async () => {
 		const app = renderApp()
 		await connectBoth(app)

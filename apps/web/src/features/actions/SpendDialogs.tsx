@@ -17,9 +17,8 @@ import {
 	useSpendCap,
 } from "./shared"
 
-/** What a shield to another address reveals, and the route that keeps the two apart. */
 export const SHIELD_ELSEWHERE =
-	"The first payment from this account to an address shows on chain that this account paid it, to anyone who knows that address. To keep them apart, shield to this account, then send privately in a second, separate transaction."
+	"The first payment from this account to an address shows on chain that this account paid it, to anyone who knows that address. Shielding to this account, then sending privately in a second, separate transaction, avoids that link, though the recipient can still narrow the label to the shields approved with it."
 
 interface Props {
 	account: AztecAddress
@@ -122,9 +121,8 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 			{ key: "into", term: "Into", value: "A new private label" },
 		]
 		const on = bound(live, account, act)
-		// A shield to another account adds no label to this one: only its public balance falls.
 		const changes = changesOf("shield", value).filter((c) => !other || c.kind !== "new-label")
-		const r = { action: "shield", summary, amount: value, changes } as const
+		const r = { action: "shield", summary, amount: value, changes, recipient } as const
 		if (on) void act.send(r, (guard) => aztec.shield(account, { to: recipient, amount: value }, guard(on)))
 	}
 	return (

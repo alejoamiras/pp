@@ -508,7 +508,10 @@ describe("a batch of label sends", () => {
 				order.push(`notes ${label}`)
 				return notes(owner, label)
 			},
-			publicBalance: PUBLIC,
+			publicBalance: async () => {
+				order.push("public")
+				return PUBLIC()
+			},
 		})
 		return { ...r, sends }
 	}

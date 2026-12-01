@@ -91,7 +91,6 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await expect(birth).toHaveCount(1, { timeout: WAIT.read })
 	await expect(amountOf(birth)).toHaveText(shown(shielded))
 
-	// A shield to the other account warns what it links and leaves this tab only its debit.
 	await publicRow.getByRole("button", { name: "Shield", exact: true }).click()
 	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
 	await expect(dialog.getByLabel("To on Aztec")).toHaveValue(recipient ?? "")

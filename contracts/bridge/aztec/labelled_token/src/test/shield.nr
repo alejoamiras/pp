@@ -137,8 +137,16 @@ unconstrained fn shield_to_other_delivers_to_recipient() {
     let to = s.env.create_light_account();
     shield_to(s, to, 30);
     let effects = get_last_tx_effects();
-    assert_eq(public_balance(s, s.user), 20);
     let b = announcements(s, s.admin).get(0);
+    assert_public_logs(
+        s,
+        [
+            4, s.token.to_field(), event_tag("ShieldDebited(Field,(Field),u128)"), birth_id(b.label, b.secret),
+            s.user.to_field(), 30, 4, s.token.to_field(), event_tag("Transfer((Field),(Field),u128)"),
+            s.user.to_field(), SENTINEL, 30,
+        ],
+    );
+    assert_eq(public_balance(s, s.user), 20);
     assert((b.owner == s.user) & (b.amount == 30));
     assert_eq(b.label, birth_label(s.token, s.user, 30, b.secret));
     assert_labels(s, to, [(b.label, 30)]);

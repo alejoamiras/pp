@@ -47,6 +47,7 @@ pub contract LabelledToken {
     struct BirthAnnouncement {
         label: Field,
         secret: Field,
+        /// The payer, whom `ShieldDebited` names; the note may belong to another account.
         owner: AztecAddress,
         amount: u128,
     }

@@ -134,7 +134,7 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 		unshield: (wallet: Wallet, a: { amount: bigint; label: bigint }, path: LabelPath): Promise<ExecutionPayload> =>
 			token(wallet).methods.unshield(a.amount, new Fr(a.label), pathArg(path)).request({ fee }),
 		shield: (wallet: Wallet, a: { to: AztecAddress; amount: bigint }): Promise<ExecutionPayload> =>
-			token(wallet).methods.shield(a.to, a.amount).request({ fee }),
+			token(wallet).methods.shield(sdk(a.to), a.amount).request({ fee }),
 	}
 }
 
@@ -202,11 +202,11 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend | "
 			)
 		},
 		unshield: (from, a, on) => spend("unshield", from, a, on, (wallet, path) => payloads.unshield(wallet, a, path)),
-		shield: async (from, a, on) => {
-			assertRecipient(a.to)
+		shield: async (from, { to, amount }, on) => {
+			assertRecipient(to)
 			// A balance spent since the dialog opened fails the wallet's simulation past the handoff, which holds the account.
-			if ((await d.publicBalance(from)) < a.amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			return send("shield", from, on, (wallet) => payloads.shield(wallet, a))
+			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
+			return send("shield", from, on, (wallet) => payloads.shield(wallet, { to, amount }))
 		},
 	}
 }
