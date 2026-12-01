@@ -9,7 +9,7 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import type { PoolNoteView } from "@pp/pool-client"
 import { formatAmount, plainAmount } from "../src/ui/format"
-import { listsNow, ownPoolUser, seededStack } from "./stack"
+import { listSizes, ownPoolUser, seededStack } from "./stack"
 import { amountOf, bridgeAndClaim, holdNext, releaseHeld, stepLog, submitted, walletCalls, watchPage } from "./support"
 
 test.use({ family: "shield", cells: 2, spares: 0 })
@@ -80,6 +80,8 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await dialog.getByRole("button", { name: "Close" }).click()
 	await expect(amountOf(publicRow)).toHaveText(shown(unshielded), { timeout: WAIT.read })
 
+	// Each of the two shields below announces a birth, which the bot approves in a post of its own.
+	const births = (await listSizes(s)).birth
 	await publicRow.getByRole("button", { name: "Shield", exact: true }).click()
 	await dialog.getByLabel(/Amount/).fill(plainAmount(shielded, s.decimals))
 	step("start")
@@ -134,10 +136,20 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	step("start")
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect.poll(() => walletCalls(frame, "sendTx"), { timeout: WAIT.sent }).toBe(asked + 1)
-	// Read once the send is held, so only a post after the page's last read can satisfy the wait.
-	const lists = await listsNow(s)
+	// Read once the send is held, so only the deposit's approval can add to it. With the list cadence at 0
+	// the bot posts each change on its own, and the second shield's birth may still be on its way: release
+	// once the record carries both, or a post landing after it would move the list under the second try too.
+	const listed = (await listSizes(s)).pool
 	await ownPoolUser(s, [10n ** BigInt(s.decimals)])
-	await expect.poll(() => listsNow(s), { timeout: WAIT.approved, intervals: [500] }).not.toBe(lists)
+	await expect
+		.poll(
+			async () => {
+				const now = await listSizes(s)
+				return now.pool > listed && now.birth >= births + 2n
+			},
+			{ timeout: WAIT.approved, intervals: [500] },
+		)
+		.toBe(true)
 	step("allow list moved under the held send")
 	expect(await releaseHeld(frame)).toBe(1)
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
