@@ -18,7 +18,7 @@ test.skip(({ run }) => run.mode !== "stack", "the sandbox build shields in the f
 /**
  * The claim's waits are the unshield spec's. `approved` is the stack births case's bound: the bot ticks
  * on each Aztec block and at least every 30 s. Measured alone on a 192-core host: the shield 14 s, its
- * approval read on the page 13 s, the transfer 10 s.
+ * approval read on the page 13 s, the transfer 10 s; the shield to the other account 19 s beside another stack.
  */
 const WAIT = { claimable: 60_000, claimed: 90_000, active: 30_000, sent: 60_000, read: 30_000, approved: 180_000 }
 const step = stepLog("shield-spec")
