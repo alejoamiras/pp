@@ -145,3 +145,87 @@ fn honest_pin_hint_proves() {
 fn wrong_pin_hint_fails_the_circuit() {
     let _ = permute_with(x5_3_config(), [0, 1, 2], off_by_one);
 }
+
+// The shift-per-level implementation `lean_imt_root` replaced, kept as the reference it must agree with.
+fn reference_root(leaf: Field, path: LabelPath) -> Field {
+    let depth = path.depth as u32;
+    assert(depth <= MAX_DEPTH, "DepthOutOfRange");
+    assert((path.index as u64) < (1 as u64 << depth as u64), "IndexOutOfRange");
+    let mut node = leaf;
+    for i in 0..MAX_DEPTH {
+        let active = i < depth;
+        let sibling = path.siblings[i];
+        assert(active | (sibling == 0), "SiblingOutOfRange");
+        let (l, r) = if ((path.index >> i) & 1) == 1 {
+            (sibling, node)
+        } else {
+            (node, sibling)
+        };
+        let parent = hash_2([l, r]);
+        node = if active { parent } else { node };
+    }
+    node
+}
+
+fn full_path(index: u32, depth: u32) -> LabelPath {
+    let mut siblings = [0; MAX_DEPTH];
+    for i in 0..MAX_DEPTH {
+        if i < depth {
+            siblings[i] = 0x51b + i as Field;
+        }
+    }
+    LabelPath { index, depth: depth as u8, siblings }
+}
+
+// Every depth from 0 to 19, at index 0, at the largest index and at an alternating one, in a circuit.
+#[test]
+fn every_depth_and_its_extreme_indices_match_the_reference() {
+    for d in 0..MAX_DEPTH + 1 {
+        let largest = ((1 as u64 << d as u64) - 1) as u32;
+        for index in [0, largest, largest & 0x55555] {
+            let p = full_path(index, d);
+            assert(lean_imt_root(7, p) == reference_root(7, p));
+        }
+    }
+}
+
+#[test(should_fail_with = "IndexOutOfRange")]
+fn index_at_depth_zero_is_refused() {
+    let _ = lean_imt_root(1, full_path(1, 0));
+}
+
+#[test(should_fail_with = "IndexOutOfRange")]
+fn index_two_to_the_19_is_refused() {
+    let _ = lean_imt_root(1, full_path(1 << 19, 19));
+}
+
+#[test(should_fail_with = "IndexOutOfRange")]
+fn top_index_bit_is_refused() {
+    let _ = lean_imt_root(1, full_path(1 << 31, 18));
+}
+
+#[test(should_fail_with = "IndexOutOfRange")]
+fn largest_u32_index_is_refused() {
+    let _ = lean_imt_root(1, full_path(4294967295, 19));
+}
+
+// The checks keep their order: depth, then index, then siblings.
+#[test(should_fail_with = "DepthOutOfRange")]
+fn depth_is_checked_before_index() {
+    let _ = lean_imt_root(1, LabelPath { index: 4294967295, depth: 20, siblings: [1; MAX_DEPTH] });
+}
+
+#[test(should_fail_with = "IndexOutOfRange")]
+fn index_is_checked_before_siblings() {
+    let mut p = full_path(8, 3);
+    p.siblings[5] = 1;
+    let _ = lean_imt_root(1, p);
+}
+
+// Fuzzed valid paths: any depth, any index below 2^depth, any leaf.
+#[test]
+fn valid_paths_match_the_reference(leaf: Field, index: u32, depth: u8) {
+    let d = (depth % 20) as u32;
+    let p = full_path(((index as u64) & ((1 as u64 << d as u64) - 1)) as u32, d);
+    assert(lean_imt_root(leaf, p) == reference_root(leaf, p));
+}

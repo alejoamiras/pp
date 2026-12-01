@@ -46,7 +46,7 @@
 			"parity": true,
 			"nargo": { "check": "packages/bridge-spec/vectors/nargo-check.ts" }
 		},
-		{ "name": "pp_hash", "path": "contracts/bridge/aztec/pp_hash", "kind": "lib", "nargo": { "floor": 13 } },
+		{ "name": "pp_hash", "path": "contracts/bridge/aztec/pp_hash", "kind": "lib", "nargo": { "floor": 21 } },
 		{ "name": "bridge_message", "path": "contracts/bridge/aztec/bridge_message", "kind": "lib" },
 		{ "name": "claim_secret", "path": "contracts/bridge/aztec/claim_secret", "kind": "lib" },
 		{ "name": "register_hash", "path": "contracts/bridge/aztec/register_hash", "kind": "lib" }
