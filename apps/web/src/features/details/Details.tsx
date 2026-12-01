@@ -111,6 +111,8 @@ function AllowList() {
 			facts={[
 				{ key: "seq", term: "Sequence", value: `#${record.sequence}` },
 				{ key: "age", term: "Posted", value: chainAge(record.rootTime, nowSec).text },
+				// The root a spend proves against, then the two list roots it hashes.
+				{ key: "root", term: "Root", value: `0x${record.root.toString(16)}`, mono: true },
 				{ key: "pool", term: "Pool root", value: `0x${record.poolRoot.toString(16)}`, mono: true },
 				{ key: "birth", term: "Birth root", value: `0x${record.birthRoot.toString(16)}`, mono: true },
 			]}

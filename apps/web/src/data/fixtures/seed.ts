@@ -4,7 +4,7 @@
  * token. Labels and Aztec addresses are field elements, so each is below the BN254 modulus.
  */
 import { type Address, checksumAddress } from "viem"
-import type { AztecAddress, Origin, PoolNoteStatus } from "../stack-types"
+import type { AztecAddress, PoolNoteStatus } from "../stack-types"
 import type { Deployment } from "../ports"
 import type { FixtureOp } from "./faults"
 
@@ -60,7 +60,6 @@ export interface FixtureNote {
 export interface AztecNote {
 	owner: AztecAddress
 	label: bigint
-	origin: Origin
 	value: bigint
 }
 export interface FixtureBridge {
@@ -139,10 +138,10 @@ export function seedWorld(chainId: number): WorldState {
 			{ commitment: 0x1002n, label: LABELS.pending, value: unit(25), status: "pending" },
 		],
 		aztecNotes: [
-			{ owner: a, label: LABELS.active, origin: 0, value: unit(25) },
-			{ owner: a, label: LABELS.active, origin: 0, value: unit(15) },
-			{ owner: a, label: LABELS.shielded, origin: 1, value: unit(12, 50) },
-			{ owner: a, label: LABELS.revoked, origin: 0, value: unit(6) },
+			{ owner: a, label: LABELS.active, value: unit(25) },
+			{ owner: a, label: LABELS.active, value: unit(15) },
+			{ owner: a, label: LABELS.shielded, value: unit(12, 50) },
+			{ owner: a, label: LABELS.revoked, value: unit(6) },
 		],
 		publicBalances: [{ owner: a, amount: unit(15) }],
 		bridges: [],

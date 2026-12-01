@@ -14,7 +14,7 @@ describe("the fixture Aztec port", () => {
 			const owner = ACCOUNTS.aztec
 			const total = (await aztec.notesByLabel(owner, LABELS.active)).reduce((a, b) => a + b, 0n)
 			const handoff = vi.fn()
-			const a = { to: owner, payee: ACCOUNTS.sender, amount: total + 1n, label: LABELS.active, origin: 0 as const }
+			const a = { to: owner, payee: ACCOUNTS.sender, amount: total + 1n, label: LABELS.active }
 			await expect(aztec[op](owner, a, { epoch: 0, handoff })).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
 			expect(handoff).not.toHaveBeenCalled()
 		},
@@ -38,7 +38,7 @@ describe("the fixture Aztec port", () => {
 			const aztec = fixtureAztec(w)
 			const owner = ACCOUNTS.aztec
 			const handoff = vi.fn()
-			const at = (label: bigint) => ({ to: owner, payee: ACCOUNTS.sender, amount: 1n, label, origin: 0 as const })
+			const at = (label: bigint) => ({ to: owner, payee: ACCOUNTS.sender, amount: 1n, label })
 			await expect(aztec[op](owner, at(LABELS.revoked), { epoch: 0, handoff })).rejects.toMatchObject({ code: "LABEL_ABSENT" })
 			w.update((s) => {
 				s.l1Block += 1_000_000
@@ -52,7 +52,7 @@ describe("the fixture Aztec port", () => {
 		const w = createWorld({ chainId: 31337, storage: null })
 		const aztec = fixtureAztec(w)
 		const handoff = vi.fn()
-		const part = (label: bigint, amount = 1n) => ({ label, origin: 0 as const, amount })
+		const part = (label: bigint, amount = 1n) => ({ label, amount })
 		const batch = (to: AztecAddress, sends: ReturnType<typeof part>[]) =>
 			aztec.transferBatch(ACCOUNTS.aztec, { to, sends }, { epoch: 0, handoff })
 		await expect(batch(ACCOUNTS.aztec2, [part(LABELS.active), part(LABELS.revoked)])).rejects.toMatchObject({ code: "LABEL_ABSENT" })
@@ -69,8 +69,8 @@ describe("the fixture Aztec port", () => {
 		const aztec = fixtureAztec(w)
 		const [from, to] = [ACCOUNTS.aztec, ACCOUNTS.aztec2]
 		const sends = [
-			{ label: LABELS.active, origin: 0 as const, amount: 30_000_000n },
-			{ label: LABELS.shielded, origin: 1 as const, amount: 2_000_000n },
+			{ label: LABELS.active, amount: 30_000_000n },
+			{ label: LABELS.shielded, amount: 2_000_000n },
 		]
 		const before = structuredClone(w.s.aztecNotes)
 		w.update((s) => void s.faults.fail.push({ op: "transferPrivate", code: "REVERTED" }))

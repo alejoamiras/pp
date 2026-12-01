@@ -5,7 +5,7 @@
 import { type Query, type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useRef, useSyncExternalStore } from "react"
 import type { Address } from "viem"
-import type { AztecAddress, LabelCheck, Origin } from "../data/stack-types"
+import type { AztecAddress, LabelCheck } from "../data/stack-types"
 import { listPost, spendFresh } from "../data/list-post"
 import type { AllowListProgress, AllowListView, AztecPort, ExitView, Session } from "../data/ports"
 import { readPool } from "../data/reconcile"
@@ -75,18 +75,18 @@ export function useAllowList(source: DataSource, enabled: boolean) {
  * answers, the label's last settled answer for the same lists stands if the new times must give it
  * again; any other change shows no answer until its own.
  */
-export function useLabelCheck(source: DataSource, view: AllowListView | undefined, label: bigint, origin: Origin) {
-	return useQuery(labelCheck(useQueryClient(), source, view, label, origin))
+export function useLabelCheck(source: DataSource, view: AllowListView | undefined, label: bigint) {
+	return useQuery(labelCheck(useQueryClient(), source, view, label))
 }
 
 /** `useLabelCheck` for each of `labels`, under the same keys. */
-export function useLabelChecks(source: DataSource, view: AllowListView | undefined, labels: readonly { label: bigint; origin: Origin }[]) {
+export function useLabelChecks(source: DataSource, view: AllowListView | undefined, labels: readonly bigint[]) {
 	const client = useQueryClient()
-	return useQueries({ queries: labels.map((l) => labelCheck(client, source, view, l.label, l.origin)) })
+	return useQueries({ queries: labels.map((l) => labelCheck(client, source, view, l)) })
 }
 
 /** A label's check under `view`: the lists it checks first and both times last, so the key without its last two finds the label's checks of the same lists at any time. */
-export function labelCheckKey(view: AllowListView | undefined, label: bigint, origin: Origin) {
+export function labelCheckKey(view: AllowListView | undefined, label: bigint) {
 	const r = view?.record
 	return [
 		ALLOW_LIST_KEY,
@@ -97,18 +97,17 @@ export function labelCheckKey(view: AllowListView | undefined, label: bigint, or
 		r?.poolSize.toString(),
 		r?.birthSize.toString(),
 		label.toString(),
-		origin,
 		r?.rootTime.toString(),
 		view?.nowSec.toString(),
 	]
 }
 
-function labelCheck(client: QueryClient, source: DataSource, view: AllowListView | undefined, label: bigint, origin: Origin) {
-	const queryKey = labelCheckKey(view, label, origin)
+function labelCheck(client: QueryClient, source: DataSource, view: AllowListView | undefined, label: bigint) {
+	const queryKey = labelCheckKey(view, label)
 	const lists = queryKey.slice(0, -2)
 	return queryOptions({
 		queryKey,
-		queryFn: () => source.allowList.check(view as AllowListView, label, origin),
+		queryFn: () => source.allowList.check(view as AllowListView, label),
 		enabled: view !== undefined,
 		retry: false,
 		placeholderData: (): LabelCheck | undefined => {

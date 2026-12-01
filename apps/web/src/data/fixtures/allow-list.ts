@@ -1,10 +1,11 @@
 /**
  * The fixture allow list: one posted record and its snapshot. Its leaves are the labels themselves
- * (the real tree hashes each), and its roots are stand-ins that are 0 for an empty list, as real ones.
+ * (the real tree hashes each), and its roots are stand-ins that are 0 for an empty list, as real ones;
+ * the record's root stands in for the hash of both and is 0 only once cleared.
  * A check answers at once and builds no tree, so its path is a placeholder.
  */
 import { MAX_ROOT_AGE, SPEND_WINDOW } from "@pp/label-paths"
-import type { AspSnapshot, LabelCheck, LabelState, Origin, RootRecord } from "../stack-types"
+import type { AspSnapshot, LabelCheck, LabelState, RootRecord } from "../stack-types"
 import { AllowListError } from "../errors"
 import { noListCode } from "../list-post"
 import { BN254_P } from "../parse"
@@ -22,7 +23,7 @@ function posted(w: World): Posted {
 	const a = w.s.allowList
 	if (a.cleared)
 		return {
-			record: { sequence: a.sequence, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n },
+			record: { sequence: a.sequence, root: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n },
 			snapshot: { sequence: a.sequence, poolRoot: 0n, birthRoot: 0n, poolLeaves: [], birthLeaves: [] },
 		}
 	const poolRoot = rootOf(a.pool)
@@ -30,6 +31,7 @@ function posted(w: World): Posted {
 	return {
 		record: {
 			sequence: a.sequence,
+			root: rootOf([poolRoot, birthRoot]),
 			poolRoot,
 			birthRoot,
 			l1Block: a.l1Block,
@@ -47,17 +49,19 @@ function posted(w: World): Posted {
 	}
 }
 
-/** `@pp/label-paths`' `LabelPathCache.check` over the fixture tree: roots compared, the same age cutoff, then the label's leaf. */
-function checkIn({ record: r, snapshot: s }: Posted, label: bigint, origin: Origin, nowSec: bigint): LabelCheck {
+/**
+ * `@pp/label-paths`' `LabelPathCache.check` over the fixture lists: roots compared, the same age cutoff,
+ * then the label's leaf in either list, the birth list first.
+ */
+function checkIn({ record: r, snapshot: s }: Posted, label: bigint, nowSec: bigint): LabelCheck {
 	if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return { state: "STALE_ROOT", reason: "snapshot" }
 	if (r.rootTime > nowSec || r.rootTime + MAX_ROOT_AGE < nowSec + SPEND_WINDOW) return { state: "STALE_ROOT", reason: "age" }
-	const index = (origin === 0 ? s.poolLeaves : s.birthLeaves).indexOf(label)
-	return index < 0 ? { state: "ABSENT" } : { state: "ACTIVE", path: { index, depth: 0, siblings: [] } }
+	const index = [s.birthLeaves.indexOf(label), s.poolLeaves.indexOf(label)].find((i) => i >= 0)
+	return index === undefined ? { state: "ABSENT" } : { state: "ACTIVE", path: { index, depth: 1, siblings: [] } }
 }
 
 /** The state a checked spend sees now, at the latest Aztec block; a cleared record's time 0 reads as stale. */
-export const fixtureLabelState = (w: World, label: bigint, origin: Origin): LabelState =>
-	checkIn(posted(w), label, origin, w.aztecTime()).state
+export const fixtureLabelState = (w: World, label: bigint): LabelState => checkIn(posted(w), label, w.aztecTime()).state
 
 /** Posts a new record that adds every pending shield's label to the birth tree. */
 export function approveBirths(w: World): void {
@@ -84,10 +88,10 @@ export function fixtureAllowList(w: World): AllowListPort {
 	return {
 		current: async () => ({ record: posted(w).record, nowSec: w.aztecTime() }),
 		// The snapshot is the world's list now, which a view read before a post no longer names.
-		check: async (view, label, origin) => {
+		check: async (view, label) => {
 			const none = noListCode(view.record)
 			if (none) throw new AllowListError(none)
-			return checkIn({ ...posted(w), record: view.record }, label, origin, view.nowSec)
+			return checkIn({ ...posted(w), record: view.record }, label, view.nowSec)
 		},
 		onProgress: () => () => {},
 		cancel() {},

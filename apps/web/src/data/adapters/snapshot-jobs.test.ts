@@ -1,13 +1,14 @@
 import { aspLeaf, buildLeanImt, leanImtRoot } from "@pp/bridge-spec"
 import { MAX_LEAVES, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 import { describe, expect, test } from "vitest"
+import { withRoot } from "../../test-utils/record"
 import { snapshotJobs } from "./snapshot-jobs"
 import { type JobReply, type JobRequest, type Lists, listsKey } from "./snapshot-protocol"
 
 const LISTED = [11n, 22n, 33n, 44n]
 const poolLeaves = LISTED.map(aspLeaf)
 const poolRoot = buildLeanImt(poolLeaves).root
-const record: RootRecord = { sequence: 7n, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime: 1_000n, poolSize: 4n, birthSize: 0n }
+const record: RootRecord = withRoot({ sequence: 7n, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime: 1_000n, poolSize: 4n, birthSize: 0n })
 const KEY = listsKey(record)
 const text = (sequence = 7n) => serializeAspSnapshot({ sequence, poolRoot, birthRoot: 0n, poolLeaves, birthLeaves: [] })
 
@@ -20,8 +21,7 @@ function rig() {
 		return [...replies]
 	}
 	const load = (body = text(), lists: Lists = record) => send({ kind: "load", key: KEY, text: body, lists })
-	const check = (label: bigint, at: RootRecord = record) =>
-		send({ kind: "check", key: listsKey(at), record: at, label, origin: 0, nowSec: 1_000n })
+	const check = (label: bigint, at: RootRecord = record) => send({ kind: "check", key: listsKey(at), record: at, label, nowSec: 1_000n })
 	return { load, check }
 }
 
@@ -32,7 +32,7 @@ const outcome = (replies: JobReply[]) => replies.at(-1)
 
 describe("the allow-list worker", () => {
 	test.each([
-		["declared roots", { ...record, poolRoot: poolRoot + 1n }],
+		["declared roots", withRoot({ ...record, poolRoot: poolRoot + 1n })],
 		["declared birth root", { ...record, birthRoot: 1n }],
 		["pool list's length", { ...record, poolSize: 5n }],
 		["birth list's length", { ...record, birthSize: 1n }],
@@ -62,7 +62,7 @@ describe("the allow-list worker", () => {
 		expect(hashing(first)).toEqual([])
 		const found = outcome(first)
 		if (found?.kind !== "checked" || found.result.state !== "ACTIVE") throw new Error(`not active: ${JSON.stringify(found, String)}`)
-		expect(leanImtRoot(aspLeaf(11n), found.result.path)).toBe(poolRoot)
+		expect(leanImtRoot(aspLeaf(11n), found.result.path)).toBe(record.root)
 		expect(hashing(w.check(22n))).toEqual([])
 		// The same roots under a new sequence carry the same list: its kept tree answers.
 		expect(w.load(text(8n))).toEqual([{ kind: "loaded" }])
@@ -91,12 +91,12 @@ describe("the allow-list worker", () => {
 
 	test("reports a large tree's build once per percent at most, and throws a failure that is no list's", () => {
 		const leaves = Array.from({ length: 300 }, (_, i) => aspLeaf(BigInt(i + 1)))
-		const wide: RootRecord = { ...record, poolRoot: buildLeanImt(leaves).root, poolSize: 300n }
+		const wide: RootRecord = withRoot({ ...record, poolRoot: buildLeanImt(leaves).root, poolSize: 300n })
 		const body = serializeAspSnapshot({ sequence: 7n, poolRoot: wide.poolRoot, birthRoot: 0n, poolLeaves: leaves, birthLeaves: [] })
 		const replies: JobReply[] = []
 		const jobs = snapshotJobs((r) => replies.push(r))
 		jobs.handle({ kind: "load", key: listsKey(wide), text: body, lists: wide })
-		jobs.handle({ kind: "check", key: listsKey(wide), record: wide, label: 5n, origin: 0, nowSec: 1_000n })
+		jobs.handle({ kind: "check", key: listsKey(wide), record: wide, label: 5n, nowSec: 1_000n })
 		const steps = hashing(replies).length
 		expect([steps > 1, steps <= 101, outcome(replies)?.kind]).toEqual([true, true, "checked"])
 		expect(() => jobs.handle({ kind: "load", key: KEY, text: text(), lists: null as unknown as Lists })).toThrow(TypeError)

@@ -19,7 +19,7 @@ import { NO_LIST_CODES, noListCode, spendFresh } from "../list-post"
 import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
 import { checkedBatch } from "../send-plan"
-import type { AztecAddress, LabelPath, Origin } from "../stack-types"
+import type { AztecAddress, LabelPath } from "../stack-types"
 import { type AztecDeps, boundTo, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { listsKey } from "./snapshot-protocol"
 
@@ -37,11 +37,11 @@ export interface TokenSendDeps {
 const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
 
 /**
- * `label`'s path under `origin` in the latest list.
+ * `label`'s path to the latest record's root.
  * @throws as `checkedPaths`
  */
-export async function checkedPath(allowList: TokenSendDeps["allowList"], label: bigint, origin: Origin): Promise<LabelPath> {
-	const [path] = await checkedPaths(allowList, [{ label, origin }])
+export async function checkedPath(allowList: TokenSendDeps["allowList"], label: bigint): Promise<LabelPath> {
+	const [path] = await checkedPaths(allowList, [label])
 	return path as LabelPath
 }
 
@@ -52,10 +52,7 @@ export async function checkedPath(allowList: TokenSendDeps["allowList"], label: 
  *   spend against or the record carries none, and the allow list's own `LIST_*` failures when it could not
  *   be checked or its record could not be read
  */
-export async function checkedPaths(
-	allowList: TokenSendDeps["allowList"],
-	labels: readonly { label: bigint; origin: Origin }[],
-): Promise<LabelPath[]> {
+export async function checkedPaths(allowList: TokenSendDeps["allowList"], labels: readonly bigint[]): Promise<LabelPath[]> {
 	let view = await recordNow(allowList)
 	// A check can wait behind others, a download and a tree build, while new roots land and chain time
 	// passes. What it says stands only once the record read after it still commits to the lists it was
@@ -88,24 +85,20 @@ const recordNow = (allowList: TokenSendDeps["allowList"]): Promise<AllowListView
 type Verdict = { path: LabelPath } | { refuse: "LABEL_ABSENT" | "LIST_STALE" }
 
 /** One label at a time, as the allow list queues its checks anyway, so a refusal, which refuses them all, ends the round. */
-async function verdictsIn(
-	allowList: TokenSendDeps["allowList"],
-	view: AllowListView,
-	labels: readonly { label: bigint; origin: Origin }[],
-): Promise<Verdict[]> {
+async function verdictsIn(allowList: TokenSendDeps["allowList"], view: AllowListView, labels: readonly bigint[]): Promise<Verdict[]> {
 	const verdicts: Verdict[] = []
-	for (const { label, origin } of labels) {
-		const verdict = await verdictIn(allowList, view, label, origin)
+	for (const label of labels) {
+		const verdict = await verdictIn(allowList, view, label)
 		verdicts.push(verdict)
 		if ("refuse" in verdict) break
 	}
 	return verdicts
 }
 
-async function verdictIn(allowList: TokenSendDeps["allowList"], view: AllowListView, label: bigint, origin: Origin): Promise<Verdict> {
+async function verdictIn(allowList: TokenSendDeps["allowList"], view: AllowListView, label: bigint): Promise<Verdict> {
 	// A record with no list, before the first post or while it is being reset, is a list too old to spend against.
 	if (noListCode(view.record)) return { refuse: "LIST_STALE" }
-	const check = await allowList.check(view, label, origin).catch((err: unknown) => {
+	const check = await allowList.check(view, label).catch((err: unknown) => {
 		// The check met a record with no list on its own (its 404 fallback read one): the same refusal.
 		if (err instanceof AllowListError && NO_LIST_CODES.has(err.code)) return null
 		throw err
@@ -172,11 +165,11 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend | "
 	const spend = async (
 		action: TokenSend,
 		from: AztecAddress,
-		at: { label: bigint; origin: Origin; amount: bigint },
+		at: { label: bigint; amount: bigint },
 		on: AztecSendHooks,
 		build: (wallet: Wallet, path: LabelPath) => Promise<ExecutionPayload>,
 	): Promise<Sent> => {
-		const path = await checkedPath(d.allowList, at.label, at.origin)
+		const path = await checkedPath(d.allowList, at.label)
 		// Read after the check's wait, so notes spent meanwhile (from another tab) refuse here, not in the
 		// wallet, where a failed simulation cannot be told from a send that went out.
 		assertSpendable(await d.notes(from, at.label), at.amount)
@@ -190,7 +183,10 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend | "
 		transferBatch: async (from, { to, sends }, on) => {
 			const rows = checkedBatch(sends, SPONSORED_CALLS_PER_TX)
 			assertRecipient(to)
-			const paths = await checkedPaths(d.allowList, rows)
+			const paths = await checkedPaths(
+				d.allowList,
+				rows.map((s) => s.label),
+			)
 			// As `spend`: read after the checks' wait, so notes spent meanwhile refuse before the handoff.
 			for (const s of rows) assertSpendable(await d.notes(from, s.label), s.amount)
 			return send("transferPrivate", from, on, async (wallet) =>

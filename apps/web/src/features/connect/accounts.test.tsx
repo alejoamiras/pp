@@ -68,7 +68,7 @@ describe("several Aztec accounts", () => {
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
-		expect(app.control.state().balances).toContainEqual({ owner: B, label: LABELS.active.toString(), origin: 0, value: "5000000" })
+		expect(app.control.state().balances).toContainEqual({ owner: B, label: LABELS.active.toString(), value: "5000000" })
 
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
 		await app.user.click(tab(B))

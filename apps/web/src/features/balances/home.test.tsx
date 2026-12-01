@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
+import { withRoot } from "../../test-utils/record"
 import type { PoolNoteView } from "../../data/stack-types"
 import { AllowListError, BridgeFailure, messageOf } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
@@ -96,19 +97,17 @@ describe("home", () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 4 min ago (chain time)")
-		const bridged = labelRow(LABELS.revoked)
-		bridged.getByText("Not found in the latest list")
-		expect(reasonOf(bridged.getByRole("button", { name: "Send from this label" }))).toBe(
-			"Send and Unshield wait until the label is found in the allow list",
-		)
-		expect(isDisabled(bridged.getByRole("button", { name: "Unshield" }))).toBe(true)
-		expect(isDisabled(bridged.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
-		bridged.getByRole("button", { name: "Check again" })
-		const shielded = labelRow(LABELS.shielded)
-		shielded.getByText("Not enabled yet")
-		expect(reasonOf(shielded.getByRole("button", { name: "Send from this label" }))).toBe(
-			"Send and Unshield open once the label is approved",
-		)
+		// A bridged label dropped from the list and a fresh shield not yet in it read the same.
+		for (const label of [LABELS.revoked, LABELS.shielded]) {
+			const row = labelRow(label)
+			row.getByText("Not enabled yet")
+			expect(reasonOf(row.getByRole("button", { name: "Send from this label" }))).toBe(
+				"Send and Unshield open once the label is in the allow list",
+			)
+			expect(isDisabled(row.getByRole("button", { name: "Unshield" }))).toBe(true)
+			expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+			row.getByRole("button", { name: "Check again" })
+		}
 		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false)
 
 		// Half an hour of chain time later, a proof could outlive the list's hour: too old to spend against.
@@ -152,8 +151,8 @@ describe("home", () => {
 				...s,
 				allowList: {
 					...s.allowList,
-					check: (view, label, origin) =>
-						held ? Promise.reject(new AllowListError("LIST_MISMATCH", 5_000)) : s.allowList.check(view, label, origin),
+					check: (view, label) =>
+						held ? Promise.reject(new AllowListError("LIST_MISMATCH", 5_000)) : s.allowList.check(view, label),
 				},
 			}),
 		})
@@ -236,9 +235,9 @@ describe("home", () => {
 				...s,
 				allowList: {
 					...s.allowList,
-					check: (view, label, origin) => {
+					check: (view, label) => {
 						if (label === LABELS.active) calls++
-						return down ? Promise.reject(new AllowListError("LIST_UNAVAILABLE")) : s.allowList.check(view, label, origin)
+						return down ? Promise.reject(new AllowListError("LIST_UNAVAILABLE")) : s.allowList.check(view, label)
 					},
 				},
 			}),
@@ -350,7 +349,7 @@ describe("home", () => {
 					...s.allowList,
 					current: async () => {
 						const v = await s.allowList.current()
-						return { ...v, record: { ...v.record, poolRoot: 0n, sequence: 0n } }
+						return { ...v, record: withRoot({ ...v.record, poolRoot: 0n, sequence: 0n }) }
 					},
 				},
 			}),

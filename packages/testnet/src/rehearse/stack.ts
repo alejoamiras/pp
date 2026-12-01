@@ -2,9 +2,12 @@
  * Rehearsal part 2, on a running local stack (`PP_STACK_MANIFEST`): `addresses`, `deploy`,
  * `verify-deployment` (and `--opened` refused while paused), `bot` stopped and restarted,
  * `verify-deployment --bot`, `open`, `verify-deployment` refused and `--opened --bot` passing on the
- * opened entries, the canary with its shield, and `pause`, all through the real CLIs with `--rehearse` and anvil's well-known keys, never the
- * key file; then the guardian's and the canary sender's gas against their budgets. The bot and the canary
- * reach the stack's ASP through a recording front, and the run lists every request each made.
+ * opened entries. Then a second generation on the same target, as a redeploy runs it: its own file,
+ * `deploy` and `verify-deployment` while the first bot runs, its bot beside that one, `open`, the canary
+ * with its shield, and `pause` of the first generation alone. All through the real CLIs with
+ * `--rehearse` and anvil's well-known keys, never the key file; then each generation's gas against the
+ * budgets. The bots and the canary reach the stack's ASP through a recording front, and the run lists
+ * every request each made.
  */
 import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
@@ -55,10 +58,14 @@ const BOT_READY_MS = 15 * 60_000
 /** What a passing canary's report records of the one-transaction claim, the margins and the parities. */
 export type CanarySummary = { oneTx: boolean; marginSec: string[]; parity: boolean }
 
+type RoleGas = Partial<Record<FundedRole, bigint>>
+
 export type StackResult = {
-	gas: Partial<Record<FundedRole, bigint>>
+	/** Each generation's spend: the first's blocks before the second's deploy, then the rest. */
+	gas: { g1: RoleGas; g2: RoleGas }
 	firstPost: bigint
 	restartPost: bigint
+	secondGenerationPost: bigint
 	canary: CanarySummary
 	/** How many requests the canary itself sent through the ASP front. */
 	canaryAsp: number
@@ -172,6 +179,29 @@ export async function stopBot(s: Scratch, b: { bot: OwnedChild; log: string }): 
 		throw new Error(`the bot did not stop clean (${b.bot.exitReason()})`)
 }
 
+/**
+ * The scratch file's second generation on its target: `generation: 2`, no bridge, its own bot port, and
+ * the same network, pool and accounts. Its runs keep their own directory, so the first generation's
+ * deploy journal does not refuse its deploy. Its runs' output joins the first's for the key check.
+ */
+async function secondGeneration(s: Scratch, dir: string, runId: string): Promise<Scratch> {
+	const { bridge: _first, ...file } = loadScratch(s)
+	// Claimed then released at once, as `stackFile` does: the bot claims the row under its own run id.
+	const botPort = await claimPort(runId, "rehearse-bot-g2")
+	await releaseNamed([{ port: botPort, service: "rehearse-bot-g2", owner: runId }])
+	const next: Scratch = { ...s, file: join(dir, "testnet-own-g2.json"), tag: `${s.tag}-g2` }
+	writeScratch(next, { ...file, generation: 2, network: { ...file.network, botPort } })
+	return next
+}
+
+/** `verify-deployment --opened --bot` must report open entries and a bot record. */
+async function openedWithBot(s: Scratch): Promise<void> {
+	const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
+	const bridge = opened.find((e) => e.event === "bridge")
+	if (bridge?.paused !== false || !opened.some((e) => e.event === "bot-record"))
+		throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and a bot record`)
+}
+
 /** `deploy`, then `verify-deployment` on the promoted bridge; returns its factory. */
 export async function deployBridge(s: Scratch): Promise<`0x${string}`> {
 	promote(s, await must(s, "deploy", [s.file]), "deployed")
@@ -263,28 +293,48 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		await step("verify-deployment --bot", () => must(s, "verify-deployment", [s.file, "--bot"]))
 		await step("open", () => must(s, "open", [s.file, "--factory", factory]))
 		await step("verify-deployment refused on open entries", () => refuses(s, "verify-deployment", [s.file], /failed: entries: open/))
-		await step("verify-deployment --opened --bot", async () => {
-			const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
-			const bridge = opened.find((e) => e.event === "bridge")
-			if (bridge?.paused !== false || !opened.some((e) => e.event === "bot-record"))
-				throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and a bot record`)
+		await step("verify-deployment --opened --bot", () => openedWithBot(s))
+		mark("generation 2")
+		const g2From = await l1.getBlockNumber()
+		const g2 = await step("generation 2: file, deploy, verify-deployment", async () => {
+			const next = await secondGeneration(s, dir, runId)
+			return { s: next, factory: await deployBridge(next) }
+		})
+		const g2Bot = await step("generation 2: bot posts beside bot 2", () => startBot(g2.s, dir, 3, cleanup))
+		await step("generation 2: verify-deployment --bot, open, --opened --bot", async () => {
+			await must(g2.s, "verify-deployment", [g2.s.file, "--bot"])
+			await must(g2.s, "open", [g2.s.file, "--factory", g2.factory])
+			await openedWithBot(g2.s)
 		})
 		mark("canary")
-		const canaryRun = await step("canary", () => canary(s, second.ready))
-		mark("pause, bot 2 stop")
-		await step("pause", () => must(s, "pause", [s.file, "--factory", factory]))
-		await step("bot 2 stops", () => stopBot(s, second))
+		const canaryRun = await step("canary on generation 2", () => canary(g2.s, g2Bot.ready))
+		mark("pause, bots stop")
+		await step("pause generation 1; generation 2 stays open", async () => {
+			await must(s, "pause", [s.file, "--factory", factory])
+			await refuses(s, "verify-deployment", [s.file, "--opened"], /failed: entries: paused/)
+			await must(g2.s, "verify-deployment", [g2.s.file, "--opened"])
+		})
+		await step("both bots stop", async () => {
+			await stopBot(s, second)
+			await stopBot(g2.s, g2Bot)
+		})
 		await step("no key left", async () => assertNoKeyIn(s.outputs, Object.values(keys)))
 		const own = await step("ASP requests", async () => aspRequests(s, record))
-		const gas = await step("gas within budgets", async () => {
+		const gas = await step("gas within budgets, per generation", async () => {
 			const addresses = Object.fromEntries(Object.entries(named).filter(([k]) => k !== "event"))
-			return budgetCheck(await gasBySender(loadScratch(s).network.l1Rpc, from), addresses)
+			const url = loadScratch(s).network.l1Rpc
+			// Each generation is funded for its own deploy, opening, canary and pause.
+			return {
+				g1: budgetCheck(await gasBySender(url, from, g2From), addresses),
+				g2: budgetCheck(await gasBySender(url, g2From), addresses),
+			}
 		})
 		rmSync(dir, { recursive: true, force: true })
 		return {
 			gas,
 			firstPost: BigInt(String(first.ready.sequence)),
 			restartPost: BigInt(String(second.ready.sequence)),
+			secondGenerationPost: BigInt(String(g2Bot.ready.sequence)),
 			canary: canaryRun,
 			canaryAsp: own.length,
 			steps: ran(),

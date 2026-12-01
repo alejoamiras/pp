@@ -99,7 +99,7 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 		},
 		async exitPrivate(from, a, on) {
 			const { payee, amount, label } = a
-			const path = await checkedPath(d.allowList, label, a.origin)
+			const path = await checkedPath(d.allowList, label)
 			const payload = await d.client.exitPrivatePayload({ payee, amount, label, path })
 			await expectPayload(
 				payload,

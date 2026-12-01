@@ -4,7 +4,7 @@
  * needs an ACTIVE label, a spend takes at most 8 notes, a ragequit only an exact chunk.
  */
 import type { Address } from "viem"
-import type { AztecAddress, Origin } from "../stack-types"
+import type { AztecAddress } from "../stack-types"
 import { assertSpendable, MAX_NOTES_PER_BURN, ragequitChunks, SPONSORED_CALLS_PER_TX } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
@@ -18,18 +18,17 @@ import type { World } from "./world"
 
 const desc = (a: AztecNote, b: AztecNote) => (a.value > b.value ? -1 : a.value < b.value ? 1 : 0)
 const ofLabel = (w: World, owner: AztecAddress, label: bigint) => w.s.aztecNotes.filter((n) => n.owner === owner && n.label === label)
-/** As the wallet lists them: every origin under the label, as the stack port reads them before a spend. */
+/** As the wallet lists them, as the stack port reads them before a spend. */
 const noteValues = (w: World, owner: AztecAddress, label: bigint) => ofLabel(w, owner, label).map((n) => n.value)
 
-/** `private_balances_by_label(owner, start)`: raw `(label, origin, balance)` triples, as a wallet answers. */
+/** `private_balances_by_label(owner, start)`: raw `(label, balance)` pairs, as a wallet answers. */
 function balancesView(w: World, owner: AztecAddress, start: number): unknown[][] {
-	const totals = new Map<string, [bigint, number, bigint]>()
+	const totals = new Map<bigint, [bigint, bigint]>()
 	for (const n of w.s.aztecNotes) {
 		if (n.owner !== owner) continue
-		const key = `${n.label}:${n.origin}`
-		const t = totals.get(key) ?? [n.label, n.origin, 0n]
-		t[2] += n.value
-		totals.set(key, t)
+		const t = totals.get(n.label) ?? [n.label, 0n]
+		t[1] += n.value
+		totals.set(n.label, t)
 	}
 	return [...totals.values()].slice(start, start + BALANCES_PAGE)
 }
@@ -75,18 +74,9 @@ export function fixtureReceipts(w: World): ReceiptPort {
 	return { aztec: async (txHash) => included.get(w)?.get(txHash) ?? { status: "pending" } }
 }
 
-/** The largest notes of one label and origin until `amount`, at most 8, and the change; or a revert reason. Changes nothing. */
-function pick(
-	w: World,
-	owner: AztecAddress,
-	label: bigint,
-	origin: Origin,
-	amount: bigint,
-): { gone: Set<AztecNote>; change: bigint } | string {
-	const picked = ofLabel(w, owner, label)
-		.filter((n) => n.origin === origin)
-		.sort(desc)
-		.slice(0, MAX_NOTES_PER_BURN)
+/** The largest notes of one label until `amount`, at most 8, and the change; or a revert reason. Changes nothing. */
+function pick(w: World, owner: AztecAddress, label: bigint, amount: bigint): { gone: Set<AztecNote>; change: bigint } | string {
+	const picked = ofLabel(w, owner, label).sort(desc).slice(0, MAX_NOTES_PER_BURN)
 	let sum = 0n
 	let used = 0
 	for (const n of picked) {
@@ -98,8 +88,8 @@ function pick(
 	return { gone: new Set(picked.slice(0, used)), change: sum - amount }
 }
 
-function spend(w: World, owner: AztecAddress, label: bigint, origin: Origin, amount: bigint): bigint | string {
-	const picked = pick(w, owner, label, origin, amount)
+function spend(w: World, owner: AztecAddress, label: bigint, amount: bigint): bigint | string {
+	const picked = pick(w, owner, label, amount)
 	if (typeof picked === "string") return picked
 	w.update((s) => {
 		s.aztecNotes = s.aztecNotes.filter((n) => !picked.gone.has(n))
@@ -112,9 +102,9 @@ function batchSpend(w: World, from: AztecAddress, to: AztecAddress, sends: reado
 	return () => {
 		const picks: { send: LabelSend; gone: Set<AztecNote>; change: bigint }[] = []
 		for (const send of sends) {
-			const state = fixtureLabelState(w, send.label, send.origin)
+			const state = fixtureLabelState(w, send.label)
 			if (state !== "ACTIVE") return `label check failed: ${state}`
-			const picked = pick(w, from, send.label, send.origin, send.amount)
+			const picked = pick(w, from, send.label, send.amount)
 			if (typeof picked === "string") return picked
 			picks.push({ send, ...picked })
 		}
@@ -122,25 +112,25 @@ function batchSpend(w: World, from: AztecAddress, to: AztecAddress, sends: reado
 			const gone = new Set(picks.flatMap((p) => [...p.gone]))
 			s.aztecNotes = s.aztecNotes.filter((n) => !gone.has(n))
 			for (const {
-				send: { label, origin, amount },
+				send: { label, amount },
 				change,
 			} of picks) {
-				if (change > 0n) s.aztecNotes.push({ owner: from, label, origin, value: change })
-				s.aztecNotes.push({ owner: to, label, origin, value: amount })
+				if (change > 0n) s.aztecNotes.push({ owner: from, label, value: change })
+				s.aztecNotes.push({ owner: to, label, value: amount })
 			}
 		})
 		return null
 	}
 }
 
-function checkedSpend(w: World, from: AztecAddress, label: bigint, origin: Origin, amount: bigint, credit: (change: bigint) => void) {
+function checkedSpend(w: World, from: AztecAddress, label: bigint, amount: bigint, credit: (change: bigint) => void) {
 	return () => {
-		const state = fixtureLabelState(w, label, origin)
+		const state = fixtureLabelState(w, label)
 		if (state !== "ACTIVE") return `label check failed: ${state}`
-		const change = spend(w, from, label, origin, amount)
+		const change = spend(w, from, label, amount)
 		if (typeof change === "string") return change
 		w.update((s) => {
-			if (change > 0n) s.aztecNotes.push({ owner: from, label, origin, value: change })
+			if (change > 0n) s.aztecNotes.push({ owner: from, label, value: change })
 			credit(change)
 		})
 		return null
@@ -148,8 +138,8 @@ function checkedSpend(w: World, from: AztecAddress, label: bigint, origin: Origi
 }
 
 /** The stack port's allow-list check before its handoff; the token's own check at inclusion stays in `checkedSpend`. */
-function assertListed(w: World, label: bigint, origin: Origin): void {
-	const state = fixtureLabelState(w, label, origin)
+function assertListed(w: World, label: bigint): void {
+	const state = fixtureLabelState(w, label)
 	if (state === "ABSENT") throw new BridgeFailure("LABEL_ABSENT")
 	if (state === "STALE_ROOT") throw new BridgeFailure("LIST_STALE")
 }
@@ -183,7 +173,7 @@ const never = () => new Promise<never>(() => {})
 async function transferBatch(w: World, from: AztecAddress, { to, sends }: Parameters<AztecPort["transferBatch"]>[1], on: AztecSendHooks) {
 	const rows = checkedBatch(sends, SPONSORED_CALLS_PER_TX)
 	if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
-	for (const s of rows) assertListed(w, s.label, s.origin)
+	for (const s of rows) assertListed(w, s.label)
 	for (const s of rows) assertSpendable(noteValues(w, from, s.label), s.amount)
 	on.handoff()
 	return send(w, "transferPrivate", on, batchSpend(w, from, to, rows))
@@ -206,29 +196,29 @@ export function fixtureAztec(w: World): AztecPort {
 			return publicOf(w, owner)
 		},
 		labelsPerTx: SPONSORED_CALLS_PER_TX,
-		async transferPrivate(from, { to, amount, label, origin }, on) {
+		async transferPrivate(from, { to, amount, label }, on) {
 			// The wallet refuses an address that cannot receive notes before it proves anything.
 			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
-			assertListed(w, label, origin)
+			assertListed(w, label)
 			assertSpendable(noteValues(w, from, label), amount)
 			on.handoff()
 			return send(
 				w,
 				"transferPrivate",
 				on,
-				checkedSpend(w, from, label, origin, amount, () => w.s.aztecNotes.push({ owner: to, label, origin, value: amount })),
+				checkedSpend(w, from, label, amount, () => w.s.aztecNotes.push({ owner: to, label, value: amount })),
 			)
 		},
 		transferBatch: (from, a, on) => transferBatch(w, from, a, on),
-		async unshield(from, { amount, label, origin }, on) {
-			assertListed(w, label, origin)
+		async unshield(from, { amount, label }, on) {
+			assertListed(w, label)
 			assertSpendable(noteValues(w, from, label), amount)
 			on.handoff()
 			return send(
 				w,
 				"unshield",
 				on,
-				checkedSpend(w, from, label, origin, amount, () => addPublic(w, from, amount)),
+				checkedSpend(w, from, label, amount, () => addPublic(w, from, amount)),
 			)
 		},
 		async shield(from, amount, on) {
@@ -239,7 +229,7 @@ export function fixtureAztec(w: World): AztecPort {
 				const label = BigInt(w.nextHex(31)) % BN254_P
 				addPublic(w, from, -amount)
 				w.update((s) => {
-					s.aztecNotes.push({ owner: from, label, origin: 1, value: amount })
+					s.aztecNotes.push({ owner: from, label, value: amount })
 					s.allowList.pendingBirths.push(label)
 				})
 				return null
@@ -251,8 +241,7 @@ export function fixtureAztec(w: World): AztecPort {
 			if (ragequitChunks(values, amount).length !== 1) throw new BridgeFailure("NO_EXACT_CHUNKS")
 			on.handoff()
 			return send(w, "ragequit", on, () => {
-				const origin = ofLabel(w, from, label)[0]?.origin ?? 0
-				const change = spend(w, from, label, origin, amount)
+				const change = spend(w, from, label, amount)
 				if (typeof change === "string") return change
 				addExit(w, { kind: "ragequit", payee, amount, label })
 				return null
@@ -269,16 +258,16 @@ export function fixtureAztec(w: World): AztecPort {
 				return null
 			})
 		},
-		async exitPrivate(from, { payee, amount, label, origin }, on) {
+		async exitPrivate(from, { payee, amount, label }, on) {
 			checkPayee(w, payee)
-			assertListed(w, label, origin)
+			assertListed(w, label)
 			assertSpendable(noteValues(w, from, label), amount)
 			on.handoff()
 			return send(
 				w,
 				"exitPrivate",
 				on,
-				checkedSpend(w, from, label, origin, amount, () => addExit(w, { kind: "public", payee, amount, label: 0n })),
+				checkedSpend(w, from, label, amount, () => addExit(w, { kind: "public", payee, amount, label: 0n })),
 			)
 		},
 	}

@@ -12,7 +12,6 @@ import { useActionReason } from "./reasons"
 /** `send-label`: a send from this label alone, a developer action beside the panel's Send. */
 export type LabelAction = "send-label" | "unshield" | "exit" | "ragequit"
 
-const ORIGIN = { 0: "Bridged from the pool", 1: "Born on Aztec by a shield" } as const
 const PUBLIC_EXIT = "Ragequit is public: it shows the label on Ethereum."
 
 interface Props {
@@ -42,7 +41,7 @@ function CheckAgain({ waitMs, onClick }: { waitMs: number; onClick(): void }) {
 
 function useLabelState(allow: AllowListView | undefined, balance: LabelBalance) {
 	const { source } = useApp()
-	return labelStateOf(useLabelCheck(source, allow, balance.label, balance.origin), balance.origin)
+	return labelStateOf(useLabelCheck(source, allow, balance.label))
 }
 
 /** One label's private balance, its allow-list state in words, and what it can do. */
@@ -76,7 +75,6 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 				) : (
 					<StateBadge tone="neutral">Reading the allow list</StateBadge>
 				)}
-				<span>{ORIGIN[balance.origin]}</span>
 			</div>
 			<div className="flex flex-wrap items-start gap-1.5">
 				<ActionButton disabledReason={send} sharedReasonId={sharedWith(send)} onClick={() => onAction("send-label", balance)}>

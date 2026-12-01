@@ -10,7 +10,6 @@ import type {
 	BridgeRecordView,
 	ExitStatus,
 	ExitTicket,
-	Origin,
 	PoolNoteView,
 	RegistrationCall,
 	RegistrationStep,
@@ -199,7 +198,6 @@ export type L1TxState = "pending" | "mined" | "reverted" | "unknown"
 
 export interface LabelBalance {
 	label: bigint
-	origin: Origin
 	balance: bigint
 }
 
@@ -214,11 +212,7 @@ export interface AztecPort {
 	 * @throws `OVER_NOTE_CAP` before the handoff when one transaction cannot spend `amount` from the
 	 *   label's notes as read after that check (`spendCap`)
 	 */
-	transferPrivate(
-		from: AztecAddress,
-		a: { to: AztecAddress; amount: bigint; label: bigint; origin: Origin },
-		on: AztecSendHooks,
-	): Promise<Sent>
+	transferPrivate(from: AztecAddress, a: { to: AztecAddress; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * Label sends one `transferBatch` carries. A send plans by it and its copy counts by it, so an adapter
 	 * that carries more needs no screen change.
@@ -234,7 +228,7 @@ export interface AztecPort {
 	 */
 	transferBatch(from: AztecAddress, a: { to: AztecAddress; sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
 	/** A checked spend, as `transferPrivate`. */
-	unshield(from: AztecAddress, a: { amount: bigint; label: bigint; origin: Origin }, on: AztecSendHooks): Promise<Sent>
+	unshield(from: AztecAddress, a: { amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * Public balance into a new birth note under a fresh label; it spends no label, so no path is read.
 	 * @throws `OVER_PUBLIC_BALANCE` before the handoff when the public balance, read again, is below `amount`
@@ -252,10 +246,10 @@ export interface AztecPort {
 	exitPublic(from: AztecAddress, a: { payee: Address; amount: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * The hub's `exit_private` of `amount` of the label to `payee`, a checked spend whose public calls
-	 * name no Aztec account. Reverts whole if the label's roots changed before its public step.
+	 * name no Aztec account. Reverts whole if the registry's root changed before its public step.
 	 * @throws `OVER_NOTE_CAP` before the handoff when the label's 8 largest notes, read again, cannot cover `amount`
 	 */
-	exitPrivate(from: AztecAddress, a: { payee: Address; amount: bigint; label: bigint; origin: Origin }, on: AztecSendHooks): Promise<Sent>
+	exitPrivate(from: AztecAddress, a: { payee: Address; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 }
 
 /** Identical exits in one transaction differ only by their message index. */
@@ -295,14 +289,15 @@ export interface AllowListPort {
 	/** The record and its time, both read at one block. */
 	current(): Promise<AllowListView>
 	/**
-	 * `label`'s state in its origin's list under `view`'s record, with its path when `ACTIVE`, from the
-	 * snapshot of that record's lists; from a non-empty list, `ACTIVE` and `ABSENT` both come only from an
-	 * origin tree built to the record's root, and an empty list (root 0) is `ABSENT` for every label.
+	 * `label`'s state under `view`'s record, with its path to the record's root when `ACTIVE`, from the
+	 * snapshot of that record's lists. `ACTIVE` comes only from a list's tree built to its posted root,
+	 * `ABSENT` only once every non-empty list's tree is, and a reset record (root 0) is `ABSENT` for
+	 * every label.
 	 * Checks run one at a time, in call order. A list that failed (`LIST_TIMEOUT`, `LIST_MISMATCH`,
 	 * `LIST_OVERSIZED`, `LIST_CANCELLED`) keeps failing at once, with no work, until `checkAgain`.
 	 * @throws AllowListError
 	 */
-	check(view: AllowListView, label: bigint, origin: Origin): Promise<LabelCheck>
+	check(view: AllowListView, label: bigint): Promise<LabelCheck>
 	/**
 	 * Called with the running check's progress whenever it moves, and `null` once it ends. A check that
 	 * downloads and hashes nothing reports neither unless it runs long enough to need its Cancel.

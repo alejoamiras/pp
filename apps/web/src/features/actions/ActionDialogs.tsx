@@ -32,8 +32,8 @@ function LabelActionDialog({ account, action, onClose }: DialogProps<LabelHomeAc
 	const { aztec, refusal } = useApp()
 	const refused = refusal("balances") !== null
 	const listed = spendable(useBalances(aztec, account, !refused), refused)
-	const { label, origin } = action
-	const balance = { label, origin, balance: listed?.find((b) => b.label === label && b.origin === origin)?.balance ?? 0n }
+	const { label } = action
+	const balance = { label, balance: listed?.find((b) => b.label === label)?.balance ?? 0n }
 	switch (action.kind) {
 		case "send-label":
 			return <LabelSendDialog account={account} balance={balance} onClose={onClose} />

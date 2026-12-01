@@ -36,12 +36,15 @@ export const STACK_STEPS = [
 	"open",
 	"verify-deployment refused on open entries",
 	"verify-deployment --opened --bot",
-	"canary",
-	"pause",
-	"bot 2 stops",
+	"generation 2: file, deploy, verify-deployment",
+	"generation 2: bot posts beside bot 2",
+	"generation 2: verify-deployment --bot, open, --opened --bot",
+	"canary on generation 2",
+	"pause generation 1; generation 2 stays open",
+	"both bots stop",
 	"no key left",
 	"ASP requests",
-	"gas within budgets",
+	"gas within budgets, per generation",
 ] as const
 
 export const CANARY_FAILURES_STEPS = [

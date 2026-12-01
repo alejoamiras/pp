@@ -3,12 +3,12 @@
  * balances after the send landed. A send that fails, or whose outcome is unknown, shows none: only a
  * read says what happened then.
  */
-import type { AztecAddress, Origin } from "./stack-types"
+import type { AztecAddress } from "./stack-types"
 import type { TxAction } from "./tx"
 
 /** One balance a send moves; `new-label` is the label a shield creates, unknown until it is read. */
 export type Change =
-	| { kind: "label"; label: bigint; origin: Origin; delta: bigint }
+	| { kind: "label"; label: bigint; delta: bigint }
 	| { kind: "public"; delta: bigint }
 	| { kind: "new-label"; delta: bigint }
 
@@ -45,7 +45,7 @@ export const STAGE_COPY: Record<Stage, { title: string; body: string }> = {
 	included: { title: "In an Aztec block: updating your balances", body: "Your balances show the change once they are read." },
 }
 
-type At = { label: bigint; origin: Origin }
+type At = { label: bigint }
 
 /** The balances `action` moves; a private send's recipient is another account, so only the label falls. */
 export function changesOf(action: TxAction, amount: bigint, at?: At): Change[] {
@@ -87,5 +87,5 @@ export function pendingPrivate(activity: Activity | null, account: AztecAddress 
 
 function matches(c: Change, of: At | "public" | "new-label"): boolean {
 	if (typeof of === "string") return c.kind === of
-	return c.kind === "label" && c.label === of.label && c.origin === of.origin
+	return c.kind === "label" && c.label === of.label
 }

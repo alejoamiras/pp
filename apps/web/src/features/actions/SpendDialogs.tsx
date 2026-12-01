@@ -33,7 +33,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 	const facts = useFactsOf()
 	const send = () => {
 		if (!recipient || amount.amount === null) return
-		const a = { to: recipient, amount: amount.amount, label: balance.label, origin: balance.origin }
+		const a = { to: recipient, amount: amount.amount, label: balance.label }
 		const summary = [facts.label(a.label), { key: "to", term: "To", value: a.to, mono: true }, facts.amount(a.amount)]
 		const on = bound(live, account, act)
 		// A send to the same account moves nothing on this page.
@@ -76,7 +76,7 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 	const facts = useFactsOf()
 	const send = () => {
 		if (amount.amount === null) return
-		const a = { amount: amount.amount, label: balance.label, origin: balance.origin }
+		const a = { amount: amount.amount, label: balance.label }
 		const summary = [facts.label(a.label), facts.amount(a.amount), { key: "to", term: "To", value: "Your public balance" }]
 		const on = bound(live, account, act)
 		const r = { action: "unshield", summary, amount: a.amount, changes: changesOf("unshield", a.amount, a) } as const

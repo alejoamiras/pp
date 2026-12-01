@@ -4,7 +4,7 @@ import { type Activity, changesOf, pendingDelta, pendingPrivate } from "./pendin
 import type { AztecAddress } from "./stack-types"
 import type { TxAction } from "./tx"
 
-const AT = { label: 7n, origin: 0 as const }
+const AT = { label: 7n }
 const FROM = ACCOUNTS.aztec
 const OTHER = `0x${"2d".repeat(32)}` as AztecAddress
 
@@ -28,8 +28,7 @@ describe("pending changes", () => {
 		const a = activity("unshield")
 		expect(pendingDelta(a, OTHER, AT)).toBe(0n)
 		expect(pendingPrivate(a, OTHER)).toBe(0n)
-		expect(pendingDelta(a, FROM, { label: 8n, origin: 0 })).toBe(0n)
-		expect(pendingDelta(a, FROM, { label: 7n, origin: 1 })).toBe(0n)
+		expect(pendingDelta(a, FROM, { label: 8n })).toBe(0n)
 		expect(pendingDelta(null, FROM, "public")).toBe(0n)
 	})
 

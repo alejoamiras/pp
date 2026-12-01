@@ -139,7 +139,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 		const on = bound(live, account, act)
 		if (!on) return
 		// The note read runs under the send lock, so a second click or a Cancel meanwhile sends nothing more.
-		const at = { label: balance.label, origin: balance.origin }
+		const at = { label: balance.label }
 		const request = {
 			action: "ragequit",
 			summary: exitFacts(r, at.label),
@@ -282,7 +282,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
 	const confirm = async (r: Reviewed) => {
-		const a = { payee: r.payee, amount: r.amount, label: balance.label, origin: balance.origin }
+		const a = { payee: r.payee, amount: r.amount, label: balance.label }
 		const on = bound(live, account, act)
 		if (!on) return
 		const request = {

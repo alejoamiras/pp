@@ -87,7 +87,7 @@ describe("the fixture world", () => {
 		await second.driver.claim(claimable as BridgeRecordView, second.dispatch, signal)
 		expect(second.machine().step).toBe("claimed")
 		const minted = second.control.state().balances.filter((b) => b.label === LABELS.bridgeable.toString())
-		expect(minted).toEqual([{ owner: ACCOUNTS.aztec, label: LABELS.bridgeable.toString(), origin: 0, value: "70000000" }])
+		expect(minted).toEqual([{ owner: ACCOUNTS.aztec, label: LABELS.bridgeable.toString(), value: "70000000" }])
 		expect(second.control.state().notes.map((n) => [n.value, n.status])).toContainEqual(["30000000", "approved"])
 		expect(store.dump()).not.toContain(FAKE_SIGNATURE.slice(2))
 	})

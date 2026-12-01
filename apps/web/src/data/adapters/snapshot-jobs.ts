@@ -2,8 +2,8 @@
  * What the allow-list worker does with one request, apart from the worker itself so it runs in a
  * test. It holds one snapshot, for one record's lists, and the verified trees `LabelPathCache` keeps
  * for it. A snapshot is parsed without building a tree, and its declared roots and its lists' lengths
- * must be the record's before anything is hashed; a check then builds the label's origin tree and answers only once that
- * tree has its root, whether or not the list holds the label.
+ * must be the record's before anything is hashed; a check then builds the tree of the list that holds
+ * the label, or every non-empty list's tree when none does, and answers only once each has its root.
  */
 import { type AspSnapshot, LabelPathCache, parseAspSnapshotUnverified, SnapshotError } from "@pp/label-paths"
 import type { JobReply, JobRequest, ListFailure } from "./snapshot-protocol"
@@ -45,7 +45,7 @@ export function snapshotJobs(post: (reply: JobReply) => void) {
 		if (held?.key !== req.key) return { kind: "failed", failure: "NOT_LOADED" }
 		step = -1
 		try {
-			return { kind: "checked", result: cache.check(req.record, held.snapshot, req.label, req.origin, req.nowSec) }
+			return { kind: "checked", result: cache.check(req.record, held.snapshot, req.label, req.nowSec) }
 		} catch (err) {
 			// A list that does not build to its root is dropped: nothing more is checked against it.
 			held = null
