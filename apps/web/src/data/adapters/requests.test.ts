@@ -1,0 +1,134 @@
+import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
+import { Fr } from "@aztec-labs/aztec.js/fields"
+import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { describe, expect, test, vi } from "vitest"
+import { z } from "zod"
+import { stageManifest } from "../capabilities"
+import type { Stage } from "../ports"
+import type { AztecAddress } from "../stack-types"
+import type { HeldWallet } from "../wallet/connector"
+import { parseGrant } from "../wallet/grant"
+import type { AztecDeps } from "./aztec"
+import { stackRequests } from "./requests"
+
+const pages = vi.hoisted(() => ({ paid: [] as { commitment: unknown }[][] }))
+vi.mock("@aztec-labs/aztec.js/events", async (actual) => ({
+	...(await actual<object>()),
+	// One page per call, `nextCursor` while another follows; the cursor's shape is the node's business.
+	getPublicEvents: vi.fn(async (_node: unknown, _meta: unknown, filter: { afterEvent?: number }) => {
+		const i = filter.afterEvent ?? 0
+		return { events: (pages.paid[i] ?? []).map((event) => ({ event })), ...(i + 1 < pages.paid.length ? { nextCursor: i + 1 } : {}) }
+	}),
+}))
+
+const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
+const [HUB, TOKEN, FPC, ME] = [at("08"), at("09"), at("0c"), at("1c")]
+const T = { hub: HUB, token: TOKEN, sponsoredFpc: FPC }
+const HASH = at("ab")
+const CODE = { commitment: 0xc0n, key: 0x4e7n }
+
+function grantAt(stage: Stage, edit: (caps: Record<string, unknown>[]) => Record<string, unknown>[] = (c) => c) {
+	const manifest = stageManifest(stage, T)
+	const caps = manifest.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: ME }] } : c))
+	return parseGrant(manifest, { granted: edit(caps as Record<string, unknown>[]) })
+}
+
+function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint } = {}) {
+	const wallet = {
+		getAccounts: vi.fn(async () => [{ alias: "me", item: SdkAddress.fromStringUnsafe(ME) }]),
+		getChainInfo: vi.fn(async () => ({ chainId: new Fr(31337n), version: new Fr(5n) })),
+		registerContract: vi.fn(async () => {}),
+		simulateTx: vi.fn(async (_p: ExecutionPayload, _o: unknown): Promise<unknown> => ({})),
+		sendTx: vi.fn(async (_p: ExecutionPayload) => ({ txHash: { toString: () => HASH } })),
+		getPrivateEvents: vi.fn(async (_meta: unknown, _filter: unknown): Promise<unknown> => []),
+	}
+	const held: HeldWallet = { epoch: 3, wallet: wallet as unknown as Wallet, grant: o.grant ?? grantAt("2e") }
+	const node = {
+		getContract: vi.fn(async (a: { toString(): string }) => ({ address: a })),
+		getTxReceipt: vi.fn(async () => ({
+			status: "proposed",
+			isPending: () => false,
+			isDropped: () => false,
+			isMined: () => true,
+			hasExecutionSucceeded: () => true,
+		})),
+		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
+	}
+	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => held }
+	const requests = stackRequests({ aztec, sponsoredFpc: FPC, publicBalance: async () => o.publicBalance ?? 100n })
+	const handoff = vi.fn()
+	return { wallet, requests, handoff, on: () => ({ epoch: 3, handoff }) }
+}
+const calledFns = (p: ExecutionPayload) => p.calls.map((c) => c.name)
+
+describe("payment requests through the wallet", () => {
+	test("request codes are read only under the events grant, parsed as untrusted, and matched by their own tx hash", async () => {
+		const refused = rig({ grant: grantAt("2e", (caps) => caps.filter((c) => c.type !== "data")) })
+		await expect(refused.requests.requestCodes(ME)).rejects.toMatchObject({ code: "NOT_GRANTED" })
+		expect(refused.wallet.getPrivateEvents).not.toHaveBeenCalled()
+
+		const r = rig()
+		r.wallet.getPrivateEvents.mockResolvedValue([
+			{
+				event: { commitment: new Fr(CODE.commitment), key: CODE.key },
+				metadata: { txHash: { toString: () => HASH.toUpperCase().replace("0X", "0x") } },
+			},
+			{ event: { commitment: CODE.commitment, key: 1n }, metadata: { txHash: at("cd") } },
+			{ event: { commitment: 0xc1n, key: "" }, metadata: { txHash: at("cd") } },
+			{ event: { commitment: 0xc2n, key: 2n }, metadata: {} },
+			null,
+		])
+		await expect(r.requests.requestCodes(ME)).resolves.toEqual([{ ...CODE, txHash: HASH }])
+		expect(r.wallet.getPrivateEvents.mock.calls[0]?.[1]).toMatchObject({ scopes: [SdkAddress.fromStringUnsafe(ME)] })
+	})
+
+	test("a wallet whose answer aztec.js's schema refuses reads EVENTS_UNREADABLE; any other failure stays its own", async () => {
+		const r = rig()
+		const zod = z
+			.object({ event: z.object({}) })
+			.array()
+			.safeParse([{ packedEvent: "0x01" }]).error
+		r.wallet.getPrivateEvents.mockRejectedValueOnce(zod).mockRejectedValueOnce(new Error("socket closed"))
+		await expect(r.requests.requestCodes(ME)).rejects.toMatchObject({ code: "EVENTS_UNREADABLE" })
+		await expect(r.requests.requestCodes(ME)).rejects.toThrow("socket closed")
+	})
+
+	test("a payment over the balance, of a paid request, or one the dry run cannot meet sends nothing and never hands off", async () => {
+		pages.paid = [[{ commitment: 1n }], [{ commitment: CODE.commitment }]]
+		const pay = (r: ReturnType<typeof rig>) => r.requests.payRequest(ME, { code: CODE, amount: 5n }, r.on())
+		const paid = rig()
+		await expect(pay(paid)).rejects.toMatchObject({ code: "REQUEST_PAID" })
+		pages.paid = [[{ commitment: 1n }]]
+		const poor = rig({ publicBalance: 4n })
+		await expect(pay(poor)).rejects.toMatchObject({ code: "OVER_PUBLIC_BALANCE" })
+		const unknown = rig()
+		unknown.wallet.simulateTx.mockRejectedValue(new Error("Assertion failed: reading an unknown nullifier 'validity'"))
+		await expect(pay(unknown)).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
+		const other = rig()
+		other.wallet.simulateTx.mockRejectedValue(new Error("node timeout"))
+		await expect(pay(other)).rejects.toThrow("node timeout")
+		for (const r of [paid, poor, unknown, other]) expect([r.wallet.sendTx.mock.calls, r.handoff.mock.calls]).toEqual([[], []])
+	})
+
+	test("a payment the dry run meets is sent as dry-run, sponsored, and the opening goes out the same way", async () => {
+		pages.paid = []
+		const r = rig()
+		await expect(r.requests.payRequest(ME, { code: CODE, amount: 5n }, r.on())).resolves.toEqual({ txHash: HASH, status: "success" })
+		const [simulated] = r.wallet.simulateTx.mock.calls[0] ?? []
+		const [sent] = r.wallet.sendTx.mock.calls[0] ?? []
+		expect(sent).toBe(simulated)
+		expect(calledFns(sent as ExecutionPayload)).toEqual(["sponsor_unconditionally", "pay_request"])
+		await r.requests.openRequest(ME, r.on())
+		expect(calledFns(r.wallet.sendTx.mock.calls[1]?.[0] as ExecutionPayload)).toEqual(["sponsor_unconditionally", "open_request"])
+		expect(r.handoff).toHaveBeenCalledTimes(2)
+	})
+
+	test("a request reads paid only once a payment of its own commitment is on a page", async () => {
+		const { requests } = rig()
+		pages.paid = [[{ commitment: 1n }], [{ commitment: "0xc0" }]]
+		await expect(requests.requestStatus(CODE.commitment)).resolves.toBe("paid")
+		pages.paid = [[{ commitment: 1n }], [{ commitment: 2n }]]
+		await expect(requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
+	})
+})

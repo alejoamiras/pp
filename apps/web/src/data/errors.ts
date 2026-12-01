@@ -4,6 +4,7 @@
  */
 import type { BridgeClientErrorCode, StaleRootCode } from "./stack-types"
 import type { PayeeRefusal } from "./parse"
+import type { RequestCodeRefusal } from "./request-code"
 
 /** Outcomes the app names itself, beside bridge-core's closed set. */
 export type AppCode =
@@ -45,6 +46,9 @@ export type AppCode =
 	| "NOT_SENT"
 	| "PAGE_LOAD_FAILED"
 	| "PROVING_FILES_FAILED"
+	| "REQUEST_UNKNOWN"
+	| "REQUEST_PAID"
+	| "EVENTS_UNREADABLE"
 	| "UNKNOWN"
 
 /**
@@ -149,6 +153,11 @@ const MESSAGES: Record<UiCode, string> = {
 	PAGE_LOAD_FAILED: "A part of this page failed to load. Reload the page.",
 	PROVING_FILES_FAILED:
 		"The proving files did not load or did not match what this app expects, so nothing was sent. Reload the page and try again.",
+	REQUEST_UNKNOWN:
+		"The request is not on chain yet, was opened under an earlier intake, or the code is wrong; try again in a minute if it is new. Nothing was sent.",
+	REQUEST_PAID: "This request is already paid, so nothing was sent.",
+	EVENTS_UNREADABLE:
+		"Your Aztec wallet can't list request codes yet. You can still open and pay requests; their codes show here once your wallet can list them.",
 	UNKNOWN: "Something went wrong, and we can't tell whether anything was sent. Reload to check.",
 }
 
@@ -168,6 +177,14 @@ export const PAYEE_MESSAGES: Record<PayeeRefusal, string> = {
 }
 
 export const RECIPIENT_MESSAGE = "Enter an Aztec address: 0x followed by 64 hex digits."
+
+/** Why a pasted request code is refused, each with what to do instead. */
+export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {
+	prefix: "That is not a request code: a code starts with ppreq1:. Paste the whole code.",
+	format: "That code is incomplete or mistyped. Copy it again from whoever sent it.",
+	field: "That code holds a value no request can have. Copy it again from whoever sent it.",
+	token: "That code is for another token, so this page cannot pay it.",
+}
 
 /** The worst case of sending again after `UNCERTAIN`, said before the button. */
 export const UNCERTAIN_WORST_CASE = "A note can be spent only once, so if both transactions go out, one fails and costs gas only."
@@ -223,6 +240,12 @@ export function isUserRejection(err: unknown): boolean {
 		if (e.code === 4001 || e.name === "UserRejectedRequestError") return true
 		if (typeof e.message === "string" && REJECTION_WORDS.test(e.message)) return true
 	}
+	return false
+}
+
+/** Whether a message in `err`'s chain matches `re`: it picks the page's sentence, never whether anything was sent. */
+export function messageMatches(err: unknown, re: RegExp): boolean {
+	for (const e of chain(err)) if (typeof e.message === "string" && re.test(e.message)) return true
 	return false
 }
 

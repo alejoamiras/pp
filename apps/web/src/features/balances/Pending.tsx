@@ -19,6 +19,8 @@ const TITLE: Record<TxAction, (amount: string) => string> = {
 	ragequit: (a) => `Leaving to Ethereum with ${a}`,
 	exitPublic: (a) => `Withdrawing ${a} to Ethereum`,
 	exitPrivate: (a) => `Withdrawing ${a} to Ethereum`,
+	openRequest: () => "Opening a payment request",
+	payRequest: (a) => `Paying ${a} into a request`,
 }
 
 /**

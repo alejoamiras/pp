@@ -108,7 +108,7 @@ describe("dispatch", () => {
 	test("refuses with no grant, outside the stage, or off the granted contracts", () => {
 		const scopes = new Set([...requiredScopes("claim", T), ...requiredScopes("shield", T)])
 		const can = (g: Grant | null, a: AztecAction) => canDispatch(g, a, "2b", T)
-		const all: Grant = { accounts: [], contracts: [T.hub, T.token], scopes }
+		const all: Grant = { accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [] }
 		const refused = [can(all, "shield"), can(null, "claim"), can({ ...all, contracts: [T.token] }, "claim")]
 		expect([can(all, "claim"), ...refused]).toEqual([true, false, false, false])
 	})
@@ -135,6 +135,8 @@ describe("dispatch", () => {
 			["shield", ["shield", "publicBalance"]],
 			["exitPublic", ["exitPublic", "publicBalance"]],
 			["exitPrivate", ["exitPrivate", "notes"]],
+			["openRequest", ["openRequest", "requestCodes"]],
+			["payRequest", ["payRequest", "publicBalance"]],
 		]
 		for (const [member, actions] of needs)
 			for (const withheld of actions) {
@@ -193,6 +195,9 @@ describe("the contracts an action's call registers", () => {
 		["shield", "2c"],
 		["exitPublic", "2d"],
 		["exitPrivate", "2e"],
+		["openRequest", "2c"],
+		["payRequest", "2c"],
+		["requestCodes", "2c"],
 	])("a full grant at every stage leaves %s as it was: allowed from stage %s on", (action, from) => {
 		const got = STAGES.map((s) => dispatchRefusal(grantAt(s), action, s, T))
 		expect(got).toEqual(STAGES.map((s) => (s >= from ? null : "STAGE_UNSUPPORTED")))

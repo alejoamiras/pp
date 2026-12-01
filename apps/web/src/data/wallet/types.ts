@@ -22,6 +22,8 @@ export interface Grant {
 	readonly contracts: readonly AztecAddress[]
 	/** `scopeKey` of every requested function scope the wallet granted. */
 	readonly scopes: ReadonlySet<string>
+	/** Contracts whose private events the app may read, in request order. */
+	readonly privateEvents: readonly AztecAddress[]
 }
 
 export interface AztecConnection {

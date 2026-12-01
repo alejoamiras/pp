@@ -63,7 +63,10 @@ export function changesOf(action: TxAction, amount: bigint, at?: At): Change[] {
 				{ kind: "new-label", delta: amount },
 			]
 		case "exitPublic":
+		case "payRequest":
 			return [{ kind: "public", delta: -amount }]
+		case "openRequest":
+			return []
 	}
 }
 

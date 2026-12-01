@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest"
 import { type AztecAction, stageManifest } from "../capabilities"
 import { canDispatch } from "../actions"
 import type { AztecAddress } from "../stack-types"
+import { toSdkManifest } from "./connector"
 import { ACCOUNT_ALIAS_MAX, grantedAccounts, grantedAliases, MAX_GRANTED_ACCOUNTS, parseGrant, scopeKey } from "./grant"
 import { accountName } from "./types"
 
@@ -54,6 +55,34 @@ describe("the grant's permission flags", () => {
 			c.type === "contracts" ? { ...c, contracts: null } : c.type === "transaction" ? { type: c.type } : c,
 		)
 		expect([usable(parseGrant(request, malformed)), parseGrant(request, { granted: null }).contracts]).toEqual([[], []])
+	})
+})
+
+describe("the grant of the token's private events", () => {
+	const T = { hub: address(0xa1) as AztecAddress, token: address(0xb2) as AztecAddress, sponsoredFpc: address(0xc3) as AztecAddress }
+	const request = stageManifest("2c", T)
+	type Cap = Record<string, unknown>
+	/** The SDK-shaped answer, addresses as the SDK's class, with `edit` applied to the list of capabilities. */
+	const answer = (edit: (caps: Cap[]) => Cap[] = (c) => c) => ({
+		granted: edit(
+			(toSdkManifest(request).capabilities as unknown as Cap[]).map((c) =>
+				c.type === "accounts" ? { ...c, accounts: [{ item: address(0x1c4f) }] } : c,
+			),
+		),
+	})
+	const data = (contracts: unknown) => (caps: Cap[]) => caps.map((c) => (c.type === "data" ? { ...c, privateEvents: { contracts } } : c))
+	const can = (g: ReturnType<typeof parseGrant>) =>
+		(["requestCodes", "openRequest", "payRequest", "shield"] as const).filter((a) => canDispatch(g, a, "2c", T))
+
+	test("is read from an SDK-shaped answer, and a refused one closes only the reads of request codes", () => {
+		const full = parseGrant(request, answer())
+		expect([full.privateEvents, can(full)]).toEqual([[T.token], ["requestCodes", "openRequest", "payRequest", "shield"]])
+		const refused = [answer((caps) => caps.filter((c) => c.type !== "data")), answer(data([address(0xa1)])), answer(data(null))]
+		for (const a of refused) expect(can(parseGrant(request, a))).toEqual(["openRequest", "payRequest", "shield"])
+	})
+
+	test("a wildcard on the events grants nothing at all, as any other wildcard", () => {
+		expect(parseGrant(request, answer(data("*")))).toMatchObject({ contracts: [], scopes: new Set(), privateEvents: [] })
 	})
 })
 

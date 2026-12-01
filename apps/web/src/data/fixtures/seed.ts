@@ -92,6 +92,17 @@ export interface FixtureExit {
 	settledTx?: `0x${string}`
 }
 
+/** A payment request as the fixture token and its opener's wallet hold it. */
+export interface FixtureRequest {
+	owner: AztecAddress
+	commitment: bigint
+	key: bigint
+	/** The birth label the paid note carries. */
+	label: bigint
+	txHash: `0x${string}`
+	paid?: { payer: AztecAddress; amount: bigint }
+}
+
 export interface WorldState {
 	v: 1
 	l1Block: number
@@ -105,6 +116,8 @@ export interface WorldState {
 	publicBalances: { owner: AztecAddress; amount: bigint }[]
 	bridges: FixtureBridge[]
 	exits: FixtureExit[]
+	/** Absent in a world stored before requests existed. */
+	requests?: FixtureRequest[]
 	allowList: {
 		sequence: bigint
 		rootTime: bigint

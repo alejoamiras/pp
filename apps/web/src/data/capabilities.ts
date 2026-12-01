@@ -5,7 +5,8 @@
  * Placement follows the wallet's routing: `#[external("utility")]` reads under `simulation.utilities`;
  * public views and every send's dry run under `simulation.transactions`; sends, and the fee
  * contract's `sponsor_unconditionally` that rides in each of them, under `transaction`. The fee
- * contract is called, never registered, so it stays out of `contracts`.
+ * contract is called, never registered, so it stays out of `contracts`. A private-event read asks for its
+ * contract under `data`, which aztec.js 6.0.0 scopes per contract, not per event.
  */
 import type { AztecAddress } from "./stack-types"
 import type { Stage } from "./ports"
@@ -22,15 +23,23 @@ export interface FunctionScope {
 	function: string
 }
 
+export interface DataScope {
+	type: "data"
+	privateEvents: { contracts: AztecAddress[] }
+}
+
+type BaseCapabilities = [
+	{ type: "accounts"; canGet: true; canCreateAuthWit: false },
+	{ type: "contracts"; contracts: AztecAddress[]; canRegister: true; canGetMetadata: true },
+	{ type: "simulation"; transactions: { scope: FunctionScope[] }; utilities: { scope: FunctionScope[] } },
+	{ type: "transaction"; scope: FunctionScope[] },
+]
+
 export interface Manifest {
 	version: "1.0"
 	metadata: { name: "pp"; version: string }
-	capabilities: [
-		{ type: "accounts"; canGet: true; canCreateAuthWit: false },
-		{ type: "contracts"; contracts: AztecAddress[]; canRegister: true; canGetMetadata: true },
-		{ type: "simulation"; transactions: { scope: FunctionScope[] }; utilities: { scope: FunctionScope[] } },
-		{ type: "transaction"; scope: FunctionScope[] },
-	]
+	/** `data` only from a stage with a private-event read. */
+	capabilities: BaseCapabilities | [...BaseCapabilities, DataScope]
 }
 
 /** Everything the app does on Aztec; dispatch refuses an action whose scopes were not all granted. */
@@ -46,6 +55,9 @@ export type AztecAction =
 	| "exitPublic"
 	| "exitPrivate"
 	| "shield"
+	| "openRequest"
+	| "payRequest"
+	| "requestCodes"
 
 /** The app's own contracts, the only ones it registers with the wallet. */
 export type AppContract = "hub" | "token"
@@ -53,8 +65,9 @@ interface ActionSpec {
 	stage: Stage
 	/** Where `fn` lives. */
 	contract: AppContract
+	/** For `events`, the event read: the grant covers every event of `contract`. */
 	fn: string
-	kind: "utility" | "view" | "send"
+	kind: "utility" | "view" | "send" | "events"
 	/** Every contract the call runs, so the wallet must have registered: a hub call that moves the token runs the token too. */
 	registers: readonly AppContract[]
 }
@@ -73,6 +86,9 @@ const ACTIONS: Record<AztecAction, ActionSpec> = {
 	transferLabels: { stage: "2b", contract: "token", fn: "transfer_private_labels", kind: "send", registers: TOKEN },
 	unshield: { stage: "2b", contract: "token", fn: "unshield", kind: "send", registers: TOKEN },
 	shield: { stage: "2c", contract: "token", fn: "shield", kind: "send", registers: TOKEN },
+	openRequest: { stage: "2c", contract: "token", fn: "open_request", kind: "send", registers: TOKEN },
+	payRequest: { stage: "2c", contract: "token", fn: "pay_request", kind: "send", registers: TOKEN },
+	requestCodes: { stage: "2c", contract: "token", fn: "RequestOpened", kind: "events", registers: TOKEN },
 	exitPublic: { stage: "2d", contract: "hub", fn: "exit_public", kind: "send", registers: BOTH },
 	exitPrivate: { stage: "2e", contract: "hub", fn: "exit_private", kind: "send", registers: BOTH },
 }
@@ -86,14 +102,21 @@ function actionsOf(stage: Stage): AztecAction[] {
 	return (Object.keys(ACTIONS) as AztecAction[]).filter((a) => inStage(a, stage))
 }
 
-/** The scopes one action needs, each as `scopeKey`; a send also needs the sponsor in both buckets. */
+/** The function scopes one action needs, each as `scopeKey`; a send also needs the sponsor in both buckets. */
 export function requiredScopes(action: AztecAction, t: CapabilityTargets): string[] {
 	const { contract, fn, kind } = ACTIONS[action]
 	const at = t[contract]
+	if (kind === "events") return []
 	if (kind === "utility") return [scopeKey("simulation.utilities", at, fn)]
 	if (kind === "view") return [scopeKey("simulation.transactions", at, fn)]
 	const both = (c: AztecAddress, f: string): string[] => [scopeKey("simulation.transactions", c, f), scopeKey("transaction", c, f)]
 	return [...both(at, fn), ...both(t.sponsoredFpc, SPONSOR)]
+}
+
+/** The contracts whose private events `action` reads, which the grant's `privateEvents` must list. */
+export function requiredEvents(action: AztecAction, t: CapabilityTargets): AztecAddress[] {
+	const { contract, kind } = ACTIONS[action]
+	return kind === "events" ? [t[contract]] : []
 }
 
 /** The contracts `action`'s call registers: its send registers exactly these, and the granted `contracts` must list every one. */
@@ -104,7 +127,11 @@ function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): Func
 	for (const a of actionsOf(stage)) {
 		const { contract, fn, kind } = ACTIONS[a]
 		const wanted =
-			bucket === "simulation.utilities" ? kind === "utility" : bucket === "transaction" ? kind === "send" : kind !== "utility"
+			bucket === "simulation.utilities"
+				? kind === "utility"
+				: bucket === "transaction"
+					? kind === "send"
+					: kind === "view" || kind === "send"
 		if (wanted) out.push({ contract: t[contract], function: fn })
 	}
 	if (bucket !== "simulation.utilities") out.push({ contract: t.sponsoredFpc, function: SPONSOR })
@@ -113,18 +140,20 @@ function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): Func
 
 /** The request a wallet sees at connect for `stage`. */
 export function stageManifest(stage: Stage, t: CapabilityTargets): Manifest {
+	const base: BaseCapabilities = [
+		{ type: "accounts", canGet: true, canCreateAuthWit: false },
+		{ type: "contracts", contracts: [t.hub, t.token], canRegister: true, canGetMetadata: true },
+		{
+			type: "simulation",
+			transactions: { scope: scopesIn("simulation.transactions", stage, t) },
+			utilities: { scope: scopesIn("simulation.utilities", stage, t) },
+		},
+		{ type: "transaction", scope: scopesIn("transaction", stage, t) },
+	]
+	const events = [...new Set(actionsOf(stage).flatMap((a) => requiredEvents(a, t)))]
 	return {
 		version: "1.0",
 		metadata: { name: "pp", version: "0.1.0" },
-		capabilities: [
-			{ type: "accounts", canGet: true, canCreateAuthWit: false },
-			{ type: "contracts", contracts: [t.hub, t.token], canRegister: true, canGetMetadata: true },
-			{
-				type: "simulation",
-				transactions: { scope: scopesIn("simulation.transactions", stage, t) },
-				utilities: { scope: scopesIn("simulation.utilities", stage, t) },
-			},
-			{ type: "transaction", scope: scopesIn("transaction", stage, t) },
-		],
+		capabilities: events.length === 0 ? base : [...base, { type: "data", privateEvents: { contracts: events } }],
 	}
 }

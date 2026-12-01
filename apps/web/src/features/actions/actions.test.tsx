@@ -230,6 +230,7 @@ describe("the action dialogs", () => {
 			patch: (s) => ({
 				...s,
 				receipts: {
+					...s.receipts,
 					aztec: async () => {
 						reads++
 						if (receipt === null) throw new Error("the node is unreachable")
@@ -282,6 +283,7 @@ describe("the action dialogs", () => {
 			patch: (s) => ({
 				...s,
 				receipts: {
+					...s.receipts,
 					aztec: async () => {
 						reads++
 						return { status: "success" }

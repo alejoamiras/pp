@@ -18,8 +18,11 @@ import type { World } from "./world"
  * - `open`, `settle`: throw the code; `hangNext("settle")` never answers after the handoff.
  * - `register`: the registration step throws the code; its calls take the `send` faults, `REVERTED`
  *   and `PENDING` at the receipt.
- * - The reads `balancesByLabel`, `notesByLabel`, `publicBalance`, `notes` (the pool's) and `tickets`
- *   (`readGate`): throw the code; `hangNext` holds the next call forever, as a page still loading.
+ * - The reads `balancesByLabel`, `notesByLabel`, `publicBalance`, `notes` (the pool's), `tickets`,
+ *   `requestCodes` and `requestStatus` (`readGate`): throw the code; `hangNext` holds the next call
+ *   forever, as a page still loading. `requestCodes` with `EVENTS_UNREADABLE` is a wallet whose answer
+ *   aztec.js refuses.
+ * - `openRequest` and `payRequest` take the token calls' faults.
  */
 export const FIXTURE_OPS = [
 	"open",
@@ -34,6 +37,8 @@ export const FIXTURE_OPS = [
 	"ragequit",
 	"exitPublic",
 	"exitPrivate",
+	"openRequest",
+	"payRequest",
 	"settle",
 	"register",
 	"balancesByLabel",
@@ -41,6 +46,8 @@ export const FIXTURE_OPS = [
 	"publicBalance",
 	"notes",
 	"tickets",
+	"requestCodes",
+	"requestStatus",
 ] as const
 
 export type FixtureOp = (typeof FIXTURE_OPS)[number]

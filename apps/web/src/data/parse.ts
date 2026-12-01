@@ -84,6 +84,11 @@ export function parseLabel(value: unknown): bigint | null {
 	return n >= 0n && n < BN254_P ? n : null
 }
 
+/** A field element from a wallet or a node: a bigint, decimal or hex text, or an object (an `Fr`) whose text is one. */
+export function parseField(value: unknown): bigint | null {
+	return parseLabel(typeof value === "object" ? textOf(value) : value)
+}
+
 /**
  * One `private_balances_by_label` row, `(label, balance)`, as a wallet answers it. A row of any other
  * width is refused: a token class with another row would otherwise be read with the wrong field as the balance.

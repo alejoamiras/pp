@@ -6,7 +6,7 @@ import { codeOf, isUserRejection, type UiCode } from "./errors"
 import type { Hex } from "viem"
 import type { Sent } from "./ports"
 
-export type TxAction = "transferPrivate" | "unshield" | "shield" | "ragequit" | "exitPublic" | "exitPrivate"
+export type TxAction = "transferPrivate" | "unshield" | "shield" | "ragequit" | "exitPublic" | "exitPrivate" | "openRequest" | "payRequest"
 
 /** What a reverted send of each action says; any other action reads `TX_REVERTED`. */
 const REVERTED: Partial<Record<TxAction, UiCode>> = { unshield: "UNSHIELD_REVERTED", exitPrivate: "WITHDRAW_REVERTED" }
@@ -45,10 +45,10 @@ export function beforeHandoffOutcome(err: unknown): TxOutcome {
 export const isFinal = (revertBlock: number, finalized: number | undefined): boolean => finalized !== undefined && finalized >= revertBlock
 
 /**
- * Actions with a constrained delivery from the account: change, or a shield's note and announcement. An
- * exact-chunk ragequit has none.
+ * Actions with a constrained delivery from the account: change, a shield's note and announcement, or an
+ * opening's announcement. An exact-chunk ragequit has none, and a payment's note is completed in public.
  */
-export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unshield", "exitPrivate", "shield"])
+export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unshield", "exitPrivate", "shield", "openRequest"])
 
 /**
  * Delivering actions whose public step can revert after the wallet proved them: unshield and exit re-check

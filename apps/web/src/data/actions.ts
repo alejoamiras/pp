@@ -2,7 +2,7 @@
  * The action layer: an Aztec call goes out only when the stage's request named it and the wallet's
  * answer granted every scope it needs. A refusal throws before the port is called.
  */
-import { type AztecAction, type CapabilityTargets, inStage, registeredBy, requiredScopes } from "./capabilities"
+import { type AztecAction, type CapabilityTargets, inStage, registeredBy, requiredEvents, requiredScopes } from "./capabilities"
 import type { AztecPort, Stage } from "./ports"
 import type { Grant } from "./wallet/types"
 
@@ -21,6 +21,7 @@ export class NotGrantedError extends Error {
 export function canDispatch(grant: Grant | null, action: AztecAction, stage: Stage, t: CapabilityTargets): boolean {
 	if (grant === null || !inStage(action, stage)) return false
 	if (!registeredBy(action).every((c) => grant.contracts.includes(t[c]))) return false
+	if (!requiredEvents(action, t).every((c) => grant.privateEvents.includes(c))) return false
 	return requiredScopes(action, t).every((k) => grant.scopes.has(k))
 }
 
@@ -49,6 +50,10 @@ const PORT_ACTIONS: Record<keyof AztecPort, readonly AztecAction[]> = {
 	ragequit: ["ragequit", "notes"],
 	exitPublic: ["exitPublic", "publicBalance"],
 	exitPrivate: ["exitPrivate", "notes"],
+	// Its code comes back only as a private event, so without that read the page could never show it.
+	openRequest: ["openRequest", "requestCodes"],
+	payRequest: ["payRequest", "publicBalance"],
+	requestCodes: ["requestCodes"],
 }
 
 /** `port` behind the dispatch check; `allowed` is read at each call, so a new grant applies at once. */
@@ -70,5 +75,8 @@ export function guardAztec(port: AztecPort, allowed: (action: AztecAction) => bo
 		ragequit: guard("ragequit"),
 		exitPublic: guard("exitPublic"),
 		exitPrivate: guard("exitPrivate"),
+		openRequest: guard("openRequest"),
+		payRequest: guard("payRequest"),
+		requestCodes: guard("requestCodes"),
 	}
 }
