@@ -65,15 +65,14 @@ describe("the nullifier rule", () => {
 		expect(partShape([max - 2n, 5n, 2n], max)).toBeNull()
 	})
 
+	// A cold pair's later handshakes squash, so a cold pair lands one.
 	test.each([
-		["6 labels of 8, warm", parts([6, 8, 1]), 0, 0, 61],
-		["5 labels of 8, recipient cold, self warm", parts([5, 8, 1]), 5, 0, 56],
-		["6 labels of 8, one handshake for the call", parts([6, 8, 1]), 1, 0, 62],
-		["6 labels of 8, recipient cold", parts([6, 8, 1]), 6, 0, 67],
-		["7 labels of 8, warm", parts([7, 8, 1]), 0, 0, 71],
-		["6 of 4 notes and 2 of 3, both cold, as a first transaction", parts([6, 4, 1], [2, 3, 1]), 16, 2, 65],
-	] as const)("counts a measured row: %s", (_, shape, handshakes, init, want) => {
-		expect(txNullifiers(shape, handshakes, init)).toBe(want)
+		["6 labels of 8, warm", parts([6, 8, 1]), 0, 61],
+		["6 labels of 8, a pair another app opened", parts([6, 8, 1]), 1, 62],
+		["4 of 4 notes and 4 of 3, both pairs cold", parts([4, 4, 1], [4, 3, 1]), 2, 47],
+		["5 labels of 8, both pairs cold", parts([5, 8, 1]), 2, 53],
+	] as const)("matches a count the TXE lands: %s", (_, shape, landedHandshakes, want) => {
+		expect(txNullifiers(shape, landedHandshakes, 0)).toBe(want)
 	})
 
 	test.each([
