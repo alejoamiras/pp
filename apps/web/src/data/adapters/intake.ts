@@ -2,7 +2,8 @@
  * The registry's birth intake. The token reads it at the proof's anchor in every shield, opening and
  * payment, and refuses all three while it is zero ("birth intake unset"). The wallet hits that refusal in
  * its own simulation, past the handoff, where a send without a dry run reads as possibly sent and holds the
- * account, so the page reads the intake before the handoff.
+ * account, so the page reads the intake before the handoff. The wallet picks its anchor itself: a pause
+ * landing between this read and that anchor still fails past the handoff.
  */
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
@@ -13,14 +14,20 @@ import type { AztecAddress } from "../stack-types"
 
 export type IntakeNode = Pick<AztecNode, "getPublicStorageAt">
 
-/**
- * Throws `INTAKE_PAUSED` when the intake reads zero at the node's latest block. A pause landing after this
- * read still meets the token's refusal; `intakePaused` names it where a dry run catches it.
- */
+const pausedNow = async (node: IntakeNode, registry: AztecAddress): Promise<boolean> =>
+	(await node.getPublicStorageAt("latest", SdkAddress.fromStringUnsafe(registry), new Fr(BIRTH_INTAKE_SLOT))).isZero()
+
+/** Throws `INTAKE_PAUSED` when the intake reads zero at the node's latest block. */
 export async function assertIntakeOpen(node: IntakeNode, registry: AztecAddress): Promise<void> {
-	const intake = await node.getPublicStorageAt("latest", SdkAddress.fromStringUnsafe(registry), new Fr(BIRTH_INTAKE_SLOT))
-	if (intake.isZero()) throw new BridgeFailure("INTAKE_PAUSED")
+	if (await pausedNow(node, registry)) throw new BridgeFailure("INTAKE_PAUSED")
 }
 
-/** The token's refusal of a proof anchored while the intake was zero. */
-export const intakePaused = (err: unknown): boolean => messageMatches(err, /birth intake unset/)
+/**
+ * Whether a payment's failed dry run is the token refusing a paused intake: "birth intake unset" at the
+ * anchor, or "intake changed" in the public step while the intake now reads zero. A nonzero change is an
+ * opening under an earlier intake, and an unreadable intake leaves the refusal as it was.
+ */
+export async function pausedRefusal(err: unknown, node: IntakeNode, registry: AztecAddress): Promise<boolean> {
+	if (messageMatches(err, /birth intake unset/)) return true
+	return messageMatches(err, /intake changed/) && (await pausedNow(node, registry).catch(() => false))
+}

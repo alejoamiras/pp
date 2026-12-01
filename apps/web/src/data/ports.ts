@@ -303,7 +303,8 @@ export interface AztecPort {
 	openRequest(from: AztecAddress, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * Pays `amount` of `from`'s public balance into the request `code` names; `from` and the amount are public.
-	 * @throws before the handoff, `PAYMENT_AMOUNT_INVALID` for an amount outside 1 to 2^128 - 1,
+	 * @throws before the handoff, RangeError for a code part outside the field, which a parsed code never
+	 *   has, `PAYMENT_AMOUNT_INVALID` for an amount outside 1 to 2^128 - 1,
 	 *   `OVER_PUBLIC_BALANCE` when the public balance, read again, is below `amount`, `REQUEST_PAID` when
 	 *   the chain already shows its payment, `INTAKE_PAUSED` when the registry's birth intake reads zero
 	 *   (read first, or met in the dry run), and `REQUEST_UNKNOWN` when the token's dry run finds no

@@ -6,6 +6,7 @@ import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { describe, expect, test, vi } from "vitest"
 import { z } from "zod"
 import { stageManifest } from "../capabilities"
+import { BN254_P } from "../parse"
 import type { Stage } from "../ports"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
@@ -132,10 +133,28 @@ describe("payment requests through the wallet", () => {
 		const racing = rig()
 		racing.wallet.simulateTx.mockRejectedValue(new Error("Assertion failed: birth intake unset 'intake'"))
 		await expect(pay(racing)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		// Paused after the anchor: the public step's "intake changed" is a pause only while the intake reads zero.
+		const changed = new Error("Assertion failed: intake changed")
+		const late = rig()
+		late.wallet.simulateTx.mockRejectedValue(changed)
+		late.node.getPublicStorageAt.mockResolvedValueOnce(new Fr(0x1eaen)).mockResolvedValueOnce(Fr.ZERO)
+		await expect(pay(late)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		const moved = rig()
+		moved.wallet.simulateTx.mockRejectedValue(changed)
+		moved.node.getPublicStorageAt.mockResolvedValueOnce(new Fr(0x1eaen)).mockResolvedValueOnce(new Fr(0x1ebn))
+		await expect(pay(moved)).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
+		const unread = rig()
+		unread.wallet.simulateTx.mockRejectedValue(changed)
+		unread.node.getPublicStorageAt.mockResolvedValueOnce(new Fr(0x1eaen)).mockRejectedValueOnce(new Error("node down"))
+		await expect(pay(unread)).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
 		const amounts = rig()
 		for (const amount of [0n, -1n, 1n << 128n])
 			await expect(pay(amounts, amount)).rejects.toMatchObject({ code: "PAYMENT_AMOUNT_INVALID" })
-		for (const r of [paused, racing, amounts]) expect([r.wallet.sendTx.mock.calls, r.handoff.mock.calls]).toEqual([[], []])
+		await expect(amounts.requests.payRequest(ME, { code: { ...CODE, key: BN254_P }, amount: 0n }, amounts.on())).rejects.toThrow(
+			RangeError,
+		)
+		for (const r of [paused, racing, late, moved, unread, amounts])
+			expect([r.wallet.sendTx.mock.calls, r.handoff.mock.calls]).toEqual([[], []])
 	})
 
 	test("a payment the dry run meets is sent as dry-run, sponsored, and the opening goes out the same way", async () => {

@@ -11,7 +11,7 @@ import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
-import { assertPaymentAmount, parseOpenedRequests } from "../request-code"
+import { assertPayment, parseOpenedRequests } from "../request-code"
 import { assertIntakeOpen, fixtureLabelState } from "./allow-list"
 import { checkedBatch, type LabelSend } from "../send-plan"
 import { type FixtureOp, readGate } from "./faults"
@@ -93,9 +93,9 @@ function openRequest(w: World, owner: AztecAddress, txHash: `0x${string}`): null
 	return null
 }
 
-/** The stack port's pre-handoff refusals, in its order: the amount, the balance read again, the chain's payment, the intake, the token's dry run. */
+/** The stack port's pre-handoff refusals, in its order: the code and amount, the balance read again, the chain's payment, the intake, the token's dry run. */
 function assertPayable(w: World, from: AztecAddress, { code, amount }: Parameters<AztecPort["payRequest"]>[1]): void {
-	assertPaymentAmount(amount)
+	assertPayment({ code, amount })
 	if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 	const request = w.s.requests?.find((r) => r.commitment === code.commitment)
 	if (request?.paid) throw new BridgeFailure("REQUEST_PAID")
@@ -107,6 +107,8 @@ function assertPayable(w: World, from: AztecAddress, { code, amount }: Parameter
 function payRequest(w: World, from: AztecAddress, commitment: bigint, amount: bigint): string | null {
 	const request = w.s.requests?.find((r) => r.commitment === commitment)
 	if (!request || request.paid) return "request already paid"
+	// As `finish_pay_request`: the opening's intake against the current one, which a pause zeroes.
+	if (w.s.allowList.intakePaused) return "intake changed"
 	if (publicOf(w, from) < amount) return "public balance too low"
 	addPublic(w, from, -amount)
 	w.update((s) => {

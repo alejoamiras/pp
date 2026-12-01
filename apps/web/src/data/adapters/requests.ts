@@ -16,13 +16,13 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { registeredBy } from "../capabilities"
 import { BridgeFailure, messageMatches } from "../errors"
-import { BN254_P, parseField } from "../parse"
+import { parseField } from "../parse"
 import type { AztecPort, AztecSendHooks, ReceiptPort, Sent } from "../ports"
-import { assertPaymentAmount, parseOpenedRequests } from "../request-code"
+import { assertPayment, parseOpenedRequests } from "../request-code"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, boundTo, grantedPayload, registerScoped, sendThroughWallet } from "./aztec"
-import { assertIntakeOpen, intakePaused } from "./intake"
+import { assertIntakeOpen, pausedRefusal } from "./intake"
 
 export interface RequestDeps {
 	aztec: AztecDeps
@@ -85,17 +85,15 @@ export async function requestStatus(
 /** The token's refusals of a payment whose opening it cannot meet: a validity nullifier nobody pushed, or another intake. */
 const UNKNOWN_REQUEST = /unknown nullifier|intake changed/i
 
-const isField = (n: bigint) => n >= 0n && n < BN254_P
-
 /** The token's dry run of `payload` from `from`; nothing is sent, so any failure here sent nothing. */
-async function dryRun(d: AztecDeps, held: HeldWallet, from: AztecAddress, payload: Parameters<Wallet["simulateTx"]>[0]) {
+async function dryRun(d: RequestDeps, held: HeldWallet, from: AztecAddress, payload: Parameters<Wallet["simulateTx"]>[0]) {
 	if (!held.grant.accounts.includes(from)) throw new BridgeFailure("RECIPIENT_NOT_IN_WALLET")
 	if (!grantedPayload(held, "simulation.transactions", payload)) throw new BridgeFailure("NOT_GRANTED")
-	await registerScoped(d, held, registeredBy("payRequest"))
+	await registerScoped(d.aztec, held, registeredBy("payRequest"))
 	try {
 		await held.wallet.simulateTx(payload, { from: sdk(from) })
 	} catch (err) {
-		if (intakePaused(err)) throw new BridgeFailure("INTAKE_PAUSED")
+		if (await pausedRefusal(err, d.aztec.node, d.registry)) throw new BridgeFailure("INTAKE_PAUSED")
 		throw messageMatches(err, UNKNOWN_REQUEST) ? new BridgeFailure("REQUEST_UNKNOWN") : err
 	}
 }
@@ -115,8 +113,7 @@ export function stackRequests(
 			return sendThroughWallet(d.aztec, { ...hooks(on), from, payload, contracts: registeredBy("openRequest") })
 		},
 		async payRequest(from, { code, amount }, on): Promise<Sent> {
-			if (!isField(code.commitment) || !isField(code.key)) throw new RangeError("a payment names a field commitment and key")
-			assertPaymentAmount(amount)
+			assertPayment({ code, amount })
 			// A balance spent since the dialog opened would fail the public step past the handoff, which holds the account.
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 			if ((await status(code.commitment)) === "paid") throw new BridgeFailure("REQUEST_PAID")
@@ -125,7 +122,7 @@ export function stackRequests(
 			const payload = await tokenOn(held.wallet)
 				.methods.pay_request(new Fr(code.commitment), new Fr(code.key), amount)
 				.request({ fee })
-			await dryRun(d.aztec, held, from, payload)
+			await dryRun(d, held, from, payload)
 			return sendThroughWallet(d.aztec, { ...hooks(on), from, payload, contracts: registeredBy("payRequest") })
 		},
 		async requestCodes(owner) {

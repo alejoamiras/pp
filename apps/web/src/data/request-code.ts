@@ -80,7 +80,13 @@ export function parseOpenedRequests(found: unknown): OpenedRequest[] {
 	return out
 }
 
-/** `pay_request` takes a u128 and refuses zero; both payment ports refuse anything else before the handoff. */
-export function assertPaymentAmount(amount: bigint): void {
+/**
+ * What `pay_request` can take: two field elements and a u128 above zero. Both payment ports check it first.
+ * @throws `RangeError` for a code part outside the field, which a parsed code never has, then
+ *   `PAYMENT_AMOUNT_INVALID` for an amount outside 1 to 2^128 - 1
+ */
+export function assertPayment({ code, amount }: { code: RequestCode; amount: bigint }): void {
+	const field = (n: bigint) => n >= 0n && n < BN254_P
+	if (!field(code.commitment) || !field(code.key)) throw new RangeError("a payment names a field commitment and key")
 	if (amount <= 0n || amount >= 1n << 128n) throw new BridgeFailure("PAYMENT_AMOUNT_INVALID")
 }
