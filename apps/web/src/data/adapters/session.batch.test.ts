@@ -205,10 +205,32 @@ describe("the stack session's batches", () => {
 		})
 	})
 
+	test("claims a copied bridge recover lists with the receipt being claimed, over the journal's record of an earlier attempt under its id", async () => {
+		const r = await rig()
+		const [a7, a8] = [attempt(1, 7n), attempt(2, 8n)]
+		const [p7, p8] = [await r.session.prove(a7), await r.session.prove(a8)]
+		const copied: BridgeReceipt = { ...receipt(91n), l1TxHash: A32("c0") as Hash }
+		r.client.submitBatch.mockResolvedValueOnce([
+			{ nullifier: 91n, outcome: "bridged", receipt: copied },
+			{ nullifier: 92n, outcome: "open", code: "REVERTED", l1TxHash: TX, stale: null },
+		])
+		// Core reads the journal's attempt of 50 against the copy's spend: consumed elsewhere.
+		const stale = { ...view("r1", 91n, { error: "CONSUMED_ELSEWHERE" }), amount: 50n, l1TxHash: TX, receipt: undefined }
+		r.client.records.mockResolvedValue([stale] as never)
+		await r.batch.submit([p7, p8], [a7, a8], hooks)
+		r.client.recover.mockResolvedValue([{ id: "r1", ...copied }] as never)
+		await expect(r.batch.claim(["r1"], on)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
+		expect(r.client.claimCall).toHaveBeenCalledWith(expect.anything(), copied)
+
+		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, l1TxHash: TX }] as never)
+		await expect(r.batch.claim(["r1"], on), "another receipt under the id").rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		expect(r.sends).toHaveLength(1)
+	})
+
 	test("refuses a chunk holding a record claimed since it was read before asking the wallet, and sends a ready one once", async () => {
 		const r = await rig()
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimed")])
-		await expect(r.batch.claim(["r1", "r2"], on)).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		await expect(r.batch.claim(["r1", "r2"], on)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: ["r2"] })
 		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])

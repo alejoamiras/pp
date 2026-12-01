@@ -12,7 +12,7 @@ import type { Refusal } from "./actions"
 import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Failure, PickPatch } from "./bridge-machine"
 import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "./chunks"
-import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
+import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
 import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
 import { checkAttempt, type Found, type PriorKind, priorAttempt } from "./reconcile"
@@ -729,13 +729,13 @@ function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPa
 }
 
 /**
- * A pick read again once verified bridged. With no record and no unclaimed bridge left, its spent note
- * was claimed: core drops a claimed record on the read that sees it, and `recover` lists unclaimed
- * bridges only.
+ * A pick read again once verified bridged. With no record and no unclaimed bridge in that reading, it
+ * stays bridged and `unread`, for Check again: core drops a claimed record on the read that sees it, so
+ * a claim elsewhere reads the same as a `recover` read that missed the bridge's event.
  */
 function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
 	if (found.kind === "consumed" && pick.state === "bridged" && pick.record)
-		return { note: pick.note, state: "claimed", record: pick.record }
+		return { note: pick.note, state: "bridged", record: pick.record, claim: "unread" }
 	return foundPick(st, found, pick.note)
 }
 
@@ -836,7 +836,7 @@ async function checkPick(
 		if (stale()) return null
 		const patch = rereadPick(st, pick, found)
 		dispatch({ type: "picks", picks: [patch] })
-		return patch.state === "bridged" ? (patch.record ?? null) : null
+		return patch.claim === "waiting" ? (patch.record ?? null) : null
 	} catch (err) {
 		if (!stale()) dispatch({ type: "refused", code: codeOf(err) ?? "RPC_FAILED" })
 		return null
@@ -847,10 +847,10 @@ const bridgedPicks = (picks: readonly BatchPick[]): BridgedPick[] =>
 	picks.filter((p): p is BridgedPick => p.state === "bridged" && p.record !== undefined)
 
 /**
- * Waits on every bridged pick's message and marks the ready ones together once each wait has settled, so
- * one claim carries them all: an Inbox bucket can roll over inside one block, so one transaction's
- * messages can become ready apart. A failed wait leaves its pick `unread`, for Check again, and holds
- * back none of the others. It never shows as the screen's failure, which a Send the rest under way owns.
+ * Waits on every bridged pick's message and marks each as its own wait ends, so a message that never
+ * becomes ready (a copied transaction a reorg dropped) holds back no other pick's claim. A failed wait
+ * leaves its pick `unread`, for Check again. It never shows as the screen's failure, which a Send the
+ * rest under way owns.
  */
 async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
 	const bridged = bridgedPicks(picks)
@@ -861,13 +861,17 @@ async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dis
 			picks: held.map((p) => ({ note: p.note, claim: "pending", claimTx: st.claims.get(p.record.id) ?? null })),
 		})
 	const waiting = bridged.filter((p) => !st.claims.has(p.record.id) && p.claim !== "ready")
-	if (waiting.length === 0) return
-	const waits = await Promise.allSettled(waiting.map((p) => st.deps.session.waitClaimable(p.record.id, signal)))
-	if (signal.aborted) return
-	dispatch({
-		type: "picks",
-		picks: waiting.map((p, i) => ({ note: p.note, claim: waits[i]?.status === "fulfilled" ? "ready" : "unread" })),
-	})
+	const mark = (note: bigint, claim: "ready" | "unread") => {
+		if (!signal.aborted) dispatch({ type: "picks", picks: [{ note, claim }] })
+	}
+	await Promise.all(
+		waiting.map((p) =>
+			st.deps.session.waitClaimable(p.record.id, signal).then(
+				() => mark(p.note, "ready"),
+				() => mark(p.note, "unread"),
+			),
+		),
+	)
 }
 
 /** The picks one claim carries: ready, with no claim of the page out, of one recipient, at most one transaction's calls. */
@@ -885,22 +889,32 @@ function chunkEvents(chunk: readonly BridgedPick[], event: BridgeEvent, reread: 
 }
 
 /**
- * A failed chunk's picks read again, reads only, so one claimed elsewhere leaves the next chunk instead
- * of being resent with it; a pick still bridged stays ready, and one that cannot be read too.
+ * A failed chunk's picks: those its refusal names as read claimed are claimed, and the rest are read
+ * again, reads only, so a claimed one leaves the next chunk instead of being resent with it. A pick
+ * whose bridge is still found stays ready, and one that cannot be read too.
  */
-function rereadChunk(st: State, chunk: readonly BridgedPick[]): Promise<PickPatch[]> {
+function rereadChunk(st: State, chunk: readonly BridgedPick[], claimed: ReadonlySet<string>): Promise<PickPatch[]> {
 	return Promise.all(
 		chunk.map(async (p): Promise<PickPatch> => {
+			if (claimed.has(p.record.id)) return { note: p.note, state: "claimed", record: p.record }
 			const ready: PickPatch = { note: p.note, claim: "ready" }
 			try {
 				const patch = rereadPick(st, p, await checkAttempt(st.deps.session, p.note, p.record.recipient))
-				return patch.state === "bridged" ? { ...patch, ...ready } : patch
+				return patch.claim === "waiting" ? { ...patch, ...ready } : patch
 			} catch {
 				return ready
 			}
 		}),
 	)
 }
+
+/** Rethrows a chunk's failure once the records it names as read claimed are in `into`. */
+const noteClaimed =
+	(into: Set<string>) =>
+	(err: unknown): never => {
+		for (const id of claimedOf(err)) into.add(id)
+		throw err
+	}
 
 async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
 	const chunk = claimChunk(st, picks)
@@ -917,10 +931,11 @@ async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Disp
 	dispatch({ type: "picks", picks: chunk.map((p) => ({ note: p.note, claim: "sending" })) })
 	let event: BridgeEvent
 	let reread: PickPatch[] = []
+	const claimed = new Set<string>()
 	try {
-		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on))
+		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on).catch(noteClaimed(claimed)))
 		// Read while the chunk still counts as out, so no batch send starts before its events land.
-		if (event.type === "failed" && !signal.aborted) reread = await rereadChunk(st, chunk)
+		if (event.type === "failed" && !signal.aborted) reread = await rereadChunk(st, chunk, claimed)
 	} finally {
 		st.chunk.running = false
 	}

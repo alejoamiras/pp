@@ -151,14 +151,6 @@ function spentElsewhere(p: Page, ...notes: bigint[]): void {
 	})
 }
 
-/** `picks` claimed from another device. */
-function claimedElsewhere(p: Page, ...picks: BatchPick[]): void {
-	const ids = new Set(picks.map((x) => x.record?.id))
-	p.world.update((s) => {
-		for (const b of s.bridges) if (ids.has(b.id)) b.state = "claimed"
-	})
-}
-
 describe("a bridge of several notes", () => {
 	test("proves three notes past 60 s in all without timing out, and sends them in one transaction", async () => {
 		const p = await page()
@@ -367,7 +359,7 @@ describe("a bridge of several notes", () => {
 		expect(p.control.state().sent.l1).toBe(1)
 	})
 
-	test("a chunk refused for a record claimed elsewhere reads its picks again, so the next chunk leaves that one out", async () => {
+	test("a chunk refused for a record claimed elsewhere marks it claimed from the refusal, so the next chunk leaves it out and the batch reaches claimed", async () => {
 		const p = await page()
 		await p.bridge(160n * USDC)
 		await followed(p)
@@ -386,6 +378,7 @@ describe("a bridge of several notes", () => {
 		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
 		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[a.record?.id, b.record?.id], [b.record?.id]])
 		expect(p.picks().map((x) => x.state)).toEqual(["claimed", "claimed"])
+		expect(batchStage(p.machine())).toBe("claimed")
 	})
 
 	test("a bridged outcome whose record reads claimed places its pick claimed, with no claim to wait on", async () => {
@@ -453,33 +446,58 @@ describe("a bridge of several notes", () => {
 		expect(q.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
 	})
 
-	test("notes another device claimed show claimed, from a refused chunk or Check again, and the rest claims to a claimed batch", async () => {
+	test("a bridged note with no record left that recover misses reads again unread with Check again, from a refused chunk or Check again, never claimed", async () => {
+		const p = await page()
+		await p.bridge(160n * USDC)
+		await followed(p)
+		const a = p.picks()[0] as BatchPick
+		// A copied bridge: on chain, in no journal here, and an RPC read that misses its event.
+		p.world.update((s) => {
+			for (const r of s.bridges) if (r.id === a.record?.id) r.forgotten = true
+		})
+		const recover = p.session.recover.bind(p.session)
+		const missed = vi
+			.spyOn(p.session, "recover")
+			.mockImplementation(async (to) => (await recover(to)).filter((r) => r.id !== a.record?.id))
+		// The stack refuses a record with no journal view that recover does not list, naming none claimed.
+		vi.spyOn(p.batchPort, "claim").mockRejectedValueOnce(new BridgeFailure("NOT_CLAIMABLE"))
+		const unread = () => {
+			expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
+				["bridged", "unread"],
+				["bridged", "ready"],
+			])
+			expect(pickActions(p.picks()[0] as BatchPick)).toEqual(["check"])
+		}
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		unread()
+		await p.driver.checkPick(p.picks()[0] as BatchPick, ACCOUNTS.aztec, p.dispatch, p.signal)
+		unread()
+		missed.mockRestore()
+		await p.driver.checkPick(p.picks()[0] as BatchPick, ACCOUNTS.aztec, p.dispatch, p.signal)
+		await followed(p)
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(batchStage(p.machine())).toBe("claimed")
+	})
+
+	test("a claim wait that never ends holds back no other note: the rest become ready and claim", async () => {
 		const p = await page()
 		await p.bridge(200n * USDC)
-		const unread = p.picks()[2]?.record?.id
+		const [stuck, ...rest] = p.picks().map((x) => x.record?.id)
 		const wait = p.session.waitClaimable.bind(p.session)
-		vi.spyOn(p.session, "waitClaimable").mockImplementation(async (id, signal) =>
-			id === unread ? Promise.reject(new BridgeFailure("RPC_FAILED")) : wait(id, signal),
+		vi.spyOn(p.session, "waitClaimable").mockImplementation((id, signal) =>
+			id === stuck ? new Promise<void>(() => {}) : wait(id, signal),
 		)
-		await followed(p)
-		const [a, , c] = p.picks() as [BatchPick, BatchPick, BatchPick]
-		claimedElsewhere(p, a, c)
-		// The stack's claim reads the journal before it refuses, and core drops each claimed record on that read.
-		const claim = p.batchPort.claim.bind(p.batchPort)
-		vi.spyOn(p.batchPort, "claim").mockImplementationOnce(async (ids, on) => {
-			await p.session.records()
-			return claim(ids, on)
-		})
+		void p.driver.followBatch(p.picks(), p.dispatch, p.signal)
+		p.control.advance(6)
+		await vi.waitFor(() => expect(p.picks().map((x) => x.claim)).toEqual(["waiting", "ready", "ready"]))
+		const claim = vi.spyOn(p.batchPort, "claim")
 		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([rest])
 		expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
+			["bridged", "waiting"],
 			["claimed", undefined],
-			["bridged", "ready"],
-			["bridged", "unread"],
+			["claimed", undefined],
 		])
-		await p.driver.checkPick(c, ACCOUNTS.aztec, p.dispatch, p.signal)
-		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
-		expect(p.picks().map((x) => x.state)).toEqual(["claimed", "claimed", "claimed"])
-		expect(batchStage(p.machine())).toBe("claimed")
 	})
 
 	test("a claim wait that fails while Send the rest proves marks only its note unread, and the send's own steps still land", async () => {

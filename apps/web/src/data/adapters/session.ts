@@ -375,14 +375,19 @@ async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Att
 /**
  * A chunk with a claimed record fails the wallet's simulation past the handoff, where the page cannot
  * tell it from a send, so each record must read unclaimed now: claimable in the journal, or among
- * `recover`'s unclaimed bridges when the journal has none.
+ * `recover`'s unclaimed bridges with the receipt being claimed. The latter holds over a journal record
+ * of an earlier attempt under the same id, which core reads against that attempt's amount and
+ * recipient. A journal record read claimed refuses the chunk and is named in the refusal, since core
+ * drops it on that read.
  */
-async function assertUnclaimed(c: Ctx, ids: readonly string[], recipient: AztecAddress): Promise<void> {
+async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: BridgeReceipt }[], recipient: AztecAddress) {
 	const [views, open] = await Promise.all([records(c), recover(c, recipient)])
-	for (const id of ids) {
-		const view = views.find((v) => v.id === id)
-		if (!(view ? view.step === "claimable" : open.some((v) => v.id === id))) throw new BridgeFailure("NOT_CLAIMABLE")
-	}
+	const step = (id: string) => views.find((v) => v.id === id)?.step
+	const recovered = ({ id, receipt: r }: (typeof chunk)[number]) =>
+		open.some((v) => v.id === id && v.amount === r.amount && v.l1TxHash === r.l1TxHash)
+	const claimed = chunk.filter((k) => step(k.id) === "claimed").map((k) => k.id)
+	if (claimed.length > 0 || chunk.some((k) => step(k.id) !== "claimable" && !recovered(k)))
+		throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 }
 
 async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks): Promise<Sent> {
@@ -391,7 +396,11 @@ async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks): Promi
 	const known = await Promise.all(ids.map((id) => knownOrRead(c, id)))
 	const from = (known[0] as Known).recipient
 	if (known.some((k) => k.recipient !== from)) throw new RangeError("a claim batch claims to one recipient")
-	await assertUnclaimed(c, ids, from)
+	await assertUnclaimed(
+		c,
+		ids.map((id, i) => ({ id, receipt: (known[i] as Known).receipt })),
+		from,
+	)
 	const parts = await Promise.all(known.map((k) => c.client.claimCall(c.s, k.receipt)))
 	// The SponsoredFPC a single claim pays through, from bridge-core's own derivation.
 	const payload = await sponsoredBatch(appAddress((await sponsoredFpcAddress()).toString()), parts)

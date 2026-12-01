@@ -294,15 +294,25 @@ export function codeOf(err: unknown): UiCode | null {
 export class BridgeFailure extends Error {
 	readonly stale?: StaleRootCode | null
 	readonly l1TxHash?: `0x${string}`
+	/** On a claim's `NOT_CLAIMABLE`: the record ids the chain read as claimed. */
+	readonly claimed?: readonly string[]
 	constructor(
 		readonly code: UiCode,
-		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}` } = {},
+		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}`; claimed?: readonly string[] } = {},
 	) {
 		super(code)
 		this.name = "BridgeFailure"
 		if (extra.stale !== undefined) this.stale = extra.stale
 		if (extra.l1TxHash !== undefined) this.l1TxHash = extra.l1TxHash
+		if (extra.claimed !== undefined) this.claimed = extra.claimed
 	}
+}
+
+/** The record ids a claim's `NOT_CLAIMABLE` names as read claimed; empty for any other error. */
+export function claimedOf(err: unknown): ReadonlySet<string> {
+	if (codeOf(err) !== "NOT_CLAIMABLE") return new Set()
+	const ids = (err as { claimed?: unknown }).claimed
+	return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [])
 }
 
 /** Why a label could not be checked; `retryInMs` is how long a manual Check again must wait. */

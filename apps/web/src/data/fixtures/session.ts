@@ -316,9 +316,26 @@ function batchPort(c: Ctx, proofs: WeakMap<Proved, Attempt>, live: () => void): 
 				throw new RangeError(`a claim batch carries 1 to ${SPONSORED_CALLS_PER_TX} distinct records`)
 			if (new Set(ids.map((id) => w.s.bridges.find((b) => b.id === id)?.recipient)).size !== 1)
 				throw new RangeError("a claim batch claims to one recipient")
+			// As the stack's check before the wallet: one journal read, whose claimed records the refusal names.
+			const views = journal(c)
+			const claimed = ids.filter((id) => views.some((v) => v.id === id && v.step === "claimed"))
+			if (claimed.length > 0) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 			return claimAll(c, ids, on)
 		},
 	}
+}
+
+/** The journal as bridge-core reads it: a claimed record is reported by the read that sees it, then dropped. */
+function journal(c: Ctx): BridgeRecordView[] {
+	const { w } = c
+	const mine = w.s.bridges.filter((b) => b.owner === c.owner && !b.forgotten)
+	const views = mine.map((b) => view(w, b))
+	const claimed = new Set(mine.filter((b) => b.state === "claimed"))
+	if (claimed.size > 0)
+		w.update((s) => {
+			s.bridges = s.bridges.map((b) => (claimed.has(b) ? { ...b, forgotten: true } : b))
+		})
+	return views
 }
 
 function waitClaimable(c: Ctx, id: string, signal: AbortSignal): Promise<void> {
@@ -449,15 +466,7 @@ function makeSession(c: Ctx, signature: Hex): Session {
 		},
 		async records() {
 			live()
-			const mine = w.s.bridges.filter((b) => b.owner === c.owner && !b.forgotten)
-			const views = mine.map((b) => view(w, b))
-			// As bridge-core's journal: a claimed record is reported by the read that sees it, then dropped.
-			const claimed = new Set(mine.filter((b) => b.state === "claimed"))
-			if (claimed.size > 0)
-				w.update((s) => {
-					s.bridges = s.bridges.map((b) => (claimed.has(b) ? { ...b, forgotten: true } : b))
-				})
-			return views
+			return journal(c)
 		},
 		async recover(recipient) {
 			live()
