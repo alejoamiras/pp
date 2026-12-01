@@ -46,8 +46,11 @@ export type Notice =
  */
 export type PickState = "picked" | "bridged" | "claimed" | "open" | "unconfirmed" | "closed"
 
-/** A bridged pick's claim: its message not ready yet, ready, being sent, or one that may have gone out and is never resent. */
-export type ClaimStage = "waiting" | "ready" | "sending" | "pending"
+/**
+ * A bridged pick's claim: its message not ready yet, ready, being sent, one that may have gone out and is
+ * never resent, or `unread` once the wait for its message failed, until Check again waits again.
+ */
+export type ClaimStage = "waiting" | "ready" | "sending" | "pending" | "unread"
 
 export interface BatchPick {
 	/** The note's commitment and the amount it was picked for; a resend keeps both. */
@@ -69,6 +72,10 @@ export interface BatchPick {
 export type BridgedPick = BatchPick & { record: BridgeRecordView }
 
 const bridgedPick = (p: BatchPick): p is BridgedPick => p.state === "bridged" && p.record !== undefined
+
+/** A pick that keeps its settled batch stopped: not sent, unconfirmed, spent elsewhere, or its claim's readiness unread. */
+export const stalls = (p: BatchPick): boolean =>
+	p.state === "open" || p.state === "unconfirmed" || p.state === "closed" || p.claim === "unread"
 
 /**
  * The picks one claim carries: ready, accepted by `free` (the driver's check that no claim of the page
@@ -242,6 +249,18 @@ function patched(b: BatchRun, patches: readonly PickPatch[]): BatchRun {
 	return { ...b, picks }
 }
 
+/**
+ * A settled batch's failure stops describing it once a claim chunk starts, or once no pick stalls the
+ * batch: what it reported has since been read again or sent again.
+ */
+const outlived = (b: BatchRun, patches: readonly PickPatch[]) =>
+	!b.running && (patches.some((p) => p.claim === "sending") || !b.picks.some(stalls))
+
+function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]): BridgeMachine {
+	const batch = patched(b, patches)
+	return s.failure && outlived(batch, patches) ? { ...s, step: "preparing", phase: "idle", failure: null, batch } : { ...s, batch }
+}
+
 const settleBatch = (s: BridgeMachine, patches: readonly PickPatch[]): BridgeMachine => {
 	if (!s.batch?.running) return s
 	const batch = { ...patched(s.batch, patches), running: false }
@@ -291,7 +310,7 @@ const HANDLERS: Handlers = {
 	"batch-settled": (s, e) => settleBatch(s, e.picks),
 	picks: (s, e) => {
 		if (!s.batch) return s
-		const next = { ...s, batch: patched(s.batch, e.picks) }
+		const next = patchPicks(s, s.batch, e.picks)
 		return e.notice ? notice(next, e.notice) : next
 	},
 }

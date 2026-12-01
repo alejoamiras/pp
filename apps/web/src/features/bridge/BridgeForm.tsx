@@ -239,15 +239,26 @@ function usePreview(text: string): { amount: bigint | null; preview: Preview | n
 	return { amount, preview, over, ...(figure ? { figure } : {}) }
 }
 
+/** Submit stays closed while the figure loads, and while a Submit picks its notes, so a second cannot pick others. */
+const mainGate = (gate: Gate, loaded: boolean, picking: boolean): Gate => ({
+	...gate,
+	block: gate.block ?? (picking ? "Picking the notes…" : loaded ? undefined : "Reading your notes…"),
+})
+
 /** The main form: an amount up to the figure and the recipient; the page picks the notes. */
 export function MainForm() {
 	const { bridge, source } = useApp()
 	const gate = useFormGate()
 	const { decimals, symbol } = source.deployment
 	const [text, setText] = useState(() => (bridge.subject?.amount ? plainAmount(bridge.subject.amount, decimals) : ""))
+	const [picking, setPicking] = useState(false)
 	const { amount, preview, over, figure } = usePreview(text)
 	const change = preview ? changeOf(preview) : null
-	const send = () => amount !== null && preview && gate.recipient && void bridge.submitMain(amount, gate.recipient, preview)
+	const send = () => {
+		if (amount === null || !preview || !gate.recipient) return
+		setPicking(true)
+		void bridge.submitMain(amount, gate.recipient, preview).finally(() => setPicking(false))
+	}
 	return (
 		<div className="grid gap-4" data-testid="bridge-form" data-phase={gate.m.phase}>
 			<Field
@@ -275,7 +286,7 @@ export function MainForm() {
 			/>
 			{preview && preview.picks.length > 1 ? <Linkage preview={preview} /> : null}
 			<SubmitArea
-				gate={figure ? gate : { ...gate, block: gate.block ?? "Reading your notes…" }}
+				gate={mainGate(gate, figure !== undefined, picking)}
 				prompt={inputPrompt(text, preview !== null, "amount")}
 				onSubmit={send}
 				{...(bridge.subject?.note ? {} : { resubmit: send })}

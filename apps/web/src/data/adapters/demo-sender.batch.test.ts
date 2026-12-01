@@ -62,6 +62,8 @@ describe("the local demo's sender, for a batch", () => {
 		["a value", { data: aggregate([call()]), value: "0x1" }],
 		["a call that is no bridge", { data: aggregate([call({ callData: "0x12345678" })]) }],
 		["a bridge with bytes past its arguments", { data: aggregate([call({ callData: `${bridgeCalldata(SPEND)}00` })]) }],
+		["bytes past the batch's own arguments", { data: `${aggregate([call()])}00` }],
+		["a value that is no number", { data: aggregate([call()]), value: "0x" }],
 		["more calls than one batch carries", { data: aggregate(Array(5).fill(call())) }],
 		["calls in input beside data", { data: aggregate([call()]), input: aggregate([call({ target: ADDRESS })]) }],
 	])("refuses %s, sending nothing", async (_name, tx) => {

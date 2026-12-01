@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test } from "vitest"
-import { messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { BridgeFailure, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
 import { createWorld } from "../../data/fixtures/world"
 import type { Session } from "../../data/ports"
@@ -155,6 +155,31 @@ describe("the main entry", () => {
 		expect(app.control.state().sent.l1).toBe(0)
 		await waitFor(() => expect(screen.queryByTestId("linkage")).toBeNull())
 	})
+
+	test("Submit closes while it picks the notes, so a second click cannot pick others, and one wallet request goes out", async () => {
+		const held: { gate: Promise<void> | null; open(): void } = { gate: null, open: () => {} }
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => ({
+				notes: async () => {
+					await held.gate
+					return session.notes()
+				},
+			})),
+		)
+		await openMain(app, "160")
+		await waitFor(() => expect(formButton().disabled).toBe(false))
+		held.gate = new Promise((r) => {
+			held.open = r
+		})
+		await app.user.click(formButton())
+		await waitFor(() => expect(formButton().disabled).toBe(true))
+		screen.getByText("Picking the notes…")
+		held.gate = null
+		held.open()
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		expect(app.control.state().sent.l1).toBe(1)
+	})
 })
 
 describe("a bridge of several notes", () => {
@@ -179,9 +204,9 @@ describe("a bridge of several notes", () => {
 		expect(app.control.state().sent.l1).toBe(0)
 	})
 
-	test("the claim card checks the total, the recipient, each note's amount and label and the fee, and one Aztec transaction claims all", async () => {
+	test("the claim card checks the exact total, the recipient, each note's exact amount and label and the fee, and one Aztec transaction claims all", async () => {
 		const app = await home(storeWith(B60))
-		await openMain(app, "130")
+		await openMain(app, "130.009")
 		await submit(app)
 		await waitFor(() => expect(stage()).toBe("waiting"))
 		act(() => app.control.advance(6))
@@ -189,7 +214,7 @@ describe("a bridge of several notes", () => {
 		const text = card.textContent ?? ""
 		// Each part after the one before it: the total first, then the recipient, each note, and the fee.
 		let at = 0
-		for (const part of ["Total130.00USDC", "Into", "100.00USDC", "30.00USDC", "FeeSponsored"]) {
+		for (const part of ["Total130.009 USDC", "Into", "100 USDC", "30.009 USDC", "FeeSponsored"]) {
 			at = text.indexOf(part, at)
 			expect(at, part).toBeGreaterThanOrEqual(0)
 		}
@@ -218,6 +243,67 @@ describe("a bridge of several notes", () => {
 				.getAllByTestId("bridge-record")
 				.map((r) => buttonsOf(r)),
 		).toEqual([["Open"], ["Open"]])
+	})
+
+	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {
+		const store = storeWith(B60)
+		const first = await home(store)
+		await openMain(first, "160")
+		first.control.failNext("send", "PENDING")
+		await submit(first)
+		await waitFor(() => expect(stage()).toBe("stopped"))
+		first.unmount()
+
+		await home(store)
+		const group = await screen.findByTestId("bridge-group")
+		within(group).getByText("One Ethereum transaction · 2 notes")
+		const rows = within(group).getAllByTestId("bridge-record")
+		expect(rows.map((r) => [within(r).getByText(/^Waiting for/).textContent, buttonsOf(r)])).toEqual(
+			Array(2).fill(["Waiting for the Ethereum transaction", []]),
+		)
+		for (const n of [A, B]) noteRow(n).getByTestId("pending-tx")
+	})
+
+	test("a claim wait that fails holds back no other note, and that note's Check again waits on it again", async () => {
+		let failed = false
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => ({
+				waitClaimable: (id, signal) => {
+					if (failed) return session.waitClaimable(id, signal)
+					failed = true
+					return Promise.reject(new BridgeFailure("RPC_FAILED"))
+				},
+			})),
+		)
+		await openMain(app, "160")
+		await submit(app)
+		await waitFor(() => expect(app.control.state().sent.l1).toBe(1))
+		act(() => app.control.advance(6))
+		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note"]))
+		pickRow(A).getByText("Bridged; could not check Aztec")
+		await app.user.click(pickRow(A).getByRole("button", { name: "Check again" }))
+		await waitFor(() => expect(stage()).toBe("claimable"))
+		await waitFor(() => expect(screen.queryByText(/It claims/)).toBeNull())
+		await app.user.click(within(screen.getByTestId("claim-card")).getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec, each under its own label.")
+		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 1 })
+	})
+
+	test("after a claim fails, a retried claim that may have gone out shows as pending, not as the old failure", async () => {
+		const app = await home(storeWith(B60))
+		await openMain(app, "160")
+		await submit(app)
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		act(() => app.control.advance(6))
+		app.control.failNext("claim", "REVERTED")
+		await app.user.click(within(await screen.findByTestId("claim-card")).getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The claim reverted")
+		app.control.failNext("claim", "UNCONFIRMED")
+		await app.user.click(screen.getByRole("button", { name: "Claim 2 notes" }))
+		await waitFor(() => expect(stage()).toBe("pending"))
+		screen.getByText("Aztec has not included the claim yet")
+		expect(screen.queryByRole("alert")).toBeNull()
 	})
 })
 
@@ -277,5 +363,21 @@ describe("a bridge of several notes that did not all go through", () => {
 		expect(seen.options).toEqual([{ acceptUncertain: true }])
 		expect(seen.proved).toEqual([A, B, B])
 		expect(app.control.state().bridges.find((b) => b.state === "mined")?.amount).toBe((60n * USDC).toString())
+	})
+
+	test("with a note ready to claim it offers the network switch, and its Send the rest waits while that claim is out", async () => {
+		const app = await home(storeWith(B60, C40))
+		await openMain(app, "200")
+		app.control.failNext("send", "COPIED")
+		await submit(app)
+		act(() => app.control.advance(6))
+		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 unsent notes"]))
+		act(() => app.control.setL1Chain(1))
+		await app.user.click(await screen.findByRole("button", { name: "Switch to the local chain (31337)" }))
+		await waitFor(() => expect(screen.queryByTestId("switch-network")).toBeNull())
+		app.control.hangNext("claim")
+		await app.user.click(screen.getByRole("button", { name: "Claim 1 note" }))
+		await waitFor(() => expect(pickRow(A).getByText("Claiming")).toBeDefined())
+		expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send the 2 unsent notes" }).disabled).toBe(true)
 	})
 })

@@ -98,10 +98,11 @@ test("bridges a pool note, claims it on Aztec and shows the balance under its la
 	await watch.clean()
 })
 
-// Fails if the main form cannot send two notes in one Ethereum transaction from one prompt of the
-// injected wallet, if one Aztec transaction does not claim both, or if either label's balance on Aztec
-// is not its whole note. Its own pool user, so the seeded notes other specs pin stay as they are.
-test("bridges two pool notes in one Ethereum transaction from one wallet prompt and claims both in one Aztec transaction", async ({
+// Fails if the main form cannot send two notes in one Ethereum transaction from one request to the
+// injected wallet, which signs without asking, if one Aztec transaction does not claim both, or if
+// either label's balance on Aztec is not its whole note. Its own pool user, so the seeded notes other
+// specs pin stay as they are.
+test("bridges two pool notes in one Ethereum transaction from one wallet request and claims both in one Aztec transaction", async ({
 	page,
 	run,
 	actor,
@@ -135,7 +136,7 @@ test("bridges two pool notes in one Ethereum transaction from one wallet prompt 
 	await form.getByRole("button", { name: "Bridge to Aztec" }).click()
 	await expect(screen).toHaveAttribute("data-batch", "claimable", { timeout: WAIT.batch })
 	step("claimable")
-	expect(l1.calls("eth_sendTransaction") - sends, "one wallet prompt sent both notes").toBe(1)
+	expect(l1.calls("eth_sendTransaction") - sends, "one wallet request sent both notes").toBe(1)
 	await screen.getByRole("button", { name: "Claim on Aztec" }).click()
 	await expect(screen).toHaveAttribute("data-batch", "claimed", { timeout: WAIT.claimed })
 	step("claimed")

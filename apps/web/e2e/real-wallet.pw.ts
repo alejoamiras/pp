@@ -441,8 +441,8 @@ test("pays the other account from two labels in one transaction", async ({ realW
 
 // On a pool user of its own, from the first account, which "claims" initialized: the cap's claims on a warm account.
 // Fails if the main form cannot send `MAX_BATCH` notes under as many labels in one Ethereum transaction
-// from one prompt, if the wallet needs more than one approval or one transaction to claim them all, or
-// if any label's balance on Aztec is not its whole note.
+// from one request to the injected Ethereum wallet, if the Aztec wallet needs more than one approval or
+// one transaction to claim them all, or if any label's balance on Aztec is not its whole note.
 test("bridges the most notes one bridge takes, then claims them with one approval", async ({ realWallet: rw, run }) => {
 	test.setTimeout(capOf(SEED_MS, ACTION_MS, BATCH_CLAIMABLE_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS))
 	const page = rw.appPage
@@ -476,7 +476,7 @@ test("bridges the most notes one bridge takes, then claims them with one approva
 	const screen = page.getByTestId("bridge-screen")
 	await expect(screen).toHaveAttribute("data-batch", "claimable", { timeout: BATCH_CLAIMABLE_MS })
 	rw.log(`${MAX_BATCH} notes proved, sent and claimable in ${((Date.now() - start) / 1000).toFixed(1)} s`)
-	expect(rw.l1.calls("eth_sendTransaction") - l1Sends, "one Ethereum prompt sent every note").toBe(1)
+	expect(rw.l1.calls("eth_sendTransaction") - l1Sends, "one wallet request sent every note").toBe(1)
 
 	const executes: string[] = []
 	const onPage = (p: Page) => {

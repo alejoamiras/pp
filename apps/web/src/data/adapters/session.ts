@@ -323,6 +323,20 @@ function outcomeOf(item: BatchItem, note: bigint, view: BridgeRecordView | undef
 }
 
 /**
+ * A bridged item's record, which must carry a receipt for the claim to be followed: the journal's or
+ * `recover`'s with one, else the journal's receiptless one under core's verified receipt, registered
+ * for its id as `records` registers one. `undefined` when neither names the nullifier.
+ */
+function bridgedView(c: Ctx, item: BatchItem & { outcome: "bridged" }, views: readonly BridgeRecordView[]): BridgeRecordView | undefined {
+	const mine = views.filter((v) => v.nullifier === item.nullifier)
+	const full = mine.find((v) => v.receipt !== undefined)
+	const bare = mine[0]
+	if (full || !bare) return full
+	c.known.set(bare.id, { receipt: item.receipt, recipient: bare.recipient })
+	return { ...bare, receipt: item.receipt }
+}
+
+/**
  * Each item with its note and record. Nothing past the send may throw, since the items already say what
  * happened: a bridged item whose record cannot be read is reported uncertain, which Check again places.
  */
@@ -334,7 +348,7 @@ async function outcomesOf(c: Ctx, items: readonly BatchItem[], notes: ReadonlyMa
 		outcomeOf(
 			item,
 			notes.get(item.nullifier) as bigint,
-			all.find((v) => v.nullifier === item.nullifier),
+			item.outcome === "bridged" ? bridgedView(c, item, all) : all.find((v) => v.nullifier === item.nullifier),
 		),
 	)
 }

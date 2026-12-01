@@ -2,7 +2,18 @@ import { useApp } from "../../app/context"
 import { type BatchRun, type BridgeMachine, readyChunk } from "../../data/bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "../../data/chunks"
 import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
-import { ActionButton, Amount, Callout, type CrossingState, Facts, LabelChip, LabelCrossing, Stepper, type Tone } from "../../ui"
+import {
+	ActionButton,
+	Amount,
+	Callout,
+	type CrossingState,
+	Facts,
+	LabelChip,
+	LabelCrossing,
+	plainAmount,
+	Stepper,
+	type Tone,
+} from "../../ui"
 import { OwnerTag } from "../connect/OwnerTag"
 import { WrongNetwork } from "../connect/SwitchNetwork"
 import { FailureCallout } from "./Failure"
@@ -75,7 +86,6 @@ function NextYou() {
 	)
 }
 
-/** A proof's place in the run: made, being made, or waiting its turn. */
 const PROOF_BADGE: Record<"done" | "proving" | "queued", { text: string; tone: Tone }> = {
 	done: { text: "Proved", tone: "ok" },
 	proving: { text: "Proving", tone: "wait" },
@@ -104,15 +114,17 @@ function BatchProving({ batch, proving }: { batch: BatchRun; proving: boolean })
 
 /**
  * The claim request, spelled out before the wallet asks: the wallet shows neither the amounts nor
- * the bridge, so this is the only place to check what it signs. `action` adds its button; a stopped
- * batch offers the claim beside its other actions instead.
+ * the bridge, so this is the only place to check what it signs, and each amount is the record's,
+ * which the claim mints, in full. `action` adds its button; a stopped batch offers the claim beside
+ * its other actions instead.
  */
 function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 	const { bridge, source } = useApp()
 	const labelOf = usePickLabels()
 	const { decimals, symbol } = source.deployment
+	const exact = (value: bigint) => `${plainAmount(value, decimals)} ${symbol}`
 	const chunk = readyChunk(batch.picks, SPONSORED_CALLS_PER_TX)
-	const total = chunk.reduce((sum, p) => sum + p.amount, 0n)
+	const total = chunk.reduce((sum, p) => sum + p.record.amount, 0n)
 	const into = chunk[0]?.record.recipient ?? batch.recipient
 	return (
 		<div className="grid gap-3" data-testid="claim-card">
@@ -125,7 +137,7 @@ function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 				<Facts
 					wide
 					facts={[
-						{ key: "total", term: "Total", value: <Amount value={total} decimals={decimals} symbol={symbol} /> },
+						{ key: "total", term: "Total", value: <span className="font-bold tabular-nums">{exact(total)}</span> },
 						{ key: "into", term: "Into", value: <OwnerTag address={into} /> },
 					]}
 				/>
@@ -135,7 +147,7 @@ function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 						return (
 							<li key={p.note.toString()} className="flex flex-wrap items-center justify-between gap-2">
 								{label !== undefined ? <LabelChip label={label} /> : <span>Pool note</span>}
-								<Amount value={p.amount} decimals={decimals} symbol={symbol} />
+								<span className="font-bold tabular-nums">{exact(p.record.amount)}</span>
 							</li>
 						)
 					})}
@@ -160,7 +172,6 @@ const BATCH_NOW: Partial<Record<BatchStage, { title: string; body: string }>> = 
 	},
 }
 
-/** One send for the whole run: checked against the chain, then the wallet's one prompt, then mined. */
 function BatchSending({ m }: { m: BridgeMachine }) {
 	const n = m.batch?.picks.filter((p) => p.state === "picked").length ?? 0
 	const sent = m.step === "submitted"
@@ -245,7 +256,7 @@ export function BatchFlight() {
 		<div className="grid gap-4" data-testid="batch">
 			<Stepper steps={batchSteps(m)} label="Bridge steps" />
 			<NoticeLog lines={bridgeView(m).log} />
-			{stage === "claimable" ? <WrongNetwork then="claim" /> : null}
+			{!batch.running && readyChunk(batch.picks, SPONSORED_CALLS_PER_TX).length > 0 ? <WrongNetwork then="claim" /> : null}
 			{stage === "proving" ? <BatchProving batch={batch} proving={m.phase === "proving"} /> : null}
 			{stage === "sending" ? <BatchSending m={m} /> : null}
 			{batch.running ? null : <BatchSettled m={m} batch={batch} stage={stage} />}

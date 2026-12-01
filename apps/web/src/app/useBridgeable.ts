@@ -3,9 +3,10 @@ import { useApp } from "./context"
 import { POOL_KEY, usePool } from "./queries"
 
 /**
- * The main form's figure and the notes it leaves out, read again after each pool read: the driver
- * takes its busy notes from that read's reconciliation, so the figure is never older than the pool
- * list. The last figure stays on screen while the next one is read.
+ * The main form's figure and the notes it leaves out, read again after each pool read, whose
+ * reconciliation gives the driver its busy notes. The last figure stays on screen while the next is
+ * read, so the form's preview can lag the pool; `submitBatch` compares the picks it was shown with the
+ * live selection before any proof.
  */
 export function useBridgeable() {
 	const { eth, connection, bridge } = useApp()

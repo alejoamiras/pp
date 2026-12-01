@@ -211,14 +211,44 @@ function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: 
 	)
 }
 
+/** A grouped record the chain has not shown as a bridge: its state only, as its note's row carries what it allows. */
+function OpenRecordRow({ record: r, state }: { record: BridgeRecordView; state: string }) {
+	const { source } = useApp()
+	return (
+		<div data-testid="bridge-record" className="grid rounded-row border border-edge bg-glass-2 px-3 py-2.5">
+			<Amount value={r.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} qualifier="to Aztec" />
+			<span className="text-xs text-ink-3">{state}</span>
+		</div>
+	)
+}
+
+/** Hashed records pending at the RPC or unconfirmed, by id, with their state's words. */
+function openRecords(pool: PoolState): ReadonlyMap<string, { record: BridgeRecordView; state: string }> {
+	const hashed = (m: ReadonlyMap<bigint, BridgeRecordView>, state: string) =>
+		[...m.values()].flatMap((record) => (record.l1TxHash ? [[record.id, { record, state }] as const] : []))
+	return new Map([
+		...hashed(pool.inFlight, "Waiting for the Ethereum transaction"),
+		...hashed(pool.uncertain, "Unconfirmed; see its note below"),
+	])
+}
+
 function BridgesInProgress({ pool }: { pool: PoolState }) {
-	if (pool.bridges.length === 0 && pool.consumed.length === 0) return null
+	const open = openRecords(pool)
+	// An open record alone stays on its note's row only; one sharing its transaction joins that group.
+	const groups = groupBridges([...pool.bridges, ...[...open.values()].map((o) => o.record)]).filter(
+		(g) => g.records.length > 1 || !open.has(g.records[0]?.id ?? ""),
+	)
+	if (groups.length === 0 && pool.consumed.length === 0) return null
+	const row = (r: BridgeRecordView) => {
+		const o = open.get(r.id)
+		return o ? <OpenRecordRow key={r.id} record={r} state={o.state} /> : <BridgeRecordRow key={r.id} record={r} pool={pool} />
+	}
 	return (
 		<div className="grid gap-2">
 			<p className="text-cap font-bold tracking-[0.06em] text-ink-3 uppercase">Bridges in progress</p>
-			{groupBridges(pool.bridges).map((g) =>
+			{groups.map((g) =>
 				g.records.length === 1 ? (
-					<BridgeRecordRow key={g.records[0]?.id} record={g.records[0] as BridgeRecordView} pool={pool} />
+					row(g.records[0] as BridgeRecordView)
 				) : (
 					<div
 						key={g.l1TxHash}
@@ -226,9 +256,7 @@ function BridgesInProgress({ pool }: { pool: PoolState }) {
 						className="grid gap-2 rounded-card border border-dashed border-edge p-2"
 					>
 						<p className="text-xs text-ink-3">One Ethereum transaction · {g.records.length} notes</p>
-						{g.records.map((r) => (
-							<BridgeRecordRow key={r.id} record={r} pool={pool} />
-						))}
+						{g.records.map(row)}
 					</div>
 				),
 			)}

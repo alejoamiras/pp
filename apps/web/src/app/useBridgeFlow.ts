@@ -154,7 +154,7 @@ interface BatchDeps {
 	fresh(): AbortSignal
 	send: Send
 	settled(): void
-	/** Notes whose claim wait started in this run; `fresh` clears it. */
+	/** Notes whose claim wait started in this run; `fresh` clears it, and Check again takes its pick's note out. */
 	following: RefObject<Set<bigint>>
 }
 
@@ -172,7 +172,7 @@ function useFollowBatch({ driver, dispatch, machine, run, following }: BatchDeps
 
 /** The main form's bridge and the actions on a batch's picks, each on the run that is current. */
 function useBatch(deps: BatchDeps) {
-	const { driver, dispatch, machine, subject, setSubject, run, fresh, send, settled } = deps
+	const { driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following } = deps
 	useFollowBatch(deps)
 	const batch = machine.batch
 	const submitMain = useCallback(
@@ -210,10 +210,13 @@ function useBatch(deps: BatchDeps) {
 		submitMain,
 		/** Send the rest: the settled batch's open picks, at their amounts. */
 		sendRest: useCallback(() => onBatch((d, b, signal) => d.sendRest(b, dispatch, signal)), [onBatch, dispatch]),
-		/** Check again for one unconfirmed pick; reads only. */
+		/** Check again for one unconfirmed pick, or one whose wait failed, which `useFollowBatch` then waits on again; reads only. */
 		checkPick: useCallback(
-			(pick: BatchPick) => onBatch((d, b, signal) => d.checkPick(pick, b.recipient, dispatch, signal)),
-			[onBatch, dispatch],
+			(pick: BatchPick) => {
+				following.current.delete(pick.note)
+				return onBatch((d, b, signal) => d.checkPick(pick, b.recipient, dispatch, signal))
+			},
+			[onBatch, dispatch, following],
 		),
 		/** The next chunk of ready picks, in one Aztec transaction. */
 		claimMain: useCallback(() => onBatch((d, b, signal) => d.claimBatch(b.picks, dispatch, signal)), [onBatch, dispatch]),

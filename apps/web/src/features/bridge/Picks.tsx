@@ -11,7 +11,6 @@ export function usePickLabels(): (note: bigint) => bigint | undefined {
 	return (note) => picked.find((n) => n.commitment === note)?.label
 }
 
-/** One picked note: its label and amount, then `children`; `badge` is its state, `null` for none. */
 export function PickRow({
 	pick,
 	badge = pickBadge(pick),
@@ -44,7 +43,6 @@ export function PickRow({
 	)
 }
 
-/** The notes of one bridge, read-only, each in its state; `extra` adds a pick's own controls under it. */
 export function PickRows({ picks, extra }: { picks: readonly BatchPick[]; extra?: (p: BatchPick) => ReactNode }) {
 	return (
 		<ul className="grid gap-2" aria-label="Notes in this bridge">

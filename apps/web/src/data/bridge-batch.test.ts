@@ -1,12 +1,13 @@
 import { describe, expect, test, vi } from "vitest"
 import { groupBridges } from "./bridge-group"
 import { createBridgeDriver, createOutstanding, type LiveContext } from "./bridge-driver"
-import { type BatchPick, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
+import { type BatchPick, type BatchRun, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
 import { openOwnerSession } from "./chain"
+import { BridgeFailure } from "./errors"
 import { createControl } from "./fixtures/control"
 import { fixtureL1, selectedAccount } from "./fixtures/l1"
 import { ACCOUNTS, LABELS } from "./fixtures/seed"
-import { fixtureSessions } from "./fixtures/session"
+import { fixtureSessions, nullifierOf } from "./fixtures/session"
 import { createWorld, type KeyValue } from "./fixtures/world"
 import { pickActions } from "./model"
 import type { Attempt, BatchPort } from "./ports"
@@ -103,6 +104,45 @@ function slowProofs(p: Page, blocks: number, order: string[] = []) {
 }
 
 const shown = (picks: readonly BatchPick[]) => picks.map((x) => [x.note, x.amount, x.state])
+
+/** A bridge `follow` waited on until its picks are ready to claim. */
+async function followed(p: Page) {
+	const following = p.driver.followBatch(p.picks(), p.dispatch, p.signal)
+	p.control.advance(6)
+	await following
+}
+
+/** A copied batch: A bridged and ready to claim, B and D open. */
+async function copiedAndReady(): Promise<Page> {
+	const p = await page()
+	p.control.failNext("send", "COPIED")
+	await p.bridge(185n * USDC)
+	await followed(p)
+	return p
+}
+
+/** `note` bridged and mined by another device: spent, on chain for `recover`, in no journal of this one. */
+function bridgedElsewhere(p: Page, note: bigint, amount: bigint): void {
+	p.world.update((s) => {
+		const n = s.notes.find((x) => x.commitment === note)
+		if (!n) throw new Error(`no note ${note}`)
+		n.status = "spent"
+		const nullifier = nullifierOf(note)
+		s.bridges.push({
+			id: `fx-${nullifier.toString(16)}`,
+			owner: ACCOUNTS.owner,
+			note,
+			nullifier,
+			recipient: ACCOUNTS.aztec,
+			label: n.label,
+			amount,
+			l1TxHash: `0x${"ee".repeat(32)}`,
+			state: "mined",
+			minedAtAztecBlock: p.world.aztecBlock(),
+			forgotten: true,
+		})
+	})
+}
 
 describe("a bridge of several notes", () => {
 	test("proves three notes past 60 s in all without timing out, and sends them in one transaction", async () => {
@@ -297,5 +337,104 @@ describe("a bridge of several notes", () => {
 		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[c.record?.id, d.record?.id]])
 		expect(p.picks().map((x) => x.state)).toEqual(["claimed", "bridged", "claimed", "claimed"])
 		expect(p.control.state().sent.aztec).toBe(1)
+	})
+
+	test("a second Submit while one is under way is refused before its own reads, so its disjoint picks never make a second wallet request", async () => {
+		const p = await page()
+		const notes = vi.spyOn(p.session, "notes")
+		p.control.failNext("send", "PENDING")
+		void p.bridge(100n * USDC)
+		await vi.waitFor(() => expect(p.control.state().sent.l1).toBe(1))
+		const reads = notes.mock.calls.length
+		expect(await p.bridge(130n * USDC)).toEqual([])
+		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+		expect(notes).toHaveBeenCalledTimes(reads)
+		expect(p.control.state().sent.l1).toBe(1)
+	})
+
+	test("a chunk refused for a record claimed elsewhere reads its picks again, so the next chunk leaves that one out", async () => {
+		const p = await page()
+		await p.bridge(160n * USDC)
+		await followed(p)
+		const [a, b] = p.picks() as [BatchPick, BatchPick]
+		p.world.update((s) => {
+			const r = s.bridges.find((x) => x.id === a.record?.id)
+			if (r) r.state = "claimed"
+		})
+		const claim = vi.spyOn(p.batchPort, "claim")
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(p.machine().failure?.code).toBe("NOT_CLAIMABLE")
+		expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
+			["claimed", undefined],
+			["bridged", "ready"],
+		])
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[a.record?.id, b.record?.id], [b.record?.id]])
+		expect(p.picks().map((x) => x.state)).toEqual(["claimed", "claimed"])
+	})
+
+	test("a bridged outcome whose record reads claimed places its pick claimed, with no claim to wait on", async () => {
+		const p = await page()
+		const submit = p.batchPort.submit.bind(p.batchPort)
+		vi.spyOn(p.batchPort, "submit").mockImplementation(async (ps, as, on) =>
+			(await submit(ps, as, on)).map((o, i) =>
+				i === 0 && o.outcome === "bridged" ? { ...o, record: { ...o.record, step: "claimed" as const } } : o,
+			),
+		)
+		await p.bridge(160n * USDC)
+		expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
+			["claimed", undefined],
+			["bridged", "waiting"],
+		])
+	})
+
+	test("a run that threw shows a note another device bridged meanwhile as bridged, found by recover, and follows its claim", async () => {
+		const p = await page()
+		const submit = p.batchPort.submit.bind(p.batchPort)
+		vi.spyOn(p.batchPort, "submit").mockImplementationOnce(async (ps, as, on) => {
+			bridgedElsewhere(p, B, 60n * USDC)
+			return submit(ps, as, on)
+		})
+		await p.bridge(160n * USDC)
+		expect(p.machine().failure?.code).toBe("CONSUMED_ELSEWHERE")
+		expect(p.picks().map((x) => [x.note, x.state, x.claim])).toEqual([
+			[A, "open", undefined],
+			[B, "bridged", "waiting"],
+		])
+		await followed(p)
+		expect(p.picks()[1]?.claim).toBe("ready")
+	})
+
+	test("a run that threw while the notes could not be read leaves each pick unconfirmed, never open", async () => {
+		const p = await page()
+		const notes = vi.spyOn(p.session, "notes")
+		const submit = p.batchPort.submit.bind(p.batchPort)
+		vi.spyOn(p.batchPort, "submit").mockImplementationOnce(async (ps, as, on) => {
+			notes.mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+			return submit(ps, as, on)
+		})
+		p.control.failNext("send", "REJECTED")
+		await p.bridge(160n * USDC)
+		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(2).fill(["unconfirmed", "RPC_FAILED"]))
+	})
+
+	test("a batch claim and a batch send never overlap: Send the rest waits while a chunk is out, a chunk while a run is under way", async () => {
+		const p = await copiedAndReady()
+		const prove = vi.spyOn(p.session, "prove")
+		p.control.hangNext("claim")
+		void p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		await vi.waitFor(() => expect(p.picks()[0]?.claim).toBe("sending"))
+		await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
+		expect(prove).not.toHaveBeenCalled()
+		expect(p.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
+
+		const q = await copiedAndReady()
+		q.control.hangNext("prove")
+		void q.driver.sendRest(q.machine().batch as BatchRun, q.dispatch, q.signal)
+		await vi.waitFor(() => expect(q.machine().phase).toBe("proving"))
+		const claim = vi.spyOn(q.batchPort, "claim")
+		await q.driver.claimBatch(q.picks(), q.dispatch, q.signal)
+		expect(claim).not.toHaveBeenCalled()
+		expect(q.machine().notices.at(-1)).toEqual({ kind: "refused", code: "IN_FLIGHT" })
 	})
 })

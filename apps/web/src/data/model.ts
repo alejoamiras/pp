@@ -4,7 +4,7 @@
  * where time moves only with blocks.
  */
 import type { PoolNoteStatus, PoolNoteView, RootRecord } from "./stack-types"
-import type { BatchPick, BridgeMachine, ClaimStage, Notice, Offer, PickState } from "./bridge-machine"
+import { type BatchPick, type BridgeMachine, type ClaimStage, type Notice, type Offer, type PickState, stalls } from "./bridge-machine"
 import { messageOf, reprovingMessage } from "./errors"
 import type { ChainClock } from "./ports"
 import type { StepStatus, Tone } from "../ui"
@@ -126,12 +126,13 @@ export function bridgeView(m: BridgeMachine): BridgeView {
 /**
  * What a batch pick offers, from its own state alone. `send-rest` goes to open picks only; an
  * unconfirmed one may still land, so it gets Check again and the single explicit retry (none while its
- * transaction is pending at the RPC). Claimed and closed picks offer nothing.
+ * transaction is pending at the RPC). A bridged pick whose wait failed gets Check again, which waits
+ * again. Claimed and closed picks offer nothing.
  */
 export type PickAction = "claim" | "send-rest" | "check" | "retry"
 
 export function pickActions(p: BatchPick): readonly PickAction[] {
-	if (p.state === "bridged") return p.claim === "ready" ? ["claim"] : []
+	if (p.state === "bridged") return p.claim === "ready" ? ["claim"] : p.claim === "unread" ? ["check"] : []
 	if (p.state === "open") return ["send-rest"]
 	if (p.state === "unconfirmed") return p.code === "IN_FLIGHT" ? ["check"] : ["check", "retry"]
 	return []
@@ -151,6 +152,7 @@ const CLAIM_COPY: Record<ClaimStage, { text: string; tone: Tone }> = {
 	ready: { text: "Ready to claim", tone: "ok" },
 	sending: { text: "Claiming", tone: "wait" },
 	pending: { text: "Claim pending", tone: "attn" },
+	unread: { text: "Bridged; could not check Aztec", tone: "attn" },
 }
 
 /** A pick's state as a word on its tone; a bridged pick shows its claim's stage. */
@@ -164,8 +166,6 @@ export function pickBadge(p: BatchPick): { text: string; tone: Tone } {
  */
 export type BatchStage = "proving" | "sending" | "waiting" | "claimable" | "claiming" | "pending" | "claimed" | "stopped"
 
-const STOPPED: ReadonlySet<PickState> = new Set(["open", "unconfirmed", "closed"])
-
 function claimStage(picks: readonly BatchPick[]): BatchStage {
 	const stages = new Set(picks.map((p) => p.claim))
 	if (stages.has("sending")) return "claiming"
@@ -178,7 +178,7 @@ export function batchStage(m: BridgeMachine): BatchStage | null {
 	if (!b) return null
 	if (b.running) return m.failure ? "stopped" : m.step === "preparing" ? "proving" : "sending"
 	if (b.picks.every((p) => p.state === "claimed")) return "claimed"
-	if (m.failure || b.picks.some((p) => STOPPED.has(p.state))) return "stopped"
+	if (m.failure || b.picks.some(stalls)) return "stopped"
 	return claimStage(b.picks)
 }
 

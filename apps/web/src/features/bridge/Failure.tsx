@@ -96,6 +96,33 @@ function PickActions({ pick }: { pick: BatchPick }) {
 	)
 }
 
+/** The actions on every note of one kind at once. Send the rest waits while a claim of the batch is out, as the driver does. */
+function BatchActions({ batch }: { batch: BatchRun }) {
+	const { bridge } = useApp()
+	const claimable = batch.running ? [] : readyChunk(batch.picks, SPONSORED_CALLS_PER_TX)
+	const open = batch.running ? [] : batch.picks.filter((p) => pickActions(p).includes("send-rest"))
+	const claiming = batch.picks.some((p) => p.claim === "sending")
+	if (claimable.length === 0 && open.length === 0) return null
+	return (
+		<div className="mt-2 flex flex-wrap gap-2" data-testid="batch-actions">
+			{claimable.length > 0 ? (
+				<ActionButton variant="primary" onClick={() => void bridge.claimMain()}>
+					{counted(claimable.length, "Claim 1 note", "Claim N notes")}
+				</ActionButton>
+			) : null}
+			{open.length > 0 ? (
+				<ActionButton
+					variant={claimable.length > 0 ? "secondary" : "primary"}
+					disabledReason={claiming ? "Wait until the claim settles." : undefined}
+					onClick={() => void bridge.sendRest()}
+				>
+					{counted(open.length, "Send the 1 unsent note", "Send the N unsent notes")}
+				</ActionButton>
+			) : null}
+		</div>
+	)
+}
+
 /**
  * A bridge of several notes that did not all go through: each note read-only in its state, then the
  * actions on every note of one kind at once. An unconfirmed note gets its own Check again and Send
@@ -103,9 +130,6 @@ function PickActions({ pick }: { pick: BatchPick }) {
  * takes verified-open notes only.
  */
 export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Failure | null }) {
-	const { bridge } = useApp()
-	const claimable = batch.running ? [] : readyChunk(batch.picks, SPONSORED_CALLS_PER_TX)
-	const open = batch.running ? [] : batch.picks.filter((p) => pickActions(p).includes("send-rest"))
 	const unsure = batch.picks.some((p) => pickActions(p).includes("retry"))
 	return (
 		<Callout tone="bad" title={batchTitle(batch, failure)} role="alert">
@@ -124,20 +148,7 @@ export function BatchFailure({ batch, failure }: { batch: BatchRun; failure: Fai
 			<div className="mt-2">
 				<PickRows picks={batch.picks} extra={(p) => <PickActions pick={p} />} />
 			</div>
-			{claimable.length > 0 || open.length > 0 ? (
-				<div className="mt-2 flex flex-wrap gap-2" data-testid="batch-actions">
-					{claimable.length > 0 ? (
-						<ActionButton variant="primary" onClick={() => void bridge.claimMain()}>
-							{counted(claimable.length, "Claim 1 note", "Claim N notes")}
-						</ActionButton>
-					) : null}
-					{open.length > 0 ? (
-						<ActionButton variant={claimable.length > 0 ? "secondary" : "primary"} onClick={() => void bridge.sendRest()}>
-							{counted(open.length, "Send the 1 unsent note", "Send the N unsent notes")}
-						</ActionButton>
-					) : null}
-				</div>
-			) : null}
+			<BatchActions batch={batch} />
 		</Callout>
 	)
 }

@@ -6,7 +6,18 @@
  * a batch of portal bridges once its own check found Multicall3's pinned code.
  */
 import { bridgeCalldata, MAX_BATCH, MULTICALL3, MULTICALL3_ABI, MULTICALL3_CODEHASH } from "@pp/bridge-core/batch"
-import { type Address, decodeFunctionData, getAddress, type Hex, isAddress, isAddressEqual, isHex, keccak256, parseAbi } from "viem"
+import {
+	type Address,
+	decodeFunctionData,
+	encodeFunctionData,
+	getAddress,
+	type Hex,
+	isAddress,
+	isAddressEqual,
+	isHex,
+	keccak256,
+	parseAbi,
+} from "viem"
 import { BridgeFailure, ProviderError } from "../errors"
 import { type Eip1193Provider, isSendOrSign } from "../wallet/guarded-provider"
 import type { DemoSender } from "./l1"
@@ -57,19 +68,31 @@ function isBridgeCall(data: Hex): boolean {
 
 type Tx = { from?: unknown; to?: unknown; data?: unknown; input?: unknown; value?: unknown }
 
+/** No value, or a hex zero; one that does not parse (`BigInt("0x")` throws) is a value. */
+function noValue(value: unknown): boolean {
+	if (value === undefined) return true
+	try {
+		return typeof value === "string" && isHex(value) && BigInt(value) === 0n
+	} catch {
+		return false
+	}
+}
+
 /**
  * Why a send to Multicall3 is refused, or `null` for `aggregate3` of 1 to `MAX_BATCH` portal bridges,
  * none allowed to fail alone, with no value. `input` is refused outright: a node may run it instead of `data`.
  */
 function batchRefusal(tx: Tx, portal: Address): string | null {
 	if (tx.input !== undefined) return "a batch carries its calls in data only"
-	if (!(tx.value === undefined || (typeof tx.value === "string" && isHex(tx.value) && BigInt(tx.value) === 0n)))
-		return "a batch carries no value"
+	if (!noValue(tx.value)) return "a batch carries no value"
 	if (typeof tx.data !== "string" || !isHex(tx.data)) return "a batch needs its calls"
 	try {
 		const { args } = decodeFunctionData({ abi: MULTICALL3_ABI, data: tx.data })
 		const [calls] = args
+		// The decode skips trailing bytes, an address's upper padding and where each offset points; re-encoding does not.
+		const canonical = encodeFunctionData({ abi: MULTICALL3_ABI, functionName: "aggregate3", args: [calls] }) === tx.data.toLowerCase()
 		const ok =
+			canonical &&
 			calls.length >= 1 &&
 			calls.length <= MAX_BATCH &&
 			calls.every((c) => !c.allowFailure && isAddressEqual(c.target, portal) && isBridgeCall(c.callData))

@@ -123,6 +123,7 @@ async function rig() {
 		recover: vi.fn(async () => []),
 		claimCall: vi.fn(async (_s: unknown, r: BridgeReceipt) => claimPart(r.nullifier)),
 		submitBatch: vi.fn(async (): Promise<readonly BatchItem[]> => []),
+		waitClaimable: vi.fn(async () => {}),
 	}
 	const deps: SessionDeps = {
 		manifest: MANIFEST,
@@ -164,6 +165,24 @@ describe("the stack session's batches", () => {
 		])
 		await expect(r.batch.submit([p7, p8], [a7, a8], hooks), "each proof spends once").rejects.toMatchObject({ code: "SPEND_MISMATCH" })
 		expect(r.client.submitBatch).toHaveBeenCalledTimes(1)
+	})
+
+	test("a bridged item whose journal record has no receipt yet carries core's verified one, so its claim can be waited on", async () => {
+		const r = await rig()
+		const [a7, a8] = [attempt(1, 7n), attempt(2, 8n)]
+		const [p7, p8] = [await r.session.prove(a7), await r.session.prove(a8)]
+		r.client.submitBatch.mockResolvedValueOnce([
+			{ nullifier: 91n, outcome: "bridged", receipt: receipt(91n) },
+			{ nullifier: 92n, outcome: "bridged", receipt: receipt(92n) },
+		])
+		r.client.records.mockResolvedValue([{ ...view("r1", 91n, "submitted"), receipt: undefined }, view("r2", 92n, "mined")] as never)
+		const outcomes = await r.batch.submit([p7, p8], [a7, a8], hooks)
+		expect(outcomes.map((o) => [o.note, o.outcome, "record" in o ? o.record?.receipt : null])).toEqual([
+			[7n, "bridged", receipt(91n)],
+			[8n, "bridged", receipt(92n)],
+		])
+		await r.session.waitClaimable("r1", new AbortController().signal)
+		expect(r.client.waitClaimable).toHaveBeenCalledWith(receipt(91n), expect.anything())
 	})
 
 	test("refuses a chunk holding a record claimed since it was read before asking the wallet, and sends a ready one once", async () => {
