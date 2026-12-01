@@ -131,8 +131,10 @@ impl PartialLabelledNote {
         context.push_note_hash(self.complete_note_hash(storage_slot, value));
     }
 
-    /// Binds the payment key's hash and the intake that received the announcement: only a key holder can
-    /// pay, and a payment after the intake changes or pauses finds no validity nullifier.
+    /// Binds the payment key's hash and the intake that received the announcement, so only a key holder can
+    /// pay. A payment anchored after a rotation finds no validity nullifier, and one anchored during a pause
+    /// fails reading the intake ("birth intake unset"); one proven before either reverts in public on
+    /// "intake changed".
     pub(crate) fn validity(self, key_hash: Field, intake: AztecAddress) -> Field {
         request_validity(self.commitment, key_hash, intake)
     }
