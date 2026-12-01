@@ -30,6 +30,10 @@ const MAX_STATIC_TRIES = 256
 const LOCK_STALE_MS = 15_000
 /** Outlasts the stale threshold, so a dead holder's lock is always reclaimed before a caller gives up. */
 const LOCK_WAIT_MS = LOCK_STALE_MS + 5_000
+/** The registry lock the run-isolation templates take instead of `<registry>.lock`, in the registry's directory. */
+const TEMPLATE_LOCK = "ports.lock"
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../..")
 
@@ -119,19 +123,73 @@ function replaceRegistry(file: string, text: string): void {
 	}
 }
 
-async function withRegistry(mutate: (lines: string[]) => string[] | Promise<string[]>, registry = registryPath()): Promise<boolean> {
-	mkdirSync(dirname(registry), { recursive: true })
-	const done = await withFileLock(`${registry}.lock`, { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS }, async () => {
-		const file = registryFile(registry)
-		const current = existsSync(file) ? readFileSync(file, "utf8") : `${REGISTRY_HEADER.join("\n")}\n`
-		replaceRegistry(file, (await mutate(current.split("\n"))).join("\n"))
-	})
-	return done !== undefined
+/**
+ * Takes the registry lock of the run-isolation templates' clients, which take no other: a directory
+ * holding its owner's pid, broken once that pid names no process, or after 2 s without an owner.
+ */
+function takeTemplateLock(lock: string): true | undefined {
+	try {
+		mkdirSync(lock)
+	} catch {
+		try {
+			breakDeadTemplateLock(lock)
+		} catch {}
+		return undefined
+	}
+	try {
+		writeFileSync(join(lock, "owner"), String(process.pid))
+	} catch (err) {
+		rmSync(lock, { recursive: true, force: true })
+		throw err
+	}
+	return true
 }
 
-/** The row's pid-hint names no process. A live pid, or one this user may not signal (EPERM), keeps the row. */
-function holderGone(line: string): boolean {
-	const hint = line.split("|")[5]?.trim() ?? ""
+function breakDeadTemplateLock(lock: string): void {
+	const st = statSync(lock)
+	if (st.isFile()) return void rmSync(lock, { force: true })
+	let owner: string
+	try {
+		owner = readFileSync(join(lock, "owner"), "utf8").trim()
+	} catch {
+		if (Date.now() - st.mtimeMs > 2_000) rmSync(lock, { recursive: true, force: true })
+		return
+	}
+	if (pidGone(owner)) rmSync(lock, { recursive: true, force: true })
+}
+
+async function withTemplateLock(lock: string, fn: () => Promise<void>): Promise<boolean> {
+	for (const deadline = Date.now() + LOCK_WAIT_MS; !takeTemplateLock(lock); await sleep(100)) {
+		if (Date.now() >= deadline) return false
+	}
+	try {
+		await fn()
+	} finally {
+		try {
+			if (readFileSync(join(lock, "owner"), "utf8").trim() === String(process.pid)) rmSync(lock, { recursive: true, force: true })
+		} catch {}
+	}
+	return true
+}
+
+/**
+ * Rewrites the registry holding `<registry>.lock`, then the templates' `ports.lock` beside it. Every
+ * client takes them in that order or takes one alone, so no cycle can form.
+ */
+async function withRegistry(mutate: (lines: string[]) => string[] | Promise<string[]>, registry = registryPath()): Promise<boolean> {
+	mkdirSync(dirname(registry), { recursive: true })
+	const done = await withFileLock(`${registry}.lock`, { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS }, () =>
+		withTemplateLock(join(dirname(registry), TEMPLATE_LOCK), async () => {
+			const file = registryFile(registry)
+			const current = existsSync(file) ? readFileSync(file, "utf8") : `${REGISTRY_HEADER.join("\n")}\n`
+			replaceRegistry(file, (await mutate(current.split("\n"))).join("\n"))
+		}),
+	)
+	return done?.value === true
+}
+
+/** `hint` is a pid that names no process. A live pid, or one this user may not signal (EPERM), does not. */
+function pidGone(hint: string): boolean {
 	if (!/^[1-9]\d{0,8}$/.test(hint)) return false
 	try {
 		process.kill(Number(hint), 0)
@@ -140,6 +198,9 @@ function holderGone(line: string): boolean {
 		return (err as NodeJS.ErrnoException).code === "ESRCH"
 	}
 }
+
+/** The row's pid-hint names no process. */
+const holderGone = (line: string): boolean => pidGone(line.split("|")[5]?.trim() ?? "")
 
 /**
  * `body` without the rows a dead listener left on one of `rows`' ports under the same service: its

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import {
 	appendFileSync,
+	existsSync,
 	chmodSync,
 	lstatSync,
 	mkdirSync,
@@ -100,6 +101,28 @@ test("a claim writes the rows it checked, though the caller's object changes whi
 	await claim
 	expect([40_011, 40_012].filter((p) => registeredPorts().has(p))).toEqual([40_011])
 	await releasePorts("ports-test-snapshot")
+})
+
+test("a write waits for the templates' ports.lock while its owner lives, breaks it once the owner is dead, and removes its own", async () => {
+	const lock = join(dir, "ports.lock")
+	const owner = Bun.spawn(["sleep", "30"])
+	try {
+		mkdirSync(lock)
+		writeFileSync(join(lock, "owner"), String(owner.pid))
+		let settled = false
+		const claim = claimPort("ports-test-template", "pp-env-test").finally(() => {
+			settled = true
+		})
+		await Bun.sleep(400)
+		expect(settled).toBe(false)
+		owner.kill("SIGKILL")
+		await owner.exited
+		await claim
+		expect(existsSync(lock)).toBe(false)
+		await releasePorts("ports-test-template")
+	} finally {
+		owner.kill("SIGKILL")
+	}
 })
 
 test("a port's owner is the run whose row lists it, until that run releases it", async () => {
@@ -271,6 +294,16 @@ test("a rewrite keeps a symlinked registry's link and its file's exact mode, cre
 	expect(readFileSync(join(home, "shared.md"), "utf8")).toContain("| 40020 | anvil | ports-test-ports.md |")
 	expect(readFileSync(join(home, "missing.md"), "utf8")).toContain("| 40020 | anvil | ports-test-dangling.md |")
 	expect(readFileSync(join(home, "b/far.md"), "utf8")).toContain("| 40020 | anvil | ports-test-alias/ports.md |")
-	expect(readdirSync(home).sort()).toEqual(["alias", "b", "dangling.md", "missing.md", "ports.md", "shared.md"])
+	// Each lock's `.db` stays: the kernel lock lives on it.
+	expect(readdirSync(home).sort()).toEqual([
+		"alias",
+		"b",
+		"dangling.md",
+		"dangling.md.lock.db",
+		"missing.md",
+		"ports.md",
+		"ports.md.lock.db",
+		"shared.md",
+	])
 	expect(readdirSync(join(home, "b")).sort()).toEqual(["far.md", "sub"])
 })
