@@ -27,9 +27,11 @@ export function usePool(session: Session | null, recipients: readonly AztecAddre
 	})
 }
 
+export const balancesKey = (account: AztecAddress | null) => ["aztec", account, "balances"] as const
+
 export function useBalances(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
 	return useQuery({
-		queryKey: ["aztec", account, "balances"],
+		queryKey: balancesKey(account),
 		queryFn: () => aztec.balancesByLabel(account as AztecAddress),
 		enabled: enabled && account !== null,
 	})
@@ -43,8 +45,10 @@ export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null,
 	})
 }
 
+export const labelNotesKey = (account: AztecAddress, label: bigint) => ["aztec", account, "notes", label.toString()] as const
+
 const labelNotes = (aztec: AztecPort, account: AztecAddress, label: bigint, enabled = true) =>
-	queryOptions({ queryKey: ["aztec", account, "notes", label.toString()], queryFn: () => aztec.notesByLabel(account, label), enabled })
+	queryOptions({ queryKey: labelNotesKey(account, label), queryFn: () => aztec.notesByLabel(account, label), enabled })
 
 export function useLabelNotes(aztec: AztecPort, account: AztecAddress, label: bigint) {
 	return useQuery(labelNotes(aztec, account, label))
@@ -81,9 +85,10 @@ export function useLabelChecks(source: DataSource, view: AllowListView | undefin
 	return useQueries({ queries: labels.map((l) => labelCheck(client, source, view, l.label, l.origin)) })
 }
 
-function labelCheck(client: QueryClient, source: DataSource, view: AllowListView | undefined, label: bigint, origin: Origin) {
+/** A label's check under `view`: the lists it checks first and both times last, so the key without its last two finds the label's checks of the same lists at any time. */
+export function labelCheckKey(view: AllowListView | undefined, label: bigint, origin: Origin) {
 	const r = view?.record
-	const lists = [
+	return [
 		ALLOW_LIST_KEY,
 		"check",
 		r && listPost(r),
@@ -93,10 +98,16 @@ function labelCheck(client: QueryClient, source: DataSource, view: AllowListView
 		r?.birthSize.toString(),
 		label.toString(),
 		origin,
+		r?.rootTime.toString(),
+		view?.nowSec.toString(),
 	]
+}
+
+function labelCheck(client: QueryClient, source: DataSource, view: AllowListView | undefined, label: bigint, origin: Origin) {
+	const queryKey = labelCheckKey(view, label, origin)
+	const lists = queryKey.slice(0, -2)
 	return queryOptions({
-		// Both times last, so `lists` finds this label's checks of the same lists at any time.
-		queryKey: [...lists, r?.rootTime.toString(), view?.nowSec.toString()],
+		queryKey,
 		queryFn: () => source.allowList.check(view as AllowListView, label, origin),
 		enabled: view !== undefined,
 		retry: false,

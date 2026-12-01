@@ -1,7 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
+import { type AnswersAt, rereadFrom, useAnsweredSince } from "../../app/answers"
 import { useApp } from "../../app/context"
-import { useBalances } from "../../app/queries"
+import { balancesKey, useBalances } from "../../app/queries"
 import { messageOf } from "../../data/errors"
 import { STAGE_COPY } from "../../data/pending"
 import type { SendLimits, SendPlan, sendMax } from "../../data/send-plan"
@@ -176,13 +177,11 @@ function PausedRest({ account, rest, onRest }: { account: AztecAddress; rest: bi
 	const { aztec, refusal } = useApp()
 	const balances = useBalances(aztec, account, refusal("balances") === null)
 	const units = useUnits()
-	const [asked, setAsked] = useState<number | null>(null)
-	// Only a balance read that answered after the click counts; invalidating cancels one still out.
-	const read = asked !== null && balances.isSuccess && balances.dataUpdatedAt >= asked
-	const refresh = () => {
-		setAsked(Date.now())
-		void client.invalidateQueries({ queryKey: ["aztec", account, "balances"], exact: true })
-	}
+	const [at, setAt] = useState<AnswersAt | null>(null)
+	const [since] = useAnsweredSince(at, [balancesKey(account)])
+	// Only a balance read started after the click counts.
+	const read = balances.isSuccess && since?.data === true
+	const refresh = () => setAt(rereadFrom(client, [balancesKey(account)]))
 	return (
 		<div className="flex flex-wrap items-start gap-2">
 			<ActionButton onClick={refresh}>Refresh</ActionButton>

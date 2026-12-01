@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
+import { type AnswersAt, rereadFrom } from "../../app/answers"
 import { useApp } from "../../app/context"
 import { ALLOW_LIST_KEY } from "../../app/queries"
 import { planSend, sendMax } from "../../data/send-plan"
@@ -12,10 +13,10 @@ import { RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
 import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useRecipient } from "./shared"
 import { useSendSeries } from "./useSendSeries"
 
-/** The amount field and what it plans; `room` is null until every label is read, and before every read answered since `since`. */
-function useSendForm(account: AztecAddress, since: number | null) {
+/** The amount field and what it plans; `room` is null until every label is read, and before every read answered since `at`. */
+function useSendForm(account: AztecAddress, at: AnswersAt | null) {
 	const { aztec } = useApp()
-	const funds = useSendFunds(account, since)
+	const funds = useSendFunds(account, at)
 	const limits = { labelsPerTx: aztec.labelsPerTx, maxTxs: MAX_TXS }
 	const room = funds.ready ? sendMax(funds.funds, limits) : null
 	const amount = useAmount(room?.max ?? 0n)
@@ -28,9 +29,9 @@ function useSendDialog(account: AztecAddress) {
 	const { aztec, live, source } = useApp()
 	const client = useQueryClient()
 	const to = useRecipient()
-	// A remainder is planned from reads that answered after its click, never from what was cached before.
-	const [since, setSince] = useState<number | null>(null)
-	const form = useSendForm(account, since)
+	// A remainder is planned from reads started after its click, never from what was cached or out before.
+	const [at, setAt] = useState<AnswersAt | null>(null)
+	const form = useSendForm(account, at)
 	const series = useSendSeries(account)
 	const facts = useFactsOf()
 	const { state } = series
@@ -52,10 +53,7 @@ function useSendDialog(account: AztecAddress) {
 	const rest = (amount: bigint) => {
 		series.reset()
 		form.amount.setText(plainAmount(amount, source.deployment.decimals))
-		setSince(Date.now())
-		// Cancels a read still out, so an answer counted after the click comes from a read started after it.
-		void client.invalidateQueries({ queryKey: ["aztec", account] })
-		void client.invalidateQueries({ queryKey: [ALLOW_LIST_KEY] })
+		setAt(rereadFrom(client, [["aztec", account], [ALLOW_LIST_KEY]]))
 	}
 	return { to, form, series, send, rest, end: state.kind === "ended" ? seriesEnd(state.series.steps, state.results) : null }
 }

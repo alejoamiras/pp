@@ -2,8 +2,9 @@
 import { onlineManager } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { messageOf, ProviderError } from "../../data/errors"
+import { AllowListError, messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { listFailureView } from "../../data/labels"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecPort } from "../../data/ports"
 import type { DataSource } from "../../data/source"
@@ -53,13 +54,20 @@ function batches(step: (n: number, real: Batch, ...a: Parameters<Batch>) => Retu
 	return { calls, hashes, patch }
 }
 
-/** Holds every read that awaits `gate` while held, until `release`. */
+/** Holds the reads passed `through` it while held, until `release`; `busy` counts those not yet returned. */
 function holder() {
 	let on = false
 	const waiting: (() => void)[] = []
-	return {
-		gate: async () => {
-			if (on) await new Promise<void>((r) => waiting.push(r))
+	const h = {
+		busy: 0,
+		async through<T>(read: () => Promise<T>): Promise<T> {
+			h.busy++
+			try {
+				if (on) await new Promise<void>((r) => waiting.push(r))
+				return await read()
+			} finally {
+				h.busy--
+			}
 		},
 		hold: () => {
 			on = true
@@ -69,6 +77,7 @@ function holder() {
 			for (const r of waiting.splice(0)) r()
 		},
 	}
+	return h
 }
 
 /** Holds the notes reads made while held. */
@@ -76,15 +85,9 @@ function heldNotes() {
 	const h = holder()
 	const patch = (s: DataSource): DataSource => ({
 		...s,
-		aztec: {
-			...s.aztec,
-			notesByLabel: async (...a) => {
-				await h.gate()
-				return s.aztec.notesByLabel(...a)
-			},
-		},
+		aztec: { ...s.aztec, notesByLabel: (...a) => h.through(() => s.aztec.notesByLabel(...a)) },
 	})
-	return { ...h, patch }
+	return Object.assign(h, { patch })
 }
 
 /** Holds the allow-list record reads made while held. */
@@ -92,16 +95,17 @@ function heldRecord() {
 	const h = holder()
 	const patch = (s: DataSource): DataSource => ({
 		...s,
-		allowList: {
-			...s.allowList,
-			current: async () => {
-				await h.gate()
-				return s.allowList.current()
-			},
-		},
+		allowList: { ...s.allowList, current: () => h.through(() => s.allowList.current()) },
 	})
-	return { ...h, patch }
+	return Object.assign(h, { patch })
 }
+
+/** Lets returned reads reach the page: TanStack hands answers over in a zero-delay task, and the second hop runs after any queued by then. */
+const applied = () =>
+	act(async () => {
+		await new Promise((r) => setTimeout(r, 0))
+		await new Promise((r) => setTimeout(r, 0))
+	})
 
 async function openSend(app: ReturnType<typeof renderApp>) {
 	await connectAztec(app.user)
@@ -375,11 +379,12 @@ describe("the Send dialog", () => {
 
 	const REVERTED = `0x${"7a".repeat(32)}` as const
 
+	// `last`: the read after the click held longest, so each row proves that read alone keeps the plan away.
 	test.each([
-		["the wallet declines the second transaction", "decline", "Transaction 2: The wallet declined; nothing was sent."],
-		["the user stops it before the wallet is asked", "stop", "You stopped it before your wallet was asked."],
-		["the second transaction reverts", "revert", `Transaction 2: ${messageOf("TX_REVERTED")}`],
-	] as const)("after %s, says what went out and offers the rest, filled in and planned again", async (_, how, why) => {
+		["the wallet declines the second transaction", "decline", "Transaction 2: The wallet declined; nothing was sent.", "record"],
+		["the user stops it before the wallet is asked", "stop", "You stopped it before your wallet was asked.", "notes"],
+		["the second transaction reverts", "revert", `Transaction 2: ${messageOf("TX_REVERTED")}`, "record"],
+	] as const)("after %s, says what went out and offers the rest, filled in and planned again", async (_, how, why, last) => {
 		const stop = how === "stop"
 		let release = () => {}
 		const held = new Promise<void>((r) => (release = r))
@@ -419,15 +424,50 @@ describe("the Send dialog", () => {
 		record.hold()
 		act(() => onlineManager.setOnline(true))
 		await dialog.findByText("Reading your labels again…")
-		// The fixture answers every other read within a tick, so 20 ms leaves only the record out.
-		await act(async () => notes.release())
-		await act(() => new Promise((r) => setTimeout(r, 20)))
+		const [first, longest] = last === "notes" ? [record, notes] : [notes, record]
+		await waitFor(() => expect(first.busy).toBeGreaterThan(0))
+		await act(async () => first.release())
+		await waitFor(() => expect(first.busy).toBe(0))
+		await applied()
 		dialog.getByText("Reading your labels again…")
-		expect(dialog.queryByTestId("send-preview"), "nothing is planned before the allow list is read after the click").toBeNull()
-		await act(async () => record.release())
+		expect(dialog.queryByTestId("send-preview"), `nothing is planned before the ${last} read after the click`).toBeNull()
+		await act(async () => longest.release())
 		expect(((await dialog.findByLabelText(/Amount/)) as HTMLInputElement).value).toBe("5")
 		expect((dialog.getByLabelText("Recipient on Aztec") as HTMLInputElement).value).toBe(OTHER)
 		await waitFor(() => within(dialog.getByTestId("send-preview")).getByText("1 approval in your wallet, about 1 min"))
 		expect(app.control.state().sent.aztec, "nothing reached the wallet after the stop").toBe(1)
+	})
+
+	test("leaves out of the rest a label whose check fails after the click, though its earlier state stands on the rows", async () => {
+		let failing = false
+		const b = batches(async (n, real, ...a) => {
+			if (n === 1) return real(...a)
+			a[2].handoff()
+			throw new ProviderError(4001, "User rejected the request.")
+		})
+		const app = renderApp({
+			store: withLabels([[10], [10], [10], [10]]),
+			patch: (s) =>
+				b.patch({
+					...s,
+					allowList: {
+						...s.allowList,
+						check: async (...a) => {
+							if (failing) throw new AllowListError("LIST_UNAVAILABLE")
+							return s.allowList.check(...a)
+						},
+					},
+				}),
+		})
+		const dialog = await openSend(app)
+		await fill(app, dialog, "75")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await ended("partial")
+		failing = true
+		await app.user.click(dialog.getByRole("button", { name: "Send the remaining 5 USDC" }))
+		const room = within(await dialog.findByTestId("send-room"))
+		const unavailable = `10 USDC: ${listFailureView("LIST_UNAVAILABLE").text}`
+		await waitFor(() => expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toContain(unavailable))
+		expect(dialog.queryByTestId("send-preview"), "a check that only failed since the click pays nothing").toBeNull()
 	})
 })
