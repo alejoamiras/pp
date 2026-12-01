@@ -24,7 +24,10 @@ import { loopback } from "./network"
 import { configuredTarget, parseDeployment, serializeDeployment, type TestnetDeployment } from "./schema"
 
 const DIR = fileURLToPath(new URL("../deployments/", import.meta.url))
-const committed = readdirSync(DIR).map((f) => [f, JSON.parse(readFileSync(`${DIR}${f}`, "utf8"))] as const)
+// Sorted: Bun's readdirSync returns the filesystem's own order, which differs between hosts.
+const committed = readdirSync(DIR)
+	.sort()
+	.map((f) => [f, JSON.parse(readFileSync(`${DIR}${f}`, "utf8"))] as const)
 const ownJson = committed.find(([f]) => f === "testnet-own.json")?.[1]
 const own = parseDeployment(ownJson)
 const LIVE: Mode = { kind: "live" }
@@ -67,16 +70,15 @@ describe("the deployment file", () => {
 			accessRouter: own.network.rollup,
 			relay: own.network.rollup,
 		}
-		expect(() => parseDeployment({ ...committed[0]?.[1], bundle: "pre-ceremony" })).toThrow(/bundle/)
+		expect(() => parseDeployment({ ...ownJson, bundle: "pre-ceremony" })).toThrow(/bundle/)
 		const { relay: _r, ...noRelay } = pool
-		expect(() =>
-			parseDeployment({ ...committed[0]?.[1], pool: { ...noRelay, aspApiUrl: loopback(own.network.aspPort as number) } }),
-		).toThrow(/access router and relay/)
-		expect(() => parseDeployment(JSON.parse(serializeDeployment({ ...own })) && { ...committed[0]?.[1], pool })).toThrow(/aspApiUrl/)
-		expect(
-			parseDeployment({ ...committed[0]?.[1], pool: { ...pool, aspApiUrl: loopback(own.network.aspPort as number) } }).pool
-				?.aspApiUrl,
-		).toBe(loopback(own.network.aspPort as number))
+		expect(() => parseDeployment({ ...ownJson, pool: { ...noRelay, aspApiUrl: loopback(own.network.aspPort as number) } })).toThrow(
+			/access router and relay/,
+		)
+		expect(() => parseDeployment(JSON.parse(serializeDeployment({ ...own })) && { ...ownJson, pool })).toThrow(/aspApiUrl/)
+		expect(parseDeployment({ ...ownJson, pool: { ...pool, aspApiUrl: loopback(own.network.aspPort as number) } }).pool?.aspApiUrl).toBe(
+			loopback(own.network.aspPort as number),
+		)
 	})
 
 	it("takes an operator block that names its pool's own contracts, and the operator's ASP or a loopback stand-in", () => {
