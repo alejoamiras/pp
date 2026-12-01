@@ -3,6 +3,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { describe, expect, test, vi } from "vitest"
+import { withRoot } from "../../test-utils/record"
 import { stageManifest } from "../capabilities"
 import { AllowListError, codeOf } from "../errors"
 import type { AllowListPort, AllowListView, AztecSendHooks, Stage } from "../ports"
@@ -27,7 +28,7 @@ function grantAt(stage: Stage) {
 }
 /** More public balance than any test shields. */
 const PUBLIC = async () => 1000n
-const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n, ...Array(17).fill(0n)] } }
+const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n, ...Array(18).fill(0n)] } }
 
 /** A connected wallet whose answers a test can change while the send waits on the allow list. */
 function rig(stage: Stage = "2b") {
@@ -56,7 +57,7 @@ function rig(stage: Stage = "2b") {
 	})
 	const allowList: Pick<AllowListPort, "current" | "check"> = {
 		current: async () => ({
-			record: { sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n },
+			record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
 			nowSec: 2n,
 		}),
 		check: () => checked,
@@ -74,9 +75,8 @@ function rig(stage: Stage = "2b") {
 }
 
 const on = (handoff = () => {}): AztecSendHooks => ({ epoch: 3, handoff })
-const transfer = (r: ReturnType<typeof rig>, hooks = on()) =>
-	r.sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n, origin: 0 }, hooks)
-const unshield = (r: ReturnType<typeof rig>, hooks = on()) => r.sends.unshield(ME, { amount: 5n, label: 77n, origin: 0 }, hooks)
+const transfer = (r: ReturnType<typeof rig>, hooks = on()) => r.sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, hooks)
+const unshield = (r: ReturnType<typeof rig>, hooks = on()) => r.sends.unshield(ME, { amount: 5n, label: 77n }, hooks)
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
 describe("the token's checked spends", () => {
@@ -114,10 +114,10 @@ describe("the token's checked spends", () => {
 	test("checks the label again against the record that is latest after the first check, and sends nothing if it left", async () => {
 		const r = rig()
 		const first = {
-			record: { sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n },
+			record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
 			nowSec: 2n,
 		}
-		const later = { ...first, record: { ...first.record, sequence: 2n, poolRoot: 10n } }
+		const later = { ...first, record: withRoot({ ...first.record, sequence: 2n, poolRoot: 10n }) }
 		const current = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(later)
 		const check = vi.fn().mockResolvedValueOnce(ACTIVE).mockResolvedValueOnce({ state: "ABSENT" })
 		const sends = stackTokenSends({
@@ -127,7 +127,7 @@ describe("the token's checked spends", () => {
 			notes: ENOUGH,
 			publicBalance: PUBLIC,
 		})
-		await expect(sends.unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())).rejects.toMatchObject({ code: "LABEL_ABSENT" })
+		await expect(sends.unshield(ME, { amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LABEL_ABSENT" })
 		expect(check.mock.calls.map(([view]) => view)).toEqual([first, later])
 		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 	})
@@ -135,7 +135,7 @@ describe("the token's checked spends", () => {
 	test("takes a path only once the record read after its check has the same roots, and refuses a list that keeps moving", async () => {
 		const r = rig()
 		const view = (sequence: bigint, poolRoot: bigint) => ({
-			record: { sequence, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime: sequence, poolSize: 1n, birthSize: 0n },
+			record: withRoot({ sequence, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime: sequence, poolSize: 1n, birthSize: 0n }),
 			nowSec: 2n,
 		})
 		const settled = vi.fn().mockResolvedValueOnce(view(1n, 9n)).mockResolvedValue(view(2n, 9n))
@@ -147,7 +147,7 @@ describe("the token's checked spends", () => {
 			notes: ENOUGH,
 			publicBalance: PUBLIC,
 		})
-		await sends.unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())
+		await sends.unshield(ME, { amount: 5n, label: 77n }, on())
 		expect([check.mock.calls.length, settled.mock.calls.length]).toEqual([1, 2])
 		let root = 20n
 		const moving = vi.fn(async () => view(root, root++))
@@ -159,16 +159,16 @@ describe("the token's checked spends", () => {
 			notes: ENOUGH,
 			publicBalance: PUBLIC,
 		})
-		await expect(again.unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
+		await expect(again.unshield(ME, { amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
 		expect(check).toHaveBeenCalledTimes(3)
 		// An absence under a list that keeps moving is no more final than a path: the bound ends too new.
 		check.mockClear().mockResolvedValue({ state: "ABSENT" })
-		await expect(again.unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
+		await expect(again.unshield(ME, { amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
 		expect(check).toHaveBeenCalledTimes(3)
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
 
-	const posted = { sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }
+	const posted = withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n })
 	const through = (r: ReturnType<typeof rig>, current: AllowListPort["current"], check: AllowListPort["check"]) =>
 		stackTokenSends({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes: ENOUGH, publicBalance: PUBLIC })
 
@@ -178,10 +178,10 @@ describe("the token's checked spends", () => {
 		["met the clear itself", async (): Promise<LabelCheck> => Promise.reject(new AllowListError("LIST_RESETTING"))],
 	])("a clear that lands during the check refuses the spend as stale, whatever the old list's check %s", async (_, answer) => {
 		const r = rig()
-		const cleared = { sequence: 2n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+		const cleared = withRoot({ sequence: 2n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n })
 		const current = vi.fn().mockResolvedValueOnce({ record: posted, nowSec: 2n }).mockResolvedValue({ record: cleared, nowSec: 3n })
 		const check = vi.fn(answer)
-		const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())
+		const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n }, on())
 		await expect(spend).rejects.toMatchObject({ code: "LIST_STALE" })
 		expect([check.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([1, 0])
 	})
@@ -189,7 +189,7 @@ describe("the token's checked spends", () => {
 	test.each([
 		["the first", []],
 		["the one after an absence", [{ record: posted, nowSec: 2n }]],
-		["the one after a clear", [{ record: { ...posted, poolRoot: 0n, poolSize: 0n, rootTime: 0n }, nowSec: 2n }]],
+		["the one after a clear", [{ record: withRoot({ ...posted, poolRoot: 0n, poolSize: 0n, rootTime: 0n }), nowSec: 2n }]],
 	])("a record read that fails, %s, refuses the spend as an unreadable list before the handoff", async (_, reads) => {
 		const r = rig()
 		const current = vi.fn()
@@ -197,7 +197,7 @@ describe("the token's checked spends", () => {
 		current.mockRejectedValue(new Error("node_getBlockData: fetch failed"))
 		const check = vi.fn().mockResolvedValue({ state: "ABSENT" })
 		const handoff = vi.fn()
-		const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on(handoff))
+		const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n }, on(handoff))
 		await expect(spend).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
 		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
@@ -205,7 +205,7 @@ describe("the token's checked spends", () => {
 	test("a record read that fails with a code of its own keeps that code", async () => {
 		const r = rig()
 		const current = vi.fn().mockRejectedValue(new AllowListError("LIST_TIMEOUT"))
-		const spend = through(r, current, vi.fn()).unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())
+		const spend = through(r, current, vi.fn()).unshield(ME, { amount: 5n, label: 77n }, on())
 		await expect(spend).rejects.toMatchObject({ code: "LIST_TIMEOUT" })
 	})
 
@@ -214,7 +214,7 @@ describe("the token's checked spends", () => {
 			const r = rig()
 			const current = vi.fn().mockResolvedValue({ record: posted, nowSec: 2n })
 			const check = vi.fn().mockRejectedValue(failure)
-			const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())
+			const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n }, on())
 			await expect(spend).rejects.toBe(failure)
 			expect(r.wallet.sendTx).not.toHaveBeenCalled()
 		}
@@ -222,10 +222,10 @@ describe("the token's checked spends", () => {
 
 	test("a label absent from the first record proceeds on the record that moved in during its check and holds it", async () => {
 		const r = rig()
-		const next = { ...posted, sequence: 2n, poolRoot: 10n, rootTime: 2n }
+		const next = withRoot({ ...posted, sequence: 2n, poolRoot: 10n, rootTime: 2n })
 		const current = vi.fn().mockResolvedValueOnce({ record: posted, nowSec: 2n }).mockResolvedValue({ record: next, nowSec: 3n })
 		const check = vi.fn().mockResolvedValueOnce({ state: "ABSENT" }).mockResolvedValueOnce(ACTIVE)
-		await through(r, current, check).unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())
+		await through(r, current, check).unshield(ME, { amount: 5n, label: 77n }, on())
 		expect(check.mock.calls.map(([v]) => v.record.sequence)).toEqual([1n, 2n])
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
@@ -233,7 +233,7 @@ describe("the token's checked spends", () => {
 	test("checks again when the record read after its check keeps the roots but commits to another list length", async () => {
 		const r = rig()
 		const view = (sequence: bigint, poolSize: bigint) => ({
-			record: { sequence, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: sequence, poolSize, birthSize: 0n },
+			record: withRoot({ sequence, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: sequence, poolSize, birthSize: 0n }),
 			nowSec: 2n,
 		})
 		const current = vi.fn().mockResolvedValueOnce(view(1n, 1n)).mockResolvedValue(view(2n, 2n))
@@ -245,13 +245,13 @@ describe("the token's checked spends", () => {
 			notes: ENOUGH,
 			publicBalance: PUBLIC,
 		})
-		await sends.unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())
+		await sends.unshield(ME, { amount: 5n, label: 77n }, on())
 		expect(check.mock.calls.map(([v]) => v.record.poolSize)).toEqual([1n, 2n])
 	})
 
 	test("refuses as stale, checking nothing, a record that carries no list", async () => {
 		const r = rig()
-		const cleared = { sequence: 9n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+		const cleared = withRoot({ sequence: 9n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n })
 		const check = vi.fn().mockResolvedValue(ACTIVE)
 		const sends = stackTokenSends({
 			aztec: r.aztec,
@@ -260,7 +260,7 @@ describe("the token's checked spends", () => {
 			notes: ENOUGH,
 			publicBalance: PUBLIC,
 		})
-		await expect(sends.unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
+		await expect(sends.unshield(ME, { amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
 		expect([check.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
 
@@ -268,7 +268,7 @@ describe("the token's checked spends", () => {
 		const r = rig()
 		// For rootTime 1, 1501 is the last read time still fresh once the proving budget is added.
 		const read = (nowSec: bigint) => ({
-			record: { sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n },
+			record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
 			nowSec,
 		})
 		const check = vi.fn().mockResolvedValue(ACTIVE)
@@ -279,7 +279,7 @@ describe("the token's checked spends", () => {
 				sponsoredFpc: FPC,
 				notes: ENOUGH,
 				publicBalance: PUBLIC,
-			}).unshield(ME, { amount: 5n, label: 77n, origin: 0 }, on())
+			}).unshield(ME, { amount: 5n, label: 77n }, on())
 		await through(1501n)
 		await expect(through(1502n)).rejects.toMatchObject({ code: "LIST_STALE" })
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
@@ -293,7 +293,7 @@ describe("the token's checked spends", () => {
 			aztec: r.aztec,
 			allowList: {
 				current: async () => ({
-					record: { sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n },
+					record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
 					nowSec: 2n,
 				}),
 				check: async () => {
@@ -308,7 +308,7 @@ describe("the token's checked spends", () => {
 			},
 			publicBalance: PUBLIC,
 		})
-		await expect(sends.unshield(ME, { amount: 11n, label: 77n, origin: 0 }, on(handoff))).rejects.toMatchObject({
+		await expect(sends.unshield(ME, { amount: 11n, label: 77n }, on(handoff))).rejects.toMatchObject({
 			code: "OVER_NOTE_CAP",
 		})
 		expect(order).toEqual(["check", "notes"])
@@ -404,10 +404,10 @@ describe("a read or build that fails before the handoff", () => {
 	test.each([
 		["the label's notes", { notes: failed }, ACTIVE, "unshield", /the wallet's socket closed/],
 		["the public balance", { publicBalance: failed }, ACTIVE, "shield", /the wallet's socket closed/],
-		["the payload build", {}, SHORT, "unshield", /Expected array of length 18 for 'path.siblings'/],
+		["the payload build", {}, SHORT, "unshield", /Expected array of length 19 for 'path.siblings'/],
 	] as const)("%s: never asks the wallet to send, and reads as nothing sent", async (_, reads, checked, op, cause) => {
 		const r = rig()
-		const record = { sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }
+		const record = withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n })
 		const sends = stackTokenSends({
 			aztec: r.aztec,
 			allowList: { current: async () => ({ record, nowSec: 2n }), check: async () => checked },
@@ -417,7 +417,7 @@ describe("a read or build that fails before the handoff", () => {
 			...reads,
 		})
 		const handoff = vi.fn()
-		const a = { amount: 5n, label: 77n, origin: 0 as const }
+		const a = { amount: 5n, label: 77n }
 		const sent = op === "shield" ? sends.shield(ME, 5n, on(handoff)) : sends.unshield(ME, a, on(handoff))
 		const err = await sent.then(
 			() => null,
@@ -432,18 +432,15 @@ describe("a read or build that fails before the handoff", () => {
 
 describe("a batch of label sends", () => {
 	const view = (sequence: bigint): AllowListView => ({
-		record: { sequence, poolRoot: 8n + sequence, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n },
+		record: withRoot({ sequence, poolRoot: 8n + sequence, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
 		nowSec: 2n,
 	})
 	/** An ACTIVE path naming the label (its index) and the record it was checked against (its first sibling). */
 	const pathIn = (v: AllowListView, label: bigint): LabelCheck => ({
 		state: "ACTIVE",
-		path: { index: Number(label), depth: 1, siblings: [v.record.sequence, ...Array(17).fill(0n)] },
+		path: { index: Number(label), depth: 1, siblings: [v.record.sequence, ...Array(18).fill(0n)] },
 	})
-	const LABELS = [
-		{ label: 5n, origin: 0 as const },
-		{ label: 6n, origin: 1 as const },
-	]
+	const LABELS = [5n, 6n]
 
 	test("builds every path from one record, checking them all again when the record moves during a later label's check", async () => {
 		let sequence = 1n
@@ -472,7 +469,7 @@ describe("a batch of label sends", () => {
 			.fn()
 			.mockResolvedValueOnce({ state: "STALE_ROOT", reason: "age" })
 			.mockImplementation(async (v: AllowListView, label: bigint) => pathIn(v, label))
-		const [path] = await checkedPaths({ current, check }, [LABELS[0] as (typeof LABELS)[number]])
+		const [path] = await checkedPaths({ current, check }, [5n])
 		expect(check.mock.calls.map(([v]) => v.record.rootTime)).toEqual([1n, 4990n])
 		expect(path?.index).toBe(5)
 	})
@@ -513,7 +510,7 @@ describe("a batch of label sends", () => {
 
 	test("sends one transaction, the SponsoredFPC's payment then each label's transfer on its own path, with every check and read before the handoff", async () => {
 		const order: string[] = []
-		const parts = [3n, 4n, 5n].map((amount, i) => ({ label: BigInt(5 + i), origin: 0 as const, amount }))
+		const parts = [3n, 4n, 5n].map((amount, i) => ({ label: BigInt(5 + i), amount }))
 		// A row carrying a recipient of its own, and a caller that changes a row once the send has started.
 		const rows = [{ ...parts[0], to: at("3e") }, parts[1], parts[2]] as typeof parts
 		const r = batchRig(async (_, label) => {
@@ -541,7 +538,7 @@ describe("a batch of label sends", () => {
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
 
-	const part = (label: bigint, amount = 1n) => ({ label, origin: 0 as const, amount })
+	const part = (label: bigint, amount = 1n) => ({ label, amount })
 	test.each([
 		["no label", []],
 		["a label twice", [part(5n), part(5n)]],

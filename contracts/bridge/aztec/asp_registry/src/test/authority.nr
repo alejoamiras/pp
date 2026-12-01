@@ -41,7 +41,10 @@ unconstrained fn set_poster_clears_record_at_next_sequence() {
     post_at(s, s.poster, s.t0, 1, 100, s.t0 - 20);
     post_at(s, s.poster, s.t0 + 1, 2, 101, s.t0 - 10);
     s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_poster(next));
-    assert_eq(current(s), RootRecord { sequence: 3, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0 });
+    assert_eq(
+        current(s),
+        RootRecord { sequence: 3, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0 },
+    );
     assert_eq(sizes(s), ListSizes { pool: 0, birth: 0 });
     assert_eq(raw_sizes(s), [0, 0]);
     assert_eq(s.env.view_public(AspRootRegistry::at(s.registry).get_poster()), next);
@@ -135,7 +138,7 @@ unconstrained fn set_poster_emits_poster_changed() {
     let logs = event_logs::<PosterChanged, 2>(s);
     assert_eq(logs.len(), 1);
     assert_eq(logs.get(0), [2, s.intake.to_field()]);
-    assert_eq(event_logs::<RootPosted, 7>(s).len(), 0);
+    assert_eq(event_logs::<RootPosted, 8>(s).len(), 0);
 }
 
 #[test]

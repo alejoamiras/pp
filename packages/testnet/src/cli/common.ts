@@ -11,7 +11,7 @@ import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { createPublicClient, type PublicClient } from "viem"
 import { assertForkNode, assertL1Chain, assertNode, assertNoSeed, assertTransport, GuardError, type Mode } from "../guards"
 import { redact } from "../redact"
-import { parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
+import { generationName, parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
 import { l1Read, sendRpcOf } from "./wallet"
 
 type Options = NonNullable<ParseArgsConfig["options"]>
@@ -106,9 +106,14 @@ export async function guarded<K extends Section>(file: string, mode: Mode, secti
 /** Where a keyed run named `run` appends one JSON line per send attempt and answer: hashes, nonces, never a key or raw bytes. */
 export const sendLogPath = (d: TestnetDeployment, run: string, mode: Mode): string => join(runDir(d, run, mode), "send-path.jsonl")
 
-/** `~/.cache/pp/testnet/<target>/<run>/`, readable by this user only: a keyed run writes its candidate and forge's logs here, never to the checkout. */
+/**
+ * `~/.cache/pp/testnet/<generation name>/<run>/`, readable by this user only: a keyed run writes its
+ * candidate and forge's logs here, never to the checkout. Each generation has its own, so a finished
+ * deploy's journal never refuses the next generation's.
+ */
 export function runDir(d: TestnetDeployment, run: string, mode: Mode): string {
-	const target = mode.kind === "live" ? d.target : `${d.target}-${mode.kind}`
+	const name = generationName(d)
+	const target = mode.kind === "live" ? name : `${name}-${mode.kind}`
 	// A rehearsal keeps its runs under its own root, so a finished rehearsal's journal never reads as
 	// a deploy to resume and two rehearsals never share one; a live run ignores it.
 	const rehearsalRoot = mode.kind === "live" ? undefined : process.env.PP_TESTNET_RUN_ROOT

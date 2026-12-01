@@ -40,8 +40,8 @@ interface LabelRead {
 
 /** One label's funds, or `null` while what decides them is still being read. A cap never exceeds the balance, which can lag the notes. */
 export function fundsOf({ balance, view, notes }: LabelRead): LabelFunds<LeftOut> | null {
-	const { label, origin } = balance
-	const out = (text: string) => ({ label, origin, reason: { text, balance: balance.balance } })
+	const { label } = balance
+	const out = (text: string) => ({ label, reason: { text, balance: balance.balance } })
 	if (view === null) return null
 	if (!view.can.send) return out(view.text)
 	if (notes.isError) return out("Notes unreadable")
@@ -49,7 +49,7 @@ export function fundsOf({ balance, view, notes }: LabelRead): LabelFunds<LeftOut
 	const cap = spendCap([...notes.data])
 	// The balance can count notes the wallet's notes read does not list yet.
 	if (cap === 0n) return out("No spendable notes read")
-	return { label, origin, cap: cap < balance.balance ? cap : balance.balance }
+	return { label, cap: cap < balance.balance ? cap : balance.balance }
 }
 
 const UNREADABLE = listFailureView("LIST_UNAVAILABLE")
@@ -69,11 +69,15 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null)
 	const balances = useBalances(aztec, account, refused === null)
 	const listed = refused === null && !balances.isError ? (balances.data ?? []) : []
 	const allow = useAllowList(source, true)
-	const checks = useLabelChecks(source, allow.data, listed)
+	const checks = useLabelChecks(
+		source,
+		allow.data,
+		listed.map((b) => b.label),
+	)
 	const [balancesSince, recordSince] = useAnsweredSince(at, [balancesKey(account), [ALLOW_LIST_KEY]])
 	const checksSince = useAnsweredSince(
 		at,
-		listed.map((b) => labelCheckKey(allow.data, b.label, b.origin)),
+		listed.map((b) => labelCheckKey(allow.data, b.label)),
 	)
 	const notesSince = useAnsweredSince(
 		at,
@@ -84,7 +88,7 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null)
 		const check = checks[i] ?? { error: null, isError: false }
 		const since = checksSince[i]
 		const failedSince = since?.error === true && !since.data
-		return labelStateOf(failedSince ? { error: check.error, isError: true } : check, b.origin).view
+		return labelStateOf(failedSince ? { error: check.error, isError: true } : check).view
 	})
 	const payable = views.map((v) => v?.can.send === true)
 	const notes = useLabelsNotes(

@@ -359,7 +359,7 @@ describe("createBridgeClient", () => {
 	})
 
 	it("exitPrivatePayload builds from the path as called, not as the caller edits its siblings before it resolves", async () => {
-		const path: LabelPath & { siblings: bigint[] } = { index: 1, depth: 1, siblings: [5n, ...Array<bigint>(17).fill(0n)] }
+		const path: LabelPath & { siblings: bigint[] } = { index: 1, depth: 1, siblings: [5n, ...Array<bigint>(18).fill(0n)] }
 		const form = new FormModel({ payee: "0x000000000000000000000000000000000000bEEF", amount: 1n, label: 3n })
 		const built = setup().client.exitPrivatePayload(Object.assign(form, { path }))
 		path.siblings[0] = 6n

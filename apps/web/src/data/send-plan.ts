@@ -4,12 +4,9 @@
  * and the labels of one send never repeat across its transactions, so no transaction depends on the wallet having
  * seen an earlier one's nullifiers.
  */
-import type { Origin } from "./stack-types"
-
 /** One label's part of a send. */
 export interface LabelSend {
 	label: bigint
-	origin: Origin
 	amount: bigint
 }
 
@@ -20,7 +17,7 @@ export interface LabelSend {
  *   its notes), or an amount outside 1 to 2^128 - 1
  */
 export function checkedBatch(sends: readonly LabelSend[], labelsPerTx: number): LabelSend[] {
-	const rows = sends.map(({ label, origin, amount }) => ({ label, origin, amount }))
+	const rows = sends.map(({ label, amount }) => ({ label, amount }))
 	if (rows.length === 0 || rows.length > labelsPerTx) throw new RangeError(`a batch carries 1 to ${labelsPerTx} label sends`)
 	if (new Set(rows.map((s) => s.label)).size !== rows.length) throw new RangeError("a batch pays each label once")
 	if (rows.some((s) => s.amount <= 0n || s.amount >= 1n << 128n)) throw new RangeError("a batch sends amounts of 1 to 2^128 - 1")
@@ -28,7 +25,7 @@ export function checkedBatch(sends: readonly LabelSend[], labelsPerTx: number): 
 }
 
 /** What a label can pay now (`cap`, `spendCap` of its notes), or why it cannot pay. */
-export type LabelFunds<R> = { label: bigint; origin: Origin; cap: bigint } | { label: bigint; origin: Origin; reason: R }
+export type LabelFunds<R> = { label: bigint; cap: bigint } | { label: bigint; reason: R }
 
 export interface SendLimits {
 	/** Label sends one transaction carries: the port's `labelsPerTx`. */
@@ -41,7 +38,7 @@ export interface SendPlan<R> {
 	/** One entry per transaction, each its label sends in order. */
 	txs: LabelSend[][]
 	/** The labels that cannot pay now, with why. */
-	skipped: { label: bigint; origin: Origin; reason: R }[]
+	skipped: { label: bigint; reason: R }[]
 	/** The most a send can pay now within the limits. */
 	max: bigint
 }
@@ -81,7 +78,7 @@ export function planSend<R>(funds: readonly LabelFunds<R>[], amount: bigint, lim
 	for (const f of usable) {
 		if (left === 0n) break
 		const pay = f.cap < left ? f.cap : left
-		sends.push({ label: f.label, origin: f.origin, amount: pay })
+		sends.push({ label: f.label, amount: pay })
 		left -= pay
 	}
 	const txs: LabelSend[][] = []

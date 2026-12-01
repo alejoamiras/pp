@@ -22,7 +22,7 @@ and `pp_hash` (circom Poseidon, label paths, birth hashes) implement the wire fo
 [`packages/bridge-spec`](../../../packages/bridge-spec/README.md) specifies; keystone runs its
 generated `src/vectors_v1.nr` against them.
 
-`labelled_token` is the token every note of which carries a deposit label and an origin; its
+`labelled_token` is the token every note of which carries a deposit label; its
 surface, budgets and network suite are described in [`@pp/labelled-token`](../../../packages/labelled-token/README.md).
 `bridge_stub` is its test-only minter: the TXE suite and the network suite deploy it in the hub's
 place. The TXE runner rebuilds a crate, and the artifacts it stages, before running its suite. An
@@ -69,11 +69,14 @@ never a re-pin of a deployed hub.
 ## ASP root registry — `asp_registry`
 
 `AspRootRegistry` holds the latest ASP roots on Aztec in one record: `pool_root` (Ethereum's ASP root
-at `l1_block`, comparable there by anyone), `birth_root` (labels born on Aztec), and `root_time`, the
-timestamp of the Ethereum block the poster read. A token checks a label with one private call,
+at `l1_block`, comparable there by anyone), `birth_root` (labels born on Aztec), `root =
+hash_2([pool_root, birth_root])`, which `post_root` computes, and `root_time`, the timestamp of the
+Ethereum block the poster read. A token checks a label with one private call,
 `label_check::check_label`: it reads the record at the transaction's anchor, applies the freshness
-rule and the expiry, and proves `hash_1([label])` is in the tree of the notes' origin with
-`pp_hash`'s LeanIMT path. An unshield then re-checks the roots in public with `assert_current`.
+rule and the expiry, and proves `hash_1([label])` is under `root` with `pp_hash`'s LeanIMT path: up
+to 18 levels inside either list's tree, then the level that joins it to the other list's root. A
+depth-0 path joins nothing and is refused. An unshield then re-checks `root` in public with
+`assert_current`.
 
 Beside the record, `post_root` stores the length of each list (`ListSizes`, read with `get_sizes`),
 in a fixed slot outside the declared storage: the token, hub and probe artifacts embed the registry's
@@ -117,10 +120,12 @@ usable for new anchors for `1800 - L - I` s: about 11-17 minutes on Sepolia's fi
 
 Known limits: `birth_root` has no Ethereum counterpart, so no watcher can compare it: the registry
 takes the poster's value. Only `pool_root` can be compared, with `root_time`, against Ethereum at
-`l1_block`. An unshield reverts if the current pair, when it executes, differs from the pair it was
-proved against, whichever tree it used. So an honest post can revert in-flight unshields too, and a
-new birth approval reverts pool-origin ones; a pair that was replaced and then restored, even across
-a poster rotation, passes again. A lost or stolen admin key cannot be replaced
+`l1_block`. An unshield reverts if `root`, when it executes, differs from the one it was proved
+against, whichever list holds its label. So an honest post can revert in-flight unshields too, and a
+new birth approval reverts those of pool labels; a root that was replaced and then restored, even
+across a poster rotation, passes again. Either list admits any label, so the poster can admit a
+label the Ethereum ASP revoked by putting it in the birth list, and the ASP a birth label by putting
+it in its own. A lost or stolen admin key cannot be replaced
 on chain; recovery is a new registry and a new token generation. While one tree's root is zero, a
 successful checked spend shows which tree it used.
 

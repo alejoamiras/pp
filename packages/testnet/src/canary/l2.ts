@@ -1,7 +1,7 @@
 /** The canary's L2 sends: each recorded before its broadcast, sent once, and required to land. */
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { type Account, type Device, type ProvenTx, type SendOutcome, sendAndWait } from "@pp/bridge-core/account"
-import type { LabelPath, Origin } from "@pp/label-paths"
+import type { LabelPath } from "@pp/label-paths"
 import { report } from "../cli/common"
 import { type CheckedSpend, checkedSpend } from "../checked-transfer"
 import { CanaryError } from "../report"
@@ -87,7 +87,7 @@ export async function spendLabel(
 	c: CanaryContext,
 	h: Holder,
 	step: string,
-	at: { label: bigint; origin: Origin; post: BlockRef },
+	at: { label: bigint; post: BlockRef },
 	build: (path: LabelPath) => Promise<ExecutionPayload>,
 	beforeSend?: (proven: ProvenTx) => void,
 ): Promise<SendOutcome & { status: "checkpointed" }> {

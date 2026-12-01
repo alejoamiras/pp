@@ -1,6 +1,6 @@
 import { useApp } from "../../app/context"
 import { useAllowList, useAllowListProgress, useBalances, usePublicBalance } from "../../app/queries"
-import type { AztecAddress, Origin } from "../../data/stack-types"
+import type { AztecAddress } from "../../data/stack-types"
 import { messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
@@ -17,7 +17,7 @@ import { useActionReason } from "./reasons"
  * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`
  * pays from whichever labels it takes.
  */
-export type HomeAction = { kind: LabelAction; label: bigint; origin: Origin } | { kind: PublicAction } | { kind: "send" }
+export type HomeAction = { kind: LabelAction; label: bigint } | { kind: PublicAction } | { kind: "send" }
 
 const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 
@@ -116,10 +116,10 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 		<ul className="grid gap-2">
 			{balances.data.map((b) => (
 				<LabelRow
-					key={`${b.label}:${b.origin}`}
+					key={b.label.toString()}
 					balance={b}
 					allow={allow.data}
-					onAction={(kind, { label, origin }) => onAction({ kind, label, origin })}
+					onAction={(kind, { label }) => onAction({ kind, label })}
 					onCheckAgain={checkAgain}
 				/>
 			))}

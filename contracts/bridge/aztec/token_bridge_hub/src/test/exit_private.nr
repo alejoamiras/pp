@@ -2,7 +2,8 @@
 // zero-amount case asks 0), so a hub that burned first would fail with the token's message instead.
 
 use crate::test::utils::{
-    deposit, fund, Hub, label_balance, PORTAL_A, post_pool_root, post_pool_root_at, register_a, setup_with_asp,
+    deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, post_pool_root_at, register_a,
+    setup_with_asp,
 };
 use crate::TokenBridgeHub;
 use aztec::{
@@ -15,13 +16,10 @@ use aztec::{
     },
     test::helpers::txe_oracles::get_last_tx_effects,
 };
-use pp_hash::{hash_1, LabelPath};
+use pp_hash::hash_1;
 
 global PAYEE: EthAddress = EthAddress::from_field(0xbeef);
 global OTHER_LABEL: Field = 0x6abe1;
-
-/// The path of the registry's only pool label: depth 0, no siblings.
-global ONLY_LEAF: LabelPath = LabelPath { index: 0, depth: 0, siblings: [0; 18] };
 
 /// A registered token and an account holding 10 privately under the registry's only pool label.
 unconstrained fn holder() -> (Hub, AztecAddress, AztecAddress, Field) {
@@ -43,7 +41,7 @@ unconstrained fn exit_private(
     amount: u128,
     label: Field,
 ) {
-    h.env.call_private(from, TokenBridgeHub::at(h.hub).exit_private(token, payee, amount, label, ONLY_LEAF));
+    h.env.call_private(from, TokenBridgeHub::at(h.hub).exit_private(token, payee, amount, label, only_pool_label()));
 }
 
 #[test]

@@ -12,15 +12,12 @@ import { account, labelRows, publicBalance, send } from "./support/actors"
 import { exitKit } from "./support/exit-kit"
 
 const k = exitKit("births")
-const POOL = 0
-const BIRTH = 1
 /** The bot ticks on each Aztec block and at least every 30 s; the births job allows the same bound. */
 const APPROVAL_MS = 180_000
 /** Chain seconds a checked spend may take from the tip to its anchored proof landing: a few slots. */
 const PROVING_BUDGET_SEC = 300n
 
 const pathArg = (p: LabelPath) => ({ index: p.index, depth: p.depth, siblings: [...p.siblings] })
-const byOrigin = (rows: [bigint, number, bigint][]) => [...rows].sort((a, b) => a[1] - b[1])
 
 describe("births", () => {
 	const bot = k.m.bot
@@ -44,7 +41,7 @@ describe("births", () => {
 	 * roots and the label is spendable there with the proving budget to spare: what a client checks
 	 * before a checked spend.
 	 */
-	async function activePath(label: bigint, origin: typeof POOL | typeof BIRTH, what: string): Promise<LabelPath> {
+	async function activePath(label: bigint, what: string): Promise<LabelPath> {
 		const read = async () => {
 			// One block, by hash: its record and its time cannot come from two blocks at the same height.
 			const n = await k.dev().node.getBlockNumber()
@@ -54,7 +51,7 @@ describe("births", () => {
 			const [r, s] = await Promise.all([record(hash).catch((e: unknown) => unlessDropped(n, hash, e)), snapshot("latest")])
 			if (!r) return null
 			const time = tip.header.globalVariables.timestamp
-			return labelState(r, s, label, origin, time + PROVING_BUDGET_SEC) === "ACTIVE" ? pathFor(s, label, origin) : null
+			return labelState(r, s, label, time + PROVING_BUDGET_SEC) === "ACTIVE" ? pathFor(s, label) : null
 		}
 		return (await settled(read, (p) => p !== null, what, APPROVAL_MS)) as LabelPath
 	}
@@ -65,47 +62,49 @@ describe("births", () => {
 			const dev = k.dev()
 			const from = holder.address
 
-			const pool = await activePath(label, POOL, "the pool label ACTIVE on the bot's snapshot")
+			const pool = await activePath(label, "the pool label ACTIVE on the bot's snapshot")
 			await send(dev, from, await tokenCall("unshield", [25n, new Fr(label), pathArg(pool)]))
-			expect([await labelRows(dev, from), await publicBalance(dev, from)]).toEqual([[[label, POOL, 35n]], 25n])
+			expect([await labelRows(dev, from), await publicBalance(dev, from)]).toEqual([[[label, 35n]], 25n])
 
 			const shield = await send(dev, from, await tokenCall("shield", [25n]))
 			const rows = await settled(
 				() => labelRows(dev, from),
-				(r) => r.some(([, o]) => o === BIRTH),
+				(r) => r.some(([l]) => l !== label),
 				"the born note",
 			)
-			const born = rows.find(([, o]) => o === BIRTH)?.[0] as bigint
-			expect(byOrigin(rows)).toEqual([
-				[label, POOL, 35n],
-				[born, BIRTH, 25n],
-			])
+			const born = rows.find(([l]) => l !== label)?.[0] as bigint
+			expect(new Map(rows)).toEqual(
+				new Map([
+					[label, 35n],
+					[born, 25n],
+				]),
+			)
 			expect(await publicBalance(dev, from)).toBe(0n)
 
 			// The record current at the shield's own block cannot hold the birth that block made.
 			const shieldBlock = Number(shield.blockNumber)
 			const before = await record(shieldBlock)
-			expect(labelState(before, await snapshot(before.sequence), born, BIRTH, await timeAt(shieldBlock))).toBe("ABSENT")
+			expect(labelState(before, await snapshot(before.sequence), born, await timeAt(shieldBlock))).toBe("ABSENT")
 
-			const path = await activePath(born, BIRTH, "the bot's approval of the birth")
+			const path = await activePath(born, "the bot's approval of the birth")
 			const to = (await account(dev)).address
-			// A well-formed path to another root (an active sibling changed, or a lone leaf given one): the birth tree is checked.
+			// A well-formed path to another root (its first sibling changed): the label is checked against the one root.
 			const wrong = {
 				index: path.index,
-				depth: Math.max(path.depth, 1),
+				depth: path.depth,
 				siblings: path.siblings.map((s, i) => (i === 0 ? s + 1n : s)),
 			}
 			const token = await Contract.at(dev.token, labelledTokenArtifact, dev.wallet as never)
 			await expect(token.methods.transfer_private(to, 25n, born, wrong).simulate({ from } as never)).rejects.toThrow(/NotMember/)
 
 			await send(dev, from, await tokenCall("transfer_private", [to, 25n, new Fr(born), pathArg(path)]))
-			expect(await labelRows(dev, from)).toEqual([[label, POOL, 35n]])
+			expect(await labelRows(dev, from)).toEqual([[label, 35n]])
 			const received = await settled(
 				() => labelRows(dev, to),
 				(r) => r.length > 0,
 				"the recipient's born note",
 			)
-			expect(received).toEqual([[born, BIRTH, 25n]])
+			expect(received).toEqual([[born, 25n]])
 		})
 	})
 })

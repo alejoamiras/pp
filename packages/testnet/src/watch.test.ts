@@ -1,0 +1,125 @@
+import type { EventCursor } from "@aztec-labs/aztec.js/events"
+import { type AspSnapshot, combineRoots, MAX_LEAVES, type RootRecord } from "@pp/label-paths"
+import { describe, expect, it } from "vitest"
+import {
+	birthBound,
+	birthHeadroom,
+	countShields,
+	listOverlap,
+	liveShieldLogs,
+	type ShieldLogIo,
+	shieldShortfall,
+	stillCanonical,
+	type Watch,
+} from "./watch"
+
+// A one-leaf list's root is its leaf, so these snapshots verify without a hash. A record's root is its
+// lists' unless given.
+const record = (o: Partial<RootRecord> = {}): RootRecord => {
+	const r = { sequence: 4n, poolRoot: 5n, birthRoot: 6n, l1Block: 10n, rootTime: 1_700_000_000n, poolSize: 1n, birthSize: 1n, ...o }
+	return { ...r, root: o.root ?? combineRoots(r.poolRoot, r.birthRoot) }
+}
+const snapshot = (o: Partial<AspSnapshot> = {}): AspSnapshot => ({
+	sequence: 4n,
+	poolRoot: 5n,
+	birthRoot: 6n,
+	poolLeaves: [5n],
+	birthLeaves: [6n],
+	...o,
+})
+
+/** Pages of `counts` logs, each but the last pointing at the next; a page is served only after its own cursor. */
+function pages(counts: number[], served = true): ShieldLogIo & { throughs: number[] } {
+	const throughs: number[] = []
+	const cursors = counts.map((_, i) => ({ page: i }) as unknown as EventCursor)
+	return {
+		throughs,
+		hasBlock: async (n) => served && n === 1,
+		page: async (through, after) => {
+			throughs.push(through)
+			const i = after === undefined ? 0 : cursors.indexOf(after) + 1
+			if (i === 0 && after !== undefined) throw new Error("not a cursor this reader gave")
+			return { count: counts[i] as number, next: i + 1 < counts.length ? cursors[i] : undefined }
+		},
+	}
+}
+
+describe("the list watch", () => {
+	it("reports a leaf in both lists, and nothing for disjoint ones", () => {
+		const both = { poolRoot: 7n, birthRoot: 7n }
+		expect(listOverlap(record(both), snapshot({ ...both, poolLeaves: [7n], birthLeaves: [7n] }))).toEqual([7n])
+		expect(listOverlap(record(), snapshot())).toEqual([])
+	})
+
+	it("refuses a snapshot that is not the record's: another sequence, root or length", () => {
+		expect(() => listOverlap(record({ sequence: 5n }), snapshot())).toThrow(/sequence/)
+		expect(() => listOverlap(record({ birthRoot: 8n }), snapshot())).toThrow(/RootMismatch/)
+		expect(() => listOverlap(record(), snapshot({ birthRoot: 8n }))).toThrow(/RootMismatch/)
+		expect(() => listOverlap(record({ birthSize: 2n }), snapshot())).toThrow(/SizeMismatch/)
+		expect(() => listOverlap(record({ root: 99n }), snapshot())).toThrow("RootMismatch: root")
+	})
+
+	it("counts shields through the record's block across pages, and alarms on more births than shields", async () => {
+		const io = pages([2, 0, 1])
+		const shields = await countShields(io, 40)
+		expect(shields).toEqual({ kind: "counted", count: 3n })
+		expect(io.throughs).toEqual([40, 40, 40])
+		expect(birthBound(record({ birthSize: 3n }), shields)).toBe("within")
+		expect(birthBound(record({ birthSize: 4n }), shields)).toBe("over")
+	})
+
+	it("is indeterminate, never within, when the node serves no block 1 or a read fails", async () => {
+		const unserved = await countShields(pages([0], false), 40)
+		expect(unserved).toEqual({ kind: "indeterminate", reason: "the node serves no block 1" })
+		const failing: ShieldLogIo = { hasBlock: async () => true, page: async () => Promise.reject(new Error("pruned\nstack")) }
+		const failed = await countShields(failing, 40)
+		expect(failed).toEqual({ kind: "indeterminate", reason: "pruned" })
+		expect(birthBound(record({ birthSize: 0n }), failed)).toBe("indeterminate")
+	})
+
+	it("reads the live logs pinned to the record's block, from block 1 through it", async () => {
+		const queries: Record<string, unknown>[] = []
+		const node = {
+			getBlockData: async () => ({}),
+			getPublicLogsByTags: async (q: Record<string, unknown>) => {
+				queries.push(q)
+				return [[]]
+			},
+		}
+		const at = { number: 40, hash: `0x${"0a".repeat(32)}` }
+		const token = `0x${"0b".repeat(32)}`
+		const io = liveShieldLogs(node as never, token, at)
+		expect(await countShields(io, 40)).toEqual({ kind: "counted", count: 0n })
+		const [q] = queries as { referenceBlock: { number: number; hash: { toString(): string } } }[]
+		expect([q?.referenceBlock.number, q?.referenceBlock.hash.toString()]).toEqual([40, at.hash])
+		expect(queries[0]).toMatchObject({ fromBlock: 1, toBlock: 41 })
+		expect(String(queries[0]?.contractAddress)).toBe(token)
+	})
+
+	it("knows the record's block only while the node serves that hash at its height", async () => {
+		const at = { number: 40, hash: `0x${"0a".repeat(32)}` }
+		const serving = (hash?: string) => ({
+			getBlockData: async () => (hash === undefined ? undefined : { blockHash: { toString: () => hash } }),
+		})
+		expect(await stillCanonical(serving(at.hash) as never, at)).toBe(true)
+		expect(await stillCanonical(serving(`0x${"0b".repeat(32)}`) as never, at)).toBe(false)
+		expect(await stillCanonical(serving() as never, at)).toBe(false)
+	})
+
+	it("ends a check on more births than shields or on a history not served whole, as verify-deployment and the canary do", () => {
+		const w = (shields: Watch["shields"]): Watch => ({ overlap: [], shields, birthBound: birthBound(record(), shields), headroom: 1n })
+		expect(shieldShortfall(record(), w({ kind: "counted", count: 1n }), 40)).toBeUndefined()
+		expect(shieldShortfall(record({ birthSize: 2n }), { ...w({ kind: "counted", count: 1n }), birthBound: "over" }, 40)).toEqual({
+			kind: "over",
+			message: "2 births declared, 1 shields landed",
+		})
+		expect(shieldShortfall(record(), w({ kind: "indeterminate", reason: "the node serves no block 1" }), 40)).toEqual({
+			kind: "indeterminate",
+			message: "no whole ShieldDebited history from block 1 through block 40: the node serves no block 1",
+		})
+	})
+
+	it("gives the births the list can still take", () => {
+		expect(birthHeadroom(record({ birthSize: 10n }))).toBe(BigInt(MAX_LEAVES) - 10n)
+	})
+})

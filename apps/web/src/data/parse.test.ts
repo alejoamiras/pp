@@ -1,15 +1,5 @@
 import { describe, expect, test } from "vitest"
-import {
-	BN254_P,
-	isAztecPoint,
-	parseAmount,
-	parseAztecAddress,
-	parseBalanceRow,
-	parseLabel,
-	parseOrigin,
-	parsePayee,
-	parseU128,
-} from "./parse"
+import { BN254_P, isAztecPoint, parseAmount, parseAztecAddress, parseBalanceRow, parseLabel, parsePayee, parseU128 } from "./parse"
 import type { AztecAddress } from "./stack-types"
 
 const PORTAL = "0x9047a1000000000000000000000000000000b1d9"
@@ -43,17 +33,16 @@ describe("input parsers", () => {
 		expect([payee("0x1234"), payee(`${MIXED}0`), payee(`x${MIXED}`)]).toEqual(["format", "format", "format"])
 	})
 
-	test("a label is a field element and an origin is 0 or 1", () => {
+	test("a label is a field element", () => {
 		expect(parseLabel(BN254_P - 1n)).toBe(BN254_P - 1n)
 		expect(parseLabel(hex64(42n))).toBe(42n)
 		expect(parseLabel(BN254_P)).toBeNull()
 		expect(parseLabel(-1n)).toBeNull()
 		expect(parseLabel("0x")).toBeNull()
-		expect([parseOrigin(0), parseOrigin(1n), parseOrigin(2), parseOrigin("1"), parseOrigin(0n)]).toEqual([0, 1, null, null, 0])
 		expect([parseLabel(0n), parseLabel(5), parseLabel("x1")]).toEqual([0n, null, null])
 		const row = (...r: unknown[]) => parseBalanceRow(r)
-		const one = { label: 1n, origin: 0, balance: 5n }
-		expect([row(1n, 0, 5n), row("x", 0, 5n), row(1n, 2, 5n), row(1n, 0, -1n)]).toEqual([one, null, null, null])
+		const one = { label: 1n, balance: 5n }
+		expect([row(1n, 5n), row("x", 5n), row(1n, -1n), row(1n, 0, 5n)]).toEqual([one, null, null, null])
 	})
 
 	test("a view's u128 is a safe integer or a bigint below 2^128; a recipient must be a curve point's x", () => {

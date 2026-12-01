@@ -18,7 +18,7 @@ export interface FixtureSnapshot {
 	l1: { block: number; time: string; chainId: number; account: string }
 	aztec: { block: number; time: string }
 	notes: { commitment: string; label: string; value: string; status: string }[]
-	balances: { owner: string; label: string; origin: number; value: string }[]
+	balances: { owner: string; label: string; value: string }[]
 	publicBalances: { owner: string; amount: string }[]
 	bridges: { id: string; amount: string; label: string; state: string; l1TxHash?: string }[]
 	exits: { l2TxHash: string; messageIndexInTx: number; kind: string; amount: string; settled: boolean }[]
@@ -67,7 +67,7 @@ function snapshot(w: World): FixtureSnapshot {
 		l1: { block: s.l1Block, time: str(w.l1Time()), chainId: s.walletChain, account: selectedAccount(w) },
 		aztec: { block: w.aztecBlock(), time: str(w.aztecTime()) },
 		notes: s.notes.map((n) => ({ commitment: str(n.commitment), label: str(n.label), value: str(n.value), status: n.status })),
-		balances: s.aztecNotes.map((n) => ({ owner: n.owner, label: str(n.label), origin: n.origin, value: str(n.value) })),
+		balances: s.aztecNotes.map((n) => ({ owner: n.owner, label: str(n.label), value: str(n.value) })),
 		publicBalances: s.publicBalances.map((b) => ({ owner: b.owner, amount: str(b.amount) })),
 		bridges: s.bridges.map((b) => ({
 			id: b.id,

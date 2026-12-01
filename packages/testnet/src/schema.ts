@@ -139,6 +139,10 @@ const bridgeSchema = z
 	})
 	.strict()
 
+/** `target`, or `<target>-g<n>` for a later generation: the name a generation's runs and bot go by. */
+export const generationName = (d: { target: string; generation?: number | undefined }): string =>
+	d.generation === undefined ? d.target : `${d.target}-g${d.generation}`
+
 /** What a candidate section may carry: exactly its schema's fields. */
 export const POOL_FIELDS: readonly string[] = Object.keys(poolSchema.shape)
 export const BRIDGE_FIELDS: readonly string[] = Object.keys(bridgeSchema.shape)
@@ -152,6 +156,11 @@ export const deploymentSchema = z
 		description: z.string().max(2_000).optional(),
 		network: networkSchema,
 		target: z.enum(TARGETS),
+		/**
+		 * Which bridge on `target` this file describes; absent is the first, so a file written before
+		 * generations keeps its run directory. A later one is 2 or more, never 1.
+		 */
+		generation: z.number().int().min(2).optional(),
 		bundle: z.enum(["ceremony", "pre-ceremony"]),
 		expected: expectedSchema.optional(),
 		operator: operatorSchema.optional(),

@@ -112,17 +112,17 @@ async function bench(nodeUrl: string) {
 	const known = { ours: await AztecAddress.random(), stock: await AztecAddress.random() }
 	const fresh = await Promise.all(Array.from({ length: SAMPLES + 1 }, () => AztecAddress.random()))
 	await registry.post(POOL.root, BIRTH.root)
-	await ours.methods.transfer_private(known.ours, 1n, L, POOL.path(L)).send(sendOpts(sender) as never)
+	await ours.methods.transfer_private(known.ours, 1n, L, POOL.path(L, BIRTH.root)).send(sendOpts(sender) as never)
 	await stock.methods.transfer_private_to_private(sender.from, known.stock, 1n, 0).send(sendOpts(sender) as never)
 
-	const oursTo = (to: (i: number) => AztecAddress) => (i: number) => ours.methods.transfer_private(to(i), 1n, L, POOL.path(L))
+	const oursTo = (to: (i: number) => AztecAddress) => (i: number) => ours.methods.transfer_private(to(i), 1n, L, POOL.path(L, BIRTH.root))
 	const stockTo = (to: (i: number) => AztecAddress) => (i: number) => stock.methods.transfer_private_to_private(sender.from, to(i), 1n, 0)
 	const at = (i: number) => fresh[i] as AztecAddress
 	await registry.post(POOL.root, BIRTH.root)
 	const [reused, stockReused] = await measure(sender, [oursTo(() => known.ours), stockTo(() => known.stock)])
 	const [firstContact, stockFirstContact] = await measure(sender, [oursTo(at), stockTo(at)])
 	// Eight 10-unit K notes cover 75 only together, so the spend takes all eight and returns 5.
-	const [eightNotes] = await measure(sender, [() => ours.methods.transfer_private(known.ours, 75n, K, POOL.path(K))])
+	const [eightNotes] = await measure(sender, [() => ours.methods.transfer_private(known.ours, 75n, K, POOL.path(K, BIRTH.root))])
 	return {
 		"transfer_private, reused": reused as Row,
 		"transfer_private_to_private (stock), reused": stockReused as Row,

@@ -77,8 +77,8 @@ describe.skipIf(!RUN)("asp-bot against the local stack", () => {
 			blockNumber: record.l1Block,
 		})
 		expect(record.poolRoot).toBe(l1Root)
-		for (const label of LABELS) expect(pathFor(snap, label, 0)).not.toBeNull()
-		expect(pathFor(snap, 0x5eed03n, 0)).toBeNull()
+		for (const label of LABELS) expect(pathFor(snap, label)).not.toBeNull()
+		expect(pathFor(snap, 0x5eed03n)).toBeNull()
 		expect((await fetch(`${live.url}/v1/snapshots/2`)).status).toBe(404)
 	})
 

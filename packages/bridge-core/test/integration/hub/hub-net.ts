@@ -261,8 +261,8 @@ export function claim(h: Holder, world: World, d: Deposit, index: bigint) {
 export async function labelBalance(h: Holder, label: bigint): Promise<bigint> {
 	const r = (await h.token.methods.private_balances_by_label(h.address, 0).simulate({ from: h.address } as never)) as unknown
 	const page = ((r as { result?: unknown }).result ?? r) as { storage?: unknown[]; len?: bigint | number } | unknown[]
-	const rows = (Array.isArray(page) ? page : (page.storage ?? []).slice(0, Number(page.len ?? 0))) as [bigint, bigint, bigint][]
-	return rows.filter(([l]) => BigInt(l) === label).reduce((sum, [, , v]) => sum + BigInt(v), 0n)
+	const rows = (Array.isArray(page) ? page : (page.storage ?? []).slice(0, Number(page.len ?? 0))) as [bigint, bigint][]
+	return rows.filter(([l]) => BigInt(l) === label).reduce((sum, [, v]) => sum + BigInt(v), 0n)
 }
 
 /**

@@ -2,10 +2,10 @@
 import { createPublicClient, type Hex, http, numberToHex } from "viem"
 import { FUNDING_GAS, type FundedRole } from "../funding"
 
-/** Gas each sender spent in blocks after `from`, by lower-case address. */
-export async function gasBySender(url: string, from: bigint): Promise<Map<string, bigint>> {
+/** Gas each sender spent in blocks after `from`, through `to` (default the head), by lower-case address. */
+export async function gasBySender(url: string, from: bigint, to?: bigint): Promise<Map<string, bigint>> {
 	const client = createPublicClient({ transport: http(url), ccipRead: false })
-	const head = await client.getBlockNumber()
+	const head = to ?? (await client.getBlockNumber())
 	const gas = new Map<string, bigint>()
 	for (let n = from + 1n; n <= head; n++) {
 		const receipts = (await client.request({ method: "eth_getBlockReceipts", params: [numberToHex(n)] } as never)) as {
@@ -15,6 +15,13 @@ export async function gasBySender(url: string, from: bigint): Promise<Map<string
 		for (const r of receipts) gas.set(r.from.toLowerCase(), (gas.get(r.from.toLowerCase()) ?? 0n) + BigInt(r.gasUsed))
 	}
 	return gas
+}
+
+/** Two spends by sender, added. */
+export function addGas(a: Map<string, bigint>, b: Map<string, bigint>): Map<string, bigint> {
+	const out = new Map(a)
+	for (const [k, v] of b) out.set(k, (out.get(k) ?? 0n) + v)
+	return out
 }
 
 const ROLE_KEY: Record<FundedRole, string> = {

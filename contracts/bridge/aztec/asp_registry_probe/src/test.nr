@@ -1,9 +1,7 @@
 use crate::AspRegistryProbe;
-use asp_registry::{
-    AspRootRegistry,
-    label_check::{AnchorRoots, MAX_ROOT_AGE, TreeRoot},
-};
+use asp_registry::{AspRootRegistry, label_check::MAX_ROOT_AGE};
 use aztec::{protocol::address::AztecAddress, test::helpers::test_environment::TestEnvironment};
+use pp_hash::hash_2;
 
 global POOL_A: Field = 0xa1;
 global POOL_B: Field = 0xa2;
@@ -54,11 +52,11 @@ pub unconstrained fn post(s: Setup, now: u64, sequence: u64, pool_root: Field, b
     );
 }
 
-unconstrained fn roots(pool_root: Field, birth_root: Field) -> AnchorRoots {
-    AnchorRoots { pool: TreeRoot { root: pool_root, time: 0 }, birth: TreeRoot { root: birth_root, time: 0 } }
+fn roots(pool_root: Field, birth_root: Field) -> Field {
+    hash_2([pool_root, birth_root])
 }
 
-unconstrained fn check_at(s: Setup, now: u64, expected: AnchorRoots) {
+unconstrained fn check_at(s: Setup, now: u64, expected: Field) {
     s.env.set_next_block_timestamp(now);
     s.env.call_public(s.admin, AspRegistryProbe::at(s.probe).current(expected));
 }
@@ -91,23 +89,23 @@ unconstrained fn assert_current_accepts_restored_pair() {
     check_at(s, s.t0 + 3, roots(POOL_A, BIRTH_A));
 }
 
-#[test(should_fail_with = "roots changed")]
-unconstrained fn assert_current_rejects_pool_root_change() {
+#[test(should_fail_with = "root changed")]
+unconstrained fn assert_current_rejects_root_change() {
     let s = setup();
     post(s, s.t0, 1, POOL_A, BIRTH_A);
     post(s, s.t0 + 1, 2, POOL_B, BIRTH_A);
     check_at(s, s.t0 + 2, roots(POOL_A, BIRTH_A));
 }
 
-#[test(should_fail_with = "roots changed")]
-unconstrained fn assert_current_rejects_birth_root_change() {
+#[test(should_fail_with = "root changed")]
+unconstrained fn assert_current_rejects_root_change_by_birth() {
     let s = setup();
     post(s, s.t0, 1, POOL_A, BIRTH_A);
     post(s, s.t0 + 1, 2, POOL_A, BIRTH_B);
     check_at(s, s.t0 + 2, roots(POOL_A, BIRTH_A));
 }
 
-#[test(should_fail_with = "roots changed")]
+#[test(should_fail_with = "root changed")]
 unconstrained fn assert_current_rejects_after_rotation() {
     let s = setup();
     post(s, s.t0, 1, POOL_A, BIRTH_A);

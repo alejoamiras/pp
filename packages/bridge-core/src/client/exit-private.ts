@@ -54,8 +54,8 @@ async function assertPrivateExitStage(d: ClientDeployment, node: ExitPrivateNode
 
 /**
  * The hub's `exit_private` of `amount` of the sender's `label` notes to `payee`, checked against
- * `path` in the tree of the selected notes' origin, paid by the SponsoredFPC, for the holder's wallet
- * to send. The hub sends the public exit's content and ticket, which `exitTickets` reads and `settle`
+ * `path` to the registry's one root (through the label's subtree, then the other subtree's root), paid
+ * by the SponsoredFPC, for the holder's wallet to send. The hub sends the public exit's content and ticket, which `exitTickets` reads and `settle`
  * pays. At most 8 notes of the label are spent; the change keeps the label. `a` must be the caller's
  * copy: it is read after the awaits.
  * @throws BridgeClientError `SPEND_MISMATCH` naming the refused field in `source`: what
@@ -73,8 +73,10 @@ export function exitPrivatePayload(
 		assertExitPayee(d.portal, a.payee)
 		if (typeof a.label !== "bigint" || a.label < 1n || a.label >= BN254_P)
 			throw new SpecRangeError("LabelOutOfRange", "label", String(a.label))
-		// Format only; whether the label is in the root is the circuit's to prove.
+		// Format only; whether the label is in the root is the circuit's to prove. A depth-0 path joins no
+		// subtree, so `check_label` refuses it.
 		leanImtRoot(aspLeaf(a.label), a.path)
+		if (a.path.depth === 0) throw new SpecRangeError("DepthOutOfRange", "depth", "0")
 		await assertPrivateExitStage(d, c.node)
 		const path = { index: a.path.index, depth: a.path.depth, siblings: [...a.path.siblings] }
 		const args = [AztecAddress.fromStringUnsafe(d.token), EthAddress.fromString(a.payee), a.amount, new Fr(a.label), path]

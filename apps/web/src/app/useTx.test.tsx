@@ -142,8 +142,7 @@ test("a re-read that never lands lets the send go after READ_WAIT_MS, saying the
 
 test("a balance read that lands while the send is out gives way once its data changed, as a poll can see the send first", async () => {
 	const { result, client } = tx()
-	const poll = (balance: bigint) =>
-		act(() => client.fetchQuery({ queryKey: BALANCES, queryFn: async () => [{ label: 7n, origin: 0, balance }] }))
+	const poll = (balance: bigint) => act(() => client.fetchQuery({ queryKey: BALANCES, queryFn: async () => [{ label: 7n, balance }] }))
 	await poll(40n)
 	let land: () => void = () => {}
 	const landed = new Promise<void>((r) => (land = r))

@@ -7,10 +7,10 @@ const TO = `0x${"02".repeat(32)}` as AztecAddress
 const steps = stepsOf(
 	[
 		[
-			{ label: 1n, origin: 0, amount: 30n },
-			{ label: 2n, origin: 1, amount: 20n },
+			{ label: 1n, amount: 30n },
+			{ label: 2n, amount: 20n },
 		],
-		[{ label: 3n, origin: 0, amount: 5n }],
+		[{ label: 3n, amount: 5n }],
 	],
 	FROM,
 	TO,
@@ -23,17 +23,17 @@ const failed = (code: "WALLET_REJECTED" | "TX_REVERTED" | "TX_UNCONFIRMED" | "TX
 
 describe("how a send ends", () => {
 	test("each step moves its labels on this page, and a send to the same account moves none", () => {
-		expect(steps.map((s) => [s.amount, s.changes.map((c) => c.kind === "label" && [c.label, c.origin, c.delta])])).toEqual([
+		expect(steps.map((s) => [s.amount, s.changes.map((c) => c.kind === "label" && [c.label, c.delta])])).toEqual([
 			[
 				50n,
 				[
-					[1n, 0, -30n],
-					[2n, 1, -20n],
+					[1n, -30n],
+					[2n, -20n],
 				],
 			],
-			[5n, [[3n, 0, -5n]]],
+			[5n, [[3n, -5n]]],
 		])
-		expect(stepsOf([[{ label: 1n, origin: 0, amount: 1n }]], FROM, FROM)[0]?.changes).toEqual([])
+		expect(stepsOf([[{ label: 1n, amount: 1n }]], FROM, FROM)[0]?.changes).toEqual([])
 	})
 
 	test.each([

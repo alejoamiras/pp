@@ -126,7 +126,7 @@ pub unconstrained fn exit_checked(s: Setup, from: AztecAddress, amount: u128, la
     );
 }
 
-pub unconstrained fn labels(s: Setup, owner: AztecAddress) -> BoundedVec<(Field, u8, u128), 16> {
+pub unconstrained fn labels(s: Setup, owner: AztecAddress) -> BoundedVec<(Field, u128), 16> {
     s.env.execute_utility(LabelledToken::at(s.token).private_balances_by_label(owner, 0))
 }
 
@@ -143,11 +143,11 @@ pub unconstrained fn balance(s: Setup, owner: AztecAddress) -> u128 {
     s.env.execute_utility(LabelledToken::at(s.token).balance_of_private(owner))
 }
 
-/// `owner` holds exactly these `(label, origin, balance)` entries, in this order.
+/// `owner` holds exactly these `(label, balance)` entries, in this order.
 pub unconstrained fn assert_labels<let N: u32>(
     s: Setup,
     owner: AztecAddress,
-    want: [(Field, u8, u128); N],
+    want: [(Field, u128); N],
 ) {
     let got = labels(s, owner);
     assert_eq(got.len(), N);

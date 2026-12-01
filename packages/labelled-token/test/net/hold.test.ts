@@ -8,7 +8,6 @@ import { captureSentTxs } from "./internals"
 import { attach, balance, type Deployed, type Device, deployStage, labels, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
-const ORIGIN_POOL = 0
 const nodeUrl = inject("nodeUrl")
 const anvilUrl = inject("anvilUrl")
 
@@ -61,7 +60,7 @@ describe("stage A on a local network", () => {
 		await bridge.stub.methods.mint(deployed.token.address, holder.from, 100n, L).send(sendOpts(minter) as never)
 		expect(await holder.wallet.getAddressBook()).toEqual([])
 		await settledBalance(mine.token, holder.from, 100n)
-		expect(await labels(mine.token, holder.from)).toEqual([[L, ORIGIN_POOL, 100n]])
+		expect(await labels(mine.token, holder.from)).toEqual([[L, 100n]])
 		expect(await values(mine.token, holder.from, L)).toEqual([100n])
 		await expectNoPublicTrace(minterSends.at(-1))
 
@@ -79,7 +78,7 @@ describe("stage A on a local network", () => {
 		const account = await actorAccount(restored.wallet, secret)
 		const again = await attach({ wallet: restored.wallet, from: account.address, fee: restored.fee }, deployed)
 		await settledBalance(again.token, account.address, 5n)
-		expect(await labels(again.token, account.address)).toEqual([[L, ORIGIN_POOL, 5n]])
+		expect(await labels(again.token, account.address)).toEqual([[L, 5n]])
 	})
 
 	// Local time moves only with blocks, so a test that needs age or expiry must mine.

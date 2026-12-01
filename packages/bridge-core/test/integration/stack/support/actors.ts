@@ -78,19 +78,19 @@ export async function blockFees(d: Device, block: number): Promise<bigint[]> {
 /** A simulated utility or view call's result, unwrapped from aztec.js's `{ result }` when present. */
 const resultOf = (r: unknown): unknown => (r as { result?: unknown }).result ?? r
 
-/** `holder`'s private balance rows, `[label, origin, value]`, first page, read through `d`'s own wallet. */
-export async function labelRows(d: Device, holder: AztecAddress): Promise<[bigint, number, bigint][]> {
+/** `holder`'s private balance rows, `[label, value]`, first page, read through `d`'s own wallet. */
+export async function labelRows(d: Device, holder: AztecAddress): Promise<[bigint, bigint][]> {
 	const token = await Contract.at(d.token, labelledTokenArtifact, d.wallet as never)
 	const page = resultOf(await token.methods.private_balances_by_label(holder, 0).simulate({ from: holder } as never)) as
 		| { storage?: unknown[]; len?: bigint | number }
 		| unknown[]
-	const rows = (Array.isArray(page) ? page : (page.storage ?? []).slice(0, Number(page.len ?? 0))) as [bigint, bigint, bigint][]
-	return rows.map(([l, o, v]) => [BigInt(l), Number(o), BigInt(v)])
+	const rows = (Array.isArray(page) ? page : (page.storage ?? []).slice(0, Number(page.len ?? 0))) as [bigint, bigint][]
+	return rows.map(([l, v]) => [BigInt(l), BigInt(v)])
 }
 
 /** `holder`'s private balance under `label`, read through `d`'s own wallet. */
 export async function labelBalance(d: Device, holder: AztecAddress, label: bigint): Promise<bigint> {
-	return (await labelRows(d, holder)).filter(([l]) => l === label).reduce((sum, [, , v]) => sum + v, 0n)
+	return (await labelRows(d, holder)).filter(([l]) => l === label).reduce((sum, [, v]) => sum + v, 0n)
 }
 
 /** `holder`'s public balance of the stack's labelled token. */

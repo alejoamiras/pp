@@ -1,14 +1,12 @@
 use crate::{
     LabelledToken,
-    note::ORIGIN_POOL,
     test::{
-        paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT, SOLO_ROOT},
+        paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT, ROOT, SOLO_ROOT},
         utils::{
             assert_labels, assert_public_logs, event_tag, L, mint, post_now, public_balance, setup, Setup, unshield,
         },
     },
 };
-use asp_registry::label_check::{AnchorRoots, TreeRoot};
 use aztec::protocol::{address::AztecAddress, traits::{FromField, ToField}};
 use bridge_stub::BridgeStub;
 
@@ -31,7 +29,7 @@ unconstrained fn transfer_public(s: Setup, to: AztecAddress, amount: u128) {
 unconstrained fn unshield_credits_owner_and_keeps_change_label() {
     let s = unshielded();
     assert_eq(public_balance(s, s.user), 20);
-    assert_labels(s, s.user, [(L, ORIGIN_POOL, 30)]);
+    assert_labels(s, s.user, [(L, 30)]);
 }
 
 #[test(should_fail_with = "NotMember")]
@@ -47,8 +45,7 @@ unconstrained fn unshield_failure_label_not_in_root() {
 unconstrained fn finish_unshield_failure_not_self() {
     let s = setup();
     post_now(s, POOL_ROOT, BIRTH_ROOT);
-    let roots = AnchorRoots { pool: TreeRoot { root: POOL_ROOT, time: 0 }, birth: TreeRoot { root: BIRTH_ROOT, time: 0 } };
-    s.env.call_public(s.user, LabelledToken::at(s.token).finish_unshield(s.user, 20, roots));
+    s.env.call_public(s.user, LabelledToken::at(s.token).finish_unshield(s.user, 20, ROOT));
 }
 
 #[test]

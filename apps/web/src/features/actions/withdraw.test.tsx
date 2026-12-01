@@ -70,7 +70,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		)
 		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
 		await dialog.findByText(messageOf("UNKNOWN"))
-		expect(calls).toEqual([{ payee: ACCOUNTS.sender, amount: usdc(1.005), label: LABELS.active, origin: 0 }])
+		expect(calls).toEqual([{ payee: ACCOUNTS.sender, amount: usdc(1.005), label: LABELS.active }])
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		await waitFor(() => expect(asked).toContain(ACCOUNTS.sender))

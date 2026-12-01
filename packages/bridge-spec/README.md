@@ -11,7 +11,7 @@ a new version (§ Adding v2), never an edit of v1.
 
 | Import | What | Loads Barretenberg |
 |---|---|---|
-| `@pp/bridge-spec` | `TAGS`, `BN254_P`, `U128_MAX`, `MAX_DEPTH`, `sha256ToField`, `bridgeDataV1`, `bridgeContentV1`, `exitContentV1`, `ragequitContentV1`, `circomPoseidon1/2`, `changeCommitment`, `aspLeaf`, `buildLeanImt`, `leanImtRoot`, `assertLeanImtMember`, `deriveClaimKey`, `deriveClaimSalt`, `claimSecretHash`, `SpecRangeError` | no (`claimSecretHash` imports the mirror lazily) |
+| `@pp/bridge-spec` | `TAGS`, `BN254_P`, `U128_MAX`, `MAX_DEPTH`, `MAX_SUBTREE_DEPTH`, `POOL_SIDE`, `BIRTH_SIDE`, `sha256ToField`, `bridgeDataV1`, `bridgeContentV1`, `exitContentV1`, `ragequitContentV1`, `circomPoseidon1/2`, `changeCommitment`, `aspLeaf`, `buildLeanImt`, `leanImtRoot`, `assertLeanImtMember`, `combineRoots`, `combinedPath`, `deriveClaimKey`, `deriveClaimSalt`, `claimSecretHash`, `SpecRangeError` | no (`claimSecretHash` imports the mirror lazily) |
 | `@pp/bridge-spec/claim-secret` | the claim-secret mirror of Noir `claim_secret_lib` (`deriveTokenClaimSecret`, `tokenClaimSecretHash`) | yes |
 | `@pp/bridge-spec/birth` | `birthLabel`, `birthNullifier`, `siloedBirthNullifier`, `birthId` | yes |
 
@@ -57,10 +57,13 @@ message. Checks run in argument order.
 | `payee ≠ 0` | `ZeroPayee` | ✓ | ✓ | ✓ |
 | payee word `< 2^160` (TS: exactly 20 bytes) | `PayeeOutOfRange` | ✓ | `address` holds no more | ✓ |
 | `0 < label < p` | `LabelOutOfRange` | ✓ | ✓ | `label != 0` |
-| `depth ≤ 18` | `DepthOutOfRange` | ✓ | — | ✓ |
+| `depth ≤ 19` (`MAX_DEPTH`) | `DepthOutOfRange` | ✓ | — | ✓ |
 | `index < 2^depth` | `IndexOutOfRange` | ✓ | — | ✓ |
-| siblings past `depth` are 0 (TS: exactly 18 siblings) | `SiblingOutOfRange` | ✓ | — | ✓ |
+| siblings past `depth` are 0 (TS: exactly 19 siblings) | `SiblingOutOfRange` | ✓ | — | ✓ |
 | `root ≠ 0` | `ZeroRoot` | ✓ | — | ✓ |
+| `combinedPath`: the subtree path's `depth ≤ 18` (`MAX_SUBTREE_DEPTH`) | `DepthOutOfRange` | ✓ | — | — |
+| `combinedPath`: `side` is `POOL_SIDE` (0) or `BIRTH_SIDE` (1) | `SideOutOfRange` | ✓ | — | — |
+| `combineRoots`: pool root `≠ 0`; `combinedPath`: a birth-side label's pool root `≠ 0` | `ZeroRoot` | ✓ | — | — |
 | the path's root equals `root` | `NotMember` | ✓ | — | ✓ |
 
 TS also refuses any hash or tree input `≥ p` (`FieldOutOfRange`; `poseidon-lite` would reduce it
@@ -79,7 +82,7 @@ content hash; `bridge_message` therefore asserts the payee width itself.
 |---|---|
 | `payee ≠ portal` | the portal's `settleRagequit` and `settlePublicExit`; the hub's `ragequit`, `exit_public` and `exit_private` |
 | the claim's recipient | the portal builds `TransactParams`; the hub derives the claim secret from its caller |
-| root freshness and the note's origin tree | the registry's `check_label`, the token |
+| root freshness and the label under the one root | the registry's `check_label`, the token |
 | signer and payload of the claim-key signature | `@pp/pool-client` (§ Claim key and salt) |
 | at most 2^18 leaves per tree | the bot, which builds the snapshots |
 
@@ -117,12 +120,17 @@ value that appears on chain.
 
 ## Label paths
 
-`LabelPath { index, depth, siblings[18] }` is `@zk-kit/lean-imt`'s proof format: `depth` counts
+`LabelPath { index, depth, siblings[19] }` is `@zk-kit/lean-imt`'s proof format: `depth` counts
 siblings (a lone left child is promoted unhashed, so it is not the tree height), bit `i` of `index`
 is 1 when the node is the right child at level `i`, and siblings past `depth` are 0. Nodes are
 `circomPoseidon2(left, right)` and leaves are `aspLeaf(label) = circomPoseidon1(label)`; an empty
-tree's root is 0 and admits nothing. Noir loops over all 18 levels, orders each pair by its index
+tree's root is 0 and admits nothing. Noir loops over all 19 levels, orders each pair by its index
 bit, hashes once and keeps the parent only below `depth`; its cost is in `pp_hash/README.md`.
+
+The registry's root is `combineRoots(poolRoot, birthRoot)`, the two lists' roots hashed as one
+pair. `combinedPath` extends a path inside one list (depth at most `MAX_SUBTREE_DEPTH`) by that
+level: the other list's root is the sibling at `depth` and `side` is the direction bit, so one path
+of depth at most 19 proves a label in either list against the one root.
 
 Known limits:
 
@@ -145,9 +153,10 @@ from a 131,073-leaf tree) copied into the corpus.
 | `tags` | 4 | TS, Solidity, Noir (no data tag) |
 | `data` | 66 | TS, Solidity |
 | `in`, `out`, `ragequit` | 73, 69, 71 | TS, Solidity, Noir |
-| `rejections` | 30, each tagged with the languages whose types hold its input | TS, Solidity, Noir |
+| `rejections` | 37, each tagged with the languages whose types hold its input | TS, Solidity, Noir |
 | `hash1`, `hash2`, `commitment`, `aspLeaf` | 20, 19, 17, 17 | TS, Noir |
 | `leanImt` | 31: every leaf of 1-, 2-, 3-, 4-, 5- and 7-leaf trees, two of 11, the anchor paths | TS, Noir |
+| `combinedRoot` | 16 | TS, Noir |
 | `claimKey`, `claimSalt` | 7 (one signature in three forms), 8 | TS |
 | `claimSecretHash` | 8 | TS, Noir |
 | `birth` | 12 | TS, Noir (the siloed nullifier through the protocol's silo helper) |

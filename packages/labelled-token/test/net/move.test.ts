@@ -5,13 +5,13 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import { createAztecNodeDebugClient } from "@aztec-labs/stdlib/interfaces/client"
 import { connectL2, connectPeer, createActor, freshActorSecret, type L2Base, settled } from "@pp/bridge-core/sandbox"
+import { combineRoots } from "@pp/bridge-spec"
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, type Tree, tree } from "./registry"
 import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
-const ORIGIN_POOL = 0
 const SPEND_WINDOW = 1800n
 const LIVE = tree([L, 0x2abe1n])
 const REVOKED = tree([0x2abe1n])
@@ -57,8 +57,8 @@ const settledBalance = (h: Holder, want: bigint) =>
 	)
 const mint = (h: Holder, amount: bigint) => h.stub.methods.mint(deployed.token.address, h.from, amount, L).send(sendOpts(h) as never)
 const transfer = (h: Holder, to: Holder, amount: bigint, pool: Tree = LIVE) =>
-	h.token.methods.transfer_private(to.from, amount, L, pool.path(L))
-const unshield = (h: Holder, amount: bigint) => h.token.methods.unshield(amount, L, LIVE.path(L))
+	h.token.methods.transfer_private(to.from, amount, L, pool.path(L, BIRTH.root))
+const unshield = (h: Holder, amount: bigint) => h.token.methods.unshield(amount, L, LIVE.path(L, BIRTH.root))
 const ragequit = (h: Holder, amount: bigint) => h.stub.methods.ragequit(deployed.token.address, amount, L)
 
 describe("move: discovery", () => {
@@ -69,9 +69,9 @@ describe("move: discovery", () => {
 		await transfer(alice, bob, 20n).send(sendOpts(alice) as never)
 		expect(await bob.wallet.getAddressBook()).toEqual([])
 		await settledBalance(bob, 20n)
-		expect(await labels(bob.token, bob.from)).toEqual([[L, ORIGIN_POOL, 20n]])
+		expect(await labels(bob.token, bob.from)).toEqual([[L, 20n]])
 		await settledBalance(alice, 30n)
-		expect(await labels(alice.token, alice.from)).toEqual([[L, ORIGIN_POOL, 30n]])
+		expect(await labels(alice.token, alice.from)).toEqual([[L, 30n]])
 
 		await heartbeat()
 		await transfer(bob, alice, 8n).send(sendOpts(bob) as never)
@@ -95,13 +95,13 @@ describe("move: anchor vs inclusion", () => {
 		await mint(racer, 40n)
 		await mint(racer, 20n)
 		await settledBalance(racer, 60n)
-		const t = await heartbeat()
+		await heartbeat()
 		const proven = await prove(racer, unshield(racer, 15n))
 		const calls = proven.tx.getPublicCallRequestsWithCalldata().filter((c) => c.request.contractAddress.equals(deployed.token.address))
-		// `finish_unshield(owner, amount, roots)` after the selector: both trees of the anchored record,
-		// each with its time, and never the origin.
+		// `finish_unshield(owner, amount, anchored_root)` after the selector: the anchored record's one
+		// root, not its time or either subtree.
 		expect(calls.map((c) => c.calldata.slice(1).map((f) => f.toBigInt()))).toEqual([
-			[racer.from.toBigInt(), 15n, LIVE.root, t, BIRTH.root, t],
+			[racer.from.toBigInt(), 15n, combineRoots(LIVE.root, BIRTH.root)],
 		])
 		// The node reports an assertion without its message: the same bytes passing before the post
 		// and failing after it tie the revert to the new birth root.

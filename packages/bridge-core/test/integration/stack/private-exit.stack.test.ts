@@ -37,13 +37,7 @@ describe("private exit", () => {
 				{
 					to: token,
 					from: token,
-					calldata: [
-						await selectorOf(labelledTokenArtifact, "finish_checked_burn"),
-						record.poolRoot,
-						record.rootTime,
-						record.birthRoot,
-						record.rootTime,
-					],
+					calldata: [await selectorOf(labelledTokenArtifact, "finish_checked_burn"), record.root],
 				},
 				{
 					to: hub,

@@ -2,7 +2,7 @@ import * as fc from "fast-check"
 import { describe, expect, it } from "vitest"
 import { propertyParams } from "../../../vitest.base"
 import { BN254_P, SpecRangeError } from "./fields"
-import { assertLeanImtMember, buildLeanImt, type LabelPath, leanImtRoot, MAX_DEPTH } from "./lean-imt"
+import { assertLeanImtMember, buildLeanImt, type LabelPath, leanImtRoot, MAX_DEPTH, MAX_SUBTREE_DEPTH } from "./lean-imt"
 
 const field = fc.bigInt({ min: 1n, max: BN254_P - 1n })
 // Small values repeat often, so trees with duplicate leaves are common.
@@ -135,7 +135,7 @@ describe("LeanIMT properties (the TS tree against its own paths; Noir agreement 
 			const n = 2 ** 17 + 1
 			const leaves = Array.from({ length: n }, (_, i) => BigInt(i + 1))
 			const tree = buildLeanImt(leaves)
-			expect(tree.path(0).depth).toBe(MAX_DEPTH)
+			expect(tree.path(0).depth).toBe(MAX_SUBTREE_DEPTH)
 			expect(tree.path(n - 1).depth).toBe(1)
 			for (const i of sample(n)) expect(leanImtRoot(leaves[i] as bigint, tree.path(i))).toBe(tree.root)
 		},

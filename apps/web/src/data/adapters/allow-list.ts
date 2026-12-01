@@ -11,7 +11,7 @@ import { z } from "zod"
 import { type AllowListCode, AllowListError, HELD_LIST_CODES } from "../errors"
 import { noListCode, PROVING_BUDGET_SEC } from "../list-post"
 import type { AllowListPort, AllowListProgress, AllowListView, Timer } from "../ports"
-import type { LabelCheck, Origin } from "../stack-types"
+import type { LabelCheck } from "../stack-types"
 import { type DownloadLimits, downloadSnapshot } from "./snapshot-download"
 import { type JobReply, type JobRequest, type ListFailure, listsKey } from "./snapshot-protocol"
 
@@ -133,13 +133,13 @@ class StackAllowList implements AllowListPort {
 		return { record, nowSec: block.timestamp }
 	}
 
-	check(view: AllowListView, label: bigint, origin: Origin): Promise<LabelCheck> {
+	check(view: AllowListView, label: bigint): Promise<LabelCheck> {
 		const none = noListCode(view.record)
 		if (none) return Promise.reject(new AllowListError(none))
 		const mine = this.generation
 		const job = this.queue.then(() => {
 			if (mine !== this.generation) throw new AllowListError("LIST_CANCELLED")
-			return this.run(view, label, origin)
+			return this.run(view, label)
 		})
 		this.queue = job.catch(() => {})
 		return job
@@ -248,7 +248,7 @@ class StackAllowList implements AllowListPort {
 		this.loaded = key
 	}
 
-	private async run(view: AllowListView, label: bigint, origin: Origin): Promise<LabelCheck> {
+	private async run(view: AllowListView, label: bigint): Promise<LabelCheck> {
 		const key = listsKey(view.record)
 		const held = this.failures.get(key)
 		if (held) throw new AllowListError(held.code, this.waitLeft(key, held))
@@ -262,7 +262,7 @@ class StackAllowList implements AllowListPort {
 		try {
 			await this.ensureLoaded(view, key, abort.signal)
 			const nowSec = view.nowSec + PROVING_BUDGET_SEC
-			const reply = await this.ask({ kind: "check", key, record: view.record, label, origin, nowSec }, abort.signal)
+			const reply = await this.ask({ kind: "check", key, record: view.record, label, nowSec }, abort.signal)
 			if (reply.kind !== "checked") throw new AllowListError("LIST_UNAVAILABLE")
 			return reply.result
 		} catch (err) {

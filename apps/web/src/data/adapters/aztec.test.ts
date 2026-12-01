@@ -267,14 +267,14 @@ describe("the Aztec adapter", () => {
 	})
 
 	test("keeps only the well-formed balance rows and positive note values of a page, bare or under result", async () => {
-		const callable = Object.assign(() => {}, { label: 2n, origin: 0n, balance: 9n })
-		const rows = [{ label: 1n, origin: 0n, balance: 5n }, null, { label: "x", origin: 0n, balance: 1n }, callable, 3n]
+		const callable = Object.assign(() => {}, { label: 2n, balance: 9n })
+		const rows = [{ label: 1n, balance: 5n }, null, { label: "x", balance: 1n }, callable, 3n]
 		viewing({
 			private_balances_by_label: [{ result: { storage: rows, len: rows.length } }],
 			private_notes_by_label: [{ storage: [4n, 1n, 0n], len: 3n }],
 		})
 		const views = stackAztec(rig().d)
-		await expect(views.balancesByLabel(ME)).resolves.toEqual([{ label: 1n, origin: 0, balance: 5n }])
+		await expect(views.balancesByLabel(ME)).resolves.toEqual([{ label: 1n, balance: 5n }])
 		await expect(views.notesByLabel(ME, 1n)).resolves.toEqual([4n, 1n])
 	})
 

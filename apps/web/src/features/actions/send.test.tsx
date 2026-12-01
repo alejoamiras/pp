@@ -28,7 +28,7 @@ const withLabels = (notes: readonly (readonly number[])[]) =>
 	seededStore((s) => {
 		notes.forEach((values, i) => {
 			const label = EXTRA[i] as bigint
-			for (const v of values) s.aztecNotes.push({ owner: ACCOUNTS.aztec, label, origin: 0, value: usdc(v) })
+			for (const v of values) s.aztecNotes.push({ owner: ACCOUNTS.aztec, label, value: usdc(v) })
 			s.allowList.pool.push(label)
 		})
 	})
@@ -166,7 +166,7 @@ describe("the Send dialog", () => {
 		room.getByText("A label pays at most its 8 largest notes in one send.")
 		expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toEqual([
 			"12.5 USDC: Not enabled yet",
-			"6 USDC: Not found in the latest list",
+			"6 USDC: Not enabled yet",
 		])
 		await fill(app, dialog, "79")
 		const preview = within(dialog.getByTestId("send-preview"))

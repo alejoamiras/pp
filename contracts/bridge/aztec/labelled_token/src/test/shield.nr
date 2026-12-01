@@ -1,9 +1,8 @@
-// Shields and the birth-origin notes they create. A contract call's `random` is answered by the TXE
+// Shields and the birth notes they create. A contract call's `random` is answered by the TXE
 // server, out of `OracleMock`'s reach, so a test reads the secret from the announcement TXE delivers to
 // the intake's event store, as the bot does.
 use crate::{
     LabelledToken,
-    note::ORIGIN_BIRTH,
     test::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
         utils::{
@@ -93,9 +92,11 @@ unconstrained fn born(s: Setup, amount: u128) -> Birth {
     births.get(births.len() - 1)
 }
 
-/// A one-label tree: the root is the label's leaf and the path has depth 0.
+/// A one-label birth list beside `POOL_ROOT`: its root is the label's leaf, so the path is the join alone.
 fn solo(label: Field) -> (Field, LabelPath) {
-    (hash_1([label]), LabelPath { index: 0, depth: 0, siblings: [0; MAX_DEPTH] })
+    let mut siblings = [0; MAX_DEPTH];
+    siblings[0] = POOL_ROOT;
+    (hash_1([label]), LabelPath { index: 1, depth: 1, siblings })
 }
 
 /// The poster's next post, after every block so far, and an anchor one second later.
@@ -120,7 +121,7 @@ unconstrained fn shield_creates_birth_note() {
     let b = births.get(0);
     assert((b.owner == s.user) & (b.amount == 40));
     assert_eq(b.label, birth_label(s.token, s.user, 40, b.secret));
-    assert_labels(s, s.user, [(b.label, ORIGIN_BIRTH, 40)]);
+    assert_labels(s, s.user, [(b.label, 40)]);
     let siloed = compute_siloed_nullifier(s.token, birth_nullifier(s.user, b.secret));
     assert(effects.nullifiers.any(|n| n == siloed));
 }
@@ -185,8 +186,8 @@ unconstrained fn check_accepts_birth_path() {
     let (root, path) = solo(b.label);
     repost(s, 2, POOL_ROOT, root);
     transfer(s, s.user, s.admin, 15, b.label, path);
-    assert_labels(s, s.admin, [(b.label, ORIGIN_BIRTH, 15)]);
-    assert_labels(s, s.user, [(b.label, ORIGIN_BIRTH, 5)]);
+    assert_labels(s, s.admin, [(b.label, 15)]);
+    assert_labels(s, s.user, [(b.label, 5)]);
 }
 
 #[test]
@@ -196,7 +197,7 @@ unconstrained fn burn_checked_for_exit_accepts_birth_label() {
     let (root, path) = solo(b.label);
     repost(s, 2, POOL_ROOT, root);
     exit_checked(s, s.user, 15, b.label, path);
-    assert_labels(s, s.user, [(b.label, ORIGIN_BIRTH, 5)]);
+    assert_labels(s, s.user, [(b.label, 5)]);
 }
 
 #[test(should_fail_with = "NotMember")]
@@ -211,60 +212,30 @@ unconstrained fn shielded_note_ragequits_while_pending() {
     let s = funded();
     let b = born(s, 20);
     ragequit(s, s.user, 15, b.label);
-    assert_labels(s, s.user, [(b.label, ORIGIN_BIRTH, 5)]);
+    assert_labels(s, s.user, [(b.label, 5)]);
     ragequit(s, s.user, 5, b.label);
     assert_eq(balance(s, s.user), 0);
 }
 
-#[test(should_fail_with = "root unset")]
-unconstrained fn check_failure_zero_birth_root() {
+// An empty birth list's zero root is hashed into the registry root as a sibling, never as a leaf.
+#[test(should_fail_with = "NotMember")]
+unconstrained fn check_failure_empty_birth_list() {
     let s = funded();
     let b = born(s, 20);
     repost(s, 2, POOL_ROOT, 0);
     transfer(s, s.user, s.admin, 20, b.label, solo(b.label).1);
 }
 
-// The notes' origin picks the tree: a birth label posted only in the pool tree admits nothing.
-#[test(should_fail_with = "NotMember")]
-unconstrained fn transfer_private_failure_birth_note_pool_path() {
-    let s = funded();
-    let b = born(s, 20);
-    let (root, path) = solo(b.label);
-    repost(s, 2, root, BIRTH_ROOT);
-    transfer(s, s.user, s.admin, 20, b.label, path);
-}
-
-/// `user` holds `(L′, BIRTH, 20)` and, minted by a faulty minter under the same label, `(L′, POOL, 30)`;
-/// the birth tree admits `L′`.
-unconstrained fn mixed() -> (Setup, Field) {
-    let s = funded();
-    let b = born(s, 20);
-    mint(s, s.user, 30, b.label);
-    let (root, _) = solo(b.label);
-    repost(s, 2, POOL_ROOT, root);
-    (s, b.label)
-}
-
-#[test(should_fail_with = "mixed origin")]
-unconstrained fn transfer_private_failure_mixed_origin() {
-    let (s, label) = mixed();
-    transfer(s, s.user, s.admin, 40, label, solo(label).1);
-}
-
-#[test(should_fail_with = "mixed origin")]
-unconstrained fn burn_for_exit_failure_mixed_origin() {
-    let (s, label) = mixed();
-    ragequit(s, s.user, 40, label);
-}
-
-// Selection takes the largest note first, so exact chunks of one note each still leave.
+// A birth label the poster lists in the pool subtree spends through a pool-side path.
 #[test]
-unconstrained fn burn_for_exit_largest_note_after_mixed_origin() {
-    let (s, label) = mixed();
-    ragequit(s, s.user, 30, label);
-    assert_labels(s, s.user, [(label, ORIGIN_BIRTH, 20)]);
-    ragequit(s, s.user, 20, label);
-    assert_eq(balance(s, s.user), 0);
+unconstrained fn transfer_private_accepts_birth_note_pool_path() {
+    let s = funded();
+    let b = born(s, 20);
+    let mut siblings = [0; MAX_DEPTH];
+    siblings[0] = BIRTH_ROOT;
+    repost(s, 2, hash_1([b.label]), BIRTH_ROOT);
+    transfer(s, s.user, s.admin, 20, b.label, LabelPath { index: 0, depth: 1, siblings });
+    assert_labels(s, s.admin, [(b.label, 20)]);
 }
 
 // The birth nullifier shares the token's nullifier space with every protocol and aztec-nr nullifier.

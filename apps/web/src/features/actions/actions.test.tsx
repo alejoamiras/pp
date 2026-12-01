@@ -52,7 +52,7 @@ describe("the action dialogs", () => {
 		await act(() =>
 			app.source.aztec.transferPrivate(
 				ACCOUNTS.aztec,
-				{ to: OTHER, amount: 15_000_000n, label: LABELS.active, origin: 0 },
+				{ to: OTHER, amount: 15_000_000n, label: LABELS.active },
 				{ epoch: 0, handoff: () => {} },
 			),
 		)

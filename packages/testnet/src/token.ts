@@ -12,10 +12,10 @@ import type { LabelPath } from "@pp/label-paths"
 const LABELS_PER_PAGE = 16
 const VALUES_PER_PAGE = 10
 
-export type LabelRow = { label: bigint; origin: number; balance: bigint }
+export type LabelRow = { label: bigint; balance: bigint }
 
 export type TokenView = {
-	/** Every `(label, origin)` pair the account holds, with its balance. */
+	/** Every label the account holds, with its balance. */
 	labels(): Promise<LabelRow[]>
 	/** The values of the account's `label` notes, largest first. */
 	values(label: bigint): Promise<bigint[]>
@@ -62,8 +62,8 @@ export function tokenView(wallet: unknown, token: AztecAddress, owner: AztecAddr
 			allPages(async (start) => {
 				const rows = await view("private_balances_by_label", owner, start)
 				return rows.map((e) => {
-					const [label, origin, balance] = Object.values(e as object) as [bigint, bigint | number, bigint]
-					return { label: BigInt(label), origin: Number(origin), balance: BigInt(balance) }
+					const [label, balance] = Object.values(e as object) as [bigint, bigint]
+					return { label: BigInt(label), balance: BigInt(balance) }
 				})
 			}, LABELS_PER_PAGE),
 		values: (label) =>

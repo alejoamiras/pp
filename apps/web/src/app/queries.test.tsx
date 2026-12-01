@@ -4,6 +4,7 @@ import { MAX_ROOT_AGE, SPEND_WINDOW } from "@pp/label-paths"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, test, vi } from "vitest"
+import { withRoot } from "../test-utils/record"
 import { AllowListError } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { PROVING_BUDGET_SEC } from "../data/list-post"
@@ -28,7 +29,7 @@ test.each(["poolSize", "birthSize"] as const)(
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
 		const longer: AllowListView = { ...first, record: { ...first.record, [length]: first.record[length] + 1n } }
-		const { result, rerender } = renderHook(({ view }) => useLabelCheck(source, view, 5n, 0), {
+		const { result, rerender } = renderHook(({ view }) => useLabelCheck(source, view, 5n), {
 			wrapper,
 			initialProps: { view: first },
 		})
@@ -46,7 +47,7 @@ describe("a new block or a re-post of the same lists", () => {
 	const LAST_FRESH = ROOT_TIME + MAX_ROOT_AGE - SPEND_WINDOW - PROVING_BUDGET_SEC
 	const EXPIRED = ROOT_TIME + MAX_ROOT_AGE
 	const at = (nowSec: bigint, poolRoot = 7n, rootTime = ROOT_TIME): AllowListView => ({
-		record: { sequence: rootTime, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime, poolSize: 1n, birthSize: 0n },
+		record: withRoot({ sequence: rootTime, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime, poolSize: 1n, birthSize: 0n }),
 		nowSec,
 	})
 	const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 0, depth: 0, siblings: [] } }
@@ -60,7 +61,7 @@ describe("a new block or a re-post of the same lists", () => {
 		const source = { ...base, allowList: { ...base.allowList, check } }
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-		const hook = renderHook(({ view }) => useLabelCheck(source, view, 5n, 0), { wrapper, initialProps: { view } })
+		const hook = renderHook(({ view }) => useLabelCheck(source, view, 5n), { wrapper, initialProps: { view } })
 		return { calls, ...hook }
 	}
 
@@ -137,9 +138,9 @@ test("a registry never posted that is then reset at the same time is checked aga
 	const { source } = createFixtureSource(null)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-	const none = { poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+	const none = { root: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
 	const at = (sequence: bigint): AllowListView => ({ record: { ...none, sequence }, nowSec: 1_000n })
-	const { result, rerender } = renderHook(({ view }) => useLabelCheck(source, view, 5n, 0), {
+	const { result, rerender } = renderHook(({ view }) => useLabelCheck(source, view, 5n), {
 		wrapper,
 		initialProps: { view: at(0n) },
 	})

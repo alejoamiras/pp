@@ -100,6 +100,19 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				"        assert_lean_imt_member(leaf, path, root);",
 			].join("\n"),
 		),
+	combinedRoot: (s) =>
+		sectionTest(
+			"combined_root",
+			"(Field, Field, Field, Field, Field, LabelPath)",
+			s.combinedRoot.map((c) => tuple([n(c.label), n(c.leaf), n(c.poolRoot), n(c.birthRoot), n(c.root), path(c)])),
+			[
+				"        let (label, leaf, pool, birth, root, path) = cases[i];",
+				'        assert(hash_1([label]) == leaf, f"combinedRoot[{i}]");',
+				'        assert(hash_2([pool, birth]) == root, f"combinedRoot[{i}]");',
+				'        assert(lean_imt_root(leaf, path) == root, f"combinedRoot[{i}]");',
+				"        assert_lean_imt_member(leaf, path, root);",
+			].join("\n"),
+		),
 	claimSecretHash: (s) =>
 		sectionTest(
 			"claim_secret_hash",
@@ -154,7 +167,20 @@ function rejectionTests(s: Sections): string[] {
 
 /** The generated Noir test names, in file order; `v1.json`'s `noirTests` and `nargo-check.ts` use them. */
 export function noirTestNames(s: Sections): string[] {
-	const sections = ["tags", "in", "out", "ragequit", "hash1", "hash2", "commitment", "asp_leaf", "lean_imt", "claim_secret_hash", "birth"]
+	const sections = [
+		"tags",
+		"in",
+		"out",
+		"ragequit",
+		"hash1",
+		"hash2",
+		"commitment",
+		"asp_leaf",
+		"lean_imt",
+		"combined_root",
+		"claim_secret_hash",
+		"birth",
+	]
 	return [...sections.map((x) => `v1_${x}`), ...s.rejections.flatMap((r, i) => (r.langs.includes("nr") ? [rejectionTestName(r, i)] : []))]
 }
 
@@ -174,7 +200,20 @@ use pp_hash::birth::{birth_id, birth_label, birth_nullifier};
 `
 
 export function renderNoir(s: Sections): string {
-	const order = ["tags", "in", "out", "ragequit", "hash1", "hash2", "commitment", "aspLeaf", "leanImt", "claimSecretHash", "birth"]
+	const order = [
+		"tags",
+		"in",
+		"out",
+		"ragequit",
+		"hash1",
+		"hash2",
+		"commitment",
+		"aspLeaf",
+		"leanImt",
+		"combinedRoot",
+		"claimSecretHash",
+		"birth",
+	]
 	const tests = order.map((k) => (SECTION_TESTS[k] as (s: Sections) => string)(s))
 	return `${HEADER}\n${[...tests, ...rejectionTests(s)].join("\n\n")}\n`
 }

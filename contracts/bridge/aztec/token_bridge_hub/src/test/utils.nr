@@ -17,7 +17,7 @@ use aztec::{
 use bridge_message::bridge_content_v1;
 use claim_secret_lib::derive_claim_secret;
 use labelled_token::LabelledToken;
-use pp_hash::hash_2;
+use pp_hash::{hash_2, LabelPath, MAX_DEPTH};
 use register_hash_lib::{get_register_content_hash, register_secret_hash};
 
 /// The sibling crate's committed artifact, resolved by the TXE as `<dir>/target/<pkg>-<Name>.json`.
@@ -30,7 +30,7 @@ pub global FACTORY: EthAddress = EthAddress::from_field(0xFAC7);
 /// The registry crate's committed artifact, read in place like `LABELLED_TOKEN`.
 pub global ASP_REGISTRY: str<44> = "../asp_registry@asp_registry/AspRootRegistry";
 
-/// Any non-zero root: the public exit's tests spend only pool-origin notes.
+/// The birth root beside every pool root these tests post; any non-zero value.
 global BIRTH_ROOT: Field = 0xb127;
 
 pub struct Hub {
@@ -105,6 +105,14 @@ unconstrained fn deploy_hub(
     let hub = env.deploy("TokenBridgeHub").with_public_initializer(admin, hub_init);
 
     Hub { env, admin, poster, hub, token_class_id, registry }
+}
+
+/// The path of a pool label posted alone (`post_pool_root(h, hash_1([label]))`): its leaf is the pool
+/// root, so the path is the join alone, beside `BIRTH_ROOT`.
+pub fn only_pool_label() -> LabelPath {
+    let mut siblings = [0; MAX_DEPTH];
+    siblings[0] = BIRTH_ROOT;
+    LabelPath { index: 0, depth: 1, siblings }
 }
 
 /// Posts `pool_root` (and a fixed birth root) as the registry's poster, then anchors the next
@@ -266,7 +274,7 @@ pub unconstrained fn label_balance(h: Hub, token: AztecAddress, owner: AztecAddr
     let labels = h.env.execute_utility(LabelledToken::at(token).private_balances_by_label(owner, 0));
     let mut total = 0 as u128;
     for i in 0..labels.len() {
-        let (l, _, sum) = labels.get(i);
+        let (l, sum) = labels.get(i);
         if l == label {
             total += sum;
         }

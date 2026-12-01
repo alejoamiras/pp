@@ -12,7 +12,6 @@ import {
 	type LabelPath,
 	labelState,
 	MAX_ROOT_AGE,
-	type Origin,
 	parseAspSnapshot,
 	pathFor,
 	type RootRecord,
@@ -59,7 +58,6 @@ export type SpendCheck =
 /** What a checked spend observed after its proof. */
 export type SpendFacts = {
 	label: bigint
-	origin: Origin
 	minSequence: bigint
 	/** The bot's first post since its restart, which every anchor must follow. */
 	post: BlockRef
@@ -89,7 +87,7 @@ export function assessSpend(f: SpendFacts): SpendVerdict {
 		["anchor-canonical", sameHash(f.canonical.anchor, f.anchor.hash)],
 		["post-canonical", sameHash(f.canonical.post, f.post.blockHash)],
 		["sequence", f.record.sequence >= f.minSequence],
-		["label", labelState(f.record, f.snapshot, f.label, f.origin, f.anchor.timestamp) === "ACTIVE"],
+		["label", labelState(f.record, f.snapshot, f.label, f.anchor.timestamp) === "ACTIVE"],
 		["pool-root", parity.poolRoot && f.l1.l1Block === f.record.l1Block],
 		["root-time", parity.rootTime],
 		["margin", margin > 0n],
@@ -156,17 +154,17 @@ export type ActivePath = { path: LabelPath; snapshot: AspSnapshot; record: RootR
  * The label's path from the bot's snapshot of the record at the tip, when the label is spendable there
  * with `budgetSec` to spare; undefined otherwise. Record and time come from one block, by hash.
  */
-export async function activePath(io: SpendIo, label: bigint, origin: Origin, budgetSec: bigint): Promise<ActivePath | undefined> {
+export async function activePath(io: SpendIo, label: bigint, budgetSec: bigint): Promise<ActivePath | undefined> {
 	const tip = await io.tip()
 	if (!tip) return undefined
 	const record = await io.record(tip.hash)
 	const snapshot = await io.snapshot(record.sequence)
-	if (!snapshot || labelState(record, snapshot, label, origin, tip.timestamp + budgetSec) !== "ACTIVE") return undefined
-	const path = pathFor(snapshot, label, origin)
+	if (!snapshot || labelState(record, snapshot, label, tip.timestamp + budgetSec) !== "ACTIVE") return undefined
+	const path = pathFor(snapshot, label)
 	return path ? { path, snapshot, record } : undefined
 }
 
-export type SpendRequest = { label: bigint; origin: Origin; minSequence: bigint; post: BlockRef; budgetSec: bigint }
+export type SpendRequest = { label: bigint; minSequence: bigint; post: BlockRef; budgetSec: bigint }
 
 export type CheckedSpend = { proven: ProvenTx; facts: SpendFacts; verdict: SpendVerdict; provingMs: number; outcome: SendOutcome }
 
@@ -196,8 +194,8 @@ export async function checkedSpend(
 		onChecked(c: Omit<CheckedSpend, "outcome">): void
 	},
 ): Promise<CheckedSpend> {
-	const active = await activePath(io, r.label, r.origin, r.budgetSec)
-	if (!active) throw new CanaryError("FAILED", "LABEL_NOT_ACTIVE", `label origin ${r.origin} is not spendable at the tip`)
+	const active = await activePath(io, r.label, r.budgetSec)
+	if (!active) throw new CanaryError("FAILED", "LABEL_NOT_ACTIVE", "the label is not spendable at the tip")
 	const t0 = performance.now()
 	const proven = await act.prove(active.path)
 	const provingMs = performance.now() - t0

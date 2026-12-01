@@ -1,7 +1,6 @@
 use crate::AspRootRegistry::{self, RootRecord};
 use crate::label_check::{
-    AnchorRoots, birth_intake_at_anchor, fresh_roots, MAX_ROOT_AGE, ORIGIN_BIRTH, ORIGIN_POOL,
-    record_at_anchor, SPEND_WINDOW, TreeRoot,
+    birth_intake_at_anchor, fresh_root, MAX_ROOT_AGE, record_at_anchor, SPEND_WINDOW, TreeRoot,
 };
 use crate::test::utils::{BIRTH_ROOT, current, POOL_ROOT, post_at, post_roots_at, Setup, setup};
 use aztec::{
@@ -9,6 +8,7 @@ use aztec::{
     test::helpers::test_environment::PrivateContextOptions,
     utils::WithHash,
 };
+use pp_hash::hash_2;
 
 unconstrained fn posted_then_anchor(s: Setup, root_time: u64, anchor: u64) {
     post_at(s, s.poster, s.t0, 1, 100, root_time);
@@ -21,6 +21,18 @@ unconstrained fn forge(s: Setup, record: RootRecord) {
     s.env.public_context_at(s.registry, |context| context.storage_write(slot, WithHash::new(record)));
 }
 
+/// A posted record of `POOL_ROOT` and `BIRTH_ROOT` dated `root_time`.
+fn posted(root_time: u64) -> RootRecord {
+    RootRecord {
+        sequence: 1,
+        pool_root: POOL_ROOT,
+        birth_root: BIRTH_ROOT,
+        l1_block: 100,
+        root_time,
+        root: hash_2([POOL_ROOT, BIRTH_ROOT]),
+    }
+}
+
 #[test]
 unconstrained fn read_equals_get_current_at_anchor() {
     let s = setup();
@@ -28,7 +40,17 @@ unconstrained fn read_equals_get_current_at_anchor() {
     s.env.mine_block_at(s.t0 + 1);
     let read = s.env.private_context(|context| record_at_anchor(context, s.registry));
     assert_eq(read, current(s));
-    assert_eq(read, RootRecord { sequence: 1, pool_root: 0xa1, birth_root: 0xb2, l1_block: 0xc3, root_time: s.t0 - 4 });
+    assert_eq(
+        read,
+        RootRecord {
+            sequence: 1,
+            pool_root: 0xa1,
+            birth_root: 0xb2,
+            l1_block: 0xc3,
+            root_time: s.t0 - 4,
+            root: hash_2([0xa1, 0xb2]),
+        },
+    );
 }
 
 #[test]
@@ -40,129 +62,117 @@ unconstrained fn read_returns_record_at_anchor_not_later() {
     s.env.mine_block_at(s.t0 + 2);
     let old = s.env.private_context_opts(
         PrivateContextOptions::new().at_anchor_block_number(first),
-        |context| fresh_roots(context, s.registry, ORIGIN_POOL),
+        |context| fresh_root(context, s.registry),
     );
-    let new = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_POOL));
-    assert_eq(old.0, 0xa1);
-    assert_eq(new.0, 0xa2);
+    let new = s.env.private_context(|context| fresh_root(context, s.registry));
+    assert_eq(old.root, hash_2([0xa1, 0xb1]));
+    assert_eq(new.root, hash_2([0xa2, 0xb2]));
 }
 
 #[test(should_fail_with = "registry unset")]
-unconstrained fn fresh_roots_rejects_zero_registry() {
+unconstrained fn fresh_root_rejects_zero_registry() {
     let s = setup();
     posted_then_anchor(s, s.t0, s.t0 + 1);
-    let _ = s.env.private_context(|context| fresh_roots(context, AztecAddress::zero(), ORIGIN_POOL));
-}
-
-#[test(should_fail_with = "unknown origin")]
-unconstrained fn fresh_roots_rejects_origin_two() {
-    let s = setup();
-    posted_then_anchor(s, s.t0, s.t0 + 1);
-    let _ = s.env.private_context(|context| fresh_roots(context, s.registry, 2));
+    let _ = s.env.private_context(|context| fresh_root(context, AztecAddress::zero()));
 }
 
 #[test(should_fail_with = "root unset")]
-unconstrained fn fresh_roots_rejects_empty_registry() {
+unconstrained fn fresh_root_rejects_empty_registry() {
     let s = setup();
-    let _ = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_POOL));
+    let _ = s.env.private_context(|context| fresh_root(context, s.registry));
 }
 
-#[test(should_fail_with = "root unset")]
-unconstrained fn fresh_roots_rejects_zero_birth_root() {
+// An empty birth list still yields a root: the pool side alone admits its labels.
+#[test]
+unconstrained fn fresh_root_accepts_empty_birth_list() {
     let s = setup();
     post_roots_at(s, s.poster, s.t0, 1, POOL_ROOT, 0, 100, s.t0);
     s.env.mine_block_at(s.t0 + 1);
-    let _ = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_BIRTH));
+    let anchored = s.env.private_context(|context| fresh_root(context, s.registry));
+    assert_eq(anchored.root, hash_2([POOL_ROOT, 0]));
 }
 
 #[test(should_fail_with = "root unset")]
-unconstrained fn fresh_roots_rejects_anchor_after_rotation() {
+unconstrained fn fresh_root_rejects_anchor_after_rotation() {
     let s = setup();
     post_at(s, s.poster, s.t0, 1, 100, s.t0);
     s.env.set_next_block_timestamp(s.t0 + 1);
     s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_poster(s.admin));
     s.env.mine_block_at(s.t0 + 2);
-    let _ = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_POOL));
+    let _ = s.env.private_context(|context| fresh_root(context, s.registry));
 }
 
 #[test]
-unconstrained fn fresh_roots_accepts_age_at_limit() {
+unconstrained fn fresh_root_accepts_age_at_limit() {
     let s = setup();
     let root_time = s.t0 - 10;
     posted_then_anchor(s, root_time, root_time + MAX_ROOT_AGE - SPEND_WINDOW);
-    let (root, _) = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_POOL));
-    assert_eq(root, POOL_ROOT);
+    let anchored = s.env.private_context(|context| fresh_root(context, s.registry));
+    assert_eq(anchored.root, hash_2([POOL_ROOT, BIRTH_ROOT]));
 }
 
 #[test(should_fail_with = "root too old")]
-unconstrained fn fresh_roots_rejects_age_past_limit() {
+unconstrained fn fresh_root_rejects_age_past_limit() {
     let s = setup();
     let root_time = s.t0 - 10;
     posted_then_anchor(s, root_time, root_time + MAX_ROOT_AGE - SPEND_WINDOW + 1);
-    let _ = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_POOL));
+    let _ = s.env.private_context(|context| fresh_root(context, s.registry));
 }
 
 #[test]
-unconstrained fn fresh_roots_accepts_root_time_at_anchor() {
+unconstrained fn fresh_root_accepts_root_time_at_anchor() {
     let s = setup();
-    forge(s, RootRecord { sequence: 1, pool_root: POOL_ROOT, birth_root: BIRTH_ROOT, l1_block: 100, root_time: s.t0 + 5 });
+    forge(s, posted(s.t0 + 5));
     s.env.mine_block_at(s.t0 + 5);
-    let (root, _) = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_POOL));
-    assert_eq(root, POOL_ROOT);
+    let anchored = s.env.private_context(|context| fresh_root(context, s.registry));
+    assert_eq(anchored.root, hash_2([POOL_ROOT, BIRTH_ROOT]));
 }
 
 #[test(should_fail_with = "root after anchor")]
-unconstrained fn fresh_roots_rejects_root_time_after_anchor() {
+unconstrained fn fresh_root_rejects_root_time_after_anchor() {
     let s = setup();
-    forge(s, RootRecord { sequence: 1, pool_root: POOL_ROOT, birth_root: BIRTH_ROOT, l1_block: 100, root_time: s.t0 + 6 });
+    forge(s, posted(s.t0 + 6));
     s.env.mine_block_at(s.t0 + 5);
-    let _ = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_POOL));
+    let _ = s.env.private_context(|context| fresh_root(context, s.registry));
 }
 
 #[test(should_fail_with = "Hint values do not match hash")]
-unconstrained fn fresh_roots_rejects_forged_hint() {
+unconstrained fn fresh_root_rejects_forged_hint() {
     let s = setup();
     post_at(s, s.poster, s.t0, 1, 100, s.t0);
-    // Rewrites `pool_root` alone, leaving the stored hash of the posted record.
+    // Rewrites `root`, the record's last field, alone, leaving the stored hash of the posted record.
     let slot = AspRootRegistry::storage_layout().current.slot;
-    s.env.public_context_at(s.registry, |context| context.storage_write(slot + 1, 0xbad));
+    s.env.public_context_at(s.registry, |context| context.storage_write(slot + 5, 0xbad));
     s.env.mine_block_at(s.t0 + 1);
-    let _ = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_POOL));
+    let _ = s.env.private_context(|context| fresh_root(context, s.registry));
 }
 
 #[test]
-unconstrained fn fresh_roots_returns_both_trees_with_record_time() {
+unconstrained fn fresh_root_returns_root_with_record_time() {
     let s = setup();
     posted_then_anchor(s, s.t0 - 7, s.t0 + 1);
-    let (root, roots) = s.env.private_context(|context| fresh_roots(context, s.registry, ORIGIN_BIRTH));
-    assert_eq(root, BIRTH_ROOT);
-    assert_eq(
-        roots,
-        AnchorRoots {
-            pool: TreeRoot { root: POOL_ROOT, time: s.t0 - 7 },
-            birth: TreeRoot { root: BIRTH_ROOT, time: s.t0 - 7 },
-        },
-    );
+    let anchored = s.env.private_context(|context| fresh_root(context, s.registry));
+    assert_eq(anchored, TreeRoot { root: hash_2([POOL_ROOT, BIRTH_ROOT]), time: s.t0 - 7 });
 }
 
 #[test]
-unconstrained fn fresh_roots_sets_expiry_anchor_plus_window() {
+unconstrained fn fresh_root_sets_expiry_anchor_plus_window() {
     let s = setup();
     posted_then_anchor(s, s.t0, s.t0 + 1);
     let expiry = s.env.private_context(|context| {
-        let _ = fresh_roots(context, s.registry, ORIGIN_POOL);
+        let _ = fresh_root(context, s.registry);
         context.finish().expiration_timestamp
     });
     assert_eq(expiry, s.t0 + 1 + SPEND_WINDOW);
 }
 
 #[test]
-unconstrained fn fresh_roots_keeps_shorter_caller_expiry() {
+unconstrained fn fresh_root_keeps_shorter_caller_expiry() {
     let s = setup();
     posted_then_anchor(s, s.t0, s.t0 + 1);
     let expiry = s.env.private_context(|context| {
         context.set_expiration_timestamp(s.t0 + 100);
-        let _ = fresh_roots(context, s.registry, ORIGIN_POOL);
+        let _ = fresh_root(context, s.registry);
         context.finish().expiration_timestamp
     });
     assert_eq(expiry, s.t0 + 100);

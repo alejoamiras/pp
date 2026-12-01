@@ -22,9 +22,9 @@ describe("the ragequit sweep", () => {
 	it("burns every label the wallet counted, reading a label again while its notes disagree with its count", async () => {
 		const h = holder({ 1: [3n, 2n], 2: [2n] }, { 1: [[]] })
 		const counted = countedByLabel([
-			{ label: 1n, origin: 0, balance: 5n },
-			{ label: 2n, origin: 1, balance: 2n },
-			{ label: 3n, origin: 0, balance: 0n },
+			{ label: 1n, balance: 5n },
+			{ label: 2n, balance: 2n },
+			{ label: 3n, balance: 0n },
 		])
 		await sweepLabels(h.io, counted, fast)
 		expect(h.burns).toEqual([

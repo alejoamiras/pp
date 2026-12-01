@@ -44,37 +44,30 @@ impl<Context> OwnedStateVariable<Context> for LabelledBalanceSet<Context> {
 }
 
 impl LabelledBalanceSet<&mut PrivateContext> {
-    /// Credits `amount` under `label` and `origin`. A zero amount writes no note.
-    pub fn add(self, label: Field, origin: u8, amount: u128) {
+    /// Credits `amount` under `label`. A zero amount writes no note.
+    pub fn add(self, label: Field, amount: u128) {
         if amount != 0 {
-            self.set.insert(LabelledNote { label, origin, value: amount }).deliver(delivery());
+            self.set.insert(LabelledNote { label, value: amount }).deliver(delivery());
         }
     }
 
     /// Nullifies up to `MAX_NOTES` notes of `label`, largest first, stopping once `amount` is covered.
     /// The PXE picks the notes; the circuit enforces their label and descending value, not that they
-    /// are the owner's largest. Returns their total and their common origin; fails if they disagree
-    /// on origin. The total may fall short of `amount`; the caller decides. With no note popped the
-    /// origin reads 0, so it means something only when the total is nonzero.
-    pub fn try_sub(self, label: Field, amount: u128) -> (u128, u8) {
+    /// are the owner's largest. Returns their total, which may fall short of `amount`; the caller
+    /// decides.
+    pub fn try_sub(self, label: Field, amount: u128) -> u128 {
         let options = NoteGetterOptions::with_preprocessor(preprocess_min_sum, amount)
             .select(LabelledNote::properties().label, Comparator.EQ, label)
             .sort(LabelledNote::properties().value, SortOrder.DESC)
             .set_limit(MAX_NOTES);
         let notes = self.set.pop_notes(options);
         let mut total = 0 as u128;
-        let mut origin = 0 as u8;
         for i in 0..options.limit {
             if i < notes.len() {
-                let note = notes.get_unchecked(i);
-                if i == 0 {
-                    origin = note.origin;
-                }
-                assert(note.origin == origin, "mixed origin");
-                total += note.value;
+                total += notes.get_unchecked(i).value;
             }
         }
-        (total, origin)
+        total
     }
 }
 
@@ -94,15 +87,11 @@ impl LabelledBalanceSet<UtilityContext> {
         total
     }
 
-    /// `(label, origin, balance)` per distinct (label, origin) pair, in first-seen order, from the
-    /// `start`-th pair.
+    /// `(label, balance)` per distinct label, in first-seen order, from the `start`-th label.
     /// Reads every note page, so its work grows with the owner's notes and labels.
-    pub unconstrained fn labels(
-        self,
-        start: u32,
-    ) -> BoundedVec<(Field, u8, u128), LABELS_PER_PAGE> {
+    pub unconstrained fn labels(self, start: u32) -> BoundedVec<(Field, u128), LABELS_PER_PAGE> {
         // A vector, not a BoundedVec: every shield mints a new label, so no cap on an owner's labels holds.
-        let mut seen: [(Field, u8, u128)] = @[];
+        let mut seen: [(Field, u128)] = @[];
         let mut note_offset = 0;
         let mut more = true;
         while more {
@@ -111,14 +100,14 @@ impl LabelledBalanceSet<UtilityContext> {
                 let note = notes.get(i);
                 let mut found = false;
                 for j in 0..seen.len() {
-                    let (label, origin, sum) = seen[j];
-                    if !found & (label == note.label) & (origin == note.origin) {
-                        seen[j] = (label, origin, sum + note.value);
+                    let (label, sum) = seen[j];
+                    if !found & (label == note.label) {
+                        seen[j] = (label, sum + note.value);
                         found = true;
                     }
                 }
                 if !found {
-                    seen = seen.push_back((note.label, note.origin, note.value));
+                    seen = seen.push_back((note.label, note.value));
                 }
             }
             note_offset += notes.len();

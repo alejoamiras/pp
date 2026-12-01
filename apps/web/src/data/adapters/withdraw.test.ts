@@ -8,6 +8,7 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import type { Address } from "viem"
 import { describe, expect, test, vi } from "vitest"
+import { withRoot } from "../../test-utils/record"
 import { stageManifest } from "../capabilities"
 import type { AllowListPort, AztecSendHooks } from "../ports"
 import type { AztecAddress, LabelCheck, LabelPath } from "../stack-types"
@@ -24,7 +25,7 @@ const MANIFEST = stageManifest("2e", T)
 const GRANT = parseGrant(MANIFEST, {
 	granted: MANIFEST.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: ME }] } : c)),
 })
-const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n, ...Array(17).fill(0n)] } }
+const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n, ...Array(18).fill(0n)] } }
 const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
 
 type Exit = {
@@ -97,7 +98,7 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => live }
 	const allowList = {
 		current: vi.fn<AllowListPort["current"]>(async () => ({
-			record: { sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n },
+			record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
 			nowSec: 2n,
 		})),
 		check: vi.fn<AllowListPort["check"]>(async () => check),
@@ -115,7 +116,7 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 }
 
 const on = (handoff = vi.fn()): AztecSendHooks & { handoff: ReturnType<typeof vi.fn> } => ({ epoch: 3, handoff })
-const confirmed = { payee: PAYEE, amount: 5n, label: 77n, origin: 0 } as const
+const confirmed = { payee: PAYEE, amount: 5n, label: 77n } as const
 const sentPayload = (r: ReturnType<typeof rig>) => r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
 
 describe("withdrawals to Ethereum", () => {

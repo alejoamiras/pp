@@ -43,7 +43,7 @@ beforeAll(async () => {
 })
 
 const transfers = (labels: bigint[], amount: bigint) =>
-	labels.map((l) => sender.token.methods.transfer_private(recipient.from, amount, l, POOL.path(l)))
+	labels.map((l) => sender.token.methods.transfer_private(recipient.from, amount, l, POOL.path(l, BIRTH.root)))
 
 describe("batch: the entrypoint's bound", () => {
 	test("four label sends to a new recipient land in one transaction, a fifth is refused, and the recipient reads that and the next send whole", async () => {
@@ -59,7 +59,7 @@ describe("batch: the entrypoint's bound", () => {
 			(v) => v === 50n,
 			"the recipient's 50",
 		)
-		expect((await labels(recipient.token, recipient.from)).map(([l, , v]) => [l, v]).sort((a, b) => Number(a[0] - b[0]))).toEqual(
+		expect((await labels(recipient.token, recipient.from)).map(([l, v]) => [l, v]).sort((a, b) => Number(a[0] - b[0]))).toEqual(
 			L.map((l) => [l, 10n]),
 		)
 		expect(await recipient.wallet.getAddressBook()).toEqual([])

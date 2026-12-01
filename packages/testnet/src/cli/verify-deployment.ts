@@ -3,11 +3,14 @@
 // `operator` block), its bindings, roles and asset config.
 // Otherwise also the bridge: the factory's creation transaction, the token class, the registry roles,
 // entries paused (open with --opened, which refuses paused ones) and `checkBeforeOpen`; with --bot, the
-// record against the registry's root and its block; with --label, that label ACTIVE in the bot's latest
-// snapshot at or after --min-sequence.
+// record against the registry's root and its block, the bot's snapshot of it with any leaf in both
+// lists, the declared births against the shields that landed and the birth headroom; with --label,
+// that label ACTIVE in the bot's latest snapshot at or after --min-sequence.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import { checkBeforeOpen } from "@pp/bridge-core/deploy"
-import { labelState, parseAspSnapshot, readRootRecord } from "@pp/label-paths"
+import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
+import { labelState, parseAspSnapshot, readRootRecord, SnapshotError } from "@pp/label-paths"
 import { GuardError } from "../guards"
 import { loopback, SEPOLIA } from "../network"
 import { checkOperator } from "../operator"
@@ -23,6 +26,7 @@ import {
 	OWN_ASSET,
 	VerifyError,
 } from "../verify"
+import { liveShieldLogs, shieldShortfall, stillCanonical, watchFields, watchLists } from "../watch"
 import { openContextOf } from "./context"
 import { cliArgs, guarded, main, report } from "./common"
 
@@ -70,17 +74,56 @@ async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0],
 	report("bridge", { factory: b.factory, token: b.token, paused: entries === "paused" })
 }
 
-async function checkBot(d: Full, l1: Parameters<typeof checkPoolBindings>[0], label?: bigint, minSequence?: bigint): Promise<void> {
-	const record = await readRootRecord({ aztecNode: d.network.aztecNode, registry: d.bridge.registry })
+type BotNode = Pick<AztecNode, "getBlockNumber" | "getBlockData" | "getPublicLogsByTags">
+
+async function snapshotAt(d: Full, at: bigint) {
+	const res = await fetch(`${loopback(d.network.botPort)}/v1/snapshots/${at}`, { signal: AbortSignal.timeout(10_000) })
+	if (!res.ok) throw new VerifyError("bot snapshot", `HTTP ${res.status} for ${at}`)
+	return parseAspSnapshot(await res.json())
+}
+
+type At = { number: number; hash: `0x${string}` }
+
+/**
+ * Both list checks at the tip's record; more births declared than shields landed fails, and so does a
+ * shield history the node did not serve whole. Returns the record's snapshot, verified against it.
+ */
+async function checkLists(d: Full, node: BotNode, record: Awaited<ReturnType<typeof readRootRecord>>, at: At) {
+	const snapshot = await snapshotAt(d, record.sequence)
+	const w = await watchLists(liveShieldLogs(node, d.bridge.token, at), record, at.number, snapshot).catch((e: unknown) => {
+		throw e instanceof SnapshotError ? new VerifyError("bot snapshot", e.message) : e
+	})
+	report("bot-lists", watchFields(record, w))
+	const short = shieldShortfall(record, w, at.number)
+	if (short) throw new VerifyError(short.kind === "over" ? "birth size" : "shield history", short.message)
+	return snapshot
+}
+
+async function checkBot(
+	d: Full,
+	l1: Parameters<typeof checkPoolBindings>[0],
+	node: BotNode,
+	label?: bigint,
+	minSequence?: bigint,
+): Promise<void> {
+	const number = Number(await node.getBlockNumber())
+	const data = await node.getBlockData(BlockNumber(number))
+	if (!data) throw new VerifyError("bot record", `the node serves no block ${number}`)
+	// The record, its snapshot and the shield logs all at one block hash, so no reorg mixes two histories.
+	const at: At = { number, hash: data.blockHash.toString() as At["hash"] }
+	const record = await readRootRecord({ aztecNode: d.network.aztecNode, registry: d.bridge.registry, at: at.hash })
 	await checkRecordRoot(l1, d.pool.aspRegistry, record)
 	report("bot-record", { sequence: record.sequence, l1Block: record.l1Block })
+	const snapshot = await checkLists(d, node, record, at)
+	// A reorg during the reads leaves the verdicts on a discarded block, so the block is checked again
+	// once every read is done.
+	if (!(await stillCanonical(node, at)))
+		throw new VerifyError("bot record", `block ${at.number} was replaced during the check: run it again`)
 	if (label === undefined) return
 	if (minSequence !== undefined && record.sequence < minSequence)
 		throw new VerifyError("record sequence", `${record.sequence}, below --min-sequence ${minSequence}`)
-	const res = await fetch(`${loopback(d.network.botPort)}/v1/snapshots/latest`, { signal: AbortSignal.timeout(10_000) })
-	if (!res.ok) throw new VerifyError("bot snapshot", `HTTP ${res.status}`)
-	const snapshot = parseAspSnapshot(await res.json())
-	const state = labelState(record, snapshot, label, 0, BigInt(Math.floor(Date.now() / 1000)))
+	// The record's own snapshot, not the latest: a post since the record read cannot stale the check.
+	const state = labelState(record, snapshot, label, BigInt(Math.floor(Date.now() / 1000)))
 	if (state !== "ACTIVE") throw new VerifyError("label", `${label} is ${state} at sequence ${record.sequence}`)
 	report("label", { label, state, sequence: record.sequence })
 }
@@ -115,7 +158,7 @@ await main(async () => {
 	const { d, l1, node } = await guarded(file, mode, ["expected", "pool", "bridge"], true)
 	await checkPool(d, l1)
 	await checkBridge(d, l1, node, values.opened ? "open" : "paused")
-	if (values.bot) await checkBot(d, l1, label, minSequence)
+	if (values.bot) await checkBot(d, l1, node as BotNode, label, minSequence)
 	report("verified", { target: d.target })
 	return 0
 })

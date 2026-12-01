@@ -244,7 +244,7 @@ export const SUITES: Suite[] = [
 			].join(" && "),
 		],
 		minutes: 8,
-		expected: 136,
+		expected: 152,
 		env: { FC_RUNS_SCALE: "4" },
 		count: freshPassed,
 		list: { argv: ["bun", "packages/bridge-spec/vectors/fresh.ts", "--list"], count: freshListed },
@@ -370,7 +370,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/testnet",
 		command: ["bun", "run", "rehearse", ...ON_STACK_PARTS],
 		passed: rehearsedSequence(ON_STACK_PARTS.map((part) => [part, "steps"] as const)),
-		expected: 23,
+		expected: 26,
 		list: {
 			argv: ["bash", "-c", ON_STACK_PARTS.map((part) => `bun scripts/rehearse.ts ${part} --list`).join(" && ")],
 			count: rehearseListedAll(ON_STACK_PARTS),

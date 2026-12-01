@@ -1,13 +1,12 @@
 /**
  * What a label's allow-list state means on screen. ABSENT is the snapshot server's claim, while ACTIVE
  * is proved by a path to the posted root. One snapshot also cannot tell a label never approved from
- * one dropped. So the copy never
- * says a label was revoked or removed: a fresh shield (origin 1) reads as not enabled yet, a bridged
- * label (origin 0) as not found in the latest list, with a fresh read offered and no advice to leave:
+ * one dropped, nor a fresh shield waiting for approval from a bridged label. So an absent label reads
+ * as not enabled yet, never as revoked or removed, with a fresh read offered and no advice to leave:
  * an absence alone never recommends a public exit. Leaving to Ethereum never reads the allow list, so
  * ragequit stays open in every state.
  */
-import type { LabelState, Origin } from "./stack-types"
+import type { LabelState } from "./stack-types"
 import type { Tone } from "../ui"
 import { type AllowListCode, messageOf } from "./errors"
 import { NO_LIST_CODES } from "./list-post"
@@ -25,8 +24,7 @@ export interface LabelView {
 
 const CLOSED = { send: false, unshield: false, ragequit: true }
 
-export function labelView(origin: Origin, state: LabelState): LabelView {
-	// One word for both origins: where a label came from is the row's own line, not a second state.
+export function labelView(state: LabelState): LabelView {
 	if (state === "ACTIVE")
 		return {
 			text: "Enabled",
@@ -45,21 +43,13 @@ export function labelView(origin: Origin, state: LabelState): LabelView {
 			reason: "Send and Unshield wait for the next allow-list post",
 			checkAgain: false,
 		}
-	if (origin === 1)
-		return {
-			text: "Not enabled yet",
-			tone: "wait",
-			meaning: "A shielded label not in the allow list this page last read. Send and Unshield open once it is approved.",
-			can: CLOSED,
-			reason: "Send and Unshield open once the label is approved",
-			checkAgain: false,
-		}
 	return {
-		text: "Not found in the latest list",
-		tone: "attn",
-		meaning: "Not found in the list the server sent, which does not show the label was dropped. Check again later.",
+		text: "Not enabled yet",
+		tone: "wait",
+		meaning:
+			"Not in the allow list this page last read, which does not show the label was dropped. Send and Unshield open once it is in. Check again later.",
 		can: CLOSED,
-		reason: "Send and Unshield wait until the label is found in the allow list",
+		reason: "Send and Unshield open once the label is in the allow list",
 		checkAgain: true,
 	}
 }
