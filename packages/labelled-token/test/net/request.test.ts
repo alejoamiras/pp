@@ -5,6 +5,7 @@ import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Contract } from "@aztec-labs/aztec.js/contracts"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { BIRTH_SIDE } from "@pp/bridge-spec"
 import { requestKeyHash, requestLabel, siloedRequestCompletion, siloedRequestNullifier, siloedRequestValidity } from "@pp/bridge-spec/birth"
 import {
 	actorAccount,
@@ -25,7 +26,6 @@ import { openRequest, payRequest, requestAnnouncements, requestPaid } from "./re
 import { attach, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
-const ORIGIN_BIRTH = 1
 const SPEND_WINDOW = 1800n
 const LIVE = tree([L])
 const nodeUrl = inject("nodeUrl")
@@ -41,8 +41,8 @@ let rival: Holder
 const recipientSecret = freshActorSecret()
 const intakeSecret = freshActorSecret()
 let intake: AztecAddress
-/** Every note a payment completed for the recipient, as `[label, origin, amount]`. */
-const paidNotes: [bigint, number, bigint][] = []
+/** Every note a payment completed for the recipient, as `[label, amount]`. */
+const paidNotes: [bigint, bigint][] = []
 
 async function holder(peer: { wallet: Wallet; fee: Record<string, unknown> }, secret = freshActorSecret()): Promise<Holder> {
 	const actor = await createActor(peer.wallet, base.node, peer.fee, secret)
@@ -56,7 +56,7 @@ const heartbeat = (birth = 0n) => registry.post(LIVE.root, birth)
 async function fund(h: Holder, amount: bigint) {
 	await h.stub.methods.mint(deployed.token.address, h.from, amount, L).send(sendOpts(h) as never)
 	await heartbeat()
-	await h.token.methods.unshield(amount, L, LIVE.path(L)).send(sendOpts(h) as never)
+	await h.token.methods.unshield(amount, L, LIVE.path(L, 0n)).send(sendOpts(h) as never)
 	await settled(
 		() => publicBalance(h.token, h.from),
 		(v) => v === amount,
@@ -72,7 +72,7 @@ const recipientSees = () =>
 		`the recipient's ${paidNotes.length} request notes`,
 	)
 
-const sorted = (rows: [bigint, number, bigint][]) => [...rows].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+const sorted = (rows: [bigint, bigint][]) => [...rows].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 
 const paymentsOf = async (commitment: bigint) =>
 	(await requestPaid(base.node, deployed.token.address)).filter((p) => p.commitment === commitment)
@@ -139,7 +139,7 @@ describe("requests", () => {
 		expect(logged).toEqual([[payer.from.toString(), 30n, paid.receipt.txHash.toString(), payBlock]])
 		expect(await publicBalance(payer.token, payer.from)).toBe(20n)
 
-		paidNotes.push([code.label, ORIGIN_BIRTH, 30n])
+		paidNotes.push([code.label, 30n])
 		expect(await recipient.wallet.getAddressBook()).toEqual([])
 		expect(await recipientSees()).toEqual(paidNotes)
 	})
@@ -160,7 +160,7 @@ describe("requests", () => {
 			[retry.receipt.txHash.toString(), 5n],
 		])
 		expect(await publicBalance(rival.token, rival.from)).toBe(15n)
-		paidNotes.push([code.label, ORIGIN_BIRTH, 5n])
+		paidNotes.push([code.label, 5n])
 		expect(sorted(await recipientSees())).toEqual(sorted(paidNotes))
 	})
 
@@ -186,7 +186,7 @@ describe("requests", () => {
 		expect(payments.map((p) => [p.payer.toString(), p.amount])).toEqual([[winner.by.from.toString(), winner.amount]])
 		expect(await publicBalance(payer.token, payer.from)).toBe(winner.by === payer ? 13n : 20n)
 		expect(await publicBalance(rival.token, rival.from)).toBe(winner.by === rival ? 7n : 15n)
-		paidNotes.push([code.label, ORIGIN_BIRTH, winner.amount])
+		paidNotes.push([code.label, winner.amount])
 		expect(sorted(await recipientSees())).toEqual(sorted(paidNotes))
 	})
 
@@ -207,7 +207,7 @@ describe("requests", () => {
 		const retry = await payRequest(payer, base.node, code, 3n)
 		expect(retry.receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
 		expect((await paymentsOf(code.commitment)).map((p) => p.txHash.toString())).toEqual([retry.receipt.txHash.toString()])
-		paidNotes.push([code.label, ORIGIN_BIRTH, 3n])
+		paidNotes.push([code.label, 3n])
 		expect(sorted(await recipientSees())).toEqual(sorted(paidNotes))
 	})
 
@@ -224,10 +224,10 @@ describe("requests", () => {
 		)
 		expect(sorted(found)).toEqual(sorted(paidNotes))
 
-		const [label] = paidNotes[0] as [bigint, number, bigint]
-		const admitted = tree([label])
+		const [label] = paidNotes[0] as [bigint, bigint]
+		const admitted = tree([label], BIRTH_SIDE)
 		await heartbeat(admitted.root)
-		await again.token.methods.transfer_private(payer.from, 12n, label, admitted.path(label)).send(sendOpts(again) as never)
+		await again.token.methods.transfer_private(payer.from, 12n, label, admitted.path(label, LIVE.root)).send(sendOpts(again) as never)
 		await settled(
 			() => values(payer.token, payer.from, label),
 			(v) => v.length === 1 && v[0] === 12n,

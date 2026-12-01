@@ -226,7 +226,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			(v) => v === held + PAID,
 			"bob's minted note",
 		)
-		const pool = pathFor(await snapshot("latest"), POOL_LABEL, 0)
+		const pool = pathFor(await snapshot("latest"), POOL_LABEL)
 		if (!pool) throw new Error("the bot's snapshot does not hold the approved pool label")
 		await bob.token.methods.unshield(PAID, POOL_LABEL, pathArg(pool)).send(sendOpts(bob) as never)
 		await settled(
@@ -243,7 +243,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect(receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
 		const payBlock = Number(receipt.blockNumber)
 		const before = await record(payBlock)
-		expect(labelState(before, await snapshot(before.sequence), paid.label, ORIGIN_BIRTH, await timeAt(payBlock))).toBe("ABSENT")
+		expect(labelState(before, await snapshot(before.sequence), paid.label, await timeAt(payBlock))).toBe("ABSENT")
 
 		const snap = await settled(
 			() => snapshot("latest"),
@@ -255,14 +255,14 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect(snap.birthLeaves).not.toContain(aspLeaf(unpaid.label))
 		const after = await record()
 		expect(snap.birthRoot).toBe(after.birthRoot)
-		expect(labelState(after, snap, paid.label, ORIGIN_BIRTH, await timeAt(Number(await base.node.getBlockNumber())))).toBe("ACTIVE")
+		expect(labelState(after, snap, paid.label, await timeAt(Number(await base.node.getBlockNumber())))).toBe("ACTIVE")
 
 		await settled(
 			() => labels(alice.token, alice.from),
-			(v) => v.some(([l, o, b]) => l === paid.label && o === ORIGIN_BIRTH && b === PAID),
+			(v) => v.some(([l, b]) => l === paid.label && b === PAID),
 			"alice's paid request note",
 		)
-		const path = pathFor(snap, paid.label, ORIGIN_BIRTH)
+		const path = pathFor(snap, paid.label)
 		if (!path) throw new Error("no birth path for the paid request")
 		await alice.token.methods.transfer_private(bob.from, 10n, paid.label, pathArg(path)).send(sendOpts(alice) as never)
 		await settled(
