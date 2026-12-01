@@ -17,6 +17,13 @@ export async function gasBySender(url: string, from: bigint, to?: bigint): Promi
 	return gas
 }
 
+/** Two spends by sender, added. */
+export function addGas(a: Map<string, bigint>, b: Map<string, bigint>): Map<string, bigint> {
+	const out = new Map(a)
+	for (const [k, v] of b) out.set(k, (out.get(k) ?? 0n) + v)
+	return out
+}
+
 const ROLE_KEY: Record<FundedRole, string> = {
 	l1Deployer: "L1_DEPLOYER_KEY",
 	poolDeployer: "POOL_DEPLOYER_KEY",

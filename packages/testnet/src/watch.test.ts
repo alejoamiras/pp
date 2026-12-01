@@ -1,7 +1,7 @@
 import type { EventCursor } from "@aztec-labs/aztec.js/events"
 import { type AspSnapshot, MAX_LEAVES, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
-import { birthBound, birthHeadroom, countShields, listOverlap, type ShieldLogIo } from "./watch"
+import { birthBound, birthHeadroom, countShields, listOverlap, liveShieldLogs, type ShieldLogIo } from "./watch"
 
 // A one-leaf list's root is its leaf, so these snapshots verify without a hash.
 const record = (o: Partial<RootRecord> = {}): RootRecord => ({
@@ -24,19 +24,18 @@ const snapshot = (o: Partial<AspSnapshot> = {}): AspSnapshot => ({
 	...o,
 })
 
-/** Pages of `counts` logs, each but the last pointing at the next. */
+/** Pages of `counts` logs, each but the last pointing at the next; a page is served only after its own cursor. */
 function pages(counts: number[], served = true): ShieldLogIo & { throughs: number[] } {
 	const throughs: number[] = []
-	let i = 0
+	const cursors = counts.map((_, i) => ({ page: i }) as unknown as EventCursor)
 	return {
 		throughs,
 		hasBlock: async (n) => served && n === 1,
 		page: async (through, after) => {
 			throughs.push(through)
-			if ((after === undefined) !== (i === 0)) throw new Error("the cursor was not followed")
-			const count = counts[i] as number
-			i += 1
-			return { count, next: i < counts.length ? ({ page: i } as unknown as EventCursor) : undefined }
+			const i = after === undefined ? 0 : cursors.indexOf(after) + 1
+			if (i === 0 && after !== undefined) throw new Error("not a cursor this reader gave")
+			return { count: counts[i] as number, next: i + 1 < counts.length ? cursors[i] : undefined }
 		},
 	}
 }
@@ -71,6 +70,25 @@ describe("the list watch", () => {
 		const failed = await countShields(failing, 40)
 		expect(failed).toEqual({ kind: "indeterminate", reason: "pruned" })
 		expect(birthBound(record({ birthSize: 0n }), failed)).toBe("indeterminate")
+	})
+
+	it("reads the live logs pinned to the record's block, from block 1 through it", async () => {
+		const queries: Record<string, unknown>[] = []
+		const node = {
+			getBlockData: async () => ({}),
+			getPublicLogsByTags: async (q: Record<string, unknown>) => {
+				queries.push(q)
+				return [[]]
+			},
+		}
+		const at = { number: 40, hash: `0x${"0a".repeat(32)}` }
+		const token = `0x${"0b".repeat(32)}`
+		const io = liveShieldLogs(node as never, token, at)
+		expect(await countShields(io, 40)).toEqual({ kind: "counted", count: 0n })
+		const [q] = queries as { referenceBlock: { number: number; hash: { toString(): string } } }[]
+		expect([q?.referenceBlock.number, q?.referenceBlock.hash.toString()]).toEqual([40, at.hash])
+		expect(queries[0]).toMatchObject({ fromBlock: 1, toBlock: 41 })
+		expect(String(queries[0]?.contractAddress)).toBe(token)
 	})
 
 	it("gives the births the list can still take", () => {

@@ -9,7 +9,9 @@ import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { type EventCursor, getPublicEvents } from "@aztec-labs/aztec.js/events"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import type { EventMetadataDefinition } from "@aztec-labs/stdlib/abi"
+import { BlockHash } from "@aztec-labs/stdlib/block"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
+import type { PublicLogsQuery } from "@aztec-labs/stdlib/logs"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { type AspSnapshot, assertSizes, MAX_LEAVES, type RootRecord, SnapshotError, verifySnapshot } from "@pp/label-paths"
 
@@ -90,14 +92,25 @@ function shieldDebitedEvent(): Promise<EventMetadataDefinition> {
 	return shieldDebited
 }
 
-/** The live reads of `token`'s logs through `node`. */
-export function liveShieldLogs(node: Pick<AztecNode, "getBlockData" | "getPublicLogsByTags">, token: string): ShieldLogIo {
+/**
+ * The live reads of `token`'s logs through `node`, each page pinned to block `at`, the record's: a page
+ * the node can no longer serve from that fork throws, so a reorg reads as indeterminate, never as
+ * another history's count.
+ */
+export function liveShieldLogs(
+	node: Pick<AztecNode, "getBlockData" | "getPublicLogsByTags">,
+	token: string,
+	at: { number: number; hash: string },
+): ShieldLogIo {
 	const contractAddress = AztecAddress.fromStringUnsafe(token)
+	const referenceBlock = { number: BlockNumber(at.number), hash: BlockHash.fromString(at.hash) }
+	// `getPublicEvents` takes no anchor, so the node it reads through adds one to every page's query.
+	const anchored = { getPublicLogsByTags: (q: PublicLogsQuery) => node.getPublicLogsByTags({ ...q, referenceBlock }) }
 	return {
 		hasBlock: async (n) => (await node.getBlockData(BlockNumber(n))) !== undefined,
 		async page(through, after) {
 			const filter = { contractAddress, fromBlock: BlockNumber(1), toBlock: BlockNumber(through + 1), afterEvent: after }
-			const { events, nextCursor } = await getPublicEvents(node as AztecNode, await shieldDebitedEvent(), filter)
+			const { events, nextCursor } = await getPublicEvents(anchored as unknown as AztecNode, await shieldDebitedEvent(), filter)
 			return { count: events.length, next: nextCursor }
 		},
 	}

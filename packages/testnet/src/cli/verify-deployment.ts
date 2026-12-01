@@ -7,6 +7,7 @@
 // lists, the declared births against the shields that landed and the birth headroom; with --label,
 // that label ACTIVE in the bot's latest snapshot at or after --min-sequence.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import { checkBeforeOpen } from "@pp/bridge-core/deploy"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { labelState, parseAspSnapshot, readRootRecord, SnapshotError } from "@pp/label-paths"
@@ -75,21 +76,27 @@ async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0],
 
 type BotNode = Pick<AztecNode, "getBlockNumber" | "getBlockData" | "getPublicLogsByTags">
 
-async function snapshotAt(d: Full, at: bigint | "latest") {
+async function snapshotAt(d: Full, at: bigint) {
 	const res = await fetch(`${loopback(d.network.botPort)}/v1/snapshots/${at}`, { signal: AbortSignal.timeout(10_000) })
 	if (!res.ok) throw new VerifyError("bot snapshot", `HTTP ${res.status} for ${at}`)
 	return parseAspSnapshot(await res.json())
 }
 
-/** Both list checks at the tip's record; more births declared than shields landed fails. */
-async function checkLists(d: Full, node: BotNode, record: Awaited<ReturnType<typeof readRootRecord>>, block: number) {
+type At = { number: number; hash: `0x${string}` }
+
+/**
+ * Both list checks at the tip's record; more births declared than shields landed fails. Returns the
+ * record's snapshot, verified against it.
+ */
+async function checkLists(d: Full, node: BotNode, record: Awaited<ReturnType<typeof readRootRecord>>, at: At) {
 	const snapshot = await snapshotAt(d, record.sequence)
-	const w = await watchLists(liveShieldLogs(node, d.bridge.token), record, block, snapshot).catch((e: unknown) => {
+	const w = await watchLists(liveShieldLogs(node, d.bridge.token, at), record, at.number, snapshot).catch((e: unknown) => {
 		throw e instanceof SnapshotError ? new VerifyError("bot snapshot", e.message) : e
 	})
 	report("bot-lists", watchFields(record, w))
 	if (w.birthBound === "over" && w.shields.kind === "counted")
 		throw new VerifyError("birth size", `${record.birthSize} births declared, ${w.shields.count} shields landed`)
+	return snapshot
 }
 
 async function checkBot(
@@ -99,15 +106,19 @@ async function checkBot(
 	label?: bigint,
 	minSequence?: bigint,
 ): Promise<void> {
-	const block = Number(await node.getBlockNumber())
-	const record = await readRootRecord({ aztecNode: d.network.aztecNode, registry: d.bridge.registry, at: block })
+	const number = Number(await node.getBlockNumber())
+	const data = await node.getBlockData(BlockNumber(number))
+	if (!data) throw new VerifyError("bot record", `the node serves no block ${number}`)
+	// The record, its snapshot and the shield logs all at one block hash, so no reorg mixes two histories.
+	const at: At = { number, hash: data.blockHash.toString() as At["hash"] }
+	const record = await readRootRecord({ aztecNode: d.network.aztecNode, registry: d.bridge.registry, at: at.hash })
 	await checkRecordRoot(l1, d.pool.aspRegistry, record)
 	report("bot-record", { sequence: record.sequence, l1Block: record.l1Block })
-	await checkLists(d, node, record, block)
+	const snapshot = await checkLists(d, node, record, at)
 	if (label === undefined) return
 	if (minSequence !== undefined && record.sequence < minSequence)
 		throw new VerifyError("record sequence", `${record.sequence}, below --min-sequence ${minSequence}`)
-	const snapshot = await snapshotAt(d, "latest")
+	// The record's own snapshot, not the latest: a post since the record read cannot stale the check.
 	const state = labelState(record, snapshot, label, BigInt(Math.floor(Date.now() / 1000)))
 	if (state !== "ACTIVE") throw new VerifyError("label", `${label} is ${state} at sequence ${record.sequence}`)
 	report("label", { label, state, sequence: record.sequence })

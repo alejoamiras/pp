@@ -1,5 +1,14 @@
 import { buildLeanImt, type LabelPath, type LeanImt } from "@pp/bridge-spec"
-import { type AspSnapshot, assertSizes, lookupPath, type RootRecord, rootFresh, SnapshotError, type Subtree } from "./snapshot"
+import {
+	type AspSnapshot,
+	assertRecordRoot,
+	assertSizes,
+	lookupPath,
+	type RootRecord,
+	rootFresh,
+	SnapshotError,
+	type Subtree,
+} from "./snapshot"
 
 /**
  * `ABSENT`: the label is in neither list, each of the record's length and building to its root.
@@ -41,9 +50,11 @@ export class LabelPathCache {
 	 * once both lists do: each is built, or the tree kept for its root is reused while its list is the
 	 * same. Throws `SnapshotError("RootMismatch")` when a list it needs does not build to its root, whether
 	 * or not the label is in it; that list is not kept, and a tree already verified for the root stays.
-	 * Throws `SnapshotError("SizeMismatch")`, before any hash, when either list's length is not the record's.
+	 * Throws `SnapshotError("SizeMismatch")`, before any tree is built, when either list's length is not the
+	 * record's, and `assertRecordRoot`'s `RootMismatch` first of all.
 	 */
 	check(r: RootRecord, s: AspSnapshot, label: bigint, nowSec: bigint): LabelCheck {
+		assertRecordRoot(r)
 		for (const root of this.trees.keys()) if (root !== r.poolRoot && root !== r.birthRoot) this.trees.delete(root)
 		if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return { state: "STALE_ROOT", reason: "snapshot" }
 		if (!rootFresh(r, nowSec)) return { state: "STALE_ROOT", reason: "age" }

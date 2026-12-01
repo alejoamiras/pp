@@ -25,7 +25,7 @@ import { generateKey, KEY_NAMES } from "../keyfile"
 import { LOCAL } from "../network"
 import { parseDeployment, type TestnetDeployment } from "../schema"
 import { aspLines, type Mark } from "./asp-log"
-import { budgetCheck, gasBySender } from "./gas"
+import { addGas, budgetCheck, gasBySender } from "./gas"
 import { type Recorded, type Recorder, startRecorder } from "./recorder"
 import { type Event, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, loadScratch, must, promote, refuses, type Scratch, writeScratch } from "./scratch"
@@ -202,6 +202,23 @@ async function openedWithBot(s: Scratch): Promise<void> {
 		throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and a bot record`)
 }
 
+/**
+ * `verify-deployment --opened --bot` once the canary's birth is approved: open entries, and a list watch
+ * that counts at least one shield per birth through the live log reader, so a reader that finds
+ * nothing fails here.
+ */
+async function openedWithShields(s: Scratch): Promise<void> {
+	const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
+	const bridge = opened.find((e) => e.event === "bridge")
+	const lists = opened.find((e) => e.event === "bot-lists")
+	const [births, shields] = [String(lists?.birthSize), String(lists?.shields)]
+	const counted = /^\d+$/.test(births) && /^\d+$/.test(shields) && BigInt(births) >= 1n && BigInt(shields) >= BigInt(births)
+	if (bridge?.paused !== false || !counted)
+		throw new Error(
+			`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries with each birth's shield counted`,
+		)
+}
+
 /** `deploy`, then `verify-deployment` on the promoted bridge; returns its factory. */
 export async function deployBridge(s: Scratch): Promise<`0x${string}`> {
 	promote(s, await must(s, "deploy", [s.file]), "deployed")
@@ -309,10 +326,11 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		mark("canary")
 		const canaryRun = await step("canary on generation 2", () => canary(g2.s, g2Bot.ready))
 		mark("pause, bots stop")
+		const pauseFrom = await l1.getBlockNumber()
 		await step("pause generation 1; generation 2 stays open", async () => {
 			await must(s, "pause", [s.file, "--factory", factory])
 			await refuses(s, "verify-deployment", [s.file, "--opened"], /failed: entries: paused/)
-			await must(g2.s, "verify-deployment", [g2.s.file, "--opened"])
+			await openedWithShields(g2.s)
 		})
 		await step("both bots stop", async () => {
 			await stopBot(s, second)
@@ -323,11 +341,10 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		const gas = await step("gas within budgets, per generation", async () => {
 			const addresses = Object.fromEntries(Object.entries(named).filter(([k]) => k !== "event"))
 			const url = loadScratch(s).network.l1Rpc
-			// Each generation is funded for its own deploy, opening, canary and pause.
-			return {
-				g1: budgetCheck(await gasBySender(url, from, g2From), addresses),
-				g2: budgetCheck(await gasBySender(url, g2From), addresses),
-			}
+			// Each generation is funded for its own deploy, opening, canary and pause. g1's pause lands after
+			// g2's canary, so the blocks from it on are g1's again.
+			const g1 = addGas(await gasBySender(url, from, g2From), await gasBySender(url, pauseFrom))
+			return { g1: budgetCheck(g1, addresses), g2: budgetCheck(await gasBySender(url, g2From, pauseFrom), addresses) }
 		})
 		rmSync(dir, { recursive: true, force: true })
 		return {

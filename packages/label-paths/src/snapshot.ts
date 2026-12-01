@@ -4,6 +4,7 @@ import {
 	BN254_P,
 	buildLeanImt,
 	combinedPath,
+	combineRoots,
 	type LabelPath,
 	type LeanImt,
 	MAX_SUBTREE_DEPTH,
@@ -153,13 +154,23 @@ export function rootFresh(r: Pick<RootRecord, "rootTime">, nowSec: bigint): bool
 }
 
 /**
+ * Throws `SnapshotError("RootMismatch", "root")` unless `r.root` is the root the registry stores for its
+ * lists: 0 for a reset, else the hash of both. A path is built to that hash, and a proof checks it
+ * against `r.root`, so a record that disagrees would read `ACTIVE` for a path no proof accepts.
+ */
+export function assertRecordRoot(r: Pick<RootRecord, "root" | "poolRoot" | "birthRoot">): void {
+	if (r.root !== (r.poolRoot === 0n ? 0n : combineRoots(r.poolRoot, r.birthRoot))) throw new SnapshotError("RootMismatch", "root")
+}
+
+/**
  * Mirrors `check_label`. `r` must be the record at the block the proof will anchor to, and `nowSec`
  * that block's timestamp. Roots are compared, not `sequence`: a heartbeat keeps both roots and every path.
  * `ACTIVE` at the exact age limit fails a proof anchored one block later, so pass the anchor time plus
  * the proving budget. A label in either list is `ACTIVE`. Throws `SnapshotError("SizeMismatch")` for a
- * list whose length is not the record's, and `pathFor`'s `RootMismatch`.
+ * list whose length is not the record's, `assertRecordRoot`'s `RootMismatch`, and `pathFor`'s.
  */
 export function labelState(r: RootRecord, s: AspSnapshot, label: bigint, nowSec: bigint): LabelState {
+	assertRecordRoot(r)
 	if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return "STALE_ROOT"
 	if (!rootFresh(r, nowSec)) return "STALE_ROOT"
 	assertSizes(r, s)

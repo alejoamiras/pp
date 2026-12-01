@@ -93,7 +93,7 @@ async function watch(c: CanaryContext): Promise<void> {
 	const record = await c.spendIo.record(tip.hash)
 	const snapshot = await c.spendIo.snapshot(record.sequence)
 	if (!snapshot) throw new CanaryError("FAILED", "BOT_SNAPSHOT", `the bot holds no snapshot for sequence ${record.sequence}`)
-	const w = await watchLists(liveShieldLogs(c.node, c.d.bridge.token), record, tip.number, snapshot).catch((e: unknown) => {
+	const w = await watchLists(liveShieldLogs(c.node, c.d.bridge.token, tip), record, tip.number, snapshot).catch((e: unknown) => {
 		throw e instanceof SnapshotError ? new CanaryError("FAILED", "BOT_SNAPSHOT", e.message) : e
 	})
 	report("lists", watchFields(record, w))

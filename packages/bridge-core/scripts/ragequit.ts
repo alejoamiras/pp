@@ -232,10 +232,10 @@ async function holderOf(m: Manifest, secret: Hex): Promise<Holder> {
 }
 
 async function onlyLabel(h: Holder): Promise<bigint> {
-	const rows = rowsOf<[bigint, bigint, bigint]>(
+	const rows = rowsOf<[bigint, bigint]>(
 		await h.token.methods.private_balances_by_label(h.address, 0).simulate({ from: h.address } as never),
 	)
-	const labels = [...new Set(rows.filter(([, , v]) => BigInt(v) > 0n).map(([l]) => BigInt(l)))]
+	const labels = [...new Set(rows.filter(([, v]) => BigInt(v) > 0n).map(([l]) => BigInt(l)))]
 	if (labels.length !== 1) throw new UsageError(`the account holds ${labels.length} labels with a balance: name one with --label`)
 	return labels[0] as bigint
 }

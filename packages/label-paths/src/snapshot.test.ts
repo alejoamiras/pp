@@ -71,7 +71,9 @@ describe("snapshots", () => {
 		expect(labelState(r, snap, label(0), T + 1801n)).toBe("STALE_ROOT")
 		expect(labelState(r, snap, label(0), T - 1n)).toBe("STALE_ROOT")
 		expect([T - 1n, T, T + 1800n, T + 1801n].map((now) => rootFresh(r, now))).toEqual([false, true, true, false])
-		expect(labelState({ ...r, poolRoot: 1n }, snap, label(0), T)).toBe("STALE_ROOT")
+		expect(labelState({ ...r, poolRoot: 1n, root: combineRoots(1n, r.birthRoot) }, snap, label(0), T)).toBe("STALE_ROOT")
+		// A root that is not its lists' root reads nothing: the path would prove against another one.
+		for (const root of [r.root + 1n, 0n]) expect(() => labelState({ ...r, root }, snap, label(0), T)).toThrow("RootMismatch: root")
 		expect(labelState(r, snap, label(4), T)).toBe("ABSENT")
 		const noBirths = { ...snap, birthLeaves: [], birthRoot: 0n }
 		const noBirthsRecord = { ...r, birthRoot: 0n, birthSize: 0n, root: combineRoots(snap.poolRoot, 0n) }

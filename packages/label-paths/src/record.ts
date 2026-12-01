@@ -1,5 +1,5 @@
-import { BN254_P, combineRoots } from "@pp/bridge-spec"
-import { type RootRecord, SnapshotError } from "./snapshot"
+import { BN254_P } from "@pp/bridge-spec"
+import { assertRecordRoot, type RootRecord, SnapshotError } from "./snapshot"
 
 export type Hex = `0x${string}`
 
@@ -74,7 +74,7 @@ export function checkRootRecord(r: RootRecord): void {
 	}
 	if (r.poolSize === 0n) throw new Error("readRootRecord: a pool root without a pool length: the registry predates list lengths")
 	if ((r.birthRoot === 0n) !== (r.birthSize === 0n)) throw new SnapshotError("RootMismatch", "birthSize")
-	if (r.root !== combineRoots(r.poolRoot, r.birthRoot)) throw new SnapshotError("RootMismatch", "root")
+	assertRecordRoot(r)
 }
 
 /**

@@ -110,6 +110,7 @@ describe("LabelPathCache", () => {
 		})
 		expect(cache.check(record(), snap, label(0), T + 1801n)).toEqual({ state: "STALE_ROOT", reason: "age" })
 		expect(cache.check(record(), snap, label(0), T - 1n)).toEqual({ state: "STALE_ROOT", reason: "age" })
+		expect(() => cache.check({ ...record(), root: 1n }, snap, label(0), T)).toThrow("RootMismatch: root")
 		expect(calls).toEqual({ builds: 0, leafHashes: 0 })
 		expect(labelState(record(), snap, label(0), T + 1800n)).toBe("ACTIVE")
 		expect(cache.check(record(), snap, label(0), T + 1800n).state).toBe("ACTIVE")
