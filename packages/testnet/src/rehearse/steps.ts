@@ -1,7 +1,7 @@
 /**
  * The steps of every rehearsal part but `pool1` (operator-steps.ts) and `pause`, in the order each runs
  * them; a part fails unless it ran exactly its list. Imports nothing, so `rehearse <part> --list` reads it
- * without the pool checkout.
+ * without the pool checkout, and the nightly's tests read it, with `pause`'s case names, without the parts.
  */
 export const FORK_STEPS = [
 	"keys",
@@ -57,6 +57,9 @@ export const CANARY_FAILURES_STEPS = [
 	"bot stops",
 	"no key left",
 ] as const
+
+/** The cases part `pause` runs at once; the record in pause.ts must hold exactly these. */
+export const PAUSE_CASES = ["pending-open", "nonce-gap", "nonce-occupied", "finality-timeout", "stale-build", "stalled"] as const
 
 /** Runs each step in turn and keeps its name; `ran` throws unless the names kept are exactly `list`. */
 export function stepsOf<S extends string>(list: readonly S[]) {

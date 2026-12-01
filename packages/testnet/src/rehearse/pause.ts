@@ -12,8 +12,9 @@ import { buildMismatch } from "../creation"
 import { finalityTimeout, nonceGap, occupiedNonce, pendingOpenResend, stalledPause } from "./pause-cases"
 import type { CaseCtx } from "./pause-stage"
 import { staleBuild } from "./stale-build"
+import { PAUSE_CASES } from "./steps"
 
-const CASES: Record<string, (c: CaseCtx) => Promise<string[]>> = {
+const CASES: Record<(typeof PAUSE_CASES)[number], (c: CaseCtx) => Promise<string[]>> = {
 	"pending-open": pendingOpenResend,
 	"nonce-gap": nonceGap,
 	"nonce-occupied": occupiedNonce,

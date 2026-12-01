@@ -113,10 +113,10 @@ Quality's jobs and Web's build job never fetch the pool checkout, so a worktree 
 so run one at a time per worktree.
 
 Suites too slow for a pull request go in `SUITES` in [`scripts/nightly.ts`](scripts/nightly.ts)
-(`bun run nightly`). `nightly.yml` runs it every day on `main`; dispatch the workflow with a `ref` to
-test another branch, such as one that adds a suite, and with `suites` (names separated by spaces) to
-run only those. A suite that passes no
-test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
+(`bun run nightly`), each naming the tools it needs, and in one of its `JOBS`. `nightly.yml` runs it
+every day on `main`, each job on a runner of its own and all at once, set up with only its suites'
+tools; dispatch the workflow with a `ref` to test another branch, such as one that adds a suite, and
+with `suites` (names separated by spaces) to run only those. A suite that passes no test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
 runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
 and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
 cannot be listed is refused when the file loads. A failed run keeps the real-wallet tier's reports
@@ -126,7 +126,7 @@ and logs as an artifact for three days. The L1 fuzz and invariant suites are
 against the keyless public endpoint committed in that file; testnet's fork, send-faults and pool1
 rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, and its stack
 rehearsal is `rehearse stack canary-failures` on one stack, whose steps `src/rehearse/steps.ts` and
-`src/rehearse/operator-steps.ts` list; the real-wallet tier is e2e-kit's `test:real-wallet`; the
+`src/rehearse/operator-steps.ts` list, and its pause rehearsal is `rehearse pause`; the real-wallet tier is e2e-kit's `test:real-wallet`; the
 labelled token's network suite is its `test:net`. Every `*.property.test.ts` file runs there at ten
 times its pull-request runs, under a drawn `FC_SEED` that its suite prints before it starts and again
 when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no suite runs at that scale.
