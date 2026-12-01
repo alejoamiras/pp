@@ -1,5 +1,6 @@
 mod burn;
 mod check;
+mod labels;
 mod metadata;
 mod mint;
 pub mod paths;
