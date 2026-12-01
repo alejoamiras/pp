@@ -127,6 +127,22 @@ test("a reclaimer that cannot inspect the file it moved aside puts it back", asy
 	expect(readFileSync(lock, "utf8")).toBe("a holder")
 })
 
+test("a reclaimer puts back a stale file its holder renews before the move", async () => {
+	const lock = join(dir, "h.lock")
+	writeFileSync(lock, "a stalled holder")
+	ageBy(lock, 120_000)
+	const renewing: LockFs = {
+		...hostLockFs,
+		inspect: (path) => {
+			const seen = hostLockFs.inspect(path)
+			if (path === lock) ageBy(lock, 0)
+			return seen
+		},
+	}
+	expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 300 }, () => 1, renewing)).toBeUndefined()
+	expect(readFileSync(lock, "utf8")).toBe("a stalled holder")
+})
+
 test("a lock older than staleMs is reclaimed", async () => {
 	const lock = join(dir, "b.lock")
 	writeFileSync(lock, "")

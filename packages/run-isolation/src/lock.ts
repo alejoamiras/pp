@@ -104,10 +104,10 @@ function closeKernel(db: Db): void {
 const sameInode = (a: { dev: bigint; ino: bigint }, b: { dev: bigint; ino: bigint }) => a.dev === b.dev && a.ino === b.ino
 
 /**
- * Removes an abandoned lock file. Only another protocol's client can replace it meanwhile, so it is
- * moved to a name only this call uses and removed only if it is still the inode judged, which a
- * descriptor held open keeps from being reused; any other goes back, unless an acquirer took the name
- * in that gap.
+ * Removes an abandoned lock file. Only another protocol's client can replace or renew it meanwhile,
+ * so it is moved to a name only this call uses and removed only if it is still the inode judged
+ * (which a descriptor held open keeps from being reused) with the same mtime and token; any other
+ * goes back, unless an acquirer took the name in that gap.
  */
 function reclaim(lock: string, staleMs: number, aside: string, fs: LockFs): void {
 	const pin = openSync(lock, "r")
@@ -119,7 +119,8 @@ function reclaim(lock: string, staleMs: number, aside: string, fs: LockFs): void
 		fs.rename(lock, aside)
 		let moved = false
 		try {
-			moved = sameInode(fs.inspect(aside), judged)
+			const now = fs.inspect(aside)
+			moved = sameInode(now, judged) && now.mtimeMs === seen.mtimeMs && now.token === seen.token
 		} catch {}
 		try {
 			if (!moved) fs.link(aside, lock)
@@ -193,7 +194,7 @@ async function holding<T>(lock: string, fd: number, staleMs: number, fn: () => P
  *
  * `<lock>.db` is never deleted, and nothing in a holder's process opens it except through this
  * function: closing any other descriptor on it drops the process's POSIX locks on it. For the same
- * reason no lock path may itself end in `.db`.
+ * reason no lock path may end in `.db`, or be a link to another lock's `.db`.
  *
  * @returns undefined if either lock stayed held for `waitMs`.
  * @throws if `lock` ends in `.db`, or `<lock>.db` cannot be opened or locked for a reason other than another holder.
@@ -204,7 +205,7 @@ export async function withFileLock<T>(
 	fn: () => Promise<T> | T,
 	fs: LockFs = hostLockFs,
 ): Promise<{ value: T } | undefined> {
-	if (lock.endsWith(".db")) throw new Error(`${lock}: a lock path ending in .db could be another lock's kernel file`)
+	if (/\.db$/i.test(lock)) throw new Error(`${lock}: a lock path ending in .db could be another lock's kernel file`)
 	const token = `${KERNEL_TOKEN}${process.pid}:${randomBytes(8).toString("hex")}`
 	const deadline = Date.now() + o.waitMs
 	const db = (await openDb())(`${lock}.db`)

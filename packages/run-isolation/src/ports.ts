@@ -17,7 +17,7 @@ import {
 } from "node:fs"
 import { createServer } from "node:net"
 import { homedir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { withFileLock } from "./lock.ts"
 
@@ -125,8 +125,9 @@ function replaceRegistry(file: string, text: string): void {
 
 /**
  * Takes the registry lock of the run-isolation templates' clients, which take no other: a directory
- * holding its owner's pid, broken once that pid names no process, or after 2 s without one. The pid
- * is renamed into place, so a crash never leaves an owner file without it.
+ * holding its owner's pid, broken once that pid names no process, or after 2 s without an owner file.
+ * The pid is renamed into place, so a crash never leaves an owner file without it; a failed write
+ * leaves the directory to that 2 s rule, since by then it may be another client's.
  */
 function takeTemplateLock(lock: string): true | undefined {
 	try {
@@ -138,25 +139,24 @@ function takeTemplateLock(lock: string): true | undefined {
 		return undefined
 	}
 	const owner = join(lock, "owner")
-	try {
-		writeFileSync(`${owner}.${process.pid}.tmp`, String(process.pid))
-		renameSync(`${owner}.${process.pid}.tmp`, owner)
-	} catch (err) {
-		rmSync(lock, { recursive: true, force: true })
-		throw err
-	}
+	writeFileSync(`${owner}.${process.pid}.tmp`, String(process.pid))
+	renameSync(`${owner}.${process.pid}.tmp`, owner)
 	return true
 }
 
 function breakDeadTemplateLock(lock: string): void {
 	const st = statSync(lock)
+	// Every known client takes this lock as a directory; a plain file there is no one's lock.
 	if (st.isFile()) return void rmSync(lock, { force: true })
-	let owner = ""
+	let owner: string
 	try {
 		owner = readFileSync(join(lock, "owner"), "utf8").trim()
-	} catch {}
-	const dead = PID.test(owner) ? pidGone(owner) : Date.now() - st.mtimeMs > 2_000
-	if (dead) rmSync(lock, { recursive: true, force: true })
+	} catch {
+		if (Date.now() - st.mtimeMs > 2_000) rmSync(lock, { recursive: true, force: true })
+		return
+	}
+	// An owner file without a pid may be a live client's between creating it and writing it.
+	if (pidGone(owner)) rmSync(lock, { recursive: true, force: true })
 }
 
 async function withTemplateLock(lock: string, fn: () => Promise<void>): Promise<boolean> {
@@ -178,10 +178,12 @@ async function withTemplateLock(lock: string, fn: () => Promise<void>): Promise<
  * client takes them in that order or takes one alone, so no cycle can form.
  */
 async function withRegistry(mutate: (lines: string[]) => string[] | Promise<string[]>, registry = registryPath()): Promise<boolean> {
-	const templateLock = join(dirname(registry), TEMPLATE_LOCK)
 	// Breaking a template lock removes a plain file at its path, which would be this registry's own lock.
-	if (resolve(`${registry}.lock`) === resolve(templateLock)) throw new Error(`${registry}: its lock file would be ${templateLock}`)
+	if (`${basename(registry)}.lock`.toLowerCase() === TEMPLATE_LOCK)
+		throw new Error(`${registry}: its lock file would be the templates' ${TEMPLATE_LOCK}`)
 	mkdirSync(dirname(registry), { recursive: true })
+	// Beside the registry's lock file as the kernel resolves it, `..` after a symlinked directory included.
+	const templateLock = join(realpathSync(dirname(registry)), TEMPLATE_LOCK)
 	const done = await withFileLock(`${registry}.lock`, { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS }, () =>
 		withTemplateLock(templateLock, async () => {
 			const file = registryFile(registry)
@@ -192,11 +194,9 @@ async function withRegistry(mutate: (lines: string[]) => string[] | Promise<stri
 	return done?.value === true
 }
 
-const PID = /^[1-9]\d{0,8}$/
-
 /** `hint` is a pid that names no process. A live pid, or one this user may not signal (EPERM), does not. */
 function pidGone(hint: string): boolean {
-	if (!PID.test(hint)) return false
+	if (!/^[1-9]\d{0,8}$/.test(hint)) return false
 	try {
 		process.kill(Number(hint), 0)
 		return false
