@@ -9,7 +9,17 @@ import { deploymentId } from "./types"
 
 /** The pool-client methods the bridge and its app rely on, bound once at open. */
 export type SessionPool = Readonly<
-	Pick<PoolClient, "notes" | "prepareSpend" | "changeOpening" | "nullifierOf" | "assertRecoverable" | "assertFresh" | "registrationStep">
+	Pick<
+		PoolClient,
+		| "notes"
+		| "prepareSpend"
+		| "changeOpening"
+		| "nullifierOf"
+		| "assertRecoverable"
+		| "assertFresh"
+		| "registrationStep"
+		| "prepareDeposit"
+	>
 >
 
 export type SessionSecrets = { readonly claimKey: Uint8Array; readonly journal: JournalKeys }
@@ -41,6 +51,7 @@ function bindPool(p: SessionPool): SessionPool {
 		assertRecoverable: p.assertRecoverable.bind(p),
 		assertFresh: p.assertFresh.bind(p),
 		registrationStep: p.registrationStep.bind(p),
+		prepareDeposit: p.prepareDeposit.bind(p),
 	})
 }
 

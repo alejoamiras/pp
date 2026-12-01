@@ -4,6 +4,8 @@ import { expect, it } from "vitest"
 import { checkout } from "../../../pp-env/src/env/checkout.ts"
 import {
 	ASP_REGISTRY_VIEWS_ABI,
+	ENTRYPOINT_ABI,
+	ERC20_ABI,
 	KEYSTORE_REGISTRATION_ABI,
 	KEYSTORE_VIEWS_ABI,
 	POOL_VAULT_ERRORS_ABI,
@@ -32,6 +34,8 @@ it.each([
 	["PoolVault", [...POOL_VAULT_ERRORS_ABI, ...POOL_VAULT_EVENTS_ABI, ...POOL_VAULT_VIEWS_ABI]],
 	["Keystore", [...KEYSTORE_VIEWS_ABI, ...KEYSTORE_REGISTRATION_ABI]],
 	["ASPRegistry", ASP_REGISTRY_VIEWS_ABI],
+	["Entrypoint", ENTRYPOINT_ABI],
+	["IERC20", ERC20_ABI],
 ] as const)("our %s items equal the compiled contract's", (contract, ours) => {
 	const abi = compiled(contract)
 	for (const item of ours) expect(bare(abi.find((i) => i.type === item.type && i.name === item.name))).toEqual(bare(item))

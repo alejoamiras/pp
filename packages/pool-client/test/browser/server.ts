@@ -22,11 +22,13 @@ const TYPES: Record<string, string> = {
 /** `/ipfs/<cid>` serves the pinned bytes; `/tampered/<cid>` the same with one byte of the zkey flipped. */
 function circuitFiles(): Map<string, { path: string; tamper: boolean }> {
 	const files = new Map<string, { path: string; tamper: boolean }>()
-	const pin = PINNED_CIRCUITS.transact_1x1!
-	const dir = join(circuitsDir(), "transact_1x1")
-	files.set(pin.wasm, { path: join(dir, "transact_1x1_js/transact_1x1.wasm"), tamper: false })
-	files.set(pin.provingKey, { path: join(dir, "groth16_pkey.zkey"), tamper: true })
-	files.set(pin.verificationKey, { path: join(dir, "groth16_vkey.json"), tamper: false })
+	for (const circuit of ["transact_1x1", "deposit"]) {
+		const pin = PINNED_CIRCUITS[circuit]!
+		const dir = join(circuitsDir(), circuit)
+		files.set(pin.wasm, { path: join(dir, `${circuit}_js/${circuit}.wasm`), tamper: false })
+		files.set(pin.provingKey, { path: join(dir, "groth16_pkey.zkey"), tamper: true })
+		files.set(pin.verificationKey, { path: join(dir, "groth16_vkey.json"), tamper: false })
+	}
 	return files
 }
 

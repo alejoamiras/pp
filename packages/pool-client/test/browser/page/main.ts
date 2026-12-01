@@ -14,6 +14,7 @@ import { offlineTransactWitness } from "../../support/offline-witness.ts"
 import { decode, encode } from "../../support/wire.ts"
 
 export type SpendInput = { pool: PoolConfig; address: Address; signature: Hex; note: bigint; amount: bigint; processor: Address; data: Hex }
+export type DepositInput = { pool: PoolConfig; address: Address; signature: Hex; value: bigint }
 
 export type ProveResult = { loadMs: number; proveMs: number; maxStallMs: number; verified: boolean; signals: string[] }
 export type ProveOn = "main" | "worker"
@@ -95,4 +96,24 @@ async function spend(input: string): Promise<string> {
 	}
 }
 
-;(globalThis as { probe?: unknown }).probe = { prove, ensure, spend }
+/** Prepares a deposit in the page, proving in a worker, with no wallet: the page holds no signer. */
+async function deposit(input: string): Promise<string> {
+	const a = decode<DepositInput>(input)
+	const prover = newProver("worker")
+	try {
+		const client = await openPoolClient({
+			pool: a.pool,
+			l1Address: a.address,
+			signature: a.signature,
+			artifacts: { kind: "gateway", urls: [`${location.origin}/ipfs`] },
+			prover,
+		})
+		const t0 = performance.now()
+		const prepared = await client.prepareDeposit(a.value)
+		return encode({ deposit: prepared, prepareMs: performance.now() - t0 })
+	} finally {
+		prover.terminate?.()
+	}
+}
+
+;(globalThis as { probe?: unknown }).probe = { prove, ensure, spend, deposit }

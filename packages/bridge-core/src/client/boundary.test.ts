@@ -23,6 +23,8 @@ const MAPPED: Record<PoolClientErrorCode, object> = {
 	NULLIFIER_NOT_FOUND: { code: "NOTE_NOT_FOUND" },
 	KEYSTORE_MISMATCH: { code: "DEPLOYMENT_MISMATCH" },
 	REGISTERED_TO_OTHER_KEYS: { code: "SPEND_MISMATCH", source: "REGISTERED_TO_OTHER_KEYS" },
+	ASSET_NOT_ENABLED: { code: "SPEND_MISMATCH", source: "ASSET_NOT_ENABLED" },
+	DEPOSIT_CHECK_FAILED: { code: "SPEND_MISMATCH", source: "DEPOSIT_CHECK_FAILED" },
 }
 
 // Values that must never surface: the signature, the claim key, a salt and an opening, in hex and decimal.

@@ -101,6 +101,9 @@ export function fakePool() {
 		assertRecoverable: vi.fn(async (_s: unknown) => {}),
 		assertFresh: vi.fn(async (_s: unknown) => {}),
 		registrationStep: vi.fn(async (_after?: bigint) => ({ status: "registered" as const })),
+		prepareDeposit: vi.fn(async (_value: bigint) => {
+			throw new Error("unused")
+		}),
 	} satisfies SessionPool
 }
 
