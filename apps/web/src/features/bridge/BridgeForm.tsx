@@ -17,7 +17,7 @@ import { OwnerTag } from "../connect/OwnerTag"
 import { FailureCallout, SendFacts } from "./Failure"
 
 /** The account a bridge sends from: the local demo's dev account once chosen, else the wallet's selected one. */
-const senderOf = (live: Live, demo: Address | undefined): Address | null => (live.demo && demo ? demo : live.account)
+export const senderOf = (live: Live, demo: Address | undefined): Address | null => (live.demo && demo ? demo : live.account)
 
 /** Why Submit is closed, first cause first; `undefined` when it is open. A missing amount is the button's prompt, not a reason. */
 function submitBlock(live: Live, sender: Address | null, m: BridgeMachine, chainId: number, recipient: string | null): string | undefined {

@@ -7,7 +7,7 @@ import { ragequitChunks, singleCallAmounts } from "../../data/chunks"
 import { BridgeFailure, codeOf, messageOf } from "../../data/errors"
 import { changesOf } from "../../data/pending"
 import type { AztecSendHooks, LabelBalance } from "../../data/ports"
-import { ActionButton, Callout, Choices, type Fact, Facts, formatAmount, LabelChip } from "../../ui"
+import { ActionButton, Callout, Choices, type Fact, Facts, LabelChip, plainAmount } from "../../ui"
 import {
 	ActionShell,
 	AmountField,
@@ -107,7 +107,7 @@ function useChunkChoices(account: AztecAddress, label: bigint) {
 	const notes = useLabelNotes(aztec, account, label)
 	const choices = singleCallAmounts(notes.data ?? []).map((v, i) => ({
 		key: v.toString(),
-		label: `${formatAmount(v, decimals)} ${symbol}`,
+		label: `${plainAmount(v, decimals)} ${symbol}`,
 		note: i === 0 ? "Your largest note" : `Your ${i + 1} largest notes`,
 	}))
 	return { notes, choices }

@@ -5,8 +5,9 @@ import { afterEach, describe, expect, test } from "vitest"
 import { BridgeFailure, messageOf, revertCopy, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import type { Attempt, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
-import { LABELS } from "../../data/fixtures/seed"
+import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { connectAztec, labelRow, memoryStore, noteRow, renderApp, signIn } from "../../test-utils/app"
+import { shortHex } from "../../ui"
 
 afterEach(cleanup)
 
@@ -328,6 +329,31 @@ describe("the bridge screen", () => {
 		await second.user.click(noteRow(NOTE).getByRole("button", { name: "Send again" }))
 		await landed()
 		expect(second.control.state().sent.l1).toBe(1)
+	})
+
+	test("beside a reloaded unconfirmed note's Send again, the exact amount, the sender and the Aztec account it resends to", async () => {
+		const store = memoryStore()
+		const first = await openBridge(store)
+		const field = screen.getByLabelText(/Amount to bridge/)
+		await first.user.clear(field)
+		await first.user.type(field, "70.005")
+		first.control.hangNext("send")
+		await submit(first)
+		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		first.unmount()
+
+		const second = await reload(store)
+		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
+		const value = (term: string) => noteRow(NOTE).getByText(term).nextElementSibling?.textContent
+		expect([value("Sends again"), value("Sent from (Ethereum)"), value("Into (Aztec)")]).toEqual([
+			"70.005USDC",
+			shortHex(ACCOUNTS.sender),
+			expect.stringContaining(shortHex(ACCOUNTS.aztec)),
+		])
+		await waitFor(() => expect(noteRow(NOTE).getByRole<HTMLButtonElement>("button", { name: "Send again" }).disabled).toBe(false))
+		await second.user.click(noteRow(NOTE).getByRole("button", { name: "Send again" }))
+		await landed()
+		expect(second.control.state().bridges.map((b) => b.amount)).toEqual(["70005000"])
 	})
 
 	test("Check again after a lost send reads the journal and the chain before proving, so a failing prover cannot hide it", async () => {

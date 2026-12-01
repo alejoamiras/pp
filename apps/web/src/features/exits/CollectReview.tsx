@@ -113,7 +113,9 @@ export function CollectReview({
 					{
 						key: "amount",
 						term: "Amount",
-						value: <Amount value={ticket.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />,
+						value: (
+							<Amount exact value={ticket.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
+						),
 					},
 				]}
 			/>

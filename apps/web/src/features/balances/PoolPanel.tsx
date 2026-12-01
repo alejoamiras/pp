@@ -1,5 +1,6 @@
 import type { Left } from "@pp/bridge-core/batch"
 import { useApp } from "../../app/context"
+import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
 import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
@@ -9,10 +10,24 @@ import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { type NoteRow, poolNotesView } from "../../data/model"
 import type { Session } from "../../data/ports"
 import type { PoolState } from "../../data/reconcile"
-import { ActionButton, Amount, Bone, Callout, EmptyState, LabelChip, Loading, Panel, SkeletonRow, StateBadge, shortHex } from "../../ui"
-import { BridgeableFigure } from "../bridge/BridgeForm"
+import {
+	ActionButton,
+	Amount,
+	Bone,
+	Callout,
+	EmptyState,
+	Facts,
+	LabelChip,
+	Loading,
+	Panel,
+	SkeletonRow,
+	StateBadge,
+	shortHex,
+} from "../../ui"
+import { BridgeableFigure, senderOf } from "../bridge/BridgeForm"
 import { TITLES } from "../bridge/Failure"
 import { EthereumSignIn } from "../connect/EthereumSignIn"
+import { OwnerTag } from "../connect/OwnerTag"
 import { RegistrationGate } from "./Registration"
 
 const BUSY = new Set(["starting", "proving", "sending", "preflight"])
@@ -105,9 +120,14 @@ function SendingNote() {
 	)
 }
 
-/** A record the chain shows nothing for: Check again reads the journal and the chain; Send again sends with the override. */
+/**
+ * A record the chain shows nothing for: Check again reads the journal and the chain; Send again sends the
+ * record's amount to its recipient with the override, from the account a bridge sends from now, so all three
+ * show beside it.
+ */
 function UncertainNote({ note, record }: { note: PoolNoteView; record: BridgeRecordView }) {
-	const { bridge, go } = useApp()
+	const { bridge, go, source, live } = useApp()
+	const sender = senderOf(useLive(live), source.l1.demo?.address)
 	const block = useBridgeBlock()
 	const retry = (resend: boolean) => {
 		void (resend ? bridge.retry(note, record) : bridge.recheck(note, record))
@@ -117,6 +137,27 @@ function UncertainNote({ note, record }: { note: PoolNoteView; record: BridgeRec
 		<Callout tone="attn" title={TITLES.UNCERTAIN} role="status">
 			<p>{messageOf("UNCERTAIN")}</p>
 			<p className="mt-1 font-semibold">{UNCERTAIN_WORST_CASE}</p>
+			<div className="mt-2">
+				<Facts
+					wide
+					facts={[
+						{
+							key: "amount",
+							term: "Sends again",
+							value: (
+								<Amount
+									exact
+									value={record.amount}
+									decimals={source.deployment.decimals}
+									symbol={source.deployment.symbol}
+								/>
+							),
+						},
+						{ key: "from", term: "Sent from (Ethereum)", value: sender ? shortHex(sender) : "—", mono: true },
+						{ key: "to", term: "Into (Aztec)", value: <OwnerTag address={record.recipient} /> },
+					]}
+				/>
+			</div>
 			<div className="mt-2 flex flex-wrap gap-2">
 				<ActionButton disabledReason={block} onClick={() => retry(false)}>
 					Check again

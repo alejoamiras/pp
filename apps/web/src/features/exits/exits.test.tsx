@@ -183,6 +183,16 @@ describe("exits", () => {
 		expect(screen.queryByRole("alert")).toBeNull()
 	})
 
+	test("an exit's amount shows in full on its row and in the review that collects it", async () => {
+		const views = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
+			oneReady(d).map((v) => ({ ...v, ticket: { ...v.ticket, amount: 25_005_000n } }))
+		const app = renderApp({ patch: (s) => ({ ...s, exits: { tickets: async () => views(s.deployment), settle: vi.fn() } }) })
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		within(await screen.findByTestId("exit-row")).getByText("25.005")
+		await app.user.click(screen.getByRole("button", { name: "Collect on Ethereum" }))
+		expect(review().getByText("Amount").nextElementSibling?.textContent).toBe("25.005USDC")
+	})
+
 	test("the review names sender and payee, says a separate sender is linked to the payee, and refuses the owner without an explicit yes", async () => {
 		const settle = vi.fn(async () => L1_TX)
 		const app = renderApp({ patch: (s) => ({ ...s, exits: { tickets: async () => oneReady(s.deployment), settle } }) })
