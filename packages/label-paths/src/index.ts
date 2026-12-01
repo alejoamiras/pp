@@ -3,7 +3,14 @@ export type { LabelCheck, LabelPathCacheOptions } from "./cache"
 export { LabelPathCache } from "./cache"
 export { parseAspSnapshot, parseAspSnapshotUnverified, serializeAspSnapshot } from "./codec"
 export type { Hex } from "./record"
-export { checkRootRecord, RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
+export {
+	BIRTH_INTAKE_SLOT,
+	checkRootRecord,
+	RegistryAddressError,
+	ROOT_RECORD_SLOT,
+	readRootRecord,
+	SIZES_SLOT,
+} from "./record"
 export type { AspSnapshot, LabelState, RootRecord, SnapshotErrorCode } from "./snapshot"
 export {
 	assertRecordRoot,

@@ -6,7 +6,7 @@
  */
 import { MAX_ROOT_AGE, SPEND_WINDOW } from "@pp/label-paths"
 import type { AspSnapshot, LabelCheck, LabelState, RootRecord } from "../stack-types"
-import { AllowListError } from "../errors"
+import { AllowListError, BridgeFailure } from "../errors"
 import { noListCode } from "../list-post"
 import { BN254_P } from "../parse"
 import type { AllowListPort } from "../ports"
@@ -82,6 +82,18 @@ export function resetAllowList(w: World): void {
 		s.allowList.cleared = true
 		s.allowList.sequence++
 	})
+}
+
+/** Sets the registry's birth intake to zero, or back. */
+export function pauseIntake(w: World, paused: boolean): void {
+	w.update((s) => {
+		s.allowList.intakePaused = paused
+	})
+}
+
+/** The stack ports' intake read before the handoff. */
+export function assertIntakeOpen(w: World): void {
+	if (w.s.allowList.intakePaused) throw new BridgeFailure("INTAKE_PAUSED")
 }
 
 export function fixtureAllowList(w: World): AllowListPort {

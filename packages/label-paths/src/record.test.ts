@@ -4,7 +4,7 @@ import ts from "typescript"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import pkg from "../package.json"
 import { combineRoots } from "@pp/bridge-spec"
-import { checkRootRecord, type Hex, RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
+import { BIRTH_INTAKE_SLOT, checkRootRecord, type Hex, RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
 import { MAX_LEAVES, MAX_OBSERVATION_LAG, MAX_ROOT_AGE, type RootRecord, SPEND_WINDOW } from "./snapshot"
 
 const REGISTRY_DIR = join(__dirname, "../../../contracts/bridge/aztec/asp_registry")
@@ -144,14 +144,14 @@ describe("readRootRecord", () => {
 		}
 	})
 
-	it("is pinned to the registry's artifact slot, its sizes slot and label_check constants", () => {
+	it("is pinned to the registry's artifact slots, its sizes slot and label_check constants", () => {
 		const artifact = JSON.parse(readFileSync(join(REGISTRY_DIR, "target/asp_registry-AspRootRegistry.json"), "utf8"))
 		const layout = artifact.outputs.globals.storage[0].value.fields[1].value.fields as {
 			name: string
 			value: { fields: { value: { value: string } }[] }
 		}[]
-		const current = layout.find((f) => f.name === "current")!
-		expect(BigInt(`0x${current.value.fields[0]!.value.value}`)).toBe(ROOT_RECORD_SLOT)
+		const slot = (name: string) => BigInt(`0x${layout.find((f) => f.name === name)!.value.fields[0]!.value.value}`)
+		expect([slot("current"), slot("birth_intake")]).toEqual([ROOT_RECORD_SLOT, BIRTH_INTAKE_SLOT])
 		const main = readFileSync(join(REGISTRY_DIR, "src/main.nr"), "utf8")
 		expect(BigInt(main.match(/pub global SIZES_SLOT: Field = (0x[0-9a-f]+);/)![1]!)).toBe(SIZES_SLOT)
 

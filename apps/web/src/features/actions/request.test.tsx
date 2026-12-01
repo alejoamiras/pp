@@ -148,6 +148,27 @@ describe("payment requests", () => {
 		expect(app.control.state().requests).toHaveLength(1)
 	})
 
+	test("the fixture refuses what the token refuses: a paused intake before anything is sent, and a payment outside u128", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		const opened = await openedElsewhere(app)
+		act(() => app.control.pauseIntake(true))
+		const sent = app.control.state().sent.aztec
+		const dialog = await openDialog(app, "Request a payment")
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		await dialog.findByText(messageOf("INTAKE_PAUSED"))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		const paying = await pay(app, formatRequestCode(app.source.deployment.token, opened))
+		await paying.findByText(messageOf("INTAKE_PAUSED"))
+		await expect(app.source.aztec.shield(ME, { to: ME, amount: 1n }, direct)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		act(() => app.control.pauseIntake(false))
+		for (const amount of [0n, 1n << 128n])
+			await expect(app.source.aztec.payRequest(ME, { code: opened, amount }, direct)).rejects.toMatchObject({
+				code: "PAYMENT_AMOUNT_INVALID",
+			})
+		expect(app.control.state().sent.aztec).toBe(sent)
+	})
+
 	test("a wallet that cannot decode private events is not asked again on the poll", async () => {
 		let reads = 0
 		const requestCodes = async () => {

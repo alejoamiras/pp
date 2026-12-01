@@ -274,8 +274,9 @@ export interface AztecPort {
 	/**
 	 * Public balance into a new birth note for `to` under a fresh label; it spends no label, so no path is
 	 * read. The label, the public debit and the announcement name `from`; only the note goes to `to`.
-	 * @throws before the handoff, `RECIPIENT_INVALID` for a `to` off the curve and `OVER_PUBLIC_BALANCE`
-	 *   when the public balance, read again, is below `amount`
+	 * @throws before the handoff, `RECIPIENT_INVALID` for a `to` off the curve, `OVER_PUBLIC_BALANCE`
+	 *   when the public balance, read again, is below `amount`, and `INTAKE_PAUSED` when the registry's
+	 *   birth intake reads zero
 	 */
 	shield(from: AztecAddress, a: { to: AztecAddress; amount: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
@@ -297,13 +298,16 @@ export interface AztecPort {
 	/**
 	 * Opens a payment request to `from` under a fresh birth label. The send's answer carries only its hash:
 	 * the code comes back to `from`'s wallet as a private event, which `requestCodes` reads.
+	 * @throws `INTAKE_PAUSED` before the handoff when the registry's birth intake reads zero
 	 */
 	openRequest(from: AztecAddress, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * Pays `amount` of `from`'s public balance into the request `code` names; `from` and the amount are public.
-	 * @throws before the handoff, `OVER_PUBLIC_BALANCE` when the public balance, read again, is below
-	 *   `amount`, `REQUEST_PAID` when the chain already shows its payment, and `REQUEST_UNKNOWN` when the
-	 *   token's dry run finds no opening of it under the registry's current intake
+	 * @throws before the handoff, `PAYMENT_AMOUNT_INVALID` for an amount outside 1 to 2^128 - 1,
+	 *   `OVER_PUBLIC_BALANCE` when the public balance, read again, is below `amount`, `REQUEST_PAID` when
+	 *   the chain already shows its payment, `INTAKE_PAUSED` when the registry's birth intake reads zero
+	 *   (read first, or met in the dry run), and `REQUEST_UNKNOWN` when the token's dry run finds no
+	 *   opening of it under the registry's current intake
 	 */
 	payRequest(from: AztecAddress, a: { code: RequestCode; amount: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**

@@ -11,8 +11,8 @@ import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
-import { parseOpenedRequests } from "../request-code"
-import { fixtureLabelState } from "./allow-list"
+import { assertPaymentAmount, parseOpenedRequests } from "../request-code"
+import { assertIntakeOpen, fixtureLabelState } from "./allow-list"
 import { checkedBatch, type LabelSend } from "../send-plan"
 import { type FixtureOp, readGate } from "./faults"
 import type { AztecNote } from "./seed"
@@ -93,11 +93,13 @@ function openRequest(w: World, owner: AztecAddress, txHash: `0x${string}`): null
 	return null
 }
 
-/** The pre-handoff refusals the stack port makes: the balance read again, the chain's payment, then the token's dry run. */
+/** The stack port's pre-handoff refusals, in its order: the amount, the balance read again, the chain's payment, the intake, the token's dry run. */
 function assertPayable(w: World, from: AztecAddress, { code, amount }: Parameters<AztecPort["payRequest"]>[1]): void {
+	assertPaymentAmount(amount)
 	if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 	const request = w.s.requests?.find((r) => r.commitment === code.commitment)
 	if (request?.paid) throw new BridgeFailure("REQUEST_PAID")
+	assertIntakeOpen(w)
 	if (request?.key !== code.key) throw new BridgeFailure("REQUEST_UNKNOWN")
 }
 
@@ -224,6 +226,7 @@ async function transferBatch(w: World, from: AztecAddress, { to, sends }: Parame
 function requestSends(w: World): Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> {
 	return {
 		async openRequest(from, on) {
+			assertIntakeOpen(w)
 			on.handoff()
 			return send(w, "openRequest", on, (txHash) => openRequest(w, from, txHash))
 		},
@@ -284,6 +287,7 @@ export function fixtureAztec(w: World): AztecPort {
 		async shield(from, { to, amount }, on) {
 			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
 			if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
+			assertIntakeOpen(w)
 			on.handoff()
 			return send(w, "shield", on, () => {
 				if (publicOf(w, from) < amount) return "public balance too low"

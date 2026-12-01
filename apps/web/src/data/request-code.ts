@@ -4,6 +4,7 @@
  * and keeps it out of pending records and logs.
  */
 import type { Hex } from "viem"
+import { BridgeFailure } from "./errors"
 import { BN254_P, parseAztecAddress, parseField } from "./parse"
 import type { AztecAddress } from "./stack-types"
 
@@ -77,4 +78,9 @@ export function parseOpenedRequests(found: unknown): OpenedRequest[] {
 		out.push({ commitment, key, txHash })
 	}
 	return out
+}
+
+/** `pay_request` takes a u128 and refuses zero; both payment ports refuse anything else before the handoff. */
+export function assertPaymentAmount(amount: bigint): void {
+	if (amount <= 0n || amount >= 1n << 128n) throw new BridgeFailure("PAYMENT_AMOUNT_INVALID")
 }

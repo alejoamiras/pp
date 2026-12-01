@@ -2,6 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { describe, expect, test, vi } from "vitest"
 import { z } from "zod"
 import { stageManifest } from "../capabilities"
@@ -23,7 +24,7 @@ vi.mock("@aztec-labs/aztec.js/events", async (actual) => ({
 }))
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
-const [HUB, TOKEN, FPC, ME] = [at("08"), at("09"), at("0c"), at("1c")]
+const [HUB, TOKEN, FPC, ME, REGISTRY] = [at("08"), at("09"), at("0c"), at("1c"), at("0e")]
 const T = { hub: HUB, token: TOKEN, sponsoredFpc: FPC }
 const HASH = at("ab")
 const CODE = { commitment: 0xc0n, key: 0x4e7n }
@@ -54,11 +55,18 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint } = {}) {
 			hasExecutionSucceeded: () => true,
 		})),
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
+		/** The registry's birth intake: set unless a test pauses it. */
+		getPublicStorageAt: vi.fn(async (_block: unknown, _contract: unknown, _slot: Fr) => new Fr(0x1eaen)),
 	}
 	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => held }
-	const requests = stackRequests({ aztec, sponsoredFpc: FPC, publicBalance: async () => o.publicBalance ?? 100n })
+	const requests = stackRequests({
+		aztec,
+		sponsoredFpc: FPC,
+		publicBalance: async () => o.publicBalance ?? 100n,
+		registry: REGISTRY,
+	})
 	const handoff = vi.fn()
-	return { wallet, requests, handoff, on: () => ({ epoch: 3, handoff }) }
+	return { wallet, node, requests, handoff, on: () => ({ epoch: 3, handoff }) }
 }
 const calledFns = (p: ExecutionPayload) => p.calls.map((c) => c.name)
 
@@ -109,6 +117,25 @@ describe("payment requests through the wallet", () => {
 		other.wallet.simulateTx.mockRejectedValue(new Error("node timeout"))
 		await expect(pay(other)).rejects.toThrow("node timeout")
 		for (const r of [paid, poor, unknown, other]) expect([r.wallet.sendTx.mock.calls, r.handoff.mock.calls]).toEqual([[], []])
+	})
+
+	test("a zero intake, read first or met in the dry run, and an amount pay_request cannot take refuse before the handoff", async () => {
+		pages.paid = []
+		const pay = (r: ReturnType<typeof rig>, amount = 5n) => r.requests.payRequest(ME, { code: CODE, amount }, r.on())
+		const paused = rig()
+		paused.node.getPublicStorageAt.mockResolvedValue(Fr.ZERO)
+		await expect(pay(paused)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		await expect(paused.requests.openRequest(ME, paused.on())).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		const read = ["latest", SdkAddress.fromStringUnsafe(REGISTRY), new Fr(BIRTH_INTAKE_SLOT)]
+		expect(paused.node.getPublicStorageAt.mock.calls).toEqual([read, read])
+		// Paused after that read: the token's own refusal in the dry run.
+		const racing = rig()
+		racing.wallet.simulateTx.mockRejectedValue(new Error("Assertion failed: birth intake unset 'intake'"))
+		await expect(pay(racing)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		const amounts = rig()
+		for (const amount of [0n, -1n, 1n << 128n])
+			await expect(pay(amounts, amount)).rejects.toMatchObject({ code: "PAYMENT_AMOUNT_INVALID" })
+		for (const r of [paused, racing, amounts]) expect([r.wallet.sendTx.mock.calls, r.handoff.mock.calls]).toEqual([[], []])
 	})
 
 	test("a payment the dry run meets is sent as dry-run, sponsored, and the opening goes out the same way", async () => {

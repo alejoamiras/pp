@@ -47,6 +47,8 @@ const deployment: Omit<Deployment, "decimals" | "symbol"> = {
 	token: aztecAddress(manifest.bridge.token, "bridge.token"),
 	sponsoredFpc: aztecAddress(stack.sponsoredFpc, "sponsoredFpc"),
 }
+/** The ASP root registry: its record for the allow list, its birth intake for shields, openings and payments. */
+const registry = aztecAddress(manifest.bridge.registry, "bridge.registry")
 
 // A local-stack build bundles the demo sender here; every other build bundles the throwing stub.
 const demo = stack.demoSender
@@ -120,6 +122,7 @@ const loadSends = loadOnce(
 				sponsoredFpc: deployment.sponsoredFpc,
 				notes: (owner, label) => side.port.notesByLabel(owner, label),
 				publicBalance: (owner) => side.port.publicBalance(owner),
+				registry,
 			}),
 		),
 )
@@ -132,6 +135,7 @@ const loadRequests = loadOnce(
 				aztec: side.deps,
 				sponsoredFpc: deployment.sponsoredFpc,
 				publicBalance: (owner) => side.port.publicBalance(owner),
+				registry,
 			}),
 		),
 )
@@ -172,7 +176,7 @@ const loadAllowList = loadOnce(
 		importChunk(import("./allow-list")).then((m) => {
 			const port = m.stackAllowList({
 				nodeUrl: target.nodeUrl,
-				registry: aztecAddress(manifest.bridge.registry, "bridge.registry"),
+				registry,
 				botUrl: stack.botUrl,
 				timer: browserTimer,
 				worker: m.browserWorker,

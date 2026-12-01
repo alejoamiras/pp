@@ -21,6 +21,7 @@ import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } fr
 import { checkedBatch } from "../send-plan"
 import type { AztecAddress, LabelPath } from "../stack-types"
 import { type AztecDeps, boundTo, sendThroughWallet } from "./aztec"
+import { assertIntakeOpen } from "./intake"
 import { listsKey } from "./snapshot-protocol"
 
 export interface TokenSendDeps {
@@ -32,6 +33,8 @@ export interface TokenSendDeps {
 	notes: AztecPort["notesByLabel"]
 	/** The account's public balance as the connected wallet reports it when called. */
 	publicBalance: AztecPort["publicBalance"]
+	/** The registry whose birth intake a shield announces to. */
+	registry: AztecAddress
 }
 
 const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
@@ -207,6 +210,7 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, "transferPriv
 			assertRecipient(to)
 			// A balance spent since the dialog opened fails the wallet's simulation past the handoff, which holds the account.
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
+			await assertIntakeOpen(d.aztec.node, d.registry)
 			return send("shield", from, on, (wallet) => payloads.shield(wallet, { to, amount }))
 		},
 	}

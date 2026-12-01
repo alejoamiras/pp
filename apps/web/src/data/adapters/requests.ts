@@ -18,10 +18,11 @@ import { registeredBy } from "../capabilities"
 import { BridgeFailure, messageMatches } from "../errors"
 import { BN254_P, parseField } from "../parse"
 import type { AztecPort, AztecSendHooks, ReceiptPort, Sent } from "../ports"
-import { parseOpenedRequests } from "../request-code"
+import { assertPaymentAmount, parseOpenedRequests } from "../request-code"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, boundTo, grantedPayload, registerScoped, sendThroughWallet } from "./aztec"
+import { assertIntakeOpen, intakePaused } from "./intake"
 
 export interface RequestDeps {
 	aztec: AztecDeps
@@ -29,6 +30,8 @@ export interface RequestDeps {
 	sponsoredFpc: AztecAddress
 	/** The account's public balance as the connected wallet reports it when called. */
 	publicBalance: AztecPort["publicBalance"]
+	/** The registry whose birth intake an opening announces to and a payment's validity names. */
+	registry: AztecAddress
 }
 
 type EventMetadata = Parameters<Wallet["getPrivateEvents"]>[0]
@@ -92,6 +95,7 @@ async function dryRun(d: AztecDeps, held: HeldWallet, from: AztecAddress, payloa
 	try {
 		await held.wallet.simulateTx(payload, { from: sdk(from) })
 	} catch (err) {
+		if (intakePaused(err)) throw new BridgeFailure("INTAKE_PAUSED")
 		throw messageMatches(err, UNKNOWN_REQUEST) ? new BridgeFailure("REQUEST_UNKNOWN") : err
 	}
 }
@@ -106,15 +110,17 @@ export function stackRequests(
 	const status = (commitment: bigint) => requestStatus(d.aztec.node, token, commitment)
 	return {
 		async openRequest(from, on): Promise<Sent> {
+			await assertIntakeOpen(d.aztec.node, d.registry)
 			const payload = await tokenOn(boundTo(d.aztec, on.epoch).wallet).methods.open_request().request({ fee })
 			return sendThroughWallet(d.aztec, { ...hooks(on), from, payload, contracts: registeredBy("openRequest") })
 		},
 		async payRequest(from, { code, amount }, on): Promise<Sent> {
-			if (!isField(code.commitment) || !isField(code.key) || amount <= 0n || amount >= 1n << 128n)
-				throw new RangeError("a payment names a field commitment and key, and an amount from 1 to 2^128 - 1")
+			if (!isField(code.commitment) || !isField(code.key)) throw new RangeError("a payment names a field commitment and key")
+			assertPaymentAmount(amount)
 			// A balance spent since the dialog opened would fail the public step past the handoff, which holds the account.
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 			if ((await status(code.commitment)) === "paid") throw new BridgeFailure("REQUEST_PAID")
+			await assertIntakeOpen(d.aztec.node, d.registry)
 			const held = boundTo(d.aztec, on.epoch)
 			const payload = await tokenOn(held.wallet)
 				.methods.pay_request(new Fr(code.commitment), new Fr(code.key), amount)
