@@ -318,6 +318,7 @@
   },
   "patchedDependencies": {
     "@aztec-foundation/noir-acvm_js@6.0.0": "patches/@aztec-foundation%2Fnoir-acvm_js@6.0.0.patch",
+    "@0xbow/privacy-pools-v2-sdk@1.0.2": "patches/@0xbow%2Fprivacy-pools-v2-sdk@1.0.2.patch",
     "@aztec-foundation/noir-noirc_abi@6.0.0": "patches/@aztec-foundation%2Fnoir-noirc_abi@6.0.0.patch",
   },
   "overrides": {

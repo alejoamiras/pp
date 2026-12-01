@@ -217,14 +217,14 @@ describe("pool-client against pp-env up", () => {
 		await expect(open(u13.address, u13.signature, { chainId: pool.chainId + 1 })).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
 	})
 
-	it("8. refuses a note until the ASP approves it, then an amount outside (0, value], and a note in another asset", async () => {
+	it("8. refuses a note until the ASP approves it, then on the same client proves it but an amount outside (0, value], and a note in another asset", async () => {
 		late = await u13.deposit(5n)
 		const ask = (c: PoolClient, amount: bigint) => c.prepareSpend({ note: late.commitment, amount, processor: stubA, data: DATA })
 		await expect(ask(client13, 1n)).rejects.toMatchObject({ code: "NOTE_NOT_APPROVED" })
 		await seed.approveLabel(late.label)
+		for (const amount of [0n, 6n]) await expect(ask(client13, amount)).rejects.toMatchObject({ code: "AMOUNT_OUT_OF_RANGE" })
+		expect(await ask(client13, 1n)).toMatchObject({ amount: 1n, spentCommitment: late.commitment })
 		reloaded = await open(u13.address, u13.signature)
-		for (const amount of [0n, 6n]) await expect(ask(reloaded, amount)).rejects.toMatchObject({ code: "AMOUNT_OUT_OF_RANGE" })
-		expect(await ask(reloaded, 1n)).toMatchObject({ amount: 1n, spentCommitment: late.commitment })
 		await expect(ask(await open(u13.address, u13.signature, { asset: stubA }), 1n)).rejects.toMatchObject({ code: "ASSET_MISMATCH" })
 	})
 
