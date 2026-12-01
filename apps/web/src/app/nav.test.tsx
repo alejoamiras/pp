@@ -62,3 +62,39 @@ test("Forget this device on the bridge view shows Balances as current while its 
 	await app.user.keyboard("{Escape}")
 	expect([current(), offered()]).toEqual(["Balances", ["Balances", "Exits"]])
 })
+
+test("a claim that lands while the user is elsewhere keeps Bridge listed and says so on Balances, until they have seen it", async () => {
+	let land = () => {}
+	const app = renderApp({
+		patch: (s) => ({
+			...s,
+			sessions: {
+				...s.sessions,
+				async open(a) {
+					const session = await s.sessions.open(a)
+					return { ...session, claim: (id, on) => new Promise((done) => (land = () => done(session.claim(id, on)))) }
+				},
+			},
+		}),
+	})
+	await signIn(app.user)
+	await connectAztec(app.user)
+	act(() => app.control.selectL1Account("sender"))
+	await app.user.click(noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }))
+	await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
+	const submit = () => within(screen.getByTestId("bridge-form")).getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
+	await waitFor(() => expect(submit().disabled).toBe(false))
+	await app.user.click(submit())
+	await screen.findByText("Mined: waiting for Aztec to include the message")
+	act(() => app.control.advance(6))
+	await app.user.click(await screen.findByRole("button", { name: "Claim on Aztec" }))
+	await app.user.click(sections().getByRole("button", { name: "Balances" }))
+	await act(async () => land())
+	await screen.findByText("The bridge you left is claimed: the funds are on Aztec.")
+	expect(offered()).toEqual(["Balances", "Exits", "Bridge"])
+	await app.user.click(screen.getByRole("button", { name: "Open" }))
+	await screen.findByText("The funds are on Aztec under the same label.")
+	await app.user.click(sections().getByRole("button", { name: "Balances" }))
+	expect([current(), offered()]).toEqual(["Balances", ["Balances", "Exits"]])
+	expect(screen.queryByText("The bridge you left is claimed: the funds are on Aztec.")).toBeNull()
+})

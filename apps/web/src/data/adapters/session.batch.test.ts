@@ -250,9 +250,11 @@ describe("the stack session's batches", () => {
 
 	test("a chunk whose recover read fails still names the record the journal read claimed, and the driver places that pick claimed", async () => {
 		const r = await rig()
-		// The page read r2 claimable; another device has claimed it since.
+		// The page and the driver's read before the chunk saw r2 claimable; another device claimed it since.
 		r.client.records.mockResolvedValueOnce([view("r2", 92n, "claimable")])
 		const [record] = (await r.session.records()) as [BridgeRecordView]
+		r.client.records.mockResolvedValueOnce([view("r2", 92n, "claimable")])
+		r.client.recover.mockResolvedValueOnce([])
 		r.client.records.mockResolvedValueOnce([view("r2", 92n, "claimed")])
 		r.client.recover.mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
 		const deployment = attempt(1, 7n).deployment

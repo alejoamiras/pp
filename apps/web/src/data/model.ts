@@ -210,6 +210,9 @@ export function batchStage(m: BridgeMachine): BatchStage | null {
 	return claimStage(b.picks)
 }
 
+/** The bridge on screen is claimed, one note's or every note of its batch: nothing is left to do on it. */
+export const bridgeFinished = (m: BridgeMachine): boolean => m.step === "claimed" || batchStage(m) === "claimed"
+
 type BatchStep = { key: string; name: string; status: StepStatus; meta?: string }
 
 /** Prove, Send and Claim at each stage; a stopped batch fails at proving, at the send when nothing went, or waits on its claim. */

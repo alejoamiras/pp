@@ -1,6 +1,6 @@
 import type { Address } from "viem"
 import { describe, expect, test, vi } from "vitest"
-import { groupBridges } from "./bridge-group"
+import { claimSet, groupBridges } from "./bridge-group"
 import { createBridgeDriver, createOutstanding, type LiveContext, READY_TOGETHER_MS } from "./bridge-driver"
 import { type BatchPick, type BatchRun, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
 import { openOwnerSession } from "./chain"
@@ -332,6 +332,25 @@ describe("a bridge of several notes", () => {
 		expect(p.bridges().find((b) => b.note === first.note)).toMatchObject({ state: "mined" })
 	})
 
+	test("a reload's claim set is the connected account's bridges with a note the session lists, as picks not yet ready", async () => {
+		const store = memoryStore()
+		const first = await page(store)
+		await first.bridge(160n * USDC)
+		const second = await page(store)
+		const pool = await readPool(second.session, [ACCOUNTS.aztec])
+		const set = claimSet(pool.bridges, pool.noteOf, ACCOUNTS.aztec)
+		expect(set?.recipient).toBe(ACCOUNTS.aztec)
+		expect(set?.picks.map((p) => [p.note, p.state, p.claim, p.record.amount])).toEqual([
+			[A, "bridged", "waiting", 100n * USDC],
+			[B, "bridged", "waiting", 60n * USDC],
+		])
+		expect(set?.notes.map((n) => n.commitment)).toEqual([A, B])
+		expect(claimSet(pool.bridges, pool.noteOf, ACCOUNTS.aztec2)).toBeNull()
+		expect(claimSet(pool.bridges, pool.noteOf, null)).toBeNull()
+		const oneNote = new Map([...pool.noteOf].filter(([, n]) => n.commitment !== B))
+		expect(claimSet(pool.bridges, oneNote, ACCOUNTS.aztec)).toBeNull()
+	})
+
 	test("a reload groups one batch's open records by its transaction, and a record with no hash alone", async () => {
 		const store = memoryStore()
 		const first = await page(store)
@@ -433,7 +452,7 @@ describe("a bridge of several notes", () => {
 		},
 	)
 
-	test("a chunk refused for a record claimed elsewhere marks it claimed from the refusal, so the next chunk leaves it out and the batch reaches claimed", async () => {
+	test("a record claimed elsewhere leaves the chunk before it is built, and the rest claim in that one transaction", async () => {
 		const p = await page()
 		await p.bridge(160n * USDC)
 		await followed(p)
@@ -444,13 +463,8 @@ describe("a bridge of several notes", () => {
 		})
 		const claim = vi.spyOn(p.batchPort, "claim")
 		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
-		expect(p.machine().failure?.code).toBe("NOT_CLAIMABLE")
-		expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
-			["claimed", undefined],
-			["bridged", "ready"],
-		])
-		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
-		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[a.record?.id, b.record?.id], [b.record?.id]])
+		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[b.record?.id]])
+		expect(p.machine().failure).toBeNull()
 		expect(p.picks().map((x) => x.state)).toEqual(["claimed", "claimed"])
 		expect(batchStage(p.machine())).toBe("claimed")
 	})

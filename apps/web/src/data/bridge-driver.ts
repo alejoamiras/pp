@@ -1000,9 +1000,10 @@ async function readyTogether(st: State, waiting: readonly BridgedPick[], dispatc
 /**
  * Waits on every bridged pick's message and marks the ready ones together, so one claim carries them
  * all, as `readyTogether` bounds the wait; a pick still waiting past the bound is left `unread`, for
- * Check again. It never shows as the screen's failure, which a Send the rest under way owns.
+ * Check again. It never shows as the screen's failure, which a Send the rest under way owns. `alone`
+ * (a batch read back after a reload) marks each pick as its own wait settles, so none holds another.
  */
-async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
+async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal, alone = false): Promise<void> {
 	const bridged = bridgedPicks(picks)
 	const held = bridged.filter((p) => st.claims.has(p.record.id))
 	if (held.length > 0 && !signal.aborted)
@@ -1012,6 +1013,7 @@ async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dis
 		})
 	const waiting = bridged.filter((p) => !st.claims.has(p.record.id) && p.claim !== "ready")
 	if (waiting.length === 0 || signal.aborted) return
+	if (alone) return followAlone(st, waiting, dispatch, signal)
 	const { ready, late } = await readyTogether(st, waiting, dispatch, signal)
 	const marks: PickPatch[] = [
 		...ready.map((note): PickPatch => ({ note, claim: "ready" })),
@@ -1020,9 +1022,39 @@ async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dis
 	if (marks.length > 0 && !signal.aborted) dispatch({ type: "picks", picks: marks })
 }
 
-/** The picks one claim carries: ready, with no claim of the page out, of one recipient, at most one transaction's calls. */
-const claimChunk = (st: State, picks: readonly BatchPick[]): BridgedPick[] =>
-	readyChunk(picks, SPONSORED_CALLS_PER_TX, (p) => !st.claims.has(p.record.id))
+async function followAlone(st: State, waiting: readonly BridgedPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
+	await Promise.all(
+		waiting.map(async (p) => {
+			const claim = await st.deps.session.waitClaimable(p.record.id, signal).then(
+				() => "ready" as const,
+				() => "unread" as const,
+			)
+			if (!signal.aborted) dispatch({ type: "picks", picks: [{ note: p.note, claim }] })
+		}),
+	)
+}
+
+/** The picks a claim may carry: ready, with no claim of the page out, of one recipient; any number of them. */
+const claimable = (st: State, picks: readonly BatchPick[]): BridgedPick[] =>
+	readyChunk(picks, Number.POSITIVE_INFINITY, (p) => !st.claims.has(p.record.id))
+
+/**
+ * `picks` read again before a chunk is built from them, as the claim's own check reads them: one the
+ * journal reads claimed (core reads that from the chain) is claimed, even when `recover` failed, and,
+ * with both reads in, one neither claimable in the journal nor among `recover`'s unclaimed bridges is
+ * `unread`, for Check again. So one stale record leaves the chunk instead of refusing it.
+ */
+async function stalePicks(st: State, picks: readonly BridgedPick[], recipient: AztecAddress): Promise<PickPatch[]> {
+	const [journal, open] = await Promise.allSettled([st.deps.session.records(), st.deps.session.recover(recipient)])
+	if (journal.status === "rejected") return []
+	const step = new Map(journal.value.map((r) => [r.id, r.step]))
+	const listed = open.status === "fulfilled" ? new Set(open.value.map((r) => r.id)) : null
+	return picks.flatMap((p): PickPatch[] => {
+		const at = step.get(p.record.id)
+		if (at === "claimed") return [{ note: p.note, state: "claimed", record: p.record }]
+		return listed === null || at === "claimable" || listed.has(p.record.id) ? [] : [{ note: p.note, claim: "unread" }]
+	})
+}
 
 /** A chunk's outcome on its picks; a failure also shows as the screen's, each pick as `reread` found it. */
 function chunkEvents(chunk: readonly BridgedPick[], event: BridgeEvent, reread: readonly PickPatch[]): BridgeEvent[] {
@@ -1062,11 +1094,31 @@ const noteClaimed =
 		throw err
 	}
 
+/**
+ * The next chunk: the ready picks read again (`stalePicks`), then at most one transaction's calls of
+ * what is left. The chunk counts as out from the read on, so no other chunk or batch send starts.
+ */
 async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
-	const chunk = claimChunk(st, picks)
-	const [first] = chunk
-	if (!first || st.chunk.running) return
+	const ready = claimable(st, picks)
+	const [lead] = ready
+	if (!lead || st.chunk.running) return
 	if (batchRunning(st)) return dispatch({ type: "refused", code: "IN_FLIGHT" })
+	st.chunk.running = true
+	try {
+		const stale = await stalePicks(st, ready, lead.record.recipient)
+		if (signal.aborted) return
+		if (stale.length > 0) dispatch({ type: "picks", picks: stale })
+		const gone = new Set(stale.map((p) => p.note))
+		const chunk = ready.filter((p) => !gone.has(p.note)).slice(0, SPONSORED_CALLS_PER_TX)
+		if (chunk.length > 0) await sendChunk(st, chunk, dispatch, signal)
+	} finally {
+		st.chunk.running = false
+	}
+}
+
+/** Sends `chunk` in one Aztec transaction; the caller holds the chunk as out. */
+async function sendChunk(st: State, chunk: readonly BridgedPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
+	const first = chunk[0] as BridgedPick
 	const ctx = st.deps.context()
 	const release = startClaim(st, first.record, ctx, dispatch)
 	if (release === null) return
@@ -1076,14 +1128,12 @@ async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Disp
 	const claimed = new Set<string>()
 	try {
 		const c = claimContext(st, ctx, first.record.recipient)
-		st.chunk.running = true
 		for (const id of ids) st.claims.set(id, null)
 		dispatch({ type: "picks", picks: chunk.map((p) => ({ note: p.note, claim: "sending" })) })
 		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on).catch(noteClaimed(claimed)), release)
 		// Read while the chunk still counts as out, so no batch send starts before its events land.
 		if (event.type === "failed" && !signal.aborted) reread = await rereadChunk(st, chunk, claimed)
 	} finally {
-		st.chunk.running = false
 		release()
 	}
 	// A pending claim keeps every record of its chunk blocked: the page never resends them.
@@ -1145,7 +1195,8 @@ export function createBridgeDriver(deps: DriverDeps) {
 		/** Check again for one pick; reads only. The record when it found the bridge. */
 		checkPick: (pick: BatchPick, recipient: AztecAddress, dispatch: Dispatch, signal: AbortSignal) =>
 			checkPick(st, pick, recipient, dispatch, signal),
-		followBatch: (picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal) => followBatch(st, picks, dispatch, signal),
+		followBatch: (picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal, alone = false) =>
+			followBatch(st, picks, dispatch, signal, alone),
 		/**
 		 * Claims the next chunk of ready picks in one Aztec transaction; ignored while another chunk is out,
 		 * refused with `IN_FLIGHT` while a batch send is under way.

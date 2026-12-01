@@ -766,6 +766,23 @@ function heldReads() {
 /** The value beside a fact's term on screen. */
 const fact = (term: string) => screen.getAllByText(term).find((e) => e.tagName === "DT")?.nextElementSibling?.textContent
 
+/** A batch of A and B bridged to claimable, then a reload over the same store, on Balances. */
+async function reloadedBatch(store = storeWith(B60), then?: (first: App) => Promise<void>) {
+	const first = await home(store)
+	await openMain(first, "160")
+	await submit(first)
+	await waitFor(() => expect(stage()).toBe("waiting"))
+	act(() => first.control.advance(6))
+	await screen.findByTestId("claim-card")
+	await then?.(first)
+	first.unmount()
+	return home(store)
+}
+
+const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
+/** The reason a disabled button gives, from the element it names. */
+const reasonOf = (b: HTMLElement) => document.getElementById(b.getAttribute("aria-describedby") ?? "")?.textContent
+
 describe("a bridge of several notes", () => {
 	test("proving says i of N with each note proved, proving or queued, and that nothing is sent before the wallet asks", async () => {
 		let proofs = 0
@@ -827,6 +844,58 @@ describe("a bridge of several notes", () => {
 				.getAllByTestId("bridge-record")
 				.map((r) => buttonsOf(r)),
 		).toEqual([["Open"], ["Open"]])
+	})
+
+	test("after a reload, a batch's ready records claim together in one Aztec transaction", async () => {
+		const app = await reloadedBatch()
+		await app.user.click(await screen.findByRole("button", { name: "Claim 2 together" }))
+		const card = await screen.findByTestId("claim-card")
+		await app.user.click(within(card).getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec, each under its own label.")
+		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 1 })
+	})
+
+	test("after a reload, the ready records claim now and one not ready yet follows on its own, never holding them", async () => {
+		const app = await reloadedBatch(storeWith(B60, C40), async (first) => {
+			await first.user.click(screen.getAllByRole("button", { name: "Back to balances" })[0] as HTMLElement)
+			await first.user.click(noteRow(C).getByRole("button", { name: "Bridge to Aztec" }))
+			await first.user.type(screen.getByLabelText(/Amount to bridge/), "40")
+			await submit(first)
+			await screen.findByText("Mined: waiting for Aztec to include the message")
+		})
+		await app.user.click(await screen.findByRole("button", { name: "Claim 3 together" }))
+		screen.getByText("From 3 pool notes, in 2 Ethereum transactions.")
+		const card = within(await screen.findByTestId("claim-card"))
+		card.getByText("It claims 2 of 3 notes.")
+		expect(screen.getAllByTestId("pick-row").map((r) => [r.dataset.note, within(r).getByText(/^Bridged/).textContent])).toEqual([
+			[C.toString(), "Bridged; waiting for Aztec"],
+		])
+		await app.user.click(card.getByRole("button", { name: "Claim on Aztec" }))
+		await waitFor(() => expect(pickRow(A).queryByText("Claimed")).not.toBeNull())
+		expect([B, C].map((n) => pickRow(n).getByText(/^(Claimed|Bridged; waiting for Aztec)$/).textContent)).toEqual([
+			"Claimed",
+			"Bridged; waiting for Aztec",
+		])
+		expect(app.control.state().sent.aztec).toBe(1)
+		act(() => app.control.advance(6))
+		await app.user.click(within(await screen.findByTestId("claim-card")).getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec, each under its own label.")
+		expect(app.control.state().sent.aztec).toBe(2)
+	})
+
+	test("after a reload, Claim together waits while another bridge is under way, and replaces nothing", async () => {
+		const app = await reloadedBatch(storeWith(B60, C40))
+		app.control.hangNext("prove")
+		await app.user.click(noteRow(C).getByRole("button", { name: "Bridge to Aztec" }))
+		await app.user.type(screen.getByLabelText(/Amount to bridge/), "40")
+		await submit(app)
+		await screen.findByTestId("proving")
+		await app.user.click(screen.getAllByRole("button", { name: "Back to balances" })[0] as HTMLElement)
+		const together = screen.getByRole("button", { name: "Claim 2 together" })
+		expect([disabled(together), reasonOf(together)]).toEqual([true, "Finish the bridge in progress first."])
+		await app.user.click(together)
+		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
+		screen.getByTestId("proving")
 	})
 
 	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {

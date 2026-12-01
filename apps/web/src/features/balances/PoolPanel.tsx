@@ -4,10 +4,10 @@ import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
 import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
-import { groupBridges } from "../../data/bridge-group"
+import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
-import { type NoteRow, poolNotesView } from "../../data/model"
+import { bridgeFinished, type NoteRow, poolNotesView } from "../../data/model"
 import type { Session } from "../../data/ports"
 import type { PoolState } from "../../data/reconcile"
 import {
@@ -271,13 +271,41 @@ function openRecords(pool: PoolState): ReadonlyMap<string, { record: BridgeRecor
 	])
 }
 
+/**
+ * The connected account's bridges, two or more, on the batch screen as one batch whose claim chunks
+ * carry them together; under the same rule as starting a bridge. Back to that screen while it holds them.
+ */
+function ClaimTogether({ pool }: { pool: PoolState }) {
+	const { bridge, go, aztecAccount } = useApp()
+	const block = useBridgeBlock(pool.bridgeUnavailable)
+	const set = claimSet(pool.bridges, pool.noteOf, aztecAccount)
+	if (!set) return null
+	const shown = new Set(bridge.machine.batch?.picks.map((p) => p.record?.id))
+	const onScreen = set.picks.every((p) => shown.has(p.record.id))
+	return (
+		<ActionButton
+			variant="primary"
+			disabledReason={onScreen ? undefined : block}
+			onClick={() => {
+				if (!onScreen) bridge.readBack(set)
+				go("bridge")
+			}}
+		>
+			Claim {set.picks.length} together
+		</ActionButton>
+	)
+}
+
 function BridgesInProgress({ pool }: { pool: PoolState }) {
+	const { bridge, go } = useApp()
 	const open = openRecords(pool)
 	// An open record alone stays on its note's row only; one sharing its transaction joins that group.
 	const groups = groupBridges([...pool.bridges, ...[...open.values()].map((o) => o.record)]).filter(
 		(g) => g.records.length > 1 || !open.has(g.records[0]?.id ?? ""),
 	)
-	if (groups.length === 0 && pool.consumed.length === 0) return null
+	// Leaving a claimed bridge closes it, so one still open here was claimed while the user was elsewhere.
+	const claimed = bridge.subject !== null && bridgeFinished(bridge.machine)
+	if (groups.length === 0 && pool.consumed.length === 0 && !claimed) return null
 	const row = (r: BridgeRecordView) => {
 		const o = open.get(r.id)
 		return o ? <OpenRecordRow key={r.id} record={r} state={o.state} /> : <BridgeRecordRow key={r.id} record={r} pool={pool} />
@@ -285,6 +313,15 @@ function BridgesInProgress({ pool }: { pool: PoolState }) {
 	return (
 		<div className="grid gap-2">
 			<p className="text-cap font-bold tracking-[0.06em] text-ink-3 uppercase">Bridges in progress</p>
+			{claimed ? (
+				<Callout tone="ok" title="Claimed" role="status">
+					<p>The bridge you left is claimed: the funds are on Aztec.</p>
+					<div className="mt-2">
+						<ActionButton onClick={() => go("bridge")}>Open</ActionButton>
+					</div>
+				</Callout>
+			) : null}
+			<ClaimTogether pool={pool} />
 			{groups.map((g) =>
 				g.records.length === 1 ? (
 					row(g.records[0] as BridgeRecordView)

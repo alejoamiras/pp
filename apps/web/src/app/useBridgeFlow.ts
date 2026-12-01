@@ -11,6 +11,7 @@ import {
 	type ShownContext,
 	shownOf,
 } from "../data/bridge-driver"
+import type { ClaimSet } from "../data/bridge-group"
 import { type BatchPick, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
 import { BridgeFailure, type UiCode } from "../data/errors"
 import type { Session } from "../data/ports"
@@ -235,7 +236,7 @@ function useFollowBatch({ driver, dispatch, machine, run, following }: BatchDeps
 		const waiting = batch.picks.filter((p) => p.state === "bridged" && p.claim === "waiting" && !following.current.has(p.note))
 		if (waiting.length === 0) return
 		for (const p of waiting) following.current.add(p.note)
-		void driver.followBatch(waiting, dispatch, run.current.signal)
+		void driver.followBatch(waiting, dispatch, run.current.signal, batch.readBack === true)
 	}, [driver, dispatch, batch, run, following])
 }
 
@@ -381,6 +382,16 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		[fresh],
 	)
 
+	/** `claimSet`'s bridges on a fresh screen as one batch, whose claim chunks carry them together. */
+	const readBack = useCallback(
+		(set: ClaimSet) => {
+			fresh()
+			dispatch({ type: "read-back", recipient: set.recipient, picks: set.picks })
+			setSubject({ note: null, amount: null, recipient: set.recipient, shown: shownNow(), main: true, picked: set.notes })
+		},
+		[fresh, shownNow],
+	)
+
 	const resume = useCallback(
 		(record: BridgeRecordView, note: PoolNoteView | null) => {
 			const signal = fresh()
@@ -409,6 +420,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		screen: useMemo(() => screenMode(machine, subject, picking), [machine, subject, picking]),
 		open,
 		resume,
+		readBack,
 		submit,
 		resend,
 		retry,
