@@ -43,7 +43,13 @@ function eyebrow(m: BridgeMachine, mode: View): string {
 
 /** A batch's notes and its Ethereum transactions: one for a run, any number for bridges read back together. */
 function batchSource(picks: readonly BatchPick[]): string {
-	const txs = new Set(picks.flatMap((p) => (p.l1TxHash ? [p.l1TxHash.toLowerCase()] : [])))
+	// A pick's own hash goes when its state changes; its record keeps the one it was bridged in.
+	const txs = new Set(
+		picks.flatMap((p) => {
+			const hash = p.record?.l1TxHash ?? p.l1TxHash
+			return hash ? [hash.toLowerCase()] : []
+		}),
+	)
 	return txs.size > 1
 		? `From ${picks.length} pool notes, in ${txs.size} Ethereum transactions.`
 		: `From ${picks.length} pool notes, in one Ethereum transaction.`

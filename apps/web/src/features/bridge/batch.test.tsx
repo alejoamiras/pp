@@ -898,6 +898,26 @@ describe("a bridge of several notes", () => {
 		screen.getByTestId("proving")
 	})
 
+	test("after a reload, while one record's claim is with the Aztec wallet, another record's Open and Claim together wait, and its screen stays", async () => {
+		const app = await reloadedBatch()
+		const rows = () => screen.getAllByTestId("bridge-record")
+		await app.user.click(within(rows()[0] as HTMLElement).getByRole("button", { name: "Open" }))
+		app.control.hangNext("claim")
+		await app.user.click(await screen.findByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("Approve the claim in your Aztec wallet")
+		await app.user.click(screen.getAllByRole("button", { name: "Back to balances" })[0] as HTMLElement)
+		const waiting = [
+			within(rows()[1] as HTMLElement).getByRole("button", { name: "Open" }),
+			screen.getByRole("button", { name: "Claim 2 together" }),
+		]
+		expect(waiting.map((b) => [disabled(b), reasonOf(b)])).toEqual([
+			[true, "Finish the bridge in progress first."],
+			[true, "Finish the bridge in progress first."],
+		])
+		await app.user.click(within(rows()[0] as HTMLElement).getByRole("button", { name: "Open" }))
+		screen.getByText("Approve the claim in your Aztec wallet")
+	})
+
 	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {
 		const store = storeWith(B60)
 		const first = await home(store)
@@ -1043,7 +1063,9 @@ describe("a bridge of several notes that did not all go through", () => {
 			sessionWith((session) => {
 				const port = session.batch as NonNullable<Session["batch"]>
 				// The claim lands on chain at once; the wallet's answer waits for the gate.
-				return { batch: { ...port, claim: (ids, on) => port.claim(ids, on).then((sent) => answer.gate.then(() => sent)) } }
+				return {
+					batch: { ...port, claim: (ids, on, from) => port.claim(ids, on, from).then((sent) => answer.gate.then(() => sent)) },
+				}
 			})(patch(s)),
 		)
 		await openMain(app, "200")

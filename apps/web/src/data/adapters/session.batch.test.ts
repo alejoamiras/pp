@@ -223,22 +223,23 @@ describe("the stack session's batches", () => {
 		r.client.records.mockResolvedValue([stale] as never)
 		await r.batch.submit([p7, p8], [a7, a8], hooks)
 		r.client.recover.mockResolvedValue([{ id: "r1", ...copied }] as never)
-		await expect(r.batch.claim(["r1"], on)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
+		await expect(r.batch.claim(["r1"], on, RECIPIENT)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
 		expect(r.client.claimCall).toHaveBeenCalledWith(expect.anything(), copied)
 
 		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, l1TxHash: TX }] as never)
-		await expect(r.batch.claim(["r1"], on), "another receipt under the id").rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		await expect(r.batch.claim(["r1"], on, RECIPIENT), "another receipt under the id").rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
 		expect(r.sends).toHaveLength(1)
 	})
 
-	test("refuses a chunk holding a record claimed since it was read before asking the wallet, and sends a ready one once", async () => {
+	test("refuses a chunk holding a record claimed since it was read, or one to a recipient other than the one checked, before asking the wallet, and sends a ready one once", async () => {
 		const r = await rig()
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimed")])
-		await expect(r.batch.claim(["r1", "r2"], on)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: ["r2"] })
+		await expect(r.batch.claim(["r1", "r2"], on, RECIPIENT)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: ["r2"] })
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])
+		await expect(r.batch.claim(["r1", "r2"], on, A32("2d") as AztecAddress)).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
 		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 
-		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])
-		await expect(r.batch.claim(["r1", "r2"], on)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
+		await expect(r.batch.claim(["r1", "r2"], on, RECIPIENT)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
 		const [payload] = r.sends
 		expect(payload?.calls.map((c) => [parseAztecAddress(c.to), c.name])).toEqual([
 			[r.fpc, "sponsor_unconditionally"],

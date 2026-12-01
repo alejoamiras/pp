@@ -382,14 +382,18 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		[fresh],
 	)
 
-	/** `claimSet`'s bridges on a fresh screen as one batch, whose claim chunks carry them together. */
+	/**
+	 * `claimSet`'s bridges on a fresh screen as one batch, whose claim chunks carry them together. Ignored
+	 * while a claim chunk of the page is out, read now, as the screen that would hold its answer can lag it.
+	 */
 	const readBack = useCallback(
 		(set: ClaimSet) => {
+			if (driver?.claiming()) return
 			fresh()
 			dispatch({ type: "read-back", recipient: set.recipient, picks: set.picks })
 			setSubject({ note: null, amount: null, recipient: set.recipient, shown: shownNow(), main: true, picked: set.notes })
 		},
-		[fresh, shownNow],
+		[driver, fresh, shownNow],
 	)
 
 	const resume = useCallback(

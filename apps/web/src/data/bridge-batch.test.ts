@@ -18,7 +18,7 @@ import { createSendLock } from "./send-lock"
 
 const USDC = 1_000_000n
 /** The seeded approved note, and three more, so one bridge can take four. */
-const [A, B, C, D] = [0x1001n, 0x2001n, 0x2002n, 0x2003n]
+const [A, B, C, D, E] = [0x1001n, 0x2001n, 0x2002n, 0x2003n, 0x2004n]
 const EXTRA = [
 	{ commitment: B, value: 60n * USDC },
 	{ commitment: C, value: 40n * USDC },
@@ -452,21 +452,72 @@ describe("a bridge of several notes", () => {
 		},
 	)
 
-	test("a record claimed elsewhere leaves the chunk before it is built, and the rest claim in that one transaction", async () => {
+	test("a record claimed elsewhere leaves the claim card's chunk before it is built: the rest of the card claim in one transaction, never a fifth pick it did not show", async () => {
 		const p = await page()
-		await p.bridge(160n * USDC)
-		await followed(p)
-		const [a, b] = p.picks() as [BatchPick, BatchPick]
+		await p.bridge(230n * USDC)
+		p.world.update((s) => void s.notes.push({ commitment: E, value: 20n * USDC, label: LABELS.bridgeable, status: "approved" }))
+		await p.bridge(20n * USDC)
+		const pool = await readPool(p.session, [ACCOUNTS.aztec])
+		const set = claimSet(pool.bridges, pool.noteOf, ACCOUNTS.aztec)
+		p.dispatch({ type: "reset" })
+		p.dispatch({ type: "read-back", recipient: ACCOUNTS.aztec, picks: set?.picks ?? [] })
+		const following = p.driver.followBatch(p.picks(), p.dispatch, p.signal, true)
+		p.control.advance(6)
+		await following
+		const ids = p.picks().map((x) => x.record?.id)
+		expect(ids).toHaveLength(5)
 		p.world.update((s) => {
-			const r = s.bridges.find((x) => x.id === a.record?.id)
+			const r = s.bridges.find((x) => x.id === ids[0])
 			if (r) r.state = "claimed"
 		})
 		const claim = vi.spyOn(p.batchPort, "claim")
 		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
-		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[b.record?.id]])
+		expect(claim.mock.calls.map(([x]) => x)).toEqual([ids.slice(1, 4)])
 		expect(p.machine().failure).toBeNull()
-		expect(p.picks().map((x) => x.state)).toEqual(["claimed", "claimed"])
+		expect(p.picks().map((x) => x.claim ?? x.state)).toEqual(["claimed", "claimed", "claimed", "claimed", "ready"])
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim.mock.calls.at(-1)?.[0]).toEqual([ids[4]])
 		expect(batchStage(p.machine())).toBe("claimed")
+	})
+
+	test("a chunk refused for a record claimed after the chunk was built marks it claimed from the refusal, so the next chunk leaves it out and the batch reaches claimed", async () => {
+		const p = await page()
+		await p.bridge(160n * USDC)
+		await followed(p)
+		const [a, b] = p.picks() as [BatchPick, BatchPick]
+		const send = p.batchPort.claim.bind(p.batchPort)
+		const claim = vi.spyOn(p.batchPort, "claim").mockImplementationOnce(async (ids, on, from) => {
+			p.world.update((s) => {
+				const r = s.bridges.find((x) => x.id === a.record?.id)
+				if (r) r.state = "claimed"
+			})
+			return send(ids, on, from)
+		})
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(p.machine().failure?.code).toBe("NOT_CLAIMABLE")
+		expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
+			["claimed", undefined],
+			["bridged", "ready"],
+		])
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[a.record?.id, b.record?.id], [b.record?.id]])
+		expect(batchStage(p.machine())).toBe("claimed")
+	})
+
+	test("a claim whose read before the chunk never settles holds the send and the chunk only until the screen goes, and sends nothing", async () => {
+		const p = await page()
+		await p.bridge(160n * USDC)
+		await followed(p)
+		vi.spyOn(p.session, "records").mockReturnValue(new Promise(() => {}))
+		const claim = vi.spyOn(p.batchPort, "claim")
+		const run = new AbortController()
+		const claiming = p.driver.claimBatch(p.picks(), p.dispatch, run.signal)
+		await Promise.resolve()
+		expect([p.driver.claiming(), p.outstanding.lock.holder()]).toEqual([true, "claim"])
+		expect(p.picks().map((x) => x.claim)).toEqual(["sending", "sending"])
+		run.abort()
+		await claiming
+		expect([p.driver.claiming(), p.outstanding.lock.holder(), claim.mock.calls.length]).toEqual([false, null, 0])
 	})
 
 	test("a bridged outcome whose record reads claimed places its pick claimed, with no claim to wait on", async () => {
@@ -561,7 +612,7 @@ describe("a bridge of several notes", () => {
 		expect(prove).not.toHaveBeenCalled()
 	})
 
-	test("a bridged note with no record left that recover misses reads again unread with Check again, from a refused chunk or Check again, never claimed", async () => {
+	test("a bridged note with no record left that recover misses reads unread with Check again before its chunk or on Check again, never claimed, and the other claims meanwhile", async () => {
 		const p = await page()
 		await p.bridge(160n * USDC)
 		await followed(p)
@@ -574,19 +625,16 @@ describe("a bridge of several notes", () => {
 		const missed = vi
 			.spyOn(p.session, "recover")
 			.mockImplementation(async (to) => (await recover(to)).filter((r) => r.id !== a.record?.id))
-		// The stack refuses a record with no journal view that recover does not list, naming none claimed.
-		vi.spyOn(p.batchPort, "claim").mockRejectedValueOnce(new BridgeFailure("NOT_CLAIMABLE"))
-		const unread = () => {
-			expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
-				["bridged", "unread"],
-				["bridged", "ready"],
-			])
+		const claim = vi.spyOn(p.batchPort, "claim")
+		const unread = (b: string | undefined) => {
+			expect(p.picks().map((x) => x.claim ?? x.state)).toEqual(["unread", b])
 			expect(pickActions(p.picks()[0] as BatchPick)).toEqual(["check"])
 		}
 		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
-		unread()
+		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[p.picks()[1]?.record?.id]])
+		unread("claimed")
 		await p.driver.checkPick(p.picks()[0] as BatchPick, ACCOUNTS.aztec, p.dispatch, p.signal)
-		unread()
+		unread("claimed")
 		missed.mockRestore()
 		await p.driver.checkPick(p.picks()[0] as BatchPick, ACCOUNTS.aztec, p.dispatch, p.signal)
 		await followed(p)

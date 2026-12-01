@@ -178,11 +178,12 @@ export interface BatchPort {
 	 */
 	submit(ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<readonly BatchOutcome[]>
 	/**
-	 * Claims 1 to `SPONSORED_CALLS_PER_TX` records of one recipient in one sponsored transaction.
+	 * Claims 1 to `SPONSORED_CALLS_PER_TX` records of one recipient, `from`, in one sponsored transaction
+	 * sent from it: `from` is the recipient the caller checked, never one this port read since.
 	 * @throws RangeError for a count outside that or a second recipient, and `NOT_CLAIMABLE` for a record
-	 *   claimed already or not found, both before the handoff
+	 *   claimed already, not found or to a recipient other than `from`, all before the handoff
 	 */
-	claim(ids: readonly string[], on: ClaimHooks): Promise<Sent>
+	claim(ids: readonly string[], on: ClaimHooks, from: AztecAddress): Promise<Sent>
 }
 
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */

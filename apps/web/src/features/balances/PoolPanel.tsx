@@ -42,15 +42,22 @@ function useScreenHeld(): string | undefined {
 	return undefined
 }
 
+/** Why the bridge on screen must not be replaced by another, or `undefined`: a wallet or the prover still has it. */
+function useScreenBusy(): string | undefined {
+	const { bridge } = useApp()
+	const held = useScreenHeld()
+	if (bridge.subject && (BUSY.has(bridge.machine.phase) || batchBusy(bridge.machine))) return "Finish the bridge in progress first."
+	return held
+}
+
 /** Why this note's bridge, or the main one, cannot start, or `undefined`; `unavailable`: the session has no bridge part. */
 function useBridgeBlock(unavailable = false): string | undefined {
-	const { connection, refusal, bridge } = useApp()
-	const held = useScreenHeld()
+	const { connection, refusal } = useApp()
+	const busy = useScreenBusy()
 	if (unavailable) return messageOf("BRIDGE_UNAVAILABLE")
 	if (!connection) return messageOf("AZTEC_NOT_CONNECTED")
 	if (refusal("claim") !== null) return "Your Aztec wallet did not allow claiming. Connect again and allow it."
-	if (bridge.subject && (BUSY.has(bridge.machine.phase) || batchBusy(bridge.machine))) return "Finish the bridge in progress first."
-	return held
+	return busy
 }
 
 /**
@@ -224,13 +231,16 @@ const STEP_TEXT: Record<string, string> = {
 	claimable: "Ready to claim",
 }
 
-/** One record and its own Open: the record on the batch screen goes back to that screen; any other resumes alone. */
+/**
+ * One record and its own Open: the record on the batch screen goes back to that screen; any other
+ * resumes alone, which replaces the screen, so not while a wallet or the prover has it.
+ */
 function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: PoolState }) {
 	const { source, bridge, go } = useApp()
-	const held = useScreenHeld()
+	const busy = useScreenBusy()
 	const m = bridge.machine
+	const onScreen = m.record?.id === r.id || m.batch?.picks.some((p) => p.record?.id === r.id) === true
 	const open = () => {
-		const onScreen = m.record?.id === r.id || m.batch?.picks.some((p) => p.record?.id === r.id)
 		if (!onScreen) bridge.resume(r, pool.noteOf.get(r.id) ?? null)
 		go("bridge")
 	}
@@ -243,7 +253,7 @@ function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: 
 				<Amount value={r.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} qualifier="to Aztec" />
 				<span className="text-xs text-ink-3">{STEP_TEXT[r.step as string] ?? "In progress"}</span>
 			</span>
-			<ActionButton disabledReason={held} onClick={open}>
+			<ActionButton disabledReason={onScreen ? undefined : busy} onClick={open}>
 				Open
 			</ActionButton>
 		</div>
@@ -280,7 +290,10 @@ function ClaimTogether({ pool }: { pool: PoolState }) {
 	const block = useBridgeBlock(pool.bridgeUnavailable)
 	const set = claimSet(pool.bridges, pool.noteOf, aztecAccount)
 	if (!set) return null
-	const shown = new Set(bridge.machine.batch?.picks.map((p) => p.record?.id))
+	// Only as a bridge: a pick still unconfirmed there would hide that it has bridged since.
+	const shown = new Set(
+		bridge.machine.batch?.picks.flatMap((p) => (p.state === "bridged" || p.state === "claimed" ? [p.record?.id] : [])),
+	)
 	const onScreen = set.picks.every((p) => shown.has(p.record.id))
 	return (
 		<ActionButton
