@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import type { RootRecord } from "@pp/label-paths"
 import { MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { claimRows, PortClaimConflict, releaseNamed } from "@pp/run-isolation/ports"
@@ -80,7 +80,16 @@ describe("the standalone bot", () => {
 		const asp = await stubAsp()
 		try {
 			await expect(fetchLeaves(asp.url)).rejects.toThrow("HTTP 404")
-			let record: RootRecord = { sequence: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+			let record: RootRecord = {
+				sequence: 0n,
+				poolRoot: 0n,
+				birthRoot: 0n,
+				l1Block: 0n,
+				rootTime: 0n,
+				root: 0n,
+				poolSize: 0n,
+				birthSize: 0n,
+			}
 			const ports: Ports = {
 				tip: async () => ({ number: 10, hash: "0x01", time: 1_000n }),
 				record: async () => record,
@@ -91,7 +100,7 @@ describe("the standalone bot", () => {
 				aspLeaves: scopedLeaves(config({ aspApiUrl: asp.url }).deployment),
 				birthLeaves: async () => [],
 				post: async (a) => {
-					record = { ...a }
+					record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 					return { inclusionTime: 1_072n }
 				},
 				log: () => {},
@@ -347,7 +356,7 @@ describe("the standalone bot", () => {
 			const post: Ports["post"] = () =>
 				new Promise((ok, fail) => (settle = (passes) => (passes ? ok({ inclusionTime: 1n }) : fail(new Error("reverted")))))
 			const { ports, postingSince } = trackPosts({ post } as Ports)
-			const args = { sequence: 1n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+			const args = { sequence: 1n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, root: 0n, poolSize: 0n, birthSize: 0n }
 			for (const passes of [true, false]) {
 				expect(postingSince()).toBeUndefined()
 				const posted = ports.post(args)

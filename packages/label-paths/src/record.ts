@@ -1,9 +1,9 @@
-import { BN254_P } from "@pp/bridge-spec"
-import type { RootRecord } from "./snapshot"
+import { BN254_P, combineRoots } from "@pp/bridge-spec"
+import { type RootRecord, SnapshotError } from "./snapshot"
 
 export type Hex = `0x${string}`
 
-/** The registry's `current` slot: `WithHash<RootRecord, 5>` keeps the five fields here, in order, then their hash. A test pins it to the artifact. */
+/** The registry's `current` slot: `WithHash<RootRecord, 6>` keeps the six fields here, in order, then their hash. A test pins it to the artifact. */
 export const ROOT_RECORD_SLOT = 4n
 
 /** The registry's `SIZES_SLOT`, outside its declared storage: the pool list's length here, the birth list's one slot up. A test pins it to the source. */
@@ -60,19 +60,38 @@ function decode(v: unknown, field: string, limit: bigint): bigint {
 }
 
 /**
+ * Throws unless `r` is a record the registry can hold. A zero pool root is `set_poster`'s reset (or no
+ * post yet), which clears every field but `sequence`. Any other record has a pool length, a birth length
+ * that is 0 exactly when the birth root is, and `root = combineRoots(poolRoot, birthRoot)`. A violation
+ * throws `SnapshotError("RootMismatch")` naming the field, except a pool root without a pool length,
+ * which throws an `Error`: the registry predates list lengths.
+ */
+export function checkRootRecord(r: RootRecord): void {
+	if (r.poolRoot === 0n) {
+		for (const k of ["root", "birthRoot", "l1Block", "rootTime", "poolSize", "birthSize"] as const)
+			if (r[k] !== 0n) throw new SnapshotError("RootMismatch", k)
+		return
+	}
+	if (r.poolSize === 0n) throw new Error("readRootRecord: a pool root without a pool length: the registry predates list lengths")
+	if ((r.birthRoot === 0n) !== (r.birthSize === 0n)) throw new SnapshotError("RootMismatch", "birthSize")
+	if (r.root !== combineRoots(r.poolRoot, r.birthRoot)) throw new SnapshotError("RootMismatch", "root")
+}
+
+/**
  * The registry's record and list lengths, keyless, by plain JSON-RPC to an Aztec node. `at` (a block
- * number or hash; default the latest block) is resolved to one block hash first, and all seven slots are
+ * number or hash; default the latest block) is resolved to one block hash first, and all eight slots are
  * read at it, so the lengths are the ones posted with the roots. Throws `RegistryAddressError` before any
  * request for a malformed `registry`, an `Error` naming the JSON-RPC method on a node error or an
- * out-of-range value, and an `Error` for a pool root without a pool length (a registry that predates them).
+ * out-of-range value, and what `checkRootRecord` throws for a record the registry cannot hold.
  * Aztec 6.0.0's node checks the hash, then reads each slot by block number, so a reorg during the call can
- * mix two blocks' values; a read after the reorg settles sees one block.
+ * mix two blocks' values; `checkRootRecord` refuses most such mixes, and a read after the reorg settles
+ * sees one block.
  */
 export async function readRootRecord(a: { aztecNode: string; registry: Hex; at?: number | Hex }): Promise<RootRecord> {
 	if (typeof a.registry !== "string" || !ADDRESS.test(a.registry) || BigInt(a.registry) >= BN254_P)
 		throw new RegistryAddressError(a.registry)
 	const hash = await blockHash(a.aztecNode, a.at)
-	const slots = [0n, 1n, 2n, 3n, 4n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
+	const slots = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
 	const raw = await Promise.all(
 		slots.map((s) =>
 			rpc<unknown>(a.aztecNode, "node_getPublicStorageAt", [{ hash }, a.registry, `0x${s.toString(16).padStart(64, "0")}`]),
@@ -84,10 +103,10 @@ export async function readRootRecord(a: { aztecNode: string; registry: Hex; at?:
 		birthRoot: decode(raw[2], "birthRoot", BN254_P),
 		l1Block: decode(raw[3], "l1Block", U64_LIMIT),
 		rootTime: decode(raw[4], "rootTime", U64_LIMIT),
-		poolSize: decode(raw[5], "poolSize", U32_LIMIT),
-		birthSize: decode(raw[6], "birthSize", U32_LIMIT),
+		root: decode(raw[5], "root", BN254_P),
+		poolSize: decode(raw[6], "poolSize", U32_LIMIT),
+		birthSize: decode(raw[7], "birthSize", U32_LIMIT),
 	}
-	if (record.poolRoot !== 0n && record.poolSize === 0n)
-		throw new Error("readRootRecord: a pool root without a pool length: the registry predates list lengths")
+	checkRootRecord(record)
 	return record
 }

@@ -79,7 +79,7 @@ content hash; `bridge_message` therefore asserts the payee width itself.
 |---|---|
 | `payee ≠ portal` | the portal's `settleRagequit` and `settlePublicExit`; the hub's `ragequit`, `exit_public` and `exit_private` |
 | the claim's recipient | the portal builds `TransactParams`; the hub derives the claim secret from its caller |
-| root freshness and the note's origin tree | the registry's `check_label`, the token |
+| root freshness and the label under the one root | the registry's `check_label`, the token |
 | signer and payload of the claim-key signature | `@pp/pool-client` (§ Claim key and salt) |
 | at most 2^18 leaves per tree | the bot, which builds the snapshots |
 

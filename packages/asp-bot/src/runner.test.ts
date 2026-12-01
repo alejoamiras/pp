@@ -1,3 +1,4 @@
+import { combineRoots } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
 import type { TickResult } from "./loop"
 import { IDLE_TICK_MS, Runner } from "./runner"
@@ -43,7 +44,16 @@ describe("the runner", () => {
 				event: "post-now",
 				id: 2,
 				ok: true,
-				record: { sequence: "2", poolRoot: "3", birthRoot: "0", l1Block: "4", rootTime: "5", poolSize: "6", birthSize: "0" },
+				record: {
+					sequence: "2",
+					root: combineRoots(3n, 0n).toString(),
+					poolRoot: "3",
+					birthRoot: "0",
+					l1Block: "4",
+					rootTime: "5",
+					poolSize: "6",
+					birthSize: "0",
+				},
 			},
 		])
 

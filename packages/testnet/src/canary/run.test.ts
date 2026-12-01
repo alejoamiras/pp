@@ -8,7 +8,14 @@ import { redact } from "../redact"
 import { CanaryReport } from "../report"
 import { scratchHome } from "../test-support"
 
-const m = vi.hoisted(() => ({ openBridgeSession: vi.fn(), activePath: vi.fn(), device: vi.fn(), account: vi.fn(), generateKey: vi.fn() }))
+const m = vi.hoisted(() => ({
+	openBridgeSession: vi.fn(),
+	activePath: vi.fn(),
+	device: vi.fn(),
+	account: vi.fn(),
+	generateKey: vi.fn(),
+	watchLists: vi.fn(),
+}))
 vi.mock("@pp/bridge-core", async (actual) => ({
 	...(await actual<typeof import("@pp/bridge-core")>()),
 	openBridgeSession: m.openBridgeSession,
@@ -19,6 +26,7 @@ vi.mock("@pp/bridge-core/account", async (actual) => ({
 	account: m.account,
 }))
 vi.mock("../checked-transfer", async (actual) => ({ ...(await actual<typeof import("../checked-transfer")>()), activePath: m.activePath }))
+vi.mock("../watch", async (actual) => ({ ...(await actual<typeof import("../watch")>()), watchLists: m.watchLists }))
 vi.mock("../keyfile", async (actual) => ({ ...(await actual<typeof import("../keyfile")>()), generateKey: m.generateKey }))
 vi.mock("../manifest", async (actual) => ({ ...(await actual<typeof import("../manifest")>()), toStackManifest: () => ({}) }))
 vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: () => "/no-circuits" }))
@@ -43,14 +51,25 @@ describe("the canary's attach and account steps", () => {
 		m.device.mockResolvedValue({ stop })
 		m.account.mockRejectedValue(new Error("no account"))
 		m.generateKey.mockReturnValue(SECRET)
+		m.watchLists.mockResolvedValue({ overlap: [], shields: { kind: "counted", count: 0n }, birthBound: "within", headroom: 1n })
 		const c = {
-			d: { expected: { amounts: { bridge: 10n } }, pool: { asset: ASSET }, bridge: { factory: ASSET }, network: { aztecNode: "n" } },
+			d: {
+				expected: { amounts: { bridge: 10n } },
+				pool: { asset: ASSET },
+				bridge: { factory: ASSET, token: h(9) },
+				network: { aztecNode: "n" },
+			},
 			l1: { readContract: async () => false },
 			node: {
 				getTxReceipt: async () => ({ status: "checkpointed", executionResult: "success", blockNumber: 7, blockHash: h(70) }),
 				getBlockData: async () => ({ blockHash: h(70) }),
 			},
 			postHash: h(1),
+			spendIo: {
+				tip: async () => ({ number: 7, hash: h(70), timestamp: 0n }),
+				record: async () => ({ sequence: 5n, birthSize: 0n }),
+				snapshot: async () => ({}),
+			},
 			ownerKey: OWNER_KEY,
 			payee: PAYEE,
 			minSequence: 5n,
@@ -59,6 +78,7 @@ describe("the canary's attach and account steps", () => {
 		await expect(runCanary(c as never)).rejects.toThrow("no account")
 		const signature = await privateKeyToAccount(OWNER_KEY).signTypedData(secretDerivationTypedData(PAYEE))
 		const { signingKey, secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(SECRET))
+		expect(m.watchLists.mock.calls.length).toBe(1)
 		expect([stop.mock.calls.length, m.device.mock.calls[0]?.[1]]).toEqual([1, { proverEnabled: true, sandboxKeysOnly: false }])
 		expect(redact([signature, SECRET, signingKey.toString(), secretKey.toString()].join(" "))).toBe(
 			Array(4).fill("[redacted]").join(" "),

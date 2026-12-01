@@ -1,4 +1,14 @@
-import { aspLeaf, assertLeanImtMember, BN254_P, buildLeanImt } from "@pp/bridge-spec"
+import {
+	aspLeaf,
+	assertLeanImtMember,
+	BIRTH_SIDE,
+	BN254_P,
+	buildLeanImt,
+	combinedPath,
+	combineRoots,
+	POOL_SIDE,
+	type Side,
+} from "@pp/bridge-spec"
 import * as fc from "fast-check"
 import { describe, expect, it } from "vitest"
 import { propertyParams } from "../../../vitest.base"
@@ -161,29 +171,31 @@ describe("ASP snapshot codec properties (clients parse a server's bytes)", () =>
 		mutations.testTimeout,
 	)
 
-	const paths = propertyParams(import.meta.url, "pathFor finds a label in its origin's tree only, at its first offset", 60, 3_000)
+	const name = "pathFor finds a label in the birth list, else the pool list, at its first offset, under the root over both"
+	const paths = propertyParams(import.meta.url, name, 60, 3_000)
 	it(
-		"pathFor finds a label in its origin's tree only, at its first offset",
+		name,
 		() => {
 			const input = valid.chain((v) =>
-				fc.record({
-					v: fc.constant(v),
-					probe: fc.oneof(fc.constantFrom(...v.pool, ...v.birth, 1n), field),
-					origin: fc.constantFrom(0 as const, 1 as const),
-				}),
+				fc.record({ v: fc.constant(v), probe: fc.oneof(fc.constantFrom(...v.pool, ...v.birth, 1n), field) }),
 			)
 			fc.assert(
-				fc.property(input, ({ v: { snap }, probe, origin }) => {
-					const leaves = origin === 0 ? snap.poolLeaves : snap.birthLeaves
-					const root = origin === 0 ? snap.poolRoot : snap.birthRoot
-					const offset = leaves.indexOf(aspLeaf(probe))
-					const path = pathFor(snap, probe, origin)
+				fc.property(input, ({ v: { snap }, probe }) => {
+					// A registry record always has a pool list, so no record matches a snapshot without one.
+					fc.pre(snap.poolLeaves.length > 0)
+					const leaf = aspLeaf(probe)
+					const atBirth = snap.birthLeaves.indexOf(leaf)
+					const [side, leaves, offset, other] =
+						atBirth >= 0
+							? [BIRTH_SIDE, snap.birthLeaves, atBirth, snap.poolRoot]
+							: [POOL_SIDE, snap.poolLeaves, snap.poolLeaves.indexOf(leaf), snap.birthRoot]
+					const path = pathFor(snap, probe)
 					if (offset < 0) {
 						expect(path).toBeNull()
 						return
 					}
-					expect(path).toEqual(buildLeanImt(leaves).path(offset))
-					assertLeanImtMember(aspLeaf(probe), path!, root)
+					expect(path).toEqual(combinedPath(buildLeanImt(leaves).path(offset), side as Side, other))
+					assertLeanImtMember(leaf, path!, combineRoots(snap.poolRoot, snap.birthRoot))
 				}),
 				paths.fc,
 			)

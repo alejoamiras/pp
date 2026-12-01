@@ -15,7 +15,7 @@ const REGISTRY = 0x9e9n
 const D: ClientDeployment = { ...DEPLOYMENT, token: TOKEN, outbox: "0x00000000000000000000000000000000000000b4" }
 const OUT = vectors.out[0]!
 const LABEL = 0x1abe1n
-const PATH: LabelPath = { index: 1, depth: 1, siblings: [5n, ...Array<bigint>(17).fill(0n)] }
+const PATH: LabelPath = { index: 1, depth: 1, siblings: [5n, ...Array<bigint>(18).fill(0n)] }
 
 let classes: { hub: string; token: string }
 beforeAll(async () => {
@@ -74,7 +74,7 @@ describe("exitPrivatePayload", () => {
 	const refused = vectors.rejections
 		.filter((r) => r.fn === "exitContent")
 		.map((r) => [r.name, { payee: payeeOf(r.args.payee!), amount: BigInt(r.args.amount!) }, r.error] as const)
-	const deep: LabelPath = { index: 0, depth: 19, siblings: Array<bigint>(18).fill(0n) }
+	const deep: LabelPath = { index: 0, depth: 20, siblings: Array<bigint>(19).fill(0n) }
 	it.each([
 		...refused,
 		["the portal as payee", { payee: PORTAL }, "PayeeIsPortal"] as const,
@@ -86,14 +86,19 @@ describe("exitPrivatePayload", () => {
 		["label 0", { label: 0n }, "LabelOutOfRange"] as const,
 		["a label that is not a bigint", { label: 5 as unknown as bigint }, "LabelOutOfRange"] as const,
 		["a label of p", { label: BN254_P }, "LabelOutOfRange"] as const,
-		["a path deeper than 18", { path: deep }, "DepthOutOfRange"] as const,
+		["a path deeper than 19", { path: deep }, "DepthOutOfRange"] as const,
+		[
+			"a depth-0 path, which joins no subtree",
+			{ path: { index: 0, depth: 0, siblings: Array<bigint>(19).fill(0n) } },
+			"DepthOutOfRange",
+		] as const,
 		["an index bit at or above the depth", { path: { ...PATH, index: 2 } }, "IndexOutOfRange"] as const,
 		[
 			"a sibling above the depth",
-			{ path: { ...PATH, siblings: [5n, 6n, ...Array<bigint>(16).fill(0n)] } },
+			{ path: { ...PATH, siblings: [5n, 6n, ...Array<bigint>(17).fill(0n)] } },
 			"SiblingOutOfRange",
 		] as const,
-		["a path without 18 siblings", { path: { ...PATH, siblings: [5n] } }, "SiblingOutOfRange"] as const,
+		["a path without 19 siblings", { path: { ...PATH, siblings: [5n] } }, "SiblingOutOfRange"] as const,
 	])("refuses %s before reading the deployment", async (_, over, source) => {
 		const reads = { n: 0 }
 		const counted: ExitPrivateNode = {

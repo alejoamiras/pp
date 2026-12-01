@@ -9,6 +9,7 @@ import { l1AddressOf, l2AddressOf } from "../accounts"
 import { approvalFinalityLog } from "../approval-finality"
 import { GuardError, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
+import { generationName } from "../schema"
 import { cliArgs, guarded, logLine, main, report } from "./common"
 
 const ASP_ABI = parseAbi(["function latestASPRoot() view returns (uint256)"])
@@ -38,7 +39,7 @@ await main(async () => {
 				registry: d.bridge.registry,
 				tokens: [d.bridge.token],
 			},
-			runId: `pp-testnet-bot-${d.target}-${process.pid}`,
+			runId: `pp-testnet-bot-${generationName(d)}-${process.pid}`,
 			port: d.network.botPort,
 			inclusionMarginSec: 300,
 			postTimeoutSec: 600,

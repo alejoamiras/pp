@@ -1,4 +1,4 @@
-import { aspLeaf, assertLeanImtMember, BN254_P, buildLeanImt } from "@pp/bridge-spec"
+import { aspLeaf, assertLeanImtMember, BN254_P, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
 import fixture from "../test/fixtures/mock-asp.json"
 import { parseAspSnapshot, parseAspSnapshotUnverified, serializeAspSnapshot } from "./codec"
@@ -15,6 +15,7 @@ const snap: AspSnapshot = {
 	birthLeaves,
 }
 const label = (i: number) => BigInt(fixture.labels[i] as string)
+const ROOT = combineRoots(snap.poolRoot, snap.birthRoot)
 
 describe("snapshots", () => {
 	it("reproduce the mock ASP's own leaves and root", () => {
@@ -24,27 +25,33 @@ describe("snapshots", () => {
 		expect(() => verifySnapshot(snap)).not.toThrow()
 	})
 
-	it("give a path the circuit's membership check accepts, in the origin's tree only", () => {
-		for (const [origin, l, root] of [
-			[0, label(0), snap.poolRoot],
-			[1, birthLabels[2] as bigint, snap.birthRoot],
-		] as const) {
-			const path = pathFor(snap, l, origin)
+	it("give a path the circuit's membership check accepts against the root over both lists, from either list", () => {
+		for (const l of [label(0), birthLabels[2] as bigint]) {
+			const path = pathFor(snap, l)
 			expect(path).not.toBeNull()
-			expect(() => assertLeanImtMember(aspLeaf(l), path!, root)).not.toThrow()
+			expect(() => assertLeanImtMember(aspLeaf(l), path!, ROOT)).not.toThrow()
 		}
-		expect(pathFor(snap, label(0), 1)).toBeNull()
-		expect(pathFor(snap, birthLabels[0] as bigint, 0)).toBeNull()
-		expect(pathFor(snap, 999n, 0)).toBeNull()
+		expect(pathFor(snap, 999n)).toBeNull()
+		// In both lists, the birth list answers: its side bit is the path's top bit.
+		const both = { ...snap, birthLeaves: [...birthLeaves, aspLeaf(label(0))].sort((a, b) => (a < b ? -1 : 1)) }
+		const top = pathFor({ ...both, birthRoot: buildLeanImt(both.birthLeaves).root }, label(0))!
+		expect(top.index >> (top.depth - 1)).toBe(1)
+	})
+
+	it("check every list against its root before saying a label is in none", () => {
+		const cut = { ...snap, poolLeaves: poolLeaves.slice(1) }
+		expect(pathFor(cut, birthLabels[2] as bigint)).not.toBeNull()
+		expect(() => pathFor(cut, 999n)).toThrow("RootMismatch: poolRoot")
+		expect(() => pathFor({ ...snap, birthLeaves: birthLeaves.slice(1) }, 999n)).toThrow("RootMismatch: birthRoot")
 	})
 
 	it("find a label by value after a revocation shifted its index", () => {
 		const after = label(5)
 		expect(poolLeaves.indexOf(aspLeaf(after))).toBe(4)
-		const path = pathFor(snap, after, 0)!
+		const path = pathFor(snap, after)!
 		expect(path.index).toBe(4)
-		expect(() => assertLeanImtMember(aspLeaf(after), path, snap.poolRoot)).not.toThrow()
-		expect(pathFor(snap, label(4), 0)).toBeNull()
+		expect(() => assertLeanImtMember(aspLeaf(after), path, ROOT)).not.toThrow()
+		expect(pathFor(snap, label(4))).toBeNull()
 	})
 
 	it("answer labelState like check_label, at both time bounds", () => {
@@ -55,17 +62,21 @@ describe("snapshots", () => {
 			birthRoot: snap.birthRoot,
 			l1Block: 5n,
 			rootTime: T,
+			root: ROOT,
 			poolSize: BigInt(snap.poolLeaves.length),
 			birthSize: BigInt(snap.birthLeaves.length),
 		}
-		expect(labelState(r, snap, label(0), 0, T + 1800n)).toBe("ACTIVE")
-		expect(labelState(r, snap, label(0), 0, T + 1801n)).toBe("STALE_ROOT")
-		expect(labelState(r, snap, label(0), 0, T - 1n)).toBe("STALE_ROOT")
+		expect(labelState(r, snap, label(0), T + 1800n)).toBe("ACTIVE")
+		expect(labelState(r, snap, birthLabels[1] as bigint, T)).toBe("ACTIVE")
+		expect(labelState(r, snap, label(0), T + 1801n)).toBe("STALE_ROOT")
+		expect(labelState(r, snap, label(0), T - 1n)).toBe("STALE_ROOT")
 		expect([T - 1n, T, T + 1800n, T + 1801n].map((now) => rootFresh(r, now))).toEqual([false, true, true, false])
-		expect(labelState({ ...r, poolRoot: 1n }, snap, label(0), 0, T)).toBe("STALE_ROOT")
-		expect(labelState(r, snap, label(4), 0, T)).toBe("ABSENT")
+		expect(labelState({ ...r, poolRoot: 1n }, snap, label(0), T)).toBe("STALE_ROOT")
+		expect(labelState(r, snap, label(4), T)).toBe("ABSENT")
 		const noBirths = { ...snap, birthLeaves: [], birthRoot: 0n }
-		expect(labelState({ ...r, birthRoot: 0n, birthSize: 0n }, noBirths, birthLabels[0] as bigint, 1, T)).toBe("ABSENT")
+		const noBirthsRecord = { ...r, birthRoot: 0n, birthSize: 0n, root: combineRoots(snap.poolRoot, 0n) }
+		expect(labelState(noBirthsRecord, noBirths, birthLabels[0] as bigint, T)).toBe("ABSENT")
+		expect(labelState(noBirthsRecord, noBirths, label(0), T)).toBe("ACTIVE")
 	})
 
 	it("round-trip on the wire and refuse every malformed shape", () => {

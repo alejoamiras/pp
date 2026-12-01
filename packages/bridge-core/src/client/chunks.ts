@@ -13,7 +13,7 @@ export const MAX_NOTES_PER_BURN = 8
  * circuit enforces descending order among the notes it reads, not that they are the label's largest
  * (an honest PXE picks those), so a caller re-reads the notes after every burn.
  *
- * @param noteValues the values of one label's notes (one origin), as `private_notes_by_label` returns them
+ * @param noteValues the values of one label's notes, as `private_notes_by_label` returns them
  * @param amount the total to exit; omitted, the whole balance
  * @throws BridgeClientError `NO_EXACT_CHUNKS` when no descending prefix sums to `amount`
  */

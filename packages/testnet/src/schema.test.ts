@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { basename, delimiter, dirname, resolve } from "node:path"
 import { expect, it } from "vitest"
-import { parseDeployment, serializeDeployment } from "./schema"
+import { generationName, parseDeployment, serializeDeployment } from "./schema"
 
 const IMPORT =
 	/^(?:import|export)\s+(?!type\b)(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+"([^"]+)"|^import\s+"([^"]+)"/gm
@@ -83,4 +83,11 @@ it("refuses an own file with an operator section, or without its postman, pool d
 	])
 		expect(() => parseDeployment(without(section, field))).toThrow(new RegExp(`${section}: the own pool names`))
 	expect(() => serializeDeployment(without("pool", "relay"))).toThrow(/the own pool names its access router and relay/)
+})
+
+it("names a later generation's runs apart from the first, and refuses generation 1", () => {
+	const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-pool1.json"), "utf8"))
+	expect(generationName(parseDeployment(file))).toBe("pool1")
+	expect(generationName(parseDeployment({ ...file, generation: 2 }))).toBe("pool1-g2")
+	expect(() => parseDeployment({ ...file, generation: 1 })).toThrow(/generation/)
 })

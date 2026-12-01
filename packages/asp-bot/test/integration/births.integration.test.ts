@@ -34,8 +34,6 @@ import { approve, deployRegistry, revoke } from "./support"
 const MANIFEST = process.env.PP_STACK_MANIFEST
 const RUN = process.env.PP_BOT_INTEGRATION === "1" && MANIFEST !== undefined
 const POOL_LABEL = 0xb1e55n
-const ORIGIN_POOL = 0
-const ORIGIN_BIRTH = 1
 const ASP_ROOT_ABI = parseAbi(["function latestASPRoot() view returns (uint256)"])
 
 type Holder = { wallet: Wallet; from: AztecAddress; fee: Record<string, unknown>; stub: Contract; token: Contract }
@@ -98,7 +96,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			(v) => v === 100n,
 			"alice's minted note",
 		)
-		const pool = pathFor(await snapshot("latest"), POOL_LABEL, 0)
+		const pool = pathFor(await snapshot("latest"), POOL_LABEL)
 		if (!pool) throw new Error("the bot's first post does not hold the approved pool label")
 		await alice.token.methods.unshield(60n, POOL_LABEL, pathArg(pool)).send(sendOpts(alice) as never)
 		await settled(
@@ -122,15 +120,15 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect(receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
 		const notes = await settled(
 			() => labels(alice.token, alice.from),
-			(v) => v.some(([, origin]) => origin === ORIGIN_BIRTH),
+			(v) => v.some(([l]) => l !== POOL_LABEL),
 			"alice's birth note",
 		)
-		born = notes.find(([, origin]) => origin === ORIGIN_BIRTH)?.[0] as bigint
+		born = notes.find(([l]) => l !== POOL_LABEL)?.[0] as bigint
 
 		// The record current at the shield's own block cannot hold a birth that block created.
 		const shieldBlock = Number(receipt.blockNumber)
 		const before = await record(shieldBlock)
-		expect(labelState(before, await snapshot(before.sequence), born, ORIGIN_BIRTH, await timeAt(shieldBlock))).toBe("ABSENT")
+		expect(labelState(before, await snapshot(before.sequence), born, await timeAt(shieldBlock))).toBe("ABSENT")
 
 		// `/latest` moves once the bot's post is checkpointed, a little after the record shows it.
 		const want = buildLeanImt([aspLeaf(born)]).root
@@ -143,9 +141,9 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		const after = await record()
 		expect([snap.birthLeaves, snap.birthRoot, snap.poolRoot]).toEqual([[aspLeaf(born)], after.birthRoot, after.poolRoot])
 		const tip = Number(await base.node.getBlockNumber())
-		expect(labelState(after, snap, born, ORIGIN_BIRTH, await timeAt(tip))).toBe("ACTIVE")
+		expect(labelState(after, snap, born, await timeAt(tip))).toBe("ACTIVE")
 
-		const path = pathFor(snap, born, ORIGIN_BIRTH)
+		const path = pathFor(snap, born)
 		if (!path) throw new Error("no birth path in the bot's snapshot")
 		await alice.token.methods.transfer_private(bob.from, 10n, born, pathArg(path)).send(sendOpts(alice) as never)
 		await settled(
@@ -219,7 +217,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			"the bot's post of both labels",
 			180_000,
 		)
-		const stale = pathFor(before, revoked, ORIGIN_POOL)
+		const stale = pathFor(before, revoked)
 		if (!stale) throw new Error("no path for the label to revoke")
 		const spend = () =>
 			alice.token.methods.transfer_private(bob.from, 5n, revoked, pathArg(stale)).simulate({ from: alice.from } as never)
@@ -242,8 +240,8 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		})
 		expect(now.poolRoot).toBe(l1Root)
 		const tipTime = await timeAt(Number(await base.node.getBlockNumber()))
-		expect(labelState(now, after, revoked, ORIGIN_POOL, tipTime)).toBe("ABSENT")
-		expect(labelState(now, after, live, ORIGIN_POOL, tipTime)).toBe("ACTIVE")
+		expect(labelState(now, after, revoked, tipTime)).toBe("ABSENT")
+		expect(labelState(now, after, live, tipTime)).toBe("ACTIVE")
 
 		// The PXE anchors at its synced tip, which is past the revoking post the record above shows.
 		const refused = await spend().then(
@@ -252,7 +250,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		)
 		// `check_label`'s membership assertion (pp_hash's `assert_lean_imt_member`).
 		expect(refused).toMatch(/Assertion failed: NotMember\b/)
-		const path = pathFor(after, live, ORIGIN_POOL)
+		const path = pathFor(after, live)
 		if (!path) throw new Error("no path for the live label")
 		await alice.token.methods.transfer_private(bob.from, 5n, live, pathArg(path)).send(sendOpts(alice) as never)
 		await settled(

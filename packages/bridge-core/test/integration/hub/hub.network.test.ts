@@ -13,7 +13,7 @@ import type { FeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import { type AbiType, decodeFunctionSignature, encodeArguments, EventSelector, type FunctionAbi } from "@aztec-labs/stdlib/abi"
 import { computeL2ToL1MessageHash } from "@aztec-labs/stdlib/hash"
-import { aspLeaf, buildLeanImt, exitContentV1, ragequitContentV1 } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, combinedPath, combineRoots, exitContentV1, POOL_SIDE, ragequitContentV1 } from "@pp/bridge-spec"
 import type { Address } from "viem"
 import { beforeAll, describe, expect, inject, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../src/artifacts"
@@ -101,6 +101,8 @@ describe("the hub on a local network", () => {
 	let holder: Holder
 	let d: Deposit
 	let roots: { pool: ReturnType<typeof buildLeanImt>; birth: bigint }
+	/** The deposit's label path to the registry root over `roots`. */
+	const labelPath = () => combinedPath(roots.pool.path(0), POOL_SIDE, roots.birth)
 
 	beforeAll(async () => {
 		world = await bootWorld(inject("hubNetwork"))
@@ -186,7 +188,7 @@ describe("the hub on a local network", () => {
 	it("N4: after an unshield, the public exit burns exactly, sends the v1 content, publishes its ticket, and the portal consumes it from the real Outbox", async () => {
 		roots = { pool: buildLeanImt([aspLeaf(d.label)]), birth: buildLeanImt([aspLeaf(randomField())]).root }
 		await postRoots(world, { sequence: 1n, l1Block: 1n }, roots.pool.root, roots.birth)
-		await unshield(holder, UNSHIELDED, d.label, roots.pool.path(0))
+		await unshield(holder, UNSHIELDED, d.label, labelPath())
 		expect(
 			await settled(
 				() => publicBalance(holder),
@@ -237,7 +239,7 @@ describe("the hub on a local network", () => {
 	})
 
 	it('N7: the private exit simulates in the app phase, and run ahead of the sponsor it fails with "setup phase"', async () => {
-		const exit = exitPrivate(holder, world, EthAddress.fromString(PAYEE), 1n, d.label, roots.pool.path(0))
+		const exit = exitPrivate(holder, world, EthAddress.fromString(PAYEE), 1n, d.label, labelPath())
 		// The same call in the app phase simulates, so the phase is the only difference.
 		await exit.simulate({ from: holder.address, fee: holder.opts.fee } as never)
 		const paid = holder.opts.fee as { paymentMethod: FeePaymentMethod }
@@ -247,7 +249,7 @@ describe("the hub on a local network", () => {
 		).rejects.toThrow(/setup phase/)
 	})
 
-	it("N6: a private exit proven under one record carries no holder in its public calls, and reverts whole once the roots change before inclusion", async () => {
+	it("N6: a private exit proven under one record carries no holder in its public calls, and reverts whole once the root changes before inclusion", async () => {
 		const before = await labelBalance(holder, d.label)
 		expect(before).toBeGreaterThan(EXITED_PRIVATELY)
 		// N4 left sequence 1. The same roots again, seen at a later L1 block, give the anchor a known root time.
@@ -255,7 +257,7 @@ describe("the hub on a local network", () => {
 		const started = Date.now()
 		const proven = await prove(
 			proverOf(holder),
-			exitPrivate(holder, world, EthAddress.fromString(PAYEE), EXITED_PRIVATELY, d.label, roots.pool.path(0)),
+			exitPrivate(holder, world, EthAddress.fromString(PAYEE), EXITED_PRIVATELY, d.label, labelPath()),
 		)
 		expect(proven.anchorTimestamp).toBeGreaterThanOrEqual(t)
 		expect(proven.expirationTimestamp).toBe(proven.anchorTimestamp + SPEND_WINDOW)
@@ -265,7 +267,7 @@ describe("the hub on a local network", () => {
 			{
 				to: world.token.toString(),
 				from: world.token.toString(),
-				calldata: [await selectorOf(labelledTokenArtifact, "finish_checked_burn"), roots.pool.root, t, roots.birth, t],
+				calldata: [await selectorOf(labelledTokenArtifact, "finish_checked_burn"), combineRoots(roots.pool.root, roots.birth)],
 			},
 			{
 				to: world.hub.toString(),

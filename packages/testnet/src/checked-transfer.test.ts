@@ -8,6 +8,8 @@ vi.mock("@pp/label-paths", async (actual) => ({ ...(await actual<typeof import("
 const { activePath, assessSpend, freshnessMargin, liveSpendIo, readL1Root } = await import("./checked-transfer")
 type SpendFacts = Parameters<typeof assessSpend>[0]
 
+/** `combineRoots(11n, 12n)`, the record below's root. */
+const ROOT = 0x1340c981e5112e73251c5f2e80a7d95c02a2d6086f8cd28c201e09f38d054cf8n
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
 const ANCHOR_TIME = 1_700_000_000n
 /** A record whose time leaves the anchor exactly `margin` seconds. */
@@ -15,12 +17,20 @@ const rootTimeFor = (margin: bigint) => ANCHOR_TIME + SPEND_WINDOW - MAX_ROOT_AG
 
 const passing = (): SpendFacts => ({
 	label: 7n,
-	origin: 0,
 	minSequence: 5n,
 	post: { block: 100, blockHash: h(100) },
 	anchor: { number: 120, hash: h(120), timestamp: ANCHOR_TIME },
 	canonical: { anchor: h(120), post: h(100) },
-	record: { sequence: 5n, poolRoot: 11n, birthRoot: 12n, l1Block: 900n, rootTime: rootTimeFor(400n), poolSize: 1n, birthSize: 1n },
+	record: {
+		sequence: 5n,
+		root: ROOT,
+		poolRoot: 11n,
+		birthRoot: 12n,
+		l1Block: 900n,
+		rootTime: rootTimeFor(400n),
+		poolSize: 1n,
+		birthSize: 1n,
+	},
 	snapshot: { sequence: 5n, poolRoot: 11n, birthRoot: 12n, poolLeaves: [11n], birthLeaves: [12n] },
 	l1: { l1Block: 900n, l1BlockHash: h(900), latestRoot: 11n, timestamp: rootTimeFor(400n) },
 })
@@ -111,6 +121,6 @@ describe("the live spend reads", () => {
 			passing().snapshot,
 			["5", "6", "5"].map((n) => `http://bot.test/v1/snapshots/${n}`),
 		])
-		expect(await activePath({ tip: async () => undefined } as never, 7n, 0, 120n)).toBeUndefined()
+		expect(await activePath({ tip: async () => undefined } as never, 7n, 120n)).toBeUndefined()
 	})
 })

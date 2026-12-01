@@ -1,4 +1,4 @@
-import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import type { RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 import { type Ports, Poster } from "./loop"
@@ -19,7 +19,16 @@ describe("readiness over this process's own posts", () => {
 	it("follows the newest own post when the read after the first one failed and a second one landed", async () => {
 		const book = new SnapshotBook()
 		const own = ownPosts(book)
-		let record: RootRecord = { sequence: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+		let record: RootRecord = {
+			sequence: 0n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			root: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		}
 		let posts = 0
 		let l1 = 10n
 		const ports: Ports = {
@@ -32,7 +41,7 @@ describe("readiness over this process's own posts", () => {
 			aspLeaves: async () => LEAVES,
 			birthLeaves: async () => [],
 			post: async (a) => {
-				record = { ...a }
+				record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 				own.posted({ sequence: a.sequence, txHash: "0xab", l2Block: 10 + ++posts })
 				// The first post checkpointed, then its inclusion-block read failed.
 				if (posts === 1) throw new Error("block 11 not found")

@@ -3,7 +3,7 @@ import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
 import type { L2Base } from "@pp/bridge-core/sandbox"
 import { aspRootRegistryArtifact } from "@pp/bridge-core/asp-registry-artifact"
-import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, combinedPath, POOL_SIDE, type Side } from "@pp/bridge-spec"
 import { type Device, deployOpts, sendOpts } from "./token"
 
 /** The `LabelPath` argument of a checked spend. */
@@ -15,18 +15,22 @@ export interface PathArg {
 
 export interface Tree {
 	root: bigint
-	path(label: bigint): PathArg
+	/** `label`'s path to the registry root over this subtree and `other`, the other subtree's root. */
+	path(label: bigint, other: bigint): PathArg
 }
 
-/** A LeanIMT of `labels` built by @pp/bridge-spec, so every spend checks a TS path in the circuit. */
-export function tree(labels: bigint[]): Tree {
+/**
+ * A LeanIMT of `labels` built by @pp/bridge-spec, posted as the `side` subtree, so every spend checks a
+ * TS path in the circuit.
+ */
+export function tree(labels: bigint[], side: Side = POOL_SIDE): Tree {
 	const imt = buildLeanImt(labels.map(aspLeaf))
 	return {
 		root: imt.root,
-		path: (label) => {
+		path: (label, other) => {
 			const i = labels.indexOf(label)
 			if (i < 0) throw new Error(`label ${label.toString(16)} is not in this tree`)
-			const p = imt.path(i)
+			const p = combinedPath(imt.path(i), side, other)
 			return { index: p.index, depth: p.depth, siblings: [...p.siblings] }
 		},
 	}

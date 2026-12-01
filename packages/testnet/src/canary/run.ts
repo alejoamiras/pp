@@ -20,6 +20,7 @@ import { secretDerivationTypedData } from "@pp/pool-client"
 import { circuitsDir } from "@pp/pool-client/testing"
 import { erc20Abi, type Hex, isAddressEqual } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
+import { SnapshotError } from "@pp/label-paths"
 import { activePath, type BlockRef } from "../checked-transfer"
 import { report } from "../cli/common"
 import { generateKey } from "../keyfile"
@@ -27,6 +28,7 @@ import { toStackManifest } from "../manifest"
 import { remember } from "../redact"
 import { CanaryError } from "../report"
 import { tokenView } from "../token"
+import { liveShieldLogs, watchFields, watchLists } from "../watch"
 import type { CanaryContext } from "./context"
 import { EXIT_AMOUNT, shieldOf } from "./amounts"
 import type { Burn } from "./exits"
@@ -74,7 +76,7 @@ async function approvedNote(c: CanaryContext, s: BridgeSession) {
 	const { bridge } = c.d.expected.amounts
 	for (const n of await s.pool.notes()) {
 		if (n.status !== "approved" || n.value < bridge || !isAddressEqual(n.asset, c.d.pool.asset)) continue
-		const active = await activePath(c.spendIo, n.label, 0, PROVING_BUDGET_SEC)
+		const active = await activePath(c.spendIo, n.label, PROVING_BUDGET_SEC)
 		if (active && active.record.sequence >= c.minSequence) return n
 	}
 	throw new CanaryError(
@@ -84,11 +86,27 @@ async function approvedNote(c: CanaryContext, s: BridgeSession) {
 	)
 }
 
+/** Step 1's list watch at the tip's record: a leaf in both lists is reported; more births than shields fails. */
+async function watch(c: CanaryContext): Promise<void> {
+	const tip = await c.spendIo.tip()
+	if (!tip) throw new CanaryError("FAILED", "RPC_EVIDENCE_MISSING", "the node serves no tip")
+	const record = await c.spendIo.record(tip.hash)
+	const snapshot = await c.spendIo.snapshot(record.sequence)
+	if (!snapshot) throw new CanaryError("FAILED", "BOT_SNAPSHOT", `the bot holds no snapshot for sequence ${record.sequence}`)
+	const w = await watchLists(liveShieldLogs(c.node, c.d.bridge.token), record, tip.number, snapshot).catch((e: unknown) => {
+		throw e instanceof SnapshotError ? new CanaryError("FAILED", "BOT_SNAPSHOT", e.message) : e
+	})
+	report("lists", watchFields(record, w))
+	if (w.birthBound === "over" && w.shields.kind === "counted")
+		throw new CanaryError("FAILED", "BIRTHS_OVER_SHIELDS", `${record.birthSize} births declared, ${w.shields.count} shields landed`)
+}
+
 /** Step 1. Every attach check already ran in the guards; entries must be open and the bot's post checkpointed. */
 async function attach(c: CanaryContext) {
 	const paused = await c.l1.readContract({ address: c.d.bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "entriesPaused" })
 	if (paused) throw new CanaryError("FAILED", "ENTRIES_PAUSED", "entries are paused: `open` runs before the canary")
 	const post = await resolvePost(c)
+	await watch(c)
 	const session = await openSession(c)
 	const note = await approvedNote(c, session)
 	report("attached", { postBlock: post.block, label: note.label, sequenceAtLeast: c.minSequence })
@@ -203,15 +221,19 @@ async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSession, r: 
 	await claimApart(c, h, payload)
 }
 
-/** Step 7's birth: the holder's one birth-origin label, once its wallet has found the shielded note. */
-async function bornLabel(h: Holder): Promise<bigint> {
+/**
+ * Step 7's birth: the one label besides `poolLabel` the holder holds, once its wallet has found the
+ * shielded note. The account is fresh, so nothing else can have reached it.
+ */
+async function bornLabel(h: Holder, poolLabel: bigint): Promise<bigint> {
+	const isBorn = (r: { label: bigint; balance: bigint }) => r.label !== poolLabel && r.balance > 0n
 	const rows = await until(
 		() => h.token.labels(),
-		(rs) => rs.some((r) => r.origin === 1 && r.balance > 0n),
+		(rs) => rs.some(isBorn),
 		"NOTES_NOT_SYNCED",
 		"the shielded note never showed in the wallet",
 	)
-	const born = [...new Set(rows.filter((r) => r.origin === 1 && r.balance > 0n).map((r) => r.label))]
+	const born = [...new Set(rows.filter(isBorn).map((r) => r.label))]
 	if (born.length !== 1) throw new CanaryError("FAILED", "BIRTH_LABELS", `the account holds ${born.length} birth labels`)
 	return born[0] as bigint
 }
@@ -221,7 +243,7 @@ async function waitBirthRoot(c: CanaryContext, born: bigint): Promise<void> {
 	c.log("waiting for the birth root")
 	const t0 = performance.now()
 	const end = Date.now() + BIRTH_ROOT_BUDGET_MS
-	while (!(await activePath(c.spendIo, born, 1, PROVING_BUDGET_SEC))) {
+	while (!(await activePath(c.spendIo, born, PROVING_BUDGET_SEC))) {
 		if (Date.now() >= end) throw new CanaryError("FAILED", "BIRTH_ROOT_TIMEOUT", "no record carried the birth within 30 min")
 		await sleep(BIRTH_ROOT_POLL_MS)
 	}
@@ -235,17 +257,15 @@ async function waitBirthRoot(c: CanaryContext, born: bigint): Promise<void> {
 async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, post: BlockRef): Promise<void> {
 	const self = h.account.address
 	await c.report.step("selfTransfer", () =>
-		spendLabel(c, h, "selfTransfer", { label: poolLabel, origin: 0, post }, (path) => h.token.transfer(self, 1n, poolLabel, path)),
+		spendLabel(c, h, "selfTransfer", { label: poolLabel, post }, (path) => h.token.transfer(self, 1n, poolLabel, path)),
 	)
 	const amount = shieldOf(c.d.expected.amounts)
 	await c.report.step("shield", async () => {
-		await spendLabel(c, h, "unshield", { label: poolLabel, origin: 0, post }, (path) =>
-			h.token.unshield(amount + EXIT_AMOUNT, poolLabel, path),
-		)
+		await spendLabel(c, h, "unshield", { label: poolLabel, post }, (path) => h.token.unshield(amount + EXIT_AMOUNT, poolLabel, path))
 		await proveAndLand(c, h, "shield", await h.token.shield(amount))
-		const born = await bornLabel(h)
+		const born = await bornLabel(h, poolLabel)
 		await waitBirthRoot(c, born)
-		await spendLabel(c, h, "birthTransfer", { label: born, origin: 1, post }, (path) => h.token.transfer(self, 1n, born, path))
+		await spendLabel(c, h, "birthTransfer", { label: born, post }, (path) => h.token.transfer(self, 1n, born, path))
 	})
 }
 
@@ -279,7 +299,7 @@ async function exitPrivate(c: CanaryContext, h: Holder, poolLabel: bigint, post:
 		c,
 		h,
 		"exitPrivate",
-		{ label: poolLabel, origin: 0, post },
+		{ label: poolLabel, post },
 		(path) => c.client.exitPrivatePayload({ payee: c.payee, amount: EXIT_AMOUNT, label: poolLabel, path }),
 		(proven) => {
 			sent.burn = recordBurn(c, proven, { kind: "public", amount: EXIT_AMOUNT })

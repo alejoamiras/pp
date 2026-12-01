@@ -3,14 +3,16 @@ import { join } from "node:path"
 import ts from "typescript"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import pkg from "../package.json"
-import { type Hex, RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
-import { MAX_LEAVES, MAX_OBSERVATION_LAG, MAX_ROOT_AGE, SPEND_WINDOW } from "./snapshot"
+import { combineRoots } from "@pp/bridge-spec"
+import { checkRootRecord, type Hex, RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
+import { MAX_LEAVES, MAX_OBSERVATION_LAG, MAX_ROOT_AGE, type RootRecord, SPEND_WINDOW } from "./snapshot"
 
 const REGISTRY_DIR = join(__dirname, "../../../contracts/bridge/aztec/asp_registry")
 const REGISTRY = `0x${"0a".repeat(32)}` as Hex
 const HASH = `0x${"bc".repeat(32)}`
-const VALUES = [7n, 111n, 222n, 99n, 1_234n, 5n, 3n]
-const SLOTS = [0n, 1n, 2n, 3n, 4n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
+const ROOT = combineRoots(111n, 222n)
+const VALUES = [7n, 111n, 222n, 99n, 1_234n, ROOT, 5n, 3n]
+const SLOTS = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
 
 type Call = { method: string; params: unknown[] }
 
@@ -34,7 +36,7 @@ const node = nodeWith(VALUES)
 afterEach(() => vi.unstubAllGlobals())
 
 describe("readRootRecord", () => {
-	it("reads the five fields and both lengths at one block hash, and refuses bad input before any request", async () => {
+	it("reads the six fields and both lengths at one block hash, and refuses bad input before any request", async () => {
 		const calls = fakeNode(node)
 		expect(await readRootRecord({ aztecNode: "http://node", registry: REGISTRY, at: 12 })).toEqual({
 			sequence: 7n,
@@ -42,12 +44,13 @@ describe("readRootRecord", () => {
 			birthRoot: 222n,
 			l1Block: 99n,
 			rootTime: 1_234n,
+			root: ROOT,
 			poolSize: 5n,
 			birthSize: 3n,
 		})
 		expect(calls[0]).toMatchObject({ method: "node_getBlockData", params: [12] })
 		const reads = calls.slice(1)
-		expect(reads.map((c) => c.params[0])).toEqual(Array(7).fill({ hash: HASH }))
+		expect(reads.map((c) => c.params[0])).toEqual(Array(8).fill({ hash: HASH }))
 		expect(reads.map((c) => BigInt(c.params[2] as string))).toEqual(SLOTS)
 
 		calls.length = 0
@@ -66,10 +69,50 @@ describe("readRootRecord", () => {
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("node_getPublicStorageAt: pruned")
 		fakeNode((c) => (c.method === "node_getBlockData" ? node(c) : { result: `0x1${"0".repeat(16)}` }))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("sequence out of range")
-		fakeNode(nodeWith([7n, 111n, 222n, 99n, 1_234n, 2n ** 32n, 3n]))
+		fakeNode(nodeWith([7n, 111n, 222n, 99n, 1_234n, ROOT, 2n ** 32n, 3n]))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("poolSize out of range")
-		fakeNode(nodeWith([7n, 111n, 222n, 99n, 1_234n, 0n, 0n]))
+		fakeNode(nodeWith([7n, 111n, 222n, 99n, 1_234n, ROOT, 0n, 0n]))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("predates list lengths")
+		// Two blocks' slots: the new pool root beside the old combined root.
+		fakeNode(nodeWith([7n, 112n, 222n, 99n, 1_234n, ROOT, 5n, 3n]))
+		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("RootMismatch: root")
+	})
+
+	it("accepts only records the registry can write: a post, or set_poster's reset", () => {
+		const posted: RootRecord = {
+			sequence: 7n,
+			poolRoot: 111n,
+			birthRoot: 222n,
+			l1Block: 99n,
+			rootTime: 1_234n,
+			root: ROOT,
+			poolSize: 5n,
+			birthSize: 3n,
+		}
+		const reset: RootRecord = {
+			sequence: 8n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			root: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		}
+		const noBirths = { ...posted, birthRoot: 0n, birthSize: 0n, root: combineRoots(111n, 0n) }
+		for (const ok of [posted, reset, { ...reset, sequence: 0n }, noBirths]) expect(() => checkRootRecord(ok)).not.toThrow()
+		for (const [bad, field] of [
+			[{ ...reset, root: ROOT }, "root"],
+			[{ ...reset, birthRoot: 222n }, "birthRoot"],
+			[{ ...reset, rootTime: 1n }, "rootTime"],
+			[{ ...reset, birthSize: 1n }, "birthSize"],
+			[{ ...posted, root: 0n }, "root"],
+			[{ ...posted, root: combineRoots(222n, 111n) }, "root"],
+			[{ ...posted, birthSize: 0n }, "birthSize"],
+			[{ ...noBirths, birthSize: 1n }, "birthSize"],
+		] as const) {
+			expect(() => checkRootRecord(bad), field).toThrow(`RootMismatch: ${field}`)
+		}
 	})
 
 	it("is pinned to the registry's artifact slot, its sizes slot and label_check constants", () => {

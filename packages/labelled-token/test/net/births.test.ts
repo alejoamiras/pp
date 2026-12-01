@@ -4,6 +4,7 @@ import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Contract } from "@aztec-labs/aztec.js/contracts"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { BIRTH_SIDE } from "@pp/bridge-spec"
 import { birthId, birthLabel, siloedBirthNullifier } from "@pp/bridge-spec/birth"
 import {
 	actorAccount,
@@ -23,7 +24,6 @@ import { deployRegistry, type Registry, type Tree, tree } from "./registry"
 import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
-const ORIGIN_BIRTH = 1
 const SPEND_WINDOW = 1800n
 const LIVE = tree([L])
 const LIVE_NEXT = tree([L, 0x2abe1n])
@@ -85,7 +85,7 @@ async function fund(h: Holder, amount: bigint, change: bigint) {
 		"the minted note",
 	)
 	await heartbeat()
-	await h.token.methods.unshield(amount, L, LIVE.path(L)).send(sendOpts(h) as never)
+	await h.token.methods.unshield(amount, L, LIVE.path(L, birthRoot)).send(sendOpts(h) as never)
 	await settledPublic(h, amount)
 }
 
@@ -135,7 +135,7 @@ describe("births", () => {
 		expect(await publicBalance(alice.token, alice.from)).toBe(35n)
 		await settled(
 			() => labels(alice.token, alice.from),
-			(v) => v.some(([l, o, b]) => l === label && o === ORIGIN_BIRTH && b === 25n),
+			(v) => v.some(([l, b]) => l === label && b === 25n),
 			"the birth note",
 		)
 		born = { label, secret: a.secret }
@@ -186,9 +186,9 @@ describe("births: approval", () => {
 	let approved: Tree
 
 	test("a birth label spends only once the birth tree admits it, and then pays another device", async () => {
-		approved = tree([born.label, 0xb1abe1n])
+		approved = tree([born.label, 0xb1abe1n], BIRTH_SIDE)
 		await heartbeat()
-		const pay = () => alice.token.methods.transfer_private(bob.from, 10n, born.label, approved.path(born.label))
+		const pay = () => alice.token.methods.transfer_private(bob.from, 10n, born.label, approved.path(born.label, LIVE.root))
 		await expect(pay().simulate({ from: alice.from } as never)).rejects.toThrow(/NotMember/)
 		birthRoot = approved.root
 		await heartbeat()
@@ -198,20 +198,20 @@ describe("births: approval", () => {
 			(v) => v.length === 1 && v[0] === 10n,
 			"bob's birth note",
 		)
-		expect(await labels(bob.token, bob.from)).toContainEqual([born.label, ORIGIN_BIRTH, 10n])
+		expect(await labels(bob.token, bob.from)).toContainEqual([born.label, 10n])
 		expect(await values(alice.token, alice.from, born.label)).toEqual([15n])
 	})
 
 	test("a birth-note unshield reverts when only pool_root changes, and its note stays spendable", async () => {
 		await heartbeat()
-		const proven = await prove(bob, bob.token.methods.unshield(4n, born.label, approved.path(born.label)))
+		const proven = await prove(bob, bob.token.methods.unshield(4n, born.label, approved.path(born.label, LIVE.root)))
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
 		await registry.post(LIVE_NEXT.root, birthRoot)
 		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.REVERTED)
 		expect(await publicBalance(bob.token, bob.from)).toBe(34n)
 		expect(await values(bob.token, bob.from, born.label)).toEqual([10n])
 		// An exact chunk delivers no change, so the dropped sequence nullifier does not block it.
-		await bob.token.methods.unshield(10n, born.label, approved.path(born.label)).send(sendOpts(bob) as never)
+		await bob.token.methods.unshield(10n, born.label, approved.path(born.label, LIVE_NEXT.root)).send(sendOpts(bob) as never)
 		await settledPublic(bob, 44n)
 	})
 })

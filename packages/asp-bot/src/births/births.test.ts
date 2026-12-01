@@ -1,7 +1,7 @@
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
-import { aspLeaf, BN254_P, buildLeanImt } from "@pp/bridge-spec"
+import { aspLeaf, BN254_P, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { birthId, birthLabel, siloedBirthNullifier } from "@pp/bridge-spec/birth"
 import type { RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
@@ -120,7 +120,16 @@ describe("a birth", () => {
 		bad.event = { ...bad.event, secret: BN254_P + 7n }
 		const out: string[] = []
 		const reader = new BirthReader(source([good, bad]).src, [token], (event, f) => out.push(line({ event, ...f })))
-		let record: RootRecord = { sequence: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+		let record: RootRecord = {
+			sequence: 0n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			root: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		}
 		const poolLeaves = [aspLeaf(1n)]
 		const ports: Ports = {
 			tip: async () => ({ number: PIN, hash: "0x01", time: 1_000n }),
@@ -132,7 +141,7 @@ describe("a birth", () => {
 			aspLeaves: async () => poolLeaves,
 			birthLeaves: (tip) => reader.leaves(tip),
 			post: async (a) => {
-				record = { ...a }
+				record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 				return { inclusionTime: 1_072n }
 			},
 			log: (event, fields) => out.push(line({ event, ...fields })),

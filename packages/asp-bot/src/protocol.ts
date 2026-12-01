@@ -20,6 +20,7 @@ const FIELD_SET: Record<keyof RootRecord, true> = {
 	birthRoot: true,
 	l1Block: true,
 	rootTime: true,
+	root: true,
 	poolSize: true,
 	birthSize: true,
 }

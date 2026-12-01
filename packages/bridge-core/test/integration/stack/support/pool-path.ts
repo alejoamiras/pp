@@ -11,10 +11,9 @@ import {
 import type { Device } from "./actors"
 import type { AttachedStack } from "./stack"
 
-const POOL_ORIGIN = 0
 const POST_TIMEOUT_MS = 180_000
 
-/** One read of the latest record and the bot's snapshot of it: the label's pool path once that record admits it. */
+/** One read of the latest record and the bot's snapshot of it: the label's path once that record admits it. */
 async function admitted(m: AttachedStack, dev: Device, bot: string, label: bigint, deadline: number): Promise<LabelPath | null> {
 	const head = await dev.node.getBlockData("latest")
 	if (!head) return null
@@ -23,7 +22,7 @@ async function admitted(m: AttachedStack, dev: Device, bot: string, label: bigin
 	const res = await fetch(`${bot}/v1/snapshots/${record.sequence}`, { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) })
 	if (!res.ok) return null
 	const snapshot = parseAspSnapshot(await res.json())
-	return labelState(record, snapshot, label, POOL_ORIGIN, timestamp) === "ACTIVE" ? pathFor(snapshot, label, POOL_ORIGIN) : null
+	return labelState(record, snapshot, label, timestamp) === "ACTIVE" ? pathFor(snapshot, label) : null
 }
 
 /** `p`, or a rejection at `deadline`: the node client's reads carry no deadline of their own. */
@@ -39,7 +38,7 @@ function by<T>(deadline: number, p: Promise<T>): Promise<T> {
  * The pool tree's path for `label`, once a post holds it and is young enough for a checked spend.
  * A malformed snapshot (bad JSON or a bad shape) or a bad registry address ends the wait; any other
  * failure is retried. A checked spend proven on this path holds only while no other label is
- * approved: its public step compares the roots again at inclusion.
+ * approved: its public step compares the root again at inclusion.
  */
 export async function poolPath(m: AttachedStack, dev: Device, label: bigint): Promise<LabelPath> {
 	const bot = m.bot?.url

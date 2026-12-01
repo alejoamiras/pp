@@ -3,9 +3,10 @@ export type { LabelCheck, LabelPathCacheOptions } from "./cache"
 export { LabelPathCache } from "./cache"
 export { parseAspSnapshot, parseAspSnapshotUnverified, serializeAspSnapshot } from "./codec"
 export type { Hex } from "./record"
-export { RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
-export type { AspSnapshot, LabelState, Origin, RootRecord, SnapshotErrorCode } from "./snapshot"
+export { checkRootRecord, RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
+export type { AspSnapshot, LabelState, RootRecord, SnapshotErrorCode } from "./snapshot"
 export {
+	assertSizes,
 	labelState,
 	MAX_LEAVES,
 	MAX_OBSERVATION_LAG,

@@ -1,7 +1,17 @@
+import { combineRoots } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
 import { type DecideInput, decide, type SkipReason } from "./decide"
 
-const record = { sequence: 4n, poolRoot: 11n, birthRoot: 0n, l1Block: 100n, rootTime: 5_000n, poolSize: 3n, birthSize: 0n }
+const record = {
+	sequence: 4n,
+	poolRoot: 11n,
+	birthRoot: 0n,
+	l1Block: 100n,
+	rootTime: 5_000n,
+	root: combineRoots(11n, 0n),
+	poolSize: 3n,
+	birthSize: 0n,
+}
 const base: DecideInput = {
 	record,
 	aztecTime: 5_400n,

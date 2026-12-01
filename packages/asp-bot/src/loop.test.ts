@@ -1,4 +1,4 @@
-import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { MAX_ROOT_AGE, parseAspSnapshot, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 import type { L1Block, PostArgs } from "./decide"
@@ -13,7 +13,16 @@ const root = (l: bigint[]) => buildLeanImt(l).root
 
 function chain() {
 	const s = {
-		record: { sequence: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n } as RootRecord,
+		record: {
+			sequence: 0n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			root: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		} as RootRecord,
 		aztecTime: 1_000n,
 		l1: { number: 10n, hash: "0x0a", timestamp: 900n } as L1Block,
 		chainRoot: root(set1),
@@ -43,14 +52,23 @@ function chain() {
 		// The registry's rule: a post must take the sequence after the record it lands on.
 		post: async (a: PostArgs) => {
 			if (a.sequence !== s.record.sequence + 1n) throw new Error("sequence not next")
-			s.record = { ...a }
+			s.record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 			return { inclusionTime: s.aztecTime + 72n }
 		},
 		log: (event) => s.logs.push(event),
 	}
 	/** `set_poster(next)`: the poster and the cleared record, at the next sequence, in one step. */
 	const reset = (next = s.poster) => {
-		s.record = { sequence: s.record.sequence + 1n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+		s.record = {
+			sequence: s.record.sequence + 1n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			root: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		}
 		s.poster = next
 	}
 	/** Ethereum's root and the served leaves move, with a newer block and 30 s more of Aztec time. */
@@ -391,7 +409,16 @@ describe("the 11-28 burst on a fake clock", () => {
 
 	it("downloads once per new API root, asks at most once per floor, and posts a new root only when the API serves it", async () => {
 		let t = at("10:09:00")
-		let record: RootRecord = { sequence: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+		let record: RootRecord = {
+			sequence: 0n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			root: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		}
 		const requests: { kind: "root" | "leaves"; at: string; root: bigint }[] = []
 		const posts: { at: string; poolRoot: bigint; rootTime: string; apiRoot: bigint }[] = []
 		const ports: Ports = {
@@ -410,7 +437,7 @@ describe("the 11-28 burst on a fake clock", () => {
 			},
 			birthLeaves: async () => [],
 			post: async (a: PostArgs) => {
-				record = { ...a }
+				record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 				posts.push({ at: hms(t), poolRoot: a.poolRoot, rootTime: hms(Number(a.rootTime)), apiRoot: root(setAt(t)) })
 				return { inclusionTime: BigInt(t) + 72n }
 			},
@@ -502,6 +529,7 @@ describe("a tick, edges", () => {
 			birthRoot: root([]),
 			l1Block: 10n,
 			rootTime: 900n,
+			root: combineRoots(root(set1), root([])),
 			poolSize: 2n,
 			birthSize: 0n,
 		}

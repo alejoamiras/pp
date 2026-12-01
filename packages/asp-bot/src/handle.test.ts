@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { combineRoots } from "@pp/bridge-spec"
 import { portsOwnedBy } from "@pp/run-isolation/ports"
 import { groupAlive } from "@pp/run-isolation/process-group"
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest"
@@ -121,6 +122,7 @@ describe("startBot", () => {
 		expect(bot.poster).toBe("0x0b")
 		expect(await bot.postNow()).toEqual({
 			sequence: 5n,
+			root: combineRoots(11n, 0n),
 			poolRoot: 11n,
 			birthRoot: 0n,
 			l1Block: 30n,

@@ -1,8 +1,8 @@
-import { aspLeaf, buildLeanImt, type LabelPath, type LeanImt } from "@pp/bridge-spec"
-import { type AspSnapshot, assertSizes, type Origin, type RootRecord, rootFresh, SnapshotError, treeOf } from "./snapshot"
+import { buildLeanImt, type LabelPath, type LeanImt } from "@pp/bridge-spec"
+import { type AspSnapshot, assertSizes, lookupPath, type RootRecord, rootFresh, SnapshotError, type Subtree } from "./snapshot"
 
 /**
- * `ABSENT`: the label is not in the origin's list, a list of the record's length that builds to its root.
+ * `ABSENT`: the label is in neither list, each of the record's length and building to its root.
  * `STALE_ROOT` says what to do next. `snapshot`: its roots are not the record's, so fetch the record's
  * own sequence. `age`: the record is too old for a spend, so wait for the next post; a record newer
  * than `nowSec` instead means it was not read at the anchor block.
@@ -12,7 +12,7 @@ export type LabelCheck = { state: "ACTIVE"; path: LabelPath } | { state: "ABSENT
 export type LabelPathCacheOptions = {
 	/** Runs after each hash of a tree build, with that build's exact total. It must not call `check`. */
 	onProgress?: (hashed: number, total: number) => void
-	/** Verified trees kept; default 2, one per origin. */
+	/** Verified trees kept; default 2, one per list. */
 	maxTrees?: number
 }
 
@@ -37,38 +37,40 @@ export class LabelPathCache {
 
 	/**
 	 * Same rules as `labelState`; `r` is the record at the anchor block and `nowSec` its time plus the
-	 * proving budget. `ACTIVE` and `ABSENT` come only from an origin list that builds to the declared root:
-	 * it is built, or the tree kept for that root is reused while its list is the same. Throws
-	 * `SnapshotError("RootMismatch")` when the list does not build to the root, whether or not the label is
-	 * in it; that list is not kept, and a tree already verified for the root stays. Throws
-	 * `SnapshotError("SizeMismatch")`, before any hash, when either list's length is not the record's.
+	 * proving budget. `ACTIVE` comes only from a list that builds to its declared root, and `ABSENT` only
+	 * once both lists do: each is built, or the tree kept for its root is reused while its list is the
+	 * same. Throws `SnapshotError("RootMismatch")` when a list it needs does not build to its root, whether
+	 * or not the label is in it; that list is not kept, and a tree already verified for the root stays.
+	 * Throws `SnapshotError("SizeMismatch")`, before any hash, when either list's length is not the record's.
 	 */
-	check(r: RootRecord, s: AspSnapshot, label: bigint, origin: Origin, nowSec: bigint): LabelCheck {
+	check(r: RootRecord, s: AspSnapshot, label: bigint, nowSec: bigint): LabelCheck {
 		for (const root of this.trees.keys()) if (root !== r.poolRoot && root !== r.birthRoot) this.trees.delete(root)
 		if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return { state: "STALE_ROOT", reason: "snapshot" }
 		if (!rootFresh(r, nowSec)) return { state: "STALE_ROOT", reason: "age" }
 		assertSizes(r, s)
-		const { leaves, root, field } = treeOf(s, origin)
-		if (root === 0n) {
-			if (leaves.length > 0) throw new SnapshotError("RootMismatch", field)
-			return { state: "ABSENT" }
-		}
-		const cached = this.trees.get(root)
-		const entry = cached && sameList(cached.leaves, leaves) ? cached : this.build(leaves, root, field)
-		const index = entry.leaves.indexOf(aspLeaf(label))
-		return index < 0 ? { state: "ABSENT" } : { state: "ACTIVE", path: entry.tree.path(index) }
+		const path = lookupPath(s, label, (t) => this.tree(t))
+		return path === null ? { state: "ABSENT" } : { state: "ACTIVE", path }
 	}
 
-	private build(leaves: readonly bigint[], root: bigint, field: string): Entry {
+	private tree(t: Subtree): LeanImt | null {
+		if (t.root === 0n) {
+			if (t.leaves.length > 0) throw new SnapshotError("RootMismatch", t.field)
+			return null
+		}
+		const cached = this.trees.get(t.root)
+		return (cached && sameList(cached.leaves, t.leaves) ? cached : this.build(t)).tree
+	}
+
+	private build(t: Subtree): Entry {
 		// Copied first: a caller's array edited during the build must not split the tree from its list.
-		const own = [...leaves]
+		const own = [...t.leaves]
 		const { onProgress } = this.opts
 		const tree = buildLeanImt(own, onProgress ? { onProgress } : {})
-		if (tree.root !== root) throw new SnapshotError("RootMismatch", field)
-		this.trees.delete(root)
+		if (tree.root !== t.root) throw new SnapshotError("RootMismatch", t.field)
+		this.trees.delete(t.root)
 		for (const old of this.trees.keys()) if (this.trees.size >= this.maxTrees) this.trees.delete(old)
 		const entry = { leaves: own, tree }
-		this.trees.set(root, entry)
+		this.trees.set(t.root, entry)
 		return entry
 	}
 }

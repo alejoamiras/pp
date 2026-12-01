@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { registerHostPorts } from "@pp/bridge-core/sandbox"
+import { combineRoots } from "@pp/bridge-spec"
 import { line } from "../src/protocol"
 
 const mode = process.argv[2]
@@ -27,6 +28,7 @@ createInterface({ input: process.stdin }).on("line", (text) => {
 					ok: true,
 					record: {
 						sequence: "5",
+						root: combineRoots(11n, 0n).toString(),
 						poolRoot: "11",
 						birthRoot: "0",
 						l1Block: "30",
