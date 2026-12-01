@@ -15,6 +15,7 @@ import { type Address, createPublicClient, http, maxUint256, type PublicClient }
 import { BRIDGE_DEPLOYER_INDEX, POOL_DEPLOYER_INDEX } from "./accounts.ts"
 import { refuseAttach } from "./attach.ts"
 import { BeatPolicy, type ChainView, type L1Tx } from "./beat-policy.ts"
+import { type Clocks, coverEthereumHead } from "./cover.ts"
 import { type Heartbeat, startHeartbeat } from "./heartbeat.ts"
 import { buildManifest } from "./manifest.ts"
 import { installMulticall3 } from "./multicall3.ts"
@@ -122,15 +123,19 @@ async function assertReady(client: PublicClient, nodeUrl: string, pool: PoolEnv,
 }
 
 type NodeTips = { checkpointed: { block: { number: number; hash: string } }; proven: { block: { number: number } } }
-type BlockData = { header: { totalManaUsed: string } }
+type BlockData = { header: { totalManaUsed: string; globalVariables: { timestamp: string } } }
 
 /** viem's default transport timeout, so a stalled node read fails like a stalled L1 read and the next tick retries. */
 const NODE_READ_MS = 10_000
 
+function nodeReader(nodeUrl: string, signal?: AbortSignal) {
+	return <T>(method: string, params: unknown[] = []) =>
+		nodeRpc<T>(nodeUrl, method, params, AbortSignal.any([AbortSignal.timeout(NODE_READ_MS), ...(signal ? [signal] : [])]))
+}
+
 /** `signal` also cuts the node reads short; mining stays outside, since the node keeps a request the client gave up on. */
 function chainView(client: PublicClient, nodeUrl: string, signal?: AbortSignal): ChainView {
-	const read = <T>(method: string, params: unknown[] = []) =>
-		nodeRpc<T>(nodeUrl, method, params, AbortSignal.any([AbortSignal.timeout(NODE_READ_MS), ...(signal ? [signal] : [])]))
+	const read = nodeReader(nodeUrl, signal)
 	return {
 		l1Head: () => client.getBlockNumber({ cacheTime: 0 }),
 		l1Hash: async (n) => (await client.getBlock({ blockNumber: n })).hash,
@@ -145,6 +150,17 @@ function chainView(client: PublicClient, nodeUrl: string, signal?: AbortSignal):
 		},
 		// Every transaction spends mana, so an empty block is exactly one with none used.
 		aztecHasTxs: async (n) => BigInt((await read<BlockData>("node_getBlockData", [n])).header.totalManaUsed) > 0n,
+	}
+}
+
+function clocks(client: PublicClient, nodeUrl: string, signal?: AbortSignal): Clocks {
+	const read = nodeReader(nodeUrl, signal)
+	return {
+		l1HeadTime: async () => (await client.getBlock({ blockTag: "latest" })).timestamp,
+		aztecTipTime: async () => {
+			const n = (await read<NodeTips>("node_getChainTips")).checkpointed.block.number
+			return BigInt((await read<BlockData>("node_getBlockData", [n])).header.globalVariables.timestamp)
+		},
 	}
 }
 
@@ -187,6 +203,8 @@ export type BootFaults = {
 	bridgeExpectations?: (e: ExpectedBindings) => ExpectedBindings
 	/** Runs after the bridge read-back failed and before teardown. */
 	onBridgeFailure?: (u: UnopenedBridge) => void | Promise<void>
+	/** Runs after the seed and before the bot step; the heartbeat has not started. */
+	beforeBot?: (b: { net: LocalNetwork; pool: PoolEnv }) => void | Promise<void>
 }
 
 type Booted = { runId: string; runDir: string; net: LocalNetwork; pool: PoolEnv }
@@ -246,9 +264,12 @@ async function bootChains(o: StartStackOptions, runId: string, teardown: Teardow
 
 /**
  * Resolves once the bot's first post has landed, so the manifest never names a bot that cannot post.
- * It needs no beat: the local network builds a block for each pending transaction.
+ * The bot reads the ASP set at the newest Ethereum block not after the Aztec tip, and until the
+ * heartbeat starts only this step and the bot's own transactions build blocks: so the tip first
+ * covers the seed's last Ethereum write, or the bot could wait forever on a set it cannot see.
  */
-function botStep(o: StartStackOptions, b: Booted, bridge: StackBridgeBlock): Promise<BotHandle> {
+async function botStep(o: StartStackOptions, b: Booted, bridge: StackBridgeBlock, client: PublicClient): Promise<BotHandle> {
+	await coverEthereumHead(clocks(client, b.net.nodeUrl, o.signal), () => mineBlock(b.net.nodeUrl, o.signal))
 	return startBot(
 		{
 			manifest: {
@@ -304,13 +325,14 @@ export async function bootStack(o: StartStackOptions, faults: BootFaults): Promi
 			() => seedPool(b.pool),
 			() => {},
 		)
+		await faults.beforeBot?.(b)
 		const bot =
 			o.bot === false
 				? undefined
 				: await runStep(
 						o,
 						"bot",
-						() => botStep(o, b, bridge),
+						() => botStep(o, b, bridge, client),
 						(h) => teardown.push("bot", () => h.stop()),
 					)
 		const manifest = manifestOf(b, bridge, bot)

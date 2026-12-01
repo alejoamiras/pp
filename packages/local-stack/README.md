@@ -17,7 +17,12 @@ back, checks that the hub is the v1 class and only then opens entries. The `seed
 the demo's pool user and gives it two approved notes of 100. The `bot` step starts `@pp/asp-bot` as
 `<runId>-bot` on the bridge's ASP registry, whose poster and intake it derives from the run id, and
 approves the births of the bridge's labelled token. It finishes only once the first post has
-landed, and the manifest's `bot` block names its snapshot URL.
+landed, and the manifest's `bot` block names its snapshot URL. Before starting the bot it mines one
+or two Aztec blocks, until the Aztec tip's time reaches Ethereum's head. The bot reads the ASP set
+at the newest Ethereum block not after the tip. The local network stamps a block with the start of
+the slot that holds the next Ethereum block when no block holds that slot yet, so the bot's own first
+block can predate the seed's last ASP root, and until the heartbeat starts nothing else would build
+the block after it.
 
 Besides the toolchain (Bun, Foundry 1.7.1, Aztec 6.0.0), a fresh worktree needs one networked step:
 `bun run demo:prepare`. It fetches the pool's checkout (about 1.5 min on a CI runner) and installs
