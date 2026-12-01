@@ -1,5 +1,5 @@
 import { useApp } from "../../app/context"
-import { type BridgeMachine, RESUBMITS } from "../../data/bridge-machine"
+import { type BridgeMachine, pickAmount, RESUBMITS } from "../../data/bridge-machine"
 import { batchStage } from "../../data/model"
 import type { Screen } from "../../data/screen"
 import { ActionButton, Callout, LabelCrossing, Panel, plainAmount } from "../../ui"
@@ -67,7 +67,7 @@ function Source({ mode }: { mode: View }) {
  * record keeps its own; else, and whenever the stop offers a resend, which sends it, Submit's.
  */
 function amountOf(m: BridgeMachine, subject: { amount: bigint | null } | null): bigint | null {
-	if (m.batch) return m.batch.picks.reduce((sum, p) => sum + p.amount, 0n)
+	if (m.batch) return m.batch.picks.reduce((sum, p) => sum + pickAmount(p), 0n)
 	const resends = m.failure !== null && RESUBMITS.has(m.failure.offer)
 	return (resends ? null : m.record?.amount) ?? subject?.amount ?? null
 }
@@ -96,7 +96,7 @@ export function BridgeScreen() {
 			<div className="mb-4 flex flex-wrap items-start justify-between gap-3">
 				<div>
 					<p className="text-cap font-bold tracking-[0.06em] text-ink-3 uppercase">{eyebrow(m, mode)}</p>
-					<h2 className="mt-1 text-2xl font-bold tracking-[-0.02em] sm:text-[2rem]">
+					<h2 className="mt-1 text-2xl font-bold tracking-[-0.02em] [overflow-wrap:anywhere] sm:text-[2rem]">
 						{amount !== null && mode !== "form" ? `${plainAmount(amount, decimals)} ${symbol} to Aztec` : "Bridge to Aztec"}
 					</h2>
 					<Source mode={mode} />

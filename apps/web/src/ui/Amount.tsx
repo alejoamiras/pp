@@ -3,7 +3,11 @@ import { formatAmount, plainAmount } from "./format"
 
 const amount = tv({
 	base: "font-bold whitespace-nowrap tabular-nums",
-	variants: { size: { row: "text-base", total: "text-2xl tracking-[-0.02em]" } },
+	variants: {
+		size: { row: "text-base", total: "text-2xl tracking-[-0.02em]" },
+		// An exact amount can outgrow a phone's row, so it wraps rather than scroll the page.
+		exact: { true: "whitespace-normal [overflow-wrap:anywhere]" },
+	},
 })
 
 interface Props {
@@ -23,7 +27,7 @@ interface Props {
 
 export function Amount({ value, decimals, symbol, places = 2, exact = false, size = "row", qualifier }: Props) {
 	return (
-		<span className={amount({ size })}>
+		<span className={amount({ size, exact })}>
 			{exact ? plainAmount(value, decimals) : formatAmount(value, decimals, places)}
 			<small className="ml-1 text-cap font-semibold tracking-normal text-ink-3">
 				{qualifier ? `${symbol} ${qualifier}` : symbol}

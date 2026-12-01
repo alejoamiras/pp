@@ -124,7 +124,7 @@ test("bridges two pool notes in one Ethereum transaction from one wallet request
 	const frame = await connectWallet(page, wallet)
 	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
 	const main = page.getByTestId("bridge-main")
-	await expect(main.getByTestId("bridgeable")).toContainText(`Bridge at most ${plainAmount(total, s.decimals)}`, {
+	await expect(main.getByTestId("bridgeable")).toContainText(`Bridge at most ${plainAmount(total, s.decimals)} ${s.symbol} (`, {
 		timeout: 60_000,
 	})
 	await main.getByRole("button", { name: "Bridge to Aztec" }).click()

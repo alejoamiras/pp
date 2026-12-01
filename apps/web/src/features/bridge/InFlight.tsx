@@ -1,5 +1,5 @@
 import { useApp } from "../../app/context"
-import { type BatchRun, type BridgeMachine, readyChunk } from "../../data/bridge-machine"
+import { type BatchRun, type BridgeMachine, pickAmount, readyChunk } from "../../data/bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "../../data/chunks"
 import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
 import { parseAztecAddress } from "../../data/parse"
@@ -127,7 +127,7 @@ function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 	const { decimals, symbol } = source.deployment
 	const exact = (value: bigint) => `${plainAmount(value, decimals)} ${symbol}`
 	const chunk = readyChunk(batch.picks, SPONSORED_CALLS_PER_TX)
-	const total = chunk.reduce((sum, p) => sum + p.record.amount, 0n)
+	const total = chunk.reduce((sum, p) => sum + pickAmount(p), 0n)
 	const into = chunk[0]?.record.recipient ?? batch.recipient
 	return (
 		<div className="grid gap-3" data-testid="claim-card">
@@ -150,7 +150,7 @@ function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
 						return (
 							<li key={p.note.toString()} className="flex flex-wrap items-center justify-between gap-2">
 								{label !== undefined ? <LabelChip label={label} /> : <span>Pool note</span>}
-								<span className="font-bold tabular-nums">{exact(p.record.amount)}</span>
+								<span className="font-bold tabular-nums">{exact(pickAmount(p))}</span>
 							</li>
 						)
 					})}

@@ -631,6 +631,36 @@ describe("an amount beside a send or a claim", () => {
 		pickRow(B).getByText("40.003")
 		expect(proving.seen.find((a) => a.note === B)?.amount).toBe(40_003_000n)
 	})
+
+	test("of a batched note whose record differs from its pick is the record's on its row, in the header and on the claim card", async () => {
+		// B's record says 50 of the 60 it was picked for, as a record adopted from another device's bridge of the note would.
+		const fifty = <T extends { nullifier: bigint; amount: bigint }>(r: T): T =>
+			r.nullifier === nullifierOf(B) ? { ...r, amount: 50n * USDC } : r
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => {
+				const port = session.batch as NonNullable<Session["batch"]>
+				return {
+					records: async () => (await session.records()).map(fifty),
+					recover: async (recipient) => (await session.recover(recipient)).map(fifty),
+					batch: {
+						...port,
+						submit: async (ps, as, on) =>
+							(await port.submit(ps, as, on)).map((o) => (o.record ? { ...o, record: fifty(o.record) } : o)),
+					},
+				}
+			}),
+		)
+		await openMain(app, "160")
+		await submit(app)
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("150 USDC to Aztec")
+		pickRow(B).getByText("50")
+		act(() => app.control.advance(6))
+		const card = within(await screen.findByTestId("claim-card"))
+		expect(card.getByText("Total").nextElementSibling?.textContent).toBe("150 USDC")
+		card.getByText("50 USDC")
+	})
 })
 
 /** The notice a frozen send refused for a changed wallet shows: the account its screen showed, to switch back to. */

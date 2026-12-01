@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { useApp } from "../../app/context"
-import type { BatchPick } from "../../data/bridge-machine"
+import { type BatchPick, pickAmount } from "../../data/bridge-machine"
 import { pickBadge } from "../../data/model"
 import { Amount, LabelChip, StateBadge, type Tone } from "../../ui"
 
@@ -31,7 +31,7 @@ export function PickRow({
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2.5">
 				{label !== undefined ? <LabelChip label={label} /> : <span className="text-meta text-ink-3">Pool note</span>}
-				<Amount exact value={pick.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
+				<Amount exact value={pickAmount(pick)} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
 			</div>
 			{badge ? (
 				<div>
