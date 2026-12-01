@@ -2,6 +2,9 @@ name: Quality
 
 on:
   workflow_dispatch:
+  # Each landed commit gets its own run on main, with every check but the PR-only ones.
+  push:
+    branches: [main]
   pull_request:
     # NO `branches:` filter, deliberately. That key filters on the PR's BASE, so a stacked arc
     # targeting its parent branch would get no CI at all rather than red CI.
@@ -16,7 +19,10 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
 
 concurrency:
-  group: pr-quick-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's runs share its number, so a new push to it cancels the older run. A run for a
+  # push to main or a dispatch is keyed by its commit: it never cancels a pull request's run, nor
+  # one for another commit.
+  group: pr-quick-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 permissions:
@@ -42,6 +48,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
+          # The branch, not the commit: on a push, paths-filter compares the push's `before` with it.
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # Positive-only, no `!` negations (dorny's `some`-quantifier footgun). The kit whole, with
           # the shared vitest settings its unit tests load and the shard planner its reporter loads; the bridge-core sources, the workspace
@@ -133,14 +140,14 @@ jobs:
     needs: changes
     uses: ./.github/workflows/_lint-and-typecheck.yml
     with:
-      ref: ${{ github.event.pull_request.head.sha || github.ref }}
+      ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   unit-tests:
     name: Unit tests
     needs: changes
     uses: ./.github/workflows/_unit-tests.yml
     with:
-      ref: ${{ github.event.pull_request.head.sha || github.ref }}
+      ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   build-e2e-kit:
     name: Build E2E kit
@@ -151,7 +158,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       # Build-only: the placeholder handle and origin stand in for a live sandbox, whose real values

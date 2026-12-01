@@ -113,9 +113,9 @@ Quality's jobs and Web's build job never fetch the pool checkout, so a worktree 
 so run one at a time per worktree.
 
 Suites too slow for a pull request go in `SUITES` in [`scripts/nightly.ts`](scripts/nightly.ts)
-(`bun run nightly`). `nightly.yml` runs it every day from `bridge-v1` when that branch exists, else
-`main`, so a lane adds its deep suite in its own branch; dispatch the workflow with a `ref` to test
-another, and with `suites` (names separated by spaces) to run only those. A suite that passes no
+(`bun run nightly`). `nightly.yml` runs it every day on `main`; dispatch the workflow with a `ref` to
+test another branch, such as one that adds a suite, and with `suites` (names separated by spaces) to
+run only those. A suite that passes no
 test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
 runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
 and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
@@ -180,7 +180,9 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
   `commit-messages-status` lints "<title> (#<number>)" and the PR's own commits, never main's (a sync
   carries those), and re-runs on a title edit or a retarget.
 - Pull-request workflows have no `branches:` filter, so CI runs whatever the base: `main`, an
-  integration branch or a lower PR in a stack. `scripts/ci-cd/behavior-gating.test.ts` pins this.
+  integration branch or a lower PR in a stack. They also run on every push to `main`, keyed by
+  commit so that run and a pull request's never cancel each other.
+  `scripts/ci-cd/behavior-gating.test.ts` pins both.
 - Required on `main`: `quality-status`, `bridge-contracts-status` and `actionlint-status`, each
   produced by an exact-state aggregator, plus signed commits.
 - Renaming an aggregator blocks every merge until the protection follows it. Record the old → new
