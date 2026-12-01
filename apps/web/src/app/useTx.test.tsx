@@ -90,6 +90,10 @@ test("a send proved unsent past the handoff holds nothing and names its own fail
 	})
 	expect(outcome).toEqual({ ok: false, code: "LIST_MOVED" })
 	expect(holders).toEqual(["send"])
+	await act(async () => {
+		outcome = await result.current.run("unshield", FROM, () => Promise.reject(new NothingSent(new BridgeFailure("LABEL_ABSENT"))), OPTS)
+	})
+	expect(outcome, "before any handoff, it names its failure too").toEqual({ ok: false, code: "LABEL_ABSENT" })
 	expect([result.current.blocked("unshield", FROM), result.current.claimBlocked(FROM), lock.holder()]).toEqual([null, null, null])
 })
 

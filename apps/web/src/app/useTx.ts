@@ -250,10 +250,9 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 				if (outcome.ok) stage("included")
 				return outcome
 			} catch (err) {
-				if (!handed) return beforeHandoffOutcome(err)
 				// Past the handoff, only a trusted refusal shape is a no, and only what the adapter proved sent
 				// nothing reads as before it; anything else may hide a send that went out.
-				if (err instanceof NothingSent) return beforeHandoffOutcome(err.failure)
+				if (!handed || err instanceof NothingSent) return beforeHandoffOutcome(err instanceof NothingSent ? err.failure : err)
 				if (isWalletRefusal(err)) return { ok: false, code: "WALLET_REJECTED" }
 				hold(from, { action })
 				return { ok: false, code: "UNKNOWN" }

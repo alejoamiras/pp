@@ -47,8 +47,8 @@ export interface AztecSend {
 	/** The contracts the payload's calls run, which the wallet must have registered: its action's `registeredBy`. */
 	readonly contracts: readonly AppContract[]
 	/**
-	 * Reads again what the payload proves against, beside the last reads before the handoff; when it
-	 * throws, nothing is sent.
+	 * A checked spend's: reads again what the payload proves against, beside the last reads before the
+	 * handoff; when it throws, nothing is sent.
 	 */
 	unmoved?(): Promise<void>
 	/** Runs right before the wallet is asked to send; when it throws, nothing is sent. */
@@ -191,9 +191,10 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 	try {
 		;({ txHash } = await held.wallet.sendTx(s.payload, { from: sdk(s.from), wait: NO_WAIT }))
 	} catch (err) {
-		// The wallet's no and a failed label check sent nothing; any other failure past the handoff may follow a broadcast.
+		// The wallet's no, and a checked spend's failed label check, sent nothing; any other failure past the
+		// handoff may follow a broadcast. Only a checked spend reads its record again, and only it checks a label.
 		if (isWalletRefusal(err)) throw err
-		if (isNotMember(err)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
+		if (s.unmoved && isNotMember(err)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
 		return { status: "unconfirmed" }
 	}
 	s.sent?.()

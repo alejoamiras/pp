@@ -7,7 +7,7 @@ import { describe, expect, test, vi } from "vitest"
 import { withRoot } from "../../test-utils/record"
 import { kitNotMember, NOT_MEMBER_MESSAGE } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
-import { AllowListError, codeOf, NothingSent } from "../errors"
+import { AllowListError, codeOf, NothingSent, ProviderError } from "../errors"
 import type { AllowListPort, AllowListView, AztecSendHooks, Stage } from "../ports"
 import type { AztecAddress, LabelCheck } from "../stack-types"
 import { beforeHandoffOutcome } from "../tx"
@@ -640,12 +640,12 @@ describe("a checked spend the allow list moves under", () => {
 				path: { index: Number(label), depth: 1, siblings: [v.record.sequence, ...Array(18).fill(0n)] },
 			}),
 		)
-		const allowList = { current: async () => view(sequence), check }
-		const sends = sendsOf({ aztec: r.aztec, allowList, sponsoredFpc: FPC, notes, publicBalance: PUBLIC })
+		const current = vi.fn(async () => view(sequence))
+		const sends = sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes, publicBalance: PUBLIC })
 		const move = () => {
 			sequence++
 		}
-		return { wallet: r.wallet, sends, check, move }
+		return { wallet: r.wallet, sends, check, current, move, reconnect: r.reconnect }
 	}
 	type Sends = ReturnType<typeof moving>["sends"]
 	/** Each flow, and where its sent call carries the first sibling of its (first) path. */
@@ -684,10 +684,10 @@ describe("a checked spend the allow list moves under", () => {
 		async (_, send, at) => {
 			const m = moving()
 			failsOnce(m)
-			const handoff = vi.fn()
-			await expect(send(m.sends, on(handoff))).resolves.toMatchObject({ status: "success" })
+			const hooks = { epoch: 3, handoff: vi.fn(), sent: vi.fn() }
+			await expect(send(m.sends, hooks)).resolves.toMatchObject({ status: "success" })
 			expect(siblings(m, at)).toEqual([1n, 2n])
-			expect(handoff).toHaveBeenCalledTimes(2)
+			expect([hooks.handoff.mock.calls.length, hooks.sent.mock.calls.length]).toEqual([2, 1])
 		},
 	)
 
@@ -709,7 +709,23 @@ describe("a checked spend the allow list moves under", () => {
 			1,
 		])
 
-		// Past the second handoff, a failure in no proven shape may follow a broadcast.
+		// A connection replaced between the tries stops the second before its handoff.
+		const replaced = moving()
+		replaced.wallet.sendTx.mockImplementationOnce(async () => {
+			replaced.move()
+			replaced.reconnect()
+			throw kitNotMember()
+		})
+		const stopped = await unshieldOn(replaced).catch((e: unknown) => e)
+		expect([stopped instanceof NothingSent && codeOf(stopped.failure), replaced.wallet.sendTx.mock.calls.length]).toEqual([
+			"CONTEXT_CHANGED",
+			1,
+		])
+
+		// Past the second handoff, the wallet's no is a no, and a failure in no proven shape may follow a broadcast.
+		const declined = moving()
+		failsOnce(declined).mockRejectedValueOnce(new ProviderError(4001, "User rejected the request."))
+		await expect(unshieldOn(declined)).rejects.toMatchObject({ code: 4001 })
 		const lost = moving()
 		failsOnce(lost).mockRejectedValueOnce(new Error("the wallet's socket closed"))
 		await expect(unshieldOn(lost)).resolves.toEqual({ status: "unconfirmed" })
@@ -720,6 +736,41 @@ describe("a checked spend the allow list moves under", () => {
 		bare.wallet.sendTx.mockRejectedValueOnce(new Error(NOT_MEMBER_MESSAGE))
 		await expect(unshieldOn(bare)).resolves.toEqual({ status: "unconfirmed" })
 		expect(bare.wallet.sendTx).toHaveBeenCalledTimes(1)
+	})
+
+	test("a record that moves before the handoff twice, or then refuses the label, sends nothing under its own code; a re-read that fails leaves it to the wallet, and an aged one refuses", async () => {
+		const always = moving(async () => {
+			always.move()
+			return [1000n]
+		})
+		const twice = await unshieldOn(always).catch((e: unknown) => e)
+		expect([twice instanceof NothingSent, codeOf(twice), always.wallet.sendTx.mock.calls.length]).toEqual([false, "LIST_MOVED", 0])
+
+		let first = true
+		const absent = moving(async () => {
+			if (first) absent.move()
+			first = false
+			return [1000n]
+		})
+		absent.check.mockResolvedValueOnce(ACTIVE).mockResolvedValue({ state: "ABSENT" })
+		const refused = await unshieldOn(absent).catch((e: unknown) => e)
+		expect([refused instanceof NothingSent, codeOf(refused), absent.wallet.sendTx.mock.calls.length]).toEqual([
+			false,
+			"LABEL_ABSENT",
+			0,
+		])
+
+		// The check reads the record twice; the third read is the one before the handoff.
+		const unread = moving()
+		unread.current.mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(view(1n)).mockRejectedValueOnce(new Error("node down"))
+		await expect(unshieldOn(unread)).resolves.toMatchObject({ status: "success" })
+		const aged = moving()
+		aged.current
+			.mockResolvedValueOnce(view(1n))
+			.mockResolvedValueOnce(view(1n))
+			.mockResolvedValueOnce({ ...view(1n), nowSec: 1n << 40n })
+		await expect(unshieldOn(aged)).rejects.toMatchObject({ code: "LIST_STALE" })
+		expect(aged.wallet.sendTx).not.toHaveBeenCalled()
 	})
 
 	test("a record that moves between the check and the handoff is refused before the wallet is asked, and the one send carries the moved record's path", async () => {

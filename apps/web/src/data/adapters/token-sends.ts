@@ -129,7 +129,7 @@ type CheckedHooks = AztecSendHooks & { unmoved(): Promise<void> }
  * first try before anything went out: the record read again before the handoff commits to other lists,
  * or the wallet's execution failed the label check. Each try checks its paths and builds afresh. A second
  * move is the user's to try again. Once the first try reached the wallet, a failure of the second before
- * its own handoff sent nothing either, and is thrown as `NothingSent`.
+ * its own handoff sent nothing either, and is thrown as `NothingSent`; otherwise it is thrown as it was.
  */
 export async function checkedSend(
 	allowList: TokenSendDeps["allowList"],
@@ -141,10 +141,12 @@ export async function checkedSend(
 		const { paths, record } = await checkedLists(allowList, labels)
 		return send(paths, { ...hooks, unmoved: () => unmovedSince(allowList, record) })
 	}
+	let reached: boolean
 	try {
 		return await attempt(on)
 	} catch (err) {
 		if (codeOf(err instanceof NothingSent ? err.failure : err) !== "LIST_MOVED") throw err
+		reached = err instanceof NothingSent
 	}
 	let handed = false
 	try {
@@ -156,14 +158,19 @@ export async function checkedSend(
 			},
 		})
 	} catch (err) {
-		throw handed || err instanceof NothingSent ? err : new NothingSent(err)
+		throw reached && !handed && !(err instanceof NothingSent) ? new NothingSent(err) : err
 	}
 }
 
-/** Refuses with `LIST_MOVED` once the record commits to other lists than `record`; a read that fails leaves it to the wallet's check. */
+/**
+ * Refuses with `LIST_MOVED` once the record commits to other lists than `record`, and with `LIST_STALE`
+ * once it is too old to spend against; a read that fails leaves both to the wallet's check.
+ */
 async function unmovedSince(allowList: TokenSendDeps["allowList"], record: AllowListView["record"]): Promise<void> {
 	const now = await allowList.current().catch(() => null)
-	if (now !== null && listsKey(now.record) !== listsKey(record)) throw new BridgeFailure("LIST_MOVED")
+	if (now === null) return
+	if (listsKey(now.record) !== listsKey(record)) throw new BridgeFailure("LIST_MOVED")
+	if (!spendFresh(now)) throw new BridgeFailure("LIST_STALE")
 }
 
 /** A label path as the token's methods take it. */

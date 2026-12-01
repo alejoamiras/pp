@@ -129,17 +129,20 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	// anchors on a record the page's path was not read from and fails the label check before anything
 	// exists to broadcast; the page then reads a fresh path and sends once more.
 	const asked = await walletCalls(frame, "sendTx")
-	const lists = await listsNow(s)
+	const handed = (await submitted(frame)).length
 	await holdNext(frame, "sendTx")
 	step("start")
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
 	await expect.poll(() => walletCalls(frame, "sendTx"), { timeout: WAIT.sent }).toBe(asked + 1)
+	// Read once the send is held, so only a post after the page's last read can satisfy the wait.
+	const lists = await listsNow(s)
 	await ownPoolUser(s, [10n ** BigInt(s.decimals)])
 	await expect.poll(() => listsNow(s), { timeout: WAIT.approved, intervals: [500] }).not.toBe(lists)
 	step("allow list moved under the held send")
 	expect(await releaseHeld(frame)).toBe(1)
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
 	expect(await walletCalls(frame, "sendTx"), "the send failed its label check once, then went out on a fresh path").toBe(asked + 2)
+	expect((await submitted(frame)).length, "only the second reached the node").toBe(handed + 1)
 	step("transfer sent")
 
 	await dialog.getByRole("button", { name: "Close" }).click()

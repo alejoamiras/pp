@@ -100,12 +100,18 @@ describe("the Aztec adapter", () => {
 		await expect(send()).resolves.toEqual({ status: "unconfirmed" })
 	})
 
-	test("reads a failed label check past the handoff as nothing sent only in a tested wallet's measured shape", async () => {
+	test("reads a checked spend's failed label check past the handoff as nothing sent only in a tested wallet's measured shape", async () => {
 		const r = rig()
-		const send = () => sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
+		const unmoved = async () => {}
+		const send = () =>
+			sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], unmoved, handoff: () => {} })
 		r.wallet.sendTx.mockRejectedValueOnce(kitNotMember())
 		const failed = await send().catch((e: unknown) => e)
 		expect(failed instanceof NothingSent && codeOf(failed.failure)).toBe("LIST_MOVED")
+		// A send that checks no label cannot fail one: the shape proves nothing there.
+		r.wallet.sendTx.mockRejectedValueOnce(kitNotMember())
+		const unchecked = sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
+		await expect(unchecked).resolves.toEqual({ status: "unconfirmed" })
 		// The words bare, without the PXE's context, with more on the assertion's line, or in the released
 		// wallet's envelope, whose shape is not measured, may follow a broadcast.
 		const [assertion, ...context] = NOT_MEMBER_MESSAGE.split("\n")
