@@ -1,0 +1,238 @@
+// Payment requests between devices: the recipient's PXE must find a note a stranger completed in public,
+// and the payer's private step must meet the opening at its anchor. TXE shares one PXE and anchors at the
+// latest block, so neither shows there.
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import type { Contract } from "@aztec-labs/aztec.js/contracts"
+import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
+import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { BIRTH_SIDE } from "@pp/bridge-spec"
+import { requestKeyHash, requestLabel, siloedRequestCompletion, siloedRequestNullifier, siloedRequestValidity } from "@pp/bridge-spec/birth"
+import {
+	actorAccount,
+	actorAddress,
+	connectL2,
+	connectPeer,
+	createActor,
+	freshActorSecret,
+	type L2Base,
+	settled,
+} from "@pp/bridge-core/sandbox"
+import { beforeAll, describe, expect, inject, test } from "vitest"
+import { labelledTokenArtifact } from "../../src/index"
+import { nullifiersOf } from "./births"
+import { land, prove } from "./internals"
+import { deployRegistry, type Registry, tree } from "./registry"
+import { openRequest, payRequest, requestAnnouncements, requestPaid } from "./requests"
+import { attach, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
+
+const L = 0x1abe1n
+const SPEND_WINDOW = 1800n
+const LIVE = tree([L])
+const nodeUrl = inject("nodeUrl")
+
+type Holder = Device & { stub: Contract; token: Contract }
+
+let base: L2Base
+let deployed: Deployed
+let registry: Registry
+let recipient: Holder
+let payer: Holder
+let rival: Holder
+const recipientSecret = freshActorSecret()
+const intakeSecret = freshActorSecret()
+let intake: AztecAddress
+/** Every note a payment completed for the recipient, as `[label, amount]`. */
+const paidNotes: [bigint, bigint][] = []
+
+async function holder(peer: { wallet: Wallet; fee: Record<string, unknown> }, secret = freshActorSecret()): Promise<Holder> {
+	const actor = await createActor(peer.wallet, base.node, peer.fee, secret)
+	const d = { wallet: peer.wallet, from: actor.address, fee: peer.fee }
+	return { ...d, ...(await attach(d, deployed)) }
+}
+
+const heartbeat = (birth = 0n) => registry.post(LIVE.root, birth)
+
+/** `h` holds `amount` publicly, unshielded from a pool note. */
+async function fund(h: Holder, amount: bigint) {
+	await h.stub.methods.mint(deployed.token.address, h.from, amount, L).send(sendOpts(h) as never)
+	await heartbeat()
+	await h.token.methods.unshield(amount, L, LIVE.path(L, 0n)).send(sendOpts(h) as never)
+	await settled(
+		() => publicBalance(h.token, h.from),
+		(v) => v === amount,
+		"the public balance",
+	)
+}
+
+/** Resolves once the recipient's device holds exactly the notes paid so far. */
+const recipientSees = () =>
+	settled(
+		() => labels(recipient.token, recipient.from),
+		(v) => v.length === paidNotes.length,
+		`the recipient's ${paidNotes.length} request notes`,
+	)
+
+const sorted = (rows: [bigint, bigint][]) => [...rows].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+
+const paymentsOf = async (commitment: bigint) =>
+	(await requestPaid(base.node, deployed.token.address)).filter((p) => p.commitment === commitment)
+
+beforeAll(async () => {
+	base = await connectL2(nodeUrl)
+	const admin = { wallet: base.wallet, from: base.relayer, fee: base.fee }
+	registry = await deployRegistry(admin, base.node)
+	deployed = await deployStage(admin, registry.address)
+	intake = await actorAddress(base.wallet, intakeSecret)
+	await registry.setIntake(intake)
+	recipient = await holder(await connectPeer(nodeUrl), recipientSecret)
+	const payers = await connectPeer(nodeUrl)
+	payer = await holder(payers)
+	rival = await holder(payers)
+	await fund(payer, 50n)
+	await fund(rival, 20n)
+})
+
+describe("requests", () => {
+	test("a request opened on one device and paid from another's public balance lands on the recipient's device under the intake's label", async () => {
+		const opened = await openRequest(recipient, base.node)
+		const code = opened.request
+		const openBlock = Number(opened.receipt.blockNumber)
+		expect(opened.proven.anchorBlock).toBeLessThan(openBlock)
+		expect(opened.proven.expirationTimestamp).toBe(opened.proven.anchorTimestamp + SPEND_WINDOW)
+
+		const desk = await connectPeer(nodeUrl)
+		const { address } = await actorAccount(desk.wallet, intakeSecret)
+		await desk.wallet.registerContract(deployed.token, labelledTokenArtifact)
+		const [announced] = await settled(
+			() => requestAnnouncements(desk.wallet, deployed.token.address, address),
+			(v) => v.length === 1,
+			"the request's announcement",
+		)
+		if (!announced) throw new Error("no announcement")
+		const token = deployed.token.address
+		expect([announced.txHash.toString(), announced.commitment, announced.label]).toEqual([
+			opened.receipt.txHash.toString(),
+			code.commitment,
+			code.label,
+		])
+		expect(announced.label).toBe(requestLabel({ token, birthSecret: announced.secret }))
+		expect(announced.keyHash).toBe(requestKeyHash({ key: code.key }))
+		const validity = await siloedRequestValidity({ token, commitment: code.commitment, keyHash: announced.keyHash, intake })
+		expect(await nullifiersOf(base.node, opened.receipt.txHash)).toEqual(
+			expect.arrayContaining([await siloedRequestNullifier({ token, birthSecret: announced.secret }), validity]),
+		)
+
+		// The validity nullifier binds the key's hash, so a wrong key reads a nullifier nobody pushed.
+		const wrong = payer.token.methods.pay_request(code.commitment, code.key + 1n, 30n)
+		await expect(wrong.simulate({ from: payer.from } as never)).rejects.toThrow(/reading an unknown nullifier/)
+
+		const paid = await payRequest(payer, base.node, code, 30n)
+		expect(paid.receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
+		const payBlock = Number(paid.receipt.blockNumber)
+		// The payment proves the opening's validity nullifier as settled at its own anchor.
+		expect(paid.proven.anchorBlock).toBeGreaterThanOrEqual(openBlock)
+		expect(payBlock).toBeGreaterThan(paid.proven.anchorBlock)
+		expect(await nullifiersOf(base.node, paid.receipt.txHash)).toContain(
+			await siloedRequestCompletion({ token, commitment: code.commitment }),
+		)
+		const logged = (await paymentsOf(code.commitment)).map((p) => [p.payer.toString(), p.amount, p.txHash.toString(), p.block])
+		expect(logged).toEqual([[payer.from.toString(), 30n, paid.receipt.txHash.toString(), payBlock]])
+		expect(await publicBalance(payer.token, payer.from)).toBe(20n)
+
+		paidNotes.push([code.label, 30n])
+		expect(await recipient.wallet.getAddressBook()).toEqual([])
+		expect(await recipientSees()).toEqual(paidNotes)
+	})
+
+	test("a payment over the payer's public balance reverts and leaves the request payable, and a retry lands", async () => {
+		const { request: code } = await openRequest(recipient, base.node)
+		const failed = await payRequest(rival, base.node, code, 21n)
+		expect(failed.receipt.executionResult).toBe(TxExecutionResult.REVERTED)
+		const completion = await siloedRequestCompletion({ token: deployed.token.address, commitment: code.commitment })
+		expect(await nullifiersOf(base.node, failed.receipt.txHash)).not.toContain(completion)
+		expect(await paymentsOf(code.commitment)).toEqual([])
+		expect(await publicBalance(rival.token, rival.from)).toBe(20n)
+
+		const retry = await payRequest(rival, base.node, code, 5n)
+		expect(retry.receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
+		expect(await nullifiersOf(base.node, retry.receipt.txHash)).toContain(completion)
+		expect((await paymentsOf(code.commitment)).map((p) => [p.txHash.toString(), p.amount])).toEqual([
+			[retry.receipt.txHash.toString(), 5n],
+		])
+		expect(await publicBalance(rival.token, rival.from)).toBe(15n)
+		paidNotes.push([code.label, 5n])
+		expect(sorted(await recipientSees())).toEqual(sorted(paidNotes))
+	})
+
+	test("of two payments proved against one code before either lands, exactly one lands", async () => {
+		const { request: code, receipt: opening } = await openRequest(recipient, base.node)
+		const first = await prove(payer, payer.token.methods.pay_request(code.commitment, code.key, 7n))
+		const second = await prove(rival, rival.token.methods.pay_request(code.commitment, code.key, 8n))
+		for (const p of [first, second]) expect(p.anchorBlock).toBeGreaterThanOrEqual(Number(opening.blockNumber))
+		const outcomes = await Promise.all(
+			[first, second].map((p) =>
+				land(base.node, p).then(
+					(r) => r.executionResult as string,
+					(e: Error) => `refused: ${e.message}`,
+				),
+			),
+		)
+		expect(
+			outcomes.filter((o) => o === TxExecutionResult.SUCCESS),
+			outcomes.join("; "),
+		).toHaveLength(1)
+		const winner = outcomes[0] === TxExecutionResult.SUCCESS ? { by: payer, amount: 7n } : { by: rival, amount: 8n }
+		const payments = await paymentsOf(code.commitment)
+		expect(payments.map((p) => [p.payer.toString(), p.amount])).toEqual([[winner.by.from.toString(), winner.amount]])
+		expect(await publicBalance(payer.token, payer.from)).toBe(winner.by === payer ? 13n : 20n)
+		expect(await publicBalance(rival.token, rival.from)).toBe(winner.by === rival ? 7n : 15n)
+		paidNotes.push([code.label, winner.amount])
+		expect(sorted(await recipientSees())).toEqual(sorted(paidNotes))
+	})
+
+	test("a payment proved before the intake pauses reverts in public when it lands after, and the code pays once the intake returns", async () => {
+		const { request: code } = await openRequest(recipient, base.node)
+		const before = await publicBalance(payer.token, payer.from)
+		const proven = await prove(payer, payer.token.methods.pay_request(code.commitment, code.key, 3n))
+		// The private step read the old intake at its anchor; only the public step sees the pause.
+		await registry.setIntake(AztecAddress.ZERO)
+		const late = await land(base.node, proven)
+		await registry.setIntake(intake)
+		expect(late.executionResult).toBe(TxExecutionResult.REVERTED)
+		const completion = await siloedRequestCompletion({ token: deployed.token.address, commitment: code.commitment })
+		expect(await nullifiersOf(base.node, late.txHash)).not.toContain(completion)
+		expect(await paymentsOf(code.commitment)).toEqual([])
+		expect(await publicBalance(payer.token, payer.from)).toBe(before)
+
+		const retry = await payRequest(payer, base.node, code, 3n)
+		expect(retry.receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
+		expect((await paymentsOf(code.commitment)).map((p) => p.txHash.toString())).toEqual([retry.receipt.txHash.toString()])
+		paidNotes.push([code.label, 3n])
+		expect(sorted(await recipientSees())).toEqual(sorted(paidNotes))
+	})
+
+	test("a fresh PXE holding only the recipient's keys finds every paid note's label and amount, and spends one once its label is admitted", async () => {
+		const fresh = await connectPeer(nodeUrl)
+		const { address } = await actorAccount(fresh.wallet, recipientSecret)
+		expect(address.toString()).toBe(recipient.from.toString())
+		const d = { wallet: fresh.wallet, from: address, fee: fresh.fee }
+		const again = { ...d, ...(await attach(d, deployed)) }
+		const found = await settled(
+			() => labels(again.token, address),
+			(v) => v.length === paidNotes.length,
+			"the fresh PXE's request notes",
+		)
+		expect(sorted(found)).toEqual(sorted(paidNotes))
+
+		const [label] = paidNotes[0] as [bigint, bigint]
+		const admitted = tree([label], BIRTH_SIDE)
+		await heartbeat(admitted.root)
+		await again.token.methods.transfer_private(payer.from, 12n, label, admitted.path(label, LIVE.root)).send(sendOpts(again) as never)
+		await settled(
+			() => values(payer.token, payer.from, label),
+			(v) => v.length === 1 && v[0] === 12n,
+			"the payer's note under the request's label",
+		)
+		expect(await values(again.token, address, label)).toEqual([18n])
+	})
+})

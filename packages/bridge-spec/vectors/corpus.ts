@@ -7,7 +7,20 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { sha256 } from "@noble/hashes/sha2"
 import { type Hex, parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
-import { birthId, birthLabel, birthNullifier, siloedBirthNullifier } from "../src/birth"
+import {
+	birthId,
+	birthLabel,
+	birthNullifier,
+	requestCompletion,
+	requestKeyHash,
+	requestLabel,
+	requestNullifier,
+	requestValidity,
+	siloedBirthNullifier,
+	siloedRequestCompletion,
+	siloedRequestNullifier,
+	siloedRequestValidity,
+} from "../src/birth"
 import { deriveClaimKey, deriveClaimSalt } from "../src/claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "../src/claim-secret"
 import { bridgeContentPreimageV1, bridgeDataV1, exitContentPreimageV1, ragequitContentPreimageV1, sha256ToField } from "../src/encode"
@@ -299,6 +312,51 @@ async function birth(fresh: string) {
 	)
 }
 
+type RequestInputs = { token: bigint; birthSecret: bigint; key: bigint; commitment: bigint; intake: bigint }
+
+async function requestRow(c: RequestInputs) {
+	const [token, intake] = [AztecAddress.fromBigIntUnsafe(c.token), AztecAddress.fromBigIntUnsafe(c.intake)]
+	const keyHash = requestKeyHash({ key: c.key })
+	const at = { token, commitment: c.commitment }
+	const inputs = {
+		token: h32(c.token),
+		birthSecret: h32(c.birthSecret),
+		key: h32(c.key),
+		commitment: h32(c.commitment),
+		intake: h32(c.intake),
+	}
+	return {
+		...inputs,
+		label: h32(requestLabel({ token, birthSecret: c.birthSecret })),
+		nullifier: h32(requestNullifier({ birthSecret: c.birthSecret })),
+		siloedNullifier: h32(await siloedRequestNullifier({ token, birthSecret: c.birthSecret })),
+		keyHash: h32(keyHash),
+		validity: h32(requestValidity({ commitment: c.commitment, keyHash, intake })),
+		siloedValidity: h32(await siloedRequestValidity({ ...at, keyHash, intake })),
+		completion: h32(requestCompletion({ commitment: c.commitment })),
+		siloedCompletion: h32(await siloedRequestCompletion(at)),
+	}
+}
+
+async function request(fresh: string) {
+	const draw = (s: ReturnType<typeof seeded>): RequestInputs => ({
+		token: s.field(),
+		birthSecret: s.nonZeroField(),
+		key: s.nonZeroField(),
+		commitment: s.field(),
+		intake: s.field(),
+	})
+	const base = draw(seeded("request.base", 0, fresh))
+	const edges = [
+		{ ...base, birthSecret: 1n },
+		{ ...base, birthSecret: P - 1n },
+		{ ...base, key: 1n },
+		{ ...base, key: P - 1n },
+	]
+	const more = range(8).map((i) => draw(seeded("request", i, fresh)))
+	return Promise.all([...edges, ...more].map(requestRow))
+}
+
 export type Corpus = Awaited<ReturnType<typeof buildSections>> & { counts: Record<string, number>; noirTests: string[] }
 
 async function buildSections(fresh: string) {
@@ -316,6 +374,7 @@ async function buildSections(fresh: string) {
 		claimSalt: claimSalt(fresh),
 		claimSecretHash: await claimSecretHash(fresh),
 		birth: await birth(fresh),
+		request: await request(fresh),
 	}
 }
 

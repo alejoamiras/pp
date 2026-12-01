@@ -244,7 +244,7 @@ export const SUITES: Suite[] = [
 			].join(" && "),
 		],
 		minutes: 8,
-		expected: 152,
+		expected: 156,
 		env: { FC_RUNS_SCALE: "4" },
 		count: freshPassed,
 		list: { argv: ["bun", "packages/bridge-spec/vectors/fresh.ts", "--list"], count: freshListed },
@@ -385,7 +385,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/labelled-token",
 		command: ["bun", "run", "test:net"],
 		passed: vitestPassed,
-		expected: 18,
+		expected: 23,
 	},
 ]
 

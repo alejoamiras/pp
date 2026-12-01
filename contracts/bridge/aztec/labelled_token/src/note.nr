@@ -1,10 +1,170 @@
-use aztec::{macros::notes::note, protocol::traits::{Deserialize, Packable, Serialize}};
+use aztec::{
+    context::{NullifierExistenceRequest, PrivateContext, PublicContext},
+    keys::getters::{get_nhk_app, get_public_keys, try_get_public_keys},
+    macros::notes::custom_note,
+    messages::{
+        delivery::{do_private_message_delivery, MessageDelivery, OnchainUnconstrainedDelivery},
+        logs::partial_note::encode_partial_note_private_message,
+    },
+    note::{
+        note_interface::{NoteHash, NoteType},
+        partial_note::{DOM_SEP__NOTE_COMPLETION_LOG_TAG, DOM_SEP__PARTIAL_NOTE_COMMITMENT},
+        utils::{compute_note_hash, compute_note_nullifier},
+    },
+    oracle::random::random,
+    protocol::{
+        address::AztecAddress,
+        hash::{compute_log_tag, compute_siloed_nullifier, poseidon2_hash_with_separator},
+        traits::{Deserialize, Packable, Serialize, ToField},
+    },
+};
+use pp_hash::birth::{request_completion, request_validity};
 
-/// `value` under a deposit `label`. Only the bridge's mint (a pool label) and a shield (a new birth
-/// label) choose a label; every other output copies it from the notes it spends.
+/// `value` under a deposit `label`. Only the bridge's mint (a pool label), a shield and a request (each a
+/// new birth label) choose a label; every other output copies it from the notes it spends.
+///
+/// The hash is the two rounds a partial note takes, so a note completed in public is indistinguishable
+/// from one written in private: the first commits to everything but `value`, the second adds the slot and
+/// `value`. `value` must stay the last packed field: discovery appends the completion's public fields to
+/// the private ones.
 #[derive(Deserialize, Eq, Packable, Serialize)]
-#[note]
+#[custom_note]
 pub struct LabelledNote {
     pub label: Field,
     pub value: u128,
+}
+
+impl NoteHash for LabelledNote {
+    fn compute_note_hash(self, owner: AztecAddress, storage_slot: Field, randomness: Field) -> Field {
+        let partial = PartialLabelledNote { commitment: commit(owner, self.label, randomness) };
+        partial.complete_note_hash(storage_slot, self.value)
+    }
+
+    fn compute_nullifier(
+        self,
+        context: &mut PrivateContext,
+        owner: AztecAddress,
+        note_hash_for_nullification: Field,
+    ) -> Field {
+        let secret = context.request_nhk_app(get_public_keys(owner).npk_m_hash);
+        compute_note_nullifier(note_hash_for_nullification, [secret])
+    }
+
+    unconstrained fn compute_nullifier_unconstrained(
+        self,
+        owner: AztecAddress,
+        note_hash_for_nullification: Field,
+    ) -> Option<Field> {
+        try_get_public_keys(owner).map(|keys| {
+            compute_note_nullifier(note_hash_for_nullification, [get_nhk_app(keys.npk_m_hash)])
+        })
+    }
+}
+
+/// How a request reaches its own owner. Unconstrained, since the owner gains nothing by hiding a message
+/// from itself. An address-derived secret, as the handshake registry stores its own notes: a non-interactive
+/// handshake would announce itself under a tag derived from the recipient's address alone, so whoever finds
+/// the opening could test it against candidate owners.
+pub(crate) fn self_delivery(owner: AztecAddress) -> OnchainUnconstrainedDelivery {
+    MessageDelivery::onchain_unconstrained().with_sender(owner).via_address_derived_secret()
+}
+
+fn commit(owner: AztecAddress, label: Field, randomness: Field) -> Field {
+    poseidon2_hash_with_separator(
+        [owner.to_field(), label, randomness],
+        DOM_SEP__PARTIAL_NOTE_COMMITMENT,
+    )
+}
+
+/// The private fields a request's delivery carries; packs as `LabelledNote`'s leading fields.
+#[derive(Packable)]
+struct LabelledPartialContent {
+    label: Field,
+}
+
+impl NoteType for LabelledPartialContent {
+    fn get_id() -> Field {
+        LabelledNote::get_id()
+    }
+}
+
+/// A `LabelledNote` whose owner and label are fixed in private and whose value is set once, in
+/// public, by whoever proves the request's payment key in private.
+#[derive(Deserialize, Eq, Packable, Serialize)]
+pub struct PartialLabelledNote {
+    pub commitment: Field,
+}
+
+impl PartialLabelledNote {
+    /// Commits to `owner` and `label` and delivers them to `owner`. The randomness hides the
+    /// label and owner from anyone given the commitment, the payer included. The caller must push
+    /// `validity(key_hash, intake)` from its own entrypoint, or nothing can complete the note.
+    pub(crate) fn new(context: &mut PrivateContext, owner: AztecAddress, label: Field) -> Self {
+        // Safety: the owner proves this, and a guessable value only exposes its own label and address.
+        let randomness = unsafe { random() };
+        let commitment = commit(owner, label, randomness);
+        let content = LabelledPartialContent { label };
+        do_private_message_delivery(
+            context,
+            || encode_partial_note_private_message(content, owner, randomness, commitment),
+            Option::none(),
+            owner,
+            self_delivery(owner),
+        );
+        Self { commitment }
+    }
+
+    /// Proves, at the anchor, that this contract opened the request with `key_hash` while `intake` was the
+    /// birth intake. Only a settled opening counts: one from the same transaction is refused.
+    pub(crate) fn assert_valid(self, context: &mut PrivateContext, key_hash: Field, intake: AztecAddress) {
+        let siloed = compute_siloed_nullifier(context.this_address(), self.validity(key_hash, intake));
+        context.assert_nullifier_exists(NullifierExistenceRequest::for_settled(siloed));
+    }
+
+    /// Writes the note with `value`. Not single-use and unchecked: callers reach it only through a private
+    /// step that ran `assert_valid` and pushed `completion_nullifier()`.
+    pub(crate) fn complete(self, context: PublicContext, storage_slot: Field, value: u128) {
+        // A zero last field is trimmed from a public log, and discovery would then miss the value.
+        assert(value != 0, "zero amount");
+        let tag = compute_log_tag(self.commitment, DOM_SEP__NOTE_COMPLETION_LOG_TAG);
+        context.emit_public_log_unsafe(tag, [storage_slot, value.to_field()]);
+        context.push_note_hash(self.complete_note_hash(storage_slot, value));
+    }
+
+    /// Binds the payment key's hash and the intake that received the announcement, so only a key holder can
+    /// pay. A payment anchored after a rotation finds no validity nullifier, and one anchored during a pause
+    /// fails reading the intake ("birth intake unset"); one proven before either reverts in public on
+    /// "intake changed".
+    pub(crate) fn validity(self, key_hash: Field, intake: AztecAddress) -> Field {
+        request_validity(self.commitment, key_hash, intake)
+    }
+
+    pub(crate) fn completion_nullifier(self) -> Field {
+        request_completion(self.commitment)
+    }
+
+    fn complete_note_hash(self, storage_slot: Field, value: u128) -> Field {
+        compute_note_hash(storage_slot, [self.commitment, value.to_field()])
+    }
+}
+
+mod test {
+    use super::{commit, LabelledNote, PartialLabelledNote};
+    use aztec::{note::note_interface::NoteHash, protocol::{address::AztecAddress, traits::FromField}};
+
+    #[test]
+    fn written_and_completed_hashes_agree() {
+        let owner = AztecAddress::from_field(50);
+        let note = LabelledNote { label: 7, value: 17 };
+        let partial = PartialLabelledNote { commitment: commit(owner, 7, 42) };
+        assert_eq(note.compute_note_hash(owner, 13, 42), partial.complete_note_hash(13, 17));
+    }
+
+    #[test]
+    fn commitment_binds_label_and_owner() {
+        let owner = AztecAddress::from_field(50);
+        let c = commit(owner, 7, 42);
+        assert(c != commit(owner, 8, 42));
+        assert(c != commit(AztecAddress::from_field(51), 7, 42));
+    }
 }

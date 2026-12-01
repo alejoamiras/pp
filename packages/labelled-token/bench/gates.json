@@ -1,8 +1,10 @@
 {
-	"burn_checked_for_exit": 83155,
-	"burn_for_exit": 58269,
-	"mint_from_bridge": 29094,
-	"shield": 53310,
-	"transfer_private": 106503,
-	"unshield": 81478
+	"burn_checked_for_exit": 83597,
+	"burn_for_exit": 58710,
+	"mint_from_bridge": 29144,
+	"open_request": 31603,
+	"pay_request": 9604,
+	"shield": 53360,
+	"transfer_private": 107018,
+	"unshield": 81920
 }

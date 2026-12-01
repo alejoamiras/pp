@@ -20,7 +20,9 @@ import { BirthReader } from "./births/reader"
 import type { L1Block, PostArgs } from "./decide"
 import type { BotConfig } from "./handle"
 import { type BlockSource, type L1Tag, selectBlock } from "./l1"
-import type { AztecTip, Ports } from "./loop"
+import type { Ports } from "./loop"
+import { assertQuietAztecLogs } from "./log-level"
+import { checkpointedTip } from "./tip"
 
 const ASP_REGISTRY_ABI = parseAbi(["function latestASPRoot() view returns (uint256)", "error ASPRegistry_EmptyAssociationSet()"])
 
@@ -100,6 +102,7 @@ class BotWallet extends EmbeddedWallet {
 }
 
 async function walletFor(s: LiveSpec, node: Node) {
+	assertQuietAztecLogs()
 	const wallet = await BotWallet.create(s.aztecNode, {
 		pxeConfig: { proverEnabled: s.proverEnabled, dataDirectory: s.store },
 	})
@@ -149,7 +152,7 @@ async function birthLeavesFor(
 		syncedBlock: () => wallet.syncedBlock(),
 		blockHash: async (n) => (await blockAt(node, n)).hash,
 	})
-	const reader = new BirthReader(src, tokens, log)
+	const reader = new BirthReader(src, tokens, intake, log)
 	return { birthLeaves: (tip) => reader.leaves(tip), intake: intake.toString() as Hex }
 }
 
@@ -172,7 +175,7 @@ async function aspRootAt(l1: ReturnType<typeof l1Source>, aspRegistry: Hex, e: L
 
 /** Refuses a start whose derived accounts are not the registry's roles at the checkpointed tip: every tick would halt. */
 async function assertRoles(role: Live["role"], node: Node, poster: bigint, intake: Hex | undefined): Promise<void> {
-	const { hash } = await blockAt(node, Number(await node.getBlockNumber("checkpointed")))
+	const { hash } = await checkpointedTip(node)
 	if ((await role("poster", hash)) !== poster) throw new Error(`the registry's poster is not 0x${poster.toString(16)}`)
 	if (intake && (await role("birth_intake", hash)) !== BigInt(intake)) throw new Error(`the registry's birth intake is not ${intake}`)
 }
@@ -200,10 +203,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 		const l1 = l1Source(s.l1Rpc)
 		const send = { from: actor.address, fee, wait: { waitForStatus: TxStatus.CHECKPOINTED, timeout: s.postTimeoutSec } }
 		const ports: Ports = {
-			async tip(): Promise<AztecTip> {
-				const number = Number(await node.getBlockNumber("checkpointed"))
-				return { number, ...(await blockAt(node, number)) }
-			},
+			tip: () => checkpointedTip(node),
 			record: (at) => readRootRecord({ aztecNode: s.aztecNode, registry: s.registry, at }),
 			poster: (at) => role("poster", at),
 			selectL1: (aztecTime) => selectBlock(l1.blocks, s.tag, aztecTime),

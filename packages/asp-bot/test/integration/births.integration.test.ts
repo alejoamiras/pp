@@ -7,6 +7,7 @@ import type { Contract } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
 import { actorAccount, connectL2, connectPeer, createActor, freshActorSecret, type L2Base, settled } from "@pp/bridge-core/sandbox"
 import { aspLeaf, buildLeanImt, type LabelPath } from "@pp/bridge-spec"
@@ -18,7 +19,11 @@ import {
 	type Deployed,
 	deployStage,
 	labels,
+	type OpenedRequest,
+	openRequests,
+	payRequest,
 	publicBalance,
+	requestAnnouncements,
 	sendOpts,
 	shield,
 	values,
@@ -27,7 +32,10 @@ import { type AspSnapshot, type Hex, labelState, parseAspSnapshot, pathFor, read
 import { createPublicClient, http, parseAbi } from "viem"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { botSecret } from "../../src/accounts"
+import { liveBirthSource } from "../../src/births/live"
+import { BirthReader, type BirthSource } from "../../src/births/reader"
 import { type BotHandle, type BotManifest, startBot } from "../../src/index"
+import { checkpointedTip } from "../../src/tip"
 import { approve, deployRegistry, revoke } from "./support"
 
 // Run through `bun run test:integration`, which boots the stack and sets PP_STACK_MANIFEST.
@@ -35,6 +43,11 @@ const MANIFEST = process.env.PP_STACK_MANIFEST
 const RUN = process.env.PP_BOT_INTEGRATION === "1" && MANIFEST !== undefined
 const POOL_LABEL = 0xb1e55n
 const ASP_ROOT_ABI = parseAbi(["function latestASPRoot() view returns (uint256)"])
+// Distinctive, so the log check cannot meet it by chance.
+const PAID = 7_315_948_263n
+const BACKLOG = 48
+/** Openings per transaction: the account entrypoint's five calls, less the sponsored fee's. */
+const PER_TX = 4
 
 type Holder = { wallet: Wallet; from: AztecAddress; fee: Record<string, unknown>; stub: Contract; token: Contract }
 
@@ -51,6 +64,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 	let alice: Holder
 	let bob: Holder
 	let born: bigint
+	let requested: { paid: OpenedRequest; unpaid: OpenedRequest }
 
 	const snapshot = async (at: "latest" | bigint): Promise<AspSnapshot> => {
 		const res = await fetch(`${(bot as BotHandle).url}/v1/snapshots/${at}`)
@@ -61,6 +75,14 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 	const record = (at?: number): Promise<RootRecord> =>
 		readRootRecord({ aztecNode: manifest.aztecNode, registry, ...(at === undefined ? {} : { at }) })
 	const timeAt = async (n: number) => (await base.node.getBlockData(n as never))?.header.globalVariables.timestamp ?? 0n
+
+	/** A device that holds only the intake's keys and the token's public instance. */
+	async function intakeDesk(): Promise<{ wallet: Wallet; intake: AztecAddress }> {
+		const desk = await connectPeer(manifest.aztecNode)
+		const { address } = await actorAccount(desk.wallet, botSecret("intake", stackRunId))
+		await desk.wallet.registerContract(deployed.token, labelledTokenArtifact)
+		return { wallet: desk.wallet, intake: address }
+	}
 
 	async function holder(peer: { wallet: Wallet; fee: Record<string, unknown> }): Promise<Holder> {
 		const actor = await createActor(peer.wallet, base.node, peer.fee, freshActorSecret())
@@ -194,6 +216,142 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			).toBe(false)
 		}
 		expect(text.includes("birth_refused"), "the bot refused a birth").toBe(false)
+	})
+
+	it("Q1 a paid request's label is ABSENT until the bot admits it, then ACTIVE, and spends on the bot's path, while an unpaid one stays out", async () => {
+		const held = await balance(bob.token, bob.from)
+		await bob.stub.methods.mint(deployed.token.address, bob.from, PAID, POOL_LABEL).send(sendOpts(bob) as never)
+		await settled(
+			() => balance(bob.token, bob.from),
+			(v) => v === held + PAID,
+			"bob's minted note",
+		)
+		const pool = pathFor(await snapshot("latest"), POOL_LABEL)
+		if (!pool) throw new Error("the bot's snapshot does not hold the approved pool label")
+		await bob.token.methods.unshield(PAID, POOL_LABEL, pathArg(pool)).send(sendOpts(bob) as never)
+		await settled(
+			() => publicBalance(bob.token, bob.from),
+			(v) => v === PAID,
+			"bob's public balance",
+		)
+
+		// Two openings in one transaction, each with its own label and commitment.
+		const { requests } = await openRequests(alice, base.node, 2)
+		const [paid, unpaid] = requests as [OpenedRequest, OpenedRequest]
+		requested = { paid, unpaid }
+		const { receipt } = await payRequest(bob, base.node, paid, PAID)
+		expect(receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
+		const payBlock = Number(receipt.blockNumber)
+		const before = await record(payBlock)
+		expect(labelState(before, await snapshot(before.sequence), paid.label, await timeAt(payBlock))).toBe("ABSENT")
+
+		const snap = await settled(
+			() => snapshot("latest"),
+			(s) => s.birthLeaves.includes(aspLeaf(paid.label)),
+			"the bot's snapshot of the paid request",
+			180_000,
+		)
+		expect(snap.birthLeaves).toContain(aspLeaf(born))
+		expect(snap.birthLeaves).not.toContain(aspLeaf(unpaid.label))
+		const after = await record()
+		expect(snap.birthRoot).toBe(after.birthRoot)
+		expect(labelState(after, snap, paid.label, await timeAt(Number(await base.node.getBlockNumber())))).toBe("ACTIVE")
+
+		await settled(
+			() => labels(alice.token, alice.from),
+			(v) => v.some(([l, b]) => l === paid.label && b === PAID),
+			"alice's paid request note",
+		)
+		const path = pathFor(snap, paid.label)
+		if (!path) throw new Error("no birth path for the paid request")
+		await alice.token.methods.transfer_private(bob.from, 10n, paid.label, pathArg(path)).send(sendOpts(alice) as never)
+		await settled(
+			() => values(bob.token, bob.from, paid.label),
+			(v) => v.length === 1 && v[0] === 10n,
+			"bob's note under the paid request's label",
+		)
+	})
+
+	it("Q2 the bot's log carries no request secret, payment key, key hash or amount, and refuses no request", async () => {
+		const desk = await intakeDesk()
+		const announced = await settled(
+			() => requestAnnouncements(desk.wallet, deployed.token.address, desk.intake),
+			(v) => v.length === 2,
+			"the intake's request announcements",
+		)
+		const text = readFileSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${runId}.log`), "utf8").toLowerCase()
+		const secrets = [...announced.flatMap((a) => [a.secret, a.keyHash]), requested.paid.key, requested.unpaid.key, PAID]
+		// A boolean, so a failure names the secret's slot and never prints the secret or the text.
+		for (const [i, s] of secrets.entries()) {
+			const forms = [s.toString(), s.toString(16), s.toString(16).padStart(64, "0")]
+			expect(
+				forms.some((form) => text.includes(form)),
+				`secret ${i} appears in the bot's log`,
+			).toBe(false)
+		}
+		for (const refusal of ["request_refused", "payment_refused", "birth_refused"]) expect(text.includes(refusal), refusal).toBe(false)
+	})
+
+	it("Q3 a backlog of unpaid requests adds no receipt read to the birth scan", async () => {
+		const desk = await intakeDesk()
+		const reads = new Map<string, number>()
+		const node = base.node as unknown as Record<string, unknown>
+		const counted = new Proxy(node, {
+			get: (target, method: string) => {
+				const f = target[method]
+				if (typeof f !== "function") return f
+				return (...args: unknown[]) => {
+					reads.set(method, (reads.get(method) ?? 0) + 1)
+					return (f as (...a: unknown[]) => unknown).apply(target, args)
+				}
+			},
+		})
+		const pxe = (
+			desk.wallet as unknown as { pxe: { sync(): Promise<void>; getSyncedBlockHeader(): Promise<{ getBlockNumber(): number }> } }
+		).pxe
+		const src = await liveBirthSource({
+			wallet: desk.wallet,
+			node: counted as never,
+			intake: desk.intake,
+			artifact: labelledTokenArtifact,
+			syncedBlock: async () => {
+				await pxe.sync()
+				return Number((await pxe.getSyncedBlockHeader()).getBlockNumber())
+			},
+			blockHash: async (n) => (await base.node.getBlockData(BlockNumber(n)))?.blockHash.toString() ?? "",
+		})
+		let announced = 0
+		const seen: BirthSource = {
+			...src,
+			requests: async (token, toBlock) => {
+				const found = await src.requests(token, toBlock)
+				announced = found.length
+				return found
+			},
+		}
+		const reader = new BirthReader(seen, [deployed.token.address], desk.intake, () => {})
+		/** One scan at the checkpointed tip, after one that brings the PXE level with it. */
+		const scan = async () => {
+			const tip = await checkpointedTip(base.node)
+			await reader.leaves(tip)
+			reads.clear()
+			const start = performance.now()
+			const leaves = await reader.leaves(tip)
+			const ms = Math.round(performance.now() - start)
+			return { ms, receipts: reads.get("getTxReceipt") ?? 0, leaves: leaves.length, announced }
+		}
+		const before = await scan()
+		const opening = performance.now()
+		for (let i = 0; i < BACKLOG / PER_TX; i++) await openRequests(alice, base.node, PER_TX)
+		const openedSec = Math.round((performance.now() - opening) / 1000)
+		// The measured scan must see every new opening, or an empty query would pass for a cheap one.
+		const after = await settled(scan, (r) => r.announced === before.announced + BACKLOG, "a scan holding the whole backlog")
+		// stderr directly: vitest under `bun --bun` drops console output from test files.
+		process.stderr.write(
+			`backlog: ${BACKLOG} unpaid requests opened in ${BACKLOG / PER_TX} txs (${openedSec} s); birth scan ${before.ms} ms -> ${after.ms} ms; ` +
+				`receipt reads ${before.receipts} -> ${after.receipts}; leaves ${before.leaves} -> ${after.leaves}\n`,
+		)
+		expect([after.receipts, after.leaves]).toEqual([before.receipts, before.leaves])
 	})
 
 	it("R1 after the bot posts a revocation, a transfer under the revoked label fails check_label and one under a live label lands", async () => {
