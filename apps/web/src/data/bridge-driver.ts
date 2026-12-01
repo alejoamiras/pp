@@ -847,10 +847,52 @@ const bridgedPicks = (picks: readonly BatchPick[]): BridgedPick[] =>
 	picks.filter((p): p is BridgedPick => p.state === "bridged" && p.record !== undefined)
 
 /**
- * Waits on every bridged pick's message and marks each as its own wait ends, so a message that never
- * becomes ready (a copied transaction a reorg dropped) holds back no other pick's claim. A failed wait
- * leaves its pick `unread`, for Check again. It never shows as the screen's failure, which a Send the
- * rest under way owns.
+ * How long ready messages wait for the rest of their bridge once the first is ready. An Inbox bucket can
+ * roll over inside one Ethereum block, which puts the rest of a transaction's messages in the next
+ * checkpoint, one Aztec slot later (72 s on the local stack and in the fixtures); a message still not
+ * ready past that (a copied transaction a reorg dropped) must not hold back the others.
+ */
+export const READY_TOGETHER_MS = 120_000
+
+/**
+ * Waits on `waiting`'s messages until every wait has settled, or until `READY_TOGETHER_MS` after the
+ * first is ready, then stops the waits still out. A failed wait marks its pick `unread` at once.
+ * Returns the notes ready by then and the picks whose wait was still out.
+ */
+async function readyTogether(st: State, waiting: readonly BridgedPick[], dispatch: Dispatch, signal: AbortSignal) {
+	const local = new AbortController()
+	const stop = () => local.abort()
+	signal.addEventListener("abort", stop, { once: true })
+	const ready = new Set<bigint>()
+	const failed = new Set<bigint>()
+	let first = () => {}
+	const firstReady = new Promise<void>((resolve) => {
+		first = resolve
+	})
+	const waits = waiting.map((p) =>
+		st.deps.session.waitClaimable(p.record.id, local.signal).then(
+			() => {
+				ready.add(p.note)
+				first()
+			},
+			() => {
+				if (local.signal.aborted) return
+				failed.add(p.note)
+				dispatch({ type: "picks", picks: [{ note: p.note, claim: "unread" }] })
+			},
+		),
+	)
+	await Promise.race([Promise.all(waits), firstReady.then(() => st.deps.timer.sleep(READY_TOGETHER_MS, local.signal))])
+	const late = waiting.filter((p) => !ready.has(p.note) && !failed.has(p.note))
+	signal.removeEventListener("abort", stop)
+	local.abort()
+	return { ready: [...ready], late }
+}
+
+/**
+ * Waits on every bridged pick's message and marks the ready ones together, so one claim carries them
+ * all, as `readyTogether` bounds the wait; a pick still waiting past the bound is left `unread`, for
+ * Check again. It never shows as the screen's failure, which a Send the rest under way owns.
  */
 async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
 	const bridged = bridgedPicks(picks)
@@ -861,17 +903,13 @@ async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dis
 			picks: held.map((p) => ({ note: p.note, claim: "pending", claimTx: st.claims.get(p.record.id) ?? null })),
 		})
 	const waiting = bridged.filter((p) => !st.claims.has(p.record.id) && p.claim !== "ready")
-	const mark = (note: bigint, claim: "ready" | "unread") => {
-		if (!signal.aborted) dispatch({ type: "picks", picks: [{ note, claim }] })
-	}
-	await Promise.all(
-		waiting.map((p) =>
-			st.deps.session.waitClaimable(p.record.id, signal).then(
-				() => mark(p.note, "ready"),
-				() => mark(p.note, "unread"),
-			),
-		),
-	)
+	if (waiting.length === 0 || signal.aborted) return
+	const { ready, late } = await readyTogether(st, waiting, dispatch, signal)
+	const marks: PickPatch[] = [
+		...ready.map((note): PickPatch => ({ note, claim: "ready" })),
+		...late.map((p): PickPatch => ({ note: p.note, claim: "unread" })),
+	]
+	if (marks.length > 0 && !signal.aborted) dispatch({ type: "picks", picks: marks })
 }
 
 /** The picks one claim carries: ready, with no claim of the page out, of one recipient, at most one transaction's calls. */

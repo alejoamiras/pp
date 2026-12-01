@@ -1,12 +1,12 @@
 import { describe, expect, test, vi } from "vitest"
 import { groupBridges } from "./bridge-group"
-import { createBridgeDriver, createOutstanding, type LiveContext } from "./bridge-driver"
+import { createBridgeDriver, createOutstanding, type LiveContext, READY_TOGETHER_MS } from "./bridge-driver"
 import { type BatchPick, type BatchRun, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge } from "./bridge-machine"
 import { openOwnerSession } from "./chain"
 import { BridgeFailure } from "./errors"
 import { createControl } from "./fixtures/control"
 import { fixtureL1, selectedAccount } from "./fixtures/l1"
-import { ACCOUNTS, LABELS } from "./fixtures/seed"
+import { ACCOUNTS, L1_BLOCK_SECONDS, LABELS } from "./fixtures/seed"
 import { fixtureSessions, nullifierOf } from "./fixtures/session"
 import { createWorld, type KeyValue } from "./fixtures/world"
 import { batchStage, pickActions } from "./model"
@@ -150,6 +150,21 @@ function spentElsewhere(p: Page, ...notes: bigint[]): void {
 		for (const n of s.notes) if (notes.includes(n.commitment)) n.status = "spent"
 	})
 }
+
+/** The record ids whose claim wait has resolved, in order; `stuck`'s never does. */
+function watchWaits(p: Page, stuck?: string): string[] {
+	const resolved: string[] = []
+	const wait = p.session.waitClaimable.bind(p.session)
+	vi.spyOn(p.session, "waitClaimable").mockImplementation(async (id, signal) => {
+		if (id === stuck) return new Promise<void>(() => {})
+		await wait(id, signal)
+		resolved.push(id)
+	})
+	return resolved
+}
+
+/** Lets every dispatch already due land. */
+const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 describe("a bridge of several notes", () => {
 	test("proves three notes past 60 s in all without timing out, and sends them in one transaction", async () => {
@@ -479,25 +494,44 @@ describe("a bridge of several notes", () => {
 		expect(batchStage(p.machine())).toBe("claimed")
 	})
 
-	test("a claim wait that never ends holds back no other note: the rest become ready and claim", async () => {
+	test("notes whose messages become ready an Aztec block apart are offered together, in one claim and one approval", async () => {
 		const p = await page()
-		await p.bridge(200n * USDC)
-		const [stuck, ...rest] = p.picks().map((x) => x.record?.id)
-		const wait = p.session.waitClaimable.bind(p.session)
-		vi.spyOn(p.session, "waitClaimable").mockImplementation((id, signal) =>
-			id === stuck ? new Promise<void>(() => {}) : wait(id, signal),
-		)
+		await p.bridge(160n * USDC)
+		const [a, b] = p.picks().map((x) => x.record?.id as string)
+		// B's Inbox bucket rolled over inside the Ethereum block: its message lands one checkpoint after A's.
+		p.world.update((s) => {
+			for (const r of s.bridges) if (r.id === b) r.minedAtAztecBlock++
+		})
+		const resolved = watchWaits(p)
 		void p.driver.followBatch(p.picks(), p.dispatch, p.signal)
 		p.control.advance(6)
-		await vi.waitFor(() => expect(p.picks().map((x) => x.claim)).toEqual(["waiting", "ready", "ready"]))
+		await vi.waitFor(() => expect(resolved).toEqual([a]))
+		await tick()
+		expect(p.picks().map((x) => x.claim)).toEqual(["waiting", "waiting"])
+		p.control.advance(6)
+		await vi.waitFor(() => expect(p.picks().map((x) => x.claim)).toEqual(["ready", "ready"]))
+		const claim = vi.spyOn(p.batchPort, "claim")
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[a, b]])
+		expect(p.control.state().sent.aztec).toBe(1)
+	})
+
+	test("a message that never becomes ready holds the others only until the bound, then they are offered without it and it is left unread", async () => {
+		const p = await page()
+		await p.bridge(200n * USDC)
+		const [stuck, ...rest] = p.picks().map((x) => x.record?.id as string)
+		const resolved = watchWaits(p, stuck)
+		void p.driver.followBatch(p.picks(), p.dispatch, p.signal)
+		p.control.advance(6)
+		await vi.waitFor(() => expect([...resolved].sort()).toEqual([...rest].sort()))
+		await tick()
+		expect(p.picks().map((x) => x.claim)).toEqual(["waiting", "waiting", "waiting"])
+		p.control.advance(READY_TOGETHER_MS / (Number(L1_BLOCK_SECONDS) * 1000))
+		await vi.waitFor(() => expect(p.picks().map((x) => x.claim)).toEqual(["unread", "ready", "ready"]))
+		expect(pickActions(p.picks()[0] as BatchPick)).toEqual(["check"])
 		const claim = vi.spyOn(p.batchPort, "claim")
 		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
 		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([rest])
-		expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
-			["bridged", "waiting"],
-			["claimed", undefined],
-			["claimed", undefined],
-		])
 	})
 
 	test("a claim wait that fails while Send the rest proves marks only its note unread, and the send's own steps still land", async () => {

@@ -378,16 +378,19 @@ async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Att
  * `recover`'s unclaimed bridges with the receipt being claimed. The latter holds over a journal record
  * of an earlier attempt under the same id, which core reads against that attempt's amount and
  * recipient. A journal record read claimed refuses the chunk and is named in the refusal, since core
- * drops it on that read.
+ * drops it on that read, even when `recover` failed; otherwise either read failing refuses it.
  */
 async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: BridgeReceipt }[], recipient: AztecAddress) {
-	const [views, open] = await Promise.all([records(c), recover(c, recipient)])
+	const [read, listed] = await Promise.allSettled([records(c), recover(c, recipient)])
+	const views = read.status === "fulfilled" ? read.value : []
 	const step = (id: string) => views.find((v) => v.id === id)?.step
+	const claimed = chunk.filter((k) => step(k.id) === "claimed").map((k) => k.id)
+	if (claimed.length > 0) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
+	for (const r of [read, listed]) if (r.status === "rejected") throw r.reason
+	const open = listed.status === "fulfilled" ? listed.value : []
 	const recovered = ({ id, receipt: r }: (typeof chunk)[number]) =>
 		open.some((v) => v.id === id && v.amount === r.amount && v.l1TxHash === r.l1TxHash)
-	const claimed = chunk.filter((k) => step(k.id) === "claimed").map((k) => k.id)
-	if (claimed.length > 0 || chunk.some((k) => step(k.id) !== "claimable" && !recovered(k)))
-		throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
+	if (chunk.some((k) => step(k.id) !== "claimable" && !recovered(k))) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 }
 
 async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks): Promise<Sent> {

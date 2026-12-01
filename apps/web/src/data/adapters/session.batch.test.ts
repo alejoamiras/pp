@@ -6,10 +6,13 @@ import { type BatchItem, type BridgeClient, type BridgeReceipt, type openBridgeS
 import type { Address, Hash, Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
+import { createBridgeDriver, createOutstanding } from "../bridge-driver"
+import type { BatchPick, BridgeEvent } from "../bridge-machine"
 import { stageManifest } from "../capabilities"
+import { BridgeFailure } from "../errors"
 import { parseAztecAddress } from "../parse"
 import type { Attempt, BatchPort, SubmitHooks } from "../ports"
-import type { AztecAddress } from "../stack-types"
+import type { AztecAddress, BridgeRecordView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
@@ -242,5 +245,39 @@ describe("the stack session's batches", () => {
 			[HUB, "claim_from_pool"],
 		])
 		expect(r.sends).toHaveLength(1)
+	})
+
+	test("a chunk whose recover read fails still names the record the journal read claimed, and the driver places that pick claimed", async () => {
+		const r = await rig()
+		// The page read r2 claimable; another device has claimed it since.
+		r.client.records.mockResolvedValueOnce([view("r2", 92n, "claimable")])
+		const [record] = (await r.session.records()) as [BridgeRecordView]
+		r.client.records.mockResolvedValueOnce([view("r2", 92n, "claimed")])
+		r.client.recover.mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+		const deployment = attempt(1, 7n).deployment
+		const driver = createBridgeDriver({
+			outstanding: createOutstanding(),
+			session: r.session,
+			deployment: { id: deployment, chainId: 31337 },
+			timer: { now: () => 0, sleep: async () => true },
+			frame: async () => {},
+			context: () => ({
+				owner: OWNER,
+				account: SENDER,
+				selected: SENDER,
+				demo: false,
+				chainId: 31337,
+				deployment,
+				epoch: 1,
+				aztecAccounts: [RECIPIENT],
+			}),
+			claimRefusal: () => null,
+		})
+		const events: BridgeEvent[] = []
+		const pick: BatchPick = { note: 7n, amount: 70n, state: "bridged", record, claim: "ready" }
+		await driver.claimBatch([pick], (e) => events.push(e), new AbortController().signal)
+		expect(events).toContainEqual({ type: "picks", picks: [{ note: 7n, state: "claimed", record }] })
+		expect(events.at(-1)).toMatchObject({ type: "failed", failure: { code: "NOT_CLAIMABLE" } })
+		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 	})
 })
