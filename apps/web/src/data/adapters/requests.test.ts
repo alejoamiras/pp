@@ -150,9 +150,11 @@ describe("payment requests through the wallet", () => {
 		const amounts = rig()
 		for (const amount of [0n, -1n, 1n << 128n])
 			await expect(pay(amounts, amount)).rejects.toMatchObject({ code: "PAYMENT_AMOUNT_INVALID" })
-		await expect(amounts.requests.payRequest(ME, { code: { ...CODE, key: BN254_P }, amount: 0n }, amounts.on())).rejects.toThrow(
-			RangeError,
-		)
+		for (const code of [
+			{ ...CODE, commitment: BN254_P },
+			{ ...CODE, key: BN254_P },
+		])
+			await expect(amounts.requests.payRequest(ME, { code, amount: 0n }, amounts.on())).rejects.toThrow(RangeError)
 		for (const r of [paused, racing, late, moved, unread, amounts])
 			expect([r.wallet.sendTx.mock.calls, r.handoff.mock.calls]).toEqual([[], []])
 	})

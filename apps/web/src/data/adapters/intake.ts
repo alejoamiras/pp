@@ -23,9 +23,10 @@ export async function assertIntakeOpen(node: IntakeNode, registry: AztecAddress)
 }
 
 /**
- * Whether a payment's failed dry run is the token refusing a paused intake: "birth intake unset" at the
- * anchor, or "intake changed" in the public step while the intake now reads zero. A nonzero change is an
- * opening under an earlier intake, and an unreadable intake leaves the refusal as it was.
+ * Whether a payment's failed dry run should read as paused: "birth intake unset" at the anchor, or
+ * "intake changed" in the public step while the intake reads zero now. The re-read sees the current
+ * intake, not the one the simulation saw, so a rotation followed by a pause also reads as paused. A
+ * nonzero intake, or an unreadable one, leaves the refusal as it was.
  */
 export async function pausedRefusal(err: unknown, node: IntakeNode, registry: AztecAddress): Promise<boolean> {
 	if (messageMatches(err, /birth intake unset/)) return true

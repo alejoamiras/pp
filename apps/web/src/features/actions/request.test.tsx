@@ -167,7 +167,11 @@ describe("payment requests", () => {
 			await expect(app.source.aztec.payRequest(ME, { code: opened, amount }, direct)).rejects.toMatchObject({
 				code: "PAYMENT_AMOUNT_INVALID",
 			})
-		await expect(app.source.aztec.payRequest(ME, { code: { ...opened, key: BN254_P }, amount: 0n }, direct)).rejects.toThrow(RangeError)
+		for (const code of [
+			{ ...opened, commitment: BN254_P },
+			{ ...opened, key: BN254_P },
+		])
+			await expect(app.source.aztec.payRequest(ME, { code, amount: 0n }, direct)).rejects.toThrow(RangeError)
 		expect(app.control.state().sent.aztec).toBe(sent)
 		const balance = await app.source.aztec.publicBalance(ME)
 		const pausedLate = { epoch: 0, handoff: () => app.control.pauseIntake(true) }
