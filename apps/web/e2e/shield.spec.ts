@@ -29,9 +29,9 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // approves the birth or the page's refetch does not show it without a reload, or if the token refuses
 // the birth-tree path the page's worker read in a checked private transfer, or if the other account's
 // tab does not read that transfer's note through the wallet, or if a shield to that account adds a row
-// to this tab or never reaches that one. Then fails if the wallet refuses one
-// transaction that pays from both labels behind one sponsored payment (two token calls and the FPC's,
-// merged, through the grant), or if the other tab does not read both labels' notes. The unit suite fakes
+// to this tab or never reaches that one. Then fails if the wallet refuses one transaction that pays from
+// both labels in one `transfer_private_labels` call behind the sponsored payment, through the grant, or
+// if the other tab does not read both labels' notes. The unit suite fakes
 // every one; the test wallet does not prove, so real proving is the real-wallet tier's.
 test("shields part of the public balance into a new label that turns Enabled once approved, shields to the other account, sends from the label privately to it, then pays both labels to it in one Send, and that tab shows them all", async ({
 	page,

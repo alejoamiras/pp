@@ -214,17 +214,12 @@ export interface AztecPort {
 	 */
 	transferPrivate(from: AztecAddress, a: { to: AztecAddress; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
-	 * Label sends one `transferBatch` carries. A send plans by it and its copy counts by it, so an adapter
-	 * that carries more needs no screen change.
-	 */
-	readonly labelsPerTx: number
-	/**
-	 * Checked spends from up to `labelsPerTx` labels to one recipient, in one transaction: every label's path
-	 * comes from one record, and each label pays once.
-	 * @throws before anything is read, RangeError when `sends` holds none or more than `labelsPerTx`, a label twice,
-	 *   or an amount outside 1 to 2^128 - 1, and `RECIPIENT_INVALID` for a recipient off the curve; `OVER_NOTE_CAP`
-	 *   before the handoff when a label's notes, read after the check, cannot pay its part; otherwise as
-	 *   `transferPrivate`
+	 * Checked spends from up to `MAX_LABELS_PER_TX` labels to one recipient, in one transaction and one call: every
+	 * label's path comes from one record, and each label pays once.
+	 * @throws before anything is read, RangeError when `sends` holds none or more than `MAX_LABELS_PER_TX`, a label
+	 *   twice, or an amount outside 1 to 2^128 - 1, and `RECIPIENT_INVALID` for a recipient off the curve; before the
+	 *   handoff, from each label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part, then
+	 *   `OVER_TX_LIMIT` when the parts break the nullifier rule (`fitsOneTx`); otherwise as `transferPrivate`
 	 */
 	transferBatch(from: AztecAddress, a: { to: AztecAddress; sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
 	/** A checked spend, as `transferPrivate`. */

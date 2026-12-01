@@ -22,7 +22,7 @@ function answer(edit: (caps: Cap[]) => Cap[] = (c) => c): unknown {
 }
 const without = (type: string) => (caps: Cap[]) => caps.filter((c) => c.type !== type)
 const allowed = (ans: unknown, action: AztecAction) => canDispatch(parseGrant(request, ans), action, "2b", T)
-const SENDS: AztecAction[] = ["claim", "ragequit", "transferPrivate", "unshield"]
+const SENDS: AztecAction[] = ["claim", "ragequit", "transferPrivate", "transferLabels", "unshield"]
 
 describe("dispatch", () => {
 	test("allows what was requested and granted in full", () => {
@@ -81,7 +81,28 @@ describe("dispatch", () => {
 		expect(parseGrant({ capabilities: [...request.capabilities, { type: "transaction", scope: "*" }] }, answer())).toMatchObject(none)
 		// Every send rides the sponsor's call: without its send scope no send goes out, while a view still may.
 		const noSponsor = scoped((s) => s.filter((p) => p.contract !== T.sponsoredFpc))
-		expect([...SENDS, "publicBalance" as const].map((a) => allowed(noSponsor, a))).toEqual([false, false, false, false, true])
+		expect([...SENDS, "publicBalance" as const].map((a) => allowed(noSponsor, a))).toEqual([false, false, false, false, false, true])
+	})
+
+	test("a grant held from before the one-call send refuses the batch before the port is called", async () => {
+		const drop = (scope: unknown) => (scope as Cap[]).filter((p) => p.function !== "transfer_private_labels")
+		const held = answer((caps) =>
+			caps.map((c) =>
+				c.type === "transaction"
+					? { ...c, scope: drop(c.scope) }
+					: c.type === "simulation"
+						? { ...c, transactions: { scope: drop((c.transactions as Cap).scope) } }
+						: c,
+			),
+		)
+		expect(allowed(held, "transferLabels")).toBe(false)
+		const transferBatch = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
+		const port = guardAztec({ transferBatch } as unknown as AztecPort, (a) => allowed(held, a))
+		const sends = [{ label: 1n, amount: 1n }]
+		await expect(port.transferBatch(ACCOUNT, { to: ACCOUNT, sends }, { epoch: 1, handoff: () => {} })).rejects.toMatchObject({
+			action: "transferLabels",
+		})
+		expect(transferBatch).not.toHaveBeenCalled()
 	})
 
 	test("refuses with no grant, outside the stage, or off the granted contracts", () => {
@@ -108,7 +129,7 @@ describe("dispatch", () => {
 	test("a send that reads before its handoff, or sends several functions, needs every one of them granted", async () => {
 		const needs: [keyof AztecPort, AztecAction[]][] = [
 			["transferPrivate", ["transferPrivate", "notes"]],
-			["transferBatch", ["transferPrivate", "notes"]],
+			["transferBatch", ["transferLabels", "notes"]],
 			["unshield", ["unshield", "notes"]],
 			["ragequit", ["ragequit", "notes"]],
 			["shield", ["shield", "publicBalance"]],
@@ -125,7 +146,6 @@ describe("dispatch", () => {
 				})
 				expect(inner, `${member} without ${withheld}`).not.toHaveBeenCalled()
 			}
-		expect(guardAztec({ labelsPerTx: 7 } as unknown as AztecPort, () => false).labelsPerTx).toBe(7)
 		for (const [member] of needs) {
 			const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
 			const call = guardAztec({ [member]: inner } as unknown as AztecPort, () => true)[member] as (
@@ -168,6 +188,7 @@ describe("the contracts an action's call registers", () => {
 		["ragequit", "2a"],
 		["publicBalance", "2b"],
 		["transferPrivate", "2b"],
+		["transferLabels", "2b"],
 		["unshield", "2b"],
 		["shield", "2c"],
 		["exitPublic", "2d"],

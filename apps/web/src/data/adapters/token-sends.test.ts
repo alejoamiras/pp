@@ -516,7 +516,7 @@ describe("a batch of label sends", () => {
 		return { ...r, sends }
 	}
 
-	test("sends one transaction, the SponsoredFPC's payment then each label's transfer on its own path, with every check and read before the handoff", async () => {
+	test("sends one transfer_private_labels call paid by the SponsoredFPC, each part in its slot on its own path, with every check and read before the handoff", async () => {
 		const order: string[] = []
 		const parts = [3n, 4n, 5n].map((amount, i) => ({ label: BigInt(5 + i), amount }))
 		// A row carrying a recipient of its own, and a caller that changes a row once the send has started.
@@ -535,14 +535,21 @@ describe("a batch of label sends", () => {
 		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
 		expect(payload.calls.map((c) => [c.to.toString(), c.name])).toEqual([
 			[FPC, "sponsor_unconditionally"],
-			...Array(3).fill([TOKEN, "transfer_private"]),
+			[TOKEN, "transfer_private_labels"],
 		])
-		// transfer_private(to, amount, label, path): every call pays the batch's recipient what was checked.
-		expect(payload.calls.slice(1).map((c) => c.args.slice(0, 4).map((a) => a.toBigInt()))).toEqual([
-			[BigInt(YOU), 3n, 5n, 5n],
-			[BigInt(YOU), 4n, 6n, 6n],
-			[BigInt(YOU), 5n, 7n, 7n],
+		// (to, amounts[8], labels[8], paths[8]), a path as index, depth and 19 siblings: unused slots are all zero.
+		const args = (payload.calls[1]?.args ?? []).map((a) => a.toBigInt())
+		const PATH = 21
+		const paths = Array.from({ length: 8 }, (_, i) => args.slice(17 + PATH * i, 17 + PATH * (i + 1)))
+		expect([args[0], args.slice(1, 9), args.slice(9, 17), args.length]).toEqual([
+			BigInt(YOU),
+			[3n, 4n, 5n, 0n, 0n, 0n, 0n, 0n],
+			[5n, 6n, 7n, 0n, 0n, 0n, 0n, 0n],
+			17 + 8 * PATH,
 		])
+		// pathIn names the label by its index and the record by its first sibling.
+		expect(paths.map((p) => [p[0], p[1], p[2]])).toEqual([[5n, 1n, 1n], [6n, 1n, 1n], [7n, 1n, 1n], ...Array(5).fill([0n, 0n, 0n])])
+		expect(paths.slice(3).every((p) => p.every((f) => f === 0n))).toBe(true)
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
 
@@ -551,7 +558,7 @@ describe("a batch of label sends", () => {
 		["no label", []],
 		["a label twice", [part(5n), part(5n)]],
 		["a zero amount", [part(5n), part(6n, 0n)]],
-		["a fifth label", [5n, 6n, 7n, 8n, 9n].map((l) => part(l))],
+		["a ninth label", [5n, 6n, 7n, 8n, 9n, 10n, 11n, 12n, 13n].map((l) => part(l))],
 	])("refuses %s before it checks or reads anything", async (_, parts) => {
 		const order: string[] = []
 		const r = batchRig(ENOUGH, order)
@@ -573,6 +580,20 @@ describe("a batch of label sends", () => {
 		})
 		await expect(r.sends.shield(ME, { to: offCurve, amount: 5n }, on(handoff))).rejects.toMatchObject({ code: "RECIPIENT_INVALID" })
 		expect([order, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([[], 0, 0])
+	})
+
+	test("refuses before the handoff a fresh larger note that turns an exact part into one past the nullifier rule, and an unpayable part first", async () => {
+		const eight = Array.from({ length: 8 }, () => 10n)
+		const six = [5n, 6n, 7n, 8n, 9n, 10n].map((l) => part(l, 80n))
+		const handoff = vi.fn()
+		// Six exact parts of 8 notes count 63; a 15 arriving on one makes it 8 notes with change, 65.
+		const fresh = batchRig(async (_, label) => (label === 10n ? [15n, ...eight] : eight))
+		await expect(fresh.sends.transferBatch(ME, { to: YOU, sends: six }, on(handoff))).rejects.toMatchObject({ code: "OVER_TX_LIMIT" })
+		const short = batchRig(async (_, label) => (label === 10n ? [15n, ...eight] : label === 5n ? [79n] : eight))
+		await expect(short.sends.transferBatch(ME, { to: YOU, sends: six }, on(handoff))).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+		expect([handoff.mock.calls.length, fresh.wallet.sendTx.mock.calls.length, short.wallet.sendTx.mock.calls.length]).toEqual([0, 0, 0])
+		const exact = batchRig(async () => eight)
+		await expect(exact.sends.transferBatch(ME, { to: YOU, sends: six }, on())).resolves.toMatchObject({ status: "success" })
 	})
 
 	test("refuses before the handoff a label whose notes, read after the checks, cannot pay its part", async () => {

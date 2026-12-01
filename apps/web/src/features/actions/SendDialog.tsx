@@ -15,9 +15,8 @@ import { useSendSeries } from "./useSendSeries"
 
 /** The amount field and what it plans; `room` is null until every label is read, and before every read answered since `at`. */
 function useSendForm(account: AztecAddress, at: AnswersAt | null) {
-	const { aztec } = useApp()
 	const funds = useSendFunds(account, at)
-	const limits = { labelsPerTx: aztec.labelsPerTx, maxTxs: MAX_TXS }
+	const limits = { maxTxs: MAX_TXS }
 	const room = funds.ready ? sendMax(funds.funds, limits) : null
 	const amount = useAmount(room?.max ?? 0n)
 	const planned = funds.ready && amount.amount !== null ? planSend(funds.funds, amount.amount, limits) : null
@@ -120,8 +119,8 @@ function SendForm({ account, d }: { account: AztecAddress; d: Dialog }) {
 }
 
 /**
- * One private send from as many of the account's labels as it takes: the fewest labels, largest first,
- * up to the port's `labelsPerTx` per transaction and `MAX_TXS` transactions, each one wallet approval.
+ * One private send from as many of the account's labels as it takes: the fewest labels, largest first, as many
+ * to a transaction as the nullifier rule admits, and up to `MAX_TXS` transactions, each one wallet approval.
  */
 export function SendDialog({ account, onClose }: { account: AztecAddress; onClose(): void }) {
 	const d = useSendDialog(account)

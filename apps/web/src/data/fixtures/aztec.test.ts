@@ -63,6 +63,27 @@ describe("the fixture Aztec port", () => {
 		expect(handoff).not.toHaveBeenCalled()
 	})
 
+	test("a batch refuses before the handoff parts past the nullifier rule, and a part its notes cannot pay before that", async () => {
+		const w = createWorld({ chainId: 31337, storage: null })
+		const aztec = fixtureAztec(w)
+		const labels = [0x3a1n, 0x3a2n, 0x3a3n, 0x3a4n, 0x3a5n, 0x3a6n]
+		w.update((s) => {
+			for (const label of labels) {
+				for (let i = 0; i < 8; i++) s.aztecNotes.push({ owner: ACCOUNTS.aztec, label, value: 10n })
+				s.allowList.pool.push(label)
+			}
+		})
+		const handoff = vi.fn()
+		const batch = (sends: { label: bigint; amount: bigint }[]) =>
+			aztec.transferBatch(ACCOUNTS.aztec, { to: ACCOUNTS.aztec2, sends }, { epoch: 0, handoff })
+		// Each part spends 8 notes and returns change: 6 count 75, 5 count 63.
+		const changed = (n: number) => labels.slice(0, n).map((label) => ({ label, amount: 75n }))
+		await expect(batch(changed(6))).rejects.toMatchObject({ code: "OVER_TX_LIMIT" })
+		await expect(batch([...changed(5), { label: 0x3a6n, amount: 81n }])).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+		expect(handoff).not.toHaveBeenCalled()
+		await expect(batch(changed(5))).resolves.toMatchObject({ status: "success" })
+	})
+
 	test("a batch pays every label's part in one transaction, and a fault or a revert at inclusion leaves every label as it was", async () => {
 		const w = createWorld({ chainId: 31337, storage: null })
 		approveBirths(w)

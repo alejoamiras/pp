@@ -1,7 +1,7 @@
-// The account entrypoint's call bound, which the web app's batched sends plan by: a sponsored
-// transaction carries four label sends, and a first send to a recipient batches like any other. Then
-// `transfer_private_labels` at the web app's nullifier rule: its heaviest admitted shapes land as an
-// account's first transaction, and a shape past it is refused.
+// The account entrypoint's call bound: a sponsored transaction carries four label sends, and a first send
+// to a recipient batches like any other. Then `transfer_private_labels`, which the web app's sends use, at
+// its nullifier rule: the heaviest admitted shapes land as an account's first transaction, and a shape
+// past it is refused.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Contract } from "@aztec-labs/aztec.js/contracts"
 import { BatchCall } from "@aztec-labs/aztec.js/contracts"

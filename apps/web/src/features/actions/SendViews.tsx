@@ -39,7 +39,7 @@ function Parts({ sends }: { sends: SeriesStep["sends"] }) {
 
 /**
  * Why the most this send can pay is below the private total: labels that cannot pay now, notes past a
- * label's 8 largest, and the transaction cap when it binds.
+ * label's 8 largest, and the transactions one send may take when they leave a label out.
  */
 export function RoomNote({ funds, room, limits }: { funds: Extract<SendFunds, { ready: true }>; room: SendRoom; limits: SendLimits }) {
 	const units = useUnits()

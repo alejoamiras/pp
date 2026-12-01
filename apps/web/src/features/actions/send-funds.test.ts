@@ -18,8 +18,18 @@ describe("what a label can pay in a send", () => {
 		],
 		["its notes unreadable", enabled, { isError: true }, { reason: { text: "Notes unreadable", balance: 50n } }],
 		["no notes read yet", enabled, { data: [] }, { reason: { text: "No spendable notes read", balance: 50n } }],
-		["its 8 largest notes, under its balance", enabled, { data: Array.from({ length: 9 }, () => 5n) }, { cap: 40n }],
-		["notes past a balance that lags them, capped at the balance", enabled, { data: [40n, 30n] }, { cap: 50n }],
+		[
+			"notes past its 8 largest, with its balance",
+			enabled,
+			{ data: Array.from({ length: 9 }, () => 5n) },
+			{ notes: Array.from({ length: 9 }, () => 5n), balance: 50n },
+		],
+		[
+			"notes past a balance that lags them, with the balance that bounds them",
+			enabled,
+			{ data: [40n, 30n] },
+			{ notes: [40n, 30n], balance: 50n },
+		],
 	] as const)("%s", (_, view, notes, want) => {
 		const got = fundsOf({ balance, view, notes: { isError: false, ...notes } })
 		expect(got).toEqual(want === null ? null : { label: 7n, ...want })

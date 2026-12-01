@@ -41,6 +41,7 @@ export type AztecAction =
 	| "ragequit"
 	| "publicBalance"
 	| "transferPrivate"
+	| "transferLabels"
 	| "unshield"
 	| "exitPublic"
 	| "exitPrivate"
@@ -69,6 +70,7 @@ const ACTIONS: Record<AztecAction, ActionSpec> = {
 	ragequit: { stage: "2a", contract: "hub", fn: "ragequit", kind: "send", registers: BOTH },
 	publicBalance: { stage: "2b", contract: "token", fn: "balance_of_public", kind: "view", registers: TOKEN },
 	transferPrivate: { stage: "2b", contract: "token", fn: "transfer_private", kind: "send", registers: TOKEN },
+	transferLabels: { stage: "2b", contract: "token", fn: "transfer_private_labels", kind: "send", registers: TOKEN },
 	unshield: { stage: "2b", contract: "token", fn: "unshield", kind: "send", registers: TOKEN },
 	shield: { stage: "2c", contract: "token", fn: "shield", kind: "send", registers: TOKEN },
 	exitPublic: { stage: "2d", contract: "hub", fn: "exit_public", kind: "send", registers: BOTH },
