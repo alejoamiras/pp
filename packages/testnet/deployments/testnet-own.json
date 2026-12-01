@@ -1,5 +1,5 @@
 {
-	"description": "l1Rpc is the Tenderly gateway because discovery reads logs from the pool's deploy block on. publicnode keeps only about 34 hours of Sepolia receipts and state (measured 2026-11-27), so do not pin it here.",
+	"description": "l1Rpc is the Tenderly gateway because discovery reads logs from the pool's deploy block on. publicnode keeps only about 34 hours of Sepolia receipts and state (measured 2026-11-27), so do not pin it here. Generation 1: its bot, app and checks run from bridge-v1 d8748880a92d1d433b8ca0b56d8255f7669a7f73 or earlier, back to its deploy; later commits refuse its registry record and its hub class. testnet-own-g2.json is the next generation.",
 	"network": {
 		"l1ChainId": 11155111,
 		"rollup": "0x1f435a7f2da358caf887a470faeee7d5d5f4efba",
