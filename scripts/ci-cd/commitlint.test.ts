@@ -67,12 +67,12 @@ describe("commitlint-own.sh", () => {
 
 // GitHub reads a skip annotation only in a pull request's head commit, so an earlier commit's would pass
 // the PR's own checks, and a squash body that lists every commit's message, GitHub's default, would
-// land it on main and stop every workflow on that push.
+// land it on main, where no push-triggered workflow would run.
 describe("commitlint-own.sh on a workflow skip annotation", () => {
 	const { dir, git, commit } = scratchRepo()
 	const lint = (base: string) => run([join(ROOT, "scripts/ci-cd/commitlint-own.sh"), "HEAD", base], dir)
 
-	test("an earlier commit's bracketed annotation or skip-checks trailer fails a clean head", () => {
+	test("an earlier commit's bracketed annotation or skip-checks line fails a clean head", () => {
 		for (const message of ["fix: tidy the lint\n\nRetried [Skip CI] once.", "fix: tidy the lint\n\nskip-checks: true"]) {
 			const base = git("rev-parse", "HEAD")
 			commit(message)
