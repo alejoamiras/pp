@@ -1,10 +1,8 @@
 import { afterAll, expect, test } from "bun:test"
 import {
 	existsSync,
-	linkSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -13,14 +11,20 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs"
-import { homedir } from "node:os"
+import { homedir, hostname } from "node:os"
 import { join } from "node:path"
-import { type LockFs, withFileLock } from "./lock.ts"
+import { hostLockFs, type LockFs, withFileLock } from "./lock.ts"
 
 const parent = join(homedir(), ".cache/pp/run-isolation")
 mkdirSync(parent, { recursive: true })
 const dir = mkdtempSync(join(parent, "lock-test-"))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+const ageBy = (path: string, ms: number) => {
+	const at = (Date.now() - ms) / 1000
+	utimesSync(path, at, at)
+	return at * 1000
+}
 
 test("holders never overlap, and a held lock times out", async () => {
 	const lock = join(dir, "a.lock")
@@ -37,159 +41,189 @@ test("holders never overlap, and a held lock times out", async () => {
 	expect(results.every((r) => r !== undefined)).toBe(true)
 	writeFileSync(lock, "")
 	expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 300 }, () => 1)).toBeUndefined()
+	// A holder on another host need not share this host's kernel lock, so its file waits out staleMs too.
+	writeFileSync(lock, `k1:${encodeURIComponent(`${hostname()}-vm`)}:1:00`)
+	expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 300 }, () => 1)).toBeUndefined()
 })
 
-test("a live holder that outlasts staleMs keeps its lock", async () => {
+test("a live holder that outlasts staleMs keeps its lock, and its file stays fresh for older clients", async () => {
 	const lock = join(dir, "c.lock")
 	const o = { staleMs: 300, waitMs: 5_000 }
 	let inside = 0
 	let overlapped = false
+	let oldest = 0
 	const hold = (ms: number) =>
 		withFileLock(lock, o, async () => {
 			overlapped ||= ++inside > 1
-			await Bun.sleep(ms)
+			for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50))
+				oldest = Math.max(oldest, Date.now() - statSync(lock).mtimeMs)
 			inside--
 		})
 	await Promise.all([hold(1_000), Bun.sleep(50).then(() => hold(10))])
 	expect(overlapped).toBe(false)
+	expect(oldest).toBeLessThan(o.staleMs)
 })
 
-test("a holder whose lock was reclaimed neither renews nor removes the new one", async () => {
+test("a holder never renews or removes a lock file it did not create, even one carrying its token", async () => {
 	const lock = join(dir, "d.lock")
-	const old = (Date.now() - 60_000) / 1000
+	let old = 0
 	await withFileLock(lock, { staleMs: 300, waitMs: 1_000 }, async () => {
+		// What a holder stalled between checking its file and acting on it finds: its token, in another's file.
+		const token = readFileSync(lock, "utf8")
 		unlinkSync(lock)
-		writeFileSync(lock, "another holder")
-		utimesSync(lock, old, old)
+		writeFileSync(lock, token)
+		old = ageBy(lock, 60_000)
 		await Bun.sleep(400)
 	})
-	expect(statSync(lock).mtimeMs).toBe(old * 1000)
+	expect(statSync(lock).mtimeMs).toBe(old)
 })
 
-test("of two processes reclaiming one stale lock, only one holds the lock at a time", async () => {
+test("a holder SIGKILLed under Node frees the lock for a Bun waiter at once", async () => {
 	const lock = join(dir, "e.lock")
-	const [aIn, aOut, go] = ["e.a-in", "e.a-out", "e.go"].map((f) => join(dir, f))
-	writeFileSync(lock, "a dead holder")
-	const old = (Date.now() - 120_000) / 1000
-	utimesSync(lock, old, old)
-	// A takes the lock with the real calls and holds it until B has put it back (or for 5 s).
-	const holder = `import { existsSync, writeFileSync } from "node:fs"
-	import { withFileLock } from ${JSON.stringify(join(import.meta.dir, "lock.ts"))}
-	await withFileLock(${JSON.stringify(lock)}, { staleMs: 60_000, waitMs: 10_000 }, async () => {
-		writeFileSync(${JSON.stringify(aIn)}, "")
-		for (const end = Date.now() + 5_000; !existsSync(${JSON.stringify(go)}) && Date.now() < end; ) await Bun.sleep(10)
-		writeFileSync(${JSON.stringify(aOut)}, "")
-	})`
-	let a: ReturnType<typeof Bun.spawn> | undefined
-	let aHeld = false
-	let restored: string | undefined
-	// B judges the dead holder's lock stale, then stalls before its first change to it until A has
-	// reclaimed the lock and holds it (or for 5 s, which fails the test).
-	const stall = () => {
-		if (a !== undefined) return
-		a = Bun.spawn(["bun", "-e", holder], { stdout: "inherit", stderr: "inherit" })
-		for (const end = Date.now() + 5_000; !existsSync(aIn) && Date.now() < end; ) Bun.sleepSync(10)
-		aHeld = existsSync(aIn)
-	}
-	const stalls: LockFs = {
-		stat: (path) => statSync(path),
-		rename: (from, to) => {
-			stall()
-			renameSync(from, to)
-		},
-		link: (existing, path) => {
-			linkSync(existing, path)
-			restored = readFileSync(path, "utf8")
-			writeFileSync(go, "")
-		},
-		unlink: (path) => {
-			stall()
-			unlinkSync(path)
-		},
-	}
-	let overlapped = false
-	const b = await withFileLock(
-		lock,
-		{ staleMs: 60_000, waitMs: 15_000 },
-		() => {
-			overlapped = existsSync(aIn) && !existsSync(aOut)
-		},
-		stalls,
+	const held = join(dir, "e.held")
+	const holder = Bun.spawn(
+		[
+			"node",
+			"--input-type=module",
+			"-e",
+			`import { writeFileSync } from "node:fs"
+			import { withFileLock } from ${JSON.stringify(join(import.meta.dir, "lock.ts"))}
+			await withFileLock(${JSON.stringify(lock)}, { staleMs: 60_000, waitMs: 5_000 }, async () => {
+				writeFileSync(${JSON.stringify(held)}, "")
+				await new Promise((r) => setTimeout(r, 60_000))
+			})`,
+		],
+		{ stdout: "inherit", stderr: "inherit" },
 	)
-	expect(b).toBeDefined()
-	expect(await a?.exited).toBe(0)
-	expect({ aHeld, overlapped }).toEqual({ aHeld: true, overlapped: false })
-	// B found A's live lock where the dead one had been and put it back, token and all.
-	expect(restored?.startsWith(`${a?.pid}:`)).toBe(true)
-	expect(readdirSync(dir).filter((f) => f.startsWith("e.lock"))).toEqual([])
-}, 30_000)
+	try {
+		for (const end = Date.now() + 10_000; !existsSync(held) && Date.now() < end; ) await Bun.sleep(20)
+		expect(existsSync(held)).toBe(true)
+		const token = readFileSync(lock, "utf8")
+		// With the holder's file gone, only the kernel lock keeps a waiter out.
+		unlinkSync(lock)
+		expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 300 }, () => 1)).toBeUndefined()
+		writeFileSync(lock, token)
+	} finally {
+		holder.kill("SIGKILL")
+		await holder.exited
+	}
+	const start = Date.now()
+	expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 5_000 }, () => 2)).toEqual({ value: 2 })
+	expect(Date.now() - start).toBeLessThan(2_000)
+}, 20_000)
 
-test("a reclaimer that cannot judge the lock it moved aside puts it back", async () => {
+test("a reclaimer that cannot inspect the file it moved aside puts it back", async () => {
 	const lock = join(dir, "f.lock")
 	writeFileSync(lock, "a holder")
-	const old = (Date.now() - 120_000) / 1000
-	utimesSync(lock, old, old)
+	ageBy(lock, 120_000)
 	const blind: LockFs = {
-		stat: (path) => {
+		...hostLockFs,
+		inspect: (path) => {
 			if (path !== lock) throw new Error("EIO")
-			return statSync(path)
+			return hostLockFs.inspect(path)
 		},
-		rename: (from, to) => renameSync(from, to),
-		link: (existing, path) => linkSync(existing, path),
-		unlink: (path) => unlinkSync(path),
 	}
 	expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 300 }, () => 1, blind)).toBeUndefined()
 	expect(readFileSync(lock, "utf8")).toBe("a holder")
 })
 
+test("a reclaimer puts back a stale file its holder renews before the move", async () => {
+	const lock = join(dir, "h.lock")
+	writeFileSync(lock, "a stalled holder")
+	ageBy(lock, 120_000)
+	const renewing: LockFs = {
+		...hostLockFs,
+		inspect: (path) => {
+			const seen = hostLockFs.inspect(path)
+			if (path === lock) ageBy(lock, 0)
+			return seen
+		},
+	}
+	expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 300 }, () => 1, renewing)).toBeUndefined()
+	expect(readFileSync(lock, "utf8")).toBe("a stalled holder")
+})
+
 test("a lock older than staleMs is reclaimed", async () => {
 	const lock = join(dir, "b.lock")
 	writeFileSync(lock, "")
-	const old = (Date.now() - 120_000) / 1000
-	utimesSync(lock, old, old)
+	ageBy(lock, 120_000)
 	expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 1_000 }, () => 7)).toEqual({ value: 7 })
 })
 
-// Closing this needs another reclaim protocol; a rework of the lock should make the body pass.
-test.failing("known limit: two callers hold the lock when one takes the name while a reclaimer has the other's lock aside", async () => {
+test("a caller that takes the name while a reclaimer has another's lock aside never makes two holders", async () => {
 	const lock = join(dir, "g.lock")
 	writeFileSync(lock, "a dead holder")
-	const old = (Date.now() - 120_000) / 1000
-	utimesSync(lock, old, old)
-	const o = { staleMs: 60_000, waitMs: 5_000 }
-	let inside = 0
-	let release = () => {}
-	const gate = new Promise<void>((r) => {
-		release = r
-	})
-	const hold = async () => {
-		inside++
-		await gate
-		inside--
+	ageBy(lock, 120_000)
+	const mark = (who: string, what: string) => join(dir, `g.${who}.${what}`)
+	// Each holder notes when it enters and leaves, and a clash if another holder is inside then.
+	const enter = (me: string) => {
+		writeFileSync(mark(me, "in"), "")
+		if (["r", "a", "c"].some((o) => o !== me && existsSync(mark(o, "in")) && !existsSync(mark(o, "out"))))
+			writeFileSync(mark(me, "clash"), "")
 	}
-	const others: Promise<unknown>[] = []
-	// R judges the dead holder's lock stale. Before R moves it, another reclaimer removes it and A takes
-	// the name. R moves A's live lock aside; C takes the name before R puts it back, so R's link fails
-	// with EEXIST and R removes A's lock while A still holds it.
+	const holder = (me: string) =>
+		Bun.spawn(
+			[
+				"bun",
+				"-e",
+				`import { existsSync, writeFileSync } from "node:fs"
+				import { withFileLock } from ${JSON.stringify(join(import.meta.dir, "lock.ts"))}
+				const mark = (who, what) => ${JSON.stringify(join(dir, "g."))} + who + "." + what
+				const done = await withFileLock(${JSON.stringify(lock)}, { staleMs: 60_000, waitMs: 15_000 }, async () => {
+					writeFileSync(mark("${me}", "in"), "")
+					if (["r", "a", "c"].some((o) => o !== "${me}" && existsSync(mark(o, "in")) && !existsSync(mark(o, "out")))) writeFileSync(mark("${me}", "clash"), "")
+					await Bun.sleep(1_000)
+					writeFileSync(mark("${me}", "out"), "")
+				})
+				process.exit(done ? 0 : 1)`,
+			],
+			{ stdout: "inherit", stderr: "inherit" },
+		)
+	// Gives a started holder the time to take the lock if nothing but the file keeps it out.
+	const settle = (me: string) => {
+		for (const end = Date.now() + 1_000; !existsSync(mark(me, "in")) && Date.now() < end; ) Bun.sleepSync(10)
+	}
+	const started: ReturnType<typeof holder>[] = []
+	// R judges the dead holder's lock abandoned. Before R moves it, another reclaimer removes it and A
+	// starts; C starts once R has tried the move. A lock file alone lets A take the name in the first
+	// gap and C in the second: R moves A's live lock aside, cannot put it back, and removes it.
 	const racing: LockFs = {
-		stat: (path) => {
-			const s = statSync(path)
-			if (path === lock && others.length === 0) {
+		...hostLockFs,
+		inspect: (path) => {
+			const seen = hostLockFs.inspect(path)
+			if (path === lock && started.length === 0) {
 				unlinkSync(lock)
-				others.push(withFileLock(lock, o, hold))
-			} else if (path !== lock && others.length === 1) others.push(withFileLock(lock, o, hold))
-			return s
+				started.push(holder("a"))
+				settle("a")
+			}
+			return seen
 		},
-		rename: (from, to) => renameSync(from, to),
-		link: (existing, path) => linkSync(existing, path),
-		unlink: (path) => unlinkSync(path),
+		rename: (from, to) => {
+			try {
+				renameSync(from, to)
+			} finally {
+				if (started.length === 1) {
+					started.push(holder("c"))
+					settle("c")
+				}
+			}
+		},
 	}
-	const r = withFileLock(lock, o, hold, racing)
-	const holders = inside
-	release()
-	const settled = await Promise.allSettled([...others, r])
-	// Anything but the race as scripted returns without throwing, which `failing` reports, so a rework
-	// that changes these calls trips this test too.
-	if (others.length !== 2 || settled.some((s) => s.status === "rejected")) return
-	expect(holders).toBe(1)
-}, 15_000)
+	try {
+		const r = await withFileLock(
+			lock,
+			{ staleMs: 60_000, waitMs: 15_000 },
+			async () => {
+				enter("r")
+				await Bun.sleep(200)
+				writeFileSync(mark("r", "out"), "")
+			},
+			racing,
+		)
+		expect(r).toBeDefined()
+		expect(await Promise.all(started.map((p) => p.exited))).toEqual([0, 0])
+		expect(["r", "a", "c"].filter((who) => existsSync(mark(who, "clash")))).toEqual([])
+	} finally {
+		for (const p of started) p.kill("SIGKILL")
+	}
+}, 30_000)
