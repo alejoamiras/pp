@@ -230,6 +230,146 @@ const AGGREGATOR_CHECKS: Record<string, string> = {
 // biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
 const workflow = (file: string): any => Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", file), "utf8"))
 
+type Step = { id?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> }
+const actionSteps = (action: string): Step[] =>
+	Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8")).runs.steps
+
+/**
+ * The actions a composite action calls: through a nested `uses: ./.github/actions/<name>`, or by
+ * running `$GITHUB_ACTION_PATH/../<name>/<file>`. Every mention of the action's path must be
+ * `$GITHUB_ACTION_PATH/<file>` or that sibling form: any other spelling (`${{ github.action_path }}`,
+ * braces, `env.`) is refused, since a sibling it names would go unseen.
+ */
+function actionsRunBy(action: string): string[] {
+	const text = readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8")
+	const runs = (text.match(/\S*(?:GITHUB_ACTION_PATH|action_path)\S*/gi) ?? []).flatMap((ref) => {
+		const path = /^"?\$GITHUB_ACTION_PATH\/(?:\.\.\/([\w-]+)\/)?[\w.-]+"?$/.exec(ref)
+		if (path === null) throw new Error(`${action}: ${ref} is not $GITHUB_ACTION_PATH/<file> or $GITHUB_ACTION_PATH/../<action>/<file>`)
+		return path[1] === undefined ? [] : [path[1]]
+	})
+	const uses = actionSteps(action).flatMap((step) => step.uses?.match(/^\.\/\.github\/actions\/([\w-]+)$/)?.[1] ?? [])
+	return [...new Set([...runs, ...uses])]
+}
+
+type Job = { if?: string; uses?: string; needs?: string | string[]; steps?: Step[] }
+const LOCAL_ACTION = /^\.\/\.github\/actions\/([\w-]+)$/
+const LOCAL_WORKFLOW = /^\.\/\.github\/workflows\/([\w.-]+)$/
+
+/**
+ * Every local action a job runs: its steps', a called workflow's jobs', and what each of those runs in
+ * turn. A called workflow's jobs carry no `if`: the caller's gate is the only one this check reads.
+ */
+function actionsOfJob(job: Job, found = new Set<string>(), load = workflow): Set<string> {
+	const visit = (action: string): void => {
+		if (found.has(action)) return
+		found.add(action)
+		for (const dep of actionsRunBy(action)) visit(dep)
+	}
+	if (job.uses !== undefined) {
+		const called = LOCAL_WORKFLOW.exec(job.uses)?.[1]
+		if (called === undefined) throw new Error(`a job calls ${job.uses}, not ./.github/workflows/<file>`)
+		for (const [name, inner] of Object.entries(load(called).jobs) as [string, Job][]) {
+			if (inner.if !== undefined) throw new Error(`${called} ${name}: a called workflow's job carries no if`)
+			actionsOfJob(inner, found, load)
+		}
+		return found
+	}
+	for (const uses of (job.steps ?? []).flatMap((s) => (s.uses?.startsWith("./") ? [s.uses] : []))) {
+		const action = LOCAL_ACTION.exec(uses)?.[1]
+		if (action === undefined) throw new Error(`a step uses ${uses}, not ./.github/actions/<name>`)
+		visit(action)
+	}
+	return found
+}
+
+const GATE = /^needs\.changes\.outputs\.([\w-]+) == 'true'$/
+const STEP_OUTPUT = /^steps\.([\w-]+)\.outputs\.([\w-]+)$/
+const EXPRESSION = /^\$\{\{ (.+) \}\}$/
+type ChangesJob = { outputs?: Record<string, string>; steps?: Step[] }
+
+/**
+ * The paths-filter keys any one of which runs a job. Only shapes whose keys provably run the job are
+ * read: an `if` of `needs.changes.outputs.<out> == 'true'`, an output that ORs step outputs, and a
+ * step whose script ORs `[ "$VAR" = "true" ]` tests into that output. An OR term of another shape
+ * only adds runs, so it adds no key; any other `if` is refused.
+ */
+function filterKeysOf(wf: { jobs: Record<string, ChangesJob> }, job: Job): string[] {
+	const out = GATE.exec(job.if ?? "")?.[1]
+	if (out === undefined) throw new Error(`unsupported gate \`${job.if}\`: use needs.changes.outputs.<out> == 'true'`)
+	const steps = wf.jobs.changes?.steps ?? []
+	// A filter or OR step with an `if` of its own may not run on a pull request, and then no key it reads runs anything.
+	const isFilter = (id: string) => steps.some((s) => s.id === id && s.if === undefined && s.uses?.includes("dorny/paths-filter") === true)
+	const body = EXPRESSION.exec((wf.jobs.changes?.outputs?.[out] ?? "").trim())?.[1] ?? ""
+	const terms = body.split(" || ").map((term) => STEP_OUTPUT.exec(term))
+	if (terms.some((term) => term === null)) return []
+	return terms.flatMap((term) => {
+		const [, id = "", name = ""] = term ?? []
+		return isFilter(id)
+			? [name]
+			: orredFilters(
+					steps.find((s) => s.id === id),
+					name,
+					isFilter,
+				)
+	})
+}
+
+/** The filter keys a step's script ORs into its output `name`; none for a script of any other shape. */
+function orredFilters(step: Step | undefined, name: string, isFilter: (id: string) => boolean): string[] {
+	if (step?.if !== undefined) return []
+	const echo = (value: string) => `\\s+echo "${name}=${value}" >> "\\$GITHUB_OUTPUT"\\n`
+	const script = new RegExp(`^if (.+); then\\n${echo("true")}else\\n${echo("false")}fi\\n?$`)
+	const vars = (script.exec(step?.run ?? "")?.[1]?.split(" || ") ?? []).map((test) => /^\[ "\$(\w+)" = "true" \]$/.exec(test)?.[1])
+	if (vars.length === 0 || vars.includes(undefined)) return []
+	return vars.flatMap((v) => {
+		const [, id = "", key = ""] = STEP_OUTPUT.exec(EXPRESSION.exec(step?.env?.[v ?? ""] ?? "")?.[1] ?? "") ?? []
+		return isFilter(id) ? [key] : []
+	})
+}
+
+/** Every job a job waits on, directly or through others. */
+function upstreamOf(jobs: Record<string, Job>, name: string, seen = new Set<string>()): Set<string> {
+	for (const need of [jobs[name]?.needs ?? []].flat())
+		if (!seen.has(need)) {
+			seen.add(need)
+			upstreamOf(jobs, need, seen)
+		}
+	return seen
+}
+
+/**
+ * The jobs `name` waits on, directly or through others, whose `if` is not its own text: it runs only
+ * when they run, so their conditions AND into the gate its filters are credited with.
+ */
+function otherConditionsUpstream(jobs: Record<string, Job>, name: string): string[] {
+	return [...upstreamOf(jobs, name)].filter((n) => jobs[n]?.if !== undefined && jobs[n]?.if !== jobs[name]?.if)
+}
+
+/** The one `if` besides a gate that a job running a local action may carry: true on every pull request. */
+const ON_EVERY_PR = "github.event_name == 'pull_request'"
+
+/**
+ * Each job of a PR workflow that runs a local action has no `if`, or `ON_EVERY_PR`, or is gated by
+ * filters that cover every file of that action, and waits only on jobs with no `if` or its own.
+ * Returns how many gated jobs it checked.
+ */
+function expectJobsCoverTheirActions(file: string, wf = workflow(file)): number {
+	const filters = filtersOf(file)
+	let checked = 0
+	for (const [name, job] of Object.entries(wf.jobs) as [string, Job][]) {
+		const files = [...actionsOfJob(job)].flatMap((a) => filesUnder(`.github/actions/${a}`))
+		if (name === "changes" || files.length === 0) continue
+		expect(otherConditionsUpstream(wf.jobs, name), `${file} ${name}: give the jobs it waits on its own if, or none`).toEqual([])
+		if (job.if === undefined || job.if === ON_EVERY_PR) continue
+		const keys = filterKeysOf(wf, job)
+		expect(keys.length, `${file} ${name}: its if reads no filter`).toBeGreaterThan(0)
+		const covered = (path: string) => keys.some((k) => (filters[k] ?? []).some((p) => new Bun.Glob(p).match(path)))
+		for (const path of files) expect(covered(path), `${file} ${name} runs ${path}`).toBe(true)
+		checked++
+	}
+	return checked
+}
+
 /** Files outside a package that its shipped source imports by relative path, repo-relative. */
 function importsOutside(pkg: string): string[] {
 	const src = join(ROOT, "packages", pkg, "src")
@@ -247,6 +387,8 @@ describe("CI aggregator check names", () => {
 			const wf = workflow(file)
 			expect(wf.jobs.status?.name, `${file}: jobs.status.name`).toBe(name)
 			expect(wf.jobs.status?.if, `${file}: the aggregator must always run`).toBe("always()")
+			// A required check cancelled by a stalled checkout blocks the merge until someone re-runs it.
+			expect(wf.jobs.status?.["timeout-minutes"], `${file}: room for a stalled checkout`).toBe(10)
 		}
 	})
 
@@ -292,6 +434,7 @@ describe("CI behavior-gating guard", () => {
 		expect(gaps).toEqual({})
 	})
 
+	// Walks the stack filter's import closure several times: a stalled host can pass bun's 5 s default.
 	test("the closure pin names what a filter leaves out", () => {
 		const stack = filtersOf("local-stack.yml")["stack"]
 		const without = (drop: (p: string) => boolean) => closureGaps(stack.filter((p) => !drop(p)))
@@ -350,7 +493,7 @@ describe("CI behavior-gating guard", () => {
 		expect(
 			closureGaps([...stack.filter((p) => p !== "packages/run-isolation/src/**"), "packages/run-isolation/src/*/**/*.ts"]),
 		).toContain("packages/run-isolation/src/process-group.ts")
-	})
+	}, 30_000)
 
 	test("NO `!` negation patterns anywhere (the dorny some-quantifier footgun)", () => {
 		for (const wf of FILTER_WORKFLOWS) {
@@ -389,7 +532,7 @@ describe("CI behavior-gating guard", () => {
 		const kit = filtersOf("pr-quick.yml")["kit"]
 		expect(kit).toContain("packages/e2e-kit/**")
 		const outside = importsOutside("bridge-core")
-		expect(outside.length, "bridge-core bundles the hub artifact from contracts/").toBeGreaterThan(0)
+		expect(outside.length, "bridge-core bundles the hub, registry and token artifacts from contracts/").toBeGreaterThan(0)
 		for (const path of outside) {
 			expect(
 				kit.some((pattern) => new Bun.Glob(pattern).match(path)),
@@ -430,7 +573,12 @@ describe("CI behavior-gating guard", () => {
 		expect(wf.jobs.changes.outputs.web).toBe("${{ steps.override.outputs.full || steps.filter.outputs.web }}")
 		for (const job of ["build", "e2e"]) expect(wf.jobs[job].if, job).toBe("needs.changes.outputs.web == 'true'")
 		expect(wf.jobs.status.needs, "web-status waits on exactly the gate's jobs").toEqual(["changes", "build", "e2e"])
-		expect(wf.jobs.e2e.steps.map((step: { run?: string }) => step.run)).toContain("bun run --cwd apps/web e2e")
+		// Every shard runs the kit's planner over the same spec list, so the shards are disjoint and complete.
+		const shards: number[] = wf.jobs.e2e.strategy.matrix.shard
+		expect(shards).toEqual(shards.map((_, i) => i + 1))
+		const suite = wf.jobs.e2e.steps.find((step: { name?: string }) => step.name === "Browser suite")
+		expect(suite.run).toBe('bun run --cwd apps/web e2e --shard="$SHARD/$SHARDS"')
+		expect(suite.env.SHARDS).toBe("${{ strategy.job-total }}")
 	})
 
 	test("web pins every external action to a commit and never persists the checkout token", () => {
@@ -460,12 +608,101 @@ describe("CI behavior-gating guard", () => {
 			"patches/**",
 			".github/actions/setup-aztec/**",
 			".github/actions/setup-bun/**",
+			".github/actions/setup-foundry/**",
 		]) {
 			expect(contracts, `bridge-contracts must gate ${p}`).toContain(p)
 		}
 	})
 
-	test("pp-env covers its package, its graph, the shared vitest config, and every action its suites job calls", () => {
+	// Both suites skip without the forge artifacts, and this is the one job that builds them.
+	test("the forge job runs every artifact pin behind its artifact checks, and its filter covers the creation list", () => {
+		const step = workflow("_bridge-contracts.yml").jobs.forge.steps.find((s: Step) => s.name?.startsWith("ABI pins"))
+		const lines: string[] = step.run
+			.trim()
+			.split("\n")
+			.filter((l: string) => !l.trim().startsWith("#"))
+		const runs = [
+			"bun run --cwd packages/bridge-core test -- factory-abi",
+			"bun run --cwd packages/testnet test -- src/creation.test.ts",
+		]
+		const lastCheck = lines.findLastIndex((l) => l.startsWith("test -f "))
+		for (const run of runs) expect(lines.indexOf(run), run).toBeGreaterThan(lastCheck)
+		expect(lines[0], "the checks come first").toMatch(/^test -f contracts\/bridge\/evm\/out\/PortalFactory\.sol\//)
+		const contracts = filtersOf("bridge-contracts.yml").contracts
+		for (const path of [
+			"packages/testnet/creation-codes.json",
+			"packages/testnet/src/creation.ts",
+			"packages/testnet/src/creation.test.ts",
+		])
+			expect(contracts, path).toContain(path)
+	})
+
+	// A job must re-run when anything it executes changes, including an action reached only through
+	// another action's script or through a called workflow.
+	test("each gated job's filters cover every file of every local action it runs", () => {
+		expect(actionsRunBy("ppv2-fetch")).toEqual(["setup-foundry"])
+		expect(actionsRunBy("bridge-evm-build")).toEqual(["setup-foundry"])
+		const prWorkflows = readdirSync(join(ROOT, ".github/workflows")).filter(
+			(f) => !f.startsWith("_") && "pull_request" in workflow(f).on,
+		)
+		const gated = prWorkflows.filter((f) => workflow(f).jobs.changes !== undefined)
+		expect(gated.sort(), "every PR workflow with a changes job is listed").toEqual([...FILTER_WORKFLOWS].sort())
+		expect(gated.reduce((n, file) => n + expectJobsCoverTheirActions(file), 0)).toBeGreaterThan(gated.length)
+	})
+
+	test("the guard refuses each way a pull request could skip a job it credits", () => {
+		const web = () => structuredClone(workflow("web.yml"))
+		const refusals: [string, (wf: ReturnType<typeof web>) => void, RegExp][] = [
+			[
+				"an upstream gate on another output",
+				(wf) => {
+					wf.jobs.changes.outputs.kit = wf.jobs.changes.outputs.web
+					wf.jobs.build.if = "needs.changes.outputs.kit == 'true'"
+					wf.jobs.e2e.needs = [...wf.jobs.e2e.needs, "build"]
+				},
+				/e2e: give the jobs it waits on its own if/,
+			],
+			[
+				"an ungated relay with a condition in another spelling",
+				(wf) => {
+					wf.jobs.relay = { needs: "changes", if: "needs['changes'].outputs.web != 'true'" }
+					wf.jobs.e2e.needs = [...wf.jobs.e2e.needs, "relay"]
+				},
+				/e2e: give the jobs it waits on its own if/,
+			],
+			[
+				"a gate in another spelling",
+				(wf) => (wf.jobs.build.if = "needs['changes'].outputs.web == 'true' && github.event_name == 'workflow_dispatch'"),
+				/unsupported gate/,
+			],
+			[
+				"a filter step that skips pull requests",
+				(wf) => (wf.jobs.changes.steps.find((s: Step) => s.id === "filter").if = "github.event_name == 'workflow_dispatch'"),
+				/build: its if reads no filter/,
+			],
+		]
+		expect(expectJobsCoverTheirActions("web.yml", web())).toBe(2)
+		for (const [what, edit, message] of refusals) {
+			const wf = web()
+			edit(wf)
+			expect(() => expectJobsCoverTheirActions("web.yml", wf), what).toThrow(message)
+		}
+		const quick = structuredClone(workflow("pr-quick.yml"))
+		quick.jobs.changes.steps.find((s: Step) => s.id === "compute").if = "github.event_name == 'workflow_dispatch'"
+		expect(() => expectJobsCoverTheirActions("pr-quick.yml", quick), "an OR step that skips pull requests").toThrow(
+			/build-e2e-kit: its if reads no filter/,
+		)
+		const skipped = (file: string) => {
+			const wf = workflow(file)
+			wf.jobs.forge.if = "github.event_name == 'workflow_dispatch'"
+			return wf
+		}
+		expect(() => actionsOfJob({ uses: "./.github/workflows/_bridge-contracts.yml" }, new Set(), skipped)).toThrow(
+			/forge: a called workflow/,
+		)
+	})
+
+	test("pp-env covers its package, its graph, the shared vitest config, testnet's pins, and every action its suites job calls", () => {
 		const ppEnv = filtersOf("pp-env.yml")["pp-env"]
 		const calls: string[] = workflow("pp-env.yml")
 			.jobs.suites.steps.map((step: { uses?: string }) => step.uses)
@@ -478,6 +715,8 @@ describe("CI behavior-gating guard", () => {
 			"bun.lock",
 			"bunfig.toml",
 			"patches/**",
+			// The smoke suite requires the fixture build to give TestToken's committed pin.
+			"packages/testnet/pool-creation-codes.json",
 		]) {
 			expect(ppEnv, `pp-env must gate ${p}`).toContain(p)
 		}
@@ -501,6 +740,39 @@ describe("CI behavior-gating guard", () => {
 		for (const [suite, minutes] of Object.entries(bounds)) {
 			expect(minutes, suite).toBeGreaterThanOrEqual(2)
 			expect(minutes, suite).toBeLessThan(20)
+		}
+	})
+
+	// A shard count the cases job does not expect fails there only after every shard's stack boot.
+	test("local-stack shards the bridge stack suite and checks the cases of every shard's report", () => {
+		const jobs = workflow("local-stack.yml").jobs
+		const shards: number[] = jobs["bridge-stack"].strategy.matrix.shard
+		expect(shards).toEqual(shards.map((_, i) => i + 1))
+		const suite = jobs["bridge-stack"].steps.find((s: { name?: string }) => s.name === "Stack suite and smoke")
+		expect(suite.env.SHARDS).toBe("${{ strategy.job-total }}")
+		expect(suite.run).toContain("--shard=$SHARD/$SHARDS")
+		expect(jobs["bridge-cases"].needs).toEqual(["changes", "bridge-stack"])
+		const check = jobs["bridge-cases"].steps.find((s: { name?: string }) => s.name === "Every bridge case passed")
+		expect(Number(/"\$\{#reports\[@\]\}" -eq (\d+)/.exec(check.run)?.[1]), "reports the cases job expects").toBe(shards.length)
+		expect(check.run).toContain('check-cases.ts bridge "${reports[@]}"')
+	})
+
+	// The job's guard compares the report with this list, so a file the list misses fails only after a
+	// stack boot; here it fails in seconds, as does a pinned title its file no longer holds.
+	test("local-stack runs every asp-bot integration file and pins each file's cases", () => {
+		const step = workflow("local-stack.yml").jobs["asp-bot"].steps.find((s: { name?: string }) => s.name === "Integration suites")
+		expect(step.run, "the step runs the package script on every file it includes").not.toMatch(/\.test\.ts/)
+		const cases: Record<string, string[]> = JSON.parse(step.env.CASES)
+		const pkg = join(ROOT, "packages/asp-bot")
+		const files = (readdirSync(join(pkg, "test/integration"), { recursive: true }) as string[])
+			.filter((f) => f.endsWith(".integration.test.ts"))
+			.map((f) => `test/integration/${f}`)
+			.sort()
+		expect(Object.keys(cases).sort()).toEqual(files)
+		for (const [file, titles] of Object.entries(cases)) {
+			const source = readFileSync(join(pkg, file), "utf8")
+			expect(titles.length, file).toBeGreaterThan(0)
+			for (const title of titles) expect(source, `${file} holds ${title}`).toContain(JSON.stringify(title))
 		}
 	})
 
@@ -589,15 +861,8 @@ describe("Noir crate manifest", () => {
 	})
 })
 
-type NightlyStep = {
-	id?: string
-	if?: string
-	uses?: string
-	run?: string
-	env?: Record<string, string>
-	with?: Record<string, unknown>
-	"timeout-minutes"?: number
-}
+type NightlyStep = Step & { "timeout-minutes"?: number }
+const NIGHTLY_ACTION = /^\.\/\.nightly-ci\/\.github\/actions\/([^/]+)$/
 type NightlyJob = { "timeout-minutes"?: number; "cache-mode"?: string; steps: NightlyStep[] }
 
 /** A nightly job is bounded, reads caches only, keeps no credentials and calls this commit's actions. */
@@ -610,9 +875,12 @@ function expectNightlyJobReadsOnly(name: string, job: NightlyJob): void {
 		if (uses.startsWith("actions/checkout@")) expect(step.with?.["persist-credentials"], uses).toBe(false)
 		if (uses.startsWith("./")) {
 			expect(uses, "composite actions come from this workflow's commit").toMatch(/^\.\/\.nightly-ci\//)
-			expect(step.with?.["cache-save"], uses).toBe("false")
+			// An action of `run:` steps alone calls no cache action, so it takes no cache-save; the
+			// job's `cache-mode: read`, required above, is what stops any save.
+			const action = NIGHTLY_ACTION.exec(uses)?.[1]
+			if (action === undefined || actionSteps(action).some((s) => s.uses !== undefined))
+				expect(step.with?.["cache-save"], uses).toBe("false")
 		}
-		if (uses.startsWith("foundry-rs/foundry-toolchain@")) expect(step.with?.cache, uses).toBe(false)
 	}
 	expect(
 		job.steps.some((s) => s.run?.includes("bun run nightly")),
@@ -622,13 +890,11 @@ function expectNightlyJobReadsOnly(name: string, job: NightlyJob): void {
 
 /** Every caching step of a composite action is off, or saves nothing, when the caller passes `cache-save: false`. */
 function expectActionSavesNothing(action: string): void {
-	const steps: NightlyStep[] = Bun.YAML.parse(readFileSync(join(ROOT, ".github/actions", action, "action.yml"), "utf8")).runs.steps
-	for (const step of steps) {
+	for (const step of actionSteps(action)) {
 		const uses = step.uses ?? ""
 		if (/^actions\/cache(\/save)?@/.test(uses))
 			expect(step.if, `${action}: a saving cache step must be off when cache-save is false`).toContain("inputs.cache-save != 'false'")
 		if (uses.startsWith("oven-sh/setup-bun@")) expect(step.with?.["no-cache"], action).toBe("${{ inputs.cache-save == 'false' }}")
-		if (uses.startsWith("foundry-rs/foundry-toolchain@")) expect(step.with?.cache, action).toBe(false)
 	}
 }
 
@@ -644,9 +910,10 @@ test("the nightly reads only: restore-only caches, this commit's actions, no cre
 	for (const [name, job] of jobs) expectNightlyJobReadsOnly(name, job)
 	// Every composite action the job calls, so a new one cannot bring a saving cache along.
 	const actions = jobs
-		.flatMap(([, job]) => job.steps.map((s) => s.uses?.match(/^\.\/\.nightly-ci\/\.github\/actions\/([^/]+)$/)?.[1]))
+		.flatMap(([, job]) => job.steps.map((s) => s.uses?.match(NIGHTLY_ACTION)?.[1]))
 		.filter((name): name is string => Boolean(name))
 	expect(actions).toContain("ppv2-fetch")
+	expect(actions).toContain("setup-foundry")
 	for (const action of actions) expectActionSavesNothing(action)
 })
 
@@ -708,6 +975,49 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 	const allowed = ["test-results/", "playwright-report/", "sandbox.log", "stack.log", "build-wallet.log", "build-app.log"]
 	expect(paths.filter((p) => !p.startsWith("!"))).toEqual(allowed.map((p) => base + p))
 	expect(paths.filter((p) => p.startsWith("!"))).toEqual([`!${base}real-wallet/**`])
+})
+
+// foundryup fetches an attestation at run time, and that endpoint's outage failed every job that
+// used foundry-toolchain; setup-foundry checks the release archive against a committed hash instead.
+test("no workflow or action installs Foundry through foundryup or foundry-toolchain", () => {
+	const steps: [string, Step][] = [
+		...readdirSync(join(ROOT, ".github/workflows")).flatMap((file) =>
+			(Object.entries(workflow(file).jobs) as [string, { steps?: Step[] }][]).flatMap(([job, { steps }]) =>
+				(steps ?? []).map((step): [string, Step] => [`${file} ${job}`, step]),
+			),
+		),
+		...readdirSync(join(ROOT, ".github/actions")).flatMap((action) =>
+			actionSteps(action).map((step): [string, Step] => [action, step]),
+		),
+	]
+	expect(steps.some(([, step]) => step.uses?.endsWith("/setup-foundry"))).toBe(true)
+	for (const [where, step] of steps) {
+		expect(step.uses ?? "", where).not.toMatch(/^foundry-rs\/foundry-toolchain@/i)
+		expect(step.run ?? "", where).not.toMatch(/foundryup/i)
+	}
+	// A step can reach it through a script, so the code of every shell script in the repository counts too.
+	const scripts = (walkable ??= listWalkable()).filter((f) => f.endsWith(".sh"))
+	expect(scripts).toContain(".github/actions/setup-foundry/install.sh")
+	for (const script of scripts) {
+		const code = readFileSync(join(ROOT, script), "utf8").replace(/^\s*#.*$/gm, "")
+		expect(code, script).not.toMatch(/foundryup/i)
+	}
+})
+
+// CI's bridge builds, the L1 suites and `demo:prepare` each write the pins; a bump must reach all three.
+test("the forge library pins agree wherever they are written", () => {
+	const pin = /\b(?:foundry-rs\/forge-std|OpenZeppelin\/openzeppelin-contracts)@[0-9a-f]+/g
+	const files = [
+		".github/actions/bridge-evm-build/action.yml",
+		"contracts/bridge/evm/scripts/install-libs.sh",
+		"packages/local-stack/src/prepare.ts",
+	]
+	const pins = files.map((file) => (readFileSync(join(ROOT, file), "utf8").match(pin) ?? []).sort())
+	expect(pins[0]).toEqual([
+		expect.stringMatching(/^OpenZeppelin\/openzeppelin-contracts@[0-9a-f]{40}$/),
+		expect.stringMatching(/^foundry-rs\/forge-std@[0-9a-f]{40}$/),
+	])
+	for (const [i, p] of pins.entries()) expect(p, files[i]).toEqual(pins[0] as string[])
 })
 
 test("the unit-test workflow runs this suite", () => {

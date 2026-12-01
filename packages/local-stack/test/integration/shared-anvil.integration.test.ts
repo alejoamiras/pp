@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
 import { anvilKey, type PoolUser, type PreparedSpend, STUB_PROCESSOR_ABI, USER_INDEX } from "@pp/pp-env"
-import { type Address, createPublicClient, createWalletClient, erc20Abi, type Hex, http, type PublicClient } from "viem"
+import { MULTICALL3, MULTICALL3_CODEHASH } from "@pp/bridge-core/batch"
+import { type Address, createPublicClient, createWalletClient, erc20Abi, type Hex, http, keccak256, type PublicClient } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { foundry } from "viem/chains"
 import { nodeInfo } from "../../src/node-rpc.ts"
@@ -100,7 +101,7 @@ describe.skipIf(!process.env.PP_STACK_INTEGRATION)("the pool on the anvil the Az
 
 	beforeAll(async () => {
 		stack = await timed("boot", () =>
-			startStack({ heartbeat: false, onStep: (s) => console.log(`[stack] ${s.step} up in ${s.seconds.toFixed(1)} s`) }),
+			startStack({ heartbeat: false, bot: false, onStep: (s) => console.log(`[stack] ${s.step} up in ${s.seconds.toFixed(1)} s`) }),
 		)
 		client = createPublicClient({ transport: http(stack.manifest.l1Rpc), pollingInterval: 100 })
 	})
@@ -112,7 +113,8 @@ describe.skipIf(!process.env.PP_STACK_INTEGRATION)("the pool on the anvil the Az
 		await stack?.stop()
 	})
 
-	test("a. ten Aztec blocks checkpoint on the shared anvil", async () => {
+	test("a. ten Aztec blocks checkpoint on the shared anvil, which carries Multicall3's pinned runtime", async () => {
+		expect(keccak256((await client.getCode({ address: MULTICALL3 })) ?? "0x")).toBe(MULTICALL3_CODEHASH)
 		const [aztec0, l10] = [await checkpointed(stack.manifest.aztecNode), await l1Latest(client)]
 		for (let i = 0; i < 10; i++) await mineAztecBlock(stack.manifest.aztecNode)
 		const [aztec1, l11] = [await checkpointed(stack.manifest.aztecNode), await l1Latest(client)]

@@ -1,3 +1,4 @@
+import { codeOf, messageOf } from "../errors"
 import type { AztecAddress } from "../stack-types"
 
 /** One discovered wallet. `key` is per announcement: any wallet can claim any id or name. */
@@ -29,7 +30,14 @@ export interface AztecConnection {
 	readonly walletName: string
 	/** Granted accounts, canonical and deduplicated, in the wallet's order. */
 	readonly accounts: readonly AztecAddress[]
+	/** The wallet's alias for each of `accounts` that has one (`grantedAliases`); untrusted text, interpolated only. */
+	readonly aliases: ReadonlyMap<AztecAddress, string>
 	readonly grant: Grant
+}
+
+/** What the page calls `account`: the wallet's alias, else its place in the wallet's list. */
+export function accountName(c: Pick<AztecConnection, "accounts" | "aliases">, account: AztecAddress): string {
+	return c.aliases.get(account) ?? `Account ${c.accounts.indexOf(account) + 1}`
 }
 
 /** Shows the user the verification grid; resolves whether it matches the wallet's. */
@@ -47,7 +55,7 @@ export type ConnectErrorCode =
 	| "no-accounts"
 	| "superseded"
 
-/** The only errors whose text reaches the screen; anything else shows a generic line. */
+/** The only errors whose text reaches the screen; anything else shows a generic line, or the page's own for a part that failed to load. */
 export class ConnectError extends Error {
 	constructor(
 		readonly code: ConnectErrorCode,
@@ -65,5 +73,6 @@ export const noAccountsError = () => new ConnectError("no-accounts", "The wallet
 const GENERIC = "Something went wrong while connecting. Try again."
 
 export function connectErrorMessage(err: unknown): string {
-	return err instanceof ConnectError ? err.message : GENERIC
+	if (err instanceof ConnectError) return err.message
+	return codeOf(err) === "PAGE_LOAD_FAILED" ? messageOf("PAGE_LOAD_FAILED") : GENERIC
 }

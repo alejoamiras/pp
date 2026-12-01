@@ -1,6 +1,7 @@
 import "./shim.ts"
 
 export { openPoolClient } from "./client.ts"
+export { type HttpErrorClasses, pinnedOriginHttpClient } from "./http.ts"
 export {
 	type ArtifactFile,
 	PoolClientError,
@@ -8,6 +9,7 @@ export {
 	type PoolClientErrorDetail,
 	type SpendCheck,
 } from "./errors.ts"
+export { POOL_VAULT_ERRORS_ABI } from "./abi.ts"
 export { spendRevertCode } from "./fresh.ts"
 export { SECRET_DERIVATION_PURPOSE, secretDerivationTypedData } from "./keys.ts"
 export {
@@ -30,6 +32,8 @@ export type {
 	PoolConfig,
 	PoolNoteView,
 	PreparedSpend,
+	RegistrationCall,
+	RegistrationStep,
 	SpendRequest,
 	StaleRoot,
 	TransactProof,

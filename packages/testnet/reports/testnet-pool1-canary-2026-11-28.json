@@ -1,0 +1,153 @@
+{
+	"version": 1,
+	"command": "canary",
+	"target": "pool1",
+	"l1ChainId": 11155111,
+	"startedAt": "2026-11-28T10:24:47.923Z",
+	"endedAt": "2026-11-28T11:10:49.343Z",
+	"exitClass": "PASS",
+	"exitCode": 0,
+	"oneTx": true,
+	"bridgeL1Tx": "0x63139de7ce846982b678abc4b11116f2c1ab2435d771ef2a8d4ddfb9d85b0cda",
+	"bridgeL1Block": "12229472",
+	"balanceDelta": "1000000",
+	"steps": {
+		"attach": 6084,
+		"account": 2904,
+		"bridge": 52785,
+		"claimable": 276,
+		"deployClaim": 118649,
+		"selfTransfer": 74639,
+		"shield": 1727440,
+		"ragequit": 145800,
+		"epochProof": 599850,
+		"settle": 31027
+	},
+	"waits": {
+		"claimable": 275,
+		"bridgeFinality": 955139,
+		"birthRoot": 1467038,
+		"epochProof": 599850
+	},
+	"sends": [
+		{
+			"step": "deployClaim",
+			"txHash": "0x13604e88ee4509e156e6f81135a0532674841ac754142015f8a986699644ce07",
+			"provingMs": 16909,
+			"inclusionMs": 5060,
+			"checkpointMs": 82069,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "selfTransfer",
+			"txHash": "0x23192355ad23d1df2e16d0bd629a4ba72dde84ba22dfe33b85988c1f6021c1f0",
+			"provingMs": 12481,
+			"inclusionMs": 9570,
+			"checkpointMs": 49414,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "unshield",
+			"txHash": "0x005e77abf7dc129a25c8947733553051fc1ff5a2d37f4ff37bd9310d6c1a8b96",
+			"provingMs": 14162,
+			"inclusionMs": 4960,
+			"checkpointMs": 49695,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "shield",
+			"txHash": "0x26669d09a184200b59ac88b44c34cecbf0a14d9bc17794e8da69e0ee34ab948d",
+			"provingMs": 12542,
+			"inclusionMs": 3321,
+			"checkpointMs": 54107,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "birthTransfer",
+			"txHash": "0x0e39f7b357d7ce9c6e9ffb45a62d7aa8a5f2cb4add1998d3cb555c825450514d",
+			"provingMs": 13449,
+			"inclusionMs": 14073,
+			"checkpointMs": 85898,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "burn",
+			"txHash": "0x0a464ca5bd6b33d86febef607cd955601720c4c55c4b7d0f5fd622da676771a5",
+			"provingMs": 12476,
+			"inclusionMs": 4965,
+			"checkpointMs": 51444,
+			"outcome": "checkpointed"
+		},
+		{
+			"step": "burn",
+			"txHash": "0x2a9856a39839b04f627baa283abaf091ff66d6039cd219918b7e2ec337b1aca1",
+			"provingMs": 10040,
+			"inclusionMs": 4916,
+			"checkpointMs": 55509,
+			"outcome": "checkpointed"
+		}
+	],
+	"checks": [
+		{
+			"step": "selfTransfer",
+			"txHash": "0x23192355ad23d1df2e16d0bd629a4ba72dde84ba22dfe33b85988c1f6021c1f0",
+			"anchorBlock": 76735,
+			"anchorTime": "1795861668",
+			"sequence": "3",
+			"l1Block": "12229393",
+			"l1BlockHash": "0x4868b750fec3cb0415676615f8aa908a6528751b9bf05ea09b76242c3079b923",
+			"poolRootParity": true,
+			"rootTimeParity": true,
+			"marginSec": "696",
+			"failed": []
+		},
+		{
+			"step": "unshield",
+			"txHash": "0x005e77abf7dc129a25c8947733553051fc1ff5a2d37f4ff37bd9310d6c1a8b96",
+			"anchorBlock": 76737,
+			"anchorTime": "1795861740",
+			"sequence": "3",
+			"l1Block": "12229393",
+			"l1BlockHash": "0x4868b750fec3cb0415676615f8aa908a6528751b9bf05ea09b76242c3079b923",
+			"poolRootParity": true,
+			"rootTimeParity": true,
+			"marginSec": "624",
+			"failed": []
+		},
+		{
+			"step": "birthTransfer",
+			"txHash": "0x0e39f7b357d7ce9c6e9ffb45a62d7aa8a5f2cb4add1998d3cb555c825450514d",
+			"anchorBlock": 76805,
+			"anchorTime": "1795863396",
+			"sequence": "4",
+			"l1Block": "12229547",
+			"l1BlockHash": "0x1a1028002875725d423663f43f6e777626c1765121ffcd734778e926a142b33a",
+			"poolRootParity": true,
+			"rootTimeParity": true,
+			"marginSec": "888",
+			"failed": []
+		}
+	],
+	"burns": [
+		{
+			"txHash": "0x0a464ca5bd6b33d86febef607cd955601720c4c55c4b7d0f5fd622da676771a5",
+			"amount": "999999"
+		},
+		{
+			"txHash": "0x2a9856a39839b04f627baa283abaf091ff66d6039cd219918b7e2ec337b1aca1",
+			"amount": "1"
+		}
+	],
+	"settles": [
+		{
+			"l2TxHash": "0x0a464ca5bd6b33d86febef607cd955601720c4c55c4b7d0f5fd622da676771a5",
+			"l1TxHash": "0xc9c8b393fe7fb054f694a916542bbdc660b681cd6e4bd0e96805285880b46517",
+			"amount": "999999"
+		},
+		{
+			"l2TxHash": "0x2a9856a39839b04f627baa283abaf091ff66d6039cd219918b7e2ec337b1aca1",
+			"l1TxHash": "0x737a610908d60955e36ce6dd799e3e29e40f115a4cd2b6eb018380c0defbf007",
+			"amount": "1"
+		}
+	]
+}

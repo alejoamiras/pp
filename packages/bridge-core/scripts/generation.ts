@@ -21,13 +21,13 @@ import type { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
-import { resolvePackageAsset } from "@nulo-sh/resolve-asset"
-import { TokenContractArtifact } from "@aztec-foundation/aztec-standards/artifacts/src/artifacts/Token.js"
 import { type Address, getContractAddress, type Hex } from "viem"
-import { tokenBridgeHubArtifact } from "../src/artifacts"
+import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
 import { PORTAL_FACTORY_ABI } from "../src/factory-abi"
 import { type Registration, readRegistration } from "../src/factory-registry"
-import type { L1Ctx } from "../src/flows"
+import type { L1Ctx } from "./l1-ctx"
+import { assertGenerationBindings, type ExpectedBindings, rollupEndpointsOf } from "../src/generation-bindings"
+import { sendGasLimit } from "../src/l1-gas"
 import { hubTokenFor } from "../src/hub-l2"
 import { deriveHubTokenInstance } from "../src/hub-token"
 import { l1ToL2MessageReadiness } from "../src/l1-to-l2-readiness"
@@ -53,11 +53,19 @@ export interface L2Ctx {
 	forceBlock?: () => Promise<unknown>
 }
 
+/** A stage A generation's ASP registry: none, so its tokens run no checked spends. */
+export const NO_ASP_REGISTRY = `0x${"0".repeat(64)}`
+
 export interface GenerationInputs {
 	registry: Address
+	/** The Privacy Pools vault every portal of this generation is the processor for. */
+	pool: Address
+	/** Each portal's lifetime limit on accepted funds, in its token's base units. */
+	lifetimeCap: bigint
 	guardianL1: Address
-	/** The L2 guardian, as an Aztec address hex. */
-	guardianL2: string
+	/** The ASP registry the hub passes to every token it derives, as an Aztec address hex: zero in a
+	 *  generation without checked spends. Not `registry`, which is the L1 one. */
+	aspRegistry: string
 }
 
 export interface GenerationRecord {
@@ -69,7 +77,7 @@ export interface GenerationRecord {
 	}
 	l2: {
 		hub: { address: string; salt: Hex; constructorArtifact: "constructor"; constructorArgs: [string, Address, string] }
-		guardian: string
+		aspRegistry: string
 		tokenClassId: string
 		tokenArtifactSha256: string
 	}
@@ -89,13 +97,13 @@ function assertSame(actual: string, expected: string, label: string): void {
 
 /** The class ids of the two artifacts a generation instantiates, recomputed on every run so a
  *  toolchain that moved either one is caught before it can be journalled as this generation's. */
-async function artifactClassIds(): Promise<{ tokenClassId: string; hubClassId: string }> {
-	const token = await getContractClassFromArtifact(TokenContractArtifact)
+export async function artifactClassIds(): Promise<{ tokenClassId: string; hubClassId: string }> {
+	const token = await getContractClassFromArtifact(labelledTokenArtifact)
 	const hub = await getContractClassFromArtifact(tokenBridgeHubArtifact)
 	return { tokenClassId: token.id.toString(), hubClassId: hub.id.toString() }
 }
 
-/** A class someone else already published (the Token class on a shared network) is a no-op, not a
+/** A class someone else already published (the token class on a shared network) is a no-op, not a
  *  failure: the node is asked first, and a publication that still loses the race is recognised by the
  *  registry's nullifier rejection, whose wording differs across node versions. */
 async function publishIfAbsent(l2: L2Ctx, artifact: Parameters<typeof publishContractClass>[1], label: string): Promise<void> {
@@ -122,20 +130,20 @@ async function publishClasses(l2: L2Ctx, journal: DeployJournal): Promise<{ toke
 	const ids = await artifactClassIds()
 	const recorded = findStep(journal, "classes-published")
 	if (recorded) {
-		assertSame(ids.tokenClassId, recorded.tokenClassId, "journalled Token class id")
+		assertSame(ids.tokenClassId, recorded.tokenClassId, "journalled token class id")
 		assertSame(ids.hubClassId, recorded.hubClassId, "journalled hub class id")
 		return ids
 	}
-	await publishIfAbsent(l2, TokenContractArtifact, "Token")
+	await publishIfAbsent(l2, labelledTokenArtifact, "LabelledToken")
 	await publishIfAbsent(l2, tokenBridgeHubArtifact, "TokenBridgeHub")
 	journal.append({ kind: "classes-published", ...ids })
 	return ids
 }
 
-/** The bytes the manifest pins: the aztec-standards Token artifact JSON as shipped, not a
- *  re-serialization of the loaded object (which would drift with any loader change). */
+/** The bytes the manifest pins: the committed LabelledToken artifact JSON, not a re-serialization
+ *  of the loaded object (which would drift with any loader change). */
 function tokenArtifactSha256(): string {
-	const path = resolvePackageAsset("@aztec-foundation/aztec-standards", "target/token_contract-Token.json", { from: import.meta.url })
+	const path = new URL("../../../contracts/bridge/aztec/labelled_token/target/labelled_token-LabelledToken.json", import.meta.url)
 	return createHash("sha256").update(readFileSync(path)).digest("hex")
 }
 
@@ -180,11 +188,24 @@ async function deployEvm(l1: L1Ctx, name: string, args: unknown[], nonce?: bigin
 	return { address: lc(receipt.contractAddress), txHash }
 }
 
-async function readFactoryBindings(l1: L1Ctx, factory: Address): Promise<{ implementation: Address; l2Hub: string }> {
-	const read = (functionName: "IMPLEMENTATION" | "L2_HUB") =>
-		l1.pub.readContract({ address: factory, abi: PORTAL_FACTORY_ABI, functionName, args: [] })
-	return { implementation: lc(String(await read("IMPLEMENTATION"))), l2Hub: String(await read("L2_HUB")).toLowerCase() }
-}
+type RollupEndpoints = Pick<ExpectedBindings, "inbox" | "outbox" | "rollupVersion">
+
+/** No portal exists while the factory step runs; one bound to another rollup, vault, cap or owner is refused. */
+const expectedBindings = (
+	predicted: FactoryPrediction,
+	hub: string,
+	rollup: RollupEndpoints,
+	inputs: GenerationInputs,
+): ExpectedBindings => ({
+	factory: predicted.factory,
+	implementation: predicted.implementation,
+	hub: hub as Hex,
+	...rollup,
+	guardian: lc(inputs.guardianL1),
+	pool: lc(inputs.pool),
+	lifetimeCap: inputs.lifetimeCap,
+	portals: [],
+})
 
 /**
  * A factory already sitting at the predicted address is this generation's — the deploy landed and
@@ -194,16 +215,14 @@ async function readFactoryBindings(l1: L1Ctx, factory: Address): Promise<{ imple
 async function adoptLandedFactory(
 	l1: L1Ctx,
 	predicted: FactoryPrediction,
-	hubAddress: string,
+	expected: ExpectedBindings,
 	journal: DeployJournal,
 ): Promise<FactoryPrediction | undefined> {
 	const code = await l1.pub.getCode({ address: predicted.factory })
 	if (!code || code === "0x") return undefined
-	const { implementation, l2Hub } = await readFactoryBindings(l1, predicted.factory)
-	assertSame(implementation, predicted.implementation, "landed factory IMPLEMENTATION")
-	assertSame(l2Hub, hubAddress, "landed factory L2_HUB")
+	await assertGenerationBindings(l1.pub, expected, "landed factory")
 	console.log(`  PortalFactory: ${predicted.factory} (adopted — it landed before the journal was written)`)
-	journal.append({ kind: "factory-deployed", factory: predicted.factory, implementation, txHash: undefined })
+	journal.append({ kind: "factory-deployed", factory: predicted.factory, implementation: predicted.implementation, txHash: undefined })
 	return predicted
 }
 
@@ -212,11 +231,20 @@ async function deployFactory(
 	inputs: GenerationInputs,
 	predicted: FactoryPrediction,
 	hubAddress: string,
+	rollup: RollupEndpoints,
 	journal: DeployJournal,
 ): Promise<FactoryPrediction> {
+	const expected = expectedBindings(predicted, hubAddress, rollup, inputs)
 	const done = findStep(journal, "factory-deployed")
-	if (done) return { factory: lc(done.factory), implementation: lc(done.implementation) }
-	const adopted = await adoptLandedFactory(l1, predicted, hubAddress, journal)
+	if (done) {
+		// The hub was derived from the prediction, so a journal whose factory step disagrees with it is
+		// not one generation.
+		assertSame(done.factory, predicted.factory, "journalled factory address")
+		assertSame(done.implementation, predicted.implementation, "journalled implementation address")
+		await assertGenerationBindings(l1.pub, expected, "journalled factory")
+		return predicted
+	}
+	const adopted = await adoptLandedFactory(l1, predicted, expected, journal)
 	if (adopted) return adopted
 	// The hub is already salted with the predicted address; a factory that lands anywhere else is
 	// bound to a hub nothing can reach, so a moved nonce ends the generation rather than the step.
@@ -227,29 +255,41 @@ async function deployFactory(
 			`the deployer's next CREATE is ${live}, not the predicted ${predicted.factory} — this generation is dead; start a new one`,
 		)
 	}
-	const { address, txHash } = await deployEvm(l1, "PortalFactory", [inputs.registry, hubAddress, inputs.guardianL1], nonce)
+	const { address, txHash } = await deployEvm(
+		l1,
+		"PortalFactory",
+		[inputs.registry, hubAddress, inputs.pool, inputs.lifetimeCap, inputs.guardianL1],
+		nonce,
+	)
 	assertSame(address, predicted.factory, "PortalFactory address")
-	const { implementation } = await readFactoryBindings(l1, address)
-	assertSame(implementation, predicted.implementation, "TokenPortalImpl address")
-	journal.append({ kind: "factory-deployed", factory: address, implementation, txHash })
-	return { factory: address, implementation }
+	await assertGenerationBindings(l1.pub, expected, "deployed factory")
+	// Entries stay paused: the factory starts them so, and opening them is the guardian's later call.
+	journal.append({ kind: "factory-deployed", factory: address, implementation: predicted.implementation, txHash })
+	return { factory: address, implementation: predicted.implementation }
 }
 
 // ─── L2 hub ──────────────────────────────────────────────────────────────────
 
 type HubArgs = [string, Address, string]
 
-const hubConstructorArgs = (tokenClassId: string, factory: Address, guardianL2: string): HubArgs => [tokenClassId, factory, guardianL2]
+const hubConstructorArgs = (tokenClassId: string, factory: Address, aspRegistry: string): HubArgs => [tokenClassId, factory, aspRegistry]
+
+/** The registry is part of every token's address, so a malformed one is refused before any side effect. */
+function validAspRegistry(aspRegistry: string): string {
+	if (!/^0x[0-9a-f]{64}$/.test(aspRegistry) || BigInt(aspRegistry) >= Fr.MODULUS)
+		throw new Error(`aspRegistry must be a 32-byte lower-case hex Aztec address, got ${aspRegistry}`)
+	return aspRegistry
+}
 
 /** The salt IS the factory address as a field, so one factory can only ever have one hub. */
 function hubSalt(factory: Address): Fr {
 	return new Fr(BigInt(factory))
 }
 
-function deriveHub(tokenClassId: string, factory: Address, guardianL2: string): Promise<ContractInstanceWithAddress> {
+export function deriveHub(tokenClassId: string, factory: Address, aspRegistry: string): Promise<ContractInstanceWithAddress> {
 	return deriveInstance(
 		tokenBridgeHubArtifact,
-		[Fr.fromHexString(tokenClassId), EthAddress.fromString(factory), AztecAddress.fromStringUnsafe(guardianL2)],
+		[Fr.fromHexString(tokenClassId), EthAddress.fromString(factory), AztecAddress.fromStringUnsafe(aspRegistry)],
 		"constructor",
 		hubSalt(factory),
 		AztecAddress.ZERO,
@@ -316,11 +356,14 @@ async function assertGeneration(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord):
 }
 
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {
+	const aspRegistry = validAspRegistry(inputs.aspRegistry)
 	const { tokenClassId } = await publishClasses(l2, journal)
 	const predicted = await predictFactory(l1, journal)
-	const args = hubConstructorArgs(tokenClassId, predicted.factory, inputs.guardianL2)
-	const hubInstance = await deriveHub(tokenClassId, predicted.factory, inputs.guardianL2)
-	const { factory, implementation } = await deployFactory(l1, inputs, predicted, hubInstance.address.toString(), journal)
+	const args = hubConstructorArgs(tokenClassId, predicted.factory, aspRegistry)
+	const hubInstance = await deriveHub(tokenClassId, predicted.factory, aspRegistry)
+	// The hub deploys to the rollup this node follows, so the implementation must pin that one.
+	const rollup = await rollupEndpointsOf(l2.node)
+	const { factory, implementation } = await deployFactory(l1, inputs, predicted, hubInstance.address.toString(), rollup, journal)
 	await deployHub(l2, hubInstance, args, factory, journal)
 
 	const record: GenerationRecord = {
@@ -337,7 +380,7 @@ export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationI
 				constructorArtifact: "constructor",
 				constructorArgs: args,
 			},
-			guardian: inputs.guardianL2,
+			aspRegistry,
 			tokenClassId,
 			tokenArtifactSha256: tokenArtifactSha256(),
 		},
@@ -384,14 +427,7 @@ export interface PreCreateTokenOptions {
 	maxWholePerTx?: number
 }
 
-/** An Inbox message's gas depends on the bucket state it lands in (the first message of an L1 block
- *  opens a new bucket), which an earlier estimate cannot see; bare estimates have run out of gas. */
-const L1_GAS_HEADROOM_PERCENT = 125n
-
-/** An L1 gas limit for a transaction that sends an Inbox message. */
-export function sendGasLimit(estimate: bigint): bigint {
-	return (estimate * L1_GAS_HEADROOM_PERCENT + 99n) / 100n
-}
+export { sendGasLimit }
 
 /** The token's frozen registration, creating its portal first when the factory has none. A portal
  *  another account created reads back the same registration, so no event of this run is trusted. */
@@ -441,6 +477,7 @@ async function manifestTokenOf(
 		erc20,
 		{ nameWord: reg.nameWord, symbolWord: reg.symbolWord, decimals: reg.decimals },
 		gen.l2.tokenClassId,
+		AztecAddress.fromStringUnsafe(gen.l2.aspRegistry),
 	)
 	// The manifest demands non-empty display strings; a token whose metadata the factory froze as
 	// empty still has to render as something, so fall back down to the address.
@@ -477,7 +514,7 @@ export async function preCreateToken(
 	const hub = await registerHub(l2.wallet, gen.l2.hub)
 	// `register_token` enqueues the derived Token's constructor, so the wallet must hold that
 	// instance before it can even BUILD the transaction — the oracle resolves the callee locally.
-	await registerHubToken(l2.wallet, AztecAddress.fromStringUnsafe(gen.l2.hub.address), token, gen.l2.tokenClassId)
+	await registerHubToken(l2.wallet, AztecAddress.fromStringUnsafe(gen.l2.hub.address), token, gen.l2.tokenClassId, gen.l2.aspRegistry)
 	const registerTxHash = opts.register === false ? undefined : await registerOnHub(l2, hub, erc20, reg)
 	if (!journal.has("token-precreated", erc20)) {
 		journal.append({ kind: "token-precreated", erc20: erc20.toLowerCase(), portal: reg.portal.toLowerCase(), txHash, registerTxHash })

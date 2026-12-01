@@ -4,7 +4,7 @@
  * token. Labels and Aztec addresses are field elements, so each is below the BN254 modulus.
  */
 import { type Address, checksumAddress } from "viem"
-import type { AztecAddress, Origin, PoolNoteStatus } from "../stack-types"
+import type { AztecAddress, PoolNoteStatus } from "../stack-types"
 import type { Deployment } from "../ports"
 import type { FixtureOp } from "./faults"
 
@@ -23,6 +23,8 @@ export const ACCOUNTS = {
 	owner: eth("0x7a3e5c0de1b2a3c4d5e6f708192a3b4c5d6e91cd"),
 	sender: eth("0x51c0ffee00a1b2c3d4e5f60718293a4b5c6de2a4"),
 	aztec: az("1c4f", "e9b4"),
+	/** Shared only after `shareSecondAccount`; a Grumpkin x, so it can receive notes. */
+	aztec2: az("2b7d", "a7c2"),
 }
 
 export function fixtureDeployment(chainId: number): Deployment {
@@ -31,7 +33,7 @@ export function fixtureDeployment(chainId: number): Deployment {
 	return {
 		id: `${chainId}:${portal}:${hub}`.toLowerCase(),
 		chainId,
-		stage: "2c",
+		stage: "2e",
 		portal,
 		hub,
 		token: az("0b2c", "70c3"),
@@ -58,7 +60,6 @@ export interface FixtureNote {
 export interface AztecNote {
 	owner: AztecAddress
 	label: bigint
-	origin: Origin
 	value: bigint
 }
 export interface FixtureBridge {
@@ -104,11 +105,24 @@ export interface WorldState {
 	publicBalances: { owner: AztecAddress; amount: bigint }[]
 	bridges: FixtureBridge[]
 	exits: FixtureExit[]
-	allowList: { sequence: bigint; rootTime: bigint; l1Block: bigint; pool: bigint[]; birth: bigint[]; pendingBirths: bigint[] }
+	allowList: {
+		sequence: bigint
+		rootTime: bigint
+		l1Block: bigint
+		pool: bigint[]
+		birth: bigint[]
+		pendingBirths: bigint[]
+		/** The registry's poster was replaced: the record reads cleared, the lists kept for the next post. */
+		cleared?: boolean
+	}
 	faults: { fail: { op: FixtureOp; code: string }[]; reprove: string[]; hang: FixtureOp[] }
 	counter: number
 	sent: { l1: number; aztec: number }
 	declineNextGrant: boolean
+	/** Every later connect shares `ACCOUNTS.aztec2` after `ACCOUNTS.aztec`. */
+	shareSecond?: boolean
+	/** Which of each Ethereum account's two keys the keystore holds, by lower-case address; an account absent here is registered. */
+	keystore?: Record<string, { authPolicy: boolean; viewingKey: boolean }>
 }
 
 export function seedWorld(chainId: number): WorldState {
@@ -124,10 +138,10 @@ export function seedWorld(chainId: number): WorldState {
 			{ commitment: 0x1002n, label: LABELS.pending, value: unit(25), status: "pending" },
 		],
 		aztecNotes: [
-			{ owner: a, label: LABELS.active, origin: 0, value: unit(25) },
-			{ owner: a, label: LABELS.active, origin: 0, value: unit(15) },
-			{ owner: a, label: LABELS.shielded, origin: 1, value: unit(12, 50) },
-			{ owner: a, label: LABELS.revoked, origin: 0, value: unit(6) },
+			{ owner: a, label: LABELS.active, value: unit(25) },
+			{ owner: a, label: LABELS.active, value: unit(15) },
+			{ owner: a, label: LABELS.shielded, value: unit(12, 50) },
+			{ owner: a, label: LABELS.revoked, value: unit(6) },
 		],
 		publicBalances: [{ owner: a, amount: unit(15) }],
 		bridges: [],

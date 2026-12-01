@@ -1,11 +1,24 @@
-import { useState } from "react"
 import { useApp } from "../../app/context"
 import type { AztecAddress } from "../../data/stack-types"
-import { messageOf, RECIPIENT_MESSAGE } from "../../data/errors"
-import { isAztecPoint, parseAztecAddress } from "../../data/parse"
+import { changesOf } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
 import { ActionButton, Callout, Field, LabelChip } from "../../ui"
-import { ActionShell, AmountField, useAction, useAmount } from "./shared"
+import {
+	ActionShell,
+	AmountField,
+	bound,
+	FIRST_SEND,
+	OwnAccounts,
+	SpendCapNote,
+	useAction,
+	useAmount,
+	useFactsOf,
+	useRecipient,
+	useSpendCap,
+} from "./shared"
+
+export const SHIELD_ELSEWHERE =
+	"The first payment from this account to an address shows on chain that this account paid it, to anyone who knows that address. Shielding to this account, then sending privately in a second, separate transaction, avoids that link, though the recipient can still narrow the label to the shields approved with it."
 
 interface Props {
 	account: AztecAddress
@@ -13,41 +26,44 @@ interface Props {
 	onClose(): void
 }
 
-const submitReason = (sending: boolean, missing: string | null) => (sending ? "Sending…" : (missing ?? undefined))
-
-/** A private transfer under the same label. The page sends one transaction at a time, so a first send to a new recipient goes alone. */
-export function SendDialog({ account, balance, onClose }: Props) {
-	const { aztec, tx } = useApp()
-	const [to, setTo] = useState("")
-	const typed = parseAztecAddress(to)
-	const recipient = typed !== null && isAztecPoint(typed) ? typed : null
-	const toError = to === "" || recipient ? undefined : typed === null ? RECIPIENT_MESSAGE : messageOf("RECIPIENT_INVALID")
-	const amount = useAmount(balance.balance)
-	const act = useAction()
+/** A private transfer from this label alone, beside the panel's Send that picks the labels. */
+export function LabelSendDialog({ account, balance, onClose }: Props) {
+	const { aztec, tx, live } = useApp()
+	const { to, setTo, recipient, error: toError, prompt: toPrompt } = useRecipient()
+	const spend = useSpendCap(account, balance)
+	const amount = useAmount(spend.max)
+	const act = useAction(account)
+	const facts = useFactsOf()
 	const send = () => {
 		if (!recipient || amount.amount === null) return
-		const a = { to: recipient, amount: amount.amount, label: balance.label, origin: balance.origin }
-		void act.send("transferPrivate", () => aztec.transferPrivate(account, a), recipient)
+		const a = { to: recipient, amount: amount.amount, label: balance.label }
+		const summary = [facts.label(a.label), { key: "to", term: "To", value: a.to, mono: true }, facts.amount(a.amount)]
+		const on = bound(live, account, act)
+		// A send to the same account moves nothing on this page.
+		const changes = a.to === account ? [] : changesOf("transferPrivate", a.amount, a)
+		const r = { action: "transferPrivate", summary, amount: a.amount, changes, recipient } as const
+		if (on) void act.send(r, (guard) => aztec.transferPrivate(account, a, guard(on)))
 	}
-	const missing = recipient === null ? "Enter the recipient first." : amount.amount === null ? "Enter an amount first." : null
 	return (
 		<ActionShell
-			title="Send privately"
-			description="Pays another Aztec account from this label. The label travels with the funds."
-			action="send"
+			title="Send from this label"
+			description="Pays another Aztec account from this label alone. The label travels with the funds."
+			action="send-label"
 			state={act.state}
 			onClose={onClose}
 			done="The transfer is on Aztec. The recipient sees it under the same label."
 		>
 			<LabelChip label={balance.label} />
 			<Field label="Recipient on Aztec" value={to} onValue={setTo} error={toError} />
+			<OwnAccounts from={account} chosen={recipient} onPick={setTo} />
 			<AmountField field={amount} />
-			{recipient && tx.isNewRecipient(recipient) ? (
-				<Callout tone="wait" title="First send to this recipient">
-					It goes alone in its own transaction. Send more once it lands.
+			<SpendCapNote spend={spend} />
+			{recipient && tx.isNewRecipient(account, recipient) ? (
+				<Callout tone="attn" title="First send to this recipient">
+					{FIRST_SEND}
 				</Callout>
 			) : null}
-			<ActionButton variant="primary" disabledReason={submitReason(act.state.kind === "sending", missing)} onClick={send}>
+			<ActionButton variant="primary" disabledReason={spend.blocked ?? undefined} prompt={toPrompt ?? amount.prompt} onClick={send}>
 				Send
 			</ActionButton>
 		</ActionShell>
@@ -56,13 +72,18 @@ export function SendDialog({ account, balance, onClose }: Props) {
 
 /** Moves part of a label's balance to the account's public balance, which carries no label. */
 export function UnshieldDialog({ account, balance, onClose }: Props) {
-	const { aztec } = useApp()
-	const amount = useAmount(balance.balance)
-	const act = useAction()
+	const { aztec, live } = useApp()
+	const spend = useSpendCap(account, balance)
+	const amount = useAmount(spend.max)
+	const act = useAction(account)
+	const facts = useFactsOf()
 	const send = () => {
 		if (amount.amount === null) return
-		const a = { amount: amount.amount, label: balance.label, origin: balance.origin }
-		void act.send("unshield", () => aztec.unshield(account, a))
+		const a = { amount: amount.amount, label: balance.label }
+		const summary = [facts.label(a.label), facts.amount(a.amount), { key: "to", term: "To", value: "Your public balance" }]
+		const on = bound(live, account, act)
+		const r = { action: "unshield", summary, amount: a.amount, changes: changesOf("unshield", a.amount, a) } as const
+		if (on) void act.send(r, (guard) => aztec.unshield(account, a, guard(on)))
 	}
 	return (
 		<ActionShell
@@ -75,42 +96,57 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 		>
 			<LabelChip label={balance.label} />
 			<AmountField field={amount} />
-			<ActionButton
-				variant="primary"
-				disabledReason={submitReason(act.state.kind === "sending", amount.amount === null ? "Enter an amount first." : null)}
-				onClick={send}
-			>
+			<SpendCapNote spend={spend} />
+			<ActionButton variant="primary" disabledReason={spend.blocked ?? undefined} prompt={amount.prompt} onClick={send}>
 				Unshield
 			</ActionButton>
 		</ActionShell>
 	)
 }
 
-/** Moves public balance into a new private label, which waits for approval. */
+/** Moves public balance into a new private label, which waits for approval, for this account or another. */
 export function ShieldDialog({ account, amount: available, onClose }: { account: AztecAddress; amount: bigint; onClose(): void }) {
-	const { aztec } = useApp()
+	const { aztec, live } = useApp()
+	const { to, setTo, recipient, error: toError, prompt: toPrompt } = useRecipient(account)
 	const amount = useAmount(available)
-	const act = useAction()
+	const act = useAction(account)
+	const facts = useFactsOf()
+	const other = recipient !== null && recipient !== account
 	const send = () => {
 		const value = amount.amount
-		if (value === null) return
-		void act.send("shield", () => aztec.shield(account, value))
+		if (!recipient || value === null) return
+		const summary = [
+			facts.amount(value),
+			other ? { key: "to", term: "To", value: recipient, mono: true } : { key: "to", term: "To", value: "This account" },
+			{ key: "into", term: "Into", value: "A new private label" },
+		]
+		const on = bound(live, account, act)
+		const changes = changesOf("shield", value).filter((c) => !other || c.kind !== "new-label")
+		const r = { action: "shield", summary, amount: value, changes, recipient } as const
+		if (on) void act.send(r, (guard) => aztec.shield(account, { to: recipient, amount: value }, guard(on)))
 	}
 	return (
 		<ActionShell
 			title="Shield"
-			description="Moves public balance into a new private label. The label waits for approval before it can be sent or unshielded; it can always leave to Ethereum."
+			description="Moves public balance into a new private label. The label cannot be sent or unshielded until the allow list approves it; leaving to Ethereum never waits for the list."
 			action="shield"
 			state={act.state}
 			onClose={onClose}
-			done="Shielded. The new label shows as awaiting approval until the allow list includes it."
+			done={
+				other
+					? "Shielded. The recipient sees a new label that reads Not enabled yet until the allow list includes it."
+					: "Shielded. The new label reads Not enabled yet until the allow list includes it, then Enabled."
+			}
 		>
+			<Field label="To on Aztec" value={to} onValue={setTo} error={toError} hint="This account unless you choose another." />
+			<OwnAccounts from={account} chosen={recipient} onPick={setTo} legend="Or shield to one of your other accounts:" />
 			<AmountField field={amount} />
-			<ActionButton
-				variant="primary"
-				disabledReason={submitReason(act.state.kind === "sending", amount.amount === null ? "Enter an amount first." : null)}
-				onClick={send}
-			>
+			{other ? (
+				<Callout tone="attn" title="This payment can be linked to this account">
+					{SHIELD_ELSEWHERE}
+				</Callout>
+			) : null}
+			<ActionButton variant="primary" prompt={toPrompt ?? amount.prompt} onClick={send}>
 				Shield
 			</ActionButton>
 		</ActionShell>

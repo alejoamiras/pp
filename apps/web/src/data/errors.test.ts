@@ -1,0 +1,67 @@
+import { describe, expect, test } from "vitest"
+import { codeOf, isUserRejection, isWalletRefusal, ProviderError, providerCode, REFUSAL_SHAPES } from "./errors"
+
+/** The released wallet's Reject, as wallet-sdk 6.0.0's extension transport throws it; the trace id varies. */
+const envelope = (walletErrorCode: string, code = 4001, over: Record<string, unknown> = {}) =>
+	new Error(JSON.stringify({ code, message: "User rejected", data: { walletErrorCode, walletTraceId: "71faf217" }, ...over }))
+
+const named = (name: string) => Object.assign(new Error("no"), { name })
+
+describe("the refusals trusted past the handoff", () => {
+	test.each([
+		["EIP-1193 provider (4001)", new ProviderError(4001, "User rejected the request.")],
+		["viem", named("UserRejectedRequestError")],
+		["wallet-sdk 6.0.0 extension (released wallet)", envelope("USER_REJECTED")],
+		[
+			"wallet-sdk 6.0.0 extension (released wallet)",
+			envelope("USER_REJECTED", 4001, {
+				stage: "approval",
+				data: { walletErrorCode: "USER_REJECTED", walletTraceId: "71faf217", origin: "x" },
+			}),
+		],
+	])("%s: its refusal is a no", (wallet, err) => {
+		expect(REFUSAL_SHAPES.find((s) => s.wallet === wallet)?.matches(err as never)).toBe(true)
+		expect(isWalletRefusal(err)).toBe(true)
+	})
+
+	test.each([
+		["refusal wording inside another failure", new Error("could not determine whether the user canceled")],
+		["the wording alone", new Error("User rejected the request")],
+		["the envelope of a cancelled job", envelope("JOB_CANCELLED")],
+		["the envelope's wallet code under another code", envelope("USER_REJECTED", -32603)],
+		["the envelope under other wording", envelope("USER_REJECTED", 4001, { message: "Request failed" })],
+		["the envelope with no trace id", envelope("USER_REJECTED", 4001, { data: { walletErrorCode: "USER_REJECTED" } })],
+		["the envelope with no data", envelope("USER_REJECTED", 4001, { data: null })],
+		["the envelope with no data field at all", envelope("USER_REJECTED", 4001, { data: undefined })],
+		["the envelope inside a longer message", new Error(`relay failed: ${envelope("USER_REJECTED").message}`)],
+		["the envelope behind a leading space", new Error(` ${envelope("USER_REJECTED").message}`)],
+		["a message that is no string", { message: 4001 }],
+		["null thrown", null],
+		["undefined thrown", undefined],
+		["the kit wallet's injected failure, JSON-quoted", new Error(JSON.stringify("test wallet: injected failure of sendTx"))],
+		["a 4001 only in the cause", new Error("send failed", { cause: new ProviderError(4001, "no") })],
+		["nothing thrown as an object", "User rejected"],
+	])("%s may hide a broadcast", (_, err) => {
+		expect(isWalletRefusal(err)).toBe(false)
+	})
+})
+
+describe("reading a failure before the handoff", () => {
+	test("a provider code is read through six levels of cause at most, and a page code only from the closed set on an object", () => {
+		const nested = (depth: number): unknown =>
+			depth === 1 ? new ProviderError(4001, "no") : new Error("wrapped", { cause: nested(depth - 1) })
+		expect([providerCode(nested(6)), providerCode(nested(7))]).toEqual([4001, null])
+		expect([codeOf(null), codeOf(undefined), codeOf({ code: "ENOENT" }), codeOf({ code: "NOT_CLAIMABLE" })]).toEqual([
+			null,
+			null,
+			null,
+			"NOT_CLAIMABLE",
+		])
+	})
+
+	test("a user's no is read from the wallet's wording too; only EIP-1193's five codes are provider codes", () => {
+		const said = (message: string) => isUserRejection(new Error(message))
+		expect([said("MetaMask: User denied transaction signature."), said("execution reverted")]).toEqual([true, false])
+		expect([4001, 4100, 4200, 4900, 4901, 4002].map((code) => providerCode({ code }))).toEqual([4001, 4100, 4200, 4900, 4901, null])
+	})
+})

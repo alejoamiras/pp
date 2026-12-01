@@ -1,9 +1,10 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, onTestFinished, test } from "bun:test"
+import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { killGroup, spawnOwned } from "./process.ts"
-import { groupAlive, signalGroup } from "./process-group.ts"
+import { killGroup, type OwnedChild, own, spawnOwned } from "./process.ts"
+import { groupAlive, type ProcFs, type StopHead, signalGroup, stopGroup } from "./process-group.ts"
 
 const parent = join(homedir(), ".cache/pp/run-isolation")
 mkdirSync(parent, { recursive: true })
@@ -61,7 +62,7 @@ test("a CleanupStack built with signals: false installs no signal handler", asyn
 })
 
 test("killGroup ends the members a group keeps after its leader has exited", async () => {
-	// An ignored signal stays ignored across exec, so only SIGKILL ends the orphaned sleep.
+	// An ignored signal stays ignored across exec, so only SIGKILL ends the orphaned sleep, at the grace.
 	const ready = join(dir, "orphan-ready")
 	const script = `(trap '' TERM; echo > "$READY"; exec sleep 30) & exit 0`
 	const owned = spawnOwned("sh", ["-c", script], join(dir, "orphan.log"), { PATH: process.env.PATH ?? "", READY: ready })
@@ -70,24 +71,83 @@ test("killGroup ends the members a group keeps after its leader has exited", asy
 	const pgid = owned.child.pid as number
 	try {
 		expect(groupAlive(pgid)).toBe(true)
-		expect(await killGroup(owned)).toBe(true)
+		expect(await killGroup(owned, 1_000)).toBe(true)
 		expect(groupAlive(pgid)).toBe(false)
 	} finally {
 		signalGroup(pgid, "SIGKILL")
 	}
 })
 
+// Node emits a failed spawn's `error` only after the caller's first microtask; Bun, before it.
+const NEVER_STARTED = `import { spawn } from "node:child_process"
+import { killGroup, own } from ${PROCESS_TS}
+const owned = own(spawn(process.argv[2], [], { detached: true, stdio: "ignore" }))
+console.log(await killGroup(owned), owned.exitReason() ?? "unset")`
+
+for (const runtime of ["bun", "node"]) {
+	test(`killGroup on a child that never started waits for the reason its spawn failed, under ${runtime}`, async () => {
+		const script = join(dir, `never-started-${runtime}.mjs`)
+		writeFileSync(script, NEVER_STARTED)
+		const p = Bun.spawn([runtime, script, join(dir, "no-such-command")], { stdout: "pipe", stderr: "inherit" })
+		expect((await new Response(p.stdout).text()).trim()).toStartWith("true could not start")
+	})
+}
+
+test("a killGroup that joins a stop already under way still waits for its own child's exit", async () => {
+	// The stop under way, started by number, ends at once on an empty group (a sleep this test owns); the
+	// joining caller's child reports its exit 300 ms later.
+	const sleeper = spawn("sleep", ["30"], { detached: true, stdio: "ignore" })
+	const pgid = sleeper.pid as number
+	const noMembers: ProcFs = {
+		readdir: () => [],
+		readFile: () => {
+			throw new Error("gone")
+		},
+	}
+	const ended: StopHead = {
+		running: () => false,
+		signal: () => {},
+		exited: async () => {},
+		killCommand: () => undefined,
+		owns: () => true,
+	}
+	let reason: string | undefined
+	const exited = Bun.sleep(300).then(() => {
+		reason = "killed by SIGKILL"
+	})
+	const late = {
+		child: { pid: pgid, kill: () => true },
+		exitReason: () => reason,
+		hasExited: () => reason !== undefined,
+		exited,
+	} as unknown as OwnedChild
+	try {
+		const first = stopGroup(pgid, ended, 50, {}, noMembers)
+		expect(await killGroup(late, 50)).toBe(true)
+		expect(late.exitReason()).toBe("killed by SIGKILL")
+		await first
+	} finally {
+		sleeper.kill("SIGKILL")
+	}
+})
+
 test("killGroup calls while one is under way share it, so the leader gets one SIGTERM", async () => {
 	const [ready, marks, release] = ["terms-ready", "terms", "terms-release"].map((f) => join(dir, f))
-	// The leader counts each SIGTERM and stays up until released, so the second call lands mid-teardown.
-	const script = `trap 'echo t >> "$MARKS"' TERM; echo > "$READY"; while [ ! -e "$RELEASE" ]; do sleep 0.05; done`
+	// The leader counts each SIGTERM and stays up until released, so the second call lands mid-teardown. It
+	// is a bare leader, not a launcher, which would forward only the first SIGTERM whatever the stop sent.
+	// It gives up after about 30 s, so a runner that dies first leaves nothing behind for long.
+	const script = `trap 'echo t >> "$MARKS"' TERM; echo > "$READY"; i=0
+	while [ ! -e "$RELEASE" ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done`
 	const env = { PATH: process.env.PATH ?? "", READY: ready, MARKS: marks, RELEASE: release }
-	const owned = spawnOwned("sh", ["-c", script], join(dir, "terms.log"), env)
+	const owned = own(spawn("sh", ["-c", script], { detached: true, stdio: "ignore", env }))
+	onTestFinished(() => {
+		if (!owned.hasExited()) signalGroup(owned.child.pid as number, "SIGKILL")
+	})
 	await until(ready)
 	const first = killGroup(owned)
 	await until(marks)
-	expect(killGroup(owned)).toBe(first)
+	const second = killGroup(owned)
 	writeFileSync(release, "")
-	expect(await first).toBe(true)
+	expect(await Promise.all([first, second])).toEqual([true, true])
 	expect(readFileSync(marks, "utf8").trim().split("\n")).toEqual(["t"])
 })

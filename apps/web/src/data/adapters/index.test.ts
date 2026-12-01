@@ -1,0 +1,195 @@
+import { beforeEach, expect, test, vi } from "vitest"
+import { BridgeFailure } from "../errors"
+import type { DataSource } from "../source"
+import type { AztecAddress } from "../stack-types"
+// Transforms index.ts's graph while the file loads, outside every case's budget: a cold first load has
+// taken 5 s on a busy host. Each case still evaluates a fresh copy after `resetModules`.
+import "./index"
+
+const mocked = vi.hoisted(() => ({
+	target: {
+		nodeUrl: "http://127.0.0.1:8080",
+		stack: {
+			manifest: {
+				chainId: 31337,
+				l1Rpc: "http://127.0.0.1:8545",
+				bridge: {
+					portal: `0x${"11".repeat(20)}`,
+					hub: `0x${"0".repeat(62)}22`,
+					token: `0x${"0".repeat(62)}33`,
+					registry: `0x${"0".repeat(62)}44`,
+					factory: `0x${"55".repeat(20)}`,
+				},
+				pool: { asset: `0x${"66".repeat(20)}` },
+			},
+			sponsoredFpc: `0x${"0".repeat(62)}77`,
+			demoSender: null,
+			botUrl: "http://127.0.0.1:9",
+		} as Record<string, unknown> | null,
+	},
+}))
+vi.mock("../../target", () => mocked)
+vi.mock("./l1", () => ({ stackL1: () => ({ reads: {} }) }))
+vi.mock("./clock", () => ({ stackClock: () => ({}) }))
+vi.mock("./token", () => ({ readToken: async () => ({ decimals: 18, symbol: "T" }) }))
+
+/** What the aztec chunk's build step throws once, after the import succeeded. */
+let buildFailure: Error | null = null
+/** The live wallet the adapters read, as index.ts hands it to the aztec chunk; and what the connector holds. */
+let liveWallet: (() => unknown) | null = null
+let heldWallet: unknown = null
+/** What the send chunk's `transferBatch` was handed. */
+let batchSeen: unknown = null
+/** The allow list's own progress callback, and its answer to a Check again. */
+let allowProgress: ((p: unknown) => void) | null = null
+
+/** Each lazily loaded chunk, as the page would get it once its fetch succeeds. */
+const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> = {
+	aztec: {
+		path: "./aztec",
+		module: {
+			aztecDeps: (_node: string, _deployment: unknown, current: () => unknown) => {
+				liveWallet = current
+				const err = buildFailure
+				buildFailure = null
+				if (err) throw err
+				return { node: {} }
+			},
+			stackAztec: () => ({ notesByLabel: async () => [5n] }),
+			readReceipt: async () => ({ status: "success" }),
+		},
+	},
+	"token-sends": {
+		path: "./token-sends",
+		module: {
+			stackTokenSends: () => ({
+				shield: async () => ({ status: "success" }),
+				transferBatch: async (_from: unknown, a: unknown) => {
+					batchSeen = structuredClone(a)
+					return { status: "success" }
+				},
+			}),
+		},
+	},
+	session: {
+		path: "./session",
+		module: {
+			proverFor: () => ({}),
+			stackSessions: () => ({ forget: async () => "forgotten" }),
+			exitClient: () => ({}),
+			stackExits: () => ({ tickets: async () => [] }),
+			stackWithdraw: () => ({}),
+		},
+	},
+	"allow-list": {
+		path: "./allow-list",
+		module: {
+			browserWorker: {},
+			stackAllowList: () => ({
+				current: async () => "record",
+				onProgress: (f: (p: unknown) => void) => {
+					allowProgress = f
+					return () => {}
+				},
+				checkAgain: () => false,
+			}),
+		},
+	},
+	connector: { path: "../wallet/connector", module: { createRealConnector: () => ({ current: () => heldWallet }) } },
+}
+
+const failing = new Set<string>()
+
+// A fresh page per case: `resetModules` alone keeps a mocked chunk once it loaded, so each is registered again.
+beforeEach(() => {
+	failing.clear()
+	buildFailure = null
+	liveWallet = null
+	heldWallet = null
+	allowProgress = null
+	vi.resetModules()
+	for (const [name, { path, module }] of Object.entries(CHUNKS))
+		vi.doMock(path, () => {
+			if (failing.has(name)) throw new TypeError(`Failed to fetch dynamically imported module: ${name}`)
+			return module
+		})
+	vi.stubGlobal("location", { origin: "http://127.0.0.1:5173" })
+	vi.stubGlobal("localStorage", {})
+	vi.spyOn(console, "error").mockImplementation(() => {})
+})
+
+const OWNER = `0x${"0".repeat(62)}aa` as AztecAddress
+const TX = `0x${"ab".repeat(32)}` as const
+
+test.each([
+	{ chunk: "aztec", read: "a label's notes", call: (s: DataSource) => s.aztec.notesByLabel(OWNER, 1n), loaded: [5n] },
+	{ chunk: "aztec", read: "a receipt", call: (s: DataSource) => s.receipts.aztec(TX), loaded: { status: "success" } },
+	{
+		chunk: "token-sends",
+		read: "a shield",
+		call: (s: DataSource) => s.aztec.shield(OWNER, { to: OWNER, amount: 1n }, {} as never),
+		loaded: { status: "success" },
+	},
+	{ chunk: "session", read: "the sessions", call: (s: DataSource) => s.sessions.forget(), loaded: "forgotten" },
+	{ chunk: "session", read: "the exit tickets", call: (s: DataSource) => s.exits.tickets(`0x${"99".repeat(20)}`), loaded: [] },
+	{ chunk: "allow-list", read: "the allow list", call: (s: DataSource) => s.allowList.current(), loaded: "record" },
+	{ chunk: "connector", read: "the wallet connector", call: (s: DataSource) => s.wallet(), loaded: { current: expect.any(Function) } },
+])("$read: a $chunk chunk that fails to load reads PAGE_LOAD_FAILED, and the next call loads it", async ({ chunk, call, loaded }) => {
+	const source = await (await import("./index")).loadSource()
+	failing.add(chunk)
+	await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
+	failing.delete(chunk)
+	await expect(call(source)).resolves.toEqual(loaded)
+})
+
+test("a batch is copied before its chunk loads, so a caller's change meanwhile reaches nothing", async () => {
+	const source = await (await import("./index")).loadSource()
+	const sends = [{ label: 7n, amount: 3n }]
+	const sent = source.aztec.transferBatch(OWNER, { to: OWNER, sends }, {} as never)
+	;(sends[0] as { amount: bigint }).amount = 999n
+	sends.push({ label: 8n, amount: 1n })
+	await expect(sent).resolves.toEqual({ status: "success" })
+	expect(batchSeen).toEqual({ to: OWNER, sends: [{ label: 7n, amount: 3n }] })
+	await expect(source.aztec.transferBatch(OWNER, { to: OWNER, sends: [] }, {} as never)).rejects.toBeInstanceOf(RangeError)
+})
+
+test("a build step that fails after its chunk loaded keeps its own error, and the next call builds again", async () => {
+	const source = await (await import("./index")).loadSource()
+	const own = new BridgeFailure("RPC_INCONSISTENT")
+	buildFailure = own
+	await expect(source.aztec.notesByLabel(OWNER, 1n)).rejects.toBe(own)
+	await expect(source.aztec.notesByLabel(OWNER, 1n)).resolves.toEqual([5n])
+})
+
+test("a stack build will not load without its stack target, or with a hub that is no Aztec address", async () => {
+	const stack = mocked.target.stack as { manifest: { bridge: object } }
+	try {
+		mocked.target.stack = null
+		await expect(import("./index")).rejects.toThrow("a stack build was built without a stack target")
+		vi.resetModules()
+		mocked.target.stack = { ...stack, manifest: { ...stack.manifest, bridge: { ...stack.manifest.bridge, hub: "0x22" } } }
+		await expect(import("./index")).rejects.toThrow("stack target: bridge.hub is not an Aztec address")
+	} finally {
+		mocked.target.stack = stack
+	}
+})
+
+test("the adapters see the connection's wallet only once the connector holds one", async () => {
+	const source = await (await import("./index")).loadSource()
+	await source.aztec.notesByLabel(OWNER, 1n)
+	expect(liveWallet?.()).toBeNull()
+	await source.wallet()
+	heldWallet = { epoch: 1 }
+	expect(liveWallet?.()).toEqual({ epoch: 1 })
+})
+
+test("Check again is allowed before the allow list loads and asks it after; its progress reaches the page's listeners", async () => {
+	const source = await (await import("./index")).loadSource()
+	const view = { record: {}, nowSec: 0n } as never
+	expect(source.allowList.checkAgain(view)).toBe(true)
+	const seen: unknown[] = []
+	source.allowList.onProgress((p) => seen.push(p))
+	await source.allowList.current()
+	allowProgress?.({ hashed: 1, total: 2 })
+	expect([seen, source.allowList.checkAgain(view)]).toEqual([[{ hashed: 1, total: 2 }], false])
+})

@@ -8,16 +8,18 @@ import { waitForTx } from "@aztec-labs/aztec.js/node"
 import { TxExecutionResult, TxStatus } from "@aztec-labs/aztec.js/tx"
 import { createAztecNodeDebugClient } from "@aztec-labs/stdlib/interfaces/client"
 import type { Tx, TxExecutionRequest, TxProvingResult } from "@aztec-labs/stdlib/tx"
+import { combineRoots } from "@pp/bridge-spec"
+import { type Hex, readRootRecord } from "@pp/label-paths"
 import { beforeAll, describe, expect, inject, it } from "vitest"
 import { connectL2, type L2Base } from "../../../scripts/sandbox/l2"
 import { aspRootRegistryArtifact } from "../../../src/asp-registry-artifact"
 
 const SPEND_WINDOW = 1800n
-const ORIGIN_POOL = 0
-// `tree1_leaf0` in packages/bridge-spec/vectors/v1.json: a one-leaf tree, so the root is `hash_1([label])`.
+// `tree1_leaf0` in packages/bridge-spec/vectors/v1.json: a one-leaf pool list, so its root is `hash_1([label])`.
 const LABEL = Fr.fromHexString("0x09d4f079b636025dabd8c4897073109c88fd97d7c6bbe626b9c2176f6cc598c0")
 const ROOT = Fr.fromHexString("0x237931212f0d64f612fd95fa8145f29b4224bcebd407b0b1031b9a46fec5095b")
-const PATH = { index: 0, depth: 0, siblings: Array.from({ length: 18 }, () => Fr.ZERO) }
+// Every post here leaves the birth list empty, so the label's one level joins its leaf to a zero birth root.
+const PATH = { index: 0, depth: 1, siblings: Array.from({ length: 19 }, () => Fr.ZERO) }
 const OTHER_ROOT = new Fr(0xdeadn)
 
 const probeArtifact: ContractArtifact = loadContractArtifact(
@@ -80,7 +82,7 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		if (!head) throw new Error("the node has no latest block")
 		sequence += 1n
 		await registry.methods
-			.post_root(sequence, poolRoot, Fr.ZERO, sequence, head.header.globalVariables.timestamp)
+			.post_root(sequence, poolRoot, Fr.ZERO, sequence, head.header.globalVariables.timestamp, 1, 0)
 			.send(base.relayerOpts as never)
 	}
 
@@ -99,21 +101,21 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 
 	it("lands a check with its public re-check, expiring at anchor + 1800 s", async () => {
 		await post(ROOT)
-		const proven = await prove(base, from, probe.methods.check_then_current(ORIGIN_POOL, LABEL, PATH))
+		const proven = await prove(base, from, probe.methods.check_then_current(LABEL, PATH))
 		expect(proven.expirationTimestamp).toBe(proven.anchorTimestamp + SPEND_WINDOW)
 		expect(await land(proven)).toBe(TxExecutionResult.SUCCESS)
 	})
 
 	it("lands a private-only check proved before a new root", async () => {
 		await post(ROOT)
-		const proven = await prove(base, from, probe.methods.check(ORIGIN_POOL, LABEL, PATH))
+		const proven = await prove(base, from, probe.methods.check(LABEL, PATH))
 		await post(OTHER_ROOT)
 		expect(await land(proven)).toBe(TxExecutionResult.SUCCESS)
 	})
 
 	it("reverts the public re-check of a check proved before a new root", async () => {
 		await post(ROOT)
-		const proven = await prove(base, from, probe.methods.check_then_current(ORIGIN_POOL, LABEL, PATH))
+		const proven = await prove(base, from, probe.methods.check_then_current(LABEL, PATH))
 		// The node reports an assertion without its message, so the same bytes passing, fees enforced,
 		// before the post and failing an assertion after it is what ties the revert to the new root.
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
@@ -122,10 +124,55 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		expect(await land(proven)).toBe(TxExecutionResult.REVERTED)
 	})
 
+	it("stores the root and both lengths with a post, read at its block, and clears them with the poster", async () => {
+		const deployOpts = { from, fee: base.fee, wait: { waitForStatus: TxStatus.CHECKPOINTED } } as never
+		const fresh = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from]).send(deployOpts)).contract
+		const read = (at?: number) => readRootRecord({ aztecNode: inject("nodeUrl"), registry: fresh.address.toString() as Hex, at })
+		expect(await read()).toMatchObject({ sequence: 0n, root: 0n, poolRoot: 0n, poolSize: 0n, birthSize: 0n })
+		const head = await base.node.getBlockData("latest")
+		if (!head) throw new Error("the node has no latest block")
+		const sent = await fresh.methods
+			.post_root(1n, new Fr(0xa1n), new Fr(0xb2n), 1n, head.header.globalVariables.timestamp, 7, 5)
+			.send(base.relayerOpts as never)
+		const block = (sent as unknown as { receipt: { blockNumber?: number } }).receipt.blockNumber
+		expect(block).toBeDefined()
+		expect(await read(block)).toMatchObject({
+			sequence: 1n,
+			root: combineRoots(0xa1n, 0xb2n),
+			poolRoot: 0xa1n,
+			birthRoot: 0xb2n,
+			poolSize: 7n,
+			birthSize: 5n,
+		})
+		await fresh.methods.set_poster(from).send(base.relayerOpts as never)
+		expect(await read()).toMatchObject({ sequence: 2n, root: 0n, poolRoot: 0n, birthRoot: 0n, poolSize: 0n, birthSize: 0n })
+	})
+
+	it("reverts a post proved before a reset that re-sets the same poster", async () => {
+		const checkpointed = { from, fee: base.fee, wait: { waitForStatus: TxStatus.CHECKPOINTED } } as never
+		const fresh = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from]).send(checkpointed)).contract
+		const head = await base.node.getBlockData("latest")
+		if (!head) throw new Error("the node has no latest block")
+		const time = head.header.globalVariables.timestamp
+		const proven = await prove(base, from, fresh.methods.post_root(1n, ROOT, Fr.ZERO, 1n, time, 1, 0))
+		// The node drops assertion messages, so the same bytes passing before the reset and failing after
+		// it is what ties the revert to the reset; the exact message is a TXE case.
+		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
+		await fresh.methods.set_poster(from).send(checkpointed)
+		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason?.message).toMatch(/^Assertion failed/)
+		await base.node.sendTx(proven.tx)
+		// The bot waits like this, so its tick fails instead of logging a post.
+		await expect(waitForTx(base.node, proven.tx.getTxHash(), { waitForStatus: TxStatus.CHECKPOINTED })).rejects.toThrow(
+			/^Transaction 0x[0-9a-f]+ reverted:/,
+		)
+		const settled = await waitForTx(base.node, proven.tx.getTxHash(), { dontThrowOnRevert: true })
+		expect(settled.executionResult).toBe(TxExecutionResult.REVERTED)
+	})
+
 	// Last: the warp cannot be undone, and an attached network is someone else's clock.
 	it.skipIf(inject("attached"))("rejects a check sent after its expiry", async () => {
 		await post(ROOT)
-		const proven = await prove(base, from, probe.methods.check(ORIGIN_POOL, LABEL, PATH))
+		const proven = await prove(base, from, probe.methods.check(LABEL, PATH))
 		await createAztecNodeDebugClient(inject("nodeUrl")).warpL2TimeAtLeastTo(Number(proven.expirationTimestamp) + 1)
 		const error = await base.node.sendTx(proven.tx).then(
 			() => null,

@@ -6,49 +6,49 @@
 	"samples": 5,
 	"rows": {
 		"transfer_private, reused": {
-			"gates": 318671,
+			"gates": 314263,
 			"provingMs": {
-				"median": 7698,
-				"samples": [9282, 7698, 7484, 9582, 7544]
+				"median": 5059,
+				"samples": [5059, 6243, 4829, 5871, 4589]
 			}
 		},
 		"transfer_private_to_private (stock), reused": {
 			"gates": 268964,
 			"provingMs": {
-				"median": 7457,
-				"samples": [7457, 7966, 9435, 7208, 7266]
+				"median": 4724,
+				"samples": [5100, 4724, 4471, 4848, 3942]
 			}
 		},
 		"transfer_private, first contact": {
-			"gates": 362185,
+			"gates": 357777,
 			"provingMs": {
-				"median": 6750,
-				"samples": [6750, 7899, 5889, 6864, 5554]
+				"median": 6748,
+				"samples": [6748, 5940, 7863, 7910, 5110]
 			}
 		},
 		"transfer_private_to_private (stock), first contact": {
 			"gates": 312478,
 			"provingMs": {
-				"median": 5520,
-				"samples": [6809, 7023, 5520, 5112, 5369]
+				"median": 5513,
+				"samples": [5152, 6246, 5751, 5414, 5513]
 			}
 		},
 		"transfer_private, 8 notes with change": {
-			"gates": 367316,
+			"gates": 362908,
 			"provingMs": {
-				"median": 6166,
-				"samples": [6511, 5792, 5466, 6166, 7198]
+				"median": 4999,
+				"samples": [5372, 5019, 4999, 4929, 4951]
 			}
 		}
 	},
 	"budgets": {
 		"gates": {
-			"measured": 318671,
+			"measured": 314263,
 			"limit": 328964
 		},
 		"provingMedianMs": {
-			"measured": 7698,
-			"limit": 11186
+			"measured": 5059,
+			"limit": 7086
 		}
 	}
 }

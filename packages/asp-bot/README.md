@@ -5,14 +5,117 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 
 ## What a tick does
 
-1. Reads the registry's record and the Aztec tip, and selects one Ethereum block (`latest`, `safe` or
-   `finalized`).
-2. Reads `latestASPRoot()` at that block and the ASP's leaves, and refuses leaves that do not hash
-   to that root.
-3. Posts when the pool root or the birth root changed, or when 300 s of Aztec chain time passed since
-   the last post. Before sending, it checks the registry's `post_root` assertions itself (sequence,
-   non-zero root, monotonic block and time, observation lag ≤ 1800 s), so a refused post is a logged
-   skip, not a failed transaction.
+1. Reads the checkpointed Aztec tip, its number and hash from one `getChainTips` answer, and the
+   registry's record at that hash, and selects the newest Ethereum block whose time is not after the
+   tip's: from `latest` in the standalone, from the configured tag under `startBot`.
+2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
+   and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root.
+3. Rebuilds the approved birth set (see Births).
+4. Halts with `size_mismatch` when the record holds one of these roots with a list of another length.
+   One root has one honest list, so one of the two lists is collapsed, and the feed must not replace
+   the length on chain. It drops the list it fetched and downloads the feed again on a later tick, no
+   sooner than its request floor (see The ASP API), and the halt clears once the lengths agree. The
+   log line names the list, both lengths and what to do: compare both lists with the ASP's published
+   list; if the feed is wrong, fix it; if the posted length is wrong, fix the feed first, then the
+   admin calls `set_poster`, which clears the record at the next sequence. A post the bot prepared
+   before the reset then fails instead of putting the old list back, and the bot fetches the feed
+   again before it posts. Fix the feed first: a collapsed list still hashes to the Ethereum root, so
+   the bot would post it again. Two resets in flight land in either order; each advances the
+   sequence, and the one that executes last sets the poster.
+5. Posts when the pool root or the birth root changed, or when 300 s of Aztec chain time passed since
+   the last post, with the length of each list. Before sending, it checks the registry's `post_root`
+   assertions itself (sequence, non-zero root, monotonic block and time, observation lag ≤ 1800 s,
+   lengths), so a refused post is a logged skip, not a failed transaction.
+
+Each length is the one the bot built its root from, so the record commits the list the bot saw: a
+feed that lied when the bot posted is not caught by any client (see `@pp/label-paths`).
+
+**Known limit: Ethereum reorgs.** The standalone does not wait for finality, so a root reaches Aztec
+minutes after the operator publishes it, and a reorg can still undo it on Ethereum. The bot reads the
+root at the selected block's hash with `requireCanonical`, so the tick fails on a node that has seen
+that block reorged out. The root then passes the same leaf and posting checks as any other, but its
+block's canonicality is never checked again: the record keeps the root, naming a block that may no
+longer be canonical, until a later post replaces it. If the reorg drops the operator's update for
+good, the labels it added stay usable as under any posted root: private sends anchored to that record
+by its root time plus 1800 s land until their expiry, at most root time plus 3600 s, and an unshield
+or a screened exit lands while the registry's current root is still the one it anchored to. After a
+reorg at or below the record's block, `post_root` takes only a block that is not below the record's
+and not before its time, and at the record's own height only one at the same time; the bot checks
+the same rule before every post.
+
+## Births
+
+A label born on Aztec, by a labelled token's `shield` or by a paid payment request, joins the birth
+root once the bot approves it. For each token in `config.tokens`, the bot's PXE holds the intake's
+keys and decrypts the `BirthAnnouncement { label, secret, owner, amount }` events the token sends the
+registry's birth intake. For a shield, `owner` is the payer, whoever the note went to. It approves one only when the announcement's own transaction proves it:
+
+- the transaction succeeded, in a block at or below the tick's checkpointed block;
+- `label` equals `birthLabel(token, owner, amount, secret)` (`@pp/bridge-spec/birth`);
+- the same transaction carries the token's public `ShieldDebited { birth_id, owner, amount }` with
+  `birth_id = birthId(label, secret)`, and the siloed birth nullifier.
+
+The birth set, the sorted `hash_1(label)` of every approved birth, is rebuilt from the PXE on every
+tick. A restart or a `set_poster` therefore loses no birth. While the PXE is behind the
+checkpointed block, the tick posts nothing: a partial set would drop births from the root. Logs name
+a refused birth by its transaction hash and a reason, never by an announced field.
+
+### Payment requests
+
+A request's label takes two transactions: the opening (A), which sends the intake
+`RequestAnnouncement { label, secret, key_hash, commitment }`, and a payment (B) by any holder of
+the code, which logs `RequestPaid { commitment, payer, amount }` in public. Against the tick's pin:
+
+1. The bot pages the token's `RequestPaid` events to find candidate payments by commitment. An
+   unpaid request costs one PXE event and no receipt read; it stays pending and is not logged.
+2. It reads the announcements through the intake's PXE only, which checks each event against its
+   own transaction, and refuses one with a field outside the scalar field (`invalid_fields`).
+3. For a paid commitment, A must have succeeded at or below the pin, in a block that is the pin or
+   in the pin's archive, with an effect that is a leaf of that block's tx-effects tree (the node's
+   witnesses, verified by the bot); `label` must equal `requestLabel(token, secret)`, and A must
+   carry the siloed request nullifier and the siloed validity nullifier of the commitment, key hash
+   and the intake the bot serves.
+4. Each candidate B is checked the same way and must carry the commitment's completion nullifier.
+   The payer and amount come from B's own `RequestPaid` log for that commitment, never from the
+   event endpoint. Two standing payments refuse the request (`double_paid`); a payment above the pin
+   leaves it pending.
+5. Among the requests that stand, every label and every commitment named more than once is refused
+   (`duplicate`); an exact repeat of one event counts once.
+
+`request_refused` names A, `payment_refused` names a candidate B, each with a reason. The payer and
+amount are what a policy would screen; today the bot admits every request that stands.
+
+The pin is the checkpointed block, not the proven one. A prune of unproven blocks can drop B after a
+root admitting its label is posted, and another code holder can then pay the request with a payer
+and amount the bot never saw; nothing the bot decides depends on them today.
+
+### Pausing, resuming and rotating the intake
+
+The bot reads one intake, the one its intake secret derives.
+
+- **Pause and resume.** `set_birth_intake(0)` refuses shields, openings and payments proven after it
+  ("birth intake unset"). A shield or opening proven before the pause still lands until its expiry,
+  `SPEND_WINDOW` (30 minutes) after its anchor, and announces to the paused intake; a payment proven
+  before the pause reverts with "intake changed", which leaves its request payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)` resumes,
+  and every code opened before the pause is payable again. Do not restart a standalone bot during
+  the pause: it refuses to start while the registry names another intake.
+- **Rotation.** Do not move to another intake while balances are outstanding. The bot restarted
+  with the new intake's secret reads only the new intake's announcements, so its next root drops
+  every label admitted under the old one, shields included. A paid request not yet admitted strands,
+  and an unpaid code can no longer be paid, since its validity nullifier names the old intake.
+  Holders keep the ragequit exit. A rotation with outstanding balances needs the old intake's keys
+  and the handoff below.
+
+### Handing the intake to the pool operator
+
+The registry's admin calls `set_birth_intake(<their address>)`. Their script reads
+`BirthAnnouncement` and `RequestAnnouncement` with their intake key, runs the checks above, and posts the sorted
+`hash_1(label)` set as `birth_root`. Only the poster posts, so the full handoff is
+`set_birth_intake` plus `set_poster` to their accounts. Only the previous intake's key reads the
+births announced before the switch, and `set_poster` clears the record. So the previous holder
+hands over its approved set first, and their first post carries that set plus every birth they have
+read. A shield proven against an older anchor still delivers to the previous intake for up to
+1800 s after the switch, so the previous holder also reads that window and passes those births on.
 
 ## Snapshots
 
@@ -23,19 +126,84 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 
 Bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store` with no ETag,
 because a sequence the bot no longer holds must never be served from a cache. Any method but `GET`
-gets 405. `@pp/label-paths` recomputes both roots on parse, so the server cannot forge a path. It can
-still leave a label out (see that package's README).
+gets 405. `@pp/label-paths` checks each list's length and root against the record, so the server can
+neither forge a path nor leave a label out.
+
+A post's sequence is served from the moment the bot sends it, because the record names it as soon as
+the post is in a proposed block. `/latest` moves at the checkpoint. A 404 means this process does not
+hold that sequence.
+
+A sequence is held while a transaction can still use it. A record serves anchors up to its root time
+plus 1800 s, and their spends land by root time plus 3600 s (`MAX_ROOT_AGE`). Each tick therefore
+drops every body whose root time plus 3600 s is before the Aztec tip's time, taking the later of the
+post's root time and that of the record that matched the body. The current record's body, which
+`/latest` serves, and that of a send not yet checkpointed stay at any age. At a post every 300 s that
+is about 13 bodies.
 
 ## Running it
 
 `startBot(config)` starts the bot in its own process group and resolves once `/latest` serves. The
-handle's `postNow()` asks for a post at once, and `stop()` stops the group, releases the bot's port
-row and, with `removeDataOnStop`, deletes its wallet store. On the local network, the poster and
+handle's `postNow()` asks for a post at once, and `stop()` closes the bot's stdin and sends SIGTERM to
+the bot alone, then to the rest of its group (the PXE's bb helpers) once it has gone, SIGKILL past
+`killAfterMs`. It then releases the bot's port row and, with `removeDataOnStop`, deletes its wallet
+store. On the local network, the poster and
 intake accounts derive from the stack's run id (`localBotAccounts`), so no key is configured.
+
+Either runner refuses to start while the Aztec logger (`LOG_LEVEL`) is below info for any module: the
+bot's PXE decrypts the intake's births, and the SDK logs decrypted events and notes at verbose and debug.
+
+## The ASP API
+
+The bot reads the API's root from `GET /association-set/root` and the pool's leaves from
+`GET /association-set/leaves`. The standalone always scopes both queries by `chainId` and `entrypoint`,
+since one chain can host several pools. It treats every answer as untrusted:
+- every request carries the User-Agent `pp-aztec-bridge-bot/<version>`; the standalone's `userAgent` may
+  add a version or comments after that product token, never replace it;
+- one call is one request: it follows no redirect and opens a fresh connection, so a dropped one is
+  never resent;
+- it asks for an unencoded answer and inflates gzip, deflate or br itself, refusing any other encoding;
+- the deadline is 10 s for the whole body;
+- the answer is capped at 24 MiB, before and after inflating;
+- before parsing, an answer with more commas outside its strings than 2^18 entries allow (the registry's
+  list limit), or with more than 16 containers, is refused; after parsing, more than 2^18 leaves, or a
+  leaf outside [1, p), is refused;
+- no error quotes the answer or the URL.
+
+Every post carries the root the ASP registry holds on Ethereum at the selected block, with that
+block's time and a set that hashes to that root; neither endpoint can make the bot post anything else.
+The root endpoint names the API's current set and signals that its leaves changed: a set counts as
+current when it was downloaded in this attempt, or when the root endpoint still answers its root.
+
+The operator's terms for its API: the root at most once every 5 minutes, the leaves only when the root
+changes. The standalone makes at most one attempt every 5 minutes. An attempt asks the API's root, and
+downloads the leaves in the same attempt only when that root is not the root of the set it holds. The
+5 minutes count from the start of each attempt, so a failed or timed-out request uses the allowance too.
+- **Steady state.** While Ethereum's root is the one the bot last matched, it asks the API nothing.
+- **Root changes and mismatches.** When Ethereum's root changes, after an admin's reset or after a list
+  fails a check, the bot makes an attempt. It keeps the set it downloads, matched or not, while the API's
+  root stays that set's root. When that set does not hash to Ethereum's root, the bot posts nothing new,
+  keeps serving a snapshot it holds, and asks the API's root again after the 5 minutes, downloading
+  nothing until that root changes. The `asp_root_mismatch` line says whether the attempt downloaded.
+- **Known limits.** A root endpoint that keeps answering a root other than that of the set its last
+  download returned (one that lags leaves that keep changing) gets a download on every attempt, one per
+  floor. A root request that fails or times out ends the attempt: nothing is downloaded and no new root
+  is posted until the next attempt, 300 s after the failed one started; a root already matched can
+  still be posted from memory.
+- **Resets and size mismatches.** When the bot reads a new cleared sequence, or a posted root comes with
+  a list of another length, it drops every set it holds, so its next attempt downloads the leaves even
+  if the API's root has not changed. A set downloaded since a reset is reused while Ethereum's root
+  stays the same.
+- **One process per pool.** The floor and the sets live in the process's memory, so a restart or a
+  second process for the same pool asks the root and downloads the leaves at once. Run one process per
+  pool, and do not restart it in a loop.
+- **The local stack.** Its child bot has no floor.
 
 ## Tests
 
 - Unit: `bun run --cwd packages/asp-bot test`.
-- Against the local stack: `bun run --cwd packages/asp-bot test:integration` boots `bun run demo`,
-  deploys a registry, approves two labels on the mock ASP and checks the first post end to end
-  (about 10 minutes).
+- Against the local stack (after `bun run demo:prepare` once per worktree):
+  `bun run --cwd packages/asp-bot test:integration` boots `bun run demo`, deploys a registry per
+  suite and runs them end to end. `bot` checks the first post. `births` checks a shield's birth, a
+  paid request's birth next to an unpaid one, the bot's outputs, the birth scan's cost under a
+  backlog of unpaid requests, a shield paid to another account, and a revocation after which a path fetched before it fails
+  `check_label`.

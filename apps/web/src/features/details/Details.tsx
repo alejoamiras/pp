@@ -5,7 +5,10 @@ import { useLive } from "../../app/live"
 import { useAllowList } from "../../app/queries"
 import type { AztecAction } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
+import { listPost } from "../../data/list-post"
 import { chainAge, bridgeView } from "../../data/model"
+import type { AztecAddress } from "../../data/stack-types"
+import { type AztecConnection, accountName } from "../../data/wallet/types"
 import { ActionButton, Callout, DetailsDrawer, type Fact, Facts } from "../../ui"
 import { NoticeLog } from "../bridge/NoticeLog"
 
@@ -14,6 +17,7 @@ const ACTIONS: { action: AztecAction; name: string }[] = [
 	{ action: "claim", name: "Claim a bridge" },
 	{ action: "ragequit", name: "Leave to Ethereum (ragequit)" },
 	{ action: "transferPrivate", name: "Send privately" },
+	{ action: "transferLabels", name: "Send from several labels" },
 	{ action: "unshield", name: "Unshield" },
 	{ action: "exitPublic", name: "Withdraw to Ethereum" },
 	{ action: "shield", name: "Shield" },
@@ -38,8 +42,20 @@ function WithCode({ text }: { text: string }) {
 	)
 }
 
+/** The account's name, then its whole address in mono, so it can be read and copied in full. */
+function aztecFact(connection: AztecConnection | null, account: AztecAddress | null) {
+	if (connection === null || account === null) return "Not connected"
+	return (
+		<>
+			<span className="font-semibold">{accountName(connection, account)}</span>
+			<span className="text-ink-3"> · </span>
+			<span className="font-mono break-all">{account}</span>
+		</>
+	)
+}
+
 function Deployment() {
-	const { source, live, connection } = useApp()
+	const { source, live, connection, aztecAccount } = useApp()
 	const { owner, account } = useLive(live)
 	const d = source.deployment
 	const facts: Fact[] = [
@@ -50,7 +66,7 @@ function Deployment() {
 		{ key: "token", term: "Token (Aztec)", value: d.token, mono: true },
 		{ key: "owner", term: "Pool owner", value: owner ?? "Not signed in", mono: owner !== null },
 		{ key: "sender", term: "Selected Ethereum account", value: account ?? "None", mono: account !== null },
-		{ key: "aztec", term: "Aztec account", value: connection?.accounts[0] ?? "Not connected", mono: connection !== null },
+		{ key: "aztec", term: "Selected Aztec account", value: aztecFact(connection, aztecAccount) },
 	]
 	return <Facts facts={facts} />
 }
@@ -73,12 +89,31 @@ function AllowList() {
 	const { source } = useApp()
 	const allow = useAllowList(source, true).data
 	if (!allow) return <p className="text-meta text-ink-3">Not read yet.</p>
-	const { record } = allow.view
+	const { record, nowSec } = allow
+	const post = listPost(record)
+	if (post !== "posted")
+		return (
+			<Facts
+				facts={[
+					{ key: "seq", term: "Sequence", value: `#${record.sequence}` },
+					{
+						key: "age",
+						term: "Posted",
+						value:
+							post === "resetting"
+								? "Not now: the list is being reset; wait for its next post"
+								: "Not yet: wait for its first post",
+					},
+				]}
+			/>
+		)
 	return (
 		<Facts
 			facts={[
 				{ key: "seq", term: "Sequence", value: `#${record.sequence}` },
-				{ key: "age", term: "Posted", value: chainAge(record.rootTime, allow.nowSec).text },
+				{ key: "age", term: "Posted", value: chainAge(record.rootTime, nowSec).text },
+				// The root a spend proves against, then the two list roots it hashes.
+				{ key: "root", term: "Root", value: `0x${record.root.toString(16)}`, mono: true },
 				{ key: "pool", term: "Pool root", value: `0x${record.poolRoot.toString(16)}`, mono: true },
 				{ key: "birth", term: "Birth root", value: `0x${record.birthRoot.toString(16)}`, mono: true },
 			]}

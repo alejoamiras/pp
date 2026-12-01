@@ -1,15 +1,28 @@
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
+import { type BotHandle, localBotAccounts, startBot } from "@pp/asp-bot"
 import { type StackManifest, serializeStackManifest } from "@pp/bridge-core"
-import { type LocalNetwork, startLocalNetwork } from "@pp/bridge-core/sandbox"
+import {
+	deployBridgeGeneration,
+	type ExpectedBindings,
+	openBridgeEntries,
+	type StackBridgeBlock,
+	type UnopenedBridge,
+} from "@pp/bridge-core/deploy"
+import { anvilKey, type LocalNetwork, startLocalNetwork } from "@pp/bridge-core/sandbox"
 import { type PoolEnv, startPoolEnv } from "@pp/pp-env"
-import { type Address, createPublicClient, http, type PublicClient } from "viem"
+import { type Address, createPublicClient, http, maxUint256, type PublicClient } from "viem"
+import { BRIDGE_DEPLOYER_INDEX, POOL_DEPLOYER_INDEX } from "./accounts.ts"
 import { refuseAttach } from "./attach.ts"
 import { BeatPolicy, type ChainView, type L1Tx } from "./beat-policy.ts"
+import { type Clocks, coverEthereumHead } from "./cover.ts"
 import { type Heartbeat, startHeartbeat } from "./heartbeat.ts"
 import { buildManifest } from "./manifest.ts"
+import { installMulticall3 } from "./multicall3.ts"
 import { nodeInfo, nodeRpc } from "./node-rpc.ts"
+import { assertPrerequisites } from "./prerequisites.ts"
 import { createRunDir, newRunId, RUNS_DIR, removeRunDir, writeAtomic } from "./run-dir.ts"
+import { type Seeded, seedPool } from "./seed.ts"
 import { Teardown } from "./teardown.ts"
 
 export const STACK_CHAIN_ID = 31337
@@ -18,20 +31,28 @@ export const HEARTBEAT_MS = 2_000
 /** The node answers a mine within a second; a beat open this long is logged as stuck. */
 const LATE_BEAT_MS = 180_000
 const STOP_WAIT_MS = 60_000
-/** pp-env's default deployer; bridge-core's harness and actors sit at 15 and from 1 up. */
-const POOL_DEPLOYER_INDEX = 14
-export type StepName = "network" | "pool" | "manifest" | "heartbeat"
+/** Covers the post's inclusion after its read; a local post lands about 150 s of chain time later. */
+const BOT_INCLUSION_MARGIN_SEC = 300
+export type StepName = "network" | "pool" | "bridge" | "seed" | "bot" | "manifest" | "heartbeat"
 
 export type StartStackOptions = {
 	/** Defaults to a fresh `stack-<pid>-<time>`; a chosen one must be unique on the host (see the README's teardown notes). */
 	runId?: string
 	/** Parent of the run directory; defaults to `~/.cache/pp/runs`. */
 	runsDir?: string
-	/** Default true. Off, no block is mined unless a consumer asks for one. */
+	/** Default true. Off, no beat runs after the boot; the boot's own mines and a bot's posts still make blocks. */
 	heartbeat?: boolean
+	/**
+	 * Default true. Off, the bridge gets no ASP registry and no bot runs, so no heartbeat post adds
+	 * blocks to a chain a caller counts.
+	 */
+	bot?: boolean
 	/** Tick spacing; defaults to `HEARTBEAT_MS`. */
 	heartbeatMs?: number
-	/** Checked between steps; a step already starting runs to the end first, since neither harness can be cancelled mid-start. */
+	/**
+	 * Checked between steps and by the bot while it starts; any other step already starting runs to its
+	 * end first, since neither harness can be cancelled mid-start.
+	 */
 	signal?: AbortSignal
 	/** Progress for the CLI; a throw aborts the boot. */
 	onStep?: (s: { step: StepName; seconds: number }) => void | Promise<void>
@@ -43,7 +64,12 @@ export interface Stack {
 	manifest: StackManifest
 	/** pp-env's handle, for in-process tests (createUser, deployStub). */
 	pool: PoolEnv
-	/** Idempotent; stops the heartbeat, withdraws the manifest, then stops the pool and the network. */
+	/** The demo's pool user and its separate Ethereum sender. */
+	seeded: Seeded
+	/**
+	 * Idempotent; stops the heartbeat, withdraws the manifest, stops the bot, then the bridge's PXE,
+	 * the pool and the network.
+	 */
 	stop(): Promise<void>
 }
 
@@ -97,15 +123,19 @@ async function assertReady(client: PublicClient, nodeUrl: string, pool: PoolEnv,
 }
 
 type NodeTips = { checkpointed: { block: { number: number; hash: string } }; proven: { block: { number: number } } }
-type BlockData = { header: { totalManaUsed: string } }
+type BlockData = { header: { totalManaUsed: string; globalVariables: { timestamp: string } } }
 
 /** viem's default transport timeout, so a stalled node read fails like a stalled L1 read and the next tick retries. */
 const NODE_READ_MS = 10_000
 
+function nodeReader(nodeUrl: string, signal?: AbortSignal) {
+	return <T>(method: string, params: unknown[] = []) =>
+		nodeRpc<T>(nodeUrl, method, params, AbortSignal.any([AbortSignal.timeout(NODE_READ_MS), ...(signal ? [signal] : [])]))
+}
+
 /** `signal` also cuts the node reads short; mining stays outside, since the node keeps a request the client gave up on. */
 function chainView(client: PublicClient, nodeUrl: string, signal?: AbortSignal): ChainView {
-	const read = <T>(method: string, params: unknown[] = []) =>
-		nodeRpc<T>(nodeUrl, method, params, AbortSignal.any([AbortSignal.timeout(NODE_READ_MS), ...(signal ? [signal] : [])]))
+	const read = nodeReader(nodeUrl, signal)
 	return {
 		l1Head: () => client.getBlockNumber({ cacheTime: 0 }),
 		l1Hash: async (n) => (await client.getBlock({ blockNumber: n })).hash,
@@ -120,6 +150,17 @@ function chainView(client: PublicClient, nodeUrl: string, signal?: AbortSignal):
 		},
 		// Every transaction spends mana, so an empty block is exactly one with none used.
 		aztecHasTxs: async (n) => BigInt((await read<BlockData>("node_getBlockData", [n])).header.totalManaUsed) > 0n,
+	}
+}
+
+function clocks(client: PublicClient, nodeUrl: string, signal?: AbortSignal): Clocks {
+	const read = nodeReader(nodeUrl, signal)
+	return {
+		l1HeadTime: async () => (await client.getBlock({ blockTag: "latest" })).timestamp,
+		aztecTipTime: async () => {
+			const n = (await read<NodeTips>("node_getChainTips")).checkpointed.block.number
+			return BigInt((await read<BlockData>("node_getBlockData", [n])).header.globalVariables.timestamp)
+		},
 	}
 }
 
@@ -156,48 +197,146 @@ function beatEvery(intervalMs: number, nodeUrl: string, policy: BeatPolicy): Hea
 	})
 }
 
+/** Test seams on the real boot path; module-internal, never exported from the package. */
+export type BootFaults = {
+	/** Maps the expectations the bridge read-back checks, so a case can make it fail. */
+	bridgeExpectations?: (e: ExpectedBindings) => ExpectedBindings
+	/** Runs after the bridge read-back failed and before teardown. */
+	onBridgeFailure?: (u: UnopenedBridge) => void | Promise<void>
+	/** Runs after the seed and before the bot step; the heartbeat has not started. */
+	beforeBot?: (b: { net: LocalNetwork; pool: PoolEnv }) => void | Promise<void>
+}
+
+type Booted = { runId: string; runDir: string; net: LocalNetwork; pool: PoolEnv }
+
 /**
- * Boots one anvil carrying both the Aztec local network and the pool, writes the manifest once the
- * stack is ready, and keeps blocks coming while work waits on them. Anything started is torn down
- * again when a later step fails or `signal` aborts between steps.
- * @throws AttachRefused when `SANDBOX_L1_RPC` or `SANDBOX_NODE_URL` is set.
+ * Deploys the generation with entries paused, hands its PXE to the teardown the moment it exists,
+ * and opens entries only after the read-back agrees. Blocks come from the orchestrator's own mine:
+ * the heartbeat starts after the manifest.
  */
-export async function startStack(o: StartStackOptions = {}): Promise<Stack> {
+async function bridgeStep(o: StartStackOptions, faults: BootFaults, b: Booted, teardown: Teardown): Promise<StackBridgeBlock> {
+	const u = await deployBridgeGeneration({
+		l1Rpc: b.net.anvilUrl,
+		aztecNode: b.net.nodeUrl,
+		chainId: STACK_CHAIN_ID,
+		pool: { poolVault: b.pool.deployment.pool, asset: b.pool.asset },
+		deployerKey: anvilKey(BRIDGE_DEPLOYER_INDEX),
+		lifetimeCap: maxUint256,
+		forceBlock: async () => {
+			await mineBlock(b.net.nodeUrl, o.signal)
+		},
+		dataDir: join(b.runDir, "bridge"),
+		...(o.bot === false ? {} : { registry: await localBotAccounts(b.runId) }),
+	})
+	teardown.push("bridge deployer", () => u.stop())
+	try {
+		return await openBridgeEntries(u, faults.bridgeExpectations?.(u.expected) ?? u.expected)
+	} catch (err) {
+		await faults.onBridgeFailure?.(u)
+		throw err
+	}
+}
+
+async function bootChains(o: StartStackOptions, runId: string, teardown: Teardown): Promise<Booted> {
+	const runDir = await createRunDir(o.runsDir ?? RUNS_DIR, runId)
+	teardown.push("run dir", () => removeRunDir(runDir))
+	const net = await runStep(
+		o,
+		"network",
+		// Checked with no await before the harness reads the same variables.
+		() => {
+			refuseAttach()
+			return startLocalNetwork({ runId, signals: false })
+		},
+		(n) => teardown.push("network", () => stopNetwork(n)),
+	)
+	// Safe to write code here: this run started the anvil, and `refuseAttach` refused an attached endpoint.
+	await installMulticall3(net.anvilUrl)
+	console.log(`[stack] pool starting on ${net.anvilUrl}`)
+	const pool = await runStep(
+		o,
+		"pool",
+		() => startPoolEnv({ rpcUrl: net.anvilUrl, deployerIndex: POOL_DEPLOYER_INDEX, runId: `${runId}-pool`, signals: false }),
+		(p) => teardown.push("pool", () => p.stop()),
+	)
+	return { runId, runDir, net, pool }
+}
+
+/**
+ * Resolves once the bot's first post has landed, so the manifest never names a bot that cannot post.
+ * The bot reads the ASP set at the newest Ethereum block not after the Aztec tip, and until the
+ * heartbeat starts only this step and the bot's own transactions build blocks: so the tip first
+ * covers the seed's last Ethereum write, or the bot could wait forever on a set it cannot see.
+ */
+async function botStep(o: StartStackOptions, b: Booted, bridge: StackBridgeBlock, client: PublicClient): Promise<BotHandle> {
+	await coverEthereumHead(clocks(client, b.net.nodeUrl, o.signal), () => mineBlock(b.net.nodeUrl, o.signal))
+	return startBot(
+		{
+			manifest: {
+				l1Rpc: b.net.anvilUrl,
+				aztecNode: b.net.nodeUrl,
+				pool: { aspRegistry: b.pool.deployment.aspRegistry, aspApiUrl: b.pool.asp.url },
+			},
+			registry: bridge.registry,
+			tokens: [bridge.token],
+			tag: "latest",
+			stackRunId: b.runId,
+			runId: `${b.runId}-bot`,
+			dataDir: join(b.runDir, "bot"),
+			inclusionMarginSec: BOT_INCLUSION_MARGIN_SEC,
+		},
+		{ removeDataOnStop: true, ...(o.signal ? { signal: o.signal } : {}) },
+	)
+}
+
+function manifestOf(b: Booted, bridge: StackBridgeBlock, bot: BotHandle | undefined): StackManifest {
+	const { pool: poolVault, entrypoint, aspRegistry, keystore, deployBlock } = b.pool.deployment
+	return buildManifest({
+		chainId: STACK_CHAIN_ID,
+		l1Rpc: b.net.anvilUrl,
+		aztecNode: b.net.nodeUrl,
+		pool: { poolVault, entrypoint, aspRegistry, keystore, deployBlock },
+		asset: b.pool.asset,
+		aspUrl: b.pool.asp.url,
+		bridge,
+		...(bot ? { bot: { url: bot.url, poster: bot.poster, birthIntake: bot.birthIntake } } : {}),
+	})
+}
+
+/** `startStack` with test seams; see `BootFaults`. */
+export async function bootStack(o: StartStackOptions, faults: BootFaults): Promise<Stack> {
+	assertPrerequisites()
 	const runId = o.runId ?? newRunId()
 	const teardown = new Teardown()
 	try {
-		const runDir = await createRunDir(o.runsDir ?? RUNS_DIR, runId)
-		teardown.push("run dir", () => removeRunDir(runDir))
-		const net = await runStep(
+		const b = await bootChains(o, runId, teardown)
+		const client = createPublicClient({ transport: http(b.net.anvilUrl), ccipRead: false })
+		await assertReady(client, b.net.nodeUrl, b.pool, o.signal)
+		const policy = o.heartbeat === false ? undefined : await firstBeat(client, b.net.nodeUrl, o.signal)
+		const bridge = await runStep(
 			o,
-			"network",
-			// Checked with no await before the harness reads the same variables.
-			() => {
-				refuseAttach()
-				return startLocalNetwork({ runId, signals: false })
-			},
-			(n) => teardown.push("network", () => stopNetwork(n)),
+			"bridge",
+			() => bridgeStep(o, faults, b, teardown),
+			() => {},
 		)
-		console.log(`[stack] pool starting on ${net.anvilUrl}`)
-		const pool = await runStep(
+		const seeded = await runStep(
 			o,
-			"pool",
-			() => startPoolEnv({ rpcUrl: net.anvilUrl, deployerIndex: POOL_DEPLOYER_INDEX, runId: `${runId}-pool`, signals: false }),
-			(p) => teardown.push("pool", () => p.stop()),
+			"seed",
+			() => seedPool(b.pool),
+			() => {},
 		)
-		const client = createPublicClient({ transport: http(net.anvilUrl) })
-		await assertReady(client, net.nodeUrl, pool, o.signal)
-		const policy = o.heartbeat === false ? undefined : await firstBeat(client, net.nodeUrl, o.signal)
-		const { pool: poolVault, entrypoint, aspRegistry, keystore, deployBlock } = pool.deployment
-		const manifest = buildManifest({
-			chainId: STACK_CHAIN_ID,
-			l1Rpc: net.anvilUrl,
-			aztecNode: net.nodeUrl,
-			pool: { poolVault, entrypoint, aspRegistry, keystore, deployBlock },
-			asset: pool.asset,
-			aspUrl: pool.asp.url,
-		})
-		const manifestPath = join(runDir, "manifest.json")
+		await faults.beforeBot?.(b)
+		const bot =
+			o.bot === false
+				? undefined
+				: await runStep(
+						o,
+						"bot",
+						() => botStep(o, b, bridge, client),
+						(h) => teardown.push("bot", () => h.stop()),
+					)
+		const manifest = manifestOf(b, bridge, bot)
+		const manifestPath = join(b.runDir, "manifest.json")
 		await runStep(
 			o,
 			"manifest",
@@ -208,12 +347,25 @@ export async function startStack(o: StartStackOptions = {}): Promise<Stack> {
 			await runStep(
 				o,
 				"heartbeat",
-				async () => beatEvery(o.heartbeatMs ?? HEARTBEAT_MS, net.nodeUrl, policy),
+				async () => beatEvery(o.heartbeatMs ?? HEARTBEAT_MS, b.net.nodeUrl, policy),
 				(hb) => teardown.push("heartbeat", () => hb.stop()),
 			)
-		return { runId, manifestPath, manifest, pool, stop: () => teardown.run() }
+		return { runId, manifestPath, manifest, pool: b.pool, seeded, stop: () => teardown.run() }
 	} catch (err) {
 		await teardown.run().catch((e: unknown) => console.warn(`[stack] ${runId}: teardown after a failed boot also failed`, e))
 		throw err
 	}
+}
+
+/**
+ * Boots one anvil carrying both the Aztec local network and the pool, opens the bridge, seeds the
+ * demo user, starts the ASP bot on the bridge's registry, writes the manifest once the stack is
+ * ready, and keeps blocks coming while work waits on them. Anything started is torn down again
+ * when a later step fails or `signal` aborts between steps.
+ * @throws Error naming `bun run demo:prepare`, before anything starts, when pp-env's checkout or
+ *   the forge artifacts are missing
+ * @throws AttachRefused when `SANDBOX_L1_RPC` or `SANDBOX_NODE_URL` is set.
+ */
+export function startStack(o: StartStackOptions = {}): Promise<Stack> {
+	return bootStack(o, {})
 }

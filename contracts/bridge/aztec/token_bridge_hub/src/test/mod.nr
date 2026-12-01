@@ -1,8 +1,8 @@
 pub mod utils;
-mod register;
-mod claims;
-mod claims_private;
-mod exits;
+mod claim;
+mod exit;
+mod exit_private;
 mod guards;
-mod pause;
 mod keystone;
+mod ragequit;
+mod register;

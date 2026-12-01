@@ -1,14 +1,13 @@
-// Shields and the birth-origin notes they create. A contract call's `random` is answered by the TXE
+// Shields and the birth notes they create. A contract call's `random` is answered by the TXE
 // server, out of `OracleMock`'s reach, so a test reads the secret from the announcement TXE delivers to
 // the intake's event store, as the bot does.
 use crate::{
     LabelledToken,
-    note::ORIGIN_BIRTH,
     test::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
         utils::{
-            assert_labels, balance, L, labels, mint, post, post_now, public_balance, ragequit, setup, Setup,
-            setup_with_registry, transfer, unshield,
+            assert_labels, assert_public_logs, balance, event_tag, exit_checked, L, labels, mint, post, post_now,
+            public_balance, ragequit, setup, Setup, setup_with_registry, transfer, unshield,
         },
     },
 };
@@ -23,17 +22,21 @@ use aztec::{
             DOM_SEP__PUBLIC_INITIALIZATION_NULLIFIER, DOM_SEP__SILOED_NULLIFIER,
         },
         hash::compute_siloed_nullifier,
-        traits::FromField,
+        traits::{FromField, ToField},
     },
     test::helpers::txe_oracles::get_last_tx_effects,
 };
 use pp_hash::{
     birth::{
-        birth_label, birth_nullifier, DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL, DOM_SEP__PP_BIRTH_NULLIFIER,
+        birth_id, birth_label, birth_nullifier, DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL,
+        DOM_SEP__PP_BIRTH_NULLIFIER,
     },
     hash_1,
     MAX_DEPTH,
 };
+
+/// The `from`/`to` a transfer between public and private balances logs for the private side.
+global SENTINEL: Field = 0x1ea7e01501975545617c2e694d931cb576b691a4a867fed81ebd3264;
 
 /// `user` holds 50 publicly, unshielded from a pool note.
 unconstrained fn funded() -> Setup {
@@ -45,7 +48,11 @@ unconstrained fn funded() -> Setup {
 }
 
 unconstrained fn shield(s: Setup, amount: u128) {
-    s.env.call_private(s.user, LabelledToken::at(s.token).shield(amount));
+    shield_to(s, s.user, amount);
+}
+
+unconstrained fn shield_to(s: Setup, to: AztecAddress, amount: u128) {
+    s.env.call_private(s.user, LabelledToken::at(s.token).shield(to, amount));
 }
 
 // aztec-nr keeps its binding to TXE's private-event store crate-private; the sizes are its own.
@@ -89,9 +96,11 @@ unconstrained fn born(s: Setup, amount: u128) -> Birth {
     births.get(births.len() - 1)
 }
 
-/// A one-label tree: the root is the label's leaf and the path has depth 0.
+/// A one-label birth list beside `POOL_ROOT`: its root is the label's leaf, so the path is the join alone.
 fn solo(label: Field) -> (Field, LabelPath) {
-    (hash_1([label]), LabelPath { index: 0, depth: 0, siblings: [0; MAX_DEPTH] })
+    let mut siblings = [0; MAX_DEPTH];
+    siblings[0] = POOL_ROOT;
+    (hash_1([label]), LabelPath { index: 1, depth: 1, siblings })
 }
 
 /// The poster's next post, after every block so far, and an anchor one second later.
@@ -116,9 +125,46 @@ unconstrained fn shield_creates_birth_note() {
     let b = births.get(0);
     assert((b.owner == s.user) & (b.amount == 40));
     assert_eq(b.label, birth_label(s.token, s.user, 40, b.secret));
-    assert_labels(s, s.user, [(b.label, ORIGIN_BIRTH, 40)]);
+    assert_labels(s, s.user, [(b.label, 40)]);
     let siloed = compute_siloed_nullifier(s.token, birth_nullifier(s.user, b.secret));
     assert(effects.nullifiers.any(|n| n == siloed));
+}
+
+// Only the note moves: the debit, the label, the birth nullifier and the announcement name the payer.
+#[test]
+unconstrained fn shield_to_other_delivers_to_recipient() {
+    let mut s = funded();
+    let to = s.env.create_light_account();
+    shield_to(s, to, 30);
+    let effects = get_last_tx_effects();
+    let b = announcements(s, s.admin).get(0);
+    assert_public_logs(
+        s,
+        [
+            4, s.token.to_field(), event_tag("ShieldDebited(Field,(Field),u128)"), birth_id(b.label, b.secret),
+            s.user.to_field(), 30, 4, s.token.to_field(), event_tag("Transfer((Field),(Field),u128)"),
+            s.user.to_field(), SENTINEL, 30,
+        ],
+    );
+    assert_eq(public_balance(s, s.user), 20);
+    assert((b.owner == s.user) & (b.amount == 30));
+    assert_eq(b.label, birth_label(s.token, s.user, 30, b.secret));
+    assert_labels(s, to, [(b.label, 30)]);
+    assert_eq(labels(s, s.user).len(), 0);
+    let siloed = compute_siloed_nullifier(s.token, birth_nullifier(s.user, b.secret));
+    assert(effects.nullifiers.any(|n| n == siloed));
+}
+
+#[test(should_fail_with = "zero recipient")]
+unconstrained fn shield_failure_zero_recipient() {
+    let s = funded();
+    shield_to(s, AztecAddress::zero(), 20);
+}
+
+#[test(should_fail_with = "invalid recipient")]
+unconstrained fn shield_failure_invalid_recipient() {
+    let s = funded();
+    shield_to(s, AztecAddress::from_field(3), 20);
 }
 
 #[test]
@@ -181,8 +227,18 @@ unconstrained fn check_accepts_birth_path() {
     let (root, path) = solo(b.label);
     repost(s, 2, POOL_ROOT, root);
     transfer(s, s.user, s.admin, 15, b.label, path);
-    assert_labels(s, s.admin, [(b.label, ORIGIN_BIRTH, 15)]);
-    assert_labels(s, s.user, [(b.label, ORIGIN_BIRTH, 5)]);
+    assert_labels(s, s.admin, [(b.label, 15)]);
+    assert_labels(s, s.user, [(b.label, 5)]);
+}
+
+#[test]
+unconstrained fn burn_checked_for_exit_accepts_birth_label() {
+    let s = funded();
+    let b = born(s, 20);
+    let (root, path) = solo(b.label);
+    repost(s, 2, POOL_ROOT, root);
+    exit_checked(s, s.user, 15, b.label, path);
+    assert_labels(s, s.user, [(b.label, 5)]);
 }
 
 #[test(should_fail_with = "NotMember")]
@@ -197,60 +253,30 @@ unconstrained fn shielded_note_ragequits_while_pending() {
     let s = funded();
     let b = born(s, 20);
     ragequit(s, s.user, 15, b.label);
-    assert_labels(s, s.user, [(b.label, ORIGIN_BIRTH, 5)]);
+    assert_labels(s, s.user, [(b.label, 5)]);
     ragequit(s, s.user, 5, b.label);
     assert_eq(balance(s, s.user), 0);
 }
 
-#[test(should_fail_with = "root unset")]
-unconstrained fn check_failure_zero_birth_root() {
+// An empty birth list's zero root is hashed into the registry root as a sibling, never as a leaf.
+#[test(should_fail_with = "NotMember")]
+unconstrained fn check_failure_empty_birth_list() {
     let s = funded();
     let b = born(s, 20);
     repost(s, 2, POOL_ROOT, 0);
     transfer(s, s.user, s.admin, 20, b.label, solo(b.label).1);
 }
 
-// The notes' origin picks the tree: a birth label posted only in the pool tree admits nothing.
-#[test(should_fail_with = "NotMember")]
-unconstrained fn transfer_private_failure_birth_note_pool_path() {
-    let s = funded();
-    let b = born(s, 20);
-    let (root, path) = solo(b.label);
-    repost(s, 2, root, BIRTH_ROOT);
-    transfer(s, s.user, s.admin, 20, b.label, path);
-}
-
-/// `user` holds `(L′, BIRTH, 20)` and, minted by a faulty minter under the same label, `(L′, POOL, 30)`;
-/// the birth tree admits `L′`.
-unconstrained fn mixed() -> (Setup, Field) {
-    let s = funded();
-    let b = born(s, 20);
-    mint(s, s.user, 30, b.label);
-    let (root, _) = solo(b.label);
-    repost(s, 2, POOL_ROOT, root);
-    (s, b.label)
-}
-
-#[test(should_fail_with = "mixed origin")]
-unconstrained fn transfer_private_failure_mixed_origin() {
-    let (s, label) = mixed();
-    transfer(s, s.user, s.admin, 40, label, solo(label).1);
-}
-
-#[test(should_fail_with = "mixed origin")]
-unconstrained fn burn_for_exit_failure_mixed_origin() {
-    let (s, label) = mixed();
-    ragequit(s, s.user, 40, label);
-}
-
-// Selection takes the largest note first, so exact chunks of one note each still leave.
+// A birth label the poster lists in the pool subtree spends through a pool-side path.
 #[test]
-unconstrained fn burn_for_exit_largest_note_after_mixed_origin() {
-    let (s, label) = mixed();
-    ragequit(s, s.user, 30, label);
-    assert_labels(s, s.user, [(label, ORIGIN_BIRTH, 20)]);
-    ragequit(s, s.user, 20, label);
-    assert_eq(balance(s, s.user), 0);
+unconstrained fn transfer_private_accepts_birth_note_pool_path() {
+    let s = funded();
+    let b = born(s, 20);
+    let mut siblings = [0; MAX_DEPTH];
+    siblings[0] = BIRTH_ROOT;
+    repost(s, 2, hash_1([b.label]), BIRTH_ROOT);
+    transfer(s, s.user, s.admin, 20, b.label, LabelPath { index: 0, depth: 1, siblings });
+    assert_labels(s, s.admin, [(b.label, 20)]);
 }
 
 // The birth nullifier shares the token's nullifier space with every protocol and aztec-nr nullifier.
@@ -282,4 +308,20 @@ fn birth_separators_distinct_from_aztec_nr() {
             assert(ours[i] != theirs[j]);
         }
     }
+}
+
+// The public debit logs the birth id the bot approves the label by, then the transfer into private.
+#[test]
+unconstrained fn shield_debit_logs_the_birth() {
+    let s = funded();
+    shield(s, 40);
+    let b = announcements(s, s.admin).get(0);
+    assert_public_logs(
+        s,
+        [
+            4, s.token.to_field(), event_tag("ShieldDebited(Field,(Field),u128)"), birth_id(b.label, b.secret),
+            s.user.to_field(), 40, 4, s.token.to_field(), event_tag("Transfer((Field),(Field),u128)"),
+            s.user.to_field(), SENTINEL, 40,
+        ],
+    );
 }

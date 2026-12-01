@@ -33,6 +33,15 @@ describe("the node check", () => {
 		expect(await codeOf(check(replying(info(31337, 8))))).toBe("chain-mismatch")
 	})
 
+	// A stack manifest names no rollup: the version comes from the node, and only after its L1 chain matched.
+	test("a target without a rollup version takes the node's, on the target's L1 chain only", async () => {
+		const unpinned = { ...TARGET, rollupVersion: null }
+		const signal = new AbortController().signal
+		expect(await assertNodeServesTarget(unpinned, signal, replying(info(31337, 1685378643)))).toEqual({ rollupVersion: 1685378643 })
+		expect(await codeOf(assertNodeServesTarget(unpinned, signal, replying(info(1, 1685378643))))).toBe("chain-mismatch")
+		expect(await codeOf(assertNodeServesTarget(unpinned, signal, replying(info(31337, -1))))).toBe("node-unreachable")
+	})
+
 	test("reads no answer, an HTTP error or an unreadable answer as unreachable", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => {})
 		const down: typeof fetch = async () => {
@@ -42,5 +51,19 @@ describe("the node check", () => {
 		expect(await codeOf(check(replying(info(31337, 7), 500)))).toBe("node-unreachable")
 		expect(await codeOf(check(replying(info("31337", 7))))).toBe("node-unreachable")
 		expect(await codeOf(check(replying({ error: { code: -32601 } })))).toBe("node-unreachable")
+	})
+
+	test("tells a node that does not answer from one whose answer it cannot read", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {})
+		const down: typeof fetch = async () => {
+			throw new TypeError("Failed to fetch")
+		}
+		const messages = await Promise.all(
+			[check(down), check(replying({ error: { code: -32601 } }))].map((p) => p.catch((e: Error) => e.message)),
+		)
+		expect(messages).toEqual([
+			"The Aztec node does not answer. Check that the network is up, then try again.",
+			"The Aztec node sent an answer this app cannot read.",
+		])
 	})
 })

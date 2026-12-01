@@ -11,7 +11,7 @@ use asp_registry::{AspRootRegistry, label_check::LabelPath};
 use aztec::protocol::address::AztecAddress;
 
 #[test]
-unconstrained fn check_accepts_depths_0_and_18_and_promoted_leaf() {
+unconstrained fn check_accepts_depths_1_and_19_and_promoted_leaf() {
     let s = setup();
     let cases = [
         (SOLO_ROOT, SOLO_LABELS[0], SOLO_PATHS[0]),
@@ -53,16 +53,16 @@ unconstrained fn check_failure_index_bit_above_depth() {
     mint(s, s.user, 50, L);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     let path = POOL_PATHS[0];
-    transfer(s, s.user, s.admin, 20, L, LabelPath { index: path.index | 8, depth: path.depth, siblings: path.siblings });
+    transfer(s, s.user, s.admin, 20, L, LabelPath { index: path.index | 16, depth: path.depth, siblings: path.siblings });
 }
 
 #[test(should_fail_with = "DepthOutOfRange")]
-unconstrained fn check_failure_depth_above_18() {
+unconstrained fn check_failure_depth_above_19() {
     let s = setup();
     mint(s, s.user, 50, L);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     let path = POOL_PATHS[0];
-    transfer(s, s.user, s.admin, 20, L, LabelPath { index: path.index, depth: 19, siblings: path.siblings });
+    transfer(s, s.user, s.admin, 20, L, LabelPath { index: path.index, depth: 20, siblings: path.siblings });
 }
 
 #[test(should_fail_with = "root unset")]
@@ -90,7 +90,7 @@ unconstrained fn check_failure_label_only_in_other_registry() {
     mint(s, s.user, 50, L);
     let now = t0(s);
     s.env.set_next_block_timestamp(now);
-    s.env.call_public(s.poster, AspRootRegistry::at(other).post_root(1, POOL_ROOT, BIRTH_ROOT, 101, now));
+    s.env.call_public(s.poster, AspRootRegistry::at(other).post_root(1, POOL_ROOT, BIRTH_ROOT, 101, now, 1, 1));
     post(s, now + 1, 1, SOLO_ROOT, BIRTH_ROOT);
     s.env.mine_block_at(now + 2);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
@@ -117,11 +117,13 @@ unconstrained fn check_failure_stale_root_by_one_second() {
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 
-// A pool label the bot has moved into the birth tree admits nothing: the notes' origin picks the tree.
-#[test(should_fail_with = "NotMember")]
-unconstrained fn check_failure_pool_label_in_birth_root() {
+// `L` sits in both subtrees, as a pool label the bot has also listed as a birth does; one root admits
+// either path, so the notes need not say which subtree they came from.
+#[test]
+unconstrained fn check_accepts_label_in_either_subtree() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, SOLO_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
     transfer(s, s.user, s.admin, 20, L, BIRTH_PATHS[1]);
 }

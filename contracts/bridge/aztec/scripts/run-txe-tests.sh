@@ -7,7 +7,7 @@
 #   - The TXE server resolves DEPENDENCY contract artifacts from the crate's target/, under
 #     "<dependency_package_name>-<ContractName>.json". Each crate lists them as `txe.stage` in
 #     contracts/crates.json.
-#   - The Token artifact MUST be the transpiled one (@aztec-foundation/aztec-standards ships it);
+#   - A staged artifact MUST be the transpiled one;
 #     plain `nargo compile` output is rejected ("public bytecode has not been transpiled").
 #   - Long TXE calls die on nargo's default foreign-call timeout; upstream CI raises it.
 #   - The server's dependency set is the committed mini-project in ../txe-server (frozen lockfile),

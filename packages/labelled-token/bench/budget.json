@@ -1,7 +1,12 @@
 {
+	"burn_checked_for_exit": 110000,
 	"burn_for_exit": 70000,
 	"mint_from_bridge": 36000,
+	"open_request": 40000,
+	"pay_label": 125000,
+	"pay_request": 15000,
 	"shield": 70000,
 	"transfer_private": 125000,
+	"transfer_private_labels": 15000,
 	"unshield": 110000
 }

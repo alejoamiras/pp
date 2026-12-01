@@ -1,0 +1,533 @@
+/**
+ * The owner's session for a stack build, loaded on first sign-in: it carries the pool client, the
+ * bridge client and snarkjs, which a page that never signs in does not download. The derivation
+ * signature goes straight into `openBridgeSession` and is never kept; the bridge session holds the
+ * keys derived from it.
+ *
+ * Each proof is kept with the frozen attempt it was made under and spent once, only under that
+ * attempt. A spend goes out through the guarded Ethereum client pinned to its attempt, and a claim
+ * through the Aztec wallet of the connection it is bound to. The journal lives in the page's storage
+ * under this app's own prefix, so `forget` can delete it without the session's keys.
+ */
+import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
+import {
+	type BatchItem,
+	type BridgeClient,
+	type BridgeReceipt,
+	type BridgeSession,
+	type ClientTiming,
+	type BridgeRecordView as CoreRecordView,
+	createBridgeClient,
+	type KeyValueStore,
+	openBridgeSession,
+	type PreflightWallet,
+	type PreparedBridgeSpend,
+	parseStackManifest,
+	prepareBridgeSpend,
+	type SubmitOptions,
+	sponsoredFpcAddress,
+} from "@pp/bridge-core"
+import { type ArtifactSource, PoolClientError, type PoolClientErrorCode, secretDerivationTypedData } from "@pp/pool-client"
+import { createArtifacts } from "@pp/pool-client/circuits"
+import {
+	type Address,
+	BaseError,
+	ChainMismatchError,
+	getAddress,
+	type Hash,
+	isAddressEqual,
+	isHash,
+	type PublicClient,
+	TransactionNotFoundError,
+	TransactionReceiptNotFoundError,
+	UserRejectedRequestError,
+} from "viem"
+import type { StackManifestJson } from "../../build/target"
+import { registeredBy } from "../capabilities"
+import { SPONSORED_CALLS_PER_TX } from "../chunks"
+import { BridgeFailure, ProviderError, type UiCode } from "../errors"
+import { loadOnce } from "../lazy"
+import { parseAztecAddress } from "../parse"
+import type {
+	Attempt,
+	BatchOutcome,
+	BatchPort,
+	ClaimHooks,
+	L1TxState,
+	Proved,
+	Sent,
+	Session,
+	SessionPort,
+	SubmitHooks,
+	Timer,
+} from "../ports"
+import type { AztecAddress, BridgeRecordView } from "../stack-types"
+import type { HeldWallet } from "../wallet/connector"
+import { type AztecDeps, boundTo, grantedPayload, sendThroughWallet, sponsoredBatch } from "./aztec"
+import { PROVED_CIRCUIT } from "./circuit"
+import type { StackL1 } from "./l1"
+import { asPageError } from "./page-error"
+import { bridgeTiming } from "./timing"
+import { type DelegatingProver, delegatingProver, spawnWorker } from "./prover"
+
+// The exits run over the same bridge-core, whose SponsoredFPC artifact the build lets only this chunk carry.
+export { exitClient, stackExits } from "./exits"
+export { stackWithdraw } from "./withdraw"
+
+/** Every journal key this app writes starts with this; nothing else in the page's storage does. */
+export const JOURNAL_PREFIX = "pp.web.bridge."
+
+export type PageStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">
+
+export interface SessionDeps {
+	/** As the build inlined it; parsed again here with the schema the build parsed it with. */
+	manifest: StackManifestJson
+	reads: Pick<PublicClient, "getTransaction" | "getTransactionReceipt" | "waitForTransactionReceipt">
+	prover: DelegatingProver
+	/** Where pool-client fetches the pinned proving files: the page's own server. */
+	artifacts: ArtifactSource
+	l1: Pick<StackL1, "spendWallet" | "settleWallet">
+	aztec: AztecDeps
+	storage: PageStorage
+	/** Tests pass their own three; otherwise bridge-core's, with one client over the manifest and the journal. */
+	open?: typeof openBridgeSession
+	prepare?: typeof prepareBridgeSpend
+	client?: BridgeClient
+}
+
+/** bridge-core's journal store, inside the app's prefix. */
+export function journalStore(storage: PageStorage): KeyValueStore {
+	return {
+		getItem: (k) => storage.getItem(JOURNAL_PREFIX + k),
+		setItem: (k, v) => storage.setItem(JOURNAL_PREFIX + k, v),
+		removeItem: (k) => storage.removeItem(JOURNAL_PREFIX + k),
+	}
+}
+
+function forgetJournal(storage: PageStorage): void {
+	const keys: string[] = []
+	for (let i = 0; i < storage.length; i++) {
+		const k = storage.key(i)
+		if (k?.startsWith(JOURNAL_PREFIX)) keys.push(k)
+	}
+	for (const k of keys) storage.removeItem(k)
+}
+
+/** `null` for viem's not-found error, which is an answer here; anything else is an RPC failure. */
+const unlessMissing = (err: unknown): null => {
+	if (err instanceof TransactionReceiptNotFoundError || err instanceof TransactionNotFoundError) return null
+	throw err
+}
+
+export async function l1TxState(reads: SessionDeps["reads"], hash: Hash): Promise<L1TxState> {
+	const receipt = await reads.getTransactionReceipt({ hash }).catch(unlessMissing)
+	if (receipt) return receipt.status === "success" ? "mined" : "reverted"
+	return (await reads.getTransaction({ hash }).catch(unlessMissing)) ? "pending" : "unknown"
+}
+
+const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
+
+function appAddress(value: unknown): AztecAddress {
+	const parsed = parseAztecAddress(value)
+	if (parsed === null) throw new BridgeFailure("RPC_INCONSISTENT")
+	return parsed
+}
+
+const appView = (v: CoreRecordView): BridgeRecordView => ({ ...v, recipient: appAddress(v.recipient) })
+
+/**
+ * The calls preflight makes, on connection `epoch`'s wallet while it stays live, with a simulation
+ * only of functions the grant allows for simulation. The bridge client keeps this object for the
+ * send's last check, so a replaced connection fails that check instead of answering from its wallet.
+ */
+export function preflightWallet(d: Pick<AztecDeps, "current">, epoch: number): PreflightWallet {
+	const live = (): HeldWallet => boundTo(d, epoch)
+	return {
+		getChainInfo: async () => live().wallet.getChainInfo(),
+		getAccounts: async () => live().wallet.getAccounts(),
+		async simulateTx(exec, opts) {
+			const held = live()
+			if (!grantedPayload(held, "simulation.transactions", exec)) throw new BridgeFailure("NOT_GRANTED")
+			return held.wallet.simulateTx(exec, opts)
+		},
+	}
+}
+
+interface Known {
+	receipt: BridgeReceipt
+	recipient: AztecAddress
+}
+
+interface Ctx {
+	s: BridgeSession
+	deps: SessionDeps
+	client: BridgeClient
+	portal: `0x${string}`
+	/** The pool asset the manifest's bridge carries. */
+	asset: Address
+	known: Map<string, Known>
+	proofs: WeakMap<Proved, { spend: PreparedBridgeSpend; attempt: Attempt }>
+	timing: ClientTiming
+	warm: () => Promise<void>
+}
+
+/** The pool client's refusals of a keystore this app cannot register in, in the page's codes. */
+const REGISTRATION_CODES: Partial<Record<PoolClientErrorCode, UiCode>> = {
+	KEYSTORE_MISMATCH: "KEYSTORE_MISMATCH",
+	REGISTERED_TO_OTHER_KEYS: "KEYS_REGISTERED_ELSEWHERE",
+}
+
+/**
+ * viem wraps the wallet's no, and its own chain check before the send, in its errors; the page reads
+ * them as a top-level 4001 and `CHAIN_MISMATCH`.
+ */
+function walletError(err: unknown): unknown {
+	if (!(err instanceof BaseError)) return err
+	if (err.walk((e) => e instanceof UserRejectedRequestError)) return new ProviderError(4001, "The wallet declined the request.")
+	if (err.walk((e) => e instanceof ChainMismatchError)) return new BridgeFailure("CHAIN_MISMATCH")
+	return err
+}
+
+/** Registration's calls go out from the owner through the injected wallet, never the demo sender. */
+function registration(
+	c: Ctx,
+	live: () => void,
+	open: () => boolean,
+): Pick<Session, "registrationStep" | "sendRegistration" | "registrationReceipt"> {
+	const { s, deps, timing } = c
+	return {
+		async registrationStep(after) {
+			live()
+			return s.pool.registrationStep(after).catch((err: unknown) => {
+				const code = err instanceof PoolClientError ? REGISTRATION_CODES[err.code] : undefined
+				throw code ? new BridgeFailure(code) : err
+			})
+		},
+		async sendRegistration(call, handoff) {
+			live()
+			if (!isAddressEqual(call.from, s.l1Address)) throw new BridgeFailure("REGISTER_FROM_OWNER")
+			// viem reads the chain before it asks the wallet, so this session can close, and the same owner
+			// sign in again, after the check above; only this session's own state tells the two apart.
+			let closed = false
+			const wallet = deps.l1.settleWallet({ sender: s.l1Address, demo: false }, () => {
+				closed = !open()
+				if (closed) throw new BridgeFailure("SESSION_CLOSED")
+				handoff()
+			})
+			return wallet
+				.sendTransaction({ to: call.to, data: call.data, value: call.value, chain: wallet.chain })
+				.catch((err: unknown) => {
+					throw closed ? new BridgeFailure("SESSION_CLOSED") : walletError(err)
+				})
+		},
+		// viem answers a replaced transaction with its replacement's receipt; one naming no transaction is none.
+		registrationReceipt: (hash) =>
+			deps.reads
+				.waitForTransactionReceipt({ hash, timeout: timing.receiptTimeoutMs, pollingInterval: timing.pollingIntervalMs })
+				.then(
+					(r) => (isHash(r.transactionHash) ? { status: r.status, blockNumber: r.blockNumber, hash: r.transactionHash } : null),
+					() => null,
+				),
+	}
+}
+
+async function records(c: Ctx): Promise<BridgeRecordView[]> {
+	const views = (await c.client.records(c.s)).map(appView)
+	for (const v of views) if (v.receipt) c.known.set(v.id, { receipt: v.receipt, recipient: v.recipient })
+	return views
+}
+
+async function recover(c: Ctx, recipient: AztecAddress): Promise<BridgeRecordView[]> {
+	return (await c.client.recover(c.s, sdk(recipient))).map(({ id, ...receipt }) => {
+		c.known.set(id, { receipt, recipient })
+		const { nullifier, amount, l1TxHash } = receipt
+		return { id, nullifier, recipient, amount, l1TxHash, step: "mined", receipt }
+	})
+}
+
+/** The record a receipt belongs to: the journal names it, and the chain does when the journal could not. */
+async function viewOf(c: Ctx, receipt: BridgeReceipt, recipient: AztecAddress): Promise<BridgeRecordView> {
+	const mine = (v: BridgeRecordView) => v.nullifier === receipt.nullifier
+	const found = (await records(c)).find(mine) ?? (await recover(c, recipient)).find(mine)
+	if (!found) throw new BridgeFailure("RPC_INCONSISTENT")
+	return found
+}
+
+async function knownOrRead(c: Ctx, id: string): Promise<Known> {
+	const k = c.known.get(id) ?? (await records(c).then(() => c.known.get(id)))
+	if (!k) throw new BridgeFailure("NOT_CLAIMABLE")
+	return k
+}
+
+async function prove(c: Ctx, a: Attempt): Promise<Proved> {
+	const recipient = sdk(a.recipient)
+	const spend = await (c.deps.prepare ?? prepareBridgeSpend)(c.s, { note: a.note, amount: a.amount, portal: c.portal, recipient }).catch(
+		(err: unknown) => {
+			throw asPageError(err)
+		},
+	)
+	const proved = Object.freeze({ note: a.note, label: spend.change.label, amount: spend.amount, change: spend.change.value }) as Proved
+	c.proofs.set(proved, { spend, attempt: a })
+	return proved
+}
+
+/** Refuses a proof made under another attempt, or spent already, before anything reaches the bridge client. */
+async function submit(c: Ctx, p: Proved, a: Attempt, on: SubmitHooks, o?: { acceptUncertain?: true }): Promise<BridgeRecordView> {
+	const bound = c.proofs.get(p)
+	c.proofs.delete(p)
+	if (bound?.attempt !== a) throw new BridgeFailure("SPEND_MISMATCH")
+	const wallet = c.deps.l1.spendWallet(a, on.handoff, on)
+	const options: SubmitOptions = { onReprove: (code) => on.reproving(code), ...(o?.acceptUncertain ? { acceptUncertain: true } : {}) }
+	const receipt = await c.client.submit(bound.spend, wallet, c.s, options).catch((err: unknown) => {
+		throw asPageError(err)
+	})
+	return viewOf(c, receipt, a.recipient)
+}
+
+const oneRun = (a: Attempt, b: Attempt) =>
+	a.owner === b.owner &&
+	a.sender === b.sender &&
+	a.demo === b.demo &&
+	a.recipient === b.recipient &&
+	a.deployment === b.deployment &&
+	a.chainId === b.chainId &&
+	a.epoch === b.epoch
+
+/** Each proof's spend, refused unless every proof answers for its own attempt, once, and the attempts are one run's. */
+function boundSpends(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[]): PreparedBridgeSpend[] {
+	const [first] = attempts
+	if (!first || ps.length !== attempts.length || attempts.some((a) => !oneRun(a, first))) throw new BridgeFailure("SPEND_MISMATCH")
+	return ps.map((p, i) => {
+		const bound = c.proofs.get(p)
+		c.proofs.delete(p)
+		if (bound?.attempt !== attempts[i]) throw new BridgeFailure("SPEND_MISMATCH")
+		return bound.spend
+	})
+}
+
+function outcomeOf(item: BatchItem, note: bigint, view: BridgeRecordView | undefined): BatchOutcome {
+	if (item.outcome === "bridged")
+		return view
+			? { note, outcome: "bridged", record: view }
+			: { note, outcome: "uncertain", code: "RPC_INCONSISTENT", l1TxHash: item.receipt.l1TxHash }
+	const { outcome, code, l1TxHash, stale, revert } = item
+	return {
+		note,
+		outcome,
+		code,
+		...(view ? { record: view } : {}),
+		...(l1TxHash ? { l1TxHash } : {}),
+		...(stale !== undefined ? { stale } : {}),
+		...(revert ? { reason: revert } : {}),
+	}
+}
+
+/**
+ * A bridged item's record, from core's verified receipt: a view of the journal or `recover` that already
+ * carries it (its amount and transaction) as it stands, else one built from the receipt and the run's
+ * `recipient` under the id they give the nullifier, registered for that id as `records` registers one.
+ * A journal view without it can be an earlier attempt's, of another amount or recipient. `undefined`
+ * when no view names the nullifier.
+ */
+function bridgedView(
+	c: Ctx,
+	item: BatchItem & { outcome: "bridged" },
+	views: readonly BridgeRecordView[],
+	recipient: AztecAddress,
+): BridgeRecordView | undefined {
+	const r = item.receipt
+	const mine = views.filter((v) => v.nullifier === item.nullifier)
+	const carried = mine.find((v) => v.amount === r.amount && v.receipt?.l1TxHash === r.l1TxHash)
+	const id = mine[0]?.id
+	if (carried || id === undefined) return carried
+	c.known.set(id, { receipt: r, recipient })
+	return { id, nullifier: r.nullifier, recipient, amount: r.amount, l1TxHash: r.l1TxHash, step: "mined", receipt: r }
+}
+
+/**
+ * Each item with its note and record. Nothing past the send may throw, since the items already say what
+ * happened: a bridged item whose record cannot be read is reported uncertain, which Check again places.
+ */
+async function outcomesOf(c: Ctx, items: readonly BatchItem[], notes: ReadonlyMap<bigint, bigint>, recipient: AztecAddress) {
+	const views = await records(c).catch((): BridgeRecordView[] => [])
+	const unread = items.some((i) => i.outcome === "bridged" && !views.some((v) => v.nullifier === i.nullifier))
+	const all = unread ? [...views, ...(await recover(c, recipient).catch((): BridgeRecordView[] => []))] : views
+	return items.map((item) =>
+		outcomeOf(
+			item,
+			notes.get(item.nullifier) as bigint,
+			item.outcome === "bridged" ? bridgedView(c, item, all, recipient) : all.find((v) => v.nullifier === item.nullifier),
+		),
+	)
+}
+
+async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<BatchOutcome[]> {
+	const spends = boundSpends(c, ps, attempts)
+	const first = attempts[0] as Attempt
+	const wallet = c.deps.l1.spendWallet(first, on.handoff, on)
+	const items = await c.client.submitBatch(spends, wallet, c.s, { onReprove: (code) => on.reproving(code) }).catch((err: unknown) => {
+		throw asPageError(err)
+	})
+	const notes = new Map(spends.map((s, i) => [s.nullifier, (attempts[i] as Attempt).note]))
+	return outcomesOf(c, items, notes, first.recipient)
+}
+
+/**
+ * A chunk with a claimed record fails the wallet's simulation past the handoff, where the page cannot
+ * tell it from a send, so each record must read unclaimed now: claimable in the journal, or among
+ * `recover`'s unclaimed bridges with the receipt being claimed. The latter holds over a journal record
+ * of an earlier attempt under the same id, which core reads against that attempt's amount and
+ * recipient. A journal record read claimed refuses the chunk and is named in the refusal, since core
+ * drops it on that read, even when `recover` failed; otherwise either read failing refuses it.
+ */
+async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: BridgeReceipt }[], recipient: AztecAddress) {
+	const [read, listed] = await Promise.allSettled([records(c), recover(c, recipient)])
+	const views = read.status === "fulfilled" ? read.value : []
+	const step = (id: string) => views.find((v) => v.id === id)?.step
+	const claimed = chunk.filter((k) => step(k.id) === "claimed").map((k) => k.id)
+	if (claimed.length > 0) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
+	for (const r of [read, listed]) if (r.status === "rejected") throw r.reason
+	const open = listed.status === "fulfilled" ? listed.value : []
+	const recovered = ({ id, receipt: r }: (typeof chunk)[number]) =>
+		open.some((v) => v.id === id && v.amount === r.amount && v.l1TxHash === r.l1TxHash)
+	if (chunk.some((k) => step(k.id) !== "claimable" && !recovered(k))) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
+}
+
+async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks): Promise<Sent> {
+	if (ids.length === 0 || ids.length > SPONSORED_CALLS_PER_TX || new Set(ids).size !== ids.length)
+		throw new RangeError(`a claim batch carries 1 to ${SPONSORED_CALLS_PER_TX} distinct records`)
+	const known = await Promise.all(ids.map((id) => knownOrRead(c, id)))
+	const from = (known[0] as Known).recipient
+	if (known.some((k) => k.recipient !== from)) throw new RangeError("a claim batch claims to one recipient")
+	await assertUnclaimed(
+		c,
+		ids.map((id, i) => ({ id, receipt: (known[i] as Known).receipt })),
+		from,
+	)
+	const parts = await Promise.all(known.map((k) => c.client.claimCall(c.s, k.receipt)))
+	// The SponsoredFPC a single claim pays through, from bridge-core's own derivation.
+	const payload = await sponsoredBatch(appAddress((await sponsoredFpcAddress()).toString()), parts)
+	return sendThroughWallet(c.deps.aztec, { epoch: on.epoch, from, payload, contracts: registeredBy("claim"), handoff: on.handoff })
+}
+
+function batchPort(c: Ctx, live: () => void): BatchPort {
+	return {
+		async limits() {
+			const { maxBatch, capacity } = await c.client.batchLimits()
+			return { asset: c.asset, maxBatch, capacity }
+		},
+		async submit(ps, attempts, on) {
+			live()
+			return submitBatch(c, ps, attempts, on)
+		},
+		async claim(ids, on) {
+			live()
+			return claimBatch(c, ids, on)
+		},
+	}
+}
+
+function stackSession(c: Ctx): Session {
+	const { s, deps } = c
+	let open = true
+	const live = () => {
+		if (!open) throw new BridgeFailure("SESSION_CLOSED")
+	}
+	return {
+		owner: s.l1Address,
+		...registration(c, live, () => open),
+		notes: () => s.pool.notes(),
+		nullifierOf: (commitment) => s.pool.nullifierOf(commitment),
+		async preflight(recipient, epoch) {
+			live()
+			await c.client.preflight({ recipient: sdk(recipient), wallet: preflightWallet(deps.aztec, epoch) })
+		},
+		warmUp: c.warm,
+		async prove(a) {
+			live()
+			return prove(c, a)
+		},
+		cancelProve: () => deps.prover.cancel(),
+		async submit(p, a, on, o) {
+			live()
+			return submit(c, p, a, on, o)
+		},
+		async waitClaimable(id, signal) {
+			await c.client.waitClaimable((await knownOrRead(c, id)).receipt, { signal })
+		},
+		async claim(id, on) {
+			live()
+			const { receipt, recipient } = await knownOrRead(c, id)
+			const payload = await c.client.claimPayload(s, receipt)
+			return sendThroughWallet(deps.aztec, {
+				epoch: on.epoch,
+				from: recipient,
+				payload,
+				contracts: registeredBy("claim"),
+				handoff: on.handoff,
+			})
+		},
+		records: () => records(c),
+		recover: (recipient) => recover(c, recipient),
+		l1TxState: (hash) => l1TxState(deps.reads, hash),
+		batch: batchPort(c, live),
+		close() {
+			open = false
+			c.proofs = new WeakMap()
+			c.known.clear()
+		},
+	}
+}
+
+/**
+ * Fetches and checks the proved circuit's files, so the first proof does not wait on them. pool-client
+ * reports a file that failed to load and one that broke its pin alike, as `ARTIFACT_MISMATCH`.
+ */
+async function warmUp(artifacts: ArtifactSource): Promise<void> {
+	try {
+		await createArtifacts(artifacts).ensure(PROVED_CIRCUIT)
+	} catch (err) {
+		throw err instanceof PoolClientError && err.code === "ARTIFACT_MISMATCH" ? new BridgeFailure("PROVING_FILES_FAILED") : err
+	}
+}
+
+export function stackSessions(deps: SessionDeps): SessionPort {
+	const open = deps.open ?? openBridgeSession
+	const manifest = parseStackManifest(deps.manifest)
+	const bridge = manifest.bridge
+	if (!bridge) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
+	const timing = bridgeTiming(manifest)
+	const client = deps.client ?? createBridgeClient({ manifest, journal: journalStore(deps.storage), timing })
+	// Once per port, which the page makes once: every sign-in shares the files' first check.
+	const warm = loadOnce(() => warmUp(deps.artifacts))
+	return {
+		async open({ owner, sign }) {
+			const signature = await sign(secretDerivationTypedData(owner))
+			const s = await open({ manifest, l1Address: owner, signature, artifacts: deps.artifacts, prover: deps.prover })
+			return stackSession({
+				s,
+				deps,
+				client,
+				portal: bridge.portal,
+				asset: getAddress(manifest.pool.asset),
+				known: new Map(),
+				proofs: new WeakMap(),
+				timing,
+				warm,
+			})
+		},
+		// A mined bridge stays recoverable from the signature and the chain; an unmined record goes with the journal.
+		forget: async () => forgetJournal(deps.storage),
+	}
+}
+
+let pageProver: DelegatingProver | undefined
+
+/** The page's one prover; its worker starts on the first proof. */
+export function proverFor(timer: Timer): DelegatingProver {
+	pageProver ??= delegatingProver(
+		spawnWorker(() => new Worker(new URL("./prover.worker.ts", import.meta.url), { type: "module" })),
+		timer,
+	)
+	return pageProver
+}

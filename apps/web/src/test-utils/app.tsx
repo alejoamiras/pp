@@ -1,25 +1,38 @@
 /**
  * Renders the whole app over a fresh fixture world. A "reload" is a second render over the same store,
- * as the browser's `sessionStorage` carries the world across one. Frames resolve at once and nothing
- * polls, so the only clock is the fixture's chain time.
+ * as the browser's `sessionStorage` carries the world across one. Frames resolve at once, and nothing
+ * polls unless `poll` sets a refetch interval.
  */
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect } from "vitest"
 import { AppRoot } from "../app/AppRoot"
 import { createFixtureSource, type KeyValue } from "../data/fixtures"
+import { encode } from "../data/fixtures/codec"
+import { seedWorld, type WorldState } from "../data/fixtures/seed"
+import { STORAGE_KEY } from "../data/fixtures/world"
 import type { DataSource } from "../data/source"
+import { target } from "../target"
 
 export function memoryStore(): KeyValue {
 	const m = new Map<string, string>()
 	return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) }
 }
 
-export function renderApp(o: { store?: KeyValue; patch?: (s: DataSource) => DataSource } = {}) {
+/** A store whose world starts as the seed with `edit` applied, as a reload over that world would find it. */
+export function seededStore(edit: (s: WorldState) => void): KeyValue {
+	const s = seedWorld(target.l1ChainId)
+	edit(s)
+	const store = memoryStore()
+	store.setItem(STORAGE_KEY, encode(s))
+	return store
+}
+
+export function renderApp(o: { store?: KeyValue; patch?: (s: DataSource) => DataSource; poll?: number } = {}) {
 	const { source, control } = createFixtureSource(o.store ?? memoryStore())
 	const user = userEvent.setup({ pointerEventsCheck: 0 })
 	const used = o.patch ? o.patch(source) : source
-	const view = render(<AppRoot source={used} frame={async () => {}} poll={false} />)
+	const view = render(<AppRoot source={used} frame={async () => {}} poll={o.poll ?? false} />)
 	return { source: used, control, user, ...view }
 }
 

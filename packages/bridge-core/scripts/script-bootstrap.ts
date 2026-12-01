@@ -17,6 +17,9 @@ import {
 	type WalletClient,
 } from "viem"
 
+/** A transport that refuses a redirect, which would take reads and sends off the endpoint named. */
+const pinned = (rpcUrl: string) => http(rpcUrl, { fetchOptions: { redirect: "error" } })
+
 /** L1 wallet + public client pair. Generic over chain + account so viem's
  *  literal narrowing survives — `writeContract`/`deployContract` keep their
  *  optional chain/account params at every call site, no casts needed. */
@@ -24,6 +27,8 @@ export function createL1Clients<TChain extends Chain, TAccount extends Account>(
 	chain: TChain
 	rpcUrl: string
 	account: TAccount
+	/** Wraps the wallet's transport only, the one that sends; the public client stays plain. Default none. */
+	wrapWalletTransport?: (transport: Transport) => Transport
 }): {
 	wallet: WalletClient<Transport, TChain, TAccount>
 	pub: PublicClient<Transport, TChain>
@@ -35,9 +40,10 @@ export function createL1Clients<TChain extends Chain, TAccount extends Account>(
 	const wallet = createWalletClient({
 		account: opts.account,
 		chain: opts.chain,
-		transport: http(opts.rpcUrl),
+		transport: opts.wrapWalletTransport ? opts.wrapWalletTransport(pinned(opts.rpcUrl)) : pinned(opts.rpcUrl),
+		ccipRead: false,
 	}) as unknown as WalletClient<Transport, TChain, TAccount>
-	const pub = createPublicClient({ chain: opts.chain, transport: http(opts.rpcUrl) })
+	const pub = createPublicClient({ chain: opts.chain, transport: pinned(opts.rpcUrl), ccipRead: false })
 	return { wallet, pub }
 }
 
@@ -58,8 +64,11 @@ export function createL2Wallet(opts: {
 	proverEnabled: boolean
 	sandboxKeysOnly?: boolean
 	hooks?: PxeHooks
+	/** A store the caller owns and removes, such as a stack's run directory; only for sandbox keys. */
+	dataDirectory?: string
 }): Promise<EmbeddedWallet> {
-	const dataDirectory = ownedWalletStore("wallet", { sandboxKeysOnly: opts.sandboxKeysOnly ?? false })
+	if (opts.dataDirectory && !opts.sandboxKeysOnly) throw new Error("a caller-owned wallet store may hold sandbox keys only")
+	const dataDirectory = opts.dataDirectory ?? ownedWalletStore("wallet", { sandboxKeysOnly: opts.sandboxKeysOnly ?? false })
 	return EmbeddedWallet.create(opts.nodeUrl, { pxe: { proverEnabled: opts.proverEnabled, dataDirectory, hooks: opts.hooks } })
 }
 

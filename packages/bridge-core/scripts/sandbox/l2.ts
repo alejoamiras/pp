@@ -59,6 +59,7 @@ export async function createActor(
 	secret: Hex,
 	salt: bigint = SANDBOX_ACTOR_SALT,
 	log: (line: string) => void = console.log,
+	signal?: AbortSignal,
 ): Promise<Actor> {
 	const { address, manager } = await actorAccount(wallet, secret, salt)
 	await deployAccountIfAbsent({
@@ -67,6 +68,7 @@ export async function createActor(
 		from: address,
 		fee,
 		log: (stage) => log(`  actor account ${stage}: ${address.toString()}`),
+		...(signal ? { signal } : {}),
 	})
 	return { secret, salt, address }
 }
@@ -81,15 +83,6 @@ export interface L2Base {
 	fee: Record<string, unknown>
 	relayer: AztecAddress
 	relayerOpts: Record<string, unknown>
-	/** Sends as the base actor, the hub's guardian; set once the wallet holds that account. */
-	guardianOpts: Record<string, unknown>
-}
-
-/** Registers the base actor in this wallet and makes it the guardian sender. */
-export async function adoptGuardian(base: L2Base, secret: Hex, salt: bigint): Promise<AztecAddress> {
-	const guardian = await actorAddress(base.wallet, secret, salt)
-	base.guardianOpts = { from: guardian, fee: base.fee, wait: { waitForStatus: TxStatus.PROPOSED } }
-	return guardian
 }
 
 export async function connectL2(nodeUrl: string): Promise<L2Base> {
@@ -108,7 +101,6 @@ export async function connectL2(nodeUrl: string): Promise<L2Base> {
 		fee: paid,
 		relayer,
 		relayerOpts: { from: relayer, fee: paid, wait: { waitForStatus: TxStatus.PROPOSED } },
-		guardianOpts: {},
 	}
 }
 

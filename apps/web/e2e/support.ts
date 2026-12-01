@@ -1,17 +1,29 @@
 /**
  * What the web specs share: the watch every test ends on (zero CSP violations, zero page errors), the
- * wallet frame and its control hook, the connect flow, and the fixture world's control hook. A function
- * passed to `evaluate` runs in the page, so each one reaches its hook on its own.
+ * wallet frame and its control hook, the connect flow, the pool sign-in and a bridge claimed to the
+ * connected account, exit tickets read apart from the page and their rows, a payee's asset on Ethereum,
+ * and what a landed private exit may make public. A function passed to `evaluate` runs in the page, so
+ * each one reaches its hook on its own.
  */
-import type { Frame, Page } from "@playwright/test"
+import type { AztecNode } from "@aztec-labs/aztec.js/node"
+import { TxHash } from "@aztec-labs/aztec.js/tx"
+import { computeFeePayerBalanceLeafSlot } from "@aztec-labs/protocol-contracts/fee-juice"
+import type { Frame, Locator, Page } from "@playwright/test"
+import { type BridgeClient, createBridgeClient, type ExitTicket, sponsoredFpcAddress } from "@pp/bridge-core"
+import { anvilKey } from "@pp/bridge-core/sandbox"
+import type { L1WalletControl } from "@pp/e2e-kit/fixtures/l1-wallet.ts"
 import { expect } from "@pp/e2e-kit/fixtures/test.ts"
 import type { TestWalletControl } from "@pp/e2e-kit/test-wallet/globals"
-import type { FixtureSnapshot } from "../src/data/fixtures/control"
+import type { PoolNoteView } from "@pp/pool-client"
+import { type Address, createPublicClient, erc20Abi, http } from "viem"
+import { formatAmount, plainAmount } from "../src/ui/format"
+import type { seededStack } from "./stack"
+
+type Seeded = Awaited<ReturnType<typeof seededStack>>
 
 declare global {
 	interface Window {
 		__ppCspViolations?: string[]
-		__ppSeen?: Record<string, string>
 	}
 }
 
@@ -97,46 +109,121 @@ export async function chooseWallet(page: Page, o: WalletChoice): Promise<Frame> 
 	return frame
 }
 
-/** Signs in to the fixture pool as its owner, as the fixture Ethereum wallet first selects it. */
+/** The bridge form of `commitment`'s row with `amount` typed in. */
+export async function openForm(page: Page, commitment: bigint, amount: string) {
+	await page.locator(`[data-testid="note-row"][data-commitment="${commitment}"]`).getByRole("button", { name: "Bridge to Aztec" }).click()
+	const form = page.getByTestId("bridge-form")
+	await form.getByLabel(/Amount to bridge/).fill(amount)
+	return form
+}
+
+/** Signs in to the pool as the Ethereum wallet's selected account, its owner, and waits for a note. */
 export async function signInToPool(page: Page): Promise<void> {
 	await page.getByTestId("eth-sign-in").click()
 	await expect(page.getByTestId("note-row").first()).toBeVisible()
 }
 
-/** The fixture world as the page holds it: the chain, for a fixture build. */
-export function fixtureState(page: Page): Promise<FixtureSnapshot> {
-	return page.evaluate(() => {
-		const control = window.__ppFixtures
-		if (!control) throw new Error("this build exposes no __ppFixtures")
-		return control.state()
-	})
+/** A row's amount, which `Amount` renders as the figure followed by the symbol in a `small`. */
+export const amountOf = (row: Locator) => row.locator("span:has(> small)")
+
+/** Logs how long each step took since the previous one (`start` resets), so a spec's waits stay sized from measurements. */
+export function stepLog(spec: string): (name: string) => void {
+	let last = Date.now()
+	return (name) => {
+		const now = Date.now()
+		if (name !== "start") console.log(`[${spec}] ${name}: ${((now - last) / 1000).toFixed(2)} s`)
+		last = now
+	}
 }
 
-/** Mines `blocks` fixture Ethereum blocks (12 s of chain time each; an Aztec block every six). */
-export function advance(page: Page, blocks: number): Promise<void> {
-	return page.evaluate((n) => window.__ppFixtures?.advance(n), blocks)
-}
-
-/** Selects the pool owner or the separate sender in the fixture Ethereum wallet. */
-export function selectL1Account(page: Page, which: "owner" | "sender"): Promise<void> {
-	return page.evaluate((w) => window.__ppFixtures?.selectL1Account(w), which)
+export interface ClaimedLabel {
+	/** The connected wallet's session frame. */
+	frame: Frame
+	/** The bridged label's row, once it shows the claimed amount. */
+	row: Locator
 }
 
 /**
- * Records the text of the first element with `testId` to enter the document from now on, for a view
- * too brief to poll for; `seen` reads it back (`undefined` while it has not appeared).
+ * From a fresh page: signs in as the stack's user, connects `o.wallet`, bridges `o.amount` of `o.note`
+ * from the build's demo sender and claims it to the wallet's account.
  */
-export async function recordFirst(page: Page, testId: string): Promise<{ seen(): Promise<string | undefined> }> {
-	await page.evaluate((id) => {
-		window.__ppSeen ??= {}
-		const seen = window.__ppSeen
-		const observer = new MutationObserver(() => {
-			const el = document.querySelector(`[data-testid="${id}"]`)
-			if (!el) return
-			seen[id] = el.textContent ?? ""
-			observer.disconnect()
-		})
-		observer.observe(document.body, { childList: true, subtree: true })
-	}, testId)
-	return { seen: () => page.evaluate((id) => window.__ppSeen?.[id], testId) }
+export async function bridgeAndClaim(
+	page: Page,
+	o: {
+		s: Seeded
+		note: PoolNoteView
+		amount: bigint
+		wallet: WalletChoice
+		l1: Pick<L1WalletControl, "setAccount">
+		step(name: string): void
+		wait: { claimable: number; claimed: number }
+	},
+): Promise<ClaimedLabel> {
+	const screen = page.getByTestId("bridge-screen")
+	await page.goto("/")
+	await o.l1.setAccount(anvilKey(o.s.stack.accounts.user.index))
+	await signInToPool(page)
+	const frame = await connectWallet(page, o.wallet)
+	const form = await openForm(page, o.note.commitment, plainAmount(o.amount, o.s.decimals))
+	await form.getByRole("button", { name: "Send from the local dev account" }).click()
+	o.step("start")
+	await form.getByRole("button", { name: "Bridge to Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-step", "claimable", { timeout: o.wait.claimable })
+	o.step("claimable")
+	await screen.getByRole("button", { name: "Claim on Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-step", "claimed", { timeout: o.wait.claimed })
+	o.step("claimed")
+	await screen.getByRole("button", { name: "Back to balances" }).last().click()
+	const row = page.locator(`[data-testid="label-row"][data-label="${o.note.label}"]`)
+	await expect(row).toContainText(formatAmount(o.amount, o.s.decimals, 2), { timeout: 30_000 })
+	return { frame, row }
+}
+
+/** Bridge-core's client on the stack, reading tickets from the chain apart from the page; its journal lives as long as the test. */
+export function stackClient(s: Seeded): BridgeClient {
+	const m = new Map<string, string>()
+	const journal = {
+		getItem: (k: string) => m.get(k) ?? null,
+		setItem: (k: string, v: string) => void m.set(k, v),
+		removeItem: (k: string) => void m.delete(k),
+	}
+	return createBridgeClient({ manifest: s.manifest, journal })
+}
+
+/** The Exits screen's row for `ticket`, keyed as the screen keys it: deployment, transaction, message index. */
+export function exitRow(page: Page, s: Seeded, ticket: ExitTicket): Locator {
+	const deployment = `${s.manifest.chainId}:${s.manifest.bridge.portal}:${s.manifest.bridge.hub}`.toLowerCase()
+	return page.locator(`[data-testid="exit-row"][data-key="${deployment}:${ticket.l2TxHash}:${ticket.messageIndexInTx}"]`)
+}
+
+/** What `holder` holds of the pool's asset on Ethereum. */
+export function assetBalance(s: Seeded, holder: Address): Promise<bigint> {
+	const reads = createPublicClient({ transport: http(s.manifest.l1Rpc), ccipRead: false })
+	return reads.readContract({ address: s.manifest.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [holder] })
+}
+
+/**
+ * Fails unless the landed private exit `hash` published no public log but the hub's ticket, named
+ * `account` in none, and wrote no public data but the SponsoredFPC's fee balance.
+ */
+export async function expectNoAccountInPublic(node: AztecNode, hash: string, hub: string, account: string): Promise<void> {
+	const effect = await node.getTxEffect(TxHash.fromString(hash))
+	if (!effect) throw new Error(`the node has no effect for ${hash}`)
+	const logs = effect.data.publicLogs
+	expect(
+		logs.map((l) => l.contractAddress.toString().toLowerCase()),
+		"the hub's ticket is the only public log",
+	).toEqual([hub.toLowerCase()])
+	for (const l of logs)
+		expect(
+			l.fields.map((f) => f.toBigInt()),
+			"no public log names the account",
+		).not.toContain(BigInt(account))
+	const feeLeaf = await computeFeePayerBalanceLeafSlot(await sponsoredFpcAddress())
+	const writes = effect.data.publicDataWrites
+	expect(writes.length, "the sponsor's fee is written").toBeGreaterThan(0)
+	expect(
+		writes.every((w) => w.leafSlot.equals(feeLeaf)),
+		"the sponsor's fee balance is the only public write",
+	).toBe(true)
 }

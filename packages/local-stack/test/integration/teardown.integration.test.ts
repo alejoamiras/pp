@@ -3,13 +3,14 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseStackManifest } from "@pp/bridge-core"
+import { type Hex, parseAspSnapshot, readRootRecord } from "@pp/label-paths"
 import { type PoolEnv, startPoolEnv } from "@pp/pp-env"
 import { createPublicClient, http, type PublicClient } from "viem"
 import { AttachRefused } from "../../src/attach.ts"
 import { nodeInfo } from "../../src/node-rpc.ts"
 import { newRunId } from "../../src/run-dir.ts"
 import { startStack } from "../../src/stack.ts"
-import { portsOwnedBy, processTree, registryRows, residueOf, sampleTree } from "./residue.ts"
+import { lookAtGroups, portsOwnedBy, processTree, registryRows, residueOf, sampleTree } from "./residue.ts"
 
 const REPO = join(import.meta.dirname, "..", "..", "..", "..")
 const BOOT_MS = 600_000
@@ -32,7 +33,6 @@ async function reap(run: Reapable): Promise<void> {
 				if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err
 			}
 		}
-		for (const g of run.tree.unverifiedAlive()) console.warn(`[reap] left group ${g} alone: its leader is not the process sampled`)
 	}
 	const { child } = run
 	if (child.exitCode === null && child.signalCode === null) {
@@ -44,6 +44,8 @@ async function reap(run: Reapable): Promise<void> {
 	}
 	run.stopSampling()
 	kill()
+	for (const g of await lookAtGroups(run.tree.unverifiedAlive()).settle())
+		console.warn(`[reap] left group ${g} alone: its leader is not the process sampled`)
 }
 
 /** One CLI run in its own process group, with its output, its sampled tree and the ports it claimed. */
@@ -140,6 +142,12 @@ describe.skipIf(!process.env.PP_STACK_INTEGRATION)("a stack tears down exactly w
 			expect(await client.getCode({ address })).toBeTruthy()
 		expect((await fetch(new URL("/health", m.pool.aspApiUrl))).ok).toBe(true)
 		expect((await nodeInfo(m.aztecNode)).l1ChainId).toBe(31337)
+		const [bot, bridge] = [m.bot, m.bridge]
+		if (!bot || !bridge) throw new Error("the manifest has no bot or bridge block")
+		const snap = parseAspSnapshot(await (await fetch(new URL("/v1/snapshots/latest", bot.url))).json())
+		const record = await readRootRecord({ aztecNode: m.aztecNode, registry: bridge.registry as Hex })
+		expect(record.sequence).toBeGreaterThan(0n)
+		expect([snap.sequence, snap.poolRoot, snap.birthRoot]).toEqual([record.sequence, record.poolRoot, record.birthRoot])
 		const cliPid = Number(run.lines.find((l) => l.startsWith("[stack] run "))?.match(/pid (\d+)$/)?.[1])
 		expect(Number(readFileSync(join(path, "..", "pid"), "utf8"))).toBe(cliPid)
 		const t0 = Date.now()

@@ -9,6 +9,7 @@ bun-debug.log*
 node_modules/
 dist
 dist-ssr
+dist-testnet*
 *.local
 
 # Secrets / env (committed templates are .env.example only)
@@ -27,6 +28,9 @@ dist-ssr
 
 # sandbox deploy output (instance-specific) — deploy-sandbox.ts writes here for manual inspection
 packages/bridge-core/sandbox-deploy/
+
+# the prover's setup files, which it keeps in its working directory when HOME is unset
+.bb-crs/
 
 # browser and script PXE data
 .playwright-mcp/

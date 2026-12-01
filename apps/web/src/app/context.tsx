@@ -1,19 +1,29 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
-import type { Address } from "viem"
-import { dispatchRefusal, guardAztec } from "../data/actions"
+import type { Address, Hash } from "viem"
+import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
 import type { AztecAction } from "../data/capabilities"
 import type { UiCode } from "../data/errors"
+import { holdsOf } from "../data/reconcile"
 import type { DataSource } from "../data/source"
+import type { AztecAddress } from "../data/stack-types"
 import type { AztecConnection } from "../data/wallet/types"
 import { type Connect, useConnect } from "../features/connect/useConnect"
 import { createLiveStore, type LiveStore } from "./live"
-import { POOL_KEY, usePool } from "./queries"
+import { POOL_KEY, REGISTRATION_KEY, usePool } from "./queries"
 import { type BridgeFlow, useBridgeFlow } from "./useBridgeFlow"
 import { type Ethereum, useEthereum } from "./useEthereum"
+import { type InFlight, useInFlight } from "./useInFlight"
 import { type Tx, useTx } from "./useTx"
 
 export type View = "home" | "bridge" | "exits"
+
+/**
+ * Why a collect did not end collected, and the Ethereum transaction it names, if any. `earlier` holds
+ * every earlier collect's transaction that may still pay the exit out, oldest first, kept through later
+ * attempts.
+ */
+export type CollectFailure = { code: UiCode; txHash?: Hash; earlier?: readonly Hash[] }
 
 export interface App {
 	source: DataSource
@@ -21,9 +31,16 @@ export interface App {
 	eth: Ethereum
 	connect: Connect
 	connection: AztecConnection | null
+	/**
+	 * The Aztec account the page reads and sends as, and bridges into: the one picked in this connection,
+	 * else its first. `null` with no connection.
+	 */
+	aztecAccount: AztecAddress | null
+	/** Picks one of the connection's accounts; any other address is ignored. */
+	selectAztecAccount(account: AztecAddress): void
 	/** The guarded port: a call the grant does not cover rejects before the port sees it. */
 	aztec: DataSource["aztec"]
-	refusal(action: AztecAction): Extract<UiCode, "STAGE_UNSUPPORTED" | "NOT_GRANTED"> | null
+	refusal(action: AztecAction): Refusal | null
 	bridge: BridgeFlow
 	tx: Tx
 	view: View
@@ -31,6 +48,8 @@ export interface App {
 	/** Payees whose exits the Exits screen lists, beyond the owner and the selected account. */
 	payees: readonly Address[]
 	addPayee(payee: Address): void
+	/** Collects in flight by exit key, so leaving and reopening the Exits screen cannot send one twice or lose its failure. */
+	collecting: InFlight<CollectFailure>
 	refresh(): void
 	forget(): Promise<void>
 }
@@ -51,6 +70,15 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 	)
 	const connect = useConnect(source, onConnection)
 	const connection = connect.step.kind === "connected" ? connect.step.connection : null
+	// A pick belongs to the connection it was made in: every new connection starts on the wallet's first account.
+	const [picked, pick] = useState<{ epoch: number; account: AztecAddress } | null>(null)
+	const aztecAccount = connection === null ? null : picked?.epoch === connection.epoch ? picked.account : (connection.accounts[0] ?? null)
+	const selectAztecAccount = useCallback(
+		(account: AztecAddress) => {
+			if (connection?.accounts.includes(account)) pick({ epoch: connection.epoch, account })
+		},
+		[connection],
+	)
 	const grant = useRef(connection?.grant ?? null)
 	grant.current = connection?.grant ?? null
 	const { stage } = source.deployment
@@ -62,7 +90,7 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 		() => guardAztec(source.aztec, (a) => dispatchRefusal(grant.current, a, stage, source.deployment) === null),
 		[source, stage],
 	)
-	return { connect, connection, refusal, aztec }
+	return { connect, connection, aztecAccount, selectAztecAccount, refusal, aztec }
 }
 
 interface Props {
@@ -73,7 +101,7 @@ interface Props {
 
 export function AppProvider({ source, frame, children }: Props) {
 	const queryClient = useQueryClient()
-	const live = useMemo(() => createLiveStore(source.deployment.id), [source])
+	const live = useMemo(() => createLiveStore(source.deployment.id, source.l1.demo?.address ?? null), [source])
 	const eth = useEthereum(source, live)
 	const side = useAztecSide(source, live)
 	const [view, go] = useState<View>("home")
@@ -81,16 +109,21 @@ export function AppProvider({ source, frame, children }: Props) {
 	const refresh = useCallback(() => void queryClient.invalidateQueries(), [queryClient])
 	const tx = useTx(source, refresh)
 	const session = eth.status.kind === "in" ? eth.status.session : null
-	const bridge = useBridgeFlow({ source, live, session, canClaim: () => side.refusal("claim") === null, frame, settled: refresh })
+	const bridge = useBridgeFlow({ source, live, session, claimRefusal: () => side.refusal("claim"), frame, settled: refresh })
 	const pool = usePool(session, side.connection?.accounts ?? [], bridge.submitting).data
 	const { hold } = bridge
 
 	useEffect(() => {
-		hold(new Set(pool?.inFlight.keys()))
+		const { inFlight, unsettled } = holdsOf(pool)
+		hold(inFlight, unsettled)
 	}, [pool, hold])
 
 	useEffect(() => {
-		if (session === null) queryClient.removeQueries({ queryKey: [POOL_KEY] })
+		if (session === null) {
+			queryClient.removeQueries({ queryKey: [POOL_KEY] })
+			// The step only: a run's outcome stays with its owner, so an unconfirmed call's warning outlives a sign-out.
+			queryClient.removeQueries({ queryKey: [REGISTRATION_KEY] })
+		}
 	}, [session, queryClient])
 
 	const { connect } = side
@@ -105,6 +138,7 @@ export function AppProvider({ source, frame, children }: Props) {
 	}, [bridge, eth, connect, source, queryClient])
 
 	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
-	const app: App = { source, live, eth, ...side, bridge, tx, view, go, payees, addPayee, refresh, forget }
+	const collecting = useInFlight<CollectFailure>()
+	const app: App = { source, live, eth, ...side, bridge, tx, view, go, payees, addPayee, collecting, refresh, forget }
 	return <AppContext.Provider value={app}>{children}</AppContext.Provider>
 }

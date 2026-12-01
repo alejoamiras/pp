@@ -1,17 +1,8 @@
 import { describe, expect, it } from "vitest"
-import { BN254_P, SpecRangeError } from "./fields"
+import { BN254_P } from "./fields"
 import { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "./hash"
-import { assertLeanImtMember, buildLeanImt, type LabelPath, leanImtRoot, MAX_DEPTH } from "./lean-imt"
-
-const code = (f: () => unknown) => {
-	try {
-		f()
-	} catch (e) {
-		if (e instanceof SpecRangeError) return e.code
-		throw e
-	}
-	return "no error"
-}
+import { assertLeanImtMember, buildLeanImt, type LabelPath, leanImtRoot, MAX_DEPTH, MAX_SUBTREE_DEPTH } from "./lean-imt"
+import { code } from "./test-support"
 
 describe("circom Poseidon (poseidon-lite) against the spike's circomlibjs-checked values", () => {
 	it("pins hash_1, hash_2 and the pool formulas", () => {
@@ -43,15 +34,47 @@ describe("LeanIMT", () => {
 		}
 	})
 
+	it("reports progress up to the exact hash count of the build without changing its root or paths", () => {
+		for (const n of [0, 1, 2, 3, 5, 8, 13, 100]) {
+			const calls: [number, number][] = []
+			const tree = buildLeanImt(leaves(n), { onProgress: (hashed, total) => calls.push([hashed, total]) })
+			const plain = buildLeanImt(leaves(n))
+			expect(tree.root, `n=${n}`).toBe(plain.root)
+			for (let i = 0; i < n; i++) expect(tree.path(i)).toEqual(plain.path(i))
+			const total = Math.max(0, n - 1)
+			expect(calls, `n=${n}`).toEqual(Array.from({ length: total }, (_, i) => [i + 1, total]))
+		}
+	})
+
 	it("an empty tree has root 0 and no paths; more than 2^18 leaves are refused", () => {
 		const empty = buildLeanImt([])
 		expect(empty.root).toBe(0n)
 		expect(code(() => empty.path(0))).toBe("EmptyTree")
-		expect(code(() => buildLeanImt(Array<bigint>(2 ** MAX_DEPTH + 1).fill(1n)))).toBe("TreeTooLarge")
+		expect(code(() => buildLeanImt(Array<bigint>(2 ** MAX_SUBTREE_DEPTH + 1).fill(1n)))).toBe("TreeTooLarge")
 	})
 
 	it("refuses a zero leaf, which zk-kit would treat as an absent right child", () => {
 		expect(code(() => buildLeanImt([1n, 0n]))).toBe("FieldOutOfRange")
+	})
+
+	it("takes exactly 2^18 leaves, and leaves up to p − 1 but not p", () => {
+		// The first hash shows the build passed every check; stopping there keeps the row fast.
+		const stop = () => {
+			throw new Error("hashing")
+		}
+		expect(() => buildLeanImt(Array<bigint>(2 ** MAX_SUBTREE_DEPTH).fill(1n), { onProgress: stop })).toThrow("hashing")
+		expect(() => buildLeanImt([1n, BN254_P - 1n], { onProgress: stop })).toThrow("hashing")
+		// A lone leaf is never hashed, so only the build's own check can refuse it.
+		expect(code(() => buildLeanImt([BN254_P]))).toBe("FieldOutOfRange")
+	})
+
+	it("gives a path only for a leaf the tree holds, by its integer index", () => {
+		const built = buildLeanImt(leaves(3))
+		for (const index of [-1, 3, 1.5, Number.NaN])
+			expect(
+				code(() => built.path(index)),
+				String(index),
+			).toBe("IndexOutOfRange")
 	})
 
 	it("a built tree ignores later edits to the leaves array", () => {
@@ -72,11 +95,13 @@ describe("LeanIMT", () => {
 	}
 
 	it.each([
-		["depth 19", () => leanImtRoot(leaf, withPath({ depth: 19 })), "DepthOutOfRange"],
+		["depth 20", () => leanImtRoot(leaf, withPath({ depth: 20 })), "DepthOutOfRange"],
 		["fractional depth", () => leanImtRoot(leaf, withPath({ depth: 1.5 })), "DepthOutOfRange"],
+		["a negative depth", () => leanImtRoot(leaf, withPath({ depth: -1, index: 0 })), "DepthOutOfRange"],
+		["a negative index", () => leanImtRoot(leaf, withPath({ index: -1 })), "IndexOutOfRange"],
 		["an index bit at depth", () => leanImtRoot(leaf, withPath({ index: good.index | (1 << good.depth) })), "IndexOutOfRange"],
 		["fractional index", () => leanImtRoot(leaf, withPath({ index: 0.5 })), "IndexOutOfRange"],
-		["17 siblings", () => leanImtRoot(leaf, withPath({ siblings: good.siblings.slice(1) })), "SiblingOutOfRange"],
+		["18 siblings", () => leanImtRoot(leaf, withPath({ siblings: good.siblings.slice(1) })), "SiblingOutOfRange"],
 		["a sparse siblings array", () => leanImtRoot(7n, { index: 0, depth: 0, siblings: Array<bigint>(MAX_DEPTH) }), "FieldOutOfRange"],
 		[
 			"a non-zero sibling past depth",

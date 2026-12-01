@@ -10,9 +10,6 @@ import { fileURLToPath } from "node:url"
 import { AZTEC_DIR, nargoTest } from "./nargo"
 
 const LEGACY_TESTS = [
-	"mint_to_public_matches_l1",
-	"mint_to_private_matches_l1",
-	"withdraw_matches_l1",
 	"claim_secret_dom_sep_is_pinned",
 	"claim_secret_vectors_match_ts",
 	"claim_secret_hash_vectors_match_ts",
@@ -31,8 +28,10 @@ const NOIR_ROWS: Record<string, number> = {
 	v1_commitment: 17,
 	v1_asp_leaf: 17,
 	v1_lean_imt: 31,
+	v1_combined_root: 16,
 	v1_claim_secret_hash: 8,
 	v1_birth: 12,
+	v1_request: 12,
 }
 const SECTION_TESTS = ["v1_tags", ...Object.keys(NOIR_ROWS)]
 const NOIR_REJECTION_CODES = [

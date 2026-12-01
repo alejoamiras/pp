@@ -1,7 +1,7 @@
 /** The run handle: strings only, so it crosses a process boundary and vitest's `provide()` intact.
  *  `openSandbox` turns it back into connected clients for whichever process holds it. */
 import { z } from "zod"
-import type { L1Ctx } from "../../src/flows"
+import type { L1Ctx } from "../l1-ctx"
 import type { ManifestV2 } from "../../src/manifest-v2"
 import { manifestV2Schema } from "../../src/manifest-v2"
 import { createL1Clients } from "../script-bootstrap"
@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { ARTIFACT_FILES } from "./manifest"
 import { CHAIN_ID, sandboxChain } from "./constants"
 import type { L1Deployment } from "./l1"
-import { adoptGuardian, connectL2, type L2Base } from "./l2"
+import { connectL2, type L2Base } from "./l2"
 import { stopwatch } from "../script-bootstrap"
 
 const hex = z.string().regex(/^0x[0-9a-fA-F]+$/)
@@ -77,7 +77,6 @@ export async function openSandbox(handle: SandboxHandle): Promise<SandboxClients
 	const l1: L1Ctx = { ...createL1Clients({ chain, rpcUrl: handle.anvilUrl, account }), account }
 	const l1b: L1Ctx = { ...createL1Clients({ chain, rpcUrl: handle.anvilUrl, account: second }), account: second }
 	const l2 = await connectL2(handle.nodeUrl)
-	await adoptGuardian(l2, handle.l2.actorSecret as `0x${string}`, BigInt(handle.l2.actorSalt))
 	return {
 		handle,
 		l1,

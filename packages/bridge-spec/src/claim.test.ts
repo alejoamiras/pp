@@ -92,6 +92,13 @@ describe("rejections never echo a secret", () => {
 		["non-hex", () => deriveClaimKey(withV("zz"), account.address), "InvalidSignature", sigBody.slice(0, 16)],
 		["r = 0", () => deriveClaimKey(zeroR, account.address), "InvalidSignature", SIGNATURE.slice(66, 82)],
 		["a 31-byte key", () => deriveClaimSalt(bytes(CLAIM_KEY).slice(1), 1n), "InvalidKey", CLAIM_KEY.slice(4, 20)],
+		[
+			"a 32-character string as the key",
+			() => deriveClaimSalt(CLAIM_KEY.slice(2, 34) as never, 1n),
+			"InvalidKey",
+			CLAIM_KEY.slice(2, 18),
+		],
+		["no key", () => deriveClaimSalt(undefined as never, 1n), "InvalidKey", CLAIM_KEY.slice(4, 20)],
 		["spent commitment ≥ p", () => deriveClaimSalt(bytes(CLAIM_KEY), secretBig), "FieldOutOfRange", secretBig.toString(16)],
 		["claim salt ≥ p", () => claimSecretHash(secretBig, AztecAddress.fromBigIntUnsafe(2n)), "FieldOutOfRange", secretBig.toString(16)],
 	])("%s", async (_, f, want, needle) => {

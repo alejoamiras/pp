@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, screen, waitFor } from "@testing-library/react"
-import { afterEach, describe, expect, test } from "vitest"
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
+import { withRoot } from "../../test-utils/record"
 import type { PoolNoteView } from "../../data/stack-types"
+import { AllowListError, BridgeFailure, messageOf } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
-import { connectAztec, labelRow, noteRow, renderApp, signIn } from "../../test-utils/app"
+import { clickSignIn, connectAztec, labelRow, noteRow, renderApp, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
 
@@ -17,6 +19,8 @@ const note = (commitment: bigint, value: bigint, status: PoolNoteView["status"])
 
 const isDisabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 const reasonOf = (el: HTMLElement) => document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent
+/** The allow-list line whose badge reads `state`, as one sentence. */
+const allowLine = async (state: string) => (await screen.findByText(state)).parentElement?.textContent
 
 describe("home", () => {
 	test("no bridge for pending, revoked, exiting or zero-value notes; only an approved note with a value offers one", async () => {
@@ -50,21 +54,61 @@ describe("home", () => {
 		screen.getByText("1 empty note (left by bridging a whole note) not shown.")
 	})
 
+	test("a session without a bridge part still lists the notes, and each bridge button says why it is closed", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					open: async (a) => ({
+						...(await s.sessions.open(a)),
+						records: () => Promise.reject(new BridgeFailure("BRIDGE_UNAVAILABLE")),
+					}),
+				},
+			}),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		const bridge = await waitFor(() => noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }))
+		expect(isDisabled(bridge)).toBe(true)
+		expect(reasonOf(bridge)).toBe(messageOf("BRIDGE_UNAVAILABLE"))
+	})
+
+	test("a grant that leaves out part of the token's request says so, shows nothing an earlier grant read, and a full grant restores it", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		const pub = () => within(screen.getByTestId("public-row"))
+		await waitFor(() => pub().getByText("15.00"))
+		screen.getByText(/USDC private/)
+		await app.user.click(screen.getByTestId("disconnect-button"))
+		app.control.declineNextGrant()
+		await connectAztec(app.user)
+		await screen.findByText(/did not allow everything this page asks for on the token contract/)
+		screen.getByText(/Nothing is lost: disconnect, connect again, and allow the whole request\./)
+		expect(pub().queryByText("15.00")).toBeNull()
+		expect(screen.queryByText(/USDC private/)).toBeNull()
+		await app.user.click(screen.getByTestId("disconnect-button"))
+		await connectAztec(app.user)
+		await waitFor(() => pub().getByText("15.00"))
+		await screen.findAllByTestId("label-row")
+	})
+
 	test("ABSENT and STALE_ROOT close Send and Unshield with their reason, ragequit stays open, and the list's age is chain time", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
-		await screen.findByText("Allow list #128 posted 4 min ago (chain time)")
-		const bridged = labelRow(LABELS.revoked)
-		bridged.getByText("Not found in the latest list")
-		expect(reasonOf(bridged.getByRole("button", { name: "Send privately" }))).toBe(
-			"Send and Unshield wait until the label is found in the allow list",
-		)
-		expect(isDisabled(bridged.getByRole("button", { name: "Unshield" }))).toBe(true)
-		expect(isDisabled(bridged.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
-		bridged.getByRole("button", { name: "Check again" })
-		const shielded = labelRow(LABELS.shielded)
-		expect(reasonOf(shielded.getByRole("button", { name: "Send privately" }))).toBe("Send and Unshield open once the label is approved")
-		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send privately" }))).toBe(false)
+		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 4 min ago (chain time)")
+		// A bridged label dropped from the list and a fresh shield not yet in it read the same.
+		for (const label of [LABELS.revoked, LABELS.shielded]) {
+			const row = labelRow(label)
+			row.getByText("Not enabled yet")
+			expect(reasonOf(row.getByRole("button", { name: "Send from this label" }))).toBe(
+				"Send and Unshield open once the label is in the allow list",
+			)
+			expect(isDisabled(row.getByRole("button", { name: "Unshield" }))).toBe(true)
+			expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+			row.getByRole("button", { name: "Check again" })
+		}
+		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false)
 
 		// Half an hour of chain time later, a proof could outlive the list's hour: too old to spend against.
 		act(() => app.control.advance(150))
@@ -73,5 +117,270 @@ describe("home", () => {
 		const active = labelRow(LABELS.active)
 		expect(reasonOf(active.getByRole("button", { name: "Unshield" }))).toBe("Send and Unshield wait for the next allow-list post")
 		expect(isDisabled(active.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+	})
+
+	test("a reset list reads as being reset and closes every spend with no Check again; Refresh after the next post opens them", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
+		act(() => app.control.resetAllowList())
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		expect(await allowLine("Allow list #129 being reset")).toBe("Allow list #129 being reset wait for its next post")
+		await waitFor(() => labelRow(LABELS.active).getByText("Allow list being reset"))
+		const active = labelRow(LABELS.active)
+		for (const name of ["Send from this label", "Withdraw to Ethereum"])
+			expect(reasonOf(active.getByRole("button", { name }))).toBe("Send and Unshield wait for the next allow-list post")
+		expect(isDisabled(active.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+		expect(active.queryByRole("button", { name: "Check again" })).toBeNull()
+		await app.user.click(screen.getByRole("button", { name: "Details" }))
+		within(await screen.findByRole("dialog")).getByText("Not now: the list is being reset; wait for its next post")
+		await app.user.keyboard("{Escape}")
+
+		act(() => app.control.approveBirths())
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		expect(await allowLine("Allow list #130")).toBe("Allow list #130 posted just now (chain time)")
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
+		for (const name of ["Send from this label", "Withdraw to Ethereum"])
+			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
+	})
+
+	test("a list failure the adapter holds goes before a label's earlier Enabled, so its spends close", async () => {
+		let held = false
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					check: (view, label) =>
+						held ? Promise.reject(new AllowListError("LIST_MISMATCH", 5_000)) : s.allowList.check(view, label),
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
+		held = true
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		await waitFor(() => labelRow(LABELS.active).getByText("Allow list does not match the chain"))
+		for (const name of ["Send from this label", "Unshield", "Withdraw to Ethereum"])
+			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(true)
+	})
+
+	test("a list that failed its check closes the spends with its own words; Check again waits out its backoff, and Cancel stops a check", async () => {
+		let progress: ((p: { hashed: number; total: number } | null) => void) | null = null
+		const cancel = vi.fn()
+		const checkAgain = vi.fn(() => true)
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					check: async () => Promise.reject(new AllowListError("LIST_MISMATCH", 5_000)),
+					onProgress: (f) => {
+						progress = f
+						return () => {}
+					},
+					cancel,
+					checkAgain,
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		const row = await waitFor(() => labelRow(LABELS.active))
+		await waitFor(() => row.getByText("Allow list does not match the chain"))
+		row.getByText(messageOf("LIST_MISMATCH"), { exact: false })
+		expect(isDisabled(row.getByRole("button", { name: "Send from this label" }))).toBe(true)
+		expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+		const again = () => labelRow(LABELS.active).getByRole("button", { name: "Check again" })
+		expect(isDisabled(again())).toBe(true)
+		act(() => app.control.advance(1))
+		await waitFor(() => expect(isDisabled(again())).toBe(false))
+		await app.user.click(again())
+		expect(checkAgain).toHaveBeenCalledOnce()
+
+		act(() => progress?.({ hashed: 1_000, total: 262_143 }))
+		const line = await screen.findByTestId("allow-list-progress")
+		expect(line.textContent).toContain("1,000 of 262,143 hashed")
+		await app.user.click(within(line).getByRole("button", { name: "Cancel" }))
+		expect(cancel).toHaveBeenCalledOnce()
+		act(() => progress?.(null))
+		expect(screen.queryByTestId("allow-list-progress")).toBeNull()
+	})
+
+	test.each([
+		["LIST_TIMEOUT", "Allow list timed out", true],
+		["LIST_OVERSIZED", "Allow list too large", true],
+		["LIST_CANCELLED", "Check stopped", true],
+		["LIST_UNAVAILABLE", "Allow list unavailable", false],
+	] as const)(
+		"a first check that ends %s says %s and closes the spends; Check again only after a held code",
+		async (code, text, again) => {
+			const app = renderApp({
+				patch: (s) => ({ ...s, allowList: { ...s.allowList, check: async () => Promise.reject(new AllowListError(code)) } }),
+			})
+			await connectAztec(app.user)
+			await waitFor(() => labelRow(LABELS.active).getByText(text))
+			const row = labelRow(LABELS.active)
+			row.getByText(messageOf(code), { exact: false })
+			for (const name of ["Send from this label", "Unshield"]) expect(isDisabled(row.getByRole("button", { name }))).toBe(true)
+			expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+			expect(row.queryByRole("button", { name: "Check again" }) !== null).toBe(again)
+		},
+	)
+
+	test("an unavailable list after an Enabled check keeps Enabled and its spends open", async () => {
+		let calls = 0
+		let down = false
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					check: (view, label) => {
+						if (label === LABELS.active) calls++
+						return down ? Promise.reject(new AllowListError("LIST_UNAVAILABLE")) : s.allowList.check(view, label)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
+		const before = calls
+		down = true
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		await waitFor(() => expect(calls).toBeGreaterThan(before))
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		labelRow(LABELS.active).getByText("Enabled")
+		expect(screen.queryByText("Allow list unavailable")).toBeNull()
+		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false)
+	})
+
+	test("a failed read of the pool notes says so, and Try again reads them", async () => {
+		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		let down = true
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							notes: () => {
+								reads++
+								return down ? Promise.reject(new Error("rpc down")) : session.notes()
+							},
+						}
+					},
+				},
+			}),
+		})
+		await clickSignIn(app.user)
+		await waitFor(() => expect(reads).toBe(1))
+		await act(async () => {})
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		await screen.findByText("We could not read your pool notes")
+		expect(reads).toBe(2)
+		down = false
+		await app.user.click(screen.getByRole("button", { name: "Try again" }))
+		await waitFor(() => noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }))
+		expect(screen.queryByText("We could not read your pool notes")).toBeNull()
+	})
+
+	test("a tab that comes back into view reads the pool notes again, and one going hidden does not", async () => {
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						return {
+							...session,
+							notes: () => {
+								reads++
+								return session.notes()
+							},
+						}
+					},
+				},
+			}),
+		})
+		await signIn(app.user)
+		await waitFor(() => noteRow(0x1001n))
+		const before = reads
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+		onTestFinished(() => visibility.mockRestore())
+		act(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		expect(reads).toBe(before)
+		visibility.mockReturnValue("visible")
+		act(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))
+		await waitFor(() => expect(reads).toBeGreaterThan(before))
+	})
+
+	test.each([
+		["no Aztec wallet", false, messageOf("AZTEC_NOT_CONNECTED")],
+		["a bridge in progress", true, "Finish the bridge in progress first."],
+	] as const)("a note's Bridge stays closed with %s", async (_branch, opened, reason) => {
+		const app = renderApp()
+		await signIn(app.user)
+		if (opened) {
+			await connectAztec(app.user)
+			app.control.hangNext("preflight")
+			await app.user.click(noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }))
+			await waitFor(() => expect(screen.getByTestId("bridge-form").dataset.phase).toBe("preflight"))
+			await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		}
+		const bridge = await waitFor(() => noteRow(0x1001n).getByRole("button", { name: "Bridge to Aztec" }))
+		expect(isDisabled(bridge)).toBe(true)
+		expect(reasonOf(bridge)).toBe(reason)
+	})
+
+	test("a list never posted says it waits for its first post, and each label reads No allow list yet", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					current: async () => {
+						const v = await s.allowList.current()
+						return { ...v, record: withRoot({ ...v.record, poolRoot: 0n, sequence: 0n }) }
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		expect(await allowLine("No allow list posted yet")).toBe("No allow list posted yet wait for its first post")
+		await waitFor(() => labelRow(LABELS.active).getByText("No allow list yet"))
+	})
+
+	test("an allow list that cannot be read says so once the page's retry fails too", async () => {
+		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					current: () => {
+						reads++
+						return Promise.reject(new Error("node down"))
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await waitFor(() => expect(reads).toBe(1))
+		await act(async () => {})
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		expect(await allowLine("Allow list unreadable")).toBe("Allow list unreadable refresh to try again")
+		expect(reads).toBe(2)
 	})
 })

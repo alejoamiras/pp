@@ -1,6 +1,7 @@
 import type { SpecErrorCode } from "../src/fields"
 import { BN254_P, U128_MAX, U160_LIMIT } from "../src/fields"
-import { MAX_DEPTH } from "../src/lean-imt"
+import { circomPoseidon2 } from "../src/hash"
+import { combineRoots, MAX_DEPTH } from "../src/lean-imt"
 
 /** Which implementations can even hold the input: Solidity's `address` and Noir's `Field`/`u128` cannot hold some. */
 export type Lang = "ts" | "sol" | "nr"
@@ -8,7 +9,16 @@ export type Lang = "ts" | "sol" | "nr"
 export type Rejection = {
 	/** snake_case; the Noir test is `v1_rejection_<index>_<name>`. */
 	name: string
-	fn: "bridgeData" | "bridgeContent" | "exitContent" | "ragequitContent" | "leanImtRoot" | "assertLeanImtMember" | "birthLabel"
+	fn:
+		| "bridgeData"
+		| "bridgeContent"
+		| "exitContent"
+		| "ragequitContent"
+		| "leanImtRoot"
+		| "assertLeanImtMember"
+		| "birthLabel"
+		| "combineRoots"
+		| "combinedPath"
 	langs: readonly Lang[]
 	/** Every number a 32-byte hex word (a payee too, since one case is ≥ 2^160); `index` and `depth` integers. */
 	args: Readonly<Record<string, string | number | readonly string[]>>
@@ -22,6 +32,7 @@ const TS_SOL: readonly Lang[] = ["ts", "sol"]
 const TS_NR: readonly Lang[] = ["ts", "nr"]
 
 const ONE = w(1n)
+const WORD_MAX = w(2n ** 256n - 1n)
 const PAYEE = w(0x44a4n)
 const siblings = (...head: bigint[]) => [...head, ...Array<bigint>(MAX_DEPTH - head.length).fill(0n)].map(w)
 
@@ -29,6 +40,12 @@ const content = { nullifier: ONE, changeCommitment: ONE, amount: ONE }
 const exit = { payee: PAYEE, amount: ONE }
 const rq = { payee: PAYEE, amount: ONE, label: ONE }
 const leaf = w(0x1234n)
+
+// A label one level deep in the pool subtree, beside a nonempty birth subtree.
+const POOL_SIBLING = 0x5678n
+const POOL_SUB_ROOT = circomPoseidon2(0x1234n, POOL_SIBLING)
+const BIRTH_ROOT = 0xb127n
+const COMBINED = w(combineRoots(POOL_SUB_ROOT, BIRTH_ROOT))
 
 export const REJECTIONS: readonly Rejection[] = [
 	{ name: "data_secret_hash_zero", fn: "bridgeData", langs: TS_SOL, args: { secretHash: w(0n) }, error: "SecretHashOutOfRange" },
@@ -54,10 +71,10 @@ export const REJECTIONS: readonly Rejection[] = [
 	{ name: "rq_label_zero", fn: "ragequitContent", langs: ALL, args: { ...rq, label: w(0n) }, error: "LabelOutOfRange" },
 	{ name: "rq_label_p", fn: "ragequitContent", langs: TS_SOL, args: { ...rq, label: w(P) }, error: "LabelOutOfRange" },
 	{
-		name: "path_depth_19",
+		name: "path_depth_20",
 		fn: "leanImtRoot",
 		langs: TS_NR,
-		args: { leaf, index: 0, depth: 19, siblings: siblings() },
+		args: { leaf, index: 0, depth: 20, siblings: siblings() },
 		error: "DepthOutOfRange",
 	},
 	{
@@ -101,5 +118,63 @@ export const REJECTIONS: readonly Rejection[] = [
 		langs: ["ts"],
 		args: { token: ONE, owner: ONE, amount: w(U128_MAX + 1n), birthSecret: ONE },
 		error: "AmountOutOfRange",
+	},
+	// The 32-byte word's maximum, which Solidity's uint256 and bytes32 can hold; appended so no Noir test is renumbered.
+	{ name: "data_secret_hash_max", fn: "bridgeData", langs: TS_SOL, args: { secretHash: WORD_MAX }, error: "SecretHashOutOfRange" },
+	{ name: "in_nullifier_max", fn: "bridgeContent", langs: TS_SOL, args: { ...content, nullifier: WORD_MAX }, error: "FieldOutOfRange" },
+	{
+		name: "in_change_max",
+		fn: "bridgeContent",
+		langs: TS_SOL,
+		args: { ...content, changeCommitment: WORD_MAX },
+		error: "FieldOutOfRange",
+	},
+	{ name: "in_amount_max", fn: "bridgeContent", langs: TS_SOL, args: { ...content, amount: WORD_MAX }, error: "AmountOutOfRange" },
+	{ name: "out_amount_max", fn: "exitContent", langs: TS_SOL, args: { ...exit, amount: WORD_MAX }, error: "AmountOutOfRange" },
+	{ name: "rq_amount_max", fn: "ragequitContent", langs: TS_SOL, args: { ...rq, amount: WORD_MAX }, error: "AmountOutOfRange" },
+	{ name: "rq_label_max", fn: "ragequitContent", langs: TS_SOL, args: { ...rq, label: WORD_MAX }, error: "LabelOutOfRange" },
+	// The combined root: a birth-side path where the birth list is empty proves nothing.
+	{
+		name: "combined_empty_birth_side",
+		fn: "assertLeanImtMember",
+		langs: TS_NR,
+		args: { leaf, root: w(combineRoots(POOL_SUB_ROOT, 0n)), index: 1, depth: 1, siblings: siblings(POOL_SUB_ROOT) },
+		error: "NotMember",
+	},
+	{
+		name: "combined_wrong_side",
+		fn: "assertLeanImtMember",
+		langs: TS_NR,
+		args: { leaf, root: COMBINED, index: 2, depth: 2, siblings: siblings(POOL_SIBLING, BIRTH_ROOT) },
+		error: "NotMember",
+	},
+	{
+		name: "combined_subtree_only",
+		fn: "assertLeanImtMember",
+		langs: TS_NR,
+		args: { leaf, root: COMBINED, index: 0, depth: 1, siblings: siblings(POOL_SIBLING) },
+		error: "NotMember",
+	},
+	{ name: "combine_pool_zero", fn: "combineRoots", langs: ["ts"], args: { pool: w(0n), birth: w(BIRTH_ROOT) }, error: "ZeroRoot" },
+	{
+		name: "combined_path_depth_20",
+		fn: "combinedPath",
+		langs: ["ts"],
+		args: { index: 0, depth: 19, siblings: siblings(...Array<bigint>(19).fill(1n)), side: 0, other: w(BIRTH_ROOT) },
+		error: "DepthOutOfRange",
+	},
+	{
+		name: "combined_path_side_2",
+		fn: "combinedPath",
+		langs: ["ts"],
+		args: { index: 0, depth: 1, siblings: siblings(POOL_SIBLING), side: 2, other: w(BIRTH_ROOT) },
+		error: "SideOutOfRange",
+	},
+	{
+		name: "combined_path_birth_side_pool_zero",
+		fn: "combinedPath",
+		langs: ["ts"],
+		args: { index: 0, depth: 1, siblings: siblings(POOL_SIBLING), side: 1, other: w(0n) },
+		error: "ZeroRoot",
 	},
 ]

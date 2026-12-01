@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os"
 import { basename, dirname, join, posix, relative } from "node:path"
 import { type Catalogs, catalogName, resolveSpec } from "../catalog"
+import { selectorTarget } from "./override-selector"
 
 /**
  * One Aztec line per install. The line publishes on two version tracks: every `@aztec-labs/*`
@@ -132,15 +133,6 @@ const offLine = (path: string, m: Manifest): string[] =>
 	SECTIONS.flatMap((section) => Object.entries(m[section] ?? {}))
 		.filter(([name, spec]) => specStray(name, spec))
 		.map(([name, spec]) => `${path}: ${name}@${spec}`)
-
-/**
- * The package an override selector targets: the last of `a>b>c`, each a name with an optional
- * `@range` qualifier. Any other shape is `undefined`, so a selector this cannot read fails the check.
- */
-function selectorTarget(selector: string): string | undefined {
-	const names = selector.split(">").map((part) => /^((?:@[^@/\s>]+\/)?[^@/\s>]+)(?:@[^\s>/]+)?$/.exec(part.trim())?.[1])
-	return names.every((n) => n !== undefined) ? names.at(-1) : undefined
-}
 
 type OverrideRule = { label: string; target: string | undefined; spec: string }
 

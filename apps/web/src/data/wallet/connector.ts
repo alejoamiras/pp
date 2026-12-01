@@ -15,13 +15,14 @@ import type { FunctionScope, Manifest } from "../capabilities"
 import { isUserRejection, providerCode } from "../errors"
 import type { WalletPort } from "../ports"
 import { sanitizeWalletIcon, sanitizeWalletName } from "./display"
-import { parseGrant } from "./grant"
+import { grantedAliases, parseGrant } from "./grant"
 import { assertNodeServesTarget } from "./node-check"
 import {
 	type AztecConnection,
 	type ConfirmEmoji,
 	ConnectError,
 	emojiMismatchError,
+	type Grant,
 	noAccountsError,
 	supersededError,
 	type WalletOption,
@@ -36,6 +37,18 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
 export function emojiGrid(verificationHash: string): string[] {
 	return Array.from(graphemes.segment(hashToEmoji(verificationHash, EMOJI_CELLS)), (s) => s.segment).slice(0, EMOJI_CELLS)
+}
+
+/** The live connection's wallet handle, for the stack adapters only: screens see `AztecConnection`. */
+export interface HeldWallet {
+	readonly epoch: number
+	readonly wallet: Wallet
+	readonly grant: Grant
+}
+
+export interface RealConnector extends WalletPort {
+	/** The live connection's wallet; `null` from the moment a newer connect, a disconnect or a remote disconnect starts. */
+	current(): HeldWallet | null
 }
 
 /** The SDK's discovery, narrowed to what the connector uses; tests pass their own. */
@@ -93,6 +106,7 @@ function connectorState(t: PublicTarget, discover: Discover) {
 		owner: new Map<WalletProvider, number>(),
 		unsubscribe: new Map<WalletProvider, () => void>(),
 		live: null as WalletProvider | null,
+		held: null as HeldWallet | null,
 		listeners: new Set<() => void>(),
 		assertCurrent(mine: number) {
 			if (mine !== s.run) throw supersededError()
@@ -102,8 +116,12 @@ function connectorState(t: PublicTarget, discover: Discover) {
 			s.owner.delete(provider)
 			s.unsubscribe.get(provider)?.()
 			s.unsubscribe.delete(provider)
-			if (s.live === provider) s.live = null
+			if (s.live === provider) s.drop()
 			await provider.disconnect().catch(() => {})
+		},
+		drop() {
+			s.live = null
+			s.held = null
 		},
 		async releaseLive() {
 			const current = s.live
@@ -124,9 +142,9 @@ function connectorState(t: PublicTarget, discover: Discover) {
 			return option
 		},
 		async discover(onOption: (o: WalletOption) => void, signal: AbortSignal): Promise<void> {
-			await assertNodeServesTarget(t, signal)
+			const { rollupVersion } = await assertNodeServesTarget(t, signal)
 			s.providers.clear()
-			const chainInfo: ChainInfo = { chainId: new Fr(BigInt(t.l1ChainId)), version: new Fr(BigInt(t.rollupVersion)) }
+			const chainInfo: ChainInfo = { chainId: new Fr(BigInt(t.l1ChainId)), version: new Fr(BigInt(rollupVersion)) }
 			const session = discover(t, chainInfo)
 			const stop = () => session.cancel()
 			signal.addEventListener("abort", stop, { once: true })
@@ -145,8 +163,10 @@ function connectorState(t: PublicTarget, discover: Discover) {
 	return s
 }
 
-export function createRealConnector(t: PublicTarget, manifest: Manifest, discover: Discover = sdkDiscover): WalletPort {
+export function createRealConnector(t: PublicTarget, manifest: Manifest, discover: Discover = sdkDiscover): RealConnector {
 	const s = connectorState(t, discover)
+	/** A run replaced while it waited rejects as superseded whatever failed: the page has let it go. */
+	const failureOf = (mine: number, err: unknown) => (mine === s.run ? asConnectError(err) : supersededError())
 
 	async function verify(mine: number, pending: PendingConnection, confirm: ConfirmEmoji): Promise<void> {
 		try {
@@ -167,8 +187,10 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			s.owner.delete(provider)
 			s.unsubscribe.delete(provider)
 			off()
-			if (s.live === provider) s.live = null
-			if (mine === s.run) s.run++
+			if (s.live === provider) s.drop()
+			// A replaced run's channel is no longer the page's: it is cleaned up, and nobody is told.
+			if (mine !== s.run) return
+			s.run++
 			for (const f of [...s.listeners]) f()
 		})
 		s.unsubscribe.set(provider, off)
@@ -185,7 +207,7 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			return wallet
 		} catch (err) {
 			await s.release(provider, mine)
-			throw asConnectError(err)
+			throw failureOf(mine, err)
 		}
 	}
 
@@ -197,16 +219,19 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			const granted = parseGrant(manifest, answer)
 			if (granted.accounts.length === 0) throw noAccountsError()
 			s.live = provider
-			return { epoch: mine, walletName: option.name, accounts: granted.accounts, grant: granted }
+			s.held = { epoch: mine, wallet, grant: granted }
+			const aliases = grantedAliases(answer, granted.accounts)
+			return { epoch: mine, walletName: option.name, accounts: granted.accounts, aliases, grant: granted }
 		} catch (err) {
 			await s.release(provider, mine)
-			throw asConnectError(err)
+			throw failureOf(mine, err)
 		}
 	}
 
 	async function connect(option: WalletOption, confirm: ConfirmEmoji): Promise<AztecConnection> {
 		const mine = ++s.run
 		await s.releaseLive()
+		s.assertCurrent(mine)
 		const provider = s.providers.get(option.key)
 		if (!provider) throw new ConnectError("no-wallet", "That wallet is no longer available. Search again.")
 		const wallet = await openChannel(mine, provider, confirm)
@@ -224,5 +249,6 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			s.listeners.add(f)
 			return () => s.listeners.delete(f)
 		},
+		current: () => (s.held !== null && s.held.epoch === s.run ? s.held : null),
 	}
 }

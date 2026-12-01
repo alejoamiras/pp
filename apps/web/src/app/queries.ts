@@ -2,14 +2,18 @@
  * Reads, through TanStack Query; every transaction invalidates them all. Keys name what they read and
  * for whom, so a sign-out can drop the pool side alone.
  */
-import { useQuery } from "@tanstack/react-query"
+import { type Query, type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useCallback, useRef, useSyncExternalStore } from "react"
 import type { Address } from "viem"
-import type { AztecAddress } from "../data/stack-types"
-import type { AllowListView, AztecPort, ExitView, Session } from "../data/ports"
+import type { AztecAddress, LabelCheck } from "../data/stack-types"
+import { listPost, spendFresh } from "../data/list-post"
+import type { AllowListProgress, AllowListView, AztecPort, ExitView, Session } from "../data/ports"
 import { readPool } from "../data/reconcile"
 import type { DataSource } from "../data/source"
 
 export const POOL_KEY = "pool"
+/** The owner's keystore step, and its runs as mutations; a sign-out drops the step, never a run's outcome. */
+export const REGISTRATION_KEY = "registration"
 
 /**
  * `recipients`: the connected Aztec accounts, whose bridges `recover` finds even with no journal here;
@@ -23,9 +27,11 @@ export function usePool(session: Session | null, recipients: readonly AztecAddre
 	})
 }
 
+export const balancesKey = (account: AztecAddress | null) => ["aztec", account, "balances"] as const
+
 export function useBalances(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
 	return useQuery({
-		queryKey: ["aztec", account, "balances"],
+		queryKey: balancesKey(account),
 		queryFn: () => aztec.balancesByLabel(account as AztecAddress),
 		enabled: enabled && account !== null,
 	})
@@ -39,29 +45,118 @@ export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null,
 	})
 }
 
+export const labelNotesKey = (account: AztecAddress, label: bigint) => ["aztec", account, "notes", label.toString()] as const
+
+const labelNotes = (aztec: AztecPort, account: AztecAddress, label: bigint, enabled = true) =>
+	queryOptions({ queryKey: labelNotesKey(account, label), queryFn: () => aztec.notesByLabel(account, label), enabled })
+
 export function useLabelNotes(aztec: AztecPort, account: AztecAddress, label: bigint) {
-	return useQuery({ queryKey: ["aztec", account, "notes", label.toString()], queryFn: () => aztec.notesByLabel(account, label) })
+	return useQuery(labelNotes(aztec, account, label))
 }
 
-export interface AllowListAt {
-	view: AllowListView
-	/** The Aztec chain time the states are read at. */
-	nowSec: bigint
+/** Each label's notes under the key `useLabelNotes` reads, so a dialog and a row share one read; `enabled[i]` gates label i. */
+export function useLabelsNotes(aztec: AztecPort, account: AztecAddress, labels: readonly bigint[], enabled: readonly boolean[]) {
+	return useQueries({ queries: labels.map((label, i) => labelNotes(aztec, account, label, enabled[i] ?? false)) })
 }
 
+export const ALLOW_LIST_KEY = "allow-list"
+
+/** The record and its time, read at one block. */
 export function useAllowList(source: DataSource, enabled: boolean) {
-	return useQuery({
-		queryKey: ["allow-list"],
-		queryFn: async (): Promise<AllowListAt> => {
-			const [view, nowSec] = await Promise.all([source.allowList.current(), source.clock.aztecNow()])
-			return { view, nowSec }
+	return useQuery({ queryKey: [ALLOW_LIST_KEY], queryFn: () => source.allowList.current(), enabled })
+}
+
+/**
+ * One label's state under `view`, keyed by what the state depends on: whether the record carries lists,
+ * both lists' roots and lengths and both times, never the sequence. Never retried: the adapter decides
+ * what a failed list costs.
+ *
+ * A new block, or the bot's re-post of the same lists, moves a time and checks again. Until that check
+ * answers, the label's last settled answer for the same lists stands if the new times must give it
+ * again; any other change shows no answer until its own.
+ */
+export function useLabelCheck(source: DataSource, view: AllowListView | undefined, label: bigint) {
+	return useQuery(labelCheck(useQueryClient(), source, view, label))
+}
+
+/** `useLabelCheck` for each of `labels`, under the same keys. */
+export function useLabelChecks(source: DataSource, view: AllowListView | undefined, labels: readonly bigint[]) {
+	const client = useQueryClient()
+	return useQueries({ queries: labels.map((l) => labelCheck(client, source, view, l)) })
+}
+
+/** A label's check under `view`: the lists it checks first and both times last, so the key without its last two finds the label's checks of the same lists at any time. */
+export function labelCheckKey(view: AllowListView | undefined, label: bigint) {
+	const r = view?.record
+	return [
+		ALLOW_LIST_KEY,
+		"check",
+		r && listPost(r),
+		r?.poolRoot.toString(),
+		r?.birthRoot.toString(),
+		r?.poolSize.toString(),
+		r?.birthSize.toString(),
+		label.toString(),
+		r?.rootTime.toString(),
+		view?.nowSec.toString(),
+	]
+}
+
+function labelCheck(client: QueryClient, source: DataSource, view: AllowListView | undefined, label: bigint) {
+	const queryKey = labelCheckKey(view, label)
+	const lists = queryKey.slice(0, -2)
+	return queryOptions({
+		queryKey,
+		queryFn: () => source.allowList.check(view as AllowListView, label),
+		enabled: view !== undefined,
+		retry: false,
+		placeholderData: (): LabelCheck | undefined => {
+			const last = view && lastSettled(client, lists)
+			return last && standsAt(last, view) ? last : undefined
 		},
-		enabled,
 	})
 }
 
-export function useAztecNow(source: DataSource) {
-	return useQuery({ queryKey: ["clock", "aztec"], queryFn: () => source.clock.aztecNow() })
+/**
+ * The answer the label's checks of `lists` settled on last, at any time. None once a failure settled
+ * after it, or while that failed check runs again: TanStack's own `placeholderData` argument is the
+ * last query that had data, which skips a later block whose check failed.
+ */
+function lastSettled(client: QueryClient, lists: readonly unknown[]): LabelCheck | undefined {
+	let last: Query | undefined
+	let at = 0
+	for (const q of client.getQueryCache().findAll({ queryKey: lists })) {
+		const { dataUpdatedAt, errorUpdatedAt } = q.state
+		const t = Math.max(dataUpdatedAt, errorUpdatedAt)
+		// A failure wins a tie: it only keeps closed what an answer might open.
+		if (t > at || (t > 0 && t === at && errorUpdatedAt === t)) {
+			last = q
+			at = t
+		}
+	}
+	return last?.state.status === "success" ? (last.state.data as LabelCheck) : undefined
+}
+
+/** Whether a check of the same lists under `view` is bound to answer `last` again: both times reach a check only through the age cutoff. */
+const standsAt = (last: LabelCheck, view: AllowListView): boolean => (last.state === "STALE_ROOT") !== spendFresh(view)
+
+/** A failed refetch keeps the last finalized block read, which can only be lower than the node's. */
+export function useAztecFinalized(source: DataSource, enabled: boolean) {
+	return useQuery({ queryKey: ["clock", "aztec", "finalized"], queryFn: () => source.clock.aztecFinalized(), enabled })
+}
+
+/** The running allow-list check's tree build, `null` while none hashes. */
+export function useAllowListProgress(source: DataSource): AllowListProgress | null {
+	const last = useRef<AllowListProgress | null>(null)
+	const subscribe = useCallback(
+		(notify: () => void) =>
+			source.allowList.onProgress((p) => {
+				last.current = p
+				notify()
+			}),
+		[source],
+	)
+	return useSyncExternalStore(subscribe, () => last.current)
 }
 
 /** `deployment:l2TxHash:messageIndexInTx`: identical exits differ only by their message index. */

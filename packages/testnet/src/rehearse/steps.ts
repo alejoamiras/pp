@@ -1,0 +1,76 @@
+/**
+ * The steps of every rehearsal part but `pool1` (operator-steps.ts) and `pause`, in the order each runs
+ * them; a part fails unless it ran exactly its list. Imports nothing, so `rehearse <part> --list` reads it
+ * without the pool checkout.
+ */
+export const FORK_STEPS = [
+	"keys",
+	"fund",
+	"deploy-pool",
+	"verify-deployment --pool-only",
+	"asp for both owners",
+	"seed, seed --recipient",
+	"seed --demo",
+	"asp stops",
+	"gas within budgets",
+	"no key left",
+] as const
+
+export const SEND_FAULTS_STEPS = [
+	"keys",
+	"fund through two refusals",
+	"deploy-pool refused past the budget",
+	"deploy-pool killed mid-deploy",
+	"deploy-pool through every fault",
+	"verify-deployment --pool-only",
+	"no key left",
+] as const
+
+export const STACK_STEPS = [
+	"stack file and ASP front",
+	"addresses",
+	"deploy, verify-deployment",
+	"bot 1 posts and stops",
+	"bot 2 posts",
+	"verify-deployment --bot",
+	"open",
+	"verify-deployment refused on open entries",
+	"verify-deployment --opened --bot",
+	"generation 2: file, deploy, verify-deployment",
+	"generation 2: bot posts beside bot 2",
+	"generation 2: verify-deployment --bot, open, --opened --bot",
+	"canary on generation 2",
+	"pause generation 1; generation 2 stays open, its shields counted",
+	"both bots stop",
+	"no key left",
+	"ASP requests",
+	"gas within budgets, per generation",
+] as const
+
+export const CANARY_FAILURES_STEPS = [
+	"deploy, open, bot",
+	"approval before finality",
+	"refused self-transfer",
+	"exit 3, then --settle",
+	"interrupted at an exit, then --settle",
+	"interrupted, then pause",
+	"bot stops",
+	"no key left",
+] as const
+
+/** Runs each step in turn and keeps its name; `ran` throws unless the names kept are exactly `list`. */
+export function stepsOf<S extends string>(list: readonly S[]) {
+	const done: S[] = []
+	return {
+		step: async <T>(name: S, run: () => Promise<T>): Promise<T> => {
+			const out = await run()
+			done.push(name)
+			return out
+		},
+		ran: (): S[] => {
+			if (done.join(" · ") !== list.join(" · "))
+				throw new Error(`the rehearsal ran ${done.join(" · ") || "no step"}; it lists ${list.join(" · ")}`)
+			return [...done]
+		},
+	}
+}

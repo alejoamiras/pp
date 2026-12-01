@@ -1,15 +1,14 @@
 use crate::{
     LabelledToken,
-    note::ORIGIN_POOL,
     test::utils::{assert_labels, balance, L, mint, setup},
 };
 use aztec::protocol::{address::AztecAddress, traits::FromField};
 
 #[test]
-unconstrained fn mint_from_bridge_credits_label_and_origin() {
+unconstrained fn mint_from_bridge_credits_label() {
     let s = setup();
     mint(s, s.user, 100, L);
-    assert_labels(s, s.user, [(L, ORIGIN_POOL, 100)]);
+    assert_labels(s, s.user, [(L, 100)]);
     assert_eq(balance(s, s.user), 100);
 }
 

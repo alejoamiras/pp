@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
+import { type Address, getAddress } from "viem"
 import { afterEach, describe, expect, test } from "vitest"
-import { messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { BridgeFailure, messageOf, revertCopy, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
+import type { Attempt, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
-import { connectAztec, memoryStore, noteRow, renderApp, signIn } from "../../test-utils/app"
+import { LABELS } from "../../data/fixtures/seed"
+import { connectAztec, labelRow, memoryStore, noteRow, renderApp, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
 
@@ -13,29 +16,50 @@ const NOTE = 0x1001n
 const landed = () =>
 	waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step), { timeout: 3_000 })
 
-/** Owner signed in, Aztec connected, the separate sender selected, 70 typed into the 100 note's bridge form. */
-async function openBridge(store = memoryStore(), patch?: (s: DataSource) => DataSource) {
+/**
+ * Owner signed in, Aztec connected, the separate sender selected, 70 typed into the 100 note's bridge form.
+ * `arm` runs just before the form opens, so a fault can reach its recipient check.
+ */
+async function openBridge(store = memoryStore(), patch?: (s: DataSource) => DataSource, arm?: (app: ReturnType<typeof renderApp>) => void) {
 	const app = renderApp({ store, ...(patch ? { patch } : {}) })
 	await signIn(app.user)
 	await connectAztec(app.user)
 	act(() => app.control.selectL1Account("sender"))
+	arm?.(app)
 	await app.user.click(noteRow(NOTE).getByRole("button", { name: "Bridge to Aztec" }))
 	await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
 	return app
 }
 
-async function submit(app: Awaited<ReturnType<typeof openBridge>>) {
+type App = Awaited<ReturnType<typeof openBridge>>
+
+async function submit(app: App) {
 	const button = () => within(screen.getByTestId("bridge-form")).getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
 	await waitFor(() => expect(button().disabled).toBe(false))
 	await app.user.click(button())
 }
 
-/** Records the options of every `Session.submit`, so a test sees what reached the session. */
-function submitsOf(): { options: unknown[]; patch(s: DataSource): DataSource } {
-	const options: unknown[] = []
-	return {
-		options,
-		patch: (s) => ({
+/** The fixture session with `over` laid on each one the page opens. */
+const sessionWith =
+	(over: (session: Session) => Partial<Session>) =>
+	(s: DataSource): DataSource => ({
+		...s,
+		sessions: {
+			...s.sessions,
+			async open(a) {
+				const session = await s.sessions.open(a)
+				return { ...session, ...over(session) }
+			},
+		},
+	})
+
+/** What reached the session: the options of every `submit`, and how many proofs and journal reads. */
+function submitsOf() {
+	const seen = {
+		options: [] as unknown[],
+		proves: 0,
+		reads: 0,
+		patch: (s: DataSource): DataSource => ({
 			...s,
 			sessions: {
 				...s.sessions,
@@ -43,8 +67,16 @@ function submitsOf(): { options: unknown[]; patch(s: DataSource): DataSource } {
 					const session = await s.sessions.open(a)
 					return {
 						...session,
+						prove: (attempt) => {
+							seen.proves++
+							return session.prove(attempt)
+						},
+						records: () => {
+							seen.reads++
+							return session.records()
+						},
 						submit: (p, attempt, on, o) => {
-							options.push(o)
+							seen.options.push(o)
 							return session.submit(p, attempt, on, o)
 						},
 					}
@@ -52,11 +84,24 @@ function submitsOf(): { options: unknown[]; patch(s: DataSource): DataSource } {
 			},
 		}),
 	}
+	return seen
+}
+
+/** Clicks Check again in `scope` and lets what it started settle: it reads the journal at least once. */
+async function checkAgain(
+	app: Pick<Awaited<ReturnType<typeof openBridge>>, "user">,
+	seen: { reads: number },
+	scope: Pick<typeof screen, "getByRole"> = screen,
+) {
+	const before = seen.reads
+	await app.user.click(scope.getByRole("button", { name: "Check again" }))
+	await waitFor(() => expect(seen.reads).toBeGreaterThan(before))
+	await act(() => new Promise((r) => setTimeout(r, 20)))
 }
 
 /** A second page load over `store`, signed in as the owner with Aztec connected and the sender selected. */
-async function reload(store: ReturnType<typeof memoryStore>) {
-	const app = renderApp({ store })
+async function reload(store: ReturnType<typeof memoryStore>, patch?: (s: DataSource) => DataSource) {
+	const app = renderApp({ store, ...(patch ? { patch } : {}) })
 	act(() => app.control.selectL1Account("owner"))
 	await signIn(app.user)
 	await connectAztec(app.user)
@@ -64,7 +109,111 @@ async function reload(store: ReturnType<typeof memoryStore>) {
 	return app
 }
 
+const DEV = getAddress("0x00000000000000000000000000000000000000aa")
+const OFFER = { name: "Send from the local dev account" } as const
+
+/** A local-stack build whose dev account answers its check with `ready`, owner signed in and Aztec connected. */
+async function demoApp(ready: () => Promise<void>) {
+	const app = renderApp({ patch: (s) => ({ ...s, l1: { ...s.l1, demo: { address: DEV, ready } } }) })
+	await signIn(app.user)
+	await connectAztec(app.user)
+	return app
+}
+
+async function openForm(app: Awaited<ReturnType<typeof demoApp>>) {
+	await app.user.click(noteRow(NOTE).getByRole("button", { name: "Bridge to Aztec" }))
+	await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
+}
+
+describe("the dev-account choice", () => {
+	test("with no dev account to send from, the form says the sender needs ETH of its own, whoever is selected", async () => {
+		const app = renderApp()
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await openForm(app)
+		await screen.findByText(/sends the bridge's Ethereum transaction and pays its gas, so it needs its own ETH on/)
+		act(() => app.control.selectL1Account("sender"))
+		await waitFor(() => expect(screen.queryByText("Switch to a separate Ethereum account")).toBeNull())
+		screen.getByText(/sends the bridge's Ethereum transaction and pays its gas, so it needs its own ETH on/)
+	})
+
+	test("clears when the wallet switches account and on sign-out", async () => {
+		const app = await demoApp(async () => {})
+		await openForm(app)
+		await app.user.click(screen.getByRole("button", OFFER))
+		await screen.findByTestId("demo-sender")
+		act(() => app.control.selectL1Account("sender"))
+		await waitFor(() => expect(screen.queryByTestId("demo-sender")).toBeNull())
+		act(() => app.control.selectL1Account("owner"))
+		await app.user.click(await screen.findByRole("button", OFFER))
+		await screen.findByTestId("demo-sender")
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await app.user.click(screen.getByRole("button", { name: "Sign out" }))
+		await signIn(app.user)
+		await openForm(app)
+		await screen.findByRole("button", OFFER)
+		expect(screen.queryByTestId("demo-sender")).toBeNull()
+	})
+
+	test("is not made by a check that answers after the form closed", async () => {
+		let answer = () => {}
+		const app = await demoApp(() => new Promise<void>((r) => (answer = r)))
+		await openForm(app)
+		await app.user.click(screen.getByRole("button", OFFER))
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await act(async () => answer())
+		await openForm(app)
+		await screen.findByRole("button", OFFER)
+		expect(screen.queryByTestId("demo-sender")).toBeNull()
+	})
+
+	test("is not made by a check that answers after the account changed", async () => {
+		let answer = () => {}
+		const app = await demoApp(() => new Promise<void>((r) => (answer = r)))
+		await openForm(app)
+		await app.user.click(screen.getByRole("button", OFFER))
+		act(() => app.control.selectL1Account("sender"))
+		await act(async () => answer())
+		act(() => app.control.selectL1Account("owner"))
+		await screen.findByRole("button", OFFER)
+		expect(screen.queryByTestId("demo-sender")).toBeNull()
+	})
+})
+
 describe("the bridge screen", () => {
+	test("with the owner selected, a local-stack build offers its dev account, and a bridge sends from it once its check passes", async () => {
+		const checks = [() => Promise.reject(new BridgeFailure("DEPLOYMENT_MISMATCH")), () => Promise.resolve()]
+		const attempts: Attempt[] = []
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: { ...s.l1, demo: { address: DEV, ready: () => (checks.shift() as () => Promise<void>)() } },
+				sessions: {
+					...s.sessions,
+					open: async (a) => ({
+						...(await s.sessions.open(a)),
+						submit: (_p, attempt) => {
+							attempts.push(attempt)
+							return new Promise(() => {})
+						},
+					}),
+				},
+			}),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Bridge to Aztec" }))
+		await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
+		const offer = () => screen.getByRole("button", { name: "Send from the local dev account" })
+		await app.user.click(offer())
+		await screen.findByText(messageOf("DEPLOYMENT_MISMATCH"))
+		expect(screen.queryByTestId("demo-sender")).toBeNull()
+		await app.user.click(offer())
+		expect((await screen.findByTestId("demo-sender")).textContent).toContain(DEV)
+		await submit(app)
+		await waitFor(() => expect(attempts.map((a) => a.sender)).toEqual([DEV]))
+	})
+
 	test("bridges to claimed on the virtual clock, saying which root a re-proof followed", async () => {
 		const app = await openBridge()
 		app.control.reproveNext("ASP_ROOT_STALE")
@@ -110,6 +259,39 @@ describe("the bridge screen", () => {
 		expect(app.control.state()).toMatchObject({ sent: { l1: 0 }, bridges: [] })
 		await submit(app)
 		await landed()
+	})
+
+	test("a preflight that fails offers Start again, which checks the recipient again and keeps a held account held, sending nothing", async () => {
+		const app = renderApp()
+		await signIn(app.user)
+		await connectAztec(app.user)
+		// A private send whose outcome the page could not read holds the Aztec account.
+		app.control.failNext("transferPrivate", "UNCONFIRMED")
+		await screen.findAllByTestId("label-row")
+		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), `0x${"2d".repeat(32)}`)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await dialog.findByText(messageOf("TX_UNCONFIRMED"))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		await waitFor(() => labelRow(LABELS.active).getAllByText(messageOf("TX_UNSETTLED")))
+		const sent = app.control.state().sent
+
+		act(() => app.control.selectL1Account("sender"))
+		app.control.failNext("preflight", "RPC_FAILED")
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Bridge to Aztec" }))
+		await screen.findByText(messageOf("RPC_FAILED"))
+		expect(screen.queryByRole("button", { name: "Prove again" })).toBeNull()
+		await app.user.click(screen.getByRole("button", { name: "Start again" }))
+		await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
+		const bridge = () => within(screen.getByTestId("bridge-form")).getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
+		await waitFor(() => expect(bridge().disabled).toBe(false))
+		expect(screen.queryByTestId("bridge-failure")).toBeNull()
+		expect(app.control.state().sent).toEqual(sent)
+
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => labelRow(LABELS.active).getAllByText(messageOf("TX_UNSETTLED")))
 	})
 
 	test("UNCERTAIN states the worst case; Check again answers from the journal with no submit, Send again sends with the override", async () => {
@@ -164,6 +346,38 @@ describe("the bridge screen", () => {
 		await screen.findByText(messageOf("PROVE_FAILED"))
 	})
 
+	test("Check again only reads: with the journal cleared in another tab, it proves and sends nothing and still shows UNCERTAIN", async () => {
+		const seen = submitsOf()
+		const app = await openBridge(memoryStore(), seen.patch)
+		app.control.failNext("send", "LOST")
+		await submit(app)
+		await screen.findByText("We can't see your transaction yet")
+		await app.source.sessions.forget()
+		await checkAgain(app, seen)
+		expect([seen.proves, seen.options.length, app.control.state().sent.l1]).toEqual([1, 1, 0])
+		screen.getByText("We can't see your transaction yet")
+		await app.user.click(screen.getByRole("button", { name: "Send again" }))
+		await landed()
+		expect(seen.options.at(-1)).toEqual({ acceptUncertain: true })
+	})
+
+	test("Check again on a reloaded note only reads, even once the journal is cleared in another tab", async () => {
+		const store = memoryStore()
+		const first = await openBridge(store)
+		first.control.hangNext("send")
+		await submit(first)
+		await screen.findByText("Sent: waiting for the Ethereum transaction to be mined")
+		first.unmount()
+
+		const seen = submitsOf()
+		const second = await reload(store, seen.patch)
+		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
+		await second.source.sessions.forget()
+		await checkAgain(second, seen, noteRow(NOTE))
+		expect([seen.proves, seen.options.length, second.control.state().sent.l1]).toEqual([0, 0, 0])
+		await screen.findByText("We can't see your transaction yet")
+	})
+
 	test("a resend that reverts leaves the earlier unconfirmed send on the note, with its controls", async () => {
 		const app = await openBridge()
 		app.control.failNext("send", "LOST")
@@ -178,23 +392,26 @@ describe("the bridge screen", () => {
 		noteRow(NOTE).getByRole("button", { name: "Send again" })
 	})
 
-	test("a dropped claim reopened after another bridge still shows pending, with no Claim button", async () => {
-		const app = await openBridge()
-		await submit(app)
-		await landed()
-		act(() => app.control.advance(6))
-		await screen.findByText("Next, you")
-		app.control.failNext("claim", "DROPPED")
-		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
-		await screen.findByText("Aztec has not included the claim yet")
-		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
-		const [change] = await screen.findAllByRole("button", { name: "Bridge to Aztec" })
-		await app.user.click(change as HTMLElement)
-		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
-		await app.user.click(within(await screen.findByTestId("bridge-record")).getByRole("button", { name: "Open" }))
-		await screen.findByText("Aztec has not included the claim yet")
-		expect(screen.queryByRole("button", { name: "Claim on Aztec" })).toBeNull()
-	})
+	test.each(["DROPPED", "UNCONFIRMED"])(
+		"a claim that ends %s, reopened after another bridge, still shows pending with no Claim button",
+		async (fault) => {
+			const app = await openBridge()
+			await submit(app)
+			await landed()
+			act(() => app.control.advance(6))
+			await screen.findByText("Next, you")
+			app.control.failNext("claim", fault)
+			await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+			await screen.findByText("Aztec has not included the claim yet")
+			await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+			const [change] = await screen.findAllByRole("button", { name: "Bridge to Aztec" })
+			await app.user.click(change as HTMLElement)
+			await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+			await app.user.click(within(await screen.findByTestId("bridge-record")).getByRole("button", { name: "Open" }))
+			await screen.findByText("Aztec has not included the claim yet")
+			expect(screen.queryByRole("button", { name: "Claim on Aztec" })).toBeNull()
+		},
+	)
 
 	test("this page's own send waiting on the wallet shows on Balances as in progress with no action, and keeps its screen", async () => {
 		const app = await openBridge()
@@ -283,5 +500,366 @@ describe("the bridge screen", () => {
 
 		await reload(store)
 		await screen.findByTestId("bridge-record")
+	})
+})
+
+describe("stops and blocks", () => {
+	const shown = () => within(screen.getByRole("alert"))
+
+	/** What the callout shows: its title, the code's sentence, and the one next step its offer allows (null: none). */
+	async function expectStop(code: UiCode, title: string, button: string | null) {
+		const line = await screen.findByTestId("bridge-failure")
+		expect(line.dataset.code).toBe(code)
+		expect(line.textContent).toBe(messageOf(code))
+		shown().getByText(title)
+		expect(shown().queryByText(UNCERTAIN_WORST_CASE)).toBeNull()
+		expect(
+			shown()
+				.queryAllByRole("button")
+				.map((b) => b.textContent),
+		).toEqual(button === null ? [] : [button])
+	}
+
+	test.each([
+		["RECIPIENT_NOT_IN_WALLET", "Start again"],
+		["FEE_PATH_FAILED", "Start again"],
+	] as const)("a preflight that ends %s offers %s and sends nothing", async (code, button) => {
+		const app = renderApp()
+		await signIn(app.user)
+		await connectAztec(app.user)
+		act(() => app.control.selectL1Account("sender"))
+		app.control.failNext("preflight", code)
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Bridge to Aztec" }))
+		await expectStop(code, "The bridge stopped", button)
+		expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
+	})
+
+	test.each(
+		(
+			[
+				["prove", "NOTE_NOT_FOUND", "The bridge stopped", "Prove again"],
+				["submit", "STALE", "The bridge stopped", "Prove again"],
+				["submit", "SIMULATION_REVERTED", "The bridge stopped", "Prove again"],
+				["submit", "SPEND_MISMATCH", "The bridge stopped", "Prove again"],
+				["submit", "PREFLIGHT_REQUIRED", "The bridge stopped", "Prove again"],
+				["submit", "SENDER_IS_OWNER", "The bridge stopped", "Try again"],
+				["submit", "CHAIN_MISMATCH", "The bridge stopped", "Try again"],
+				["submit", "CONSUMED_ELSEWHERE", "This note was spent elsewhere", null],
+			] as const
+		)
+			// The fourth column names the next step in the title only, where no button reads as "no next step".
+			.map(([op, code, title, button]) => [op, code, title, button ?? "no next step", button] as const),
+	)("a %s that ends %s is titled %s, offers %s and sends nothing", async (op, code, title, _next, button) => {
+		const app = await openBridge()
+		app.control.failNext(op, code)
+		await submit(app)
+		await expectStop(code, title, button)
+		expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
+	})
+
+	async function claimable(patch?: (s: DataSource) => DataSource) {
+		const app = await openBridge(memoryStore(), patch)
+		await submit(app)
+		await landed()
+		act(() => app.control.advance(6))
+		await screen.findByText("Next, you")
+		return app
+	}
+
+	test("a claim that reverts says so with its reason, and Claim again claims", async () => {
+		const app = await claimable()
+		app.control.failNext("claim", "REVERTED")
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await expectStop("CLAIM_REVERTED", "The claim reverted", "Claim again")
+		await app.user.click(shown().getByRole("button", { name: "Claim again" }))
+		await screen.findByText("The funds are on Aztec under the same label.")
+		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 2 })
+	})
+
+	test("a claim that fails before the wallet is asked is CLAIM_FAILED, and Claim again claims", async () => {
+		let failing = true
+		const app = await claimable((s) => ({
+			...s,
+			sessions: {
+				...s.sessions,
+				async open(a) {
+					const session = await s.sessions.open(a)
+					return {
+						...session,
+						claim: (id, on) => {
+							if (!failing) return session.claim(id, on)
+							failing = false
+							return Promise.reject(new Error("no node"))
+						},
+					}
+				},
+			},
+		}))
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await expectStop("CLAIM_FAILED", "The bridge stopped", "Claim again")
+		expect(app.control.state().sent.aztec).toBe(0)
+		await app.user.click(shown().getByRole("button", { name: "Claim again" }))
+		await screen.findByText("The funds are on Aztec under the same label.")
+	})
+
+	test("a claim the wallet declines says so, sends nothing and keeps Claim on Aztec, which then claims", async () => {
+		const app = await claimable()
+		app.control.failNext("claim", "REJECTED")
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The wallet declined the claim. Claim again when you are ready.")
+		expect(app.control.state().sent.aztec).toBe(0)
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec under the same label.")
+	})
+
+	test("the form stays closed with the chain's reason while the wallet is on another chain, and bridges once it is back", async () => {
+		const app = await openBridge()
+		const form = () => within(screen.getByTestId("bridge-form"))
+		act(() => app.control.setL1Chain(1))
+		await waitFor(() => expect(form().getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" }).disabled).toBe(true))
+		form().getByText(messageOf("CHAIN_MISMATCH"))
+		await app.user.click(screen.getByRole("button", { name: "Switch to the local chain (31337)" }))
+		await waitFor(() => expect(screen.queryByTestId("switch-network")).toBeNull())
+		await submit(app)
+		await landed()
+	})
+
+	test("a claim on another chain offers the switch beside its refusal, and claims once the wallet is back", async () => {
+		const app = await claimable()
+		act(() => app.control.setL1Chain(1))
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText(messageOf("CHAIN_MISMATCH"), { exact: false })
+		await app.user.click(screen.getByRole("button", { name: "Switch to the local chain (31337)" }))
+		await waitFor(() => expect(screen.queryByTestId("switch-network")).toBeNull())
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec under the same label.")
+	})
+
+	describe("an Aztec wallet that disconnects", () => {
+		/** The fixture session with `op` held until `release`. */
+		function held(op: "submit" | "waitClaimable" | "claim") {
+			let open = () => {}
+			const gate = new Promise<void>((r) => {
+				open = r
+			})
+			const patch = (s: DataSource): DataSource => ({
+				...s,
+				sessions: {
+					...s.sessions,
+					async open(a) {
+						const session = await s.sessions.open(a)
+						const real = session[op] as (...args: unknown[]) => Promise<unknown>
+						const later = async (...args: unknown[]) => {
+							await gate
+							return real.apply(session, args)
+						}
+						return { ...session, [op]: later } as Session
+					},
+				},
+			})
+			return { patch, release: () => act(async () => open()) }
+		}
+		const lastNotice = async () => (await screen.findAllByRole("listitem")).at(-1)?.textContent
+
+		test("keeps the form's Bridge closed with the connect sentence, not a refusal", async () => {
+			const app = await openBridge()
+			act(() => app.control.disconnectAztec())
+			const bridge = () =>
+				within(screen.getByTestId("bridge-form")).getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
+			await waitFor(() => expect(bridge().disabled).toBe(true))
+			expect(document.getElementById(bridge().getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+				messageOf("AZTEC_NOT_CONNECTED"),
+			)
+		})
+
+		test("before the send's handoff, stops as a changed wallet with nothing sent", async () => {
+			const { patch, release } = held("submit")
+			const app = await openBridge(memoryStore(), patch)
+			await submit(app)
+			await screen.findByText(/Checking the proof against the chain/)
+			act(() => app.control.disconnectAztec())
+			await release()
+			await expectStop("CONTEXT_CHANGED", "Your wallet changed", "Start again")
+			expect(app.control.state().sent).toEqual({ l1: 0, aztec: 0 })
+		})
+
+		test.each([
+			["during the wait for Aztec", true],
+			["once the claim is ready", false],
+		])("%s, then Claim, says to connect the wallet and sends nothing", async (_when, inWait) => {
+			const { patch, release } = held("waitClaimable")
+			const app = await openBridge(memoryStore(), patch)
+			await submit(app)
+			await landed()
+			if (inWait) act(() => app.control.disconnectAztec())
+			act(() => app.control.advance(6))
+			await release()
+			await screen.findByText("Next, you")
+			if (!inWait) act(() => app.control.disconnectAztec())
+			await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+			expect(await lastNotice()).toBe(messageOf("AZTEC_NOT_CONNECTED"))
+			expect(app.control.state().sent.aztec).toBe(0)
+		})
+
+		test("before the claim's handoff, stops as a changed wallet, offers Claim again and sends nothing", async () => {
+			const { patch, release } = held("claim")
+			const app = await claimable(patch)
+			await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+			await screen.findByText(/Approve the claim in your Aztec wallet/)
+			act(() => app.control.disconnectAztec())
+			await release()
+			await expectStop("CONTEXT_CHANGED", "Your wallet changed", "Claim again")
+			expect(app.control.state().sent.aztec).toBe(0)
+		})
+	})
+
+	describe("the form's reasons", () => {
+		const amount = () => screen.getByLabelText(/Amount to bridge/)
+		type Step = ((app: App, lock: () => void) => unknown) | undefined
+		// A missing or invalid amount is the button's own prompt; every other block is a reason under it.
+		const rows: [branch: string, arm: ((app: App) => void) | undefined, after: Step, button: string, text: string][] = [
+			["a wallet that shares no account", undefined, (_, lock) => act(lock), "Bridge to Aztec", messageOf("NO_SENDER")],
+			["no amount", undefined, (app) => app.user.clear(amount()), "Enter an amount", "Enter an amount"],
+			[
+				"an amount over the note",
+				undefined,
+				async (app) => {
+					await app.user.clear(amount())
+					await app.user.type(amount(), "200")
+				},
+				"Enter a valid amount",
+				messageOf("AMOUNT_INVALID"),
+			],
+			[
+				"the recipient check running",
+				(app) => app.control.hangNext("preflight"),
+				undefined,
+				"Bridge to Aztec",
+				"Checking the recipient…",
+			],
+		]
+		test.each(rows)("keeps Bridge closed with %s", async (_branch, arm, after, button, text) => {
+			// A locked wallet tells the page it shares no account.
+			const listeners: ((a: Address[]) => void)[] = []
+			const lockable = (s: DataSource): DataSource => ({
+				...s,
+				l1: {
+					...s.l1,
+					onAccountsChanged: (f) => {
+						listeners.push(f)
+						return s.l1.onAccountsChanged(f)
+					},
+				},
+			})
+			const app = await openBridge(memoryStore(), lockable, arm)
+			await after?.(app, () => {
+				for (const f of listeners) f([])
+			})
+			const form = within(screen.getByTestId("bridge-form"))
+			await waitFor(() => expect(form.getByRole<HTMLButtonElement>("button", { name: button }).disabled).toBe(true))
+			form.getByText(text)
+		})
+	})
+
+	test.each([
+		[
+			"prepared",
+			"Checking the proof against the chain",
+			async () =>
+				submit(
+					await openBridge(
+						memoryStore(),
+						sessionWith(() => ({ submit: () => new Promise<never>(() => {}) })),
+					),
+				),
+		],
+		[
+			"claiming",
+			"Approve the claim in your Aztec wallet",
+			async () => {
+				const app = await claimable()
+				app.control.hangNext("claim")
+				await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+			},
+		],
+	] as const)("the %s step says %s, beside the safe-to-close line", async (_step, title, reach) => {
+		await reach()
+		await screen.findByText(title)
+		screen.getByText(/^Safe to close this tab/)
+	})
+
+	test("the safe-to-close line gives way to Back to balances once the bridge is claimed", async () => {
+		const app = await claimable()
+		screen.getByText(/^Safe to close this tab/)
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec under the same label.")
+		expect(screen.queryByText(/^Safe to close this tab/)).toBeNull()
+	})
+
+	test.each([
+		[
+			"a wait for Aztec that fails without a code",
+			"NOT_CLAIMABLE",
+			sessionWith(() => ({ waitClaimable: () => Promise.reject(new Error("node down")) })),
+		],
+		[
+			"a record whose step is an error other than a revert",
+			"UNKNOWN",
+			sessionWith((session) => ({
+				submit: async (p, a, on, o) => ({ ...(await session.submit(p, a, on, o)), step: { error: "DROPPED" } }),
+			})),
+		],
+	] as const)("%s stops as %s with no next step", async (_branch, code, patch) => {
+		const app = await openBridge(memoryStore(), patch)
+		await submit(app)
+		await expectStop(code, "The bridge stopped", null)
+	})
+
+	test("a claim reverted for a listed reason shows that reason's sentence", async () => {
+		const app = await claimable(
+			sessionWith(() => ({
+				claim: async (_id, on) => {
+					on.handoff()
+					return { txHash: `0x${"ab".repeat(32)}`, status: "reverted", block: 1, reason: "Assertion failed: roots changed" }
+				},
+			})),
+		)
+		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
+		await expectStop("CLAIM_REVERTED", "The claim reverted", "Claim again")
+		shown().getByText(revertCopy("roots changed") as string)
+	})
+
+	test("an unconfirmed bridge whose note reads spent at the next refresh says it did not land", async () => {
+		let spent = false
+		const app = await openBridge(
+			memoryStore(),
+			sessionWith((session) => ({
+				notes: async () =>
+					(await session.notes()).map((n) => (spent && n.commitment === NOTE ? { ...n, status: "spent" as const } : n)),
+			})),
+		)
+		app.control.failNext("submit", "UNCERTAIN")
+		await submit(app)
+		await screen.findByText("We can't see your transaction yet")
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText(UNCERTAIN_WORST_CASE))
+		spent = true
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		await screen.findByText("A bridge did not land")
+		screen.getByText(messageOf("CONSUMED_ELSEWHERE"))
+		expect(screen.queryAllByTestId("note-row").map((r) => r.dataset.commitment)).not.toContain(NOTE.toString())
+	})
+
+	test("an unconfirmed send's Check again and Send again close while no Aztec wallet is connected", async () => {
+		const app = await openBridge()
+		app.control.failNext("submit", "UNCERTAIN")
+		await submit(app)
+		await screen.findByText("We can't see your transaction yet")
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText(UNCERTAIN_WORST_CASE))
+		act(() => app.control.disconnectAztec())
+		for (const name of ["Check again", "Send again"])
+			await waitFor(() => expect(noteRow(NOTE).getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true))
+		expect(noteRow(NOTE).getAllByText(messageOf("AZTEC_NOT_CONNECTED"))).toHaveLength(2)
 	})
 })

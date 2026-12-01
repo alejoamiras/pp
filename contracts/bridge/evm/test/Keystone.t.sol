@@ -4,6 +4,11 @@ pragma solidity >=0.8.27;
 import {Test} from "forge-std/Test.sol";
 import {Clones} from "@oz/proxy/Clones.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
+import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
+
+import {PortalFactory} from "../src/PortalFactory.sol";
+import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
+import {FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 
 /// KEYSTONE (Solidity leg) for the any-ERC-20 generation. Three values the L1 factory commits must
 /// equal what bridge-core (TS) and the Noir hub/keystone crate compute independently:
@@ -49,7 +54,11 @@ contract KeystoneTest is Test {
         assertEq(bytes4(keccak256("register(address,address,bytes32,bytes32,uint8)")), bytes4(0xfbc7d0f1));
     }
 
-    function test_registerSecretHash_isPinned() public pure {
-        assertEq(REGISTER_SECRET_HASH, 0x1f8eff65d91ed781c2e7a28a2ff99b7f7506b7293121b5ffcf3cd339c84d2250);
+    /// The deployed factory's constant, not this file's copy of the literal.
+    function test_registerSecretHash_isPinned() public {
+        IRegistry registry = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(1), address(2))))));
+        PortalFactory factory =
+            new PortalFactory(registry, bytes32(uint256(1)), IPrivacyPoolVault(address(1)), 1, address(this));
+        assertEq(factory.REGISTER_SECRET_HASH(), REGISTER_SECRET_HASH);
     }
 }

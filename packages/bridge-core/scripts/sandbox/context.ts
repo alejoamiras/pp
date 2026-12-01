@@ -4,16 +4,26 @@ import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import type { ContractBase } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
-import type { Address } from "viem"
-import type { L1Ctx } from "../../src/flows"
-import { claimViaHub } from "../../src/hub-l2"
-import type { JournalTokenBlock } from "../../src/journal"
+import type { L1Ctx } from "../l1-ctx"
 import type { BridgeBlock, ManifestToken, ManifestV2 } from "../../src/manifest-v2"
-import { type L2Ctx, waitForL1ToL2Message } from "../generation"
-import { claimTokensUntilSynced, registerHub, registerHubToken } from "../script-l2"
-import { depositViaPortal, type PortalDepositResult } from "./deposit"
+import type { L2Ctx } from "../generation"
+import { registerHub, registerHubToken } from "../script-l2"
 import type { SandboxClients } from "./handle"
 import { l2CtxFor } from "./l2"
+
+/** One token as a sandbox run records it: its L1 and L2 addresses and the words its registration used. */
+export interface TokenBlock {
+	erc20: string
+	portal: string
+	l2Token: string
+	nameWord: string
+	symbolWord: string
+	decimals: number
+	displaySymbol: string
+	/** From the factory's `PortalCreated`/`registrationOf`: the `register` leaf a first claim consumes. */
+	registerKey?: string
+	registerIndex?: string
+}
 
 // ─── Context ─────────────────────────────────────────────────────────────────
 
@@ -25,13 +35,11 @@ export interface SmokeContext {
 	l2: L2Ctx
 	relayer: AztecAddress
 	relayerOpts: Record<string, unknown>
-	/** Sends as the hub's guardian — the base actor that deployed the generation. */
-	guardianOpts: Record<string, unknown>
 	manifest: ManifestV2
 	bridge: BridgeBlock
 	hub: ContractBase
 	/** Every fresh token the battery deploys, so a later flow can read its L2 balance. */
-	l2TokenOf: (block: JournalTokenBlock) => Promise<ContractBase>
+	l2TokenOf: (block: TokenBlock) => Promise<ContractBase>
 	mins: () => string
 }
 
@@ -48,7 +56,6 @@ export async function buildContext(clients: SandboxClients, manifest: ManifestV2
 		l2: l2CtxFor(clients.l2, from),
 		relayer: clients.l2.relayer,
 		relayerOpts: clients.l2.relayerOpts,
-		guardianOpts: clients.l2.guardianOpts,
 		manifest,
 		bridge,
 		hub,
@@ -60,6 +67,7 @@ export async function buildContext(clients: SandboxClients, manifest: ManifestV2
 				hubAddress,
 				tokenFromBlock(block, block.decimals),
 				bridge.l2.tokenClassId,
+				bridge.l2.aspRegistry,
 			)
 			known.set(block.erc20.toLowerCase(), contract)
 			return contract
@@ -71,7 +79,7 @@ export async function buildContext(clients: SandboxClients, manifest: ManifestV2
 // ─── Token shapes ────────────────────────────────────────────────────────────
 
 /** The ManifestToken shape for a token this run invented — the factory read-back is the authority. */
-export function tokenFromBlock(block: JournalTokenBlock, decimals: number): ManifestToken {
+export function tokenFromBlock(block: TokenBlock, decimals: number): ManifestToken {
 	return {
 		erc20: block.erc20,
 		portal: block.portal,
@@ -86,7 +94,7 @@ export function tokenFromBlock(block: JournalTokenBlock, decimals: number): Mani
 	}
 }
 
-export const tokenBlockOf = (t: ManifestToken): JournalTokenBlock => ({
+export const tokenBlockOf = (t: ManifestToken): TokenBlock => ({
 	erc20: t.erc20,
 	portal: t.portal,
 	l2Token: t.l2Token,
@@ -96,7 +104,7 @@ export const tokenBlockOf = (t: ManifestToken): JournalTokenBlock => ({
 	displaySymbol: t.displaySymbol,
 })
 
-export const registerArgsOf = (block: JournalTokenBlock, nameWord: string) =>
+export const registerArgsOf = (block: TokenBlock, nameWord: string) =>
 	[
 		EthAddress.fromString(block.erc20),
 		EthAddress.fromString(block.portal),
@@ -126,70 +134,4 @@ export async function balanceOf(contract: ContractBase, from: AztecAddress, kind
 	const call = kind === "public" ? contract.methods.balance_of_public(from) : contract.methods.balance_of_private(from)
 	const r = (await call.simulate({ from } as never)) as { result?: bigint } | bigint
 	return typeof r === "bigint" ? r : (r.result ?? 0n)
-}
-
-// ─── Deposits and claims ─────────────────────────────────────────────────────
-
-/** A direct portal deposit from `l1` (default: the harness) to `recipient`. */
-export function deposit(
-	s: SmokeContext,
-	p: { erc20: Address; amount: bigint; recipient: AztecAddress; isPrivate: boolean },
-	l1: L1Ctx = s.l1,
-): Promise<PortalDepositResult> {
-	return depositViaPortal(l1, {
-		factory: s.bridge.l1.factory as Address,
-		hub: s.bridge.l2.hub.address,
-		tokenClassId: s.bridge.l2.tokenClassId,
-		erc20: p.erc20,
-		amount: p.amount,
-		recipient: p.recipient.toString(),
-		isPrivate: p.isPrivate,
-	})
-}
-
-/** A public deposit of a token this run invented: to the actor from the harness, to the relayer from the second account. */
-export function depositFresh(s: SmokeContext, erc20: Address, amount: bigint, l1: L1Ctx = s.l1): Promise<PortalDepositResult> {
-	return deposit(s, { erc20, amount, recipient: l1 === s.l1 ? s.l2.from : s.relayer, isPrivate: false }, l1)
-}
-
-export interface ClaimPlan {
-	amount: bigint
-	isPrivate: boolean
-	recipient: AztecAddress
-	submitter?: "relayer"
-}
-
-/** The claim's token block always comes from the factory read-back the deposit returned — the
- *  manifest copy would be missing for a token this run just invented. */
-function claimInputs(s: SmokeContext, res: PortalDepositResult, p: ClaimPlan) {
-	const sendOpts = p.submitter === "relayer" ? s.relayerOpts : s.l2.sendOpts
-	return {
-		hub: s.hub,
-		claim: {
-			token: res.token,
-			recipient: p.recipient.toString(),
-			amount: p.amount,
-			claimValue: Fr.fromHexString(res.claimValueHex),
-			leafIndex: res.leafIndex,
-			isPrivate: p.isPrivate,
-			from: (sendOpts.from as AztecAddress).toString(),
-		},
-		sendOpts,
-	}
-}
-
-export async function claim(s: SmokeContext, res: PortalDepositResult, p: ClaimPlan) {
-	// A first claim registers the token, which enqueues the derived Token's constructor — the wallet
-	// has to hold that instance to build the transaction at all.
-	await s.l2TokenOf(res.token)
-	// Waiting for the deposit's own message first turns the retry loop into a fallback rather than
-	// the normal path, which keeps a genuinely-rejected claim from spending minutes in it.
-	await waitForL1ToL2Message(s.l2.node, res.messageHashHex, { forceBlock: s.l2.forceBlock })
-	return claimTokensUntilSynced({ ...claimInputs(s, res, p), attempts: 60, intervalMs: 3000 })
-}
-
-/** One attempt, no sync retry — for the claims that are SUPPOSED to fail. */
-export async function claimOnce(s: SmokeContext, res: PortalDepositResult, p: ClaimPlan) {
-	const { hub, claim: params, sendOpts } = claimInputs(s, res, p)
-	return claimViaHub(hub, params, sendOpts)
 }

@@ -6,8 +6,22 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./artifacts": "./src/artifacts.ts",
+		"./batch": "./src/batch.ts",
 		"./asp-registry-artifact": "./src/asp-registry-artifact.ts",
-		"./sandbox": "./scripts/sandbox/index.ts"
+		"./stack-manifest": "./src/stack-manifest.ts",
+		"./sandbox": "./scripts/sandbox/index.ts",
+		"./deploy": {
+			"browser": null,
+			"default": "./scripts/deploy/index.ts"
+		},
+		"./account": {
+			"browser": null,
+			"default": "./scripts/account.ts"
+		},
+		"./stack-actors": {
+			"browser": null,
+			"default": "./scripts/stack-actors.ts"
+		}
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit -p tsconfig.scripts.json",
@@ -17,10 +31,14 @@
 		"sandbox:up": "bun scripts/sandbox/cli.ts up",
 		"sandbox:smoke": "bun scripts/sandbox/cli.ts run --smoke",
 		"test:integration": "BRIDGE_INTEGRATION=1 bun --bun vitest run --config vitest.integration.config.ts",
-		"test:registry": "BRIDGE_INTEGRATION=1 bun --bun vitest run --config vitest.registry.config.ts"
+		"test:registry": "BRIDGE_INTEGRATION=1 bun --bun vitest run --config vitest.registry.config.ts",
+		"test:hub": "bun --bun vitest run --config vitest.hub.config.ts",
+		"test:integration:stack": "bun scripts/stack-tests.ts",
+		"stack:durations": "bun scripts/record-stack-durations.ts"
 	},
 	"dependencies": {
 		"@pp/bridge-spec": "workspace:*",
+		"@pp/pool-client": "workspace:*",
 		"@nulo-sh/resolve-asset": "catalog:",
 		"@nulo-sh/wallet-crypto": "catalog:",
 		"zod": "catalog:",
@@ -35,11 +53,12 @@
 		"@aztec-labs/protocol-contracts": "6.0.0",
 		"@aztec-labs/stdlib": "6.0.0",
 		"@aztec-labs/wallets": "6.0.0",
-		"@aztec-foundation/aztec-standards": "6.0.0",
 		"viem": "catalog:"
 	},
 	"devDependencies": {
+		"@pp/label-paths": "workspace:*",
 		"@types/node": "catalog:",
+		"fast-check": "catalog:",
 		"typescript": "catalog:",
 		"vitest": "catalog:"
 	}

@@ -14,17 +14,55 @@ export type AppCode =
 	| "CLAIM_REVERTED"
 	| "CLAIM_FAILED"
 	| "NOT_GRANTED"
+	| "AZTEC_NOT_CONNECTED"
 	| "AMOUNT_INVALID"
 	| "NOTE_NOT_BRIDGEABLE"
+	| "OVER_BRIDGEABLE"
+	| "SELECTION_CHANGED"
 	| "PAYEE_INVALID"
 	| "SESSION_CLOSED"
 	| "NO_SENDER"
 	| "TX_REVERTED"
 	| "UNSHIELD_REVERTED"
+	| "WITHDRAW_REVERTED"
 	| "TX_DROPPED"
+	| "TX_UNCONFIRMED"
+	| "TX_UNSETTLED"
+	| "TX_UNSETTLED_NO_HASH"
 	| "WAIT_FINALITY"
 	| "TX_BUSY"
+	| "BRIDGE_UNAVAILABLE"
+	| AllowListCode
+	| "LABEL_ABSENT"
+	| "OVER_NOTE_CAP"
+	| "OVER_TX_LIMIT"
+	| "OVER_PUBLIC_BALANCE"
+	| "LIST_STALE"
+	| "KEYSTORE_MISMATCH"
+	| "KEYS_REGISTERED_ELSEWHERE"
+	| "REGISTER_FROM_OWNER"
+	| "REGISTRATION_REPLACED"
+	| "NOT_SENT"
+	| "PAGE_LOAD_FAILED"
+	| "PROVING_FILES_FAILED"
 	| "UNKNOWN"
+
+/**
+ * Why a label could not be checked. A list that timed out, did not match the chain, was larger than
+ * any list can be or whose check was stopped stays failed until a manual Check again (`HELD_LIST_CODES`);
+ * an unavailable one is read again on the next refresh. A record that carries no list, before the first
+ * post or while the list is being reset, checks nothing until a post.
+ */
+export type AllowListCode =
+	| "LIST_TIMEOUT"
+	| "LIST_MISMATCH"
+	| "LIST_OVERSIZED"
+	| "LIST_CANCELLED"
+	| "LIST_UNAVAILABLE"
+	| "LIST_RESETTING"
+	| "LIST_NOT_POSTED"
+
+export const HELD_LIST_CODES: ReadonlySet<AllowListCode> = new Set(["LIST_TIMEOUT", "LIST_MISMATCH", "LIST_OVERSIZED", "LIST_CANCELLED"])
 
 export type UiCode = BridgeClientErrorCode | AppCode
 
@@ -61,21 +99,63 @@ const MESSAGES: Record<UiCode, string> = {
 	CLAIM_REVERTED: "The claim reverted on Aztec.",
 	CLAIM_FAILED: "The claim did not go through. Try again.",
 	NOT_GRANTED: "Your Aztec wallet did not allow this action. Connect again and allow it.",
+	AZTEC_NOT_CONNECTED: "Connect your Aztec wallet first.",
 	AMOUNT_INVALID: "Enter an amount above zero and at most the note's value.",
 	NOTE_NOT_BRIDGEABLE: "Only approved notes with a value can be bridged.",
+	OVER_BRIDGEABLE: "One bridge cannot carry that much now; nothing was sent. Enter at most the amount shown.",
+	SELECTION_CHANGED: "The notes this bridge would spend changed since the form showed them; nothing was sent. Check the form, then send.",
 	PAYEE_INVALID: "That payee cannot receive an exit: use a checksummed Ethereum address that is neither zero nor the portal.",
 	SESSION_CLOSED: "Sign in with Ethereum first.",
 	NO_SENDER: "Connect your Ethereum wallet first.",
 	TX_REVERTED: "The transaction reverted on Aztec. Refresh your balances, then try again.",
 	UNSHIELD_REVERTED:
-		"The unshield reverted: the fee was paid; your notes are safe. Sending and unshielding wait until that transaction is final.",
-	TX_DROPPED: "Aztec has not included the transaction yet. The page will not send it again; refresh your balances before you retry.",
-	WAIT_FINALITY: "Send and Unshield wait for finality: the reverted unshield must be final first (chain time). Refresh to check.",
+		"The unshield reverted: the fee was paid; your notes are safe. Sending, unshielding and withdrawing from a label wait until that transaction is final.",
+	WITHDRAW_REVERTED:
+		"The withdrawal reverted: the fee was paid; your notes are safe. Sending, unshielding and withdrawing from a label wait until that transaction is final.",
+	TX_DROPPED:
+		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending from this account waits until Refresh reads it included.",
+	TX_UNCONFIRMED:
+		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending from this account waits until Refresh reads it included.",
+	TX_UNSETTLED:
+		"Your last send from this account may still land on Aztec. Sending waits until Refresh reads that transaction included or reverted, so the same funds cannot go out twice.",
+	TX_UNSETTLED_NO_HASH:
+		"Your last send from this account may have gone out, and the page has no transaction to check. Sending stays closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
+	WAIT_FINALITY:
+		"Send, Shield, Unshield and Withdraw wait for finality: the reverted transaction's block must be finalized first. Refresh to check.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
+	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",
+	LIST_TIMEOUT: "The allow list took too long to download, so no label was checked. Check again.",
+	LIST_MISMATCH: "The allow list the server sent does not match the one on chain, so no label was checked against it.",
+	LIST_OVERSIZED: "The allow list the server sent is larger than any allow list can be, so it was not read.",
+	LIST_CANCELLED: "You stopped the allow-list check. Check again when you are ready.",
+	LIST_UNAVAILABLE: "The allow list could not be read. The page reads it again on the next refresh.",
+	LIST_RESETTING: "The allow list is being reset, so no label can be checked against it. Wait for its next post.",
+	LIST_NOT_POSTED: "No allow list has been posted yet, so no label can be checked. Wait for its first post.",
+	LABEL_ABSENT: "This label is not in the latest allow list, so nothing was sent.",
+	OVER_NOTE_CAP:
+		"This label's notes changed, and one transaction can no longer spend that amount, so nothing was sent. Check the amount and try again.",
+	OVER_TX_LIMIT: "These labels don't fit in one transaction, so nothing was sent. Review the send again.",
+	LIST_STALE: "The allow list is out of date, so nothing was sent. Wait for its next post.",
+	OVER_PUBLIC_BALANCE: "Your public balance no longer covers that amount, so nothing was sent. Refresh, check the amount and try again.",
+	KEYSTORE_MISMATCH: "The pool on chain reads another keystore than this app's deployment, so nothing was sent. Reload the page.",
+	KEYS_REGISTERED_ELSEWHERE:
+		"The pool's keystore holds other keys for this account, so this app cannot register it or read its notes. Sign in with the account you use here.",
+	REGISTER_FROM_OWNER:
+		"Select your signed-in account in your Ethereum wallet: the keystore registers whichever account sends, so only that one can register.",
+	REGISTRATION_REPLACED:
+		"Your wallet replaced the registration with another transaction, so the key this step sets is still unset. Register again when you are ready.",
+	NOT_SENT:
+		"Something failed before the transaction reached your wallet, so nothing was sent. Try again; if it fails the same way, reload the page.",
+	PAGE_LOAD_FAILED: "A part of this page failed to load. Reload the page.",
+	PROVING_FILES_FAILED:
+		"The proving files did not load or did not match what this app expects, so nothing was sent. Reload the page and try again.",
 	UNKNOWN: "Something went wrong, and we can't tell whether anything was sent. Reload to check.",
 }
 
-const KNOWN_CODES: ReadonlySet<string> = new Set(Object.keys(MESSAGES))
+/** Every code the page can show, from the one table that must name each. */
+export const UI_CODES = Object.keys(MESSAGES) as readonly UiCode[]
+
+const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
 export const messageOf = (code: UiCode): string => MESSAGES[code]
 
@@ -101,6 +181,27 @@ export const ROOT_NAMES: Record<StaleRootCode, string> = {
 
 export const reprovingMessage = (code: StaleRootCode): string => `A root changed (${ROOT_NAMES[code]}); proving again.`
 
+/**
+ * The contract assertions a transaction can revert on after it was sent, each with the page's own
+ * sentence: the token's unshield and the hub's private exit both re-check the allow list's roots in a
+ * public step.
+ */
+const REVERTS = [
+	["roots changed", "The allow list changed before the transaction landed. Check the label again, then retry."],
+	["current root too old", "The allow list grew too old before the transaction landed. Wait for its next post, then retry."],
+] as const
+
+export type KnownRevert = (typeof REVERTS)[number][0]
+
+/**
+ * The page's sentence for a revert reason that names one of the listed assertions, else `null`. A
+ * chain's reason is untrusted text: it is matched, never shown.
+ */
+export function revertCopy(reason: string | undefined): string | null {
+	if (reason === undefined) return null
+	return REVERTS.find(([assertion]) => reason.includes(assertion))?.[1] ?? null
+}
+
 /** Follows `cause` a few levels: wallets and viem wrap the code that matters. */
 function* chain(err: unknown): Generator<Record<string, unknown>> {
 	let current = err
@@ -112,13 +213,58 @@ function* chain(err: unknown): Generator<Record<string, unknown>> {
 
 const REJECTION_WORDS = /rejected by user|user rejected|user denied|denied by user|user cancel/i
 
-/** An explicit no from the user (EIP-1193 4001, viem's rejection, the wallet's wording); never an outage. */
+/**
+ * An explicit no from the user (EIP-1193 4001, viem's rejection, the wallet's wording); never an outage.
+ * Only for a failure before a send was handed over: past the handoff, wording is no proof, so
+ * `isWalletRefusal` decides.
+ */
 export function isUserRejection(err: unknown): boolean {
 	for (const e of chain(err)) {
 		if (e.code === 4001 || e.name === "UserRejectedRequestError") return true
 		if (typeof e.message === "string" && REJECTION_WORDS.test(e.message)) return true
 	}
 	return false
+}
+
+/** wallet-sdk 6.0.0's extension transport throws each wallet error as `new Error(JSON.stringify(error))`. */
+function sdkEnvelope(message: unknown): Record<string, unknown> | null {
+	if (typeof message !== "string" || !message.startsWith("{")) return null
+	try {
+		const parsed: unknown = JSON.parse(message)
+		return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null
+	} catch {
+		return null
+	}
+}
+
+/**
+ * The refusals the page trusts once a send was handed to the wallet, where any other failure may hide
+ * a broadcast. Each is a typed signal or a tested wallet's exact error, read on the thrown error itself,
+ * never a phrase inside a message. The kit's test wallet has no decline, so it has no entry: an injected
+ * failure there holds like any other.
+ */
+export const REFUSAL_SHAPES: readonly { readonly wallet: string; matches(e: Record<string, unknown>): boolean }[] = [
+	{ wallet: "EIP-1193 provider (4001)", matches: (e) => e.code === 4001 },
+	{ wallet: "viem", matches: (e) => e.name === "UserRejectedRequestError" },
+	{
+		// Measured on wallet v1.3.0's Reject; its other 4001s (a cancelled job) are not shown to send nothing.
+		// Fields the wallet adds are ignored, so a new one does not turn every decline into a hold.
+		wallet: "wallet-sdk 6.0.0 extension (released wallet)",
+		matches: (e) => {
+			const env = sdkEnvelope(e.message)
+			const data = env?.data
+			if (env?.code !== 4001 || env.message !== "User rejected" || typeof data !== "object" || data === null) return false
+			const d = data as Record<string, unknown>
+			return d.walletErrorCode === "USER_REJECTED" && typeof d.walletTraceId === "string"
+		},
+	},
+]
+
+/** Whether `err` is a refusal past the handoff: one of `REFUSAL_SHAPES`, else the send may have gone out. */
+export function isWalletRefusal(err: unknown): boolean {
+	if (typeof err !== "object" || err === null) return false
+	const e = err as Record<string, unknown>
+	return REFUSAL_SHAPES.some((s) => s.matches(e))
 }
 
 /** The EIP-1193 provider code in `err`'s chain: 4001, 4100, 4200, 4900 or 4901. */
@@ -128,6 +274,16 @@ export function providerCode(err: unknown): 4001 | 4100 | 4200 | 4900 | 4901 | n
 		if (c === 4001 || c === 4100 || c === 4200 || c === 4900 || c === 4901) return c
 	}
 	return null
+}
+
+/** Whether `err`'s chain carries the wallet code `code`, also where MetaMask Mobile nests it under -32603 as `data.originalError`. */
+export function hasWalletCode(err: unknown, code: number): boolean {
+	for (const e of chain(err)) {
+		if (e.code === code) return true
+		const original = (e.data as { originalError?: { code?: unknown } } | undefined)?.originalError
+		if (original?.code === code) return true
+	}
+	return false
 }
 
 /** A code from the closed set, read structurally so a stack adapter's real error class passes too. */
@@ -141,14 +297,35 @@ export function codeOf(err: unknown): UiCode | null {
 export class BridgeFailure extends Error {
 	readonly stale?: StaleRootCode | null
 	readonly l1TxHash?: `0x${string}`
+	/** On a claim's `NOT_CLAIMABLE`: the record ids the chain read as claimed. */
+	readonly claimed?: readonly string[]
 	constructor(
 		readonly code: UiCode,
-		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}` } = {},
+		extra: { stale?: StaleRootCode | null; l1TxHash?: `0x${string}`; claimed?: readonly string[] } = {},
 	) {
 		super(code)
 		this.name = "BridgeFailure"
 		if (extra.stale !== undefined) this.stale = extra.stale
 		if (extra.l1TxHash !== undefined) this.l1TxHash = extra.l1TxHash
+		if (extra.claimed !== undefined) this.claimed = extra.claimed
+	}
+}
+
+/** The record ids a claim's `NOT_CLAIMABLE` names as read claimed; empty for any other error. */
+export function claimedOf(err: unknown): ReadonlySet<string> {
+	if (codeOf(err) !== "NOT_CLAIMABLE") return new Set()
+	const ids = (err as { claimed?: unknown }).claimed
+	return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [])
+}
+
+/** Why a label could not be checked; `retryInMs` is how long a manual Check again must wait. */
+export class AllowListError extends Error {
+	constructor(
+		readonly code: AllowListCode,
+		readonly retryInMs = 0,
+	) {
+		super(code)
+		this.name = "AllowListError"
 	}
 }
 

@@ -4,7 +4,20 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { Hex } from "viem"
 import { describe, expect, it } from "vitest"
-import { birthId, birthLabel, birthNullifier, siloedBirthNullifier } from "./birth"
+import {
+	birthId,
+	birthLabel,
+	birthNullifier,
+	requestCompletion,
+	requestKeyHash,
+	requestLabel,
+	requestNullifier,
+	requestValidity,
+	siloedBirthNullifier,
+	siloedRequestCompletion,
+	siloedRequestNullifier,
+	siloedRequestValidity,
+} from "./birth"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "./claim-secret"
 import {
@@ -18,7 +31,7 @@ import {
 } from "./encode"
 import { hexBytes, SpecRangeError, toHex, U160_LIMIT } from "./fields"
 import { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "./hash"
-import { assertLeanImtMember, type LabelPath, leanImtRoot } from "./lean-imt"
+import { assertLeanImtMember, combinedPath, combineRoots, type LabelPath, leanImtRoot, POOL_SIDE, type Side } from "./lean-imt"
 import { TAGS, tagWord } from "./tags"
 
 /**
@@ -31,16 +44,18 @@ const FLOORS: Record<string, number> = {
 	in: 73,
 	out: 69,
 	ragequit: 71,
-	rejections: 23,
+	rejections: 37,
 	hash1: 20,
 	hash2: 19,
 	commitment: 17,
 	aspLeaf: 17,
 	leanImt: 31,
+	combinedRoot: 16,
 	claimKey: 7,
 	claimSalt: 8,
 	claimSecretHash: 8,
 	birth: 12,
+	request: 12,
 }
 const TS_REJECTION_CODES = [
 	"SecretHashOutOfRange",
@@ -54,6 +69,7 @@ const TS_REJECTION_CODES = [
 	"SiblingOutOfRange",
 	"ZeroRoot",
 	"NotMember",
+	"SideOutOfRange",
 ]
 
 type Row = Record<string, string | number | string[] | readonly string[]>
@@ -86,6 +102,8 @@ const REJECT: Record<string, (a: Row) => unknown> = {
 	ragequitContent: (a) => ragequitContentV1({ payee: payeeOf(a.payee), amount: b(a.amount), label: b(a.label) }),
 	leanImtRoot: (a) => leanImtRoot(b(a.leaf), pathOf(a)),
 	assertLeanImtMember: (a) => assertLeanImtMember(b(a.leaf), pathOf(a), b(a.root)),
+	combineRoots: (a) => combineRoots(b(a.pool), b(a.birth)),
+	combinedPath: (a) => combinedPath(pathOf(a), a.side as Side, b(a.other)),
 	birthLabel: (a) => birthLabel({ token: aztec(a.token), owner: aztec(a.owner), amount: b(a.amount), birthSecret: b(a.birthSecret) }),
 }
 
@@ -172,6 +190,25 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		})
 	})
 
+	it("combinedRoot", () => {
+		forEachRow("combinedRoot", (r, at) => {
+			const [pool, birth, full] = [b(r.poolRoot), b(r.birthRoot), pathOf(r)]
+			expect(combineRoots(pool, birth), at).toBe(b(r.root))
+			// The subtree path the row extends: drop the join level, then rebuild it from the side.
+			const top = full.depth - 1
+			const sub = { index: full.index % 2 ** top, depth: top, siblings: full.siblings.map((x, i) => (i === top ? 0n : x)) }
+			const side = r.side as Side
+			const [own, other] = side === POOL_SIDE ? [pool, birth] : [birth, pool]
+			expect(leanImtRoot(b(r.leaf), sub), `${at} subtree`).toBe(own)
+			expect(combinedPath(sub, side, other), at).toEqual(full)
+			expect(leanImtRoot(b(r.leaf), full), at).toBe(b(r.root))
+			expect(
+				codeOf(() => assertLeanImtMember(b(r.leaf), full, b(r.root))),
+				at,
+			).toBe("no rejection")
+		})
+	})
+
 	it("claimKey", () => {
 		forEachRow("claimKey", (r, at) => expect(toHex(deriveClaimKey(s(r.signature), s(r.l1Address))), at).toBe(r.key))
 	})
@@ -199,6 +236,21 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			expect(birthNullifier({ owner, birthSecret }), at).toBe(b(r.nullifier))
 			expect(await siloedBirthNullifier({ token, owner, birthSecret }), at).toBe(b(r.siloedNullifier))
 			expect(birthId({ label, birthSecret }), at).toBe(b(r.birthId))
+		})
+	})
+
+	it("request", async () => {
+		await forEachRowAsync("request", async (r, at) => {
+			const [token, intake, birthSecret, commitment] = [aztec(r.token), aztec(r.intake), b(r.birthSecret), b(r.commitment)]
+			const keyHash = requestKeyHash({ key: b(r.key) })
+			expect(requestLabel({ token, birthSecret }), at).toBe(b(r.label))
+			expect(requestNullifier({ birthSecret }), at).toBe(b(r.nullifier))
+			expect(await siloedRequestNullifier({ token, birthSecret }), at).toBe(b(r.siloedNullifier))
+			expect(keyHash, at).toBe(b(r.keyHash))
+			expect(requestValidity({ commitment, keyHash, intake }), at).toBe(b(r.validity))
+			expect(await siloedRequestValidity({ token, commitment, keyHash, intake }), at).toBe(b(r.siloedValidity))
+			expect(requestCompletion({ commitment }), at).toBe(b(r.completion))
+			expect(await siloedRequestCompletion({ token, commitment }), at).toBe(b(r.siloedCompletion))
 		})
 	})
 })

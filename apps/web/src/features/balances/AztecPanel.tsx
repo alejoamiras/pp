@@ -1,43 +1,106 @@
 import { useApp } from "../../app/context"
-import { useAllowList, useBalances, usePublicBalance } from "../../app/queries"
+import { useAllowList, useAllowListProgress, useBalances, usePublicBalance } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
 import { messageOf } from "../../data/errors"
+import { listPost } from "../../data/list-post"
+import { accountName } from "../../data/wallet/types"
 import { chainAge } from "../../data/model"
-import type { LabelBalance } from "../../data/ports"
-import { ActionButton, Amount, Callout, EmptyState, Panel, StateBadge, shortHex } from "../../ui"
+import { pendingDelta, pendingPrivate } from "../../data/pending"
+import { ActionButton, Amount, Callout, Disclosure, EmptyState, Loading, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
-import { type LabelAction, LabelRow } from "./LabelRow"
+import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
+import { busyReasonId, NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
+import { useSendReason } from "./reasons"
 
-export type HomeAction = { kind: LabelAction; balance: LabelBalance } | { kind: PublicAction; amount: bigint }
+/**
+ * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`
+ * pays from whichever labels it takes.
+ */
+export type HomeAction = { kind: LabelAction; label: bigint } | { kind: PublicAction } | { kind: "send" }
 
 const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 
-function AllowListLine() {
+// A grant drops a contract whole when any of its asked scopes is missing, so a wallet that left out one
+// token method withholds every read and send on the token until the whole request is granted again.
+const PARTIAL_GRANT =
+	"Your Aztec wallet did not allow everything this page asks for on the token contract, so the page can neither read nor move your token here. Nothing is lost: disconnect, connect again, and allow the whole request."
+
+/** The tree build a check is running, with the only way to stop it. */
+function AllowListProgressLine() {
 	const { source } = useApp()
-	const allow = useAllowList(source, true)
-	if (allow.isError) return <StateBadge tone="bad">Allow list unreadable: refresh to try again</StateBadge>
-	if (!allow.data) return <StateBadge tone="neutral">Reading the allow list</StateBadge>
-	const { record } = allow.data.view
+	const p = useAllowListProgress(source)
+	if (p === null) return null
 	return (
-		<span data-testid="allow-list-age">
-			<StateBadge tone="ok">{`Allow list #${record.sequence} posted ${chainAge(record.rootTime, allow.data.nowSec).text}`}</StateBadge>
+		<span data-testid="allow-list-progress" className="flex flex-wrap items-center gap-2 text-meta text-ink-2" role="status">
+			{p.total === 0
+				? "Checking the allow list…"
+				: `Checking the allow list: ${p.hashed.toLocaleString("en")} of ${p.total.toLocaleString("en")} hashed`}
+			<ActionButton onClick={() => source.allowList.cancel()}>Cancel</ActionButton>
 		</span>
 	)
 }
 
+/**
+ * The list's state on a short badge and the rest as text that wraps: the whole sentence on one nowrap
+ * badge was wider than a phone's column and pushed the page sideways.
+ */
+function ListLine({ tone, state, detail, post }: { tone: Tone; state: string; detail?: string; post?: string }) {
+	return (
+		<span
+			className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+			{...(post ? { "data-testid": "allow-list-age", "data-post": post } : {})}
+		>
+			<StateBadge tone={tone}>{state}</StateBadge> {detail ? <span className="text-meta text-ink-2">{detail}</span> : null}
+		</span>
+	)
+}
+
+function AllowListLine() {
+	const { source } = useApp()
+	const allow = useAllowList(source, true)
+	if (allow.isError) return <ListLine tone="bad" state="Allow list unreadable" detail="refresh to try again" />
+	if (!allow.data) return <ListLine tone="neutral" state="Reading the allow list" />
+	const { record, nowSec } = allow.data
+	const post = listPost(record)
+	if (post === "posted")
+		return (
+			<ListLine
+				tone="ok"
+				state={`Allow list #${record.sequence}`}
+				detail={`posted ${chainAge(record.rootTime, nowSec).text}`}
+				post={post}
+			/>
+		)
+	return post === "resetting" ? (
+		<ListLine tone="wait" state={`Allow list #${record.sequence} being reset`} detail="wait for its next post" post={post} />
+	) : (
+		<ListLine tone="wait" state="No allow list posted yet" detail="wait for its first post" post={post} />
+	)
+}
+
 function PrivateBalances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
-	const { source, aztec, refusal, refresh } = useApp()
+	const { source, aztec, refusal, refresh, tx } = useApp()
 	const refused = refusal("balances")
+	const born = pendingDelta(tx.activity, account, "new-label")
 	const balances = useBalances(aztec, account, refused === null)
 	const allow = useAllowList(source, true)
+	const checkAgain = () => {
+		if (allow.data) source.allowList.checkAgain(allow.data)
+		refresh()
+	}
 	if (refused)
 		return (
 			<Callout tone="attn" title="Your balances are hidden from this page">
-				{messageOf(refused)}
+				{refused === "NOT_GRANTED" ? PARTIAL_GRANT : messageOf(refused)}
 			</Callout>
 		)
-	if (balances.isPending) return <Callout tone="wait" busy role="status" title="Reading your private balances…" />
+	if (balances.isPending)
+		return (
+			<Loading status="Reading your private balances…" paused={balances.isPaused}>
+				<LabelRowSkeleton />
+			</Loading>
+		)
 	if (balances.isError)
 		return (
 			<Callout tone="bad" title="We could not read your private balances" role="alert">
@@ -47,57 +110,102 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 				</div>
 			</Callout>
 		)
-	if (balances.data.length === 0)
+	if (balances.data.length === 0 && born === 0n)
 		return <EmptyState title="No private balance on this account yet">Bridge a note from the pool to start.</EmptyState>
 	return (
 		<ul className="grid gap-2">
 			{balances.data.map((b) => (
 				<LabelRow
-					key={`${b.label}:${b.origin}`}
+					key={b.label.toString()}
 					balance={b}
 					allow={allow.data}
-					onAction={(kind, balance) => onAction({ kind, balance })}
-					onCheckAgain={refresh}
+					onAction={(kind, { label }) => onAction({ kind, label })}
+					onCheckAgain={checkAgain}
 				/>
 			))}
+			{born === 0n ? null : <NewLabelPending delta={born} />}
 		</ul>
 	)
 }
 
+/** The account's one Send, once it holds a label; which labels pay is the dialog's to work out. */
+function SendButton({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
+	const { aztec, refusal } = useApp()
+	const sendReason = useSendReason()
+	const refused = refusal("balances") !== null
+	const balances = useBalances(aztec, account, !refused)
+	if (refused || !balances.data || balances.data.length === 0) return null
+	const reason = sendReason()
+	return (
+		<div>
+			<ActionButton
+				variant="primary"
+				disabledReason={reason}
+				sharedReasonId={busyReasonId(reason)}
+				onClick={() => onAction({ kind: "send" })}
+			>
+				Send
+			</ActionButton>
+		</div>
+	)
+}
+
 function PrivateTotal({ account }: { account: AztecAddress }) {
-	const { source, aztec, refusal } = useApp()
-	const balances = useBalances(aztec, account, refusal("balances") === null).data
-	if (!balances) return null
-	const total = balances.reduce((sum, b) => sum + b.balance, 0n)
-	return <Amount value={total} decimals={source.deployment.decimals} symbol={source.deployment.symbol} qualifier="private" size="total" />
+	const { source, aztec, refusal, tx } = useApp()
+	const refused = refusal("balances") !== null
+	// A disabled query still hands back what an earlier connection read; a refused read shows none of it.
+	const balances = useBalances(aztec, account, !refused).data
+	if (refused || !balances) return null
+	const delta = pendingPrivate(tx.activity, account)
+	const total = balances.reduce((sum, b) => sum + b.balance, delta)
+	return (
+		<Amount
+			value={total > 0n ? total : 0n}
+			decimals={source.deployment.decimals}
+			symbol={source.deployment.symbol}
+			qualifier={delta === 0n ? "private" : "private, pending"}
+			size="total"
+		/>
+	)
 }
 
 function Balances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
-	const { aztec, refusal, refresh } = useApp()
-	const pub = usePublicBalance(aztec, account, refusal("publicBalance") === null)
+	const { aztec, refusal, refresh, tx } = useApp()
+	const pubRefused = refusal("publicBalance") !== null
+	const pub = usePublicBalance(aztec, account, !pubRefused)
+	// The one place a held send is read again: a hold ends only on a Refresh the user makes.
+	const reread = () => {
+		void tx.check()
+		refresh()
+	}
 	return (
 		<div className="mt-4 grid gap-2">
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<AllowListLine />
-				<ActionButton onClick={refresh}>Refresh</ActionButton>
+				<ActionButton onClick={reread}>Refresh</ActionButton>
 			</div>
-			<p className={CAP}>Private, by label</p>
-			<PrivateBalances account={account} onAction={onAction} />
+			<AllowListProgressLine />
+			<TxStatus account={account} />
+			<p className={CAP}>Private</p>
+			<SendButton account={account} onAction={onAction} />
+			<Disclosure title="Notes" data-testid="notes">
+				<PrivateBalances account={account} onAction={onAction} />
+			</Disclosure>
 			<p className={CAP}>Public</p>
-			<PublicRow amount={pub.data} onAction={(kind, amount) => onAction({ kind, amount })} />
+			<PublicRow amount={pubRefused ? undefined : pub.data} onAction={(kind) => onAction({ kind })} />
 		</div>
 	)
 }
 
 export function AztecPanel({ onAction }: { onAction(a: HomeAction): void }) {
-	const { connect, connection } = useApp()
-	const account = connection?.accounts[0] ?? null
+	const { connect, connection, aztecAccount: account } = useApp()
 	return (
 		<Panel
 			data-testid="connect-panel"
 			data-state={connect.step.kind}
+			data-account={account ?? undefined}
 			title="Aztec"
-			subtitle={account ? shortHex(account) : "Private balances, by label."}
+			subtitle={account && connection ? `${accountName(connection, account)} · ${shortHex(account)}` : "Private balances, by label."}
 			aside={account ? <PrivateTotal account={account} /> : undefined}
 		>
 			<AztecConnect />

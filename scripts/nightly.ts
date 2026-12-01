@@ -5,8 +5,10 @@
  * that matches nothing exits 0 and would read as green.
  *
  *   bun run nightly [suite...]   every suite, or only the named ones
+ *   bun scripts/nightly.ts --counts   each listed suite's count against its `expected`, running no suite
  */
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 const ROOT = join(import.meta.dir, "..")
@@ -23,6 +25,11 @@ export interface Suite {
 	passed: (output: string) => number
 	/** The exact count the suite must pass; a skipped or deleted test fails it. */
 	expected?: number
+	/**
+	 * How a pull request reads that count without running the suite: a command run in `cwd` with `env`,
+	 * and the count its standard output shows. Every bounded suite has one.
+	 */
+	list?: { argv: string[]; count: (stdout: string) => number }
 }
 
 /** Sums forge's per-contract "Suite result: ok. N passed;" lines. */
@@ -50,8 +57,9 @@ exit "$code"`
 /**
  * A suite under one wall-clock bound, `timeout -s KILL`, with `FC_SEED` (the caller's, else a drawn one)
  * printed before it starts and again when it fails. It passes only when exactly `expected` tests pass, so
- * a skipped or deleted test fails it. Only for commands that start no detached process group: the kill
- * reaches `timeout`'s own group alone and runs no cleanup, so a booted stack or sandbox would be orphaned.
+ * a skipped or deleted test fails it. Only for commands whose cleanup the kill may skip: it reaches
+ * `timeout`'s own group alone and runs no teardown. A detached group survives it unless the group ends
+ * with its parent, as `@pp/run-isolation`'s owned children do; a booted stack or sandbox would be orphaned.
  * That group is not the terminal's, so a Ctrl-C on a local run leaves the command going until its bound.
  */
 export function boundedSuite(s: {
@@ -62,6 +70,7 @@ export function boundedSuite(s: {
 	expected: number
 	env?: Record<string, string>
 	count?: (output: string) => number
+	list?: Suite["list"]
 }): Suite {
 	return {
 		name: s.name,
@@ -70,21 +79,126 @@ export function boundedSuite(s: {
 		env: s.env,
 		passed: s.count ?? vitestPassed,
 		expected: s.expected,
+		list: s.list ?? vitestList(s),
 	}
+}
+
+/** Reads `vitest list --json`'s array; anything else lists nothing. */
+export const vitestListed = (stdout: string): number => {
+	try {
+		const tests: unknown = JSON.parse(stdout.slice(stdout.indexOf("[")))
+		return Array.isArray(tests) ? tests.length : 0
+	} catch {
+		return 0
+	}
+}
+
+/**
+ * `vitest list` over the files of a suite run as `bun run test <file>...` in a package whose test script is
+ * `bun --bun vitest run`, so it collects what the run collects; under the suite's env, a test `runIf` drops
+ * is not listed. Any other suite is refused: it names its own `list`.
+ */
+function vitestList(s: { name: string; cwd: string; argv: string[]; count?: unknown }): NonNullable<Suite["list"]> {
+	const [bun, run, test, ...files] = s.argv
+	const shaped =
+		s.count === undefined && `${bun} ${run} ${test}` === "bun run test" && files.length > 0 && files.every((f) => !f.startsWith("-"))
+	const script = () => JSON.parse(readFileSync(join(ROOT, s.cwd, "package.json"), "utf8")).scripts?.test
+	if (!shaped || script() !== "bun --bun vitest run")
+		throw new Error(`${s.name}: a bounded suite needs a pull-request listing; give it \`list\``)
+	return { argv: ["bun", "--bun", "vitest", "list", ...files, "--json"], count: vitestListed }
 }
 
 /** Reads `vectors/fresh.ts`'s closing line. */
 const freshPassed = (output: string): number => Number(/^fresh vectors: (\d+) tests passed/m.exec(output)?.[1] ?? 0)
+
+/** Reads `vectors/fresh.ts --list`'s one line. */
+const freshListed = (stdout: string): number => Number(/^fresh vectors: (\d+) tests listed/m.exec(stdout)?.[1] ?? 0)
+
+/** Reads the fork runner's closing line, printed only once each named Forge case has passed. */
+export const sepoliaForkPassed = (output: string): number => Number(/^sepolia-fork: (\d+) fork cases passed/m.exec(output)?.[1] ?? 0)
+
+/**
+ * Reads the one `<suite>: N/<total> passed as expected` line a count reporter prints. A second such line,
+ * or a total other than `total`, counts 0: the reporter and the suite must agree on how many tests exist.
+ */
+export const expectedPassed =
+	(suite: string, total: number) =>
+	(output: string): number => {
+		const lines = [...Bun.stripANSI(output).matchAll(/^(.+): (\d+)\/(\d+) passed as expected$/gm)].filter((m) => m[1] === suite)
+		const only = lines.length === 1 ? lines[0] : undefined
+		return only && Number(only[3]) === total ? Number(only[2]) : 0
+	}
+
+type StepsField = "asp" | "steps"
+
+/**
+ * Sums the steps of the `rehearsed` lines that testnet's `rehearse` prints as parts pass, one line per
+ * part in `parts`' order: the length of each line's array field (pool1 keeps its steps in `asp`, the
+ * others in `steps`). Any other number of lines, a line of another part or in another place, one without
+ * that array or one that does not parse counts 0.
+ */
+export const rehearsedSequence =
+	(parts: readonly (readonly [part: string, field: StepsField])[]) =>
+	(output: string): number => {
+		const lines = Bun.stripANSI(output)
+			.split("\n")
+			.filter((l) => l.startsWith('{"event":"rehearsed",'))
+		if (lines.length !== parts.length) return 0
+		let n = 0
+		for (const [i, [part, field]] of parts.entries()) {
+			try {
+				const r = JSON.parse(lines[i] as string) as Record<string, unknown>
+				const steps = r[field]
+				if (r.part !== part || !Array.isArray(steps)) return 0
+				n += steps.length
+			} catch {
+				return 0
+			}
+		}
+		return n
+	}
+
+/** {@link rehearsedSequence} for a suite that runs one part. */
+export const rehearsedSteps = (part: string, field: StepsField) => rehearsedSequence([[part, field]])
+
+/** Reads `rehearse <part> --list`'s one line. */
+export const rehearseListed =
+	(part: string) =>
+	(stdout: string): number =>
+		Number(new RegExp(`^rehearse ${part}: (\\d+) steps listed$`, "m").exec(stdout)?.[1] ?? 0)
+
+/** Sums each part's `--list` line; a part without its line counts the whole listing 0. */
+export const rehearseListedAll =
+	(parts: readonly string[]) =>
+	(stdout: string): number => {
+		const counts = parts.map((part) => rehearseListed(part)(stdout))
+		return counts.includes(0) ? 0 : counts.reduce((a, b) => a + b, 0)
+	}
+
+/**
+ * A public Sepolia gateway that needs no key and serves state at every age. Committed on purpose: it is
+ * the one endpoint the fork suite gets, and `nightly.test.ts` holds it to a shape no keyed URL fits.
+ */
+export const SEPOLIA_FORK_ENDPOINT = "https://sepolia.gateway.tenderly.co/"
+
+/** The forge libraries and remappings a build of contracts/bridge/evm needs. */
+const L1_LIBS: string[][] = [
+	["bash", "contracts/bridge/evm/scripts/install-libs.sh"],
+	["bun", "packages/bridge-core/scripts/gen-remappings.ts"],
+]
+
+/** `real-wallet/count-reporter.ts`'s total; `nightly.test.ts` holds the two equal. */
+const REAL_WALLET_TESTS = 8
+
+/** The parts the stack rehearsal suite runs, in order, on one stack. */
+const ON_STACK_PARTS = ["stack", "canary-failures"] as const
 
 export const SUITES: Suite[] = [
 	// contracts/bridge/evm owns the script and the Foundry `nightly` profile it runs; the libraries and
 	// remappings it assumes are prepared here, as the pull-request job prepares them.
 	{
 		name: "bridge-l1-fuzz-invariant",
-		prepare: [
-			["bash", "contracts/bridge/evm/scripts/install-libs.sh"],
-			["bun", "packages/bridge-core/scripts/gen-remappings.ts"],
-		],
+		prepare: [...L1_LIBS],
 		cwd: ".",
 		command: ["bash", "contracts/bridge/evm/scripts/nightly.sh"],
 		passed: forgePassed,
@@ -114,8 +228,8 @@ export const SUITES: Suite[] = [
 		expected: 4,
 		env: { FC_RUNS_SCALE: "10", FC_DEEP: "1" },
 	}),
-	// The forge and Noir parity suites against a corpus built from FC_SEED. Its preparation and the pin
-	// check of what nargo fetched run inside the same bound.
+	// The forge and Noir parity suites against four corpora, built from FC_SEED to FC_SEED + 3. Their
+	// preparation and the pin check of what nargo fetched run inside the same bound.
 	boundedSuite({
 		name: "bridge-spec-fresh-vectors",
 		cwd: ".",
@@ -129,10 +243,150 @@ export const SUITES: Suite[] = [
 				"bun scripts/ci-cd/crates.ts check-pins keystone",
 			].join(" && "),
 		],
-		minutes: 4,
-		expected: 34,
+		minutes: 8,
+		expected: 156,
+		env: { FC_RUNS_SCALE: "4" },
 		count: freshPassed,
+		list: { argv: ["bun", "packages/bridge-spec/vectors/fresh.ts", "--list"], count: freshListed },
 	}),
+	// The bridge client's model test and properties. The model test's coverage floor runs at the pull-request seed only.
+	boundedSuite({
+		name: "bridge-client-model",
+		cwd: "packages/bridge-core",
+		argv: [
+			"bun",
+			"run",
+			"test",
+			"src/client/submit.model.test.ts",
+			"src/client/attempts.property.test.ts",
+			"src/client/boundary.property.test.ts",
+			"src/l1-gas.property.test.ts",
+			"src/client/chunks.property.test.ts",
+			"src/client/exits.property.test.ts",
+		],
+		minutes: 10,
+		expected: 24,
+		env: { FC_RUNS_SCALE: "10" },
+	}),
+	// The ASP answer guard, web's ASP proxy and allowance, and the testnet deployment file, at ten times
+	// their pull-request runs. Each bound is three times the local time plus at least 2 minutes, under the
+	// tests' summed time limits at that scale: a property that slows toward its limit ends at the bound,
+	// which prints the seed again.
+	boundedSuite({
+		name: "asp-bot-properties",
+		cwd: "packages/asp-bot",
+		argv: ["bun", "run", "test", "src/asp.property.test.ts"],
+		minutes: 3,
+		expected: 2,
+		env: { FC_RUNS_SCALE: "10" },
+	}),
+	boundedSuite({
+		name: "web-properties",
+		cwd: "apps/web",
+		argv: ["bun", "run", "test", "scripts/proxy.property.test.ts", "scripts/asp-allowance.property.test.ts"],
+		minutes: 3,
+		expected: 2,
+		env: { FC_RUNS_SCALE: "10" },
+	}),
+	boundedSuite({
+		name: "testnet-properties",
+		cwd: "packages/testnet",
+		argv: ["bun", "run", "test", "src/schema.property.test.ts"],
+		minutes: 3,
+		expected: 6,
+		env: { FC_RUNS_SCALE: "10" },
+	}),
+	// packages/sepolia-fork owns the cases: the bridge's L1 side against the live Sepolia pool and Aztec
+	// testnet Inbox, on an anvil fork of a pinned block. Not bounded here: the runner starts its own process
+	// group and enforces its own deadline with teardown. The workflow has fetched the pool already.
+	{
+		name: "sepolia-fork",
+		prepare: [...L1_LIBS, ["forge", "build", "--root", "contracts/bridge/evm"]],
+		cwd: "packages/sepolia-fork",
+		command: ["bun", "run", "run", "--require-rpc"],
+		env: { SEPOLIA_RPC_URL: SEPOLIA_FORK_ENDPOINT },
+		passed: sepoliaForkPassed,
+		expected: 4,
+	},
+	// packages/testnet owns the parts below, each on an anvil fork of Sepolia at its last finalized block,
+	// forked through the public endpoint testnet-own.json commits, with keys generated into a scratch home
+	// and every send to the fork. The fork anvil's group ends with the part, so the kill at the bound ends it
+	// too, leaving the run's directory under ~/.cache/pp. The workflow has fetched the pool already.
+	// `fork`: the own target's `keys`, `fund`, `deploy-pool`, `verify-deployment --pool-only`, the mock ASP
+	// for both owners and three `seed`s; then each key's gas against its budget.
+	boundedSuite({
+		name: "testnet-fork-rehearsal",
+		cwd: "packages/testnet",
+		argv: ["bun", "run", "rehearse", "fork"],
+		minutes: 5,
+		expected: 10,
+		count: rehearsedSteps("fork", "steps"),
+		list: { argv: ["bun", "scripts/rehearse.ts", "fork", "--list"], count: rehearseListed("fork") },
+	}),
+	// `send-faults`: `fund` and `deploy-pool` through fronts that fail as a public gateway does, a deploy
+	// stopped past its send budget and one killed mid-deploy. Its timing checks are a refusal span of at
+	// least 33 s inside the 35 s send budget and forge's exit within 120 s of the kill. The deploy it kills
+	// runs as a group of its own, and forge as another: a kill at the bound leaves both until their next
+	// read fails against the fronts that died with the part, at most the relay's 35 s read budget.
+	boundedSuite({
+		name: "testnet-send-faults-rehearsal",
+		cwd: "packages/testnet",
+		argv: ["bun", "run", "rehearse", "send-faults"],
+		minutes: 8,
+		expected: 7,
+		count: rehearsedSteps("send-faults", "steps"),
+		list: { argv: ["bun", "scripts/rehearse.ts", "send-faults", "--list"], count: rehearseListed("send-faults") },
+	}),
+	// `pool1`: the operator target's `fund`, `verify-deployment --pool-only` and `seed` cases, the
+	// operator's ASP replaced by a recorded stand-in.
+	boundedSuite({
+		name: "testnet-pool1-rehearsal",
+		cwd: "packages/testnet",
+		argv: ["bun", "run", "rehearse", "pool1"],
+		minutes: 5,
+		expected: 8,
+		count: rehearsedSteps("pool1", "asp"),
+		list: { argv: ["bun", "scripts/rehearse.ts", "pool1", "--list"], count: rehearseListed("pool1") },
+	}),
+	// packages/e2e-kit owns the tier: web's screens against the wallet's pinned release, approved in its
+	// own windows, on a local stack the runner boots and reaps. Not bounded here: it starts detached
+	// groups. The stack deploys the bridge from its L1 build, which the workflow does not make.
+	{
+		name: "real-wallet",
+		prepare: [...L1_LIBS, ["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"]],
+		cwd: "packages/e2e-kit",
+		command: ["bun", "run", "test:real-wallet"],
+		passed: expectedPassed("real-wallet", REAL_WALLET_TESTS),
+		expected: REAL_WALLET_TESTS,
+	},
+	// packages/testnet owns the parts: `stack` (deploy, verify, the bot and its restart, open, a canary
+	// with real proofs, pause) then `canary-failures` (its four failure paths), on one stack that
+	// bridge-core's with-stack boots, stops and checks for residue. Sandbox keys only. Not bounded here:
+	// the stack is a set of detached groups. The stack deploys the bridge from its L1 build, which the
+	// workflow does not make.
+	{
+		name: "testnet-stack-rehearsal",
+		prepare: [...L1_LIBS, ["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"]],
+		cwd: "packages/testnet",
+		command: ["bun", "run", "rehearse", ...ON_STACK_PARTS],
+		passed: rehearsedSequence(ON_STACK_PARTS.map((part) => [part, "steps"] as const)),
+		expected: 26,
+		list: {
+			argv: ["bash", "-c", ON_STACK_PARTS.map((part) => `bun scripts/rehearse.ts ${part} --list`).join(" && ")],
+			count: rehearseListedAll(ON_STACK_PARTS),
+		},
+	},
+	// packages/labelled-token owns the cases: the token across three PXEs on one local network, from
+	// discovery with no registered sender to births. Not bounded here: its global setup boots detached
+	// groups, stops them and checks nothing is left. No listing either: `vitest list` runs that setup.
+	// Owning the network runs its idle and expiry cases, which an attached run skips.
+	{
+		name: "labelled-token-net",
+		cwd: "packages/labelled-token",
+		command: ["bun", "run", "test:net"],
+		passed: vitestPassed,
+		expected: 26,
+	},
 ]
 
 /** Why a finished suite failed, or undefined when it passed. */
@@ -142,6 +396,50 @@ export function verdict(suite: Suite, status: number | null, output: string): st
 	if (n === 0) return `${suite.name}: matched no test`
 	if (suite.expected !== undefined && n !== suite.expected) return `${suite.name}: ${n} tests passed, expected ${suite.expected}`
 	return undefined
+}
+
+/** The 1-based line of `expected:` inside the named suite's entry of this file's source. */
+export function expectedLine(source: string, name: string): number | undefined {
+	const lines = source.split("\n")
+	const start = lines.findIndex((l) => l.trim() === `name: "${name}",`)
+	if (start < 0) return undefined
+	for (let i = start + 1; i < lines.length && !/^\s*name: "/.test(lines[i] ?? ""); i++)
+		if (/^\s*expected: \d+,$/.test(lines[i] ?? "")) return i + 1
+	return undefined
+}
+
+/** Why a suite's listed count fails its `expected`, naming the line to change, or undefined when they agree. */
+export function countVerdict(suite: Suite, listed: number, source: string): string | undefined {
+	if (listed === suite.expected) return undefined
+	const line = expectedLine(source, suite.name)
+	const at = line === undefined ? "its `expected` in scripts/nightly.ts" : `scripts/nightly.ts:${line}`
+	if (listed === 0) return `${suite.name}: its listing showed no test; ${at} pins ${suite.expected}`
+	return `${suite.name}: ${listed} tests listed, expected ${suite.expected}; set \`expected: ${listed},\` at ${at}`
+}
+
+/** Lists every suite that has a listing and checks its count; prints the suites it cannot list. */
+function checkCounts(): number {
+	const source = readFileSync(import.meta.path, "utf8")
+	const failures: string[] = []
+	for (const suite of SUITES) {
+		if (suite.list === undefined) {
+			console.log(`- ${suite.name}: not listed here`)
+			continue
+		}
+		const [cmd = "", ...args] = suite.list.argv
+		const r = spawnSync(cmd, args, {
+			cwd: join(ROOT, suite.cwd),
+			env: { ...process.env, ...suite.env },
+			encoding: "utf8",
+			timeout: 120_000,
+			maxBuffer: 64 * 1024 * 1024,
+		})
+		if (r.status !== 0) process.stderr.write(`${suite.name}: \`${suite.list.argv.join(" ")}\` exited ${r.status}\n${r.stderr}`)
+		const failure = countVerdict(suite, r.status === 0 ? suite.list.count(r.stdout) : 0, source)
+		console.log(failure === undefined ? `✔ ${suite.name}: ${suite.expected} tests listed` : `✖ ${failure}`)
+		if (failure !== undefined) failures.push(failure)
+	}
+	return failures.length > 0 ? 1 : 0
 }
 
 /** Runs a command with its output streamed through and kept. */
@@ -168,6 +466,14 @@ async function runSuite(suite: Suite): Promise<string | undefined> {
 	}
 	const { status, output } = await run(suite.command, suite.cwd, suite.env)
 	return verdict(suite, status, output)
+}
+
+if (import.meta.main && process.argv[2] === "--counts") {
+	if (process.argv.length > 3) {
+		console.error("usage: bun scripts/nightly.ts --counts")
+		process.exit(2)
+	}
+	process.exit(checkCounts())
 }
 
 if (import.meta.main) {

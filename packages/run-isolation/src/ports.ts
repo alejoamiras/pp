@@ -119,14 +119,41 @@ function replaceRegistry(file: string, text: string): void {
 	}
 }
 
-async function withRegistry(mutate: (lines: string[]) => string[], registry = registryPath()): Promise<boolean> {
+async function withRegistry(mutate: (lines: string[]) => string[] | Promise<string[]>, registry = registryPath()): Promise<boolean> {
 	mkdirSync(dirname(registry), { recursive: true })
-	const done = await withFileLock(`${registry}.lock`, { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS }, () => {
+	const done = await withFileLock(`${registry}.lock`, { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS }, async () => {
 		const file = registryFile(registry)
 		const current = existsSync(file) ? readFileSync(file, "utf8") : `${REGISTRY_HEADER.join("\n")}\n`
-		replaceRegistry(file, mutate(current.split("\n")).join("\n"))
+		replaceRegistry(file, (await mutate(current.split("\n"))).join("\n"))
 	})
 	return done !== undefined
+}
+
+/** The row's pid-hint names no process. A live pid, or one this user may not signal (EPERM), keeps the row. */
+function holderGone(line: string): boolean {
+	const hint = line.split("|")[5]?.trim() ?? ""
+	if (!/^[1-9]\d{0,8}$/.test(hint)) return false
+	try {
+		process.kill(Number(hint), 0)
+		return false
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === "ESRCH"
+	}
+}
+
+/**
+ * `body` without the rows a dead listener left on one of `rows`' ports under the same service: its
+ * pid-hint names no process and the port binds on 127.0.0.1 now.
+ */
+async function withoutDeadHolders(body: string[], rows: Record<string, number>): Promise<string[]> {
+	const kept: string[] = []
+	for (const line of body) {
+		const port = portOf(line)
+		const service = line.split("|")[2]?.trim() ?? ""
+		const ours = port !== undefined && Object.hasOwn(rows, service) && rows[service] === port
+		if (!(ours && holderGone(line) && (await canBind(port)))) kept.push(line)
+	}
+	return kept
 }
 
 /** A cell a row can hold and an exact owner match can find again. */
@@ -148,13 +175,23 @@ export class OwnerHoldsRows extends Error {
 	}
 }
 
-type ClaimOptions = { readonly sole?: boolean }
+type ClaimOptions = {
+	readonly sole?: boolean
+	/**
+	 * Only for a claimer that is itself the listener on each port it claims. A row on one of those ports
+	 * under the same service is dropped when its pid-hint names no process (ESRCH) and the port binds on
+	 * 127.0.0.1, both checked under the lock. Without it a dead claimer's row stands: it may reserve a
+	 * port for something that has not started yet.
+	 */
+	readonly reapDeadHolder?: boolean
+}
 
 /**
  * Claims every port of `rows` (service → port) under `runId` in one write under the registry lock, so
  * other runs pick around them from the moment they are chosen, not from when something listens. Throws
- * `PortClaimConflict` when the registry already lists one, `OwnerHoldsRows` when `sole` is set and
- * `runId` already holds a row, and an `Error` when the lock never came free.
+ * `PortClaimConflict` when the registry already lists one (after `reapDeadHolder`'s drops),
+ * `OwnerHoldsRows` when `sole` is set and `runId` already holds a row, and an `Error` when the lock
+ * never came free. A claim that throws leaves every row as it was, its drops included.
  */
 export async function claimRows(runId: string, rows: Record<string, number>, pidHint: number, opts: ClaimOptions = {}): Promise<void> {
 	const entries = Object.entries(rows)
@@ -167,8 +204,9 @@ export async function claimRows(runId: string, rows: Record<string, number>, pid
 	const sole = opts.sole === true
 	let conflicts: number[] = []
 	let held = false
-	const written = await withRegistry((lines) => {
-		const body = lines.filter((l) => l.trim().length > 0)
+	const written = await withRegistry(async (lines) => {
+		const listed = lines.filter((l) => l.trim().length > 0)
+		const body = opts.reapDeadHolder === true ? await withoutDeadHolders(listed, Object.fromEntries(entries)) : listed
 		held = sole && body.some((l) => ownedBy(l, runId))
 		conflicts = body.map(portOf).filter((p): p is number => p !== undefined && wanted.has(p))
 		if (held || conflicts.length > 0) return lines
@@ -196,9 +234,12 @@ export async function claimPort(runId: string, service: string, opts: ClaimOptio
 	throw new Error(`no free loopback port in [${STATIC_LO}, ${hi}) after ${MAX_STATIC_TRIES} probes`)
 }
 
-/** Drops every row whose owner column is `runId`, and no other; false when the lock never came free. */
-export function releaseRows(runId: string): Promise<boolean> {
-	return withRegistry((lines) => lines.filter((l) => !ownedBy(l, runId)))
+/**
+ * Drops every row whose owner column is `runId`, and no other, from the registry at `registry`; false when
+ * the lock never came free.
+ */
+export function releaseRows(runId: string, registry = registryPath()): Promise<boolean> {
+	return withRegistry((lines) => lines.filter((l) => !ownedBy(l, runId)), registry)
 }
 
 /** One registry row, named by all three of its port, service and owner cells. */
@@ -237,9 +278,14 @@ export function portOwner(port: number): string | undefined {
 	return row?.split("|")[3]?.trim()
 }
 
-export function rowsOwnedBy(runId: string): number {
-	if (!existsSync(registryPath())) return 0
+/** Every port listed under `runId`, in registry order. */
+export function portsOwnedBy(runId: string): number[] {
+	if (!existsSync(registryPath())) return []
 	return readFileSync(registryPath(), "utf8")
 		.split("\n")
-		.filter((l) => ownedBy(l, runId)).length
+		.flatMap((l) => (ownedBy(l, runId) ? (portOf(l) ?? []) : []))
+}
+
+export function rowsOwnedBy(runId: string): number {
+	return portsOwnedBy(runId).length
 }

@@ -26,5 +26,7 @@ describe("portal address keystone", () => {
 
 	it("refuses malformed addresses", () => {
 		expect(() => predictPortal(FACTORY, IMPL, "0x22")).toThrow("erc20")
+		for (const bad of [`a${IMPL}`, `${IMPL}0`])
+			expect(() => predictPortal(FACTORY, bad, FACTORY), bad).toThrow("implementation must be")
 	})
 })

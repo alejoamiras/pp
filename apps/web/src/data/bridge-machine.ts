@@ -3,13 +3,13 @@
  * driver (`bridge-driver.ts`) dispatches the events; an event that does not fit the current state
  * leaves it unchanged, which is how a second Submit is ignored.
  */
-import type { Hash, Hex } from "viem"
+import type { Address, Hash, Hex } from "viem"
 import type { AztecAddress, BridgeRecordView, BridgeStep, StaleRootCode } from "./stack-types"
 import type { UiCode } from "./errors"
 import type { Attempt } from "./ports"
 
 export type UiStep = "preparing" | BridgeStep
-type PlainStep = Exclude<UiStep, { error: string }>
+export type PlainStep = Exclude<UiStep, { error: string }>
 
 /** What is happening inside the step; `ready` means it is the user's move (Submit, or Claim). */
 export type Phase = "idle" | "preflight" | "ready" | "starting" | "proving" | "sending" | "waiting" | "pending" | "done" | "failed"
@@ -22,7 +22,7 @@ export interface Failure {
 	during: PlainStep
 	offer: Offer
 	stale?: StaleRootCode | null
-	/** Untrusted text from the chain (a revert reason); interpolate only. */
+	/** Untrusted text from the chain (a revert reason); it reaches the screen only through `revertCopy`. */
 	reason?: string
 	l1TxHash?: Hash
 }
@@ -34,11 +34,96 @@ export interface PreflightBinding {
 	at: number
 }
 
+/**
+ * What a frozen send refused for a changed wallet names to switch back to, each only once it moved: the
+ * account its screen showed (`null`: it showed none), the owner, and the network.
+ */
+export interface Drift {
+	account?: Address | null
+	owner?: Address
+	chainId?: number
+}
+
 export type Notice =
 	| { kind: "reproving"; code: StaleRootCode }
-	| { kind: "refused"; code: UiCode }
+	| { kind: "refused"; code: UiCode; drift?: Drift }
 	| { kind: "declined" }
 	| { kind: "claim-declined" }
+
+/**
+ * A pick's place: `picked` until its run settles, then `bridged` (and later `claimed`), `open` (verified
+ * unsent, so it may go again), `unconfirmed` (a send may still land) or `closed` (spent elsewhere).
+ */
+export type PickState = "picked" | "bridged" | "claimed" | "open" | "unconfirmed" | "closed"
+
+/**
+ * A bridged pick's claim: its message not ready yet, ready, being sent, one that may have gone out and is
+ * never resent, or `unread` once the wait for its message failed, until Check again waits again.
+ */
+export type ClaimStage = "waiting" | "ready" | "sending" | "pending" | "unread"
+
+export interface BatchPick {
+	/** The note's commitment and the amount it was picked for; a resend keeps both. */
+	readonly note: bigint
+	readonly amount: bigint
+	readonly state: PickState
+	/** The journal's or the chain's record: a bridged pick's to follow and claim, an unconfirmed one's to retry. */
+	readonly record?: BridgeRecordView
+	/** Why it is open, unconfirmed or closed. */
+	readonly code?: UiCode
+	readonly l1TxHash?: Hash
+	readonly stale?: StaleRootCode | null
+	/** Untrusted text from the chain; it reaches the screen only through `revertCopy`. */
+	readonly reason?: string
+	readonly claim?: ClaimStage
+	readonly claimTx?: Hex | null
+}
+
+export type BridgedPick = BatchPick & { record: BridgeRecordView }
+
+const bridgedPick = (p: BatchPick): p is BridgedPick => p.state === "bridged" && p.record !== undefined
+
+/**
+ * A pick's amount wherever the screen shows it: once bridged or claimed, its record's, which its claim
+ * mints; otherwise the amount it was picked for, which a resend binds. A spent-elsewhere pick's record
+ * only shows that its note was consumed, so its amount is no part of this bridge.
+ */
+export const pickAmount = (p: BatchPick): bigint =>
+	p.state === "bridged" || p.state === "claimed" ? (p.record?.amount ?? p.amount) : p.amount
+
+/** A pick that keeps its settled batch stopped: not sent, unconfirmed, spent elsewhere, or its claim's readiness unread. */
+export const stalls = (p: BatchPick): boolean =>
+	p.state === "open" || p.state === "unconfirmed" || p.state === "closed" || p.claim === "unread"
+
+/** A claim chunk of the batch is with the Aztec wallet: no send of the batch starts until it settles. */
+export const claimOut = (b: BatchRun): boolean => b.picks.some((p) => p.claim === "sending")
+
+/**
+ * The picks one claim carries: ready, accepted by `free` (the driver's check that no claim of the page
+ * holds the record), of the first one's recipient, at most `max`.
+ */
+export function readyChunk(picks: readonly BatchPick[], max: number, free: (p: BridgedPick) => boolean = () => true): BridgedPick[] {
+	const ready = picks.filter(bridgedPick).filter((p) => p.claim === "ready" && free(p))
+	const to = ready[0]?.record.recipient
+	return ready.filter((p) => p.record.recipient === to).slice(0, max)
+}
+
+/** What was learned of one pick. A new `state` drops every field the old one carried. */
+export type PickPatch = { readonly note: bigint } & Partial<Omit<BatchPick, "note" | "amount">>
+
+/** One bridge of several notes, kept while the screen is open, so every pick shows whatever its sends did. */
+export interface BatchRun {
+	/** Every note picked at Submit, in pick order. */
+	picks: readonly BatchPick[]
+	recipient: AztecAddress
+	/** Proofs made of `of` in the run under way, or the last one. */
+	proved: number
+	of: number
+	/** The last run's Ethereum transaction, once the wallet returned it. */
+	l1TxHash: Hash | null
+	/** From a run's start until it settles; only a settled batch sends its open picks again. */
+	running: boolean
+}
 
 export interface BridgeMachine {
 	step: UiStep
@@ -53,13 +138,19 @@ export interface BridgeMachine {
 	claimTx: Hex | null
 	/** The Ethereum transaction's hash once the wallet returns it, before its receipt. */
 	l1TxHash: Hash | null
+	/**
+	 * A bridge of several notes. A run moves `step` and `phase` from Submit to the wallet's answer as one
+	 * note's would; once it settles they return to `preparing`/`idle` (unless it failed), and each pick
+	 * carries its own state.
+	 */
+	batch: BatchRun | null
 }
 
 export type BridgeEvent =
 	| { type: "preflight" }
 	| { type: "preflighted"; binding: PreflightBinding }
 	| { type: "invalidate" }
-	| { type: "refused"; code: UiCode }
+	| { type: "refused"; code: UiCode; drift?: Drift }
 	| { type: "submit"; attempt: Attempt }
 	| { type: "proving" }
 	| { type: "proved" }
@@ -75,6 +166,11 @@ export type BridgeEvent =
 	| { type: "claimed" }
 	| { type: "failed"; failure: Failure }
 	| { type: "reset" }
+	/** A run of several notes starts; on a settled batch, its picks with these notes go again. */
+	| { type: "batch"; attempts: readonly Attempt[] }
+	| { type: "batch-proved" }
+	| { type: "batch-settled"; picks: readonly PickPatch[] }
+	| { type: "picks"; picks: readonly PickPatch[]; notice?: Notice }
 
 export const MAX_NOTICES = 12
 
@@ -88,6 +184,7 @@ export const initialBridge: BridgeMachine = {
 	notices: [],
 	claimTx: null,
 	l1TxHash: null,
+	batch: null,
 }
 
 /** The offer that follows each outcome code; anything unlisted offers a fresh proof. */
@@ -109,6 +206,19 @@ const OFFERS: Partial<Record<UiCode, Offer>> = {
 }
 
 export const offerFor = (code: UiCode): Offer => OFFERS[code] ?? "prove-again"
+
+/** Offers whose button submits the attempt again, so they need the amount and recipient it was frozen with. */
+export const RESUBMITS: ReadonlySet<Offer> = new Set(["prove-again", "send-again", "switch-chain", "switch-account"])
+
+const RESELECTS: ReadonlySet<Offer> = new Set(["prove-again", "prepare-again", "switch-chain", "switch-account"])
+
+/**
+ * A failure before the handoff that a new attempt may follow, other than Send again: nothing of it can
+ * be out, so the main form picks its notes again for the amount it shows rather than resending the
+ * frozen attempt. Send again keeps the earlier attempt's intent, which the journal binds.
+ */
+export const reselects = (s: BridgeMachine): boolean =>
+	s.failure !== null && (s.failure.during === "preparing" || s.failure.during === "prepared") && RESELECTS.has(s.failure.offer)
 
 const isError = (step: UiStep): step is { error: string } => typeof step === "object"
 const at = (s: BridgeMachine, step: PlainStep, ...phases: Phase[]) => !isError(s.step) && s.step === step && phases.includes(s.phase)
@@ -141,22 +251,74 @@ const RETRY: Offer[] = ["prove-again", "send-again", "prepare-again", "switch-ch
 const canPreflight = (s: BridgeMachine) => at(s, "preparing", "idle", "ready", "starting") || failedWith(s, ...RETRY)
 /** The driver re-runs a missing or stale preflight itself, so a Submit needs no binding here. */
 const canSubmit = (s: BridgeMachine) => (at(s, "preparing", "idle", "preflight", "ready") && s.attempt === null) || failedWith(s, ...RETRY)
+const canBatch = (s: BridgeMachine) => (s.batch === null ? canSubmit(s) : !s.batch.running)
+
+const picked = (a: Attempt): BatchPick => ({ note: a.note, amount: a.amount, state: "picked" })
+
+function startBatch(s: BridgeMachine, attempts: readonly Attempt[]): BridgeMachine {
+	const [first] = attempts
+	if (!first || !canBatch(s)) return s
+	const again = new Map(attempts.map((a) => [a.note, a]))
+	const kept = (s.batch?.picks ?? []).map((p) => {
+		const a = again.get(p.note)
+		return a ? picked(a) : p
+	})
+	const known = new Set(kept.map((p) => p.note))
+	const picks = [...kept, ...attempts.filter((a) => !known.has(a.note)).map(picked)]
+	const batch: BatchRun = { picks, recipient: first.recipient, proved: 0, of: attempts.length, l1TxHash: null, running: true }
+	return { ...s, step: "preparing", phase: "starting", attempt: null, record: null, failure: null, l1TxHash: null, batch }
+}
+
+/** A claimed pick never moves again. */
+function patched(b: BatchRun, patches: readonly PickPatch[]): BatchRun {
+	const by = new Map(patches.map((p) => [p.note, p]))
+	const picks = b.picks.map((p): BatchPick => {
+		const u = by.get(p.note)
+		if (!u || p.state === "claimed") return p
+		return u.state !== undefined && u.state !== p.state ? { amount: p.amount, ...u, state: u.state } : { ...p, ...u }
+	})
+	return { ...b, picks }
+}
+
+/**
+ * A settled batch's failure stops describing it once a claim chunk starts, or once no pick stalls the
+ * batch: what it reported has since been read again or sent again.
+ */
+const outlived = (b: BatchRun, patches: readonly PickPatch[]) =>
+	!b.running && (patches.some((p) => p.claim === "sending") || !b.picks.some(stalls))
+
+function patchPicks(s: BridgeMachine, b: BatchRun, patches: readonly PickPatch[]): BridgeMachine {
+	const batch = patched(b, patches)
+	return s.failure && outlived(batch, patches) ? { ...s, step: "preparing", phase: "idle", failure: null, batch } : { ...s, batch }
+}
+
+const settleBatch = (s: BridgeMachine, patches: readonly PickPatch[]): BridgeMachine => {
+	if (!s.batch?.running) return s
+	const batch = { ...patched(s.batch, patches), running: false }
+	return s.phase === "failed" ? { ...s, batch } : { ...s, step: "preparing", phase: "idle", batch }
+}
 
 type Handlers = { [K in BridgeEvent["type"]]: (s: BridgeMachine, e: Extract<BridgeEvent, { type: K }>) => BridgeMachine }
 
 const HANDLERS: Handlers = {
 	preflight: (s) => (canPreflight(s) ? { ...s, step: "preparing", phase: "preflight", binding: null, failure: null } : s),
-	preflighted: (s, e) => (at(s, "preparing", "preflight") ? { ...s, phase: s.attempt ? "starting" : "ready", binding: e.binding } : s),
+	preflighted: (s, e) =>
+		at(s, "preparing", "preflight") ? { ...s, phase: s.attempt || s.batch?.running ? "starting" : "ready", binding: e.binding } : s,
 	invalidate: (s) =>
 		at(s, "preparing", "idle", "preflight", "ready") && s.attempt === null ? { ...s, phase: "idle", binding: null } : s,
-	refused: (s, e) => notice(s, { kind: "refused", code: e.code }),
+	refused: (s, e) => notice(s, { kind: "refused", code: e.code, ...(e.drift ? { drift: e.drift } : {}) }),
 	submit: (s, e) =>
-		canSubmit(s) ? { ...s, step: "preparing", phase: "starting", attempt: e.attempt, failure: null, record: null, l1TxHash: null } : s,
+		canSubmit(s)
+			? { ...s, step: "preparing", phase: "starting", attempt: e.attempt, failure: null, record: null, l1TxHash: null, batch: null }
+			: s,
 	proving: (s) => (at(s, "preparing", "starting") ? { ...s, phase: "proving" } : s),
 	proved: (s) => (at(s, "preparing", "proving") ? { ...s, step: "prepared", phase: "sending" } : s),
 	reproving: (s, e) => (at(s, "prepared", "sending") ? notice(s, { kind: "reproving", code: e.code }) : s),
 	handoff: (s) => (at(s, "prepared", "sending") ? { ...s, step: "submitted", phase: "waiting" } : s),
-	sent: (s, e) => (at(s, "submitted", "waiting") ? { ...s, l1TxHash: e.txHash } : s),
+	sent: (s, e) =>
+		at(s, "submitted", "waiting")
+			? { ...s, l1TxHash: e.txHash, batch: s.batch?.running ? { ...s.batch, l1TxHash: e.txHash } : s.batch }
+			: s,
 	declined: (s) =>
 		at(s, "prepared", "sending") || at(s, "submitted", "waiting")
 			? notice({ ...s, step: "preparing", phase: "idle", attempt: null, binding: null }, { kind: "declined" })
@@ -173,6 +335,15 @@ const HANDLERS: Handlers = {
 	claimed: (s) => (at(s, "claiming", "sending", "pending") ? { ...s, step: "claimed", phase: "done" } : s),
 	failed: (s, e) => (s.step === "claimed" ? s : { ...s, step: { error: e.failure.code }, phase: "failed", failure: e.failure }),
 	reset: () => initialBridge,
+	batch: (s, e) => startBatch(s, e.attempts),
+	"batch-proved": (s) =>
+		s.batch?.running && at(s, "preparing", "proving") ? { ...s, batch: { ...s.batch, proved: s.batch.proved + 1 } } : s,
+	"batch-settled": (s, e) => settleBatch(s, e.picks),
+	picks: (s, e) => {
+		if (!s.batch) return s
+		const next = patchPicks(s, s.batch, e.picks)
+		return e.notice ? notice(next, e.notice) : next
+	},
 }
 
 export function bridgeReducer(s: BridgeMachine, e: BridgeEvent): BridgeMachine {

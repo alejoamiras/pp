@@ -3,7 +3,8 @@
  * returns `null` (or a reason) instead of throwing, so a hostile value cannot crash a screen.
  */
 import { type Address, checksumAddress, isAddressEqual } from "viem"
-import type { AztecAddress, Origin } from "./stack-types"
+import type { LabelBalance } from "./ports"
+import type { AztecAddress } from "./stack-types"
 
 /** The BN254 scalar field modulus: Aztec addresses and labels are elements of this field. */
 export const BN254_P = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
@@ -83,11 +84,14 @@ export function parseLabel(value: unknown): bigint | null {
 	return n >= 0n && n < BN254_P ? n : null
 }
 
-/** A note's origin as a view returns it (u8): only 0 or 1. */
-export function parseOrigin(value: unknown): Origin | null {
-	if (value === 0 || value === 0n) return 0
-	if (value === 1 || value === 1n) return 1
-	return null
+/**
+ * One `private_balances_by_label` row, `(label, balance)`, as a wallet answers it. A row of any other
+ * width is refused: a token class with another row would otherwise be read with the wrong field as the balance.
+ */
+export function parseBalanceRow(row: readonly unknown[]): LabelBalance | null {
+	if (row.length !== 2) return null
+	const [label, balance] = [parseLabel(row[0]), parseU128(row[1])]
+	return label === null || balance === null ? null : { label, balance }
 }
 
 const DECIMAL = /^(\d{1,39})(?:\.(\d*))?$/
@@ -109,3 +113,7 @@ export function parseU128(value: unknown): bigint | null {
 	const n = typeof value === "bigint" ? value : typeof value === "number" && Number.isSafeInteger(value) ? BigInt(value) : null
 	return n !== null && n >= 0n && n < 1n << 128n ? n : null
 }
+
+/** What a form's button asks for while a typed field is not `valid` yet; `undefined` once it is. */
+export const inputPrompt = (text: string, valid: boolean, noun: "amount" | "payee" | "recipient"): string | undefined =>
+	valid ? undefined : text === "" ? `Enter ${noun === "amount" ? "an" : "a"} ${noun}` : `Enter a valid ${noun}`

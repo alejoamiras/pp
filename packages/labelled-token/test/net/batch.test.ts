@@ -1,0 +1,170 @@
+// The account entrypoint's call bound: a sponsored transaction carries four label sends, and a first send
+// to a recipient batches like any other. Then `transfer_private_labels`, which the web app's sends use, at
+// its nullifier rule: the heaviest admitted shapes land as an account's first transaction, and a shape
+// past it is refused.
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import type { Contract } from "@aztec-labs/aztec.js/contracts"
+import { BatchCall } from "@aztec-labs/aztec.js/contracts"
+import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
+import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { actorAccount, connectL2, connectPeer, createActor, freshActorSecret, type L2Base, settled } from "@pp/bridge-core/sandbox"
+import { beforeAll, describe, expect, inject, test } from "vitest"
+import { land, proveFirst, type UndeployedAccount } from "./internals"
+import { deployRegistry, type PathArg, type Registry, tree } from "./registry"
+import { attach, balance, type Deployed, type Device, deployStage, labels, sendOpts } from "./token"
+
+const L = [0x3abe1n, 0x3abe2n, 0x3abe3n, 0x3abe4n, 0x3abe5n]
+// The rule's heaviest shape: 8 parts, 4 of 4 ten-unit notes and 4 of 3, each returning change.
+const HEAVY = [0x3ac01n, 0x3ac02n, 0x3ac03n, 0x3ac04n, 0x3ac05n, 0x3ac06n, 0x3ac07n, 0x3ac08n]
+const HEAVY_NOTES = [4, 4, 4, 4, 3, 3, 3, 3]
+// Six labels of 8 ten-unit notes: 5 of them, each returning change, are the rule's ceiling.
+const WIDE = [0x3ad01n, 0x3ad02n, 0x3ad03n, 0x3ad04n, 0x3ad05n, 0x3ad06n]
+const POOL = tree([...L, ...HEAVY, ...WIDE])
+const BIRTH = tree([0xb3abe1n])
+const nodeUrl = inject("nodeUrl")
+
+type Holder = Device & { stub: Contract; token: Contract }
+
+let base: L2Base
+let registry: Registry
+let deployed: Deployed
+let sender: Holder
+let recipient: Holder
+
+async function holder(peer: { wallet: Wallet; fee: Record<string, unknown> }): Promise<Holder> {
+	const actor = await createActor(peer.wallet, base.node, peer.fee, freshActorSecret())
+	const d = { wallet: peer.wallet, from: actor.address, fee: peer.fee }
+	return { ...d, ...(await attach(d, deployed)) }
+}
+
+beforeAll(async () => {
+	base = await connectL2(nodeUrl)
+	const minter = { wallet: base.wallet, from: base.relayer, fee: base.fee }
+	registry = await deployRegistry(minter, base.node)
+	deployed = await deployStage(minter, registry.address)
+	sender = await holder(await connectPeer(nodeUrl))
+	recipient = await holder(await connectPeer(nodeUrl))
+	for (const l of L) await sender.stub.methods.mint(deployed.token.address, sender.from, 100n, l).send(sendOpts(sender) as never)
+	await registry.post(POOL.root, BIRTH.root)
+	await settled(
+		() => balance(sender.token, sender.from),
+		(v) => v === 500n,
+		"the sender's 500",
+	)
+})
+
+const transfers = (labels: bigint[], amount: bigint) =>
+	labels.map((l) => sender.token.methods.transfer_private(recipient.from, amount, l, POOL.path(l, BIRTH.root)))
+
+describe("batch: the entrypoint's bound", () => {
+	test("four label sends to a new recipient land in one transaction, a fifth is refused, and the recipient reads that and the next send whole", async () => {
+		// The SponsoredFPC's payment is the fifth call; the encoder refuses a sixth inside the wallet's send.
+		await expect(new BatchCall(sender.wallet, transfers(L, 1n)).send(sendOpts(sender) as never)).rejects.toThrow(
+			/Expected at most 5 function calls/,
+		)
+		await new BatchCall(sender.wallet, transfers(L.slice(0, 4), 10n)).send(sendOpts(sender) as never)
+		// Sent at once, before anyone reads a balance: the first contact's handshake is the only one it can see.
+		await new BatchCall(sender.wallet, transfers(L.slice(4), 10n)).send(sendOpts(sender) as never)
+		await settled(
+			() => balance(recipient.token, recipient.from),
+			(v) => v === 50n,
+			"the recipient's 50",
+		)
+		expect((await labels(recipient.token, recipient.from)).map(([l, v]) => [l, v]).sort((a, b) => Number(a[0] - b[0]))).toEqual(
+			L.map((l) => [l, 10n]),
+		)
+		expect(await recipient.wallet.getAddressBook()).toEqual([])
+		await settled(
+			() => balance(sender.token, sender.from),
+			(v) => v === 450n,
+			"the sender's 450",
+		)
+	})
+})
+
+/** An account registered in its own wallet and never deployed, holding nothing yet. */
+async function undeployed(): Promise<Device & { account: UndeployedAccount; token: Contract }> {
+	const peer = await connectPeer(nodeUrl)
+	const { address, manager } = await actorAccount(peer.wallet, freshActorSecret())
+	const d = { wallet: peer.wallet, from: address, fee: peer.fee }
+	return { ...d, account: manager as unknown as UndeployedAccount, token: (await attach(d, deployed)).token }
+}
+
+/** `counts[i]` ten-unit notes of `labels[i]` to `to`, four mints per transaction. */
+async function seed(to: AztecAddress, labelList: bigint[], counts: number[]): Promise<void> {
+	const mints = labelList.flatMap((l, i) =>
+		Array.from({ length: counts[i] ?? 0 }, () => sender.stub.methods.mint(deployed.token.address, to, 10n, l)),
+	)
+	for (let i = 0; i < mints.length; i += 4) await new BatchCall(sender.wallet, mints.slice(i, i + 4)).send(sendOpts(sender) as never)
+}
+
+const SLOTS = 8
+
+/** `transfer_private_labels`'s arguments: slot `i` pays `parts[i]`, the rest are unused. */
+function slots(parts: [bigint, bigint][]): [bigint[], bigint[], PathArg[]] {
+	const unused = { ...POOL.path(L[0] as bigint, BIRTH.root), index: 0, depth: 0 }
+	unused.siblings = unused.siblings.map(() => 0n)
+	return [
+		Array.from({ length: SLOTS }, (_, i) => parts[i]?.[1] ?? 0n),
+		Array.from({ length: SLOTS }, (_, i) => parts[i]?.[0] ?? 0n),
+		Array.from({ length: SLOTS }, (_, i) => (parts[i] ? POOL.path(parts[i][0], BIRTH.root) : unused)),
+	]
+}
+
+describe("transfer_private_labels at the rule's ceiling, as a first transaction", () => {
+	let heavy: Awaited<ReturnType<typeof undeployed>>
+	let wide: Awaited<ReturnType<typeof undeployed>>
+
+	beforeAll(async () => {
+		heavy = await undeployed()
+		wide = await undeployed()
+		await seed(heavy.from, HEAVY, HEAVY_NOTES)
+		await seed(
+			wide.from,
+			WIDE,
+			WIDE.map(() => 8),
+		)
+		// Seeding outlasts a posted root's spend window, so the heartbeat follows it.
+		await registry.post(POOL.root, BIRTH.root)
+		await settled(
+			() => balance(heavy.token, heavy.from),
+			(v) => v === 280n,
+			"the heavy sender's 280",
+		)
+		await settled(
+			() => balance(wide.token, wide.from),
+			(v) => v === 480n,
+			"the wide sender's 480",
+		)
+	})
+
+	// 1 + 2 (constructor) + 4 × 6 + 4 × 5 + 16 handshakes = 63 before the kernel squashes.
+	test("8 parts, both pairs cold, land, and a fresh recipient device finds every note", async () => {
+		const to = await undeployed()
+		const parts = HEAVY.map((l, i): [bigint, bigint] => [l, (HEAVY_NOTES[i] ?? 0) === 4 ? 35n : 25n])
+		const proven = await proveFirst(heavy, heavy.account, heavy.token.methods.transfer_private_labels(to.from, ...slots(parts)))
+		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
+		await settled(
+			() => balance(to.token, to.from),
+			(v) => v === 240n,
+			"the recipient's 240",
+		)
+		expect((await labels(to.token, to.from)).sort((a, b) => Number(a[0] - b[0]))).toEqual(parts)
+	})
+
+	// 6 × 8: 1 + 2 + 6 × 10 + 12 = 75, refused; 5 × 8: 1 + 2 + 5 × 10 + 10 = 63, lands.
+	test("6 x 8 on a first contact is refused; 5 x 8 lands", async () => {
+		const to = await AztecAddress.random()
+		const parts = (n: number) => WIDE.slice(0, n).map((l): [bigint, bigint] => [l, 75n])
+		await expect(proveFirst(wide, wide.account, wide.token.methods.transfer_private_labels(to, ...slots(parts(6))))).rejects.toThrow(
+			/Number of nullifiers exceeds the limit/,
+		)
+		const proven = await proveFirst(wide, wide.account, wide.token.methods.transfer_private_labels(to, ...slots(parts(5))))
+		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
+		await settled(
+			() => balance(wide.token, wide.from),
+			(v) => v === 105n,
+			"the wide sender's change and sixth label",
+		)
+	})
+})

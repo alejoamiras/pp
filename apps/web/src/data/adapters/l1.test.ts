@@ -1,0 +1,195 @@
+import { type Address, getAddress, type Hash } from "viem"
+import { describe, expect, test } from "vitest"
+import type { Attempt } from "../ports"
+import { type InjectedWallet, reportSends, type StackL1, stackL1 } from "./l1"
+
+const TARGET = { l1ChainId: 31337, l1RpcUrl: "http://127.0.0.1:8545" }
+const SENDER: Address = "0x00000000000000000000000000000000000000b2"
+const PORTAL: Address = "0x00000000000000000000000000000000000000d4"
+const TX: Hash = `0x${"ab".repeat(32)}`
+
+/** A wallet on `chainId` that logs every request and each send's `from`, and answers a send with `TX`. */
+function wallet(chainId: number) {
+	const methods: string[] = []
+	const from: unknown[] = []
+	const w: InjectedWallet = {
+		async request({ method, params }) {
+			methods.push(method)
+			if (method === "eth_chainId") return `0x${chainId.toString(16)}`
+			if (method === "eth_sendTransaction") {
+				from.push((params as [{ from: unknown }])[0].from)
+				return TX
+			}
+			throw Object.assign(new Error(`${method} unexpected`), { code: 4200 })
+		},
+	}
+	return { w, methods, from }
+}
+
+const attempt = { sender: SENDER } as Attempt
+
+describe("the stack's Ethereum port", () => {
+	test("a spend sends from the attempt's sender on the target chain only, and the hook hears the wallet's hash", async () => {
+		const sent: Hash[] = []
+		const on = wallet(TARGET.l1ChainId)
+		const client = stackL1(TARGET, on.w).spendWallet(attempt, () => {}, { sent: (h) => sent.push(h) })
+		await expect(client.sendTransaction({ to: PORTAL, value: 0n })).resolves.toBe(TX)
+		expect(sent).toEqual([TX])
+		expect(on.from).toEqual([SENDER])
+
+		const elsewhere = wallet(1)
+		const wrongChain = stackL1(TARGET, elsewhere.w).spendWallet(attempt, () => {}, { sent: (h) => sent.push(h) })
+		await expect(wrongChain.sendTransaction({ to: PORTAL, value: 0n })).rejects.toThrow(/chain/i)
+		const changed = stackL1(TARGET, wallet(TARGET.l1ChainId).w).spendWallet(
+			attempt,
+			() => {
+				throw new Error("account switched")
+			},
+			{ sent: (h) => sent.push(h) },
+		)
+		await expect(changed.sendTransaction({ to: PORTAL, value: 0n })).rejects.toMatchObject({
+			details: expect.stringMatching(/nothing was sent/),
+		})
+		expect(elsewhere.methods).not.toContain("eth_sendTransaction")
+		expect(sent).toEqual([TX])
+	})
+
+	test.each([
+		["spend", (l1: StackL1, from: Pick<Attempt, "sender" | "demo">) => l1.spendWallet(from as Attempt, () => {}, { sent: () => {} })],
+		["settle", (l1: StackL1, from: Pick<Attempt, "sender" | "demo">) => l1.settleWallet(from, () => {})],
+	])("a %s from the dev account goes through the demo sender only under the page's choice", async (_, client) => {
+		const DEV: Address = "0x00000000000000000000000000000000000000Aa"
+		const own = wallet(TARGET.l1ChainId)
+		const injected = wallet(TARGET.l1ChainId)
+		const l1 = stackL1(TARGET, injected.w, { address: DEV, ready: async () => {}, provider: own.w })
+		const send = (demo: boolean) => client(l1, { sender: DEV, demo }).sendTransaction({ to: PORTAL, value: 0n })
+		// A passed check chooses nothing: a wallet holding the dev account still sends as itself.
+		expect(l1.demo?.address).toBe(DEV)
+		await l1.demo?.ready()
+		await expect(send(false)).resolves.toBe(TX)
+		expect([injected.from, own.from]).toEqual([[DEV], []])
+		await expect(send(true)).resolves.toBe(TX)
+		expect([injected.from, own.from]).toEqual([[DEV], [DEV]])
+		// The choice routes only the dev account's own sends, and only where a demo sender is built in.
+		await expect(client(l1, { sender: SENDER, demo: true }).sendTransaction({ to: PORTAL, value: 0n })).resolves.toBe(TX)
+		await expect(
+			client(stackL1(TARGET, injected.w), { sender: DEV, demo: true }).sendTransaction({ to: PORTAL, value: 0n }),
+		).resolves.toBe(TX)
+		expect([injected.from, own.from]).toEqual([[DEV, SENDER, DEV], [DEV]])
+		expect(stackL1(TARGET, injected.w).demo).toBeUndefined()
+	})
+
+	test("hears a hash only from a send method's answer, and passes every answer through as it came", async () => {
+		const sent: Hash[] = []
+		const answers: Record<string, unknown> = { eth_call: TX, eth_sendTransaction: "0x12", wallet_sendTransaction: TX }
+		const p = reportSends({ request: async ({ method }) => answers[method] }, (h) => sent.push(h))
+		for (const [method, answer] of Object.entries(answers)) await expect(p.request({ method })).resolves.toBe(answer)
+		expect(sent).toEqual([TX])
+	})
+
+	test("lists only the addresses among the wallet's accounts, when asked and as they change", async () => {
+		const listeners = new Map<string, (v: unknown) => void>()
+		const odd = ["nope", 7, { toString: () => SENDER }, SENDER.toLowerCase()]
+		const answers: Record<string, unknown> = { eth_accounts: odd, eth_requestAccounts: null }
+		const w: InjectedWallet = {
+			request: async ({ method }) => answers[method],
+			on: (event, f) => listeners.set(event, f),
+			removeListener: (event) => listeners.delete(event),
+		}
+		const l1 = stackL1(TARGET, w)
+		await expect(l1.accounts()).resolves.toEqual([getAddress(SENDER)])
+		await expect(l1.requestAccounts()).resolves.toEqual([])
+		const heard: unknown[] = []
+		const stop = [l1.onAccountsChanged((a) => heard.push(a)), l1.onChainChanged((id) => heard.push(id))]
+		listeners.get("accountsChanged")?.(odd)
+		listeners.get("chainChanged")?.("0x7a69")
+		expect(heard).toEqual([[getAddress(SENDER)], 31337])
+		for (const f of stop) f()
+		expect(listeners.size).toBe(0)
+	})
+
+	test("the signature request reaches the wallet within the call, so a check made just before it still holds", async () => {
+		const on = wallet(TARGET.l1ChainId)
+		const td = { domain: { chainId: 31337 }, types: { D: [{ name: "a", type: "address" }] }, primaryType: "D", message: { a: SENDER } }
+		const signing = stackL1(TARGET, on.w).signTypedData(SENDER, td as never)
+		expect(on.methods).toEqual(["eth_signTypedData_v4"])
+		await expect(signing).rejects.toThrow()
+	})
+
+	test("reads with CCIP-read off, so an OffchainLookup revert sends the page nowhere", () => {
+		expect(stackL1(TARGET, undefined).reads.ccipRead).toBe(false)
+	})
+
+	test("without an injected wallet the page lists no account and refuses anything that needs one", async () => {
+		const l1 = stackL1(TARGET, undefined)
+		expect(l1.hasWallet).toBe(false)
+		await expect(l1.accounts()).resolves.toEqual([])
+		await expect(l1.chainId()).rejects.toMatchObject({ code: "NO_SENDER" })
+		await expect(l1.requestAccounts()).rejects.toMatchObject({ code: "NO_SENDER" })
+	})
+
+	const SEPOLIA = { l1ChainId: 11155111, l1RpcUrl: "https://rpc.sepolia.example" }
+	const SWITCH = { method: "wallet_switchEthereumChain", params: [{ chainId: "0xaa36a7" }] }
+	const ADD = {
+		method: "wallet_addEthereumChain",
+		params: [
+			{
+				chainId: "0xaa36a7",
+				chainName: "Sepolia",
+				nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+				rpcUrls: [SEPOLIA.l1RpcUrl],
+			},
+		],
+	}
+	const LOCAL_SWITCH = { method: "wallet_switchEthereumChain", params: [{ chainId: "0x7a69" }] }
+	const CHAIN = { method: "eth_chainId" }
+	const no = (code: number) => Object.assign(new Error(`refused ${code}`), { code })
+	const mobile = (code: number) => Object.assign(new Error("Internal error"), { code: -32603, data: { originalError: { code } } })
+	test.each([
+		["switches a known chain", SEPOLIA, [null], "asked", [SWITCH]],
+		[
+			"adds an unknown chain with the build's own RPC, then switches",
+			SEPOLIA,
+			[no(4902), null, "0x1", null],
+			"asked",
+			[SWITCH, ADD, CHAIN, SWITCH],
+		],
+		["asks no second switch of a wallet the add already moved", SEPOLIA, [no(4902), null, "0xaa36a7"], "asked", [SWITCH, ADD, CHAIN]],
+		[
+			"reads MetaMask Mobile's nested 4902 as an unknown chain",
+			SEPOLIA,
+			[mobile(4902), null, "0xaa36a7"],
+			"asked",
+			[SWITCH, ADD, CHAIN],
+		],
+		["stops at the user's no to the switch, nested or not", SEPOLIA, [mobile(4001)], "declined", [SWITCH]],
+		["stops at the user's no to the add", SEPOLIA, [no(4902), no(4001)], "declined", [SWITCH, ADD]],
+		["never adds a local stack's loopback chain", TARGET, [no(4902)], "manual", [LOCAL_SWITCH]],
+		["leaves a wallet that cannot switch to the user", SEPOLIA, [no(4200)], "manual", [SWITCH]],
+	] as const)("a network switch %s", async (_, target, answers, outcome, requests) => {
+		const seen: unknown[] = []
+		const queue: unknown[] = [...answers]
+		const w: InjectedWallet = {
+			async request(a) {
+				seen.push(a.params === undefined ? { method: a.method } : a)
+				if (queue.length === 0) throw new Error(`${a.method} unexpected`)
+				const next = queue.shift()
+				if (next instanceof Error) throw next
+				return next
+			},
+		}
+		await expect(stackL1(target, w).switchChain()).resolves.toBe(outcome)
+		expect(seen).toEqual(requests)
+	})
+
+	test("asking for accounts is eth_requestAccounts, which a wallet may answer with a prompt", async () => {
+		const on = wallet(TARGET.l1ChainId)
+		const asked = {
+			...on.w,
+			request: async (a: { method: string; params?: unknown }) => (a.method === "eth_requestAccounts" ? [SENDER] : on.w.request(a)),
+		}
+		const l1 = stackL1(TARGET, asked)
+		expect(l1.hasWallet).toBe(true)
+		await expect(l1.requestAccounts()).resolves.toEqual([SENDER])
+	})
+})

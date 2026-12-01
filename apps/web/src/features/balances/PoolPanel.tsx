@@ -1,16 +1,24 @@
+import type { Left } from "@pp/bridge-core/batch"
 import { useApp } from "../../app/context"
 import { usePool } from "../../app/queries"
-import { awaitsWallet } from "../../data/bridge-machine"
+import { useBridgeable } from "../../app/useBridgeable"
+import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
+import { groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
-import { messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { type NoteRow, poolNotesView } from "../../data/model"
 import type { Session } from "../../data/ports"
 import type { PoolState } from "../../data/reconcile"
-import { ActionButton, Amount, Callout, EmptyState, LabelChip, Panel, StateBadge, shortHex } from "../../ui"
+import { ActionButton, Amount, Bone, Callout, EmptyState, LabelChip, Loading, Panel, SkeletonRow, StateBadge, shortHex } from "../../ui"
+import { BridgeableFigure } from "../bridge/BridgeForm"
 import { TITLES } from "../bridge/Failure"
 import { EthereumSignIn } from "../connect/EthereumSignIn"
+import { RegistrationGate } from "./Registration"
 
 const BUSY = new Set(["starting", "proving", "sending", "preflight"])
+
+/** A batch's run, or a claim of its notes, is still with a wallet or the prover, though its phase reads idle. */
+const batchBusy = (m: BridgeMachine) => m.batch !== null && (m.batch.running || claimOut(m.batch))
 
 /** Why the bridge on screen must not be replaced by another, or `undefined`. */
 function useScreenHeld(): string | undefined {
@@ -19,14 +27,61 @@ function useScreenHeld(): string | undefined {
 	return undefined
 }
 
-/** Why this note's bridge cannot start, or `undefined`. */
-function useBridgeBlock(): string | undefined {
+/** Why this note's bridge, or the main one, cannot start, or `undefined`; `unavailable`: the session has no bridge part. */
+function useBridgeBlock(unavailable = false): string | undefined {
 	const { connection, refusal, bridge } = useApp()
 	const held = useScreenHeld()
-	if (!connection) return "Connect your Aztec wallet first: the bridge pays into its account."
+	if (unavailable) return messageOf("BRIDGE_UNAVAILABLE")
+	if (!connection) return messageOf("AZTEC_NOT_CONNECTED")
 	if (refusal("claim") !== null) return "Your Aztec wallet did not allow claiming. Connect again and allow it."
-	if (bridge.subject && BUSY.has(bridge.machine.phase)) return "Finish the bridge in progress first."
+	if (bridge.subject && (BUSY.has(bridge.machine.phase) || batchBusy(bridge.machine))) return "Finish the bridge in progress first."
 	return held
+}
+
+/**
+ * Why no amount puts a note in the main bridge, for its row. A note the pool has not approved, or one
+ * with a send in flight, uncertain or under way, already says why on its row, which takes precedence.
+ */
+function leftOut(why: Left["why"]): string | undefined {
+	if (why === "busy") return "Not in the main bridge: another send holds it until it settles."
+	if (why === "other-asset") return "Not in the main bridge: it holds another asset."
+	return undefined
+}
+
+/** The main entry: the figure, and one Bridge to Aztec whose page picks the notes. */
+function MainBridge({ pool }: { pool: PoolState }) {
+	const { bridge, go } = useApp()
+	const block = useBridgeBlock(pool.bridgeUnavailable)
+	const figure = useBridgeable()
+	if (figure.isPending)
+		return (
+			<div data-testid="bridge-main" className="grid gap-1.5">
+				<Bone box className="h-[34px] w-[132px]" />
+				<Bone className="h-3 w-56" />
+			</div>
+		)
+	const data = figure.data
+	const empty = data?.max === 0n ? messageOf("NOTE_NOT_BRIDGEABLE") : undefined
+	const failed = figure.isError ? messageOf(codeOf(figure.error) ?? "RPC_FAILED") : undefined
+	return (
+		<div data-testid="bridge-main" className="grid gap-1.5">
+			<ActionButton
+				variant="primary"
+				disabledReason={block ?? failed ?? empty}
+				onClick={() => {
+					bridge.openMain()
+					go("bridge")
+				}}
+			>
+				Bridge to Aztec
+			</ActionButton>
+			{data ? (
+				<p className="text-meta text-ink-2">
+					<BridgeableFigure figure={data} />
+				</p>
+			) : null}
+		</div>
+	)
 }
 
 /** A record whose transaction the RPC holds unmined: its hash, and no send until it lands or drops. */
@@ -50,12 +105,12 @@ function SendingNote() {
 	)
 }
 
-/** A record the chain shows nothing for: Check again asks the session without the override; Send again passes it. */
+/** A record the chain shows nothing for: Check again reads the journal and the chain; Send again sends with the override. */
 function UncertainNote({ note, record }: { note: PoolNoteView; record: BridgeRecordView }) {
 	const { bridge, go } = useApp()
 	const block = useBridgeBlock()
-	const retry = (acceptUncertain: boolean) => {
-		void bridge.retry(note, record, acceptUncertain)
+	const retry = (resend: boolean) => {
+		void (resend ? bridge.retry(note, record) : bridge.recheck(note, record))
 		go("bridge")
 	}
 	return (
@@ -74,9 +129,9 @@ function UncertainNote({ note, record }: { note: PoolNoteView; record: BridgeRec
 	)
 }
 
-function NoteItem({ row, pool }: { row: NoteRow; pool: PoolState }) {
+function NoteItem({ row, pool, left }: { row: NoteRow; pool: PoolState; left?: string | undefined }) {
 	const { source, bridge, go } = useApp()
-	const block = useBridgeBlock()
+	const block = useBridgeBlock(pool.bridgeUnavailable)
 	const { note } = row
 	const inFlight = pool.inFlight.get(note.commitment)
 	const uncertain = pool.uncertain.get(note.commitment)
@@ -85,6 +140,7 @@ function NoteItem({ row, pool }: { row: NoteRow; pool: PoolState }) {
 		bridge.open(n)
 		go("bridge")
 	}
+	const said = inFlight || sending || uncertain || row.blocked
 	return (
 		<li
 			data-testid="note-row"
@@ -99,6 +155,11 @@ function NoteItem({ row, pool }: { row: NoteRow; pool: PoolState }) {
 				<StateBadge tone={row.tone}>{row.text}</StateBadge>
 				<span>Pool note</span>
 			</div>
+			{left && !said ? (
+				<p className="text-xs text-ink-3" data-testid="left-out">
+					{left}
+				</p>
+			) : null}
 			{inFlight ? (
 				<InFlightNote record={inFlight} />
 			) : sending ? (
@@ -122,37 +183,81 @@ const STEP_TEXT: Record<string, string> = {
 	claimable: "Ready to claim",
 }
 
-function BridgesInProgress({ pool }: { pool: PoolState }) {
+/** One record and its own Open: the record on the batch screen goes back to that screen; any other resumes alone. */
+function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: PoolState }) {
 	const { source, bridge, go } = useApp()
 	const held = useScreenHeld()
-	const open = (r: BridgeRecordView) => {
-		if (bridge.machine.record?.id !== r.id) bridge.resume(r, pool.noteOf.get(r.id) ?? null)
+	const m = bridge.machine
+	const open = () => {
+		const onScreen = m.record?.id === r.id || m.batch?.picks.some((p) => p.record?.id === r.id)
+		if (!onScreen) bridge.resume(r, pool.noteOf.get(r.id) ?? null)
 		go("bridge")
 	}
-	if (pool.bridges.length === 0 && pool.consumed.length === 0) return null
+	return (
+		<div
+			data-testid="bridge-record"
+			className="flex flex-wrap items-center justify-between gap-2 rounded-row border border-edge bg-glass-2 px-3 py-2.5"
+		>
+			<span className="grid">
+				<Amount value={r.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} qualifier="to Aztec" />
+				<span className="text-xs text-ink-3">{STEP_TEXT[r.step as string] ?? "In progress"}</span>
+			</span>
+			<ActionButton disabledReason={held} onClick={open}>
+				Open
+			</ActionButton>
+		</div>
+	)
+}
+
+/** A grouped record the chain has not shown as a bridge: its state only, as its note's row carries what it allows. */
+function OpenRecordRow({ record: r, state }: { record: BridgeRecordView; state: string }) {
+	const { source } = useApp()
+	return (
+		<div data-testid="bridge-record" className="grid rounded-row border border-edge bg-glass-2 px-3 py-2.5">
+			<Amount value={r.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} qualifier="to Aztec" />
+			<span className="text-xs text-ink-3">{state}</span>
+		</div>
+	)
+}
+
+/** Hashed records pending at the RPC or unconfirmed, by id, with their state's words. */
+function openRecords(pool: PoolState): ReadonlyMap<string, { record: BridgeRecordView; state: string }> {
+	const hashed = (m: ReadonlyMap<bigint, BridgeRecordView>, state: string) =>
+		[...m.values()].flatMap((record) => (record.l1TxHash ? [[record.id, { record, state }] as const] : []))
+	return new Map([
+		...hashed(pool.inFlight, "Waiting for the Ethereum transaction"),
+		...hashed(pool.uncertain, "Unconfirmed; see its note below"),
+	])
+}
+
+function BridgesInProgress({ pool }: { pool: PoolState }) {
+	const open = openRecords(pool)
+	// An open record alone stays on its note's row only; one sharing its transaction joins that group.
+	const groups = groupBridges([...pool.bridges, ...[...open.values()].map((o) => o.record)]).filter(
+		(g) => g.records.length > 1 || !open.has(g.records[0]?.id ?? ""),
+	)
+	if (groups.length === 0 && pool.consumed.length === 0) return null
+	const row = (r: BridgeRecordView) => {
+		const o = open.get(r.id)
+		return o ? <OpenRecordRow key={r.id} record={r} state={o.state} /> : <BridgeRecordRow key={r.id} record={r} pool={pool} />
+	}
 	return (
 		<div className="grid gap-2">
 			<p className="text-cap font-bold tracking-[0.06em] text-ink-3 uppercase">Bridges in progress</p>
-			{pool.bridges.map((r) => (
-				<div
-					key={r.id}
-					data-testid="bridge-record"
-					className="flex flex-wrap items-center justify-between gap-2 rounded-row border border-edge bg-glass-2 px-3 py-2.5"
-				>
-					<span className="grid">
-						<Amount
-							value={r.amount}
-							decimals={source.deployment.decimals}
-							symbol={source.deployment.symbol}
-							qualifier="to Aztec"
-						/>
-						<span className="text-xs text-ink-3">{STEP_TEXT[r.step as string] ?? "In progress"}</span>
-					</span>
-					<ActionButton disabledReason={held} onClick={() => open(r)}>
-						Open
-					</ActionButton>
-				</div>
-			))}
+			{groups.map((g) =>
+				g.records.length === 1 ? (
+					row(g.records[0] as BridgeRecordView)
+				) : (
+					<div
+						key={g.l1TxHash}
+						data-testid="bridge-group"
+						className="grid gap-2 rounded-card border border-dashed border-edge p-2"
+					>
+						<p className="text-xs text-ink-3">One Ethereum transaction · {g.records.length} notes</p>
+						{g.records.map(row)}
+					</div>
+				),
+			)}
 			{pool.consumed.map((r) => (
 				<Callout key={r.id} tone="bad" title="A bridge did not land">
 					{messageOf("CONSUMED_ELSEWHERE")}
@@ -162,11 +267,24 @@ function BridgesInProgress({ pool }: { pool: PoolState }) {
 	)
 }
 
+/** The notes by label, each one no amount bridges saying why, by the figure's own reading. */
+function NoteList({ rows, pool }: { rows: readonly NoteRow[]; pool: PoolState }) {
+	const figure = useBridgeable().data
+	const why = new Map(figure ? figure.left.map((l) => [l.note, leftOut(l.why)] as const) : [])
+	return (
+		<ul className="grid gap-2">
+			{rows.map((row) => (
+				<NoteItem key={row.note.commitment.toString()} row={row} pool={pool} left={why.get(row.note.commitment)} />
+			))}
+		</ul>
+	)
+}
+
 function NoNotes() {
 	return (
 		<EmptyState title="No pool notes found for this account">
-			Either this account has not set up a pool account yet, or it set one up under another app version, whose notes this app cannot
-			read. Deposit through the pool app, or sign in with the account you used there.
+			This account is registered with the pool, but either it has made no deposit yet, or it deposited under another app version,
+			whose notes this app cannot read. Deposit through the pool app, or sign in with the account you used there.
 		</EmptyState>
 	)
 }
@@ -174,7 +292,14 @@ function NoNotes() {
 function PoolNotes({ session }: { session: Session }) {
 	const { connection, bridge } = useApp()
 	const pool = usePool(session, connection?.accounts ?? [], bridge.submitting)
-	if (pool.isPending) return <Callout tone="wait" busy role="status" title="Reading your pool notes…" />
+	if (pool.isPending)
+		return (
+			<Loading status="Reading your pool notes…" paused={pool.isPaused}>
+				<SkeletonRow>
+					<Bone box className="h-[30px] w-36" />
+				</SkeletonRow>
+			</Loading>
+		)
 	if (pool.isError)
 		return (
 			<Callout tone="bad" title="We could not read your pool notes" role="alert">
@@ -189,12 +314,9 @@ function PoolNotes({ session }: { session: Session }) {
 	return (
 		<div className="grid gap-3">
 			<BridgesInProgress pool={pool.data} />
+			{view.rows.length > 0 ? <MainBridge pool={pool.data} /> : null}
 			<p className="text-cap font-bold tracking-[0.06em] text-ink-3 uppercase">Notes by label</p>
-			<ul className="grid gap-2">
-				{view.rows.map((row) => (
-					<NoteItem key={row.note.commitment.toString()} row={row} pool={pool.data} />
-				))}
-			</ul>
+			<NoteList rows={view.rows} pool={pool.data} />
 			{view.emptyCount > 0 ? (
 				<p className="text-xs text-ink-3">
 					{view.emptyCount === 1 ? "1 empty note" : `${view.emptyCount} empty notes`} (left by bridging a whole note) not shown.
@@ -224,7 +346,9 @@ export function PoolPanel() {
 		>
 			{session ? (
 				<div className="grid gap-3">
-					<PoolNotes session={session} />
+					<RegistrationGate session={session}>
+						<PoolNotes session={session} />
+					</RegistrationGate>
 					<div>
 						<ActionButton onClick={eth.signOut}>Sign out</ActionButton>
 					</div>

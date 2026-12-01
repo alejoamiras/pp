@@ -1,22 +1,25 @@
 /**
- * Connect, on the production bundle against the sandbox. Each test proves a part of the wallet SDK,
- * its iframe, cross-origin isolation and the CSP working together, which jsdom cannot show. Payer:
- * none; a connect sends nothing, and each test reads from the wallet frame that it handed the node no
- * transaction. Dispatch per granted scope is the unit suite's; here, what the page shows for a grant.
+ * Connect, on the production bundle against the run's network (sandbox or local stack). Each test
+ * proves a part of the wallet SDK, its iframe, cross-origin isolation and the CSP working together,
+ * which jsdom cannot show. Payer: none; a connect sends nothing, and each test reads from the wallet
+ * frame that it handed the node no transaction. Dispatch per granted scope is the unit suite's; here,
+ * what the page shows for a grant.
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { messageOf } from "../src/data/errors"
+import { approvedNote, seededStack } from "./stack"
 import { chooseWallet, connectWallet, declineNextGrant, signInToPool, submitted, walletOption, watchPage } from "./support"
 
 test.use({ family: "connect", cells: 3, spares: 0 })
 
-/** The seeded approved pool note's commitment, as its row carries it. */
-const BRIDGEABLE_NOTE = "4097"
+/** The fixture world's seeded approved pool note's commitment, as its row carries it. */
+const FIXTURE_NOTE = "4097"
 
 // Fails if the page or the wallet frame is not cross-origin isolated, the served headers drift from
-// the built ones, or the SDK, Radix or zod trip the CSP.
+// the built ones, the SDK, Radix or zod trip the CSP, a label-state badge runs into its meaning, or
+// the connected page scrolls sideways at a phone's width.
 test("connects the plain wallet in an isolated page and frame, under the CSP, sending nothing", async ({ page, run, actor }) => {
 	const watch = await watchPage(page)
 
@@ -29,9 +32,26 @@ test("connects the plain wallet in an isolated page and frame, under the CSP, se
 	expect(served["content-security-policy"]).toContain(`frame-src ${run.testWalletOrigins.plain} ${run.testWalletOrigins.full}`)
 	expect(await page.evaluate(() => crossOriginIsolated)).toBe(true)
 
+	// jsdom does no layout: only a browser shows a badge wider than its column.
+	const legend = page.getByRole("region", { name: "Label states" })
+	await expect(legend).toBeVisible()
+	const rows = await legend.getByRole("listitem").all()
+	expect(rows).not.toHaveLength(0)
+	for (const row of rows) {
+		const badge = row.locator("[data-tone]")
+		const [box, meaning] = await Promise.all([badge.boundingBox(), row.locator(":scope > span").nth(1).boundingBox()])
+		if (!box || !meaning) throw new Error(`legend row "${await badge.innerText()}" has no layout box`)
+		expect(box.x + box.width, `"${await badge.innerText()}" ends before its meaning starts`).toBeLessThanOrEqual(meaning.x)
+	}
+
 	const frame = await connectWallet(page, { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address })
 	expect(await frame.evaluate(() => crossOriginIsolated)).toBe(true)
 	expect(await submitted(frame)).toEqual([])
+
+	await page.setViewportSize({ width: 390, height: 844 })
+	await expect(page.getByTestId("allow-list-age")).toBeVisible()
+	const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+	expect(overflow, "px the connected page scrolls sideways at 390 px").toBe(0)
 	await watch.clean()
 })
 
@@ -57,11 +77,11 @@ test("discovers both wallet profiles and connects the full one after its emoji c
 // every token action, with a reason, and a later full grant must lift exactly that refusal.
 test("a declined grant closes the bridge and token actions with a reason; granting again opens them", async ({ page, run, actor }) => {
 	const watch = await watchPage(page)
+	const stack = run.mode === "stack"
+	const note = stack ? (await approvedNote((await seededStack(run)).pool)).commitment.toString() : FIXTURE_NOTE
 	await page.goto("/")
 	await signInToPool(page)
-	const bridge = page
-		.locator(`[data-testid="note-row"][data-commitment="${BRIDGEABLE_NOTE}"]`)
-		.getByRole("button", { name: "Bridge to Aztec" })
+	const bridge = page.locator(`[data-testid="note-row"][data-commitment="${note}"]`).getByRole("button", { name: "Bridge to Aztec" })
 	const publicRow = page.getByTestId("public-row")
 	const tokenActions = ["Shield", "Withdraw to Ethereum"].map((name) => publicRow.getByRole("button", { name, exact: true }))
 	const wallet = { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address } as const

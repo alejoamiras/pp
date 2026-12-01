@@ -38,6 +38,24 @@ contract HeadlessStringERC20 {
     }
 }
 
+/// `name()` and `symbol()` revert with data shaped like an answer (a whole string, a bytes32 word),
+/// which a reader that ignored the call's failure would take for the metadata.
+contract RevertedMetadataERC20 {
+    function decimals() external pure returns (uint8) {
+        return 18;
+    }
+
+    fallback(bytes calldata data) external returns (bytes memory) {
+        bytes memory answer;
+        if (bytes4(data) == 0x06fdde03) answer = abi.encode("Reverted");
+        else if (bytes4(data) == 0x95d89b41) answer = abi.encode(bytes32("RVT"));
+        else revert("unknown");
+        assembly ("memory-safe") {
+            revert(add(answer, 0x20), mload(answer))
+        }
+    }
+}
+
 /// No `decimals()` at all.
 contract NoDecimalsERC20 {
     function name() external pure returns (string memory) {
@@ -169,11 +187,16 @@ contract SenderSurchargeERC20 is ERC20 {
     }
 }
 
-/// A plain 18-decimal token with a public mint, for the happy paths.
+/// A plain 18-decimal token with a public mint, for the happy paths, and a public burn from any
+/// holder, as a rebasing or seizing token can lower a balance its holder never moved.
 contract PlainERC20 is ERC20 {
     constructor(string memory n, string memory s) ERC20(n, s) {}
 
     function mint(address to, uint256 amount) external {
         _mint(to, amount);
+    }
+
+    function burn(address from, uint256 amount) external {
+        _burn(from, amount);
     }
 }

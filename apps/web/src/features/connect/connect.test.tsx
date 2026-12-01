@@ -1,15 +1,72 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import type { Hex } from "viem"
+import type { Address, Hex } from "viem"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { RECOVERY_PLAIN, RECOVERY_PRECISE } from "../../app/copy"
 import { messageOf } from "../../data/errors"
+import { NETWORK_UNKNOWN } from "./EthereumSignIn"
 import { FAKE_SIGNATURE } from "../../data/fixtures/l1"
+import { ACCOUNTS } from "../../data/fixtures/seed"
+import type { L1Port } from "../../data/ports"
+import type { DataSource } from "../../data/source"
+import { emojiMismatchError } from "../../data/wallet/types"
+import { shortHex } from "../../ui"
 import { clickSignIn, connectAztec, renderApp } from "../../test-utils/app"
 
 afterEach(cleanup)
 
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name })
+
+type WalletEvents = { accounts(a: Address[]): void; chain(chainId: number): void }
+
+/**
+ * An Ethereum wallet that lists no account until asked, whose events a test fires itself: `request`
+ * runs once after the first request's answer is read, `reads` once at the first network read after it.
+ */
+function sharingWallet(s: DataSource, during: { request?: (e: WalletEvents) => void; reads?: (e: WalletEvents) => void }) {
+	let shared = false
+	const fire = { request: during.request, reads: during.reads }
+	const onAccounts = new Set<(a: Address[]) => void>()
+	const onChain = new Set<(chainId: number) => void>()
+	const e: WalletEvents = {
+		accounts(a) {
+			shared = a.length > 0
+			for (const f of [...onAccounts]) f(a)
+		},
+		chain: (chainId) => {
+			for (const f of [...onChain]) f(chainId)
+		},
+	}
+	const once = (k: keyof typeof fire) => {
+		const f = fire[k]
+		fire[k] = undefined
+		f?.(e)
+	}
+	const requestAccounts = vi.fn(async () => {
+		shared = true
+		const answer = await s.l1.accounts()
+		once("request")
+		return answer
+	})
+	const l1: L1Port = {
+		...s.l1,
+		accounts: async () => (shared ? s.l1.accounts() : []),
+		chainId: async () => {
+			if (shared) once("reads")
+			return s.l1.chainId()
+		},
+		requestAccounts,
+		onAccountsChanged: (f) => {
+			onAccounts.add(f)
+			return () => void onAccounts.delete(f)
+		},
+		onChainChanged: (f) => {
+			onChain.add(f)
+			return () => void onChain.delete(f)
+		},
+	}
+	return { l1, requestAccounts }
+}
 
 describe("connect", () => {
 	test("a wallet on another chain is asked to switch and never to sign; a failed sign-in says what to do; signing in again works", async () => {
@@ -18,11 +75,236 @@ describe("connect", () => {
 		act(() => app.control.setL1Chain(1))
 		await screen.findByText("Your Ethereum wallet is on another network")
 		expect(button("Sign in with Ethereum").disabled).toBe(true)
-		act(() => app.control.setL1Chain(31337))
+		await app.user.click(button("Switch to the local chain (31337)"))
+		await waitFor(() => expect(screen.queryByText("Your Ethereum wallet is on another network")).toBeNull())
+		expect(screen.queryByTestId("switch-network")).toBeNull()
 		app.control.failNext("open", "RPC_FAILED")
 		await clickSignIn(app.user)
 		await screen.findByText(messageOf("RPC_FAILED"))
 		await clickSignIn(app.user, "Sign in again")
+		await screen.findByText("Notes by label")
+	})
+
+	test("the switch trusts only the wallet's network event: a no or a success with no event leaves the callout, and a wallet that cannot switch is pointed to itself", async () => {
+		const answers: ("asked" | "declined" | "manual")[] = ["declined", "asked", "manual"]
+		const switchChain = vi.fn(async () => answers.shift() ?? "manual")
+		const app = renderApp({ patch: (s) => ({ ...s, l1: { ...s.l1, switchChain } }) })
+		act(() => app.control.setL1Chain(1))
+		await screen.findByText("Your Ethereum wallet is on another network")
+		for (const _ of ["declined", "asked"]) {
+			await app.user.click(button("Switch to the local chain (31337)"))
+			await waitFor(() => expect(button("Switch to the local chain (31337)").disabled).toBe(false))
+		}
+		expect(screen.getByText("Your Ethereum wallet is on another network")).toBeTruthy()
+		expect(screen.queryByRole("alert")).toBeNull()
+		expect(screen.queryByText(/did not switch from here/)).toBeNull()
+		await app.user.click(button("Switch to the local chain (31337)"))
+		await screen.findByText(
+			"Your wallet did not switch from here. Open it to answer any request it shows, or switch it to the local chain (31337) there.",
+		)
+		expect(switchChain).toHaveBeenCalledTimes(3)
+		expect(button("Sign in with Ethereum").disabled).toBe(true)
+	})
+
+	test("a late answer to an earlier switch request does not reopen a newer one still waiting", async () => {
+		const answers: ((o: "asked") => void)[] = []
+		const switchChain = vi.fn(() => new Promise<"asked">((r) => answers.push(r)))
+		const app = renderApp({ patch: (s) => ({ ...s, l1: { ...s.l1, switchChain } }) })
+		act(() => app.control.setL1Chain(1))
+		await app.user.click(await screen.findByRole("button", { name: "Switch to the local chain (31337)" }))
+		expect(button("Switch to the local chain (31337)").disabled).toBe(true)
+		act(() => app.control.setL1Chain(5))
+		await waitFor(() => expect(button("Switch to the local chain (31337)").disabled).toBe(false))
+		await app.user.click(button("Switch to the local chain (31337)"))
+		await act(async () => answers[0]?.("asked"))
+		expect(button("Switch to the local chain (31337)").disabled).toBe(true)
+		await act(async () => answers[1]?.("asked"))
+		expect(button("Switch to the local chain (31337)").disabled).toBe(false)
+	})
+
+	test("Sign in waits for the wallet's network, and an account event re-reads one the first read missed", async () => {
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: { ...s.l1, chainId: () => (reads++ === 0 ? Promise.reject(new Error("the wallet is locked")) : s.l1.chainId()) },
+			}),
+		})
+		await waitFor(() => expect(screen.queryByText(messageOf("NO_SENDER"))).toBeNull())
+		expect(button("Sign in with Ethereum").disabled).toBe(true)
+		screen.getByText(NETWORK_UNKNOWN)
+		act(() => app.control.selectL1Account("sender"))
+		act(() => app.control.selectL1Account("owner"))
+		await clickSignIn(app.user)
+		await screen.findByText("Notes by label")
+	})
+
+	test("a wallet that has shared no account with this page is asked for one at Sign in, then signs", async () => {
+		let shared = false
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: {
+					...s.l1,
+					accounts: async () => (shared ? s.l1.accounts() : []),
+					requestAccounts: vi.fn(async () => {
+						shared = true
+						return s.l1.accounts()
+					}),
+				},
+			}),
+		})
+		await clickSignIn(app.user)
+		await screen.findByText("Notes by label")
+		expect(app.source.l1.requestAccounts).toHaveBeenCalledOnce()
+	})
+
+	test("an account event during the request wins: the session's owner is the wallet's selection at signature, not the account shared", async () => {
+		let shared = false
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: {
+					...s.l1,
+					accounts: async () => (shared ? s.l1.accounts() : []),
+					requestAccounts: async () => {
+						shared = true
+						const answer = await s.l1.accounts()
+						app.control.selectL1Account("sender")
+						return answer
+					},
+				},
+			}),
+		})
+		await clickSignIn(app.user)
+		const pool = within(await screen.findByTestId("pool-panel"))
+		await pool.findByText(shortHex(ACCOUNTS.sender))
+		expect(pool.queryByText(shortHex(ACCOUNTS.owner))).toBeNull()
+	})
+
+	test.each([
+		["before the request's answer", "request"],
+		["during the reads after it", "reads"],
+	] as const)("a wallet that empties its accounts %s leaves no account, and the next Sign in asks again", async (_, when) => {
+		const held: { wallet?: ReturnType<typeof sharingWallet> } = {}
+		const app = renderApp({
+			patch: (s) => {
+				held.wallet = sharingWallet(s, { [when]: (e: WalletEvents) => e.accounts([]) })
+				return { ...s, l1: held.wallet.l1 }
+			},
+		})
+		await clickSignIn(app.user)
+		await screen.findByText(messageOf("NO_SENDER"))
+		await clickSignIn(app.user, "Sign in again")
+		await screen.findByText("Notes by label")
+		expect(held.wallet?.requestAccounts).toHaveBeenCalledTimes(2)
+	})
+
+	test("a network event during the reads after the request is newer than the read, so the sign-in is refused", async () => {
+		const app = renderApp({ patch: (s) => ({ ...s, l1: sharingWallet(s, { reads: (e) => e.chain(1) }).l1 }) })
+		await clickSignIn(app.user)
+		await screen.findByText("Your Ethereum wallet is on another network")
+		expect(screen.queryByText("Notes by label")).toBeNull()
+	})
+
+	test("a sign-in replaced by Forget this device while the wallet's accounts are read asks it for none", async () => {
+		let reads = 0
+		let release: (a: Address[]) => void = () => {}
+		const requestAccounts = vi.fn(async () => [ACCOUNTS.owner])
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: {
+					...s.l1,
+					accounts: () => (reads++ === 0 ? Promise.resolve([]) : new Promise<Address[]>((r) => (release = r))),
+					requestAccounts,
+				},
+			}),
+		})
+		await clickSignIn(app.user)
+		await screen.findByText("Approve the signature in your Ethereum wallet")
+		await app.user.click(button("Details"))
+		await app.user.click(button("Forget this device"))
+		await app.user.click(button("Forget"))
+		await act(async () => release([]))
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		expect(requestAccounts).not.toHaveBeenCalled()
+	})
+
+	test("a sign-in replaced while the wallet's account prompt is open reads nothing more once it closes", async () => {
+		let answer: () => void = () => {}
+		let reads = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: {
+					...s.l1,
+					accounts: async () => {
+						reads++
+						return []
+					},
+					requestAccounts: () =>
+						new Promise<Address[]>((r) => {
+							answer = () => r([ACCOUNTS.owner])
+						}),
+				},
+			}),
+		})
+		await clickSignIn(app.user)
+		await screen.findByText("Approve the signature in your Ethereum wallet")
+		await app.user.click(button("Details"))
+		await app.user.click(button("Forget this device"))
+		await app.user.click(button("Forget"))
+		const before = reads
+		await act(async () => answer())
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		expect(reads).toBe(before)
+	})
+
+	test("Sign in clicked before the first account read lands does not ask a wallet that already shared one", async () => {
+		let first = true
+		const requestAccounts = vi.fn(async (): Promise<never> => {
+			throw Object.assign(new Error("eth_requestAccounts is not supported"), { code: 4200 })
+		})
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: {
+					...s.l1,
+					accounts: () => {
+						if (!first) return s.l1.accounts()
+						first = false
+						return new Promise<never>(() => {})
+					},
+					requestAccounts,
+				},
+			}),
+		})
+		await clickSignIn(app.user)
+		await screen.findByText("Notes by label")
+		expect(requestAccounts).not.toHaveBeenCalled()
+	})
+
+	test("a locked wallet that answers neither an account nor its network can still be asked at Sign in", async () => {
+		let unlocked = false
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: {
+					...s.l1,
+					accounts: async () => (unlocked ? s.l1.accounts() : []),
+					chainId: async () => {
+						if (!unlocked) throw new Error("the wallet is locked")
+						return s.l1.chainId()
+					},
+					requestAccounts: async () => {
+						unlocked = true
+						return s.l1.accounts()
+					},
+				},
+			}),
+		})
+		await clickSignIn(app.user)
 		await screen.findByText("Notes by label")
 	})
 
@@ -31,7 +313,7 @@ describe("connect", () => {
 		act(() => app.control.selectL1Account("sender"))
 		await clickSignIn(app.user)
 		await screen.findByText("No pool notes found for this account")
-		screen.getByText(/has not set up a pool account yet, or it set one up under another app version/)
+		screen.getByText(/it has made no deposit yet, or it deposited under another app version/)
 		screen.getByText(/Deposit through the pool app/)
 	})
 
@@ -69,6 +351,27 @@ describe("the shell", () => {
 		await screen.findByRole("button", { name: "Sign in with Ethereum" })
 	})
 
+	test("a sign-in replaced by Forget this device before its signature is asked for never reaches the wallet", async () => {
+		let resume = () => {}
+		const held = new Promise<void>((r) => (resume = r))
+		const signTypedData = vi.fn(async () => FAKE_SIGNATURE)
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: { ...s.l1, signTypedData },
+				sessions: { ...s.sessions, open: (a) => held.then(() => s.sessions.open(a)) },
+			}),
+		})
+		await clickSignIn(app.user)
+		await screen.findByText("Approve the signature in your Ethereum wallet")
+		await app.user.click(button("Details"))
+		await app.user.click(button("Forget this device"))
+		await app.user.click(button("Forget"))
+		await act(async () => resume())
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		expect(signTypedData).not.toHaveBeenCalled()
+	})
+
 	test("a sign-in the wallet answers after Forget this device stays signed out", async () => {
 		let answer: (signature: Hex) => void = () => {}
 		const signTypedData = () => new Promise<Hex>((resolve) => (answer = resolve))
@@ -83,5 +386,30 @@ describe("the shell", () => {
 		await act(async () => answer(FAKE_SIGNATURE))
 		expect(screen.queryByText("Notes by label")).toBeNull()
 		screen.getByRole("button", { name: "Sign in with Ethereum" })
+	})
+
+	test("codes that differ connect nothing and say so; Search again finds the wallet, and They match connects", async () => {
+		const app = renderApp()
+		await app.user.click(screen.getByTestId("connect-button"))
+		await app.user.click(await screen.findByTestId("wallet-option"))
+		await app.user.click(await screen.findByTestId("emoji-reject"))
+		expect((await screen.findByTestId("connect-error")).textContent).toBe(emojiMismatchError().message)
+		expect(screen.queryByTestId("aztec-account")).toBeNull()
+		await app.user.click(screen.getByTestId("connect-retry"))
+		await app.user.click(await screen.findByTestId("wallet-option"))
+		await app.user.click(await screen.findByTestId("emoji-confirm"))
+		await screen.findByTestId("aztec-account")
+	})
+
+	test("with no wallet answering, the search says so, and Cancel closes the dialog with nothing connected", async () => {
+		const app = renderApp({ patch: (s) => ({ ...s, wallet: async () => ({ ...(await s.wallet()), discover: async () => {} }) }) })
+		await app.user.click(screen.getByTestId("connect-button"))
+		const status = () => screen.getByTestId("discovery-status")
+		await waitFor(() => expect(status().dataset.done).toBe("true"))
+		expect(status().textContent).toBe("No wallet answered. Open your wallet, then search again.")
+		expect(screen.queryByTestId("wallet-option")).toBeNull()
+		await app.user.click(screen.getByTestId("connect-cancel"))
+		await waitFor(() => expect(screen.queryByTestId("connect-dialog")).toBeNull())
+		expect(screen.queryByTestId("aztec-account")).toBeNull()
 	})
 })

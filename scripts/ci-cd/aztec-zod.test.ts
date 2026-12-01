@@ -8,6 +8,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { type Catalogs, resolveSpec } from "../catalog"
+import { selectorTarget } from "./override-selector"
 
 const ROOT = join(import.meta.dir, "..", "..")
 
@@ -17,15 +18,6 @@ type Lock = { packages: Record<string, [string, string?, Meta?, string?]> }
 type Root = Catalogs & { overrides?: Record<string, unknown> }
 
 const NAME = /^(?:@[^@/\s>]+\/)?[^@/\s>]+$/
-
-/**
- * The package a Bun override selector targets: the last of its `>`-separated parts, each trimmed and
- * either a name or `name@range`; undefined when any part is neither.
- */
-function selectorTarget(selector: string): string | undefined {
-	const names = selector.split(">").map((part) => /^((?:@[^@/\s>]+\/)?[^@/\s>]+)(?:@[^\s>/]+)?$/.exec(part.trim())?.[1])
-	return names.every((n) => n !== undefined) ? names.at(-1) : undefined
-}
 
 /**
  * The zod override each package gets: `{ "<name>": { "zod": "<spec>" } }`, the parent a bare name.

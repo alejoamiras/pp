@@ -1,11 +1,50 @@
-import { existsSync, rmSync } from "node:fs"
+import { getEventListeners } from "node:events"
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { afterAll, describe, expect, it } from "vitest"
+import { combineRoots } from "@pp/bridge-spec"
+import { portsOwnedBy } from "@pp/run-isolation/ports"
+import { groupAlive } from "@pp/run-isolation/process-group"
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest"
+import { MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { type BotConfig, startBot } from "./handle"
+import { line } from "./protocol"
+
+// The real stop always runs; `failNext` only reports it as failed, as when a member outlives SIGKILL.
+// `throwNext` rejects before any signal, as a transient /proc read error (EMFILE) can.
+const seam = vi.hoisted(() => ({ failNext: false, throwNext: false, lockedNext: false }))
+// `lockedNext` reports the next default release as the registry's lock never coming free.
+vi.mock("@pp/run-isolation/ports", async (original) => {
+	const real = await original<typeof import("@pp/run-isolation/ports")>()
+	return {
+		...real,
+		releaseRows: async (...a: Parameters<typeof real.releaseRows>) => {
+			if (!seam.lockedNext) return real.releaseRows(...a)
+			seam.lockedNext = false
+			return false
+		},
+	}
+})
+vi.mock("@pp/run-isolation/process", async (original) => {
+	const real = await original<typeof import("@pp/run-isolation/process")>()
+	return {
+		...real,
+		killGroup: async (...a: Parameters<typeof real.killGroup>) => {
+			if (seam.throwNext) {
+				seam.throwNext = false
+				throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" })
+			}
+			const gone = await real.killGroup(...a)
+			if (!seam.failNext) return gone
+			seam.failNext = false
+			return false
+		},
+	}
+})
 
 const FAKE = fileURLToPath(new URL("../test/fake-child.ts", import.meta.url))
+const CACHE_LOGS = join(homedir(), ".cache", "pp", "asp-bot", "logs")
 const runIds: string[] = []
 
 function config(tag: string): BotConfig {
@@ -26,20 +65,49 @@ function config(tag: string): BotConfig {
 	}
 }
 
-const groupAlive = (pgid: number) => {
-	try {
-		process.kill(-pgid, 0)
-		return true
-	} catch {
-		return false
-	}
-}
-
 afterAll(() => {
 	for (const id of runIds) rmSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${id}.log`), { force: true })
 })
 
 describe("startBot", () => {
+	it("has the child claim its port in the registry the parent releases from, an override included", async () => {
+		const c = config("registry")
+		const scratch = join(homedir(), ".cache", "pp", "asp-bot", "unit", `${c.runId}-registry`)
+		mkdirSync(scratch, { recursive: true })
+		const saved = { registry: process.env.PP_PORTS_REGISTRY, home: process.env.HOME }
+		process.env.PP_PORTS_REGISTRY = join(scratch, "ports.md")
+		// A child that misses the override falls back under this HOME, never to the host's registry.
+		process.env.HOME = join(scratch, "home")
+		const port = 45_678
+		let bot: Awaited<ReturnType<typeof startBot>> | undefined
+		try {
+			// No env file: a dotenv in the working directory must not supply the variable under test.
+			bot = await startBot(c, {
+				command: [process.execPath, "--no-env-file", FAKE, "claims", String(port)],
+				killAfterMs: 300,
+				removeDataOnStop: true,
+			})
+			expect([bot.url, portsOwnedBy(c.runId)]).toEqual([`http://127.0.0.1:${port}`, [port]])
+			// The child dies on SIGTERM with its row still listed, so only the parent's release can clear it.
+			await bot.stop()
+			expect(portsOwnedBy(c.runId)).toEqual([])
+			expect(existsSync(join(scratch, "home", ".agents", "ports.md"))).toBe(false)
+		} finally {
+			try {
+				await bot?.stop()
+			} finally {
+				for (const [key, value] of [
+					["PP_PORTS_REGISTRY", saved.registry],
+					["HOME", saved.home],
+				] as const) {
+					if (value === undefined) delete process.env[key]
+					else process.env[key] = value
+				}
+				rmSync(scratch, { recursive: true, force: true })
+			}
+		}
+	})
+
 	it("resolves on ready, answers post-now both ways, and stops the whole group", async () => {
 		const c = config("ok")
 		const released: string[] = []
@@ -52,7 +120,16 @@ describe("startBot", () => {
 			},
 		})
 		expect(bot.poster).toBe("0x0b")
-		expect(await bot.postNow()).toEqual({ sequence: 5n, poolRoot: 11n, birthRoot: 0n, l1Block: 30n, rootTime: 1150n })
+		expect(await bot.postNow()).toEqual({
+			sequence: 5n,
+			root: combineRoots(11n, 0n),
+			poolRoot: 11n,
+			birthRoot: 0n,
+			l1Block: 30n,
+			rootTime: 1150n,
+			poolSize: 2n,
+			birthSize: 0n,
+		})
 		await expect(bot.postNow()).rejects.toThrow("no_newer_block")
 		expect(groupAlive(bot.pgid)).toBe(true)
 
@@ -63,18 +140,284 @@ describe("startBot", () => {
 		expect(existsSync(c.dataDir as string)).toBe(false)
 	})
 
-	it("cleans up a child that exits before ready", async () => {
-		const c = config("die")
+	it("keeps the rows and store when its group outlives the stop, and a later stop tries again", async () => {
+		const c = config("retry")
 		const released: string[] = []
-		const start = startBot(c, {
-			command: [process.execPath, FAKE, "die"],
+		const bot = await startBot(c, {
+			command: [process.execPath, FAKE, "stubborn"],
+			killAfterMs: 300,
 			removeDataOnStop: true,
 			releasePorts: async (id) => {
 				released.push(id)
 			},
 		})
-		await expect(start).rejects.toThrow("before ready")
+		seam.failNext = true
+		await expect(bot.stop()).rejects.toThrow("outlived SIGKILL")
+		expect(released).toEqual([])
+		expect(existsSync(c.dataDir as string)).toBe(true)
+		await bot.stop()
 		expect(released).toEqual([c.runId])
 		expect(existsSync(c.dataDir as string)).toBe(false)
+	})
+
+	it("retries a stop whose group stop threw, and cleans up then", async () => {
+		const c = config("throw")
+		const released: string[] = []
+		const bot = await startBot(c, {
+			command: [process.execPath, FAKE, "stubborn"],
+			killAfterMs: 300,
+			releasePorts: async (id) => {
+				released.push(id)
+			},
+		})
+		seam.throwNext = true
+		await expect(bot.stop()).rejects.toThrow("EMFILE")
+		expect(released).toEqual([])
+		await bot.stop()
+		expect(released).toEqual([c.runId])
+		expect(groupAlive(bot.pgid)).toBe(false)
+	})
+
+	it("never releases twice: a stop that failed after the release keeps its rejection", async () => {
+		// A later bot may hold rows under the same run id by then; a second release would drop them.
+		const c = config("once")
+		let releases = 0
+		const bot = await startBot(c, {
+			command: [process.execPath, FAKE, "stubborn"],
+			killAfterMs: 300,
+			releasePorts: async () => {
+				releases++
+				throw new Error("registry stayed locked")
+			},
+		})
+		await expect(bot.stop()).rejects.toThrow("registry stayed locked")
+		await expect(bot.stop()).rejects.toThrow("registry stayed locked")
+		expect(releases).toBe(1)
+	})
+
+	it("cleans up a child that exits before ready, or one still starting when the signal aborts", async () => {
+		for (const [tag, command, abort, reason] of [
+			["die", [process.execPath, FAKE, "die"], false, "before ready"],
+			["abort", [process.execPath, "-e", "setInterval(() => {}, 1000)"], true, "boot aborted"],
+		] as const) {
+			const c = config(tag)
+			const released: string[] = []
+			const controller = new AbortController()
+			const start = startBot(c, {
+				command: [...command],
+				removeDataOnStop: true,
+				signal: controller.signal,
+				releasePorts: async (id) => {
+					released.push(id)
+				},
+			})
+			if (abort) setTimeout(() => controller.abort(new Error("boot aborted")), 200)
+			await expect(start, tag).rejects.toThrow(reason)
+			expect(released, tag).toEqual([c.runId])
+			expect(existsSync(c.dataDir as string), tag).toBe(false)
+		}
+		const c = config("pre-aborted")
+		const start = startBot(c, { signal: AbortSignal.abort(new Error("already aborted")), command: [process.execPath, FAKE, "ok"] })
+		await expect(start).rejects.toThrow("already aborted")
+		expect(existsSync(c.dataDir as string), "rejected before the data dir is made").toBe(false)
+	})
+})
+
+/** A child printing `ready` for `c`, then running `rest` (JavaScript); it never reads its stdin. */
+const child = (c: BotConfig, rest: string) => [
+	process.execPath,
+	"-e",
+	`process.stdout.write(${JSON.stringify(line({ event: "ready", url: "http://127.0.0.1:1", port: 1, poster: "0x0b", birthIntake: "0x0c", runId: c.runId }))});${rest}`,
+]
+const releaseNone = async () => {}
+
+describe("startBot, edges", () => {
+	it("refuses a run id equal to the stack's and an inclusion margin outside [0, MAX_OBSERVATION_LAG)", async () => {
+		const c = config("refused")
+		const command = [process.execPath, FAKE, "ok"]
+		await expect(startBot({ ...c, runId: c.stackRunId }, { command })).rejects.toThrow("runId must differ")
+		for (const m of [-1, 0.5, Number(MAX_OBSERVATION_LAG)])
+			await expect(startBot({ ...c, inclusionMarginSec: m }, { command }), String(m)).rejects.toThrow("inclusionMarginSec must be")
+		for (const m of [0, Number(MAX_OBSERVATION_LAG) - 1]) {
+			const bot = await startBot(
+				{ ...config(`margin-${m}`), inclusionMarginSec: m },
+				{ command, removeDataOnStop: true, releasePorts: releaseNone },
+			)
+			await bot.stop()
+		}
+	})
+
+	it("times out a child that never says ready, and a post-now nobody answers; a stop fails the one still pending", async () => {
+		const quiet = config("never-ready")
+		await expect(
+			startBot(quiet, {
+				command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
+				readyTimeoutMs: 300,
+				removeDataOnStop: true,
+				releasePorts: releaseNone,
+			}),
+		).rejects.toThrow("not ready after 300 ms")
+		const c = config("deaf")
+		const bot = await startBot(c, {
+			command: child(c, "setInterval(() => {}, 1000)"),
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		await expect(bot.postNow(200)).rejects.toThrow("timeout")
+		const pending = expect(bot.postNow(60_000)).rejects.toThrow("asp-bot stopped")
+		await bot.stop()
+		await pending
+	})
+
+	it("stops a child that dies while a post-now line is still buffered for its stdin, raising nothing", async () => {
+		const c = config("buffered")
+		const bot = await startBot(c, {
+			command: child(c, "setInterval(() => {}, 1000)"),
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		onTestFinished(() => bot.stop())
+		const uncaught: unknown[] = []
+		const record = (e: unknown) => uncaught.push(e)
+		process.on("uncaughtException", record)
+		try {
+			const pending = expect(bot.postNow(60_000)).rejects.toThrow("asp-bot stopped")
+			const stopped = bot.stop()
+			// stop() has ended stdin and sent SIGTERM; this thread waits for the child to die before the line's flush.
+			const hold = new Int32Array(new SharedArrayBuffer(4))
+			const deadline = Date.now() + 5_000
+			while (groupAlive(bot.pgid) && Date.now() < deadline) Atomics.wait(hold, 0, 0, 10)
+			await stopped
+			await pending
+			await new Promise((r) => setTimeout(r, 50))
+		} finally {
+			process.off("uncaughtException", record)
+		}
+		expect(uncaught).toEqual([])
+		expect(readFileSync(join(CACHE_LOGS, `${c.runId}.log`), "utf8")).toContain("[asp-bot] stdin: EPIPE")
+	})
+
+	it("rejects post-now at once after the child exits, and ignores a reply nobody asked for", async () => {
+		const c = config("exits")
+		const stray = JSON.stringify(line({ event: "post-now", id: 999, ok: false, reason: "x" }))
+		const bot = await startBot(c, {
+			command: child(c, `process.stdout.write(${stray}); setTimeout(() => process.exit(0), 300)`),
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		await vi.waitFor(() => expect(groupAlive(bot.pgid)).toBe(false), { timeout: 5_000 })
+		await expect(bot.postNow(5_000)).rejects.toThrow("asp-bot exited (0)")
+		await bot.stop()
+	})
+
+	it("names the exit code or the signal of a child that dies before ready or after, and leaves no listener on the caller's signal", async () => {
+		for (const [tag, body, named] of [
+			["exit-3", "process.exit(3)", "exited (3) before ready"],
+			["killed-early", "process.kill(process.pid, 'SIGKILL')", "exited (SIGKILL) before ready"],
+		] as const)
+			await expect(
+				startBot(config(tag), { command: [process.execPath, "-e", body], removeDataOnStop: true, releasePorts: releaseNone }),
+				tag,
+			).rejects.toThrow(named)
+		const c = config("killed-late")
+		const signal = new AbortController().signal
+		const bot = await startBot(c, {
+			command: child(c, "setTimeout(() => process.kill(process.pid, 'SIGKILL'), 300)"),
+			signal,
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		expect(getEventListeners(signal, "abort")).toHaveLength(0)
+		await vi.waitFor(() => expect(groupAlive(bot.pgid)).toBe(false), { timeout: 5_000 })
+		await expect(bot.postNow(5_000)).rejects.toThrow("asp-bot exited (SIGKILL)")
+		await bot.stop()
+	})
+
+	it("logs stdout after the child closes stderr, stops a child deaf to SIGTERM by closing its stdin, and takes a data dir already gone", async () => {
+		const c = config("stdin-stop")
+		const bot = await startBot(c, {
+			command: child(
+				c,
+				`process.on("SIGTERM", () => {}); require("node:fs").closeSync(2); setTimeout(() => process.stdout.write("after-stderr\\n"), 200); process.stdin.on("end", () => process.exit(0)); process.stdin.resume()`,
+			),
+			killAfterMs: 10_000,
+			removeDataOnStop: true,
+			releasePorts: releaseNone,
+		})
+		const log = join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`)
+		// A cold child start under parallel workers can take seconds before the 200 ms write.
+		await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain("after-stderr"), { timeout: 10_000 })
+		rmSync(c.dataDir as string, { recursive: true, force: true })
+		const t0 = Date.now()
+		await bot.stop()
+		expect(Date.now() - t0).toBeLessThan(5_000)
+	}, 30_000)
+
+	it("hands the child an empty PATH and the account's home when the caller's environment has neither", async () => {
+		const c = config("bare-env")
+		const saved = { PATH: process.env.PATH, HOME: process.env.HOME }
+		delete process.env.PATH
+		delete process.env.HOME
+		const home = homedir()
+		try {
+			const bot = await startBot(c, {
+				command: child(
+					c,
+					`console.log(JSON.stringify({ env: [process.env.PATH ?? null, process.env.HOME ?? null] })); setInterval(() => {}, 1000)`,
+				),
+				removeDataOnStop: true,
+				releasePorts: releaseNone,
+			})
+			const log = join(CACHE_LOGS, `${c.runId}.log`)
+			await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain('{"env":'), { timeout: 10_000 })
+			const seen = readFileSync(log, "utf8")
+				.split("\n")
+				.find((l) => l.startsWith('{"env":'))
+			await bot.stop()
+			expect(JSON.parse(seen ?? "{}").env).toEqual(["", home])
+		} finally {
+			Object.assign(process.env, saved)
+		}
+	}, 30_000)
+
+	it("keeps the data dir unless asked, logs the child's stdout and stderr, and kills past killAfterMs", async () => {
+		const c = config("kept")
+		const bot = await startBot(c, {
+			command: child(
+				c,
+				`process.on("SIGTERM", () => {}); process.stdout.write("to-stdout\\n"); process.stderr.write("to-stderr\\n"); setInterval(() => {}, 1000)`,
+			),
+			killAfterMs: 300,
+			releasePorts: releaseNone,
+		})
+		await vi.waitFor(
+			() => expect(readFileSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`), "utf8")).toContain("to-stderr"),
+			{ timeout: 10_000 },
+		)
+		const t0 = Date.now()
+		await bot.stop()
+		expect(Date.now() - t0).toBeLessThan(15_000)
+		expect(existsSync(c.dataDir as string)).toBe(true)
+		rmSync(c.dataDir as string, { recursive: true, force: true })
+		const log = readFileSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${c.runId}.log`), "utf8")
+		expect([log.includes("to-stdout"), log.includes("to-stderr")]).toEqual([true, true])
+	}, 30_000)
+
+	it("defaults the data dir under the cache, and reports a release whose registry stayed locked", async () => {
+		const { dataDir: _, ...c } = config("default-dir")
+		const bot = await startBot(c, { command: [process.execPath, FAKE, "ok"], removeDataOnStop: true })
+		const dir = join(homedir(), ".cache", "pp", "asp-bot", "runs", c.runId)
+		expect(existsSync(dir)).toBe(true)
+		seam.lockedNext = true
+		// The store stays with the rows, as after any failed release.
+		await expect(bot.stop()).rejects.toThrow("stayed locked")
+		expect(existsSync(dir)).toBe(true)
+		rmSync(dir, { recursive: true, force: true })
+	})
+
+	it("rejects a command that cannot start", async () => {
+		await expect(
+			startBot(config("no-binary"), { command: ["/nonexistent/asp-bot-binary"], removeDataOnStop: true, releasePorts: releaseNone }),
+		).rejects.toThrow()
 	})
 })

@@ -5,21 +5,31 @@
  */
 import type { Address, Hash, Hex, TypedDataDefinition } from "viem"
 import type {
-	AspSnapshot,
+	LabelCheck,
 	AztecAddress,
 	BridgeRecordView,
 	ExitStatus,
 	ExitTicket,
-	LabelState,
-	Origin,
 	PoolNoteView,
+	RegistrationCall,
+	RegistrationStep,
 	RootRecord,
 	StaleRootCode,
 } from "./stack-types"
+import type { UiCode } from "./errors"
+import type { LabelSend } from "./send-plan"
 import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types"
 
-/** An Aztec or Ethereum send as the chain reports it. `reason` is untrusted text. */
-export type Sent = { txHash: Hex; status: "success" | "reverted" | "dropped"; reason?: string }
+/**
+ * An Aztec send as the chain reports it. `reason` is untrusted text; `block` is the block a reverted
+ * send landed in, which the finality wait compares with the node's finalized block.
+ */
+/** `unconfirmed`: the wallet returned the hash, but its outcome could not be read. */
+export type Sent =
+	| { txHash: Hex; status: "success" | "dropped"; reason?: string }
+	/** The wallet may have sent it and the page could not read whether it landed; no `txHash` when the wallet's send threw. */
+	| { txHash?: Hex; status: "unconfirmed" }
+	| { txHash: Hex; status: "reverted"; block: number; reason?: string }
 
 /**
  * What one bridge spend is bound to, frozen at Submit. `assertCurrent` compares it with the live
@@ -30,6 +40,8 @@ export type Attempt = Readonly<{
 	seq: number
 	owner: Address
 	sender: Address
+	/** Whether the page chose the local demo's dev account as the sender; only such an attempt sends through it. */
+	demo: boolean
 	recipient: AztecAddress
 	deployment: string
 	chainId: number
@@ -41,12 +53,28 @@ export type Attempt = Readonly<{
 }>
 
 export interface L1Port {
-	/** The wallet's selected account first. */
+	/** The wallet's selected account first; none until the wallet shares one with this origin. */
 	accounts(): Promise<Address[]>
+	/**
+	 * Asks the wallet to share its accounts with this origin (`eth_requestAccounts`), which may prompt
+	 * the user; only on a user's click. @throws `NO_SENDER` with no wallet, the wallet's 4001 on a no.
+	 */
+	requestAccounts(): Promise<Address[]>
+	/** Whether the page found an Ethereum wallet at all; one with no shared account can still be asked. */
+	readonly hasWallet: boolean
 	chainId(): Promise<number>
 	signTypedData(owner: Address, td: TypedDataDefinition): Promise<Hex>
 	onAccountsChanged(f: (accounts: Address[]) => void): () => void
 	onChainChanged(f: (chainId: number) => void): () => void
+	/**
+	 * Asks the wallet to switch to the target's chain, first adding it when the wallet does not know it
+	 * and the target's RPC is one a wallet may keep; only on a user's click. The answer says nothing
+	 * about the wallet's chain, which only `onChainChanged` reports. `declined` on the user's no,
+	 * `manual` when the wallet cannot be asked here. @throws `NO_SENDER` with no wallet.
+	 */
+	switchChain(): Promise<"asked" | "declined" | "manual">
+	/** A local-stack build's dev account, which a bridge may send from with no wallet once `ready` resolves. */
+	readonly demo?: { readonly address: Address; ready(): Promise<void> }
 }
 
 export interface WalletPort {
@@ -64,7 +92,10 @@ export interface WalletPort {
 	 */
 	connect(option: WalletOption, confirm: ConfirmEmoji): Promise<AztecConnection>
 	disconnect(): Promise<void>
-	/** Called once per remote disconnect of the live connection, after its epoch is superseded. */
+	/**
+	 * Called once per remote disconnect of the current connection, live or still being granted, after its
+	 * epoch is superseded; a replaced connect's channel tells no one.
+	 */
 	onDisconnect(f: () => void): () => void
 }
 
@@ -94,13 +125,63 @@ export interface SubmitHooks {
 	reproving(code: StaleRootCode): void
 	/** Runs right before the wallet is asked to send or sign; when it throws, nothing is sent. */
 	handoff(): void
-	/** The wallet returned the transaction's hash and the journal holds it; the receipt is still to come. */
+	/** The wallet returned the transaction's hash; the receipt is still to come. */
 	sent(txHash: Hash): void
 }
 
-export interface ClaimHooks {
-	/** Runs after the claim is built and right before the Aztec wallet is asked to send. */
+/** What one Aztec send is bound to, from the moment the user asked for it. */
+export interface AztecSendHooks {
+	/** The Aztec connection the send is bound to: it goes out through that connection's wallet or not at all. */
+	readonly epoch: number
+	/** Runs after the send is built and right before the Aztec wallet is asked to send; when it throws, nothing is sent. */
 	handoff(): void
+	/** Runs once the wallet returns the transaction's hash: approved, proved and sent, not yet in a block. */
+	sent?(): void
+}
+
+export type ClaimHooks = AztecSendHooks
+
+/** What one batch send says of one of its notes once a transaction may be out. */
+export type BatchOutcome =
+	| { note: bigint; outcome: "bridged"; record: BridgeRecordView }
+	| {
+			note: bigint
+			/** `open`: the batch reverted and the note is unspent; `uncertain`: a send may still land; `consumed`: spent elsewhere. */
+			outcome: "open" | "uncertain" | "consumed"
+			code: UiCode
+			/** The journal's record of the note, when the session could read one. */
+			record?: BridgeRecordView
+			l1TxHash?: Hash
+			stale?: StaleRootCode | null
+			/** Untrusted text from the chain: a decoded revert's name. */
+			reason?: string
+	  }
+
+export interface BatchLimits {
+	/** The pool asset the deployment bridges. */
+	asset: Address
+	/** Notes one send may carry: 1 where Multicall3's pinned code is missing. */
+	maxBatch: number
+	/** What the portal still accepts before its lifetime cap, read live. */
+	capacity: bigint
+}
+
+/** Several notes in one Ethereum transaction, and their claims in one Aztec transaction. */
+export interface BatchPort {
+	limits(): Promise<BatchLimits>
+	/**
+	 * Sends 2 to `maxBatch` proofs, each only under the attempt it was made for, from one sender to one
+	 * recipient, in one transaction. Throws only while nothing can be out: a refusal, a root that stayed
+	 * stale, or the wallet's no, which restores every record (one whose restore failed stays hashless).
+	 * Once a transaction may be out, resolves with one outcome per proof, in order.
+	 */
+	submit(ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<readonly BatchOutcome[]>
+	/**
+	 * Claims 1 to `SPONSORED_CALLS_PER_TX` records of one recipient in one sponsored transaction.
+	 * @throws RangeError for a count outside that or a second recipient, and `NOT_CLAIMABLE` for a record
+	 *   claimed already or not found, both before the handoff
+	 */
+	claim(ids: readonly string[], on: ClaimHooks): Promise<Sent>
 }
 
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */
@@ -109,8 +190,8 @@ export interface Session {
 	notes(): Promise<PoolNoteView[]>
 	/** The nullifier spending `commitment` would publish (the pool client's `nullifierOf`); ties a record to its note. */
 	nullifierOf(commitment: bigint): Promise<bigint>
-	/** Binds the client to `recipient` for 10 minutes; one send consumes it. */
-	preflight(recipient: AztecAddress): Promise<void>
+	/** Binds the client to `recipient` in connection `epoch`'s wallet for 10 minutes; one send consumes it. */
+	preflight(recipient: AztecAddress, epoch: number): Promise<void>
 	/** Derives what the first proof needs once, so Submit does not wait on it. */
 	warmUp(): Promise<void>
 	prove(a: Attempt): Promise<Proved>
@@ -133,15 +214,36 @@ export interface Session {
 	recover(recipient: AztecAddress): Promise<BridgeRecordView[]>
 	/** What the Ethereum RPC knows of a journal record's hash. */
 	l1TxState(hash: Hash): Promise<L1TxState>
+	/**
+	 * `registered`, or the owner's next keystore call, read at the head or at block `after` if that is newer.
+	 * @throws BridgeFailure `KEYSTORE_MISMATCH`, `KEYS_REGISTERED_ELSEWHERE`
+	 */
+	registrationStep(after?: bigint): Promise<RegistrationStep>
+	/**
+	 * Sends `call` from the owner through the injected wallet, pinned to the owner and the deployment's chain
+	 * behind the guard, which runs `handoff` right before the wallet is asked. Resolves with the wallet's hash.
+	 * @throws BridgeFailure `REGISTER_FROM_OWNER` when `call` is not the owner's, before anything is asked;
+	 *   `CHAIN_MISMATCH` when the wallet is on another chain, before the handoff
+	 */
+	sendRegistration(call: RegistrationCall, handoff: () => void): Promise<Hash>
+	/**
+	 * The receipt within the deployment's receipt wait, `null` when none came in time. `hash` is the
+	 * transaction that mined: another than the one asked for when the wallet replaced it.
+	 */
+	registrationReceipt(hash: Hash): Promise<{ status: "success" | "reverted"; blockNumber: bigint; hash: Hash } | null>
+	/** Absent where the session sends one note at a time. */
+	readonly batch?: BatchPort
 	close(): void
 }
 
-/** `pending`: in the RPC's pool, not mined; `unknown`: the RPC has no such transaction (never sent, or dropped). */
-export type L1TxState = "pending" | "mined" | "unknown"
+/**
+ * `mined` and `reverted`: the receipt's status; `pending`: in the RPC's pool, not mined; `unknown`: the
+ * RPC has no such transaction (never sent, or dropped).
+ */
+export type L1TxState = "pending" | "mined" | "reverted" | "unknown"
 
 export interface LabelBalance {
 	label: bigint
-	origin: Origin
 	balance: bigint
 }
 
@@ -151,12 +253,46 @@ export interface AztecPort {
 	/** Note values, largest first. */
 	notesByLabel(owner: AztecAddress, label: bigint): Promise<bigint[]>
 	publicBalance(owner: AztecAddress): Promise<bigint>
-	transferPrivate(from: AztecAddress, a: { to: AztecAddress; amount: bigint; label: bigint; origin: Origin }): Promise<Sent>
-	unshield(from: AztecAddress, a: { amount: bigint; label: bigint; origin: Origin }): Promise<Sent>
-	shield(from: AztecAddress, amount: bigint): Promise<Sent>
-	/** Re-derives the one exact chunk (at most 8 largest notes) equal to `amount`, else refuses with `NO_EXACT_CHUNKS`. */
-	ragequit(from: AztecAddress, a: { payee: Address; label: bigint; amount: bigint }): Promise<Sent>
-	exitPublic(from: AztecAddress, a: { payee: Address; amount: bigint }): Promise<Sent>
+	/**
+	 * A checked spend: its label path comes from the allow list right before it is sent.
+	 * @throws `OVER_NOTE_CAP` before the handoff when one transaction cannot spend `amount` from the
+	 *   label's notes as read after that check (`spendCap`)
+	 */
+	transferPrivate(from: AztecAddress, a: { to: AztecAddress; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
+	/**
+	 * Checked spends from up to `MAX_LABELS_PER_TX` labels to one recipient, in one transaction and one call: every
+	 * label's path comes from one record, and each label pays once.
+	 * @throws before anything is read, RangeError when `sends` holds none or more than `MAX_LABELS_PER_TX`, a label
+	 *   twice, or an amount outside 1 to 2^128 - 1, and `RECIPIENT_INVALID` for a recipient off the curve; before the
+	 *   handoff, from each label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part, then
+	 *   `OVER_TX_LIMIT` when the parts break the nullifier rule (`fitsOneTx`); otherwise as `transferPrivate`
+	 */
+	transferBatch(from: AztecAddress, a: { to: AztecAddress; sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
+	/** A checked spend, as `transferPrivate`. */
+	unshield(from: AztecAddress, a: { amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
+	/**
+	 * Public balance into a new birth note for `to` under a fresh label; it spends no label, so no path is
+	 * read. The label, the public debit and the announcement name `from`; only the note goes to `to`.
+	 * @throws before the handoff, `RECIPIENT_INVALID` for a `to` off the curve and `OVER_PUBLIC_BALANCE`
+	 *   when the public balance, read again, is below `amount`
+	 */
+	shield(from: AztecAddress, a: { to: AztecAddress; amount: bigint }, on: AztecSendHooks): Promise<Sent>
+	/**
+	 * Re-derives the one exact chunk (at most 8 largest notes) equal to `amount` from the notes as they
+	 * are right before sending, else refuses with `NO_EXACT_CHUNKS`.
+	 */
+	ragequit(from: AztecAddress, a: { payee: Address; label: bigint; amount: bigint }, on: AztecSendHooks): Promise<Sent>
+	/**
+	 * The hub's `exit_public` of `amount` of the public balance to `payee`.
+	 * @throws `OVER_PUBLIC_BALANCE` before the handoff when the public balance, read again, is below `amount`
+	 */
+	exitPublic(from: AztecAddress, a: { payee: Address; amount: bigint }, on: AztecSendHooks): Promise<Sent>
+	/**
+	 * The hub's `exit_private` of `amount` of the label to `payee`, a checked spend whose public calls
+	 * name no Aztec account. Reverts whole if the registry's root changed before its public step.
+	 * @throws `OVER_NOTE_CAP` before the handoff when the label's 8 largest notes, read again, cannot cover `amount`
+	 */
+	exitPrivate(from: AztecAddress, a: { payee: Address; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 }
 
 /** Identical exits in one transaction differ only by their message index. */
@@ -172,23 +308,64 @@ export interface ExitView {
 }
 export interface ExitPort {
 	tickets(payee: Address): Promise<ExitView[]>
-	settle(t: ExitTicket, sender: Address): Promise<Hash>
+	/**
+	 * Sends from `from.sender`, through the local demo's dev account only when `from.demo` names the
+	 * page's choice of it, or returns the transaction that already settled `t`.
+	 */
+	settle(t: ExitTicket, from: Pick<Attempt, "sender" | "demo">, on: Pick<SubmitHooks, "handoff">): Promise<Hash>
 }
 
-/** One record and the snapshot it names, read at one anchor block. */
+/** The registry's record and the time of the Aztec block it was read at: one anchor. */
 export interface AllowListView {
 	record: RootRecord
-	snapshot: AspSnapshot
+	/** The anchor block's timestamp: chain time. */
+	nowSec: bigint
 }
+
+/** A running check's work; `total` is 0 until a tree build starts, while the list downloads and loads. */
+export interface AllowListProgress {
+	hashed: number
+	total: number
+}
+
 export interface AllowListPort {
+	/** The record and its time, both read at one block. */
 	current(): Promise<AllowListView>
-	state(view: AllowListView, label: bigint, origin: Origin, nowSec: bigint): LabelState
+	/**
+	 * `label`'s state under `view`'s record, with its path to the record's root when `ACTIVE`, from the
+	 * snapshot of that record's lists. `ACTIVE` comes only from a list's tree built to its posted root,
+	 * `ABSENT` only once every non-empty list's tree is; an empty list holds no label. A record without
+	 * lists rejects with `LIST_NOT_POSTED` before the first post and `LIST_RESETTING` after a reset.
+	 * Checks run one at a time, in call order. A list that failed (`LIST_TIMEOUT`, `LIST_MISMATCH`,
+	 * `LIST_OVERSIZED`, `LIST_CANCELLED`) keeps failing at once, with no work, until `checkAgain`.
+	 * @throws AllowListError
+	 */
+	check(view: AllowListView, label: bigint): Promise<LabelCheck>
+	/**
+	 * Called with the running check's progress whenever it moves, and `null` once it ends. A check that
+	 * downloads and hashes nothing reports neither unless it runs long enough to need its Cancel.
+	 */
+	onProgress(f: (p: AllowListProgress | null) => void): () => void
+	/** Stops the running check and every queued one: each rejects with `LIST_CANCELLED`. */
+	cancel(): void
+	/** Lets the next check of `view`'s list try again, once the failure's backoff has passed; whether it did. */
+	checkAgain(view: AllowListView): boolean
 }
 
 /** Latest block timestamps in seconds: chain time, which on a local chain moves only with blocks. Never `Date.now()`. */
 export interface ChainClock {
 	aztecNow(): Promise<bigint>
 	l1Now(): Promise<bigint>
+	/** The Aztec node's finalized block number: its epoch proof sits in a finalized Ethereum block. */
+	aztecFinalized(): Promise<number>
+}
+
+/** An Aztec transaction as the page's node reads it now: `pending` covers pending, dropped and unknown, none of them final. */
+export type AztecReceipt = { status: "success" } | { status: "reverted"; block: number } | { status: "pending" }
+
+export interface ReceiptPort {
+	/** @throws on a failed read, which tells the page nothing */
+	aztec(txHash: Hex): Promise<AztecReceipt>
 }
 
 /** Waits that are not chain time (the prove deadline, the preflight's age), injected so tests run them virtually. */
@@ -199,8 +376,8 @@ export interface Timer {
 	sleep(ms: number, signal?: AbortSignal): Promise<boolean>
 }
 
-/** Which token functions a deployment has: stage A, B or C of the labelled token. */
-export type Stage = "2a" | "2b" | "2c"
+/** Which functions a deployment has: the labelled token's stages A to C, then the hub's public exit (2d) and its private exit (2e). */
+export type Stage = "2a" | "2b" | "2c" | "2d" | "2e"
 
 export interface Deployment {
 	/** `chainId:portal:hub`, lower case. */

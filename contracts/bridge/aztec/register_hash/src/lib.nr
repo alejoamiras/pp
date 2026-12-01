@@ -9,10 +9,6 @@ use aztec::protocol::{address::EthAddress, hash::sha256_to_field, traits::ToFiel
 /// Registration is permissionless, so its consumption secret is a public constant.
 pub global REGISTER_SECRET: Field = 0;
 
-/// The secret a TEST HARNESS commits its injected register messages to, so the hub's publish-free
-/// entrypoints can consume them — and can never consume a real factory leaf.
-pub global BIND_HARNESS_SECRET: Field = 0xB1AD;
-
 pub fn register_secret_hash() -> Field {
     compute_secret_hash([REGISTER_SECRET])
 }

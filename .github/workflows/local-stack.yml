@@ -50,31 +50,46 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # Positive-only. The stack boots bridge-core's harness and pp-env's pool, so both packages
-          # move it whole; what their workspace dependencies export (among them @pp/pool-client, which
-          # pp-env's spends run on) moves it too. Derived and pinned by scripts/ci-cd/behavior-gating.test.ts.
+          # move it whole; its bridge step deploys the contracts and imports bridge-core's libraries,
+          # and what their workspace dependencies export (among them @pp/pool-client, which pp-env's
+          # spends run on) moves it too. Derived and pinned by scripts/ci-cd/behavior-gating.test.ts.
           filters: |
             stack:
               - 'packages/local-stack/**'
               - 'packages/bridge-core/**'
               - 'packages/pp-env/**'
-              - 'packages/pool-client/src/**'
-              - 'packages/pool-client/package.json'
+              - 'contracts/bridge/**'
               - 'packages/bridge-spec/src/**'
               - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/vectors/v1.json'
+              - 'packages/pool-client/src/**'
+              - 'packages/pool-client/package.json'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/asp-bot/src/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/asp-bot/scripts/**'
+              - 'packages/asp-bot/test/integration/**'
+              - 'packages/asp-bot/vitest.integration.config.ts'
+              - 'packages/label-paths/src/**'
+              - 'packages/label-paths/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/test/net/testing.ts'
+              - 'packages/labelled-token/test/net/**'
               - 'packages/run-isolation/src/**'
               - 'packages/run-isolation/package.json'
-              # bridge-core's sources import these committed artifacts by relative path.
-              - 'contracts/bridge/aztec/token_bridge_hub/target/token_bridge_hub_contract-TokenBridgeHub.json'
-              - 'contracts/bridge/aztec/asp_registry/target/asp_registry-AspRootRegistry.json'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'
               - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
               - 'patches/**'
               - '.github/workflows/local-stack.yml'
               - '.github/actions/setup-aztec/**'
               - '.github/actions/setup-bun/**'
               - '.github/actions/ppv2-fetch/**'
+              - '.github/actions/bridge-evm-build/**'
+              - '.github/actions/setup-foundry/**'
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
         id: override
@@ -105,6 +120,8 @@ jobs:
 
       - uses: ./.github/actions/ppv2-fetch
 
+      - uses: ./.github/actions/bridge-evm-build
+
       - name: Unit tests
         run: bun run --cwd packages/local-stack test
 
@@ -113,7 +130,7 @@ jobs:
         # runner stays green and a hang fails well inside the job's ceiling. Setup and the pool fetch,
         # cold on every run of a pull request that changes its pin, fall outside it.
         # behavior-gating.test.ts requires an entry per suite file.
-        timeout-minutes: ${{ fromJSON('{"heartbeat":11,"imports":2,"shared-anvil":11,"teardown":6}')[matrix.suite] || 20 }}
+        timeout-minutes: ${{ fromJSON('{"bot":8,"bridge":4,"heartbeat":14,"imports":2,"shared-anvil":12,"teardown":13}')[matrix.suite] || 20 }}
         # A skipped or todo case is a gate that never ran, and the heartbeat's liveness case must pass by name.
         run: |
           start=$(date +%s)
@@ -139,15 +156,200 @@ jobs:
             integration.log
             integration.json
             ~/.cache/pp/bridge-sandbox/logs/*.log
+            ~/.cache/pp/asp-bot/logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  bridge-stack:
+    # bridge-core's stack suite in shards, each against a stack its own job boots and stops
+    # (scripts/with-stack.ts). Under --shard the suite's sequencer deals whole files by
+    # test/integration/stack/shard-durations.json, each leg a disjoint part and together all of them;
+    # the last leg also runs demo:smoke. bridge-cases checks the merged reports.
+    name: bridge stack suite (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: needs.changes.outputs.stack == 'true'
+    runs-on: ubuntu-latest
+    # The step's 19 plus 6 for setup.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: ./.github/actions/setup-aztec
+
+      - uses: ./.github/actions/ppv2-fetch
+
+      - uses: ./.github/actions/bridge-evm-build
+
+      - name: Stack suite and smoke
+        # Twice the slowest measured step time (boot, cases, smoke, teardown), rounded up to whole minutes.
+        timeout-minutes: 19
+        working-directory: packages/bridge-core
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          start=$(date +%s)
+          commands=("bun run test:integration:stack -- --shard=$SHARD/$SHARDS --reporter=verbose --reporter=json --outputFile.json=$GITHUB_WORKSPACE/stack-$SHARD.json")
+          if [ "$SHARD" -eq "$SHARDS" ]; then commands+=("bun scripts/demo-smoke.ts"); fi
+          set +e
+          bun scripts/with-stack.ts "${commands[@]}" 2>&1 | tee "$GITHUB_WORKSPACE/stack.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "bridge stack $SHARD/$SHARDS wall-clock: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Keep this shard's report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge-stack-report-${{ matrix.shard }}
+          path: stack-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload stack logs on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge-stack-logs-${{ matrix.shard }}
+          path: |
+            stack.log
+            stack-${{ matrix.shard }}.json
+            ~/.cache/pp/bridge-sandbox/logs/*.log
+            ~/.cache/pp/asp-bot/logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  bridge-cases:
+    # A required case that was skipped, filtered or renamed fails check-cases. It reads every shard's
+    # report, so a case in no shard fails too; S6u, S7u and E1u run at the unit layer, so their report
+    # joins them.
+    name: bridge stack cases
+    needs: [changes, bridge-stack]
+    if: needs.changes.outputs.stack == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bridge-stack-report-*
+          path: reports
+          merge-multiple: true
+
+      - name: Every bridge case passed
+        working-directory: packages/bridge-core
+        run: |
+          shopt -s nullglob
+          reports=("$GITHUB_WORKSPACE"/reports/stack-*.json)
+          [ "${#reports[@]}" -eq 2 ] || { echo "expected 2 shard reports, found ${#reports[@]}"; exit 1; }
+          bun --bun vitest run src/client/submit.test.ts src/client/exits.test.ts \
+            --reporter=json --outputFile.json="$GITHUB_WORKSPACE/unit.json"
+          bun scripts/check-cases.ts bridge "${reports[@]}" "$GITHUB_WORKSPACE/unit.json"
+
+  asp-bot:
+    # Every asp-bot integration file, in one vitest run against one stack this job boots and stops
+    # (packages/asp-bot/scripts/with-stack.ts). The files run one after another.
+    name: asp-bot integration suites
+    needs: changes
+    if: needs.changes.outputs.stack == 'true'
+    runs-on: ubuntu-latest
+    # The step's 16 plus 6 for setup, which took 54 s on warm caches.
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: ./.github/actions/setup-aztec
+
+      - uses: ./.github/actions/ppv2-fetch
+
+      - uses: ./.github/actions/bridge-evm-build
+
+      - name: Integration suites
+        # Twice the slowest measured step time (boot, cases, teardown), rounded up to whole minutes.
+        timeout-minutes: 16
+        working-directory: packages/asp-bot
+        # Each file skips itself without a stack. The report must hold exactly these files, each with
+        # exactly these cases passed, so a case skipped, filtered, renamed or added without its title
+        # here fails, and so does a file added or removed. behavior-gating.test.ts checks the list
+        # against the files on disk.
+        env:
+          CASES: |
+            {
+              "test/integration/births.integration.test.ts": [
+                "B1 a shield's label is ABSENT until the bot posts its birth, then ACTIVE, and spends on the bot's path",
+                "B2 the bot's log, snapshots and ready fields carry no birth secret, owner or intake key",
+                "B3 a shield alice pays to bob is approved as alice's birth and spends from bob's note",
+                "Q1 a paid request's label is ABSENT until the bot admits it, then ACTIVE, and spends on the bot's path, while an unpaid one stays out",
+                "Q2 the bot's log carries no request secret, payment key, key hash or amount, and refuses no request",
+                "Q3 a backlog of unpaid requests adds no receipt read to the birth scan",
+                "R1 after the bot posts a revocation, a transfer under the revoked label fails check_label and one under a live label lands"
+              ],
+              "test/integration/bot.integration.test.ts": [
+                "serves the posted snapshot, whose pool root is the L1 root at the posted block",
+                "stop leaves no group member, port row or run directory",
+                "exits on a registry address with no instance on the node",
+                "exits on a token address with no instance on the node",
+                "exits on a token whose instance runs another class",
+                "halts with empty_set on an L1 registry that holds no association set, and posts nothing",
+                "logs any other failure of the L1 root read as a failed tick, not as an empty set"
+              ],
+              "test/integration/standalone.integration.test.ts": [
+                "posts with keys given as values, reports its own checkpointed post, and stops on a signal leaving no port row or store",
+                "exits on a registry whose poster is not the poster secret's account",
+                "exits on a registry whose birth intake is not the intake secret's account"
+              ]
+            }
+        run: |
+          start=$(date +%s)
+          set +e
+          bun run test:integration \
+            --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/asp-bot.json" 2>&1 | tee "$GITHUB_WORKSPACE/asp-bot.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "asp-bot integration wall-clock: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$status" -eq 0 ] || exit "$status"
+          jq -e --argjson want "$CASES" '.success and .numFailedTests == 0 and .numPendingTests == 0 and .numTodoTests == 0
+            and ([.testResults[] | {key: (.name | sub("^.*/packages/asp-bot/"; "")),
+                value: ([.assertionResults[] | select(.status == "passed") | .title] | sort)}] | from_entries)
+              == ($want | map_values(sort))' \
+            "$GITHUB_WORKSPACE/asp-bot.json"
+
+      - name: Upload stack logs on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: asp-bot-logs
+          path: |
+            asp-bot.log
+            asp-bot.json
+            ~/.cache/pp/bridge-sandbox/logs/*.log
+            ~/.cache/pp/asp-bot/logs/*.log
           if-no-files-found: ignore
           retention-days: 7
 
   status:
     name: local-stack-status
     if: always()
-    needs: [changes, stack]
+    needs: [changes, stack, bridge-stack, bridge-cases, asp-bot]
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,4 +357,8 @@ jobs:
           sparse-checkout: scripts/ci-cd/aggregate-status.sh
           sparse-checkout-cone-mode: false
       - name: Aggregate results
-        run: bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack.result }}"
+        run: |
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.stack.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bridge-stack.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.bridge-cases.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.stack }}" "${{ needs.asp-bot.result }}"

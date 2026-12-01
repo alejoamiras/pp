@@ -15,7 +15,7 @@ const PAIRS: readonly (readonly [string, string, string])[] = [
 	["ink-2", "surface", "secondary text"],
 	["ink-3", "surface", "muted text, disabled actions and their reasons"],
 	["ink", "glass-2", "chip and row text"],
-	["ink-2", "glass-2", "neutral badge, event detail, no-label chip"],
+	["ink-2", "glass-2", "neutral badge, event detail"],
 	["ink-3", "glass-2", "muted text in a row, a step still to come"],
 	["ink-2", "glass", "section tabs"],
 	["ink-3", "glass", "connection pill name"],

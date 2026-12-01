@@ -7,13 +7,37 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { sha256 } from "@noble/hashes/sha2"
 import { type Hex, parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
-import { birthId, birthLabel, birthNullifier, siloedBirthNullifier } from "../src/birth"
+import {
+	birthId,
+	birthLabel,
+	birthNullifier,
+	requestCompletion,
+	requestKeyHash,
+	requestLabel,
+	requestNullifier,
+	requestValidity,
+	siloedBirthNullifier,
+	siloedRequestCompletion,
+	siloedRequestNullifier,
+	siloedRequestValidity,
+} from "../src/birth"
 import { deriveClaimKey, deriveClaimSalt } from "../src/claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "../src/claim-secret"
 import { bridgeContentPreimageV1, bridgeDataV1, exitContentPreimageV1, ragequitContentPreimageV1, sha256ToField } from "../src/encode"
 import { BN254_P, bytesToBigInt, concat, toHex, U128_MAX, U160_LIMIT, word } from "../src/fields"
 import { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "../src/hash"
-import { buildLeanImt, MAX_DEPTH } from "../src/lean-imt"
+import {
+	BIRTH_SIDE,
+	buildLeanImt,
+	combinedPath,
+	combineRoots,
+	type LabelPath,
+	leanImtRoot,
+	MAX_DEPTH,
+	MAX_SUBTREE_DEPTH,
+	POOL_SIDE,
+	type Side,
+} from "../src/lean-imt"
 import { TAG_STRINGS, TAGS } from "../src/tags"
 import { REJECTIONS, type Rejection } from "./rejections"
 import { SPIKE } from "./spike"
@@ -163,6 +187,55 @@ function leanImt(fresh: string): PathCase[] {
 	return [...full, ...treeCases(11, [3, 10], fresh), ...spike]
 }
 
+type CombinedCase = PathCase & { poolRoot: Hex; birthRoot: Hex; side: Side }
+
+/** A label in one subtree, proven against the registry's root over both. */
+function combinedCase(name: string, label: bigint, sub: LabelPath, side: Side, poolRoot: bigint, birthRoot: bigint): CombinedCase {
+	const path = combinedPath(sub, side, side === POOL_SIDE ? birthRoot : poolRoot)
+	const fields = { label: h32(label), leaf: h32(aspLeaf(label)), root: h32(combineRoots(poolRoot, birthRoot)) }
+	const roots = { poolRoot: h32(poolRoot), birthRoot: h32(birthRoot), side }
+	return { name, ...fields, ...roots, index: path.index, depth: path.depth, siblings: path.siblings.map(h32) }
+}
+
+function combinedRoot(fresh: string): CombinedCase[] {
+	const labels = (tree: string, n: number) => range(n).map((i) => seeded(`combinedRoot.${tree}`, i, fresh).nonZeroField())
+	const [poolLabels, birthLabels, soloLabels] = [labels("pool", 5), labels("birth", 3), labels("solo", 1)]
+	const [pool, birth, solo] = [poolLabels, birthLabels, soloLabels].map((l) => buildLeanImt(l.map(aspLeaf)))
+	if (!pool || !birth || !solo) throw new Error("unreachable")
+	const at = (l: bigint[], i: number) => l[i] as bigint
+	// The deepest subtree path, synthetic: membership needs the path, not the 2^17 leaves behind it.
+	const d = seeded("combinedRoot.deep", 0, fresh)
+	const deepLabel = d.nonZeroField()
+	const deepSub = { index: 0, depth: MAX_SUBTREE_DEPTH, siblings: [...range(MAX_SUBTREE_DEPTH).map(() => d.nonZeroField()), 0n] }
+	const deepRoot = leanImtRoot(aspLeaf(deepLabel), deepSub)
+	const fixed = [
+		combinedCase("pool_side", at(poolLabels, 2), pool.path(2), POOL_SIDE, pool.root, birth.root),
+		combinedCase("pool_side_promoted", at(poolLabels, 4), pool.path(4), POOL_SIDE, pool.root, birth.root),
+		combinedCase("birth_side", at(birthLabels, 1), birth.path(1), BIRTH_SIDE, pool.root, birth.root),
+		// Equal subtree roots: either top bit proves the same membership.
+		combinedCase("equal_roots_pool_side", at(poolLabels, 0), pool.path(0), POOL_SIDE, pool.root, pool.root),
+		combinedCase("equal_roots_birth_side", at(poolLabels, 0), pool.path(0), BIRTH_SIDE, pool.root, pool.root),
+		// An empty birth list: the top level hashes a zero sibling.
+		combinedCase("zero_top_sibling", at(poolLabels, 1), pool.path(1), POOL_SIDE, pool.root, 0n),
+		combinedCase("one_leaf_pool", at(soloLabels, 0), solo.path(0), POOL_SIDE, solo.root, birth.root),
+		combinedCase("depth_19", deepLabel, deepSub, POOL_SIDE, deepRoot, birth.root),
+	]
+	const drawn = range(8).map((i) => {
+		const s = seeded("combinedRoot.drawn", i, fresh)
+		const draw = (n: number) => Number(s.field() % BigInt(n))
+		const poolSize = 1 + draw(9)
+		const birthSize = draw(6)
+		const p = range(poolSize).map(() => s.nonZeroField())
+		const b = range(birthSize).map(() => s.nonZeroField())
+		const [pt, bt] = [buildLeanImt(p.map(aspLeaf)), buildLeanImt(b.map(aspLeaf))]
+		const side: Side = birthSize > 0 && draw(2) === 1 ? BIRTH_SIDE : POOL_SIDE
+		const [list, tree] = side === POOL_SIDE ? [p, pt] : [b, bt]
+		const leaf = draw(list.length)
+		return combinedCase(`drawn_${i}`, at(list, leaf), tree.path(leaf), side, pt.root, bt.root)
+	})
+	return [...fixed, ...drawn]
+}
+
 async function claimKey(fresh: string) {
 	const sign = async (section: string, i: number) => {
 		const s = seeded(section, i, fresh)
@@ -239,6 +312,51 @@ async function birth(fresh: string) {
 	)
 }
 
+type RequestInputs = { token: bigint; birthSecret: bigint; key: bigint; commitment: bigint; intake: bigint }
+
+async function requestRow(c: RequestInputs) {
+	const [token, intake] = [AztecAddress.fromBigIntUnsafe(c.token), AztecAddress.fromBigIntUnsafe(c.intake)]
+	const keyHash = requestKeyHash({ key: c.key })
+	const at = { token, commitment: c.commitment }
+	const inputs = {
+		token: h32(c.token),
+		birthSecret: h32(c.birthSecret),
+		key: h32(c.key),
+		commitment: h32(c.commitment),
+		intake: h32(c.intake),
+	}
+	return {
+		...inputs,
+		label: h32(requestLabel({ token, birthSecret: c.birthSecret })),
+		nullifier: h32(requestNullifier({ birthSecret: c.birthSecret })),
+		siloedNullifier: h32(await siloedRequestNullifier({ token, birthSecret: c.birthSecret })),
+		keyHash: h32(keyHash),
+		validity: h32(requestValidity({ commitment: c.commitment, keyHash, intake })),
+		siloedValidity: h32(await siloedRequestValidity({ ...at, keyHash, intake })),
+		completion: h32(requestCompletion({ commitment: c.commitment })),
+		siloedCompletion: h32(await siloedRequestCompletion(at)),
+	}
+}
+
+async function request(fresh: string) {
+	const draw = (s: ReturnType<typeof seeded>): RequestInputs => ({
+		token: s.field(),
+		birthSecret: s.nonZeroField(),
+		key: s.nonZeroField(),
+		commitment: s.field(),
+		intake: s.field(),
+	})
+	const base = draw(seeded("request.base", 0, fresh))
+	const edges = [
+		{ ...base, birthSecret: 1n },
+		{ ...base, birthSecret: P - 1n },
+		{ ...base, key: 1n },
+		{ ...base, key: P - 1n },
+	]
+	const more = range(8).map((i) => draw(seeded("request", i, fresh)))
+	return Promise.all([...edges, ...more].map(requestRow))
+}
+
 export type Corpus = Awaited<ReturnType<typeof buildSections>> & { counts: Record<string, number>; noirTests: string[] }
 
 async function buildSections(fresh: string) {
@@ -251,10 +369,12 @@ async function buildSections(fresh: string) {
 		rejections: REJECTIONS as readonly Rejection[],
 		...poseidon(fresh),
 		leanImt: leanImt(fresh),
+		combinedRoot: combinedRoot(fresh),
 		claimKey: await claimKey(fresh),
 		claimSalt: claimSalt(fresh),
 		claimSecretHash: await claimSecretHash(fresh),
 		birth: await birth(fresh),
+		request: await request(fresh),
 	}
 }
 

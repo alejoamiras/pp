@@ -41,32 +41,43 @@ export type AztecAction =
 	| "ragequit"
 	| "publicBalance"
 	| "transferPrivate"
+	| "transferLabels"
 	| "unshield"
 	| "exitPublic"
+	| "exitPrivate"
 	| "shield"
 
-type Contract = "hub" | "token"
+/** The app's own contracts, the only ones it registers with the wallet. */
+export type AppContract = "hub" | "token"
 interface ActionSpec {
 	stage: Stage
-	contract: Contract
+	/** Where `fn` lives. */
+	contract: AppContract
 	fn: string
 	kind: "utility" | "view" | "send"
+	/** Every contract the call runs, so the wallet must have registered: a hub call that moves the token runs the token too. */
+	registers: readonly AppContract[]
 }
+
+const TOKEN = ["token"] as const
+const BOTH = ["hub", "token"] as const
 
 /** In request order. */
 const ACTIONS: Record<AztecAction, ActionSpec> = {
-	balances: { stage: "2a", contract: "token", fn: "private_balances_by_label", kind: "utility" },
-	notes: { stage: "2a", contract: "token", fn: "private_notes_by_label", kind: "utility" },
-	claim: { stage: "2a", contract: "hub", fn: "claim_from_pool", kind: "send" },
-	ragequit: { stage: "2a", contract: "hub", fn: "ragequit", kind: "send" },
-	publicBalance: { stage: "2b", contract: "token", fn: "balance_of_public", kind: "view" },
-	transferPrivate: { stage: "2b", contract: "token", fn: "transfer_private", kind: "send" },
-	unshield: { stage: "2b", contract: "token", fn: "unshield", kind: "send" },
-	exitPublic: { stage: "2b", contract: "hub", fn: "exit_public", kind: "send" },
-	shield: { stage: "2c", contract: "token", fn: "shield", kind: "send" },
+	balances: { stage: "2a", contract: "token", fn: "private_balances_by_label", kind: "utility", registers: TOKEN },
+	notes: { stage: "2a", contract: "token", fn: "private_notes_by_label", kind: "utility", registers: TOKEN },
+	claim: { stage: "2a", contract: "hub", fn: "claim_from_pool", kind: "send", registers: BOTH },
+	ragequit: { stage: "2a", contract: "hub", fn: "ragequit", kind: "send", registers: BOTH },
+	publicBalance: { stage: "2b", contract: "token", fn: "balance_of_public", kind: "view", registers: TOKEN },
+	transferPrivate: { stage: "2b", contract: "token", fn: "transfer_private", kind: "send", registers: TOKEN },
+	transferLabels: { stage: "2b", contract: "token", fn: "transfer_private_labels", kind: "send", registers: TOKEN },
+	unshield: { stage: "2b", contract: "token", fn: "unshield", kind: "send", registers: TOKEN },
+	shield: { stage: "2c", contract: "token", fn: "shield", kind: "send", registers: TOKEN },
+	exitPublic: { stage: "2d", contract: "hub", fn: "exit_public", kind: "send", registers: BOTH },
+	exitPrivate: { stage: "2e", contract: "hub", fn: "exit_private", kind: "send", registers: BOTH },
 }
 
-const STAGE_ORDER: Record<Stage, number> = { "2a": 0, "2b": 1, "2c": 2 }
+const STAGE_ORDER: Record<Stage, number> = { "2a": 0, "2b": 1, "2c": 2, "2d": 3, "2e": 4 }
 const SPONSOR = "sponsor_unconditionally"
 
 export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORDER[ACTIONS[action].stage] <= STAGE_ORDER[stage]
@@ -85,8 +96,8 @@ export function requiredScopes(action: AztecAction, t: CapabilityTargets): strin
 	return [...both(at, fn), ...both(t.sponsoredFpc, SPONSOR)]
 }
 
-/** The contract an action calls; it must be in the granted `contracts` too. */
-export const actionContract = (action: AztecAction, t: CapabilityTargets): AztecAddress => t[ACTIONS[action].contract]
+/** The contracts `action`'s call registers: its send registers exactly these, and the granted `contracts` must list every one. */
+export const registeredBy = (action: AztecAction): readonly AppContract[] => ACTIONS[action].registers
 
 function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): FunctionScope[] {
 	const out: FunctionScope[] = []

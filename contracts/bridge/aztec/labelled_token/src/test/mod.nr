@@ -1,9 +1,11 @@
 mod burn;
 mod check;
+mod labels;
 mod metadata;
 mod mint;
 pub mod paths;
 mod public;
+mod request;
 mod shield;
 mod transfer;
 pub mod utils;

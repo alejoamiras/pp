@@ -4,7 +4,11 @@
 	"version": "0.1.0",
 	"type": "module",
 	"exports": {
-		".": "./src/index.ts"
+		".": "./src/index.ts",
+		"./standalone": {
+			"browser": null,
+			"default": "./src/standalone.ts"
+		}
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit -p tsconfig.json",
@@ -17,15 +21,19 @@
 		"@aztec-labs/constants": "6.0.0",
 		"@aztec-labs/foundation": "6.0.0",
 		"@aztec-labs/noir-contracts.js": "6.0.0",
+		"@aztec-labs/stdlib": "6.0.0",
 		"@aztec-labs/wallets": "6.0.0",
 		"@nulo-sh/wallet-crypto": "catalog:",
 		"@pp/bridge-core": "workspace:*",
 		"@pp/bridge-spec": "workspace:*",
 		"@pp/label-paths": "workspace:*",
+		"@pp/labelled-token": "workspace:*",
+		"@pp/run-isolation": "workspace:*",
 		"viem": "catalog:"
 	},
 	"devDependencies": {
 		"@types/node": "catalog:",
+		"fast-check": "catalog:",
 		"typescript": "catalog:",
 		"vitest": "catalog:"
 	}

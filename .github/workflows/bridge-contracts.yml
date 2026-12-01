@@ -39,8 +39,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # Positive-only, no `!` negations — the dorny `some`-quantifier footgun. Whole-package for
-          # the contracts and for bridge-core (its scripts ARE the sandbox harness); vitest.base.ts,
-          # which the integration config imports. The npm packages bridge-core imports move with
+          # the contracts and for bridge-core (its scripts ARE the sandbox harness); vitest.base.ts
+          # and scripts/shard-plan.ts, which its vitest configs import. The npm packages bridge-core imports move with
           # bun.lock.
           # Pinned by scripts/ci-cd/behavior-gating.test.ts.
           filters: |
@@ -54,11 +54,31 @@ jobs:
               - 'packages/bridge-spec/src/**'
               - 'packages/bridge-spec/package.json'
               - 'packages/bridge-spec/vectors/**'
+              - 'packages/pool-client/src/**'
+              - 'packages/pool-client/package.json'
+              # bridge-core's stack suite loads @pp/pool-client/testing, whose support files import
+              # pp-env's sources by relative path.
+              - 'packages/pool-client/test/support/**'
+              - 'packages/pp-env/src/**'
+              - 'packages/run-isolation/src/**'
+              - 'packages/run-isolation/package.json'
               - 'packages/labelled-token/**'
               # labelled-token's dependency library, named as the graph pin requires.
               - 'packages/bridge-core/src/**'
               - 'packages/bridge-core/package.json'
+              - 'packages/label-paths/src/**'
+              - 'packages/label-paths/package.json'
+              # testnet's creation-code test, which the forge job runs, and what it loads.
+              - 'packages/testnet/creation-codes.json'
+              - 'packages/testnet/src/creation.ts'
+              - 'packages/testnet/src/creation.test.ts'
+              - 'packages/testnet/src/test-support.ts'
+              - 'packages/testnet/src/keyfile.ts'
+              - 'packages/testnet/src/errors.ts'
+              - 'packages/testnet/vitest.config.ts'
+              - 'packages/testnet/package.json'
               - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'
@@ -67,6 +87,7 @@ jobs:
               - '.github/workflows/_bridge-contracts.yml'
               - '.github/actions/setup-aztec/**'
               - '.github/actions/setup-bun/**'
+              - '.github/actions/setup-foundry/**'
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
         id: override
@@ -83,7 +104,7 @@ jobs:
     if: always()
     needs: [changes, suites]
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -149,3 +149,47 @@ test("a lock older than staleMs is reclaimed", async () => {
 	utimesSync(lock, old, old)
 	expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 1_000 }, () => 7)).toEqual({ value: 7 })
 })
+
+// Closing this needs another reclaim protocol; a rework of the lock should make the body pass.
+test.failing("known limit: two callers hold the lock when one takes the name while a reclaimer has the other's lock aside", async () => {
+	const lock = join(dir, "g.lock")
+	writeFileSync(lock, "a dead holder")
+	const old = (Date.now() - 120_000) / 1000
+	utimesSync(lock, old, old)
+	const o = { staleMs: 60_000, waitMs: 5_000 }
+	let inside = 0
+	let release = () => {}
+	const gate = new Promise<void>((r) => {
+		release = r
+	})
+	const hold = async () => {
+		inside++
+		await gate
+		inside--
+	}
+	const others: Promise<unknown>[] = []
+	// R judges the dead holder's lock stale. Before R moves it, another reclaimer removes it and A takes
+	// the name. R moves A's live lock aside; C takes the name before R puts it back, so R's link fails
+	// with EEXIST and R removes A's lock while A still holds it.
+	const racing: LockFs = {
+		stat: (path) => {
+			const s = statSync(path)
+			if (path === lock && others.length === 0) {
+				unlinkSync(lock)
+				others.push(withFileLock(lock, o, hold))
+			} else if (path !== lock && others.length === 1) others.push(withFileLock(lock, o, hold))
+			return s
+		},
+		rename: (from, to) => renameSync(from, to),
+		link: (existing, path) => linkSync(existing, path),
+		unlink: (path) => unlinkSync(path),
+	}
+	const r = withFileLock(lock, o, hold, racing)
+	const holders = inside
+	release()
+	const settled = await Promise.allSettled([...others, r])
+	// Anything but the race as scripted returns without throwing, which `failing` reports, so a rework
+	// that changes these calls trips this test too.
+	if (others.length !== 2 || settled.some((s) => s.status === "rejected")) return
+	expect(holders).toBe(1)
+}, 15_000)

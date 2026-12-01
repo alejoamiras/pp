@@ -35,7 +35,7 @@ beforeAll(async () => {
 	)
 	// A public balance for the shield to debit.
 	await registry.post(LIVE.root, BIRTH.root)
-	await holder.token.methods.unshield(5n, L, LIVE.path(L)).send(sendOpts(holder) as never)
+	await holder.token.methods.unshield(5n, L, LIVE.path(L, BIRTH.root)).send(sendOpts(holder) as never)
 	await settled(
 		() => balance(holder.token, holder.from),
 		(v) => v === 5n,
@@ -56,7 +56,7 @@ function runInSetup(sponsor: FeePaymentMethod, call: { request(): Promise<unknow
 describe("phase", () => {
 	test('an unshield run as a setup-phase call fails in simulation with "setup phase"', async () => {
 		await registry.post(LIVE.root, BIRTH.root)
-		const unshield = holder.token.methods.unshield(5n, L, LIVE.path(L))
+		const unshield = holder.token.methods.unshield(5n, L, LIVE.path(L, BIRTH.root))
 		// The same call in the app phase simulates, so the phase is the only difference.
 		await unshield.simulate({ from: holder.from, fee: holder.fee } as never)
 		const sponsor = holder.fee.paymentMethod as FeePaymentMethod
@@ -67,7 +67,7 @@ describe("phase", () => {
 	})
 
 	test('a shield run as a setup-phase call fails in simulation with "setup phase"', async () => {
-		const shield = holder.token.methods.shield(3n)
+		const shield = holder.token.methods.shield(holder.from, 3n)
 		await shield.simulate({ from: holder.from, fee: holder.fee } as never)
 		const sponsor = holder.fee.paymentMethod as FeePaymentMethod
 		const app = holder.stub.methods.mint(deployed.token.address, holder.from, 1n, L)

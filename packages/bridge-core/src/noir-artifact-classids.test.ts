@@ -3,8 +3,6 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { loadContractArtifact } from "@aztec-labs/stdlib/abi"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
-import { DripperContractArtifact } from "@aztec-foundation/aztec-standards/artifacts/src/artifacts/Dripper.js"
-import { TokenContractArtifact } from "@aztec-foundation/aztec-standards/artifacts/src/artifacts/Token.js"
 import { describe, expect, it } from "vitest"
 
 /**
@@ -22,18 +20,24 @@ const PINS = [
 		// `contracts/bridge/aztec/scripts/compile.sh --check` (a rebuild must derive this id).
 		name: "TokenBridgeHub",
 		path: join(CONTRACTS, "token_bridge_hub", "target", "token_bridge_hub_contract-TokenBridgeHub.json"),
-		classId: "0x2132a9de52d748417fb251b0924154633658534d6cf806bd9c3d79554d632abe",
+		classId: "0x2c9664ad7f10d44809d537866710e95c48dea232b95d9496f47896ba79b5089c",
+	},
+	{
+		// The token class every hub derives; the hub's keystone vectors and the manifest pin it too.
+		name: "LabelledToken",
+		path: join(CONTRACTS, "labelled_token", "target", "labelled_token-LabelledToken.json"),
+		classId: "0x05748f19b63af99f0ba01d61a466df205cd89dcf87370464ca75bfd4dcfd3023",
 	},
 	{
 		name: "AspRootRegistry",
 		path: join(CONTRACTS, "asp_registry", "target", "asp_registry-AspRootRegistry.json"),
-		classId: "0x1222726dae8b2c3a611ef0ed963afcb49df70cdb296db224954f704bf11716a0",
+		classId: "0x02a20757204262408595a4e64bb047336c6354087d8c4fab46b2ef11391d1603",
 	},
 	{
 		// Test-only consumer of the registry's library; committed for the network suite, never exported.
 		name: "AspRegistryProbe",
 		path: join(CONTRACTS, "asp_registry_probe", "target", "asp_registry_probe-AspRegistryProbe.json"),
-		classId: "0x03f65333df9eea7277c78ac1ee1b8ec81e497220cf73aafd035184a3c17d123c",
+		classId: "0x0e6e23f82e4b7d21121fbea45c35631c4941362e04d2a2e064f08771d9d6b739",
 	},
 ] as const
 
@@ -52,29 +56,4 @@ describe("committed bridge Noir artifacts — class-id tripwire (6.0.0)", () => 
 			expect(raw.aztecVersion ?? raw.aztec_version).toBe("6.0.0")
 		}
 	})
-})
-
-/**
- * Standards package tripwire: the lockfile byte-pins
- * `@aztec-foundation/aztec-standards` by SHA-512, but a lock regeneration accepts new
- * integrity, and `descriptors-real-artifact.test.ts` only checks ABI shape (a
- * bytecode-tampered artifact retaining its ABI passes). Pinning the DERIVED class ids
- * of the runtime-loaded Token + Dripper artifacts binds their on-chain IDENTITY — the
- * wallet, tools, and bridge all register instances from these exact bytes.
- */
-describe("installed aztec-standards Token/Dripper — class-id tripwire (6.0.0)", () => {
-	const STANDARDS = [
-		{ name: "Token", artifact: TokenContractArtifact, classId: "0x2ff0939914ff64bd3f7979926dbe8cf3332bc2fee55928bf3cc9ca802568ea9f" },
-		{
-			name: "Dripper",
-			artifact: DripperContractArtifact,
-			classId: "0x000a28895ddc01c312b2a660446b54667c4a3c4f4cc6142ff3463343a153a5f3",
-		},
-	] as const
-	for (const std of STANDARDS) {
-		it(`${std.name} derives its pinned class id`, async () => {
-			const cls = await getContractClassFromArtifact(loadContractArtifact(std.artifact as never))
-			expect(cls.id.toString()).toBe(std.classId)
-		})
-	}
 })

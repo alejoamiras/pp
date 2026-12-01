@@ -13,7 +13,7 @@ import type { Device } from "./token"
 
 type Node = L2Base["node"]
 
-async function eventMetadata(name: string, signature: string, fieldNames: string[]): Promise<EventMetadataDefinition> {
+export async function eventMetadata(name: string, signature: string, fieldNames: string[]): Promise<EventMetadataDefinition> {
 	const abiType = labelledTokenArtifact.outputs.structs.events?.find((e) => (e as { path?: string }).path === `LabelledToken::${name}`)
 	if (!abiType) throw new Error(`the token artifact declares no ${name} event`)
 	return { eventSelector: await EventSelector.fromSignature(signature), abiType: abiType as AbiType, fieldNames }
@@ -72,8 +72,11 @@ export interface Shielded {
 	receipt: TxReceipt
 }
 
-/** Proves `d`'s shield of `amount` and sends it; the proof carries its anchor and expiry. Resolves once mined, reverted or not. */
-export async function shield(d: Device & { token: Contract }, node: Node, amount: bigint): Promise<Shielded> {
-	const proven = await prove(d, d.token.methods.shield(amount))
+/**
+ * Proves `d`'s shield of `amount` into a note for `to` (default `d` itself) and sends it; the proof
+ * carries its anchor and expiry. Resolves once mined, reverted or not.
+ */
+export async function shield(d: Device & { token: Contract }, node: Node, amount: bigint, to: AztecAddress = d.from): Promise<Shielded> {
+	const proven = await prove(d, d.token.methods.shield(to, amount))
 	return { proven, receipt: await land(node, proven) }
 }

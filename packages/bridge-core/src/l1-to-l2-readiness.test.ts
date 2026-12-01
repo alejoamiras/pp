@@ -24,4 +24,9 @@ describe("l1ToL2MessageReadiness", () => {
 		const edge = await l1ToL2MessageReadiness(node(1023n, 1024), HASH)
 		expect(edge && edge.anchor >= edge.checkpoint).toBe(true)
 	})
+
+	it("counts an empty tree when the node serves no latest block yet", async () => {
+		const blockless = { ...node(5000n, 0), getBlockData: async () => undefined }
+		expect(await l1ToL2MessageReadiness(blockless, HASH)).toEqual({ checkpoint: 5, anchor: 0 })
+	})
 })

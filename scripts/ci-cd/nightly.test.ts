@@ -1,6 +1,32 @@
 import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, test } from "bun:test"
-import { boundedSuite, forgePassed, SUITES, verdict, vitestPassed } from "../nightly"
+import { REAL_WALLET_TESTS } from "../../packages/e2e-kit/real-wallet/count-reporter"
+import { FORK_CASES } from "../../packages/sepolia-fork/src/forge"
+import { CANARY_FAILURES_STEPS, FORK_STEPS, SEND_FAULTS_STEPS, STACK_STEPS } from "../../packages/testnet/src/rehearse/steps"
+import { OPERATOR_FORK_STEPS } from "../../packages/testnet/src/rehearse/operator-steps"
+import {
+	boundedSuite,
+	countVerdict,
+	expectedLine,
+	expectedPassed,
+	forgePassed,
+	SEPOLIA_FORK_ENDPOINT,
+	rehearseListed,
+	rehearseListedAll,
+	rehearsedSequence,
+	rehearsedSteps,
+	SUITES,
+	type Suite,
+	sepoliaForkPassed,
+	verdict,
+	vitestListed,
+	vitestPassed,
+} from "../nightly"
+
+const ROOT = join(import.meta.dir, "..", "..")
+const SOURCE = readFileSync(join(ROOT, "scripts", "nightly.ts"), "utf8")
 
 const forgeSuite = SUITES[0]
 
@@ -25,7 +51,8 @@ test("suite names are unique", () => {
 })
 
 test("a bounded suite keeps the caller's seed, prints it again on failure, and passes only at its count", () => {
-	const suite = boundedSuite({ name: "probe", cwd: ".", argv: ["bash", "-c", "exit 3"], minutes: 1, expected: 2 })
+	const list = { argv: ["true"], count: () => 2 }
+	const suite = boundedSuite({ name: "probe", cwd: ".", argv: ["bash", "-c", "exit 3"], minutes: 1, expected: 2, list })
 	const run = spawnSync(suite.command[0] as string, suite.command.slice(1), {
 		env: { ...process.env, FC_SEED: "42", SHELLOPTS: "errexit" },
 		encoding: "utf8",
@@ -35,4 +62,223 @@ test("a bounded suite keeps the caller's seed, prints it again on failure, and p
 	expect(run.stderr).toContain("probe: exited 3 (137: the bound or another SIGKILL); replay with FC_SEED=42")
 	expect(verdict(suite, 0, "      Tests  1 passed | 1 skipped (2)")).toBe("probe: 1 tests passed, expected 2")
 	expect(verdict(suite, 0, "      Tests  2 passed (2)")).toBeUndefined()
+})
+
+/**
+ * A key rides in userinfo, a query, a fragment or a path, so the committed endpoint carries none of them:
+ * https, a bare host on the default port, the root path. Checked on the raw text too, since `URL` drops an
+ * empty `?` or `#`.
+ */
+const keylessGateway = (raw: string): boolean => {
+	const url = URL.parse(raw)
+	return (
+		url !== null &&
+		url.protocol === "https:" &&
+		url.username === "" &&
+		url.password === "" &&
+		url.port === "" &&
+		url.pathname === "/" &&
+		!/[@?#]/.test(raw)
+	)
+}
+
+test("the sepolia-fork suite gets a committed keyless gateway, and counts only its runner's closing line", () => {
+	const suite = SUITES.find((s) => s.name === "sepolia-fork")
+	expect(suite?.env).toEqual({ SEPOLIA_RPC_URL: SEPOLIA_FORK_ENDPOINT })
+	expect(keylessGateway(SEPOLIA_FORK_ENDPOINT)).toBe(true)
+	expect(URL.parse(SEPOLIA_FORK_ENDPOINT)?.hostname).toBe("sepolia.gateway.tenderly.co")
+	for (const keyed of [
+		"https://user:pass@sepolia.gateway.tenderly.co/",
+		"https://key@sepolia.gateway.tenderly.co/",
+		"https://sepolia.gateway.tenderly.co/?key=abc",
+		"https://sepolia.gateway.tenderly.co/?",
+		"https://sepolia.gateway.tenderly.co/#abc",
+		"http://sepolia.gateway.tenderly.co/",
+		"https://sepolia.gateway.tenderly.co/v2/abc",
+		"https://sepolia.gateway.tenderly.co:8443/",
+	])
+		expect(keylessGateway(keyed), keyed).toBe(false)
+	expect(suite?.expected).toBe(4)
+	expect(sepoliaForkPassed("sepolia-fork: 4 fork cases passed\n")).toBe(4)
+	expect(sepoliaForkPassed("Suite result: ok. 4 passed; 0 failed; 0 skipped")).toBe(0)
+})
+
+test("the labelled-token network suite runs unbounded and unlisted, at all 26 of its tests", () => {
+	const suite = SUITES.find((s) => s.name === "labelled-token-net")
+	expect(suite).toMatchObject({ cwd: "packages/labelled-token", command: ["bun", "run", "test:net"], expected: 26 })
+	// Its global setup starts detached groups, which a bounded suite's kill would orphan, and `vitest list` runs it.
+	expect(suite?.command[0]).not.toBe("bash")
+	expect(suite?.list).toBeUndefined()
+	expect(suite?.env).toBeUndefined()
+})
+
+test("the real-wallet suite counts only its reporter's one line, at the reporter's total", () => {
+	const suite = SUITES.find((s) => s.name === "real-wallet")
+	expect(suite).toMatchObject({ cwd: "packages/e2e-kit", command: ["bun", "run", "test:real-wallet"], expected: 8 })
+	expect(suite?.expected, "the suite and the kit's reporter agree on the total").toBe(REAL_WALLET_TESTS)
+	// It starts detached process groups, which a bounded suite's kill would orphan.
+	expect(suite?.command[0]).not.toBe("bash")
+	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
+	const count = expectedPassed("real-wallet", 8)
+	const ran = "  8 passed (2.1m)\nreal-wallet: 8/8 passed as expected\n[real-wallet] state in s; nothing of the run survives\n"
+	expect(count(ran)).toBe(8)
+	expect(count("\u001b[2mreal-wallet: 8/8 passed as expected\u001b[22m\n")).toBe(8)
+	if (suite) {
+		expect(verdict(suite, 0, ran)).toBeUndefined()
+		expect(verdict(suite, 0, "  1 skipped\n  7 passed (2.1m)\nreal-wallet: 7/8 passed as expected\n")).toBe(
+			"real-wallet: 7 tests passed, expected 8",
+		)
+	}
+	expect(count("  8 passed (2.1m)\n")).toBe(0)
+	expect(count("real-wallet: 8/8 passed as expected\nreal-wallet: 8/8 passed as expected\n")).toBe(0)
+	expect(count("real-wallet: 8/9 passed as expected\n")).toBe(0)
+	expect(count("other: 8/8 passed as expected\n")).toBe(0)
+})
+
+test("every bounded suite has a pull-request listing, and one the check cannot derive is refused", () => {
+	const bounded = SUITES.filter((s) => s.command[0] === "bash" && s.command[1] === "-c")
+	expect(bounded.map((s) => s.name)).toEqual([
+		"label-paths-properties",
+		"bridge-spec-properties",
+		"bridge-spec-fresh-vectors",
+		"bridge-client-model",
+		"asp-bot-properties",
+		"web-properties",
+		"testnet-properties",
+		"testnet-fork-rehearsal",
+		"testnet-send-faults-rehearsal",
+		"testnet-pool1-rehearsal",
+	])
+	for (const s of bounded) expect(s.list, s.name).toBeDefined()
+	const refused =
+		(argv: string[], cwd = "packages/bridge-core") =>
+		() =>
+			boundedSuite({ name: "probe", cwd, argv, minutes: 1, expected: 1 })
+	expect(refused(["bash", "-c", "true"])).toThrow("probe: a bounded suite needs a pull-request listing")
+	expect(refused(["bun", "run", "test"])).toThrow("needs a pull-request listing")
+	expect(refused(["bun", "run", "test", "--coverage"])).toThrow("needs a pull-request listing")
+	expect(refused(["bun", "run", "test", "src/x.test.ts"], "."), "the root's test script is not vitest").toThrow(
+		"needs a pull-request listing",
+	)
+	expect(refused(["bun", "run", "test", "src/x.test.ts"])().list?.argv).toEqual([
+		"bun",
+		"--bun",
+		"vitest",
+		"list",
+		"src/x.test.ts",
+		"--json",
+	])
+})
+
+/** The files no suite names as an argument, from its `cwd`, while running at ten times their pull-request runs. */
+const unrunProperties = (files: string[], suites: Suite[]): string[] =>
+	files.filter((f) => !suites.some((s) => s.env?.FC_RUNS_SCALE === "10" && s.command.some((arg) => join(s.cwd, arg) === f)))
+
+test("every tracked property file runs in a nightly suite at ten times its runs", () => {
+	const git = spawnSync("git", ["ls-files", "--", "*.property.test.ts"], { cwd: ROOT, encoding: "utf8" })
+	expect(git.status).toBe(0)
+	const files = git.stdout.split("\n").filter(Boolean)
+	expect(files.length).toBeGreaterThan(0)
+	expect(unrunProperties(files, SUITES)).toEqual([])
+	// Each file counts only through its own suite's argument: taken out of it, that file alone is reported.
+	for (const f of files) {
+		const without = SUITES.map((s) => ({ ...s, command: s.command.filter((arg) => join(s.cwd, arg) !== f) }))
+		expect(unrunProperties(files, without), f).toEqual([f])
+	}
+	const unscaled = SUITES.map((s) => ({ ...s, env: { ...s.env, FC_RUNS_SCALE: "1" } }))
+	expect(unrunProperties(files, unscaled)).toEqual(files)
+})
+
+test("a listing counts only vitest's JSON array", () => {
+	expect(vitestListed('[{"name":"a","file":"f"},{"name":"b","file":"f"}]\n')).toBe(2)
+	expect(vitestListed("(!) a warning\n[]")).toBe(0)
+	expect(vitestListed("a 2 passed\n")).toBe(0)
+	expect(vitestListed('{"name":"a"}')).toBe(0)
+})
+
+test("a count that differs from `expected` names the suite and the line that pins it", () => {
+	const suite = SUITES.find((s) => s.name === "bridge-client-model")
+	if (!suite?.expected) throw new Error("bridge-client-model has no expected count")
+	const line = expectedLine(SOURCE, suite.name) ?? 0
+	expect(SOURCE.split("\n")[line - 1]?.trim()).toBe(`expected: ${suite.expected},`)
+	expect(countVerdict(suite, suite.expected, SOURCE)).toBeUndefined()
+	expect(countVerdict(suite, suite.expected + 1, SOURCE)).toBe(
+		`bridge-client-model: ${suite.expected + 1} tests listed, expected ${suite.expected}; set \`expected: ${suite.expected + 1},\` at scripts/nightly.ts:${line}`,
+	)
+	expect(countVerdict(suite, 0, SOURCE)).toBe(
+		`bridge-client-model: its listing showed no test; scripts/nightly.ts:${line} pins ${suite.expected}`,
+	)
+	for (const s of SUITES.filter((s) => s.list)) expect(expectedLine(SOURCE, s.name), s.name).toBeGreaterThan(0)
+})
+
+test("the unit-test workflow checks the counts on every pull request", () => {
+	const unit = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/_unit-tests.yml"), "utf8")).jobs["unit-tests"]
+	expect(unit.if).toBeUndefined()
+	expect(unit.steps.map((step: { run?: string }) => step.run)).toContain("bun scripts/nightly.ts --counts")
+	const quality = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/pr-quick.yml"), "utf8")).jobs
+	expect(quality["unit-tests"]).toMatchObject({ uses: "./.github/workflows/_unit-tests.yml" })
+	expect(quality["unit-tests"].if).toBeUndefined()
+})
+
+test("the sepolia-fork suite expects exactly its runner's named cases", () => {
+	expect(SUITES.find((s) => s.name === "sepolia-fork")?.expected).toBe(FORK_CASES.length)
+})
+
+test("the pool1 rehearsal counts the steps of its one `rehearsed` line, at the steps the rehearsal lists", () => {
+	expect(SUITES.find((s) => s.name === "testnet-pool1-rehearsal")?.expected).toBe(OPERATOR_FORK_STEPS.length)
+	const count = rehearsedSteps("pool1", "asp")
+	const line = (part: string, steps: number) =>
+		`${JSON.stringify({ event: "rehearsed", part, block: "1", asp: Array.from({ length: steps }, (_, i) => ({ step: `s${i}`, requests: [] })) })}\n`
+	expect(count(`testnet-pool1-rehearsal: FC_SEED=1, bound 300s\n[pool1] seed exited 2\n${line("pool1", 8)}`)).toBe(8)
+	expect(count(`\u001b[2m${line("pool1", 8)}`)).toBe(8)
+	expect(count(line("pool1", 8) + line("pool1", 8))).toBe(0)
+	expect(count(line("fork", 8))).toBe(0)
+	expect(count('{"event":"rehearsed","part":"pool1","asp":[\n')).toBe(0)
+	expect(count('{"event":"rehearsed","part":"pool1"}\n')).toBe(0)
+	expect(count("[rehearse] pool1 failed: seed exited 1\n")).toBe(0)
+	const listed = rehearseListed("pool1")
+	expect(listed("rehearse pool1: 8 steps listed\n")).toBe(8)
+	expect(listed("rehearse fork: 8 steps listed\n")).toBe(0)
+	expect(listed("rehearse pool1: 8 steps listed, and more\n")).toBe(0)
+})
+
+test("the fork and send-faults rehearsals count the steps of their one `rehearsed` line, at the steps each lists", () => {
+	const line = (part: string, n: number, field = "steps") =>
+		`${JSON.stringify({ event: "rehearsed", part, block: "1", [field]: Array.from({ length: n }, (_, i) => `s${i}`) })}\n`
+	for (const [part, steps] of [
+		["fork", FORK_STEPS],
+		["send-faults", SEND_FAULTS_STEPS],
+	] as const) {
+		expect(SUITES.find((s) => s.name === `testnet-${part}-rehearsal`)?.expected, part).toBe(steps.length)
+		const count = rehearsedSteps(part, "steps")
+		expect(count(`testnet-${part}-rehearsal: FC_SEED=1, bound 300s\n[${part}] fund 6055 ms\n${line(part, 7)}`)).toBe(7)
+		expect(count(line(part, 7) + line(part, 7))).toBe(0)
+		expect(count(line("pool1", 7))).toBe(0)
+		expect(count(line(part, 7, "asp")), "pool1's field is not theirs").toBe(0)
+		expect(count(`[rehearse] ${part} failed: deploy-pool exited 1\n`)).toBe(0)
+		const listed = rehearseListed(part)
+		expect(listed(`rehearse ${part}: ${steps.length} steps listed\n`)).toBe(steps.length)
+		expect(listed(`rehearse pool1: ${steps.length} steps listed\n`)).toBe(0)
+	}
+})
+
+test("the stack rehearsal runs stack then canary-failures on one stack, counting both parts' steps as each lists", () => {
+	const suite = SUITES.find((s) => s.name === "testnet-stack-rehearsal")
+	expect(suite?.command).toEqual(["bun", "run", "rehearse", "stack", "canary-failures"])
+	expect(suite?.expected).toBe(STACK_STEPS.length + CANARY_FAILURES_STEPS.length)
+	const count = rehearsedSequence([
+		["stack", "steps"],
+		["canary-failures", "steps"],
+	])
+	const line = (part: string, n: number) =>
+		`${JSON.stringify({ event: "rehearsed", part, steps: Array.from({ length: n }, (_, i) => `s${i}`) })}\n`
+	const [stack, failures] = [line("stack", 15), line("canary-failures", 7)]
+	expect(count(`[stack] run pp-stack-1 pid 1\n${stack}[canary-failures] approval before finality passed in 1 ms\n${failures}`)).toBe(22)
+	expect(count(failures + stack), "the parts in the other order").toBe(0)
+	expect(count(stack), "canary-failures never ran").toBe(0)
+	expect(count(stack + failures + failures)).toBe(0)
+	expect(count(stack + line("pool1", 7))).toBe(0)
+	const listed = rehearseListedAll(["stack", "canary-failures"])
+	expect(listed("rehearse stack: 15 steps listed\nrehearse canary-failures: 7 steps listed\n")).toBe(22)
+	expect(listed("rehearse stack: 15 steps listed\n")).toBe(0)
 })

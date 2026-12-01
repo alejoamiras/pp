@@ -26,16 +26,22 @@ export async function spendFixture() {
 	const amount = 70n
 	const spentCommitment = 0x1234n
 	const changeSecret = word(0x3333n)
-	const changeValue = toHex(value - amount)
-	const noteAddressHash = notes.computeNoteAddressHash(owner, changeSecret)
-	const precommitment = notes.computePrecommitment(noteAddressHash, ASSET, changeValue)
-	const commitment = notes.computeFullCommitment({ noteAddressHash, tokenId: ASSET, value: changeValue, label: word(label) })
-	const noteData: NoteData = notes.generateNoteData(
-		{ noteSecret: changeSecret, value: changeValue, tokenId: ASSET, label: word(label) },
-		keystore.getViewingKeyPair().publicKey,
-	)
 	const params = { processor: PROCESSOR, data: DATA }
-	const context = BigInt(new EvmContextHashService().computeTransactContext(params, [noteData])) % BN254_SCALAR_MODULUS
+	/** A change note this user opens, with its opening and the context it binds with `params`. */
+	const changeNote = (c: { asset: Address; label: bigint; value: bigint }) => {
+		const v = toHex(c.value)
+		const noteAddressHash = notes.computeNoteAddressHash(owner, changeSecret)
+		const precommitment = notes.computePrecommitment(noteAddressHash, c.asset, v)
+		const commitment = notes.computeFullCommitment({ noteAddressHash, tokenId: c.asset, value: v, label: word(c.label) })
+		const noteData: NoteData = notes.generateNoteData(
+			{ noteSecret: changeSecret, value: v, tokenId: c.asset, label: word(c.label) },
+			keystore.getViewingKeyPair().publicKey,
+		)
+		const context = BigInt(new EvmContextHashService().computeTransactContext(params, [noteData])) % BN254_SCALAR_MODULUS
+		const opening = { commitment: BigInt(commitment), precommitment: BigInt(precommitment), label: c.label, value: c.value }
+		return { noteData, opening, context }
+	}
+	const { noteData, opening, context } = changeNote({ asset: ASSET, label, value: value - amount })
 	const nullifier = keys.nullifierOf(spentCommitment)
 	const aspRoot = 13n
 
@@ -47,18 +53,18 @@ export async function spendFixture() {
 				[5n, 6n],
 			],
 			pC: [7n, 8n],
-			pubSignals: [[nullifier], [BigInt(commitment)], [11n], [12n], [aspRoot], [amount], [BigInt(ASSET)], [context]],
+			pubSignals: [[nullifier], [opening.commitment], [11n], [12n], [aspRoot], [amount], [BigInt(ASSET)], [context]],
 		},
 		noteData: [noteData],
 		processor: PROCESSOR,
 		data: DATA,
 		nullifier,
 		spentCommitment,
-		change: { commitment: BigInt(commitment), precommitment: BigInt(precommitment), label, value: value - amount },
+		change: opening,
 		amount,
 		asset: ASSET,
 		aspRoot,
 	}
 	const expected: Expected = { processor: PROCESSOR, data: DATA, amount, asset: ASSET, spentCommitment, label, value }
-	return { spend, expected, params, keys, owner, notes, hashService, crypto }
+	return { spend, expected, params, keys, owner, notes, hashService, crypto, changeNote }
 }

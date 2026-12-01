@@ -71,12 +71,12 @@ export async function publicBalance(token: Contract, owner: AztecAddress): Promi
 	return BigInt(resultOf<bigint>(await token.methods.balance_of_public(owner).simulate({ from: owner } as never)))
 }
 
-/** `(label, origin, balance)` per label, as the first page of the view returns them. */
-export async function labels(token: Contract, owner: AztecAddress): Promise<[bigint, number, bigint][]> {
+/** `(label, balance)` per label, as the first page of the view returns them. */
+export async function labels(token: Contract, owner: AztecAddress): Promise<[bigint, bigint][]> {
 	const page = resultOf<unknown>(await token.methods.private_balances_by_label(owner, 0).simulate({ from: owner } as never))
 	return entries(page).map((e) => {
-		const [label, origin, sum] = Object.values(e as object) as [bigint, bigint | number, bigint]
-		return [BigInt(label), Number(origin), BigInt(sum)]
+		const [label, sum] = Object.values(e as object) as [bigint, bigint]
+		return [BigInt(label), BigInt(sum)]
 	})
 }
 

@@ -43,12 +43,16 @@ jobs:
         id: filter
         with:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
-          # Positive-only, no `!` negations (dorny's `some`-quantifier footgun). The kit whole; the
-          # bridge-core sources and sandbox harness it imports; the hub artifact bridge-core bundles
-          # from contracts/. Pinned by scripts/ci-cd/behavior-gating.test.ts.
+          # Positive-only, no `!` negations (dorny's `some`-quantifier footgun). The kit whole, with
+          # the shared vitest settings its unit tests load and the shard planner its reporter loads; the bridge-core sources, the workspace
+          # libraries they import and the sandbox harness; the local stack its stack mode boots, with
+          # that stack's graph and run-isolation; the hub, registry and token artifacts bridge-core
+          # bundles from contracts/. Pinned by scripts/ci-cd/behavior-gating.test.ts.
           filters: |
             kit:
               - 'packages/e2e-kit/**'
+              - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
               - 'packages/bridge-core/src/**'
               - 'packages/bridge-core/scripts/**'
               - 'packages/bridge-core/package.json'
@@ -56,8 +60,27 @@ jobs:
               - 'packages/run-isolation/package.json'
               - 'packages/bridge-spec/src/**'
               - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/vectors/v1.json'
+              - 'packages/pool-client/src/**'
+              - 'packages/pool-client/package.json'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/local-stack/src/**'
+              - 'packages/local-stack/package.json'
+              - 'packages/pp-env/src/**'
+              - 'packages/pp-env/types/**'
+              - 'packages/pp-env/package.json'
+              - 'packages/asp-bot/src/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/test/net/testing.ts'
+              - 'packages/label-paths/src/**'
+              - 'packages/label-paths/package.json'
+              - 'packages/run-isolation/src/**'
+              - 'packages/run-isolation/package.json'
               - 'contracts/bridge/aztec/token_bridge_hub/target/**'
               - 'contracts/bridge/aztec/asp_registry/target/**'
+              - 'contracts/bridge/aztec/labelled_token/target/**'
             workflows:
               - '.github/workflows/**'
               - '.github/actions/**'
@@ -144,7 +167,7 @@ jobs:
     if: always()
     needs: [changes, commitlint, lint-and-typecheck, unit-tests, build-e2e-kit]
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - name: Aggregate results
         env:

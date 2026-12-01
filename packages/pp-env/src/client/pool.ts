@@ -7,7 +7,8 @@ import {
 	createEvmPoolSession,
 	createEvmPoolVaultInteractor,
 	type Hex as SdkHex,
-	HTTPClient,
+	HTTPRequestFailed,
+	HTTPResponseError,
 	HttpASPDataProvider,
 	type IGroth16Prover,
 	type IRelayerInteractor,
@@ -22,10 +23,11 @@ import {
 	ViemWalletInteractor,
 	WitnessPreparationService,
 } from "#ppv2/evm-sdk"
-import { createProver, openPoolClient, type PoolClient } from "@pp/pool-client"
+import { createProver, openPoolClient, type PoolClient, pinnedOriginHttpClient } from "@pp/pool-client"
 import { type Address, getAddress, type Hex, keccak256, toHex, verifyTypedData } from "viem"
 import { publicClientAt } from "./chain.ts"
 import { secretDerivationTypedData } from "./derivation.ts"
+import { assertRegistered, type KeystoreKeys, registerMissingHalves } from "./keystore.ts"
 import { createProofService } from "./prover.ts"
 import { explainSpendError, poolClientOptions, toPreparedSpend } from "./spend.ts"
 import type { ClientConfig, LocalWallet, PoolNote, PoolUser, PreparedSpend, SpendRequest } from "./types.ts"
@@ -63,18 +65,24 @@ function toPoolNote(n: Note): PoolNote {
 	}
 }
 
-function contracts(config: ClientConfig, wallet: LocalWallet, merkleService: MerkleService) {
+export function contracts(config: ClientConfig, wallet: LocalWallet, merkleService: MerkleService) {
 	const d = config.deployment
 	const deploymentBlock = d.deployBlock
 	const publicClient = publicClientAt(config)
-	const rpcInteractor = new ViemRPCInteractor({ publicClient: sdkViem<SdkPublicClient>(publicClient) })
+	// Every log scan starts at the deploy block or later: with no usable ASP snapshot the SDK rescans
+	// from "0x0", which its vault adapter reads as block 0 rather than as "from deployment".
+	const rpcInteractor = new ViemRPCInteractor({
+		publicClient: sdkViem<SdkPublicClient>(publicClient),
+		minFromBlock: deploymentBlock,
+	})
 	const walletInteractor = new ViemWalletInteractor({ walletClient: sdkViem<SdkWalletClient>(wallet), expectedChainId: config.chainId })
 	const aspRegistryInteractor = new ASPRegistryInteractor({ rpcInteractor, contractAddress: d.aspRegistry })
 	const aspDataProvider = new HttpASPDataProvider({
 		aspUrl: config.aspUrl,
 		chainId: config.chainId,
 		entrypointAddress: d.entrypoint,
-		httpClient: new HTTPClient(),
+		// This SDK build's error classes, which its provider's 404 fallback checks by `instanceof`.
+		httpClient: pinnedOriginHttpClient({ HTTPRequestFailed, HTTPResponseError }),
 	})
 	return {
 		rpcInteractor,
@@ -104,11 +112,15 @@ async function wireSession(
 	prover: IGroth16Prover,
 ) {
 	const noteManager = new NoteManager({})
+	// Discovery scans from this cursor, and the SDK's fall-back to the deploy block never fires for the
+	// "0x0" it starts at: from genesis, a public node with pruned history refuses the first scan.
+	noteManager.setSyncCursor(toHex(config.deployment.deployBlock) as SdkHex)
 	const hashService = await PoseidonHashService.create()
 	const merkleService = new MerkleService({ hashService })
 	const noteComputationService = new NoteComputationService({ hashService, cryptoService })
+	const interactors = contracts(config, wallet, merkleService)
 	const session = createEvmPoolSession({
-		...contracts(config, wallet, merkleService),
+		...interactors,
 		chainId: config.chainId,
 		ownerAddress: wallet.account.address,
 		noteManager,
@@ -121,7 +133,7 @@ async function wireSession(
 		merkleService,
 		relayerInteractor: noRelayer(),
 	})
-	return { session, noteManager }
+	return { session, noteManager, keystore: interactors.keystoreInteractor }
 }
 
 function pickInput(noteManager: NoteManager, asset: Address, input: bigint | undefined): Note {
@@ -182,6 +194,11 @@ function spender(config: ClientConfig, owner: Address, signature: Hex, prover: I
  * payload. A supplied signature must be the wallet's own: any other derives keys it cannot reproduce.
  */
 export async function createPoolUser(live: ClientConfig, o: { wallet: LocalWallet; signature?: Hex }): Promise<PoolUser> {
+	return (await openPoolUser(live, o)).user
+}
+
+/** `createPoolUser`'s user with the SDK session behind it, for entries that add operations to it. */
+export async function openPoolUser(live: ClientConfig, o: { wallet: LocalWallet; signature?: Hex }) {
 	// Read once: the signature that is verified must be the one both sides derive keys from.
 	const { wallet, signature: supplied } = o
 	const owner = wallet.account.address
@@ -196,13 +213,27 @@ export async function createPoolUser(live: ClientConfig, o: { wallet: LocalWalle
 		{ signature, signerAddress: owner, addressHash: keccak256(owner), revocableKeyIndex: "0x0" },
 		{ cryptoService },
 	)
-	const { session, noteManager } = await wireSession(config, wallet, keystoreManager, cryptoService, prover)
+	const { session, noteManager, keystore } = await wireSession(config, wallet, keystoreManager, cryptoService, prover)
 	const spend = spender(config, owner, signature, prover)
-	return {
+	const held = async (): Promise<KeystoreKeys> => {
+		const [nullifying, viewing] = await Promise.all([keystore.getNullifyingKeyHash(owner), keystore.getViewingKey(owner)])
+		return { nullifyingKeyHash: BigInt(nullifying), viewingKey: BigInt(viewing) }
+	}
+	// The prepare step derives the nullifying key hash and builds calldata for the unset halves; it signs nothing.
+	const derivedFrom = (prepared: { nullifyingKeyHash: string }): KeystoreKeys => ({
+		nullifyingKeyHash: BigInt(prepared.nullifyingKeyHash),
+		viewingKey: BigInt(keystoreManager.getViewingKeyPair().publicKey),
+	})
+	const user: PoolUser = {
 		address: owner,
 		async registerKeystore() {
-			const receipts = await session.registerKeystore()
-			if (receipts.some((r) => !r.status)) throw new Error("keystore registration reverted")
+			const prepared = await session.prepareRegisterKeystore()
+			const send = () => session.executeRegisterKeystore(prepared)
+			await registerMissingHalves({ owner, held: await held(), derived: derivedFrom(prepared), send })
+		},
+		async checkKeystore() {
+			const prepared = await session.prepareRegisterKeystore()
+			assertRegistered(owner, await held(), derivedFrom(prepared))
 		},
 		async deposit({ asset, value }) {
 			const prepared = await session.prepareDeposit({ tokenId: asset, value: toHex(value) as SdkHex })
@@ -216,4 +247,5 @@ export async function createPoolUser(live: ClientConfig, o: { wallet: LocalWalle
 		notes: () => noteManager.getNotes().map(toPoolNote),
 		prepareSpend: async (p) => spend(pickInput(noteManager, p.asset, p.input), p),
 	}
+	return { user, session }
 }

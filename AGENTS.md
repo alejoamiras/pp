@@ -7,7 +7,7 @@ How to work in this repository, for people and agents. [`README.md`](README.md) 
 | Path | What it is |
 |---|---|
 | [`apps/web`](apps/web/README.md) | `@pp/web`: the label bridge's React app, on a fixture world until the real adapters land; `e2e/` holds its browser specs. |
-| [`contracts/bridge/evm`](contracts/bridge/evm/README.md) | L1 contracts (Foundry): `PortalFactory` and the per-token `TokenPortalImpl` clones. |
+| [`contracts/bridge/evm`](contracts/bridge/evm/README.md) | L1 contracts (Foundry): `PortalFactory` and the per-token `ProcessorPortalImpl` clones, each a Privacy Pools processor that holds bridged funds. |
 | [`contracts/bridge/aztec`](contracts/bridge/aztec/README.md) | L2 contracts (Noir): `TokenBridgeHub`, the labelled token and its test minter, the hashing libraries and the TXE runner. |
 | [`contracts/crates.json`](contracts/crates.json) | Every Noir crate, the gates it runs (parity, nargo tests, TXE) and the commit each git dependency tag must resolve to; `scripts/ci-cd/crates.ts` reads it. |
 | [`packages/bridge-core`](packages/bridge-core/README.md) | `@pp/bridge-core`: claim, exit and readiness logic over viem and aztec.js, and the local-network harness (`scripts/sandbox/`). |
@@ -19,7 +19,9 @@ How to work in this repository, for people and agents. [`README.md`](README.md) 
 | [`packages/asp-bot`](packages/asp-bot/README.md) | `@pp/asp-bot`: posts the ASP root to the Aztec registry and serves the snapshots, as a child process group. |
 | [`packages/pool-client`](packages/pool-client/README.md) | `@pp/pool-client`: Privacy Pools v2 notes and a checked one-input spend to a processor, in Node, Bun and the browser; never submits. `@pp/pool-client/testing` seeds a running `pp-env up`. |
 | [`packages/run-isolation`](packages/run-isolation/README.md) | `@pp/run-isolation`: the primitives a local run uses to own its ports and processes: the host port registry and its lock, group-leader children that end with the process that spawned them and their teardown, and `./process-group`, which tells a running group from one of unreaped zombies. Node-only, no dependencies. |
-| [`scripts/`](scripts) | CI-gating tests (`scripts/ci-cd/`), the complexity baseline, the absolute-path guard. |
+| [`packages/sepolia-fork`](packages/sepolia-fork/README.md) | `@pp/sepolia-fork`: the bridge's Ethereum side against the real Sepolia pool and Aztec testnet Inbox, on an anvil fork it owns at a pinned block, with the pins checked on the fork and live. |
+| [`packages/testnet`](packages/testnet/README.md) | `@pp/testnet`: the bridge on Sepolia and the Aztec testnet: deployment files per target, the key file outside the repository, and the guarded commands from `keys` to `canary` and `pause`. `@pp/testnet/schema` imports only zod, so a browser build can read a deployment file and refuse unpinned endpoints. |
+| [`scripts/`](scripts) | CI-gating tests (`scripts/ci-cd/`), the complexity baseline, the absolute-path guard, and `shard-plan.ts`, which the browser suite and the bridge stack suite both shard by. |
 | [`.github/`](.github) | PR workflows, each with a `changes` filter and an exact-state aggregator. |
 
 Every workspace is private; nothing is published. Plans and audit records are kept outside this
@@ -35,7 +37,10 @@ repository.
 - **Foundry 1.7.1 and halmos 0.3.3** for the L1 suites. Newer Foundry fails every halmos proof
   (setUp goes through a cheatcode halmos 0.3.3 lacks), so keep these two on your `PATH` for
   `contracts/bridge/evm`. The forge that Aztec bundles is used only to build the sandbox's
-  deploy artifacts.
+  deploy artifacts. CI installs Foundry through
+  [`setup-foundry`](.github/actions/setup-foundry/install.sh), which checks the release archive
+  against a committed SHA-256 and never runs `foundryup`; a bump changes the version and the hash
+  there.
 
 ## Fast loop
 
@@ -47,15 +52,20 @@ with warm package and toolchain caches.
 | Install | `bun install --frozen-lockfile` | 4 s |
 | Lint (Biome + complexity) | `bun run lint` | < 1 s |
 | Typecheck | `bun run typecheck:all` | 23 s |
-| Unit (every workspace) | `bun run test:all` | 16 s |
+| Unit (every workspace, one at a time) | `bun run test:all` | 2.5 min |
 | CI-gating tests | `bun run test:ci-gating` | < 1 s |
+| Nightly suite counts (lists each bounded suite, runs none) | `bun scripts/nightly.ts --counts` | 4 s |
 | Workflow lint | `bun run lint:actions` | < 1 s |
 | Quality and Web build without the pool checkout | `bun run test:unfetched` | 3 min |
 | L1 build + hermetic tests | `forge build && forge test --no-match-contract Fork` in `contracts/bridge/evm` | 2 min |
+| L1 artifact metadata (no checkout path, so builds reproduce) | `bun packages/bridge-core/scripts/check-l1-metadata.ts` after `forge build` | < 1 s |
 | L1 gas snapshot | `bash contracts/bridge/evm/scripts/check-gas.sh` | 1 s |
 | L1 symbolic proofs | `bash contracts/bridge/evm/scripts/check-halmos.sh` | 67 s |
+| L1 invariant campaigns, reach checked | `bash contracts/bridge/evm/scripts/check-invariant.sh` | 42 s |
+| L1 nightly profile (deep fuzz + invariants) | `bash contracts/bridge/evm/scripts/nightly.sh` | 3 min |
 | L2 artifact parity | `bash contracts/bridge/aztec/scripts/compile.sh --check` | 76 s |
-| L2 TXE suite | `bash contracts/bridge/aztec/scripts/run-txe-tests.sh` | 3.5 min |
+| L2 TXE suite, the hub | `bash contracts/bridge/aztec/scripts/run-txe-tests.sh` (without `--crate` it runs `token_bridge_hub` alone; CI runs every crate with a `txe` gate in `contracts/crates.json`) | 3.5 min |
+| ASP registry TXE | `bash contracts/bridge/aztec/scripts/run-txe-tests.sh --crate asp_registry`, then `--crate asp_registry_probe` | 1 min 45 s · 1.5 min |
 | L2 nargo tests + pinned commits | `bun scripts/ci-cd/crates.ts nargo-test && bun scripts/ci-cd/crates.ts check-pins` (keystone requires every v1 test by name) | 52 s |
 | Labelled token TXE | `bash contracts/bridge/aztec/scripts/run-txe-tests.sh --crate labelled_token` | 3 min |
 | Labelled token gates | `bun run --cwd packages/labelled-token gates:check` | 4 s |
@@ -63,19 +73,39 @@ with warm package and toolchain caches.
 | Wire-format vectors | `bun run --cwd packages/bridge-spec vectors:check`, then `vectors:mutate -- --suite ts\|sol\|nr` | < 1 s, then 3 s · 5 s · 45 s |
 | Sole consumer | `bash contracts/bridge/aztec/scripts/check-sole-consumer.sh` | < 1 s |
 | Integration (local network) | `bun run --cwd packages/bridge-core test:integration` | 10 min |
+| Hub network suite | `bun run --cwd packages/bridge-core test:hub` | 2.5 min |
 | Sandbox smoke | `bun run --cwd packages/bridge-core sandbox:smoke` | 7.5 min |
 | Labelled token, two devices | `bun run --cwd packages/labelled-token test:net` | 6.5 min |
 | Labelled token proving bench | `bun run --cwd packages/labelled-token bench:prove` (real prover; run it alone on the host) | 5 min |
-| Local stack | `bun run demo` (`--keep` holds it up) | 44 s (ready in 40 s) |
-| Local stack integration | `bun run --cwd packages/local-stack test:integration` | — |
+| Local stack prerequisites | `bun run demo:prepare`, once per worktree before any integration suite: it links pp-env's pool checkout, installs the forge libraries and builds the bridge contracts, all gitignored and per worktree | 15 s once the host has built the pool (about 3.5 min cold) |
+| Local stack | `bun run demo` (`--keep` holds it up) | 1 min 45 s (ready in 97 s) |
+| Local stack integration | `bun run --cwd packages/local-stack test:integration` | imports 4 s · bridge 1.5 min · bot 3 min · teardown 5 min · shared-anvil 6 min · heartbeat 7 min |
+| Bridge stack suite | `bun run --cwd packages/bridge-core test:integration:stack` (boots its own stack unless `PP_STACK_MANIFEST` is set; `-- deploy` runs one file in 2.5 min) | 18 min (boot 2.5 min, cases 15 min, stop 1 min) |
+| First-path smoke | `bun run demo:smoke` against a kept stack (`PP_STACK_MANIFEST`) | 30 s |
 | E2E kit build | `bun run --cwd packages/e2e-kit build:test-wallet` (see its README for inputs) | 15 s |
 | Pool client, unit | `bun run --cwd packages/pool-client test` and `test:node` | 10 s |
-| Web e2e (sandbox boot, both builds, Playwright) | `bun run --cwd apps/web e2e` | 4 min |
+| Web server headers (preview and `serve`) | `bun run --cwd apps/web test:headers` (after `build`) | 12 s |
+| Web stack-build guard | `bun run --cwd apps/web check:stack-build` | 1 min |
+| Web testnet build (fixture file) | `PP_DEPLOYMENT=$PWD/apps/web/src/build/fixtures/testnet-own.json bun run --cwd apps/web build --mode testnet --outDir dist-testnet` | 21 s |
+| Web testnet server | `PP_CIRCUITS_DIR=<the pool checkout's circuit builds> bun run --cwd apps/web test:headers -- --target src/build/fixtures/testnet-own.json` (after the testnet build and pp-env's `fetch`) | 12 s |
+| Web testnet, pool1 (the operator's ASP, counted at a fake proxy) | the build and server rows with `testnet-pool1.json` and `--outDir dist-testnet-pool1` on both | 21 s · 12 s |
+| Web testnet smoke | `bun run --cwd apps/web test:testnet-smoke -- --target src/build/fixtures/testnet-own.json --no-upstreams` (after the testnet build; the page reads the public testnet node and Sepolia RPC) | 5 s |
+| Web e2e (local stack, both builds, Playwright) | `bun run --cwd apps/web e2e` (after `bun run demo:prepare`) | 11 min (8.5 min of tests) |
+| Web e2e on the sandbox (fixture build) | `bun run --cwd packages/e2e-kit test:browser` | 5 min |
+| Real-wallet tier (the wallet's pinned release, local stack, Playwright) | `bun run --cwd packages/e2e-kit test:real-wallet` or `bun run nightly real-wallet`, either after `bun run demo:prepare` | 5.7 min |
 | Pool client, against a local pool | `bun run --cwd packages/pool-client test:integration:node`, `test:browser`, `test:browser:integration` (after pp-env's `fetch`) | 35 s · 45 s · 30 s |
+| Sepolia fork, unit | `bun run --cwd packages/sepolia-fork test` | 4 s |
+| Testnet, unit (spawns each key-reading command against a fake loopback L1) | `bun run --cwd packages/testnet test` | 24 s |
+| Testnet own target on a Sepolia fork (keys generated into a scratch home) | `bun run --cwd packages/testnet rehearse fork` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 50 s |
+| Testnet send path through injected faults (Sepolia fork, keyless reads) | `bun run --cwd packages/testnet rehearse send-faults` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 100 s |
+| Testnet stack parts, `stack` then `canary-failures` on one local stack (anvil keys, real proofs) | `bun run --cwd packages/testnet rehearse stack canary-failures` (after `bun run demo:prepare`) | 27 min |
+| Testnet operator target, pool1 (Sepolia fork; its ASP requests recorded at a stand-in) | `bun run --cwd packages/testnet rehearse pool1` (after pp-env's `fetch`; Foundry 1.7.1 on `PATH`) | 28 s |
+| Testnet inputs, live (keyless reads of the pinned endpoints; forced bridge build) | `PP_FORGE=<Foundry 1.7.1 forge> bun packages/testnet/src/cli/verify-inputs.ts packages/testnet/deployments/testnet-own.json` (after pp-env's `fetch` and the L2 artifacts) | 57 s |
+| Sepolia fork, against Sepolia | `SEPOLIA_RPC_URL=<public endpoint with archive state> bun run --cwd packages/sepolia-fork test:net`, then `run` after `forge build` in `contracts/bridge/evm` (`run --prepare-only` stops before Forge) | 14 s · 5 min 15 s (the pool user's sync 4 min 15 s) |
 
 After any change: lint, typecheck and the unit tests of the touched package. Before a PR: every row
 the change can reach. CI runs the same commands in `pr-quick.yml`, `bridge-contracts.yml`,
-`pool-client.yml`, `actionlint.yml` and `web.yml`.
+`pool-client.yml`, `local-stack.yml`, `actionlint.yml` and `web.yml`.
 
 Quality's jobs and Web's build job never fetch the pool checkout, so a worktree that ran pp-env's
 `fetch` resolves `#ppv2` where CI cannot. Before a PR whose code can reach `@pp/pp-env`, run
@@ -86,12 +116,28 @@ Suites too slow for a pull request go in `SUITES` in [`scripts/nightly.ts`](scri
 (`bun run nightly`). `nightly.yml` runs it every day from `bridge-v1` when that branch exists, else
 `main`, so a lane adds its deep suite in its own branch; dispatch the workflow with a `ref` to test
 another, and with `suites` (names separated by spaces) to run only those. A suite that passes no
-test fails. A failed run keeps the real-wallet tier's reports and logs as an artifact for three
-days. The L1 fuzz and invariant suites are
+test fails, and so does one that passes any number but its `expected`. Every pull request's unit job
+runs `bun scripts/nightly.ts --counts`, which lists each bounded suite's tests without running them
+and fails at a count that differs from `expected`, naming the line to change; a bounded suite that
+cannot be listed is refused when the file loads. A failed run keeps the real-wallet tier's reports
+and logs as an artifact for three days. The L1 fuzz and invariant suites are
 `contracts/bridge/evm/scripts/nightly.sh` at that package's `nightly` Foundry profile; local-stack's
-32-minute idle case is its `test:integration:long`.
+32-minute idle case is its `test:integration:long`; the Sepolia fork suite is sepolia-fork's `run`,
+against the keyless public endpoint committed in that file; testnet's fork, send-faults and pool1
+rehearsals are its `rehearse fork`, `rehearse send-faults` and `rehearse pool1`, and its stack
+rehearsal is `rehearse stack canary-failures` on one stack, whose steps `src/rehearse/steps.ts` and
+`src/rehearse/operator-steps.ts` list; the real-wallet tier is e2e-kit's `test:real-wallet`; the
+labelled token's network suite is its `test:net`. Every `*.property.test.ts` file runs there at ten
+times its pull-request runs, under a drawn `FC_SEED` that its suite prints before it starts and again
+when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no suite runs at that scale.
 
 ## Working in this repo
+
+- **Noir builds take the committed artifacts away while they run.** `compile.sh`, with or without
+  `--check`, and `run-txe-tests.sh`, which calls it, move each crate's `target/*.json` aside and
+  rebuild it in place. Until the build ends, the artifacts that bridge-core and labelled-token import,
+  and that label-paths' tests read, are missing, so a typecheck, unit or integration suite run in the
+  same worktree at the same time fails. Run them one after the other, or in another worktree.
 
 - **The linker is `isolated`** (`bunfig.toml`). A workspace resolves only what its `package.json`
   declares; an undeclared import can still resolve locally through the store's hoist fallback and
@@ -104,7 +150,10 @@ days. The L1 fuzz and invariant suites are
   mistaking Bun's ES-module namespaces for CommonJS. `bun:test` is for files that load no
   `@aztec-labs/*` package, directly or through a workspace: on a cold transpiler cache, which every CI
   runner has, it breaks `@aztec-labs/foundation` at import. `test:all`, `test:ci-gating` and the kit's
-  runner set `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` so a local run starts cold too.
+  runner set `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` so a local run starts cold too. `test:all` runs one
+  workspace at a time: each vitest pool sizes itself to the machine's cores, and two at once on a
+  4-core runner push jsdom tests past their timeouts. It takes no arguments (Bun reads them as more
+  script names); to filter, run one workspace's `test`.
 - **Biome** lints and formats. `noExplicitAny` is an error: use `unknown` and narrow.
 - **Commits** are Conventional Commits with a lower-case subject, checked by the commit-msg hook and
   in CI. The pre-commit hook runs Biome on staged files, the absolute-path guard and the complexity
@@ -116,7 +165,11 @@ days. The L1 fuzz and invariant suites are
 - **Local services are parallel-safe.** The sandbox claims its ports from the host registry
   `~/.agents/ports.md`, runs each child in its own process group, keeps data under `~/.cache/pp/`
   and tears down only what it started. Never stop a service by name. Process-group liveness and
-  teardown come from `@pp/run-isolation`, not a new `process.kill` on a negative pid. Teardown is
+  teardown come from `@pp/run-isolation`, not a new `process.kill` on a negative pid. A command
+  stops through `killGroup` or `endGroup`, which signal its group only once it has gone: a graceful
+  signal to the whole group reaches helpers it still calls, and bb.js's sync server, which Aztec
+  starts in the caller's group, leaves the caller blocked for good. Elsewhere a group gets only
+  SIGKILL or the probe 0; `scripts/ci-cd/group-signals.test.ts` holds this. Teardown is
   registered in hooks (`afterAll`, `onTestFinished`) or global setup, never only in a test body's
   `finally`, which vitest skips when it kills a timed-out worker.
 
@@ -167,6 +220,13 @@ Treat every change as attack surface. A content hash, a secret derivation, a sal
 scope is protocol, and a change to one is reviewed as such. No key is needed to develop here: local
 runs sign with anvil's well-known keys. Never commit a key, a `.env` with values or an absolute
 local path. Security reports go through GitHub's private advisories ([`SECURITY.md`](SECURITY.md)).
+
+Every viem client built outside tests passes `ccipRead: false` in the object literal it is built from,
+so no RPC endpoint or contract can make it fetch a URL (EIP-3668). A test file is one by name
+(`.test.ts`, `.test.tsx`, `.spec.ts`, `.pw.ts`); helpers and setup under `test/` or `e2e/` count.
+`createTestClient` cannot take the flag, so the files that build one are listed; viem's other client
+factories are refused. [`scripts/ci-cd/ccip-read.test.ts`](scripts/ci-cd/ccip-read.test.ts)
+holds this.
 
 ## Code comments
 

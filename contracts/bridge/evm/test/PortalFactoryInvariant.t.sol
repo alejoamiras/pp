@@ -5,24 +5,32 @@ import {Test} from "forge-std/Test.sol";
 import {StdUtils} from "forge-std/StdUtils.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
-import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 
 import {PortalFactory} from "../src/PortalFactory.sol";
-import {TokenPortalImpl} from "../src/TokenPortalImpl.sol";
+import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 
-/// Cross-call INVARIANT suite for the factory + clones. A handler drives randomized
-/// create/deposit/withdraw/pause sequences from several actors; after every sequence:
+/// Cross-call INVARIANT suite for the factory. A handler drives randomized create, pause and
+/// ownership-handoff sequences from several actors; after every sequence:
 ///
 ///   I1  A token's portal address never changes and always equals the prediction.
-///   I2  Every clone's reserve equals its cumulative deposits minus its cumulative withdrawals —
-///       measured on the real token balance, never ghost against ghost.
-///   I3  Only the guardian ever flips a pause bit; the bits equal the guardian's last write.
-///   I3b A paused bit is honored by every clone (flags, not reverts: the campaign's
-///       fail_on_revert=false would swallow a revert-signalled violation).
+///   I3  Only the current owner (the guardian, or whoever accepted a handoff) flips the entry pause,
+///       it always can, and the pause equals the owner's last write.
 ///   I4  The factory never sends a second `register` for a token (one Inbox message per portal).
+///   I5  Ownership moves only by the pending owner's accept, never by a transfer alone, and renounce
+///       never succeeds, so the pause always has an owner.
+///
+/// Each run appends its handoff counts in `afterInvariant`, and `scripts/check-invariant.sh`
+/// requires the totals to be non-zero, so a walk that never hands ownership over cannot pass for I3
+/// and I5 holding across a handoff. Clone custody and the pause's effect on entries live in
+/// ProcessorPortalInvariant.t.sol.
 contract PortalFactoryInvariantTest is Test {
+    string internal constant STATS_DIR = "out/invariant-stats";
+    string internal constant STATS = "out/invariant-stats/PortalFactoryInvariant.csv";
+    /// Lets a gate give each invocation its own file, so concurrent runs cannot lend each other counts.
+    string internal constant STATS_ENV = "FACTORY_INVARIANT_STATS";
+
     FactoryHandler internal handler;
 
     function setUp() public {
@@ -41,30 +49,26 @@ contract PortalFactoryInvariantTest is Test {
         }
     }
 
-    function invariant_reserveEqualsNetDeposits() public view {
-        for (uint256 i = 0; i < handler.tokenCount(); i++) {
-            address t = handler.tokens(i);
-            address p = handler.factory().portalOf(t);
-            if (p == address(0)) continue;
-            assertEq(
-                PlainERC20(t).balanceOf(p), handler.ghostDeposited(t) - handler.ghostWithdrawn(t), "reserve != net deposits"
-            );
-        }
-    }
-
-    function invariant_pauseHolds() public view {
-        assertFalse(handler.pausedDepositAccepted(), "a deposit landed while paused");
-        assertFalse(handler.pausedWithdrawAccepted(), "a withdrawal landed while paused");
-    }
-
-    function invariant_onlyGuardianFlipsPause() public view {
-        assertEq(handler.factory().depositsPaused(), handler.ghostDepositsPaused(), "deposits bit drifted");
-        assertEq(handler.factory().withdrawsPaused(), handler.ghostWithdrawsPaused(), "withdraws bit drifted");
-        assertFalse(handler.strangerPaused(), "a non-guardian flipped a bit");
+    function invariant_onlyTheOwnerFlipsPause() public view {
+        assertEq(handler.factory().entriesPaused(), handler.ghostEntriesPaused(), "entry pause drifted");
+        assertFalse(handler.strangerPaused(), "a non-owner flipped the entry pause");
+        assertFalse(handler.ownerRefused(), "the owner could not flip the entry pause");
     }
 
     function invariant_oneRegisterPerPortal() public view {
-        assertEq(handler.inbox().sent(), handler.ghostRegisters() + handler.ghostDepositMessages(), "extra Inbox messages");
+        assertEq(handler.inbox().sent(), handler.ghostRegisters(), "extra Inbox messages");
+    }
+
+    function invariant_ownershipMovesOnlyByAccept() public view {
+        assertEq(handler.factory().owner(), handler.ghostOwner(), "the owner moved other than by an accept");
+        assertEq(handler.factory().pendingOwner(), handler.ghostPending(), "the pending owner drifted");
+        assertTrue(handler.factory().owner() != address(0), "ownership was cleared");
+        assertEq(handler.wrongMoves(), 0, "a transfer, accept or renounce succeeded for the wrong caller");
+    }
+
+    function afterInvariant() external {
+        vm.createDir(STATS_DIR, true);
+        vm.writeLine(vm.envOr(STATS_ENV, STATS), handler.statsLine());
     }
 }
 
@@ -73,27 +77,31 @@ contract FactoryHandler is StdUtils {
 
     PortalFactory public factory;
     CapturingInbox public inbox;
-    CapturingOutbox public outbox;
     address public guardian = address(0x6A);
     address[3] private actors = [address(0xA1), address(0xA2), address(0xA3)];
 
     address[] public tokens;
     mapping(address => address) public firstPortal;
-    mapping(address => uint256) public ghostDeposited;
-    mapping(address => uint256) public ghostWithdrawn;
-    bool public ghostDepositsPaused;
-    bool public ghostWithdrawsPaused;
+    bool public ghostEntriesPaused = true;
     bool public strangerPaused;
-    bool public pausedDepositAccepted;
-    bool public pausedWithdrawAccepted;
+    bool public ownerRefused;
     uint256 public ghostRegisters;
-    uint256 public ghostDepositMessages;
+
+    address public ghostOwner = guardian;
+    address public ghostPending;
+    uint256 public wrongMoves;
+    uint256 internal handoffs;
+    uint256 internal newOwnerPauses;
+    uint256 internal refusedTransfers;
+    uint256 internal refusedAccepts;
+    uint256 internal refusedRenounces;
 
     constructor() {
         inbox = new CapturingInbox();
-        outbox = new CapturingOutbox();
-        FakeRegistry registry = new FakeRegistry(address(new FakeRollup(address(inbox), address(outbox))));
-        factory = new PortalFactory(IRegistry(address(registry)), bytes32(uint256(0x4B)), guardian);
+        FakeRegistry registry = new FakeRegistry(address(new FakeRollup(address(inbox), address(new CapturingOutbox()))));
+        factory = new PortalFactory(
+            IRegistry(address(registry)), bytes32(uint256(0x4B)), IPrivacyPoolVault(address(0x9001)), type(uint256).max, guardian
+        );
         for (uint256 i = 0; i < 4; i++) {
             tokens.push(address(new PlainERC20("T", "T")));
         }
@@ -114,63 +122,86 @@ contract FactoryHandler is StdUtils {
         }
     }
 
-    function deposit(uint256 tokenSeed, uint256 actorSeed, uint256 amount, bool isPrivate) external {
-        address t = tokens[tokenSeed % tokens.length];
-        address p = factory.portalOf(t);
-        if (p == address(0)) return;
-        amount = bound(amount, 1, 1e24);
-        address actor = actors[actorSeed % 3];
-        PlainERC20(t).mint(actor, amount);
-        vm.startPrank(actor);
-        PlainERC20(t).approve(p, amount);
-        if (ghostDepositsPaused) {
-            try TokenPortalImpl(p).depositToAztecPublic(bytes32(uint256(1)), amount, bytes32(0)) {
-                pausedDepositAccepted = true;
-            } catch {}
-            vm.stopPrank();
-            return;
+    function ownerPause(bool paused) external {
+        vm.prank(ghostOwner);
+        try factory.setEntriesPaused(paused) {
+            ghostEntriesPaused = paused;
+            if (ghostOwner != guardian) newOwnerPauses++;
+        } catch {
+            ownerRefused = true;
         }
-        if (isPrivate) {
-            TokenPortalImpl(p).depositToAztecPrivate(amount, bytes32(0));
-        } else {
-            TokenPortalImpl(p).depositToAztecPublic(bytes32(uint256(1)), amount, bytes32(0));
-        }
-        vm.stopPrank();
-        ghostDeposited[t] += amount;
-        ghostDepositMessages++;
     }
 
-    function withdraw(uint256 tokenSeed, uint256 actorSeed, uint256 amount) external {
-        address t = tokens[tokenSeed % tokens.length];
-        address p = factory.portalOf(t);
-        if (p == address(0)) return;
-        uint256 reserve = PlainERC20(t).balanceOf(p);
-        if (reserve == 0) return;
-        amount = bound(amount, 1, reserve);
-        bytes32[] memory path;
-        address actor = actors[actorSeed % 3];
-        // The fake outbox authorises anything; what is under test is the clone's accounting + pause.
-        if (ghostWithdrawsPaused) {
-            try TokenPortalImpl(p).withdraw(actor, amount, false, Epoch.wrap(0), 0, 0, path) {
-                pausedWithdrawAccepted = true;
-            } catch {}
-            return;
-        }
-        TokenPortalImpl(p).withdraw(actor, amount, false, Epoch.wrap(0), 0, 0, path);
-        ghostWithdrawn[t] += amount;
-    }
-
-    function guardianPause(bool d, bool w) external {
-        vm.prank(guardian);
-        factory.setPaused(d, w);
-        ghostDepositsPaused = d;
-        ghostWithdrawsPaused = w;
-    }
-
-    function strangerPause(uint256 actorSeed, bool d, bool w) external {
-        vm.prank(actors[actorSeed % 3]);
-        try factory.setPaused(d, w) {
+    function strangerPause(uint256 seed, bool paused) external {
+        address who = _person(seed);
+        if (who == ghostOwner) return;
+        vm.prank(who);
+        try factory.setEntriesPaused(paused) {
             strangerPaused = true;
         } catch {}
+    }
+
+    /// From the owner, the pending owner or anyone else, to anyone in the cast or to nobody.
+    function transferOwnership(uint256 callerSeed, uint256 toSeed) external {
+        address caller = _caller(callerSeed);
+        address to = toSeed % 5 == 4 ? address(0) : _person(toSeed);
+        vm.prank(caller);
+        try factory.transferOwnership(to) {
+            if (caller != ghostOwner) wrongMoves++;
+            ghostPending = to;
+        } catch {
+            if (caller == ghostOwner) wrongMoves++;
+            else refusedTransfers++;
+        }
+    }
+
+    function acceptOwnership(uint256 callerSeed) external {
+        address caller = _caller(callerSeed);
+        vm.prank(caller);
+        try factory.acceptOwnership() {
+            if (caller != ghostPending) wrongMoves++;
+            if (caller != ghostOwner) handoffs++;
+            ghostOwner = caller;
+            ghostPending = address(0);
+        } catch {
+            if (caller == ghostPending) wrongMoves++;
+            else refusedAccepts++;
+        }
+    }
+
+    function renounceOwnership(uint256 callerSeed) external {
+        vm.prank(_caller(callerSeed));
+        try factory.renounceOwnership() {
+            wrongMoves++;
+        } catch {
+            refusedRenounces++;
+        }
+    }
+
+    /// `handoffs,newOwnerPauses,refusedTransfers,refusedAccepts,refusedRenounces`, one line per run.
+    function statsLine() external view returns (string memory) {
+        return string.concat(
+            vm.toString(handoffs),
+            ",",
+            vm.toString(newOwnerPauses),
+            ",",
+            vm.toString(refusedTransfers),
+            ",",
+            vm.toString(refusedAccepts),
+            ",",
+            vm.toString(refusedRenounces)
+        );
+    }
+
+    function _person(uint256 seed) internal view returns (address) {
+        uint256 i = seed % 4;
+        return i == 3 ? guardian : actors[i];
+    }
+
+    /// The owner a third of the time, the pending owner (when there is one) a third, anyone otherwise.
+    function _caller(uint256 seed) internal view returns (address) {
+        if (seed % 3 == 0) return ghostOwner;
+        if (seed % 3 == 1 && ghostPending != address(0)) return ghostPending;
+        return _person(seed / 3);
     }
 }

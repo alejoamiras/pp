@@ -1,8 +1,6 @@
 use crate::AspRegistryProbe;
 use crate::test::{post, setup, Setup};
-use asp_registry::label_check::{
-    AnchorRoots, check_label, LabelPath, MAX_ROOT_AGE, ORIGIN_BIRTH, ORIGIN_POOL, SPEND_WINDOW, TreeRoot,
-};
+use asp_registry::label_check::{check_label, LabelPath, MAX_ROOT_AGE, SPEND_WINDOW, TreeRoot};
 use aztec::test::helpers::test_environment::PrivateContextOptions;
 use pp_hash::{hash_1, hash_2, MAX_DEPTH};
 
@@ -19,42 +17,56 @@ fn tree4(labels: [Field; 4], i: u32) -> (Field, LabelPath) {
     (hash_2(pairs), LabelPath { index: i, depth: 2, siblings })
 }
 
-unconstrained fn post_trees(s: Setup, now: u64, sequence: u64) -> (Field, Field) {
+/// `sub` extended by the level that joins the subtrees: `other` is the other subtree's root, and `side`
+/// is 0 for a pool label, 1 for a birth label.
+fn joined(sub: LabelPath, side: u32, other: Field) -> LabelPath {
+    let mut siblings = sub.siblings;
+    siblings[sub.depth as u32] = other;
+    LabelPath { index: sub.index + (side << sub.depth as u32), depth: sub.depth + 1, siblings }
+}
+
+fn pool_path(i: u32) -> LabelPath {
+    joined(tree4(POOL_LABELS, i).1, 0, tree4(BIRTH_LABELS, 0).0)
+}
+
+fn birth_path(i: u32) -> LabelPath {
+    joined(tree4(BIRTH_LABELS, i).1, 1, tree4(POOL_LABELS, 0).0)
+}
+
+/// Posts both subtrees; returns the registry root over them.
+unconstrained fn post_trees(s: Setup, now: u64, sequence: u64) -> Field {
     let pool_root = tree4(POOL_LABELS, 0).0;
     let birth_root = tree4(BIRTH_LABELS, 0).0;
     post(s, now, sequence, pool_root, birth_root);
-    (pool_root, birth_root)
+    hash_2([pool_root, birth_root])
 }
 
-unconstrained fn check(s: Setup, origin: u8, label: Field, path: LabelPath) -> AnchorRoots {
-    s.env.call_private(s.admin, AspRegistryProbe::at(s.probe).check(origin, label, path))
-}
-
-#[test]
-unconstrained fn check_accepts_pool_path() {
-    let s = setup();
-    let (pool_root, birth_root) = post_trees(s, s.t0, 1);
-    s.env.mine_block_at(s.t0 + 1);
-    let roots = check(s, ORIGIN_POOL, POOL_LABELS[2], tree4(POOL_LABELS, 2).1);
-    assert_eq(
-        roots,
-        AnchorRoots { pool: TreeRoot { root: pool_root, time: s.t0 }, birth: TreeRoot { root: birth_root, time: s.t0 } },
-    );
+unconstrained fn check(s: Setup, label: Field, path: LabelPath) -> TreeRoot {
+    s.env.call_private(s.admin, AspRegistryProbe::at(s.probe).check(label, path))
 }
 
 #[test]
-unconstrained fn check_accepts_birth_path() {
+unconstrained fn check_accepts_pool_side() {
     let s = setup();
-    let _ = post_trees(s, s.t0, 1);
+    let root = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    let _ = check(s, ORIGIN_BIRTH, BIRTH_LABELS[1], tree4(BIRTH_LABELS, 1).1);
+    assert_eq(check(s, POOL_LABELS[2], pool_path(2)), TreeRoot { root, time: s.t0 });
+}
+
+#[test]
+unconstrained fn check_accepts_birth_side() {
+    let s = setup();
+    let root = post_trees(s, s.t0, 1);
+    s.env.mine_block_at(s.t0 + 1);
+    assert_eq(check(s, BIRTH_LABELS[1], birth_path(1)), TreeRoot { root, time: s.t0 });
 }
 
 #[test]
 unconstrained fn check_accepts_spec_vector_path() {
-    // `spike_deep_first` in packages/bridge-spec/vectors/v1.json, generated with @zk-kit/lean-imt.
+    // `spike_deep_first` in packages/bridge-spec/vectors/v1.json, generated with @zk-kit/lean-imt: the
+    // deepest subtree path, so with the join the path takes every level.
     let label = 0x000000000000000000000000000000000000000027e41b3246bec9b16e398115;
-    let root = 0x2ad4f687b3ba533fc05c3d3722ce1db5592af0561d40ff24505d86dd3119ffdd;
+    let pool_root = 0x2ad4f687b3ba533fc05c3d3722ce1db5592af0561d40ff24505d86dd3119ffdd;
     let siblings = [
         0x0904609b9f95cbe482038bed9c5d139ed2d1ad937bf015c4d4b129ca145929da,
         0x1c0594e6b9d5c137783d38516ba87ac596bfeeb05a0fb9326753aad1406e03ee,
@@ -74,17 +86,19 @@ unconstrained fn check_accepts_spec_vector_path() {
         0x02a2889bab5d1da2b593034cfecea6c5e081fe18f7df2832a61ca26e1d3ebbe9,
         0x23d2b8d2bee56df8cb52df746c56dcaba7f147d282e0690795256025c8b159b3,
         0x20dda15ebef32992b6d2c2c5ed26993bf2f5c7fb79d52919359629f2971b506a,
+        0,
     ];
     let s = setup();
-    post(s, s.t0, 1, root, 0);
+    post(s, s.t0, 1, pool_root, 0);
     s.env.mine_block_at(s.t0 + 1);
-    let roots = check(s, ORIGIN_POOL, label, LabelPath { index: 0, depth: 18, siblings });
-    assert_eq(roots.pool.root, root);
+    let path = joined(LabelPath { index: 0, depth: 18, siblings }, 0, 0);
+    assert_eq(path.depth as u32, MAX_DEPTH);
+    assert_eq(check(s, label, path).root, hash_2([pool_root, 0]));
 }
 
 #[test]
 unconstrained fn check_accepts_promoted_leaf() {
-    // Three leaves: the third has no right sibling, so it rises unhashed and its path has one level.
+    // Three leaves: the third has no right sibling, so it rises unhashed and its subtree path has one level.
     let h = POOL_LABELS.map(|label| hash_1([label]));
     let left = hash_2([h[0], h[1]]);
     let mut siblings = [0; MAX_DEPTH];
@@ -92,7 +106,7 @@ unconstrained fn check_accepts_promoted_leaf() {
     let s = setup();
     post(s, s.t0, 1, hash_2([left, h[2]]), 0);
     s.env.mine_block_at(s.t0 + 1);
-    let _ = check(s, ORIGIN_POOL, POOL_LABELS[2], LabelPath { index: 1, depth: 1, siblings });
+    let _ = check(s, POOL_LABELS[2], joined(LabelPath { index: 1, depth: 1, siblings }, 0, 0));
 }
 
 #[test(should_fail_with = "NotMember")]
@@ -100,9 +114,9 @@ unconstrained fn check_rejects_wrong_sibling() {
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    let mut path = tree4(POOL_LABELS, 2).1;
+    let mut path = pool_path(2);
     path.siblings[1] += 1;
-    let _ = check(s, ORIGIN_POOL, POOL_LABELS[2], path);
+    let _ = check(s, POOL_LABELS[2], path);
 }
 
 #[test(should_fail_with = "NotMember")]
@@ -110,23 +124,36 @@ unconstrained fn check_rejects_wrong_label() {
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    let _ = check(s, ORIGIN_POOL, POOL_LABELS[3], tree4(POOL_LABELS, 2).1);
+    let _ = check(s, POOL_LABELS[3], pool_path(2));
 }
 
+// The join's direction bit is part of the path: a pool label claimed on the birth side hashes the
+// subtrees in the wrong order.
 #[test(should_fail_with = "NotMember")]
-unconstrained fn check_rejects_birth_path_for_pool_origin() {
+unconstrained fn check_rejects_wrong_side() {
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    let _ = check(s, ORIGIN_POOL, BIRTH_LABELS[1], tree4(BIRTH_LABELS, 1).1);
+    let mut path = pool_path(2);
+    path.index += 1 << 2;
+    let _ = check(s, POOL_LABELS[2], path);
 }
 
+// A subtree path proves the subtree's root, which the registry no longer posts on its own.
 #[test(should_fail_with = "NotMember")]
-unconstrained fn check_rejects_pool_path_for_birth_origin() {
+unconstrained fn check_rejects_subtree_only_path() {
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    let _ = check(s, ORIGIN_BIRTH, POOL_LABELS[1], tree4(POOL_LABELS, 1).1);
+    let _ = check(s, POOL_LABELS[2], tree4(POOL_LABELS, 2).1);
+}
+
+#[test(should_fail_with = "path depth zero")]
+unconstrained fn check_rejects_depth_zero() {
+    let s = setup();
+    let _ = post_trees(s, s.t0, 1);
+    s.env.mine_block_at(s.t0 + 1);
+    let _ = check(s, POOL_LABELS[2], LabelPath { index: 0, depth: 0, siblings: [0; MAX_DEPTH] });
 }
 
 #[test(should_fail_with = "SiblingOutOfRange")]
@@ -134,9 +161,9 @@ unconstrained fn check_rejects_nonzero_padding() {
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    let mut path = tree4(POOL_LABELS, 2).1;
-    path.siblings[2] = 1;
-    let _ = check(s, ORIGIN_POOL, POOL_LABELS[2], path);
+    let mut path = pool_path(2);
+    path.siblings[path.depth as u32] = 1;
+    let _ = check(s, POOL_LABELS[2], path);
 }
 
 #[test(should_fail_with = "root too old")]
@@ -144,21 +171,21 @@ unconstrained fn check_rejects_stale_root() {
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + MAX_ROOT_AGE - SPEND_WINDOW + 1);
-    let _ = check(s, ORIGIN_POOL, POOL_LABELS[2], tree4(POOL_LABELS, 2).1);
+    let _ = check(s, POOL_LABELS[2], pool_path(2));
 }
 
 #[test]
 unconstrained fn check_uses_anchor_record_not_current() {
     let s = setup();
-    let (pool_root, _) = post_trees(s, s.t0, 1);
+    let root = post_trees(s, s.t0, 1);
     let anchor = s.env.last_block_number();
     post(s, s.t0 + 1, 2, 0xdead, 0);
     s.env.mine_block_at(s.t0 + 2);
-    let roots = s.env.private_context_opts(
+    let anchored = s.env.private_context_opts(
         PrivateContextOptions::new().at_anchor_block_number(anchor),
-        |context| check_label(context, s.registry, ORIGIN_POOL, POOL_LABELS[2], tree4(POOL_LABELS, 2).1),
+        |context| check_label(context, s.registry, POOL_LABELS[2], pool_path(2)),
     );
-    assert_eq(roots.pool.root, pool_root);
+    assert_eq(anchored.root, root);
 }
 
 #[test]
@@ -166,22 +193,17 @@ unconstrained fn check_then_current_accepts_unchanged() {
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    s.env.call_private(
-        s.admin,
-        AspRegistryProbe::at(s.probe).check_then_current(ORIGIN_POOL, POOL_LABELS[2], tree4(POOL_LABELS, 2).1),
-    );
+    s.env.call_private(s.admin, AspRegistryProbe::at(s.probe).check_then_current(POOL_LABELS[2], pool_path(2)));
 }
 
-#[test(should_fail_with = "roots changed")]
-unconstrained fn current_rejects_checked_roots_after_new_root() {
+#[test(should_fail_with = "root changed")]
+unconstrained fn current_rejects_checked_root_after_new_root() {
     // A TXE transaction anchors at the latest block, so it cannot meet a newer record in public.
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    let roots = s.env.private_context(|context| {
-        check_label(context, s.registry, ORIGIN_POOL, POOL_LABELS[2], tree4(POOL_LABELS, 2).1)
-    });
-    post(s, s.t0 + 2, 2, 0xdead, roots.birth.root);
+    let anchored = s.env.private_context(|context| check_label(context, s.registry, POOL_LABELS[2], pool_path(2)));
+    post(s, s.t0 + 2, 2, 0xdead, tree4(BIRTH_LABELS, 0).0);
     s.env.set_next_block_timestamp(s.t0 + 3);
-    s.env.call_public(s.admin, AspRegistryProbe::at(s.probe).current(roots));
+    s.env.call_public(s.admin, AspRegistryProbe::at(s.probe).current(anchored.root));
 }

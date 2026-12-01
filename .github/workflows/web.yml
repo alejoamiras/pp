@@ -1,8 +1,8 @@
 name: Web
 
 # PR gate for the web app (apps/web): typecheck, unit and component tests, the production build, its
-# preview headers and the stack-build guard; then the browser suite, which boots a local network,
-# builds the app against it and drives the built bundle through the e2e kit.
+# preview and server headers and the stack-build guard; then the browser suite, which boots the
+# local stack, builds the app against its manifest and drives the built bundle through the e2e kit.
 #
 # NO `branches:` filter, deliberately: see pr-quick.yml.
 
@@ -41,8 +41,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # Positive-only, no `!` negations (dorny's some-quantifier footgun). The app and the kit
           # whole; the sources of what they load (bridge-core with its sandbox harness in scripts/,
-          # bridge-spec, run-isolation); contracts/bridge/**, which the sandbox compiles and deploys
-          # from source; the actions these jobs run; the root files the install and the vitest config
+          # bridge-spec, pool-client, label-paths, run-isolation, testnet and the sepolia-fork helpers it loads, and the local stack the suite boots
+          # with pp-env and asp-bot); contracts/bridge/**, which the sandbox and the stack build and
+          # deploy; the actions these jobs run; the root files the install and the vitest config
           # read (lint lives in pr-quick.yml). Pinned by scripts/ci-cd/behavior-gating.test.ts.
           filters: |
             web:
@@ -53,18 +54,40 @@ jobs:
               - 'packages/bridge-core/package.json'
               - 'packages/bridge-spec/src/**'
               - 'packages/bridge-spec/package.json'
+              - 'packages/bridge-spec/vectors/v1.json'
+              - 'packages/pool-client/src/**'
+              - 'packages/pool-client/package.json'
+              - 'packages/pool-client/test/support/**'
+              - 'packages/label-paths/src/**'
+              - 'packages/label-paths/package.json'
               - 'packages/run-isolation/src/**'
               - 'packages/run-isolation/package.json'
+              - 'packages/testnet/src/**'
+              - 'packages/testnet/package.json'
+              - 'packages/sepolia-fork/src/**'
+              - 'packages/sepolia-fork/package.json'
+              - 'packages/local-stack/src/**'
+              - 'packages/local-stack/package.json'
+              - 'packages/pp-env/**'
+              - 'packages/asp-bot/src/**'
+              - 'packages/asp-bot/package.json'
+              - 'packages/labelled-token/src/**'
+              - 'packages/labelled-token/package.json'
+              - 'packages/labelled-token/test/net/testing.ts'
               - 'contracts/bridge/**'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'
               - 'vitest.base.ts'
+              - 'scripts/shard-plan.ts'
               - 'patches/**'
               - '.github/workflows/web.yml'
               - '.github/actions/setup-aztec/**'
               - '.github/actions/setup-bun/**'
               - '.github/actions/setup-playwright/**'
+              - '.github/actions/ppv2-fetch/**'
+              - '.github/actions/bridge-evm-build/**'
+              - '.github/actions/setup-foundry/**'
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
         id: override
@@ -88,17 +111,25 @@ jobs:
         run: bun run --cwd apps/web test
       - name: Build
         run: bun run --cwd apps/web build
-      - name: Preview headers
+      - name: Server headers
         run: bun run --cwd apps/web test:headers
       - name: Stack build guard
         run: bun run --cwd apps/web check:stack-build
 
+  # Shards of the browser suite, each its own runner and stack, split by the kit's recorded spec
+  # durations (packages/e2e-kit/shard-durations.json); its shard reporter fails a shard that does not
+  # run exactly its planned tests. They start beside build instead of after it: web-status needs both.
   e2e:
-    name: Browser suite
-    needs: [changes, build]
+    name: Browser suite (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [changes]
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # The slowest measured shard took 7.5 min; the rest is room for a cold pool fetch or browser install.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,42 +137,54 @@ jobs:
           persist-credentials: false
 
       # setup-aztec shells out to bun, so it has to be on PATH first. Its default version is
-      # bridge-core's @aztec-labs/aztec.js pin, the line the sandbox runs.
+      # bridge-core's @aztec-labs/aztec.js pin, the line the local stack runs.
       - uses: ./.github/actions/setup-bun
       - uses: ./.github/actions/setup-aztec
 
-      # Same pins as _bridge-contracts.yml: the sandbox compiles the L1 contracts from source on
-      # boot (gen-remappings + forge build with the Aztec-bundled forge), and that needs lib/.
-      - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
-        with:
-          version: "1.7.1"
+      # What the local stack boots from, as in local-stack.yml: the pool's checkout (whose circuits
+      # the app's server also serves) and the bridge's L1 build. Both install Foundry 1.7.1 and the
+      # forge libraries themselves.
+      - uses: ./.github/actions/ppv2-fetch
+      - uses: ./.github/actions/bridge-evm-build
 
-      - name: Install forge libraries
-        working-directory: contracts/bridge/evm
+      # serve --deployment's own refusals (Host, origin-form targets, its build, the loopback bind) and its
+      # proxy's isolation, against counting fake upstreams, on a testnet build of each fixture file; for
+      # pool1, the operator's allowance, counted at a fake proxy that sends nothing on. The circuit files
+      # it serves come from the pool checkout above. It needs no stack, so one shard runs it.
+      - name: Testnet server
+        if: matrix.shard == 1
         run: |
-          forge install \
-            foundry-rs/forge-std@bf647bd6046f2f7da30d0c2bf435e5c76a780c1b \
-            OpenZeppelin/openzeppelin-contracts@cab19933c33c2ad1d4c7a84864a3601dddfd16f3
+          PP_CIRCUITS_DIR="$(bun -e 'import { checkout } from "./packages/pp-env/src/env/checkout.ts"; console.log(checkout().circuits)')"
+          export PP_CIRCUITS_DIR
+          for target in own pool1; do
+            PP_DEPLOYMENT="$PWD/apps/web/src/build/fixtures/testnet-$target.json" bun run --cwd apps/web build --mode testnet --outDir "dist-testnet-$target"
+            bun run --cwd apps/web test:headers -- --target "src/build/fixtures/testnet-$target.json" --outDir "dist-testnet-$target"
+          done
 
       - uses: ./.github/actions/setup-playwright
 
-      # The kit's runner: ports, sandbox, test-wallet build, the app's build:local, Playwright, reap.
-      # Its state goes outside the checkout, where the upload below finds it without hidden paths.
+      # The kit's runner in stack mode: ports, the local stack, the test-wallet build, the app's
+      # build:local against the stack's manifest, Playwright, reap. Its state goes outside the
+      # checkout, where the upload below finds it without hidden paths.
       - name: Browser suite
         env:
           PP_E2E_STATE_DIR: ${{ runner.temp }}/web-e2e
-        run: bun run --cwd apps/web e2e
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: bun run --cwd apps/web e2e --shard="$SHARD/$SHARDS"
 
       - name: Upload the Playwright report and logs on failure
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: web-e2e
+          name: web-e2e-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/web-e2e/playwright-report
             ${{ runner.temp }}/web-e2e/test-results
             ${{ runner.temp }}/web-e2e/*.log
+            ${{ runner.temp }}/web-e2e/stack.json
+            ~/.cache/pp/bridge-sandbox/logs/*.log
+            ~/.cache/pp/asp-bot/logs/*.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -150,7 +193,7 @@ jobs:
     if: always()
     needs: [changes, build, e2e]
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

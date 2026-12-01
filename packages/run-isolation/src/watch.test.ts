@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test"
+import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { groupAlive, groupGone, signalGroup } from "./process-group.ts"
+import { groupAlive, groupGone, LAUNCHER, signalGroup } from "./process-group.ts"
+import type { WatchSpec } from "./watch.ts"
 
 const parent = join(homedir(), ".cache/pp/run-isolation")
 mkdirSync(parent, { recursive: true })
@@ -145,5 +147,35 @@ describe.skipIf(!proc)("a watched group dies with the process that spawned it", 
 			retire(b as number)
 			expect(rows(registry, runId)).toEqual(["watch-b"])
 		}, 60_000)
+	}
+})
+
+// The launcher is started directly with a parent identity no live parent has (0), so it is an orphan from its
+// first instruction, whatever the scheduling, and its command's spawn throws at once (an empty file name).
+describe.skipIf(!proc)("an orphaned launcher whose command cannot be spawned still frees its row", () => {
+	for (const runtime of RUNTIMES) {
+		test(`under ${runtime}`, async () => {
+			const registry = join(mkdtempSync(join(dir, `quit-${runtime}-`)), "ports.md")
+			const runId = `watch-quit-${runtime}-${process.pid}`
+			const claim = `import { claimRows } from ${JSON.stringify(join(import.meta.dir, "ports.ts"))}
+			await claimRows(${JSON.stringify(runId)}, { "watch-q": 40103 }, ${process.pid})`
+			expect(Bun.spawnSync(["bun", "-e", claim], { env: { ...process.env, PP_PORTS_REGISTRY: registry } }).exitCode).toBe(0)
+			expect(rows(registry, runId)).toEqual(["watch-q"])
+			const spec: WatchSpec = {
+				cmd: "",
+				args: [],
+				parent: 0,
+				release: [{ port: 40103, service: "watch-q", owner: runId }],
+				registry,
+				graceMs: 5_000,
+			}
+			const launcher = spawn(runtime, [...flagsOf(runtime), LAUNCHER, JSON.stringify(spec)], {
+				stdio: ["ignore", "ignore", "inherit", "pipe"],
+				detached: true,
+			})
+			groups.push(launcher.pid as number)
+			expect(await groupGone(launcher.pid as number, 10_000)).toBe(true)
+			expect(rows(registry, runId)).toEqual([])
+		}, 30_000)
 	}
 })
