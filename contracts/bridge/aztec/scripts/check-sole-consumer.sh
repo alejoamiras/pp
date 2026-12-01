@@ -557,7 +557,7 @@ self_test() {
 	expect string_block "a lower-level messaging or nullifier primitive is present"
 	fixture raw_string 's/(        let portal =)/        let quoted = r#"a"b"#;\n        let m = self.context.process_l1_to_l2_message(claim_salt, message_leaf_index);\n$1/'
 	expect raw_string "a lower-level messaging or nullifier primitive is present"
-	# Nullifier pushes: only the token's two exempt statements pass, and only where they stand.
+	# Nullifier pushes: only the token's five exempt statements pass, and only where they stand.
 	local primitive="a lower-level messaging or nullifier primitive is present"
 	local t0="labelled_token src/main.nr" t1="labelled_token src/test/shield.nr"
 	local off="$primitive; labelled_token no longer qualifies for its exemptions:"
