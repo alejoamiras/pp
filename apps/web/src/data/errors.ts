@@ -17,6 +17,7 @@ export type AppCode =
 	| "AZTEC_NOT_CONNECTED"
 	| "AMOUNT_INVALID"
 	| "NOTE_NOT_BRIDGEABLE"
+	| "OVER_BRIDGEABLE"
 	| "PAYEE_INVALID"
 	| "SESSION_CLOSED"
 	| "NO_SENDER"
@@ -100,6 +101,7 @@ const MESSAGES: Record<UiCode, string> = {
 	AZTEC_NOT_CONNECTED: "Connect your Aztec wallet first.",
 	AMOUNT_INVALID: "Enter an amount above zero and at most the note's value.",
 	NOTE_NOT_BRIDGEABLE: "Only approved notes with a value can be bridged.",
+	OVER_BRIDGEABLE: "One bridge cannot carry that much now; nothing was sent. Enter at most the amount shown.",
 	PAYEE_INVALID: "That payee cannot receive an exit: use a checksummed Ethereum address that is neither zero nor the portal.",
 	SESSION_CLOSED: "Sign in with Ethereum first.",
 	NO_SENDER: "Connect your Ethereum wallet first.",

@@ -4,7 +4,7 @@
  * where time moves only with blocks.
  */
 import type { PoolNoteStatus, PoolNoteView, RootRecord } from "./stack-types"
-import type { BridgeMachine, Notice, Offer } from "./bridge-machine"
+import type { BatchPick, BridgeMachine, Notice, Offer } from "./bridge-machine"
 import { messageOf, reprovingMessage } from "./errors"
 import type { ChainClock } from "./ports"
 import type { StepStatus, Tone } from "../ui"
@@ -121,4 +121,18 @@ export function bridgeView(m: BridgeMachine): BridgeView {
 		offer: m.failure?.offer ?? null,
 		log: m.notices.map(noticeText),
 	}
+}
+
+/**
+ * What a batch pick offers, from its own state alone. `send-rest` goes to open picks only; an
+ * unconfirmed one may still land, so it gets Check again and the single explicit retry (none while its
+ * transaction is pending at the RPC). Claimed and closed picks offer nothing.
+ */
+export type PickAction = "claim" | "send-rest" | "check" | "retry"
+
+export function pickActions(p: BatchPick): readonly PickAction[] {
+	if (p.state === "bridged") return p.claim === "ready" ? ["claim"] : []
+	if (p.state === "open") return ["send-rest"]
+	if (p.state === "unconfirmed") return p.code === "IN_FLIGHT" ? ["check"] : ["check", "retry"]
+	return []
 }

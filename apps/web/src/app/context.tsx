@@ -4,6 +4,7 @@ import type { Address, Hash } from "viem"
 import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
 import type { AztecAction } from "../data/capabilities"
 import type { UiCode } from "../data/errors"
+import { holdsOf } from "../data/reconcile"
 import type { DataSource } from "../data/source"
 import type { AztecAddress } from "../data/stack-types"
 import type { AztecConnection } from "../data/wallet/types"
@@ -113,7 +114,8 @@ export function AppProvider({ source, frame, children }: Props) {
 	const { hold } = bridge
 
 	useEffect(() => {
-		hold(new Set(pool?.inFlight.keys()))
+		const { inFlight, unsettled } = holdsOf(pool)
+		hold(inFlight, unsettled)
 	}, [pool, hold])
 
 	useEffect(() => {

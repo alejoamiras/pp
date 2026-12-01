@@ -214,7 +214,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 			fresh()
 			setSubject(null)
 		}, [fresh]),
-		hold: useCallback((notes: ReadonlySet<bigint>) => driver?.hold(notes), [driver]),
+		hold: useCallback((notes: ReadonlySet<bigint>, unsettled?: ReadonlySet<bigint>) => driver?.hold(notes, unsettled), [driver]),
 		submitting: useCallback((): ReadonlySet<bigint> => driver?.submitting() ?? new Set(), [driver]),
 	}
 }

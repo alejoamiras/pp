@@ -11,6 +11,7 @@
  */
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import {
+	type BatchItem,
 	type BridgeClient,
 	type BridgeReceipt,
 	type BridgeSession,
@@ -24,12 +25,15 @@ import {
 	parseStackManifest,
 	prepareBridgeSpend,
 	type SubmitOptions,
+	sponsoredFpcAddress,
 } from "@pp/bridge-core"
 import { type ArtifactSource, PoolClientError, type PoolClientErrorCode, secretDerivationTypedData } from "@pp/pool-client"
 import { createArtifacts } from "@pp/pool-client/circuits"
 import {
+	type Address,
 	BaseError,
 	ChainMismatchError,
+	getAddress,
 	type Hash,
 	isAddressEqual,
 	isHash,
@@ -40,13 +44,26 @@ import {
 } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { registeredBy } from "../capabilities"
+import { SPONSORED_CALLS_PER_TX } from "../chunks"
 import { BridgeFailure, ProviderError, type UiCode } from "../errors"
 import { loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
-import type { Attempt, L1TxState, Proved, Session, SessionPort, SubmitHooks, Timer } from "../ports"
+import type {
+	Attempt,
+	BatchOutcome,
+	BatchPort,
+	ClaimHooks,
+	L1TxState,
+	Proved,
+	Sent,
+	Session,
+	SessionPort,
+	SubmitHooks,
+	Timer,
+} from "../ports"
 import type { AztecAddress, BridgeRecordView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
-import { type AztecDeps, boundTo, grantedPayload, sendThroughWallet } from "./aztec"
+import { type AztecDeps, boundTo, grantedPayload, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { PROVED_CIRCUIT } from "./circuit"
 import type { StackL1 } from "./l1"
 import { asPageError } from "./page-error"
@@ -146,6 +163,8 @@ interface Ctx {
 	deps: SessionDeps
 	client: BridgeClient
 	portal: `0x${string}`
+	/** The pool asset the manifest's bridge carries. */
+	asset: Address
 	known: Map<string, Known>
 	proofs: WeakMap<Proved, { spend: PreparedBridgeSpend; attempt: Attempt }>
 	timing: ClientTiming
@@ -265,6 +284,115 @@ async function submit(c: Ctx, p: Proved, a: Attempt, on: SubmitHooks, o?: { acce
 	return viewOf(c, receipt, a.recipient)
 }
 
+const oneRun = (a: Attempt, b: Attempt) =>
+	a.owner === b.owner &&
+	a.sender === b.sender &&
+	a.demo === b.demo &&
+	a.recipient === b.recipient &&
+	a.deployment === b.deployment &&
+	a.chainId === b.chainId &&
+	a.epoch === b.epoch
+
+/** Each proof's spend, refused unless every proof answers for its own attempt, once, and the attempts are one run's. */
+function boundSpends(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[]): PreparedBridgeSpend[] {
+	const [first] = attempts
+	if (!first || ps.length !== attempts.length || attempts.some((a) => !oneRun(a, first))) throw new BridgeFailure("SPEND_MISMATCH")
+	return ps.map((p, i) => {
+		const bound = c.proofs.get(p)
+		c.proofs.delete(p)
+		if (bound?.attempt !== attempts[i]) throw new BridgeFailure("SPEND_MISMATCH")
+		return bound.spend
+	})
+}
+
+function outcomeOf(item: BatchItem, note: bigint, view: BridgeRecordView | undefined): BatchOutcome {
+	if (item.outcome === "bridged")
+		return view
+			? { note, outcome: "bridged", record: view }
+			: { note, outcome: "uncertain", code: "RPC_INCONSISTENT", l1TxHash: item.receipt.l1TxHash }
+	const { outcome, code, l1TxHash, stale, revert } = item
+	return {
+		note,
+		outcome,
+		code,
+		...(view ? { record: view } : {}),
+		...(l1TxHash ? { l1TxHash } : {}),
+		...(stale !== undefined ? { stale } : {}),
+		...(revert ? { reason: revert } : {}),
+	}
+}
+
+/**
+ * Each item with its note and record. Nothing past the send may throw, since the items already say what
+ * happened: a bridged item whose record cannot be read is reported uncertain, which Check again places.
+ */
+async function outcomesOf(c: Ctx, items: readonly BatchItem[], notes: ReadonlyMap<bigint, bigint>, recipient: AztecAddress) {
+	const views = await records(c).catch((): BridgeRecordView[] => [])
+	const unread = items.some((i) => i.outcome === "bridged" && !views.some((v) => v.nullifier === i.nullifier))
+	const all = unread ? [...views, ...(await recover(c, recipient).catch((): BridgeRecordView[] => []))] : views
+	return items.map((item) =>
+		outcomeOf(
+			item,
+			notes.get(item.nullifier) as bigint,
+			all.find((v) => v.nullifier === item.nullifier),
+		),
+	)
+}
+
+async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<BatchOutcome[]> {
+	const spends = boundSpends(c, ps, attempts)
+	const first = attempts[0] as Attempt
+	const wallet = c.deps.l1.spendWallet(first, on.handoff, on)
+	const items = await c.client.submitBatch(spends, wallet, c.s, { onReprove: (code) => on.reproving(code) }).catch((err: unknown) => {
+		throw asPageError(err)
+	})
+	const notes = new Map(spends.map((s, i) => [s.nullifier, (attempts[i] as Attempt).note]))
+	return outcomesOf(c, items, notes, first.recipient)
+}
+
+/**
+ * A chunk with a claimed record fails the wallet's simulation past the handoff, where the page cannot
+ * tell it from a send, so each record must read unclaimed now: claimable in the journal, or among
+ * `recover`'s unclaimed bridges when the journal has none.
+ */
+async function assertUnclaimed(c: Ctx, ids: readonly string[], recipient: AztecAddress): Promise<void> {
+	const [views, open] = await Promise.all([records(c), recover(c, recipient)])
+	for (const id of ids) {
+		const view = views.find((v) => v.id === id)
+		if (!(view ? view.step === "claimable" : open.some((v) => v.id === id))) throw new BridgeFailure("NOT_CLAIMABLE")
+	}
+}
+
+async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks): Promise<Sent> {
+	if (ids.length === 0 || ids.length > SPONSORED_CALLS_PER_TX || new Set(ids).size !== ids.length)
+		throw new RangeError(`a claim batch carries 1 to ${SPONSORED_CALLS_PER_TX} distinct records`)
+	const known = await Promise.all(ids.map((id) => knownOrRead(c, id)))
+	const from = (known[0] as Known).recipient
+	if (known.some((k) => k.recipient !== from)) throw new RangeError("a claim batch claims to one recipient")
+	await assertUnclaimed(c, ids, from)
+	const parts = await Promise.all(known.map((k) => c.client.claimCall(c.s, k.receipt)))
+	// The SponsoredFPC a single claim pays through, from bridge-core's own derivation.
+	const payload = await sponsoredBatch(appAddress((await sponsoredFpcAddress()).toString()), parts)
+	return sendThroughWallet(c.deps.aztec, { epoch: on.epoch, from, payload, contracts: registeredBy("claim"), handoff: on.handoff })
+}
+
+function batchPort(c: Ctx, live: () => void): BatchPort {
+	return {
+		async limits() {
+			const { maxBatch, capacity } = await c.client.batchLimits()
+			return { asset: c.asset, maxBatch, capacity }
+		},
+		async submit(ps, attempts, on) {
+			live()
+			return submitBatch(c, ps, attempts, on)
+		},
+		async claim(ids, on) {
+			live()
+			return claimBatch(c, ids, on)
+		},
+	}
+}
+
 function stackSession(c: Ctx): Session {
 	const { s, deps } = c
 	let open = true
@@ -308,6 +436,7 @@ function stackSession(c: Ctx): Session {
 		records: () => records(c),
 		recover: (recipient) => recover(c, recipient),
 		l1TxState: (hash) => l1TxState(deps.reads, hash),
+		batch: batchPort(c, live),
 		close() {
 			open = false
 			c.proofs = new WeakMap()
@@ -341,7 +470,17 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 		async open({ owner, sign }) {
 			const signature = await sign(secretDerivationTypedData(owner))
 			const s = await open({ manifest, l1Address: owner, signature, artifacts: deps.artifacts, prover: deps.prover })
-			return stackSession({ s, deps, client, portal: bridge.portal, known: new Map(), proofs: new WeakMap(), timing, warm })
+			return stackSession({
+				s,
+				deps,
+				client,
+				portal: bridge.portal,
+				asset: getAddress(manifest.pool.asset),
+				known: new Map(),
+				proofs: new WeakMap(),
+				timing,
+				warm,
+			})
 		},
 		// A mined bridge stays recoverable from the signature and the chain; an unmined record goes with the journal.
 		forget: async () => forgetJournal(deps.storage),

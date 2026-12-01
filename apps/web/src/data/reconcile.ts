@@ -35,7 +35,8 @@ export interface PoolState {
 	bridgeUnavailable: boolean
 }
 
-const GONE: ReadonlySet<PoolNoteStatus> = new Set(["spent", "exiting", "exited"])
+/** Statuses of a note no bridge can spend again. */
+export const GONE: ReadonlySet<PoolNoteStatus> = new Set(["spent", "exiting", "exited"])
 
 const isOpen = (r: BridgeRecordView) => typeof r.step !== "object" && r.step !== "claimed"
 
@@ -84,6 +85,14 @@ export function reconcile(
 	const known = new Set(records.map((r) => r.id))
 	bridges.push(...recovered.filter((x) => !known.has(x.id)))
 	return { bridges, inFlight: open["in-flight"], uncertain: open.uncertain, sending, consumed }
+}
+
+/** What the driver holds from a reading, for `hold`: the notes pending at the RPC, and those unconfirmed or still sending. */
+export function holdsOf(p: Pick<PoolState, "inFlight" | "uncertain" | "sending"> | undefined): {
+	inFlight: ReadonlySet<bigint>
+	unsettled: ReadonlySet<bigint>
+} {
+	return { inFlight: new Set(p?.inFlight.keys()), unsettled: new Set([...(p?.uncertain.keys() ?? []), ...(p?.sending.keys() ?? [])]) }
 }
 
 export interface Prior {

@@ -1,0 +1,185 @@
+import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
+import { Fr } from "@aztec-labs/aztec.js/fields"
+import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { type BatchItem, type BridgeClient, type BridgeReceipt, type openBridgeSession, sponsoredFpcAddress } from "@pp/bridge-core"
+import type { Address, Hash, Hex } from "viem"
+import { describe, expect, test, vi } from "vitest"
+import type { StackManifestJson } from "../../build/target"
+import { stageManifest } from "../capabilities"
+import { parseAztecAddress } from "../parse"
+import type { Attempt, BatchPort, SubmitHooks } from "../ports"
+import type { AztecAddress } from "../stack-types"
+import type { HeldWallet } from "../wallet/connector"
+import { parseGrant } from "../wallet/grant"
+import type { AztecDeps } from "./aztec"
+import type { DelegatingProver } from "./prover"
+import { type PageStorage, type SessionDeps, stackSessions } from "./session"
+
+const A20 = (n: string) => `0x${n.repeat(20)}` as Address
+const A32 = (n: string) => `0x${n.repeat(32)}`
+const OWNER: Address = "0x00000000000000000000000000000000000000a1"
+const SENDER: Address = "0x00000000000000000000000000000000000000b2"
+const TX: Hash = `0x${"ab".repeat(32)}`
+const RECIPIENT = A32("1c") as AztecAddress
+const HUB = A32("08") as AztecAddress
+const TOKEN = A32("09") as AztecAddress
+const MANIFEST: StackManifestJson = {
+	version: 1,
+	chainId: 31337,
+	l1Rpc: "http://127.0.0.1:8545",
+	aztecNode: "http://127.0.0.1:8080",
+	pool: {
+		poolVault: A20("01"),
+		entrypoint: A20("02"),
+		aspRegistry: A20("03"),
+		keystore: A20("04"),
+		asset: A20("05"),
+		deployBlock: "12",
+		aspApiUrl: "http://127.0.0.1:8600",
+	},
+	bridge: { factory: A20("06"), portal: A20("07"), hub: HUB, token: TOKEN, registry: A32("0a"), deployBlock: "34" },
+}
+
+const receipt = (nullifier: bigint): BridgeReceipt => ({
+	l1TxHash: TX,
+	portal: A20("07"),
+	messageKey: A32("33") as Hex,
+	leafIndex: nullifier,
+	nullifier,
+	changeCommitment: 11n,
+	amount: 70n,
+	asset: A20("05"),
+})
+const view = (id: string, nullifier: bigint, step: unknown) => ({
+	id,
+	nullifier,
+	recipient: { toString: () => RECIPIENT },
+	amount: 70n,
+	step,
+	receipt: receipt(nullifier),
+})
+
+const attempt = (seq: number, note: bigint): Attempt =>
+	Object.freeze({
+		seq,
+		owner: OWNER,
+		sender: SENDER,
+		demo: false,
+		recipient: RECIPIENT,
+		deployment: `31337:${A20("07")}:${HUB}`,
+		chainId: 31337,
+		epoch: 1,
+		note,
+		amount: 70n,
+	})
+
+const storage = (): PageStorage => ({ getItem: () => null, setItem: () => {}, removeItem: () => {}, key: () => null, length: 0 })
+
+/** A stack session over a fake bridge client and Aztec wallet, the grant naming the SponsoredFPC bridge-core pays through. */
+async function rig() {
+	const fpc = parseAztecAddress((await sponsoredFpcAddress()).toString()) as AztecAddress
+	const manifest = stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: fpc })
+	const grant = parseGrant(manifest, {
+		granted: manifest.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ alias: "a", item: RECIPIENT }] } : c)),
+	})
+	const sends: ExecutionPayload[] = []
+	const wallet = {
+		getChainInfo: async () => ({ chainId: new Fr(31337n), version: new Fr(5n) }),
+		getAccounts: async () => [{ alias: "a", item: SdkAddress.fromStringUnsafe(RECIPIENT) }],
+		registerContract: async () => {},
+		sendTx: vi.fn(async (payload: ExecutionPayload) => {
+			sends.push(payload)
+			return { txHash: { toString: () => A32("dd") } }
+		}),
+	}
+	const held: HeldWallet = { epoch: 1, wallet: wallet as unknown as Wallet, grant }
+	const mined = {
+		status: "proposed",
+		isPending: () => false,
+		isDropped: () => false,
+		isMined: () => true,
+		hasExecutionSucceeded: () => true,
+	}
+	const aztec: AztecDeps = {
+		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
+		node: {
+			getContract: async (a: unknown) => ({ address: a }),
+			getTxReceipt: async () => mined,
+			getNodeInfo: async () => ({ l1ChainId: 31337, rollupVersion: 5 }),
+		} as never,
+		current: () => held,
+	}
+	const claimPart = (n: bigint) =>
+		new ExecutionPayload(
+			[{ to: SdkAddress.fromStringUnsafe(HUB), name: "claim_from_pool", args: [new Fr(n)] } as never],
+			[],
+			[],
+			[],
+			undefined,
+		)
+	const client = {
+		records: vi.fn(async () => [view("r1", 91n, "claimable"), view("r2", 92n, "claimable")]),
+		recover: vi.fn(async () => []),
+		claimCall: vi.fn(async (_s: unknown, r: BridgeReceipt) => claimPart(r.nullifier)),
+		submitBatch: vi.fn(async (): Promise<readonly BatchItem[]> => []),
+	}
+	const deps: SessionDeps = {
+		manifest: MANIFEST,
+		reads: {} as SessionDeps["reads"],
+		prover: { cancel: vi.fn() } as unknown as DelegatingProver,
+		artifacts: { kind: "gateway", urls: ["http://127.0.0.1:5173"] },
+		l1: { spendWallet: vi.fn(() => ({ marker: "pinned client" })) } as unknown as SessionDeps["l1"],
+		aztec,
+		storage: storage(),
+		open: (async () => ({ l1Address: OWNER, pool: { notes: async () => [] } })) as unknown as typeof openBridgeSession,
+		prepare: (async (_s: unknown, r: { note: bigint }) => ({
+			nullifier: r.note + 84n,
+			amount: 70n,
+			change: { label: 3n, value: 30n },
+		})) as unknown as SessionDeps["prepare"],
+		client: client as unknown as BridgeClient,
+	}
+	const session = await stackSessions(deps).open({ owner: OWNER, sign: async () => `0x${"5a".repeat(65)}` })
+	return { session, batch: session.batch as BatchPort, client, wallet, sends, fpc }
+}
+
+const hooks: SubmitHooks = { reproving: () => {}, handoff: () => {}, sent: () => {} }
+const on = { epoch: 1, handoff: () => {} }
+
+describe("the stack session's batches", () => {
+	test("places each outcome on its own note with the journal's record; a bridged one whose record cannot be read is uncertain", async () => {
+		const r = await rig()
+		const [a7, a8] = [attempt(1, 7n), attempt(2, 8n)]
+		const [p7, p8] = [await r.session.prove(a7), await r.session.prove(a8)]
+		r.client.submitBatch.mockResolvedValueOnce([
+			{ nullifier: 92n, outcome: "open", code: "REVERTED", l1TxHash: TX, stale: null },
+			{ nullifier: 91n, outcome: "bridged", receipt: receipt(91n) },
+		])
+		r.client.records.mockResolvedValueOnce([view("r2", 92n, { error: "REVERTED" })])
+		const outcomes = await r.batch.submit([p7, p8], [a7, a8], hooks)
+		expect(outcomes.map((o) => [o.note, o.outcome, "code" in o ? o.code : null, "record" in o ? o.record?.id : null])).toEqual([
+			[8n, "open", "REVERTED", "r2"],
+			[7n, "uncertain", "RPC_INCONSISTENT", null],
+		])
+		await expect(r.batch.submit([p7, p8], [a7, a8], hooks), "each proof spends once").rejects.toMatchObject({ code: "SPEND_MISMATCH" })
+		expect(r.client.submitBatch).toHaveBeenCalledTimes(1)
+	})
+
+	test("refuses a chunk holding a record claimed since it was read before asking the wallet, and sends a ready one once", async () => {
+		const r = await rig()
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimed")])
+		await expect(r.batch.claim(["r1", "r2"], on)).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		expect(r.wallet.sendTx).not.toHaveBeenCalled()
+
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])
+		await expect(r.batch.claim(["r1", "r2"], on)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
+		const [payload] = r.sends
+		expect(payload?.calls.map((c) => [parseAztecAddress(c.to), c.name])).toEqual([
+			[r.fpc, "sponsor_unconditionally"],
+			[HUB, "claim_from_pool"],
+			[HUB, "claim_from_pool"],
+		])
+		expect(r.sends).toHaveLength(1)
+	})
+})

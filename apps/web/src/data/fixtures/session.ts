@@ -4,13 +4,16 @@
  * was made for, at most two internal re-proofs, the journal's
  * `IN_FLIGHT` and `UNCERTAIN` for an earlier attempt, the send going through the guarded wallet so
  * `handoff` runs first, a journal record written before the send and restored on a refusal), and holds
- * the signature it was opened with in its closure only.
+ * the signature it was opened with in its closure only. A batch keeps the same rules for every note it
+ * carries, and its notes share one transaction hash.
  */
+import { MAX_BATCH, MULTICALL3 } from "@pp/bridge-core/batch"
 import { type Address, type Hash, type Hex, isAddressEqual, type TypedDataDefinition } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView, RegistrationCall, RegistrationStep } from "../stack-types"
+import { SPONSORED_CALLS_PER_TX } from "../chunks"
 import { BridgeFailure, ProviderError, providerCode, type UiCode } from "../errors"
 import { parseAztecAddress } from "../parse"
-import type { Attempt, ClaimHooks, Proved, Sent, Session, SessionPort, SubmitHooks } from "../ports"
+import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Proved, Sent, Session, SessionPort, SubmitHooks } from "../ports"
 import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
 import { readGate } from "./faults"
 import { ACCOUNTS, type FixtureBridge, type FixtureNote } from "./seed"
@@ -102,17 +105,35 @@ function journalled(c: Ctx, a: Attempt, note: FixtureNote, state: FixtureBridge[
 	}
 }
 
-function mine(c: Ctx, a: Attempt, note: FixtureNote, l1TxHash: Hex): FixtureBridge {
-	const b = journalled(c, a, note, "mined", l1TxHash)
-	const changeCommitment = BigInt(c.w.nextHex(31))
+interface Spend {
+	a: Attempt
+	note: FixtureNote
+}
+
+/** Mines `spends` in one Ethereum block under one hash. */
+function mineAll(c: Ctx, spends: readonly Spend[], l1TxHash: Hex): FixtureBridge[] {
+	const bridges = spends.map(({ a, note }) => journalled(c, a, note, "mined", l1TxHash))
+	const changes = spends.map(() => BigInt(c.w.nextHex(31)))
 	c.w.update((s) => {
 		s.l1Block++
-		note.status = "spent"
-		// The change keeps the label and its approval; a whole-note bridge leaves it at 0.
-		s.notes.push({ commitment: changeCommitment, label: note.label, value: note.value - a.amount, status: "approved" })
+		spends.forEach(({ a, note }, i) => {
+			note.status = "spent"
+			// The change keeps the label and its approval; a whole-note bridge leaves it at 0.
+			s.notes.push({ commitment: changes[i] as bigint, label: note.label, value: note.value - a.amount, status: "approved" })
+		})
 	})
-	upsertBridge(c.w, b)
-	return b
+	for (const b of bridges) upsertBridge(c.w, b)
+	return bridges
+}
+
+const mine = (c: Ctx, a: Attempt, note: FixtureNote, l1TxHash: Hex): FixtureBridge =>
+	mineAll(c, [{ a, note }], l1TxHash)[0] as FixtureBridge
+
+/** The journal's answer for an earlier attempt of the note. */
+function checkPrior(w: World, a: Attempt, o?: { acceptUncertain?: true }): void {
+	const prior = w.s.bridges.find((b) => b.id === idOf(a.note))
+	if (prior?.state === "sent") fail("IN_FLIGHT")
+	if (prior?.state === "pending" && !o?.acceptUncertain) fail("UNCERTAIN")
 }
 
 function checkSubmit(c: Ctx, a: Attempt, o?: { acceptUncertain?: true }): void {
@@ -126,9 +147,7 @@ function checkSubmit(c: Ctx, a: Attempt, o?: { acceptUncertain?: true }): void {
 	// The journal's answer for an earlier attempt that left no hash, so the page reads it back the same way.
 	if (fault === "UNCERTAIN" && note) upsertBridge(w, journalled(c, a, note, "pending"))
 	if (fault !== null) fail(fault)
-	const prior = w.s.bridges.find((b) => b.id === idOf(a.note))
-	if (prior?.state === "sent") fail("IN_FLIGHT")
-	if (prior?.state === "pending" && !o?.acceptUncertain) fail("UNCERTAIN")
+	checkPrior(w, a, o)
 }
 
 async function reprove(w: World, on: SubmitHooks): Promise<void> {
@@ -179,10 +198,74 @@ async function submit(c: Ctx, a: Attempt, on: SubmitHooks, o?: { acceptUncertain
 	return view(w, mine(c, a, note, hash))
 }
 
-async function claim(c: Ctx, id: string, on: ClaimHooks): Promise<Sent> {
+const bridgeOf = (w: World, a: Attempt): FixtureBridge => w.s.bridges.find((b) => b.id === idOf(a.note)) as FixtureBridge
+
+/** Each note of a batch once its one transaction may be out, as bridge-core reports it. */
+function settleBatch(c: Ctx, spends: readonly Spend[], hash: Hex, fault: string | null): BatchOutcome[] {
 	const { w } = c
-	const b = w.s.bridges.find((x) => x.id === id && x.owner === c.owner)
-	if (!b || stepOf(w, b) !== "claimable") return fail("NOT_CLAIMABLE")
+	const unsure = ({ a }: Spend): BatchOutcome => ({
+		note: a.note,
+		outcome: "uncertain",
+		code: "UNCERTAIN",
+		l1TxHash: hash,
+		record: view(w, bridgeOf(w, a)),
+	})
+	// bridge-core's receipt wait ends, and each note stays uncertain with the hash.
+	if (fault === "PENDING") return spends.map(unsure)
+	if (fault !== "REVERTED" && fault !== "COPIED")
+		return mineAll(c, spends, hash).map((b, i) => ({ note: (spends[i] as Spend).a.note, outcome: "bridged", record: view(w, b) }))
+	// A copier lands the first spend alone, under its own hash, before the batch, which then reverts whole.
+	const copied = fault === "COPIED" ? mineAll(c, spends.slice(0, 1), w.nextHex(32)) : []
+	const rest = spends.slice(copied.length)
+	for (const { a, note } of rest) upsertBridge(w, journalled(c, a, note, "reverted", hash))
+	w.update((s) => void s.l1Block++)
+	return [
+		...copied.map((b): BatchOutcome => ({ note: b.note, outcome: "bridged", record: view(w, b) })),
+		...rest.map(({ a }): BatchOutcome => {
+			const record = view(w, bridgeOf(w, a))
+			return { note: a.note, outcome: "open", code: "REVERTED", l1TxHash: hash, stale: null, record }
+		}),
+	]
+}
+
+/** As `submit`, for 2 to `MAX_BATCH` notes in one Multicall3 transaction: each note checked and journalled, one wallet request. */
+async function submitBatch(c: Ctx, attempts: readonly Attempt[], on: SubmitHooks): Promise<BatchOutcome[]> {
+	const { w } = c
+	const [first] = attempts
+	if (!first || attempts.length < 2 || attempts.length > MAX_BATCH) return fail("SPEND_MISMATCH")
+	checkSubmit(c, first)
+	for (const a of attempts.slice(1)) checkPrior(w, a)
+	await reprove(w, on)
+	if ((c.preflights.get(first.recipient) ?? -1) < w.timer.now()) fail("PREFLIGHT_REQUIRED")
+	c.preflights.delete(first.recipient)
+	const spends = attempts.map((a): Spend => {
+		const note = w.s.notes.find((n) => n.commitment === a.note)
+		return note?.status === "approved" && note.value >= a.amount ? { a, note } : fail("CONSUMED_ELSEWHERE")
+	})
+	const fault = w.takeFault("send")
+	const wallet = guardedProvider(sendingWallet(c.provider, fault, w.takeHang("send")), on.handoff)
+	const before = attempts.map((a) => w.s.bridges.find((b) => b.id === idOf(a.note)))
+	for (const { a, note } of spends) upsertBridge(w, journalled(c, a, note, "pending"))
+	let hash: Hex
+	try {
+		hash = (await wallet.request({ method: "eth_sendTransaction", params: [{ from: first.sender, to: MULTICALL3 }] })) as Hex
+	} catch (err) {
+		// bridge-core restores every record only on the wallet's no; any other failure may have sent, so each stays hashless.
+		if (providerCode(err) !== 4001)
+			return spends.map(({ a }) => ({ note: a.note, outcome: "uncertain", code: "UNCERTAIN", record: view(w, bridgeOf(w, a)) }))
+		for (const [i, a] of attempts.entries()) restore(w, a.note, before[i])
+		throw err
+	}
+	for (const { a, note } of spends) upsertBridge(w, journalled(c, a, note, "sent", hash))
+	on.sent(hash)
+	return settleBatch(c, spends, hash, fault)
+}
+
+/** One Aztec transaction claiming every record in `ids`; each must be claimable. */
+async function claimAll(c: Ctx, ids: readonly string[], on: ClaimHooks): Promise<Sent> {
+	const { w } = c
+	const bridges = ids.map((id) => w.s.bridges.find((x) => x.id === id && x.owner === c.owner))
+	if (bridges.some((b) => !b || stepOf(w, b) !== "claimable")) return fail("NOT_CLAIMABLE")
 	const fault = w.takeFault("claim")
 	await Promise.resolve()
 	on.handoff()
@@ -195,10 +278,47 @@ async function claim(c: Ctx, id: string, on: ClaimHooks): Promise<Sent> {
 	if (fault === "REVERTED")
 		return { txHash, status: "reverted", block: w.aztecBlock(), reason: "claim_from_pool: message already consumed" }
 	w.update((s) => {
-		b.state = "claimed"
-		s.aztecNotes.push({ owner: b.recipient, label: b.label, value: b.amount })
+		for (const b of bridges as FixtureBridge[]) {
+			b.state = "claimed"
+			s.aztecNotes.push({ owner: b.recipient, label: b.label, value: b.amount })
+		}
 	})
 	return { txHash, status: "success" }
+}
+
+const claim = (c: Ctx, id: string, on: ClaimHooks): Promise<Sent> => claimAll(c, [id], on)
+
+/** The pool asset every fixture note is in. */
+const FIXTURE_ASSET: Address = "0x00000000000000000000000000000000000a55e7"
+
+function batchPort(c: Ctx, proofs: WeakMap<Proved, Attempt>, live: () => void): BatchPort {
+	const { w } = c
+	return {
+		async limits() {
+			live()
+			return { asset: FIXTURE_ASSET, maxBatch: MAX_BATCH, capacity: (1n << 128n) - 1n }
+		},
+		async submit(ps, attempts, on) {
+			live()
+			const bound = ps.map((p) => {
+				const a = proofs.get(p)
+				proofs.delete(p)
+				return a
+			})
+			const [first] = attempts
+			const oneRun = attempts.every((a) => a.sender === first?.sender && a.recipient === first.recipient)
+			if (ps.length !== attempts.length || !oneRun || bound.some((a, i) => a !== attempts[i])) fail("SPEND_MISMATCH")
+			return submitBatch(c, attempts, on)
+		},
+		async claim(ids, on) {
+			live()
+			if (ids.length === 0 || ids.length > SPONSORED_CALLS_PER_TX || new Set(ids).size !== ids.length)
+				throw new RangeError(`a claim batch carries 1 to ${SPONSORED_CALLS_PER_TX} distinct records`)
+			if (new Set(ids.map((id) => w.s.bridges.find((b) => b.id === id)?.recipient)).size !== 1)
+				throw new RangeError("a claim batch claims to one recipient")
+			return claimAll(c, ids, on)
+		},
+	}
 }
 
 function waitClaimable(c: Ctx, id: string, signal: AbortSignal): Promise<void> {
@@ -213,7 +333,7 @@ function waitClaimable(c: Ctx, id: string, signal: AbortSignal): Promise<void> {
 
 function notes(c: Ctx): PoolNoteView[] {
 	if (!isAddressEqual(c.owner, ACCOUNTS.owner)) return []
-	return c.w.s.notes.map((n) => ({ ...n, asset: "0x00000000000000000000000000000000000a55e7" }))
+	return c.w.s.notes.map((n) => ({ ...n, asset: FIXTURE_ASSET }))
 }
 
 /** The fixture pool's keystore; its calldata is opaque here, only the call's function moves the world. */
@@ -341,6 +461,7 @@ function makeSession(c: Ctx, signature: Hex): Session {
 			if (b === undefined) return "unknown"
 			return b.state === "sent" ? "pending" : b.state === "reverted" ? "reverted" : "mined"
 		},
+		batch: batchPort(c, proofs, live),
 		close() {
 			held = null
 		},

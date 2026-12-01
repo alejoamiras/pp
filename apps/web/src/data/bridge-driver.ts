@@ -1,18 +1,21 @@
 /**
- * Runs one note's bridge against a `Session` and reports through `dispatch`. Proving waits two frames
- * so the pause message paints, then gives up after 60 s on the injected timer, because a failing prover
- * can hang without an error. A preflight is re-run at Submit once it is 9 minutes old, since bridge-core
- * keeps one for 10.
+ * Runs a bridge against a `Session` and reports through `dispatch`: one note's, or several notes' in
+ * one Ethereum transaction. Proving waits two frames so the pause message paints, then gives up after
+ * 60 s on the injected timer, because a failing prover can hang without an error; each proof of a batch
+ * gets its own 60 s. A preflight is re-run at Submit once it is 9 minutes old, since bridge-core keeps
+ * one for 10, and again after a batch's last proof.
  */
+import { bridgeableMax, type Left, type SelectionInput, selectBridgeNotes } from "@pp/bridge-core/batch"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import type { Refusal } from "./actions"
-import type { BridgeEvent, Failure } from "./bridge-machine"
+import type { BatchPick, BatchRun, BridgeEvent, Failure, PickPatch } from "./bridge-machine"
 import { offerFor, RESUBMITS } from "./bridge-machine"
-import { codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
+import { SPONSORED_CALLS_PER_TX } from "./chunks"
+import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
-import type { Attempt, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
-import { checkAttempt, type Found, type PriorKind, priorAttempt } from "./reconcile"
+import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
+import { checkAttempt, type Found, GONE, type PriorKind, priorAttempt } from "./reconcile"
 
 /** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
 export const PROVE_DEADLINE_MS = 60_000
@@ -116,9 +119,11 @@ export interface Outstanding {
 	readonly sends: Set<bigint>
 	/** Records with a claim under way, or one the chain dropped or never answered, with its hash when known. */
 	readonly claims: Map<string, Hex | null>
+	/** A claim of several records under way: the next is built only once it settles, since note delivery is ordered across transactions. */
+	readonly chunk: { running: boolean }
 }
 
-export const createOutstanding = (): Outstanding => ({ sends: new Set(), claims: new Map() })
+export const createOutstanding = (): Outstanding => ({ sends: new Set(), claims: new Map(), chunk: { running: false } })
 
 export interface DriverDeps {
 	outstanding: Outstanding
@@ -145,6 +150,19 @@ export interface CheckInput {
 	recipient: string
 }
 
+/** The main form's bridge: an amount, from whichever notes the selection picks. */
+export interface BatchInput {
+	amount: bigint
+	/** As typed or as the connection lists it; parsed here. */
+	recipient: string
+}
+
+/** The most one bridge can carry now, and the notes it leaves out, by the rule `submitBatch` picks with. */
+export interface Bridgeable {
+	max: bigint
+	left: readonly Left[]
+}
+
 export type Dispatch = (e: BridgeEvent) => void
 
 interface Flags {
@@ -167,21 +185,35 @@ interface State {
 	active: Set<bigint>
 	/** Notes with a transaction pending at the RPC, from the session's answer or the last reconciliation. */
 	inFlight: ReadonlySet<bigint>
+	/**
+	 * Notes the last reconciliation found unconfirmed or still sending. A batch never picks them; a single
+	 * Submit asks the journal instead, so its explicit retry stays open.
+	 */
+	unsettled: ReadonlySet<bigint>
 	/** Notes spent outside this bridge: they never send again from this page. */
 	closed: Map<bigint, UiCode>
 	/** The page's `Outstanding.claims`. */
 	claims: Map<string, Hex | null>
+	/** The page's `Outstanding.chunk`. */
+	chunk: { running: boolean }
 }
 
-/** Why Submit must not start, or `null`. Each refusal happens before any call into the session. */
-function submitRefusal(input: SubmitInput, ctx: LiveContext, chainId: number): UiCode | null {
+/** Why a send from this context to `rawRecipient` must not start, or `null`. */
+function contextRefusal(rawRecipient: string, ctx: LiveContext, chainId: number): UiCode | null {
 	if (ctx.owner === null) return "SESSION_CLOSED"
 	if (ctx.account === null) return "NO_SENDER"
 	if (ctx.chainId !== chainId) return "CHAIN_MISMATCH"
 	if (isAddressEqual(ctx.account, ctx.owner)) return "SENDER_IS_OWNER"
-	const recipient = parseAztecAddress(input.recipient)
+	const recipient = parseAztecAddress(rawRecipient)
 	if (recipient === null) return "RECIPIENT_INVALID"
 	if (ctx.epoch === null || !ctx.aztecAccounts.includes(recipient)) return "RECIPIENT_NOT_IN_WALLET"
+	return null
+}
+
+/** Why Submit must not start, or `null`. Each refusal happens before any call into the session. */
+function submitRefusal(input: SubmitInput, ctx: LiveContext, chainId: number): UiCode | null {
+	const refused = contextRefusal(input.recipient, ctx, chainId)
+	if (refused !== null) return refused
 	if (input.note.status !== "approved" || input.note.value === 0n) return "NOTE_NOT_BRIDGEABLE"
 	if (input.amount <= 0n || input.amount > input.note.value) return "AMOUNT_INVALID"
 	return null
@@ -261,26 +293,33 @@ function extraOf(err: unknown): Partial<Failure> {
 
 const CLOSES: ReadonlySet<UiCode> = new Set(["CONSUMED_ELSEWHERE"])
 
-/** Remembers what a code means for the note's next Submit. */
-function remember(st: State, code: UiCode, note: bigint): void {
-	if (code === "IN_FLIGHT") st.inFlight = new Set([...st.inFlight, note])
-	if (CLOSES.has(code)) st.closed.set(note, code)
+/** Remembers what a code means for the note's next Submit; `null` for a batch's code, which names no one note. */
+function remember(st: State, code: UiCode, note: bigint | null): void {
+	if (code === "IN_FLIGHT" && note !== null) st.inFlight = new Set([...st.inFlight, note])
+	if (CLOSES.has(code) && note !== null) st.closed.set(note, code)
 	if (code === "PREFLIGHT_REQUIRED") st.binding = null
 }
 
+/** Where a run is: the step a failure stops, and whether the wallet has been asked to send. */
+interface RunState {
+	during: Failure["during"]
+	handedOff: boolean
+}
+
 /** What a failed Submit means; nothing here resends. */
-function outcome(st: State, err: unknown, a: Attempt, during: Failure["during"], handedOff: boolean): BridgeEvent {
+function outcome(st: State, err: unknown, a: Attempt, run: RunState, note: bigint | null = a.note): BridgeEvent {
+	const { during, handedOff } = run
 	if (err instanceof ProveTimeout) return failure("PROVE_TIMEOUT", "preparing")
 	const stopped = handedOff ? null : stoppedBefore(st, isCurrent(a, st.deps.context()))
 	if (stopped !== null) return failure(stopped, during)
 	if (handedOff && isWalletRefusal(err)) return { type: "declined" }
 	// Past the handoff, an error without a code may hide a sent transaction with no hash: UNCERTAIN.
 	const code = codeOf(err) ?? (handedOff ? "UNCERTAIN" : during === "preparing" ? "PROVE_FAILED" : "RPC_FAILED")
-	remember(st, code, a.note)
+	remember(st, code, note)
 	return failure(code, code === "REVERTED" ? "submitted" : during, extraOf(err))
 }
 
-function freeze(st: State, input: SubmitInput, ctx: LiveContext): Attempt {
+function freeze(st: State, input: { note: bigint; amount: bigint; recipient: string }, ctx: LiveContext): Attempt {
 	return Object.freeze({
 		seq: ++st.seq,
 		owner: ctx.owner as Address,
@@ -290,10 +329,35 @@ function freeze(st: State, input: SubmitInput, ctx: LiveContext): Attempt {
 		deployment: st.deps.deployment.id,
 		chainId: st.deps.deployment.chainId,
 		epoch: ctx.epoch as number,
-		note: input.note.commitment,
+		note: input.note,
 		amount: input.amount,
 	})
 }
+
+function sendHooks(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal, run: RunState): SubmitHooks {
+	return {
+		reproving: (code) => emit({ type: "reproving", code }),
+		sent: (txHash) => emit({ type: "sent", txHash }),
+		// Aborting stops a wallet request only before it starts; one already issued still needs its
+		// outcome remembered, so the caller's catch runs `outcome` for an aborted run too.
+		handoff: () => {
+			// viem can call this twice for one send (a -32601 retried as wallet_sendTransaction): a refused second call hands nothing off.
+			run.handedOff = false
+			assertLive(st, a, signal)
+			run.handedOff = true
+			if (st.binding) st.binding.consumed = true
+			run.during = "submitted"
+			emit({ type: "handoff" })
+		},
+	}
+}
+
+/** A replaced run keeps going in the background but never touches the screen it no longer owns. */
+const ownScreen =
+	(dispatch: Dispatch, signal: AbortSignal): Dispatch =>
+	(e) => {
+		if (!signal.aborted) dispatch(e)
+	}
 
 /** Nothing here answers for an uncertain note from memory: its journal and the chain decide, in `priorOutcome` and `Session.submit`. */
 function refusalOf(st: State, input: SubmitInput, ctx: LiveContext): UiCode | null {
@@ -379,10 +443,7 @@ async function submit(
 ): Promise<BridgeRecordView | null> {
 	const n = input.note.commitment
 	if (st.active.has(n)) return null
-	// A replaced run keeps going in the background but never touches the screen it no longer owns.
-	const emit: Dispatch = (e) => {
-		if (!signal.aborted) dispatch(e)
-	}
+	const emit = ownScreen(dispatch, signal)
 	const ctx = st.deps.context()
 	const refusal = refusalOf(st, input, ctx)
 	if (refusal !== null) {
@@ -390,25 +451,10 @@ async function submit(
 		return null
 	}
 	st.active.add(n)
-	const a = freeze(st, input, ctx)
+	const a = freeze(st, { note: n, amount: input.amount, recipient: input.recipient }, ctx)
 	emit({ type: "submit", attempt: a })
-	let during: Failure["during"] = "preparing"
-	let handedOff = false
-	const hooks: SubmitHooks = {
-		reproving: (code) => emit({ type: "reproving", code }),
-		sent: (txHash) => emit({ type: "sent", txHash }),
-		// Aborting stops a wallet request only before it starts; one already issued still needs its
-		// outcome remembered, so the catch below runs `outcome` for an aborted run too.
-		handoff: () => {
-			// viem can call this twice for one send (a -32601 retried as wallet_sendTransaction): a refused second call hands nothing off.
-			handedOff = false
-			assertLive(st, a, signal)
-			handedOff = true
-			if (st.binding) st.binding.consumed = true
-			during = "submitted"
-			emit({ type: "handoff" })
-		},
-	}
+	const run: RunState = { during: "preparing", handedOff: false }
+	const hooks = sendHooks(st, a, emit, signal, run)
 	try {
 		const prior = flags.acceptUncertain ? null : await priorOutcome(st, a)
 		if (prior !== null) {
@@ -416,13 +462,13 @@ async function submit(
 			return prior.type === "record" ? prior.record : null
 		}
 		const proved = await prepareAndProve(st, a, emit, signal)
-		during = "prepared"
+		run.during = "prepared"
 		emit({ type: "proved" })
 		const record = await st.deps.session.submit(proved, a, hooks, flags.acceptUncertain ? { acceptUncertain: true } : undefined)
 		emit({ type: "record", record })
 		return record
 	} catch (err) {
-		emit(outcome(st, err, a, during, handedOff))
+		emit(outcome(st, err, a, run))
 		return null
 	} finally {
 		st.active.delete(n)
@@ -467,45 +513,356 @@ function sentOutcome(sent: Sent): BridgeEvent {
 	return failure("CLAIM_REVERTED", "claiming", sent.reason ? { reason: sent.reason } : {})
 }
 
-async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal): Promise<void> {
-	if (st.claims.has(record.id)) return
-	const ctx = st.deps.context()
-	const refusal = claimRefusal(st, record, ctx)
-	if (refusal !== null) return dispatch({ type: "refused", code: refusal })
-	const c: ClaimContext = {
-		owner: ctx.owner as Address,
-		selected: ctx.selected,
-		chainId: st.deps.deployment.chainId,
-		deployment: st.deps.deployment.id,
-		epoch: ctx.epoch as number,
-		recipient: record.recipient,
-	}
-	st.claims.set(record.id, null)
-	dispatch({ type: "claiming" })
+const claimContext = (st: State, ctx: LiveContext, recipient: AztecAddress): ClaimContext => ({
+	owner: ctx.owner as Address,
+	selected: ctx.selected,
+	chainId: st.deps.deployment.chainId,
+	deployment: st.deps.deployment.id,
+	epoch: ctx.epoch as number,
+	recipient,
+})
+
+/** Sends through `send` behind the claim's handoff check and reads what came of it; nothing here resends. */
+async function sendClaim(st: State, c: ClaimContext, signal: AbortSignal, send: (on: ClaimHooks) => Promise<Sent>): Promise<BridgeEvent> {
 	let handedOff = false
 	const handoff = () => {
 		if (signal.aborted || st.deps.claimRefusal() !== null || !claimCurrent(c, st.deps.context())) throw new ContextChanged()
 		handedOff = true
 	}
-	let event: BridgeEvent
 	try {
-		event = sentOutcome(await st.deps.session.claim(record.id, { epoch: c.epoch, handoff }))
+		return sentOutcome(await send({ epoch: c.epoch, handoff }))
 	} catch (err) {
-		event = claimOutcome(st, err, c, handedOff)
+		return claimOutcome(st, err, c, handedOff)
 	}
+}
+
+async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal): Promise<void> {
+	if (st.claims.has(record.id)) return
+	const ctx = st.deps.context()
+	const refusal = claimRefusal(st, record, ctx)
+	if (refusal !== null) return dispatch({ type: "refused", code: refusal })
+	const c = claimContext(st, ctx, record.recipient)
+	st.claims.set(record.id, null)
+	dispatch({ type: "claiming" })
+	const event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on))
 	// A pending claim keeps its record blocked: the page never resends it.
 	if (event.type === "claim-pending") st.claims.set(record.id, event.txHash)
 	else st.claims.delete(record.id)
 	if (!signal.aborted) dispatch(event)
 }
 
+const batchPort = (st: State): BatchPort => {
+	const port = st.deps.session.batch
+	if (!port) throw new BridgeFailure("BRIDGE_UNAVAILABLE")
+	return port
+}
+
+/** Every note a batch must not pick: held by a send of this page or by reconciliation, or closed. */
+const busyNotes = (st: State): ReadonlySet<bigint> => new Set([...st.inFlight, ...st.unsettled, ...st.active, ...st.closed.keys()])
+
+/** What a selection reads; its `busy` is taken after these reads, when it runs. */
+async function readSelection(st: State): Promise<Omit<SelectionInput, "busy">> {
+	const [notes, limits] = await Promise.all([st.deps.session.notes(), batchPort(st).limits()])
+	return { notes, asset: limits.asset, capacity: limits.capacity, maxBatch: limits.maxBatch }
+}
+
+async function bridgeable(st: State): Promise<Bridgeable> {
+	const input = { ...(await readSelection(st)), busy: busyNotes(st) }
+	// An amount of 0 picks nothing and reports every note left out.
+	return { max: bridgeableMax(input), left: selectBridgeNotes(input, 0n).left }
+}
+
+const SELECTION_CODES = {
+	INVALID_AMOUNT: "AMOUNT_INVALID",
+	NOTHING_BRIDGEABLE: "NOTE_NOT_BRIDGEABLE",
+	OVER_BRIDGEABLE: "OVER_BRIDGEABLE",
+} as const satisfies Record<string, UiCode>
+
+function batchRefusal(st: State, input: BatchInput, ctx: LiveContext): UiCode | null {
+	if (!st.deps.session.batch) return "BRIDGE_UNAVAILABLE"
+	if (input.amount <= 0n) return "AMOUNT_INVALID"
+	return st.deps.claimRefusal() ?? contextRefusal(input.recipient, ctx, st.deps.deployment.chainId)
+}
+
+async function submitBatch(st: State, input: BatchInput, dispatch: Dispatch, signal: AbortSignal): Promise<readonly BridgeRecordView[]> {
+	const emit = ownScreen(dispatch, signal)
+	const refuse = (code: UiCode) => {
+		emit({ type: "refused", code })
+		return []
+	}
+	const early = batchRefusal(st, input, st.deps.context())
+	if (early !== null) return refuse(early)
+	let read: Omit<SelectionInput, "busy">
+	try {
+		read = await readSelection(st)
+	} catch (err) {
+		emit(failure(codeOf(err) ?? "RPC_FAILED", "preparing"))
+		return []
+	}
+	// The context and the holds as they are after the reads; nothing awaits from here to the freeze.
+	const refused = batchRefusal(st, input, st.deps.context())
+	if (refused !== null) return refuse(refused)
+	const picks = selectBridgeNotes({ ...read, busy: busyNotes(st) }, input.amount)
+	if (!picks.ok) return refuse(SELECTION_CODES[picks.code])
+	const [one] = picks.picks
+	const note = one && picks.picks.length === 1 ? read.notes.find((n) => n.commitment === one.note) : undefined
+	if (one && note) {
+		const record = await submit(st, { note, amount: one.amount, recipient: input.recipient }, dispatch, signal, {})
+		return record ? [record] : []
+	}
+	return runBatch(st, picks.picks, input.recipient, emit, signal)
+}
+
+/** Proves every pick, the deadline restarting at each proof, and renews the preflight if proving outlasted it. */
+async function proveAll(st: State, attempts: readonly Attempt[], emit: Dispatch, signal: AbortSignal): Promise<Proved[]> {
+	const first = attempts[0] as Attempt
+	if (!fresh(st, first)) await runPreflight(st, first.recipient, first.epoch, emit, false)
+	assertLive(st, first, signal)
+	emit({ type: "proving" })
+	const proofs: Proved[] = []
+	for (const a of attempts) {
+		await st.deps.frame()
+		await st.deps.frame()
+		assertLive(st, a, signal)
+		proofs.push(await proveWithDeadline(st, a, signal))
+		assertLive(st, a, signal)
+		emit({ type: "batch-proved" })
+	}
+	// Called directly: the reducer drops a preflight's events while proving.
+	if (!fresh(st, first)) {
+		st.binding = null
+		await st.deps.session.preflight(first.recipient, first.epoch)
+		st.binding = { recipient: first.recipient, epoch: first.epoch, at: st.deps.timer.now(), consumed: false }
+		assertLive(st, first, signal)
+	}
+	return proofs
+}
+
+/** One proof left of a batch goes as a single send; a failure is placed from the journal like a batch's. */
+async function sendAll(
+	st: State,
+	proofs: readonly Proved[],
+	attempts: readonly Attempt[],
+	on: SubmitHooks,
+): Promise<readonly BatchOutcome[]> {
+	const [a] = attempts
+	const [p] = proofs
+	if (attempts.length > 1 || !a || !p) return batchPort(st).submit(proofs, attempts, on)
+	return [{ note: a.note, outcome: "bridged", record: await st.deps.session.submit(p, a, on) }]
+}
+
+const PICK_STATES = { open: "open", uncertain: "unconfirmed", consumed: "closed" } as const
+
+function pickOf(o: BatchOutcome): PickPatch {
+	if (o.outcome === "bridged") return { note: o.note, state: "bridged", record: o.record, claim: "waiting" }
+	const { note, outcome: kind, ...rest } = o
+	return { note, state: PICK_STATES[kind], ...rest }
+}
+
+/** A note's last record when none is open: claimed, reverted (the note is free), consumed elsewhere, or not placed. */
+function closedPick(record: BridgeRecordView, note: bigint): PickPatch {
+	if (record.step === "claimed") return { note, state: "claimed", record }
+	const error = typeof record.step === "object" ? record.step.error : null
+	if (error === "REVERTED") return { note, state: "open", code: "REVERTED", record }
+	if (error === "CONSUMED_ELSEWHERE") return { note, state: "closed", code: "CONSUMED_ELSEWHERE", record }
+	return { note, state: "unconfirmed", code: "UNKNOWN", record }
+}
+
+/** A pick as the journal and the chain show its note. */
+function foundPick(st: State, found: Found, note: bigint): PickPatch {
+	if (found.kind === "bridge") return { note, state: "bridged", record: found.record, claim: "waiting" }
+	if (found.kind === "closed") return closedPick(found.record, note)
+	const code = PRIOR_CODES[found.kind]
+	remember(st, code, note)
+	const record = "record" in found ? (found.record as BridgeRecordView) : undefined
+	const seen = record ? { record, ...(record.l1TxHash ? { l1TxHash: record.l1TxHash } : {}) } : {}
+	return { note, state: found.kind === "consumed" ? "closed" : "unconfirmed", code, ...seen }
+}
+
+/**
+ * Where each pick stands after a run that threw. Nothing was sent then, but a record whose restore
+ * failed keeps its hashless attempt, so each note is read as `priorAttempt` reads it; `code` is why a
+ * note with no open record is open.
+ */
+async function verifyPicks(st: State, attempts: readonly Attempt[], code: UiCode): Promise<PickPatch[]> {
+	const notes = await st.deps.session.notes().catch(() => null)
+	return Promise.all(
+		attempts.map(async ({ note }): Promise<PickPatch> => {
+			try {
+				const prior = await priorAttempt(st.deps.session, note)
+				if (prior !== null) return foundPick(st, prior, note)
+				const status = notes?.find((n) => n.commitment === note)?.status
+				return status && GONE.has(status) ? { note, state: "closed", code: "CONSUMED_ELSEWHERE" } : { note, state: "open", code }
+			} catch (err) {
+				return { note, state: "unconfirmed", code: codeOf(err) ?? "RPC_FAILED" }
+			}
+		}),
+	)
+}
+
+/** Proves and sends `picks` as one run, then places each pick. The caller has checked the context and the notes. */
+async function runBatch(
+	st: State,
+	picks: readonly { note: bigint; amount: bigint }[],
+	recipient: string,
+	emit: Dispatch,
+	signal: AbortSignal,
+): Promise<readonly BridgeRecordView[]> {
+	if (picks.some((p) => st.active.has(p.note))) {
+		emit({ type: "refused", code: "IN_FLIGHT" })
+		return []
+	}
+	const ctx = st.deps.context()
+	for (const p of picks) st.active.add(p.note)
+	const attempts = picks.map((p) => freeze(st, { note: p.note, amount: p.amount, recipient }, ctx))
+	const first = attempts[0] as Attempt
+	emit({ type: "batch", attempts })
+	const run: RunState = { during: "preparing", handedOff: false }
+	try {
+		const proofs = await proveAll(st, attempts, emit, signal)
+		run.during = "prepared"
+		emit({ type: "proved" })
+		const outcomes = await sendAll(st, proofs, attempts, sendHooks(st, first, emit, signal, run))
+		for (const o of outcomes) if (o.outcome !== "bridged") remember(st, o.code, o.note)
+		emit({ type: "batch-settled", picks: outcomes.map(pickOf) })
+		return outcomes.flatMap((o) => (o.outcome === "bridged" ? [o.record] : []))
+	} catch (err) {
+		const event = outcome(st, err, first, run, null)
+		emit(event)
+		const code = event.type === "failed" ? event.failure.code : "WALLET_REJECTED"
+		if (!signal.aborted) emit({ type: "batch-settled", picks: await verifyPicks(st, attempts, code) })
+		return []
+	} finally {
+		for (const p of picks) st.active.delete(p.note)
+	}
+}
+
+/** Why the open picks of `batch` must not go again, or `null`. */
+function restRefusal(st: State, batch: BatchRun, open: readonly BatchPick[]): UiCode | null {
+	const refused = st.deps.claimRefusal() ?? contextRefusal(batch.recipient, st.deps.context(), st.deps.deployment.chainId)
+	if (refused !== null) return refused
+	for (const { note } of open) {
+		const closed = st.closed.get(note)
+		if (closed !== undefined) return closed
+		if (st.inFlight.has(note) || st.active.has(note)) return "IN_FLIGHT"
+		if (st.unsettled.has(note)) return "UNCERTAIN"
+	}
+	return null
+}
+
+async function sendRest(st: State, batch: BatchRun, dispatch: Dispatch, signal: AbortSignal): Promise<readonly BridgeRecordView[]> {
+	const emit = ownScreen(dispatch, signal)
+	const open = batch.picks.filter((p) => p.state === "open")
+	if (batch.running || open.length === 0) return []
+	const refused = restRefusal(st, batch, open)
+	if (refused !== null) {
+		emit({ type: "refused", code: refused })
+		return []
+	}
+	return runBatch(st, open, batch.recipient, emit, signal)
+}
+
+/** Check again for one pick: reads only, as `check` does, and places the pick from what it finds. */
+async function checkPick(
+	st: State,
+	pick: BatchPick,
+	recipient: AztecAddress,
+	dispatch: Dispatch,
+	signal: AbortSignal,
+): Promise<BridgeRecordView | null> {
+	if (st.active.has(pick.note)) return null
+	const seq = st.seq
+	const stale = () => signal.aborted || st.seq !== seq
+	try {
+		const found = await checkAttempt(st.deps.session, pick.note, recipient)
+		if (stale()) return null
+		const patch = foundPick(st, found, pick.note)
+		dispatch({ type: "picks", picks: [patch] })
+		return patch.state === "bridged" ? (patch.record ?? null) : null
+	} catch (err) {
+		if (!stale()) dispatch({ type: "refused", code: codeOf(err) ?? "RPC_FAILED" })
+		return null
+	}
+}
+
+type BridgedPick = BatchPick & { record: BridgeRecordView }
+
+const bridgedPicks = (picks: readonly BatchPick[]): BridgedPick[] =>
+	picks.filter((p): p is BridgedPick => p.state === "bridged" && p.record !== undefined)
+
+/**
+ * Waits until every bridged pick's message can be consumed, so one claim carries them all. Waiting on
+ * each in turn ends once the highest message index is ready: an Inbox bucket can roll over inside one block.
+ */
+async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
+	const bridged = bridgedPicks(picks)
+	const held = bridged.filter((p) => st.claims.has(p.record.id))
+	if (held.length > 0 && !signal.aborted)
+		dispatch({
+			type: "picks",
+			picks: held.map((p) => ({ note: p.note, claim: "pending", claimTx: st.claims.get(p.record.id) ?? null })),
+		})
+	const waiting = bridged.filter((p) => !st.claims.has(p.record.id) && p.claim !== "ready")
+	try {
+		for (const p of waiting) await st.deps.session.waitClaimable(p.record.id, signal)
+		if (waiting.length > 0 && !signal.aborted)
+			dispatch({ type: "picks", picks: waiting.map((p) => ({ note: p.note, claim: "ready" })) })
+	} catch (err) {
+		if (!signal.aborted) dispatch(failure(codeOf(err) ?? "NOT_CLAIMABLE", "mined"))
+	}
+}
+
+/** The picks one claim carries: ready, with no claim of the page out, of one recipient, at most one transaction's calls. */
+function claimChunk(st: State, picks: readonly BatchPick[]): BridgedPick[] {
+	const ready = bridgedPicks(picks).filter((p) => p.claim === "ready" && !st.claims.has(p.record.id))
+	const to = ready[0]?.record.recipient
+	return ready.filter((p) => p.record.recipient === to).slice(0, SPONSORED_CALLS_PER_TX)
+}
+
+/** A chunk's outcome on its picks; a failure also shows as the screen's, each pick ready to claim again. */
+function chunkEvents(chunk: readonly BridgedPick[], event: BridgeEvent): BridgeEvent[] {
+	const each = (patch: Omit<PickPatch, "note">): PickPatch[] => chunk.map((p) => ({ note: p.note, ...patch }))
+	if (event.type === "claimed")
+		return [{ type: "picks", picks: chunk.map((p) => ({ note: p.note, state: "claimed", record: p.record })) }]
+	if (event.type === "claim-pending") return [{ type: "picks", picks: each({ claim: "pending", claimTx: event.txHash }) }]
+	if (event.type === "claim-declined") return [{ type: "picks", picks: each({ claim: "ready" }), notice: { kind: "claim-declined" } }]
+	return [{ type: "picks", picks: each({ claim: "ready" }) }, event]
+}
+
+async function claimBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
+	const chunk = claimChunk(st, picks)
+	const [first] = chunk
+	if (!first || st.chunk.running) return
+	const ctx = st.deps.context()
+	const refusal = claimRefusal(st, first.record, ctx)
+	if (refusal !== null) return dispatch({ type: "refused", code: refusal })
+	const c = claimContext(st, ctx, first.record.recipient)
+	const ids = chunk.map((p) => p.record.id)
+	st.chunk.running = true
+	for (const id of ids) st.claims.set(id, null)
+	dispatch({ type: "picks", picks: chunk.map((p) => ({ note: p.note, claim: "sending" })) })
+	let event: BridgeEvent
+	try {
+		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on))
+	} finally {
+		st.chunk.running = false
+	}
+	// A pending claim keeps every record of its chunk blocked: the page never resends them.
+	for (const id of ids) {
+		if (event.type === "claim-pending") st.claims.set(id, event.txHash)
+		else st.claims.delete(id)
+	}
+	if (!signal.aborted) for (const e of chunkEvents(chunk, event)) dispatch(e)
+}
+
 /**
  * One driver per open session. `submit` freezes an attempt and runs it to a mined record; `follow`
- * waits for it to become claimable (also after a reload); `claim` sends it from its recipient.
+ * waits for it to become claimable (also after a reload); `claim` sends it from its recipient. The
+ * batch calls do the same for the picks of one bridge of several notes, which the machine keeps.
  */
 export function createBridgeDriver(deps: DriverDeps) {
-	const { sends: active, claims } = deps.outstanding
-	const st: State = { deps, seq: 0, binding: null, active, inFlight: new Set(), closed: new Map(), claims }
+	const { sends: active, claims, chunk } = deps.outstanding
+	const st: State = { deps, seq: 0, binding: null, active, inFlight: new Set(), unsettled: new Set(), closed: new Map(), claims, chunk }
 	return {
 		/** Preflight and warm-up for the connected recipient, ahead of Submit. */
 		preflight: (recipient: string, dispatch: Dispatch, signal: AbortSignal) => preflight(st, recipient, dispatch, signal),
@@ -516,11 +873,30 @@ export function createBridgeDriver(deps: DriverDeps) {
 		check: (input: CheckInput, dispatch: Dispatch, signal: AbortSignal) => check(st, input, dispatch, signal),
 		follow: (record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal) => follow(st, record, dispatch, signal),
 		claim: (record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal) => claim(st, record, dispatch, signal),
+		/** The most the main form can bridge now and the notes it leaves out; reads the notes and the portal's capacity. */
+		bridgeable: () => bridgeable(st),
+		/**
+		 * The main form's Submit: picks the notes, then sends one as `submit` does or several in one
+		 * Ethereum transaction. Resolves with the records bridged, for `followBatch`.
+		 */
+		submitBatch: (input: BatchInput, dispatch: Dispatch, signal: AbortSignal) => submitBatch(st, input, dispatch, signal),
+		/** Send the rest: only a settled batch's open picks, at the amounts they were picked for. */
+		sendRest: (batch: BatchRun, dispatch: Dispatch, signal: AbortSignal) => sendRest(st, batch, dispatch, signal),
+		/** Check again for one pick; reads only. The record when it found the bridge. */
+		checkPick: (pick: BatchPick, recipient: AztecAddress, dispatch: Dispatch, signal: AbortSignal) =>
+			checkPick(st, pick, recipient, dispatch, signal),
+		followBatch: (picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal) => followBatch(st, picks, dispatch, signal),
+		/** Claims the next chunk of ready picks in one Aztec transaction; ignored while another chunk is out. */
+		claimBatch: (picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal) => claimBatch(st, picks, dispatch, signal),
 		/** The notes with a Submit under way here, which reconciliation must not take for unconfirmed. */
 		submitting: (): ReadonlySet<bigint> => new Set(st.active),
-		/** The notes reconciliation found pending at the RPC; each refuses a Submit until it leaves the set. */
-		hold: (notes: ReadonlySet<bigint>) => {
+		/**
+		 * The last reconciliation: notes pending at the RPC, each refusing a Submit until it leaves the set,
+		 * and notes unconfirmed or still sending, which a batch never picks.
+		 */
+		hold: (notes: ReadonlySet<bigint>, unsettled: ReadonlySet<bigint> = new Set()) => {
 			st.inFlight = notes
+			st.unsettled = unsettled
 		},
 	}
 }
