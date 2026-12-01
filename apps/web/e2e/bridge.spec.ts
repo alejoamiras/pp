@@ -15,7 +15,7 @@ import { DEMO_SENDER_ADDRESS } from "@pp/local-stack/accounts"
 import { messageOf } from "../src/data/errors"
 import { formatAmount, plainAmount } from "../src/ui/format"
 import { approvedNote, ownPoolUser, seededStack } from "./stack"
-import { connectWallet, openForm, signInToPool, stepLog, submitted, watchPage } from "./support"
+import { amountOf, connectWallet, openForm, signInToPool, stepLog, submitted, watchPage } from "./support"
 
 test.use({ family: "bridge", cells: 4, spares: 0 })
 test.skip(({ run }) => run.mode !== "stack", "the sandbox build bridges in the fixture world, which the unit suite covers")
@@ -94,7 +94,7 @@ test("bridges a pool note, claims it on Aztec and shows the balance under its la
 
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
 	const labelRow = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
-	await expect(labelRow).toContainText(formatAmount(amount, s.decimals, 2), { timeout: 30_000 })
+	await expect(amountOf(labelRow)).toHaveText(`${formatAmount(amount, s.decimals)}${s.symbol}`, { timeout: 30_000 })
 	await watch.clean()
 })
 
@@ -144,8 +144,8 @@ test("bridges two pool notes in one Ethereum transaction from one wallet request
 
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
 	for (const n of own.notes)
-		await expect(page.locator(`[data-testid="label-row"][data-label="${n.label}"]`)).toContainText(
-			formatAmount(n.value, s.decimals, 2),
+		await expect(amountOf(page.locator(`[data-testid="label-row"][data-label="${n.label}"]`))).toHaveText(
+			`${formatAmount(n.value, s.decimals)}${s.symbol}`,
 			{ timeout: 30_000 },
 		)
 	await watch.clean()
@@ -184,7 +184,7 @@ test("a reload mid-bridge picks the bridge up again and claims it; the local dev
 	await page.reload()
 	await signInToPool(page)
 	const frame = await connectWallet(page, wallet)
-	const record = page.getByTestId("bridge-record").filter({ hasText: formatAmount(amount, s.decimals, 2) })
+	const record = page.getByTestId("bridge-record").filter({ hasText: formatAmount(amount, s.decimals) })
 	await record.getByRole("button", { name: "Open" }).click()
 	await expect(screen).toHaveAttribute("data-step", "claimable", { timeout: WAIT.claimable })
 	step("claimable after reload")

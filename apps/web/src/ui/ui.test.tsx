@@ -77,10 +77,9 @@ describe("ui", () => {
 		screen.getByText("Reading this label's notes…")
 	})
 
-	it("Amount never shows a tiny non-zero value as 0", () => {
-		const { container } = render(<Amount value={1n} decimals={18} symbol="USDC" />)
-		const shown = (container.textContent ?? "").replace("USDC", "")
-		expect(shown).toBe("0.000000000000000001")
-		expect(Number(shown)).toBeGreaterThan(0)
+	it("Amount never shows a tiny non-zero value as 0, and shows every digit when exact", () => {
+		const shown = (exact: boolean) =>
+			(render(<Amount value={1n} decimals={18} symbol="USDC" exact={exact} />).container.textContent ?? "").replace("USDC", "")
+		expect([shown(false), shown(true)]).toEqual(["<0.000001", "0.000000000000000001"])
 	})
 })

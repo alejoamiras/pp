@@ -11,7 +11,7 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { formatAmount, plainAmount } from "../src/ui/format"
 import { approvedNote, seededStack } from "./stack"
-import { bridgeAndClaim, stepLog, submitted, watchPage } from "./support"
+import { amountOf, bridgeAndClaim, stepLog, submitted, watchPage } from "./support"
 
 test.use({ family: "unshield", cells: 1, spares: 0 })
 test.skip(({ run }) => run.mode !== "stack", "the sandbox build unshields in the fixture world, which the unit suite covers")
@@ -57,8 +57,10 @@ test("unshields part of a claimed label with the path its allow-list check read,
 	expect(receipt.hasExecutionSucceeded(), "the unshield's public step ran").toBe(true)
 
 	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(page.getByTestId("public-row")).toContainText(formatAmount(unshielded, s.decimals, 2), { timeout: WAIT.read })
-	await expect(row).toContainText(formatAmount(amount - unshielded, s.decimals, 2), { timeout: WAIT.read })
+	await expect(amountOf(page.getByTestId("public-row"))).toHaveText(`${formatAmount(unshielded, s.decimals)}${s.symbol}`, {
+		timeout: WAIT.read,
+	})
+	await expect(amountOf(row)).toHaveText(`${formatAmount(amount - unshielded, s.decimals)}${s.symbol}`, { timeout: WAIT.read })
 	step("balances read")
 	await watch.clean()
 })

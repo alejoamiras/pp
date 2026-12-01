@@ -96,7 +96,7 @@ describe("several Aztec accounts", () => {
 		await dialog.findByText(STAGE_COPY.wallet.title)
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
 		expect([
-			within(screen.getByTestId("public-row")).queryByText("−5.00 pending") !== null,
+			within(screen.getByTestId("public-row")).queryByText("−5 pending") !== null,
 			screen.queryByTestId("new-label-pending") !== null,
 			screen.queryByText(/ private, pending$/) !== null,
 		]).toEqual([true, !other, !other])
@@ -123,7 +123,7 @@ describe("several Aztec accounts", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
 		await app.user.click(tab(B))
 		await waitFor(() => expect(screen.getAllByTestId("label-row")).toHaveLength(1))
-		expect(labelRow(LABELS.active).getByText("5.00")).toBeTruthy()
+		expect(labelRow(LABELS.active).getByText("5")).toBeTruthy()
 	})
 
 	test("the bridge goes into the picked account", async () => {
@@ -196,6 +196,6 @@ describe("several Aztec accounts", () => {
 		expect(pending()).not.toBeNull()
 		await app.user.click(tab(B))
 		expect(pending()).toBeNull()
-		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Unshielding 5\.00 USDC from Fixture account/)
+		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Unshielding 5 USDC from Fixture account/)
 	})
 })

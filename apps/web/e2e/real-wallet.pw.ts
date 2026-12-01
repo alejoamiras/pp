@@ -169,8 +169,10 @@ test("claims", async ({ realWallet: rw, run }, testInfo) => {
 	expect(await rw.chain.feeJuice(account), "the wallet's account still holds no Fee Juice").toBe(0n)
 
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
-	const shown = formatAmount(amount, s.decimals, 2)
-	await expect(page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)).toContainText(shown, { timeout: 30_000 })
+	const shown = formatAmount(amount, s.decimals)
+	await expect(amountOf(page.locator(`[data-testid="label-row"][data-label="${note.label}"]`))).toHaveText(`${shown}${s.symbol}`, {
+		timeout: 30_000,
+	})
 	claimed = { label: note.label, amount, init: BigInt(initialized[0] ?? 0) }
 	expect(
 		refusals(rw).filter((r) => CRS_HOST.test(r.target)),
@@ -325,7 +327,7 @@ test("withdraws", async ({ realWallet: rw, run }) => {
 	expect(ticket).toMatchObject({ kind: "public", payee, amount: withdrawn })
 	expect(ticket?.l2TxHash.toLowerCase(), "the ticket comes from the exit the wallet sent").toBe(tx.hash.toLowerCase())
 	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(amountOf(row)).toHaveText(`${formatAmount(amount - withdrawn, s.decimals, 2)}${s.symbol}`, {
+	await expect(amountOf(row)).toHaveText(`${formatAmount(amount - withdrawn, s.decimals)}${s.symbol}`, {
 		timeout: READ_MS,
 	})
 	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the exit").toHaveLength(4)
@@ -345,8 +347,8 @@ test("pays the other account", async ({ realWallet: rw, run }) => {
 	const to = tabs.find((a) => a !== "" && a !== from)
 	if (!to) throw new Error(`no second account among the tabs ${JSON.stringify(tabs)}`)
 	const sent = left.amount / 2n
-	const change = `${formatAmount(left.amount - sent, s.decimals, 2)}${s.symbol}`
-	const credit = `${formatAmount(sent, s.decimals, 2)}${s.symbol}`
+	const change = `${formatAmount(left.amount - sent, s.decimals)}${s.symbol}`
+	const credit = `${formatAmount(sent, s.decimals)}${s.symbol}`
 	expect(credit, "the credit renders unlike the change, so a stale sender row fails").not.toBe(change)
 
 	const row = page.locator(`[data-testid="label-row"][data-label="${left.label}"]`)
@@ -404,7 +406,7 @@ test("pays the other account from two labels in one transaction", async ({ realW
 	const { from, to, label, change, credit } = paid
 	const page = rw.appPage
 	const s = await seededStack(run)
-	const shown = (v: bigint) => `${formatAmount(v, s.decimals, 2)}${s.symbol}`
+	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
 	const moved = change / 2n
 	expect(moved, "the change splits into two labels").toBeGreaterThan(0n)
 	await page.locator(`[data-testid="aztec-account"][data-address="${from}"]`).click()
@@ -471,7 +473,7 @@ test("requests", async ({ realWallet: rw, run }) => {
 	const { account, label, amount, born } = received
 	const page = rw.appPage
 	const s = await seededStack(run)
-	const shown = (v: bigint) => `${formatAmount(v, s.decimals, 2)}${s.symbol}`
+	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
 	const unshielded = amount / 2n
 	const requested = unshielded / 2n
 	expect(requested, "the unshielded part pays a request").toBeGreaterThan(0n)
@@ -581,7 +583,7 @@ test("bridges the most notes one bridge takes, then claims them with one approva
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
 	for (const n of own.notes) {
 		const row = page.locator(`[data-testid="label-row"][data-label="${n.label}"]`)
-		await expect(amountOf(row)).toHaveText(`${formatAmount(n.value, s.decimals, 2)}${s.symbol}`, { timeout: READ_MS })
+		await expect(amountOf(row)).toHaveText(`${formatAmount(n.value, s.decimals)}${s.symbol}`, { timeout: READ_MS })
 	}
 	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the claim").toHaveLength(walletSends + 1)
 })

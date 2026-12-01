@@ -105,7 +105,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		low = true
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
 		// The public row's lowered balance shows that the refetch, the notes' included, has rendered.
-		await within(screen.getByTestId("public-row")).findByText(/^1\.00/)
+		await within(screen.getByTestId("public-row")).findByText("1")
 		dialog.getByText("5 USDC")
 		expect(dialog.queryByLabelText(/Amount/)).toBeNull()
 	})

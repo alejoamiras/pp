@@ -45,7 +45,7 @@ test("one account requests a payment, the other pays the code from its public ba
 	if (!note || note.value < amount) throw new Error(`the stack holds no approved note of ${amount} or more`)
 	const unshielded = 6n
 	const paid = 3n
-	const shown = (v: bigint) => new RegExp(`^${literal(formatAmount(v, s.decimals, 2))}\\s*${literal(s.symbol)}$`)
+	const shown = (v: bigint) => new RegExp(`^${literal(formatAmount(v, s.decimals))}\\s*${literal(s.symbol)}$`)
 	const other = pool.take()
 	const wallet = { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address } as const
 	const { frame, row } = await bridgeAndClaim(page, { s, note, amount, wallet, l1, step, wait: WAIT })
