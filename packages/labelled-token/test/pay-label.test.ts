@@ -25,7 +25,6 @@ function clean(s: string): string {
 
 const hex = (t: string) => `"x${Buffer.from(t, "utf8").toString("hex")}"`
 
-/** What the lexeme at `i` contributes, and where the next one starts. */
 function lexeme(s: string, i: number): [string, number] {
 	const two = s.slice(i, i + 2)
 	if (two === "/*") return [" ", afterBlockComment(s, i)]
@@ -36,7 +35,7 @@ function lexeme(s: string, i: number): [string, number] {
 	return rawString(s, i) ?? (s[i] === '"' ? quoted(s, i) : [s[i] ?? "", i + 1])
 }
 
-/** A raw string (`r#"…"#`) opening at `i`, hex-encoded; `null` when none opens there. */
+/** `null` when no raw string (`r#"…"#`) opens at `i`. */
 function rawString(s: string, i: number): [string, number] | null {
 	const raw = /^r(#*)"/.exec(s.slice(i, i + 300))
 	if (!raw || (i > 0 && /\w/.test(s[i - 1] ?? ""))) return null
@@ -48,14 +47,12 @@ function rawString(s: string, i: number): [string, number] | null {
 	return [hex(s.slice(from, close)), close + end.length]
 }
 
-/** The plain string literal opening at `i`, hex-encoded. */
 function quoted(s: string, i: number): [string, number] {
 	let j = i + 1
 	while (j < s.length && s[j] !== '"') j += s[j] === "\\" ? 2 : 1
 	return [hex(s.slice(i + 1, j)), j + 1]
 }
 
-/** The index just past the block comment opening at `i`, nested ones included. */
 function afterBlockComment(s: string, i: number): number {
 	let depth = 0
 	let j = i
@@ -69,17 +66,31 @@ function afterBlockComment(s: string, i: number): number {
 	return j
 }
 
-/** The body of the first `fn <name>(` in `code`, between its braces; `null` when absent. */
-function body(code: string, name: string): string | null {
+/** What the first `fn <name>(` in `code` encloses in its parameter list (`(`) or body (`{`); `null` when absent. */
+function part(code: string, name: string, open: "(" | "{"): string | null {
 	const at = new RegExp(`\\bfn ${name} ?\\(`).exec(code)
 	if (!at) return null
-	const open = code.indexOf("{", at.index)
+	const close = open === "(" ? ")" : "}"
+	const from = code.indexOf(open, at.index)
 	let depth = 0
-	for (let j = open; j < code.length; j++) {
-		if (code[j] === "{") depth++
-		else if (code[j] === "}" && --depth === 0) return code.slice(open + 1, j)
+	for (let j = from; j < code.length; j++) {
+		if (code[j] === open) depth++
+		else if (code[j] === close && --depth === 0) return code.slice(from + 1, j)
 	}
 	return null
+}
+
+/** `code` with every nested block blanked, positions kept: what runs at the top level of a body. */
+function topLevel(code: string): string {
+	let depth = 0
+	return [...code]
+		.map((c) => {
+			if (c === "{") depth++
+			const kept = depth > 0 ? " " : c
+			if (c === "}") depth--
+			return kept
+		})
+		.join("")
 }
 
 /** Each violation of the pin over `sources` (file → cleaned code), production files only. */
@@ -94,22 +105,28 @@ function violations(sources: Record<string, string>): string[] {
 	if (!/#\[only_self\]/.test(head)) found.push("pay_label lost #[only_self]")
 	const uses = all.reduce((n, [, c]) => n + (c.match(/\bpay_label\b/g)?.length ?? 0), 0) - 1
 	if (uses !== 1) found.push(`pay_label has ${uses} call sites, not 1`)
-	const entry = body(main, "transfer_private_labels")
-	const call = entry ? /\bpay_label ?\( ?([a-z_][a-z0-9_]*) ?,/.exec(entry) : null
+	const entry = part(main, "transfer_private_labels", "{") ?? ""
+	const call = /\bpay_label ?\( ?([a-z_][a-z0-9_]*) ?,/.exec(entry)
 	if (!call) return [...found, "transfer_private_labels does not call pay_label with a local as owner"]
 	const owner = call[1] as string
-	const lets = entry?.match(new RegExp(`\\blet (mut )?${owner}\\b[^;]*;`, "g")) ?? []
-	if (lets.length !== 1 || lets[0] !== `let ${owner} = self.msg_sender();`)
-		found.push(`${owner} is not bound exactly once, immutably, to self.msg_sender()`)
-	if (new RegExp(`(^|[^.\\w])${owner} ?(=[^=]|[-+*/|&^]=)`).test((entry as string).replace(/\blet [^;]*;/g, "")))
-		found.push(`${owner} is reassigned`)
+	const named = new RegExp(`\\b${owner}\\b`)
+	if (named.test(part(main, "transfer_private_labels", "(") ?? "")) found.push(`${owner} is a parameter of transfer_private_labels`)
+	// Every `let` or `for` pattern that binds the name, destructuring included.
+	const bindings = [...entry.matchAll(/\b(?:let|for)\b([^;={]*)/g)].filter((m) => named.test(m[1] ?? ""))
+	const bound = topLevel(entry).indexOf(`let ${owner} = self.msg_sender();`)
+	if (bindings.length !== 1 || bound < 0 || bound > call.index)
+		found.push(`${owner} is not bound once, immutably, to self.msg_sender() before the call`)
+	if (new RegExp(`(^|[^.\\w])${owner} ?(=[^=]|[-+*/|&^]=)`).test(entry.replace(/\blet [^;]*;/g, ""))) found.push(`${owner} is reassigned`)
 	return found
 }
+
+/** A production source: not the `test` module, as a file or a directory. */
+const production = (rel: string) => rel.endsWith(".nr") && !/^test(\.nr$|[\\/])/.test(rel)
 
 function crate(): Record<string, string> {
 	const out: Record<string, string> = {}
 	for (const f of readdirSync(SRC, { recursive: true }) as string[]) {
-		if (!f.endsWith(".nr") || relative(SRC, join(SRC, f)).startsWith("test")) continue
+		if (!production(relative(SRC, join(SRC, f)))) continue
 		out[f] = clean(readFileSync(join(SRC, f), "utf8"))
 	}
 	return out
@@ -135,8 +152,32 @@ describe("pay_label pin", () => {
 			),
 		).toContain("pay_label has 2 call sites, not 1")
 		expect(violations(mutate("let owner = self.msg_sender();", "let mut owner = self.msg_sender(); owner = to;"))).toHaveLength(2)
-		expect(violations(mutate("let owner = self.msg_sender();", "let owner = to;"))).toEqual([
-			"owner is not bound exactly once, immutably, to self.msg_sender()",
+		const unbound = "owner is not bound once, immutably, to self.msg_sender() before the call"
+		expect(violations(mutate("let owner = self.msg_sender();", "let owner = to;"))).toEqual([unbound])
+		// The call takes a parameter while the binding sits in a scope the call never sees.
+		const param = {
+			...real,
+			"main.nr": main
+				.replace("fn transfer_private_labels(", "fn transfer_private_labels(owner: AztecAddress, ")
+				.replace("let owner = self.msg_sender();", "if false { let owner = self.msg_sender(); }"),
+		}
+		expect(violations(param)).toEqual(["owner is a parameter of transfer_private_labels", unbound])
+		expect(violations(mutate("let owner = self.msg_sender();", "let owner = self.msg_sender(); let (owner, _) = (to, 0);"))).toEqual([
+			unbound,
+		])
+		const late = main
+			.replace("let owner = self.msg_sender();", "")
+			.replace("assert(used != 0", "let owner = self.msg_sender(); assert(used != 0")
+		expect(violations({ ...real, "main.nr": late })).toEqual([unbound])
+	})
+
+	test("only the test module is left out", () => {
+		expect(["main.nr", "test_helpers.nr", "test/mod.nr", "test.nr", "test\\labels.nr"].map(production)).toEqual([
+			true,
+			true,
+			false,
+			false,
+			false,
 		])
 	})
 

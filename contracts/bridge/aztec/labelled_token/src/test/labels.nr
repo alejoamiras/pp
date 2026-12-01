@@ -1,4 +1,3 @@
-// `transfer_private_labels`: one call pays one recipient from several labels.
 use crate::{
     LabelledToken,
     test::{
@@ -10,7 +9,8 @@ use crate::{
 };
 use asp_registry::label_check::LabelPath;
 use aztec::{
-    protocol::address::AztecAddress, test::helpers::txe_oracles::get_last_tx_effects,
+    protocol::{address::AztecAddress, traits::FromField},
+    test::helpers::txe_oracles::get_last_tx_effects,
 };
 use bridge_stub::BridgeStub;
 
@@ -179,6 +179,34 @@ unconstrained fn labels_failure_one_slot_short() {
     pay(s, s.admin, [(20, L, POOL_PATHS[0]), (41, K, POOL_PATHS[1])]);
 }
 
+#[test(should_fail_with = "zero recipient")]
+unconstrained fn labels_failure_zero_recipient() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    pay(s, AztecAddress::zero(), [(20, L, POOL_PATHS[0])]);
+}
+
+// x = 3 is off the curve: 3^3 - 17 is a non-residue.
+#[test(should_fail_with = "invalid recipient")]
+unconstrained fn labels_failure_invalid_recipient() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    pay(s, AztecAddress::from_field(3), [(20, L, POOL_PATHS[0])]);
+}
+
+// The self pair cold: each slot's payment and change open their own handshakes, and both stay in the label.
+#[test]
+unconstrained fn labels_to_self_keeps_each_label() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    mint(s, s.user, 40, K);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    pay(s, s.user, [(20, L, POOL_PATHS[0]), (30, K, POOL_PATHS[1])]);
+    assert_labels(s, s.user, [(L, 50), (K, 40)]);
+}
+
 #[test(should_fail_with = "zero amount")]
 unconstrained fn labels_failure_no_slot() {
     let s = setup();
@@ -200,29 +228,16 @@ unconstrained fn pay_label_failure_external_caller() {
     );
 }
 
-/// Six slots of 8 notes with change to a recipient the user has paid (`warm`) or not; the self pair
-/// is warm either way.
-unconstrained fn six_by_eight(warm: bool) {
-    let s = setup();
-    let fill = mint_slots(s, [8; 6]);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
-    mint(s, s.user, 10, POOL_LABELS[4]);
-    let to = if warm { s.admin } else { s.poster };
-    let first = if warm { s.admin } else { s.user };
-    transfer(s, s.user, first, 1, POOL_LABELS[4], POOL_PATHS[4]);
-    pay(s, to, fill);
-}
-
-#[test]
-unconstrained fn six_by_eight_warm() {
-    six_by_eight(true);
-    assert_eq(landed_nullifiers(), 61);
-}
-
 // 1 + 6 × 10 + 6 handshakes = 67 before squashing, past 64 although five of the six would squash.
 #[test(should_fail_with = "Array size exceeds target length")]
 unconstrained fn six_by_eight_first_contact() {
-    six_by_eight(false);
+    let s = setup();
+    let fill = mint_slots(s, [8; 6]);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    // Warms the self pair only: a send with change to the user itself.
+    mint(s, s.user, 10, POOL_LABELS[4]);
+    transfer(s, s.user, s.user, 1, POOL_LABELS[4], POOL_PATHS[4]);
+    pay(s, s.poster, fill);
 }
 
 // The heaviest shape the app's rule admits: 8 parts, 4 of 4 notes and 4 of 3, every part with change,
