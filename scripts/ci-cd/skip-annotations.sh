@@ -2,7 +2,8 @@
 # Refuses a commit message on stdin that tells GitHub to skip workflows: a bracketed annotation
 # anywhere, or a `skip-checks: true` line. On a pull request GitHub reads them only in the head commit;
 # on a push, in the commit it lands. So a title or an earlier commit carrying one passes its PR's
-# checks and then lands on main with no push run. Matched regardless of case.
+# checks and then lands on main with no push run. Matched in any case and on any line, more broadly
+# than GitHub reads them, so no variant it might honour gets through.
 set -euo pipefail
 
 pattern='\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks:[[:space:]]*true[[:space:]]*$'
