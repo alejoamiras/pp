@@ -1,7 +1,7 @@
 // Payment requests between devices: the recipient's PXE must find a note a stranger completed in public,
 // and the payer's private step must meet the opening at its anchor. TXE shares one PXE and anchors at the
 // latest block, so neither shows there.
-import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Contract } from "@aztec-labs/aztec.js/contracts"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
@@ -187,6 +187,27 @@ describe("requests", () => {
 		expect(await publicBalance(payer.token, payer.from)).toBe(winner.by === payer ? 13n : 20n)
 		expect(await publicBalance(rival.token, rival.from)).toBe(winner.by === rival ? 7n : 15n)
 		paidNotes.push([code.label, ORIGIN_BIRTH, winner.amount])
+		expect(sorted(await recipientSees())).toEqual(sorted(paidNotes))
+	})
+
+	test("a payment proved before the intake pauses reverts in public when it lands after, and the code pays once the intake returns", async () => {
+		const { request: code } = await openRequest(recipient, base.node)
+		const before = await publicBalance(payer.token, payer.from)
+		const proven = await prove(payer, payer.token.methods.pay_request(code.commitment, code.key, 3n))
+		// The private step read the old intake at its anchor; only the public step sees the pause.
+		await registry.setIntake(AztecAddress.ZERO)
+		const late = await land(base.node, proven)
+		await registry.setIntake(intake)
+		expect(late.executionResult).toBe(TxExecutionResult.REVERTED)
+		const completion = await siloedRequestCompletion({ token: deployed.token.address, commitment: code.commitment })
+		expect(await nullifiersOf(base.node, late.txHash)).not.toContain(completion)
+		expect(await paymentsOf(code.commitment)).toEqual([])
+		expect(await publicBalance(payer.token, payer.from)).toBe(before)
+
+		const retry = await payRequest(payer, base.node, code, 3n)
+		expect(retry.receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
+		expect((await paymentsOf(code.commitment)).map((p) => p.txHash.toString())).toEqual([retry.receipt.txHash.toString()])
+		paidNotes.push([code.label, ORIGIN_BIRTH, 3n])
 		expect(sorted(await recipientSees())).toEqual(sorted(paidNotes))
 	})
 
