@@ -1,6 +1,6 @@
 /**
  * Chain time for a stack build: the latest block's timestamp on each chain, and the Aztec node's
- * proven block. Plain JSON-RPC to the Aztec node, so the page loads no Aztec client for it.
+ * finalized block. Plain JSON-RPC to the Aztec node, so the page loads no Aztec client for it.
  */
 import type { PublicClient } from "viem"
 import { z } from "zod"
@@ -40,8 +40,8 @@ export function stackClock(l1: Pick<PublicClient, "getBlock">, nodeUrl: string, 
 				(await nodeCall(nodeUrl, fetchFn, "node_getBlockData", ["latest"], latestBlock)).result.header.globalVariables.timestamp,
 			),
 		l1Now: async () => (await l1.getBlock({ blockTag: "latest" })).timestamp,
-		aztecProven: async () => {
-			const n = Number((await nodeCall(nodeUrl, fetchFn, "node_getBlockNumber", ["proven"], blockNumber)).result)
+		aztecFinalized: async () => {
+			const n = Number((await nodeCall(nodeUrl, fetchFn, "node_getBlockNumber", ["finalized"], blockNumber)).result)
 			if (!Number.isSafeInteger(n)) throw new Error("node_getBlockNumber: unexpected answer")
 			return n
 		},

@@ -21,7 +21,7 @@ import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types
 
 /**
  * An Aztec send as the chain reports it. `reason` is untrusted text; `block` is the block a reverted
- * send landed in, which the finality wait compares with the node's proven block.
+ * send landed in, which the finality wait compares with the node's finalized block.
  */
 /** `unconfirmed`: the wallet returned the hash, but its outcome could not be read. */
 export type Sent =
@@ -315,8 +315,8 @@ export interface AllowListPort {
 export interface ChainClock {
 	aztecNow(): Promise<bigint>
 	l1Now(): Promise<bigint>
-	/** The Aztec node's proven block number: every block up to it is covered by an epoch proof on Ethereum. */
-	aztecProven(): Promise<number>
+	/** The Aztec node's finalized block number: its epoch proof sits in a finalized Ethereum block. */
+	aztecFinalized(): Promise<number>
 }
 
 /** An Aztec transaction as the page's node reads it now: `pending` covers pending, dropped and unknown, none of them final. */

@@ -7,7 +7,7 @@ import type { Activity, BalanceRead, Change, Stage } from "../data/pending"
 import type { Sent } from "../data/ports"
 import type { DataSource } from "../data/source"
 import { beforeHandoffOutcome, DELIVERS, isFinal, REVERT_WAITS_FINALITY, sentOutcome, type TxAction, type TxOutcome } from "../data/tx"
-import { useAztecProven } from "./queries"
+import { useAztecFinalized } from "./queries"
 
 /** A send from one account that may still land: `txHash` is what a Refresh reads, absent when the wallet's send threw. */
 type Unsettled = { action: TxAction; txHash?: Hex }
@@ -130,8 +130,8 @@ export interface SendHooks {
 
 /**
  * One Aztec send at a time from this page, so a first send to a new recipient always goes alone; and
- * after an unshield or a private exit reverts, no change-making spend until the node's proven block
- * reaches the block it reverted in. A failed read of the proven block keeps the wait.
+ * after a shield, an unshield or a private exit reverts, no delivering send until the node's finalized block
+ * reaches the block it reverted in. A failed read of the finalized block keeps the wait.
  *
  * A send that may still land holds its account: no send from it until a Refresh the user makes reads
  * that transaction included or reverted. A pending receipt or a failed read keeps the hold, and one
@@ -149,8 +149,8 @@ export function useTx(source: DataSource, refresh: () => void) {
 	const [known, setKnown] = useState<ReadonlySet<string>>(() => new Set())
 	const held = useRef(new Map<AztecAddress, Unsettled>())
 	const [holds, setHolds] = useState<ReadonlyMap<AztecAddress, Unsettled>>(() => new Map())
-	const proven = useAztecProven(source, revertBlock !== null).data
-	const waitingFinality = revertBlock !== null && !isFinal(revertBlock, proven)
+	const finalized = useAztecFinalized(source, revertBlock !== null).data
+	const waitingFinality = revertBlock !== null && !isFinal(revertBlock, finalized)
 
 	const hold = useCallback((from: AztecAddress, u: Unsettled | null) => {
 		if (u === null) held.current.delete(from)

@@ -116,7 +116,7 @@ const MESSAGES: Record<UiCode, string> = {
 	TX_UNSETTLED_NO_HASH:
 		"Your last send from this account may have gone out, and the page has no transaction to check. Sending stays closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
 	WAIT_FINALITY:
-		"Send, Shield, Unshield and Withdraw wait for finality: the reverted transaction's block must be proven first. Refresh to check.",
+		"Send, Shield, Unshield and Withdraw wait for finality: the reverted transaction's block must be finalized first. Refresh to check.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",
 	LIST_TIMEOUT: "The allow list took too long to download, so no label was checked. Check again.",

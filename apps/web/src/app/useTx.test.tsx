@@ -20,19 +20,26 @@ const OPTS = { amount: 5n, changes: [] }
 
 /**
  * `reading` is the account's balance read a refresh starts after a send; it lands when that promise settles.
- * `proven` answers the node's proven block.
+ * `tips` answers the node's proven and finalized blocks, counting each read in `reads`.
  */
-function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint>; proven?: () => number } = {}) {
+function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint>; tips?: { proven(): number; finalized(): number } } = {}) {
 	const { source, control } = createFixtureSource(null)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
 	const { reading } = o
 	const refresh = () =>
 		void (reading && client.fetchQuery({ queryKey: ["aztec", FROM, "balances"], queryFn: () => reading }).catch(() => {}))
-	const { proven } = o
+	const { tips } = o
+	const reads = { count: 0 }
+	const tip = (read: () => number) => async () => {
+		reads.count++
+		return read()
+	}
 	const withReceipts = o.receipts ? { ...source, receipts: o.receipts } : source
-	const s = proven ? { ...withReceipts, clock: { ...source.clock, aztecProven: async () => proven() } } : withReceipts
-	return { result: renderHook(() => useTx(s, refresh), { wrapper }).result, control, client }
+	// The proven tip is no clock method: a page that reads it, as one did, lifts a hold the PXE still keeps.
+	const clock = tips && { ...source.clock, aztecProven: tip(tips.proven), aztecFinalized: tip(tips.finalized) }
+	const s = clock ? { ...withReceipts, clock } : withReceipts
+	return { result: renderHook(() => useTx(s, refresh), { wrapper }).result, control, client, reads }
 }
 
 const BALANCES = ["aztec", FROM, "balances"]
@@ -62,24 +69,28 @@ test.each([
 	expect(result.current.blocked("unshield", FROM)).toBe(held)
 })
 
-test.each(["shield", "unshield"] as const)("a reverted %s holds a shield and a private send until its block is proven", async (action) => {
-	let proven = 39
-	const { result, client } = tx({ proven: () => proven })
-	const reverting = async (on: SendHooks): Promise<Sent> => {
-		on.handedOff()
-		on.sent()
-		return { status: "reverted", txHash: TX_HASH, block: 40 }
-	}
-	await act(async () => {
-		await result.current.run(action, FROM, reverting, OPTS)
-	})
-	const held = () => [result.current.blocked("shield", FROM), result.current.blocked("transferPrivate", FROM)]
-	await waitFor(() => expect(client.getQueryData(["clock", "aztec", "proven"])).toBe(39))
-	expect(held()).toEqual(["WAIT_FINALITY", "WAIT_FINALITY"])
-	proven = 40
-	await act(() => client.refetchQueries({ queryKey: ["clock", "aztec", "proven"] }))
-	await waitFor(() => expect(held()).toEqual([null, null]))
-})
+test.each(["shield", "unshield"] as const)(
+	"a reverted %s holds a shield and a private send until its block is finalized, not proven",
+	async (action) => {
+		let finalized = 39
+		const { result, client, reads } = tx({ tips: { proven: () => 40, finalized: () => finalized } })
+		const reverting = async (on: SendHooks): Promise<Sent> => {
+			on.handedOff()
+			on.sent()
+			return { status: "reverted", txHash: TX_HASH, block: 40 }
+		}
+		await act(async () => {
+			await result.current.run(action, FROM, reverting, OPTS)
+		})
+		const held = () => [result.current.blocked("shield", FROM), result.current.blocked("transferPrivate", FROM)]
+		await waitFor(() => expect(reads.count).toBe(1))
+		await act(async () => {})
+		expect(held()).toEqual(["WAIT_FINALITY", "WAIT_FINALITY"])
+		finalized = 40
+		await act(() => client.refetchQueries({ queryKey: ["clock", "aztec"] }))
+		await waitFor(() => expect(held()).toEqual([null, null]))
+	},
+)
 
 test("a recipient is known per sender, as a first contact's handshake is", async () => {
 	const { result } = tx()

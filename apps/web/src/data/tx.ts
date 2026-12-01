@@ -39,10 +39,10 @@ export function beforeHandoffOutcome(err: unknown): TxOutcome {
 
 /**
  * Each constrained delivery from an account proves the one before it, so a revert that dropped one makes the
- * account's next delivery fail in the wallet until that block is final. Final means the node's proven block
- * has reached it; an unread proven block is not final.
+ * account's next delivery fail in the wallet until that block is final. Final means the node's finalized block
+ * has reached it, as the wallet's PXE frees a reverted tx's delivery only then; an unread one is not final.
  */
-export const isFinal = (revertBlock: number, proven: number | undefined): boolean => proven !== undefined && proven >= revertBlock
+export const isFinal = (revertBlock: number, finalized: number | undefined): boolean => finalized !== undefined && finalized >= revertBlock
 
 /**
  * Actions with a constrained delivery from the account: change, or a shield's note and announcement. An
