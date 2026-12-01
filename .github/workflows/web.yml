@@ -8,11 +8,16 @@ name: Web
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 concurrency:
-  group: web-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's runs share its number, so a new push to it cancels the older run. A run for a
+  # push to main or a dispatch is keyed by its commit: it never cancels a pull request's run, nor
+  # one for another commit.
+  group: web-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 permissions:
@@ -38,6 +43,7 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
+          # The branch, not the commit: on a push, paths-filter compares the push's `before` with it.
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # Positive-only, no `!` negations (dorny's some-quantifier footgun). The app and the kit
           # whole; the sources of what they load (bridge-core with its sandbox harness in scripts/,
@@ -102,7 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - name: Typecheck
@@ -133,7 +139,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       # setup-aztec shells out to bun, so it has to be on PATH first. Its default version is

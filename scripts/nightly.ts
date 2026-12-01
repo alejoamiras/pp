@@ -1,8 +1,8 @@
 /**
  * `bun run nightly`: suites too slow for a pull request. `.github/workflows/nightly.yml` runs this file
- * from the branch it tests (bridge-v1 when it exists, else main), so a lane adds its deep suite here in
- * its own branch, without touching main's workflow. Every suite must pass at least one test: a filter
- * that matches nothing exits 0 and would read as green.
+ * from the ref it tests, main unless a dispatch names another, so a branch's new deep suite runs in a
+ * dispatch of that branch before it lands. Every suite must pass at least one test: a filter that matches
+ * nothing exits 0 and would read as green.
  *
  *   bun run nightly [suite...]   every suite, or only the named ones
  *   bun scripts/nightly.ts --counts   each listed suite's count against its `expected`, running no suite

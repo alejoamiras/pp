@@ -203,6 +203,16 @@ function readFilters(file: string): string[] {
 	return [...new Set(read)]
 }
 
+/** Every `ref` a workflow's jobs pass, to a step or a called workflow, as [where, what uses it, ref]. */
+function refsOf(file: string, jobs: Record<string, { with?: { ref?: unknown }; steps?: Step[] }>): [string, string, unknown][] {
+	return Object.entries(jobs).flatMap(([name, job]) => [
+		...(job.with?.ref === undefined ? [] : [[`${file} → ${name}`, "a called workflow", job.with.ref] as [string, string, unknown]]),
+		...(job.steps ?? [])
+			.filter((step) => step.with?.ref !== undefined)
+			.map((step): [string, string, unknown] => [`${file} → ${name}: ${step.uses}`, step.uses ?? "", step.with?.ref]),
+	])
+}
+
 const FILTER_WORKFLOWS = [
 	"pr-quick.yml",
 	"bridge-contracts.yml",
@@ -524,6 +534,22 @@ describe("CI behavior-gating guard", () => {
 			for (const [name, job] of Object.entries(wf.jobs) as [string, { permissions?: unknown }][]) {
 				const want = name === "changes" ? { contents: "read", "pull-requests": "read" } : undefined
 				expect(job.permissions, `${file} → ${name}`).toEqual(want)
+			}
+		}
+	})
+
+	// A push run keyed like a pull request's would cancel it or be cancelled by it, and a checkout of the
+	// branch could test a commit newer than the run's; paths-filter alone needs the branch on a push.
+	test("the PR workflows also run on a push to main, keyed by commit and checking out that commit", () => {
+		const commitKey = "-${{ github.event.pull_request.number || github.sha }}"
+		for (const file of FILTER_WORKFLOWS) {
+			const wf = workflow(file)
+			expect(wf.on.push, file).toEqual({ branches: ["main"] })
+			expect(wf.concurrency.group, file).toEndWith(commitKey)
+			expect(wf.concurrency["cancel-in-progress"], file).toBe(true)
+			for (const [where, uses, ref] of refsOf(file, wf.jobs)) {
+				const want = uses.startsWith("dorny/paths-filter@") ? "github.ref" : "github.sha"
+				expect(ref, where).toBe(`\${{ github.event.pull_request.head.sha || ${want} }}`)
 			}
 		}
 	})

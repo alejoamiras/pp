@@ -1,11 +1,10 @@
 name: Nightly
 
-# Suites too slow for a pull request: `bun run nightly`, as defined by the branch under test. A
-# scheduled workflow runs only from the default branch while lanes merge into bridge-v1, so this one
-# checks out bridge-v1 when it exists, else main. That puts integration-branch code in main's cache
-# scope, so the job may only read caches (`cache-mode`, which binds any code the job runs, not just
-# the cache actions), every cache action is restore-only, the toolchain actions come from this
-# workflow's own commit, and no secret is used.
+# Suites too slow for a pull request: `bun run nightly`, as defined by the ref under test, main unless a
+# dispatch names another. A dispatched ref runs its own code in main's cache scope, so the job may only
+# read caches (`cache-mode`, which binds any code the job runs, not just the cache actions), every cache
+# action is restore-only, the toolchain actions come from this workflow's own commit, and no secret is
+# used.
 
 on:
   schedule:
@@ -13,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch, tag or commit to test; empty means bridge-v1 when it exists, else main
+        description: Branch, tag or commit to test; empty means main
         required: false
         default: ""
       suites:
@@ -25,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly-${{ inputs.ref || 'default' }}
+  group: nightly-${{ inputs.ref || 'refs/heads/main' }}
   cancel-in-progress: false
 
 jobs:
@@ -36,37 +35,15 @@ jobs:
     timeout-minutes: 140
     cache-mode: read
     steps:
-      - name: Resolve the ref under test
-        id: ref
-        env:
-          WANTED: ${{ inputs.ref }}
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-        # A ref pattern matches any ref ending in it (`feature/bridge-v1`, a tag of the same name), so
-        # the listed names are compared exactly; a listing that fails fails the job rather than reading
-        # as "absent".
-        run: |
-          if [ -n "$WANTED" ]; then
-            ref="$WANTED"
-          else
-            listed="$(git ls-remote "$REPO_URL" refs/heads/bridge-v1)"
-            if printf '%s\n' "$listed" | cut -f2 | grep -qx refs/heads/bridge-v1; then
-              ref=refs/heads/bridge-v1
-            else
-              ref=refs/heads/main
-            fi
-          fi
-          echo "testing $ref"
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ steps.ref.outputs.ref }}
+          ref: ${{ inputs.ref || 'refs/heads/main' }}
 
       # GitHub lists the run under the workflow's own branch and commit, not the one it tested.
       - name: Name the tested commit
         env:
-          REF: ${{ steps.ref.outputs.ref }}
+          REF: ${{ inputs.ref || 'refs/heads/main' }}
         run: echo "Tested \`$REF\` at \`$(git rev-parse HEAD)\`, with the workflow from \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
 
       # After the tested checkout, which would clean anything already in the workspace.
