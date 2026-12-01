@@ -4,7 +4,7 @@ import { BridgeFailure } from "./errors"
 /** `burn_for_exit` consumes at most this many notes per call. */
 export const MAX_NOTES_PER_BURN = 8
 
-/** App calls one sponsored transaction carries: the account entrypoint runs five, and the SponsoredFPC's payment is one. */
+/** `sponsoredBatch`'s bound on app calls: the account entrypoint runs five, and the SponsoredFPC's payment is one. */
 export const SPONSORED_CALLS_PER_TX = 4
 
 const desc = (a: bigint, b: bigint) => (a > b ? -1 : a < b ? 1 : 0)
@@ -91,7 +91,12 @@ export const txNullifiers = (parts: readonly PartShape[], handshakes: number, in
  */
 export const worstHandshakes = (parts: readonly PartShape[]): number => parts.reduce((sum, p) => sum + 1 + p.change, 0)
 
-/** Whether one transaction carries `parts` at the worst handshakes and with the account's initialization. */
+/**
+ * Whether one transaction carries `parts` at the worst handshakes and with the account's initialization. Nulo 1.3.0
+ * builds a first send with its constructor, a non-cancellable entrypoint and no instance publication, so the
+ * budget's spare is for a cancellable wallet: the local network lands the ceiling shapes as a first transaction built
+ * that way, and refuses one past them.
+ */
 export const fitsOneTx = (parts: readonly PartShape[]): boolean =>
 	parts.length <= MAX_LABELS_PER_TX && txNullifiers(parts, worstHandshakes(parts), ACCOUNT_INIT_NULLIFIERS) <= TX_NULLIFIER_BUDGET
 
