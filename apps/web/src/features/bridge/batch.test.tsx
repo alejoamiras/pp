@@ -115,7 +115,7 @@ const spends = () =>
 describe("the main entry", () => {
 	test("shows the most one bridge carries, and no row calls a usable note out of it, since an amount can pick any", async () => {
 		await home(storeWith(...FIVE))
-		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 230.00 USDC (up to 4 notes)"))
+		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 230 USDC (up to 4 notes)"))
 		expect(screen.queryByText(/Not in the main bridge/)).toBeNull()
 		for (const n of [A, B, C, D, E]) noteRow(n).getByRole("button", { name: "Bridge to Aztec" })
 		// A note the pool has not approved keeps its own reason.
@@ -149,9 +149,7 @@ describe("the main entry", () => {
 				return { batch: { ...port, limits: async () => ({ ...(await port.limits()), maxBatch: 1 }) } }
 			}),
 		)
-		await waitFor(() =>
-			expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 100.00 USDC (one note at a time)"),
-		)
+		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 100 USDC (one note at a time)"))
 		expect(screen.queryByText(/Not in the main bridge|only the largest/)).toBeNull()
 		await openMain(app, "50")
 		await waitFor(() =>
@@ -159,7 +157,7 @@ describe("the main entry", () => {
 		)
 		await submit(app)
 		await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
-		screen.getByText("From the 60.00 USDC note. 10.00 stays in the pool under the same label.")
+		screen.getByText("From the 60 USDC note. 10 stays in the pool under the same label.")
 		expect(app.control.state().notes.find((n) => n.commitment === B.toString())?.status).toBe("spent")
 		expect(app.control.state().bridges.map((b) => b.amount)).toEqual([(50n * USDC).toString()])
 	})
@@ -197,7 +195,7 @@ describe("the main entry", () => {
 		await openMain(app, "150")
 		const line = await screen.findByTestId("linkage")
 		expect(line.textContent).toContain("These 2 notes go in one Ethereum transaction, which shows publicly that they belong together.")
-		expect(line.textContent).toContain("10.00 USDC stays in the pool under")
+		expect(line.textContent).toContain("10 USDC stays in the pool under")
 		within(line).getByTitle(labelHex(LABELS.active))
 
 		await app.user.clear(field())
@@ -365,7 +363,7 @@ describe("the bridge screen, live or frozen", () => {
 		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
 		onTestFinished(() => visibility.mockRestore())
 		act(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))
-		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 360.00 USDC (up to 4 notes)"))
+		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 360 USDC (up to 4 notes)"))
 		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
 		expect(spends().map(([note]) => note)).toEqual([A.toString(), B.toString()])
 		screen.getByTestId("linkage")
@@ -510,9 +508,9 @@ describe("the bridge screen, live or frozen", () => {
 		act(() => app.control.advance(6))
 		await screen.findByText("Next, you")
 		expect([screen.getByRole("heading", { level: 2 }).textContent, screen.getByText(/^From the /).textContent, fact("Claim")]).toEqual([
-			"40.00 USDC to Aztec",
-			"From the 60.00 USDC note. 20.00 stays in the pool under the same label.",
-			"40.00USDC",
+			"40 USDC to Aztec",
+			"From the 60 USDC note. 20 stays in the pool under the same label.",
+			"40USDC",
 		])
 		expect(app.control.state().sent.l1).toBe(0)
 	})
@@ -574,7 +572,7 @@ describe("the bridge screen, live or frozen", () => {
 		const facts = within(await screen.findByTestId("resend-facts"))
 		const value = (term: string) => facts.getByText(term).nextElementSibling?.textContent
 		expect([value("Amount"), value("Sent from (Ethereum)"), value("Into (Aztec)")]).toEqual([
-			"50.00USDC",
+			"50USDC",
 			shortHex(ACCOUNTS.sender),
 			expect.stringContaining(shortHex(ACCOUNTS.aztec)),
 		])
@@ -587,14 +585,51 @@ describe("the bridge screen, live or frozen", () => {
 		await app.user.click(screen.getByRole("button", { name: "Check again" }))
 		await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("REVERTED"))
 		expect([screen.getByRole("heading", { level: 2 }).textContent, screen.getByText(/^From the /).textContent]).toEqual([
-			"50.00 USDC to Aztec",
-			"From the 60.00 USDC note. 10.00 stays in the pool under the same label.",
+			"50 USDC to Aztec",
+			"From the 60 USDC note. 10 stays in the pool under the same label.",
 		])
 		const facts = within(screen.getByTestId("resend-facts"))
 		const value = (term: string) => facts.getByText(term).nextElementSibling?.textContent
-		expect([value("Amount"), value("Sent from (Ethereum)")]).toEqual(["50.00USDC", shortHex(ACCOUNTS.sender)])
+		expect([value("Amount"), value("Sent from (Ethereum)")]).toEqual(["50USDC", shortHex(ACCOUNTS.sender)])
 		await app.user.click(screen.getByRole("button", { name: "Prove again" }))
 		await waitFor(() => expect(app.attempts.at(-1)).toEqual({ note: B, amount: 50n * USDC, sender: ACCOUNTS.sender }))
+	})
+})
+
+describe("an amount beside a send or a claim", () => {
+	test("of one note shows in full on the form, the stop that resends it and the claim card, as the resend binds it", async () => {
+		const proving = attempts()
+		const app = await home(memoryStore(), proving.patch)
+		await app.user.click(noteRow(A).getByRole("button", { name: "Bridge to Aztec" }))
+		await app.user.type(screen.getByLabelText(/Amount to bridge/), "50.009")
+		expect(fact("Stays in the pool")).toBe("49.991USDC")
+		app.control.failNext("submit", "RPC_FAILED")
+		await submit(app)
+		const facts = within(await screen.findByTestId("resend-facts"))
+		expect([
+			screen.getByRole("heading", { level: 2 }).textContent,
+			screen.getByText(/^From the /).textContent,
+			facts.getByText("Amount").nextElementSibling?.textContent,
+		]).toEqual(["50.009 USDC to Aztec", "From the 100 USDC note. 49.991 stays in the pool under the same label.", "50.009USDC"])
+		await app.user.click(screen.getByRole("button", { name: "Prove again" }))
+		await waitFor(() => expect(proving.seen.at(-1)).toEqual({ note: A, amount: 50_009_000n, sender: ACCOUNTS.sender }))
+		act(() => app.control.advance(6))
+		await screen.findByText("Next, you")
+		expect(fact("Claim")).toBe("50.009USDC")
+	})
+
+	test("of several notes shows in full in the figure, the linkage line, the header and each note's row", async () => {
+		const proving = attempts()
+		const app = await home(storeWith({ ...B60, value: 60_005_000n }), proving.patch)
+		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 160.005 USDC (up to 4 notes)"))
+		await openMain(app, "140.003")
+		expect((await screen.findByTestId("linkage")).textContent).toContain("20.002 USDC stays in the pool under")
+		app.control.failNext("send", "LOST")
+		await submit(app)
+		await screen.findByTestId("batch-send-facts")
+		expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("140.003 USDC to Aztec")
+		pickRow(B).getByText("40.003")
+		expect(proving.seen.find((a) => a.note === B)?.amount).toBe(40_003_000n)
 	})
 })
 

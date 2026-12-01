@@ -46,7 +46,7 @@ export function SendFacts({ amount, sender, recipient }: { amount?: bigint | nul
 					{
 						key: "amount",
 						term: "Amount",
-						value: amount === null ? "—" : <Amount value={amount} decimals={decimals} symbol={symbol} />,
+						value: amount === null ? "—" : <Amount exact value={amount} decimals={decimals} symbol={symbol} />,
 					},
 				]
 	return (

@@ -2,7 +2,7 @@ import { useApp } from "../../app/context"
 import { type BridgeMachine, RESUBMITS } from "../../data/bridge-machine"
 import { batchStage } from "../../data/model"
 import type { Screen } from "../../data/screen"
-import { ActionButton, Callout, formatAmount, LabelCrossing, Panel } from "../../ui"
+import { ActionButton, Callout, LabelCrossing, Panel, plainAmount } from "../../ui"
 import { WrongNetwork } from "../connect/SwitchNetwork"
 import { BridgeForm, FrozenForm, MainForm } from "./BridgeForm"
 import { BatchFlight, InFlight } from "./InFlight"
@@ -54,9 +54,9 @@ function Source({ mode }: { mode: View }) {
 	if (!note || (subject?.main && mode === "form")) return null
 	return (
 		<p className="text-meta text-ink-3">
-			From the {formatAmount(note.value, decimals)} {symbol} note.
+			From the {plainAmount(note.value, decimals)} {symbol} note.
 			{amount !== null && mode !== "form"
-				? ` ${formatAmount(note.value - amount, decimals)} stays in the pool under the same label.`
+				? ` ${plainAmount(note.value - amount, decimals)} stays in the pool under the same label.`
 				: ""}
 		</p>
 	)
@@ -97,7 +97,7 @@ export function BridgeScreen() {
 				<div>
 					<p className="text-cap font-bold tracking-[0.06em] text-ink-3 uppercase">{eyebrow(m, mode)}</p>
 					<h2 className="mt-1 text-2xl font-bold tracking-[-0.02em] sm:text-[2rem]">
-						{amount !== null && mode !== "form" ? `${formatAmount(amount, decimals)} ${symbol} to Aztec` : "Bridge to Aztec"}
+						{amount !== null && mode !== "form" ? `${plainAmount(amount, decimals)} ${symbol} to Aztec` : "Bridge to Aztec"}
 					</h2>
 					<Source mode={mode} />
 				</div>

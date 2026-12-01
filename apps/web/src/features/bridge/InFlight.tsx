@@ -73,7 +73,7 @@ function NextYou() {
 								amount === null ? (
 									"—"
 								) : (
-									<Amount value={amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
+									<Amount exact value={amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
 								),
 						},
 						{ key: "into", term: "Into", value: into ? <OwnerTag address={into} /> : "—" },

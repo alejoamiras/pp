@@ -31,7 +31,7 @@ export function PickRow({
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2.5">
 				{label !== undefined ? <LabelChip label={label} /> : <span className="text-meta text-ink-3">Pool note</span>}
-				<Amount value={pick.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
+				<Amount exact value={pick.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
 			</div>
 			{badge ? (
 				<div>

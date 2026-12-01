@@ -12,7 +12,7 @@ import { chainName } from "../../data/chain"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
 import { inputPrompt, parseAmount } from "../../data/parse"
-import { ActionButton, Amount, Bone, Callout, Facts, Field, formatAmount, LabelChip, plainAmount, shortHex } from "../../ui"
+import { ActionButton, Amount, Bone, Callout, Facts, Field, LabelChip, plainAmount, shortHex } from "../../ui"
 import { OwnerTag } from "../connect/OwnerTag"
 import { FailureCallout, SendFacts } from "./Failure"
 
@@ -166,7 +166,7 @@ export function BridgeForm({ note }: { note: PoolNoteView }) {
 					{
 						key: "change",
 						term: "Stays in the pool",
-						value: <Amount value={note.value - (amount ?? 0n)} decimals={decimals} symbol={symbol} />,
+						value: <Amount exact value={note.value - (amount ?? 0n)} decimals={decimals} symbol={symbol} />,
 					},
 					{ key: "from", term: "Sent from (Ethereum)", value: sender ? shortHex(sender) : "—", mono: true },
 					{ key: "to", term: "Into (Aztec)", value: recipient ? <OwnerTag address={recipient} /> : "—" },
@@ -186,7 +186,7 @@ export function BridgeableFigure({ figure }: { figure: Pick<Bridgeable, "max" | 
 	const { source } = useApp()
 	const { decimals, symbol } = source.deployment
 	const upTo = figure.maxBatch === 1 ? "one note at a time" : `up to ${figure.maxBatch} notes`
-	return <span data-testid="bridgeable">{`Bridge at most ${formatAmount(figure.max, decimals)} ${symbol} (${upTo})`}</span>
+	return <span data-testid="bridgeable">{`Bridge at most ${plainAmount(figure.max, decimals)} ${symbol} (${upTo})`}</span>
 }
 
 /** What a selection leaves in the pool: the last pick's change, under that note's label. */
@@ -243,7 +243,7 @@ function Linkage({ preview }: { preview: Preview }) {
 				{change && change.value > 0n ? (
 					<>
 						{" "}
-						{formatAmount(change.value, source.deployment.decimals)} {source.deployment.symbol} stays in the pool under{" "}
+						{plainAmount(change.value, source.deployment.decimals)} {source.deployment.symbol} stays in the pool under{" "}
 						<LabelChip label={change.label} />.
 					</>
 				) : null}

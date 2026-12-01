@@ -461,7 +461,7 @@ test("bridges the most notes one bridge takes, then claims them with one approva
 	await rw.l1.setAccount(anvilKey(own.index))
 	await signInToPool(page)
 	const main = page.getByTestId("bridge-main")
-	await expect(main.getByTestId("bridgeable")).toContainText(`Bridge at most ${formatAmount(total, s.decimals, 2)}`, {
+	await expect(main.getByTestId("bridgeable")).toContainText(`Bridge at most ${plainAmount(total, s.decimals)}`, {
 		timeout: READ_MS,
 	})
 	await rw.l1.setAccount(anvilKey(s.stack.accounts.sender.index))
