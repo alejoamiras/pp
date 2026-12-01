@@ -130,7 +130,7 @@ jobs:
         # runner stays green and a hang fails well inside the job's ceiling. Setup and the pool fetch,
         # cold on every run of a pull request that changes its pin, fall outside it.
         # behavior-gating.test.ts requires an entry per suite file.
-        timeout-minutes: ${{ fromJSON('{"bridge":4,"heartbeat":14,"imports":2,"shared-anvil":12,"teardown":13}')[matrix.suite] || 20 }}
+        timeout-minutes: ${{ fromJSON('{"bot":8,"bridge":4,"heartbeat":14,"imports":2,"shared-anvil":12,"teardown":13}')[matrix.suite] || 20 }}
         # A skipped or todo case is a gate that never ran, and the heartbeat's liveness case must pass by name.
         run: |
           start=$(date +%s)
