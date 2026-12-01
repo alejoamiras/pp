@@ -79,9 +79,10 @@ and amount the bot never saw; nothing the bot decides depends on them today.
 
 The bot reads one intake, the one its intake secret derives.
 
-- **Pause and resume.** `set_birth_intake(0)` stops new shields, openings and payments ("birth intake
-  unset"); a payment proven before the pause reverts with "intake changed", which leaves its request
-  payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)` resumes,
+- **Pause and resume.** `set_birth_intake(0)` refuses shields, openings and payments proven after it
+  ("birth intake unset"). A shield or opening proven before the pause still lands until its expiry,
+  `SPEND_WINDOW` (30 minutes) after its anchor, and announces to the paused intake; a payment proven
+  before the pause reverts with "intake changed", which leaves its request payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)` resumes,
   and every code opened before the pause is payable again. Do not restart a standalone bot during
   the pause: it refuses to start while the registry names another intake.
 - **Rotation.** Do not move to another intake while balances are outstanding. The bot restarted
