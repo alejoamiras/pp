@@ -135,6 +135,12 @@ approval. The Aztec side is the
 wallet, approved in its own windows; the Ethereum side is the kit's injected wallet, signing as the
 stack's seeded accounts.
 
+- **Local wallet build.** `PP_REAL_WALLET_EXTENSION_DIR=<dir>` runs the unpacked wallet build in
+  `<dir>` (its `manifest.json` at the root) in place of the pinned release. For local runs only: the
+  build is neither hashed nor attested, and a run with `CI` set refuses the variable. The `requests`
+  test needs a wallet that answers `getPrivateEvents` with decoded events, which the pinned 1.3.0 does
+  not, so it runs only with this variable set and is skipped otherwise; a skip never counts toward
+  the total.
 - **Pins.** `real-wallet/wallet-pin.json` (zip URL, size, sha256, provenance) and
   `real-wallet/crs-pin.json` (the proving points' compressed ranges and the decompressed G1). Bump
   the wallet with `bun real-wallet/pin-wallet.ts <tag>`, which needs `gh`, refuses a prerelease or a
