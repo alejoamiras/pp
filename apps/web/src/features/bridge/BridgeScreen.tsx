@@ -1,24 +1,18 @@
 import { useApp } from "../../app/context"
-import { type BridgeMachine, reselects } from "../../data/bridge-machine"
+import type { BridgeMachine } from "../../data/bridge-machine"
 import { batchStage } from "../../data/model"
+import type { Screen } from "../../data/screen"
 import { ActionButton, Callout, formatAmount, LabelCrossing, Panel } from "../../ui"
 import { WrongNetwork } from "../connect/SwitchNetwork"
-import { BridgeForm, MainForm } from "./BridgeForm"
+import { BridgeForm, FrozenForm, MainForm } from "./BridgeForm"
 import { BatchFlight, InFlight } from "./InFlight"
 
-const PROVING = new Set(["starting", "preflight", "proving"])
 const STEP_NUMBER: Record<string, number> = { prepared: 1, submitted: 2, mined: 3, claimable: 4, claiming: 5, claimed: 6 }
 
-/**
- * A batch, once started, keeps its own screen: after it settles its notes stay on view, never the form.
- * The main form comes back for any failure it answers by picking again, `prepared` ones included.
- */
-function modeOf(m: BridgeMachine, main: boolean): "form" | "proving" | "flight" | "batch" {
-	if (m.batch !== null) return "batch"
-	const before = m.step === "preparing" || m.failure?.during === "preparing" || (main && reselects(m))
-	if (!before) return "flight"
-	return m.attempt !== null && PROVING.has(m.phase) && !m.failure ? "proving" : "form"
-}
+type View = "form" | "proving" | "flight" | "batch"
+
+/** The form shows live, or frozen on Submit's snapshot while it picks or after a stop before any send; a run has its own view. */
+const viewOf = (s: Screen): View => (s.mode === "live" || s.view === "picking" || s.view === "failure" ? "form" : s.view)
 
 /** Compositor-only motion (the crossing's runner) and static text, so it holds while proving blocks the main thread. */
 function ProvingPause({ label }: { label: bigint | undefined }) {
@@ -39,7 +33,7 @@ function ProvingPause({ label }: { label: bigint | undefined }) {
 	)
 }
 
-function eyebrow(m: BridgeMachine, mode: ReturnType<typeof modeOf>): string {
+function eyebrow(m: BridgeMachine, mode: View): string {
 	if (mode === "batch") return batchStage(m) === "claimed" ? "Bridge complete" : `Bridge in progress · ${m.batch?.picks.length} notes`
 	if (mode !== "flight") return "Bridge to Aztec"
 	if (m.step === "claimed") return "Bridge complete"
@@ -48,7 +42,7 @@ function eyebrow(m: BridgeMachine, mode: ReturnType<typeof modeOf>): string {
 }
 
 /** Where the bridge's funds come from: one note and its change, or a batch's notes. */
-function Source({ mode }: { mode: ReturnType<typeof modeOf> }) {
+function Source({ mode }: { mode: View }) {
 	const { bridge, source } = useApp()
 	const { decimals, symbol } = source.deployment
 	const { subject, machine: m } = bridge
@@ -56,7 +50,7 @@ function Source({ mode }: { mode: ReturnType<typeof modeOf> }) {
 	const amount = subject?.amount ?? null
 	if (mode === "batch")
 		return <p className="text-meta text-ink-3">From {m.batch?.picks.length} pool notes, in one Ethereum transaction.</p>
-	// The main form lists its own picks for the amount typed, which an earlier run's note could contradict.
+	// The main form lists its own picks, live or frozen.
 	if (!note || (subject?.main && mode === "form")) return null
 	return (
 		<p className="text-meta text-ink-3">
@@ -73,23 +67,23 @@ function amountOf(m: BridgeMachine, subject: { amount: bigint | null } | null): 
 	return m.batch ? m.batch.picks.reduce((sum, p) => sum + p.amount, 0n) : (subject?.amount ?? null)
 }
 
-function Form() {
+function Form({ screen }: { screen: Screen }) {
 	const { subject } = useApp().bridge
 	const note = subject?.note ?? null
 	if (!subject?.main && !note) return null
 	return (
 		<div className="grid gap-4">
 			<WrongNetwork then="submit" />
-			{subject?.main ? <MainForm /> : note ? <BridgeForm note={note} /> : null}
+			{screen.mode === "frozen" ? <FrozenForm /> : subject?.main ? <MainForm /> : note ? <BridgeForm note={note} /> : null}
 		</div>
 	)
 }
 
 export function BridgeScreen() {
 	const { bridge, source, go } = useApp()
-	const { machine: m, subject } = bridge
+	const { machine: m, subject, screen } = bridge
 	const { decimals, symbol } = source.deployment
-	const mode = modeOf(m, subject?.main === true)
+	const mode = viewOf(screen)
 	const amount = amountOf(m, subject)
 	const stepKey = typeof m.step === "object" ? "failed" : m.step
 	return (
@@ -104,7 +98,7 @@ export function BridgeScreen() {
 				</div>
 				<ActionButton onClick={() => go("home")}>Back to balances</ActionButton>
 			</div>
-			{mode === "form" ? <Form /> : null}
+			{mode === "form" ? <Form screen={screen} /> : null}
 			{mode === "proving" ? <ProvingPause label={subject?.note?.label} /> : null}
 			{mode === "flight" ? <InFlight /> : null}
 			{mode === "batch" ? <BatchFlight /> : null}

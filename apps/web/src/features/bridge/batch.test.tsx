@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, describe, expect, test } from "vitest"
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { BridgeFailure, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
-import { LABELS } from "../../data/fixtures/seed"
+import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
+import { nullifierOf } from "../../data/fixtures/session"
 import { createWorld } from "../../data/fixtures/world"
 import type { Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { PoolNoteView } from "../../data/stack-types"
 import { target } from "../../target"
 import { connectAztec, memoryStore, noteRow, renderApp, signIn } from "../../test-utils/app"
-import { labelHex } from "../../ui"
+import { labelHex, shortHex } from "../../ui"
 
 afterEach(cleanup)
 
@@ -299,7 +300,7 @@ describe("the main entry", () => {
 		["its proof fails", "prove", "PROVE_FAILED"],
 		["its send's checks fail before the wallet is asked", "submit", "RPC_FAILED"],
 	] as const)(
-		"a one-note bridge that stops when %s resends nothing frozen: Prove again runs the form's picks for the amount typed",
+		"a one-note bridge that stops when %s resends nothing frozen: the live form's Submit picks again for the amount typed",
 		async (_, op, code) => {
 			const app = await home(storeWith(B60))
 			await openMain(app, "50")
@@ -312,13 +313,134 @@ describe("the main entry", () => {
 			await app.user.type(field, "90")
 			await waitFor(() => expect(spends().map(([note]) => note)).toEqual([A.toString()]))
 			expect(screen.queryByText(/^From the /)).toBeNull()
-			await app.user.click(within(screen.getByTestId("bridge-form")).getByRole("button", { name: "Prove again" }))
+			expect(within(screen.getByTestId("bridge-form")).queryByRole("button", { name: "Prove again" })).toBeNull()
+			await submit(app)
 			await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
 			const status = (n: bigint) => app.control.state().notes.find((x) => x.commitment === n.toString())?.status
 			expect([status(A), status(B)]).toEqual(["spent", "approved"])
 			expect(app.control.state().bridges.map((b) => b.amount)).toEqual([(90n * USDC).toString()])
 		},
 	)
+})
+
+describe("the bridge screen, live or frozen", () => {
+	test("a refresh while Submit reads its notes leaves the screen on the submitted picks and linkage line, and the send matches them", async () => {
+		let grown = false
+		const read: { gate: Promise<void> | null; open(): void } = { gate: null, open: () => {} }
+		const extra = (n: PoolNoteView): PoolNoteView => ({ ...n, commitment: D, value: 200n * USDC })
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => {
+				const port = session.batch as NonNullable<Session["batch"]>
+				return {
+					// Taken at the call, so a read under way keeps the list it started with.
+					notes: () => {
+						const now = grown
+						return session.notes().then((notes) => (now && notes[0] ? [...notes, extra(notes[0])] : notes))
+					},
+					batch: {
+						...port,
+						limits: async () => {
+							const gate = read.gate
+							read.gate = null
+							await gate
+							return port.limits()
+						},
+					},
+				}
+			}),
+		)
+		await openMain(app, "160")
+		await screen.findByTestId("linkage")
+		await waitFor(() => expect(formButton().disabled).toBe(false))
+		read.gate = new Promise((r) => {
+			read.open = r
+		})
+		await app.user.click(formButton())
+		await screen.findByText("Picking the notes…")
+		// Balances reads the notes again while Submit's own read is held, and finds one more.
+		grown = true
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+		onTestFinished(() => visibility.mockRestore())
+		act(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))
+		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 360.00 USDC (up to 4 notes)"))
+		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
+		expect(spends().map(([note]) => note)).toEqual([A.toString(), B.toString()])
+		screen.getByTestId("linkage")
+		read.open()
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		const spent = app.control
+			.state()
+			.notes.filter((n) => n.status === "spent")
+			.map((n) => n.commitment)
+		expect(spent.sort()).toEqual([A, B].map(String).sort())
+	})
+
+	test("an earlier attempt read unconfirmed before the send freezes the screen: no editable amount beside Send again, and the submitted pick shown", async () => {
+		const nullifier = nullifierOf(B)
+		const store = storeWith(B60)
+		createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
+			s.bridges.push({
+				id: `fx-${nullifier.toString(16)}`,
+				owner: ACCOUNTS.owner,
+				note: B,
+				nullifier,
+				recipient: ACCOUNTS.aztec,
+				label: LABELS.active,
+				amount: 50n * USDC,
+				state: "pending",
+				minedAtAztecBlock: 0,
+			})
+		})
+		// Hidden from the pool's reads until Submit, so the selection still picks its note.
+		let shown = false
+		const app = await home(
+			store,
+			sessionWith((session) => ({
+				records: async () => (await session.records()).filter((r) => shown || r.nullifier !== nullifier),
+			})),
+		)
+		await openMain(app, "50")
+		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+		shown = true
+		await submit(app)
+		await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("UNCERTAIN"))
+		screen.getByRole("button", { name: "Send again" })
+		const field = screen.getByLabelText<HTMLInputElement>(/Amount to bridge/)
+		await app.user.type(field, "{Backspace}9")
+		expect(field.value).toBe("50")
+		expect(spends()).toEqual([[B.toString(), labelHex(LABELS.active), "50 USDC", "10 USDC stays in the pool under this label"]])
+		expect(app.control.state().sent.l1).toBe(0)
+	})
+
+	test("after a stop that picks again, an Aztec account switch moves Into to that account, which Submit then bridges to", async () => {
+		const app = renderApp({ store: storeWith(B60) })
+		act(() => app.control.selectL1Account("owner"))
+		await signIn(app.user)
+		act(() => app.control.shareSecondAccount())
+		await app.user.click(screen.getByTestId("connect-button"))
+		await app.user.click(await screen.findByTestId("wallet-option"))
+		await app.user.click(await screen.findByTestId("emoji-confirm"))
+		await waitFor(() => expect(screen.getAllByTestId("aztec-account")).toHaveLength(2))
+		act(() => app.control.selectL1Account("sender"))
+		await openMain(app, "50")
+		app.control.failNext("prove", "PROVE_FAILED")
+		await submit(app)
+		await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("PROVE_FAILED"))
+
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		const second = screen.getAllByTestId("aztec-account").find((t) => t.dataset.address === ACCOUNTS.aztec2)
+		await app.user.click(second as HTMLElement)
+		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
+		const into = () => within(screen.getByTestId("bridge-form")).getByText("Into (Aztec)").nextElementSibling?.textContent
+		await waitFor(() => expect(into()).toContain(shortHex(ACCOUNTS.aztec2)))
+		await submit(app)
+		await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+		act(() => app.control.advance(6))
+		await screen.findByText("Next, you")
+		expect(screen.getByText("Into").nextElementSibling?.textContent).toContain(shortHex(ACCOUNTS.aztec2))
+	})
 })
 
 describe("a bridge of several notes", () => {

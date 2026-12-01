@@ -4,14 +4,14 @@ import { type Address, isAddressEqual } from "viem"
 import { useApp } from "../../app/context"
 import { type Live, useLive } from "../../app/live"
 import { useBridgeable } from "../../app/useBridgeable"
-import type { Preview } from "../../app/useBridgeFlow"
-import type { PoolNoteView } from "../../data/stack-types"
+import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
+import type { AztecAddress, PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
-import { type BridgeMachine, reselects } from "../../data/bridge-machine"
+import type { BridgeMachine } from "../../data/bridge-machine"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
-import { inputPrompt, parseAmount } from "../../data/parse"
+import { inputPrompt, parseAmount, parseAztecAddress } from "../../data/parse"
 import { ActionButton, Amount, Bone, Callout, Facts, Field, formatAmount, LabelChip, plainAmount, shortHex } from "../../ui"
 import { OwnerTag } from "../connect/OwnerTag"
 import { FailureCallout } from "./Failure"
@@ -26,7 +26,8 @@ function submitBlock(live: Live, sender: Address | null, m: BridgeMachine, chain
 	if (live.chainId !== chainId) return messageOf("CHAIN_MISMATCH")
 	if (live.owner !== null && isAddressEqual(sender, live.owner)) return "Switch your Ethereum wallet to a separate account first."
 	if (m.phase === "preflight") return "Checking the recipient…"
-	return m.phase === "ready" ? undefined : "Waiting for the recipient check."
+	// A live form after a stop waits for no check: the driver runs a stale or missing one itself.
+	return m.phase === "ready" || m.phase === "failed" ? undefined : "Waiting for the recipient check."
 }
 
 /** Preflight runs on its own once a recipient is connected, and again after any change voids it. */
@@ -106,7 +107,7 @@ function SenderCheck({ now, sender }: { now: Live; sender: Address | null }) {
 	)
 }
 
-/** What both forms share: the recipient check, the sender, why Submit is closed, and the recipient a failure's offers keep. */
+/** What both live forms share: the recipient check, the sender, why Submit is closed, and the live recipient Submit uses. */
 function useFormGate() {
 	const { bridge, live, source, aztecAccount: recipient, refusal } = useApp()
 	const now = useLive(live)
@@ -115,29 +116,17 @@ function useFormGate() {
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
 	const block = claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient)
-	// A failure's offers act on the attempt it came from, whichever account is picked now.
-	const into = m.failure && m.attempt ? m.attempt.recipient : recipient
-	return { m, now, sender, block, recipient, into, lastNotice: bridgeView(m).log.at(-1) }
+	return { m, now, sender, block, recipient, actions: bridge.screen.actions, lastNotice: bridgeView(m).log.at(-1) }
 }
 
 type Gate = ReturnType<typeof useFormGate>
 
-/** The failure's offers, or the last notice and Submit. */
-function SubmitArea({
-	gate,
-	prompt,
-	onSubmit,
-	resubmit,
-}: {
-	gate: Gate
-	prompt: string | undefined
-	onSubmit(): void
-	resubmit?: (acceptUncertain: boolean) => void
-}) {
-	const { m, block, lastNotice } = gate
-	if (m.failure) return <FailureCallout failure={m.failure} {...(resubmit ? { resubmit } : {})} />
+/** A stop the form is live after, with only the live actions the screen allows, then the last notice and Submit. */
+function SubmitArea({ gate, prompt, onSubmit }: { gate: Gate; prompt: string | undefined; onSubmit(): void }) {
+	const { m, block, actions, lastNotice } = gate
 	return (
 		<>
+			{m.failure ? <FailureCallout failure={m.failure} actions={actions} /> : null}
 			{lastNotice ? (
 				<Callout tone="attn" role="status">
 					{lastNotice}
@@ -153,7 +142,7 @@ function SubmitArea({
 export function BridgeForm({ note }: { note: PoolNoteView }) {
 	const { bridge, source } = useApp()
 	const gate = useFormGate()
-	const { now, sender, recipient, into } = gate
+	const { now, sender, recipient } = gate
 	const { decimals, symbol } = source.deployment
 	const [text, setText] = useState(() => (bridge.subject?.amount ? plainAmount(bridge.subject.amount, decimals) : ""))
 	const parsed = parseAmount(text, decimals)
@@ -180,7 +169,7 @@ export function BridgeForm({ note }: { note: PoolNoteView }) {
 						value: <Amount value={note.value - (amount ?? 0n)} decimals={decimals} symbol={symbol} />,
 					},
 					{ key: "from", term: "Sent from (Ethereum)", value: sender ? shortHex(sender) : "—", mono: true },
-					{ key: "to", term: "Into (Aztec)", value: into ? <OwnerTag address={into} /> : "—" },
+					{ key: "to", term: "Into (Aztec)", value: recipient ? <OwnerTag address={recipient} /> : "—" },
 				]}
 			/>
 			<SubmitArea
@@ -275,31 +264,19 @@ function usePreview(text: string): { amount: bigint | null; preview: Preview | n
 	return { amount, preview, over, ...(figure ? { figure } : {}) }
 }
 
-/** Submit stays closed while the figure loads, and while a Submit picks its notes, so a second cannot pick others. */
-const mainGate = (gate: Gate, loaded: boolean, picking: boolean): Gate => ({
-	...gate,
-	block: gate.block ?? (picking ? "Picking the notes…" : loaded ? undefined : "Reading your notes…"),
-})
+/** Submit stays closed while the figure loads. */
+const mainGate = (gate: Gate, loaded: boolean): Gate => ({ ...gate, block: gate.block ?? (loaded ? undefined : "Reading your notes…") })
 
-/**
- * The main form: an amount up to the figure and the recipient; the page picks the notes. From Submit
- * until its picks are taken or refused, the amount cannot change, so the list and the linkage line keep
- * saying what was submitted.
- */
+/** The live main form: an amount up to the figure and the connected recipient; the page picks the notes. */
 export function MainForm() {
 	const { bridge, source } = useApp()
 	const gate = useFormGate()
 	const { decimals, symbol } = source.deployment
 	const [text, setText] = useState(() => (bridge.subject?.amount ? plainAmount(bridge.subject.amount, decimals) : ""))
-	const [picking, setPicking] = useState(false)
 	const { amount, preview, over, figure } = usePreview(text)
 	const send = () => {
-		if (amount === null || !preview || !gate.recipient) return
-		setPicking(true)
-		void bridge.submitMain(amount, gate.recipient, preview).finally(() => setPicking(false))
+		if (amount !== null && preview && gate.recipient) void bridge.submitMain(amount, gate.recipient, preview)
 	}
-	// Once a run's note is set, only Send again resends it as frozen; any other button here starts from this form's picks.
-	const frozen = bridge.subject?.note && !reselects(gate.m)
 	return (
 		<div className="grid gap-4" data-testid="bridge-form" data-phase={gate.m.phase}>
 			<Field
@@ -307,31 +284,65 @@ export function MainForm() {
 				inputMode="decimal"
 				value={text}
 				onValue={setText}
-				readOnly={picking}
 				error={over ? messageOf("OVER_BRIDGEABLE") : undefined}
 				hint={figure ? <BridgeableFigure figure={figure} /> : <Bone className="h-3 w-56" />}
-				aside={
-					figure && !picking ? (
-						<ActionButton onClick={() => setText(plainAmount(figure.max, decimals))}>At most</ActionButton>
-					) : null
-				}
+				aside={figure ? <ActionButton onClick={() => setText(plainAmount(figure.max, decimals))}>At most</ActionButton> : null}
 			/>
 			<SenderCheck now={gate.now} sender={gate.sender} />
 			<Facts
 				wide
 				facts={[
 					{ key: "from", term: "Sent from (Ethereum)", value: gate.sender ? shortHex(gate.sender) : "—", mono: true },
-					{ key: "to", term: "Into (Aztec)", value: gate.into ? <OwnerTag address={gate.into} /> : "—" },
+					{ key: "to", term: "Into (Aztec)", value: gate.recipient ? <OwnerTag address={gate.recipient} /> : "—" },
 				]}
 			/>
 			{preview ? <Spends preview={preview} /> : null}
 			{preview && preview.picks.length > 1 ? <Linkage preview={preview} /> : null}
 			<SubmitArea
-				gate={mainGate(gate, figure !== undefined, picking)}
+				gate={mainGate(gate, figure !== undefined)}
 				prompt={inputPrompt(text, preview !== null, "amount")}
 				onSubmit={send}
-				{...(frozen ? {} : { resubmit: send })}
 			/>
+		</div>
+	)
+}
+
+/** What Submit froze: its amount, its picks with the notes they spend, and its recipient. */
+function snapshotOf(s: BridgeSubject | null): { amount: bigint | null; preview: Preview | null; recipient: AztecAddress | null } {
+	const amount = s?.amount ?? null
+	const recipient = s?.recipient ? parseAztecAddress(s.recipient) : null
+	if (s?.picks && s.picked) return { amount, recipient, preview: { picks: s.picks, notes: s.picked } }
+	const one = s?.note && amount !== null ? { picks: [{ note: s.note.commitment, amount }], notes: [s.note] } : null
+	return { amount, recipient, preview: one }
+}
+
+/**
+ * Either form, frozen on what Submit froze while its notes are picked or after a stop before any send:
+ * read-only, it shows only the subject, and the only buttons are the stop's own.
+ */
+export function FrozenForm() {
+	const { bridge, source } = useApp()
+	const { subject, machine: m, screen } = bridge
+	const { decimals, symbol } = source.deployment
+	const { amount, preview, recipient } = snapshotOf(subject)
+	return (
+		<div className="grid gap-4" data-testid="bridge-form" data-phase={m.phase}>
+			<Field
+				label={`Amount to bridge (${symbol})`}
+				value={amount === null ? "" : plainAmount(amount, decimals)}
+				onValue={() => {}}
+				readOnly
+			/>
+			<Facts wide facts={[{ key: "to", term: "Into (Aztec)", value: recipient ? <OwnerTag address={recipient} /> : "—" }]} />
+			{preview ? <Spends preview={preview} /> : null}
+			{preview && preview.picks.length > 1 ? <Linkage preview={preview} /> : null}
+			{m.failure ? (
+				<FailureCallout failure={m.failure} actions={screen.actions} />
+			) : (
+				<ActionButton variant="primary" disabledReason="Picking the notes…">
+					Bridge to Aztec
+				</ActionButton>
+			)}
 		</div>
 	)
 }

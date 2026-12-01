@@ -1,0 +1,122 @@
+import { describe, expect, test } from "vitest"
+import { type BatchPick, type BridgeMachine, initialBridge, type Offer, offerFor, type PlainStep } from "./bridge-machine"
+import { UI_CODES, type UiCode } from "./errors"
+import type { Attempt } from "./ports"
+import { type Screen, type ScreenAction, screenMode } from "./screen"
+import type { BridgeRecordView } from "./stack-types"
+
+const DURINGS = ["preparing", "prepared", "submitted", "mined", "claiming"] as const satisfies readonly PlainStep[]
+const SUBJECTS = { main: { main: true }, note: {} } as const
+
+/** Each offer's buttons on a frozen screen; the switch sits beside a failure only once the form is gone. */
+const FROZEN_ACTIONS: Record<Offer, (during: PlainStep) => readonly ScreenAction[]> = {
+	"send-again": () => ["check", "send-again"],
+	"prove-again": () => ["prove-again"],
+	"prepare-again": () => ["start-again"],
+	"switch-chain": (during) => (during === "preparing" ? ["try-again"] : ["switch-chain", "try-again"]),
+	"switch-account": () => ["try-again"],
+	claim: () => ["claim"],
+	none: () => [],
+}
+
+/** The offers a main-form failure before the handoff answers by picking again. */
+const PICKS_AGAIN: ReadonlySet<Offer> = new Set(["prove-again", "prepare-again", "switch-chain", "switch-account"])
+
+const LIVE: Screen = { mode: "live", actions: ["submit"] }
+
+/** Every row starts with no attempt, so a `prepare-again` stop while preparing is a recipient check that failed before Submit. */
+function expected(code: UiCode, during: PlainStep, subject: keyof typeof SUBJECTS): Screen {
+	const offer = offerFor(code)
+	const check = offer === "prepare-again"
+	const picksAgain = subject === "main" && (during === "preparing" || during === "prepared") && PICKS_AGAIN.has(offer)
+	if (picksAgain || (check && during === "preparing")) return check ? { mode: "live", actions: ["start-again", "submit"] } : LIVE
+	return { mode: "frozen", view: during === "preparing" ? "failure" : "flight", actions: FROZEN_ACTIONS[offer](during) }
+}
+
+const failed = (code: UiCode, during: PlainStep): BridgeMachine => ({
+	...initialBridge,
+	step: { error: code },
+	phase: "failed",
+	failure: { code, during, offer: offerFor(code) },
+})
+
+describe("screenMode", () => {
+	test("every failure code, in every step it can stop, on either form, maps to one mode and the actions its offer allows", () => {
+		const rows = UI_CODES.flatMap((code) =>
+			DURINGS.flatMap((during) =>
+				(Object.keys(SUBJECTS) as (keyof typeof SUBJECTS)[]).map((subject) => ({ code, during, subject, offer: offerFor(code) })),
+			),
+		)
+		expect(rows.length).toBe(UI_CODES.length * DURINGS.length * 2)
+		const actual = rows.map((r) => ({ ...r, screen: screenMode(failed(r.code, r.during), SUBJECTS[r.subject], false) }))
+		expect(actual).toEqual(rows.map((r) => ({ ...r, screen: expected(r.code, r.during, r.subject) })))
+	})
+
+	const attempt = { note: 1n, amount: 1n } as Attempt
+	const record = { id: "r" } as BridgeRecordView
+	const pick = (over: Partial<BatchPick>): BatchPick => ({ note: 1n, amount: 1n, state: "bridged", ...over })
+	const batch = (picks: BatchPick[], running = false): BridgeMachine => ({
+		...initialBridge,
+		batch: { picks, recipient: "0x1" as never, proved: 0, of: picks.length, l1TxHash: null, running },
+	})
+	const readyPick = pick({ claim: "ready", record: { ...record, recipient: "0x1" as never } })
+
+	test("a per-note stop that checks again is frozen once Submit made an attempt", () => {
+		expect(screenMode({ ...failed("CONTEXT_CHANGED", "preparing"), attempt }, SUBJECTS.note, false)).toEqual({
+			mode: "frozen",
+			view: "failure",
+			actions: ["start-again"],
+		})
+	})
+
+	test.each([
+		["a form before Submit", initialBridge, false, LIVE],
+		["the recipient check", { ...initialBridge, phase: "preflight" }, false, LIVE],
+		["a form ready to send", { ...initialBridge, phase: "ready" }, false, LIVE],
+		["Submit picking its notes", { ...initialBridge, phase: "ready" }, true, { mode: "frozen", view: "picking", actions: [] }],
+		["proving", { ...initialBridge, phase: "proving", attempt }, false, { mode: "frozen", view: "proving", actions: [] }],
+		[
+			"at the wallet",
+			{ ...initialBridge, step: "submitted", phase: "waiting", attempt },
+			false,
+			{ mode: "frozen", view: "flight", actions: [] },
+		],
+		[
+			"ready to claim",
+			{ ...initialBridge, step: "claimable", phase: "ready", record },
+			false,
+			{ mode: "frozen", view: "flight", actions: ["claim"] },
+		],
+		[
+			"claiming",
+			{ ...initialBridge, step: "claiming", phase: "sending", record },
+			false,
+			{ mode: "frozen", view: "flight", actions: [] },
+		],
+		["a batch running", batch([pick({ state: "picked" })], true), false, { mode: "frozen", view: "batch", actions: [] }],
+		[
+			"a batch with a note to claim and one unsent",
+			batch([readyPick, pick({ note: 2n, state: "open" })]),
+			false,
+			{ mode: "frozen", view: "batch", actions: ["claim", "send-rest"] },
+		],
+		[
+			"a batch with an unconfirmed note",
+			batch([pick({ state: "unconfirmed", code: "UNCERTAIN" })]),
+			false,
+			{ mode: "frozen", view: "batch", actions: ["check", "retry"] },
+		],
+		[
+			"a batch whose claim is out, beside an unsent and an unconfirmed note",
+			batch([
+				pick({ claim: "sending" }),
+				pick({ note: 2n, state: "open" }),
+				pick({ note: 3n, state: "unconfirmed", code: "UNCERTAIN" }),
+			]),
+			false,
+			{ mode: "frozen", view: "batch", actions: ["check"] },
+		],
+	] as const)("%s", (_name, m, picking, screen) => {
+		expect(screenMode(m as BridgeMachine, SUBJECTS.main, picking)).toEqual(screen)
+	})
+})

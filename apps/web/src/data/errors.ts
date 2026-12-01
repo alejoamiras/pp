@@ -152,7 +152,10 @@ const MESSAGES: Record<UiCode, string> = {
 	UNKNOWN: "Something went wrong, and we can't tell whether anything was sent. Reload to check.",
 }
 
-const KNOWN_CODES: ReadonlySet<string> = new Set(Object.keys(MESSAGES))
+/** Every code the page can show, from the one table that must name each. */
+export const UI_CODES = Object.keys(MESSAGES) as readonly UiCode[]
+
+const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
 export const messageOf = (code: UiCode): string => MESSAGES[code]
 

@@ -9,7 +9,7 @@ import type { UiCode } from "./errors"
 import type { Attempt } from "./ports"
 
 export type UiStep = "preparing" | BridgeStep
-type PlainStep = Exclude<UiStep, { error: string }>
+export type PlainStep = Exclude<UiStep, { error: string }>
 
 /** What is happening inside the step; `ready` means it is the user's move (Submit, or Claim). */
 export type Phase = "idle" | "preflight" | "ready" | "starting" | "proving" | "sending" | "waiting" | "pending" | "done" | "failed"

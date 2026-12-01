@@ -6,10 +6,14 @@ import { type Bridgeable, type BridgeDriver, createBridgeDriver, createOutstandi
 import { type BatchPick, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
 import { BridgeFailure } from "../data/errors"
 import type { Session } from "../data/ports"
+import { screenMode } from "../data/screen"
 import type { DataSource } from "../data/source"
 import type { LiveStore } from "./live"
 
-/** What the bridge view is about: a note to bridge, the main form's amount, or a bridge read back after a reload. */
+/**
+ * What the bridge view is about: a note to bridge, the main form's amount, or a bridge read back after
+ * a reload. From Submit on it is the snapshot a frozen screen renders, and nothing else.
+ */
 export interface BridgeSubject {
 	/**
 	 * The note; for a bridge read back, the spent note it came from, when the session still lists it;
@@ -24,6 +28,8 @@ export interface BridgeSubject {
 	main?: true
 	/** The notes the main form's Submit picked, for their labels and a single resend. */
 	picked?: readonly PoolNoteView[]
+	/** The picks the main form's Submit showed, each from one of `picked`. */
+	picks?: readonly BridgePick[]
 }
 
 /** What the main form showed before Submit: the selection's picks and the notes they came from. */
@@ -156,6 +162,38 @@ interface BatchDeps {
 	settled(): void
 	/** Notes whose claim wait started in this run; `fresh` clears it, and Check again takes its pick's note out. */
 	following: RefObject<Set<bigint>>
+	setPicking(picking: boolean): void
+}
+
+/**
+ * The main form's Submit, which freezes the subject first. The screen stays `picking` from the click
+ * until the driver's first answer (a run's start, a refusal or a stop); the note joins the subject only
+ * as a one-note run starts, so a refusal leaves none behind for a later Submit's picks to contradict.
+ */
+function useSubmitMain({ driver, dispatch, setSubject, run, settled, setPicking }: BatchDeps) {
+	return useCallback(
+		async (amount: bigint, recipient: string, preview: Preview) => {
+			const picked = preview.picks.flatMap((p) => preview.notes.filter((n) => n.commitment === p.note))
+			const single = preview.picks.length === 1 ? (picked[0] ?? null) : null
+			const subject: BridgeSubject = { note: null, amount, recipient, main: true, picked, picks: preview.picks }
+			setSubject(subject)
+			const { signal } = run.current
+			if (!driver) return
+			setPicking(true)
+			const started: Dispatch = (e) => {
+				setPicking(false)
+				if (single && e.type === "submit" && e.attempt.note === single.commitment) setSubject({ ...subject, note: single })
+				dispatch(e)
+			}
+			const records = await driver.submitBatch({ amount, recipient, shown: preview.picks }, started, signal).finally(() => {
+				if (!signal.aborted) setPicking(false)
+			})
+			settled()
+			const [record] = records
+			if (single && record && !signal.aborted) await driver.follow(record, dispatch, signal)
+		},
+		[driver, dispatch, run, setSubject, settled, setPicking],
+	)
 }
 
 /** Waits on each pick a batch bridged once its run settles, and never twice for one note in a run. */
@@ -175,26 +213,7 @@ function useBatch(deps: BatchDeps) {
 	const { driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following } = deps
 	useFollowBatch(deps)
 	const batch = machine.batch
-	const submitMain = useCallback(
-		async (amount: bigint, recipient: string, preview: Preview) => {
-			const picked = preview.picks.flatMap((p) => preview.notes.filter((n) => n.commitment === p.note))
-			const single = preview.picks.length === 1 ? (picked[0] ?? null) : null
-			const subject: BridgeSubject = { note: null, amount, recipient, main: true, picked }
-			setSubject(subject)
-			const { signal } = run.current
-			if (!driver) return
-			// The note joins the subject only as its run starts, so a refusal leaves none for a later Submit's picks to contradict.
-			const started: Dispatch = (e) => {
-				if (single && e.type === "submit" && e.attempt.note === single.commitment) setSubject({ ...subject, note: single })
-				dispatch(e)
-			}
-			const records = await driver.submitBatch({ amount, recipient, shown: preview.picks }, started, signal)
-			settled()
-			const [record] = records
-			if (single && record && !signal.aborted) await driver.follow(record, dispatch, signal)
-		},
-		[driver, dispatch, run, setSubject, settled],
-	)
+	const submitMain = useSubmitMain(deps)
 	/** After `act` ends, the reads catch up; a pick it bridged is followed by `useFollowBatch`. */
 	const onBatch = useCallback(
 		async (act: (d: BridgeDriver, b: NonNullable<BridgeMachine["batch"]>, signal: AbortSignal) => Promise<unknown>) => {
@@ -251,6 +270,7 @@ function useBatch(deps: BatchDeps) {
 export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const [machine, dispatch] = useReducer(bridgeReducer, initialBridge)
 	const [subject, setSubject] = useState<BridgeSubject | null>(null)
+	const [picking, setPicking] = useState(false)
 	const run = useRef(new AbortController())
 	const following = useRef(new Set<bigint>())
 	const driver = useDriver(deps)
@@ -259,6 +279,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		run.current.abort()
 		run.current = new AbortController()
 		following.current.clear()
+		setPicking(false)
 		dispatch({ type: "reset" })
 		return run.current.signal
 	}, [])
@@ -311,7 +332,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	)
 
 	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject })
-	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following })
+	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking })
 
 	const claim = useCallback(async () => {
 		if (!driver || !machine.record) return
@@ -323,6 +344,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		...batch,
 		machine,
 		subject,
+		screen: useMemo(() => screenMode(machine, subject, picking), [machine, subject, picking]),
 		open,
 		resume,
 		submit,

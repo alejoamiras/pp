@@ -2,6 +2,7 @@ import { useApp } from "../../app/context"
 import { type BatchRun, type BridgeMachine, readyChunk } from "../../data/bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "../../data/chunks"
 import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
+import { parseAztecAddress } from "../../data/parse"
 import {
 	ActionButton,
 	Amount,
@@ -53,10 +54,10 @@ function NowPanel({ m }: { m: BridgeMachine }) {
 
 /** The claim request, spelled out before the wallet asks. */
 function NextYou() {
-	const { bridge, source, aztecAccount } = useApp()
-	const { amount, note } = bridge.subject ?? { amount: null, note: null }
+	const { bridge, source } = useApp()
+	const { amount, note, recipient } = bridge.subject ?? { amount: null, note: null, recipient: null }
 	// The claim sends from the record's recipient, which can be any of the wallet's accounts.
-	const into = bridge.machine.record?.recipient ?? bridge.machine.attempt?.recipient ?? aztecAccount
+	const into = bridge.machine.record?.recipient ?? bridge.machine.attempt?.recipient ?? (recipient ? parseAztecAddress(recipient) : null)
 	return (
 		<div className="grid gap-3">
 			<Callout tone="attn" eyebrow="Next, you" title="Your Aztec wallet will ask you to approve one transaction">
@@ -290,8 +291,8 @@ export function InFlight() {
 			<NoticeLog lines={view.log} />
 			{/* Claim refuses on another Ethereum network with only a notice, so the switch sits here. */}
 			{m.step === "claimable" ? <WrongNetwork then="claim" /> : null}
-			{m.failure ? <FailureCallout failure={m.failure} /> : <NowPanel m={m} />}
-			{m.step === "claimable" && m.phase === "ready" ? <NextYou /> : null}
+			{m.failure ? <FailureCallout failure={m.failure} actions={bridge.screen.actions} /> : <NowPanel m={m} />}
+			{!m.failure && bridge.screen.actions.includes("claim") ? <NextYou /> : null}
 			{m.step === "claimed" ? (
 				<div className="grid justify-items-start gap-3">
 					<Callout tone="ok" title="Claimed" role="status">
