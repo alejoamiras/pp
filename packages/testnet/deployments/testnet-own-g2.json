@@ -47,5 +47,14 @@
 		"aspApiUrl": "http://127.0.0.1:48602",
 		"accessRouter": "0x4004b8BB7dC48257153e2cd6Cc44e4D9dDa8DD3f",
 		"relay": "0x336a187960879EFB99d00CABb46208CF2Be486dF"
+	},
+	"bridge": {
+		"factory": "0xd7d5a6067324980f492a091130b6029485da0e2b",
+		"portal": "0x1a8455330a62f2a72e22c7d93d9bd61b92429a87",
+		"hub": "0x177946333e77b3955891e9805bc9a4dc1759b1139445b977a94048b4b67fa9f7",
+		"token": "0x10c43554c3d1bfd383ba8d558b5b3fee1ddd71aa1ba0758fa182740ca2c0d2df",
+		"registry": "0x081bcca8b5b4f68fa41f6962d7d27283932fe2d993e3673869ded4534dcfa497",
+		"deployBlock": "12250645",
+		"factoryTx": "0xa02c75813fd76a03d719a4c9d7125ff035a91c562d8550bc9efd322560d1965a"
 	}
 }
