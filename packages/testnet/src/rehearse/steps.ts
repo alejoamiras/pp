@@ -49,7 +49,7 @@ export const STACK_STEPS = [
 
 export const CANARY_FAILURES_STEPS = [
 	"deploy, open, bot",
-	"approval finality",
+	"approval before finality",
 	"refused self-transfer",
 	"exit 3, then --settle",
 	"interrupted at an exit, then --settle",

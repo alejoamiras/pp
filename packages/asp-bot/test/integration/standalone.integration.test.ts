@@ -123,14 +123,13 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		expect(await exited).toBe(0)
 		expect(readFileSync(registryPath(), "utf8")).not.toContain(runId)
 		expect(storesOf(child.pid as number)).toEqual([])
-		// No tag in the config: the margin check's head read is the one `latest`; the rest, block selection
-		// included, carry the default.
+		// Block selection starts at `latest`, never at a finality tag.
 		const tags = l1.calls
 			.filter((c) => c.method === "eth_getBlockByNumber")
 			.map((c) => c.params?.[0])
 			.filter((t) => typeof t === "string" && !t.startsWith("0x"))
-		expect(tags.filter((t) => t !== "finalized")).toEqual(["latest"])
-		expect(tags.filter((t) => t === "finalized").length).toBeGreaterThanOrEqual(2)
+		expect(tags.length).toBeGreaterThan(0)
+		expect(new Set(tags)).toEqual(new Set(["latest"]))
 	})
 })
 

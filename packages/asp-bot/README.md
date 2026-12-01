@@ -6,7 +6,8 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 ## What a tick does
 
 1. Reads the checkpointed Aztec tip, its number and hash from one `getChainTips` answer, and the
-   registry's record at that hash, and selects one Ethereum block (`latest`, `safe` or `finalized`).
+   registry's record at that hash, and selects the newest Ethereum block whose time is not after the
+   tip's: from `latest` in the standalone, from the configured tag under `startBot`.
 2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root.
 3. Rebuilds the approved birth set (see Births).
@@ -28,6 +29,19 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 
 Each length is the one the bot built its root from, so the record commits the list the bot saw: a
 feed that lied when the bot posted is not caught by any client (see `@pp/label-paths`).
+
+**Known limit: Ethereum reorgs.** The standalone does not wait for finality, so a root reaches Aztec
+minutes after the operator publishes it, and a reorg can still undo it on Ethereum. The bot reads the
+root at the selected block's hash with `requireCanonical`, so the tick fails on a node that has seen
+that block reorged out. The root then passes the same leaf and posting checks as any other, but its
+block's canonicality is never checked again: the record keeps the root, naming a block that may no
+longer be canonical, until a later post replaces it. If the reorg drops the operator's update for
+good, the labels it added stay usable as under any posted root: private sends anchored to that record
+by its root time plus 1800 s land until their expiry, at most root time plus 3600 s, and an unshield
+or a screened exit lands while the registry's current root is still the one it anchored to. After a
+reorg at or below the record's block, `post_root` takes only a block that is not below the record's
+and not before its time, and at the record's own height only one at the same time; the bot checks
+the same rule before every post.
 
 ## Births
 
@@ -155,9 +169,8 @@ since one chain can host several pools. It treats every answer as untrusted:
   leaf outside [1, p), is refused;
 - no error quotes the answer or the URL.
 
-Every post carries the root the ASP registry holds on Ethereum at the selected block (`finalized` unless
-the config sets `safe` or `latest`), with that block's time and a set that hashes to that root; neither
-endpoint can make the bot post anything else.
+Every post carries the root the ASP registry holds on Ethereum at the selected block, with that
+block's time and a set that hashes to that root; neither endpoint can make the bot post anything else.
 The root endpoint names the API's current set and signals that its leaves changed: a set counts as
 current when it was downloaded in this attempt, or when the root endpoint still answers its root.
 

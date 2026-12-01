@@ -273,7 +273,7 @@ test("the stack rehearsal runs stack then canary-failures on one stack, counting
 	const line = (part: string, n: number) =>
 		`${JSON.stringify({ event: "rehearsed", part, steps: Array.from({ length: n }, (_, i) => `s${i}`) })}\n`
 	const [stack, failures] = [line("stack", 15), line("canary-failures", 7)]
-	expect(count(`[stack] run pp-stack-1 pid 1\n${stack}[canary-failures] approval finality passed in 1 ms\n${failures}`)).toBe(22)
+	expect(count(`[stack] run pp-stack-1 pid 1\n${stack}[canary-failures] approval before finality passed in 1 ms\n${failures}`)).toBe(22)
 	expect(count(failures + stack), "the parts in the other order").toBe(0)
 	expect(count(stack), "canary-failures never ran").toBe(0)
 	expect(count(stack + failures + failures)).toBe(0)

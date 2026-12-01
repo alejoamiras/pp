@@ -359,7 +359,7 @@ describe("a tick", () => {
 		expect((await bot.tick()).post).toBe(true)
 		advance(root([5n].map(aspLeaf)), set2)
 		expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
-		// The root endpoint still answers set2's root while the leaves endpoint serves set3; finalized reaches set2.
+		// The root endpoint still answers set2's root while the leaves endpoint serves set3; the selected block reaches set2.
 		s.apiRoot = root(set2)
 		advance(root(set2), set3)
 		const fetches = s.fetches
@@ -399,8 +399,8 @@ describe("the 11-28 burst on a fake clock", () => {
 	const hms = (t: number) => new Date(t * 1000).toISOString().slice(11, 19)
 	// The pool1 operator's root updates that day; the API serves the newest from the second it lands.
 	const UPDATES = ["10:15:36", "10:19:24", "10:28:12", "10:29:24", "10:37:00", "10:38:12", "10:41:00", "10:41:12"].map(at)
-	// The selected finalized block's age observed that day.
-	const LAG = 870
+	// The selected `latest` block's age: the checkpointed Aztec tip's time trails the wall clock by up to two 72 s slots.
+	const LAG = 144
 	// sets[k] is current from the k-th update on; each update approves one more leaf.
 	const sets = UPDATES.map((_, i) => [...set2, ...Array.from({ length: i + 1 }, (_, j) => aspLeaf(100n + BigInt(j)))])
 	sets.unshift(set2)
@@ -454,17 +454,23 @@ describe("the 11-28 burst on a fake clock", () => {
 		const leaves = requests.filter((r) => r.kind === "leaves")
 		expect(leaves).toEqual([
 			{ kind: "leaves", at: "10:09:00", root: R[0] },
-			{ kind: "leaves", at: "10:30:30", root: R[4] },
-			{ kind: "leaves", at: "10:40:30", root: R[6] },
-			{ kind: "leaves", at: "10:45:30", root: R[8] },
+			{ kind: "leaves", at: "10:18:00", root: R[1] },
+			{ kind: "leaves", at: "10:23:00", root: R[2] },
+			{ kind: "leaves", at: "10:31:00", root: R[4] },
+			{ kind: "leaves", at: "10:41:00", root: R[7] },
+			{ kind: "leaves", at: "10:46:00", root: R[8] },
 		])
 		const asks = requests.filter((r) => r.kind === "root").map((r) => r.at)
-		expect(asks).toEqual(["10:09:00", "10:30:30", "10:35:30", "10:40:30", "10:45:30", "10:50:30", "10:55:30", "11:00:30"])
-		// Each new root posts at once, carrying the set the API serves at that tick and its finalized block's time.
+		expect(asks).toEqual(["10:09:00", "10:18:00", "10:23:00", "10:31:00", "10:36:00", "10:41:00", "10:46:00"])
+		// A root the API serves ahead of the selected block (R4 at 10:31, R7 at 10:41) waits one floor; the
+		// last update posts within 5 minutes.
 		const firsts = posts.filter((p, i) => i === 0 || p.poolRoot !== posts[i - 1]?.poolRoot)
 		expect(firsts).toEqual([
-			{ at: "10:09:00", poolRoot: R[0], rootTime: "09:54:30", apiRoot: R[0] },
-			{ at: "11:00:30", poolRoot: R[8], rootTime: "10:46:00", apiRoot: R[8] },
+			{ at: "10:09:00", poolRoot: R[0], rootTime: "10:06:36", apiRoot: R[0] },
+			{ at: "10:18:00", poolRoot: R[1], rootTime: "10:15:36", apiRoot: R[1] },
+			{ at: "10:23:00", poolRoot: R[2], rootTime: "10:20:36", apiRoot: R[2] },
+			{ at: "10:36:00", poolRoot: R[4], rootTime: "10:33:36", apiRoot: R[4] },
+			{ at: "10:46:00", poolRoot: R[8], rootTime: "10:43:36", apiRoot: R[8] },
 		])
 	})
 })

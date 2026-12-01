@@ -115,8 +115,9 @@ Freshness: a checked spend's anchor may be at most 30 minutes past `root_time` (
 spend expires by 30 minutes after its anchor, so it lands at most 60 minutes past `root_time`. If posts
 stop, checked spends anchored more than 30 minutes after the last `root_time` fail; claims and
 ragequits never read the registry. A record observed from an Ethereum block `L` s old and included `I` s later is
-usable for new anchors for `1800 - L - I` s: about 11-17 minutes on Sepolia's finalized tag
-(`L` = 768-1152 s), which bounds how often the poster must land a post.
+usable for new anchors for `1800 - L - I` s, which bounds how often the poster must land a post. The
+bot reads Sepolia's `latest` block, so `L` is about the Aztec tip's lag, a minute or two; on the
+finalized tag it was 768-1152 s, leaving 11-17 minutes.
 
 Known limits: `birth_root` has no Ethereum counterpart, so no watcher can compare it: the registry
 takes the poster's value. Only `pool_root` can be compared, with `root_time`, against Ethereum at
