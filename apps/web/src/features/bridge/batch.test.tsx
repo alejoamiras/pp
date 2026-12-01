@@ -259,6 +259,66 @@ describe("the main entry", () => {
 		await waitFor(() => expect(stage()).toBe("waiting"))
 		expect(app.control.state().sent.l1).toBe(1)
 	})
+
+	test("from Submit until its notes are picked, the amount and its list stay as submitted, the linkage line included", async () => {
+		const held: { gate: Promise<void> | null; open(): void } = { gate: null, open: () => {} }
+		const app = await home(
+			storeWith(B60),
+			sessionWith((session) => ({
+				notes: async () => {
+					await held.gate
+					return session.notes()
+				},
+			})),
+		)
+		await openMain(app, "160")
+		await screen.findByTestId("linkage")
+		await waitFor(() => expect(formButton().disabled).toBe(false))
+		held.gate = new Promise((r) => {
+			held.open = r
+		})
+		await app.user.click(formButton())
+		await screen.findByText("Picking the notes…")
+		const field = screen.getByLabelText<HTMLInputElement>(/Amount to bridge/)
+		await app.user.type(field, "{Backspace}{Backspace}{Backspace}90")
+		expect(field.value).toBe("160")
+		screen.getByTestId("linkage")
+		expect(screen.queryByRole("button", { name: "At most" })).toBeNull()
+		held.gate = null
+		held.open()
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		expect(
+			app.control
+				.state()
+				.bridges.map((b) => b.amount)
+				.sort(),
+		).toEqual([100n, 60n].map((v) => (v * USDC).toString()).sort())
+	})
+
+	test.each([
+		["its proof fails", "prove", "PROVE_FAILED"],
+		["its send's checks fail before the wallet is asked", "submit", "RPC_FAILED"],
+	] as const)(
+		"a one-note bridge that stops when %s resends nothing frozen: Prove again runs the form's picks for the amount typed",
+		async (_, op, code) => {
+			const app = await home(storeWith(B60))
+			await openMain(app, "50")
+			await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+			app.control.failNext(op, code)
+			await submit(app)
+			await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe(code))
+			const field = screen.getByLabelText(/Amount to bridge/)
+			await app.user.clear(field)
+			await app.user.type(field, "90")
+			await waitFor(() => expect(spends().map(([note]) => note)).toEqual([A.toString()]))
+			expect(screen.queryByText(/^From the /)).toBeNull()
+			await app.user.click(within(screen.getByTestId("bridge-form")).getByRole("button", { name: "Prove again" }))
+			await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+			const status = (n: bigint) => app.control.state().notes.find((x) => x.commitment === n.toString())?.status
+			expect([status(A), status(B)]).toEqual(["spent", "approved"])
+			expect(app.control.state().bridges.map((b) => b.amount)).toEqual([(90n * USDC).toString()])
+		},
+	)
 })
 
 describe("a bridge of several notes", () => {

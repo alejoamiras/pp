@@ -7,7 +7,7 @@ import { useBridgeable } from "../../app/useBridgeable"
 import type { Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
-import type { BridgeMachine } from "../../data/bridge-machine"
+import { type BridgeMachine, reselects } from "../../data/bridge-machine"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
@@ -281,7 +281,11 @@ const mainGate = (gate: Gate, loaded: boolean, picking: boolean): Gate => ({
 	block: gate.block ?? (picking ? "Picking the notes…" : loaded ? undefined : "Reading your notes…"),
 })
 
-/** The main form: an amount up to the figure and the recipient; the page picks the notes. */
+/**
+ * The main form: an amount up to the figure and the recipient; the page picks the notes. From Submit
+ * until its picks are taken or refused, the amount cannot change, so the list and the linkage line keep
+ * saying what was submitted.
+ */
 export function MainForm() {
 	const { bridge, source } = useApp()
 	const gate = useFormGate()
@@ -294,6 +298,8 @@ export function MainForm() {
 		setPicking(true)
 		void bridge.submitMain(amount, gate.recipient, preview).finally(() => setPicking(false))
 	}
+	// Once a run's note is set, only Send again resends it as frozen; any other button here starts from this form's picks.
+	const frozen = bridge.subject?.note && !reselects(gate.m)
 	return (
 		<div className="grid gap-4" data-testid="bridge-form" data-phase={gate.m.phase}>
 			<Field
@@ -301,9 +307,14 @@ export function MainForm() {
 				inputMode="decimal"
 				value={text}
 				onValue={setText}
+				readOnly={picking}
 				error={over ? messageOf("OVER_BRIDGEABLE") : undefined}
 				hint={figure ? <BridgeableFigure figure={figure} /> : <Bone className="h-3 w-56" />}
-				aside={figure ? <ActionButton onClick={() => setText(plainAmount(figure.max, decimals))}>At most</ActionButton> : null}
+				aside={
+					figure && !picking ? (
+						<ActionButton onClick={() => setText(plainAmount(figure.max, decimals))}>At most</ActionButton>
+					) : null
+				}
 			/>
 			<SenderCheck now={gate.now} sender={gate.sender} />
 			<Facts
@@ -319,7 +330,7 @@ export function MainForm() {
 				gate={mainGate(gate, figure !== undefined, picking)}
 				prompt={inputPrompt(text, preview !== null, "amount")}
 				onSubmit={send}
-				{...(bridge.subject?.note ? {} : { resubmit: send })}
+				{...(frozen ? {} : { resubmit: send })}
 			/>
 		</div>
 	)

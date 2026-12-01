@@ -1,5 +1,5 @@
 import { useApp } from "../../app/context"
-import type { BridgeMachine } from "../../data/bridge-machine"
+import { type BridgeMachine, reselects } from "../../data/bridge-machine"
 import { batchStage } from "../../data/model"
 import { ActionButton, Callout, formatAmount, LabelCrossing, Panel } from "../../ui"
 import { WrongNetwork } from "../connect/SwitchNetwork"
@@ -9,10 +9,13 @@ import { BatchFlight, InFlight } from "./InFlight"
 const PROVING = new Set(["starting", "preflight", "proving"])
 const STEP_NUMBER: Record<string, number> = { prepared: 1, submitted: 2, mined: 3, claimable: 4, claiming: 5, claimed: 6 }
 
-/** A batch, once started, keeps its own screen: after it settles its notes stay on view, never the form. */
-function modeOf(m: BridgeMachine): "form" | "proving" | "flight" | "batch" {
+/**
+ * A batch, once started, keeps its own screen: after it settles its notes stay on view, never the form.
+ * The main form comes back for any failure it answers by picking again, `prepared` ones included.
+ */
+function modeOf(m: BridgeMachine, main: boolean): "form" | "proving" | "flight" | "batch" {
 	if (m.batch !== null) return "batch"
-	const before = m.step === "preparing" || m.failure?.during === "preparing"
+	const before = m.step === "preparing" || m.failure?.during === "preparing" || (main && reselects(m))
 	if (!before) return "flight"
 	return m.attempt !== null && PROVING.has(m.phase) && !m.failure ? "proving" : "form"
 }
@@ -86,7 +89,7 @@ export function BridgeScreen() {
 	const { bridge, source, go } = useApp()
 	const { machine: m, subject } = bridge
 	const { decimals, symbol } = source.deployment
-	const mode = modeOf(m)
+	const mode = modeOf(m, subject?.main === true)
 	const amount = amountOf(m, subject)
 	const stepKey = typeof m.step === "object" ? "failed" : m.step
 	return (
