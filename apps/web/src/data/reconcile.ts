@@ -102,10 +102,14 @@ export interface Prior {
 }
 
 /**
- * What Check again found for a note: a `Prior`, a `closed` record (the note's last, when none is open),
- * or, with no record at all, what the chain shows for the note.
+ * What Check again found for a note: a `Prior`, a `closed` record (the note's last, when none is open)
+ * with whether the same reading shows the note unspent, or, with no record at all, what the chain shows
+ * for the note.
  */
-export type Found = { kind: "bridge" | "closed"; record: BridgeRecordView } | { kind: Exclude<PriorKind, "bridge"> }
+export type Found =
+	| { kind: "bridge"; record: BridgeRecordView }
+	| { kind: "closed"; record: BridgeRecordView; unspent: boolean }
+	| { kind: Exclude<PriorKind, "bridge"> }
 
 async function journalOf(session: Session, commitment: bigint) {
 	const [nullifier, records, notes] = await Promise.all([session.nullifierOf(commitment), session.records(), session.notes()])
@@ -136,7 +140,7 @@ export async function checkAttempt(session: Session, commitment: bigint, recipie
 	const open = mine.find(isOpen)
 	if (open) return readOpen(session, open, unspent)
 	const last = mine.at(-1)
-	if (last) return { kind: "closed", record: last }
+	if (last) return { kind: "closed", record: last, unspent }
 	const seen = (await session.recover(recipient)).find((x) => x.nullifier === nullifier)
 	if (seen) return { kind: "bridge", record: seen }
 	return { kind: unspent ? "uncertain" : "consumed" }

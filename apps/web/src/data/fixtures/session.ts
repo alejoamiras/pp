@@ -449,7 +449,15 @@ function makeSession(c: Ctx, signature: Hex): Session {
 		},
 		async records() {
 			live()
-			return w.s.bridges.filter((b) => b.owner === c.owner && !b.forgotten).map((b) => view(w, b))
+			const mine = w.s.bridges.filter((b) => b.owner === c.owner && !b.forgotten)
+			const views = mine.map((b) => view(w, b))
+			// As bridge-core's journal: a claimed record is reported by the read that sees it, then dropped.
+			const claimed = new Set(mine.filter((b) => b.state === "claimed"))
+			if (claimed.size > 0)
+				w.update((s) => {
+					s.bridges = s.bridges.map((b) => (claimed.has(b) ? { ...b, forgotten: true } : b))
+				})
+			return views
 		},
 		async recover(recipient) {
 			live()

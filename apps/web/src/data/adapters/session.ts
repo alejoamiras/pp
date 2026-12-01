@@ -323,17 +323,25 @@ function outcomeOf(item: BatchItem, note: bigint, view: BridgeRecordView | undef
 }
 
 /**
- * A bridged item's record, which must carry a receipt for the claim to be followed: the journal's or
- * `recover`'s with one, else the journal's receiptless one under core's verified receipt, registered
- * for its id as `records` registers one. `undefined` when neither names the nullifier.
+ * A bridged item's record, from core's verified receipt: a view of the journal or `recover` that already
+ * carries it (its amount and transaction) as it stands, else one built from the receipt and the run's
+ * `recipient` under the id they give the nullifier, registered for that id as `records` registers one.
+ * A journal view without it can be an earlier attempt's, of another amount or recipient. `undefined`
+ * when no view names the nullifier.
  */
-function bridgedView(c: Ctx, item: BatchItem & { outcome: "bridged" }, views: readonly BridgeRecordView[]): BridgeRecordView | undefined {
+function bridgedView(
+	c: Ctx,
+	item: BatchItem & { outcome: "bridged" },
+	views: readonly BridgeRecordView[],
+	recipient: AztecAddress,
+): BridgeRecordView | undefined {
+	const r = item.receipt
 	const mine = views.filter((v) => v.nullifier === item.nullifier)
-	const full = mine.find((v) => v.receipt !== undefined)
-	const bare = mine[0]
-	if (full || !bare) return full
-	c.known.set(bare.id, { receipt: item.receipt, recipient: bare.recipient })
-	return { ...bare, receipt: item.receipt }
+	const carried = mine.find((v) => v.amount === r.amount && v.receipt?.l1TxHash === r.l1TxHash)
+	const id = mine[0]?.id
+	if (carried || id === undefined) return carried
+	c.known.set(id, { receipt: r, recipient })
+	return { id, nullifier: r.nullifier, recipient, amount: r.amount, l1TxHash: r.l1TxHash, step: "mined", receipt: r }
 }
 
 /**
@@ -348,7 +356,7 @@ async function outcomesOf(c: Ctx, items: readonly BatchItem[], notes: ReadonlyMa
 		outcomeOf(
 			item,
 			notes.get(item.nullifier) as bigint,
-			item.outcome === "bridged" ? bridgedView(c, item, all) : all.find((v) => v.nullifier === item.nullifier),
+			item.outcome === "bridged" ? bridgedView(c, item, all, recipient) : all.find((v) => v.nullifier === item.nullifier),
 		),
 	)
 }

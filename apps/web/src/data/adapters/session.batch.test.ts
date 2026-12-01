@@ -185,6 +185,26 @@ describe("the stack session's batches", () => {
 		expect(r.client.waitClaimable).toHaveBeenCalledWith(receipt(91n), expect.anything())
 	})
 
+	test("a bridged item over an earlier attempt's record of another amount and recipient carries core's receipt, amount and recipient", async () => {
+		const r = await rig()
+		const [a7, a8] = [attempt(1, 7n), attempt(2, 8n)]
+		const [p7, p8] = [await r.session.prove(a7), await r.session.prove(a8)]
+		const copied: BridgeReceipt = { ...receipt(91n), l1TxHash: A32("c0") as Hash }
+		r.client.submitBatch.mockResolvedValueOnce([
+			{ nullifier: 91n, outcome: "bridged", receipt: copied },
+			{ nullifier: 92n, outcome: "open", code: "REVERTED", l1TxHash: TX, stale: null },
+		])
+		// A copy of the spend landed before the batch replaced the journal's reverted attempt of 50 to another account.
+		const stale = { ...view("r1", 91n, { error: "REVERTED" }), recipient: { toString: () => A32("2d") }, amount: 50n, l1TxHash: TX }
+		r.client.records.mockResolvedValueOnce([{ ...stale, receipt: undefined }] as never)
+		const [bridged] = await r.batch.submit([p7, p8], [a7, a8], hooks)
+		expect(bridged).toMatchObject({
+			note: 7n,
+			outcome: "bridged",
+			record: { id: "r1", amount: 70n, recipient: RECIPIENT, l1TxHash: copied.l1TxHash, receipt: copied },
+		})
+	})
+
 	test("refuses a chunk holding a record claimed since it was read before asking the wallet, and sends a ready one once", async () => {
 		const r = await rig()
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimed")])

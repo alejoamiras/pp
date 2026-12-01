@@ -282,6 +282,7 @@ describe("a bridge of several notes", () => {
 		act(() => app.control.advance(6))
 		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note"]))
 		pickRow(A).getByText("Bridged; could not check Aztec")
+		within(screen.getByRole("alert")).getByText("Every note went through; check again before claiming")
 		await app.user.click(pickRow(A).getByRole("button", { name: "Check again" }))
 		await waitFor(() => expect(stage()).toBe("claimable"))
 		await waitFor(() => expect(screen.queryByText(/It claims/)).toBeNull())

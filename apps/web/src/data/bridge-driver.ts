@@ -15,7 +15,7 @@ import { SPONSORED_CALLS_PER_TX } from "./chunks"
 import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
 import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
-import { checkAttempt, type Found, GONE, type PriorKind, priorAttempt } from "./reconcile"
+import { checkAttempt, type Found, type PriorKind, priorAttempt } from "./reconcile"
 
 /** The prover hangs without an error on some internal failures; 60 s covers the first use's 21 MB fetch. */
 export const PROVE_DEADLINE_MS = 60_000
@@ -717,28 +717,38 @@ function foundPick(st: State, found: Found, note: bigint): PickPatch {
 	return { note, state: found.kind === "consumed" ? "closed" : "unconfirmed", code, ...seen }
 }
 
-/** A pick with no bridge or claim of its own, by the pool's reading of its note; only a positive unspent reading is open. */
-function unbridgedPick(notes: readonly PoolNoteView[] | null, note: bigint, code: UiCode): PickPatch {
-	const read = notes?.find((n) => n.commitment === note)
-	if (read === undefined) return { note, state: "unconfirmed", code: "RPC_FAILED" }
-	return GONE.has(read.status) ? { note, state: "closed", code: "CONSUMED_ELSEWHERE" } : { note, state: "open", code }
+/**
+ * A pick after a run that threw, from one reading of its note. It is open only when that same reading
+ * shows the note unspent: no record at all, or a last record that reverted, and `code` says why.
+ */
+function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPatch {
+	if (found.kind === "uncertain" && !("record" in found)) return { note, state: "open", code }
+	const patch = foundPick(st, found, note)
+	if (patch.state !== "open") return patch
+	return found.kind === "closed" && found.unspent ? { ...patch, code } : foundPick(st, { kind: "consumed" }, note)
+}
+
+/**
+ * A pick read again once verified bridged. With no record and no unclaimed bridge left, its spent note
+ * was claimed: core drops a claimed record on the read that sees it, and `recover` lists unclaimed
+ * bridges only.
+ */
+function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
+	if (found.kind === "consumed" && pick.state === "bridged" && pick.record)
+		return { note: pick.note, state: "claimed", record: pick.record }
+	return foundPick(st, found, pick.note)
 }
 
 /**
  * Where each pick stands after a run that threw. Nothing of the run was sent, but a record whose restore
  * failed keeps its hashless attempt, and the note may have bridged another way (a copy of its proof,
- * another device), so each note is read as Check again reads it, `recover` included. `code` is why an
- * unspent note is open.
+ * another device), so each note is read as Check again reads it, `recover` included.
  */
 async function verifyPicks(st: State, attempts: readonly Attempt[], code: UiCode): Promise<PickPatch[]> {
-	const notes = await st.deps.session.notes().catch(() => null)
 	return Promise.all(
 		attempts.map(async ({ note, recipient }): Promise<PickPatch> => {
 			try {
-				const found = await checkAttempt(st.deps.session, note, recipient)
-				// An open record, a bridge or a claim answers for the note; a closed record says nothing of it now.
-				if ("record" in found && (found.kind !== "closed" || found.record.step === "claimed")) return foundPick(st, found, note)
-				return unbridgedPick(notes, note, code)
+				return afterThrow(st, await checkAttempt(st.deps.session, note, recipient), note, code)
 			} catch (err) {
 				return { note, state: "unconfirmed", code: codeOf(err) ?? "RPC_FAILED" }
 			}
@@ -824,7 +834,7 @@ async function checkPick(
 	try {
 		const found = await checkAttempt(st.deps.session, pick.note, recipient)
 		if (stale()) return null
-		const patch = foundPick(st, found, pick.note)
+		const patch = rereadPick(st, pick, found)
 		dispatch({ type: "picks", picks: [patch] })
 		return patch.state === "bridged" ? (patch.record ?? null) : null
 	} catch (err) {
@@ -840,7 +850,7 @@ const bridgedPicks = (picks: readonly BatchPick[]): BridgedPick[] =>
  * Waits on every bridged pick's message and marks the ready ones together once each wait has settled, so
  * one claim carries them all: an Inbox bucket can roll over inside one block, so one transaction's
  * messages can become ready apart. A failed wait leaves its pick `unread`, for Check again, and holds
- * back none of the others.
+ * back none of the others. It never shows as the screen's failure, which a Send the rest under way owns.
  */
 async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dispatch, signal: AbortSignal): Promise<void> {
 	const bridged = bridgedPicks(picks)
@@ -858,8 +868,6 @@ async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dis
 		type: "picks",
 		picks: waiting.map((p, i) => ({ note: p.note, claim: waits[i]?.status === "fulfilled" ? "ready" : "unread" })),
 	})
-	const failed = waits.find((w): w is PromiseRejectedResult => w.status === "rejected")
-	if (failed) dispatch(failure(codeOf(failed.reason) ?? "NOT_CLAIMABLE", "mined"))
 }
 
 /** The picks one claim carries: ready, with no claim of the page out, of one recipient, at most one transaction's calls. */
@@ -885,7 +893,7 @@ function rereadChunk(st: State, chunk: readonly BridgedPick[]): Promise<PickPatc
 		chunk.map(async (p): Promise<PickPatch> => {
 			const ready: PickPatch = { note: p.note, claim: "ready" }
 			try {
-				const patch = foundPick(st, await checkAttempt(st.deps.session, p.note, p.record.recipient), p.note)
+				const patch = rereadPick(st, p, await checkAttempt(st.deps.session, p.note, p.record.recipient))
 				return patch.state === "bridged" ? { ...patch, ...ready } : patch
 			} catch {
 				return ready
