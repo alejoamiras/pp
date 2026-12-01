@@ -18,8 +18,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /** One inode at a lock path: what identifies it, its age and its holder's token, read through one descriptor. */
 export interface LockFile {
-	dev: number
-	ino: number
+	dev: bigint
+	ino: bigint
 	mtimeMs: number
 	token: string
 }
@@ -36,8 +36,8 @@ export const hostLockFs: LockFs = {
 	inspect: (path) => {
 		const fd = openSync(path, "r")
 		try {
-			const { dev, ino, mtimeMs } = fstatSync(fd)
-			return { dev, ino, mtimeMs, token: readFileSync(fd, "utf8") }
+			const { dev, ino, mtimeMs } = fstatSync(fd, { bigint: true })
+			return { dev, ino, mtimeMs: Number(mtimeMs), token: readFileSync(fd, "utf8") }
 		} finally {
 			closeSync(fd)
 		}
@@ -101,34 +101,40 @@ function closeKernel(db: Db): void {
 	} catch {}
 }
 
-const same = (a: LockFile, b: LockFile) => a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.token === b.token
+const sameInode = (a: { dev: bigint; ino: bigint }, b: { dev: bigint; ino: bigint }) => a.dev === b.dev && a.ino === b.ino
 
 /**
  * Removes an abandoned lock file. Only another protocol's client can replace it meanwhile, so it is
- * moved to a name only this call uses and removed only if it is still the file judged; any other
- * goes back, unless an acquirer took the name in that gap.
+ * moved to a name only this call uses and removed only if it is still the inode judged, which a
+ * descriptor held open keeps from being reused; any other goes back, unless an acquirer took the name
+ * in that gap.
  */
 function reclaim(lock: string, staleMs: number, aside: string, fs: LockFs): void {
-	const seen = fs.inspect(lock)
-	if (!seen.token.startsWith(KERNEL_TOKEN) && Date.now() - seen.mtimeMs <= staleMs) return
-	fs.rename(lock, aside)
-	let judged = false
+	const pin = openSync(lock, "r")
 	try {
-		judged = same(fs.inspect(aside), seen)
-	} catch {}
-	try {
-		if (!judged) fs.link(aside, lock)
+		const judged = fstatSync(pin, { bigint: true })
+		const seen = fs.inspect(lock)
+		if (!sameInode(seen, judged)) return
+		if (!seen.token.startsWith(KERNEL_TOKEN) && Date.now() - seen.mtimeMs <= staleMs) return
+		fs.rename(lock, aside)
+		let moved = false
+		try {
+			moved = sameInode(fs.inspect(aside), judged)
+		} catch {}
+		try {
+			if (!moved) fs.link(aside, lock)
+		} finally {
+			fs.unlink(aside)
+		}
 	} finally {
-		fs.unlink(aside)
+		closeSync(pin)
 	}
 }
 
 /** Unlinks the lock only while it is still the inode `fd` holds open, which no other file can share meanwhile. */
 function releaseFile(lock: string, fd: number): void {
 	try {
-		const mine = fstatSync(fd)
-		const now = statSync(lock)
-		if (now.dev === mine.dev && now.ino === mine.ino) unlinkSync(lock)
+		if (sameInode(statSync(lock, { bigint: true }), fstatSync(fd, { bigint: true }))) unlinkSync(lock)
 	} catch {
 	} finally {
 		closeSync(fd)
@@ -186,10 +192,11 @@ async function holding<T>(lock: string, fd: number, staleMs: number, fn: () => P
  * left on this host is reclaimed at once, any other once its mtime is older than `staleMs`.
  *
  * `<lock>.db` is never deleted, and nothing in a holder's process opens it except through this
- * function: closing any other descriptor on it drops the process's POSIX locks on it.
+ * function: closing any other descriptor on it drops the process's POSIX locks on it. For the same
+ * reason no lock path may itself end in `.db`.
  *
  * @returns undefined if either lock stayed held for `waitMs`.
- * @throws if `<lock>.db` cannot be opened or locked for a reason other than another holder.
+ * @throws if `lock` ends in `.db`, or `<lock>.db` cannot be opened or locked for a reason other than another holder.
  */
 export async function withFileLock<T>(
 	lock: string,
@@ -197,6 +204,7 @@ export async function withFileLock<T>(
 	fn: () => Promise<T> | T,
 	fs: LockFs = hostLockFs,
 ): Promise<{ value: T } | undefined> {
+	if (lock.endsWith(".db")) throw new Error(`${lock}: a lock path ending in .db could be another lock's kernel file`)
 	const token = `${KERNEL_TOKEN}${process.pid}:${randomBytes(8).toString("hex")}`
 	const deadline = Date.now() + o.waitMs
 	const db = (await openDb())(`${lock}.db`)

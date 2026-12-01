@@ -125,7 +125,8 @@ function replaceRegistry(file: string, text: string): void {
 
 /**
  * Takes the registry lock of the run-isolation templates' clients, which take no other: a directory
- * holding its owner's pid, broken once that pid names no process, or after 2 s without an owner.
+ * holding its owner's pid, broken once that pid names no process, or after 2 s without one. The pid
+ * is renamed into place, so a crash never leaves an owner file without it.
  */
 function takeTemplateLock(lock: string): true | undefined {
 	try {
@@ -136,8 +137,10 @@ function takeTemplateLock(lock: string): true | undefined {
 		} catch {}
 		return undefined
 	}
+	const owner = join(lock, "owner")
 	try {
-		writeFileSync(join(lock, "owner"), String(process.pid))
+		writeFileSync(`${owner}.${process.pid}.tmp`, String(process.pid))
+		renameSync(`${owner}.${process.pid}.tmp`, owner)
 	} catch (err) {
 		rmSync(lock, { recursive: true, force: true })
 		throw err
@@ -148,14 +151,12 @@ function takeTemplateLock(lock: string): true | undefined {
 function breakDeadTemplateLock(lock: string): void {
 	const st = statSync(lock)
 	if (st.isFile()) return void rmSync(lock, { force: true })
-	let owner: string
+	let owner = ""
 	try {
 		owner = readFileSync(join(lock, "owner"), "utf8").trim()
-	} catch {
-		if (Date.now() - st.mtimeMs > 2_000) rmSync(lock, { recursive: true, force: true })
-		return
-	}
-	if (pidGone(owner)) rmSync(lock, { recursive: true, force: true })
+	} catch {}
+	const dead = PID.test(owner) ? pidGone(owner) : Date.now() - st.mtimeMs > 2_000
+	if (dead) rmSync(lock, { recursive: true, force: true })
 }
 
 async function withTemplateLock(lock: string, fn: () => Promise<void>): Promise<boolean> {
@@ -177,9 +178,12 @@ async function withTemplateLock(lock: string, fn: () => Promise<void>): Promise<
  * client takes them in that order or takes one alone, so no cycle can form.
  */
 async function withRegistry(mutate: (lines: string[]) => string[] | Promise<string[]>, registry = registryPath()): Promise<boolean> {
+	const templateLock = join(dirname(registry), TEMPLATE_LOCK)
+	// Breaking a template lock removes a plain file at its path, which would be this registry's own lock.
+	if (resolve(`${registry}.lock`) === resolve(templateLock)) throw new Error(`${registry}: its lock file would be ${templateLock}`)
 	mkdirSync(dirname(registry), { recursive: true })
 	const done = await withFileLock(`${registry}.lock`, { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS }, () =>
-		withTemplateLock(join(dirname(registry), TEMPLATE_LOCK), async () => {
+		withTemplateLock(templateLock, async () => {
 			const file = registryFile(registry)
 			const current = existsSync(file) ? readFileSync(file, "utf8") : `${REGISTRY_HEADER.join("\n")}\n`
 			replaceRegistry(file, (await mutate(current.split("\n"))).join("\n"))
@@ -188,9 +192,11 @@ async function withRegistry(mutate: (lines: string[]) => string[] | Promise<stri
 	return done?.value === true
 }
 
+const PID = /^[1-9]\d{0,8}$/
+
 /** `hint` is a pid that names no process. A live pid, or one this user may not signal (EPERM), does not. */
 function pidGone(hint: string): boolean {
-	if (!/^[1-9]\d{0,8}$/.test(hint)) return false
+	if (!PID.test(hint)) return false
 	try {
 		process.kill(Number(hint), 0)
 		return false

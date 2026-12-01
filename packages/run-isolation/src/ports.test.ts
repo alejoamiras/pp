@@ -125,6 +125,26 @@ test("a write waits for the templates' ports.lock while its owner lives, breaks 
 	}
 })
 
+test("a write breaks a templates' ports.lock whose owner file holds no pid once it is 2 s old", async () => {
+	const lock = join(dir, "ports.lock")
+	mkdirSync(lock)
+	writeFileSync(join(lock, "owner"), "")
+	const at = (Date.now() - 3_000) / 1000
+	utimesSync(lock, at, at)
+	await claimPort("ports-test-ownerless", "pp-env-test")
+	expect(existsSync(lock)).toBe(false)
+	await releasePorts("ports-test-ownerless")
+})
+
+test("a registry whose lock file would be the templates' ports.lock is refused", async () => {
+	process.env.PP_PORTS_REGISTRY = join(dir, "ports")
+	try {
+		await expect(claimPort("ports-test-collide", "pp-env-test")).rejects.toThrow("its lock file would be")
+	} finally {
+		process.env.PP_PORTS_REGISTRY = join(dir, "ports.md")
+	}
+})
+
 test("a port's owner is the run whose row lists it, until that run releases it", async () => {
 	const port = await claimPort("ports-test-owner", "pp-env-test")
 	expect(portOwner(port)).toBe("ports-test-owner")

@@ -98,7 +98,11 @@ test("a holder SIGKILLed under Node frees the lock for a Bun waiter at once", as
 	try {
 		for (const end = Date.now() + 10_000; !existsSync(held) && Date.now() < end; ) await Bun.sleep(20)
 		expect(existsSync(held)).toBe(true)
+		const token = readFileSync(lock, "utf8")
+		// With the holder's file gone, only the kernel lock keeps a waiter out.
+		unlinkSync(lock)
 		expect(await withFileLock(lock, { staleMs: 60_000, waitMs: 300 }, () => 1)).toBeUndefined()
+		writeFileSync(lock, token)
 	} finally {
 		holder.kill("SIGKILL")
 		await holder.exited
@@ -134,26 +138,47 @@ test("a caller that takes the name while a reclaimer has another's lock aside ne
 	const lock = join(dir, "g.lock")
 	writeFileSync(lock, "a dead holder")
 	ageBy(lock, 120_000)
-	const o = { staleMs: 60_000, waitMs: 5_000 }
-	let inside = 0
-	let most = 0
-	const hold = async () => {
-		most = Math.max(most, ++inside)
-		await Bun.sleep(200)
-		inside--
-		return true
+	const mark = (who: string, what: string) => join(dir, `g.${who}.${what}`)
+	// Each holder notes when it enters and leaves, and a clash if another holder is inside then.
+	const enter = (me: string) => {
+		writeFileSync(mark(me, "in"), "")
+		if (["r", "a", "c"].some((o) => o !== me && existsSync(mark(o, "in")) && !existsSync(mark(o, "out"))))
+			writeFileSync(mark(me, "clash"), "")
 	}
-	const others: Promise<{ value: boolean } | undefined>[] = []
+	const holder = (me: string) =>
+		Bun.spawn(
+			[
+				"bun",
+				"-e",
+				`import { existsSync, writeFileSync } from "node:fs"
+				import { withFileLock } from ${JSON.stringify(join(import.meta.dir, "lock.ts"))}
+				const mark = (who, what) => ${JSON.stringify(join(dir, "g."))} + who + "." + what
+				const done = await withFileLock(${JSON.stringify(lock)}, { staleMs: 60_000, waitMs: 15_000 }, async () => {
+					writeFileSync(mark("${me}", "in"), "")
+					if (["r", "a", "c"].some((o) => o !== "${me}" && existsSync(mark(o, "in")) && !existsSync(mark(o, "out")))) writeFileSync(mark("${me}", "clash"), "")
+					await Bun.sleep(1_000)
+					writeFileSync(mark("${me}", "out"), "")
+				})
+				process.exit(done ? 0 : 1)`,
+			],
+			{ stdout: "inherit", stderr: "inherit" },
+		)
+	// Gives a started holder the time to take the lock if nothing but the file keeps it out.
+	const settle = (me: string) => {
+		for (const end = Date.now() + 1_000; !existsSync(mark(me, "in")) && Date.now() < end; ) Bun.sleepSync(10)
+	}
+	const started: ReturnType<typeof holder>[] = []
 	// R judges the dead holder's lock abandoned. Before R moves it, another reclaimer removes it and A
-	// starts; C starts once R has tried the move. With A's lock under the name, R would move A's live
-	// lock aside, C would take the name, R's put-back would fail and R would remove A's lock.
+	// starts; C starts once R has tried the move. A lock file alone lets A take the name in the first
+	// gap and C in the second: R moves A's live lock aside, cannot put it back, and removes it.
 	const racing: LockFs = {
 		...hostLockFs,
 		inspect: (path) => {
 			const seen = hostLockFs.inspect(path)
-			if (path === lock && others.length === 0) {
+			if (path === lock && started.length === 0) {
 				unlinkSync(lock)
-				others.push(withFileLock(lock, o, hold))
+				started.push(holder("a"))
+				settle("a")
 			}
 			return seen
 		},
@@ -161,13 +186,28 @@ test("a caller that takes the name while a reclaimer has another's lock aside ne
 			try {
 				renameSync(from, to)
 			} finally {
-				if (others.length === 1) others.push(withFileLock(lock, o, hold))
+				if (started.length === 1) {
+					started.push(holder("c"))
+					settle("c")
+				}
 			}
 		},
 	}
-	const first = await withFileLock(lock, o, hold, racing)
-	const results = [first, ...(await Promise.all(others))]
-	expect(others).toHaveLength(2)
-	expect(results.map((r) => r?.value)).toEqual([true, true, true])
-	expect(most).toBe(1)
-}, 15_000)
+	try {
+		const r = await withFileLock(
+			lock,
+			{ staleMs: 60_000, waitMs: 15_000 },
+			async () => {
+				enter("r")
+				await Bun.sleep(200)
+				writeFileSync(mark("r", "out"), "")
+			},
+			racing,
+		)
+		expect(r).toBeDefined()
+		expect(await Promise.all(started.map((p) => p.exited))).toEqual([0, 0])
+		expect(["r", "a", "c"].filter((who) => existsSync(mark(who, "clash")))).toEqual([])
+	} finally {
+		for (const p of started) p.kill("SIGKILL")
+	}
+}, 30_000)
