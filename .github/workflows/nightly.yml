@@ -1,10 +1,11 @@
 name: Nightly
 
 # Suites too slow for a pull request: `bun run nightly`, as defined by the ref under test, main unless a
-# dispatch names another. A dispatched ref runs its own code in main's cache scope, so the job may only
-# read caches (`cache-mode`, which binds any code the job runs, not just the cache actions), every cache
-# action is restore-only, the toolchain actions come from this workflow's own commit, and no secret is
-# used.
+# dispatch names another. That ref also splits its suites into jobs (`bun scripts/nightly.ts --plan`),
+# which run at once, each set up with only the tools its suites need; `nightly` reports them together.
+# A dispatched ref runs its own code in main's cache scope, so every job may only read caches
+# (`cache-mode`, which binds any code the job runs, not just the cache actions), every cache action is
+# restore-only, the toolchain actions come from this workflow's own commit, and no secret is used.
 
 on:
   schedule:
@@ -28,23 +29,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  nightly:
-    name: nightly suites
+  plan:
+    name: plan the nightly jobs
     runs-on: ubuntu-latest
-    # The nightly step's own timeout plus the setup before it and the upload after it.
-    timeout-minutes: 140
+    timeout-minutes: 10
     cache-mode: read
+    outputs:
+      sha: ${{ steps.tested.outputs.sha }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.ref || 'refs/heads/main' }}
 
-      # GitHub lists the run under the workflow's own branch and commit, not the one it tested.
+      # GitHub lists the run under the workflow's own branch and commit, not the one it tested. Every job
+      # checks out this commit, so a branch that moves during the run is tested at one commit throughout.
       - name: Name the tested commit
+        id: tested
         env:
           REF: ${{ inputs.ref || 'refs/heads/main' }}
-        run: echo "Tested \`$REF\` at \`$(git rev-parse HEAD)\`, with the workflow from \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Tested \`$REF\` at \`$sha\`, with the workflow from \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
 
       # After the tested checkout, which would clean anything already in the workspace.
       - name: Check out this workflow's toolchain actions
@@ -59,34 +67,13 @@ jobs:
         with:
           cache-save: "false"
 
-      # The real-wallet tier loads the wallet's release build in Playwright's bundled Chromium.
-      - uses: ./.nightly-ci/.github/actions/setup-playwright
-        with:
-          cache-save: "false"
-
-      - uses: ./.nightly-ci/.github/actions/setup-aztec
-        with:
-          cache-save: "false"
-
-      # Pinned for the same reason as the pull-request job: newer Foundry breaks halmos 0.3.3, and the
-      # suites were validated on this version.
-      - name: Install Foundry
-        uses: ./.nightly-ci/.github/actions/setup-foundry
-
-      # The local-stack suite boots the pool on its anvil.
-      - uses: ./.nightly-ci/.github/actions/ppv2-fetch
-        with:
-          cache-save: "false"
-
       # Suite names come in through the environment and leave as arguments: only lowercase letters,
       # digits, dashes and spaces pass (a newline would hide the names after it from `read`), no name
-      # starts with a dash (it would read as an option), and the script refuses an unknown name. The real-wallet tier makes a directory of its own under
-      # PP_E2E_STATE_DIR for each run. The step's timeout leaves the job time to upload after a hang.
-      - name: bun run nightly
-        timeout-minutes: 115
+      # starts with a dash (it would read as an option), and the script refuses an unknown name.
+      - name: Plan the jobs
+        id: plan
         env:
           SUITES: ${{ inputs.suites }}
-          PP_E2E_STATE_DIR: ${{ runner.temp }}/nightly-e2e
         run: |
           plain='^[a-z0-9 -]*$'
           name='^[a-z0-9][a-z0-9-]*$'
@@ -101,6 +88,66 @@ jobs:
               exit 1
             fi
           done
+          bun scripts/nightly.ts --plan "${names[@]}" >> "$GITHUB_OUTPUT"
+
+  suites:
+    name: ${{ matrix.name }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    cache-mode: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Check out this workflow's toolchain actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .nightly-ci
+          sparse-checkout: .github/actions
+
+      - uses: ./.nightly-ci/.github/actions/setup-bun
+        with:
+          cache-save: "false"
+
+      - if: matrix.chromium
+        uses: ./.nightly-ci/.github/actions/setup-playwright
+        with:
+          cache-save: "false"
+
+      - if: matrix.aztec
+        uses: ./.nightly-ci/.github/actions/setup-aztec
+        with:
+          cache-save: "false"
+
+      # Pinned for the same reason as the pull-request job: newer Foundry breaks halmos 0.3.3, and the
+      # suites were validated on this version.
+      - name: Install Foundry
+        if: matrix.foundry
+        uses: ./.nightly-ci/.github/actions/setup-foundry
+
+      # After setup-aztec, whose Node 24 brings the corepack the fetch needs.
+      - if: matrix.pool
+        uses: ./.nightly-ci/.github/actions/ppv2-fetch
+        with:
+          cache-save: "false"
+
+      # The plan's names, which the plan step checked. The real-wallet tier makes a directory of its own
+      # under PP_E2E_STATE_DIR for each run. The step's timeout leaves the job time to upload after a hang.
+      - name: bun run nightly
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          SUITES: ${{ matrix.suites }}
+          PP_E2E_STATE_DIR: ${{ runner.temp }}/nightly-e2e
+        run: |
+          read -ra names <<< "$SUITES"
           bun run nightly "${names[@]}"
 
       # The uploader follows symlinks, and a link could lead it into the wallet profile. Each
@@ -122,6 +169,7 @@ jobs:
 
       # A trace of a wallet window can show that run's password or recovery phrase, worthless outside
       # the run, so the artifact is short-lived. Never the wallet profile (`real-wallet-*/real-wallet`).
+      # Only the job that runs the tier has files to upload.
       - name: Upload the real-wallet reports and logs on failure
         if: failure() && steps.drop.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -137,3 +185,19 @@ jobs:
             !${{ runner.temp }}/nightly-e2e/real-wallet-*/real-wallet/**
           if-no-files-found: ignore
           retention-days: 3
+
+  status:
+    name: nightly
+    needs: [plan, suites]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    cache-mode: read
+    steps:
+      - name: Every job passed
+        env:
+          PLAN: ${{ needs.plan.result }}
+          SUITES: ${{ needs.suites.result }}
+        run: |
+          echo "plan: $PLAN; suites: $SUITES"
+          [ "$PLAN" = success ] && [ "$SUITES" = success ]

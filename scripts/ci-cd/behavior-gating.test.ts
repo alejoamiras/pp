@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
+import { TOOLS } from "../nightly"
 
 const ROOT = join(import.meta.dir, "..", "..")
 // Deployable leaves live under apps/, libraries under packages/.
@@ -887,13 +888,23 @@ describe("Noir crate manifest", () => {
 	})
 })
 
-type NightlyStep = Step & { "timeout-minutes"?: number }
+type NightlyStep = Step & { "timeout-minutes"?: number | string }
 const NIGHTLY_ACTION = /^\.\/\.nightly-ci\/\.github\/actions\/([^/]+)$/
-type NightlyJob = { "timeout-minutes"?: number; "cache-mode"?: string; steps: NightlyStep[] }
+type NightlyJob = {
+	"timeout-minutes"?: number | string
+	"cache-mode"?: string
+	needs?: string | string[]
+	if?: string
+	strategy?: { "fail-fast"?: boolean; matrix?: unknown }
+	outputs?: Record<string, string>
+	steps: NightlyStep[]
+}
 
 /** A nightly job is bounded, reads caches only, keeps no credentials and calls this commit's actions. */
 function expectNightlyJobReadsOnly(name: string, job: NightlyJob): void {
-	expect(job["timeout-minutes"], name).toBeGreaterThan(0)
+	// The suites' jobs take their bound from the plan, which nightly.test.ts holds to a positive slack.
+	if (name === "suites") expect(job["timeout-minutes"]).toBe("${{ matrix.timeout }}")
+	else expect(job["timeout-minutes"], name).toBeGreaterThan(0)
 	expect(job["cache-mode"], `${name}: only reads caches`).toBe("read")
 	for (const step of job.steps.filter((s) => s.uses)) {
 		const uses = step.uses as string
@@ -908,10 +919,6 @@ function expectNightlyJobReadsOnly(name: string, job: NightlyJob): void {
 				expect(step.with?.["cache-save"], uses).toBe("false")
 		}
 	}
-	expect(
-		job.steps.some((s) => s.run?.includes("bun run nightly")),
-		`${name}: runs the nightly`,
-	).toBe(true)
 }
 
 /** Every caching step of a composite action is off, or saves nothing, when the caller passes `cache-save: false`. */
@@ -933,6 +940,7 @@ test("the nightly reads only: restore-only caches, this commit's actions, no cre
 	expect(text).not.toContain("secrets.")
 	expect(Object.keys(wf.on).sort()).toEqual(["schedule", "workflow_dispatch"])
 	const jobs = Object.entries(wf.jobs) as [string, NightlyJob][]
+	expect(jobs.map(([name]) => name)).toEqual(["plan", "suites", "status"])
 	for (const [name, job] of jobs) expectNightlyJobReadsOnly(name, job)
 	// Every composite action the job calls, so a new one cannot bring a saving cache along.
 	const actions = jobs
@@ -947,16 +955,18 @@ test("the nightly reads only: restore-only caches, this commit's actions, no cre
 // would hand out a live wallet's store.
 test("the nightly takes suite names as data and uploads only reports and logs, only on failure", () => {
 	const text = readFileSync(join(ROOT, ".github/workflows/nightly.yml"), "utf8")
-	const job = workflow("nightly.yml").jobs.nightly as NightlyJob
+	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob>
+	const planRun = jobs.plan?.steps.find((s) => s.id === "plan")
+	const job = jobs.suites as NightlyJob
 	const steps = job.steps
 	const at = (pick: (s: NightlyStep) => boolean) => steps.findIndex(pick)
 	const runAt = at((s) => s.run?.includes("bun run nightly") === true)
 	const dropAt = at((s) => s.run?.includes("-type l -print -delete") === true)
 	const uploadAt = at((s) => s.uses?.startsWith("actions/upload-artifact@") === true)
 	const [run, drop, upload] = [steps[runAt], steps[dropAt], steps[uploadAt]]
-	expect(run?.env).toEqual({ SUITES: "${{ inputs.suites }}", PP_E2E_STATE_DIR: "${{ runner.temp }}/nightly-e2e" })
+	expect(planRun?.env).toEqual({ SUITES: "${{ inputs.suites }}" })
 	// Whole scripts: a guard without its exit, or a cleanup that deletes nothing, still reads alike.
-	expect(run?.run).toBe(
+	expect(planRun?.run).toBe(
 		[
 			"plain='^[a-z0-9 -]*$'",
 			"name='^[a-z0-9][a-z0-9-]*$'",
@@ -971,10 +981,13 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 			"    exit 1",
 			"  fi",
 			"done",
-			'bun run nightly "${names[@]}"',
+			'bun scripts/nightly.ts --plan "${names[@]}" >> "$GITHUB_OUTPUT"',
 			"",
 		].join("\n"),
 	)
+	expect(run?.env).toEqual({ SUITES: "${{ matrix.suites }}", PP_E2E_STATE_DIR: "${{ runner.temp }}/nightly-e2e" })
+	expect(run?.run).toBe(['read -ra names <<< "$SUITES"', 'bun run nightly "${names[@]}"', ""].join("\n"))
+	expect(run?.["timeout-minutes"]).toBe("${{ matrix.minutes }}")
 	expect(drop?.run).toBe(
 		[
 			"shopt -s nullglob",
@@ -989,8 +1002,6 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 	)
 	// Context keys are case-insensitive, in either notation.
 	expect(text.match(/inputs\s*(\.\s*suites\b|\[\s*['"]suites['"]\s*\])/gi)).toHaveLength(1)
-	// A hang must fail the step with time left for setup before it and the upload after it.
-	expect((job["timeout-minutes"] as number) - (run?.["timeout-minutes"] as number)).toBeGreaterThanOrEqual(20)
 	expect(runAt < dropAt && dropAt < uploadAt, "run, then drop symlinks, then upload").toBe(true)
 	expect(steps.filter((s) => s.uses?.startsWith("actions/upload-artifact@"))).toHaveLength(1)
 	expect([drop?.id, drop?.if, upload?.if]).toEqual(["drop", "failure()", "failure() && steps.drop.outcome == 'success'"])
@@ -1001,6 +1012,40 @@ test("the nightly takes suite names as data and uploads only reports and logs, o
 	const allowed = ["test-results/", "playwright-report/", "sandbox.log", "stack.log", "build-wallet.log", "build-app.log"]
 	expect(paths.filter((p) => !p.startsWith("!"))).toEqual(allowed.map((p) => base + p))
 	expect(paths.filter((p) => p.startsWith("!"))).toEqual([`!${base}real-wallet/**`])
+})
+
+// The tested ref plans the jobs, so a branch's new suite runs in a dispatch of that branch; one job's
+// failure must neither stop the others nor leave the run green.
+test("the nightly runs the tested ref's plan at one commit, sets up each tool only on request, and reports every job", () => {
+	const jobs = workflow("nightly.yml").jobs as Record<string, NightlyJob>
+	const { plan, suites, status } = jobs as Record<string, NightlyJob>
+	expect(plan?.outputs).toEqual({ sha: "${{ steps.tested.outputs.sha }}", matrix: "${{ steps.plan.outputs.matrix }}" })
+	expect(suites?.needs).toBe("plan")
+	expect(suites?.strategy).toEqual({ "fail-fast": false, matrix: "${{ fromJSON(needs.plan.outputs.matrix) }}" })
+	const tested = suites?.steps[0]
+	expect(tested?.uses).toStartWith("actions/checkout@")
+	expect(tested?.with?.ref).toBe("${{ needs.plan.outputs.sha }}")
+	const setups: Record<string, string> = {
+		aztec: "setup-aztec",
+		foundry: "setup-foundry",
+		pool: "ppv2-fetch",
+		chromium: "setup-playwright",
+	}
+	expect(Object.keys(setups).toSorted()).toEqual([...TOOLS].toSorted())
+	const gated = (suites?.steps ?? []).filter((s) => s.if?.startsWith("matrix."))
+	expect(gated.map((s) => [s.if, s.uses?.match(NIGHTLY_ACTION)?.[1]])).toEqual(
+		expect.arrayContaining(Object.entries(setups).map(([tool, action]) => [`matrix.${tool}`, action])),
+	)
+	expect(gated).toHaveLength(TOOLS.length)
+	const order = gated.map((s) => s.if)
+	expect(order.indexOf("matrix.aztec"), "ppv2-fetch takes corepack from setup-aztec's Node 24").toBeLessThan(order.indexOf("matrix.pool"))
+	expect([status?.needs, status?.if]).toEqual([["plan", "suites"], "always()"])
+	expect(status?.steps.map((s) => [s.env, s.run])).toEqual([
+		[
+			{ PLAN: "${{ needs.plan.result }}", SUITES: "${{ needs.suites.result }}" },
+			['echo "plan: $PLAN; suites: $SUITES"', '[ "$PLAN" = success ] && [ "$SUITES" = success ]', ""].join("\n"),
+		],
+	])
 })
 
 // foundryup fetches an attestation at run time, and that endpoint's outage failed every job that

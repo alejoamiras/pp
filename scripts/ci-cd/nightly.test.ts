@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { REAL_WALLET_TESTS } from "../../packages/e2e-kit/real-wallet/count-reporter"
 import { FORK_CASES } from "../../packages/sepolia-fork/src/forge"
-import { CANARY_FAILURES_STEPS, FORK_STEPS, SEND_FAULTS_STEPS, STACK_STEPS } from "../../packages/testnet/src/rehearse/steps"
+import { CANARY_FAILURES_STEPS, FORK_STEPS, PAUSE_CASES, SEND_FAULTS_STEPS, STACK_STEPS } from "../../packages/testnet/src/rehearse/steps"
 import { OPERATOR_FORK_STEPS } from "../../packages/testnet/src/rehearse/operator-steps"
 import {
 	boundedSuite,
@@ -12,6 +12,9 @@ import {
 	expectedLine,
 	expectedPassed,
 	forgePassed,
+	JOB_SLACK_MINUTES,
+	JOBS,
+	plan,
 	SEPOLIA_FORK_ENDPOINT,
 	rehearseListed,
 	rehearseListedAll,
@@ -281,4 +284,56 @@ test("the stack rehearsal runs stack then canary-failures on one stack, counting
 	const listed = rehearseListedAll(["stack", "canary-failures"])
 	expect(listed("rehearse stack: 15 steps listed\nrehearse canary-failures: 7 steps listed\n")).toBe(22)
 	expect(listed("rehearse stack: 15 steps listed\n")).toBe(0)
+})
+
+test("the pause rehearsal counts the cases of its one `rehearsed` line, at every case the part runs", () => {
+	const suite = SUITES.find((s) => s.name === "testnet-pause-rehearsal")
+	expect(suite).toMatchObject({ cwd: "packages/testnet", command: ["bun", "run", "rehearse", "pause"], tools: ["foundry"] })
+	expect(suite?.expected).toBe(PAUSE_CASES.length)
+	// Each case runs the CLI as a group of its own, which a bounded suite's kill would orphan.
+	expect(suite?.list).toBeUndefined()
+	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
+	const count = rehearsedSteps("pause", "cases")
+	const line = (part: string, n: number, field = "cases") =>
+		`${JSON.stringify({ event: "rehearsed", part, [field]: Array.from({ length: n }, (_, i) => ({ case: `c${i}`, ms: 1, outcome: [] })) })}\n`
+	expect(count(`[pause] 6 cases at once, each on its own anvil\n${line("pause", 6)}`)).toBe(6)
+	expect(count(line("pause", 6, "steps")), "the other parts' field is not its").toBe(0)
+	expect(count(line("pause", 6) + line("pause", 6))).toBe(0)
+	expect(count("[rehearse] pause failed: cases failed: stalled\n")).toBe(0)
+})
+
+test("every suite runs in exactly one nightly job, whose step bound leaves the job time to set up and upload", () => {
+	const placed = JOBS.flatMap((j) => j.suites)
+	expect(placed.toSorted()).toEqual(SUITES.map((s) => s.name).toSorted())
+	expect(new Set(JOBS.map((j) => j.name)).size).toBe(JOBS.length)
+	for (const job of JOBS) expect(job.name, "a job name is safe in a check's name").toMatch(/^[a-z0-9][a-z0-9-]*$/)
+	expect(JOB_SLACK_MINUTES).toBeGreaterThanOrEqual(20)
+})
+
+test("the plan keeps only the named suites, sets up only the tools they need, and the pool brings Aztec", () => {
+	const all = plan([]).include
+	expect(all.map((j) => j.name)).toEqual(JOBS.map((j) => j.name))
+	expect(all.flatMap((j) => j.suites.split(" "))).toEqual(JOBS.flatMap((j) => j.suites))
+	for (const job of all) {
+		expect(job.timeout - job.minutes, job.name).toBe(JOB_SLACK_MINUTES)
+		if (job.pool) expect(job.aztec, `${job.name}: ppv2-fetch takes corepack from setup-aztec's Node 24`).toBe(true)
+	}
+	expect(plan(["real-wallet"]).include).toEqual([
+		{ name: "real-wallet", suites: "real-wallet", minutes: 20, timeout: 45, aztec: true, foundry: true, pool: true, chromium: true },
+	])
+	const short = JOBS.find((j) => j.name === "short-suites")
+	expect(plan(["web-properties", "sepolia-fork"]).include).toEqual([
+		{
+			name: "short-suites",
+			suites: "web-properties sepolia-fork",
+			minutes: short?.minutes,
+			timeout: (short?.minutes ?? 0) + JOB_SLACK_MINUTES,
+			aztec: true,
+			foundry: true,
+			pool: true,
+			chromium: false,
+		},
+	])
+	expect(plan(["web-properties"]).include[0]).toMatchObject({ aztec: false, foundry: false, pool: false, chromium: false })
+	expect(plan(["testnet-pause-rehearsal"]).include[0]).toMatchObject({ aztec: false, foundry: true, pool: false, chromium: false })
 })

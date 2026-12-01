@@ -217,7 +217,8 @@ reused pid's files belong to its new owner, and another pid namespace can hold t
 | `rehearse pause` | the guardian's failure and recovery cases (a pending open with a lost send, a nonce gap, an occupied nonce and both manual branches, a finality time-out, a stalled pause) and `deploy`'s stale-build refusal, through the real CLIs with real sends, each on a bare local anvil; about 33 min, since the CLI's own 10- and 30-minute budgets run in full (needs `contracts/bridge/evm/out` at the committed build) |
 
 `bun run nightly` runs `rehearse fork`, `rehearse send-faults` and `rehearse pool1` every night as bounded
-suites, and `rehearse stack canary-failures` as one unbounded suite on one stack. Each part fails unless it
+suites, and `rehearse stack canary-failures` on one stack and `rehearse pause` as unbounded suites. Each part fails unless it
 ran exactly the steps it lists (`src/rehearse/steps.ts`, `src/rehearse/operator-steps.ts`), and every pull
 request checks those counts with `rehearse <part> --list`. The commands a fork part runs get `PATH`, `HOME`, its scratch home and run root, and `PP_FORGE`
-when it is set, since pp-env never takes forge from `PATH`. `pause` runs by hand.
+when it is set, since pp-env never takes forge from `PATH`. The `pause` suite fails unless the part ran
+every case it holds (`PAUSE_CASES` in `src/rehearse/steps.ts`).

@@ -1,11 +1,12 @@
 /**
  * `bun run nightly`: suites too slow for a pull request. `.github/workflows/nightly.yml` runs this file
- * from the ref it tests, main unless a dispatch names another, so a branch's new deep suite runs in a
- * dispatch of that branch before it lands. Every suite must pass at least one test: a filter that matches
- * nothing exits 0 and would read as green.
+ * from the ref it tests, main unless a dispatch names another, as the `JOBS` that file plans, so a
+ * branch's new deep suite runs in a dispatch of that branch before it lands. Every suite must pass at
+ * least one test: a filter that matches nothing exits 0 and would read as green.
  *
  *   bun run nightly [suite...]   every suite, or only the named ones
  *   bun scripts/nightly.ts --counts   each listed suite's count against its `expected`, running no suite
+ *   bun scripts/nightly.ts --plan [suite...]   the workflow's job matrix for those suites, as `matrix=<json>`
  */
 import { spawn, spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -13,8 +14,17 @@ import { join } from "node:path"
 
 const ROOT = join(import.meta.dir, "..")
 
+/**
+ * A setup the nightly workflow gives a job only when one of its suites needs it; every job gets Bun and
+ * the installed workspace. `aztec`: the Aztec CLI, its nargo and its Node 24. `foundry`: Foundry 1.7.1.
+ * `pool`: the pinned pool checkout and its fixtures. `chromium`: Playwright's Chromium.
+ */
+export const TOOLS = ["aztec", "foundry", "pool", "chromium"] as const
+export type Tool = (typeof TOOLS)[number]
+
 export interface Suite {
 	name: string
+	tools: Tool[]
 	/** Commands run from the repository root before the suite, in order; a failure fails the suite. */
 	prepare?: string[][]
 	/** Repo-relative working directory of `command`. */
@@ -64,6 +74,7 @@ exit "$code"`
  */
 export function boundedSuite(s: {
 	name: string
+	tools?: Tool[]
 	cwd: string
 	argv: string[]
 	minutes: number
@@ -74,6 +85,7 @@ export function boundedSuite(s: {
 }): Suite {
 	return {
 		name: s.name,
+		tools: s.tools ?? [],
 		cwd: s.cwd,
 		command: ["bash", "-c", BOUNDED, s.name, String(s.minutes * 60), ...s.argv],
 		env: s.env,
@@ -129,13 +141,13 @@ export const expectedPassed =
 		return only && Number(only[3]) === total ? Number(only[2]) : 0
 	}
 
-type StepsField = "asp" | "steps"
+type StepsField = "asp" | "cases" | "steps"
 
 /**
  * Sums the steps of the `rehearsed` lines that testnet's `rehearse` prints as parts pass, one line per
- * part in `parts`' order: the length of each line's array field (pool1 keeps its steps in `asp`, the
- * others in `steps`). Any other number of lines, a line of another part or in another place, one without
- * that array or one that does not parse counts 0.
+ * part in `parts`' order: the length of each line's array field (pool1 keeps its steps in `asp`, pause
+ * its cases in `cases`, the others in `steps`). Any other number of lines, a line of another part or in
+ * another place, one without that array or one that does not parse counts 0.
  */
 export const rehearsedSequence =
 	(parts: readonly (readonly [part: string, field: StepsField])[]) =>
@@ -187,6 +199,9 @@ const L1_LIBS: string[][] = [
 	["bun", "packages/bridge-core/scripts/gen-remappings.ts"],
 ]
 
+/** The L1 build a local stack deploys the bridge from, and the pause rehearsal its factory. */
+const L1_BUILD: string[][] = [...L1_LIBS, ["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"]]
+
 /** `real-wallet/count-reporter.ts`'s total; `nightly.test.ts` holds the two equal. */
 const REAL_WALLET_TESTS = 8
 
@@ -198,15 +213,18 @@ export const SUITES: Suite[] = [
 	// remappings it assumes are prepared here, as the pull-request job prepares them.
 	{
 		name: "bridge-l1-fuzz-invariant",
+		tools: ["foundry"],
 		prepare: [...L1_LIBS],
 		cwd: ".",
 		command: ["bash", "contracts/bridge/evm/scripts/nightly.sh"],
 		passed: forgePassed,
 	},
-	// packages/local-stack owns the case: a stack left idle for 1920 s moves neither chain. It boots the
-	// pool, so the workflow fetches it first.
+	// packages/local-stack owns the case: a stack left idle for 1920 s moves neither chain. Its stack
+	// boots the pool and deploys the bridge from its L1 build.
 	{
 		name: "local-stack-long-idle",
+		tools: ["aztec", "foundry", "pool"],
+		prepare: [...L1_BUILD],
 		cwd: "packages/local-stack",
 		command: ["bun", "run", "test:integration:long"],
 		passed: vitestPassed,
@@ -232,6 +250,7 @@ export const SUITES: Suite[] = [
 	// preparation and the pin check of what nargo fetched run inside the same bound.
 	boundedSuite({
 		name: "bridge-spec-fresh-vectors",
+		tools: ["aztec", "foundry"],
 		cwd: ".",
 		argv: [
 			"bash",
@@ -301,6 +320,7 @@ export const SUITES: Suite[] = [
 	// group and enforces its own deadline with teardown. The workflow has fetched the pool already.
 	{
 		name: "sepolia-fork",
+		tools: ["foundry", "pool"],
 		prepare: [...L1_LIBS, ["forge", "build", "--root", "contracts/bridge/evm"]],
 		cwd: "packages/sepolia-fork",
 		command: ["bun", "run", "run", "--require-rpc"],
@@ -316,6 +336,7 @@ export const SUITES: Suite[] = [
 	// for both owners and three `seed`s; then each key's gas against its budget.
 	boundedSuite({
 		name: "testnet-fork-rehearsal",
+		tools: ["foundry", "pool"],
 		cwd: "packages/testnet",
 		argv: ["bun", "run", "rehearse", "fork"],
 		minutes: 5,
@@ -330,6 +351,7 @@ export const SUITES: Suite[] = [
 	// read fails against the fronts that died with the part, at most the relay's 35 s read budget.
 	boundedSuite({
 		name: "testnet-send-faults-rehearsal",
+		tools: ["foundry", "pool"],
 		cwd: "packages/testnet",
 		argv: ["bun", "run", "rehearse", "send-faults"],
 		minutes: 8,
@@ -341,6 +363,7 @@ export const SUITES: Suite[] = [
 	// operator's ASP replaced by a recorded stand-in.
 	boundedSuite({
 		name: "testnet-pool1-rehearsal",
+		tools: ["foundry", "pool"],
 		cwd: "packages/testnet",
 		argv: ["bun", "run", "rehearse", "pool1"],
 		minutes: 5,
@@ -353,7 +376,8 @@ export const SUITES: Suite[] = [
 	// groups. The stack deploys the bridge from its L1 build, which the workflow does not make.
 	{
 		name: "real-wallet",
-		prepare: [...L1_LIBS, ["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"]],
+		tools: ["aztec", "foundry", "pool", "chromium"],
+		prepare: [...L1_BUILD],
 		cwd: "packages/e2e-kit",
 		command: ["bun", "run", "test:real-wallet"],
 		passed: expectedPassed("real-wallet", REAL_WALLET_TESTS),
@@ -366,7 +390,8 @@ export const SUITES: Suite[] = [
 	// workflow does not make.
 	{
 		name: "testnet-stack-rehearsal",
-		prepare: [...L1_LIBS, ["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"]],
+		tools: ["aztec", "foundry", "pool"],
+		prepare: [...L1_BUILD],
 		cwd: "packages/testnet",
 		command: ["bun", "run", "rehearse", ...ON_STACK_PARTS],
 		passed: rehearsedSequence(ON_STACK_PARTS.map((part) => [part, "steps"] as const)),
@@ -376,18 +401,96 @@ export const SUITES: Suite[] = [
 			count: rehearseListedAll(ON_STACK_PARTS),
 		},
 	},
+	// packages/testnet owns the part `pause`: the guardian's failure and recovery cases and `deploy`'s
+	// stale-build refusal, all at once, each on a bare local anvil with anvil's well-known keys. It lasts as
+	// long as its longest case, the CLI's 30-minute finality budget. Not bounded here: each case runs the CLI
+	// as a group of its own. Its factory comes from the L1 build, which must be the committed one.
+	{
+		name: "testnet-pause-rehearsal",
+		tools: ["foundry"],
+		prepare: [...L1_BUILD],
+		cwd: "packages/testnet",
+		command: ["bun", "run", "rehearse", "pause"],
+		passed: rehearsedSteps("pause", "cases"),
+		expected: 6,
+	},
 	// packages/labelled-token owns the cases: the token across three PXEs on one local network, from
 	// discovery with no registered sender to births. Not bounded here: its global setup boots detached
 	// groups, stops them and checks nothing is left. No listing either: `vitest list` runs that setup.
 	// Owning the network runs its idle and expiry cases, which an attached run skips.
 	{
 		name: "labelled-token-net",
+		tools: ["aztec"],
 		cwd: "packages/labelled-token",
 		command: ["bun", "run", "test:net"],
 		passed: vitestPassed,
 		expected: 26,
 	},
 ]
+
+/** A job of the nightly workflow: its suites, run in order on a runner of their own. */
+export interface Job {
+	name: string
+	/** The bound on its `bun run nightly` step. */
+	minutes: number
+	suites: string[]
+}
+
+/**
+ * The workflow's jobs, run at once, split by measured duration so that none outlasts the longest suite.
+ * Every suite is in exactly one.
+ */
+export const JOBS: Job[] = [
+	{ name: "long-idle", minutes: 50, suites: ["local-stack-long-idle"] },
+	{ name: "pause-rehearsal", minutes: 45, suites: ["testnet-pause-rehearsal"] },
+	{ name: "stack-rehearsal", minutes: 45, suites: ["testnet-stack-rehearsal"] },
+	{ name: "labelled-token-net", minutes: 20, suites: ["labelled-token-net"] },
+	{ name: "real-wallet", minutes: 20, suites: ["real-wallet"] },
+	{
+		name: "short-suites",
+		// The bounded suites' bounds alone sum to 57 minutes; at their measured times all twelve take about 8.
+		minutes: 75,
+		suites: [
+			"bridge-l1-fuzz-invariant",
+			"label-paths-properties",
+			"bridge-spec-properties",
+			"bridge-spec-fresh-vectors",
+			"bridge-client-model",
+			"asp-bot-properties",
+			"web-properties",
+			"testnet-properties",
+			"sepolia-fork",
+			"testnet-fork-rehearsal",
+			"testnet-send-faults-rehearsal",
+			"testnet-pool1-rehearsal",
+		],
+	},
+]
+
+/** Minutes a job gets beyond its step's bound: setup before it, a cold Aztec install the slowest, and the upload after. */
+export const JOB_SLACK_MINUTES = 25
+
+/** One entry of the workflow's matrix: a job, its suites as one space-separated string, and a flag per tool. */
+export type MatrixJob = { name: string; suites: string; minutes: number; timeout: number } & Record<Tool, boolean>
+
+/**
+ * The workflow's matrix: every job that holds one of `names` (every job when none), with only those of its
+ * suites and the tools they need. The pool's fetch takes corepack from the Aztec setup's Node 24, so a job
+ * that gets the pool gets Aztec too.
+ */
+export function plan(names: readonly string[]): { include: MatrixJob[] } {
+	const include: MatrixJob[] = []
+	for (const job of JOBS) {
+		const suites = SUITES.filter((s) => job.suites.includes(s.name) && (!names.length || names.includes(s.name)))
+		if (!suites.length) continue
+		const tools = new Set(suites.flatMap((s) => s.tools))
+		if (tools.has("pool")) tools.add("aztec")
+		const flags = Object.fromEntries(TOOLS.map((t) => [t, tools.has(t)])) as Record<Tool, boolean>
+		const timeout = job.minutes + JOB_SLACK_MINUTES
+		include.push({ name: job.name, suites: suites.map((s) => s.name).join(" "), minutes: job.minutes, timeout, ...flags })
+	}
+	return { include }
+}
 
 /** Why a finished suite failed, or undefined when it passed. */
 export function verdict(suite: Suite, status: number | null, output: string): string | undefined {
@@ -476,13 +579,23 @@ if (import.meta.main && process.argv[2] === "--counts") {
 	process.exit(checkCounts())
 }
 
-if (import.meta.main) {
-	const names = process.argv.slice(2)
+/** The named suites, refusing the run when one is unknown. */
+function suiteNames(names: string[]): string[] {
 	const unknown = names.filter((n) => !SUITES.some((s) => s.name === n))
 	if (unknown.length) {
 		console.error(`unknown suite: ${unknown.join(", ")}; known: ${SUITES.map((s) => s.name).join(", ")}`)
 		process.exit(2)
 	}
+	return names
+}
+
+if (import.meta.main && process.argv[2] === "--plan") {
+	console.log(`matrix=${JSON.stringify(plan(suiteNames(process.argv.slice(3))))}`)
+	process.exit(0)
+}
+
+if (import.meta.main) {
+	const names = suiteNames(process.argv.slice(2))
 	const failures: string[] = []
 	for (const suite of SUITES.filter((s) => !names.length || names.includes(s.name))) {
 		const failure = await runSuite(suite)
