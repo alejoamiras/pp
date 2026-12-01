@@ -6,7 +6,7 @@ import { ALLOW_LIST_KEY } from "../../app/queries"
 import { planSend, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Bone, Callout, Field, Loading, Modal, plainAmount } from "../../ui"
-import { useActionReason } from "../balances/reasons"
+import { useSendReason } from "../balances/reasons"
 import { useSendFunds } from "./send-funds"
 import { MAX_TXS, seriesEnd, stepsOf } from "./series"
 import { RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
@@ -15,9 +15,8 @@ import { useSendSeries } from "./useSendSeries"
 
 /** The amount field and what it plans; `room` is null until every label is read, and before every read answered since `at`. */
 function useSendForm(account: AztecAddress, at: AnswersAt | null) {
-	const { aztec } = useApp()
 	const funds = useSendFunds(account, at)
-	const limits = { labelsPerTx: aztec.labelsPerTx, maxTxs: MAX_TXS }
+	const limits = { maxTxs: MAX_TXS }
 	const room = funds.ready ? sendMax(funds.funds, limits) : null
 	const amount = useAmount(room?.max ?? 0n)
 	const planned = funds.ready && amount.amount !== null ? planSend(funds.funds, amount.amount, limits) : null
@@ -100,7 +99,7 @@ function AmountPart({ form, from, recipient }: { form: Dialog["form"]; from: Azt
 function SendForm({ account, d }: { account: AztecAddress; d: Dialog }) {
 	const { to, form, end } = d
 	const unread = !form.funds.ready && form.funds.failed ? form.funds.status : undefined
-	const closed = useActionReason()("transferPrivate") ?? unread ?? (form.room?.max === 0n ? "No label can pay now." : undefined)
+	const closed = useSendReason()() ?? unread ?? (form.room?.max === 0n ? "No label can pay now." : undefined)
 	return (
 		<>
 			<Field label="Recipient on Aztec" value={to.to} onValue={to.setTo} error={to.error} />
@@ -120,8 +119,8 @@ function SendForm({ account, d }: { account: AztecAddress; d: Dialog }) {
 }
 
 /**
- * One private send from as many of the account's labels as it takes: the fewest labels, largest first,
- * up to the port's `labelsPerTx` per transaction and `MAX_TXS` transactions, each one wallet approval.
+ * One private send from as many of the account's labels as it takes: the fewest labels, largest first, as many
+ * to a transaction as the nullifier rule admits, and up to `MAX_TXS` transactions, each one wallet approval.
  */
 export function SendDialog({ account, onClose }: { account: AztecAddress; onClose(): void }) {
 	const d = useSendDialog(account)

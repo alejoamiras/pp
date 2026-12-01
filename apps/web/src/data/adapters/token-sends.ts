@@ -13,14 +13,14 @@ import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { registeredBy } from "../capabilities"
-import { assertSpendable, SPONSORED_CALLS_PER_TX } from "../chunks"
+import { assertOneTx, assertSpendable, MAX_LABELS_PER_TX } from "../chunks"
 import { AllowListError, BridgeFailure, codeOf } from "../errors"
 import { NO_LIST_CODES, noListCode, spendFresh } from "../list-post"
 import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
 import { checkedBatch } from "../send-plan"
 import type { AztecAddress, LabelPath } from "../stack-types"
-import { type AztecDeps, boundTo, sendThroughWallet, sponsoredBatch } from "./aztec"
+import { type AztecDeps, boundTo, sendThroughWallet } from "./aztec"
 import { listsKey } from "./snapshot-protocol"
 
 export interface TokenSendDeps {
@@ -112,25 +112,33 @@ export const pathArg = (p: LabelPath) => ({ index: p.index, depth: p.depth, sibl
 
 /**
  * The token's sends as payloads paid by the SponsoredFPC; the label spends carry a path `checkedPath`
- * read. Building one asks nothing of `wallet`; it only carries the contract handle. `transferUnpaid` is
- * one part of a `sponsoredBatch`, which adds the payment once.
+ * read. Building one asks nothing of `wallet`; it only carries the contract handle.
  */
 export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: AztecAddress }) {
 	const fee = { paymentMethod: new SponsoredFeePaymentMethod(sdk(d.sponsoredFpc)) }
 	const token = (wallet: Wallet) => Contract.at(sdk(d.token), labelledTokenArtifact, wallet)
-	const transfer = (wallet: Wallet, a: { to: AztecAddress; amount: bigint; label: bigint }, path: LabelPath) =>
-		token(wallet).methods.transfer_private(sdk(a.to), a.amount, new Fr(a.label), pathArg(path))
 	return {
 		transferPrivate: (
 			wallet: Wallet,
 			a: { to: AztecAddress; amount: bigint; label: bigint },
 			path: LabelPath,
-		): Promise<ExecutionPayload> => transfer(wallet, a, path).request({ fee }),
-		transferUnpaid: (
+		): Promise<ExecutionPayload> =>
+			token(wallet).methods.transfer_private(sdk(a.to), a.amount, new Fr(a.label), pathArg(path)).request({ fee }),
+		/** Part `i` pays from slot `i` on `paths[i]`; the slots past the parts carry a zero amount, which the token skips. */
+		transferLabels: (
 			wallet: Wallet,
-			a: { to: AztecAddress; amount: bigint; label: bigint },
-			path: LabelPath,
-		): Promise<ExecutionPayload> => transfer(wallet, a, path).request(),
+			to: AztecAddress,
+			parts: readonly { amount: bigint; label: bigint }[],
+			paths: readonly LabelPath[],
+		): Promise<ExecutionPayload> => {
+			const unused = { index: 0, depth: 0, siblings: (paths[0]?.siblings ?? []).map(() => 0n) }
+			const slot = <T>(of: (i: number) => T | undefined, empty: T) =>
+				Array.from({ length: MAX_LABELS_PER_TX }, (_, i) => of(i) ?? empty)
+			const amounts = slot((i) => parts[i]?.amount, 0n)
+			const labels = slot((i) => (parts[i] ? new Fr(parts[i].label) : undefined), Fr.ZERO)
+			const args = slot((i) => (paths[i] ? pathArg(paths[i]) : undefined), unused)
+			return token(wallet).methods.transfer_private_labels(sdk(to), amounts, labels, args).request({ fee })
+		},
 		unshield: (wallet: Wallet, a: { amount: bigint; label: bigint }, path: LabelPath): Promise<ExecutionPayload> =>
 			token(wallet).methods.unshield(a.amount, new Fr(a.label), pathArg(path)).request({ fee }),
 		shield: (wallet: Wallet, a: { to: AztecAddress; amount: bigint }): Promise<ExecutionPayload> =>
@@ -138,14 +146,14 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 	}
 }
 
-type TokenSend = "transferPrivate" | "unshield" | "shield"
+type TokenSend = "transferPrivate" | "transferLabels" | "unshield" | "shield"
 
 /** The token refuses a recipient off the curve only inside the wallet's simulation, past the handoff. */
 function assertRecipient(to: AztecAddress): void {
 	if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
 }
 
-export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend | "transferBatch"> {
+export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "shield"> {
 	const payloads = spendPayloads({ token: d.aztec.deployment.token, sponsoredFpc: d.sponsoredFpc })
 	const send = async (
 		action: TokenSend,
@@ -182,24 +190,17 @@ export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, TokenSend | "
 			return spend("transferPrivate", from, a, on, (wallet, path) => payloads.transferPrivate(wallet, a, path))
 		},
 		transferBatch: async (from, { to, sends }, on) => {
-			const rows = checkedBatch(sends, SPONSORED_CALLS_PER_TX)
+			const rows = checkedBatch(sends)
 			assertRecipient(to)
 			const paths = await checkedPaths(
 				d.allowList,
 				rows.map((s) => s.label),
 			)
-			// As `spend`: read after the checks' wait, so notes spent meanwhile refuse before the handoff.
-			for (const s of rows) assertSpendable(await d.notes(from, s.label), s.amount)
-			return send("transferPrivate", from, on, async (wallet) =>
-				sponsoredBatch(
-					d.sponsoredFpc,
-					await Promise.all(
-						rows.map((s, i) =>
-							payloads.transferUnpaid(wallet, { to, amount: s.amount, label: s.label }, paths[i] as LabelPath),
-						),
-					),
-				),
-			)
+			// As `spend`: read after the checks' wait, so notes spent or arrived meanwhile refuse before the handoff.
+			const parts: { notes: bigint[]; amount: bigint }[] = []
+			for (const s of rows) parts.push({ notes: await d.notes(from, s.label), amount: s.amount })
+			assertOneTx(parts)
+			return send("transferLabels", from, on, (wallet) => payloads.transferLabels(wallet, to, rows, paths))
 		},
 		unshield: (from, a, on) => spend("unshield", from, a, on, (wallet, path) => payloads.unshield(wallet, a, path)),
 		shield: async (from, { to, amount }, on) => {

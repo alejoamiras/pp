@@ -10,13 +10,18 @@ use aztec::{
         note_interface::NoteProperties,
         note_viewer_options::NoteViewerOptions,
     },
-    protocol::{address::AztecAddress, constants::MAX_NOTE_HASH_READ_REQUESTS_PER_CALL},
+    protocol::{
+        address::AztecAddress,
+        constants::{MAX_NOTE_HASH_READ_REQUESTS_PER_CALL, MAX_PRIVATE_CALL_STACK_LENGTH_PER_CALL},
+    },
     state_vars::{OwnedStateVariable, PrivateSet},
     utils::comparison::Comparator,
 };
 
 /// Notes one call may spend. A larger amount takes several calls.
 pub global MAX_NOTES: u32 = 8;
+/// Slots of `transfer_private_labels`: each used slot is one nested call.
+pub global MAX_LABELS: u32 = MAX_PRIVATE_CALL_STACK_LENGTH_PER_CALL;
 /// Distinct labels one `labels` page returns.
 pub global LABELS_PER_PAGE: u32 = 16;
 /// Note values one `values_of` page returns: one note-viewer page.

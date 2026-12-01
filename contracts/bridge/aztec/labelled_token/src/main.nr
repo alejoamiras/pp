@@ -10,7 +10,7 @@ use aztec::macros::aztec;
 #[aztec]
 pub contract LabelledToken {
     use crate::{
-        balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, VALUES_PER_PAGE},
+        balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
         note::{PartialLabelledNote, self_delivery},
     };
     use asp_registry::AspRootRegistry;
@@ -177,6 +177,39 @@ pub contract LabelledToken {
         // As for a mint: an off-curve recipient's note is encrypted to a random key.
         assert(to.is_valid(), "invalid recipient");
         let _ = self.internal._checked_debit(self.msg_sender(), amount, label, path);
+        self.storage.private_balances.at(to).add(label, amount);
+    }
+
+    /// Pays `to` from up to `MAX_LABELS` of the caller's labels, all or nothing. Slot `i` pays
+    /// `amounts[i]` of `labels[i]` as `transfer_private` does, in its own nested call; a zero amount
+    /// leaves the slot unused. A label may fill several slots: each conserves value within the label.
+    #[external("private")]
+    fn transfer_private_labels(
+        to: AztecAddress,
+        amounts: [u128; MAX_LABELS],
+        labels: [Field; MAX_LABELS],
+        paths: [LabelPath; MAX_LABELS],
+    ) {
+        assert(!to.is_zero(), "zero recipient");
+        // As for a mint: an off-curve recipient's note is encrypted to a random key.
+        assert(to.is_valid(), "invalid recipient");
+        let owner = self.msg_sender();
+        let mut used = 0;
+        for i in 0..MAX_LABELS {
+            if amounts[i] != 0 {
+                self.call_self.pay_label(owner, to, amounts[i], labels[i], paths[i]);
+                used += 1;
+            }
+        }
+        assert(used != 0, "zero amount");
+    }
+
+    /// Spends `owner`'s notes with no authorization witness. Its one caller, `transfer_private_labels`,
+    /// passes its own caller as `owner`; any other caller would be a theft path.
+    #[external("private")]
+    #[only_self]
+    fn pay_label(owner: AztecAddress, to: AztecAddress, amount: u128, label: Field, path: LabelPath) {
+        let _ = self.internal._checked_debit(owner, amount, label, path);
         self.storage.private_balances.at(to).add(label, amount);
     }
 

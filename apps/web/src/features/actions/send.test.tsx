@@ -19,19 +19,27 @@ afterEach(() => {
 })
 
 const OTHER = `0x${"2d".repeat(32)}` as AztecAddress
-const EXTRA = [0x1001n, 0x1002n, 0x1003n, 0x1004n] as const
+const EXTRA = [0x1001n, 0x1002n, 0x1003n, 0x1004n, 0x1005n, 0x1006n] as const
 const usdc = (n: number) => BigInt(Math.round(n * 1e6))
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 
-/** The seed (Enabled 40, Not enabled yet 12.5, Not found 6) and up to four more Enabled labels, each from its notes. */
+/** The seed (Enabled 40 in 2 notes, Not enabled yet 12.5, Not found 6) and more Enabled labels, each from its notes: `EXTRA`, then from 0x1101. */
 const withLabels = (notes: readonly (readonly number[])[]) =>
 	seededStore((s) => {
 		notes.forEach((values, i) => {
-			const label = EXTRA[i] as bigint
+			const label = EXTRA[i] ?? 0x1101n + BigInt(i)
 			for (const v of values) s.aztecNotes.push({ owner: ACCOUNTS.aztec, label, value: usdc(v) })
 			s.allowList.pool.push(label)
 		})
 	})
+
+/** 10 USDC in 8 notes: a label that spends them weighs 10 of a transaction's nullifiers. */
+const EIGHT = Array.from({ length: 8 }, () => 1.25)
+/**
+ * Six labels of `EIGHT` after the seed's 40: the first transaction carries the 40 and five of them (90), the next
+ * the sixth.
+ */
+const twoTxs = () => withLabels(Array.from({ length: 6 }, () => EIGHT))
 
 type Batch = AztecPort["transferBatch"]
 
@@ -158,20 +166,20 @@ describe("the Send dialog", () => {
 	})
 
 	test("leads with approvals and time, says which labels it leaves out and why, and why the max is below the total", async () => {
-		const app = renderApp({ store: withLabels([[10], [10], [10], [2, 1, 1, 1, 1, 1, 1, 1, 1]]) })
+		const app = renderApp({ store: withLabels([...Array.from({ length: 5 }, () => EIGHT), [2, 1, 1, 1, 1, 1, 1, 1, 1]]) })
 		const dialog = await openSend(app)
-		// 40 + 10 + 10 + 10, and the last label's 8 largest notes: 9 of its 10.
-		await dialog.findByText("Up to 79 USDC.")
+		// 40 + 5 × 10, and the last label's 8 largest notes: 9 of its 10.
+		await dialog.findByText("Up to 99 USDC.")
 		const room = within(dialog.getByTestId("send-room"))
 		room.getByText("A label pays at most its 8 largest notes in one send.")
 		expect(room.getAllByTestId("left-out").map((r) => r.lastElementChild?.textContent)).toEqual([
 			"12.5 USDC: Not enabled yet",
 			"6 USDC: Not enabled yet",
 		])
-		await fill(app, dialog, "79")
+		await fill(app, dialog, "99")
 		const preview = within(dialog.getByTestId("send-preview"))
 		preview.getByText("2 approvals in your wallet, about 3 min")
-		expect(preview.getAllByTestId("send-preview-tx").map((t) => t.querySelectorAll("[data-label]").length)).toEqual([4, 1])
+		expect(preview.getAllByTestId("send-preview-tx").map((t) => t.querySelectorAll("[data-label]").length)).toEqual([6, 1])
 		preview.getByText(COUNT_SEEN)
 		dialog.getByText(FIRST_SEND)
 		await app.user.clear(dialog.getByLabelText(/Amount/))
@@ -179,12 +187,12 @@ describe("the Send dialog", () => {
 		within(dialog.getByTestId("send-preview")).getByText("1 approval in your wallet, about 1 min")
 	})
 
-	test("counts by the port's labels per transaction, and says when three transactions cap the max", async () => {
-		// Four labels can pay, but three transactions of one carry only the three largest.
-		const app = renderApp({ store: withLabels([[10], [10], [10]]), patch: (s) => ({ ...s, aztec: { ...s.aztec, labelsPerTx: 1 } }) })
+	test("packs labels by the nullifier rule, and says when three transactions cap the max", async () => {
+		// Seventeen labels can pay; three transactions carry the 40 and fifteen of the sixteen 8-note labels.
+		const app = renderApp({ store: withLabels(Array.from({ length: 16 }, () => EIGHT)) })
 		const dialog = await openSend(app)
-		await dialog.findByText("Up to 60 USDC.")
-		within(dialog.getByTestId("send-room")).getByText("Up to 60 USDC in one send (3 approvals); send again for the rest.")
+		await dialog.findByText("Up to 190 USDC.")
+		within(dialog.getByTestId("send-room")).getByText("Up to 190 USDC in one send (3 approvals); send again for the rest.")
 	})
 
 	test("runs one transaction after another, each with its own stage, and ends Sent with every hash", async () => {
@@ -194,14 +202,14 @@ describe("the Send dialog", () => {
 			if (n === 2) await second
 			return real(...a)
 		})
-		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: b.patch })
+		const app = renderApp({ store: twoTxs(), patch: b.patch })
 		const dialog = await openSend(app)
-		await fill(app, dialog, "75")
+		await fill(app, dialog, "95")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await dialog.findByText(`2 of 2: ${STAGE_COPY.preparing.title}`)
 		const steps = () => dialog.getAllByRole("listitem").filter((li) => li.dataset.status)
 		expect(steps().map((li) => li.dataset.status)).toEqual(["done", "current"])
-		expect(b.calls).toEqual([[LABELS.active, EXTRA[0], EXTRA[1], EXTRA[2]], [EXTRA[3]]])
+		expect(b.calls).toEqual([[LABELS.active, ...EXTRA.slice(0, 5)], [EXTRA[5]]])
 		await act(async () => release())
 		await ended("done")
 		within(dialog.getByRole("status")).getByText("Sent")
@@ -209,7 +217,7 @@ describe("the Send dialog", () => {
 		expect(sent).toHaveLength(2)
 		expect(sent.map((t, i) => within(t).queryByText(shortHex(b.hashes[i] ?? "")) !== null)).toEqual([true, true])
 		expect(app.control.state().sent.aztec).toBe(2)
-		await waitFor(() => labelRow(EXTRA[3]).getByText(/^5\.00/))
+		await waitFor(() => labelRow(EXTRA[5]).getByText(/^5\.00/))
 	})
 
 	test("a Stop clicked once the wallet holds a transaction, before the page shows it, stops nothing", async () => {
@@ -225,9 +233,9 @@ describe("the Send dialog", () => {
 				},
 			})
 		})
-		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: b.patch })
+		const app = renderApp({ store: twoTxs(), patch: b.patch })
 		const dialog = await openSend(app)
-		await fill(app, dialog, "75")
+		await fill(app, dialog, "95")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await ended("done")
 		expect(app.control.state().sent.aztec).toBe(2)
@@ -241,12 +249,12 @@ describe("the Send dialog", () => {
 			await held
 			return real(...a)
 		})
-		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: b.patch })
+		const app = renderApp({ store: twoTxs(), patch: b.patch })
 		const dialog = await openSend(app)
-		await fill(app, dialog, "75")
+		await fill(app, dialog, "95")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await app.user.click(await dialog.findByRole("button", { name: "Stop" }))
-		expect((dialog.getByLabelText(/Amount/) as HTMLInputElement).value).toBe("75")
+		expect((dialog.getByLabelText(/Amount/) as HTMLInputElement).value).toBe("95")
 		await act(async () => release())
 		await waitFor(() => expect(screen.queryByTestId("tx-status")).toBeNull())
 		expect(app.control.state().sent.aztec).toBe(0)
@@ -299,9 +307,9 @@ describe("the Send dialog", () => {
 				return sent
 			}),
 		)
-		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: b.patch })
+		const app = renderApp({ store: twoTxs(), patch: b.patch })
 		const dialog = await openSend(app)
-		await fill(app, dialog, "75")
+		await fill(app, dialog, "95")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await dialog.findByText(`1 of 2: ${STAGE_COPY.sent.title}`)
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
@@ -315,7 +323,7 @@ describe("the Send dialog", () => {
 		let hang = false
 		const reads: (() => void)[] = []
 		const app = renderApp({
-			store: withLabels([[10], [10], [10], [10]]),
+			store: twoTxs(),
 			patch: (s) => ({
 				...s,
 				aztec: {
@@ -333,7 +341,7 @@ describe("the Send dialog", () => {
 			}),
 		})
 		const dialog = await openSend(app)
-		await fill(app, dialog, "75")
+		await fill(app, dialog, "95")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await dialog.findByText(`1 of 2: ${STAGE_COPY.included.title}`)
 		// The page waits 30 s of chain time for the read; three Ethereum blocks pass it.
@@ -364,15 +372,15 @@ describe("the Send dialog", () => {
 			a[2].handoff()
 			return { txHash: unsure, status: "unconfirmed" as const }
 		})
-		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: b.patch })
+		const app = renderApp({ store: twoTxs(), patch: b.patch })
 		const dialog = await openSend(app)
-		await fill(app, dialog, "75")
+		await fill(app, dialog, "95")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		const alert = within(await dialog.findByRole("alert"))
 		alert.getByText("Not confirmed")
 		alert.getByText(`Transaction 2 of 2: ${messageOf("TX_UNCONFIRMED")}`)
 		alert.getByText(`Transaction ${shortHex(unsure)}`)
-		dialog.getByText("70 USDC of 75 USDC went out in 1 of 2 transactions.")
+		dialog.getByText("90 USDC of 95 USDC went out in 1 of 2 transactions.")
 		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
 		expect(dialog.queryByRole("button", { name: /Send the remaining/ })).toBeNull()
 	})
@@ -400,9 +408,9 @@ describe("the Send dialog", () => {
 		})
 		const notes = heldNotes()
 		const record = heldRecord()
-		const app = renderApp({ store: withLabels([[10], [10], [10], [10]]), patch: (s) => b.patch(notes.patch(record.patch(s))) })
+		const app = renderApp({ store: twoTxs(), patch: (s) => b.patch(notes.patch(record.patch(s))) })
 		const dialog = await openSend(app)
-		await fill(app, dialog, "75")
+		await fill(app, dialog, "95")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		if (stop) {
 			await dialog.findByText(`2 of 2: ${STAGE_COPY.preparing.title}`)
@@ -410,7 +418,7 @@ describe("the Send dialog", () => {
 		}
 		const alert = within(await dialog.findByRole("alert"))
 		alert.getByText("Partly sent")
-		alert.getByText("70 USDC of 75 USDC went out in 1 of 2 transactions. The rest was not sent.")
+		alert.getByText("90 USDC of 95 USDC went out in 1 of 2 transactions. The rest was not sent.")
 		alert.getByText(why)
 		if (how === "revert") alert.getByText(`Transaction ${shortHex(REVERTED)}`)
 		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
@@ -446,7 +454,7 @@ describe("the Send dialog", () => {
 			throw new ProviderError(4001, "User rejected the request.")
 		})
 		const app = renderApp({
-			store: withLabels([[10], [10], [10], [10]]),
+			store: twoTxs(),
 			patch: (s) =>
 				b.patch({
 					...s,
@@ -460,7 +468,7 @@ describe("the Send dialog", () => {
 				}),
 		})
 		const dialog = await openSend(app)
-		await fill(app, dialog, "75")
+		await fill(app, dialog, "95")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await ended("partial")
 		failing = true

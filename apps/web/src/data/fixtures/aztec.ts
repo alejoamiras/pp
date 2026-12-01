@@ -5,7 +5,7 @@
  */
 import type { Address } from "viem"
 import type { AztecAddress } from "../stack-types"
-import { assertSpendable, MAX_NOTES_PER_BURN, ragequitChunks, SPONSORED_CALLS_PER_TX } from "../chunks"
+import { assertOneTx, assertSpendable, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
@@ -171,10 +171,10 @@ const never = () => new Promise<never>(() => {})
 
 /** The stack port's pre-handoff refusals, then one transaction that applies every part or none. */
 async function transferBatch(w: World, from: AztecAddress, { to, sends }: Parameters<AztecPort["transferBatch"]>[1], on: AztecSendHooks) {
-	const rows = checkedBatch(sends, SPONSORED_CALLS_PER_TX)
+	const rows = checkedBatch(sends)
 	if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
 	for (const s of rows) assertListed(w, s.label)
-	for (const s of rows) assertSpendable(noteValues(w, from, s.label), s.amount)
+	assertOneTx(rows.map((s) => ({ notes: noteValues(w, from, s.label), amount: s.amount })))
 	on.handoff()
 	return send(w, "transferPrivate", on, batchSpend(w, from, to, rows))
 }
@@ -195,7 +195,6 @@ export function fixtureAztec(w: World): AztecPort {
 			await readGate(w, "publicBalance")
 			return publicOf(w, owner)
 		},
-		labelsPerTx: SPONSORED_CALLS_PER_TX,
 		async transferPrivate(from, { to, amount, label }, on) {
 			// The wallet refuses an address that cannot receive notes before it proves anything.
 			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")

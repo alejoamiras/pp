@@ -38,6 +38,8 @@ let buildFailure: Error | null = null
 /** The live wallet the adapters read, as index.ts hands it to the aztec chunk; and what the connector holds. */
 let liveWallet: (() => unknown) | null = null
 let heldWallet: unknown = null
+/** What the send chunk's `transferBatch` was handed. */
+let batchSeen: unknown = null
 /** The allow list's own progress callback, and its answer to a Check again. */
 let allowProgress: ((p: unknown) => void) | null = null
 
@@ -57,7 +59,18 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 			readReceipt: async () => ({ status: "success" }),
 		},
 	},
-	"token-sends": { path: "./token-sends", module: { stackTokenSends: () => ({ shield: async () => ({ status: "success" }) }) } },
+	"token-sends": {
+		path: "./token-sends",
+		module: {
+			stackTokenSends: () => ({
+				shield: async () => ({ status: "success" }),
+				transferBatch: async (_from: unknown, a: unknown) => {
+					batchSeen = structuredClone(a)
+					return { status: "success" }
+				},
+			}),
+		},
+	},
 	session: {
 		path: "./session",
 		module: {
@@ -127,6 +140,17 @@ test.each([
 	await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
 	failing.delete(chunk)
 	await expect(call(source)).resolves.toEqual(loaded)
+})
+
+test("a batch is copied before its chunk loads, so a caller's change meanwhile reaches nothing", async () => {
+	const source = await (await import("./index")).loadSource()
+	const sends = [{ label: 7n, amount: 3n }]
+	const sent = source.aztec.transferBatch(OWNER, { to: OWNER, sends }, {} as never)
+	;(sends[0] as { amount: bigint }).amount = 999n
+	sends.push({ label: 8n, amount: 1n })
+	await expect(sent).resolves.toEqual({ status: "success" })
+	expect(batchSeen).toEqual({ to: OWNER, sends: [{ label: 7n, amount: 3n }] })
+	await expect(source.aztec.transferBatch(OWNER, { to: OWNER, sends: [] }, {} as never)).rejects.toBeInstanceOf(RangeError)
 })
 
 test("a build step that fails after its chunk loaded keeps its own error, and the next call builds again", async () => {

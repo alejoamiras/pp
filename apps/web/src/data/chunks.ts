@@ -4,7 +4,7 @@ import { BridgeFailure } from "./errors"
 /** `burn_for_exit` consumes at most this many notes per call. */
 export const MAX_NOTES_PER_BURN = 8
 
-/** App calls one sponsored transaction carries: the account entrypoint runs five, and the SponsoredFPC's payment is one. */
+/** `sponsoredBatch`'s bound on app calls: the account entrypoint runs five, and the SponsoredFPC's payment is one. */
 export const SPONSORED_CALLS_PER_TX = 4
 
 const desc = (a: bigint, b: bigint) => (a > b ? -1 : a < b ? 1 : 0)
@@ -43,6 +43,75 @@ export const spendCap = (noteValues: readonly bigint[]): bigint => singleCallAmo
 /** @throws `OVER_NOTE_CAP` when one spend cannot move `amount` out of these notes. */
 export function assertSpendable(noteValues: readonly bigint[], amount: bigint): void {
 	if (amount > spendCap(noteValues)) throw new BridgeFailure("OVER_NOTE_CAP")
+}
+
+/** Labels one `transfer_private_labels` call pays: the token's `MAX_LABELS`. */
+export const MAX_LABELS_PER_TX = 8
+
+/**
+ * Nullifiers one transaction may push before the kernels squash any: the PXE refuses past 64, the protocol's own
+ * included. One is kept for an account entrypoint that pushes its own (a cancellable one).
+ */
+export const TX_NULLIFIER_BUDGET = 63
+
+/**
+ * A wallet that deploys the account in its first send (Nulo) runs the constructor in it: the initialization
+ * nullifier and the signing key's. The page cannot tell a first send, so every transaction counts them.
+ */
+export const ACCOUNT_INIT_NULLIFIERS = 2
+
+/** What one label's part of a send spends: `notes` nullified, and whether it returns change. */
+export interface PartShape {
+	notes: number
+	change: 0 | 1
+}
+
+/**
+ * The notes the token takes to pay `amount` (largest first, until covered, at most 8), or `null` when no
+ * call can pay it: an amount of zero or less, or one `assertSpendable` refuses.
+ */
+export function partShape(noteValues: readonly bigint[], amount: bigint): PartShape | null {
+	if (amount <= 0n) return null
+	const sums = singleCallAmounts(noteValues)
+	const at = sums.findIndex((sum) => sum >= amount)
+	if (at < 0) return null
+	return { notes: at + 1, change: (sums[at] as bigint) > amount ? 1 : 0 }
+}
+
+/**
+ * Nullifiers a transaction pushes before squashing: the protocol's, the account's initialization (`init`), each
+ * part's notes, its recipient note's and its change's, and the handshake registry's (`handshakes`).
+ */
+export const txNullifiers = (parts: readonly PartShape[], handshakes: number, init: number): number =>
+	parts.reduce((sum, p) => sum + p.notes + 1 + p.change, 1 + init + handshakes)
+
+/**
+ * At most one handshake nullifier per delivery: a cold pair opens one each time, a pair whose handshake has
+ * carried no send rotates once, a warm pair none. No granted call reads which, so each delivery counts one.
+ */
+export const worstHandshakes = (parts: readonly PartShape[]): number => parts.reduce((sum, p) => sum + 1 + p.change, 0)
+
+/**
+ * Whether one transaction carries `parts` at the worst handshakes and with the account's initialization. Nulo 1.3.0
+ * builds a first send with its constructor, a non-cancellable entrypoint and no instance publication, so the
+ * budget's spare is for a cancellable wallet: the local network lands the ceiling shapes as a first transaction built
+ * that way, and refuses one past them.
+ */
+export const fitsOneTx = (parts: readonly PartShape[]): boolean =>
+	parts.length <= MAX_LABELS_PER_TX && txNullifiers(parts, worstHandshakes(parts), ACCOUNT_INIT_NULLIFIERS) <= TX_NULLIFIER_BUDGET
+
+/**
+ * One transaction's parts, each with its label's notes as read right before the send.
+ * @throws `OVER_NOTE_CAP` when a label's notes cannot pay its part, then `OVER_TX_LIMIT` when the parts break the
+ *   rule: a note that arrived since the plan can turn an exact part into one with change, which counts 2 more
+ */
+export function assertOneTx(parts: readonly { notes: readonly bigint[]; amount: bigint }[]): void {
+	const shapes = parts.map((p) => {
+		const shape = partShape(p.notes, p.amount)
+		if (shape === null) throw new BridgeFailure("OVER_NOTE_CAP")
+		return shape
+	})
+	if (!fitsOneTx(shapes)) throw new BridgeFailure("OVER_TX_LIMIT")
 }
 
 /**

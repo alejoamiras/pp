@@ -38,7 +38,7 @@ interface LabelRead {
 	notes: { data?: readonly bigint[] | undefined; isError: boolean }
 }
 
-/** One label's funds, or `null` while what decides them is still being read. A cap never exceeds the balance, which can lag the notes. */
+/** One label's funds, or `null` while what decides them is still being read. */
 export function fundsOf({ balance, view, notes }: LabelRead): LabelFunds<LeftOut> | null {
 	const { label } = balance
 	const out = (text: string) => ({ label, reason: { text, balance: balance.balance } })
@@ -46,10 +46,9 @@ export function fundsOf({ balance, view, notes }: LabelRead): LabelFunds<LeftOut
 	if (!view.can.send) return out(view.text)
 	if (notes.isError) return out("Notes unreadable")
 	if (!notes.data) return null
-	const cap = spendCap([...notes.data])
 	// The balance can count notes the wallet's notes read does not list yet.
-	if (cap === 0n) return out("No spendable notes read")
-	return { label, cap: cap < balance.balance ? cap : balance.balance }
+	if (spendCap(notes.data) === 0n) return out("No spendable notes read")
+	return { label, notes: [...notes.data], balance: balance.balance }
 }
 
 const UNREADABLE = listFailureView("LIST_UNAVAILABLE")
@@ -111,5 +110,5 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null)
 	const funds = listed.map((balance, i) => fundsOf({ balance, view: views[i] ?? null, notes: notes[i] ?? { isError: false } }))
 	if (funds.some((f) => f === null)) return reading
 	const ready = funds as LabelFunds<LeftOut>[]
-	return { ready: true, funds: ready, short: ready.some((f, i) => "cap" in f && f.cap < (listed[i]?.balance ?? 0n)) }
+	return { ready: true, funds: ready, short: ready.some((f) => "notes" in f && spendCap(f.notes) < f.balance) }
 }

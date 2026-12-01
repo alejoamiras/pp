@@ -33,6 +33,7 @@ export type AppCode =
 	| AllowListCode
 	| "LABEL_ABSENT"
 	| "OVER_NOTE_CAP"
+	| "OVER_TX_LIMIT"
 	| "OVER_PUBLIC_BALANCE"
 	| "LIST_STALE"
 	| "KEYSTORE_MISMATCH"
@@ -129,6 +130,7 @@ const MESSAGES: Record<UiCode, string> = {
 	LABEL_ABSENT: "This label is not in the latest allow list, so nothing was sent.",
 	OVER_NOTE_CAP:
 		"This label's notes changed, and one transaction can no longer spend that amount, so nothing was sent. Check the amount and try again.",
+	OVER_TX_LIMIT: "These labels don't fit in one transaction, so nothing was sent. Review the send again.",
 	LIST_STALE: "The allow list is out of date, so nothing was sent. Wait for its next post.",
 	OVER_PUBLIC_BALANCE: "Your public balance no longer covers that amount, so nothing was sent. Refresh, check the amount and try again.",
 	KEYSTORE_MISMATCH: "The pool on chain reads another keystore than this app's deployment, so nothing was sent. Reload the page.",

@@ -20,7 +20,7 @@ const manifest = (simulated: object[], sent: object[]) => ({
 })
 
 const A = [fn(T.hub, "claim_from_pool"), fn(T.hub, "ragequit")]
-const B = [fn(T.token, "transfer_private"), fn(T.token, "unshield")]
+const B = [fn(T.token, "transfer_private"), fn(T.token, "transfer_private_labels"), fn(T.token, "unshield")]
 const C = [fn(T.token, "shield")]
 const D = [fn(T.hub, "exit_public")]
 const E = [fn(T.hub, "exit_private")]

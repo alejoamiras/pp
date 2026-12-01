@@ -17,6 +17,7 @@ const ACTIONS: { action: AztecAction; name: string }[] = [
 	{ action: "claim", name: "Claim a bridge" },
 	{ action: "ragequit", name: "Leave to Ethereum (ragequit)" },
 	{ action: "transferPrivate", name: "Send privately" },
+	{ action: "transferLabels", name: "Send from several labels" },
 	{ action: "unshield", name: "Unshield" },
 	{ action: "exitPublic", name: "Withdraw to Ethereum" },
 	{ action: "shield", name: "Shield" },

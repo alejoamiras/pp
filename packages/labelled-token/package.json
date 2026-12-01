@@ -24,6 +24,7 @@
 	"devDependencies": {
 		"@aztec-foundation/aztec-standards": "6.0.0",
 		"@aztec-labs/constants": "6.0.0",
+		"@aztec-labs/entrypoints": "6.0.0",
 		"@aztec-labs/foundation": "6.0.0",
 		"@aztec-labs/protocol-contracts": "6.0.0",
 		"@aztec-labs/standard-contracts": "6.0.0",
