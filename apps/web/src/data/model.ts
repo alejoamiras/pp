@@ -4,7 +4,7 @@
  * where time moves only with blocks.
  */
 import type { PoolNoteStatus, PoolNoteView, RootRecord } from "./stack-types"
-import type { BatchPick, BridgeMachine, Notice, Offer } from "./bridge-machine"
+import type { BatchPick, BridgeMachine, ClaimStage, Notice, Offer, PickState } from "./bridge-machine"
 import { messageOf, reprovingMessage } from "./errors"
 import type { ChainClock } from "./ports"
 import type { StepStatus, Tone } from "../ui"
@@ -135,4 +135,81 @@ export function pickActions(p: BatchPick): readonly PickAction[] {
 	if (p.state === "open") return ["send-rest"]
 	if (p.state === "unconfirmed") return p.code === "IN_FLIGHT" ? ["check"] : ["check", "retry"]
 	return []
+}
+
+const PICK_COPY: Record<PickState, { text: string; tone: Tone }> = {
+	picked: { text: "In this bridge", tone: "wait" },
+	bridged: { text: "Bridged", tone: "ok" },
+	claimed: { text: "Claimed", tone: "ok" },
+	open: { text: "Not sent", tone: "attn" },
+	unconfirmed: { text: "Unconfirmed", tone: "attn" },
+	closed: { text: "Spent elsewhere", tone: "bad" },
+}
+
+const CLAIM_COPY: Record<ClaimStage, { text: string; tone: Tone }> = {
+	waiting: { text: "Bridged; waiting for Aztec", tone: "wait" },
+	ready: { text: "Ready to claim", tone: "ok" },
+	sending: { text: "Claiming", tone: "wait" },
+	pending: { text: "Claim pending", tone: "attn" },
+}
+
+/** A pick's state as a word on its tone; a bridged pick shows its claim's stage. */
+export function pickBadge(p: BatchPick): { text: string; tone: Tone } {
+	return p.state === "bridged" && p.claim ? CLAIM_COPY[p.claim] : PICK_COPY[p.state]
+}
+
+/**
+ * Where a batch stands: while a run is under way, proving or sending; once it settles, `stopped` as
+ * soon as any pick did not go through or a failure stands, else the stage of its claim.
+ */
+export type BatchStage = "proving" | "sending" | "waiting" | "claimable" | "claiming" | "pending" | "claimed" | "stopped"
+
+const STOPPED: ReadonlySet<PickState> = new Set(["open", "unconfirmed", "closed"])
+
+function claimStage(picks: readonly BatchPick[]): BatchStage {
+	const stages = new Set(picks.map((p) => p.claim))
+	if (stages.has("sending")) return "claiming"
+	if (stages.has("ready")) return "claimable"
+	return stages.has("pending") ? "pending" : "waiting"
+}
+
+export function batchStage(m: BridgeMachine): BatchStage | null {
+	const b = m.batch
+	if (!b) return null
+	if (b.running) return m.failure ? "stopped" : m.step === "preparing" ? "proving" : "sending"
+	if (b.picks.every((p) => p.state === "claimed")) return "claimed"
+	if (m.failure || b.picks.some((p) => STOPPED.has(p.state))) return "stopped"
+	return claimStage(b.picks)
+}
+
+type BatchStep = { key: string; name: string; status: StepStatus; meta?: string }
+
+/** Prove, Send and Claim at each stage; a stopped batch fails at proving, at the send when nothing went, or waits on its claim. */
+const STEPS_AT: Record<Exclude<BatchStage, "stopped">, readonly [StepStatus, StepStatus, StepStatus]> = {
+	proving: ["current", "todo", "todo"],
+	sending: ["done", "current", "todo"],
+	waiting: ["done", "done", "current"],
+	claimable: ["done", "done", "current"],
+	claiming: ["done", "done", "current"],
+	pending: ["done", "done", "current"],
+	claimed: ["done", "done", "done"],
+}
+
+function stoppedSteps(m: BridgeMachine, picks: readonly BatchPick[]): readonly [StepStatus, StepStatus, StepStatus] {
+	if (m.failure?.during === "preparing") return ["failed", "todo", "todo"]
+	return picks.some((p) => p.state === "bridged" || p.state === "claimed") ? ["done", "done", "current"] : ["done", "failed", "todo"]
+}
+
+/** A batch's three steps: every proof, its one Ethereum transaction, then the claim. */
+export function batchSteps(m: BridgeMachine): BatchStep[] {
+	const stage = batchStage(m)
+	const b = m.batch
+	if (!b || !stage) return []
+	const [prove, send, claim] = stage === "stopped" ? stoppedSteps(m, b.picks) : STEPS_AT[stage]
+	const meta = stage === "proving" ? { meta: `${Math.min(b.proved + 1, b.of)} of ${b.of}` } : {}
+	return [
+		{ key: "prove", name: "Prove", status: prove, ...meta },
+		{ key: "send", name: "Send", status: send },
+		{ key: "claim", name: "Claim", status: claim },
+	]
 }

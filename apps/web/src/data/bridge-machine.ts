@@ -66,6 +66,20 @@ export interface BatchPick {
 	readonly claimTx?: Hex | null
 }
 
+export type BridgedPick = BatchPick & { record: BridgeRecordView }
+
+const bridgedPick = (p: BatchPick): p is BridgedPick => p.state === "bridged" && p.record !== undefined
+
+/**
+ * The picks one claim carries: ready, accepted by `free` (the driver's check that no claim of the page
+ * holds the record), of the first one's recipient, at most `max`.
+ */
+export function readyChunk(picks: readonly BatchPick[], max: number, free: (p: BridgedPick) => boolean = () => true): BridgedPick[] {
+	const ready = picks.filter(bridgedPick).filter((p) => p.claim === "ready" && free(p))
+	const to = ready[0]?.record.recipient
+	return ready.filter((p) => p.record.recipient === to).slice(0, max)
+}
+
 /** What was learned of one pick. A new `state` drops every field the old one carried. */
 export type PickPatch = { readonly note: bigint } & Partial<Omit<BatchPick, "note" | "amount">>
 

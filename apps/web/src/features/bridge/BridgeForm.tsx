@@ -1,14 +1,18 @@
+import { selectBridgeNotes } from "@pp/bridge-core/batch"
 import { useEffect, useRef, useState } from "react"
 import { type Address, isAddressEqual } from "viem"
 import { useApp } from "../../app/context"
 import { type Live, useLive } from "../../app/live"
+import { useBridgeable } from "../../app/useBridgeable"
+import type { Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
+import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
 import { inputPrompt, parseAmount } from "../../data/parse"
-import { ActionButton, Amount, Callout, Facts, Field, LabelChip, plainAmount, shortHex } from "../../ui"
+import { ActionButton, Amount, Bone, Callout, Facts, Field, formatAmount, LabelChip, plainAmount, shortHex } from "../../ui"
 import { OwnerTag } from "../connect/OwnerTag"
 import { FailureCallout } from "./Failure"
 
@@ -102,23 +106,60 @@ function SenderCheck({ now, sender }: { now: Live; sender: Address | null }) {
 	)
 }
 
-export function BridgeForm({ note }: { note: PoolNoteView }) {
+/** What both forms share: the recipient check, the sender, why Submit is closed, and the recipient a failure's offers keep. */
+function useFormGate() {
 	const { bridge, live, source, aztecAccount: recipient, refusal } = useApp()
 	const now = useLive(live)
-	const { decimals, symbol } = source.deployment
 	const m = bridge.machine
-	const [text, setText] = useState(() => (bridge.subject?.amount ? plainAmount(bridge.subject.amount, decimals) : ""))
-	const parsed = parseAmount(text, decimals)
-	const amount = parsed !== null && parsed > 0n && parsed <= note.value ? parsed : null
 	useAutoPreflight(m, recipient, now.epoch)
 	const claim = refusal("claim")
 	const sender = senderOf(now, source.l1.demo?.address)
 	const block = claim !== null ? messageOf(claim) : submitBlock(now, sender, m, source.deployment.chainId, recipient)
-	const lastNotice = bridgeView(m).log.at(-1)
 	// A failure's offers act on the attempt it came from, whichever account is picked now.
 	const into = m.failure && m.attempt ? m.attempt.recipient : recipient
+	return { m, now, sender, block, recipient, into, lastNotice: bridgeView(m).log.at(-1) }
+}
+
+type Gate = ReturnType<typeof useFormGate>
+
+/** The failure's offers, or the last notice and Submit. */
+function SubmitArea({
+	gate,
+	prompt,
+	onSubmit,
+	resubmit,
+}: {
+	gate: Gate
+	prompt: string | undefined
+	onSubmit(): void
+	resubmit?: (acceptUncertain: boolean) => void
+}) {
+	const { m, block, lastNotice } = gate
+	if (m.failure) return <FailureCallout failure={m.failure} {...(resubmit ? { resubmit } : {})} />
 	return (
-		<div className="grid gap-4" data-testid="bridge-form" data-phase={m.phase}>
+		<>
+			{lastNotice ? (
+				<Callout tone="attn" role="status">
+					{lastNotice}
+				</Callout>
+			) : null}
+			<ActionButton variant="primary" disabledReason={block} prompt={prompt} onClick={onSubmit}>
+				Bridge to Aztec
+			</ActionButton>
+		</>
+	)
+}
+
+export function BridgeForm({ note }: { note: PoolNoteView }) {
+	const { bridge, source } = useApp()
+	const gate = useFormGate()
+	const { now, sender, recipient, into } = gate
+	const { decimals, symbol } = source.deployment
+	const [text, setText] = useState(() => (bridge.subject?.amount ? plainAmount(bridge.subject.amount, decimals) : ""))
+	const parsed = parseAmount(text, decimals)
+	const amount = parsed !== null && parsed > 0n && parsed <= note.value ? parsed : null
+	return (
+		<div className="grid gap-4" data-testid="bridge-form" data-phase={gate.m.phase}>
 			<Field
 				label={`Amount to bridge (${symbol})`}
 				inputMode="decimal"
@@ -142,25 +183,103 @@ export function BridgeForm({ note }: { note: PoolNoteView }) {
 					{ key: "to", term: "Into (Aztec)", value: into ? <OwnerTag address={into} /> : "—" },
 				]}
 			/>
-			{m.failure ? (
-				<FailureCallout failure={m.failure} />
-			) : (
-				<>
-					{lastNotice ? (
-						<Callout tone="attn" role="status">
-							{lastNotice}
-						</Callout>
-					) : null}
-					<ActionButton
-						variant="primary"
-						disabledReason={block}
-						prompt={inputPrompt(text, amount !== null, "amount")}
-						onClick={() => amount !== null && recipient && void bridge.submit(amount, recipient)}
-					>
-						Bridge to Aztec
-					</ActionButton>
-				</>
-			)}
+			<SubmitArea
+				gate={gate}
+				prompt={inputPrompt(text, amount !== null, "amount")}
+				onSubmit={() => amount !== null && recipient && void bridge.submit(amount, recipient)}
+			/>
+		</div>
+	)
+}
+
+/** "Bridge at most X (up to N notes)": the most one bridge carries now, by the rule Submit picks with. */
+export function BridgeableFigure({ figure }: { figure: Pick<Bridgeable, "max" | "maxBatch"> }) {
+	const { source } = useApp()
+	const { decimals, symbol } = source.deployment
+	const upTo = figure.maxBatch === 1 ? "one note at a time" : `up to ${figure.maxBatch} notes`
+	return <span data-testid="bridgeable">{`Bridge at most ${formatAmount(figure.max, decimals)} ${symbol} (${upTo})`}</span>
+}
+
+/** What a selection leaves in the pool: the last pick's change, under that note's label. */
+function changeOf(preview: Preview): { value: bigint; label: bigint } | null {
+	const last = preview.picks.at(-1)
+	const note = last && preview.notes.find((n) => n.commitment === last.note)
+	return last && note ? { value: note.value - last.amount, label: note.label } : null
+}
+
+/** Said before the send whenever one transaction carries several notes, since that links them in public. */
+function Linkage({ preview }: { preview: Preview }) {
+	const { source } = useApp()
+	const change = changeOf(preview)
+	return (
+		<Callout tone="attn" role="status">
+			<span data-testid="linkage">
+				These {preview.picks.length} notes go in one Ethereum transaction, which shows publicly that they belong together.
+				{change && change.value > 0n ? (
+					<>
+						{" "}
+						{formatAmount(change.value, source.deployment.decimals)} {source.deployment.symbol} stays in the pool under{" "}
+						<LabelChip label={change.label} />.
+					</>
+				) : null}
+			</span>
+		</Callout>
+	)
+}
+
+/** The selection the form shows for `text`: its picks once they cover it, and whether it is over the figure. */
+function usePreview(text: string): { amount: bigint | null; preview: Preview | null; over: boolean; figure?: Bridgeable } {
+	const { source } = useApp()
+	const figure = useBridgeable().data
+	const parsed = parseAmount(text, source.deployment.decimals)
+	const amount = parsed !== null && parsed > 0n ? parsed : null
+	const selection = figure && amount !== null ? selectBridgeNotes(figure.input, amount) : null
+	const preview = selection?.ok && figure ? { picks: selection.picks, notes: figure.input.notes } : null
+	const over = selection?.ok === false && selection.code === "OVER_BRIDGEABLE"
+	return { amount, preview, over, ...(figure ? { figure } : {}) }
+}
+
+/** The main form: an amount up to the figure and the recipient; the page picks the notes. */
+export function MainForm() {
+	const { bridge, source } = useApp()
+	const gate = useFormGate()
+	const { decimals, symbol } = source.deployment
+	const [text, setText] = useState(() => (bridge.subject?.amount ? plainAmount(bridge.subject.amount, decimals) : ""))
+	const { amount, preview, over, figure } = usePreview(text)
+	const change = preview ? changeOf(preview) : null
+	const send = () => amount !== null && preview && gate.recipient && void bridge.submitMain(amount, gate.recipient, preview)
+	return (
+		<div className="grid gap-4" data-testid="bridge-form" data-phase={gate.m.phase}>
+			<Field
+				label={`Amount to bridge (${symbol})`}
+				inputMode="decimal"
+				value={text}
+				onValue={setText}
+				error={over ? messageOf("OVER_BRIDGEABLE") : undefined}
+				hint={figure ? <BridgeableFigure figure={figure} /> : <Bone className="h-3 w-56" />}
+				aside={figure ? <ActionButton onClick={() => setText(plainAmount(figure.max, decimals))}>At most</ActionButton> : null}
+			/>
+			<SenderCheck now={gate.now} sender={gate.sender} />
+			<Facts
+				wide
+				facts={[
+					{ key: "notes", term: "Notes", value: preview ? String(preview.picks.length) : "—" },
+					{
+						key: "change",
+						term: "Stays in the pool",
+						value: <Amount value={change?.value ?? 0n} decimals={decimals} symbol={symbol} />,
+					},
+					{ key: "from", term: "Sent from (Ethereum)", value: gate.sender ? shortHex(gate.sender) : "—", mono: true },
+					{ key: "to", term: "Into (Aztec)", value: gate.into ? <OwnerTag address={gate.into} /> : "—" },
+				]}
+			/>
+			{preview && preview.picks.length > 1 ? <Linkage preview={preview} /> : null}
+			<SubmitArea
+				gate={figure ? gate : { ...gate, block: gate.block ?? "Reading your notes…" }}
+				prompt={inputPrompt(text, preview !== null, "amount")}
+				onSubmit={send}
+				{...(bridge.subject?.note ? {} : { resubmit: send })}
+			/>
 		</div>
 	)
 }

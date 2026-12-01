@@ -1,20 +1,35 @@
+import type { BridgePick } from "@pp/bridge-core/batch"
 import { type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import type { BridgeRecordView, PoolNoteView } from "../data/stack-types"
 import type { Refusal } from "../data/actions"
-import { type BridgeDriver, createBridgeDriver, createOutstanding, type Dispatch } from "../data/bridge-driver"
-import { bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
+import { type Bridgeable, type BridgeDriver, createBridgeDriver, createOutstanding, type Dispatch } from "../data/bridge-driver"
+import { type BatchPick, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
+import { BridgeFailure } from "../data/errors"
 import type { Session } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LiveStore } from "./live"
 
-/** What the bridge view is about: a note to bridge, or a bridge read back after a reload. */
+/** What the bridge view is about: a note to bridge, the main form's amount, or a bridge read back after a reload. */
 export interface BridgeSubject {
-	/** The note; for a bridge read back, the spent note it came from, when the session still lists it. */
+	/**
+	 * The note; for a bridge read back, the spent note it came from, when the session still lists it;
+	 * for the main form, the one note its selection picked.
+	 */
 	note: PoolNoteView | null
 	/** Fixed at Submit, or the read-back record's amount. */
 	amount: bigint | null
 	/** Fixed at Submit, or the read-back record's; a resend keeps it, as the journal's intent must match. */
 	recipient: string | null
+	/** The main form, where the page picks the notes. */
+	main?: true
+	/** The notes the main form's Submit picked, for their labels and a single resend. */
+	picked?: readonly PoolNoteView[]
+}
+
+/** What the main form showed before Submit: the selection's picks and the notes they came from. */
+export interface Preview {
+	picks: readonly BridgePick[]
+	notes: readonly PoolNoteView[]
 }
 
 interface Deps {
@@ -109,6 +124,113 @@ function useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject }
 	}
 }
 
+type Send = (note: PoolNoteView, amount: bigint, recipient: string, acceptUncertain: boolean, signal: AbortSignal) => Promise<void>
+
+/** One note's Submit through the driver, then the reads catch up and the record is followed. */
+function useSend(driver: BridgeDriver | null, dispatch: Dispatch, settled: () => void): Send {
+	return useCallback(
+		async (note, amount, recipient, acceptUncertain, signal) => {
+			if (!driver) return
+			const record = await driver.submit(
+				{ note, amount, recipient },
+				dispatch,
+				signal,
+				acceptUncertain ? { acceptUncertain: true } : {},
+			)
+			settled()
+			if (record && !signal.aborted) await driver.follow(record, dispatch, signal)
+		},
+		[driver, dispatch, settled],
+	)
+}
+
+interface BatchDeps {
+	driver: BridgeDriver | null
+	dispatch: Dispatch
+	machine: BridgeMachine
+	subject: BridgeSubject | null
+	setSubject(s: BridgeSubject): void
+	run: RefObject<AbortController>
+	fresh(): AbortSignal
+	send: Send
+	settled(): void
+	/** Notes whose claim wait started in this run; `fresh` clears it. */
+	following: RefObject<Set<bigint>>
+}
+
+/** Waits on each pick a batch bridged once its run settles, and never twice for one note in a run. */
+function useFollowBatch({ driver, dispatch, machine, run, following }: BatchDeps) {
+	const batch = machine.batch
+	useEffect(() => {
+		if (!driver || !batch || batch.running) return
+		const waiting = batch.picks.filter((p) => p.state === "bridged" && p.claim === "waiting" && !following.current.has(p.note))
+		if (waiting.length === 0) return
+		for (const p of waiting) following.current.add(p.note)
+		void driver.followBatch(waiting, dispatch, run.current.signal)
+	}, [driver, dispatch, batch, run, following])
+}
+
+/** The main form's bridge and the actions on a batch's picks, each on the run that is current. */
+function useBatch(deps: BatchDeps) {
+	const { driver, dispatch, machine, subject, setSubject, run, fresh, send, settled } = deps
+	useFollowBatch(deps)
+	const batch = machine.batch
+	const submitMain = useCallback(
+		async (amount: bigint, recipient: string, preview: Preview) => {
+			const picked = preview.picks.flatMap((p) => preview.notes.filter((n) => n.commitment === p.note))
+			const single = preview.picks.length === 1 ? (picked[0] ?? null) : null
+			setSubject({ note: single, amount, recipient, main: true, picked })
+			const { signal } = run.current
+			if (!driver) return
+			const records = await driver.submitBatch({ amount, recipient, shown: preview.picks }, dispatch, signal)
+			settled()
+			const [record] = records
+			if (single && record && !signal.aborted) await driver.follow(record, dispatch, signal)
+		},
+		[driver, dispatch, run, setSubject, settled],
+	)
+	/** After `act` ends, the reads catch up; a pick it bridged is followed by `useFollowBatch`. */
+	const onBatch = useCallback(
+		async (act: (d: BridgeDriver, b: NonNullable<BridgeMachine["batch"]>, signal: AbortSignal) => Promise<unknown>) => {
+			if (!driver || !batch) return
+			await act(driver, batch, run.current.signal)
+			settled()
+		},
+		[driver, batch, run, settled],
+	)
+	return {
+		openMain: useCallback(() => {
+			fresh()
+			setSubject({ note: null, amount: null, recipient: null, main: true })
+		}, [fresh, setSubject]),
+		bridgeable: useCallback(
+			(): Promise<Bridgeable> => driver?.bridgeable() ?? Promise.reject(new BridgeFailure("BRIDGE_UNAVAILABLE")),
+			[driver],
+		),
+		submitMain,
+		/** Send the rest: the settled batch's open picks, at their amounts. */
+		sendRest: useCallback(() => onBatch((d, b, signal) => d.sendRest(b, dispatch, signal)), [onBatch, dispatch]),
+		/** Check again for one unconfirmed pick; reads only. */
+		checkPick: useCallback(
+			(pick: BatchPick) => onBatch((d, b, signal) => d.checkPick(pick, b.recipient, dispatch, signal)),
+			[onBatch, dispatch],
+		),
+		/** The next chunk of ready picks, in one Aztec transaction. */
+		claimMain: useCallback(() => onBatch((d, b, signal) => d.claimBatch(b.picks, dispatch, signal)), [onBatch, dispatch]),
+		/** Send again for one unconfirmed pick: today's single retry, with `acceptUncertain`, on its own screen. */
+		retryPick: useCallback(
+			async (pick: BatchPick) => {
+				const note = subject?.picked?.find((n) => n.commitment === pick.note)
+				if (!batch || !note) return
+				const signal = fresh()
+				setSubject({ note, amount: pick.amount, recipient: batch.recipient })
+				await send(note, pick.amount, batch.recipient, true, signal)
+			},
+			[batch, subject, fresh, setSubject, send],
+		),
+	}
+}
+
 /**
  * One bridge on screen at a time: the pure machine in a reducer and one driver per open session. A
  * new session, a new subject or an unmount aborts what is running; the driver's own checks decide
@@ -118,11 +240,13 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const [machine, dispatch] = useReducer(bridgeReducer, initialBridge)
 	const [subject, setSubject] = useState<BridgeSubject | null>(null)
 	const run = useRef(new AbortController())
+	const following = useRef(new Set<bigint>())
 	const driver = useDriver(deps)
 	const { preflight, checkedFor } = usePreflight(driver, dispatch, run)
 	const fresh = useCallback(() => {
 		run.current.abort()
 		run.current = new AbortController()
+		following.current.clear()
 		dispatch({ type: "reset" })
 		return run.current.signal
 	}, [])
@@ -152,20 +276,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		[driver, fresh],
 	)
 
-	const send = useCallback(
-		async (note: PoolNoteView, amount: bigint, recipient: string, acceptUncertain: boolean, signal: AbortSignal) => {
-			if (!driver) return
-			const record = await driver.submit(
-				{ note, amount, recipient },
-				dispatch,
-				signal,
-				acceptUncertain ? { acceptUncertain: true } : {},
-			)
-			settled()
-			if (record && !signal.aborted) await driver.follow(record, dispatch, signal)
-		},
-		[driver, settled],
-	)
+	const send = useSend(driver, dispatch, settled)
 
 	const submit = useCallback(
 		async (amount: bigint, recipient: string, acceptUncertain = false) => {
@@ -188,6 +299,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	)
 
 	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject })
+	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following })
 
 	const claim = useCallback(async () => {
 		if (!driver || !machine.record) return
@@ -196,6 +308,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	}, [driver, machine.record, settled])
 
 	return {
+		...batch,
 		machine,
 		subject,
 		open,

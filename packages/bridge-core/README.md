@@ -15,6 +15,7 @@ package re-derives it rather than trusting a file.
 | `@pp/bridge-core` | `src/index.ts`: the bridge client (`openBridgeSession`, `prepareBridgeSpend`, `createBridgeClient`), hub reads, readiness, hashes, secrets. |
 | `@pp/bridge-core/artifacts` | The committed hub and labelled-token artifacts. |
 | `@pp/bridge-core/sandbox` | `scripts/sandbox/`: boot a local network, deploy a generation, read its bindings back. Also the generation manifest schema (`manifest-v2`), a per-run handoff. Node only. |
+| `@pp/bridge-core/stack-actors` | `scripts/stack-actors.ts`: pool owners with approved notes, senders and Aztec devices on a running local stack, for its scripts, its suite and the web specs. Node only. |
 
 ## File map (`src/`)
 

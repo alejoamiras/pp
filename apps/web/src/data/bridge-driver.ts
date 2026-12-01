@@ -5,12 +5,12 @@
  * gets its own 60 s. A preflight is re-run at Submit once it is 9 minutes old, since bridge-core keeps
  * one for 10, and again after a batch's last proof.
  */
-import { bridgeableMax, type Left, type SelectionInput, selectBridgeNotes } from "@pp/bridge-core/batch"
+import { type BridgePick, bridgeableMax, type Left, type SelectionInput, selectBridgeNotes } from "@pp/bridge-core/batch"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import type { Refusal } from "./actions"
-import type { BatchPick, BatchRun, BridgeEvent, Failure, PickPatch } from "./bridge-machine"
-import { offerFor, RESUBMITS } from "./bridge-machine"
+import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Failure, PickPatch } from "./bridge-machine"
+import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "./chunks"
 import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
 import { parseAztecAddress } from "./parse"
@@ -155,12 +155,21 @@ export interface BatchInput {
 	amount: bigint
 	/** As typed or as the connection lists it; parsed here. */
 	recipient: string
+	/**
+	 * The picks the form showed before Submit. When given, a live selection that differs is refused
+	 * before any note is held, so no linkage goes out that the form did not disclose.
+	 */
+	shown?: readonly BridgePick[]
 }
 
 /** The most one bridge can carry now, and the notes it leaves out, by the rule `submitBatch` picks with. */
 export interface Bridgeable {
 	max: bigint
 	left: readonly Left[]
+	/** The deployment's most notes per bridge: 1 while batches are off. */
+	maxBatch: number
+	/** What the figure was computed from, for the form to preview the selection by the same rule. */
+	input: SelectionInput
 }
 
 export type Dispatch = (e: BridgeEvent) => void
@@ -569,8 +578,11 @@ async function readSelection(st: State): Promise<Omit<SelectionInput, "busy">> {
 async function bridgeable(st: State): Promise<Bridgeable> {
 	const input = { ...(await readSelection(st)), busy: busyNotes(st) }
 	// An amount of 0 picks nothing and reports every note left out.
-	return { max: bridgeableMax(input), left: selectBridgeNotes(input, 0n).left }
+	return { max: bridgeableMax(input), left: selectBridgeNotes(input, 0n).left, maxBatch: input.maxBatch, input }
 }
+
+const samePicks = (a: readonly BridgePick[], b: readonly BridgePick[]) =>
+	a.length === b.length && a.every((p, i) => p.note === b[i]?.note && p.amount === b[i]?.amount)
 
 const SELECTION_CODES = {
 	INVALID_AMOUNT: "AMOUNT_INVALID",
@@ -604,6 +616,7 @@ async function submitBatch(st: State, input: BatchInput, dispatch: Dispatch, sig
 	if (refused !== null) return refuse(refused)
 	const picks = selectBridgeNotes({ ...read, busy: busyNotes(st) }, input.amount)
 	if (!picks.ok) return refuse(SELECTION_CODES[picks.code])
+	if (input.shown && !samePicks(input.shown, picks.picks)) return refuse("SELECTION_CHANGED")
 	const [one] = picks.picks
 	const note = one && picks.picks.length === 1 ? read.notes.find((n) => n.commitment === one.note) : undefined
 	if (one && note) {
@@ -785,8 +798,6 @@ async function checkPick(
 	}
 }
 
-type BridgedPick = BatchPick & { record: BridgeRecordView }
-
 const bridgedPicks = (picks: readonly BatchPick[]): BridgedPick[] =>
 	picks.filter((p): p is BridgedPick => p.state === "bridged" && p.record !== undefined)
 
@@ -813,11 +824,8 @@ async function followBatch(st: State, picks: readonly BatchPick[], dispatch: Dis
 }
 
 /** The picks one claim carries: ready, with no claim of the page out, of one recipient, at most one transaction's calls. */
-function claimChunk(st: State, picks: readonly BatchPick[]): BridgedPick[] {
-	const ready = bridgedPicks(picks).filter((p) => p.claim === "ready" && !st.claims.has(p.record.id))
-	const to = ready[0]?.record.recipient
-	return ready.filter((p) => p.record.recipient === to).slice(0, SPONSORED_CALLS_PER_TX)
-}
+const claimChunk = (st: State, picks: readonly BatchPick[]): BridgedPick[] =>
+	readyChunk(picks, SPONSORED_CALLS_PER_TX, (p) => !st.claims.has(p.record.id))
 
 /** A chunk's outcome on its picks; a failure also shows as the screen's, each pick ready to claim again. */
 function chunkEvents(chunk: readonly BridgedPick[], event: BridgeEvent): BridgeEvent[] {

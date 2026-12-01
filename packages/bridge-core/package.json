@@ -17,6 +17,10 @@
 		"./account": {
 			"browser": null,
 			"default": "./scripts/account.ts"
+		},
+		"./stack-actors": {
+			"browser": null,
+			"default": "./scripts/stack-actors.ts"
 		}
 	},
 	"scripts": {

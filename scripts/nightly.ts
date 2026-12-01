@@ -188,7 +188,7 @@ const L1_LIBS: string[][] = [
 ]
 
 /** `real-wallet/count-reporter.ts`'s total; `nightly.test.ts` holds the two equal. */
-const REAL_WALLET_TESTS = 7
+const REAL_WALLET_TESTS = 8
 
 /** The parts the stack rehearsal suite runs, in order, on one stack. */
 const ON_STACK_PARTS = ["stack", "canary-failures"] as const

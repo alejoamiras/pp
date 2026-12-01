@@ -1,0 +1,281 @@
+// @vitest-environment jsdom
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, describe, expect, test } from "vitest"
+import { messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { LABELS } from "../../data/fixtures/seed"
+import { createWorld } from "../../data/fixtures/world"
+import type { Session } from "../../data/ports"
+import type { DataSource } from "../../data/source"
+import type { PoolNoteView } from "../../data/stack-types"
+import { target } from "../../target"
+import { connectAztec, memoryStore, noteRow, renderApp, signIn } from "../../test-utils/app"
+import { labelHex } from "../../ui"
+
+afterEach(cleanup)
+
+const USDC = 1_000_000n
+/** The seeded approved note (100 under `LABELS.bridgeable`), and the ones a test adds beside it. */
+const [A, B, C, D, E] = [0x1001n, 0x2001n, 0x2002n, 0x2003n, 0x2004n]
+const B60 = { commitment: B, label: LABELS.active, value: 60n * USDC }
+const C40 = { commitment: C, label: LABELS.shielded, value: 40n * USDC }
+
+/** A page store whose world also holds `extra`, every one approved. */
+function storeWith(...extra: { commitment: bigint; label: bigint; value: bigint }[]) {
+	const store = memoryStore()
+	const world = createWorld({ chainId: target.l1ChainId, storage: store })
+	world.update((s) => void s.notes.push(...extra.map((n) => ({ ...n, status: "approved" as const }))))
+	return store
+}
+
+/** The fixture session with `over` laid on each one the page opens. */
+const sessionWith =
+	(over: (session: Session) => Partial<Session>) =>
+	(s: DataSource): DataSource => ({
+		...s,
+		sessions: {
+			...s.sessions,
+			async open(a) {
+				const session = await s.sessions.open(a)
+				return { ...session, ...over(session) }
+			},
+		},
+	})
+
+/** Every proof the session is asked for, by note, and the options of every single submit. */
+function counting() {
+	const seen = { proved: [] as bigint[], options: [] as unknown[] }
+	const patch = sessionWith((session) => ({
+		prove: (a) => {
+			seen.proved.push(a.note)
+			return session.prove(a)
+		},
+		submit: (p, a, on, o) => {
+			seen.options.push(o)
+			return session.submit(p, a, on, o)
+		},
+	}))
+	return { seen, patch }
+}
+
+/** Signed in as the owner, Aztec connected and the separate sender selected, on Balances; also a reload over `store`. */
+async function home(store: ReturnType<typeof memoryStore>, patch?: (s: DataSource) => DataSource) {
+	const app = renderApp({ store, ...(patch ? { patch } : {}) })
+	act(() => app.control.selectL1Account("owner"))
+	await signIn(app.user)
+	await connectAztec(app.user)
+	act(() => app.control.selectL1Account("sender"))
+	return app
+}
+
+type App = Awaited<ReturnType<typeof home>>
+
+const mainEntry = () => within(screen.getByTestId("bridge-main"))
+const formButton = () => within(screen.getByTestId("bridge-form")).getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
+const stage = () => screen.getByTestId("bridge-screen").dataset.batch
+
+/** The main form, opened once the figure has read, with `amount` typed. */
+async function openMain(app: App, amount: string) {
+	const button = () => mainEntry().getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
+	await waitFor(() => expect(button().disabled).toBe(false))
+	await app.user.click(button())
+	await app.user.type(screen.getByLabelText(/Amount to bridge/), amount)
+}
+
+async function submit(app: App) {
+	await waitFor(() => expect(formButton().disabled).toBe(false))
+	await app.user.click(formButton())
+}
+
+const pickRow = (note: bigint) => {
+	const row = screen.getAllByTestId("pick-row").find((r) => r.dataset.note === note.toString())
+	if (!row) throw new Error(`no pick row for ${note}`)
+	return within(row)
+}
+const buttonsOf = (scope: HTMLElement) =>
+	within(scope)
+		.queryAllByRole("button")
+		.map((b) => b.textContent)
+
+describe("the main entry", () => {
+	test("shows the most one bridge carries, and each note it leaves out says why on its own row", async () => {
+		await home(
+			storeWith(B60, C40, { commitment: D, label: LABELS.revoked, value: 30n * USDC }, { ...B60, commitment: E, value: 20n * USDC }),
+		)
+		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 230.00 USDC (up to 4 notes)"))
+		expect(noteRow(E).getByTestId("left-out").textContent).toBe("Not in the main bridge: one bridge takes the 4 largest notes.")
+		noteRow(E).getByRole("button", { name: "Bridge to Aztec" })
+		for (const n of [A, B, C, D]) expect(noteRow(n).queryByTestId("left-out")).toBeNull()
+		// A note the pool has not approved keeps its own reason, which comes first.
+		noteRow(0x1002n).getByText("The pool has not approved this note")
+		expect(noteRow(0x1002n).queryByTestId("left-out")).toBeNull()
+	})
+
+	test("says before the send that one transaction links several notes and names the change; one note bridges as today", async () => {
+		const app = await home(storeWith(B60, C40))
+		const field = () => screen.getByLabelText(/Amount to bridge/)
+		await openMain(app, "150")
+		const line = await screen.findByTestId("linkage")
+		expect(line.textContent).toContain("These 2 notes go in one Ethereum transaction, which shows publicly that they belong together.")
+		expect(line.textContent).toContain("10.00 USDC stays in the pool under")
+		within(line).getByTitle(labelHex(LABELS.active))
+
+		await app.user.clear(field())
+		await app.user.type(field(), "201")
+		await screen.findByText(messageOf("OVER_BRIDGEABLE"))
+		const form = within(screen.getByTestId("bridge-form"))
+		expect(form.getByRole<HTMLButtonElement>("button", { name: "Enter a valid amount" }).disabled).toBe(true)
+
+		await app.user.clear(field())
+		await app.user.type(field(), "90")
+		await waitFor(() => expect(screen.queryByTestId("linkage")).toBeNull())
+		await submit(app)
+		await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+		expect(stage()).toBeUndefined()
+		expect(app.control.state().bridges.map((b) => b.amount)).toEqual([(90n * USDC).toString()])
+	})
+
+	test("refuses a selection that changed after the form showed it, before any proof, and shows the new one", async () => {
+		let grown = false
+		const extra = (n: PoolNoteView): PoolNoteView => ({ ...n, commitment: D, value: 200n * USDC })
+		const { seen, patch: count } = counting()
+		const app = await home(storeWith(B60), (s) =>
+			sessionWith((session) => ({
+				notes: async () => {
+					const notes = await session.notes()
+					return grown && notes[0] ? [...notes, extra(notes[0])] : notes
+				},
+			}))(count(s)),
+		)
+		await openMain(app, "130")
+		await screen.findByTestId("linkage")
+		grown = true
+		await submit(app)
+		await screen.findByText(messageOf("SELECTION_CHANGED"))
+		expect(seen.proved).toEqual([])
+		expect(app.control.state().sent.l1).toBe(0)
+		await waitFor(() => expect(screen.queryByTestId("linkage")).toBeNull())
+	})
+})
+
+describe("a bridge of several notes", () => {
+	test("proving says i of N with each note proved, proving or queued, and that nothing is sent before the wallet asks", async () => {
+		let proofs = 0
+		const app = await home(
+			storeWith(B60, C40),
+			sessionWith((session) => ({ prove: (a) => (++proofs === 1 ? session.prove(a) : new Promise(() => {})) })),
+		)
+		await openMain(app, "200")
+		await submit(app)
+		const proving = await screen.findByTestId("proving")
+		await within(proving).findByText("Proving 2 of 3")
+		within(proving).getByText(/Each proof takes about 10 s, and the page may pause/)
+		within(proving).getByText("Nothing is sent yet; your Ethereum wallet asks after the last proof.")
+		const rows = within(proving).getAllByTestId("pick-row")
+		expect(rows.map((r) => [r.dataset.note, within(r).getByText(/^(Proved|Proving|Queued)$/).textContent])).toEqual([
+			[A.toString(), "Proved"],
+			[B.toString(), "Proving"],
+			[C.toString(), "Queued"],
+		])
+		expect(app.control.state().sent.l1).toBe(0)
+	})
+
+	test("the claim card checks the total, the recipient, each note's amount and label and the fee, and one Aztec transaction claims all", async () => {
+		const app = await home(storeWith(B60))
+		await openMain(app, "130")
+		await submit(app)
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		act(() => app.control.advance(6))
+		const card = await screen.findByTestId("claim-card")
+		const text = card.textContent ?? ""
+		// Each part after the one before it: the total first, then the recipient, each note, and the fee.
+		let at = 0
+		for (const part of ["Total130.00USDC", "Into", "100.00USDC", "30.00USDC", "FeeSponsored"]) {
+			at = text.indexOf(part, at)
+			expect(at, part).toBeGreaterThanOrEqual(0)
+		}
+		const claimed = within(within(card).getByTestId("claim-notes")).getAllByRole("listitem")
+		expect(claimed.map((li) => within(li).getByTitle(/^0x/).title)).toEqual([labelHex(LABELS.bridgeable), labelHex(LABELS.active)])
+		within(card).getByText("Your Aztec wallet does not show these amounts: check them here.")
+		expect(within(card).queryByText(/It claims/)).toBeNull()
+		await app.user.click(within(card).getByRole("button", { name: "Claim on Aztec" }))
+		await screen.findByText("The funds are on Aztec, each under its own label.")
+		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 1 })
+	})
+
+	test("after a reload, its records show as one transaction's group, each with its own Open", async () => {
+		const store = storeWith(B60)
+		const first = await home(store)
+		await openMain(first, "160")
+		await submit(first)
+		await waitFor(() => expect(stage()).toBe("waiting"))
+		first.unmount()
+
+		await home(store)
+		const group = await screen.findByTestId("bridge-group")
+		within(group).getByText("One Ethereum transaction · 2 notes")
+		expect(
+			within(group)
+				.getAllByTestId("bridge-record")
+				.map((r) => buttonsOf(r)),
+		).toEqual([["Open"], ["Open"]])
+	})
+})
+
+describe("a bridge of several notes that did not all go through", () => {
+	test("claims the bridged note and sends only the unsent ones, and an unconfirmed note never holds back the claim", async () => {
+		const { seen, patch } = counting()
+		const app = await home(storeWith(B60, C40), patch)
+		await openMain(app, "200")
+		app.control.failNext("send", "COPIED")
+		await submit(app)
+		const alert = await screen.findByRole("alert")
+		within(alert).getByText("Not every note went through")
+		expect([pickRow(A), pickRow(B), pickRow(C)].map((r) => r.getByText(/^(Bridged|Not sent)/).textContent)).toEqual([
+			"Bridged; waiting for Aztec",
+			"Not sent",
+			"Not sent",
+		])
+		act(() => app.control.advance(6))
+		await waitFor(() => expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note", "Send the 2 unsent notes"]))
+		screen.getByText("It claims 1 of 3 notes.")
+		expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
+
+		app.control.failNext("send", "LOST")
+		await app.user.click(screen.getByRole("button", { name: "Send the 2 unsent notes" }))
+		await waitFor(() => expect(pickRow(C).getByText("Unconfirmed")).toBeDefined())
+		expect(seen.proved).toEqual([A, B, C, B, C])
+		pickRow(B).getByText("Unconfirmed")
+		for (const n of [B, C])
+			expect(buttonsOf(screen.getAllByTestId("pick-row").find((r) => r.dataset.note === n.toString()) as HTMLElement)).toEqual([
+				"Check again",
+				"Send again",
+			])
+		expect(buttonsOf(screen.getByTestId("batch-actions"))).toEqual(["Claim 1 note"])
+		await app.user.click(screen.getByRole("button", { name: "Claim 1 note" }))
+		await waitFor(() => expect(pickRow(A).getByText("Claimed")).toBeDefined())
+		// A lost wallet request never reaches the fixture chain, so only the first send counts.
+		expect(app.control.state().sent).toEqual({ l1: 1, aztec: 1 })
+		pickRow(B).getByText("Unconfirmed")
+	})
+
+	test("an unconfirmed note's Check again only reads, and Send again resends that note alone with the override", async () => {
+		const { seen, patch } = counting()
+		const app = await home(storeWith(B60), patch)
+		await openMain(app, "160")
+		app.control.failNext("send", "LOST")
+		await submit(app)
+		const alert = await screen.findByRole("alert")
+		within(alert).getByText(UNCERTAIN_WORST_CASE)
+		expect(screen.queryByTestId("batch-actions")).toBeNull()
+		await app.user.click(pickRow(A).getByRole("button", { name: "Check again" }))
+		await act(() => new Promise((r) => setTimeout(r, 20)))
+		pickRow(A).getByText("Unconfirmed")
+		expect(seen.proved).toEqual([A, B])
+
+		await app.user.click(pickRow(B).getByRole("button", { name: "Send again" }))
+		await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
+		expect(seen.options).toEqual([{ acceptUncertain: true }])
+		expect(seen.proved).toEqual([A, B, B])
+		expect(app.control.state().bridges.find((b) => b.state === "mined")?.amount).toBe((60n * USDC).toString())
+	})
+})

@@ -1,11 +1,13 @@
 import { useApp } from "../../app/context"
-import type { BridgeMachine } from "../../data/bridge-machine"
-import { bridgeView } from "../../data/model"
-import { ActionButton, Amount, Callout, type CrossingState, Facts, LabelChip, LabelCrossing, Stepper } from "../../ui"
+import { type BatchRun, type BridgeMachine, readyChunk } from "../../data/bridge-machine"
+import { SPONSORED_CALLS_PER_TX } from "../../data/chunks"
+import { type BatchStage, batchStage, batchSteps, bridgeView } from "../../data/model"
+import { ActionButton, Amount, Callout, type CrossingState, Facts, LabelChip, LabelCrossing, Stepper, type Tone } from "../../ui"
 import { OwnerTag } from "../connect/OwnerTag"
 import { WrongNetwork } from "../connect/SwitchNetwork"
 import { FailureCallout } from "./Failure"
 import { NoticeLog } from "./NoticeLog"
+import { PickRow, PickRows, usePickLabels } from "./Picks"
 
 const NOW: Record<string, { title: string; body: string }> = {
 	prepared: { title: "Checking the proof against the chain", body: "Your Ethereum wallet will ask you to send the bridge." },
@@ -22,12 +24,7 @@ function crossing(m: BridgeMachine): CrossingState {
 /** What is happening now and whether it needs the user. */
 function NowPanel({ m }: { m: BridgeMachine }) {
 	const step = m.step as string
-	if (m.phase === "pending")
-		return (
-			<Callout tone="attn" title="Aztec has not included the claim yet" role="status">
-				It stays pending, and the page will not send it again. Check your Aztec wallet's activity before doing anything else.
-			</Callout>
-		)
+	if (m.phase === "pending") return <PendingClaim />
 	const now = NOW[step]
 	if (!now) return null
 	return (
@@ -74,6 +71,191 @@ function NextYou() {
 			<ActionButton variant="primary" onClick={() => void bridge.claim()}>
 				Claim on Aztec
 			</ActionButton>
+		</div>
+	)
+}
+
+/** A proof's place in the run: made, being made, or waiting its turn. */
+const PROOF_BADGE: Record<"done" | "proving" | "queued", { text: string; tone: Tone }> = {
+	done: { text: "Proved", tone: "ok" },
+	proving: { text: "Proving", tone: "wait" },
+	queued: { text: "Queued", tone: "neutral" },
+}
+
+/** The run's proofs, one after another, each note with its proof's place. Static text, so it holds while a proof blocks the page. */
+function BatchProving({ batch, proving }: { batch: BatchRun; proving: boolean }) {
+	const run = batch.picks.filter((p) => p.state === "picked")
+	const i = Math.min(batch.proved + 1, batch.of)
+	const place = (k: number) => (k < batch.proved ? "done" : k === batch.proved && proving ? "proving" : "queued")
+	return (
+		<div className="grid gap-3" data-testid="proving">
+			<Callout tone="wait" busy role="status" title={proving ? `Proving ${i} of ${batch.of}` : "Preparing the proofs"}>
+				<p>Each proof takes about 10 s, and the page may pause while it runs. Do not reload.</p>
+				<p className="mt-1">Nothing is sent yet; your Ethereum wallet asks after the last proof.</p>
+			</Callout>
+			<ul className="grid gap-2" aria-label="Proofs">
+				{run.map((p, k) => (
+					<PickRow key={p.note.toString()} pick={p} badge={PROOF_BADGE[place(k)]} />
+				))}
+			</ul>
+		</div>
+	)
+}
+
+/**
+ * The claim request, spelled out before the wallet asks: the wallet shows neither the amounts nor
+ * the bridge, so this is the only place to check what it signs. `action` adds its button; a stopped
+ * batch offers the claim beside its other actions instead.
+ */
+function ClaimCard({ batch, action }: { batch: BatchRun; action: boolean }) {
+	const { bridge, source } = useApp()
+	const labelOf = usePickLabels()
+	const { decimals, symbol } = source.deployment
+	const chunk = readyChunk(batch.picks, SPONSORED_CALLS_PER_TX)
+	const total = chunk.reduce((sum, p) => sum + p.amount, 0n)
+	const into = chunk[0]?.record.recipient ?? batch.recipient
+	return (
+		<div className="grid gap-3" data-testid="claim-card">
+			<Callout tone="attn" eyebrow="Next, you" title="Your Aztec wallet will ask you to approve one transaction">
+				{chunk.length < batch.picks.length ? (
+					<p className="mb-2">
+						It claims {chunk.length} of {batch.picks.length} notes.
+					</p>
+				) : null}
+				<Facts
+					wide
+					facts={[
+						{ key: "total", term: "Total", value: <Amount value={total} decimals={decimals} symbol={symbol} /> },
+						{ key: "into", term: "Into", value: <OwnerTag address={into} /> },
+					]}
+				/>
+				<ul className="my-2 grid gap-1.5" aria-label="Claimed notes" data-testid="claim-notes">
+					{chunk.map((p) => {
+						const label = labelOf(p.note)
+						return (
+							<li key={p.note.toString()} className="flex flex-wrap items-center justify-between gap-2">
+								{label !== undefined ? <LabelChip label={label} /> : <span>Pool note</span>}
+								<Amount value={p.amount} decimals={decimals} symbol={symbol} />
+							</li>
+						)
+					})}
+				</ul>
+				<Facts facts={[{ key: "fee", term: "Fee", value: "Sponsored" }]} />
+				<p className="mt-2 font-semibold">Your Aztec wallet does not show these amounts: check them here.</p>
+			</Callout>
+			{action ? (
+				<ActionButton variant="primary" onClick={() => void bridge.claimMain()}>
+					Claim on Aztec
+				</ActionButton>
+			) : null}
+		</div>
+	)
+}
+
+const BATCH_NOW: Partial<Record<BatchStage, { title: string; body: string }>> = {
+	waiting: { title: "Mined: waiting for Aztec to include the messages", body: "Nothing to do; it follows Aztec's blocks (chain time)." },
+	claiming: {
+		title: "Approve the claim in your Aztec wallet",
+		body: "It asks for one transaction for every note; the fee is sponsored.",
+	},
+}
+
+/** One send for the whole run: checked against the chain, then the wallet's one prompt, then mined. */
+function BatchSending({ m }: { m: BridgeMachine }) {
+	const n = m.batch?.picks.filter((p) => p.state === "picked").length ?? 0
+	const sent = m.step === "submitted"
+	return (
+		<Callout
+			tone="wait"
+			busy
+			role="status"
+			title={sent ? "Sent: waiting for the Ethereum transaction to be mined" : "Checking the proofs against the chain"}
+		>
+			{sent
+				? "Nothing to do; this takes a block or two."
+				: `Your Ethereum wallet will ask you to send one transaction for all ${n} notes.`}
+			{sent && m.l1TxHash ? (
+				<p className="mt-1 font-mono text-xs break-all" data-testid="pending-tx">
+					{m.l1TxHash}
+				</p>
+			) : null}
+		</Callout>
+	)
+}
+
+/** What a batch shows once its run settled, by its stage; `stopped` lists each note with its actions. */
+function BatchSettled({ m, batch, stage }: { m: BridgeMachine; batch: BatchRun; stage: BatchStage }) {
+	const { bridge, go } = useApp()
+	const ready = readyChunk(batch.picks, SPONSORED_CALLS_PER_TX).length > 0
+	if (stage === "stopped")
+		return (
+			<>
+				{ready ? <ClaimCard batch={batch} action={false} /> : null}
+				<FailureCallout failure={m.failure} batch={batch} />
+			</>
+		)
+	if (stage === "claimable") return <ClaimCard batch={batch} action />
+	const now = BATCH_NOW[stage]
+	return (
+		<>
+			<PickRows picks={batch.picks} />
+			{now ? (
+				<Callout tone="wait" busy role="status" title={now.title}>
+					{now.body}
+				</Callout>
+			) : null}
+			{stage === "pending" ? <PendingClaim /> : null}
+			{stage === "claimed" ? (
+				<div className="grid justify-items-start gap-3">
+					<Callout tone="ok" title="Claimed" role="status">
+						The funds are on Aztec, each under its own label.
+					</Callout>
+					<ActionButton
+						variant="primary"
+						onClick={() => {
+							bridge.close()
+							go("home")
+						}}
+					>
+						Back to balances
+					</ActionButton>
+				</div>
+			) : null}
+		</>
+	)
+}
+
+/** A claim that may have gone out, one note's or a batch's: the page never sends it again. */
+function PendingClaim() {
+	return (
+		<Callout tone="attn" title="Aztec has not included the claim yet" role="status">
+			It stays pending, and the page will not send it again. Check your Aztec wallet's activity before doing anything else.
+		</Callout>
+	)
+}
+
+/** A bridge of several notes: every proof, one Ethereum transaction, then one claim, each note shown as it stands. */
+export function BatchFlight() {
+	const { bridge } = useApp()
+	const m = bridge.machine
+	const stage = batchStage(m)
+	const batch = m.batch
+	if (!batch || !stage) return null
+	return (
+		<div className="grid gap-4" data-testid="batch">
+			<Stepper steps={batchSteps(m)} label="Bridge steps" />
+			<NoticeLog lines={bridgeView(m).log} />
+			{stage === "claimable" ? <WrongNetwork then="claim" /> : null}
+			{stage === "proving" ? <BatchProving batch={batch} proving={m.phase === "proving"} /> : null}
+			{stage === "sending" ? <BatchSending m={m} /> : null}
+			{batch.running ? null : <BatchSettled m={m} batch={batch} stage={stage} />}
+			{stage === "stopped" && batch.running ? <FailureCallout failure={m.failure} batch={batch} /> : null}
+			{/* While proving, a reload only throws the proofs away, but the page asks not to: it may look frozen. */}
+			{stage === "claimed" || stage === "proving" ? null : (
+				<p className="text-center text-xs text-ink-3">
+					Safe to close this tab: each note's bridge can be picked up again from your Ethereum signature and the chain.
+				</p>
+			)}
 		</div>
 	)
 }
