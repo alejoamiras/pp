@@ -111,10 +111,10 @@ function violations(sources: Record<string, string>): string[] {
 	const owner = call[1] as string
 	const named = new RegExp(`\\b${owner}\\b`)
 	if (named.test(part(main, "transfer_private_labels", "(") ?? "")) found.push(`${owner} is a parameter of transfer_private_labels`)
-	// Every `let` or `for` pattern that binds the name, destructuring included.
-	const bindings = [...entry.matchAll(/\b(?:let|for)\b([^;={]*)/g)].filter((m) => named.test(m[1] ?? ""))
+	// The binding and the call are the name's only uses: any other pattern or use could shadow or change it.
+	const ownerUses = entry.match(new RegExp(`\\b${owner}\\b`, "g"))?.length ?? 0
 	const bound = topLevel(entry).indexOf(`let ${owner} = self.msg_sender();`)
-	if (bindings.length !== 1 || bound < 0 || bound > call.index)
+	if (ownerUses !== 2 || bound < 0 || bound > call.index)
 		found.push(`${owner} is not bound once, immutably, to self.msg_sender() before the call`)
 	if (new RegExp(`(^|[^.\\w])${owner} ?(=[^=]|[-+*/|&^]=)`).test(entry.replace(/\blet [^;]*;/g, ""))) found.push(`${owner} is reassigned`)
 	return found
@@ -162,9 +162,10 @@ describe("pay_label pin", () => {
 				.replace("let owner = self.msg_sender();", "if false { let owner = self.msg_sender(); }"),
 		}
 		expect(violations(param)).toEqual(["owner is a parameter of transfer_private_labels", unbound])
-		expect(violations(mutate("let owner = self.msg_sender();", "let owner = self.msg_sender(); let (owner, _) = (to, 0);"))).toEqual([
-			unbound,
-		])
+		for (const shadow of ["let (owner, _) = (to, 0);", "let S { a: owner } = x;"])
+			expect(violations(mutate("let owner = self.msg_sender();", `let owner = self.msg_sender(); ${shadow}`)), shadow).toEqual([
+				unbound,
+			])
 		const late = main
 			.replace("let owner = self.msg_sender();", "")
 			.replace("assert(used != 0", "let owner = self.msg_sender(); assert(used != 0")

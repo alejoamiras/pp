@@ -4,6 +4,7 @@ use crate::{
         paths::{BIRTH_PATHS, BIRTH_ROOT, POOL_LABELS, POOL_PATHS, POOL_ROOT},
         utils::{
             assert_labels, balance, DECIMALS, K, L, mint, NAME, post_now, Setup, setup, SYMBOL, transfer,
+            values,
         },
     },
 };
@@ -205,6 +206,9 @@ unconstrained fn labels_to_self_keeps_each_label() {
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     pay(s, s.user, [(20, L, POOL_PATHS[0]), (30, K, POOL_PATHS[1])]);
     assert_labels(s, s.user, [(L, 50), (K, 40)]);
+    // The minted notes are spent: each label now holds its change and its payment.
+    assert_eq(values(s, s.user, L, 0), BoundedVec::from_array([30, 20]));
+    assert_eq(values(s, s.user, K, 0), BoundedVec::from_array([30, 10]));
 }
 
 #[test(should_fail_with = "zero amount")]
