@@ -92,5 +92,14 @@
 		"asset": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
 		"deployBlock": "10956341",
 		"aspApiUrl": "https://api-dev.0xbow.io"
+	},
+	"bridge": {
+		"factory": "0x1738ff3d3ae5b2713bb4500fac3840d6bda7014b",
+		"portal": "0x86979fd22a9a5936b9fd18ea581b1e00b92dd758",
+		"hub": "0x24446eb5150451643fe317410725fe3b7406cf6630377539d9a312e7e4de8150",
+		"token": "0x1c1ed7ae9666cfcca830a3ad44f1fb222ad07ad72d47162b3ea821979bccfd9a",
+		"registry": "0x1c43ed0a9a7a8809e8fded13985b184eb91a3c7f10c084b6113ad181b4a8edf0",
+		"deployBlock": "12250692",
+		"factoryTx": "0x8ce47e9d721fe1fbf68864166d7f7c48b1647760ccd543472109d5a898dde5fc"
 	}
 }
