@@ -68,7 +68,7 @@ export const sendStep = (source: BatchDeps["source"], views: readonly ExitView[]
 function resultOf(outcome: SettleOutcome | SettlePlan | undefined): TicketResult {
 	if (outcome?.kind === "collected") return { kind: "collected", txHash: outcome.tx }
 	if (outcome?.kind === "already") return { kind: "already" }
-	if (outcome?.kind === "failed") return { kind: "failed", failure: { code: "REVERTED", txHash: outcome.tx } }
+	if (outcome?.kind === "failed") return { kind: "failed", failure: { code: "REVERTED", txHash: outcome.tx, inBatch: true } }
 	if (outcome?.kind === "uncertain") return { kind: "failed", failure: { code: "UNCERTAIN", txHash: outcome.tx } }
 	return { kind: "refused" }
 }

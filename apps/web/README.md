@@ -65,7 +65,13 @@ review lists every exit and the total and shows Multicall3's address in full, si
 a call to it, not to the portal; the user's acceptance of the owner's address covers exactly the
 exits listed. While the wallet asks, the dialog says which of them the transaction carries, since
 exits found already collected or bound to fail are left out first. An exit whose collect may still pay,
-whether or not the page knows its transaction, joins no further Collect all. An Aztec send whose outcome the page could not read, or
+whether or not the page knows its transaction, joins no further Collect all. A collect the wallet or
+its node refused before sending (insufficient funds, a wallet without the send method) holds nothing.
+Three limits stand, each costing gas alone, since the portal pays an exit once. After Ethereum
+replaces the block that collected an exit, the exit can read collectable again, and if both collects
+then land, the later one fails inside its transaction. An endpoint whose backends disagree can label
+an exit a batch paid Already collected. And an exit is held while it is collected in its own tab only,
+so another tab can collect it at the same time. An Aztec send whose outcome the page could not read, or
 one the node dropped, holds its account's sends until a Refresh reads that transaction included or
 reverted; one whose wallet call failed after it was handed over holds until the page reloads. A send
 with no public step (a private send, opening a request) cannot revert, so a reverted answer for one

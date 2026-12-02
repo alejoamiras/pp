@@ -1,7 +1,7 @@
 import type { Hash } from "viem"
 import type { CollectFailure } from "../../app/context"
 import type { LiveStore } from "../../app/live"
-import { BridgeFailure, codeOf, isWalletRefusal, type UiCode } from "../../data/errors"
+import { BridgeFailure, codeOf, isWalletRefusal, messageOf, type UiCode } from "../../data/errors"
 import { bindL1Send } from "../../data/sends"
 import { type CollectFrom, sameAddress } from "./CollectReview"
 
@@ -50,6 +50,12 @@ export const COLLECT_MESSAGES: Partial<Record<UiCode, string>> = {
 	SENDER_IS_OWNER: "Your pool owner signed in with the sending account before the collect went out, so nothing was sent.",
 }
 
+/** The page's sentence for a collect's failure. */
+export const collectMessage = (f: CollectFailure): string =>
+	f.inBatch
+		? "The batch transaction went through, but this exit's part of it paid nothing. Refresh: if another payer collected this exit first, it shows as Collected."
+		: (COLLECT_MESSAGES[f.code] ?? messageOf(f.code))
+
 /** Outcomes where the collect may be on Ethereum, as is any other one that names a transaction but a revert. */
 const COLLECT_UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "UNKNOWN"])
 
@@ -59,6 +65,9 @@ export const unconfirmed = (f: CollectFailure): boolean =>
 /** Every collect transaction that may still pay the exit out, oldest first: the earlier ones', then this failure's own. */
 export const pendingOf = (f: CollectFailure | undefined): readonly Hash[] =>
 	f === undefined ? [] : [...new Set([...(f.earlier ?? []), ...(unconfirmed(f) && f.txHash ? [f.txHash] : [])])]
+
+/** A collect that may have gone out though the page knows no transaction for it, so only a refresh can tell. */
+export const unread = (f: CollectFailure | undefined): boolean => f !== undefined && unconfirmed(f) && f.txHash === undefined
 
 /**
  * What a row keeps once a retry fails with `f`: earlier collects that may still pay stay on record by
