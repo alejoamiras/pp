@@ -27,11 +27,8 @@ shields, which create labels born on Aztec.
 | `balance_of_public(owner)` | public view | The owner's public balance. |
 | `name()`, `symbol()`, `decimals()` | public view | The metadata the constructor fixed. |
 
-Every note to a recipient and every birth announcement is delivered constrained under a non-interactive
-handshake (`balance_set.nr`, `delivery()`), so a recipient finds it from the chain with no registered
-sender, unless the pair already shares an interactive handshake (see below). A spend's change goes back to
-its owner unconstrained under an address-derived secret (`add_change`): a device with the owner's keys
-finds it with nothing else, and it opens no handshake for the owner's own pair; its log is not proved.
+[Delivery](#delivery) says how each kind of note reaches its owner, what that publishes and the caveats
+that follow.
 
 ## Entries
 
@@ -71,16 +68,58 @@ finds it with nothing else, and it opens no handshake for the owner's own pair; 
 `test:net` boots one anvil and one local network for the run under the run id `tok-<pid>-<time>` and
 removes every port row and directory it made.
 
+## Delivery
+
+| Note | Delivery | Published, and who finds it |
+|---|---|---|
+| To a recipient (`transfer_private`, `pay_label`, `shield`), and every announcement to the birth intake | Constrained, under a non-interactive handshake (`balance_set.nr`, `delivery()`). A handshake the pair already has, of either kind, is reused. | A log the recipient finds from the chain with no registered sender. The pair's first one also announces the handshake under a tag computed from the recipient's address alone. |
+| A spend's change (`add_change`) | Unconstrained, under the address-derived secret of the (owner, owner) pair (`note.nr`, `self_delivery`). | A log on the owner's own tag sequence, which any device holding the owner's keys finds. No handshake, and no tag computable from the address. The log is not proved. |
+| A request opening (`open_request`) | `RequestOpened` and the partial note as change; `RequestAnnouncement` to the intake as a note to a recipient. | As change, on the same tag sequence. |
+| The claim's mint (`mint_from_bridge`; the hub mints only to its own caller) | As a note to a recipient, the claimer being the recipient. | As a note to a recipient: an account's first claim can open its own pair (below). |
+| A shield or send to oneself (`to` = the caller) | As a note to a recipient. | As a note to a recipient; a shield's `ShieldDebited` also names the payer and the amount. |
+
+- **First contact.** A handshake opens at a (sender, recipient) pair's first constrained delivery and
+  serves that pair in every app. Its announcement lets anyone who knows the recipient's address find that
+  one transaction; the pair's later deliveries publish nothing computable from either address. Change and
+  an opening's messages to the opener never open one. The claim's mint, a shield to oneself and a send to
+  oneself open the account's own pair if nothing has before: the mint or the send ties the address to
+  that transaction and its time, with no amount, ticket or L2-to-L1 message public in it; the shield adds
+  to `ShieldDebited` that the note went to the payer.
+- **Shared tags.** Change and openings take consecutive indexes of one tag sequence per account. Two of
+  them proven from one state, the second before the node holds the first in its pool or a block (one
+  device proving both before sending either, two devices at once, a restore while a send is pending, or,
+  not reproduced, a sent transaction the node reports as dropped that still lands), take the same index,
+  so their transactions share a tag. An observer learns that one account built both, not which, and
+  whatever either makes public (an unshield's owner and amount, an exit ticket) attaches to the other. A
+  wallet avoids it by proving the next spend or opening only once the node has the previous one; one
+  proven after the previous one landed takes the next index. [`test/net/change.test.ts`](test/net/change.test.ts)
+  pins the shared tag for one device, for two devices and for an opening beside a spend, and the next
+  index after a landing.
+- **Lost change.** A device holding the account's keys (shared keys, delegated proving) can build a spend
+  and leave its change's log out or tag it wrongly. Neither another device nor the keys can then rebuild
+  the note, whose randomness reaches the chain only inside that log, so the change is lost unless that
+  device still has it. The same file proves two spends from one state before sending either: the owner's
+  device and a keys-only restore each find both changes, and the restore leaves with them.
+- **Restore from keys alone.** A restored device finds every note above, handshake ones through their
+  announcements and self-delivered ones by scanning the account as its own sender, except lost change
+  and notes under an interactive handshake ([below](#leaving-from-a-restored-device)).
+- **Why change is self-delivered.** Delivered constrained, change would open the account's own pair at
+  its first spend that leaves change, when nothing has opened that pair before, and announce it beside
+  that spend's exit ticket or unshield credit. Going back would bring that announcement back, with a
+  proved log (no lost change) and change off the shared sequence, at a price: a sequence nullifier per
+  change, so a change-making spend proven from the same state as another, or right after one whose public
+  step reverted, fails until that one is final; about 22,000 more gates in each function that writes
+  change (`bench/gates.json`); one more nullifier and read per change note; and a nested call to the
+  handshake registry while the pair is unopened.
+
 ## Leaving from a restored device
 
 A holder can always leave from a device restored from the account's keys alone, with two exceptions:
 balance notes tagged under an interactive handshake that the holder's wallet signed for that note's
 (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key
-(`eph_pk.x`); and change whose log was withheld by the device that built the spend, which only a
-device holding the account's keys can do (shared keys, delegated proving); such change is lost unless
-that device still has it. A wallet that signs
-interactive handshakes must back up each key. A wallet that cannot sign one, such as the embedded
-test wallet, is not affected by the first.
+(`eph_pk.x`); and change lost as [Delivery](#delivery) describes. A wallet that signs interactive
+handshakes must back up each key. A wallet that cannot sign one, such as the embedded test wallet, is
+not affected by the first.
 
 The first exception exists because a handshake belongs to the (sender, recipient) pair across every app.
 The token asks for a non-interactive handshake, which is announced on chain, but aztec-nr reuses any
@@ -93,15 +132,3 @@ ephPk })`); the aztec.js `Wallet` interface has none.
 embedded wallet cannot open an interactive handshake at all. A test wallet that answers the
 registry's signature request ([`test/net/handshake.ts`](test/net/handshake.ts)) reproduces the loss:
 a keys-only restore sees no balance and cannot burn until it imports the key, and then it can.
-
-The second is the price of `add_change`: the change's log is not proved, so the device that builds a
-spend can leave it out, and then neither another device nor the keys can rebuild the note: its
-randomness reaches the chain only inside that log. [`test/net/change.test.ts`](test/net/change.test.ts) proves two spends from one
-state before sending either; the owner's device and a keys-only restore each find both changes, and
-the restore leaves with them.
-
-Change and request openings go out on one tag sequence per owner. Two of them proven from the same
-state, the second before the first is in the node's pool or mined (two devices, or a restore while a
-send is pending), take the same index, so their transactions carry one tag in common: anyone can see
-that the two share a sender's sequence, though not whose. One proven after the other has landed takes
-the next index. `test/net/change.test.ts` pins both cases.
