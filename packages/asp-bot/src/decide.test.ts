@@ -85,6 +85,9 @@ describe("decide", () => {
 		]
 		for (const [name, input, reason] of rows) expect(reasonOf({ lastReadTime: null, ...input }), name).toBe(reason)
 		expect(reasonOf({ lastReadTime: null, aztecTime: 5_240n + 1_800n - 144n })).toBe("post")
+		// The tick's own time since its read counts toward the lag, by whole seconds.
+		expect(reasonOf({ lastReadTime: null, aztecTime: 5_240n + 1_800n - 144n - 5n, tickElapsedSec: 5n })).toBe("post")
+		expect(reasonOf({ lastReadTime: null, aztecTime: 5_240n + 1_800n - 144n - 5n, tickElapsedSec: 6n })).toBe("lag")
 		expect(reasonOf({ poolRoot: 12n, e: { ...base.e, number: 100n, timestamp: 5_000n } })).toBe("post")
 		// post_root allows a root time equal to its block's time and lists of exactly 2^18.
 		expect(reasonOf({ lastReadTime: null, e: { ...base.e, timestamp: base.aztecTime } })).toBe("post")

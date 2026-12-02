@@ -1,8 +1,7 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import { type EventCursor, getPublicEvents } from "@aztec-labs/aztec.js/events"
 import type { AztecNode } from "@aztec-labs/aztec.js/node"
 import { TxExecutionResult, TxHash } from "@aztec-labs/aztec.js/tx"
-import type { PublicEvent, Wallet } from "@aztec-labs/aztec.js/wallet"
+import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { DomainSeparator } from "@aztec-labs/constants"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
@@ -10,35 +9,20 @@ import { computeRootFromSiblingPath } from "@aztec-labs/foundation/trees"
 import { type ContractArtifact, decodeFromAbi, type EventMetadataDefinition } from "@aztec-labs/stdlib/abi"
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeLogTag, computeMerkleHash } from "@aztec-labs/stdlib/hash"
+import { queryAllPublicLogsByTags, Tag } from "@aztec-labs/stdlib/logs"
 import { type BlockHeader, type TxEffect, type TxReceipt, verifyTxEffectMembershipWitness } from "@aztec-labs/stdlib/tx"
 import type { Anchoring, BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
 import { eventMeta } from "./events"
-import type { BirthPin, BirthSource } from "./reader"
+import type { BirthPin, BirthSource } from "./source"
 
 type RawDebit = { birth_id: bigint; owner: AztecAddress; amount: bigint }
 type RawRequest = { label: bigint; secret: bigint; key_hash: bigint; commitment: bigint }
 
-/** Every page of `meta` events `token` emitted that `filter` selects; a page holds at most 20. */
-async function allPublicEvents<T>(
-	node: AztecNode,
-	meta: EventMetadataDefinition,
-	filter: { contractAddress: AztecAddress; txHash?: TxHash; toBlock?: BlockNumber },
-): Promise<PublicEvent<T>[]> {
-	const out: PublicEvent<T>[] = []
-	let afterEvent: EventCursor | undefined
-	do {
-		const page = await getPublicEvents<T>(node, meta, { ...filter, afterEvent })
-		out.push(...page.events)
-		afterEvent = page.nextCursor
-	} while (afterEvent)
-	return out
-}
-
 const archiveHash = async (l: Buffer, r: Buffer) => (await computeMerkleHash(Fr.fromBuffer(l), Fr.fromBuffer(r))).toBuffer()
 
 /**
- * Proves a request's transaction against a pin with the node's witnesses and checks each one itself: its
- * block is the pin or in the pin's archive, and its effect, nullifiers and logs included, is a leaf of that
+ * Proves blocks and transactions against a pin with the node's witnesses and checks each one itself: a block is
+ * the pin or in the pin's archive, and a transaction's effect, nullifiers and logs included, is a leaf of its
  * block's tx-effects tree.
  */
 function anchorer(node: AztecNode) {
@@ -62,22 +46,28 @@ function anchorer(node: AztecNode) {
 		}
 		return pinned.header
 	}
-	const ancestor = async (pin: BirthPin, hash: BlockHash): Promise<BlockHeader | undefined> => {
+	/**
+	 * The verified header of block `hash` when it is the pin or in the pin's archive; `absent` when the node
+	 * gives no witness that folds to the pin's archive, `headerless` when it does but has no header for it.
+	 */
+	const ancestor = async (pin: BirthPin, hash: BlockHash): Promise<BlockHeader | "absent" | "headerless"> => {
 		const top = await pinHeader(pin)
-		if (hash.equals(BlockHash.fromString(pin.hash))) return top
+		const pinHash = BlockHash.fromString(pin.hash)
+		if (hash.equals(pinHash)) return top
 		// Against the pin's `lastArchive`: the archive just before the pin itself.
-		const w = await node.getBlockHashMembershipWitness({ hash: BlockHash.fromString(pin.hash) }, hash)
-		if (!w) return undefined
+		const w = await node.getBlockHashMembershipWitness({ hash: pinHash }, hash)
+		if (!w) return "absent"
 		const path = w.siblingPath.map((s) => s.toBuffer())
 		const root = await computeRootFromSiblingPath(hash.toBuffer(), path, Number(w.leafIndex), archiveHash)
-		return Fr.fromBuffer(root).equals(top.lastArchive.root) ? headerOf(hash) : undefined
+		if (!Fr.fromBuffer(root).equals(top.lastArchive.root)) return "absent"
+		return (await headerOf(hash)) ?? "headerless"
 	}
 	/** Whether tx `asked`, which the node's receipt `r` says is in a block with `effect`, stands as of `pin`. */
-	return async (pin: BirthPin, asked: TxHash, r: TxReceipt): Promise<Anchoring> => {
+	const anchored = async (pin: BirthPin, asked: TxHash, r: TxReceipt): Promise<Anchoring> => {
 		const effect = r.txEffect
 		if (!effect || !r.blockHash || r.blockNumber === undefined || r.blockNumber > pin.number) return "not_ancestor"
 		const header = await ancestor(pin, r.blockHash)
-		if (header?.getBlockNumber() !== r.blockNumber) return "not_ancestor"
+		if (typeof header === "string" || header.getBlockNumber() !== r.blockNumber) return "not_ancestor"
 		// The leaf binds the effect's own tx hash: another tx's effect from the same block must not stand in.
 		if (!effect.txHash.equals(asked)) return "not_in_block"
 		const w = await node.getTxEffectMembershipWitness(asked)
@@ -85,6 +75,7 @@ function anchorer(node: AztecNode) {
 		const leaf = await effect.computeTxEffectsTreeLeaf()
 		return (await verifyTxEffectMembershipWitness(leaf, w, header.txEffectsTreeRoot)) ? "ok" : "not_in_block"
 	}
+	return { ancestor, anchored }
 }
 
 /**
@@ -108,24 +99,28 @@ export async function liveBirthSource(o: {
 		EventMetadataDefinition,
 		EventMetadataDefinition,
 	]
-	const paidTag = await computeLogTag(paid.eventSelector.toField(), DomainSeparator.EVENT_LOG_TAG)
-	const anchor = anchorer(o.node)
-	/** `token`'s `RequestPaid` logs in `effect`, decoded from the effect itself; each field of the event is one log field. */
-	const paidLogs = (token: AztecAddress, effect: TxEffect): PaidLog[] =>
+	const [paidTag, debitTag] = await Promise.all(
+		[paid, debited].map((m) => computeLogTag(m.eventSelector.toField(), DomainSeparator.EVENT_LOG_TAG)),
+	)
+	const { ancestor, anchored } = anchorer(o.node)
+	/** `token`'s `meta` events in `effect`, decoded from the effect itself; each field of the event is one log field. */
+	const own = <T>(token: AztecAddress, effect: TxEffect, meta: EventMetadataDefinition, tag: Fr): T[] =>
 		effect.publicLogs
-			.filter(
-				(l) => l.contractAddress.equals(token) && l.fields[0]?.equals(paidTag) && l.fields.length === 1 + paid.fieldNames.length,
-			)
-			.map((l) => decodeFromAbi(paid.abiType, l.fields.slice(1)) as PaidLog)
+			.filter((l) => l.contractAddress.equals(token) && l.fields[0]?.equals(tag) && l.fields.length === 1 + meta.fieldNames.length)
+			.map((l) => decodeFromAbi(meta.abiType, l.fields.slice(1)) as T)
 	// Exclusive.
 	const through = (toBlock: number) => BlockNumber(toBlock + 1)
+	const at = (m: { l2BlockNumber: number; l2BlockHash: { toString(): string } }) => ({
+		block: Number(m.l2BlockNumber),
+		hash: m.l2BlockHash.toString(),
+	})
 	return {
 		syncedBlock: o.syncedBlock,
 		blockHash: o.blockHash,
 		async announcements(token, toBlock) {
 			const filter = { contractAddress: token, scopes: [o.intake], toBlock: through(toBlock) }
 			const found = await o.wallet.getPrivateEvents<BirthAnnouncement>(announced, filter)
-			return found.map((f) => ({ event: f.event, txHash: f.metadata.txHash.toString() }))
+			return found.map((f) => ({ event: f.event, txHash: f.metadata.txHash.toString(), at: at(f.metadata) }))
 		},
 		async requests(token, toBlock) {
 			const filter = { contractAddress: token, scopes: [o.intake], toBlock: through(toBlock) }
@@ -133,31 +128,56 @@ export async function liveBirthSource(o: {
 			return found.map(({ event: e, metadata }) => ({
 				event: { label: e.label, secret: e.secret, keyHash: e.key_hash, commitment: e.commitment },
 				txHash: metadata.txHash.toString(),
+				at: at(metadata),
 			}))
 		},
-		async debits(token, txHash): Promise<ShieldDebited[]> {
-			const found = await allPublicEvents<RawDebit>(o.node, debited, { contractAddress: token, txHash: TxHash.fromString(txHash) })
-			return found.map(({ event: e }) => ({ birthId: e.birth_id, owner: e.owner, amount: e.amount }))
-		},
-		async payments(token, toBlock): Promise<RequestPaid[]> {
-			const found = await allPublicEvents<PaidLog>(o.node, paid, { contractAddress: token, toBlock: through(toBlock) })
-			return found.map(({ event: e, metadata }) => ({
-				...e,
-				txHash: metadata.txHash.toString(),
-				block: Number(metadata.l2BlockNumber),
+		async payments(token, fromBlock, pin): Promise<RequestPaid[]> {
+			// Anchored at the pin's hash: the node answers as of that block, or throws once it no longer holds it.
+			const referenceBlock = { number: BlockNumber(pin.number), hash: BlockHash.fromString(pin.hash) }
+			const query = {
+				contractAddress: token,
+				tags: [new Tag(paidTag)],
+				fromBlock: BlockNumber(fromBlock),
+				toBlock: through(pin.number),
+			}
+			const [logs = []] = await queryAllPublicLogsByTags(o.node, { ...query, referenceBlock })
+			return logs.map((l) => ({
+				...(decodeFromAbi(paid.abiType, l.logData.slice(1)) as PaidLog),
+				txHash: l.txHash.toString(),
+				block: Number(l.blockNumber),
 			}))
 		},
 		async receipt(token, txHash, pin): Promise<Receipt> {
 			const asked = TxHash.fromString(txHash)
 			const r = await o.node.getTxReceipt(asked, { includeTxEffect: true })
 			const effect = r.txEffect
-			const receipt: Receipt = {
-				success: r.executionResult === TxExecutionResult.SUCCESS && effect?.revertCode.isOK() === true,
+			const executed = r.executionResult === TxExecutionResult.SUCCESS
+			return {
+				success: executed && effect?.revertCode.isOK() === true,
+				consistent: !effect || executed === effect.revertCode.isOK(),
 				block: r.blockNumber ?? Number.POSITIVE_INFINITY,
+				...(r.blockHash ? { blockHash: r.blockHash.toString() } : {}),
 				nullifiers: (effect?.nullifiers ?? []).map((n) => n.toBigInt()),
-				paid: effect ? paidLogs(token, effect) : [],
+				paid: effect ? own<PaidLog>(token, effect, paid, paidTag) : [],
+				debits: effect
+					? own<RawDebit>(token, effect, debited, debitTag).map((d) => ({
+							birthId: d.birth_id,
+							owner: d.owner,
+							amount: d.amount,
+						}))
+					: ([] as ShieldDebited[]),
+				anchored: await anchored(pin, asked, r),
 			}
-			return pin ? { ...receipt, anchored: await anchor(pin, asked, r) } : receipt
+		},
+		async isAncestor(pin, block) {
+			const found = await ancestor(pin, BlockHash.fromString(block.hash))
+			if (found === "headerless") throw new Error(`node: block ${block.number} is in the pin's archive without a header`)
+			if (found !== "absent") return found.getBlockNumber() === block.number
+			// No proof either way: a block the node still reports at that height means the node is inconsistent.
+			if ((await o.blockHash(block.number)).toLowerCase() === block.hash.toLowerCase()) {
+				throw new Error(`node: no archive witness for block ${block.number}, which it still reports`)
+			}
+			return false
 		},
 	}
 }

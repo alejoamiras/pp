@@ -1,10 +1,14 @@
 import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
-import { type Decision, decide, type L1Block, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
+import type { BirthCounts, BirthScan } from "./births/reader"
+import { type Decision, decide, type L1Block, lagged, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
 import type { SnapshotBook } from "./server"
 
-/** The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. */
-export type AztecTip = { number: number; hash: Hex; time: bigint }
+/**
+ * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `proven` is the
+ * node's proven tip from the same answer, unverified; absent before the first proven block.
+ */
+export type AztecTip = { number: number; hash: Hex; time: bigint; proven?: { number: number; hash: string } }
 
 /** What a tick reads and does; the live adapters wrap viem, the Aztec node, the ASP API and the wallet. */
 export interface Ports {
@@ -19,14 +23,21 @@ export interface Ports {
 	aspRoot(): Promise<bigint>
 	/** The ASP API's current leaves, in its order. */
 	aspLeaves(): Promise<bigint[]>
-	/** Approved birth leaves as of `tip`; empty until births are wired. */
-	birthLeaves(tip: AztecTip): Promise<bigint[]>
+	/** Approved birth leaves as of `tip`, with the scan's counts; `leaves` is null while a judgment is pending. */
+	birthLeaves(tip: AztecTip): Promise<BirthScan>
 	/** Sends `post_root` and resolves once it is checkpointed, with its block's time. */
 	post(args: PostArgs): Promise<{ inclusionTime: bigint }>
 	log(event: string, fields?: Record<string, unknown>): void
 }
 
-type Halt = "not_poster" | "no_l1_block" | "empty_set" | "asp_root_mismatch" | "size_mismatch" | "matched_block_unconfirmed"
+type Halt =
+	| "not_poster"
+	| "no_l1_block"
+	| "empty_set"
+	| "asp_root_mismatch"
+	| "size_mismatch"
+	| "matched_block_unconfirmed"
+	| "births_pending"
 /** `asp_deferred`: the ASP API is needed but its request floor has not passed; not logged, since it repeats every tick. */
 export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred" | "error" }
 
@@ -74,12 +85,21 @@ export class Poster {
 	private lastAsk = Number.NEGATIVE_INFINITY
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
 	private resetAt: bigint | null = null
+	/** The running tick: its start, its birth counts once scanned, and its duration when it decided. */
+	private ctx: { started: number; counts?: BirthCounts; decidedMs?: number } = { started: 0 }
+	/** The sorted birth leaves and root last built, rebuilt only when the leaves differ. */
+	private births: { leaves: bigint[]; root: bigint } | null = null
+	/** The lowest pending count since it last dropped, and the ticks since then; `warned` once per stall. */
+	private stall = { lowest: Number.POSITIVE_INFINITY, ticks: 0, warned: false }
+	private unresolvedTicks = 0
 
 	/**
 	 * `aspFloorMs` (default 0) is the least time between two attempts at the ASP API, counted from the start
 	 * of each. An attempt asks the API's root, and downloads the leaves in the same attempt only when that
 	 * root is not the held set's. `now` (default `performance.now()`) must be monotonic. `listCadenceSec`
 	 * (default 0) is the least Aztec chain time between two list-changing posts, read times on both sides.
+	 * A tick that takes longer than `tickWarnSec` (default 300) to decide writes `tick_slow`; pending births
+	 * that stop falling, and unresolved ones, warn after `pendingStallTicks` ticks (default 10).
 	 */
 	constructor(
 		private readonly ports: Ports,
@@ -90,17 +110,58 @@ export class Poster {
 			aspFloorMs?: number
 			now?: () => number
 			listCadenceSec?: bigint
+			tickWarnSec?: number
+			pendingStallTicks?: number
 		},
 	) {}
 
 	/** One tick; the caller never runs two at once. A failed read or send is one log line and a skipped tick. */
 	async tick(postNow = false): Promise<TickResult> {
+		this.ctx = { started: this.now() }
 		try {
 			return await this.run(postNow)
 		} catch (e) {
-			this.ports.log("tick_failed", { error: e instanceof Error ? e.message : String(e) })
+			this.log("tick_failed", { error: e instanceof Error ? e.message : String(e) })
 			return { post: false, reason: "error" }
+		} finally {
+			const ms = this.ctx.decidedMs ?? this.elapsedMs()
+			const limitSec = this.opts.tickWarnSec ?? 300
+			if (ms > limitSec * 1000) this.log("tick_slow", { decisionMs: ms, limitSec })
 		}
+	}
+
+	private now(): number {
+		return this.opts.now ? this.opts.now() : performance.now()
+	}
+
+	private elapsedMs(): number {
+		return Math.max(0, Math.round(this.now() - this.ctx.started))
+	}
+
+	/** Every line the poster writes carries the tick's duration so far and, once the births are scanned, their counts. */
+	private log(event: string, fields: Record<string, unknown> = {}): void {
+		this.ports.log(event, { ...fields, tickMs: this.elapsedMs(), ...this.ctx.counts })
+	}
+
+	/** Warns once when pending births stop falling, and once when unresolved ones persist, for `pendingStallTicks` ticks. */
+	private watch(c: BirthCounts): void {
+		const limit = this.opts.pendingStallTicks ?? 10
+		if (c.pending === 0) this.stall = { lowest: Number.POSITIVE_INFINITY, ticks: 0, warned: false }
+		else if (c.pending < this.stall.lowest) this.stall = { lowest: c.pending, ticks: 0, warned: false }
+		else if (++this.stall.ticks >= limit && !this.stall.warned) {
+			this.stall.warned = true
+			this.log("births_stalled", { lowest: this.stall.lowest, ticks: this.stall.ticks })
+		}
+		this.unresolvedTicks = c.unresolved === 0 ? 0 : this.unresolvedTicks + 1
+		if (this.unresolvedTicks === limit) this.log("births_unresolved", { ticks: limit })
+	}
+
+	private birthRoot(sorted: bigint[]): bigint {
+		const last = this.births
+		if (last && last.leaves.length === sorted.length && last.leaves.every((l, i) => l === sorted[i])) return last.root
+		const root = buildLeanImt(sorted).root
+		this.births = { leaves: sorted, root }
+		return root
 	}
 
 	private async run(postNow: boolean): Promise<TickResult> {
@@ -130,11 +191,18 @@ export class Poster {
 
 	/** Builds the birth set as of `tip`, then decides and, when it says so, posts `at.pool` at `at.e` with it. */
 	private async decideOn(tip: AztecTip, record: RootRecord, at: ListAt, postNow: boolean): Promise<TickResult> {
-		const p = this.ports
 		const { pool, e } = at
 		this.noteLanded(record)
-		const birthLeaves = (await p.birthLeaves(tip)).sort(ascending)
-		const birthRoot = buildLeanImt(birthLeaves).root
+		const scan = await this.ports.birthLeaves(tip)
+		this.ctx.counts = scan.counts
+		this.watch(scan.counts)
+		// A set missing an unjudged birth would drop it from the next root.
+		if (!scan.leaves) {
+			const error = scan.error instanceof Error ? scan.error.message : String(scan.error)
+			return this.halt("births_pending", { error })
+		}
+		const birthLeaves = [...scan.leaves].sort(ascending)
+		const birthRoot = this.birthRoot(birthLeaves)
 		// The feed must not replace a length the record already holds for its root.
 		const mismatch = sizeMismatch(record, pool, birthLeaves, birthRoot)
 		if (mismatch) {
@@ -160,15 +228,20 @@ export class Poster {
 			listCadenceSec: this.cadence(),
 			postNow,
 			inclusionMarginSec: this.opts.inclusionMarginSec,
+			tickElapsedSec: this.elapsedSec(),
 		})
+		this.ctx.decidedMs = this.elapsedMs()
 		if (!d.post) {
 			if (d.reason === "list_held") this.hold(record, e, tip.time)
-			else if (d.reason !== "unchanged") p.log(d.reason, { sequence: record.sequence, l1Block: e.number })
+			else if (d.reason !== "unchanged") this.log(d.reason, { sequence: record.sequence, l1Block: e.number })
 			return d
 		}
 		if (at.earlier && !(await this.stillMatched(at))) return { post: false, reason: "matched_block_unconfirmed" }
-		await this.send(d, record, { pool, birthLeaves }, tip.time)
-		return d
+		return this.send(d, record, { pool, birthLeaves }, tip.time)
+	}
+
+	private elapsedSec(): bigint {
+		return BigInt(Math.ceil(this.elapsedMs() / 1000))
 	}
 
 	/**
@@ -184,14 +257,27 @@ export class Poster {
 		return false
 	}
 
-	/** Sends `d`'s post and, once it lands, moves the clocks it starts. */
-	private async send(d: Decision & { post: true }, record: RootRecord, lists: { pool: Pool; birthLeaves: bigint[] }, readTime: bigint) {
+	/**
+	 * Sends `d`'s post and, once it lands, moves the clocks it starts. The body is built first, since that
+	 * rebuilds both trees, then the lag is checked again with the time spent: a skip changes nothing.
+	 */
+	private async send(
+		d: Decision & { post: true },
+		record: RootRecord,
+		lists: { pool: Pool; birthLeaves: bigint[] },
+		readTime: bigint,
+	): Promise<TickResult> {
 		const { args } = d
+		const body = { sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, poolLeaves: lists.pool.leaves }
+		const prepared = this.book.prepare({ ...body, birthLeaves: lists.birthLeaves }, args.rootTime)
+		if (lagged(readTime, this.elapsedSec(), this.opts.inclusionMarginSec, args.rootTime)) {
+			this.log("lag", { sequence: record.sequence, l1Block: args.l1Block, atSend: true })
+			return { post: false, reason: "lag" }
+		}
 		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
 		if (changes) this.pending.push({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
 		// Held first: the record names the sequence once the post is proposed, before `post` resolves at the checkpoint.
-		const body = { sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, poolLeaves: lists.pool.leaves }
-		this.book.hold({ ...body, birthLeaves: lists.birthLeaves }, args.rootTime)
+		this.book.install(prepared)
 		const { inclusionTime } = await this.ports.post(args)
 		this.book.setCurrent(args)
 		this.lastReadTime = readTime
@@ -199,7 +285,8 @@ export class Poster {
 		this.pending = this.pending.filter((s) => s.sequence > args.sequence)
 		const held = this.holding
 		this.holding = false
-		this.ports.log("posted", { ...args, readTime, inclusionTime, age: inclusionTime - args.rootTime, ...(held ? { held } : {}) })
+		this.log("posted", { ...args, readTime, inclusionTime, age: inclusionTime - args.rootTime, ...(held ? { held } : {}) })
+		return d
 	}
 
 	/**
@@ -226,7 +313,7 @@ export class Poster {
 		this.holding = true
 		const byCadence = (this.lastChangeReadTime ?? aztecTime) + this.cadence()
 		const byAge = record.rootTime + MAX_HELD_ROOT_AGE_SEC
-		this.ports.log("list_held", { sequence: record.sequence, l1Block: e.number, dueAt: byCadence < byAge ? byCadence : byAge })
+		this.log("list_held", { sequence: record.sequence, l1Block: e.number, dueAt: byCadence < byAge ? byCadence : byAge })
 	}
 
 	/**
@@ -254,7 +341,7 @@ export class Poster {
 	 */
 	private async poolFor(root: bigint): Promise<Pool | "deferred" | null> {
 		if (this.pool?.root === root) return this.pool
-		const now = this.opts.now ? this.opts.now() : performance.now()
+		const now = this.now()
 		if (now - this.lastAsk < (this.opts.aspFloorMs ?? 0)) return "deferred"
 		// Before the request: an attempt that fails or times out uses the allowance too.
 		this.lastAsk = now
@@ -296,7 +383,7 @@ export class Poster {
 	}
 
 	private halt(reason: Halt, fields: Record<string, unknown>): TickResult {
-		this.ports.log(reason, fields)
+		this.log(reason, fields)
 		return { post: false, reason }
 	}
 }

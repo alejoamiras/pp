@@ -11,6 +11,7 @@ import { MAX_OBSERVATION_LAG } from "@pp/label-paths"
 import { claimRows, PortClaimConflict, releaseNamed } from "@pp/run-isolation/ports"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { DEFAULT_USER_AGENT, fetchLeaves } from "./asp"
+import { NO_BIRTHS } from "./births/reader"
 import { type Ports, Poster } from "./loop"
 import { SnapshotBook } from "./server"
 import {
@@ -98,7 +99,7 @@ describe("the standalone bot", () => {
 				aspRootAt: async () => buildLeanImt(LEAVES).root,
 				aspRoot: scopedRoot(config({ aspApiUrl: asp.url }).deployment),
 				aspLeaves: scopedLeaves(config({ aspApiUrl: asp.url }).deployment),
-				birthLeaves: async () => [],
+				birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
 				post: async (a) => {
 					record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 					return { inclusionTime: 1_072n }
@@ -285,6 +286,9 @@ describe("the standalone bot", () => {
 			["postTimeoutSec", [1], [0, -1, 1.5]],
 			["port", [1, 65_535], [0, 65_536, 1.5]],
 			["listCadenceSec", [0, 900], [-1, 901, 1.5]],
+			["readConcurrency", [1, 32], [0, 33, 1.5]],
+			["tickWarnSec", [1, 1_799], [0, 1_800, 1.5]],
+			["pendingStallTicks", [1, 1_000], [0, 1_001, 1.5]],
 		] as const)("refuses a %s out of range, and takes each bound", (key, taken, refused) => {
 			for (const v of taken) expect(check({ [key]: v })).not.toThrow()
 			for (const v of refused) expect(check({ [key]: v }), String(v)).toThrow(`${key} must be`)

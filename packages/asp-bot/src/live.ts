@@ -16,7 +16,7 @@ import { BaseError, ContractFunctionRevertedError, createPublicClient, http, par
 import { botSecret, localBotAccounts } from "./accounts"
 import { fetchLeaves, fetchRoot } from "./asp"
 import { liveBirthSource } from "./births/live"
-import { BirthReader } from "./births/reader"
+import { BirthReader, NO_BIRTHS } from "./births/reader"
 import type { L1Block, PostArgs } from "./decide"
 import type { BotConfig } from "./handle"
 import { type BlockSource, type L1Tag, selectBlock } from "./l1"
@@ -57,6 +57,8 @@ export type LiveSpec = {
 	checkRoles?: true
 	/** Checked before the account deploy and before each post. */
 	signal?: AbortSignal
+	/** Birth receipt reads in flight at once; default 8. */
+	readConcurrency?: number
 }
 
 export type Live = {
@@ -130,7 +132,7 @@ async function birthLeavesFor(
 	log: Ports["log"],
 ): Promise<{ birthLeaves: Ports["birthLeaves"]; intake?: Hex }> {
 	const tokens = s.tokens.map((t) => AztecAddress.fromStringUnsafe(t))
-	if (tokens.length === 0) return { birthLeaves: async () => [] }
+	if (tokens.length === 0) return { birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }) }
 	if (!s.secrets.intake) throw new Error("approving births needs the intake's secret")
 	const { address: intake } = await actorAccount(wallet, s.secrets.intake)
 	const { id: classId } = await getContractClassFromArtifact(labelledTokenArtifact)
@@ -152,8 +154,8 @@ async function birthLeavesFor(
 		syncedBlock: () => wallet.syncedBlock(),
 		blockHash: async (n) => (await blockAt(node, n)).hash,
 	})
-	const reader = new BirthReader(src, tokens, intake, log)
-	return { birthLeaves: (tip) => reader.leaves(tip), intake: intake.toString() as Hex }
+	const reader = new BirthReader(src, tokens, intake, log, s.readConcurrency ? { readConcurrency: s.readConcurrency } : {})
+	return { birthLeaves: (tip) => reader.leaves(tip, tip.proven), intake: intake.toString() as Hex }
 }
 
 /** `latestASPRoot()` at `e`'s hash: a reorg after selection must fail the read, not pair `e`'s time with another block's root. */

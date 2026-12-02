@@ -10,11 +10,16 @@ import type { AztecTip } from "./loop"
  * resolves the hash to a height and then reads that height.
  */
 export async function checkpointedTip(node: Pick<AztecNode, "getChainTips" | "getBlockData">): Promise<AztecTip> {
-	const { number, hash } = (await node.getChainTips()).checkpointed.block
+	const tips = await node.getChainTips()
+	const { number, hash } = tips.checkpointed.block
 	const at = BlockHash.fromString(hash)
 	const header = (await node.getBlockData({ hash: at }))?.header
 	if (!header || !(await header.hash()).equals(at) || header.getBlockNumber() !== Number(number)) {
 		throw new Error(`node: no block ${hash} at ${number}`)
 	}
-	return { number: Number(number), hash: at.toString() as Hex, time: header.globalVariables.timestamp }
+	const tip: AztecTip = { number: Number(number), hash: at.toString() as Hex, time: header.globalVariables.timestamp }
+	const proven = tips.proven.block
+	// Unverified here: the birth reader keeps it only once it is proven in the checkpointed block's archive.
+	if (Number(proven.number) > 0) tip.proven = { number: Number(proven.number), hash: proven.hash.toString() }
+	return tip
 }

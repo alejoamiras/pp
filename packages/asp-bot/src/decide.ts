@@ -40,7 +40,16 @@ export type DecideInput = {
 	listCadenceSec: bigint
 	postNow: boolean
 	inclusionMarginSec: bigint
+	/** Wall time since the tick read `aztecTime`, rounded up; the post lands that much later. Default 0. */
+	tickElapsedSec?: bigint
 }
+
+/**
+ * Whether a post read at `aztecTime`, sent `elapsedSec` later and included within `inclusionMarginSec`, would
+ * carry a `rootTime` older than the registry accepts at inclusion.
+ */
+export const lagged = (aztecTime: bigint, elapsedSec: bigint, inclusionMarginSec: bigint, rootTime: bigint): boolean =>
+	aztecTime + elapsedSec + inclusionMarginSec - rootTime > MAX_OBSERVATION_LAG
 
 export type PostArgs = {
 	sequence: bigint
@@ -109,7 +118,7 @@ function refused(i: DecideInput): SkipReason | null {
 	if (e.number === r.l1Block && e.timestamp !== r.rootTime) return "new_time_on_same_block"
 	if (e.timestamp > i.aztecTime) return "root_time_in_future"
 	// The inclusion block's time, not the read's, is what the contract checks.
-	if (i.aztecTime + i.inclusionMarginSec - e.timestamp > MAX_OBSERVATION_LAG) return "lag"
+	if (lagged(i.aztecTime, i.tickElapsedSec ?? 0n, i.inclusionMarginSec, e.timestamp)) return "lag"
 	if (i.poolSize === 0n) return "zero_pool_size"
 	if ((i.birthSize === 0n) !== (i.birthRoot === 0n)) return "birth_size_disagrees"
 	if (i.poolSize > BigInt(MAX_LEAVES) || i.birthSize > BigInt(MAX_LEAVES)) return "size_too_large"

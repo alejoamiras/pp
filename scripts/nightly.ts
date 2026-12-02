@@ -289,16 +289,16 @@ export const SUITES: Suite[] = [
 		expected: 24,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
-	// The ASP answer guard, web's ASP proxy and allowance, and the testnet deployment file, at ten times
+	// The ASP answer guard, the incremental birth scan, web's ASP proxy and allowance, and the testnet deployment file, at ten times
 	// their pull-request runs. Each bound is three times the local time plus at least 2 minutes, under the
 	// tests' summed time limits at that scale: a property that slows toward its limit ends at the bound,
 	// which prints the seed again.
 	boundedSuite({
 		name: "asp-bot-properties",
 		cwd: "packages/asp-bot",
-		argv: ["bun", "run", "test", "src/asp.property.test.ts"],
-		minutes: 3,
-		expected: 2,
+		argv: ["bun", "run", "test", "src/asp.property.test.ts", "src/births/incremental.property.test.ts"],
+		minutes: 5,
+		expected: 8,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
 	boundedSuite({

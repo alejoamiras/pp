@@ -1,6 +1,7 @@
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import type { RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
+import { NO_BIRTHS } from "./births/reader"
 import { type Ports, Poster } from "./loop"
 import { ownPosts } from "./own-posts"
 import { SnapshotBook } from "./server"
@@ -39,7 +40,7 @@ describe("readiness over this process's own posts", () => {
 			aspRootAt: async () => ROOT,
 			aspRoot: async () => ROOT,
 			aspLeaves: async () => LEAVES,
-			birthLeaves: async () => [],
+			birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
 			post: async (a) => {
 				record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 				own.posted({ sequence: a.sequence, txHash: "0xab", l2Block: 10 + ++posts })
