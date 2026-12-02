@@ -143,7 +143,7 @@ const MESSAGES: Record<UiCode, string> = {
 	TX_UNCONFIRMED:
 		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNSETTLED:
-		"Your last send from this account may still land on Aztec. Sending and claiming wait until Refresh on Balances reads that transaction included or reverted, so the same funds cannot go out twice.",
+		"Your last send from this account may still land on Aztec. Refresh on Balances checks again. The account opens once the page knows how that send ended, so the same funds cannot go out twice.",
 	TX_UNSETTLED_NO_HASH:
 		"Your last send from this account may have gone out, and the page has no transaction to check. Sending and claiming stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
 	WAIT_FINALITY:
