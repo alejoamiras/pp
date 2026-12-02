@@ -17,8 +17,8 @@ import type { AztecDeps } from "./aztec"
 import { HISTORY_BUDGET_MS, MAX_PAID_PAGES, STATUS_WINDOW } from "./request-status"
 import { stackRequests } from "./requests"
 
-/** The token's `RequestPaid` logs in chain order, and the most a page holds (the node's cap). */
-type PaidLog = { commitment: bigint; block: number; tx?: number; log?: number }[]
+/** The token's `RequestPaid` logs in chain order (each paying 1 unless it says), and the most a page holds (the node's cap). */
+type PaidLog = { commitment: bigint; block: number; tx?: number; log?: number; amount?: unknown }[]
 const chain = vi.hoisted(() => ({ log: [] as PaidLog, cap: 20 }))
 const birth = vi.hoisted(() => ({ fail: false }))
 
@@ -27,7 +27,7 @@ vi.mock("@aztec-labs/aztec.js/events", async (actual) => ({
 	// The real one computes the event's tag and decodes each log; this one hands the node's page back.
 	getPublicEvents: vi.fn(
 		async (
-			node: { getPublicLogsByTags(q: unknown): Promise<{ commitment: bigint; blockNumber: number }[][]> },
+			node: { getPublicLogsByTags(q: unknown): Promise<{ commitment: bigint; amount: unknown; blockNumber: number }[][]> },
 			_meta: unknown,
 			filter: { contractAddress: unknown; fromBlock?: number },
 		) => {
@@ -36,7 +36,12 @@ vi.mock("@aztec-labs/aztec.js/events", async (actual) => ({
 				tags: ["RequestPaid"],
 				fromBlock: filter.fromBlock,
 			})
-			return { events: logs.map((l) => ({ event: { commitment: l.commitment }, metadata: { l2BlockNumber: l.blockNumber } })) }
+			return {
+				events: logs.map((l) => ({
+					event: { commitment: l.commitment, amount: l.amount },
+					metadata: { l2BlockNumber: l.blockNumber },
+				})),
+			}
 		},
 	),
 }))
@@ -72,7 +77,13 @@ const after = (l: Cursor, c: Cursor) => {
 async function servedPage(q: { tags: unknown[]; fromBlock?: number; toBlock?: number }) {
 	const afterLog = (q.tags[0] as { afterLog?: Cursor } | undefined)?.afterLog
 	const logs = chain.log
-		.map((e) => ({ blockNumber: e.block, txIndexWithinBlock: e.tx ?? 0, logIndexWithinTx: e.log ?? 0, commitment: e.commitment }))
+		.map((e) => ({
+			blockNumber: e.block,
+			txIndexWithinBlock: e.tx ?? 0,
+			logIndexWithinTx: e.log ?? 0,
+			commitment: e.commitment,
+			amount: "amount" in e ? e.amount : 1n,
+		}))
 		.filter((l) => l.blockNumber >= (q.fromBlock ?? 1) && (q.toBlock === undefined || l.blockNumber < q.toBlock))
 		.filter((l) => !afterLog || after(l, afterLog))
 	return [logs.slice(0, chain.cap)]
@@ -445,11 +456,20 @@ describe("request status", () => {
 		chain.log = othersPaid(10_020)
 		const r = rig()
 		await r.list([{ commitment: CODE.commitment, block: 10_030 }])
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
-		chain.log = [...othersPaid(10_020), { commitment: CODE.commitment, block: 10_031 }]
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("paid")
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "waiting" })
+		chain.log = [...othersPaid(10_020), { commitment: CODE.commitment, block: 10_031, amount: 5_000_000n }]
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "paid", amount: 5_000_000n })
 		const [first] = r.pageReads()
 		expect(first).toMatchObject({ fromBlock: windowOf(10_030), toBlock: 40_001, referenceBlock: { number: 40_000, hash: at("cc") } })
+	})
+
+	test("a listed request's payment whose logged amount is not a u128 above zero reads unknown", async () => {
+		for (const amount of [0n, 1n << 128n, 5]) {
+			chain.log = [{ commitment: CODE.commitment, block: 9_001, amount }]
+			const r = rig()
+			await r.list([{ commitment: CODE.commitment, block: 9_000 }])
+			await expect(r.requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		}
 	})
 
 	test("reads as many pages per poll whatever the payments made before the opening's window", async () => {
@@ -472,8 +492,8 @@ describe("request status", () => {
 			{ commitment: CODE.commitment, block: 1 },
 			{ commitment: 0xc3n, block: 1 },
 		])
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("paid")
-		await expect(r.requests.requestStatus(0xc3n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toMatchObject({ status: "paid" })
+		await expect(r.requests.requestStatus(0xc3n)).resolves.toEqual({ status: "waiting" })
 		expect(r.pageReads()).toHaveLength(2 * (Math.ceil(31 / 7) + 1))
 	})
 
@@ -482,14 +502,14 @@ describe("request status", () => {
 		chain.log = [0x1001n, 0x1002n, CODE.commitment].map((commitment, log) => ({ commitment, block: 5, tx: 0, log }))
 		const r = rig()
 		await r.list([{ commitment: CODE.commitment, block: 5 }])
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("paid")
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toMatchObject({ status: "paid" })
 	})
 
 	test("an opening that is missing, not a safe integer or past the tip reads unknown and does not move the window", async () => {
 		const r = rig()
 		const bad = [undefined, 2 ** 53, 40_001].map((block, i) => ({ commitment: 0xd0n + BigInt(i), block }))
 		await r.list([...bad, { commitment: CODE.commitment, block: 9_000 }])
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "waiting" })
 		for (const { commitment } of bad)
 			await expect(r.requests.requestStatus(commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		expect(r.pageReads().every((q) => q.fromBlock === windowOf(9_000))).toBe(true)
@@ -562,7 +582,7 @@ describe("request status", () => {
 			{ commitment: CODE.commitment, block: 9_000 },
 			{ commitment: 0xc5n, block: 5 },
 		])
-		await expect(r.requests.requestStatus(0xc3n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(0xc3n)).resolves.toEqual({ status: "waiting" })
 		// Nor does it add a row of its own, or move the read down to it.
 		await expect(r.requests.requestStatus(0xc5n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		expect(r.pageReads().every((q) => q.fromBlock === windowOf(9_000))).toBe(true)
@@ -572,7 +592,7 @@ describe("request status", () => {
 		r.wallet.getPrivateEvents.mockRejectedValueOnce(new Error("socket closed"))
 		await expect(r.requests.requestCodes(ME)).rejects.toThrow("socket closed")
 		await earlier([{ commitment: 0xc4n, block: 9_200 }])
-		await expect(r.requests.requestStatus(0xc4n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(0xc4n)).resolves.toEqual({ status: "waiting" })
 		await expect(r.requests.requestStatus(0xc3n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 
 		// In the ordinary order, the earlier one finishing first, the later one's rows are recorded after it.
@@ -580,7 +600,7 @@ describe("request status", () => {
 		const second = r.listLater()
 		await first([{ commitment: 0xc8n, block: 9_500 }])
 		await second([{ commitment: 0xc9n, block: 9_600 }])
-		await expect(r.requests.requestStatus(0xc9n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(0xc9n)).resolves.toEqual({ status: "waiting" })
 		await expect(r.requests.requestStatus(0xc8n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
@@ -604,12 +624,12 @@ describe("request status", () => {
 		r.wallet.getPrivateEvents.mockResolvedValueOnce(r.events([{ commitment: CODE.commitment, block: 9_000 }]))
 		release()
 		await stalled
-		await expect(r.requests.requestStatus(0xc3n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(0xc3n)).resolves.toEqual({ status: "waiting" })
 		// Another account's later listing does not stand in the way of this one's.
 		const mine = r.listLater(ME)
 		await r.list([{ commitment: 0xc6n, block: 9_300 }], OTHER)
 		await mine([{ commitment: 0xc7n, block: 9_400 }])
-		await expect(r.requests.requestStatus(0xc7n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(0xc7n)).resolves.toEqual({ status: "waiting" })
 	})
 
 	test("a listing answered after one that started later still lowers the start of an opening both list at one block", async () => {
@@ -627,7 +647,7 @@ describe("request status", () => {
 		r.tips.finalized = 39_990
 		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
 		await stale([{ commitment: CODE.commitment, block: 34_000 }])
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "waiting" })
 		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
 		await r.requests.requestStatus(CODE.commitment)
 		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001), windowOf(30_001), windowOf(30_001)])
@@ -646,7 +666,7 @@ describe("request status", () => {
 			r.tips.finalized = 39_990
 			await r.list([{ commitment: CODE.commitment, block: 35_000 }])
 			if (when === "after both") await late([{ commitment: CODE.commitment, block: 35_000 }])
-			await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("paid")
+			await expect(r.requests.requestStatus(CODE.commitment)).resolves.toMatchObject({ status: "paid" })
 		},
 	)
 
@@ -677,7 +697,7 @@ describe("request status", () => {
 		await vi.waitFor(() => expect(failing.node.getPublicLogsByTags).toHaveBeenCalledOnce())
 		failing.expire()
 		await expect(stalled).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
-		await expect(failing.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
+		await expect(failing.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "waiting" })
 
 		const pages = [
 			[{ blockNumber: 40_001, txIndexWithinBlock: 0, logIndexWithinTx: 0, commitment: 1n }],
@@ -699,9 +719,9 @@ describe("request status", () => {
 		const r = rig()
 		await r.list([{ commitment: CODE.commitment, block: 9_000 }])
 		chain.log = [{ commitment: CODE.commitment, block: 39_995 }]
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("paid")
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toMatchObject({ status: "paid" })
 		chain.log = []
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "waiting" })
 	})
 
 	test("an account's next poll starts only after the running one ends, and the poll interval after that", async () => {
@@ -724,12 +744,16 @@ describe("request status", () => {
 		await new Promise((resolve) => setTimeout(resolve, 20))
 		expect(r.node.getChainTips).toHaveBeenCalledTimes(3)
 		release()
-		await expect(Promise.all([running, joined, listedLater])).resolves.toEqual(["waiting", "waiting", "waiting"])
+		await expect(Promise.all([running, joined, listedLater])).resolves.toEqual([
+			{ status: "waiting" },
+			{ status: "waiting" },
+			{ status: "waiting" },
+		])
 		expect([r.node.getChainTips.mock.calls.length, r.clock.sleeps]).toEqual([4, [GAP_MS]])
 		// A wait that fails ends only its own poll.
 		r.clock.failNext = true
 		await expect(r.requests.requestStatus(CODE.commitment)).rejects.toThrow("clock gone")
-		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toEqual({ status: "waiting" })
 	})
 
 	test("a poll stopped at the page limit reads every row of its account unknown, the paid one too", async () => {

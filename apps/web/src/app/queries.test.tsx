@@ -8,7 +8,7 @@ import { withRoot } from "../test-utils/record"
 import { AllowListError, StatusLimitReached } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { PROVING_BUDGET_SEC } from "../data/list-post"
-import type { AllowListView } from "../data/ports"
+import type { AllowListView, RequestStatus } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
 import { useLabelCheck, useRequestStatus } from "./queries"
@@ -156,7 +156,7 @@ test("a registry never posted that is then reset at the same time is checked aga
 
 describe("a request's status", () => {
 	/** The hook over `requestStatus`, on a client that polls every 20 ms and retries once by default, as the page's does. */
-	function mount(requestStatus: () => Promise<"paid" | "waiting">) {
+	function mount(requestStatus: () => Promise<RequestStatus>) {
 		const source = { receipts: { requestStatus } } as unknown as DataSource
 		const client = new QueryClient({
 			defaultOptions: { queries: { retry: 1, retryDelay: 0, refetchInterval: 20, refetchOnWindowFocus: true } },
@@ -165,9 +165,10 @@ describe("a request's status", () => {
 		return { client, render: () => renderHook(() => useRequestStatus(source, 1n), { wrapper }) }
 	}
 	const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+	const WAITING: RequestStatus = { status: "waiting" }
 
 	test("a paid request keeps polling while mounted and stops once unmounted", async () => {
-		const requestStatus = vi.fn(async () => "paid" as const)
+		const requestStatus = vi.fn(async (): Promise<RequestStatus> => ({ status: "paid", amount: 1n }))
 		const view = mount(requestStatus).render()
 		await waitFor(() => expect(requestStatus.mock.calls.length).toBeGreaterThan(2))
 		view.unmount()
@@ -178,12 +179,12 @@ describe("a request's status", () => {
 
 	test("a failed poll is not retried and stays the error through a refresh, until a later poll answers", async () => {
 		let reads = 0
-		let answer = (_: "waiting") => {}
-		const requestStatus = vi.fn(async (): Promise<"paid" | "waiting"> => {
+		let answer = (_: RequestStatus) => {}
+		const requestStatus = vi.fn(async (): Promise<RequestStatus> => {
 			reads++
-			if (reads === 1) return "waiting"
+			if (reads === 1) return WAITING
 			if (reads === 2) throw new Error("node down")
-			return new Promise<"waiting">((resolve) => (answer = resolve))
+			return new Promise<RequestStatus>((resolve) => (answer = resolve))
 		})
 		const { client, render } = mount(requestStatus)
 		const view = render()
@@ -191,14 +192,14 @@ describe("a request's status", () => {
 		// What every transaction does to the page's reads, while the next poll is still out; its refetch never answers, so it is not awaited.
 		act(() => void client.invalidateQueries())
 		await pause(60)
-		expect([view.result.current.isError, view.result.current.data]).toEqual([true, "waiting"])
-		act(() => answer("waiting"))
+		expect([view.result.current.isError, view.result.current.data]).toEqual([true, WAITING])
+		act(() => answer(WAITING))
 		await waitFor(() => expect(view.result.current.isError).toBe(false))
 	})
 
 	test("a poll stopped at its page limit is not polled, read on focus or refreshed by a send; a new mount reads again, even in the same millisecond", async () => {
 		vi.spyOn(Date, "now").mockReturnValue(1_000_000)
-		const requestStatus = vi.fn(async (): Promise<"paid" | "waiting"> => {
+		const requestStatus = vi.fn(async (): Promise<RequestStatus> => {
 			throw new StatusLimitReached()
 		})
 		const { client, render } = mount(requestStatus)
