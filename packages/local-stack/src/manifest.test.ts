@@ -19,7 +19,17 @@ test("a manifest built from a booted stack's facts parses back unchanged", () =>
 
 test("the bridge block survives the round trip and satisfies requireBlocks", () => {
 	const word = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as const
-	const bridge = { factory: addr(6), portal: addr(7), hub: word(8), token: word(9), registry: word(0), deployBlock: 30n }
+	const bridge = {
+		factory: addr(6),
+		portal: addr(7),
+		hub: word(8),
+		token: word(9),
+		registry: word(0),
+		deployBlock: 30n,
+		decimals: 6,
+		nameWord: word(1),
+		symbolWord: word(2),
+	}
 	const m = buildManifest({
 		chainId: 31337,
 		l1Rpc: "http://127.0.0.1:10285",

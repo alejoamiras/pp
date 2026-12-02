@@ -36,7 +36,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 	if (isPreview) return { root, plugins: [previewSecurityHeaders()] }
 	const testnet = mode === "testnet"
 	const target = testnet
-		? testnetTarget(process.env.PP_DEPLOYMENT, process.env, await sponsoredFpcAddress())
+		? await testnetTarget(process.env.PP_DEPLOYMENT, process.env, await sponsoredFpcAddress())
 		: resolveTarget({
 				local: mode === "sandbox",
 				env: process.env,

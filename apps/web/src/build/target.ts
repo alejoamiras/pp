@@ -42,6 +42,9 @@ export interface StackManifestJson {
 		readonly token: string
 		readonly registry: string
 		readonly deployBlock: string
+		readonly decimals: number
+		readonly nameWord: string
+		readonly symbolWord: string
 	}
 }
 
@@ -206,6 +209,9 @@ function stackTarget(file: string, sponsoredFpc: string | undefined, demoSender:
 				token: b.token,
 				registry: b.registry,
 				deployBlock: b.deployBlock.toString(),
+				decimals: b.decimals,
+				nameWord: b.nameWord,
+				symbolWord: b.symbolWord,
 			},
 		},
 		botUrl: m.bot.url,

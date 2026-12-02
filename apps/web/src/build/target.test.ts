@@ -69,7 +69,17 @@ const MANIFEST = {
 		deployBlock: "12",
 		aspApiUrl: "http://127.0.0.1:40107",
 	},
-	bridge: { factory: A20("06"), portal: A20("07"), hub: A32("08"), token: A32("09"), registry: A32("0a"), deployBlock: "34" },
+	bridge: {
+		factory: A20("06"),
+		portal: A20("07"),
+		hub: A32("08"),
+		token: A32("09"),
+		registry: A32("0a"),
+		deployBlock: "34",
+		decimals: 6,
+		nameWord: "0x0054657374000000000000000000000000000000000000000000000000000000",
+		symbolWord: "0x0054535400000000000000000000000000000000000000000000000000000000",
+	},
 	bot: { url: "http://127.0.0.1:40108", ...BOT_SENTINELS },
 }
 

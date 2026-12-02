@@ -1,8 +1,10 @@
 /**
- * The asset's decimals and symbol as the factory froze them when it created the portal, so the page
- * shows amounts in the units the bridge moves. The page's main chunk reads them before it renders,
- * and it cannot load bridge-core (its barrel reaches aztec.js and the SponsoredFPC artifact), so the
- * one ABI entry and the word's decoding live here, pinned to bridge-core's by `token.test.ts`.
+ * The asset's decimals and symbol, as the target pins them and the factory froze them when it created
+ * the portal, so the page shows amounts in the units the bridge moves. The build accepts the pins only
+ * when they derive the pinned token; the factory's answer must match them. The page's main chunk reads
+ * them before it renders, and it cannot load bridge-core (its barrel reaches aztec.js and the
+ * SponsoredFPC artifact), so the one ABI entry and the word's decoding live here, pinned to
+ * bridge-core's by `token.test.ts`.
  */
 import { type Address, decodeFunctionResult, encodeFunctionData, type Hex, hexToBytes, isAddressEqual, type PublicClient } from "viem"
 import { BridgeFailure } from "../errors"
@@ -47,16 +49,23 @@ export function wordText(word: Hex): string | null {
 	return String.fromCharCode(...text)
 }
 
+/** What the target pins for the token; `bridge.token` commits to the decimals and both words. */
+export interface TokenPins {
+	factory: Address
+	asset: Address
+	portal: Address
+	decimals: number
+	nameWord: string
+	symbolWord: string
+}
+
 /**
  * @throws `DEPLOYMENT_MISMATCH` when the factory registers no portal for `asset`, or another one than
  *   `portal`: the manifest then names a deployment this chain does not hold. The same when the record
  *   cannot be decoded, holds decimals that are not a uint8 in 0..36 (viem decodes the whole word), or a
- *   symbol word `wordText` refuses.
+ *   symbol word `wordText` refuses, and when its decimals or either word is not the pinned one.
  */
-export async function readToken(
-	reads: Pick<PublicClient, "call">,
-	o: { factory: Address; asset: Address; portal: Address },
-): Promise<Pick<Deployment, "decimals" | "symbol">> {
+export async function readToken(reads: Pick<PublicClient, "call">, o: TokenPins): Promise<Pick<Deployment, "decimals" | "symbol">> {
 	const abi = [REGISTRATION_OF]
 	const { data } = await reads.call({ to: o.factory, data: encodeFunctionData({ abi, functionName: "registrationOf", args: [o.asset] }) })
 	// Read and decoded apart, so a failed read stays an RPC failure and a malformed answer is the deployment's.
@@ -68,6 +77,9 @@ export async function readToken(
 	}
 	const symbol = wordText(r.symbolWord)
 	if (!isAddressEqual(r.portal, o.portal) || !isUint8(r.decimals) || r.decimals > MAX_DECIMALS || symbol === null)
+		throw new BridgeFailure("DEPLOYMENT_MISMATCH")
+	const same = (a: Hex, b: string) => a.toLowerCase() === b.toLowerCase()
+	if (r.decimals !== o.decimals || !same(r.nameWord, o.nameWord) || !same(r.symbolWord, o.symbolWord))
 		throw new BridgeFailure("DEPLOYMENT_MISMATCH")
 	return { decimals: r.decimals, symbol }
 }

@@ -1,6 +1,6 @@
 /**
  * The stack behind `#data`: the deployment and endpoints from the build's stack target, the asset's
- * decimals and symbol from the factory's registration, Ethereum through the page's injected wallet, chain time from both chains, the owner's session over
+ * pinned decimals and symbol as the factory's registration confirms them, Ethereum through the page's injected wallet, chain time from both chains, the owner's session over
  * pool-client and the bridge client, the token's views, its checked spends and the ragequit through
  * the connected Aztec wallet, payment requests through it and the node, exit tickets over the bridge
  * client, and the allow list from the registry's record and the bot's snapshots, checked in a worker.
@@ -37,7 +37,7 @@ function aztecAddress(value: string, field: string): AztecAddress {
 	return parsed
 }
 
-/** The deployment as the manifest names it; the asset's decimals and symbol come from the chain at load. */
+/** The deployment as the manifest names it; the asset's decimals and symbol are confirmed against the chain at load. */
 const deployment: Omit<Deployment, "decimals" | "symbol"> = {
 	id: `${manifest.chainId}:${manifest.bridge.portal.toLowerCase()}:${manifest.bridge.hub.toLowerCase()}`,
 	chainId: manifest.chainId,
@@ -216,12 +216,15 @@ const ports: Omit<DataSource, "deployment"> = {
 	wallet: loadConnector,
 }
 
-/** The source once the factory's registration confirms the manifest's portal. */
+/** The source once the factory's registration confirms the manifest's portal and token pins. */
 export const loadSource = loadOnce(
 	(): Promise<DataSource> =>
 		readToken(l1.reads, {
 			factory: getAddress(manifest.bridge.factory),
 			asset: getAddress(manifest.pool.asset),
 			portal: deployment.portal,
+			decimals: manifest.bridge.decimals,
+			nameWord: manifest.bridge.nameWord,
+			symbolWord: manifest.bridge.symbolWord,
 		}).then((token) => ({ ...ports, deployment: { ...deployment, ...token } })),
 )

@@ -155,6 +155,9 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 		token: lc(token.l2Token),
 		registry: aspRegistry,
 		deployBlock,
+		decimals: token.decimals,
+		nameWord: token.nameWord as Hex,
+		symbolWord: token.symbolWord as Hex,
 	}
 	return { gen, block, ...(registry ? { registry } : {}) }
 }

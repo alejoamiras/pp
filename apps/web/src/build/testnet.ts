@@ -33,14 +33,22 @@ export function readTestnetDeployment(file: string) {
 
 /**
  * The public target for the deployment at `file`. `fpc` is the canonical SponsoredFPC, derived at
- * build time; the file must name the same one.
+ * build time; the file must name the same one. The token's decimals and words reach the page only
+ * after they derive the file's `bridge.token` under its `expected.tokenClassId`; the derivation's
+ * imports load on demand, so a fixture build never pays for them.
  *
- * @throws when another mode's input is set (even empty), the file fails `readTestnetDeployment`, or its FPC differs.
+ * @throws when another mode's input is set (even empty), the file fails `readTestnetDeployment` or
+ *   has no `expected` section, its token pins do not derive its token, or its FPC differs.
  */
-export function testnetTarget(file: string | undefined, env: TargetEnv, fpc: string): PublicTarget {
+export async function testnetTarget(file: string | undefined, env: TargetEnv, fpc: string): Promise<PublicTarget> {
 	if (!file) fail("PP_DEPLOYMENT", "is not set; a testnet build reads its deployment file")
 	for (const name of OTHER_INPUTS) if (env[name] !== undefined) fail(name, "is set; a testnet build reads PP_DEPLOYMENT alone")
-	return testnetTargetOf(file, readTestnetDeployment(file), fpc)
+	const d = readTestnetDeployment(file)
+	const { expected } = attempt(file, () => requireSections(d, ["expected"]))
+	const { tokenPinsProblem } = await import("@pp/testnet/token-pins")
+	const problem = await tokenPinsProblem({ ...d, expected })
+	if (problem) fail(file, problem)
+	return testnetTargetOf(file, d, fpc)
 }
 
 /** `testnetTarget` over a deployment already read from `file`, built field by field. */
@@ -77,6 +85,9 @@ export function testnetTargetOf(file: string, d: ReturnType<typeof readTestnetDe
 					token: b.token,
 					registry: b.registry,
 					deployBlock: b.deployBlock.toString(),
+					decimals: b.decimals,
+					nameWord: b.nameWord,
+					symbolWord: b.symbolWord,
 				},
 			},
 			botUrl: SAME_ORIGIN.bot,

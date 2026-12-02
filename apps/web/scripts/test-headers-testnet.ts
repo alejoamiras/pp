@@ -322,7 +322,7 @@ async function assertStale(
 async function assertRefusesToStart(outDir: string, port: number, deployment: string): Promise<void> {
 	await assertRefusal(startServe(outDir, port, {}), port, "serve without --deployment over a testnet build", "is a testnet build")
 	await assertRefusal(startServe(outDir, port, { deployment, host: "0.0.0.0" }), port, `${NAME} --host 0.0.0.0`, "binds 127.0.0.1 only")
-	const target = testnetTarget(deployment, {}, await sponsoredFpcAddress())
+	const target = await testnetTarget(deployment, {}, await sponsoredFpcAddress())
 	const receipt = { ...target, rollupVersion: (target.rollupVersion ?? 0) + 1 }
 	await assertStale(outDir, port, deployment, TARGET_FILE, receipt, "is not the testnet build")
 	const headers = securityHeaders({ ...target, l1RpcUrl: "https://rpc.example" })

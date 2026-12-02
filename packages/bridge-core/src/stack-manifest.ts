@@ -20,6 +20,10 @@ const aztecAddress = z
 	.regex(/^0x[0-9a-fA-F]{64}$/, "expected a 32-byte 0x hex address")
 	.transform((a) => a as Hex)
 /** JSON has no bigint, and a JSON number loses precision past 2^53, so bigints travel as decimal strings. */
+const word = z
+	.string()
+	.regex(/^0x[0-9a-fA-F]{64}$/, "expected a 32-byte 0x hex word")
+	.transform((w) => w as Hex)
 const decimalBigint = z
 	.string()
 	.regex(/^(0|[1-9][0-9]*)$/, "expected a non-negative decimal string")
@@ -46,6 +50,10 @@ const bridgeSchema = z
 		token: aztecAddress,
 		registry: aztecAddress,
 		deployBlock: decimalBigint,
+		/** The token's decimals and its name and symbol words as the factory registered them; `token` commits to all three. */
+		decimals: z.number().int().min(0).max(255),
+		nameWord: word,
+		symbolWord: word,
 	})
 	.strict()
 
