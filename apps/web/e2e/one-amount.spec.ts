@@ -1,0 +1,144 @@
+/**
+ * One amount across labels on a stack build, against the local stack: an own pool user's three notes,
+ * bridged in one Ethereum transaction and claimed in one Aztec transaction, put three Enabled labels on
+ * a fresh Aztec account; the panel's Unshield takes one amount from two of them in one approval, then
+ * its Withdraw to Ethereum takes another from two in one approval, as two tickets to a fresh payee
+ * that Exits lists. Payer: anvil's dev accounts and the SponsoredFPC. Estimated 2 to 3 min; measured
+ * 2.1 min alone and 2.3 min inside the suite on a 192-core host under a load of about 200, the actor's
+ * setup not counted.
+ */
+import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
+import { TxHash } from "@aztec-labs/aztec.js/tx"
+import { anvilKey } from "@pp/bridge-core/sandbox"
+import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
+import { formatAmount, plainAmount } from "../src/ui/format"
+import { ownPoolUser, seededStack } from "./stack"
+import {
+	amountOf,
+	connectWallet,
+	exitRow,
+	expectNoAccountInPublic,
+	signInToPool,
+	stackClient,
+	stepLog,
+	submitted,
+	watchPage,
+} from "./support"
+
+test.use({ family: "one-amount", cells: 1, spares: 0 })
+test.skip(({ run }) => run.mode !== "stack", "the sandbox build spends in the fixture world, which the unit suite covers")
+
+/** The batch's waits are the bridge spec's; the label's check and each send are the unshield spec's. */
+const WAIT = { batch: 90_000, claimable: 60_000, claimed: 90_000, active: 30_000, sent: 60_000, read: 30_000 }
+const step = stepLog("one-amount-spec")
+
+// Fails if the wallet refuses one transaction of two unshield calls, or of two exit_private calls,
+// behind the sponsored payment and through the grant; if the token refuses either label's checked path
+// in one transaction; if the exit's transaction publishes any public log but the hub's two tickets or
+// names the account in one; or if Exits does not list both tickets from the chain. The unit suite fakes
+// the wallet, the token and the chain.
+test("unshields one amount from two labels in one approval, then withdraws another from two labels in one approval as two tickets that Exits lists", async ({
+	page,
+	run,
+	actor,
+	l1,
+}) => {
+	test.setTimeout(420_000)
+	const watch = await watchPage(page)
+	const s = await seededStack(run)
+	const unit = 10n ** BigInt(s.decimals)
+	const own = await ownPoolUser(s, [4n * unit, 3n * unit, 3n * unit])
+	const total = own.notes.reduce((sum, n) => sum + n.value, 0n)
+	const wallet = { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address } as const
+	const screen = page.getByTestId("bridge-screen")
+	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
+	step("seeded")
+
+	await page.goto("/")
+	await l1.setAccount(anvilKey(own.index))
+	await signInToPool(page)
+	const frame = await connectWallet(page, wallet)
+	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
+	const main = page.getByTestId("bridge-main")
+	await expect(main.getByTestId("bridgeable")).toContainText(`Bridge at most ${plainAmount(total, s.decimals)} ${s.symbol} (`, {
+		timeout: 60_000,
+	})
+	await main.getByRole("button", { name: "Bridge to Aztec" }).click()
+	await page
+		.getByTestId("bridge-form")
+		.getByLabel(/Amount to bridge/)
+		.fill(plainAmount(total, s.decimals))
+	step("start")
+	await page.getByTestId("bridge-form").getByRole("button", { name: "Bridge to Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-batch", "claimable", { timeout: WAIT.batch })
+	step("claimable")
+	await screen.getByRole("button", { name: "Claim on Aztec" }).click()
+	await expect(screen).toHaveAttribute("data-batch", "claimed", { timeout: WAIT.claimed })
+	step("claimed")
+	await screen.getByRole("button", { name: "Back to balances" }).last().click()
+	const rowOf = (label: bigint) => page.locator(`[data-testid="label-row"][data-label="${label}"]`)
+	for (const n of own.notes) await expect(rowOf(n.label)).toHaveAttribute("data-state", "ACTIVE", { timeout: WAIT.active })
+	step("labels active")
+
+	// The labels largest first takes (the smaller label first between equals), each an even share up to what it holds:
+	// 2.5 from the 4 and 2.5 from one 3; then the other 3 pays 2.5 and the 1.5 left of the 4 pays all of it.
+	const four = own.notes.find((n) => n.value === 4n * unit)
+	const [first, second] = own.notes.filter((n) => n.value === 3n * unit).sort((a, b) => (a.label < b.label ? -1 : 1))
+	if (!four || !first || !second) throw new Error("the own pool user holds fewer than three notes")
+	const dialog = page.getByTestId("action-dialog")
+	const actions = page.getByTestId("labels-actions")
+	const preview = dialog.getByTestId("send-preview")
+
+	await actions.getByRole("button", { name: "Unshield" }).click()
+	await dialog.getByLabel(/Amount/).fill(plainAmount(5n * unit, s.decimals))
+	await expect(preview).toContainText("1 approval in your wallet")
+	await expect(preview.locator("[data-label]")).toHaveCount(2)
+	step("start")
+	await dialog.getByRole("button", { name: "Unshield", exact: true }).click()
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	step("unshield sent")
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(amountOf(page.getByTestId("public-row"))).toHaveText(shown(5n * unit), { timeout: WAIT.read })
+	await expect(amountOf(rowOf(four.label))).toHaveText(shown((3n * unit) / 2n), { timeout: WAIT.read })
+	await expect(amountOf(rowOf(first.label))).toHaveText(shown(unit / 2n), { timeout: WAIT.read })
+	step("unshield read")
+
+	const payee = privateKeyToAccount(generatePrivateKey()).address
+	await actions.getByRole("button", { name: "Withdraw to Ethereum" }).click()
+	await dialog.getByLabel(/Amount/).fill(plainAmount(4n * unit, s.decimals))
+	await dialog.getByLabel("Payee on Ethereum").fill(payee)
+	await dialog.getByRole("button", { name: "Review" }).click()
+	const review = dialog.getByTestId("exit-review")
+	await expect(review).toContainText("2, one per label")
+	await expect(review.getByTestId("send-preview")).toContainText("1 approval in your wallet")
+	step("start")
+	await review.getByRole("button", { name: "Withdraw to Ethereum" }).click()
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	step("withdrawal sent")
+
+	const sent = await submitted(frame)
+	expect(sent, "the claim, the unshield and the withdrawal, each once").toHaveLength(3)
+	const node = createAztecNodeClient(s.manifest.aztecNode)
+	for (const tx of sent.slice(1))
+		expect((await node.getTxReceipt(TxHash.fromString(tx.hash))).hasExecutionSucceeded(), tx.hash).toBe(true)
+	const hash = sent[2]?.hash ?? ""
+	await expectNoAccountInPublic(node, hash, s.manifest.bridge.hub, actor.address, 2)
+	const tickets = await stackClient(s).exitTickets({ payee })
+	expect(
+		tickets.map((t) => [t.l2TxHash.toLowerCase(), t.messageIndexInTx, t.amount]).sort((a, b) => Number(a[1]) - Number(b[1])),
+		"one ticket per label, both from the withdrawal",
+	).toEqual([
+		[hash.toLowerCase(), 0, (5n * unit) / 2n],
+		[hash.toLowerCase(), 1, (3n * unit) / 2n],
+	])
+
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(rowOf(four.label)).toHaveCount(0, { timeout: WAIT.read })
+	await expect(amountOf(rowOf(second.label))).toHaveText(shown(unit / 2n), { timeout: WAIT.read })
+	await expect(amountOf(rowOf(first.label))).toHaveText(shown(unit / 2n), { timeout: WAIT.read })
+	await page.getByRole("button", { name: "Exits" }).click()
+	for (const t of tickets) await expect(exitRow(page, s, t)).toBeVisible({ timeout: WAIT.read })
+	step("both tickets listed")
+	await watch.clean()
+})

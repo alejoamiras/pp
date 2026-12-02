@@ -2,11 +2,12 @@
 
 The web app for the label bridge. It shows a pool balance by label, bridges part of a pool note to
 Aztec under the same label, connects an Aztec wallet through the wallet SDK, waits for the bridge and
-claims it, lists private balances by label with their allow-list state, sends privately from as
-many labels as a payment takes (up to four per transaction, one wallet approval each), unshields,
-shields to this account or another (saying first what a payment to another address links), leaves to
-Ethereum (ragequit), withdraws to Ethereum from a label or from the
-public balance, and collects exits on Ethereum.
+claims it, lists private balances by label with their allow-list state, sends privately, unshields
+and withdraws to Ethereum from one label or from as many as an amount takes (one wallet approval per
+transaction; a send packs labels by their notes, an unshield or a withdrawal takes up to four, and a
+withdrawal leaves one ticket per label), shields to this account or another (saying first what a
+payment to another address links), leaves to Ethereum by label (ragequit), withdraws the public
+balance to Ethereum, and collects exits on Ethereum.
 
 Every screen runs on an in-memory fixture world behind the data ports in `src/data/ports.ts`. The
 fixture world keeps chain time (it moves only with blocks) and is driven from tests and the browser

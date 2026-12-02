@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "../../data/stack-types"
-import { type StepResult, sendStep, seriesEnd, stepsOf } from "./series"
+import { type StepResult, sendChanges, sendStep, seriesEnd, stepsOf } from "./series"
 
 const FROM = `0x${"01".repeat(32)}` as AztecAddress
 const TO = `0x${"02".repeat(32)}` as AztecAddress
@@ -12,8 +12,7 @@ const steps = stepsOf(
 		],
 		[{ label: 3n, amount: 5n }],
 	],
-	FROM,
-	TO,
+	sendChanges(FROM, TO),
 )
 const landed = (read = true): StepResult => ({ kind: "landed", read })
 const failed = (code: "WALLET_REJECTED" | "TX_REVERTED" | "TX_UNCONFIRMED" | "TX_DROPPED" | "UNKNOWN"): StepResult => ({
@@ -33,7 +32,7 @@ describe("how a send ends", () => {
 			],
 			[5n, [[3n, -5n]]],
 		])
-		expect(stepsOf([[{ label: 1n, amount: 1n }]], FROM, FROM)[0]?.changes).toEqual([])
+		expect(stepsOf([[{ label: 1n, amount: 1n }]], sendChanges(FROM, FROM))[0]?.changes).toEqual([])
 	})
 
 	test.each([

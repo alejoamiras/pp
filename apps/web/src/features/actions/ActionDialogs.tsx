@@ -3,18 +3,24 @@ import { useBalances, usePublicBalance } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
 import type { HomeAction } from "../balances/AztecPanel"
 import { LabelExitDialog, RagequitDialog, WithdrawDialog } from "./ExitDialogs"
+import { ExitLabelsDialog, UnshieldLabelsDialog } from "./LabelsDialogs"
 import { PayRequestDialog, RequestDialog } from "./RequestDialogs"
 import { SendDialog } from "./SendDialog"
 import { LabelSendDialog, ShieldDialog, UnshieldDialog } from "./SpendDialogs"
 
 type LabelHomeAction = Extract<HomeAction, { label: bigint }>
-type PublicHomeAction = Exclude<HomeAction, LabelHomeAction | { kind: "send" } | { kind: "request" }>
+type PublicHomeAction = Exclude<
+	HomeAction,
+	LabelHomeAction | { kind: "send" } | { kind: "unshield-labels" } | { kind: "exit-labels" } | { kind: "request" }
+>
 type DialogProps<A> = { account: AztecAddress; action: A; onClose(): void }
 
 /** The dialog for one Home action, from `account`: the one the panel showed when the action was clicked. */
 export function ActionDialogs({ account, action, onClose }: { account: AztecAddress; action: HomeAction; onClose(): void }) {
 	if ("label" in action) return <LabelActionDialog account={account} action={action} onClose={onClose} />
 	if (action.kind === "send") return <SendDialog account={account} onClose={onClose} />
+	if (action.kind === "unshield-labels") return <UnshieldLabelsDialog account={account} onClose={onClose} />
+	if (action.kind === "exit-labels") return <ExitLabelsDialog account={account} onClose={onClose} />
 	if (action.kind === "request") return <RequestDialog account={account} onClose={onClose} />
 	return <PublicActionDialog account={account} action={action} onClose={onClose} />
 }

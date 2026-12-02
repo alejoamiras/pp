@@ -7,7 +7,7 @@ import { messageOf } from "../../data/errors"
 import { STAGE_COPY } from "../../data/pending"
 import type { SendLimits, SendPlan, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
-import { ActionButton, Callout, Facts, LabelChip, plainAmount, Stepper, shortHex } from "../../ui"
+import { ActionButton, Bone, Callout, Facts, LabelChip, Loading, plainAmount, Stepper, shortHex } from "../../ui"
 import type { LeftOut, SendFunds } from "./send-funds"
 
 type SendRoom = ReturnType<typeof sendMax<LeftOut>>
@@ -23,7 +23,7 @@ function useUnits() {
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
 
-function Parts({ sends }: { sends: SeriesStep["sends"] }) {
+export function Parts({ sends }: { sends: SeriesStep["sends"] }) {
 	const units = useUnits()
 	return (
 		<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -37,20 +37,58 @@ function Parts({ sends }: { sends: SeriesStep["sends"] }) {
 	)
 }
 
+/** While a spend across labels waits for every label's reads. */
+export function FundsSkeleton({ status, paused }: { status: string; paused: boolean }) {
+	return (
+		<Loading status={status} paused={paused}>
+			<li className="grid gap-2">
+				<Bone className="h-3 w-24" />
+				<Bone box className="h-9 w-full" />
+				<Bone className="h-3 w-40" />
+			</li>
+		</Loading>
+	)
+}
+
+export function ReadFailed({ status, account }: { status: string; account: AztecAddress }) {
+	const client = useQueryClient()
+	return (
+		<Callout tone="bad" title="We could not read your labels" role="alert">
+			<p>{status}</p>
+			<div className="mt-2">
+				<ActionButton onClick={() => void client.refetchQueries({ queryKey: ["aztec", account] })}>Try again</ActionButton>
+			</div>
+		</Callout>
+	)
+}
+
+/** How a spend across labels names itself: "send" or "withdrawal", and its verb, "send" or "withdraw". */
+export type SpendWords = { noun: string; verb: string }
+
 /**
- * Why the most this send can pay is below the private total: labels that cannot pay now, notes past a
- * label's 8 largest, and the transactions one send may take when they leave a label out.
+ * Why the most this spend can pay is below the private total: labels that cannot pay now, notes past a
+ * label's 8 largest, and the transactions one spend may take when they leave a label out.
  */
-export function RoomNote({ funds, room, limits }: { funds: Extract<SendFunds, { ready: true }>; room: SendRoom; limits: SendLimits }) {
+export function RoomNote({
+	funds,
+	room,
+	limits,
+	words = { noun: "send", verb: "send" },
+}: {
+	funds: Extract<SendFunds, { ready: true }>
+	room: SendRoom
+	limits: SendLimits
+	words?: SpendWords
+}) {
 	const units = useUnits()
 	return (
 		<div className="grid gap-1.5 text-xs text-ink-3" data-testid="send-room">
 			{room.capped ? (
 				<p>
-					Up to {units(room.max)} in one send ({plural(limits.maxTxs, "approval")}); send again for the rest.
+					Up to {units(room.max)} in one {words.noun} ({plural(limits.maxTxs, "approval")}); {words.verb} again for the rest.
 				</p>
 			) : null}
-			{funds.short ? <p>A label pays at most its 8 largest notes in one send.</p> : null}
+			{funds.short ? <p>A label pays at most its 8 largest notes in one {words.noun}.</p> : null}
 			{room.skipped.length > 0 ? (
 				<div className="grid gap-1">
 					<p>Left out now:</p>
@@ -172,7 +210,7 @@ function Landed({ steps, results }: { steps: readonly SeriesStep[]; results: rea
 }
 
 /** After a paused send, the rest is offered once the account's reads asked for by Refresh have landed. */
-function PausedRest({ account, rest, onRest }: { account: AztecAddress; rest: bigint; onRest(rest: bigint): void }) {
+function PausedRest({ account, rest, verb, onRest }: { account: AztecAddress; rest: bigint; verb: string; onRest(rest: bigint): void }) {
 	const client = useQueryClient()
 	const { aztec, refusal } = useApp()
 	const balances = useBalances(aztec, account, refusal("balances") === null)
@@ -190,7 +228,7 @@ function PausedRest({ account, rest, onRest }: { account: AztecAddress; rest: bi
 				disabledReason={read ? undefined : "Refresh first, so the next transaction sees the last one."}
 				onClick={() => onRest(rest)}
 			>
-				Send the remaining {units(rest)}
+				{verb} the remaining {units(rest)}
 			</ActionButton>
 		</div>
 	)
@@ -198,13 +236,21 @@ function PausedRest({ account, rest, onRest }: { account: AztecAddress; rest: bi
 
 type Ended = Exclude<SeriesEnd, { kind: "failed" }>
 
+/** What an ended series says: its success, and the verb that offers the rest. */
+export interface EndCopy {
+	done: string
+	verb: string
+}
+
+const SEND_END: EndCopy = { done: "The transfer is on Aztec. The recipient sees each part under its own label.", verb: "Send" }
+
 /** What went out and why the rest did not, in the page's words. */
-function EndCallout({ end, n, total }: { end: Ended; n: number; total: bigint }) {
+function EndCallout({ end, n, total, copy }: { end: Ended; n: number; total: bigint; copy: EndCopy }) {
 	const units = useUnits()
 	if (end.kind === "done")
 		return (
 			<Callout tone="ok" title="Sent" role="status">
-				{end.read ? "The transfer is on Aztec. The recipient sees each part under its own label." : UNREAD}
+				{end.read ? copy.done : UNREAD}
 			</Callout>
 		)
 	const out = `${units(end.sent)} of ${units(total)} went out in ${end.landed} of ${n} transactions.`
@@ -219,7 +265,7 @@ function EndCallout({ end, n, total }: { end: Ended; n: number; total: bigint })
 		return (
 			<Callout tone="wait" title="Paused" role="status">
 				{out} The last one is in an Aztec block, but your balances were not read in time, so the rest was not sent. Refresh them,
-				then send the remaining {units(end.rest)}.
+				then {copy.verb.toLowerCase()} the remaining {units(end.rest)}.
 			</Callout>
 		)
 	return (
@@ -242,23 +288,24 @@ interface EndProps {
 	steps: readonly SeriesStep[]
 	results: readonly StepResult[]
 	onRest(rest: bigint): void
+	copy?: EndCopy
 }
 
-/** How a send ended once anything of it landed or may have: what went out, and what may still be sent. */
-export function SendEnd({ end, account, steps, results, onRest }: EndProps) {
+/** How a series ended once anything of it landed or may have: what went out, and what may still be sent. */
+export function SendEnd({ end, account, steps, results, onRest, copy = SEND_END }: EndProps) {
 	const units = useUnits()
 	return (
 		<>
-			<EndCallout end={end} n={steps.length} total={steps.reduce((sum, s) => sum + s.amount, 0n)} />
+			<EndCallout end={end} n={steps.length} total={steps.reduce((sum, s) => sum + s.amount, 0n)} copy={copy} />
 			<Landed steps={steps} results={results} />
 			{end.kind === "partial" ? (
 				<div>
 					<ActionButton variant="primary" onClick={() => onRest(end.rest)}>
-						Send the remaining {units(end.rest)}
+						{copy.verb} the remaining {units(end.rest)}
 					</ActionButton>
 				</div>
 			) : null}
-			{end.kind === "paused" ? <PausedRest account={account} rest={end.rest} onRest={onRest} /> : null}
+			{end.kind === "paused" ? <PausedRest account={account} rest={end.rest} verb={copy.verb} onRest={onRest} /> : null}
 		</>
 	)
 }

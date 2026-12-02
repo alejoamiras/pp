@@ -622,6 +622,47 @@ describe("a batch of label sends", () => {
 			code: "OVER_NOTE_CAP",
 		})
 		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+		await expect(r.sends.unshieldBatch(ME, { sends: [part(5n), part(6n, 3n)] }, on(handoff))).rejects.toMatchObject({
+			code: "OVER_NOTE_CAP",
+		})
+		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+	})
+
+	test("an unshield across labels is the sponsor then one unshield per label on its own path, every check and read before the handoff", async () => {
+		const order: string[] = []
+		const r = batchRig(ENOUGH, order)
+		const parts = [part(5n, 3n), part(6n, 4n), part(7n, 5n), part(8n, 6n)]
+		await expect(
+			r.sends.unshieldBatch(
+				ME,
+				{ sends: parts },
+				on(() => order.push("handoff")),
+			),
+		).resolves.toMatchObject({
+			status: "success",
+		})
+		expect(order).toEqual(["check 5", "check 6", "check 7", "check 8", "notes 5", "notes 6", "notes 7", "notes 8", "handoff"])
+		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
+		expect(payload.feePayer?.toString()).toBe(FPC)
+		expect(payload.calls.map((c) => [c.to.toString(), c.name])).toEqual([
+			[FPC, "sponsor_unconditionally"],
+			...parts.map(() => [TOKEN, "unshield"]),
+		])
+		// (amount, label, path), the path as index (pathIn: the label), depth and the record's sequence first.
+		expect(payload.calls.slice(1).map((c) => c.args.slice(0, 5).map((a) => a.toBigInt()))).toEqual(
+			parts.map((p) => [p.amount, p.label, p.label, 1n, 1n]),
+		)
+	})
+
+	test.each([
+		["a label twice", [part(5n), part(5n)]],
+		["a fifth label", [5n, 6n, 7n, 8n, 9n].map((l) => part(l))],
+	])("refuses an unshield across labels with %s before it checks or reads anything", async (_, parts) => {
+		const order: string[] = []
+		const r = batchRig(ENOUGH, order)
+		const handoff = vi.fn()
+		await expect(r.sends.unshieldBatch(ME, { sends: parts }, on(handoff))).rejects.toBeInstanceOf(RangeError)
+		expect([order, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([[], 0, 0])
 	})
 })
 

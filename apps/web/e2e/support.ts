@@ -230,17 +230,17 @@ export function assetBalance(s: Seeded, holder: Address): Promise<bigint> {
 }
 
 /**
- * Fails unless the landed private exit `hash` published no public log but the hub's ticket, named
- * `account` in none, and wrote no public data but the SponsoredFPC's fee balance.
+ * Fails unless the landed private exit `hash` published no public log but the hub's `tickets` tickets,
+ * named `account` in none, and wrote no public data but the SponsoredFPC's fee balance.
  */
-export async function expectNoAccountInPublic(node: AztecNode, hash: string, hub: string, account: string): Promise<void> {
+export async function expectNoAccountInPublic(node: AztecNode, hash: string, hub: string, account: string, tickets = 1): Promise<void> {
 	const effect = await node.getTxEffect(TxHash.fromString(hash))
 	if (!effect) throw new Error(`the node has no effect for ${hash}`)
 	const logs = effect.data.publicLogs
 	expect(
 		logs.map((l) => l.contractAddress.toString().toLowerCase()),
-		"the hub's ticket is the only public log",
-	).toEqual([hub.toLowerCase()])
+		"the hub's tickets are the only public logs",
+	).toEqual(Array.from({ length: tickets }, () => hub.toLowerCase()))
 	for (const l of logs)
 		expect(
 			l.fields.map((f) => f.toBigInt()),

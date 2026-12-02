@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { fitsOneTx, type PartShape, partShape } from "./chunks"
-import { checkedBatch, type LabelFunds, planSend, sendMax } from "./send-plan"
+import { checkedBatch, type LabelFunds, payEvenShares, planSend, sendMax } from "./send-plan"
 
 const LIMITS = { maxTxs: 3 }
 const funded = (label: bigint, notes: bigint[], balance = notes.reduce((a, b) => a + b, 0n)): LabelFunds<string> => ({
@@ -14,6 +14,55 @@ const closed = (label: bigint, reason: string): LabelFunds<string> => ({ label, 
 const notesOf = (count: number, value: bigint) => Array.from({ length: count }, () => value)
 
 const txsOf = (p: ReturnType<typeof planSend<string>>) => ("txs" in p ? p.txs.map((tx) => tx.map((s) => [s.label, s.amount])) : p.refuse)
+
+const EXIT = { maxTxs: 3, rule: "exit" } as const
+
+/** The labels largest first takes for `amount`: by cap, the smaller label first on a tie, until covered; four to a transaction. */
+function largestFirst(caps: readonly bigint[], amount: bigint): bigint[][] {
+	const order = caps
+		.map((cap, i) => ({ cap, label: BigInt(i + 1) }))
+		.sort((a, b) => (a.cap !== b.cap ? (a.cap > b.cap ? -1 : 1) : a.label < b.label ? -1 : 1))
+	const used: bigint[] = []
+	for (let i = 0, sum = 0n; sum < amount; i++) {
+		const next = order[i] as { cap: bigint; label: bigint }
+		used.push(next.label)
+		sum += next.cap
+	}
+	return Array.from({ length: Math.ceil(used.length / 4) }, (_, t) => used.slice(t * 4, t * 4 + 4))
+}
+
+/** What the exit rule's even shares hold for one amount. Labels are 1-based indexes into `caps`, one entry each. */
+function expectEven(funds: readonly LabelFunds<string>[], caps: readonly bigint[], amount: bigint): void {
+	const at = `${caps}: ${amount}`
+	const plan = planSend(funds, amount, EXIT)
+	if (!("txs" in plan)) throw new Error(`${at} refused`)
+	// The labels largest first would use, in the same transactions, whatever order the funds (one entry per label) came in.
+	expect(
+		plan.txs.map((tx) => tx.map((s) => s.label)),
+		at,
+	).toEqual(largestFirst(caps, amount))
+	expect(planSend([...funds].reverse(), amount, EXIT), at).toEqual(plan)
+	const parts = plan.txs.flat().map((s) => ({ amount: s.amount, cap: caps[Number(s.label) - 1] as bigint }))
+	const k = BigInt(parts.length)
+	const least = parts.reduce((m, p) => (p.cap < m ? p.cap : m), parts[0]?.cap ?? 0n)
+	const floor = least < amount / k ? least : amount / k
+	expect(
+		parts.reduce((sum, p) => sum + p.amount, 0n),
+		at,
+	).toBe(amount)
+	for (const p of parts) {
+		expect(p.amount <= p.cap && p.amount >= floor, at).toBe(true)
+		// Emptied only when even shares, lifted by the smaller labels, reach its cap, give or take a base unit per label;
+		// a label left with funds pays at least every other part less one base unit.
+		const lifted = parts.reduce((sum, q) => sum + (q.cap < p.cap ? q.cap : p.cap), 0n)
+		if (p.amount === p.cap) expect(lifted <= amount + k - 1n, at).toBe(true)
+		else
+			expect(
+				parts.every((q) => p.amount + 1n >= q.amount),
+				at,
+			).toBe(true)
+	}
+}
 
 describe("a send's plan", () => {
 	test.each([
@@ -137,6 +186,46 @@ describe("a send's plan", () => {
 			}
 		}
 		expect(planSend(funds, max + 1n, { maxTxs })).toMatchObject({ refuse: "OVER_MAX" })
+	})
+
+	test("under the exit rule, four labels to a transaction whatever their notes, so 3 transactions carry 12 labels, each an even share", () => {
+		// Thirteen labels of eight notes each: a send's rule would fit five to a transaction.
+		const funds = Array.from({ length: 13 }, (_, i) => funded(BigInt(i + 1), notesOf(8, 10n)))
+		expect(sendMax(funds, EXIT)).toMatchObject({ max: 960n, capped: true })
+		const plan = planSend(funds, 900n, EXIT)
+		expect("txs" in plan && plan.txs.map((tx) => tx.length)).toEqual([4, 4, 4])
+		// Largest first would pay 80 and 5.
+		expect(txsOf(planSend(funds, 85n, EXIT))).toEqual([
+			[
+				[1n, 42n],
+				[2n, 43n],
+			],
+		])
+	})
+
+	test.each([
+		["one label short of the amount: 1 unit spare in all", [10n, 9n, 2n], 20n, [9n, 9n, 2n]],
+		["the small label pays all it holds, the large one the rest", [40n, 10n], 45n, [35n, 10n]],
+		["both hold more than the share: neither is emptied", [10n, 3n], 5n, [3n, 2n]],
+		["equal caps and an odd amount: the later label takes the unit", [3n, 3n], 5n, [2n, 3n]],
+		["the whole of every label", [4n, 3n, 3n], 10n, [4n, 3n, 3n]],
+	])("even shares: %s", (_, caps, amount, want) => {
+		expect(payEvenShares(caps, amount)).toEqual(want)
+	})
+
+	test("under even shares, every amount up to the max plans on the labels largest first would use, each within its cap, evenly as the caps allow", () => {
+		const sets = [
+			[1n, 2n, 3n, 4n, 5n],
+			[10n, 9n, 2n],
+			[7n, 7n, 7n, 1n],
+			[12n, 1n, 1n, 1n, 1n, 1n, 1n],
+			Array.from({ length: 13 }, (_, i) => BigInt(1 + ((i * 5) % 7))),
+		]
+		for (const caps of sets) {
+			const funds = caps.map((cap, i) => capped(BigInt(i + 1), cap))
+			const { max } = sendMax(funds, EXIT)
+			for (let amount = 1n; amount <= max; amount++) expectEven(funds, caps, amount)
+		}
 	})
 
 	test("a label that cannot pay is listed with its reason and never planned", () => {
