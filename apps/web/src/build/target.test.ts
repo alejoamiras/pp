@@ -52,7 +52,7 @@ const A20 = (n: string) => `0x${n.repeat(20)}`
 const A32 = (n: string) => `0x${n.repeat(32)}`
 const FPC = A32("fc")
 /** The bot's accounts: manifest fields the page never needs, so the target must not carry them. */
-const BOT_SENTINELS = { poster: A32("5e"), birthIntake: A32("5f") }
+const BOT_SENTINELS = { poster: A32("2e"), birthIntake: A32("2f") }
 
 /** The shape the local stack writes. */
 const MANIFEST = {

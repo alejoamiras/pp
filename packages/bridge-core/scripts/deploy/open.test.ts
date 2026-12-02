@@ -2,8 +2,9 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
-import { type Address, getContractAddress, type Hex, keccak256, toHex } from "viem"
+import { type Address, getContractAddress, type Hex, keccak256, pad, toHex } from "viem"
 import { beforeAll, describe, expect, it, vi } from "vitest"
+import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
 import { hubTokenOfSlot } from "../../src/hub-l2"
 import { artifactClassIds, deriveHub } from "../generation"
@@ -31,6 +32,7 @@ const REGISTRY = w(0xe9)
 const TOKEN = w(0x70)
 const ROLES = { admin: w(0xad), poster: w(0xb0), birthIntake: w(0xb1) }
 const HEAD = { number: 100n, hash: w(0x100) }
+const portalSlot = (token: Hex) => deriveStorageSlotInMap(tokenBridgeHubArtifact.storageLayout.portal_of!.slot, Fr.fromHexString(token))
 
 type World = {
 	ctx: OpenContext
@@ -75,6 +77,7 @@ async function world(): Promise<World> {
 	const slot = (n: "admin" | "poster" | "birth_intake") => aspRootRegistryArtifact.storageLayout[n]?.slot.toString()
 	const storage = new Map<string, Hex>([
 		[`${ids.hub}:${tokenSlot.toString()}`, TOKEN],
+		[`${ids.hub}:${(await portalSlot(TOKEN)).toString()}`, pad(PORTAL)],
 		[`${REGISTRY}:${slot("admin")}`, ROLES.admin],
 		[`${REGISTRY}:${slot("poster")}`, ROLES.poster],
 		[`${REGISTRY}:${slot("birth_intake")}`, ROLES.birthIntake],
@@ -169,6 +172,7 @@ describe("checkBeforeOpen", () => {
 		zero.classes.set(zeroHub, ids.hubClassId)
 		const tokenSlot = await deriveStorageSlotInMap(hubTokenOfSlot(), EthAddress.fromString(ASSET))
 		zero.storage.set(`${zeroHub}:${tokenSlot.toString()}`, TOKEN)
+		zero.storage.set(`${zeroHub}:${(await portalSlot(TOKEN)).toString()}`, pad(PORTAL))
 		const zeroCtx = { ...zero.ctx, hub: zeroHub as Hex, registry: w(0) }
 		await expect(checkBeforeOpen(zeroCtx)).rejects.toEqual(refusedAt(/^registry$/))
 		const { registryRoles: _, ...noRoles } = zeroCtx.expected
@@ -200,6 +204,16 @@ describe("checkBeforeOpen", () => {
 		const reorged = await world()
 		reorged.head.hash = w(0x101)
 		await expect(checkBeforeOpen(reorged.ctx)).rejects.toEqual(refusedAt(/l1 head/))
+	})
+
+	it("refuses a hub that records another portal for the token, or none", async () => {
+		const key = `${ids.hub}:${(await portalSlot(TOKEN)).toString()}`
+		const other = await world()
+		other.storage.set(key, pad(a(0xa7)))
+		await expect(checkBeforeOpen(other.ctx)).rejects.toEqual(refusedAt(/portal_of/))
+		const unset = await world()
+		unset.storage.delete(key)
+		await expect(checkBeforeOpen(unset.ctx)).rejects.toEqual(refusedAt(/portal_of/))
 	})
 })
 

@@ -3,7 +3,8 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import { describe, expect, it } from "vitest"
-import { hubBindingAt, hubTokenFor, hubTokenOfSlot } from "./hub-l2"
+import { tokenBridgeHubArtifact } from "./artifacts"
+import { hubBindingAt, hubPortalAt, hubTokenFor, hubTokenOfSlot } from "./hub-l2"
 
 const ERC20 = "0x00000000000000000000000000000000000e2c20"
 const L2_TOKEN = `0x${"11".repeat(32)}`
@@ -31,6 +32,20 @@ describe("hub binding from public storage", () => {
 
 	it("an unwritten slot reads as zero, which is no binding", async () => {
 		expect(await hubBindingAt(fakeNode(Fr.ZERO), HUB, ERC20)).toBeUndefined()
+	})
+
+	it("reads the portal_of entry for the token on the hub; zero is none, and a word wider than an address stays whole", async () => {
+		const portal = "0x00000000000000000000000000000000000a11ce"
+		const node = fakeNode(Fr.fromHexString(portal))
+		expect(await hubPortalAt(node, HUB, L2_TOKEN)).toBe(portal)
+		const slot = await deriveStorageSlotInMap(
+			tokenBridgeHubArtifact.storageLayout.portal_of!.slot,
+			AztecAddress.fromStringUnsafe(L2_TOKEN),
+		)
+		expect(node.reads).toEqual([[AztecAddress.fromStringUnsafe(HUB).toString(), slot.toString()]])
+		expect(await hubPortalAt(fakeNode(Fr.ZERO), HUB, L2_TOKEN)).toBeUndefined()
+		const wide = Fr.fromHexString(`0x01${"00".repeat(11)}${portal.slice(2)}`)
+		expect(await hubPortalAt(fakeNode(wide), HUB, L2_TOKEN)).toBe(wide.toString())
 	})
 })
 

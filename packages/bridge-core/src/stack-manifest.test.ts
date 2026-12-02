@@ -91,6 +91,17 @@ describe("stack manifest", () => {
 			"bridge.hub:",
 		],
 		[
+			"an Aztec address at the field modulus",
+			{
+				...decoded(FULL),
+				bridge: {
+					...(decoded(FULL).bridge as object),
+					token: "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001",
+				},
+			},
+			"bridge.token: expected an Aztec address, a field element",
+		],
+		[
 			"an address with a prefix",
 			{ ...decoded(POOL_ONLY), pool: { ...(decoded(POOL_ONLY).pool as object), asset: `a${evm(5)}` } },
 			"pool.asset:",
@@ -129,6 +140,15 @@ describe("stack manifest", () => {
 		["a scheme that starts with https", { ...decoded(POOL_ONLY), chainId: 11155111, l1Rpc: "httpsx://rpc.example.org" }, "l1Rpc:"],
 	])("refuses %s, naming the field", (_name, json, field) => {
 		expect(() => parseStackManifest(json)).toThrow(field)
+	})
+
+	it("names a malformed Aztec address and a non-loopback URL together", () => {
+		const both = {
+			...decoded(FULL),
+			l1Rpc: "https://rpc.example.org",
+			bridge: { ...(decoded(FULL).bridge as object), token: `0x${"cd".repeat(31)}` },
+		}
+		expect(() => parseStackManifest(both)).toThrow(/bridge\.token: expected a 32-byte.*l1Rpc: chain 31337 needs a loopback/)
 	})
 
 	it("accepts a remote URL off chain 31337", () => {

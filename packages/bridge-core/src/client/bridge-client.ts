@@ -118,7 +118,8 @@ export type ClientIo = {
  * `journal` (sealed; the app passes `localStorage`). Builds no connection and reads nothing until a
  * method is called. `timing` (default {@link LOCAL_TIMING}) bounds the submit and settle receipt
  * waits, past which a sent transaction is reported `UNCERTAIN` and never sent again by itself, and
- * sets the L1 polling interval; it is copied here.
+ * sets the L1 polling interval; it is copied here. `manifest` is `parseStackManifest`'s output: the
+ * type alone admits an Aztec address outside the field, which the first read fails on as `RPC_FAILED`.
  * @throws RangeError when a `timing` value is not a positive finite number
  * @throws BridgeClientError `DEPLOYMENT_MISMATCH` when the manifest carries no bridge
  */
