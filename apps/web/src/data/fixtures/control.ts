@@ -57,6 +57,10 @@ export interface FixtureControl {
 	unfundOwner(account?: Address): void
 	/** Every deposit transaction sent under `PENDING` drops out unmined. */
 	dropPendingTxs(): void
+	/** Deposit steps wait with the wallet after their handoff, as an open prompt, until `answerDeposits`. */
+	holdDeposits(): void
+	/** The wallet answers every held deposit step, as each one's armed fault says. */
+	answerDeposits(): void
 	/** The Aztec wallet disconnects on its own. */
 	disconnectAztec(): void
 	/** Back to the first state; also clears the stored copy. */
@@ -154,6 +158,14 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 		dropPendingTxs: () =>
 			w.update((s) => {
 				s.pendingTxs = []
+			}),
+		holdDeposits: () =>
+			w.update((s) => {
+				s.depositsHeld = true
+			}),
+		answerDeposits: () =>
+			w.update((s) => {
+				s.depositsHeld = false
 			}),
 		disconnectAztec: () => wallet.remoteDisconnect(),
 		reset: () => w.reset(),

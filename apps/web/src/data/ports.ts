@@ -263,11 +263,13 @@ export interface DepositPort {
 	 */
 	run(intentId: string, stepId: string, handoff: () => void): Promise<DepositStepOutcome>
 	/**
-	 * Whether intent `intentId`'s deposit is in the pool now: its note's commitment, read in the vault at the
-	 * latest block. Sends nothing. `false` also while its transaction is still pending.
-	 * @throws `DEPOSIT_STEP_REFUSED` for an intent this port never prepared, `SESSION_CLOSED` once the session ends
+	 * Whether intent `intentId`'s deposit is in the pool: its note's commitment, read in the vault at the block of
+	 * `minedIn`'s receipt, a transaction the caller already read in a block, else at the latest block. Sends nothing.
+	 * `false` also while its transaction is still pending.
+	 * @throws `DEPOSIT_STEP_REFUSED` for an intent this port never prepared, `SESSION_CLOSED` once the session ends,
+	 * and the read endpoint's failure, a node without `minedIn`'s receipt or its canonical block included
 	 */
-	landed(intentId: string): Promise<boolean>
+	landed(intentId: string, minedIn?: Hash): Promise<boolean>
 }
 
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */

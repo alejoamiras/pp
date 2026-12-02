@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, describe, expect, test } from "vitest"
+import type { Hash } from "viem"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import { messageOf } from "../../data/errors"
+import type { DepositIntent, L1TxState } from "../../data/ports"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
+import { checkLanded, type Run } from "./DepositDialog"
 
 afterEach(cleanup)
 
@@ -142,6 +145,47 @@ describe("mint and deposit", () => {
 		expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("running")
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 		expect(dialog().queryByRole("button", { name: "Deposit" })).toBeNull()
+	})
+
+	test("reopened while its deposit is with the wallet, the dialog stays on that run and shows how it ended", async () => {
+		for (const answer of ["confirm", "reject"] as const) {
+			const { user, control } = await openDialog({ store: funded() })
+			await review(user, "100")
+			act(() => {
+				control.holdDeposits()
+				if (answer === "reject") control.failNext("send", "REJECTED")
+			})
+			await user.click(button("Deposit"))
+			await waitFor(() => expect(progress()[1]).toEqual(["Deposit 100 USDC", "current"]))
+			await user.click(button("Close"))
+			await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+			expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("running")
+			act(() => control.answerDeposits())
+			await waitFor(() => expect(screen.getByTestId("deposit-dialog").dataset.state).toBe(answer === "confirm" ? "done" : "stopped"))
+			if (answer === "confirm") dialog().getByText("Deposited")
+			else expect(dialog().getByTestId("deposit-failed").dataset.code).toBe("WALLET_REJECTED")
+			expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+			cleanup()
+		}
+	})
+
+	test("Start again looks for a mined or reverted deposit at its receipt's block, and for any other at the latest", async () => {
+		const hash: Hash = `0x${"a".repeat(64)}`
+		const intent = { id: "i" } as DepositIntent
+		const run: Run = { intent, done: 0, result: { ok: false, code: "RPC_FAILED", txHash: hash, uncertain: true } }
+		const cases: [L1TxState, Hash | undefined][] = [
+			["mined", hash],
+			["reverted", hash],
+			["unknown", undefined],
+		]
+		for (const [state, minedIn] of cases) {
+			const landed = vi.fn(async () => true)
+			expect(await checkLanded({ l1TxState: async () => state }, { landed }, run, intent)).toBe(true)
+			expect(landed).toHaveBeenCalledWith("i", minedIn)
+		}
+		const landed = vi.fn(async () => true)
+		expect(await checkLanded({ l1TxState: async () => "pending" }, { landed }, run, intent)).toBe("DEPOSIT_PENDING")
+		expect(landed).not.toHaveBeenCalled()
 	})
 
 	test("an unconfirmed deposit is still checked after leaving Balances and coming back", async () => {

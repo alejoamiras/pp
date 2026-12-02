@@ -52,7 +52,8 @@ type Ctx = { w: World; provider: Eip1193Provider; owner: Address }
 
 /** The step's hash, or `null` when the send failed past the handoff and may have gone out. */
 async function send(c: Ctx, fault: string | null, handoff: () => void): Promise<Hash | null> {
-	const wallet = guardedProvider(sendingWallet(c.provider, fault, c.w.takeHang("send")), handoff)
+	const held = () => c.w.until(() => !c.w.s.depositsHeld)
+	const wallet = guardedProvider(sendingWallet(c.provider, fault, c.w.takeHang("send"), held), handoff)
 	try {
 		return (await wallet.request({ method: "eth_sendTransaction", params: [{ from: c.owner, to: FIXTURE_ASSET }] })) as Hash
 	} catch (err) {

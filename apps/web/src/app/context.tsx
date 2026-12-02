@@ -186,6 +186,7 @@ export function AppProvider({ source, frame, children }: Props) {
 	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const collecting = useInFlight<CollectFailure>()
 	const [depositRun, setDepositRun] = useState<DepositRun | null>(null)
+	// The render that changes the session still holds the old run, but no dialog of the new session is open in it.
 	useEffect(() => {
 		setDepositRun((k) => (k?.session === session ? k : null))
 	}, [session])
@@ -201,7 +202,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		payees,
 		addPayee,
 		collecting,
-		depositRun: depositRun?.session === session ? depositRun : null,
+		depositRun,
 		setDepositRun,
 		refresh,
 		forget,

@@ -101,7 +101,7 @@ export function depositTerms(t: DepositTarget | null): DepositTerms | null {
 export interface DepositDeps {
 	owner: Address
 	pool: Pick<PoolClient, "prepareDeposit">
-	reads: Pick<PublicClient, "readContract" | "waitForTransactionReceipt" | "request">
+	reads: Pick<PublicClient, "readContract" | "getTransactionReceipt" | "waitForTransactionReceipt" | "request">
 	l1: Pick<StackL1, "settleWallet">
 	timing: Parameters<typeof receiptWithin>[1]
 	/** The manifest's pool and bridge. */
@@ -336,11 +336,13 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 	return sent.outcome
 }
 
-async function landed(d: DepositDeps, intents: Map<string, Intent>, intentId: string): Promise<boolean> {
+async function landed(d: DepositDeps, intents: Map<string, Intent>, intentId: string, minedIn?: Hash): Promise<boolean> {
 	live(d)
 	const intent = intents.get(intentId)
 	if (intent === undefined) throw fail("DEPOSIT_STEP_REFUSED")
-	return inVault(d, intent.commitment)
+	// A receipt this endpoint lacks rejects: its node is behind a block another node already served.
+	const at = minedIn === undefined ? undefined : (await d.reads.getTransactionReceipt({ hash: minedIn })).blockHash
+	return inVault(d, intent.commitment, at)
 }
 
 /** One port per session: its intents are this session's alone. */
@@ -352,6 +354,6 @@ export function depositPort(d: DepositDeps): DepositPort {
 		quote: (value) => quote(d, value),
 		prepare: (value) => prepare(d, intents, value),
 		run: (intentId, stepId, handoff) => run(d, intents, intentId, stepId, handoff),
-		landed: (intentId) => landed(d, intents, intentId),
+		landed: (intentId, minedIn) => landed(d, intents, intentId, minedIn),
 	}
 }

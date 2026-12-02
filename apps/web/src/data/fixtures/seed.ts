@@ -149,6 +149,8 @@ export interface WorldState {
 	operator?: true
 	/** Deposit transactions sent under `PENDING`, which the Ethereum read endpoint holds unmined until they drop. */
 	pendingTxs?: Hash[]
+	/** A deposit step's wallet request waits after the handoff, its prompt open, until `answerDeposits`. */
+	depositsHeld?: boolean
 }
 
 export function seedWorld(chainId: number): WorldState {

@@ -96,20 +96,31 @@ const checked =
 
 /**
  * Whether the run's deposit landed, or `DEPOSIT_PENDING` while its transaction waits to be mined. The wait is read
- * first, so a deposit mined between the two reads is seen landed. Its limits: "waiting" is what the page's Ethereum
- * read endpoint holds, and another node may hold otherwise; a speed-up or cancel from the wallet replaces the hash, so
- * the one the page holds reads unknown while its replacement waits; and a send lost with no hash leaves only the pool.
+ * first, so a deposit mined between the two reads is seen landed, and a mined one is looked for at its receipt's
+ * block, which a node behind it cannot answer for. Its limits: "waiting" is what the page's Ethereum read endpoint
+ * holds, and another node may hold otherwise; a speed-up or cancel from the wallet replaces the hash, so the one the
+ * page holds reads unknown while its replacement waits; and a send lost with no hash leaves only the pool.
  */
-async function checkLanded(session: Session, port: DepositPort, run: Run, intent: DepositIntent): Promise<boolean | UiCode> {
+export async function checkLanded(
+	session: Pick<Session, "l1TxState">,
+	port: Pick<DepositPort, "landed">,
+	run: Run,
+	intent: DepositIntent,
+): Promise<boolean | UiCode> {
 	const hash = run.result?.ok === false ? run.result.txHash : undefined
-	if (hash !== undefined && (await session.l1TxState(hash)) === "pending") return "DEPOSIT_PENDING"
-	return port.landed(intent.id)
+	if (hash === undefined) return port.landed(intent.id)
+	const state = await session.l1TxState(hash)
+	if (state === "pending") return "DEPOSIT_PENDING"
+	return port.landed(intent.id, state === "unknown" ? undefined : hash)
 }
 
 /** The dialog's stages; a later click, Back or closing makes every earlier run's next handoff refuse. */
 function useDepositFlow(session: Session, port: DepositPort) {
 	const { source, live, refresh, depositRun: kept, setDepositRun } = useApp()
 	const [view, setView] = useState<View>({ kind: "form" })
+	// The kept run takes the dialog over at any render where its deposit may be out, and keeps it once its run
+	// ends, so how it ended stays on screen; only Start again or closing leaves it.
+	if (view.kind !== "run" && holds(kept)) setView({ kind: "run" })
 	const attempt = useRef(0)
 	useEffect(
 		() => () => {
@@ -119,8 +130,7 @@ function useDepositFlow(session: Session, port: DepositPort) {
 	)
 	const current = (n: number) => attempt.current === n
 	return {
-		// Read from the kept run on every render, so no stage reached before its latest update can offer a second deposit.
-		view: view.kind !== "run" && holds(kept) ? ({ kind: "run" } as const) : view,
+		view,
 		kept,
 		async review(value: bigint) {
 			const n = ++attempt.current
