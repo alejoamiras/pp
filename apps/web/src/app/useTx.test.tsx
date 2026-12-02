@@ -250,6 +250,7 @@ test("a send begun before recipients were forgotten lands without making its rec
 		answer({ status: "success", txHash: TX_HASH })
 		await running
 	})
+	expect(result.current.isNewRecipient(FROM, OTHER)).toBe(true)
 	const sender = ACCOUNTS.sender as AztecAddress
 	await act(async () => {
 		await result.current.run("transferPrivate", sender, unanswered(), { ...OPTS, recipient: OTHER })
@@ -258,11 +259,7 @@ test("a send begun before recipients were forgotten lands without making its rec
 	await act(async () => {
 		await result.current.check()
 	})
-	expect([
-		result.current.isNewRecipient(FROM, OTHER),
-		result.current.blocked("transferPrivate", sender),
-		result.current.isNewRecipient(sender, OTHER),
-	]).toEqual([true, null, true])
+	expect([result.current.blocked("transferPrivate", sender), result.current.isNewRecipient(sender, OTHER)]).toEqual([null, true])
 })
 
 test("check returns nothing for a receipt read whose chunk failed to load: the send stays held, and a later check reads it again", async () => {

@@ -283,12 +283,14 @@ const rootsOf = (c: ExitContext, at: ExitPin): OutboxRootsReader => ({
 /**
  * The ticket's witness once the Outbox holds a root covering it at `at`. A ticket whose transaction
  * the node dropped, or whose message index names another message, is not this deployment's exit.
- * The witness's leaf follows the receipt's position, and an identical exit (same payee, amount and
- * label) elsewhere would pass the Outbox's root check, so the block the witness reads must carry the
- * receipt's hash and hold the ticket's transaction at the receipt's index. A node that forges the
- * block's body still passes: the Outbox's root commits to messages, not to transactions.
- * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt names another transaction, or its
- * block another hash or another transaction at its index
+ * The witness's leaf follows the positions the node reports, and an identical exit (same payee, amount
+ * and label) elsewhere would pass the Outbox's root check, so the reads must agree with each other: the
+ * block the witness reads carries the receipt's hash and holds the ticket's transaction at the receipt's
+ * index, and sits where its epoch's checkpoint list places it. This catches inconsistent answers, such
+ * as a receipt left from before a reorg. A node that answers falsely but consistently (a forged body,
+ * reordered or renumbered checkpoints) still passes: only the Outbox's root is anchored on Ethereum.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt names another transaction, its block
+ * another hash or another transaction at its index, or the block and checkpoint list disagree
  */
 async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<ExitProof | undefined> {
 	const receipt = await receiptOf(c, t.l2TxHash)
@@ -296,18 +298,7 @@ async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<Exit
 	if (!receipt.txEffect) return undefined
 	const hash = exitMessageHash(c.deployment, t)
 	if (!receipt.txEffect.l2ToL1Msgs[t.messageIndexInTx]?.equals(hash)) throw new BridgeClientError("TICKET_NOT_FOUND")
-	// The witness reads the block without its body; the same read asks for it, so no request is added.
-	const getBlock = async (n: Parameters<ExitNode["getBlock"]>[0]) => {
-		const block = await c.node.getBlock(n, { includeTransactions: true })
-		if (block && !atPosition(block, t.l2TxHash, receipt)) throw new BridgeClientError("RPC_INCONSISTENT")
-		return block
-	}
-	const node: Parameters<typeof computeL2ToL1MembershipWitness>[0] = {
-		getL2ToL1Messages: c.node.getL2ToL1Messages.bind(c.node),
-		getCheckpointsData: c.node.getCheckpointsData.bind(c.node),
-		getTxReceipt: c.node.getTxReceipt.bind(c.node),
-		getBlock: getBlock as ExitNode["getBlock"],
-	}
+	const node = witnessNode(c, t.l2TxHash, receipt)
 	const w = await computeL2ToL1MembershipWitness(node, rootsOf(c, at), hash, receipt, t.messageIndexInTx)
 	if (!w) return undefined
 	return {
@@ -319,13 +310,61 @@ async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<Exit
 	}
 }
 
-/** Whether `block` carries the receipt's hash and holds `tx` at the receipt's index. */
-function atPosition(
-	block: BlockResponse<{ includeTransactions: true }>,
-	tx: Hex,
-	receipt: { blockHash?: { toString(): string }; txIndexInBlock?: number },
-): boolean {
-	const at = receipt.txIndexInBlock === undefined ? undefined : block.body.txEffects[receipt.txIndexInBlock]
+type FullBlock = BlockResponse<{ includeTransactions: true }>
+type Checkpoints = Awaited<ReturnType<ExitNode["getCheckpointsData"]>>
+type Placement = { blockHash?: { toString(): string }; txIndexInBlock?: number }
+
+/**
+ * The node the witness reads, refusing a block or checkpoint list that disagrees with the receipt or each
+ * other, as `RPC_INCONSISTENT`. The witness reads the block without its body; the same read asks for it,
+ * so no request is added. Hardening against inconsistent answers, not against a node that lies consistently.
+ */
+function witnessNode(c: ExitContext, tx: Hex, receipt: Placement): Parameters<typeof computeL2ToL1MembershipWitness>[0] {
+	const seen: { block?: FullBlock; checkpoints?: Checkpoints } = {}
+	// The witness reads both at once, so whichever lands second checks the pair.
+	const agree = () => {
+		if (seen.block && seen.checkpoints && !inItsCheckpoint(seen.block, seen.checkpoints))
+			throw new BridgeClientError("RPC_INCONSISTENT")
+	}
+	const getBlock = async (n: Parameters<ExitNode["getBlock"]>[0]) => {
+		const block = await c.node.getBlock(n, { includeTransactions: true })
+		if (block && !atPosition(block, tx, receipt)) throw new BridgeClientError("RPC_INCONSISTENT")
+		seen.block = block
+		agree()
+		return block
+	}
+	const getCheckpointsData = async (q: Parameters<ExitNode["getCheckpointsData"]>[0]) => {
+		const checkpoints = await c.node.getCheckpointsData(q)
+		const first = checkpoints[0]?.checkpointNumber ?? 0
+		if (!checkpoints.every((cp, i) => cp.checkpointNumber === first + i)) throw new BridgeClientError("RPC_INCONSISTENT")
+		seen.checkpoints = checkpoints
+		agree()
+		return checkpoints
+	}
+	return {
+		getL2ToL1Messages: c.node.getL2ToL1Messages.bind(c.node),
+		getTxReceipt: c.node.getTxReceipt.bind(c.node),
+		getBlock: getBlock as ExitNode["getBlock"],
+		getCheckpointsData,
+	}
+}
+
+/**
+ * Whether `block` lies in its checkpoint's blocks at its `indexWithinCheckpoint`. The SDK takes a
+ * checkpoint's place in its epoch from its index in the list, and a block's place from that field.
+ * A block whose checkpoint is not listed gets no witness, so it passes here.
+ */
+function inItsCheckpoint(block: FullBlock, checkpoints: Checkpoints): boolean {
+	const cp = checkpoints.find((x) => x.checkpointNumber === block.checkpointNumber)
+	if (!cp) return true
+	const at = Number(block.number) - Number(cp.startBlock)
+	return at >= 0 && at < cp.blockCount && at === Number(block.indexWithinCheckpoint)
+}
+
+/** Whether `block` carries the receipt's hash and holds `tx` at the receipt's index; the node's schema lets it omit the body. */
+function atPosition(block: FullBlock, tx: Hex, receipt: Placement): boolean {
+	const body: FullBlock["body"] | undefined = block.body
+	const at = receipt.txIndexInBlock === undefined ? undefined : body?.txEffects[receipt.txIndexInBlock]
 	return sameTx(at?.txHash, tx) && block.hash.toString().toLowerCase() === receipt.blockHash?.toString().toLowerCase()
 }
 

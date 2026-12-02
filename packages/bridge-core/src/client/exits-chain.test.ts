@@ -89,15 +89,23 @@ const TX_C = toHex(0xc7n, { size: 32 })
  * token and another token; block 6's transaction B holds two identical public exits around a third
  * to another payee. With `twin`, block 7's transaction C holds one more exit identical to B's first.
  */
-async function world(o: { twin?: boolean } = {}) {
+/** `split` puts each block in a checkpoint of its own, all in one epoch. */
+async function world(o: { twin?: boolean; split?: boolean } = {}) {
 	const messages: Record<Hex, Fr[]> = {
 		[TX_A]: [toPortal(RQ.content), Fr.random()],
 		[TX_B]: [toPortal(OUT.content), toPortal(OUT_ELSEWHERE.content), toPortal(OUT.content)],
 		...(o.twin ? { [TX_C]: [toPortal(OUT.content)] } : {}),
 	}
 	const blocks: Record<Hex, number> = { [TX_A]: 5, [TX_B]: 6, ...(o.twin ? { [TX_C]: 7 } : {}) }
-	const epoch = Object.keys(blocks).map((tx) => [messages[tx as Hex]!])
-	const root = computeL2ToL1MembershipWitnessFromMessagesInEpoch([epoch], messages[TX_A][0]!, 0, 0, 0, 0).root
+	const perBlock = Object.keys(blocks).map((tx) => [messages[tx as Hex]!])
+	const inEpoch = o.split ? perBlock.map((b) => [b]) : [perBlock]
+	// The Outbox's root for each count of the epoch's first checkpoints.
+	const roots = inEpoch.map(
+		(_, n) => computeL2ToL1MembershipWitnessFromMessagesInEpoch(inEpoch.slice(0, n + 1), messages[TX_A][0]!, 0, 0, 0, 0).root,
+	)
+	const checkpoints = o.split
+		? perBlock.map((_, i) => ({ checkpointNumber: i + 1, startBlock: 5 + i, blockCount: 1 }))
+		: [{ checkpointNumber: 1, startBlock: 5, blockCount: perBlock.length }]
 	const tag = async (kind: keyof typeof SIGNATURES) =>
 		new Tag(await computeLogTag((await EventSelector.fromSignature(SIGNATURES[kind])).toField(), DomainSeparator.EVENT_LOG_TAG))
 	const field = (v: string | bigint) => new Fr(BigInt(v))
@@ -183,19 +191,20 @@ async function world(o: { twin?: boolean } = {}) {
 				...(o?.includeTxEffect ? { txEffect: { txHash: h, l2ToL1Msgs: msgs } } : {}),
 			}
 		}),
-		getL2ToL1Messages: vi.fn(async () => [epoch]),
+		getL2ToL1Messages: vi.fn(async () => inEpoch),
 		// One transaction per block; the block's hash is the one its receipts and logs name, and its
 		// body comes only when asked for, as a node's does.
 		getBlock: vi.fn(async (n: number, opts?: { includeTransactions?: boolean }) => {
 			const tx = (Object.keys(blocks) as Hex[]).find((h) => blocks[h] === n)
 			return {
-				checkpointNumber: 1,
-				indexWithinCheckpoint: n - 5,
+				number: n,
+				checkpointNumber: o.split ? n - 4 : 1,
+				indexWithinCheckpoint: o.split ? 0 : n - 5,
 				hash: { toString: () => toHex(n, { size: 32 }) },
 				...(opts?.includeTransactions ? { body: { txEffects: tx ? [{ txHash: TxHash.fromString(tx) }] : [] } } : {}),
 			}
 		}),
-		getCheckpointsData: vi.fn(async () => [{ checkpointNumber: 1 }]),
+		getCheckpointsData: vi.fn(async (_q: unknown) => checkpoints),
 		getChainTips: vi.fn(async () => ({
 			proposed: { number: state.tip, hash: TIP_HASH },
 			finalized: { block: { number: state.finalized, hash: zeroHash }, checkpoint: { number: 1, hash: zeroHash } },
@@ -213,8 +222,8 @@ async function world(o: { twin?: boolean } = {}) {
 		if (to !== D.outbox) throw new Error(`unexpected call to ${to}`)
 		const { functionName, args } = decodeFunctionData({ abi: OutboxAbi, data })
 		if (functionName === "getRoots") {
-			const roots = Array.from({ length: 32 }, (_, i) => (i === 0 && state.posted ? root.toString() : zero)) as Hex[]
-			return encodeFunctionResult({ abi: OutboxAbi, functionName, result: roots as never })
+			const held = Array.from({ length: 32 }, (_, i) => (state.posted && roots[i] ? roots[i].toString() : zero)) as Hex[]
+			return encodeFunctionResult({ abi: OutboxAbi, functionName, result: held as never })
 		}
 		if (functionName !== "hasMessageBeenConsumedAtEpoch") throw new Error(`unexpected ${functionName}`)
 		return encodeFunctionResult({ abi: OutboxAbi, functionName, result: state.consumed.has(`${args[0]}:${args[1]}`) })
@@ -461,6 +470,30 @@ describe("exit tickets", () => {
 		node.getTxReceipt.mockImplementation(async (h, o) => ({ ...(await read(h, o)), blockHash: toHex(0x99n, { size: 32 }) }) as never)
 		await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		node.getTxReceipt.mockImplementation(read)
+		// A block served without the body it was asked for.
+		const block = node.getBlock.getMockImplementation()!
+		node.getBlock.mockImplementationOnce(async (n) => block(n))
+		await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		expect((await witnessOf(c, twin))?.leafId).toBe(honest?.leafId)
+	})
+
+	it("refuses a checkpoint list out of order or with a gap, or a block outside its checkpoint, and keeps an honest one", async () => {
+		const { c, state, node } = await world({ twin: true, split: true })
+		state.posted = true
+		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
+		const twin: ExitTicket = { ...out, l2TxHash: TX_C, messageIndexInTx: 0 }
+		const [honest, first] = await Promise.all([witnessOf(c, twin), witnessOf(c, { ...out, l2TxHash: TX_B, messageIndexInTx: 0 })])
+		expect([honest?.leafId, first?.leafId].every((id) => id !== undefined) && honest?.leafId !== first?.leafId).toBe(true)
+		const cp = (n: number, startBlock = 4 + n) => ({ checkpointNumber: n, startBlock, blockCount: 1 })
+		// Each list would put C's checkpoint where B's identical exit sits, or its block where it is not.
+		for (const list of [
+			[cp(1), cp(3), cp(2)],
+			[cp(1), cp(3)],
+			[cp(1), cp(2), cp(3, 8)],
+		]) {
+			node.getCheckpointsData.mockResolvedValueOnce(list as never)
+			await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		}
 		expect((await witnessOf(c, twin))?.leafId).toBe(honest?.leafId)
 	})
 
