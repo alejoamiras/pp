@@ -336,9 +336,9 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			await reader.leaves(tip)
 			reads.clear()
 			const start = performance.now()
-			const leaves = await reader.leaves(tip)
+			const { leaves } = await reader.leaves(tip)
 			const ms = Math.round(performance.now() - start)
-			return { ms, receipts: reads.get("getTxReceipt") ?? 0, leaves: leaves.length, announced }
+			return { ms, receipts: reads.get("getTxReceipt") ?? 0, leaves: leaves?.length ?? -1, announced }
 		}
 		const before = await scan()
 		const opening = performance.now()

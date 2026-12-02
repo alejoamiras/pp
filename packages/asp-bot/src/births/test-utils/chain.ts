@@ -1,0 +1,258 @@
+import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import type { BirthAnnouncement, PaidLog, Receipt, RequestAnnouncement, RequestPaid, ShieldDebited } from "../check"
+import type { BirthPin, BirthSource } from "../source"
+import type { ReferenceSource } from "./reference"
+
+/** A transaction of one token: its effect, and the events the intake's PXE decrypts from it. */
+export type ModelTx = {
+	hash: string
+	token: AztecAddress
+	success: boolean
+	nullifiers: bigint[]
+	paid: PaidLog[]
+	debits: ShieldDebited[]
+	births: BirthAnnouncement[]
+	requests: RequestAnnouncement[]
+}
+
+export type ModelBlock = { number: number; hash: string; parent: ModelBlock | null; txs: ModelTx[] }
+
+/** A block tree with one canonical tip; a reorg moves the tip, and the abandoned tips can come back. */
+export class Chain {
+	readonly genesis: ModelBlock = { number: 0, hash: "0x00", parent: null, txs: [] }
+	readonly all: ModelBlock[] = [this.genesis]
+	tip: ModelBlock = this.genesis
+	private readonly abandoned: ModelBlock[] = []
+
+	mine(txs: ModelTx[]): ModelBlock {
+		const b = { number: this.tip.number + 1, hash: `0x${(this.all.length * 0x1000 + 0xb).toString(16)}`, parent: this.tip, txs }
+		this.all.push(b)
+		this.tip = b
+		return b
+	}
+
+	/** Drops the top `depth` blocks and returns their transactions, newest block first. */
+	prune(depth: number): ModelTx[] {
+		const dropped: ModelTx[] = []
+		let b = this.tip
+		for (let i = 0; i < depth && b.parent; i++) {
+			dropped.push(...b.txs)
+			b = b.parent
+		}
+		this.abandoned.push(this.tip)
+		this.tip = b
+		return dropped
+	}
+
+	/** Makes the last abandoned tip canonical again, the way a chain goes A → B → A. */
+	back(): boolean {
+		const t = this.abandoned.pop()
+		if (!t) return false
+		this.abandoned.push(this.tip)
+		this.tip = t
+		return true
+	}
+
+	ancestor(top: ModelBlock, number: number): ModelBlock | undefined {
+		let b: ModelBlock | null = top
+		while (b && b.number > number) b = b.parent
+		return b?.number === number ? b : undefined
+	}
+
+	canonical(number: number): ModelBlock | undefined {
+		return this.ancestor(this.tip, number)
+	}
+
+	known(p: BirthPin): ModelBlock | undefined {
+		const b = this.canonical(p.number)
+		return b?.hash === p.hash ? b : undefined
+	}
+
+	/** The blocks of `top`'s chain numbered `[from, to]`, oldest first. */
+	blocks(top: ModelBlock, from: number, to: number): ModelBlock[] {
+		const out: ModelBlock[] = []
+		for (let b: ModelBlock | null = top; b; b = b.parent) if (b.number >= from && b.number <= to) out.push(b)
+		return out.reverse()
+	}
+
+	find(top: ModelBlock, txHash: string): ModelBlock | undefined {
+		for (let b: ModelBlock | null = top; b; b = b.parent) if (b.txs.some((t) => t.hash === txHash)) return b
+		return undefined
+	}
+}
+
+export const pinOf = (b: ModelBlock): BirthPin => ({ number: b.number, hash: b.hash })
+
+function events<E>(chain: Chain, top: ModelBlock, token: AztecAddress, toBlock: number, pick: (tx: ModelTx) => E[]) {
+	const out: { event: E; txHash: string; at: { block: number; hash: string } }[] = []
+	for (const b of chain.blocks(top, 1, toBlock)) {
+		for (const tx of b.txs) {
+			if (!tx.token.equals(token)) continue
+			for (const event of pick(tx)) out.push({ event, txHash: tx.hash, at: { block: b.number, hash: b.hash } })
+		}
+	}
+	return out
+}
+
+function paidEvents(chain: Chain, top: ModelBlock, token: AztecAddress, from: number, to: number): RequestPaid[] {
+	const out: RequestPaid[] = []
+	for (const b of chain.blocks(top, from, to)) {
+		for (const tx of b.txs) if (tx.token.equals(token)) for (const p of tx.paid) out.push({ ...p, txHash: tx.hash, block: b.number })
+	}
+	return out
+}
+
+/** The receipt an honest node gives for `txHash` on `top`'s chain, anchored against `pin`, `top`'s ancestor or itself. */
+function honestReceipt(chain: Chain, top: ModelBlock, token: AztecAddress, txHash: string, pin: BirthPin): Receipt {
+	const b = chain.find(top, txHash)
+	const tx = b?.txs.find((t) => t.hash === txHash)
+	if (!b || !tx) {
+		return {
+			success: false,
+			consistent: true,
+			block: Number.POSITIVE_INFINITY,
+			nullifiers: [],
+			paid: [],
+			debits: [],
+			anchored: "not_ancestor",
+		}
+	}
+	const own = tx.token.equals(token)
+	return {
+		success: tx.success,
+		consistent: true,
+		block: b.number,
+		blockHash: b.hash,
+		nullifiers: tx.nullifiers,
+		paid: own ? tx.paid : [],
+		debits: own ? tx.debits : [],
+		anchored: b.number <= pin.number ? "ok" : "not_ancestor",
+	}
+}
+
+/** A fault-free view of the chain ending at `top`, as the oracle reads it. */
+export function referenceView(chain: Chain, top: ModelBlock): ReferenceSource {
+	return {
+		announcements: async (token, toBlock) => events(chain, top, token, toBlock, (tx) => tx.births),
+		requests: async (token, toBlock) => events(chain, top, token, toBlock, (tx) => tx.requests),
+		payments: async (token, toBlock) => paidEvents(chain, top, token, 1, toBlock),
+		receipt: async (token, txHash, pin) => honestReceipt(chain, top, token, txHash, pin),
+	}
+}
+
+/** Faults that throw, and so keep a tick from returning a set, or that only make an answer inconsistent. */
+export type Fault = "throw" | "behind" | "omit" | "move" | "split" | "above" | "not_ancestor" | "not_in_block" | "disagree" | "no_witness"
+
+const THROWING: readonly Fault[] = ["throw", "behind"]
+
+export type Mode = "throwing" | "inconsistent"
+
+/**
+ * The node and the intake's PXE over the canonical chain, as the reader sees them: each call reads the tip as it
+ * is when called, after any chain change scheduled for that call, and may answer with a fault.
+ */
+export class ModelSource implements BirthSource {
+	fired: Fault[] = []
+	private calls = 0
+	private rate = 0
+	private receiptRate = 0
+	private actions = new Map<number, () => void>()
+
+	constructor(
+		private readonly chain: Chain,
+		private readonly mode: Mode,
+		private readonly random: () => number,
+	) {}
+
+	/**
+	 * Starts a tick: `rate` is each discovery call's chance of a fault and `receiptRate` each receipt read's;
+	 * `actions` change the chain at a call's index.
+	 */
+	tick(rate: number, receiptRate: number, actions: Map<number, () => void>): void {
+		this.fired = []
+		this.calls = 0
+		this.rate = rate
+		this.receiptRate = receiptRate
+		this.actions = actions
+	}
+
+	private fault(kinds: readonly Fault[], rate = this.rate): Fault | null {
+		this.calls++
+		this.actions.get(this.calls)?.()
+		if (this.random() >= rate) return null
+		const allowed = this.mode === "throwing" ? kinds.filter((k) => THROWING.includes(k)) : kinds
+		const kind = allowed[Math.floor(this.random() * allowed.length)]
+		if (kind) this.fired.push(kind)
+		if (kind === "throw") throw new Error("model: read failed")
+		return kind ?? null
+	}
+
+	private pinned(pin: BirthPin, message: string): ModelBlock {
+		const b = this.chain.known(pin)
+		if (!b) throw new Error(message)
+		return b
+	}
+
+	async syncedBlock(): Promise<number> {
+		return this.fault(["throw", "behind"]) === "behind" ? 0 : this.chain.tip.number
+	}
+
+	async blockHash(number: number): Promise<string> {
+		this.fault(["throw"])
+		return this.chain.canonical(number)?.hash ?? "0x"
+	}
+
+	async announcements(token: AztecAddress, toBlock: number) {
+		const f = this.fault(["throw", "omit", "move", "split"])
+		return this.distort(
+			f,
+			events(this.chain, this.chain.tip, token, toBlock, (tx) => tx.births),
+		)
+	}
+
+	async requests(token: AztecAddress, toBlock: number) {
+		const f = this.fault(["throw", "omit", "move", "split"])
+		return this.distort(
+			f,
+			events(this.chain, this.chain.tip, token, toBlock, (tx) => tx.requests),
+		)
+	}
+
+	private distort<T extends { at: { block: number; hash: string } }>(f: Fault | null, found: T[]): T[] {
+		const i = Math.floor(this.random() * found.length)
+		const hit = found[i]
+		if (!hit) return found
+		if (f === "omit") return found.filter((_, j) => j !== i)
+		const moved = { ...hit, at: { block: hit.at.block, hash: "0xbad" } }
+		if (f === "move") return found.map((x, j) => (j === i ? moved : x))
+		if (f === "split") return [...found, moved]
+		return found
+	}
+
+	async payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<RequestPaid[]> {
+		this.fault(["throw"])
+		const top = this.pinned(pin, `Reference block ${pin.hash} not found in the node. This might indicate a reorg has occurred.`)
+		return paidEvents(this.chain, top, token, fromBlock, pin.number)
+	}
+
+	async receipt(token: AztecAddress, txHash: string, pin: BirthPin): Promise<Receipt> {
+		const f = this.fault(["throw", "above", "not_ancestor", "not_in_block", "disagree"], this.receiptRate)
+		this.pinned(pin, `node: no header for the pinned block ${pin.number}`)
+		const r = honestReceipt(this.chain, this.chain.tip, token, txHash, pin)
+		// The live anchorer refuses a block above the pin before it reads any witness.
+		if (f === "above") return { ...r, block: pin.number + 1, blockHash: undefined, anchored: "not_ancestor" }
+		if (f === "not_ancestor" || f === "not_in_block") return { ...r, anchored: f }
+		if (f === "disagree") return { ...r, success: false, consistent: false }
+		return r
+	}
+
+	async isAncestor(pin: BirthPin, block: BirthPin): Promise<boolean> {
+		const f = this.fault(["throw", "no_witness"])
+		const top = this.pinned(pin, `node: no header for the pinned block ${pin.number}`)
+		if (f === "no_witness") {
+			if (this.chain.canonical(block.number)?.hash === block.hash) throw new Error("node: no witness for a block it reports")
+			return false
+		}
+		return this.chain.ancestor(top, block.number)?.hash === block.hash
+	}
+}

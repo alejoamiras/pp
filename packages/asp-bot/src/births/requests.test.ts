@@ -4,7 +4,6 @@ import { requestKeyHash, requestLabel, siloedRequestCompletion, siloedRequestNul
 import { describe, expect, it } from "vitest"
 import type { Receipt, RequestPaid } from "./check"
 import { type BirthSource, BirthReader, type FoundRequest } from "./reader"
-import { scanRequests } from "./requests"
 
 const token = AztecAddress.fromBigIntUnsafe(0x7001n)
 // Wide values: a short one would turn up by chance inside the hashes the leak check searches.
@@ -15,6 +14,27 @@ const PIN = 10
 const AT = { number: PIN, hash: "0x01" }
 
 type Req = { found: FoundRequest; opening: Receipt; payment: Receipt; event: RequestPaid }
+
+const receipt = (block: number, nullifiers: bigint[], paid: Receipt["paid"] = []): Receipt => ({
+	success: true,
+	consistent: true,
+	block,
+	blockHash: `0x0${block}`,
+	nullifiers,
+	paid,
+	debits: [],
+	anchored: "ok",
+})
+
+const UNMINED: Receipt = {
+	success: false,
+	consistent: true,
+	block: Number.POSITIVE_INFINITY,
+	nullifiers: [],
+	paid: [],
+	debits: [],
+	anchored: "not_ancestor",
+}
 
 /** A request opened in tx `a` and paid in tx `b` by `payer` with `amount`, each a block below the pin. */
 async function paid(n: bigint, a = `0xa${n}`, b = `0xb${n}`, amount = 30n): Promise<Req> {
@@ -27,9 +47,9 @@ async function paid(n: bigint, a = `0xa${n}`, b = `0xb${n}`, amount = 30n): Prom
 	]
 	const completion = await siloedRequestCompletion({ token, commitment })
 	return {
-		found: { event: { label, secret, keyHash, commitment }, txHash: a },
-		opening: { success: true, block: 5, nullifiers: [0x1n, ...opened], paid: [] },
-		payment: { success: true, block: 7, nullifiers: [0x2n, completion], paid: [{ commitment, payer, amount }] },
+		found: { event: { label, secret, keyHash, commitment }, txHash: a, at: { block: 5, hash: "0x05" } },
+		opening: receipt(5, [0x1n, ...opened]),
+		payment: receipt(7, [0x2n, completion], [{ commitment, payer, amount }]),
 		event: { commitment, payer, amount, txHash: b, block: 7 },
 	}
 }
@@ -47,83 +67,75 @@ const world = (...reqs: Req[]): World => ({
 	),
 })
 
-/** A source over `w` that anchors every receipt read against a pin unless the receipt says otherwise, and records each read. */
+/** A source over `w` whose PXE finds each opening in its receipt's block, and that records each receipt read. */
 function source(w: World) {
 	const reads: string[] = []
 	const src: BirthSource = {
 		syncedBlock: async () => PIN,
 		blockHash: async () => w.hashes?.shift() ?? AT.hash,
 		announcements: async () => [],
-		debits: async () => {
-			throw new Error("a request read must not query ShieldDebited")
-		},
-		requests: async () => w.requests,
-		payments: async () => w.payments,
-		receipt: async (_, txHash, pin) => {
+		requests: async () =>
+			w.requests.map((f) => {
+				const r = w.receipts[f.txHash]
+				return r && Number.isFinite(r.block) ? { ...f, at: { block: r.block, hash: r.blockHash ?? "" } } : f
+			}),
+		payments: async (_, from) => w.payments.filter((p) => p.block >= from),
+		receipt: async (_, txHash) => {
 			reads.push(txHash)
-			const r = w.receipts[txHash] ?? { success: false, block: Number.POSITIVE_INFINITY, nullifiers: [], paid: [] }
-			return pin ? { anchored: "ok", ...r } : r
+			return w.receipts[txHash] ?? UNMINED
 		},
+		isAncestor: async () => true,
 	}
 	return { src, reads }
 }
 
+/** One full scan of `w` by a fresh reader. */
 async function scan(w: World) {
 	const logs: string[] = []
 	const { src, reads } = source(w)
-	const admitted = await scanRequests(src, token, intake, AT, (event, txHash, reason) => logs.push(`${event} ${txHash} ${reason}`))
-	const facts = admitted.map((a) => [a.label, a.opening, a.payment.txHash, a.payment.payer.toString(), a.payment.amount])
-	return { admitted, facts, logs, reads }
+	const reader = new BirthReader(src, [token], intake, (event, f) => logs.push(`${event} ${f.txHash} ${f.reason}`))
+	const { leaves, counts } = await reader.leaves(AT)
+	return { leaves, counts, logs, reads }
 }
 
-const fact = (r: Req, payment = r.event.txHash, by = payer, amount = r.event.amount) => [
-	r.found.event.label,
-	r.found.txHash,
-	payment,
-	by.toString(),
-	amount,
-]
+const leaf = (r: Req) => aspLeaf(r.found.event.label)
 
 describe("a payment request", () => {
-	it("is admitted once its opening and its one payment stand, with the payer and amount of the payment's own log", async () => {
+	it("is admitted once its opening and its one payment stand", async () => {
 		const r = await paid(1n)
 		// The pinned block itself is not above the pin.
-		r.opening.block = PIN
-		const { admitted, facts, logs, reads } = await scan(world(r))
-		expect(facts).toEqual([fact(r)])
-		expect(admitted.map((a) => a.leaf)).toEqual([aspLeaf(r.found.event.label)])
-		expect([logs, reads]).toEqual([[], [r.found.txHash, r.event.txHash]])
-		expect(await new BirthReader(source(world(r)).src, [token], intake, () => {}).leaves(AT)).toEqual([aspLeaf(r.found.event.label)])
+		r.opening = receipt(PIN, r.opening.nullifiers)
+		expect(await scan(world(r))).toMatchObject({ leaves: [leaf(r)], logs: [], reads: [r.found.txHash, r.event.txHash] })
 	})
 
 	it("is refused when its opening reverted, and its payment is not read", async () => {
 		const r = await paid(1n)
 		r.opening.success = false
-		expect(await scan(world(r))).toMatchObject({ admitted: [], logs: ["request_refused 0xa1 reverted"], reads: ["0xa1"] })
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 reverted"], reads: ["0xa1"] })
 	})
 
 	it("is refused when its opening is above the pin", async () => {
 		const r = await paid(1n)
-		r.opening.block = PIN + 1
-		expect(await scan(world(r))).toMatchObject({ admitted: [], logs: ["request_refused 0xa1 above_pin"] })
+		r.opening = receipt(PIN + 1, r.opening.nullifiers)
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 above_pin"] })
 	})
 
 	it("is refused when its label is not the request label of its secret", async () => {
 		const r = await paid(1n)
 		r.found.event.label += 1n
-		expect(await scan(world(r))).toMatchObject({ admitted: [], logs: ["request_refused 0xa1 label_mismatch"] })
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 label_mismatch"] })
 	})
 
 	it("is refused when its opening lacks the request nullifier", async () => {
 		const r = await paid(1n)
 		r.opening.nullifiers.splice(1, 1)
-		expect(await scan(world(r))).toMatchObject({ admitted: [], logs: ["request_refused 0xa1 no_nullifier"] })
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 no_nullifier"] })
 	})
 
 	it("is refused when its opening lacks the validity nullifier for the intake the bot serves", async () => {
 		const r = await paid(1n)
 		r.opening.nullifiers.splice(2, 1)
-		expect(await scan(world(r))).toMatchObject({ admitted: [], logs: ["request_refused 0xa1 no_validity"] })
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 no_validity"] })
 		// One opened for another intake pushed that intake's validity nullifier, not this one's.
 		const other = await paid(2n)
 		const keyHash = other.found.event.keyHash
@@ -133,15 +145,15 @@ describe("a payment request", () => {
 			keyHash,
 			intake: stranger,
 		})
-		expect(await scan(world(other))).toMatchObject({ admitted: [], logs: ["request_refused 0xa2 no_validity"] })
+		expect(await scan(world(other))).toMatchObject({ leaves: [], logs: ["request_refused 0xa2 no_validity"] })
 	})
 
 	it("is refused, logging no raw value, when a field is out of range", async () => {
 		const r = await paid(1n)
 		const bad = BN254_P + 0x7a6b5c4d3e2f1n
 		r.found.event.secret = bad
-		const { admitted, logs, reads } = await scan(world(r))
-		expect([admitted, logs, reads]).toEqual([[], ["request_refused 0xa1 invalid_fields"], []])
+		const { leaves, logs, reads } = await scan(world(r))
+		expect([leaves, logs, reads]).toEqual([[], ["request_refused 0xa1 invalid_fields"], []])
 		const text = logs.join("\n")
 		for (const form of [bad.toString(), bad.toString(16)]) expect(text).not.toContain(form)
 	})
@@ -153,29 +165,22 @@ describe("a payment request", () => {
 		w.receipts["0xa1"] = one.opening
 		// The first opening's label and secret with the second's key hash and commitment: every check passes.
 		const { label, secret } = one.found.event
-		w.requests.push({ event: { ...two.found.event, label, secret }, txHash: "0xa1" })
-		// Each of the three is refused; the reader logs the line once.
-		expect(await scan(w)).toMatchObject({ admitted: [], logs: Array(3).fill("request_refused 0xa1 duplicate") })
+		w.requests.push({ event: { ...two.found.event, label, secret }, txHash: "0xa1", at: one.found.at })
+		expect(await scan(w)).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 duplicate"] })
 	})
 
 	it("counts a repeated identical event once", async () => {
 		const r = await paid(1n)
 		const w = world(r)
-		w.requests.push({ event: { ...r.found.event }, txHash: r.found.txHash })
-		expect(await scan(w)).toMatchObject({ facts: [fact(r)], logs: [] })
-	})
-
-	it("takes the payer and amount from the payment's own log when the event endpoint reports others", async () => {
-		const r = await paid(1n)
-		r.event = { ...r.event, payer: stranger, amount: 999n }
-		expect(await scan(world(r))).toMatchObject({ facts: [fact(r, "0xb1", payer, 30n)], logs: [] })
+		w.requests.push({ ...r.found, event: { ...r.found.event } })
+		expect(await scan(w)).toMatchObject({ leaves: [leaf(r)], logs: [], counts: { requests: 1 } })
 	})
 
 	it("reads and counts once a payment the endpoint reports twice", async () => {
 		const r = await paid(1n)
 		const w = world(r)
 		w.payments.push({ ...r.event })
-		expect(await scan(w)).toMatchObject({ facts: [fact(r)], logs: [], reads: ["0xa1", "0xb1"] })
+		expect(await scan(w)).toMatchObject({ leaves: [leaf(r)], logs: [], reads: ["0xa1", "0xb1"], counts: { paidEvents: 1 } })
 	})
 
 	it("matches each request to its own log when one tx pays two", async () => {
@@ -187,29 +192,36 @@ describe("a payment request", () => {
 		}
 		const w = world(one, two)
 		w.receipts["0xb1"] = both
-		const { facts, logs, reads } = await scan(w)
-		expect([facts, logs, reads]).toEqual([[fact(one, "0xb1", payer, 10n), fact(two, "0xb1", payer, 20n)], [], ["0xa1", "0xb1", "0xa2"]])
+		const { leaves, logs, reads } = await scan(w)
+		expect(new Set(leaves)).toEqual(new Set([leaf(one), leaf(two)]))
+		expect([logs, reads.sort()]).toEqual([[], ["0xa1", "0xa2", "0xb1"]])
 	})
 
-	it("is refused when its opening's effect is not in its block, and stays pending while its payment's is not", async () => {
+	it("is refused when its opening's effect is not in its block, and stays out while its payment's is not", async () => {
 		const r = await paid(1n)
 		r.opening.anchored = "not_in_block"
-		expect(await scan(world(r))).toMatchObject({ admitted: [], logs: ["request_refused 0xa1 not_in_block"] })
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 not_in_block"], counts: { unresolved: 1 } })
 		const s = await paid(2n)
 		s.payment.anchored = "not_in_block"
-		expect(await scan(world(s))).toMatchObject({ admitted: [], logs: ["payment_refused 0xb2 not_in_block"] })
+		expect(await scan(world(s))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb2 not_in_block"], counts: { unresolved: 1 } })
 	})
 
 	it("refuses a payment that lacks the completion nullifier or whose block is not the pin's ancestor, and an opening of such a block", async () => {
 		const r = await paid(1n)
 		r.payment.nullifiers = [0x2n]
-		expect(await scan(world(r))).toMatchObject({ admitted: [], logs: ["payment_refused 0xb1 no_completion"] })
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb1 no_completion"] })
 		const s = await paid(2n)
 		s.payment.anchored = "not_ancestor"
-		expect(await scan(world(s))).toMatchObject({ admitted: [], logs: ["payment_refused 0xb2 not_ancestor"] })
+		expect(await scan(world(s))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb2 not_ancestor"] })
 		const t = await paid(3n)
 		t.opening.anchored = "not_ancestor"
-		expect(await scan(world(t))).toMatchObject({ admitted: [], logs: ["request_refused 0xa3 not_ancestor"] })
+		expect(await scan(world(t))).toMatchObject({ leaves: [], logs: ["request_refused 0xa3 not_ancestor"] })
+	})
+
+	it("refuses, as inconsistent, a payment the log query places in another block than its anchored receipt", async () => {
+		const r = await paid(1n)
+		r.event = { ...r.event, block: 6 }
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb1 inconsistent"], counts: { unresolved: 1 } })
 	})
 
 	it("across a reorg between its opening and payment: throws on a moved pin, waits on a payment above it, and follows the payment that replaced another", async () => {
@@ -218,18 +230,17 @@ describe("a payment request", () => {
 		await expect(moved.leaves(AT)).rejects.toThrow("block 10 changed during the birth scan")
 
 		const above = await paid(2n)
-		above.payment.block = PIN + 1
-		expect(await scan(world(above))).toMatchObject({ admitted: [], logs: [] })
+		above.payment = receipt(PIN + 1, above.payment.nullifiers, above.payment.paid)
+		expect(await scan(world(above))).toMatchObject({ leaves: [], logs: [] })
 
 		// B was pruned back to the mempool and another code holder's B′ landed instead.
 		const w = world(r)
-		expect((await scan(w)).facts).toEqual([fact(r)])
+		expect((await scan(w)).leaves).toEqual([leaf(r)])
 		const other = AztecAddress.fromBigIntUnsafe(0x0a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829n)
-		const replaced = { ...r.payment, paid: [{ commitment: r.event.commitment, payer: other, amount: 40n }] }
-		w.receipts["0xb1"] = { success: false, block: Number.POSITIVE_INFINITY, nullifiers: [], paid: [] }
-		w.receipts["0xb1p"] = replaced
+		w.receipts["0xb1"] = UNMINED
+		w.receipts["0xb1p"] = { ...r.payment, paid: [{ commitment: r.event.commitment, payer: other, amount: 40n }] }
 		w.payments.push({ ...r.event, payer: other, amount: 40n, txHash: "0xb1p" })
-		expect(await scan(w)).toMatchObject({ facts: [fact(r, "0xb1p", other, 40n)], logs: [] })
+		expect(await scan(w)).toMatchObject({ leaves: [leaf(r)], logs: [] })
 	})
 
 	it("is refused as double_paid when two payments of its commitment stand", async () => {
@@ -237,17 +248,34 @@ describe("a payment request", () => {
 		const w = world(r)
 		w.receipts["0xb9"] = { ...r.payment, paid: [{ commitment: r.event.commitment, payer: stranger, amount: 1n }] }
 		w.payments.push({ ...r.event, txHash: "0xb9" })
-		expect(await scan(w)).toMatchObject({ admitted: [], logs: ["request_refused 0xa1 double_paid"] })
+		expect(await scan(w)).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 double_paid"] })
 	})
 
-	it("stays pending while unpaid: no log and no receipt read", async () => {
+	it("is admitted while a second payment of its commitment is unresolved, and that shows as contested", async () => {
 		const r = await paid(1n)
-		expect(await scan({ ...world(r), payments: [] })).toMatchObject({ admitted: [], logs: [], reads: [] })
+		const w = world(r)
+		w.receipts["0xb9"] = { ...r.payment, anchored: "not_in_block" }
+		w.payments.push({ ...r.event, txHash: "0xb9" })
+		expect(await scan(w)).toMatchObject({ leaves: [leaf(r)], counts: { unresolved: 1, contested: 1 } })
 	})
 
-	it("stays pending when its only payment reverted", async () => {
+	it("stays out while unpaid: no log and no receipt read", async () => {
+		const r = await paid(1n)
+		expect(await scan({ ...world(r), payments: [] })).toMatchObject({ leaves: [], logs: [], reads: [] })
+	})
+
+	it("stays out when its only payment reverted", async () => {
 		const r = await paid(1n)
 		r.payment.success = false
-		expect(await scan(world(r))).toMatchObject({ admitted: [], logs: ["payment_refused 0xb1 reverted"] })
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb1 reverted"] })
+	})
+
+	it("keeps its judged opening and payment, so a later tick reads neither again", async () => {
+		const r = await paid(1n)
+		const { src, reads } = source(world(r))
+		const reader = new BirthReader(src, [token], intake, () => {})
+		expect((await reader.leaves(AT)).leaves).toEqual([leaf(r)])
+		expect((await reader.leaves(AT)).leaves).toEqual([leaf(r)])
+		expect(reads).toEqual(["0xa1", "0xb1"])
 	})
 })

@@ -1,46 +1,66 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import {
-	type BirthAnnouncement,
-	type BirthTx,
-	checkBirth,
-	type Receipt,
-	type RequestAnnouncement,
-	type RequestPaid,
-	type ShieldDebited,
-} from "./check"
-import { type Refuse, scanRequests } from "./requests"
+import type { Receipt } from "./check"
+import { combine, type Refused, type Tally } from "./combine"
+import { judgeToken, type TokenTick } from "./judge"
+import { absorb, emptyFacts, factCount, factsThrough, type Generation, type TokenFacts } from "./kept"
+import { Limiter } from "./limit"
+import { type BirthPin, type BirthSource, sameBlock } from "./source"
 
-export type FoundBirth = { event: BirthAnnouncement; txHash: string }
+export type { BirthPin, BirthSource, FoundBirth, FoundRequest } from "./source"
 
-export type FoundRequest = { event: RequestAnnouncement; txHash: string }
-
-/** The Aztec block a scan reads as of, by number and hash. */
-export type BirthPin = { number: number; hash: string }
-
-/** The intake's view of births, through its PXE and the node. */
-export interface BirthSource {
-	/** Syncs the intake's PXE and returns the block it now reads at; its anchor never moves back short of a reorg. */
-	syncedBlock(): Promise<number>
-	/** Every shield announcement `token` sent the intake in blocks `[1, toBlock]`. */
-	announcements(token: AztecAddress, toBlock: number): Promise<FoundBirth[]>
-	/** The `ShieldDebited` events `token` emitted in tx `txHash`. */
-	debits(token: AztecAddress, txHash: string): Promise<ShieldDebited[]>
-	/** Every request announcement `token` sent the intake in blocks `[1, toBlock]`, each one the intake's PXE validated against its tx. */
-	requests(token: AztecAddress, toBlock: number): Promise<FoundRequest[]>
-	/** The `RequestPaid` events of `token` in blocks `[1, toBlock]`, as the node's event endpoint reports them. */
-	payments(token: AztecAddress, toBlock: number): Promise<RequestPaid[]>
-	/** Tx `txHash` as the node shows it now, with `token`'s `RequestPaid` logs; with `pin`, also anchored against it. */
-	receipt(token: AztecAddress, txHash: string, pin?: BirthPin): Promise<Receipt>
-	/** The node's hash of block `number` now. */
-	blockHash(number: number): Promise<string>
-}
+/** How a tick's facts relate to the last committed ones: kept whole, kept up to the proven block, or none kept. */
+export type Rescan = "none" | "rollback" | "full"
 
 /**
- * Rebuilds the approved birth set from the intake's PXE on every read, so a restart or a
- * `set_poster` loses nothing. Logs carry a transaction hash and a reason, never an announced field.
+ * `births` and `requests` count the events judged, kept ones the PXE no longer returned included; `fresh` the
+ * receipts read; `paidEvents` the candidate payments known after the tick; `syncMs` the PXE sync.
+ */
+export type BirthCounts = {
+	births: number
+	requests: number
+	fresh: number
+	pending: number
+	unresolved: number
+	contested: number
+	paidEvents: number
+	rescan: Rescan
+	syncMs: number
+}
+
+/** The counts of a bot that approves no token's births. */
+export const NO_BIRTHS: BirthCounts = {
+	births: 0,
+	requests: 0,
+	fresh: 0,
+	pending: 0,
+	unresolved: 0,
+	contested: 0,
+	paidEvents: 0,
+	rescan: "none",
+	syncMs: 0,
+}
+
+/** `leaves` is null while any judgment is pending: posting then would drop a birth the rules admit. */
+export type BirthScan = { leaves: bigint[] | null; counts: BirthCounts; error?: unknown }
+
+export type BirthReaderOptions = { readConcurrency?: number; now?: () => number }
+
+/** `prior`: a frontier existed and this tick does not build on it whole; `kept` counts the facts it keeps. */
+type Base = { rescan: Rescan; prior: boolean; kept: number; from: number; proven: BirthPin | null; tokens: Map<string, TokenFacts> }
+
+const tokenId = (token: AztecAddress) => token.toString().toLowerCase()
+
+/**
+ * The approved birth set, from the facts kept since the last pin plus what changed after it. A fact is kept only
+ * once proven on the pin's chain, and every committed pin links to the next one or the kept facts are rolled
+ * back, so each set equals a full scan at its pin. Kept facts live in memory: a restart scans in full.
+ * Logs carry a transaction hash and a reason, never an announced field.
  */
 export class BirthReader {
-	private readonly refused = new Set<string>()
+	private readonly refusedSeen = new Set<string>()
+	private gen: Generation | null = null
+	private readonly readConcurrency: number
+	private readonly now: () => number
 
 	/** `intake` is the registry's birth intake this reader serves, whose keys the source's PXE holds. */
 	constructor(
@@ -48,47 +68,165 @@ export class BirthReader {
 		private readonly tokens: readonly AztecAddress[],
 		private readonly intake: AztecAddress,
 		private readonly log: (event: string, fields: Record<string, unknown>) => void,
-	) {}
+		opts: BirthReaderOptions = {},
+	) {
+		this.readConcurrency = opts.readConcurrency ?? 8
+		this.now = opts.now ?? (() => performance.now())
+	}
+
+	/** The last committed pin and the rollback point kept with it; null before the first commit. */
+	get position(): { frontier: BirthPin; proven: BirthPin | null } | null {
+		return this.gen && { frontier: this.gen.frontier, proven: this.gen.proven }
+	}
 
 	/**
-	 * Approved leaves as of `pin`, unique: shields, and requests by their opening and payment. Throws while
-	 * the PXE is behind `pin`, since a partial set would drop births from the next root, and when `pin`'s
-	 * block changed during the scan, since the set would then mix two chains.
+	 * Approved leaves as of `pin`, unique. `proven` is the node's proven tip, unverified: kept as the rollback
+	 * point only once proven in `pin`'s archive. Throws, keeping nothing, when a read that finds events fails,
+	 * while the PXE is behind `pin`, and when `pin`'s block changed during the scan. A failed receipt read
+	 * leaves its event pending: the tick keeps what it judged and returns no set.
 	 */
-	async leaves(pin: BirthPin): Promise<bigint[]> {
+	async leaves(pin: BirthPin, proven?: BirthPin): Promise<BirthScan> {
+		const started = this.now()
 		const synced = await this.src.syncedBlock()
+		const syncMs = Math.round(this.now() - started)
 		if (synced < pin.number) throw new Error(`intake PXE at block ${synced}, behind the pinned block ${pin.number}`)
-		const leaves = new Set<bigint>()
-		for (const token of this.tokens) {
-			for (const leaf of await this.shields(token, pin.number)) leaves.add(leaf)
-			for (const r of await scanRequests(this.src, token, this.intake, pin, this.refuse)) leaves.add(r.leaf)
-		}
+		const base = await this.base(pin)
+		const ticks: TokenTick[] = []
+		for (const token of this.tokens) ticks.push(await this.discover(token, base, pin))
+		const judged = await this.judge(ticks, pin)
+		const nextProven = await this.provenFor(pin, proven, base.proven)
 		const now = await this.src.blockHash(pin.number)
 		if (now.toLowerCase() !== pin.hash.toLowerCase()) throw new Error(`block ${pin.number} changed during the birth scan`)
-		return [...leaves]
+		this.commit(pin, nextProven, base, ticks)
+		const { tally } = judged
+		for (const r of tally.refused) this.refuse(r)
+		const counts: BirthCounts = {
+			births: judged.births,
+			requests: judged.requests,
+			fresh: judged.fresh,
+			pending: tally.pending,
+			unresolved: tally.unresolved,
+			contested: tally.contested,
+			paidEvents: this.paidEvents(),
+			rescan: base.rescan,
+			syncMs,
+		}
+		if (base.prior) this.log("birth_rescan", { from: base.from, pin: pin.number, kept: base.kept, ...counts })
+		if (tally.pending > 0) return { leaves: null, counts, error: judged.error }
+		return { leaves: tally.leaves, counts }
 	}
 
-	private async shields(token: AztecAddress, pin: number): Promise<bigint[]> {
-		const txs = new Map<string, Promise<BirthTx>>()
-		const read = async (txHash: string): Promise<BirthTx> => {
-			const [r, debits] = await Promise.all([this.src.receipt(token, txHash), this.src.debits(token, txHash)])
-			return { ...r, debits }
+	/** The facts this tick builds on, and where its discovery starts. */
+	private async base(pin: BirthPin): Promise<Base> {
+		const g = this.gen
+		if (!g) return { rescan: "full", prior: false, kept: 0, from: 1, proven: null, tokens: new Map() }
+		if (await this.linked(g.frontier, pin)) {
+			return { rescan: "none", prior: false, kept: 0, from: g.frontier.number + 1, proven: g.proven, tokens: g.tokens }
 		}
-		const leaves: bigint[] = []
-		for (const f of await this.src.announcements(token, pin)) {
-			const tx = txs.get(f.txHash) ?? read(f.txHash)
-			txs.set(f.txHash, tx)
-			const v = await checkBirth(token, pin, f.event, await tx)
-			if (v.ok) leaves.push(v.leaf)
-			else this.refuse("birth_refused", f.txHash, v.reason)
+		const proven = g.proven
+		if (proven && !sameBlock(proven, g.frontier) && (await this.linked(proven, pin))) {
+			const tokens = new Map([...g.tokens].map(([k, f]) => [k, factsThrough(f, proven.number)]))
+			const kept = [...tokens.values()].reduce((n, f) => n + factCount(f), 0)
+			return { rescan: "rollback", prior: true, kept, from: proven.number + 1, proven, tokens }
 		}
-		return leaves
+		return { rescan: "full", prior: true, kept: 0, from: 1, proven: null, tokens: new Map() }
 	}
 
-	private readonly refuse = (event: "birth_refused" | Parameters<Refuse>[0], txHash: string, reason: string): void => {
-		const key = `${event}:${txHash}:${reason}`
-		if (this.refused.has(key)) return
-		this.refused.add(key)
-		this.log(event, { txHash, reason })
+	private async linked(block: BirthPin, pin: BirthPin): Promise<boolean> {
+		return sameBlock(block, pin) || (block.number < pin.number && (await this.src.isAncestor(pin, block)))
 	}
+
+	/** Finds every event as of `pin`: the payments after the base's frontier, the PXE's events all. */
+	private async discover(token: AztecAddress, base: Base, pin: BirthPin): Promise<TokenTick> {
+		const facts = base.tokens.get(tokenId(token)) ?? emptyFacts()
+		const staged = emptyFacts()
+		if (base.from <= pin.number) {
+			for (const p of await this.src.payments(token, base.from, pin)) {
+				const txs = staged.paidIn.get(p.commitment) ?? new Map<string, number>()
+				staged.paidIn.set(p.commitment, txs.set(p.txHash, p.block))
+			}
+		}
+		const births = await this.src.announcements(token, pin.number)
+		const requests = await this.src.requests(token, pin.number)
+		return { token, facts, staged, births, requests }
+	}
+
+	/** Judges every token's events, at most `readConcurrency` receipt reads at once, each transaction read once per token. */
+	private async judge(ticks: TokenTick[], pin: BirthPin) {
+		const limiter = new Limiter(this.readConcurrency)
+		let fresh = 0
+		const read = (t: TokenTick, txHash: string) => {
+			fresh++
+			return this.src.receipt(t.token, txHash, pin)
+		}
+		const views = await Promise.all(
+			ticks.map((t) => {
+				const receipts = new Map<string, Promise<Receipt>>()
+				const receipt = (txHash: string) => {
+					const key = txHash.toLowerCase()
+					const r = receipts.get(key) ?? limiter.run(() => read(t, txHash))
+					receipts.set(key, r)
+					return r
+				}
+				return judgeToken({ intake: this.intake, pin, receipt }, t)
+			}),
+		)
+		const tally = sum(views.map((v) => combine(v.shields, v.requests)))
+		return {
+			tally,
+			fresh,
+			births: views.reduce((n, v) => n + v.shields.length, 0),
+			requests: views.reduce((n, v) => n + v.requests.length, 0),
+			error: limiter.failure?.error ?? tally.error,
+		}
+	}
+
+	/** The rollback point to keep: the node's proven tip once proven in `pin`'s archive, else the base's. */
+	private async provenFor(pin: BirthPin, candidate: BirthPin | undefined, kept: BirthPin | null): Promise<BirthPin | null> {
+		if (!candidate || candidate.number > pin.number || (kept && sameBlock(candidate, kept))) return kept
+		if (sameBlock(candidate, pin)) return candidate
+		if (candidate.number === pin.number) return kept
+		try {
+			return (await this.src.isAncestor(pin, candidate)) ? candidate : kept
+		} catch {
+			// An unproven candidate only costs a deeper rescan later; the kept point is already proven on this chain.
+			return kept
+		}
+	}
+
+	/** Called only once the end check passed: the base becomes the generation, with this tick's facts added. */
+	private commit(pin: BirthPin, proven: BirthPin | null, base: Base, ticks: TokenTick[]): void {
+		for (const t of ticks) {
+			absorb(t.facts, t.staged)
+			base.tokens.set(tokenId(t.token), t.facts)
+		}
+		this.gen = { frontier: pin, proven, tokens: base.tokens }
+	}
+
+	private paidEvents(): number {
+		let n = 0
+		for (const f of this.gen?.tokens.values() ?? []) for (const txs of f.paidIn.values()) n += txs.size
+		return n
+	}
+
+	private refuse(r: Refused): void {
+		const key = `${r.event}:${r.txHash}:${r.reason}`
+		if (this.refusedSeen.has(key)) return
+		this.refusedSeen.add(key)
+		this.log(r.event, { txHash: r.txHash, reason: r.reason })
+	}
+}
+
+function sum(tallies: Tally[]): Tally {
+	const total: Tally = { leaves: [], refused: [], pending: 0, unresolved: 0, contested: 0 }
+	const leaves = new Set<bigint>()
+	for (const t of tallies) {
+		for (const l of t.leaves) leaves.add(l)
+		total.refused.push(...t.refused)
+		total.pending += t.pending
+		total.unresolved += t.unresolved
+		total.contested += t.contested
+		total.error ??= t.error
+	}
+	return { ...total, leaves: [...leaves] }
 }
