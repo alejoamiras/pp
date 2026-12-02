@@ -939,8 +939,8 @@ describe("a bridge of several notes", () => {
 		])
 	})
 
-	test("a claim still with the Aztec wallet after a sign-out keeps Claim together waiting once signed in again", async () => {
-		const app = await reloadedBatch()
+	test("a claim still with the Aztec wallet after a sign-out keeps Claim together waiting once signed in again, and nothing else", async () => {
+		const app = await reloadedBatch(storeWith(B60, C40))
 		await app.user.click(await screen.findByRole("button", { name: "Claim 2 together" }))
 		app.control.hangNext("claim")
 		await app.user.click(within(await screen.findByTestId("claim-card")).getByRole("button", { name: "Claim on Aztec" }))
@@ -951,6 +951,9 @@ describe("a bridge of several notes", () => {
 		await signIn(app.user)
 		const together = await screen.findByRole("button", { name: "Claim 2 together" })
 		expect([disabled(together), reasonOf(together)]).toEqual([true, messageOf("CLAIM_BUSY")])
+		const bridge = () => mainEntry().getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
+		await waitFor(() => expect(bridge().disabled).toBe(false))
+		expect(disabled(noteRow(C).getByRole("button", { name: "Bridge to Aztec" }))).toBe(false)
 	})
 
 	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {

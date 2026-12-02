@@ -44,14 +44,13 @@ function useScreenHeld(): string | undefined {
 
 /**
  * Why the bridge on screen must not be replaced by another, or `undefined`: a wallet, the prover or the
- * note picking still has it, or a claim still holds the page's Aztec send, whose answer a new screen drops.
+ * note picking still has it.
  */
 function useScreenBusy(): string | undefined {
 	const { bridge } = useApp()
 	const held = useScreenHeld()
 	const m = bridge.machine
 	if (bridge.subject && (bridge.picking || BUSY.has(m.phase) || batchBusy(m))) return "Finish the bridge in progress first."
-	if (bridge.claimHeld) return messageOf("CLAIM_BUSY")
 	return held
 }
 
@@ -292,7 +291,8 @@ function openRecords(pool: PoolState): ReadonlyMap<string, { record: BridgeRecor
  */
 function ClaimTogether({ pool }: { pool: PoolState }) {
 	const { bridge, go, aztecAccount } = useApp()
-	const block = useBridgeBlock(pool.bridgeUnavailable)
+	// `readBack` ignores a click while a claim chunk is out, which a sign-out leaves holding the send.
+	const block = useBridgeBlock(pool.bridgeUnavailable) ?? (bridge.claimHeld ? messageOf("CLAIM_BUSY") : undefined)
 	const set = claimSet(pool.bridges, pool.noteOf, aztecAccount)
 	if (!set) return null
 	// Only as a bridge: a pick still unconfirmed there would hide that it has bridged since.
