@@ -571,6 +571,43 @@ describe("a tick, edges", () => {
 		])
 	})
 
+	it("names a failure by the stop as it first surfaced, before the ask that follows a decision, and asks nothing once stopped", async () => {
+		const { ports } = chain()
+		const lines: Record<string, unknown>[] = []
+		let stopping = false
+		let asks = 0
+		let births = ports.birthLeaves
+		let aspRoot = ports.aspRoot
+		const p: Ports = {
+			...ports,
+			birthLeaves: (tip) => births(tip),
+			aspRoot: () => {
+				asks++
+				return aspRoot()
+			},
+			log: (event, f) => lines.push({ event, ...f }),
+		}
+		const bot = new Poster(p, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, stopping: () => stopping })
+		expect((await bot.tick()).post).toBe(true)
+		births = async () => Promise.reject(new Error("births read failed"))
+		// The read fails before the stop, which comes while the matched set's ask is in flight.
+		const before = asks
+		const ask = aspRoot
+		aspRoot = async () => {
+			stopping = true
+			return ask()
+		}
+		await bot.tick()
+		expect(asks).toBe(before + 1)
+		// Stopped already when the read fails: no ask starts.
+		await bot.tick()
+		expect(asks).toBe(before + 1)
+		expect(lines.filter((l) => String(l.event).startsWith("tick_")).map((l) => [l.event, l.step])).toEqual([
+			["tick_failed", "births"],
+			["tick_abandoned", "births"],
+		])
+	})
+
 	it("logs a failed tick, and a birth scan that failed, whose rejection is not an Error", async () => {
 		const { ports } = chain()
 		const lines: Record<string, unknown>[] = []
@@ -1508,6 +1545,18 @@ describe("outstanding sends at one sequence", () => {
 			expect(t.lines.find((l) => l.event === "list_held")).toMatchObject({ sequence: 2n, dueAt: 1_630n + 600n })
 			t.s.aztecTime = 1_630n + 600n
 			expect(await t.bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, poolRoot: root(setOf(8)) } })
+		})
+
+		it("keeps the outstanding sends across a feed size mismatch, so a dropped one that lands still holds the cadence", async () => {
+			const t = await afterOutage()
+			// The feed serves the record's own root with another length: the feed's sets are dropped, not the sends.
+			t.s.record = { ...t.s.record, poolSize: 99n }
+			t.advance(root(set1), set1)
+			expect(await t.bot.tick()).toEqual({ post: false, reason: "size_mismatch" })
+			t.land(t.timedOut[0] as PostArgs)
+			t.advance(root(setOf(8)), setOf(8))
+			expect(await t.bot.tick()).toEqual({ post: false, reason: "list_held" })
+			expect(t.lines.find((l) => l.event === "list_held")).toMatchObject({ sequence: 2n, dueAt: 1_630n + 600n })
 		})
 
 		it("starts the cadence from a retried send's latest read when one of its sends lands", async () => {

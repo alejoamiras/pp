@@ -44,9 +44,11 @@ count. `births_stalled` warns once when the pending count has not fallen for `pe
 (default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
 throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `record`, `poster`,
 `l1Ceiling` (the Aztec node's Ethereum block for the tip's checkpoint), `l1Block`, `aspRootAt`, `aspApi`
-(the ASP API's root or leaves), `births` or `post`. Once the stop signal is set, the runner starts no tick,
-and a tick that throws then writes `tick_abandoned` with the same fields instead, since teardown stops the
-wallet and the reads under it. A tick whose failure surfaced before the signal stays `tick_failed`.
+(the ASP API's root or leaves), `births` or `post`. Once the stop signal is set, neither runner starts a
+tick. In the standalone, whose teardown stops the wallet and the reads under a running tick, a tick whose
+failure first surfaces after the signal writes `tick_abandoned` with the same fields instead, and asks the
+ASP API nothing more; one whose failure surfaced before the signal stays `tick_failed`, even if the signal
+comes while the tick still waits on the API's root.
 
 An `error` on any line (`tick_failed`, `tick_abandoned`, `births_pending`, `asp_root_unconfirmed`,
 `teardown_step`, `fatal`) is fixed words. The bot's own errors, the record reader's and the ASP request's are
@@ -74,7 +76,11 @@ between a client's path read and its wallet's anchor fails that spend. The stand
   first post goes at once. The bot remembers such sends once per pair of lists at a sequence, with the latest read of the
   pair, at most 4 pairs, as the snapshot book does, and 8 in all. A fifth drops the oldest and keeps only its
   sequence and read: the cadence moves for it only when a record at that sequence holds roots no remembered
-  send has, and starts then from the latest read dropped there.
+  send has, and starts then from the latest read dropped there. A heartbeat of the bot's that lands there
+  counts too, which holds the next change longer, never sooner. Outstanding sends survive a feed size
+  mismatch and are forgotten at a reset or once the record passes their sequence, so a prune that later
+  replaces a landed send with another one at that sequence is not seen, and the cadence counts from the
+  first.
 - A heartbeat would carry the waiting change, so it waits too, and posts can be up to the cadence
   apart.
 - When an attempt at the ASP API finds no set matching the selected block, as while the operator's
@@ -301,7 +307,8 @@ Ethereum block.
 Either runner refuses to start while the Aztec logger (`LOG_LEVEL`) is below info for any module: the
 bot's PXE decrypts the intake's births, and the SDK logs decrypted events and notes at verbose and debug.
 
-Either runner also refuses to start when the node answers another address for the registry, when the
+Either runner also refuses to start when the configured registry is not a whole Aztec address (`registry:
+not an Aztec address`, without echoing it), when the node answers another address for it, when the
 registry's instance does not run the class of the artifact the bot was built with (`registry <address>
 runs class …`), and when a token's instance does not run the labelled token's class, now or at its
 deployment. The PXE registers a mismatched artifact without complaint, and the bot then fails every tick:

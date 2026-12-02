@@ -13,13 +13,16 @@ function readersOwn(e: unknown): e is Error {
 	return kind === Error.prototype || kind === RangeError.prototype || e instanceof SnapshotError || e instanceof RegistryAddressError
 }
 
-/** The record port: the registry's record at a block hash, with the reader's own errors marked {@link fixed}. */
+/**
+ * The record port: the registry's record at a block hash, with the reader's own errors marked {@link fixed}. The
+ * signal's reason, which the reader rethrows as it is, stays unmarked whatever its class.
+ */
 export function recordPort(
 	o: { aztecNode: string; registry: Hex; signal?: AbortSignal },
 	read: typeof readRootRecord = readRootRecord,
 ): Ports["record"] {
 	return (at) =>
 		read({ ...o, at }).catch((e: unknown) => {
-			throw readersOwn(e) ? fixed(e) : e
+			throw !(o.signal?.aborted && e === o.signal.reason) && readersOwn(e) ? fixed(e) : e
 		})
 }

@@ -5,7 +5,17 @@ import { BN254_P } from "@pp/bridge-spec"
 import { MAX_LEAVES } from "@pp/label-paths"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import pkg from "../package.json" with { type: "json" }
-import { BOT_PRODUCT, DEFAULT_USER_AGENT, fetchLeaves, fetchScopedLeaves, fetchScopedRoot, isBotUserAgent, MAX_BODY_BYTES } from "./asp"
+import {
+	BOT_PRODUCT,
+	DEFAULT_USER_AGENT,
+	fetchLeaves,
+	fetchRoot,
+	fetchScopedLeaves,
+	fetchScopedRoot,
+	isBotUserAgent,
+	MAX_BODY_BYTES,
+} from "./asp"
+import { errorText } from "./error-text"
 
 const SCOPE = { chainId: 11155111, entrypoint: "0x3191ed61bc961667f368600caf147f08cffa2559" } as const
 const servers: { close(): void; closeAllConnections(): void }[] = []
@@ -59,6 +69,12 @@ describe("the ASP API client", () => {
 				"association-set/leaves: the User-Agent must start with pp-aztec-bridge-bot",
 			)
 		expect(asp.requests).toHaveLength(2)
+	})
+
+	it("fails in fixed words that a log line carries whole, and never the API's text", async () => {
+		const asp = await api((_, res) => res.writeHead(503).end(`upstream ${"https://user:key@gw.example"} said no`))
+		const logged = await fetchRoot(asp.url).catch(errorText)
+		expect(logged).toBe("association-set/root: HTTP 503")
 	})
 
 	it("sends one request per call: no redirect is followed, and a dropped connection is not retried", async () => {

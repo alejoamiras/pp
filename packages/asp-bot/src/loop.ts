@@ -119,8 +119,14 @@ export class Poster {
 	private confirmedAt: bigint | null = null
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
 	private resetAt: bigint | null = null
-	/** The running tick: its start, its birth counts once scanned, and its duration when it decided. */
-	private ctx: { started: number; step: Step; counts?: BirthCounts; decidedMs?: number } = { started: 0, step: "tip" }
+	/**
+	 * The running tick: its start, its birth counts once scanned, its duration when it decided, and whether the stop
+	 * had come when a failure first surfaced, before the ask that follows a decision.
+	 */
+	private ctx: { started: number; step: Step; counts?: BirthCounts; decidedMs?: number; stoppedAtFailure?: boolean } = {
+		started: 0,
+		step: "tip",
+	}
 	/** The sorted birth leaves and root last built, rebuilt only when the leaves differ. */
 	private births: { leaves: bigint[]; root: bigint } | null = null
 	/** The lowest pending count since it last dropped, and the ticks since then; `warned` once per stall. */
@@ -159,7 +165,8 @@ export class Poster {
 		try {
 			return await this.run(postNow)
 		} catch (e) {
-			this.log(this.opts.stopping?.() ? "tick_abandoned" : "tick_failed", { step: this.ctx.step, error: errorText(e) })
+			const abandoned = this.ctx.stoppedAtFailure ?? this.stopping()
+			this.log(abandoned ? "tick_abandoned" : "tick_failed", { step: this.ctx.step, error: errorText(e) })
 			return { post: false, reason: "error" }
 		} finally {
 			const ms = this.ctx.decidedMs ?? this.elapsedMs()
@@ -170,6 +177,10 @@ export class Poster {
 
 	private now(): number {
 		return this.opts.now ? this.opts.now() : performance.now()
+	}
+
+	private stopping(): boolean {
+		return this.opts.stopping?.() ?? false
 	}
 
 	private elapsedMs(): number {
@@ -209,9 +220,13 @@ export class Poster {
 		const record = await p.record(tip.hash)
 		// `set_poster` clears at a sequence of its own, so a cleared sequence names one reset: a list cached
 		// before it is dropped once, and one fetched since is reused while the chain's root stays the same.
-		// A second reset drops that list too.
+		// A second reset drops that list too, and a reset forgets the sends outstanding before it.
 		const resetAt = record.poolRoot === 0n ? record.sequence : null
-		if (resetAt !== null && resetAt !== this.resetAt) this.drop()
+		if (resetAt !== null && resetAt !== this.resetAt) {
+			this.drop()
+			this.pending = []
+			this.evicted.clear()
+		}
 		this.resetAt = resetAt
 		// Before any other read can fail: after `set_poster` clears the roots, `/latest` must stop serving.
 		this.book.setCurrent(record)
@@ -244,10 +259,14 @@ export class Poster {
 		if (!at) return { post: false, reason: "asp_root_mismatch" }
 		try {
 			return await this.decideOn(tip, record, at, postNow, l1Ceiling)
+		} catch (e) {
+			this.ctx.stoppedAtFailure = this.stopping()
+			throw e
 		} finally {
-			// After the decision, a failed send included, so the ask never counts toward a post's lag or `tick_slow`.
+			// After the decision, a failed send included, so the ask never counts toward a post's lag or `tick_slow`;
+			// never once teardown has begun.
 			this.ctx.decidedMs ??= this.elapsedMs()
-			if (matched && this.pool?.root === root) await this.confirm(this.pool, selected, tip.time)
+			if (!this.stopping() && matched && this.pool?.root === root) await this.confirm(this.pool, selected, tip.time)
 		}
 	}
 
@@ -534,14 +553,13 @@ export class Poster {
 		else this.log("asp_root_differs", { ...fields, apiRoot })
 	}
 
+	/** Forgets the feed's sets. Outstanding sends stay: a feed that mismatches says nothing about what can still land. */
 	private drop(): void {
 		this.pool = null
 		this.confirmedAt = null
 		this.poolAt = null
 		this.held = null
 		this.holding = false
-		this.pending = []
-		this.evicted.clear()
 	}
 
 	/** Serves the current record when its roots and lengths are the lists this process holds, as after a restart. */

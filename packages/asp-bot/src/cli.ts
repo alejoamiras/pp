@@ -31,6 +31,7 @@ async function run(c: BotConfig): Promise<void> {
 	const server = await claimServer(c.runId, book)
 	const live = await livePorts(c, (event, fields) => emit({ event, ...fields }))
 	const poster = new Poster(live.ports, book, { self: live.self, inclusionMarginSec: BigInt(c.inclusionMarginSec) })
+	let stopping = false
 	const runner = new Runner({
 		tick: (postNow) => poster.tick(postNow),
 		blockNumber: live.blockNumber,
@@ -40,8 +41,8 @@ async function run(c: BotConfig): Promise<void> {
 				: { url: server.url, port: server.port, poster: live.poster, birthIntake: live.birthIntake },
 		emit,
 		now: Date.now,
+		stopped: () => stopping,
 	})
-	let stopping = false
 	const stop = () => {
 		stopping = true
 	}

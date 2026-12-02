@@ -41,4 +41,11 @@ describe("the record port", () => {
 			server.close()
 		}
 	})
+
+	it("leaves the signal's reason unmarked, a plain Error included, as the real reader rethrows it", async () => {
+		const stop = new AbortController()
+		stop.abort(new Error("stop: https://user:key@node.example/rpc"))
+		const port = recordPort({ aztecNode: "http://127.0.0.1:9", registry: REGISTRY, signal: stop.signal }, readRootRecord)
+		await expect(port(AT).catch(errorText)).resolves.toBe("client Error")
+	})
 })
