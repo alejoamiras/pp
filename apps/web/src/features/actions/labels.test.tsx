@@ -254,4 +254,23 @@ describe("one amount from as many labels as it takes", () => {
 		expect(disabled(dialog.getByRole("button", { name: "Review" }))).toBe(true)
 		expect(app.control.state().sent.aztec).toBe(sent)
 	})
+
+	test("a step that reverts and is then read included at the finalized block ends the series as sent, offering nothing again", async () => {
+		let app: ReturnType<typeof renderApp> | undefined
+		const b = batches(async (n, send, on) => {
+			if (n === 2) app?.control.failNext("exitPrivate", "REVERTED")
+			return send(on)
+		})
+		// Its block is replaced before it is final, and another block carries the same transaction.
+		const included = (s: DataSource): DataSource => ({
+			...b.patch(s),
+			clock: { ...s.clock, aztecFinalized: async () => Number.MAX_SAFE_INTEGER },
+			receipts: { ...s.receipts, aztec: async () => ({ status: "success" }) },
+		})
+		app = renderApp({ store: withLabels([10, 10, 10, 10]), patch: included, poll: 50 })
+		const dialog = await open(app, "Withdraw to Ethereum")
+		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
+		await ended("done")
+		expect(dialog.queryByRole("button", { name: /Withdraw the remaining/ })).toBeNull()
+	})
 })

@@ -34,7 +34,8 @@ export function sentOutcome(action: TxAction, sent: Sent): TxOutcome {
 		return sent.txHash ? { ok: false, code: "TX_UNCONFIRMED", txHash: sent.txHash } : { ok: false, code: "UNKNOWN" }
 	// Aztec includes a transaction with no public call only as succeeded, so this answer is none.
 	if (!PUBLIC_STEP[action]) return { ok: false, code: "TX_UNCONFIRMED", txHash: sent.txHash }
-	return { ok: false, code: REVERTED[action] ?? "TX_REVERTED", ...(sent.reason ? { reason: sent.reason } : {}) }
+	// The hash goes with the revert: a later read can find that transaction included after all.
+	return { ok: false, code: REVERTED[action] ?? "TX_REVERTED", txHash: sent.txHash, ...(sent.reason ? { reason: sent.reason } : {}) }
 }
 
 /** Outcomes where the transaction may be on Aztec: never titled as one that did not go through, and nothing is sent after one. */

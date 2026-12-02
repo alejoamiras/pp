@@ -563,6 +563,35 @@ describe("the action dialogs", () => {
 		await waitFor(() => expect(held()).toBe(false))
 	})
 
+	test("an unshield that reverts and is then read included at the finalized block shows as sent in its open dialog, which offers it no more", async () => {
+		let unshields = 0
+		const app = renderApp({
+			poll: 50,
+			patch: (s) => ({
+				...s,
+				clock: { ...s.clock, aztecFinalized: async () => 40 },
+				aztec: {
+					...s.aztec,
+					unshield: async (_from, _a, on) => {
+						unshields++
+						on.handoff()
+						on.sent?.()
+						return { txHash: "0x01", status: "reverted", block: 40 }
+					},
+				},
+				// Its block is replaced before it is final, and another block carries the same transaction.
+				receipts: { ...s.receipts, aztec: async () => ({ status: "success" }) },
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
+		expect([dialog.queryByRole("button", { name: "Unshield" }), unshields]).toEqual([null, 1])
+	})
+
 	test.each([
 		["TX_DROPPED", "Not confirmed", "DROPPED"],
 		// A private send has no public step, so a reverted answer for one is no answer.

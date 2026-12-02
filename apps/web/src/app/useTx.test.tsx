@@ -12,7 +12,7 @@ import type { AztecReceipt, ReceiptPort, Sent, Timer } from "../data/ports"
 import { createSendLock } from "../data/send-lock"
 import type { AztecAddress } from "../data/stack-types"
 import { UNCONFIRMED } from "../data/tx"
-import { READ_WAIT_MS, type SendHooks, useTx } from "./useTx"
+import { READ_WAIT_MS, type SendHooks, type Tx, useTx } from "./useTx"
 
 afterEach(cleanup)
 
@@ -23,7 +23,7 @@ const OPTS = { amount: 5n, changes: [] }
 
 /**
  * `reading` is the account's balance read a refresh starts after a send; it lands when that promise settles.
- * `tips` answers the node's proven and finalized blocks, counting each read in `reads`. `host` renders around the hook.
+ * `tips` answers the node's proven and finalized blocks, counting each read in `reads`. `host` renders around the hook; `record` sees each render's value.
  */
 function tx(
 	o: {
@@ -32,6 +32,7 @@ function tx(
 		tips?: { proven(): number; finalized(): number }
 		timer?: Timer
 		host?: (hook: ReactNode) => ReactNode
+		record?: (t: Tx) => void
 	} = {},
 ) {
 	const { source, control } = createFixtureSource(null)
@@ -53,7 +54,14 @@ function tx(
 	const clock = tips && { ...source.clock, aztecProven: tip(tips.proven), aztecFinalized: tip(tips.finalized) }
 	const s = clock ? { ...withReceipts, clock } : withReceipts
 	const lock = createSendLock()
-	const hook = renderHook(() => useTx(s, refresh, lock), { wrapper })
+	const hook = renderHook(
+		() => {
+			const t = useTx(s, refresh, lock)
+			o.record?.(t)
+			return t
+		},
+		{ wrapper },
+	)
 	return { result: hook.result, unmount: hook.unmount, control, client, reads, lock }
 }
 
@@ -247,14 +255,14 @@ test("a landing that fails keeps the wait, and the next read of the finalized ti
 	})
 	await waitFor(() => expect(aztec).toHaveBeenCalledTimes(1))
 	await waitFor(() => expect(result.current.activity).toBeNull())
-	expect(result.current.blocked("shield", OTHER)).toBe("WAIT_FINALITY")
+	expect([result.current.blocked("shield", OTHER), result.current.landedLater.has(TX_HASH)]).toEqual(["WAIT_FINALITY", false])
 	fail = false
 	finalized = 41
 	await act(() => client.refetchQueries({ queryKey: ["clock", "aztec"] }))
 	await waitFor(() => expect(result.current.activity).toMatchObject({ action: "unshield", stage: "included" }))
 	await act(async () => land(1n))
 	await waitFor(() => expect(result.current.blocked("shield", OTHER)).toBeNull())
-	expect(aztec).toHaveBeenCalledTimes(2)
+	expect([aztec.mock.calls.length, result.current.landedLater.get(TX_HASH)]).toEqual([2, true])
 })
 
 test("a reverted send read included while the page's send is taken keeps the wait, and the next read of the tip lands it", async () => {
@@ -270,11 +278,50 @@ test("a reverted send read included while the page's send is taken keeps the wai
 	await waitFor(() => expect(aztec).toHaveBeenCalledTimes(1))
 	await act(async () => {})
 	act(() => claim?.())
-	expect([result.current.activity, result.current.blocked("shield", OTHER)]).toEqual([null, "WAIT_FINALITY"])
+	expect([result.current.activity, result.current.blocked("shield", OTHER), result.current.landedLater.size]).toEqual([
+		null,
+		"WAIT_FINALITY",
+		0,
+	])
 	await readTip(client)
 	await waitFor(() => expect(result.current.activity).toMatchObject({ action: "unshield", from: FROM, stage: "included" }))
 	await act(async () => land(1n))
 	await waitFor(() => expect(result.current.blocked("shield", OTHER)).toBeNull())
+	expect(result.current.landedLater.get(TX_HASH)).toBe(true)
+})
+
+test("a reverted unshield read included joins the sends landed later, with its read, no later than the render that ends the wait", async () => {
+	let land: (v: bigint) => void = () => {}
+	const renders: [UiCode | null, boolean | undefined][] = []
+	const record = (t: Tx) => void renders.push([t.blocked("shield", OTHER), t.landedLater.get(TX_HASH)])
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "success" })
+	const tips = { proven: () => 40, finalized: () => 40 }
+	const { result } = tx({ receipts: receiptsOf(aztec), tips, reading: new Promise((r) => (land = r)), record })
+	await act(async () => {
+		await result.current.run("unshield", FROM, revertingAt(40), OPTS)
+	})
+	await waitFor(() => expect(result.current.activity).toMatchObject({ action: "unshield", stage: "included" }))
+	await act(async () => land(1n))
+	await waitFor(() => expect(result.current.blocked("shield", OTHER)).toBeNull())
+	const since = renders.findIndex(([b]) => b === "WAIT_FINALITY")
+	const open = renders.slice(since).filter(([b]) => b === null)
+	expect([since >= 0, open.length > 0, open.every(([, read]) => read === true)]).toEqual([true, true, true])
+})
+
+test("a held send a Refresh reads included joins the sends landed later, with its read; one it reads pending does not", async () => {
+	let land: (v: bigint) => void = () => {}
+	const LATER: Hex = `0x${"ef".repeat(32)}`
+	const aztec = vi.fn<ReceiptPort["aztec"]>(async (h) => (h === TX_HASH ? { status: "success" } : { status: "pending" }))
+	const { result } = tx({ receipts: receiptsOf(aztec), reading: new Promise((r) => (land = r)) })
+	await act(async () => {
+		await result.current.run("unshield", FROM, unanswered(), OPTS)
+		await result.current.run("unshield", OTHER, unanswered(LATER), OPTS)
+	})
+	const checking = act(() => result.current.check())
+	await waitFor(() => expect(result.current.activity).toMatchObject({ action: "unshield", from: FROM, stage: "included" }))
+	await act(async () => land(1n))
+	await checking
+	expect([result.current.landedLater.get(TX_HASH), result.current.landedLater.has(LATER)]).toEqual([true, false])
 })
 
 test("a receipt read that answers included after the page let go of the hook lands nothing and takes no lock", async () => {

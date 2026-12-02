@@ -81,8 +81,10 @@ export function useAction(from: AztecAddress) {
 	const setFor = (n: number, s: ActionState) => {
 		if (mounted.current && attempt.current === n) setState(s)
 	}
+	// A send that failed and that the page lands later, on a Refresh or after its revert, reads as sent.
+	const later = state.kind === "failed" && state.txHash ? tx.landedLater.get(state.txHash) : undefined
 	return {
-		state,
+		state: later === undefined ? state : ({ kind: "done", read: later } as const),
 		async send(r: SendRequest, call: (guard: Guard) => Promise<Sent>): Promise<boolean> {
 			const { action, summary, amount, changes, recipient } = r
 			const n = ++attempt.current

@@ -28,6 +28,17 @@ export type SeriesState =
 
 type Call = (step: SeriesStep, guard: Guard) => Promise<Sent>
 
+/** `s` with each failed step the page landed later, on a Refresh or after its revert, read as landed. */
+function landedSteps(s: SeriesState, landedLater: ReadonlyMap<Hex, boolean>): SeriesState {
+	if (s.kind === "idle" || landedLater.size === 0) return s
+	const results = s.results.map((r): StepResult => {
+		if (r.kind !== "failed" || r.txHash === undefined) return r
+		const read = landedLater.get(r.txHash)
+		return read === undefined ? r : { kind: "landed", read, txHash: r.txHash }
+	})
+	return { ...s, results }
+}
+
 /**
  * Runs a series' transactions one at a time through the page's send lock, each as its own `run` of `action`,
  * and starts the next only after the last landed and its balances were read. Stop, before the wallet holds
@@ -90,7 +101,7 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 	}
 
 	return {
-		state,
+		state: landedSteps(state, tx.landedLater),
 		async start(series: Series, call: Call): Promise<void> {
 			const n = ++attempt.current
 			stopper.current = new AbortController()
