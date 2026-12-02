@@ -410,11 +410,15 @@ describe("the deposit port", () => {
 		const read = c.reads.readContract.mock.lastCall?.[0]
 		expect(read).toMatchObject({ address: VAULT, functionName: "commitments", args: [COMMITMENT] })
 		expect(read).not.toHaveProperty("blockHash")
+		const own = 78n
+		c.prepareDeposit.mockResolvedValueOnce({ ...(await c.prepareDeposit(1_000n)), commitment: own })
 		const lost = await port.prepare(1_000n)
 		c.state.commitments.clear()
 		c.wallets.push("lose")
 		expect(await runAll(port, lost)).toEqual(["uncertain"])
 		expect(await port.landed(lost.id)).toBe(false)
+		c.state.commitments.set(own, 1n)
+		expect(await port.landed(lost.id)).toBe(true)
 		expect(await refusal(port.landed("unknown"))).toBe("DEPOSIT_STEP_REFUSED")
 		expect(await refusal(c.port().landed(intent.id))).toBe("DEPOSIT_STEP_REFUSED")
 		c.close()

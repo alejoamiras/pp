@@ -121,6 +121,43 @@ describe("mint and deposit", () => {
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 		expect(dialog().queryByRole("button", { name: "Start again" })).toBeNull()
 		expect(control.state().sent.l1).toBe(1)
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await dialog().findByLabelText("Amount (USDC)")
+	})
+
+	test("closed while its deposit is with the wallet, the dialog reopens on that run and offers no second deposit", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.hangNext("send"))
+		await user.click(button("Deposit"))
+		await waitFor(() =>
+			expect(progress()).toEqual([
+				["Prove the deposit", "done"],
+				["Deposit 100 USDC", "current"],
+			]),
+		)
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("running")
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		expect(dialog().queryByRole("button", { name: "Deposit" })).toBeNull()
+	})
+
+	test("an unconfirmed deposit is still checked after leaving Balances and coming back", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "UNCONFIRMED"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Exits" }))
+		await user.click(screen.getByRole("button", { name: "Balances" }))
+		await user.click(await screen.findByRole("button", { name: "Mint and deposit" }))
+		expect((await dialog().findByTestId("deposit-failed")).dataset.code).toBe("DEPOSIT_UNCERTAIN")
+		await user.click(button("Start again"))
+		await dialog().findByText(LANDED)
+		expect(control.state().sent.l1).toBe(1)
 	})
 
 	test("closed while Start again checks, the dialog reopens on that run and checks again", async () => {
@@ -177,6 +214,9 @@ describe("mint and deposit", () => {
 		await dialog().findByLabelText("Amount (USDC)")
 		expect(dialog().queryByText(LANDED)).toBeNull()
 		expect(control.state().sent.l1).toBe(1)
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await dialog().findByLabelText("Amount (USDC)")
 	})
 
 	test("an operator's pool offers no deposit", async () => {
