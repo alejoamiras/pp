@@ -321,13 +321,26 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			blockHash: async (n) => (await base.node.getBlockData(BlockNumber(n)))?.blockHash.toString() ?? "",
 		})
 		let announced = 0
+		const took = new Map<string, number>()
+		const timed =
+			<A extends unknown[], R>(name: string, f: (...a: A) => Promise<R>) =>
+			async (...a: A): Promise<R> => {
+				const start = performance.now()
+				try {
+					return await f(...a)
+				} finally {
+					took.set(name, Math.round(performance.now() - start))
+				}
+			}
 		const seen: BirthSource = {
 			...src,
-			requests: async (token, toBlock) => {
+			syncedBlock: timed("sync", src.syncedBlock),
+			announcements: timed("shields", src.announcements),
+			requests: timed("requests", async (token: AztecAddress, toBlock: number) => {
 				const found = await src.requests(token, toBlock)
 				announced = found.length
 				return found
-			},
+			}),
 		}
 		const reader = new BirthReader(seen, [deployed.token.address], desk.intake, () => {})
 		/** One scan at the checkpointed tip, after one that brings the PXE level with it. */
@@ -338,7 +351,10 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			const start = performance.now()
 			const { leaves } = await reader.leaves(tip)
 			const ms = Math.round(performance.now() - start)
-			return { ms, receipts: reads.get("getTxReceipt") ?? 0, leaves: leaves?.length ?? -1, announced }
+			const parts = ["sync", "shields", "requests"].map((k) => took.get(k) ?? 0)
+			const [sync, shields, requests] = parts
+			const rest = ms - parts.reduce((a, b) => a + b, 0)
+			return { ms, sync, shields, requests, rest, receipts: reads.get("getTxReceipt") ?? 0, leaves: leaves?.length ?? -1, announced }
 		}
 		const before = await scan()
 		const opening = performance.now()
@@ -349,7 +365,9 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		// stderr directly: vitest under `bun --bun` drops console output from test files.
 		process.stderr.write(
 			`backlog: ${BACKLOG} unpaid requests opened in ${BACKLOG / PER_TX} txs (${openedSec} s); birth scan ${before.ms} ms -> ${after.ms} ms; ` +
-				`receipt reads ${before.receipts} -> ${after.receipts}; leaves ${before.leaves} -> ${after.leaves}\n`,
+				`receipt reads ${before.receipts} -> ${after.receipts}; leaves ${before.leaves} -> ${after.leaves}; ` +
+				`after: sync ${after.sync} ms, shield query ${after.shields} ms, request query ${after.requests} ms, ` +
+				`the rest (node reads, judging, combine) ${after.rest} ms\n`,
 		)
 		expect([after.receipts, after.leaves]).toEqual([before.receipts, before.leaves])
 	})
