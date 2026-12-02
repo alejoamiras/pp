@@ -44,6 +44,30 @@ describe("the checkpointed tip", () => {
 			await expect(checkpointedTip({ getChainTips: tips, getBlockData: async () => answer } as never)).rejects.toThrow(failing)
 		}
 	})
+
+	it("refuses a tips hash that is not 32 bytes of hex in fixed words, and keeps the others in lower case", async () => {
+		const text = "https://key@node.example/ answered"
+		const block = { number: 10, hash: hashOf(0xa10) }
+		const node = (checkpointed: unknown, proven = { number: 0, hash: hashOf(0) }) => ({
+			getChainTips: async () => ({ checkpointed, proven: { block: proven } }),
+			getBlockData: async () => ({ header: header(0xa10, 10, 1_000n) }),
+		})
+		const cases: [unknown, unknown, string][] = [
+			[{ block: { ...block, hash: text }, checkpoint: { number: 4, hash: hashOf(0xc4) } }, undefined, "checkpointed block's"],
+			[{ block, checkpoint: { number: 4, hash: text } }, undefined, "checkpoint's"],
+			[{ block, checkpoint: { number: 4, hash: hashOf(0xc4) } }, { number: 8, hash: text }, "proven block's"],
+		]
+		for (const [checkpointed, proven, what] of cases) {
+			const failed = checkpointedTip(node(checkpointed, proven as never) as never)
+			await expect(failed).rejects.toThrow(`node: the ${what} hash in its chain tips is not 32 bytes of hex`)
+		}
+		const upper = {
+			block: { ...block, hash: hashOf(0xa10).toUpperCase().replace("0X", "0x") },
+			checkpoint: { number: 4, hash: `0x${"C4".padStart(64, "0")}` },
+		}
+		const tip = await checkpointedTip(node(upper, { number: 8, hash: hashOf(0xa08).toUpperCase().replace("0X", "0x") }) as never)
+		expect([tip.hash, tip.checkpoint.hash, tip.proven?.hash]).toEqual([hashOf(0xa10), hashOf(0xc4), hashOf(0xa08)])
+	})
 })
 
 describe("the Ethereum block of the tip's checkpoint", () => {

@@ -7,8 +7,26 @@ export function fixed<E extends Error>(e: E): E {
 	return e
 }
 
-const NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/
-const CODE = /^-?\d{1,9}$|^[A-Za-z][A-Za-z0-9_]{0,39}$/
+const NAME = /^[A-Za-z]{1,64}$/
+
+/** Connection failures' codes from Node, Bun and undici, the only string codes logged: any other string could carry text. */
+const RUNTIME_CODES = new Set([
+	"ECONNRESET",
+	"ECONNREFUSED",
+	"ECONNABORTED",
+	"ETIMEDOUT",
+	"ENOTFOUND",
+	"EAI_AGAIN",
+	"EPIPE",
+	"EHOSTUNREACH",
+	"ENETUNREACH",
+	"ConnectionRefused",
+	"ConnectionClosed",
+	"FailedToOpenSocket",
+	"UND_ERR_SOCKET",
+	"UND_ERR_CONNECT_TIMEOUT",
+	"ABORT_ERR",
+])
 
 /** `read()`, or undefined when a getter on the way throws. */
 function tryRead(read: () => unknown): unknown {
@@ -19,17 +37,16 @@ function tryRead(read: () => unknown): unknown {
 	}
 }
 
-/** A numeric or identifier-shaped code from the error, its JSON-RPC cause, or its HTTP status. */
+/** A safe-integer code from the error, its JSON-RPC cause or its HTTP status, else a known runtime code on the error. */
 function codeOf(e: Error): string | undefined {
-	const candidates = [
+	const numbers = [
 		tryRead(() => (e as { code?: unknown }).code),
 		tryRead(() => ((e as { cause?: unknown }).cause as { code?: unknown } | undefined)?.code),
 		tryRead(() => (e as { status?: unknown }).status),
 	]
-	for (const c of candidates) {
-		if ((typeof c === "number" && Number.isSafeInteger(c)) || (typeof c === "string" && CODE.test(c))) return String(c)
-	}
-	return undefined
+	for (const c of numbers) if (typeof c === "number" && Number.isSafeInteger(c)) return String(c)
+	const own = numbers[0]
+	return typeof own === "string" && RUNTIME_CODES.has(own) ? own : undefined
 }
 
 /**

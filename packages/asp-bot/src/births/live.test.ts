@@ -14,7 +14,7 @@ import { labelledTokenArtifact } from "@pp/labelled-token"
 import { describe, expect, it } from "vitest"
 import { eventMeta } from "./events"
 import { liveBirthSource } from "./live"
-import { MAX_PAYMENT_PAGES } from "./pages"
+import { MAX_PAYMENTS } from "./pages"
 
 const token = AztecAddress.fromBigIntUnsafe(0x7001n)
 const owner = AztecAddress.fromBigIntUnsafe(0x0a11cen)
@@ -198,12 +198,12 @@ describe("liveBirthSource", () => {
 			await expect(scan(async () => before)).rejects.toThrow(/^node: a page of payments is outside the scan$/)
 		})
 
-		it("refuses an answer without its page, a page longer than asked, and a short page out of order or outside the scan", async () => {
-			const none = await sourceOver({ node: { getPublicLogsByTags: async () => [] } })
-			await expect(none.payments(token, 4, PIN)).rejects.toThrow(/^node: no page of payments in the answer$/)
+		it("refuses an answer without its page, and a short page out of order or outside the scan", async () => {
+			for (const answer of [[], null, [null]]) {
+				const none = await sourceOver({ node: { getPublicLogsByTags: async () => answer } })
+				await expect(none.payments(token, 4, PIN)).rejects.toThrow(/^node: no page of payments in the answer$/)
+			}
 			const page = await fullPage(() => 6)
-			const long = [...page, { ...page[19], logIndexWithinTx: 20 }]
-			await expect(scan(async () => long)).rejects.toThrow(/^node: a page of payments is longer than asked$/)
 			const repeated = [page[0], page[0]]
 			await expect(scan(async () => repeated)).rejects.toThrow(/^node: a page of payments is out of order$/)
 			const beyond = [page[0], { ...page[1], blockNumber: BlockNumber(PIN.number + 1) }]
@@ -213,18 +213,22 @@ describe("liveBirthSource", () => {
 			await expect(scan(overlap)).rejects.toThrow(/^node: a page of payments is out of order$/)
 		})
 
-		it("reads on past a short page until an empty one, asking 20 a page, so a node with smaller pages loses nothing", async () => {
+		it("reads on past a short page until an empty one at the node's own page size, so a node with other pages loses nothing", async () => {
 			const page = await fullPage(() => 6)
-			// A node that serves at most 7 a page.
+			const more = page.map((l) => ({ ...l, logIndexWithinTx: l.logIndexWithinTx + 20 }))
+			// A node that serves at most 7 a page, then one that serves 40.
 			const smaller = [page.slice(0, 7), page.slice(7, 14), page.slice(14), []]
 			const asked: unknown[] = []
-			const getPublicLogsByTags = async (q: { limitPerTag?: unknown }) => {
-				asked.push(q.limitPerTag)
+			const getPublicLogsByTags = async (q: Record<string, unknown>) => {
+				asked.push("limitPerTag" in q)
 				return [smaller.shift()]
 			}
 			const src = await sourceOver({ node: { getPublicLogsByTags } })
 			expect((await src.payments(token, 4, PIN)).map((p) => p.commitment)).toEqual(page.map((_, i) => BigInt(i)))
-			expect(asked).toEqual([20, 20, 20, 20])
+			expect(asked).toEqual([false, false, false, false])
+			const larger = [[...page, ...more], []]
+			const big = await sourceOver({ node: { getPublicLogsByTags: async () => [larger.shift()] } })
+			expect(await big.payments(token, 4, PIN)).toHaveLength(40)
 		})
 
 		it("ends a scan of one block, the pin, at an empty page after a full one", async () => {
@@ -233,8 +237,9 @@ describe("liveBirthSource", () => {
 			expect(await src.payments(token, PIN.number, PIN)).toHaveLength(20)
 		})
 
-		it(`reads ${MAX_PAYMENT_PAGES} pages of payments, which hold 100,000, and refuses a scan with more`, async () => {
+		it(`reads ${MAX_PAYMENTS} payments and refuses a scan with one more, whatever the pages' size`, async () => {
 			const page = await fullPage(() => 6)
+			const pages = MAX_PAYMENTS / page.length
 			// Each page advances by one transaction, so only an empty page or the limit ends the scan.
 			const advancing = (read: number) => page.map((l) => ({ ...l, txIndexWithinBlock: read }))
 			let reads = 0
@@ -242,10 +247,13 @@ describe("liveBirthSource", () => {
 				reads = read
 				return advancing(read)
 			}
-			await expect(scan(counted)).rejects.toThrow(/^births: the payment scan reached its limit of 5000 pages$/)
-			expect(reads).toBe(MAX_PAYMENT_PAGES + 1)
-			const payments = await scan(async (read) => (read <= MAX_PAYMENT_PAGES ? advancing(read) : []))
-			expect(payments).toHaveLength(100_000)
+			await expect(scan(counted)).rejects.toThrow(/^births: the payment scan passed its limit of 100000 payments$/)
+			expect(reads).toBe(pages + 1)
+			const payments = await scan(async (read) => (read <= pages ? advancing(read) : []))
+			expect(payments).toHaveLength(MAX_PAYMENTS)
+			const oneMore = async (read: number) =>
+				read <= pages ? advancing(read) : read === pages + 1 ? [{ ...page[0], blockNumber: BlockNumber(7) }] : []
+			await expect(scan(oneMore)).rejects.toThrow(/limit of 100000 payments$/)
 		})
 	})
 

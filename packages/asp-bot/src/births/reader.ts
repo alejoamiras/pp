@@ -14,7 +14,8 @@ export type Rescan = "none" | "rollback" | "full"
 
 /**
  * `births` and `requests` count the events judged, kept ones the PXE no longer returned included; `fresh` the
- * receipts read; `paidEvents` the candidate payments known after the tick; `syncMs` the PXE sync.
+ * receipts read; `refused` the refusals judged, logged or not; `paidEvents` the candidate payments known after the
+ * tick; `syncMs` the PXE sync.
  */
 export type BirthCounts = {
 	births: number
@@ -22,6 +23,7 @@ export type BirthCounts = {
 	fresh: number
 	pending: number
 	unresolved: number
+	refused: number
 	contested: number
 	paidEvents: number
 	rescan: Rescan
@@ -35,6 +37,7 @@ export const NO_BIRTHS: BirthCounts = {
 	fresh: 0,
 	pending: 0,
 	unresolved: 0,
+	refused: 0,
 	contested: 0,
 	paidEvents: 0,
 	rescan: "none",
@@ -117,6 +120,7 @@ export class BirthReader {
 			fresh: judged.fresh,
 			pending: tally.pending,
 			unresolved: tally.unresolved,
+			refused: tally.refused.length,
 			contested: tally.contested,
 			paidEvents: this.paidEvents(),
 			rescan: base.rescan,

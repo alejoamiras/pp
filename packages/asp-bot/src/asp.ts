@@ -26,8 +26,7 @@ export type AspRequest = { userAgent?: string; timeoutMs?: number }
 const LEAVES = "association-set/leaves"
 const ROOT = "association-set/root"
 
-/** Raised with a fixed message: nothing the API or the URL holds reaches a log through it. */
-/** Every message is fixed words: a path and a reason, never the API's text. */
+/** Raised with a fixed message, a path and a reason: nothing the API or the URL holds reaches a log through it. */
 class AspError extends Error {
 	constructor(message: string) {
 		super(message)

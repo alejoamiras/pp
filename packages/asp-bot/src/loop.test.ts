@@ -551,10 +551,15 @@ describe("a tick, edges", () => {
 		expect(await poster({ ...ports, tip: failing, log }).tick()).toEqual({ post: false, reason: "error" })
 		const pending = async () => ({ leaves: null, counts: NO_BIRTHS, error: unprintable })
 		expect(await poster({ ...ports, birthLeaves: pending, log }).tick()).toEqual({ post: false, reason: "births_pending" })
-		expect(lines.filter((l) => l.error !== undefined).map((l) => [l.event, l.error])).toEqual([
+		// Pending reads with no failure among them carry no error at all.
+		const waiting = async () => ({ leaves: null, counts: NO_BIRTHS })
+		expect(await poster({ ...ports, birthLeaves: waiting, log }).tick()).toEqual({ post: false, reason: "births_pending" })
+		expect(lines.filter((l) => l.event !== "tick").map((l) => [l.event, l.error])).toEqual([
 			["tick_failed", "a rejection that is not an Error"],
 			["births_pending", "a rejection that is not an Error"],
+			["births_pending", undefined],
 		])
+		expect("error" in (lines.at(-1) ?? {})).toBe(false)
 	})
 
 	it("logs a client's error by its class and code alone, never its text, which can name the endpoint and echo the answer", async () => {
@@ -1281,7 +1286,7 @@ describe("outstanding sends at one sequence", () => {
 	 * Sends that reach the node and time out, fail before they have a hash, land, or land with the node's
 	 * acknowledgement lost: the test says which. A logger that cannot write `unwritable` throws on it.
 	 */
-	function outstanding(unwritable?: string) {
+	function outstanding(unwritable?: string, listCadenceSec?: bigint) {
 		const c = chain()
 		const book = new SnapshotBook()
 		const lines: Record<string, unknown>[] = []
@@ -1305,7 +1310,7 @@ describe("outstanding sends at one sequence", () => {
 				lines.push({ event, ...f })
 			},
 		}
-		const bot = new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n })
+		const bot = new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n, ...(listCadenceSec ? { listCadenceSec } : {}) })
 		const land = (a: PostArgs) => {
 			c.s.record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 		}
@@ -1399,28 +1404,101 @@ describe("outstanding sends at one sequence", () => {
 		expect([t.book.has(2n), t.status("2"), t.status("latest")]).toEqual([false, 404, 200])
 	})
 
-	it(`keeps one pending send per pair of lists at a sequence, at most ${MAX_HELD_PER_SEQUENCE}, and counts a dropped one as landed for the cadence`, async () => {
+	it(`keeps one pending send per pair of lists at a sequence with its latest read, at most ${MAX_HELD_PER_SEQUENCE}, and leaves the cadence alone when one is dropped`, async () => {
 		const t = outstanding()
-		const state = t.bot as unknown as { pending: { poolRoot: bigint; readTime: bigint }[]; lastChangeReadTime: bigint | null }
+		type State = { pending: { poolRoot: bigint; readTime: bigint }[]; evicted: Map<bigint, bigint>; lastChangeReadTime: bigint | null }
+		const state = t.bot as unknown as State
 		expect((await t.bot.tick()).post).toBe(true)
-		// The same lists fail before they have a hash on every tick: one entry, not one per tick.
+		const posted = state.lastChangeReadTime
+		// The same lists fail before they have a hash on every tick: one entry, at the latest read, not one per tick.
 		t.mode.now = "unsent"
 		t.advance(root(setOf(3)), setOf(3))
-		for (let i = 0; i < 6; i++) await t.bot.tick()
-		expect(state.pending.map((p) => p.poolRoot)).toEqual([root(setOf(3))])
+		for (let i = 0; i < 6; i++) {
+			t.s.aztecTime += 10n
+			await t.bot.tick()
+		}
+		expect(state.pending.map((p) => [p.poolRoot, p.readTime])).toEqual([[root(setOf(3)), t.s.aztecTime]])
 		t.mode.now = "timeout"
-		for (const n of [4, 5, 6]) {
+		for (const n of [4, 5, 6, 7]) {
 			t.advance(root(setOf(n)), setOf(n))
 			await t.bot.tick()
 		}
-		const first = state.pending[0]
-		expect([state.pending.length, first?.poolRoot]).toEqual([MAX_HELD_PER_SEQUENCE, root(setOf(3))])
-		expect(state.lastChangeReadTime).toBeLessThan(first?.readTime as bigint)
-		// A fifth pair drops the oldest, which may still land, so the cadence starts from its read.
-		t.advance(root(setOf(7)), setOf(7))
-		await t.bot.tick()
+		// A fifth pair drops the oldest into `evicted`; the cadence's start stays the last landed change's.
 		expect(state.pending.map((p) => p.poolRoot)).toEqual([4, 5, 6, 7].map((n) => root(setOf(n))))
-		expect(state.lastChangeReadTime).toBe(first?.readTime)
+		expect([...state.evicted.keys()]).toEqual([2n])
+		expect(state.lastChangeReadTime).toBe(posted)
+		// Neither grows past its bound however many lists fail, and a reset forgets both.
+		for (let n = 8; n < 40; n++) {
+			t.advance(root(setOf(n)), setOf(n))
+			await t.bot.tick()
+		}
+		expect([state.pending.length, state.evicted.size]).toEqual([MAX_HELD_PER_SEQUENCE, 1])
+		// A prune can move the record back, leaving sends held at higher sequences: the bounds in all still hold.
+		for (let back = 60n; back > 0n; back -= 5n) {
+			t.s.record = { ...t.s.record, sequence: back }
+			for (let n = 3; n <= 3 + MAX_HELD_PER_SEQUENCE; n++) {
+				t.advance(root(setOf(n)), setOf(n))
+				await t.bot.tick()
+			}
+		}
+		expect([state.pending.length, state.evicted.size]).toEqual([2 * MAX_HELD_PER_SEQUENCE, 2 * MAX_HELD_PER_SEQUENCE])
+		t.reset()
+		t.mode.now = "land"
+		await t.bot.tick()
+		expect([state.pending.length, state.evicted.size]).toEqual([0, 0])
+	})
+
+	describe("with a cadence", () => {
+		/** A landed change at 1,000, the cadence passed, then five failed sends of new lists at sequence 2: the first is dropped. */
+		const afterOutage = async () => {
+			const t = outstanding(undefined, 600n)
+			expect((await t.bot.tick()).post).toBe(true)
+			t.s.aztecTime = 1_600n
+			t.mode.now = "timeout"
+			for (const n of [3, 4, 5, 6, 7]) {
+				t.advance(root(setOf(n)), setOf(n))
+				expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
+			}
+			t.mode.now = "land"
+			return t
+		}
+
+		it("posts a change at once when the outage ends, as no dropped send landed", async () => {
+			const t = await afterOutage()
+			t.advance(root(setOf(8)), setOf(8))
+			expect(await t.bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(setOf(8)) } })
+		})
+
+		it("holds the next change for the cadence from the latest dropped read when a record at its sequence may be a dropped send", async () => {
+			const t = await afterOutage()
+			const dropped = t.timedOut[0] as PostArgs
+			t.land(dropped)
+			// The dropped send for set3 was read at 1,630, after the cadence's last start at 1,000.
+			t.advance(root(setOf(8)), setOf(8))
+			expect(await t.bot.tick()).toEqual({ post: false, reason: "list_held" })
+			expect(t.lines.find((l) => l.event === "list_held")).toMatchObject({ sequence: 2n, dueAt: 1_630n + 600n })
+			t.s.aztecTime = 1_630n + 600n
+			expect(await t.bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, poolRoot: root(setOf(8)) } })
+		})
+
+		it("starts the cadence from a retried send's latest read when one of its sends lands", async () => {
+			const t = outstanding(undefined, 600n)
+			expect((await t.bot.tick()).post).toBe(true)
+			t.s.aztecTime = 1_600n
+			t.mode.now = "timeout"
+			t.advance(root(setOf(3)), setOf(3))
+			await t.bot.tick()
+			t.s.aztecTime += 200n
+			await t.bot.tick()
+			// The first send lands; the second, read 200 s later, might have instead.
+			t.land(t.timedOut[0] as PostArgs)
+			t.mode.now = "land"
+			t.advance(root(setOf(4)), setOf(4))
+			t.s.aztecTime = 1_630n + 600n
+			expect(await t.bot.tick()).toEqual({ post: false, reason: "list_held" })
+			t.s.aztecTime = 1_830n + 600n
+			expect((await t.bot.tick()).post).toBe(true)
+		})
 	})
 
 	it("holds at most four sends at one sequence: a fifth drops the oldest, whose record then has no body here", async () => {

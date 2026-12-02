@@ -130,6 +130,8 @@ describe("a birth", () => {
 			refusalLogLimit: 3,
 		})
 		for (let tick = 0; tick < 3; tick++) expect(await leavesOf(reader)).toEqual([aspLeaf(a.event.label)])
+		// Every tick's counts still say how many it refused, logged or not.
+		expect((await reader.leaves(AT)).counts.refused).toBe(5)
 		expect(lines.map((l) => [l.event, l.txHash ?? l.limit])).toEqual([
 			["birth_refused", "0xf1"],
 			["birth_refused", "0xf2"],

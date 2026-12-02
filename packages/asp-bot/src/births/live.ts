@@ -9,11 +9,11 @@ import { computeRootFromSiblingPath } from "@aztec-labs/foundation/trees"
 import { type ContractArtifact, decodeFromAbi, type EventMetadataDefinition } from "@aztec-labs/stdlib/abi"
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeLogTag, computeMerkleHash } from "@aztec-labs/stdlib/hash"
-import { type LogCursor, Tag } from "@aztec-labs/stdlib/logs"
+import { type LogCursor, type LogResult, Tag } from "@aztec-labs/stdlib/logs"
 import { type BlockHeader, type TxEffect, type TxReceipt, verifyTxEffectMembershipWitness } from "@aztec-labs/stdlib/tx"
 import type { Anchoring, BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
 import { eventMeta } from "./events"
-import { allPages, PAYMENTS_PER_PAGE } from "./pages"
+import { allPages } from "./pages"
 import type { BirthPin, BirthSource } from "./source"
 import { fixed } from "../error-text"
 
@@ -141,14 +141,15 @@ export async function liveBirthSource(o: {
 				fromBlock: BlockNumber(fromBlock),
 				toBlock: through(pin.number),
 				referenceBlock,
-				limitPerTag: PAYMENTS_PER_PAGE,
 			}
+			// No `limitPerTag`: a node refuses one above its own cap, and only an empty page ends the scan.
 			const page = async (afterLog: LogCursor | undefined) => {
-				const answer = await o.node.getPublicLogsByTags({ ...query, tags: [{ tag: new Tag(paidTag), afterLog }] })
+				const answer: unknown = await o.node.getPublicLogsByTags({ ...query, tags: [{ tag: new Tag(paidTag), afterLog }] })
 				// One page per tag asked; the node's schema also admits none, which must not read as the end.
-				const [logs] = answer
-				if (answer.length !== 1 || !logs) throw fixed(new Error("node: no page of payments in the answer"))
-				return logs
+				if (!Array.isArray(answer) || answer.length !== 1 || !Array.isArray(answer[0])) {
+					throw fixed(new Error("node: no page of payments in the answer"))
+				}
+				return answer[0] as LogResult[]
 			}
 			const logs = await allPages(page, fromBlock, pin.number)
 			return logs.map((l) => ({

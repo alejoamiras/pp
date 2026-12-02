@@ -61,6 +61,12 @@ export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspR
 
 type Pool = { root: bigint; leaves: bigint[] }
 type PendingSend = { sequence: bigint; poolRoot: bigint; birthRoot: bigint; readTime: bigint }
+
+/** Sends held in `pending`, and sequences in `evicted`, in all: sends go at the sequence after the record's. */
+const MAX_PENDING_SENDS = 2 * MAX_HELD_PER_SEQUENCE
+
+const later = (a: bigint | null | undefined, b: bigint): bigint => (a === null || a === undefined || b > a ? b : a)
+
 /** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
 type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
@@ -97,6 +103,8 @@ export class Poster {
 	private lastChangeReadTime: bigint | null = null
 	/** List-changing posts sent but not known to have landed, with their read times; see `notePending` for the bound. */
 	private pending: PendingSend[] = []
+	/** Per sequence, the latest read of a send dropped from `pending` at its bound, which may still land unseen. */
+	private evicted = new Map<bigint, bigint>()
 	/** The newest selected block at which `pool` was matched, where a bot with a cadence can still post it. */
 	private poolAt: L1Block | null = null
 	/** Whether a list change has been held since the last landed post. */
@@ -250,7 +258,7 @@ export class Poster {
 		this.watch(scan.counts)
 		// A set missing an unjudged birth would drop it from the next root.
 		if (!scan.leaves) {
-			return this.halt("births_pending", { error: errorText(scan.error) })
+			return this.halt("births_pending", scan.error === undefined ? {} : { error: errorText(scan.error) })
 		}
 		const birthLeaves = [...scan.leaves].sort(ascending)
 		const birthRoot = this.birthRoot(birthLeaves)
@@ -343,7 +351,7 @@ export class Poster {
 		this.book.setCurrent(args)
 		this.lastReadTime = readTime
 		if (changes) this.lastChangeReadTime = readTime
-		this.pending = this.pending.filter((s) => s.sequence > args.sequence)
+		this.forgetThrough(args.sequence)
 		const held = this.holding
 		this.holding = false
 		this.log("posted", { ...args, readTime, inclusionTime, age: inclusionTime - args.rootTime, ...(held ? { held } : {}) })
@@ -362,32 +370,58 @@ export class Poster {
 	}
 
 	/**
-	 * A change post whose send failed may still have landed: a record at its sequence with its roots says
-	 * so, and it starts the cadence. A pending post at or below the record's sequence can no longer land.
+	 * A change post whose send failed may still have landed: a record at its sequence with its roots says so, and it
+	 * starts the cadence. So may one dropped at the bound, whose roots are gone: a record at its sequence with roots no
+	 * held send has, and not a reset, starts the cadence from the latest read dropped there. A pending post at or below
+	 * the record's sequence can no longer land.
 	 */
 	private noteLanded(record: RootRecord): void {
 		const ours = this.pending.find(
 			(s) => s.sequence === record.sequence && s.poolRoot === record.poolRoot && s.birthRoot === record.birthRoot,
 		)
-		this.pending = this.pending.filter((s) => s.sequence > record.sequence)
-		if (!ours) return
-		if (this.lastChangeReadTime === null || ours.readTime > this.lastChangeReadTime) this.lastChangeReadTime = ours.readTime
+		const evicted = record.poolRoot === 0n ? undefined : this.evicted.get(record.sequence)
+		this.forgetThrough(record.sequence)
+		const landed = ours?.readTime ?? evicted
+		if (landed === undefined) return
+		this.lastChangeReadTime = later(this.lastChangeReadTime, landed)
 		this.holding = false
 	}
 
+	/** Forgets every send, held or dropped, at or below `sequence`. */
+	private forgetThrough(sequence: bigint): void {
+		this.pending = this.pending.filter((s) => s.sequence > sequence)
+		for (const k of [...this.evicted.keys()]) if (k <= sequence) this.evicted.delete(k)
+	}
+
 	/**
-	 * Notes a list-changing send: once per pair of lists at its sequence, keeping the first read, as the book keeps
-	 * one body per pair. Past {@link MAX_HELD_PER_SEQUENCE} pairs at one sequence the oldest is dropped. It may still
-	 * land unseen, so the cadence starts from its read as if it had.
+	 * Notes a list-changing send once per pair of lists at its sequence, with the latest read of the pair, since any of
+	 * its sends may be the one that lands. Past {@link MAX_HELD_PER_SEQUENCE} pairs at one sequence, or
+	 * {@link MAX_PENDING_SENDS} in all, the oldest is dropped into `evicted`, which leaves the cadence alone until a
+	 * record at its sequence shows it may have landed.
 	 */
 	private notePending(s: PendingSend): void {
-		const same = this.pending.filter((p) => p.sequence === s.sequence)
-		if (same.some((p) => p.poolRoot === s.poolRoot && p.birthRoot === s.birthRoot)) return
+		const same = this.pending.find((p) => p.sequence === s.sequence && p.poolRoot === s.poolRoot && p.birthRoot === s.birthRoot)
+		if (same) {
+			same.readTime = later(same.readTime, s.readTime)
+			return
+		}
 		this.pending.push(s)
-		const [oldest] = same
-		if (same.length < MAX_HELD_PER_SEQUENCE || !oldest) return
-		this.pending = this.pending.filter((p) => p !== oldest)
-		if (this.lastChangeReadTime === null || oldest.readTime > this.lastChangeReadTime) this.lastChangeReadTime = oldest.readTime
+		for (let oldest = this.overBound(s.sequence); oldest; oldest = this.overBound(s.sequence)) {
+			this.pending = this.pending.filter((p) => p !== oldest)
+			// Re-set last, so the bound on `evicted` drops the sequence dropped into longest ago.
+			const was = this.evicted.get(oldest.sequence)
+			this.evicted.delete(oldest.sequence)
+			this.evicted.set(oldest.sequence, later(was, oldest.readTime))
+			const [first] = this.evicted.keys()
+			if (this.evicted.size > MAX_PENDING_SENDS && first !== undefined) this.evicted.delete(first)
+		}
+	}
+
+	/** The send to drop: the oldest at `sequence` past its bound, else the oldest of all past theirs. */
+	private overBound(sequence: bigint): PendingSend | undefined {
+		const at = this.pending.filter((p) => p.sequence === sequence)
+		if (at.length > MAX_HELD_PER_SEQUENCE) return at[0]
+		return this.pending.length > MAX_PENDING_SENDS ? this.pending[0] : undefined
 	}
 
 	private cadence(): bigint {
@@ -504,6 +538,7 @@ export class Poster {
 		this.held = null
 		this.holding = false
 		this.pending = []
+		this.evicted.clear()
 	}
 
 	/** Serves the current record when its roots and lengths are the lists this process holds, as after a restart. */

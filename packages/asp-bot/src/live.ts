@@ -16,7 +16,7 @@ import { SponsoredFPCContract } from "@aztec-labs/noir-contracts.js/SponsoredFPC
 import { EmbeddedWallet } from "@aztec-labs/wallets/embedded"
 import { aspRootRegistryArtifact } from "@pp/bridge-core/asp-registry-artifact"
 import { actorAccount, createActor, FEE_CEILING } from "@pp/bridge-core/sandbox"
-import { type Hex, readRootRecord } from "@pp/label-paths"
+import type { Hex } from "@pp/label-paths"
 import { labelledTokenArtifact } from "@pp/labelled-token"
 import { BaseError, ContractFunctionRevertedError, createPublicClient, http, parseAbi } from "viem"
 import { botSecret, localBotAccounts } from "./accounts"
@@ -27,6 +27,8 @@ import type { L1Block, PostArgs } from "./decide"
 import type { BotConfig } from "./handle"
 import { type BlockSource, type L1Tag, selectBlock } from "./l1"
 import type { Ports } from "./loop"
+import { recordPort } from "./record-port"
+import { registryInstance } from "./registry-instance"
 import { assertQuietAztecLogs } from "./log-level"
 import { checkpointedTip, publishBlock } from "./tip"
 import { fixed } from "./error-text"
@@ -110,24 +112,9 @@ class BotWallet extends EmbeddedWallet {
 	}
 }
 
-/**
- * The registry's instance, refused unless it runs the class of the artifact this bot was built with: a bot built
- * from another tree would register a wrong artifact, which the PXE accepts silently, and then fail every tick.
- * Only the current class counts, since the bot reads the registry's present storage and never its history.
- */
-async function registryInstance(s: LiveSpec, node: Node) {
-	const registry = AztecAddress.fromStringUnsafe(s.registry)
-	const instance = await node.getContract(registry)
-	if (!instance) throw fixed(new Error(`node: no registry at ${s.registry}`))
-	const { id } = await getContractClassFromArtifact(aspRootRegistryArtifact)
-	const now = instance.currentContractClassId
-	if (!now.equals(id)) throw fixed(new Error(`registry ${s.registry} runs class ${now}, not the ASP root registry's ${id}`))
-	return { registry, instance }
-}
-
 async function walletFor(s: LiveSpec, node: Node) {
 	assertQuietAztecLogs()
-	const { registry, instance } = await registryInstance(s, node)
+	const { registry, instance } = await registryInstance(s.registry, node)
 	const wallet = await BotWallet.create(s.aztecNode, {
 		pxeConfig: { proverEnabled: s.proverEnabled, dataDirectory: s.store },
 	})
@@ -227,11 +214,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 		const send = { from: actor.address, fee, wait: { waitForStatus: TxStatus.CHECKPOINTED, timeout: s.postTimeoutSec } }
 		const ports: Ports = {
 			tip: () => checkpointedTip(node),
-			// The record reader's errors are fixed words by its contract: a method, a status or a code, never a node's text.
-			record: (at) =>
-				readRootRecord({ aztecNode: s.aztecNode, registry: s.registry, at, signal: s.signal }).catch((e: unknown) => {
-					throw e instanceof Error ? fixed(e) : e
-				}),
+			record: recordPort({ aztecNode: s.aztecNode, registry: s.registry, signal: s.signal }),
 			poster: (at) => role("poster", at),
 			selectL1: (aztecTime, maxNumber) => selectBlock(l1.blocks, s.tag, aztecTime, maxNumber),
 			l1PublishBlock: (tip) => publishBlock(node, tip),

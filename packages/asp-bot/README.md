@@ -37,8 +37,8 @@ Each length is the one the bot built its root from, so the record commits the li
 feed that lied when the bot posted is not caught by any client (see `@pp/label-paths`).
 
 Every line the tick writes carries `tickMs`, the tick's time so far, and once the births are read their
-counts: `births` and `requests` judged, `fresh` receipts read, `pending`, `unresolved`, `contested`,
-`paidEvents`, `rescan` (`none`, `rollback` or `full`) and `syncMs`, the PXE sync. A tick that takes more
+counts: `births` and `requests` judged, `fresh` receipts read, `pending`, `unresolved`, `refused` (logged
+or not), `contested`, `paidEvents`, `rescan` (`none`, `rollback` or `full`) and `syncMs`, the PXE sync. A tick that takes more
 than `tickWarnSec` (default 300) to decide writes `tick_slow`; the wait for a post's inclusion does not
 count. `births_stalled` warns once when the pending count has not fallen for `pendingStallTicks` ticks
 (default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
@@ -46,12 +46,19 @@ throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `r
 `l1Ceiling` (the Aztec node's Ethereum block for the tip's checkpoint), `l1Block`, `aspRootAt`, `aspApi`
 (the ASP API's root or leaves), `births` or `post`.
 
-An `error` on any line (`tick_failed`, `births_pending`, `asp_root_unconfirmed`, `teardown_step`, `fatal`)
-is fixed words. The bot's own errors, the record reader's and the ASP request's are logged whole. Any other
-error, from the Aztec node client, viem, the wallet or the runtime, is logged as `client <class>`, with its
-code when it has one (`client Error, code -32702`). The Aztec client puts the host's URL and the answer's body
-into its text, and viem the URL and the request, and a URL can carry a key. A rejection that is not an Error
-is logged as `a rejection that is not an Error`.
+An `error` on any line (`tick_failed`, `births_pending`, `asp_root_unconfirmed`, `teardown_step`,
+`fatal`) is fixed words. The bot's own errors, the record reader's and the ASP request's are
+logged whole. Any other error, from the Aztec node client, viem, the wallet or the runtime, is logged as
+`client <class>`, with its numeric code when it has one (`client Error, code -32702`) or a connection
+failure's code from a fixed list (`ECONNREFUSED`, `ETIMEDOUT`, …). The Aztec client puts the host's URL and
+the answer's body into its text, and viem the URL and the request, and a URL can carry a key. A rejection
+that is not an Error is logged as `a rejection that is not an Error`. `births_pending` carries `error` only
+when a read failed; pending reads alone carry none.
+
+The Aztec SDK's own lines are not the bot's: its node client writes a warning with the failed call's error,
+URL included, which `LOG_LEVEL` at `error` would hide only with every other SDK warning, and it takes no
+logger the bot could filter. Point the bot at a node URL that carries no key, or keep the SDK's lines out
+of shared logs.
 
 ### The list cadence
 
@@ -62,9 +69,10 @@ between a client's path read and its wallet's anchor fails that spend. The stand
 - A change waits until that much Aztec chain time has passed since the read of this process's last
   list-changing post, then posts with every change the bot can match by then. A post whose send
   failed but which landed counts, once the record shows its roots at its sequence. After `set_poster` clears the record, the
-  first post goes at once. The bot remembers such sends once per pair of lists at a sequence, at most 4 pairs, as the
-  snapshot book does. A fifth drops the oldest, and the cadence then starts from that send's read, since it may
-  still land unseen.
+  first post goes at once. The bot remembers such sends once per pair of lists at a sequence, with the latest read of the
+  pair, at most 4 pairs, as the snapshot book does, and 8 in all. A fifth drops the oldest and keeps only its
+  sequence and read: the cadence moves for it only when a record at that sequence holds roots no remembered
+  send has, and starts then from the latest read dropped there.
 - A heartbeat would carry the waiting change, so it waits too, and posts can be up to the cadence
   apart.
 - When an attempt at the ASP API finds no set matching the selected block, as while the operator's
@@ -133,14 +141,13 @@ since the last one, not the whole history.
   its answers agree again or the bot restarts. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
   once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
-- **Page limit.** The payment scan asks each page for at most 20 payments after the last one before,
-  and reads on until a page comes back empty: a short page is not the end, since a node can serve fewer
-  than asked. It fails the tick at step `births` when an answer has no page, a page holds more than 20,
-  or any payment on a page does not come after the one before it or lies outside the blocks asked for.
-  It reads at most `MAX_PAYMENT_PAGES`, 5,000 pages that carry payments (100,000 at 20 a page): a scan
-  whose next page still carries one fails the tick the same way. A full scan reads every payment since
-  the token's deployment, so a deployment past that count fails every full scan, and needs the constant
-  raised.
+- **Page limit.** The payment scan asks each page for the payments after the last one before, at the
+  node's own page size, and reads on until a page comes back empty: a short page is not the end, since
+  nodes serve different sizes. It fails the tick at step `births` when an answer has no page, or any
+  payment on a page does not come after the one before it or lies outside the blocks asked for. It reads
+  at most `MAX_PAYMENTS`, 100,000 payments: a scan whose pages carry more fails the tick the same way. A
+  full scan reads every payment since the token's deployment, so a deployment past that count fails every
+  full scan, and needs the constant raised.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
   contradicts itself, or an event the PXE reports in another block than its receipt is refused for
   the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
@@ -196,7 +203,8 @@ Each refusal (`birth_refused`, `request_refused`, `payment_refused`) is logged o
 10,000 distinct ones (`REFUSAL_LOG_LIMIT`). Every tick presents every refusal it holds again, so the reader
 cannot forget old ones to make room without logging them again on each tick. Past the limit it writes one
 `refusals_unlogged {limit}` and logs no more refusals until a restart, and those births, requests and
-payments stay refused. Anyone can cause a refusal for the price of a transaction.
+payments stay refused; every line's `refused` count still says how many the tick holds. Anyone can cause a
+refusal for the price of a transaction.
 
 The pin is the checkpointed block, not the proven one. A prune of unproven blocks can drop B after a
 root admitting its label is posted, and another code holder can then pay the request with a payer
@@ -291,11 +299,12 @@ Ethereum block.
 Either runner refuses to start while the Aztec logger (`LOG_LEVEL`) is below info for any module: the
 bot's PXE decrypts the intake's births, and the SDK logs decrypted events and notes at verbose and debug.
 
-Either runner also refuses to start when the registry's instance does not run the class of the artifact
-the bot was built with (`registry <address> runs class …`), and when a token's instance does not run the
-labelled token's class, now or at its deployment. The PXE registers a mismatched artifact without
-complaint, and the bot then fails every tick: a bot built from another tree must not get that far. The
-registry's current class alone counts, since the bot reads its present storage and never its history.
+Either runner also refuses to start when the node answers another address for the registry, when the
+registry's instance does not run the class of the artifact the bot was built with (`registry <address>
+runs class …`), and when a token's instance does not run the labelled token's class, now or at its
+deployment. The PXE registers a mismatched artifact without complaint, and the bot then fails every tick:
+a bot built from another tree must not get that far. The registry has no upgrade path, so its current
+class is the one it was deployed with.
 
 ## The ASP API
 
@@ -404,15 +413,15 @@ The bot reads the registry, the payments and the receipts through one Aztec node
 node or a pool of replicas behind one address.
 
 - **Anchored reads.** The payment pages and the record's slots name the block they read as of by
-  number and hash. An Aztec 6.0.0 node holds such a read briefly when it has not seen that block, for a
+  number and hash; the poster check names it by hash alone. An Aztec 6.0.0 node holds such a read briefly when it has not seen that block, for a
   replica that is a block behind, and then refuses it ("Reference block … not found"; about 6 s on the
   testnet endpoint). A node writes a block and its logs in one transaction, so one that holds the pin
   holds every payment at or below it. A replica that is behind therefore fails the tick; it never
   answers short. What stays trusted is that a replica that answers does not lie: one that drops a payment
   from a well-formed page is not caught (above).
-- **Page size.** The scan asks for its page size itself and ends only at an empty page, so it does not
+- **Page size.** The scan takes the node's own page size and ends only at an empty page, so it does not
   depend on how many logs a node serves a page. A node that served fewer than 20 used to end every scan
-  after its first page, with no line.
+  after its first page, with no line; asking for 20 would be refused by a node whose cap is lower.
 - **The checkpoint read.** The ceiling step's checkpoint read is not anchored, and a node does not hold
   it. A replica that has not yet seen the tip's checkpoint on Ethereum fails that one tick at
   `l1Ceiling`, and the next block's tick reads it again.
