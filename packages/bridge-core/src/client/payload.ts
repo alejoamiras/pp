@@ -13,16 +13,13 @@ import {
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { getContractInstanceFromInstantiationParams } from "@aztec-labs/stdlib/contract"
 import { ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
-
-let fpc: Promise<AztecAddress> | undefined
+import { onceFulfilled } from "./once"
 
 /** The canonical SponsoredFPC's address, derived from its artifact and salt as the local network and testnet deploy it. */
-export function sponsoredFpcAddress(): Promise<AztecAddress> {
-	fpc ??= getContractInstanceFromInstantiationParams(SponsoredFPCContract.artifact, { salt: new Fr(SPONSORED_FPC_SALT) }).then(
-		(i) => i.address,
-	)
-	return fpc
-}
+export const sponsoredFpcAddress: () => Promise<AztecAddress> = onceFulfilled(async () => {
+	const instance = await getContractInstanceFromInstantiationParams(SponsoredFPCContract.artifact, { salt: new Fr(SPONSORED_FPC_SALT) })
+	return instance.address
+})
 
 /**
  * `p` with the SponsoredFPC's payment merged in. A wallet takes the fee payer from the payload, so

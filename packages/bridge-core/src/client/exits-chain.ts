@@ -40,6 +40,7 @@ import { callPayload, sponsored } from "./payload"
 import { publicEventsPage } from "./public-events"
 import { windowedLogs } from "./resolve"
 import type { ClientTiming } from "./timing"
+import { onceFulfilled } from "./once"
 import type { ExitTicket } from "./types"
 
 const EXIT_SETTLED = getAbiItem({ abi: PROCESSOR_PORTAL_ABI, name: "ExitSettled" })
@@ -64,27 +65,22 @@ const TICKET_EVENTS = { ragequit: "RagequitTicket", public: "PublicExitTicket" }
 
 type TicketKind = keyof typeof TICKET_EVENTS
 
-let metadata: Promise<Record<TicketKind, EventMetadataDefinition>> | undefined
-
 /** Each ticket event's selector and field layout, as the committed hub artifact declares them. */
-export function ticketEvents(): Promise<Record<TicketKind, EventMetadataDefinition>> {
-	metadata ??= (async () => {
-		const events = (tokenBridgeHubArtifact.outputs.structs.events ?? []) as Extract<AbiType, { kind: "struct" }>[]
-		const of = async (name: string): Promise<EventMetadataDefinition> => {
-			const abiType = events.find((e) => e.path.endsWith(`::${name}`))
-			if (!abiType) throw new BridgeClientError("DEPLOYMENT_MISMATCH", { source: "TicketEventMissing" })
-			// The signature reads only each field's name and type; visibility is a function parameter's.
-			const fields = abiType.fields as Parameters<typeof decodeFunctionSignature>[1]
-			return {
-				eventSelector: await EventSelector.fromSignature(decodeFunctionSignature(name, fields)),
-				abiType,
-				fieldNames: abiType.fields.map((f) => f.name),
-			}
+export const ticketEvents: () => Promise<Record<TicketKind, EventMetadataDefinition>> = onceFulfilled(async () => {
+	const events = (tokenBridgeHubArtifact.outputs.structs.events ?? []) as Extract<AbiType, { kind: "struct" }>[]
+	const of = async (name: string): Promise<EventMetadataDefinition> => {
+		const abiType = events.find((e) => e.path.endsWith(`::${name}`))
+		if (!abiType) throw new BridgeClientError("DEPLOYMENT_MISMATCH", { source: "TicketEventMissing" })
+		// The signature reads only each field's name and type; visibility is a function parameter's.
+		const fields = abiType.fields as Parameters<typeof decodeFunctionSignature>[1]
+		return {
+			eventSelector: await EventSelector.fromSignature(decodeFunctionSignature(name, fields)),
+			abiType,
+			fieldNames: abiType.fields.map((f) => f.name),
 		}
-		return { ragequit: await of(TICKET_EVENTS.ragequit), public: await of(TICKET_EVENTS.public) }
-	})()
-	return metadata
-}
+	}
+	return { ragequit: await of(TICKET_EVENTS.ragequit), public: await of(TICKET_EVENTS.public) }
+})
 
 /** The Outbox message a ticket's exit sent: the hub to the portal, carrying the v1 exit content. */
 export function exitMessageHash(d: Pick<ClientDeployment, "hub" | "portal" | "chainId" | "rollupVersion">, t: TicketBody): Fr {
