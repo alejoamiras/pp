@@ -84,7 +84,7 @@ async function latestBlock(nodeUrl: string, fetchFn: typeof fetch): Promise<{ ha
 	return { hash: blockHash as Hex, timestamp: BigInt(header.globalVariables.timestamp) }
 }
 
-/** `p`, or a cancel as soon as `signal` aborts, for a read that takes no signal of its own. */
+/** `p`, or a cancel as soon as `signal` aborts: a read given `signal` rejects with its reason, not `LIST_CANCELLED`. */
 function unlessCancelled<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		const stop = () => reject(new AllowListError("LIST_CANCELLED"))

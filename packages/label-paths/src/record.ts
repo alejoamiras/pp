@@ -32,28 +32,72 @@ const RPC_TIMEOUT_MS = 10_000
 /** The wait before each further attempt after a transport failure. */
 const RETRY_BACKOFF_MS = [250, 1_000]
 
-type Answer = { ok: boolean; status: number; text: string }
+/** Runtime error codes for a connect, header or body timeout of the runtime's own: a timeout, never retried. */
+const TIMEOUT_CODES = new Set([
+	"ETIMEDOUT",
+	"ConnectionTimedOut",
+	"UND_ERR_CONNECT_TIMEOUT",
+	"UND_ERR_HEADERS_TIMEOUT",
+	"UND_ERR_BODY_TIMEOUT",
+])
 
-/** One POST: the answer, or what `fetch` or the body read rejected with. `fresh` keeps it off pooled connections. */
-async function post(url: string, body: string, signal: AbortSignal | undefined, fresh: boolean): Promise<Answer | { failed: unknown }> {
-	const deadline = AbortSignal.timeout(RPC_TIMEOUT_MS)
+type Answer = { status: number; text?: string }
+type Sent = Answer | { failed: "timeout" | "transport"; code?: string }
+
+/**
+ * A controller that aborts with `parent` until `release()`. It stands in for `AbortSignal.any`, which browsers
+ * the web app serves can lack (Safari before 17.4), and leaves no listener on a long-lived `parent`.
+ */
+function linked(parent: AbortSignal | undefined): { ctl: AbortController; release(): void } {
+	const ctl = new AbortController()
+	if (!parent) return { ctl, release: () => {} }
+	const forward = () => ctl.abort(parent.reason)
+	if (parent.aborted) forward()
+	else parent.addEventListener("abort", forward, { once: true })
+	return { ctl, release: () => parent.removeEventListener("abort", forward) }
+}
+
+const fieldOf = (e: unknown, key: "name" | "code"): unknown[] => {
+	const o = e as { name?: unknown; code?: unknown; cause?: { name?: unknown; code?: unknown } } | null
+	return [o?.[key], o?.cause?.[key]]
+}
+
+/** A runtime's code for a failure, when it is a bare identifier; never its message, which can quote the URL. */
+const codeOf = (e: unknown) => fieldOf(e, "code").find((c): c is string => typeof c === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(c))
+
+const isTimeout = (e: unknown) =>
+	fieldOf(e, "name").includes("TimeoutError") || fieldOf(e, "code").some((c) => typeof c === "string" && TIMEOUT_CODES.has(c))
+
+/**
+ * One POST within {@link RPC_TIMEOUT_MS}, body read included. A status other than 2xx returns as soon as its
+ * headers arrive, its body cancelled unread. `fresh` asks for a connection of its own.
+ */
+async function post(url: string, body: string, signal: AbortSignal | undefined, fresh: boolean): Promise<Sent> {
+	const { ctl, release } = linked(signal)
+	let timedOut = false
+	const timer = setTimeout(() => {
+		timedOut = true
+		ctl.abort()
+	}, RPC_TIMEOUT_MS)
 	try {
 		const res = await fetch(url, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body,
-			signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+			signal: ctl.signal,
 			...(fresh ? { keepalive: false } : {}),
 		})
-		return { ok: res.ok, status: res.status, text: await res.text() }
+		if (!res.ok) {
+			res.body?.cancel().catch(() => {})
+			return { status: res.status }
+		}
+		return { status: res.status, text: await res.text() }
 	} catch (e) {
-		return { failed: e }
+		return { failed: timedOut || isTimeout(e) ? "timeout" : "transport", code: codeOf(e) }
+	} finally {
+		clearTimeout(timer)
+		release()
 	}
-}
-
-const isStop = (e: unknown) => {
-	const name = (e as { name?: unknown } | null)?.name
-	return name === "TimeoutError" || name === "AbortError"
 }
 
 function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -71,40 +115,63 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
 	})
 }
 
-function replyOf<T>(method: string, a: Answer): T {
-	if (!a.ok) throw new Error(`${method}: HTTP ${a.status}`)
+/**
+ * `text` with `url`, and each part of its path, query and user info of 8 characters or more, replaced by
+ * `<node>`: a node, or a gateway before it, can echo the request's URL, and a URL can carry a key.
+ */
+function redact(text: string, url: string): string {
+	const parts = [url]
+	try {
+		const u = new URL(url)
+		parts.push(u.href, u.username, u.password, ...u.pathname.split("/"), ...u.search.slice(1).split(/[&=]/))
+	} catch {}
+	return parts
+		.filter((p) => p.length >= 8)
+		.sort((a, b) => b.length - a.length)
+		.reduce((t, p) => t.split(p).join("<node>"), text)
+}
+
+function replyOf<T>(url: string, method: string, a: Answer): T {
+	if (a.text === undefined) throw new Error(`${method}: HTTP ${a.status}`)
 	let reply: Reply<T> | null
 	try {
 		reply = JSON.parse(a.text) as Reply<T> | null
 	} catch {
 		throw new Error(`${method}: the answer is not JSON`)
 	}
-	if (reply?.error) throw new Error(`${method}: ${reply.error.message}`)
+	if (reply?.error) throw new Error(`${method}: ${redact(String(reply.error.message), url)}`)
 	return reply?.result as T
 }
 
 /**
- * One JSON-RPC call. A transport failure, `fetch` or the body read rejecting, is tried twice more, after
- * 250 ms and then 1 s: a pooled keep-alive connection the far side closed as the request went out fails that
- * way, and no runtime resends a POST by itself. A further attempt asks for a fresh connection, since after a
- * long idle every pooled one can be closed; Bun honours `keepalive: false` so, and a browser, which pools on
- * its own terms, ignores it. A timeout, an abort, an HTTP status or a JSON-RPC error is never retried, and
- * `signal` ends a wait at once. The worst added wait is 1.25 s plus two more attempts of up to
- * {@link RPC_TIMEOUT_MS} each. Errors name the method and the attempts, never `url`.
+ * One JSON-RPC call. A transport failure, `fetch` or a 2xx body read rejecting, is tried twice more with the
+ * same body, after 250 ms and then 1 s: a pooled keep-alive connection the far side closed as the request went
+ * out fails that way, and no runtime resends a POST by itself. A further attempt asks for a fresh connection,
+ * since after a long idle every pooled one can be closed; Bun honours `keepalive: false` so, and a browser,
+ * which pools on its own terms, ignores it. A timeout (this call's own or the runtime's), an abort, an HTTP
+ * status or a JSON-RPC error is never retried, and `signal` ends a wait at once. The worst added wait is
+ * 1.25 s plus two more attempts of up to {@link RPC_TIMEOUT_MS} each. Errors name the method and the attempts,
+ * and never quote the runtime's message or `url`.
  */
 async function rpc<T>(url: string, method: string, params: unknown[], signal?: AbortSignal): Promise<T> {
 	const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
 	for (let attempt = 1; ; attempt++) {
-		const sent = await post(url, body, signal, attempt > 1)
-		if (!("failed" in sent)) return replyOf<T>(method, sent)
 		if (signal?.aborted) throw signal.reason
-		const backoff = RETRY_BACKOFF_MS[attempt - 1]
-		if (backoff === undefined || isStop(sent.failed)) {
-			const why = sent.failed instanceof Error ? sent.failed.message : String(sent.failed)
-			throw new Error(`${method}: ${why.split(url).join("<node>")} (${attempt} ${attempt === 1 ? "attempt" : "attempts"})`)
-		}
+		const sent = await post(url, body, signal, attempt > 1)
+		if (signal?.aborted) throw signal.reason
+		if (!("failed" in sent)) return replyOf<T>(url, method, sent)
+		const backoff = sent.failed === "timeout" ? undefined : RETRY_BACKOFF_MS[attempt - 1]
+		if (backoff === undefined) throw failure(method, sent, attempt)
 		await pause(backoff, signal)
 	}
+}
+
+function failure(method: string, sent: Extract<Sent, { failed: unknown }>, attempt: number): Error {
+	const why =
+		sent.failed === "timeout"
+			? `no answer within ${RPC_TIMEOUT_MS / 1_000} s`
+			: `failed in transport${sent.code ? `, ${sent.code}` : ""}`
+	return new Error(`${method}: ${why} (${attempt} ${attempt === 1 ? "attempt" : "attempts"})`)
 }
 
 type Anchor = { number: number; hash: Hex }
@@ -141,8 +208,8 @@ async function blockAnchor(url: string, at: number | Hex | undefined, signal?: A
 }
 
 function decode(v: unknown, field: string, limit: bigint): bigint {
-	if (typeof v !== "string" || !FIELD.test(v) || BigInt(v) >= limit)
-		throw new Error(`node_getPublicStorageAt: ${field} out of range: ${String(v)}`)
+	if (typeof v !== "string" || !FIELD.test(v)) throw new Error(`node_getPublicStorageAt: ${field} out of range: not a hex field`)
+	if (BigInt(v) >= limit) throw new Error(`node_getPublicStorageAt: ${field} out of range: ${v}`)
 	return BigInt(v)
 }
 
@@ -175,8 +242,9 @@ export function checkRootRecord(r: RootRecord): void {
  * method on a node error, an out-of-range value or a block other than the one asked for, and what
  * `checkRootRecord` throws for a record the registry cannot hold. Each request tries a transport failure
  * twice more with the same parameters, after 250 ms and then 1 s, so it adds at most 1.25 s plus two attempts
- * of up to 10 s each; a timeout, an HTTP status or a node error is not retried. `signal` aborts the read, a
- * wait between attempts included, with its reason.
+ * of up to 10 s each; a timeout, an HTTP status or a node error is not retried, and the first slot read to fail
+ * ends the others. `signal` aborts the read, a wait between attempts included, with its reason. No error quotes
+ * `aztecNode`.
  */
 export async function readRootRecord(a: {
 	aztecNode: string
@@ -188,11 +256,28 @@ export async function readRootRecord(a: {
 		throw new RegistryAddressError(a.registry)
 	const anchor = await blockAnchor(a.aztecNode, a.at, a.signal)
 	const slots = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
-	const raw = await Promise.all(
-		slots.map((s) =>
-			rpc<unknown>(a.aztecNode, "node_getPublicStorageAt", [anchor, a.registry, `0x${s.toString(16).padStart(64, "0")}`], a.signal),
-		),
-	)
+	// The first slot to fail ends the others, so none keeps retrying after the read has failed.
+	const batch = linked(a.signal)
+	const read = (s: bigint) =>
+		rpc<unknown>(
+			a.aztecNode,
+			"node_getPublicStorageAt",
+			[anchor, a.registry, `0x${s.toString(16).padStart(64, "0")}`],
+			batch.ctl.signal,
+		)
+	let raw: unknown[]
+	try {
+		raw = await Promise.all(
+			slots.map((s) =>
+				read(s).catch((e: unknown) => {
+					batch.ctl.abort(e)
+					throw e
+				}),
+			),
+		)
+	} finally {
+		batch.release()
+	}
 	// The node checks the hash, then reads by height, so a block that replaced the anchor between the two is read unseen.
 	const after = await blockAnchor(a.aztecNode, anchor.number, a.signal)
 	if (after.hash.toLowerCase() !== anchor.hash.toLowerCase())

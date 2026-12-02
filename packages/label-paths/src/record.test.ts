@@ -128,7 +128,13 @@ describe("readRootRecord", () => {
 			})
 		})
 		await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok))
-		onTestFinished(() => void server.close())
+		onTestFinished(
+			() =>
+				new Promise<void>((done) => {
+					server.close(() => done())
+					server.closeAllConnections()
+				}),
+		)
 		const { port } = server.address() as AddressInfo
 		const read = () => readRootRecord({ aztecNode: `http://127.0.0.1:${port}`, registry: REGISTRY })
 		expect((await read()).sequence).toBe(7n)
@@ -136,52 +142,147 @@ describe("readRootRecord", () => {
 		expect(closed).toBeGreaterThan(0)
 	})
 
-	it("retries only a transport failure, twice, and names the method and attempts but never the node's URL", async () => {
-		vi.useFakeTimers()
-		onTestFinished(() => void vi.useRealTimers())
-		const failing = (e: unknown) => {
-			let calls = 0
-			vi.stubGlobal("fetch", async () => {
-				calls++
-				throw e
+	describe("retry", () => {
+		const URL_ = "https://node.example/v2/secretkey123"
+		type Sent = { method: string; params: unknown[]; body: string; keepalive?: boolean }
+		/** Stubs `fetch` with `answer`, which may throw or return a Response; records every request. */
+		const stub = (answer: (c: Sent, n: number, signal: AbortSignal) => Response | Promise<Response>) => {
+			const sent: Sent[] = []
+			vi.stubGlobal("fetch", async (_url: string, init: { body: string; keepalive?: boolean; signal: AbortSignal }) => {
+				const c = { ...(JSON.parse(init.body) as Call), body: init.body, keepalive: init.keepalive }
+				sent.push(c)
+				return answer(c, sent.length, init.signal)
 			})
-			return () => calls
+			return sent
 		}
-		const read = (signal?: AbortSignal) => readRootRecord({ aztecNode: "http://node/key", registry: REGISTRY, signal })
+		const json = (o: object) => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, ...o }))
+		const broken = (status: number) =>
+			new Response(
+				new ReadableStream({
+					pull: (c) => c.error(new TypeError(`reset at ${URL_}`)),
+				}),
+				{ status },
+			)
+		const read = (signal?: AbortSignal) => readRootRecord({ aztecNode: URL_, registry: REGISTRY, signal })
 		const outcome = (p: Promise<unknown>) =>
 			p.then(
 				() => "resolved",
 				(e: unknown) => (e instanceof Error ? e.message : String(e)),
 			)
 
-		let calls = failing(new TypeError("socket closed at http://node/key"))
-		const exhausted = outcome(read())
-		await vi.advanceTimersByTimeAsync(1_249)
-		expect(calls()).toBe(2)
-		await vi.advanceTimersByTimeAsync(1)
-		expect(await exhausted).toBe("node_getBlockData: socket closed at <node> (3 attempts)")
-		expect(calls()).toBe(3)
-
-		const stop = new AbortController()
-		calls = failing(new TypeError("socket closed"))
-		const aborted = outcome(read(stop.signal))
-		await vi.advanceTimersByTimeAsync(100)
-		stop.abort(new Error("stopped"))
-		expect(await aborted).toBe("stopped")
-		expect(calls()).toBe(1)
-
-		calls = failing(new DOMException("The operation timed out.", "TimeoutError"))
-		expect(await outcome(read())).toBe("node_getBlockData: The operation timed out. (1 attempt)")
-		expect(calls()).toBe(1)
-		for (const reply of [new Response("down", { status: 502 }), new Response(JSON.stringify({ error: { message: "pruned" } }))]) {
-			let n = 0
-			vi.stubGlobal("fetch", async () => {
-				n++
-				return reply.clone()
+		it("retries a transport failure twice with the same body on fresh connections, and quotes neither the runtime nor the URL", async () => {
+			vi.useFakeTimers()
+			onTestFinished(() => void vi.useRealTimers())
+			const reset = Object.assign(new TypeError(`socket closed at ${URL_.replace("node.example", "NODE.example:443")}`), {
+				code: "ECONNRESET",
 			})
-			expect(await outcome(read())).toMatch(/^node_getBlockData: (HTTP 502|pruned)$/)
-			expect(n).toBe(1)
-		}
+			let sent = stub(() => {
+				throw reset
+			})
+			const exhausted = outcome(read())
+			await vi.advanceTimersByTimeAsync(1_249)
+			expect(sent).toHaveLength(2)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(await exhausted).toBe("node_getBlockData: failed in transport, ECONNRESET (3 attempts)")
+			expect(sent.map((c) => c.keepalive)).toEqual([undefined, false, false])
+			expect(new Set(sent.map((c) => c.body)).size).toBe(1)
+
+			// A 2xx body that fails mid-read is a transport failure too.
+			sent = stub((c, n) => (n === 1 ? broken(200) : json(node(c) as object)))
+			const recovered = read()
+			await vi.advanceTimersByTimeAsync(250)
+			expect((await recovered).sequence).toBe(7n)
+			expect(sent).toHaveLength(11)
+
+			const never = (_: Sent, __: number, signal: AbortSignal) =>
+				new Promise<Response>((_ok, fail) =>
+					signal.addEventListener("abort", () => fail(new DOMException("aborted", "AbortError"))),
+				)
+			const terminal: [string, Parameters<typeof stub>[0], string][] = [
+				["its own timeout", never, "node_getBlockData: no answer within 10 s (1 attempt)"],
+				[
+					"the runtime's timeout",
+					() => {
+						throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } })
+					},
+					"node_getBlockData: no answer within 10 s (1 attempt)",
+				],
+				["an HTTP status, its body failing", () => broken(502), "node_getBlockData: HTTP 502"],
+				["an answer that is not JSON", () => new Response("<html>"), "node_getBlockData: the answer is not JSON"],
+				[
+					"a node error echoing the URL",
+					() => json({ error: { message: `bad key secretkey123 at ${URL_}` } }),
+					"node_getBlockData: bad key <node> at <node>",
+				],
+			]
+			for (const [name, answer, message] of terminal) {
+				sent = stub(answer)
+				const failed = outcome(read())
+				await vi.advanceTimersByTimeAsync(10_000)
+				expect(await failed, name).toBe(message)
+				expect(sent, name).toHaveLength(1)
+			}
+		})
+
+		it("stops at an abort before any request or during a wait, and ends the other slot reads once one fails", async () => {
+			vi.useFakeTimers()
+			onTestFinished(() => void vi.useRealTimers())
+			const stop = new AbortController()
+			stop.abort(new Error("stopped"))
+			let sent = stub(() => json({}))
+			expect(await outcome(read(stop.signal))).toBe("stopped")
+			expect(sent).toEqual([])
+
+			const later = new AbortController()
+			sent = stub(() => {
+				throw new TypeError("socket closed")
+			})
+			const aborted = outcome(read(later.signal))
+			await vi.advanceTimersByTimeAsync(100)
+			later.abort(new Error("stopped"))
+			expect(await aborted).toBe("stopped")
+			expect(vi.getTimerCount()).toBe(0)
+			await vi.advanceTimersByTimeAsync(2_000)
+			expect(sent).toHaveLength(1)
+
+			// One slot's node error ends the seven backing off after a reset: no request follows.
+			sent = stub((c) => {
+				if (c.method === "node_getBlockData") return json(node(c) as object)
+				if (BigInt(c.params[2] as string) === SLOTS[0]) return json({ error: { message: "pruned" } })
+				throw new TypeError("socket closed")
+			})
+			expect(await outcome(read())).toBe("node_getPublicStorageAt: pruned")
+			await vi.advanceTimersByTimeAsync(5_000)
+			expect(sent.filter((c) => c.method === "node_getPublicStorageAt")).toHaveLength(8)
+			expect(vi.getTimerCount()).toBe(0)
+		})
+
+		it("retries a slot read at the same anchor, and still refuses a block that replaced the anchor meanwhile", async () => {
+			vi.useFakeTimers()
+			onTestFinished(() => void vi.useRealTimers())
+			const B = `0x${"de".repeat(32)}`
+			let looked = 0
+			let slotFailed = false
+			const sent = stub((c) => {
+				if (c.method === "node_getBlockData") {
+					looked++
+					return json({ result: { blockHash: looked === 1 ? HASH : B, header: { globalVariables: { blockNumber: 12 } } } })
+				}
+				if (BigInt(c.params[2] as string) === SLOTS[3] && !slotFailed) {
+					slotFailed = true
+					throw new TypeError("socket closed")
+				}
+				return json(node(c) as object)
+			})
+			const failed = outcome(read())
+			await vi.advanceTimersByTimeAsync(250)
+			expect(await failed).toBe(`node_getBlockData: block 12 became ${B} while ${HASH} was read`)
+			const slot3 = sent.filter((c) => c.method === "node_getPublicStorageAt" && BigInt(c.params[2] as string) === SLOTS[3])
+			expect(slot3.map((c) => c.params[0])).toEqual([
+				{ number: 12, hash: HASH },
+				{ number: 12, hash: HASH },
+			])
+		})
 	})
 
 	it("accepts only records the registry can write: a post, or set_poster's reset", () => {
