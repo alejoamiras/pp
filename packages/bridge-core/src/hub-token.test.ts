@@ -62,4 +62,14 @@ describe("hub token keystone", () => {
 		expect(other.originalContractClassId.toString()).toBe(`0x${"1".repeat(64)}`)
 		expect(other.address.toString()).not.toBe(address)
 	})
+
+	it("refuses a word wider than 31 bytes, whose first byte the constructor string would drop", async () => {
+		const ctor = hubTokenConstructor(labelledTokenArtifact)
+		for (const key of ["nameWord", "symbolWord"] as const) {
+			const words = { ...WORDS, [key]: `0x01${WORDS[key].slice(4)}` }
+			await expect(
+				hubTokenInstance(ctor, { hub: HUB, erc20: ERC20, words, tokenClassId: TOKEN_CLASS_ID, registry: REGISTRY }),
+			).rejects.toThrow(`${key} must be 0x00 followed by 31 bytes`)
+		}
+	})
 })

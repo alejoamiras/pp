@@ -15,14 +15,19 @@ type Pinned = Pick<Required<TestnetDeployment>, "pool" | "bridge" | "expected">
 /** What is wrong with the file's token pins, or `undefined` when they derive its `bridge.token`. */
 export async function tokenPinsProblem(d: Pinned): Promise<string | undefined> {
 	const { bridge: b } = d
-	const derived = await hubTokenInstance(hubTokenConstructor(labelledTokenArtifact), {
-		hub: AztecAddress.fromStringUnsafe(b.hub),
-		erc20: d.pool.asset,
-		words: { nameWord: b.nameWord, symbolWord: b.symbolWord, decimals: b.decimals },
-		tokenClassId: d.expected.tokenClassId,
-		registry: AztecAddress.fromStringUnsafe(b.registry),
-	}).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))))
-	if (derived instanceof Error) return `the token pins derive no token: ${derived.message}`
-	if (BigInt(derived.address.toString()) === BigInt(b.token)) return undefined
-	return `bridge.token ${b.token} is not the hub's token for the file's decimals, nameWord, symbolWord and expected.tokenClassId, which derive ${derived.address.toString()}`
+	let token: string
+	try {
+		const derived = await hubTokenInstance(hubTokenConstructor(labelledTokenArtifact), {
+			hub: AztecAddress.fromStringUnsafe(b.hub),
+			erc20: d.pool.asset,
+			words: { nameWord: b.nameWord, symbolWord: b.symbolWord, decimals: b.decimals },
+			tokenClassId: d.expected.tokenClassId,
+			registry: AztecAddress.fromStringUnsafe(b.registry),
+		})
+		token = derived.address.toString()
+	} catch (e) {
+		return `the token pins derive no token: ${e instanceof Error ? e.message : String(e)}`
+	}
+	if (BigInt(token) === BigInt(b.token)) return undefined
+	return `bridge.token ${b.token} is not the hub's token for the file's decimals, nameWord, symbolWord and expected.tokenClassId, which derive ${token}`
 }

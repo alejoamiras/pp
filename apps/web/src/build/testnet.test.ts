@@ -113,7 +113,17 @@ describe("testnetTarget", () => {
 				(d) => (d.bridge = { ...(d.bridge as object), symbolWord: `0x00${"41".repeat(31)}` }),
 				/is not the hub's token/,
 			],
+			[
+				"another name word",
+				(d) => (d.bridge = { ...(d.bridge as object), nameWord: `0x00${"41".repeat(31)}` }),
+				/is not the hub's token/,
+			],
 			["another token class", (d) => (d.expected = { ...d.expected, tokenClassId: `0x${"1".repeat(64)}` }), /is not the hub's token/],
+			[
+				"a hub outside the field, named with its file",
+				(d) => (d.bridge = { ...(d.bridge as object), hub: `0x${"f".repeat(64)}` }),
+				/deployment-\d+\.json the token pins derive no token/,
+			],
 			["ASP off loopback", (d) => (d.pool = { ...d.pool, aspApiUrl: "https://asp.example" }), /aspApiUrl/],
 		]
 		for (const [what, edit, message] of refusals) await expect(testnetTarget(file(edit), {}, FPC), what).rejects.toThrow(message)

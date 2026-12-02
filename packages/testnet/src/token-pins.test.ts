@@ -5,7 +5,9 @@ import { parseDeployment, requireSections } from "./schema"
 import { tokenPinsProblem } from "./token-pins"
 
 const DIR = resolve(import.meta.dirname, "../deployments")
-const FILES = readdirSync(DIR).filter((f) => f.endsWith(".json"))
+const FILES = readdirSync(DIR)
+	.filter((f) => f.endsWith(".json"))
+	.sort()
 const read = (name: string) =>
 	requireSections(parseDeployment(JSON.parse(readFileSync(join(DIR, name), "utf8"))), ["pool", "bridge", "expected"])
 
@@ -28,5 +30,17 @@ describe("token pins", () => {
 			{ expected: { ...d.expected, tokenClassId: `0x${"1".repeat(64)}` as const } },
 		])
 			expect(await tokenPinsProblem({ ...d, ...edit })).toMatch(/is not the hub's token/)
+	})
+
+	test("a pin the hub could not take, or an address outside the field, is a problem rather than a throw", async () => {
+		const d = read("testnet-own.json")
+		const wide = `0x01${d.bridge.nameWord.slice(4)}` as const
+		const outside = `0x${"f".repeat(64)}` as const
+		for (const bridge of [
+			{ ...d.bridge, nameWord: wide },
+			{ ...d.bridge, hub: outside },
+			{ ...d.bridge, registry: outside },
+		])
+			expect(await tokenPinsProblem({ ...d, bridge })).toMatch(/^the token pins derive no token: /)
 	})
 })

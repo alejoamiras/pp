@@ -19,6 +19,9 @@ const mocked = vi.hoisted(() => ({
 					token: `0x${"0".repeat(62)}33`,
 					registry: `0x${"0".repeat(62)}44`,
 					factory: `0x${"55".repeat(20)}`,
+					decimals: 6,
+					nameWord: `0x00${"4e".repeat(4)}${"00".repeat(27)}`,
+					symbolWord: `0x00${"53".repeat(3)}${"00".repeat(28)}`,
 				},
 				pool: { asset: `0x${"66".repeat(20)}` },
 			},
@@ -31,7 +34,8 @@ const mocked = vi.hoisted(() => ({
 vi.mock("../../target", () => mocked)
 vi.mock("./l1", () => ({ stackL1: () => ({ reads: {} }) }))
 vi.mock("./clock", () => ({ stackClock: () => ({}) }))
-vi.mock("./token", () => ({ readToken: async () => ({ decimals: 18, symbol: "T" }) }))
+const readToken = vi.hoisted(() => vi.fn(async (_reads: unknown, _pins: unknown) => ({ decimals: 18, symbol: "T" })))
+vi.mock("./token", () => ({ readToken }))
 
 /** What the aztec chunk's build step throws once, after the import succeeded. */
 let buildFailure: Error | null = null
@@ -146,6 +150,18 @@ test.each([
 	await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
 	failing.delete(chunk)
 	await expect(call(source)).resolves.toEqual(loaded)
+})
+
+test("the token's read is held to the manifest's portal and pins", async () => {
+	await (await import("./index")).loadSource()
+	expect(readToken).toHaveBeenLastCalledWith(expect.anything(), {
+		factory: `0x${"55".repeat(20)}`,
+		asset: `0x${"66".repeat(20)}`,
+		portal: `0x${"11".repeat(20)}`,
+		decimals: 6,
+		nameWord: `0x00${"4e".repeat(4)}${"00".repeat(27)}`,
+		symbolWord: `0x00${"53".repeat(3)}${"00".repeat(28)}`,
+	})
 })
 
 test("a batch is copied before its chunk loads, so a caller's change meanwhile reaches nothing", async () => {

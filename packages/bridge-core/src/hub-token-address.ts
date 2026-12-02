@@ -35,8 +35,18 @@ export function hubTokenSalt(erc20: string): Fr {
 	return new Fr(BigInt(erc20))
 }
 
-/** The constructor args exactly as the hub enqueues them (the words as 31-char strings). */
+/**
+ * The constructor args exactly as the hub enqueues them (the words as 31-char strings).
+ * @throws when a word is not `0x00` and 31 bytes (the hub takes no wider one, and the string drops
+ *   the first byte) or `decimals` is not a uint8.
+ */
 export function hubTokenConstructorArgs(hub: AztecAddress, words: HubTokenWords, registry: AztecAddress): unknown[] {
+	for (const [name, w] of [
+		["nameWord", words.nameWord],
+		["symbolWord", words.symbolWord],
+	] as const)
+		if (!/^0x00[0-9a-fA-F]{62}$/.test(w)) throw new Error(`${name} must be 0x00 followed by 31 bytes`)
+	if (!Number.isInteger(words.decimals) || words.decimals < 0 || words.decimals > 255) throw new Error("decimals must be a uint8")
 	return [wordToNoirString(words.nameWord), wordToNoirString(words.symbolWord), words.decimals, hub, registry]
 }
 

@@ -69,8 +69,8 @@ test("refuses decimals that do not fit a uint8 or exceed 36, and a symbol word t
 	// Each with pins that match it, so only the range or the text rule can refuse it.
 	const refused: [Hex, typeof O][] = [
 		[returnData({ decimalsWord: 37n }), { ...O, decimals: 37 }],
-		[returnData({ decimalsWord: 300n }), O],
-		[returnData({ decimalsWord: 2n ** 200n }), O],
+		[returnData({ decimalsWord: 300n }), { ...O, decimals: 300 }],
+		[returnData({ decimalsWord: 2n ** 200n }), { ...O, decimals: Number(2n ** 200n) }],
 		...symbols.map((symbolWord): [Hex, typeof O] => [returnData({ symbolWord }), { ...O, symbolWord }]),
 		["0x", O],
 	]

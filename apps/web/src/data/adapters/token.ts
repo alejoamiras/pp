@@ -1,10 +1,10 @@
 /**
  * The asset's decimals and symbol, as the target pins them and the factory froze them when it created
- * the portal, so the page shows amounts in the units the bridge moves. The build accepts the pins only
- * when they derive the pinned token; the factory's answer must match them. The page's main chunk reads
- * them before it renders, and it cannot load bridge-core (its barrel reaches aztec.js and the
- * SponsoredFPC artifact), so the one ABI entry and the word's decoding live here, pinned to
- * bridge-core's by `token.test.ts`.
+ * the portal, so the page shows amounts in the units the bridge moves. A testnet build accepts the pins
+ * only when they derive the pinned token; a stack build takes them from the manifest its deploy wrote.
+ * The factory's answer must match them. The page's main chunk reads them before it renders, and it
+ * cannot load bridge-core (its barrel reaches aztec.js and the SponsoredFPC artifact), so the one ABI
+ * entry and the word's decoding live here, pinned to bridge-core's by `token.test.ts`.
  */
 import { type Address, decodeFunctionResult, encodeFunctionData, type Hex, hexToBytes, isAddressEqual, type PublicClient } from "viem"
 import { BridgeFailure } from "../errors"
