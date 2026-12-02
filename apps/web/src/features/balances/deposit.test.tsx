@@ -22,6 +22,14 @@ async function openDialog(o: Parameters<typeof renderApp>[0] = {}) {
 	return app
 }
 
+/** An owner whose balance and allowance cover any deposit, so an intent is its deposit alone. */
+const funded = () =>
+	seededStore((s) => {
+		s.poolAsset = { balance: 10n ** 12n, allowance: 10n ** 12n }
+	})
+
+const LANDED = "Your earlier deposit landed"
+
 async function review(user: ReturnType<typeof renderApp>["user"], amount: string) {
 	const input = dialog().getByLabelText("Amount (USDC)")
 	await user.clear(input)
@@ -93,6 +101,36 @@ describe("mint and deposit", () => {
 		dialog().getByText(messageOf("DEPOSIT_UNCERTAIN"))
 		expect(progress().map(([, status]) => status)).toEqual(["done", "failed", "todo", "todo"])
 		dialog().getByText("unconfirmed")
+		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("Start again after an unconfirmed deposit that landed says so and starts no second deposit", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "UNCONFIRMED"))
+		await user.click(button("Deposit"))
+		expect((await dialog().findByTestId("deposit-failed")).dataset.code).toBe("DEPOSIT_UNCERTAIN")
+		await user.click(button("Start again"))
+		await dialog().findByText(LANDED)
+		expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("done")
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		expect(dialog().queryByRole("button", { name: "Start again" })).toBeNull()
+		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("Start again after an unconfirmed deposit not in the pool starts over, and a failed read starts nothing", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "PENDING"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		act(() => control.failNext("landed", "RPC_FAILED"))
+		await user.click(button("Start again"))
+		await dialog().findByText(messageOf("RPC_FAILED"))
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		await user.click(button("Start again"))
+		await dialog().findByLabelText("Amount (USDC)")
+		expect(dialog().queryByText(LANDED)).toBeNull()
 		expect(control.state().sent.l1).toBe(1)
 	})
 

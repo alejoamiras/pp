@@ -8,7 +8,7 @@ import type { Address, Hash } from "viem"
 import { BridgeFailure, providerCode, type UiCode } from "../errors"
 import type { DepositPort, DepositQuote, DepositStep, DepositStepOutcome } from "../ports"
 import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
-import { sendingWallet } from "./faults"
+import { readGate, sendingWallet } from "./faults"
 import { FIXTURE_ASSET } from "./seed"
 import type { World } from "./world"
 
@@ -20,6 +20,8 @@ interface Intent {
 	readonly debit: bigint
 	next: number
 	open: boolean
+	/** The deposit's note, once it landed. */
+	commitment?: bigint
 }
 
 const fail = (code: UiCode): never => {
@@ -31,6 +33,7 @@ const approvals = (allowance: bigint, debit: bigint): bigint[] => (allowance >= 
 
 function applyStep(w: World, step: DepositStep, intent: Intent): void {
 	const note = step.kind === "deposit" ? { commitment: BigInt(w.nextHex(31)), label: BigInt(w.nextHex(31)) } : null
+	if (note) intent.commitment = note.commitment
 	w.update((s) => {
 		s.l1Block++
 		const asset = s.poolAsset ?? { balance: 0n, allowance: 0n }
@@ -100,6 +103,10 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			const hash = await send(c, fault, handoff)
 			if (hash === null) return { status: "uncertain" }
 			if (fault === "PENDING") return { status: "uncertain", txHash: hash }
+			if (fault === "UNCONFIRMED") {
+				applyStep(w, step, intent)
+				return { status: "uncertain", txHash: hash }
+			}
 			if (fault === "REVERTED") {
 				w.update((s) => void s.l1Block++)
 				return { status: "failed", code: "DEPOSIT_STEP_REVERTED", txHash: hash }
@@ -107,6 +114,12 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			applyStep(w, step, intent)
 			intent.open = ++intent.next < intent.steps.length
 			return { status: "done", txHash: hash }
+		},
+		async landed(intentId) {
+			live()
+			const intent = intents.get(intentId) ?? fail("DEPOSIT_STEP_REFUSED")
+			await readGate(w, "landed")
+			return intent.commitment !== undefined && w.s.notes.some((n) => n.commitment === intent.commitment)
 		},
 	}
 }

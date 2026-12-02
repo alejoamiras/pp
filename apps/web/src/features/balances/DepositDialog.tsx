@@ -23,6 +23,10 @@ interface Run {
 	done: number
 	/** `null` while the run goes on. */
 	result: DepositResult | null
+	/** Start again found this unconfirmed run's deposit in the pool. */
+	landed?: true
+	/** Why Start again could not tell whether the deposit landed; it started nothing. */
+	recheck?: UiCode
 }
 
 type View =
@@ -55,6 +59,13 @@ function useDepositBlock(session: Session): string | undefined {
 	if (account === null || !isAddressEqual(account, session.owner)) return messageOf("DEPOSIT_FROM_OWNER")
 	if (chainId !== source.deployment.chainId) return messageOf("CHAIN_MISMATCH")
 	return undefined
+}
+
+/** The run's intent when it stopped unconfirmed at its deposit, the one step that may have made a note; else `null`. */
+function unconfirmedDeposit(run: Run): DepositIntent | null {
+	const failed = run.result?.ok === false ? run.result : null
+	if (!failed?.uncertain || failed.at === undefined) return null
+	return run.intent?.steps[failed.at]?.kind === "deposit" ? run.intent : null
 }
 
 /** The dialog's stages; a later click, Back or closing makes every earlier run's next handoff refuse. */
@@ -106,6 +117,18 @@ function useDepositFlow(session: Session, port: DepositPort) {
 			attempt.current++
 			setView({ kind: "form" })
 		},
+		/** Back to the form, unless the run stopped unconfirmed at its deposit: then only once the pool shows it did not land. */
+		async again(quote: DepositQuote, run: Run) {
+			const n = ++attempt.current
+			const intent = unconfirmedDeposit(run)
+			if (intent === null) return setView({ kind: "form" })
+			const landed = await port.landed(intent.id).catch((err: unknown) => codeOf(err) ?? "RPC_FAILED")
+			if (!current(n)) return
+			if (landed === false) return setView({ kind: "form" })
+			const { recheck: _, ...rest } = run
+			setView({ kind: "run", quote, run: landed === true ? { ...rest, landed } : { ...rest, recheck: landed } })
+			if (landed === true) refresh()
+		},
 	}
 }
 
@@ -120,7 +143,7 @@ function progressOf(run: Run, units: (v: bigint) => string): Step[] {
 	const failed = run.result?.ok === false ? run.result : null
 	const stoppedAt = failed ? (failed.at ?? -1) : null
 	const status = (i: number): Step["status"] => {
-		const done = i < 0 ? run.intent !== null : i < run.done
+		const done = run.landed || (i < 0 ? run.intent !== null : i < run.done)
 		if (done) return "done"
 		if (stoppedAt === i) return "failed"
 		return run.result === null && (i < 0 || i === run.done) ? "current" : "todo"
@@ -131,13 +154,20 @@ function progressOf(run: Run, units: (v: bigint) => string): Step[] {
 			key: s.id,
 			name: stepName(s, units),
 			status: status(i),
-			...(failed?.uncertain && stoppedAt === i ? { meta: "unconfirmed" } : {}),
+			...(failed?.uncertain && stoppedAt === i && !run.landed ? { meta: "unconfirmed" } : {}),
 		}),
 	)
 	return [prove, ...steps]
 }
 
-function Outcome({ result }: { result: DepositResult }) {
+function Outcome({ run, result }: { run: Run; result: DepositResult }) {
+	if (run.landed)
+		return (
+			<Callout tone="ok" title="Your earlier deposit landed" role="status">
+				Its note is in the pool, so the page started no new deposit. The list below shows the note and whether the pool's ASP has
+				approved it.
+			</Callout>
+		)
 	if (result.ok)
 		return (
 			<Callout tone="ok" title="Deposited" role="status">
@@ -152,6 +182,11 @@ function Outcome({ result }: { result: DepositResult }) {
 			{result.txHash ? (
 				<p className="font-mono text-meta" title={result.txHash}>
 					Transaction {shortHex(result.txHash)}
+				</p>
+			) : null}
+			{run.recheck ? (
+				<p data-testid="deposit-recheck-failed" data-code={run.recheck}>
+					{messageOf(run.recheck)}
 				</p>
 			) : null}
 		</Callout>
@@ -225,7 +260,7 @@ function DepositForm({
 function stateOf(view: View): string {
 	if (view.kind !== "run") return view.kind
 	if (view.run.result === null) return "running"
-	return view.run.result.ok ? "done" : "stopped"
+	return view.run.result.ok || view.run.landed ? "done" : "stopped"
 }
 
 export function DepositDialog({ session, port, onClose }: Props) {
@@ -253,9 +288,11 @@ export function DepositDialog({ session, port, onClose }: Props) {
 				</div>
 			) : null}
 			{view.kind === "run" ? <Stepper label="Deposit progress" steps={progressOf(view.run, units)} /> : null}
-			{view.kind === "run" && view.run.result ? <Outcome result={view.run.result} /> : null}
+			{view.kind === "run" && view.run.result ? <Outcome run={view.run} result={view.run.result} /> : null}
 			<div className="flex justify-end gap-2">
-				{view.kind === "run" && view.run.result?.ok === false ? <ActionButton onClick={flow.back}>Start again</ActionButton> : null}
+				{view.kind === "run" && view.run.result?.ok === false && !view.run.landed ? (
+					<ActionButton onClick={() => void flow.again(view.quote, view.run)}>Start again</ActionButton>
+				) : null}
 				<ActionButton onClick={onClose}>Close</ActionButton>
 			</div>
 		</Modal>

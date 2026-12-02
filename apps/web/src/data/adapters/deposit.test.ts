@@ -398,6 +398,23 @@ describe("the deposit port", () => {
 		expect(c.sendTransaction).not.toHaveBeenCalled()
 	})
 
+	test("reads at the latest block whether an unconfirmed deposit's note is in the vault, only for an intent it prepared", async () => {
+		const c = chain({ balance: 5_000n, allowance: 5_000n })
+		const port = c.port()
+		const intent = await port.prepare(1_000n)
+		c.wallets.push("no-receipt")
+		expect(await runAll(port, intent)).toEqual(["uncertain"])
+		expect(await port.landed(intent.id)).toBe(false)
+		c.state.commitments.set(COMMITMENT, 1n)
+		expect(await port.landed(intent.id)).toBe(true)
+		expect(c.reads.readContract).toHaveBeenLastCalledWith(expect.not.objectContaining({ blockHash: expect.anything() }))
+		expect(await refusal(port.landed("unknown"))).toBe("DEPOSIT_STEP_REFUSED")
+		expect(await refusal(c.port().landed(intent.id))).toBe("DEPOSIT_STEP_REFUSED")
+		c.close()
+		expect(await refusal(port.landed(intent.id))).toBe("SESSION_CLOSED")
+		expect(c.sent).toHaveLength(1)
+	})
+
 	test("maps pool-client's refusals to the page's codes", async () => {
 		const c = chain()
 		c.prepareDeposit.mockRejectedValueOnce(new PoolClientError("ARTIFACT_MISMATCH", "x"))

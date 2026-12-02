@@ -262,6 +262,12 @@ export interface DepositPort {
 	 *   with no step running and `stepId` is its next unfinished step
 	 */
 	run(intentId: string, stepId: string, handoff: () => void): Promise<DepositStepOutcome>
+	/**
+	 * Whether intent `intentId`'s deposit is in the pool now: its note's commitment, read in the vault at the
+	 * latest block. Sends nothing. `false` also while its transaction is still pending.
+	 * @throws `DEPOSIT_STEP_REFUSED` for an intent this port never prepared, `SESSION_CLOSED` once the session ends
+	 */
+	landed(intentId: string): Promise<boolean>
 }
 
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */

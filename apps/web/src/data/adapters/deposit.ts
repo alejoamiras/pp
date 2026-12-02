@@ -126,6 +126,8 @@ interface Planned {
 interface Intent {
 	readonly plan: readonly Planned[]
 	readonly debit: bigint
+	/** The deposit's note commitment, which the vault records once the deposit lands. */
+	readonly commitment: bigint
 	next: number
 	state: "open" | "running" | "ended"
 	/** The block the plan was read at, then the last done step's receipt block: the allowance is never reread below it. */
@@ -152,6 +154,15 @@ const allowance = (d: DepositDeps, at: Hash) =>
 		args: [d.owner, d.manifest.entrypoint],
 		...inBlock(at),
 	})
+
+const inVault = async (d: DepositDeps, commitment: bigint, at?: Hash) =>
+	(await d.reads.readContract({
+		address: d.manifest.poolVault,
+		abi: VAULT_VIEWS,
+		functionName: "commitments",
+		args: [commitment],
+		...inBlock(at),
+	})) !== 0n
 
 /** The session's pool asset is the build's token, and the entrypoint's vault, its asset config and the portal's underlying all agree. */
 async function assetConfig(d: DepositDeps) {
@@ -218,15 +229,7 @@ function preparedDraft(d: DepositDeps, p: PreparedDeposit, c: DepositCall): Draf
 	if (!sameAddress(c.from, d.owner)) throw fail("DEPOSIT_CHECK_FAILED")
 	if (c.kind === "deposit") {
 		if (!sameAddress(c.to, d.manifest.entrypoint)) throw fail("DEPOSIT_CHECK_FAILED")
-		const effect = async (at: Hash) =>
-			(await d.reads.readContract({
-				address: d.manifest.poolVault,
-				abi: VAULT_VIEWS,
-				functionName: "commitments",
-				args: [p.commitment],
-				...inBlock(at),
-			})) !== 0n
-		return { kind: "deposit", amount: p.value, call: c, effect }
+		return { kind: "deposit", amount: p.value, call: c, effect: (at) => inVault(d, p.commitment, at) }
 	}
 	if (!sameAddress(c.to, d.terms.token)) throw fail("DEPOSIT_CHECK_FAILED")
 	const [spender, amount] = approveArgs(c.data)
@@ -258,7 +261,7 @@ async function prepare(d: DepositDeps, intents: Map<string, Intent>, value: bigi
 	if (!exactShape(drafts, p.debit)) throw fail("DEPOSIT_CHECK_FAILED")
 	const id = randomId()
 	const plan = drafts.map(({ kind, amount, call, effect }, i): Planned => ({ step: { id: `${id}.${i}`, kind, amount }, call, effect }))
-	intents.set(id, { plan, debit: p.debit, next: 0, state: "open", after: p.readAt })
+	intents.set(id, { plan, debit: p.debit, commitment: p.commitment, next: 0, state: "open", after: p.readAt })
 	return { id, value: p.value, fee: p.fee, debit: p.debit, steps: plan.map((s) => ({ ...s.step })) }
 }
 
@@ -333,6 +336,13 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 	return sent.outcome
 }
 
+async function landed(d: DepositDeps, intents: Map<string, Intent>, intentId: string): Promise<boolean> {
+	live(d)
+	const intent = intents.get(intentId)
+	if (intent === undefined) throw fail("DEPOSIT_STEP_REFUSED")
+	return inVault(d, intent.commitment)
+}
+
 /** One port per session: its intents are this session's alone. */
 export function depositPort(d: DepositDeps): DepositPort {
 	const intents = new Map<string, Intent>()
@@ -342,5 +352,6 @@ export function depositPort(d: DepositDeps): DepositPort {
 		quote: (value) => quote(d, value),
 		prepare: (value) => prepare(d, intents, value),
 		run: (intentId, stepId, handoff) => run(d, intents, intentId, stepId, handoff),
+		landed: (intentId) => landed(d, intents, intentId),
 	}
 }
