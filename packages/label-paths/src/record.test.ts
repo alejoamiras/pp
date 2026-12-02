@@ -433,7 +433,18 @@ describe("readRootRecord", () => {
 			}
 		const typeOf = (t: AbiType) =>
 			t.kind === "field" ? "Field" : t.kind === "integer" && t.sign === "unsigned" ? `u${t.width}` : t.kind
-		// The ABI lists a struct's fields in declared order, the order its derived `Packable` stores them in.
+		// The ABI lists a struct's fields in declared order, the order a derived `Packable` stores them in; a
+		// hand-written one could store them in another order behind the same ABI.
+		const sources = readdirSync(join(REGISTRY_DIR, "src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".nr"))
+		const crate = sources.map((f) => readFileSync(join(REGISTRY_DIR, "src", f), "utf8")).join("\n")
+		const production = sources
+			.filter((f) => !f.startsWith("test"))
+			.map((f) => readFileSync(join(REGISTRY_DIR, "src", f), "utf8"))
+			.join("\n")
+		for (const name of ["RootRecord", "ListSizes"]) {
+			expect(crate, name).toMatch(new RegExp(`#\\[derive\\([^)]*\\bPackable\\b[^)]*\\)\\]\\s*pub struct ${name} \\{`))
+			expect(crate, name).not.toMatch(new RegExp(`\\bimpl\\b[^{]*\\bPackable\\b[^{]*\\bfor\\s+${name}\\b`))
+		}
 		const expected = (fn: string, path: string, base: bigint) => {
 			const struct = returned(fn)
 			expect(struct.path).toBe(path)
@@ -442,6 +453,12 @@ describe("readRootRecord", () => {
 		const record = expected("get_current", "AspRootRegistry::RootRecord", ROOT_RECORD_SLOT)
 		const sizes = expected("get_sizes", "AspRootRegistry::ListSizes", SIZES_SLOT)
 		expect(RECORD_LAYOUT.map(({ noir, type, slot }) => ({ noir, type, slot }))).toEqual([...record, ...sizes])
+		// The getters must read what the reader reads: `current` as `WithHash` over the whole record, the sizes at
+		// SIZES_SLOT. The TXE suite pins the raw sizes words themselves (`raw_sizes`).
+		expect(crate).toMatch(new RegExp(`\\bcurrent: PublicMutable<WithHash<RootRecord, ${record.length}>, Context>,`))
+		expect(crate).toMatch(/\bfn get_sizes\(\) -> ListSizes \{\s*self\.context\.storage_read\(SIZES_SLOT\)\s*\}/)
+		expect(production.match(/\bstorage_write\(SIZES_SLOT, ListSizes \{/g)).toHaveLength(2)
+		expect(production.match(/\bstorage_(read|write)\(SIZES_SLOT\b/g)).toHaveLength(3)
 
 		// `WithHash<RootRecord, 6>` takes one slot per field and one for the hash, up to the next declared slot.
 		const layout = artifact.outputs.globals.storage[0].value.fields[1].value.fields as {
@@ -449,6 +466,7 @@ describe("readRootRecord", () => {
 			value: { fields: { value: { value: string } }[] }
 		}[]
 		const slot = (name: string) => BigInt(`0x${layout.find((f) => f.name === name)!.value.fields[0]!.value.value}`)
+		expect(layout[layout.findIndex((f) => f.name === "current") + 1]?.name).toBe("birth_intake")
 		expect(slot("birth_intake") - slot("current")).toBe(BigInt(record.length + 1))
 		const sample: RootRecord = {
 			sequence: 0n,

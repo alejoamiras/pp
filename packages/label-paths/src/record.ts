@@ -13,16 +13,18 @@ export const BIRTH_INTAKE_SLOT = 11n
 export const SIZES_SLOT = 0x6c6973745f73697a6573n
 
 /** One field of the record {@link readRootRecord} returns: the Noir field it mirrors, that field's type and its storage slot. */
-export type RecordSlot = { field: keyof RootRecord; noir: string; type: "u32" | "u64" | "Field"; slot: bigint }
+export type RecordSlot = Readonly<{ field: keyof RootRecord; noir: string; type: "u32" | "u64" | "Field"; slot: bigint }>
 
-const laidOut = (base: bigint, fields: Omit<RecordSlot, "slot">[]): RecordSlot[] => fields.map((f, i) => ({ ...f, slot: base + BigInt(i) }))
+const laidOut = (base: bigint, fields: Omit<RecordSlot, "slot">[]): RecordSlot[] =>
+	fields.map((f, i) => Object.freeze({ ...f, slot: base + BigInt(i) }))
 
 /**
  * Where {@link readRootRecord} reads each field, the one table behind both its reads and its decode: `RootRecord`'s
  * fields in declared order from {@link ROOT_RECORD_SLOT}, one slot each, then `ListSizes`' from {@link SIZES_SLOT}.
- * A test pins the order, the names and the types to the artifact's `get_current` and `get_sizes`.
+ * Frozen, since the reader uses it as exported. A test pins the order, the names and the types to the artifact's
+ * `get_current` and `get_sizes`, and the storage order to their derived `Packable`.
  */
-export const RECORD_LAYOUT: readonly RecordSlot[] = [
+export const RECORD_LAYOUT: readonly RecordSlot[] = Object.freeze([
 	...laidOut(ROOT_RECORD_SLOT, [
 		{ field: "sequence", noir: "sequence", type: "u64" },
 		{ field: "poolRoot", noir: "pool_root", type: "Field" },
@@ -35,7 +37,7 @@ export const RECORD_LAYOUT: readonly RecordSlot[] = [
 		{ field: "poolSize", noir: "pool", type: "u32" },
 		{ field: "birthSize", noir: "birth", type: "u32" },
 	]),
-]
+])
 
 export class RegistryAddressError extends Error {
 	constructor(value: unknown) {
