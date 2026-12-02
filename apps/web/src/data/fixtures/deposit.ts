@@ -49,10 +49,14 @@ function applyStep(w: World, step: DepositStep, intent: Intent): void {
 	})
 }
 
-/** Refusals before a step's send, with nothing sent: a deposit step once the allowance is not exactly the debit, then another chain. */
-function beforeSend(w: World, step: DepositStep, intent: Intent): void {
-	if (step.kind === "deposit" && (w.s.poolAsset?.allowance ?? 0n) !== intent.debit) fail("DEPOSIT_ALLOWANCE_CHANGED")
+/**
+ * Up to a step's send, each refusal sending nothing: another chain, then a held handoff, then, as the stack port's last
+ * read before its wallet, a deposit step once the allowance is not exactly the debit.
+ */
+async function beforeSend(w: World, step: DepositStep, intent: Intent): Promise<void> {
 	if (w.s.walletChain !== w.s.chainId) fail("CHAIN_MISMATCH")
+	await w.until(() => !w.s.handoffsHeld)
+	if (step.kind === "deposit" && (w.s.poolAsset?.allowance ?? 0n) !== intent.debit) fail("DEPOSIT_ALLOWANCE_CHANGED")
 }
 
 type Ctx = { w: World; provider: Eip1193Provider; owner: Address }
@@ -106,8 +110,7 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			const step = intent?.open ? intent.steps[intent.next] : undefined
 			if (!intent || !step || step.id !== stepId) return fail("DEPOSIT_STEP_REFUSED")
 			intent.open = false
-			beforeSend(w, step, intent)
-			await w.until(() => !w.s.handoffsHeld)
+			await beforeSend(w, step, intent)
 			const fault = w.takeFault("send")
 			const hash = await send(c, fault, handoff)
 			if (hash === null) return { status: "uncertain" }

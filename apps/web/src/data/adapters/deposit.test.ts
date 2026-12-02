@@ -326,7 +326,7 @@ describe("the deposit port", () => {
 		// before the only step. The node's head names that block while a head request in flight still names the steps'
 		// block; the read follows the node's head.
 		const starts = [{ balance: 2_000n }, { balance: 2_000n, allowance: 1_010n }]
-		for (const [start, changed] of starts.flatMap((s) => [5_000n, 1_009n, 0n].map((a) => [s, a] as const))) {
+		for (const [start, changed] of starts.flatMap((s) => [5_000n, 1_011n, 1_009n, 0n].map((a) => [s, a] as const))) {
 			const c = chain(start)
 			const p = c.port()
 			const intent = await p.prepare(1_000n)

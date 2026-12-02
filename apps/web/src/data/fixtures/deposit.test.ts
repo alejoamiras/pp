@@ -1,5 +1,5 @@
 import type { Address, Hash } from "viem"
-import { describe, expect, test } from "vitest"
+import { describe, expect, test, vi } from "vitest"
 import { depositPlans } from "../../test-utils/deposit-plans"
 import { codeOf } from "../errors"
 import { FIXTURE_DEPOSIT, fixtureDeposit } from "./deposit"
@@ -43,7 +43,8 @@ describe("the fixture deposit port", () => {
 			{ balance: 2n * DEBIT, allowance: 0n },
 			{ balance: 2n * DEBIT, allowance: DEBIT },
 		]
-		for (const [start, changed] of starts.flatMap((s) => [5n * DEBIT, DEBIT - 1n, 0n].map((a) => [s, a] as const))) {
+		const changes = [5n * DEBIT, DEBIT + 1n, DEBIT - 1n, 0n]
+		for (const [start, changed] of starts.flatMap((s) => changes.map((a) => [s, a] as const))) {
 			const { w, asked, deposit } = port(start)
 			const intent = await deposit.prepare(VALUE)
 			for (const s of intent.steps.slice(0, -1)) expect((await deposit.run(intent.id, s.id, () => {})).status).toBe("done")
@@ -53,9 +54,27 @@ describe("the fixture deposit port", () => {
 				s.poolAsset = { balance: start.balance, allowance: changed }
 			})
 			const last = intent.steps.at(-1)?.id as string
-			expect(await refusal(deposit.run(intent.id, last, () => {})), `${start.allowance} ${changed}`).toBe("DEPOSIT_ALLOWANCE_CHANGED")
-			expect(await refusal(deposit.run(intent.id, last, () => {}))).toBe("DEPOSIT_STEP_REFUSED")
-			expect([asked.sends, w.s.notes.length]).toEqual(before)
+			const handoff = vi.fn()
+			expect(await refusal(deposit.run(intent.id, last, handoff)), `${start.allowance} ${changed}`).toBe("DEPOSIT_ALLOWANCE_CHANGED")
+			expect(await refusal(deposit.run(intent.id, last, handoff))).toBe("DEPOSIT_STEP_REFUSED")
+			expect([asked.sends, w.s.notes.length, handoff.mock.calls.length]).toEqual([...before, 0])
 		}
+	})
+
+	test("reads the allowance after a held handoff, so a change while the step waits to go out refuses it", async () => {
+		const { w, asked, deposit } = port({ balance: 2n * DEBIT, allowance: DEBIT })
+		const intent = await deposit.prepare(VALUE)
+		const step = intent.steps[0]?.id as string
+		w.update((s) => {
+			s.handoffsHeld = true
+		})
+		const running = refusal(deposit.run(intent.id, step, () => {}))
+		w.update((s) => {
+			s.poolAsset = { balance: 2n * DEBIT, allowance: 0n }
+		})
+		w.update((s) => {
+			s.handoffsHeld = false
+		})
+		expect([await running, asked.sends]).toEqual(["DEPOSIT_ALLOWANCE_CHANGED", 0])
 	})
 })

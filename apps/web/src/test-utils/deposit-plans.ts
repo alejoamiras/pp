@@ -26,6 +26,14 @@ export const depositPlans = (value: bigint, debit: bigint): readonly Plan[] => [
 	},
 	{ start: { balance: 2n * debit, allowance: debit }, steps: [["deposit", value]] },
 	{
+		start: { balance: 2n * debit, allowance: debit + 1n },
+		steps: [
+			["approve", 0n],
+			["approve", debit],
+			["deposit", value],
+		],
+	},
+	{
 		start: { balance: 2n * debit, allowance: 5n * debit },
 		steps: [
 			["approve", 0n],
