@@ -33,7 +33,7 @@ export function stepsOf(txs: readonly (readonly LabelSend[])[], from: AztecAddre
 /**
  * One step's transaction: from one label through `transferPrivate`, whose `transfer_private` proves fewer circuits
  * than the batch entry for the same effects; from two or more through `transferBatch`. Every step is checked as a
- * batch first, so one label keeps the batch's refusals.
+ * batch first (its part count, a repeated label, each amount's range), so one label keeps those refusals.
  * @throws RangeError as `checkedBatch`, before anything is read
  */
 export async function sendStep(

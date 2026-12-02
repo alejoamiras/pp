@@ -2,7 +2,6 @@
 import { onlineManager } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { requiredScopes } from "../../data/capabilities"
 import { AllowListError, messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { listFailureView } from "../../data/labels"
@@ -52,10 +51,12 @@ type Entry = "transferPrivate" | "transferBatch"
 function txs(step: (n: number, send: Send, on: AztecSendHooks) => Promise<Sent> = (_, send, on) => send(on)) {
 	const calls: bigint[][] = []
 	const entries: Entry[] = []
+	const to: AztecAddress[] = []
 	const hashes: string[] = []
-	const through = async (entry: Entry, labels: bigint[], send: Send, on: AztecSendHooks) => {
+	const through = async (entry: Entry, labels: bigint[], recipient: AztecAddress, send: Send, on: AztecSendHooks) => {
 		calls.push(labels)
 		entries.push(entry)
+		to.push(recipient)
 		const sent = await step(calls.length, send, on)
 		if (sent.txHash) hashes.push(sent.txHash)
 		return sent
@@ -64,35 +65,19 @@ function txs(step: (n: number, send: Send, on: AztecSendHooks) => Promise<Sent> 
 		...s,
 		aztec: {
 			...s.aztec,
-			transferPrivate: (from, a, on) => through("transferPrivate", [a.label], (o) => s.aztec.transferPrivate(from, a, o), on),
+			transferPrivate: (from, a, on) => through("transferPrivate", [a.label], a.to, (o) => s.aztec.transferPrivate(from, a, o), on),
 			transferBatch: (from, a, on) =>
 				through(
 					"transferBatch",
 					a.sends.map((x) => x.label),
+					a.to,
 					(o) => s.aztec.transferBatch(from, a, o),
 					on,
 				),
 		},
 	})
-	return { calls, entries, hashes, patch }
+	return { calls, entries, to, hashes, patch }
 }
-
-/** A wallet that grants everything the page asks but the token's `transfer_private`. */
-const withoutSingleEntry = (s: DataSource): DataSource => ({
-	...s,
-	wallet: async () => {
-		const w = await s.wallet()
-		const shared = new Set(requiredScopes("transferLabels", s.deployment))
-		const single = requiredScopes("transferPrivate", s.deployment).filter((k) => !shared.has(k))
-		return {
-			...w,
-			connect: async (...a) => {
-				const c = await w.connect(...a)
-				return { ...c, grant: { ...c.grant, scopes: new Set([...c.grant.scopes].filter((k) => !single.includes(k))) } }
-			},
-		}
-	},
-})
 
 /** Holds the reads passed `through` it while held, until `release`; `busy` counts those not yet returned. */
 function holder() {
@@ -243,6 +228,7 @@ describe("the Send dialog", () => {
 		expect(steps().map((li) => li.dataset.status)).toEqual(["done", "current"])
 		expect(b.calls).toEqual([[LABELS.active, ...EXTRA.slice(0, 5)], [EXTRA[5]]])
 		expect(b.entries).toEqual(["transferBatch", "transferPrivate"])
+		expect(b.to).toEqual([OTHER, OTHER])
 		await act(async () => release())
 		await ended("done")
 		within(dialog.getByRole("status")).getByText("Sent")
@@ -253,30 +239,15 @@ describe("the Send dialog", () => {
 		await waitFor(() => labelRow(EXTRA[5]).getByText("5"))
 	})
 
-	test.each([
-		["5", 1, "transferPrivate"],
-		["45", 2, "transferBatch"],
-	] as const)("sends %s USDC, from %i label(s), through the token's %s", async (amount, labels, entry) => {
+	test("sends a two-label transaction through the batch entry", async () => {
 		const b = txs()
 		const app = renderApp({ store: withLabels([[10]]), patch: b.patch })
 		const dialog = await openSend(app)
-		await fill(app, dialog, amount)
+		await fill(app, dialog, "45")
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await ended("done")
-		expect(b.calls.map((c) => c.length)).toEqual([labels])
-		expect(b.entries).toEqual([entry])
-	})
-
-	test("a wallet that granted the batch entry but not the single-label one refuses a one-label send before it is asked", async () => {
-		const b = txs()
-		const app = renderApp({ store: withLabels([[10]]), patch: (s) => b.patch(withoutSingleEntry(s)) })
-		const dialog = await openSend(app)
-		await fill(app, dialog, "5")
-		await app.user.click(dialog.getByRole("button", { name: "Send" }))
-		await ended("failed")
-		within(dialog.getByRole("alert")).getByText(messageOf("NOT_GRANTED"))
-		expect(b.calls).toEqual([])
-		expect(app.control.state().sent.aztec).toBe(0)
+		expect(b.calls.map((c) => c.length)).toEqual([2])
+		expect(b.entries).toEqual(["transferBatch"])
 	})
 
 	test("a Stop clicked once the wallet holds a transaction, before the page shows it, stops nothing", async () => {

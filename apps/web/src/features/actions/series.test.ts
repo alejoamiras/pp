@@ -53,7 +53,8 @@ describe("how a send ends", () => {
 })
 
 describe("one step's transaction", () => {
-	// The planner never makes such an amount; the single entry would read the path and notes before refusing 2^128, and pass 0.
+	// The planner never makes such an amount; the single entry would read the path and notes before refusing 2^128,
+	// and let 0 through to the wallet.
 	test.each([
 		["0", 0n],
 		["2^128", 1n << 128n],
