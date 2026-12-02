@@ -22,7 +22,7 @@ export async function checkpointedTip(node: Pick<AztecNode, "getChainTips" | "ge
 		number: Number(block.number),
 		hash: at.toString() as Hex,
 		time: header.globalVariables.timestamp,
-		checkpoint: Number(checkpoint.number),
+		checkpoint: { number: Number(checkpoint.number), hash: checkpoint.hash.toString() },
 	}
 	const proven = tips.proven.block
 	// Unverified here: the birth reader keeps it only once it is proven in the checkpointed block's archive.
@@ -32,12 +32,14 @@ export async function checkpointedTip(node: Pick<AztecNode, "getChainTips" | "ge
 
 /**
  * The Ethereum block that carried `tip`'s checkpoint, by the node's own view of Ethereum. Throws when the node
- * has no such checkpoint, places `tip` outside it, or names no Ethereum block for it: the bound it gives the
- * posted block number is never skipped.
+ * has no such checkpoint, answers another one at its number (as after a prune), places `tip` outside it, or
+ * names no Ethereum block for it: the bound it gives the posted block number is never skipped.
  */
 export async function publishBlock(node: Pick<AztecNode, "getCheckpoint">, tip: AztecTip): Promise<bigint> {
-	const c = await node.getCheckpoint({ number: CheckpointNumber(tip.checkpoint) }, { includeL1PublishInfo: true })
-	const holds = c !== undefined && c.startBlock <= tip.number && tip.number < c.startBlock + c.blockCount
-	if (!holds || !c.l1.published) throw new Error(`node: no Ethereum block for checkpoint ${tip.checkpoint} holding block ${tip.number}`)
+	const { number, hash } = tip.checkpoint
+	const c = await node.getCheckpoint({ number: CheckpointNumber(number) }, { includeL1PublishInfo: true })
+	const same = c !== undefined && (await c.header.hash()).toString().toLowerCase() === hash.toLowerCase()
+	const holds = same && c.startBlock <= tip.number && tip.number < c.startBlock + c.blockCount
+	if (!holds || !c.l1?.published) throw new Error(`node: no Ethereum block for checkpoint ${number} ${hash} holding block ${tip.number}`)
 	return c.l1.blockNumber
 }

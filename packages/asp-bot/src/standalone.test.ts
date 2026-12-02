@@ -92,7 +92,7 @@ describe("the standalone bot", () => {
 				birthSize: 0n,
 			}
 			const ports: Ports = {
-				tip: async () => ({ number: 10, hash: "0x01", time: 1_000n, checkpoint: 1 }),
+				tip: async () => ({ number: 10, hash: "0x01", time: 1_000n, checkpoint: { number: 1, hash: "0x01" } }),
 				record: async () => record,
 				poster: async () => 0xb07n,
 				selectL1: async () => ({ number: 10n, hash: "0x0a", timestamp: 900n }),

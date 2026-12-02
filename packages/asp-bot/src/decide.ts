@@ -18,11 +18,11 @@ export const MAX_LIST_CADENCE_SEC = 900
 const U64_LIMIT = 2n ** 64n
 
 /**
- * How far the posted block may run past the one that carried the pinned Aztec block's checkpoint. An honest
- * selected block never does: its time is at most the Aztec block's, which is at most that block's. The margin
- * is for a chain that makes several blocks in one second, as an automining anvil does, where later blocks can
- * share the publish block's time. 32 Sepolia slots are 384 s, so a head this far ahead holds posting back by
- * less than the 1,800 s a root stays usable for a spend.
+ * How far the posted block may run past the one that carried the pinned Aztec block's checkpoint. Selection
+ * starts at or below that block, so only an endpoint that misreports a block's number comes near it. A post
+ * past the next honest block holds later posts back until the chain passes it (`record_ahead`): 32 blocks
+ * bound that to 32 Sepolia blocks, at least 384 s and longer by any missed slot, well inside the 1,800 s a
+ * root stays usable for a spend.
  */
 export const L1_CEILING_MARGIN = 32n
 

@@ -7,7 +7,8 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 
 1. Reads the checkpointed Aztec tip, its number, hash and checkpoint from one `getChainTips` answer,
    and the registry's record at that hash, and selects the newest Ethereum block whose time is not
-   after the tip's: from `latest` in the standalone, from the configured tag under `startBot`.
+   after the tip's and whose number is not past the block that carried the tip's checkpoint (see
+   Trusted inputs): from `latest` in the standalone, from the configured tag under `startBot`.
 2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root. For
    the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
@@ -268,9 +269,9 @@ The operator's terms for its API: the root at most once every 5 minutes, the lea
 changes. The standalone makes at most one attempt every 5 minutes. An attempt asks the API's root, and
 downloads the leaves in the same attempt only when that root is not the root of the set it holds. The
 5 minutes count from the start of each attempt, so a failed or timed-out request uses the allowance too.
-- **Steady state.** While Ethereum's root is the one the bot last matched, an attempt asks the API's
-  root alone and compares it (see Trusted inputs). A change of Ethereum's root that follows waits for
-  the floor that ask started.
+- **Steady state.** While Ethereum's root is the one the bot last matched, an attempt, made after the
+  tick decides, asks the API's root alone and compares it (see Trusted inputs). A change of Ethereum's
+  root that follows waits for the floor that ask started.
 - **Root changes and mismatches.** When Ethereum's root changes, after an admin's reset or after a list
   fails a check, the bot makes an attempt. It keeps the set it downloads, matched or not, while the API's
   root stays that set's root. When that set does not hash to Ethereum's root, the bot posts nothing new,
@@ -296,31 +297,34 @@ The Ethereum endpoint is trusted: the bot takes its blocks, and the registry's r
 Two checks bound what it takes.
 
 - **The block number.** The Aztec node names the Ethereum block that carried the tip's checkpoint, by
-  its own view of Ethereum. The selected block's time is not after the tip's, so its number is not past
-  that block's; the bot refuses one more than 32 past it, a margin for a chain that makes several
-  blocks a second, as the local stack's automining anvil does. A node that cannot name that block fails
-  the tick, so no post goes out without the bound.
+  its own view of Ethereum, from the checkpoint whose hash the tips answer gave. Selection starts at or
+  below that block, however many blocks follow it, so an endpoint on the node's chain is never refused.
+  A selected block more than 32 past it is refused before anything is held or kept for a later post.
+  A node that cannot name that block fails the tick, so no post goes out without the bound.
 - **The API's root.** While Ethereum's root is the one the bot last matched, each attempt asks the
-  API's root (above) and compares. A difference is logged and the bot keeps posting, so the Ethereum
-  endpoint is still trusted for a root that stays unchanged. A halt on a lasting difference comes
-  once a run on the testnet has measured how long an honest API and the registry differ.
+  API's root (above), after the tick has decided, and compares. A difference is logged and the bot
+  keeps posting, so the Ethereum endpoint is still trusted for a root that stays unchanged. A halt on a
+  lasting difference comes once a run on the testnet has measured how long an honest API and the
+  registry differ.
 
-What the lines mean to an operator:
+What the lines mean to an operator. The last two are observations made on ticks where Ethereum's root is
+the matched one, whether or not that tick posts:
 
-- `l1_block_ahead {sequence, l1Block, l1Ceiling}`: the Ethereum endpoint's selected block is more than
-  32 past the block the Aztec node says carried the tip's checkpoint, and nothing was posted on that
-  tick. Endpoints that follow the same chain do not log it: check that both follow the same one, and
-  compare the block at `l1Block` with another Ethereum endpoint's.
-- `asp_root_differs {chainRoot, apiRoot, sinceSec}`: the API names a root other than the one the
-  registry holds at the selected block, and the bot posted that block's root as before. `sinceSec` is
-  the Aztec chain time since the API last named `chainRoot` (or since the bot matched it). A few
-  lines around an operator update are expected, since the selected block trails Ethereum's head; a
-  `sinceSec` that keeps growing means the two disagree. Compare `apiRoot` with `latestASPRoot()` read
-  from another Ethereum endpoint: if they agree, the bot's endpoint is behind, so replace it; if not,
-  ask the API's operator.
-- `asp_root_unconfirmed {chainRoot, sinceSec, error}`: the ask failed, so nothing confirmed
-  `chainRoot`, and the bot posted as before. Lines on every attempt mean the API is unreachable from
-  the bot.
+- `l1_block_ahead {sequence, l1Block, l1Ceiling}`: the Ethereum endpoint answered a block numbered more
+  than 32 past the block the Aztec node says carried the tip's checkpoint, and nothing was posted on
+  that tick. Check that both endpoints follow the same chain, and compare the block at `l1Block` with
+  another Ethereum endpoint's.
+- `asp_root_differs {chainRoot, l1Block, apiRoot, sinceSec}`: the API names a root other than
+  `chainRoot`, the registry's root at block `l1Block` by the bot's Ethereum endpoint; the bot keeps
+  posting `chainRoot`. `sinceSec` is the Aztec chain time since the API last named `chainRoot`, or
+  since the bot matched it, and 0 if the chain's time went back. A few lines around an operator update
+  are expected, since the selected block trails Ethereum's head. If `sinceSec` keeps growing, read
+  `latestASPRoot()` at block `l1Block` from another Ethereum endpoint: if it is not `chainRoot`, the
+  bot's endpoint is wrong, so replace it; if it is, the API serves another root than the registry
+  holds, a question for the API's operator.
+- `asp_root_unconfirmed {chainRoot, l1Block, sinceSec, error}`: the ask failed or its answer was
+  refused, so nothing confirmed `chainRoot`. Lines on every attempt mean the API is unreachable from
+  the bot or answers something it cannot read.
 
 ### Resetting the record
 
