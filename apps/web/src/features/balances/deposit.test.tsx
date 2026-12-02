@@ -200,10 +200,26 @@ describe("mint and deposit", () => {
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 	})
 
-	test("Start again after an unconfirmed deposit not in the pool starts over, and a failed read starts nothing", async () => {
+	test("Start again after a deposit still waiting to be mined says so and starts nothing, until it drops out", async () => {
 		const { user, control } = await openDialog({ store: funded() })
 		await review(user, "100")
 		act(() => control.failNext("send", "PENDING"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		await user.click(button("Start again"))
+		expect((await dialog().findByTestId("deposit-recheck")).dataset.code).toBe("DEPOSIT_PENDING")
+		dialog().getByText(messageOf("DEPOSIT_PENDING"))
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		act(() => control.dropPendingTxs())
+		await user.click(button("Start again"))
+		await dialog().findByLabelText("Amount (USDC)")
+		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("Start again after an unconfirmed deposit not in the pool starts over, and a failed read starts nothing", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "LOST"))
 		await user.click(button("Deposit"))
 		await dialog().findByTestId("deposit-failed")
 		act(() => control.failNext("landed", "RPC_FAILED"))
@@ -213,7 +229,8 @@ describe("mint and deposit", () => {
 		await user.click(button("Start again"))
 		await dialog().findByLabelText("Amount (USDC)")
 		expect(dialog().queryByText(LANDED)).toBeNull()
-		expect(control.state().sent.l1).toBe(1)
+		// The fixture counts no lost send, so this is nothing sent since.
+		expect(control.state().sent.l1).toBe(0)
 		await user.click(button("Close"))
 		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
 		await dialog().findByLabelText("Amount (USDC)")

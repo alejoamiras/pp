@@ -55,6 +55,8 @@ export interface FixtureControl {
 	unregisterOwner(account?: Address): void
 	/** Leaves an Ethereum account (the owner by default) with no ETH. */
 	unfundOwner(account?: Address): void
+	/** Every deposit transaction sent under `PENDING` drops out unmined. */
+	dropPendingTxs(): void
 	/** The Aztec wallet disconnects on its own. */
 	disconnectAztec(): void
 	/** Back to the first state; also clears the stored copy. */
@@ -149,6 +151,10 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 				s.ethBalance = { ...s.ethBalance, [account.toLowerCase()]: 0n }
 			})
 		},
+		dropPendingTxs: () =>
+			w.update((s) => {
+				s.pendingTxs = []
+			}),
 		disconnectAztec: () => wallet.remoteDisconnect(),
 		reset: () => w.reset(),
 	}

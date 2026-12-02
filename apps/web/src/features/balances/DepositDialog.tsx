@@ -94,6 +94,18 @@ const checked =
 		return landed ? { ...kept, run: { ...kept.run, landed } } : null
 	}
 
+/**
+ * Whether the run's deposit landed, or `DEPOSIT_PENDING` while its transaction waits to be mined. The wait is read
+ * first, so a deposit mined between the two reads is seen landed. Its limits: "waiting" is what the page's Ethereum
+ * read endpoint holds, and another node may hold otherwise; a speed-up or cancel from the wallet replaces the hash, so
+ * the one the page holds reads unknown while its replacement waits; and a send lost with no hash leaves only the pool.
+ */
+async function checkLanded(session: Session, port: DepositPort, run: Run, intent: DepositIntent): Promise<boolean | UiCode> {
+	const hash = run.result?.ok === false ? run.result.txHash : undefined
+	if (hash !== undefined && (await session.l1TxState(hash)) === "pending") return "DEPOSIT_PENDING"
+	return port.landed(intent.id)
+}
+
 /** The dialog's stages; a later click, Back or closing makes every earlier run's next handoff refuse. */
 function useDepositFlow(session: Session, port: DepositPort) {
 	const { source, live, refresh, depositRun, setDepositRun } = useApp()
@@ -148,15 +160,16 @@ function useDepositFlow(session: Session, port: DepositPort) {
 			setView({ kind: "form" })
 		},
 		/**
-		 * Back to the form, unless the run's deposit may have gone out: then only once the pool shows it did not land.
-		 * A check the dialog closes on leaves the run kept, so reopening checks again.
+		 * Back to the form, unless the run's deposit may have gone out: then only once the pool shows it did not land
+		 * and its transaction is not waiting to be mined. A check the dialog closes on leaves the run kept, so reopening
+		 * checks again.
 		 */
 		async again() {
 			const n = ++attempt.current
 			const intent = kept === null ? null : depositMaybeOut(kept.run)
 			if (kept === null || intent === null) return setView({ kind: "form" })
 			setView({ kind: "run", checking: true })
-			const landed = await port.landed(intent.id).catch((err: unknown) => codeOf(err) ?? "RPC_FAILED")
+			const landed = await checkLanded(session, port, kept.run, intent).catch((err: unknown) => codeOf(err) ?? "RPC_FAILED")
 			if (!current(n)) return
 			if (typeof landed !== "boolean") return setView({ kind: "run", recheck: landed })
 			setDepositRun(checked(kept.id, landed))
@@ -218,7 +231,7 @@ function Outcome({ run, result, recheck }: { run: Run; result: DepositResult; re
 				</p>
 			) : null}
 			{recheck ? (
-				<p data-testid="deposit-recheck-failed" data-code={recheck}>
+				<p data-testid="deposit-recheck" data-code={recheck}>
 					{messageOf(recheck)}
 				</p>
 			) : null}

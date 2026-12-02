@@ -102,7 +102,12 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			const fault = w.takeFault("send")
 			const hash = await send(c, fault, handoff)
 			if (hash === null) return { status: "uncertain" }
-			if (fault === "PENDING") return { status: "uncertain", txHash: hash }
+			if (fault === "PENDING") {
+				w.update((s) => {
+					s.pendingTxs = [...(s.pendingTxs ?? []), hash]
+				})
+				return { status: "uncertain", txHash: hash }
+			}
 			if (fault === "UNCONFIRMED") {
 				applyStep(w, step, intent)
 				return { status: "uncertain", txHash: hash }
