@@ -325,6 +325,9 @@ describe("the session's deposit", () => {
 			token: `0x${"09".repeat(32)}`,
 			registry: `0x${"0a".repeat(32)}`,
 			deployBlock: "34",
+			decimals: 6,
+			nameWord: "0x0054657374000000000000000000000000000000000000000000000000000000",
+			symbolWord: "0x0054535400000000000000000000000000000000000000000000000000000000",
 		},
 	}
 
