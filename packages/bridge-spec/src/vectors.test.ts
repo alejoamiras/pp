@@ -32,6 +32,7 @@ import {
 import { hexBytes, SpecRangeError, toHex, U160_LIMIT } from "./fields"
 import { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "./hash"
 import { assertLeanImtMember, combinedPath, combineRoots, type LabelPath, leanImtRoot, POOL_SIDE, type Side } from "./lean-imt"
+import { noteCommitment } from "./note-commitment"
 import { TAGS, tagWord } from "./tags"
 
 /**
@@ -56,6 +57,7 @@ const FLOORS: Record<string, number> = {
 	claimSecretHash: 8,
 	birth: 12,
 	request: 12,
+	noteCommitment: 18,
 }
 const TS_REJECTION_CODES = [
 	"SecretHashOutOfRange",
@@ -251,6 +253,12 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			expect(await siloedRequestValidity({ token, commitment, keyHash, intake }), at).toBe(b(r.siloedValidity))
 			expect(requestCompletion({ commitment }), at).toBe(b(r.completion))
 			expect(await siloedRequestCompletion({ token, commitment }), at).toBe(b(r.siloedCompletion))
+		})
+	})
+
+	it("noteCommitment", async () => {
+		await forEachRowAsync("noteCommitment", async (r, at) => {
+			expect(await noteCommitment({ owner: b(r.owner), label: b(r.label), randomness: b(r.randomness) }), at).toBe(b(r.commitment))
 		})
 	})
 })
