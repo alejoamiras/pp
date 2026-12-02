@@ -24,7 +24,7 @@ import {
 	type Tone,
 } from "../../ui"
 import { CollectAll } from "./CollectAll"
-import { COLLECT_MESSAGES, collectHandoff, failureOf, pendingOf, REFRESH_FIRST, unconfirmed } from "./collect"
+import { afterRetry, COLLECT_MESSAGES, collectHandoff, failureOf, pendingOf, REFRESH_FIRST, unconfirmed } from "./collect"
 import { type CollectFrom, CollectReview, TxHashes } from "./CollectReview"
 
 const STATUS: Record<ExitStatus, { text: string; tone: Tone; note: string }> = {
@@ -45,16 +45,14 @@ function useCollect(view: ExitView) {
 	const key = exitKey(view)
 	const collect = async (from: CollectFrom) => {
 		// A retry that ends in anything but a payout must not hide an earlier collect that may still land.
-		const pending = pendingOf(collecting.failure(key))
+		const before = collecting.failure(key)
 		const on = collectHandoff(live, from)
 		await collecting.run(key, async () => {
 			try {
 				await source.exits.settle(view.ticket, { sender: from.sender, demo: from.demo }, { handoff: on.handoff })
 				return undefined
 			} catch (err) {
-				const f = failureOf(err, on.refused())
-				const earlier = pending.filter((h) => h !== f.txHash)
-				return earlier.length > 0 ? { ...f, earlier } : f
+				return afterRetry(before, failureOf(err, on.refused()))
 			} finally {
 				refresh()
 			}

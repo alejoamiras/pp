@@ -499,7 +499,13 @@ type Control = ReturnType<typeof renderApp>["control"]
 type Spec = { payee: Address; amount: bigint; label?: bigint }
 
 /** Exits read from `status` at each call, one per spec at its own message index; a spec with a label is a ragequit. */
-function collectAllApp(specs: Spec[], status: ExitStatus[], settleBatch: ExitPort["settleBatch"], limit?: number) {
+function collectAllApp(
+	specs: Spec[],
+	status: ExitStatus[],
+	settleBatch: ExitPort["settleBatch"],
+	limit?: number,
+	settle: ExitPort["settle"] = vi.fn(),
+) {
 	const views = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
 		specs.map(({ payee, amount, label }, i) => {
 			const base = { token: d.token, payee, amount, l2TxHash: L2_TX, messageIndexInTx: i }
@@ -511,7 +517,7 @@ function collectAllApp(specs: Spec[], status: ExitStatus[], settleBatch: ExitPor
 			...s,
 			exits: withViews({
 				tickets: async (payee) => views(s.deployment).filter((v) => isAddressEqual(v.ticket.payee, payee)),
-				settle: vi.fn(),
+				settle,
 				settleBatch,
 				...(limit === undefined ? {} : { limit }),
 			}),
@@ -628,6 +634,35 @@ describe("collect all", () => {
 		expect(atWallet.states).toEqual(["already", "refused", "sending"])
 		act(() => mined([{ kind: "already", tx: L1_TX_2 }, { kind: "refused" }, { kind: "collected", tx: L1_TX }]))
 		await allReview().findByText("2 of 3 collected")
+	})
+
+	test("a refused retry of each exit a batch may have paid keeps it held, so no Collect all offers them again", async () => {
+		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (ts, _from, on) => {
+			on.plan?.(ts.map(() => ({ kind: "sending" })))
+			on.handoff()
+			// The wallet's answer was lost after it may have broadcast: no hash.
+			throw new BridgeFailure("UNCERTAIN")
+		})
+		const settle = vi.fn<ExitPort["settle"]>(async () => {
+			throw new ProviderError(4001, "User rejected the request.")
+		})
+		const app = collectAllApp(owned(2), ["ready", "ready"], settleBatch, undefined, settle)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 2" }))
+		await allReview().findByText(/could not confirm whether your collect went out/)
+		await app.user.click(allReview().getByRole("button", { name: "Close" }))
+		for (const n of [0, 1]) {
+			const row = within(screen.getAllByTestId("exit-row")[n] as HTMLElement)
+			await confirmCollect(app.user, row.getByRole("button", { name: "Collect on Ethereum" }))
+			await waitFor(() => expect(settle).toHaveBeenCalledTimes(n + 1))
+		}
+		for (const row of screen.getAllByTestId("exit-row")) {
+			const alert = within(await within(row).findByRole("alert"))
+			alert.getByText("Not confirmed")
+			alert.getByText(/could not confirm whether your collect went out/)
+		}
+		expect(screen.queryByTestId("collect-all")).toBeNull()
 	})
 
 	test("a send that may have gone out holds only the exits its plan carried, named or not, and none is offered in a Collect all again", async () => {
