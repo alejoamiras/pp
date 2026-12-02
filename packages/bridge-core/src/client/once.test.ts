@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest"
 import { onceFulfilled } from "./once"
 
 describe("onceFulfilled", () => {
-	it("drops an attempt two callers shared once it rejects, before they see it, and runs again", async () => {
+	it("drops an attempt two callers shared once it rejects, before their handlers or the loader's own run, and runs again", async () => {
+		let fail: (err: Error) => void = () => {}
+		const failing = new Promise<number>((_, no) => (fail = no))
 		const answers: (() => Promise<number>)[] = [
 			() => {
 				throw new Error("threw")
 			},
-			() => new Promise((_, no) => setTimeout(() => no(new Error("rejected")), 0)),
+			() => failing,
 			() => Promise.resolve(7),
 		]
 		let calls = 0
@@ -15,8 +17,12 @@ describe("onceFulfilled", () => {
 		expect(() => get()).toThrow("threw")
 		const [first, second] = [get(), get()]
 		expect(second).toBe(first)
+		// Attached before the rejection: one on the shared attempt, one on the loader's promise after the getter's.
+		const retried = first.catch(() => get())
+		const fromLoader = failing.catch(() => get())
+		fail(new Error("rejected"))
 		await expect(second).rejects.toThrow("rejected")
-		expect(await first.catch(() => get())).toBe(7)
+		expect([await fromLoader, await retried]).toEqual([7, 7])
 		expect(calls).toBe(3)
 	})
 
