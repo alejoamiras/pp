@@ -190,7 +190,7 @@ macro_free() {
 	mapfile -t -O 1 dirs < <(path_deps "$1")
 	for dir in "${dirs[@]}"; do
 		[ -n "$dir" ] || continue
-		[ "$(count '\bquote\b|\bcomptime[[:space:]]*[^{[:space:]]|\bas[[:space:]]+(external|internal)\b' "$(crate_source "$dir")")" -eq 0 ] || return 1
+		[ "$(count '\bquote\b|\bcomptime\b[[:space:]]*[^{[:space:]]|\bas[[:space:]]+(external|internal)\b' "$(crate_source "$dir")")" -eq 0 ] || return 1
 	done
 }
 
@@ -260,18 +260,19 @@ dep_source() {
 }
 
 # The path dependencies the Nargo.toml at $1 declares, one per line. A manifest must keep to these
-# lines, so that no TOML spelling declares a dependency this reader misses: blank or comment lines;
-# `[package]` then `key = string` or a one-line array of strings; `[dependencies]` then a lower-case
-# `name = { path = string }`, so no crate shares a name with a type the hub uses, or a git source of `git`, `tag`, `rev`, `branch` and `directory`
-# strings. A string holds no escape. Otherwise prints only the number of the first other line and
-# fails.
+# lines, so that no TOML spelling declares a dependency this reader misses and every source stays
+# under src/: blank or comment lines; `[package]` then one of a fixed list of keys (no `entry`) set to
+# a string or a one-line array of strings; `[dependencies]` then a lower-case `name = { path = string }`
+# (so no crate shares a name with a type the hub uses) or a git source of `git`, `tag`, `rev`,
+# `branch` and `directory` strings. A string holds no escape. Otherwise prints only the number of the
+# first other line and fails.
 manifest_paths() {
 	perl -ne '
 		our ($table, $bad, @paths);
 		BEGIN { $table = "" }
 		my $str = qr/(?:"[^"\\]*"|\x27[^\x27]*\x27)/;
 		my $tail = qr/\s*(?:#.*)?$/;
-		my $key = qr/[A-Za-z0-9_-]+/;
+		my $key = qr/(?:name|type|authors|compiler_version|version|description|license)/;
 		my $crate = qr/[a-z0-9_-]+/;
 		my $git = qr/(?:git|tag|rev|branch|directory) *= *$str/;
 		chomp;
@@ -422,6 +423,10 @@ assert_bound() {
 	done
 }
 
+# The inputs `claim_from_pool`'s dataflow reads, each a parameter: as a parameter it can be neither
+# rebound nor assigned (below), so a local of the same name cannot stand in for it.
+CLAIM_INPUTS="token amount nullifier change_precommitment label claim_salt message_leaf_index"
+
 # The operands `_bind` hashes and consumes besides its two locals; a local named as one would change
 # what the hash or the consume reads.
 BIND_OPERANDS="self get_register_content_hash erc20 portal name_word symbol_word decimals register_leaf_index"
@@ -445,7 +450,7 @@ check_bind() {
 	# The secret is the factory's public constant, imported under its own name and named nowhere else
 	# in the crate but the consume: an alias, global, local, parameter or second import of that name
 	# would let the hub consume with another value.
-	printf '%s' "$src" | grep -qE 'use register_hash_lib::(REGISTER_SECRET;|\{([^}]*, ?)?REGISTER_SECRET ?[,}])' ||
+	printf '%s' "$src" | grep -qE 'use register_hash_lib::(REGISTER_SECRET;|\{ ?([^}]*, ?)?REGISTER_SECRET ?[,}])' ||
 		{ violation "the hub does not import REGISTER_SECRET from register_hash_lib"; return 1; }
 	printf '%s' "$body" |
 		grep -qE "consume_l1_to_l2_message\([a-z][a-z0-9_]*, \[REGISTER_SECRET\], $f, register_leaf_index\)" ||
@@ -471,7 +476,11 @@ check_claim() {
 	! printf '%s' "$params" | grep -qE '\bmut\b' || { violation "claim_from_pool takes a mutable parameter"; return 1; }
 	# A mutable reference changes `self`'s storage or context, or a pinned value, with no assignment.
 	! printf '%s' "$body" | grep -qE '&[[:space:]]*mut\b' || { violation "claim_from_pool takes a mutable reference"; return 1; }
-	printf '%s' "$params" | grep -qE '\bclaim_salt[[:space:]]*:' || { violation "claim_from_pool does not take claim_salt"; return 1; }
+	local args assigned name
+	args=" $(param_names "$params" | tr '\n' ' ')"
+	for name in $CLAIM_INPUTS; do
+		case $args in *" $name "*) ;; *) violation "claim_from_pool does not take $name"; return 1 ;; esac
+	done
 	! printf '%s' "$params" | grep -qi secret || { violation "claim_from_pool takes a secret parameter"; return 1; }
 
 	r=$(bind_once "$body" 'self\.msg_sender\(\)') ||
@@ -485,8 +494,6 @@ check_claim() {
 	c=$(bind_once "$body" "bridge_content_v1\(nullifier, $k, amount\)") ||
 		{ violation "claim_from_pool does not build the content once with bridge_content_v1(nullifier, commitment, amount)"; return 1; }
 
-	local args assigned
-	args=$(param_names "$params" | tr '\n' ' ')
 	assert_bound "$body" "$r $p $k $s $c" claim_from_pool || return 1
 	assert_bound "$body" "self $args" claim_from_pool 0 || return 1
 	# An assignment changes a value without a binding: to `self` (its storage or context), a pinned
@@ -552,11 +559,11 @@ check_imports() {
 		[ "$(count "\\b$dep\\b" "$src")" -eq "$(count "(^|[^[:alnum:]_:])use $dep::" "$src")" ] ||
 			{ violation "the hub names $dep other than as the head of a use path"; return 1; }
 		if [ "$form" = call ] || [ "$(count "\\b$dep\\b" "$src")" -ne 0 ]; then
-			grep -qxF "$dep = { path = \"../$dir\" }" "$crate/Nargo.toml" ||
+			grep -qE "^$dep *= *\\{ *path *= *[\"']\\.\\./${dir}[\"'] *\\}[[:space:]]*(#.*)?\$" "$crate/Nargo.toml" ||
 				{ violation "the hub does not take $dep from its sibling directory $dir"; return 1; }
 		fi
 		if [ "$form" = call ]; then
-			printf '%s' "$main" | grep -qE "use $dep::($item;|\\{([^}]*, ?)?$item ?[,}])" ||
+			printf '%s' "$main" | grep -qE "use $dep::($item;|\\{ ?([^}]*, ?)?$item ?[,}])" ||
 				{ violation "src/main.nr does not import $item from $dep"; return 1; }
 		fi
 		rest=$(printf '%s' "$src" | ITEM="$item" DEP="$dep" FORM="$form" perl -pe '
@@ -605,7 +612,7 @@ check_hub() {
 	[ "$n" -eq 1 ] || { violation "expected 1 mint_from_bridge call in the hub, found $n"; return 1; }
 	# A user macro could rewrite the functions read below after this scan; the aztec-nr macros the
 	# hub uses come from its git dependencies, which are not scanned.
-	[ "$(count '\bquote\b|\bcomptime[[:space:]]*[^{[:space:]]|\bas[[:space:]]+(external|internal)\b' "$all")" -eq 0 ] ||
+	[ "$(count '\bquote\b|\bcomptime\b[[:space:]]*[^{[:space:]]|\bas[[:space:]]+(external|internal)\b' "$all")" -eq 0 ] ||
 		{ violation "the hub or a path dependency holds quote, a comptime item or an alias named external or internal"; return 1; }
 
 	check_bind "$src" || return 1
@@ -767,9 +774,11 @@ self_test() {
 	check_crate "$here/token_bridge_hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the real hub is rejected" >&2; fails=$((fails + 1)); }
 	fixture control 's/(\n}\n)$/\n$1/'
 	check_crate "$tmp/control/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the control is rejected" >&2; fails=$((fails + 1)); }
-	# Loops, closures, git sources in any key order and comments elsewhere stay free.
-	fixture control_wider 's/(\n}\n)$/\n    fn sum(xs: [Field; 2]) -> Field {\n        let mut t = 0;\n        for x in xs { t += x; }\n        let f = |y: Field| y + t;\n        f(t)\n    }$1/'
+	# Loops and closures (in the claim too), imports wrapped over lines, git sources in any key order,
+	# and comments elsewhere stay free.
+	fixture control_wider 's/^use bridge_message::bridge_content_v1;/use bridge_message::{\n    bridge_content_v1,\n};/; s/^use register_hash_lib::\{get_register_content_hash, REGISTER_SECRET\};/use register_hash_lib::{\n    REGISTER_SECRET, get_register_content_hash,\n};/m; s/(        let portal =)/        let mut seen = 0;\n        for x in [label, nullifier] { seen += x; }\n        let check = |y: Field| y + seen;\n        assert(check(seen) != 1, "seen");\n$1/; s/(\n}\n)$/\n    fn sum(xs: [Field; 2]) -> Field {\n        let mut t = 0;\n        let comptime_t = 1;\n        for x in xs { t += x; }\n        let f = |y: Field| y + t + comptime_t;\n        f(t)\n    }$1/'
 	printf '# a comment\naztec = { tag = "v6.0.0", git = "https://example.invalid/aztec-nr", directory = "aztec" } # pinned\n' >>"$tmp/control_wider/hub/Nargo.toml"
+	perl -i -pe 's/^(type = .*)$/$1\nversion = "0.1.0"/; s/^(pp_hash = .*)$/$1 # hashes/' "$tmp/control_wider/hub/Nargo.toml"
 	check_crate "$tmp/control_wider/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the wider control is rejected" >&2; fails=$((fails + 1)); }
 
 	# Counts and banned primitives.
@@ -935,6 +944,9 @@ self_test() {
 	mkdir -p "$tmp/manifest_form_5/evil/src"
 	printf 'evil = { path = "../evil" }\n' >>"$tmp/manifest_form_5/hub/Nargo.toml"
 	expect manifest_form_5 "evil has no Nargo.toml"
+	fixture manifest_entry 's/(\n}\n)$/\n$1/'
+	perl -i -pe 's/^(type = .*)$/$1\nentry = "lib\/main.nr"/' "$tmp/manifest_entry/hub/Nargo.toml"
+	expect manifest_entry "hub/Nargo.toml line 4 is not in a form the guard reads"
 	fixture token_toml_twice 's/(\n}\n)$/\n$1/'
 	token_dep token_toml_twice '' ''
 	printf 'name = "labelled_token"\n' >>"$tmp/token_toml_twice/labelled_token/Nargo.toml"
@@ -997,6 +1009,8 @@ self_test() {
 	expect claim_renamed "no single claim_from_pool function"
 	fixture no_claim_salt 's/claim_salt/salt/g'
 	expect no_claim_salt "claim_from_pool does not take claim_salt"
+	fixture claim_input_local 's/        amount: u128,\n/        amt: u128,\n/; s/(        let recipient = self\.msg_sender\(\);\n)/        let amount = amt;\n$1/'
+	expect claim_input_local "claim_from_pool does not take amount"
 	fixture raw_secret 's/(        claim_salt: Field,\n)/$1        raw_secret: Field,\n/'
 	expect raw_secret "claim_from_pool takes a secret parameter"
 	fixture recipient_param 's/        let recipient = self\.msg_sender\(\);\n//; s/(        token: AztecAddress,\n)/$1        recipient: AztecAddress,\n/'
