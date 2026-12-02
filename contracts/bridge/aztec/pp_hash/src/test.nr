@@ -23,14 +23,14 @@ fn path<let N: u32>(index: u32, head: [Field; N]) -> LabelPath {
 
 #[test]
 fn circom_poseidon_matches_circomlibjs() {
-    assert(hash_1([0]) == 0x2a09a9fd93c590c26b91effbb2499f07e8f7aa12e2b4940a3aed2411cb65e11c);
-    assert(hash_2([1, 2]) == 0x115cc0f5e7d690413df64c6b9662e9cf2a3617f2743245519e19607a4417189a);
+    assert(hash_1(witness([0])) == 0x2a09a9fd93c590c26b91effbb2499f07e8f7aa12e2b4940a3aed2411cb65e11c);
+    assert(hash_2(witness([1, 2])) == 0x115cc0f5e7d690413df64c6b9662e9cf2a3617f2743245519e19607a4417189a);
 }
 
 // Leaves l0, l1, l2: root = H(H(l0, l1), l2), with l2 promoted past the first level.
 #[test]
 fn three_leaf_tree_by_hand() {
-    let (l0, l1, l2) = (hash_1([1]), hash_1([2]), hash_1([3]));
+    let (l0, l1, l2) = witness((hash_1([1]), hash_1([2]), hash_1([3])));
     let n01 = hash_2([l0, l1]);
     let root = hash_2([n01, l2]);
     assert(lean_imt_root(l0, path(0, [l1, l2])) == root);
@@ -49,34 +49,34 @@ fn depth_19_is_accepted() {
     for i in 0..MAX_DEPTH {
         node = hash_2([node, siblings[i]]);
     }
-    assert(lean_imt_root(hash_1([1]), LabelPath { index: 0, depth: 19, siblings }) == node);
+    assert(lean_imt_root(hash_1([1]), witness(LabelPath { index: 0, depth: 19, siblings })) == node);
 }
 
 #[test(should_fail_with = "DepthOutOfRange")]
 fn depth_20_is_refused() {
-    let _ = lean_imt_root(1, LabelPath { index: 0, depth: 20, siblings: [0; MAX_DEPTH] });
+    let _ = lean_imt_root(1, witness(LabelPath { index: 0, depth: 20, siblings: [0; MAX_DEPTH] }));
 }
 
 #[test(should_fail_with = "IndexOutOfRange")]
 fn index_bit_at_depth_is_refused() {
-    let _ = lean_imt_root(1, path(4, [5, 6]));
+    let _ = lean_imt_root(1, witness(path(4, [5, 6])));
 }
 
 #[test(should_fail_with = "SiblingOutOfRange")]
 fn sibling_past_depth_is_refused() {
     let mut p = path(0, [5]);
     p.siblings[1] = 1;
-    let _ = lean_imt_root(1, p);
+    let _ = lean_imt_root(1, witness(p));
 }
 
 #[test(should_fail_with = "ZeroRoot")]
 fn root_zero_admits_nothing() {
-    assert_lean_imt_member(0, path(0, []), 0);
+    assert_lean_imt_member(0, witness(path(0, [])), witness(0));
 }
 
 #[test(should_fail_with = "NotMember")]
 fn wrong_root_is_refused() {
-    assert_lean_imt_member(1, path(0, []), 2);
+    assert_lean_imt_member(witness(1), witness(path(0, [])), 2);
 }
 
 // The same inputs and outputs as birth.test.ts in @pp/bridge-spec.
@@ -98,20 +98,30 @@ fn birth_hashes_match_ts() {
     assert(birth_id(label, 0x5ec0) == 0x11bac41f6aee342ca7df5b45f6ee20ac2fca368a1c982b10d818ba4ab586726b);
 }
 
+unconstrained fn opaque<T>(x: T) -> T {
+    x
+}
+
+/// `x` as a runtime witness, so the compiler cannot fold the constraints a test means to exercise.
+fn witness<T>(x: T) -> T {
+    // Safety: test input only; the test asserts on whatever value comes back.
+    unsafe { opaque(x) }
+}
+
 // nargo runs a test without arguments as a circuit, where `hash_1` and `hash_2` take the pinned
 // permutation: each must equal the library's, over edge values and a chain of pseudo-random ones.
 #[test]
 fn pinned_poseidon_matches_library_in_circuit() {
     assert(!std::runtime::is_unconstrained());
-    let edges: [Field; 6] = [0, 1, 2, -1, -2, 0x100000000000000000000000000000000];
+    let edges: [Field; 6] = witness([0, 1, 2, -1, -2, 0x100000000000000000000000000000000]);
     for i in 0..edges.len() {
         for j in 0..edges.len() {
             assert(hash_2([edges[i], edges[j]]) == bn254::hash_2([edges[i], edges[j]]));
         }
         assert(hash_1([edges[i]]) == bn254::hash_1([edges[i]]));
     }
-    let mut a = 0x0a5b;
-    let mut b = 0x1abe1;
+    let mut a = witness(0x0a5b);
+    let mut b = witness(0x1abe1);
     for _ in 0..32 {
         assert(hash_1([a]) == bn254::hash_1([a]));
         assert(hash_2([a, b]) == bn254::hash_2([a, b]));
@@ -138,12 +148,20 @@ unconstrained fn off_by_one(x: Field) -> Field {
 // A pin's witness is bound to its value: the honest hint proves, any other fails the circuit at the pin.
 #[test]
 fn honest_pin_hint_proves() {
-    assert(permute_with(x5_3_config(), [0, 1, 2], same)[0] == bn254::hash_2([1, 2]));
+    let (a, b) = witness((1, 2));
+    assert(permute_with(x5_2_config(), [0, a], same)[0] == bn254::hash_1([a]));
+    assert(permute_with(x5_3_config(), [0, a, b], same)[0] == bn254::hash_2([a, b]));
 }
 
 #[test(should_fail)]
-fn wrong_pin_hint_fails_the_circuit() {
-    let _ = permute_with(x5_3_config(), [0, 1, 2], off_by_one);
+fn wrong_pin_hint_fails_the_two_input_circuit() {
+    let (a, b) = witness((1, 2));
+    let _ = permute_with(x5_3_config(), [0, a, b], off_by_one);
+}
+
+#[test(should_fail)]
+fn wrong_pin_hint_fails_the_one_input_circuit() {
+    let _ = permute_with(x5_2_config(), [0, witness(1)], off_by_one);
 }
 
 // The shift-per-level implementation `lean_imt_root` replaced, kept as the reference it must agree with.
@@ -183,7 +201,7 @@ fn every_depth_and_its_extreme_indices_match_the_reference() {
     for d in 0..MAX_DEPTH + 1 {
         let largest = ((1 as u64 << d as u64) - 1) as u32;
         for index in [0, largest, largest & 0x55555] {
-            let p = full_path(index, d);
+            let p = witness(full_path(index, d));
             assert(lean_imt_root(7, p) == reference_root(7, p));
         }
     }
@@ -191,35 +209,35 @@ fn every_depth_and_its_extreme_indices_match_the_reference() {
 
 #[test(should_fail_with = "IndexOutOfRange")]
 fn index_at_depth_zero_is_refused() {
-    let _ = lean_imt_root(1, full_path(1, 0));
+    let _ = lean_imt_root(1, witness(full_path(1, 0)));
 }
 
 #[test(should_fail_with = "IndexOutOfRange")]
 fn index_two_to_the_19_is_refused() {
-    let _ = lean_imt_root(1, full_path(1 << 19, 19));
+    let _ = lean_imt_root(1, witness(full_path(1 << 19, 19)));
 }
 
 #[test(should_fail_with = "IndexOutOfRange")]
 fn top_index_bit_is_refused() {
-    let _ = lean_imt_root(1, full_path(1 << 31, 18));
+    let _ = lean_imt_root(1, witness(full_path(1 << 31, 18)));
 }
 
 #[test(should_fail_with = "IndexOutOfRange")]
 fn largest_u32_index_is_refused() {
-    let _ = lean_imt_root(1, full_path(4294967295, 19));
+    let _ = lean_imt_root(1, witness(full_path(4294967295, 19)));
 }
 
 // The checks keep their order: depth, then index, then siblings.
 #[test(should_fail_with = "DepthOutOfRange")]
 fn depth_is_checked_before_index() {
-    let _ = lean_imt_root(1, LabelPath { index: 4294967295, depth: 20, siblings: [1; MAX_DEPTH] });
+    let _ = lean_imt_root(1, witness(LabelPath { index: 4294967295, depth: 20, siblings: [1; MAX_DEPTH] }));
 }
 
 #[test(should_fail_with = "IndexOutOfRange")]
 fn index_is_checked_before_siblings() {
     let mut p = full_path(8, 3);
     p.siblings[5] = 1;
-    let _ = lean_imt_root(1, p);
+    let _ = lean_imt_root(1, witness(p));
 }
 
 // Fuzzed valid paths: any depth, any index below 2^depth, any leaf.
