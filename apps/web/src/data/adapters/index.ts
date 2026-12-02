@@ -166,6 +166,7 @@ const aztec: AztecPort = {
 }
 const exits: ExitPort = {
 	tickets: async (payee) => (await loadExits()).exits.tickets(payee),
+	status: async (t) => (await loadExits()).exits.status(t),
 	settle: async (t, from, on) => (await loadExits()).exits.settle(t, from, on),
 }
 /** The allow list loads on first use; its worker starts at the first check. */

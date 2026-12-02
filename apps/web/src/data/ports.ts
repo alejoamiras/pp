@@ -260,9 +260,12 @@ export interface LabelBalance {
 	balance: bigint
 }
 
+/** `complete` is false when the account holds more labels than the page reads: `rows` is then a prefix. */
+export type LabelBalances = { rows: LabelBalance[]; complete: boolean }
+
 /** Every send names its account and pays with SponsoredFPC, all through the wallet. */
 export interface AztecPort {
-	balancesByLabel(owner: AztecAddress): Promise<LabelBalance[]>
+	balancesByLabel(owner: AztecAddress): Promise<LabelBalances>
 	/** Note values, largest first. */
 	notesByLabel(owner: AztecAddress, label: bigint): Promise<bigint[]>
 	publicBalance(owner: AztecAddress): Promise<bigint>
@@ -337,13 +340,31 @@ export interface ExitKey {
 	l2TxHash: Hex
 	messageIndexInTx: number
 }
+/** What an exit's ticket event says, before its transaction is read. */
+export type ExitBody = ExitTicket extends infer T ? (T extends ExitTicket ? Omit<T, "l2TxHash" | "messageIndexInTx"> : never) : never
+
+/**
+ * A listed exit. `ticket` is null when its transaction could not be read: its message index, which a
+ * status read and a collect need, is then unknown, and `key.messageIndexInTx` is its place among the
+ * transaction's ticket events paying `key.unread`, the payee it was listed for.
+ */
+export interface ExitRow {
+	key: ExitKey & { unread?: Address }
+	body: ExitBody
+	ticket: ExitTicket | null
+}
+
+/** A listed exit whose ticket was read, with its status. */
 export interface ExitView {
 	key: ExitKey
 	ticket: ExitTicket
 	status: ExitStatus
 }
 export interface ExitPort {
-	tickets(payee: Address): Promise<ExitView[]>
+	/** Every exit paying `payee`, oldest first; one transaction that cannot be read leaves only its own rows without a ticket. */
+	tickets(payee: Address): Promise<ExitRow[]>
+	/** One ticket's status; reads of larger amounts start first. */
+	status(t: ExitTicket): Promise<ExitStatus>
 	/**
 	 * Sends from `from.sender`, through the local demo's dev account only when `from.demo` names the
 	 * page's choice of it, or returns the transaction that already settled `t`.

@@ -43,10 +43,11 @@ describe("an open dialog's balance", () => {
 				...s,
 				aztec: {
 					...s.aztec,
-					balancesByLabel: async (owner) =>
-						(await s.aztec.balancesByLabel(owner)).map((b) =>
-							arrived && b.label === LABELS.active ? { ...b, balance: b.balance + more } : b,
-						),
+					balancesByLabel: async (owner) => {
+						const read = await s.aztec.balancesByLabel(owner)
+						const rows = read.rows.map((b) => (arrived && b.label === LABELS.active ? { ...b, balance: b.balance + more } : b))
+						return { ...read, rows }
+					},
 					notesByLabel: async (owner, label) => [
 						...(await s.aztec.notesByLabel(owner, label)),
 						...(arrived && label === LABELS.active ? [more] : []),

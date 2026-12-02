@@ -5,6 +5,7 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { type AbiType, decodeFunctionSignature, type EventMetadataDefinition, EventSelector } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeL2ToL1MessageHash } from "@aztec-labs/stdlib/hash"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { computeL2ToL1MembershipWitness, getL2ToL1MessageLeafId, type OutboxRootsReader } from "@aztec-labs/stdlib/messaging"
@@ -48,7 +49,10 @@ export type TicketBody = ExitTicket extends infer T ? (T extends ExitTicket ? Om
 /** A ready ticket's Outbox witness: its identity and the rest of what a settle call takes. */
 export type ExitProof = ExitWitness & { numCheckpointsInEpoch: bigint; leafIndex: bigint; path: Hex[] }
 
-export type ExitNode = Pick<AztecNode, "getPublicLogsByTags" | "getTxReceipt" | "getL2ToL1Messages" | "getBlock" | "getCheckpointsData">
+export type ExitNode = Pick<
+	AztecNode,
+	"getPublicLogsByTags" | "getTxReceipt" | "getL2ToL1Messages" | "getBlock" | "getCheckpointsData" | "getChainTips"
+>
 
 export type ExitReader = Pick<PublicClient, "getLogs" | "request" | "simulateContract" | "waitForTransactionReceipt">
 
@@ -127,30 +131,94 @@ function bodyOf(kind: TicketKind, e: Record<string, unknown>): TicketBody {
 	return kind === "ragequit" ? { kind, ...common, label: integer(e.label) } : { kind, ...common }
 }
 
-type Found = { body: TicketBody; tx: string; block: number }
+/** A ticket event as the hub emitted it: what it says, its transaction, and its L2 block's number and hash. */
+export type TicketEvent = { body: TicketBody; tx: Hex; block: number; blockHash: Hex }
 
-async function found(c: ExitContext, kind: TicketKind, fromBlock: BlockNumber | undefined): Promise<Found[]> {
+type Found = TicketEvent
+
+type LogsQuery = Parameters<AztecNode["getPublicLogsByTags"]>[0]
+/** A block the node must hold to answer: a backend that has not reached it fails the query rather than answer short. */
+type LogAnchor = Exclude<LogsQuery["referenceBlock"], undefined>
+
+async function found(
+	c: ExitContext,
+	kind: TicketKind,
+	fromBlock: BlockNumber | undefined,
+	anchor: LogAnchor & { number: BlockNumber },
+): Promise<Found[]> {
 	const def = (await ticketEvents())[kind]
 	const contractAddress = AztecAddress.fromStringUnsafe(c.deployment.hub)
-	// getPublicEvents reads only getPublicLogsByTags from the node.
-	const node = c.node as AztecNode
+	// getPublicEvents reads only getPublicLogsByTags from the node; every page carries the same anchor and bound.
+	const node = {
+		getPublicLogsByTags: (q: LogsQuery) =>
+			c.node.getPublicLogsByTags({ ...q, referenceBlock: anchor, toBlock: BlockNumber(anchor.number + 1) }),
+	} as unknown as AztecNode
 	const events = await allPages(async (afterEvent: EventCursor | undefined) => {
 		const page = await getPublicEvents<Record<string, unknown>>(node, def, { contractAddress, fromBlock, afterEvent })
 		return { items: page.events, next: page.nextCursor }
 	})
-	return events.map((e) => ({ body: bodyOf(kind, e.event), tx: e.metadata.txHash.toString(), block: Number(e.metadata.l2BlockNumber) }))
+	return events.map((e) => ({
+		body: bodyOf(kind, e.event),
+		tx: e.metadata.txHash.toString() as Hex,
+		block: Number(e.metadata.l2BlockNumber),
+		blockHash: e.metadata.l2BlockHash.toString() as Hex,
+	}))
 }
 
-/** Each ticket of one transaction with its message index, matched against the transaction's own messages. */
-async function indexed(c: ExitContext, tx: string, group: Found[]): Promise<ExitTicket[]> {
+/**
+ * One transaction's tickets, each with its index among the transaction's own messages. `group` is
+ * ticket events of `tx` in emission order, holding every event with each body it holds (one payee's
+ * events qualify): identical bodies take the transaction's matching messages in turn.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt is of another block than the events (an
+ * inclusion on another fork can order the messages otherwise) or does not carry a ticket's message
+ */
+export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly TicketEvent[]): Promise<ExitTicket[]> {
 	const receipt = await c.node.getTxReceipt(TxHash.fromString(tx), { includeTxEffect: true })
 	if (!receipt.txEffect) throw new BridgeClientError("RPC_INCONSISTENT")
+	const at = receipt.blockHash?.toString().toLowerCase()
+	if (group.some((f) => f.blockHash.toLowerCase() !== at)) throw new BridgeClientError("RPC_INCONSISTENT")
 	const messages = receipt.txEffect.l2ToL1Msgs.map((m) => m.toString() as Hex)
 	const indices = messageIndices(
 		group.map((f) => exitMessageHash(c.deployment, f.body).toString() as Hex),
 		messages,
 	)
-	return group.map((f, i) => ({ ...f.body, l2TxHash: tx as Hex, messageIndexInTx: indices[i] as number }))
+	return group.map((f, i) => ({ ...f.body, l2TxHash: tx, messageIndexInTx: indices[i] as number }))
+}
+
+/**
+ * The hub's ticket events for the deployment's token from L2 block `fromBlock` (default: the first)
+ * to the node's proposed tip, optionally only those paying `payee`, ordered by block. One chain-tips
+ * answer gives both that tip and the finalized block, so both are of one branch; every page is anchored
+ * at the tip's hash, so a backend without it fails the read. `finalized` is capped at the tip: every
+ * event at or below it is in the answer and is final.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the tips name no proposed block or no finalized one
+ */
+export async function exitTicketEvents(
+	c: ExitContext,
+	a: { payee?: Address; fromBlock?: bigint },
+): Promise<{ events: TicketEvent[]; finalized: number }> {
+	const tips = await c.node.getChainTips()
+	const finalized = tips?.finalized?.block?.number
+	if (!tips?.proposed?.hash || typeof tips.proposed.number !== "number" || typeof finalized !== "number") {
+		throw new BridgeClientError("RPC_INCONSISTENT")
+	}
+	const anchor = { number: tips.proposed.number, hash: BlockHash.fromString(tips.proposed.hash) }
+	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
+	// One kind after the other: a listing is one request at a time, and a failure stops it.
+	const all: Found[] = []
+	for (const kind of ["ragequit", "public"] as const) all.push(...(await found(c, kind, from, anchor)))
+	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
+	const events = all
+		.filter((f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)))
+		.sort((x, y) => x.block - y.block)
+	return { events, finalized: Math.min(finalized, anchor.number) }
+}
+
+/** Ticket events grouped by transaction, in the order each transaction first appears. */
+export function byTransaction(events: readonly TicketEvent[]): [Hex, TicketEvent[]][] {
+	const byTx = new Map<Hex, TicketEvent[]>()
+	for (const e of events) byTx.set(e.tx, [...(byTx.get(e.tx) ?? []), e])
+	return [...byTx]
 }
 
 /**
@@ -160,16 +228,9 @@ async function indexed(c: ExitContext, tx: string, group: Found[]): Promise<Exit
  * @throws BridgeClientError `RPC_INCONSISTENT` when a ticket's transaction does not carry its message
  */
 export async function exitTickets(c: ExitContext, a: { payee?: Address; fromBlock?: bigint }): Promise<ExitTicket[]> {
-	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
-	const all = (await Promise.all([found(c, "ragequit", from), found(c, "public", from)])).flat()
-	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
-	const mine = all
-		.filter((f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)))
-		.sort((x, y) => x.block - y.block)
-	const byTx = new Map<string, Found[]>()
-	for (const f of mine) byTx.set(f.tx, [...(byTx.get(f.tx) ?? []), f])
+	const { events } = await exitTicketEvents(c, a)
 	const out: ExitTicket[] = []
-	for (const [tx, group] of byTx) out.push(...(await indexed(c, tx, group)))
+	for (const [tx, group] of byTransaction(events)) out.push(...(await exitTicketsInTx(c, tx, group)))
 	return out
 }
 

@@ -93,6 +93,25 @@ describe("home", () => {
 		await screen.findAllByTestId("label-row")
 	})
 
+	test("labels read up to the page's bound list what was read under a notice that the list is cut; a whole list has none", async () => {
+		let complete = false
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: { ...s.aztec, balancesByLabel: async (o) => ({ ...(await s.aztec.balancesByLabel(o)), complete }) },
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findByText("Not every label is listed")
+		screen.getByText(/labels received later may be missing here and from the total/)
+		expect((await screen.findAllByTestId("label-row")).length).toBeGreaterThan(0)
+		complete = true
+		await app.user.click(screen.getByTestId("disconnect-button"))
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		expect(screen.queryByText("Not every label is listed")).toBeNull()
+	})
+
 	test("ABSENT and STALE_ROOT close Send and Unshield with their reason, ragequit stays open, and the list's age is chain time", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
