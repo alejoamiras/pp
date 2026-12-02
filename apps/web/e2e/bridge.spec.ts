@@ -140,7 +140,8 @@ test("bridges two pool notes in one Ethereum transaction from one wallet request
 
 	await page.reload()
 	await l1.setAccount(anvilKey(own.index))
-	await signInToPool(page)
+	// Both notes went whole, so no note row is left to wait for.
+	await page.getByTestId("eth-sign-in").click()
 	const frame = await connectWallet(page, wallet)
 	await page.getByRole("button", { name: "Claim 2 together" }).click()
 	await expect(screen).toHaveAttribute("data-batch", "claimable", { timeout: WAIT.claimable })
