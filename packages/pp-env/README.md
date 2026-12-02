@@ -31,7 +31,9 @@ await env.stop()
 
 `@pp/pp-env/sepolia` deploys and serves a pool on chain 11155111, and refuses every other chain id, whether passed or served. It takes keys as values and holds no other key.
 
-- `deployPoolOn` runs the same `DeployE2ELocal` forge path as the local env, without cheat codes, so the canonical Poseidon libraries must already hold their published code. The pool is built first with no key in forge's environment, and must not recompile; the caller's `checkBuild` then compares the artifacts with its pins, and only after it returns does the key reach forge's script. The caller names that forge (`forge`), having checked it against its own pin; pp-env hashes nothing. It then grants `postman` the postman role, deploys, enables and mints the test token, and runs `verifyPoolCode`. Its script takes each gas limit from the node's estimate (`--skip-simulation`), not forge's own replay, which prices the pool's `prague` and underprices Sepolia's later fork. The script talks to the chain through a loopback send relay (`src/send-relay.ts`, started by `src/env/relayed-script.ts`) that listens only while it runs: forge 1.7.1 under `--skip-simulation` re-sends a failed send without its gas limit, so the relay owns every re-send. On Sepolia the caller passes explicit fee caps, which reach forge as `--with-gas-price` and `--priority-gas-price`; forge's process group is ended after 10 minutes without a new receipt, and nothing restarts or resumes it.
+`@pp/pp-env/sepolia` evaluates the fetched SDKs as it loads, so a process holding a key loads it only once `verifiedCheckout()` (`@pp/pp-env/verified-checkout`, which loads no fetched code) has checked the checkout against its fetch. `deployPoolOn` is also at `@pp/pp-env/sepolia/deploy`, which loads none and makes that check itself. Under the test preload `@pp/pp-env/no-fetched-code`, no fetched code loads in that process and the check always refuses, so a test can tell which the process did first; a worker or child it starts runs without the preload.
+
+- `deployPoolOn` runs the same `DeployE2ELocal` forge path as the local env, without cheat codes, so the canonical Poseidon libraries must already hold their published code. The pool is built first with no key in forge's environment, and must not recompile; the caller's `checkBuild` then compares the artifacts with its pins, and only after it returns does the key reach forge's script. The caller names a forge (`forge`); its bytes must hash to the pin (`@pp/pp-env/toolchain`), and only a private copy of them runs. Before any read, the fetched checkout must still match its fetch (`verifyFetched`): forge runs the deploy script, which no creation-code pin covers, with the key. `scrub`, when given, is applied to forge's script log once the script's process group is gone, on SIGINT and SIGTERM too; a run killed outright leaves the log as forge wrote it. It then grants `postman` the postman role, deploys, enables and mints the test token, and runs `verifyPoolCode`. Its script takes each gas limit from the node's estimate (`--skip-simulation`), not forge's own replay, which prices the pool's `prague` and underprices Sepolia's later fork. The script talks to the chain through a loopback send relay (`src/send-relay.ts`, started by `src/env/relayed-script.ts`) that listens only while it runs: forge 1.7.1 under `--skip-simulation` re-sends a failed send without its gas limit, so the relay owns every re-send. On Sepolia the caller passes explicit fee caps, which reach forge as `--with-gas-price` and `--priority-gas-price`; forge's process group is ended after 10 minutes without a new receipt, and nothing restarts or resumes it.
 - `verifyPoolCode` compares the runtime code with the fetched build, at one block, for every proxy and its implementation, the relay, the access router, all 27 verifiers and every linked library, and the test token with pp-env's build. Immutables are masked in that comparison, then each is read through its getter and must hold the access router, vault or entrypoint passed in, the canonical ERC-5564 announcer, or the implementation's own address. Each transact route must call its verifier's own `verifyProof` selector. By default the test token is compared like every other contract, in `deployPoolOn`'s check too. `legacyTestToken` exists for a token deployed before the fixture build was reproducible, and `@pp/testnet`'s `verify-deployment` passes it only for the own target: the token's solc metadata must then still parse at the build's bytes, but the 32-byte digest of its content hash is not compared. Every other byte is, the multihash header and the rest of the metadata included.
 - `startMockAsp` approves only the deposits of `owners`, a non-empty list (an empty topic filter would match every depositor). It decrypts each deposit's ASP ciphertext and accepts the label only if it rebuilds the commitment the vault inserted, one deposit per transaction, then posts the set's root. It serves `GET` read routes only (root, leaves, public key, event snapshot); `/admin/*` answers 404. Its X25519 key derives from the postman key, so a restart rebuilds the same set from the chain without stored state. It is Bun only.
 - With `anyDepositor`, it reads every deposit of `anyDepositor.asset` and approves the owners' (zero or more) whatever their value, and anyone else's within three bounds on non-owner deposits, approved and queued alike: a note value of at most `maxValue`, at most `labelCap` labels, and at most `valueCap` in total. A deposit past a bound is left out from its log alone, with no receipt read, and a smaller later one can still fit. Each decision depends only on earlier deposits, so the set is a pure function of the chain and these settings, in chain order. Once the label cap is reached it reads only the owners' deposits. A root post attempt waits until `postWindowMs` has passed since the last attempt, failed or not; a post the postman cannot pay logs one `post_unpaid <postman>` line per attempt. `scanned()` advances only when nothing is queued.
@@ -53,6 +55,35 @@ A zero spend is always refused.
 The `.`, `client` and `fork` entries load under Bun and under native Node with type stripping on by default (22.18+ or 23.6+), since the SDK resolves through `package.json#imports` (`#ppv2/*`) rather than tsconfig paths. Proving and `startPoolEnv` still call Bun's APIs, so they run under Bun only.
 
 Everything after `fetch` runs offline. Each start re-verifies the fetched tree against its pins.
+
+## Foundry
+
+Every forge and Foundry anvil that pp-env, `@pp/sepolia-fork` and `@pp/testnet` run is Foundry 1.7.1 as
+`toolchain.json` pins it: the release archive's SHA-256 and each binary's, for linux-x64 and darwin-arm64.
+Nothing in the repository installs it; install it by hand:
+
+1. Download `foundry_v1.7.1_linux_amd64.tar.gz` or `foundry_v1.7.1_darwin_arm64.tar.gz` from the
+   [v1.7.1 release](https://github.com/foundry-rs/foundry/releases/tag/v1.7.1).
+2. `sha256sum` (or `shasum -a 256`) must print that platform's `archiveSha256`.
+3. Unpack `forge` and `anvil` into `~/.cache/pp/tools/foundry-1.7.1/`, or set `PP_FORGE` to that forge.
+
+`checkedForge()` (`@pp/pp-env/toolchain`) takes forge from `PP_FORGE`, else that directory;
+`@pp/sepolia-fork` takes anvil and its own forge from `PATH`, then that directory. Each binary is hashed
+once per process before anything runs it, and runs only from a private copy of those bytes: mode 0500, in
+a 0700 directory under `~/.cache/pp/pp-env/checked/`, removed when the process exits (a `bun test` run, whose
+runner runs no exit listener, removes them through its preload). One killed outright
+leaves its copy, and the next process that checks a tool removes it. A binary off the pin, one that cannot
+be read, and any platform the file pins nothing for are refused, naming the steps above. On the
+development host (192 cores, load about 115) the check costs each process about 150 ms for forge and
+70 ms for anvil, and the copies hold 85 MB and 44 MB of disk while it runs. `@pp/testnet`'s `deploy-pool`
+hashes forge before it reads a key and keeps its own copy under its run root; `deployPoolOn` checks that
+copy again and runs only its own.
+
+Not checked here: the forge and anvil Aztec bundles under `~/.aztec/versions/6.0.0/` (the local stack's
+`aztec-anvil`, another binary, and the sandbox's deploy builds), which the Aztec version pins; the solc
+forge installs into `~/.svm`; and the bridge's own keyless builds, which take forge from `PATH`: the
+`contracts/bridge/evm` suites, `bun run demo:prepare` (or its `FORGE`) and the sandbox's build where
+Aztec's forge is missing.
 
 ## Layout
 

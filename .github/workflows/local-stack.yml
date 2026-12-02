@@ -313,6 +313,7 @@ jobs:
                 "exits on a registry address with no instance on the node",
                 "exits on a token address with no instance on the node",
                 "exits on a token whose instance runs another class",
+                "exits on a registry whose instance runs another class, before registering it",
                 "halts with empty_set on an L1 registry that holds no association set, and posts nothing",
                 "logs any other failure of the L1 root read as a failed tick, not as an empty set"
               ],

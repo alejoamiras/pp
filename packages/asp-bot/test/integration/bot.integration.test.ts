@@ -151,6 +151,15 @@ describe.skipIf(!RUN)("asp-bot against the local stack", () => {
 			)
 		})
 
+		it("exits on a registry whose instance runs another class, before registering it", async () => {
+			// The stack's bridge hub: published on the node, and of another class.
+			const other = (manifest as unknown as { bridge: { hub: Hex } }).bridge.hub
+			const id = "0x[0-9a-f]{64}"
+			expect(await fatalOf(configOf("other-registry", { registry: other as Hex }))).toMatch(
+				new RegExp(`^registry ${other} runs class ${id}, not the ASP root registry's ${id}$`),
+			)
+		})
+
 		it("halts with empty_set on an L1 registry that holds no association set, and posts nothing", async () => {
 			const l1 = createPublicClient({ transport: http(manifest.l1Rpc) })
 			// The pool's registry is a proxy; its implementation is an ASPRegistry whose own storage nothing wrote.
@@ -166,9 +175,11 @@ describe.skipIf(!RUN)("asp-bot against the local stack", () => {
 		it("logs any other failure of the L1 root read as a failed tick, not as an empty set", async () => {
 			const codeless = `0x${randomBytes(20).toString("hex")}` as Hex
 			const events = await eventsUntil(configOf("codeless", { manifest: withAspRegistry(codeless) }), "tick_failed")
-			expect(events.find((e) => e.event === "tick_failed")?.error).toContain(
-				'The contract function "latestASPRoot" returned no data ("0x").',
-			)
+			// viem's text names the RPC URL, so the line carries its class alone.
+			expect(events.find((e) => e.event === "tick_failed")).toMatchObject({
+				step: "aspRootAt",
+				error: "client ContractFunctionExecutionError",
+			})
 			expect(events.map((e) => e.event)).not.toContain("empty_set")
 		})
 	})

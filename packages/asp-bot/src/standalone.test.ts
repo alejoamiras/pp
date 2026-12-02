@@ -12,6 +12,7 @@ import { claimRows, PortClaimConflict, releaseNamed } from "@pp/run-isolation/po
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { DEFAULT_USER_AGENT, fetchLeaves } from "./asp"
 import { NO_BIRTHS } from "./births/reader"
+import { fixed } from "./error-text"
 import { type Ports, Poster } from "./loop"
 import { SnapshotBook } from "./server"
 import {
@@ -384,7 +385,7 @@ describe("the standalone bot", () => {
 				(event, fields) => lines.push({ event, ...fields }),
 				"port_release",
 				async () => {
-					throw new Error("the port registry stayed locked")
+					throw fixed(new Error("the port registry stayed locked"))
 				},
 			)
 			await expect(step()).rejects.toThrow("the port registry stayed locked")
@@ -397,7 +398,14 @@ describe("the standalone bot", () => {
 				() => Promise.reject("gone"),
 			)
 			await expect(thrown()).rejects.toBe("gone")
-			expect(lines[1]).toMatchObject({ step: "drain", error: "gone" })
+			expect(lines[1]).toMatchObject({ step: "drain", error: "a rejection that is not an Error" })
+			const client = loggedStep(
+				(event, fields) => lines.push({ event, ...fields }),
+				"wallet_stop",
+				() => Promise.reject(new Error("Error fetching from host https://node.example/v1?key=secret")),
+			)
+			await expect(client()).rejects.toThrow("node.example")
+			expect(lines[2]).toMatchObject({ step: "wallet_stop", error: "client Error" })
 		})
 
 		it("lets no logger that throws change a step's outcome", async () => {

@@ -2,6 +2,7 @@
 // protocol in `protocol.ts` and stops when its stdin closes or on SIGTERM.
 import { createInterface } from "node:readline"
 import { PortClaimConflict, registerHostPorts } from "@pp/bridge-core/sandbox"
+import { errorText } from "./error-text"
 import type { BotConfig } from "./handle"
 import { livePorts } from "./live"
 import { Poster } from "./loop"
@@ -30,6 +31,7 @@ async function run(c: BotConfig): Promise<void> {
 	const server = await claimServer(c.runId, book)
 	const live = await livePorts(c, (event, fields) => emit({ event, ...fields }))
 	const poster = new Poster(live.ports, book, { self: live.self, inclusionMarginSec: BigInt(c.inclusionMarginSec) })
+	let stopping = false
 	const runner = new Runner({
 		tick: (postNow) => poster.tick(postNow),
 		blockNumber: live.blockNumber,
@@ -39,8 +41,8 @@ async function run(c: BotConfig): Promise<void> {
 				: { url: server.url, port: server.port, poster: live.poster, birthIntake: live.birthIntake },
 		emit,
 		now: Date.now,
+		stopped: () => stopping,
 	})
-	let stopping = false
 	const stop = () => {
 		stopping = true
 	}
@@ -67,6 +69,6 @@ try {
 	await run(JSON.parse(process.env.PP_BOT_CONFIG ?? "") as BotConfig)
 	process.exit(0)
 } catch (e) {
-	emit({ event: "fatal", error: e instanceof Error ? e.message : String(e) })
+	emit({ event: "fatal", error: errorText(e) })
 	process.exit(1)
 }

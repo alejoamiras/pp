@@ -784,8 +784,8 @@ describe("CI behavior-gating guard", () => {
 		expect(check.run).toContain('check-cases.ts bridge "${reports[@]}"')
 	})
 
-	// The job's guard compares the report with this list, so a file the list misses fails only after a
-	// stack boot; here it fails in seconds, as does a pinned title its file no longer holds.
+	// The job's guard compares the report with this list, so a file or case the list misses fails only
+	// after a stack boot; here it fails in seconds, as does a pinned title its file no longer holds.
 	test("local-stack runs every asp-bot integration file and pins each file's cases", () => {
 		const step = workflow("local-stack.yml").jobs["asp-bot"].steps.find((s: { name?: string }) => s.name === "Integration suites")
 		expect(step.run, "the step runs the package script on every file it includes").not.toMatch(/\.test\.ts/)
@@ -799,7 +799,13 @@ describe("CI behavior-gating guard", () => {
 		for (const [file, titles] of Object.entries(cases)) {
 			const source = readFileSync(join(pkg, file), "utf8")
 			expect(titles.length, file).toBeGreaterThan(0)
-			for (const title of titles) expect(source, `${file} holds ${title}`).toContain(JSON.stringify(title))
+			// Every case a file declares, which must title itself with a plain string so this can read it.
+			const declared = [...source.matchAll(/^\s*(?:it|test)\b[\w.]*\(\s*(.)/gm)].map((m) => {
+				const literal = m[1] === '"' ? /^"(?:[^"\\]|\\.)*"/.exec(source.slice((m.index ?? 0) + m[0].length - 1)) : null
+				expect(literal, `${file}: a case titled by something other than a plain string`).not.toBeNull()
+				return JSON.parse(literal?.[0] ?? '""') as string
+			})
+			expect([...declared].sort(), `${file}: the cases it declares are the ones pinned`).toEqual([...titles].sort())
 		}
 	})
 
@@ -1122,12 +1128,13 @@ test("the unit-test workflow runs this suite", () => {
 	expect(steps.map((step) => step.run)).toContain("bun run test:ci-gating")
 })
 
-// testnet's keyed runs refuse any forge but the one packages/testnet/toolchain.json pins, and the unit
-// job tests deploy-pool beside the forge setup-foundry installs, so both must name one version.
-test("the unit job installs the forge version testnet pins, and requires it", () => {
-	const installed = readFileSync(join(ROOT, ".github/actions/setup-foundry/install.sh"), "utf8").match(/^version=(\S+)$/m)?.[1]
-	const pinned: string = JSON.parse(readFileSync(join(ROOT, "packages/testnet/toolchain.json"), "utf8")).version
-	expect(pinned).toBe(`forge Version: ${installed}`)
+// Every forge and Foundry anvil a run executes must hash to packages/pp-env/toolchain.json's pin, and CI
+// runs the ones setup-foundry unpacks from its checked archive, so both must name one release and archive.
+test("the unit job installs the Foundry release pp-env pins, from the archive it pins, and requires it", () => {
+	const script = readFileSync(join(ROOT, ".github/actions/setup-foundry/install.sh"), "utf8")
+	const pin = JSON.parse(readFileSync(join(ROOT, "packages/pp-env/toolchain.json"), "utf8"))
+	const installed = [script.match(/^version=(\S+)$/m)?.[1], script.match(/^sha256=(\S+)$/m)?.[1]]
+	expect(installed).toEqual([pin.version, pin.platforms["linux-x64"].archiveSha256])
 	const steps: Step[] = workflow("_unit-tests.yml").jobs["unit-tests"].steps
 	const foundry = steps.findIndex((s) => s.uses === "./.github/actions/setup-foundry")
 	const tests = steps.findIndex((s) => s.run === "bun run test:all")

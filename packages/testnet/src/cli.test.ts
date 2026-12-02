@@ -14,7 +14,7 @@ import { FEE_FLOOR_WEI, needOf, pauseHeadroomShort } from "./funding"
 import { isKeyValue, KEY_NAMES, keyFilePath } from "./keyfile"
 import { loopback } from "./network"
 import { forgeBin } from "./forge"
-import { FORGE } from "./pins"
+import { foundryDigest } from "@pp/pp-env/toolchain"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { configuredTarget } from "./schema"
 import { scratchHome, writeKeyFile } from "./test-support"
@@ -41,7 +41,7 @@ const sha256Of = (p: string): string | undefined => {
 	}
 }
 const PINNED_FORGE = [forgeBin(), ...(process.env.PATH ?? "").split(delimiter).map((d) => join(d, "forge"))].find(
-	(p) => p !== undefined && existsSync(p) && sha256Of(p) === FORGE.sha256[`${process.platform}-${process.arch}`],
+	(p) => p !== undefined && existsSync(p) && sha256Of(p) === foundryDigest("forge"),
 )
 if (!PINNED_FORGE && process.env.PP_TESTNET_PINNED_FORGE === "required") throw new Error("no pinned forge on this host")
 
@@ -56,8 +56,14 @@ const forkKeys = (home: string) => join(home, "fork-keys")
  * this process keeps serving the fake L1. An `extra` value of `undefined` unsets that variable.
  */
 /** Every run checks that a refusal it printed after its key read is one {@link AFTER_KEY_READ} lists. */
-const cli = async (name: string, args: string[], home: string, extra: Record<string, string | undefined> = {}): Promise<Run> => {
-	const r = await script(join(CLI, `${name}.ts`), args, home, extra)
+const cli = async (
+	name: string,
+	args: string[],
+	home: string,
+	extra: Record<string, string | undefined> = {},
+	preload?: string,
+): Promise<Run> => {
+	const r = await script(join(CLI, `${name}.ts`), args, home, extra, preload)
 	const after = [...r.out.matchAll(/^refused: ([a-z-]+): .* \(after the key read\)$/gm)].map((m) => m[1])
 	expect(
 		after.filter((g) => !(AFTER_KEY_READ as readonly string[]).includes(g as string)),
@@ -66,10 +72,16 @@ const cli = async (name: string, args: string[], home: string, extra: Record<str
 	return r
 }
 
-function script(path: string, args: string[], home: string, extra: Record<string, string | undefined> = {}): Promise<Run> {
+function script(
+	path: string,
+	args: string[],
+	home: string,
+	extra: Record<string, string | undefined> = {},
+	preload?: string,
+): Promise<Run> {
 	const env = { PATH: process.env.PATH, HOME: home, PP_TESTNET_SCRATCH_HOME: forkKeys(home), ...extra }
 	return new Promise((resolve, reject) => {
-		const child = spawn(process.execPath, [path, ...args], {
+		const child = spawn(process.execPath, [...(preload ? ["--preload", preload] : []), path, ...args], {
 			env: Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined)),
 			stdio: ["ignore", "pipe", "pipe"],
 		})
@@ -580,6 +592,60 @@ describe("the demo accounts", () => {
 					keys.map(([, v]) => v),
 				),
 			]).toEqual([2, true, []])
+	}, 60_000)
+})
+
+describe("a keyed command loads fetched code only after the checkout verifies", () => {
+	// Under this preload, fetched code cannot load and the checkout always fails verification: a run that
+	// prints that refusal verified before loading, with or without a checkout on the host.
+	const PRELOAD = fileURLToPath(import.meta.resolve("@pp/pp-env/no-fetched-code"))
+	const REFUSED = "the checkout is refused under no-fetched-code"
+	const verifiedFirst = (r: Run) => [r.out.includes(REFUSED), /loaded fetched code|Cannot find (module|package)/.test(r.out)]
+
+	it("asp, seed and, beside the pinned forge, deploy-pool, each past every guard", async () => {
+		const home = scratchHome()
+		const [postman, owner, deployer] = [generatePrivateKey(), generatePrivateKey(), generatePrivateKey()]
+		const own: Record<string, string> = { ASP_POSTMAN_KEY: postman, CANARY_OWNER_KEY: owner, POOL_DEPLOYER_KEY: deployer }
+		writeKeyFile(
+			forkKeys(home),
+			sentinels().map(([n, v]) => `${n}=${own[n] ?? v}`),
+		)
+		const expected = {
+			aspPostman: privateKeyToAccount(postman).address,
+			canaryOwner: privateKeyToAccount(owner).address,
+			poolDeployer: privateKeyToAccount(deployer).address,
+			// What a note of 100 debits at the fake L1's 150 bps, so seed passes its debit check.
+			amounts: { debit: "101", note: "100", bridge: "50" },
+		}
+		const [bare, full] = [deploymentFile(home, { pool: false }, expected), deploymentFile(home, { pool: true }, expected)]
+		answers.eth_call = (p: unknown) => ((p as [{ data: string }])[0].data.startsWith(BALANCE_OF) ? word(1000) : undefined)
+		onTestFinished(() => {
+			delete answers.eth_call
+		})
+		const runs: [string, string[]][] = [
+			["asp", [full, "--owner", expected.canaryOwner]],
+			["seed", [full]],
+			...(PINNED_FORGE ? [["deploy-pool", [bare]] as [string, string[]]] : []),
+		]
+		const results = await Promise.all(
+			runs.map(async ([name, args]) => {
+				const r = await cli(name, [...args, "--rehearse-fork", rpc], home, { PP_FORGE: PINNED_FORGE }, PRELOAD)
+				return [name, ...verifiedFirst(r), leaks(r.out, [postman, owner, deployer])]
+			}),
+		)
+		expect(results).toEqual(runs.map(([name]) => [name, true, false, []]))
+	}, 60_000)
+
+	it("every rehearsal part but the keyless pause", async () => {
+		const home = scratchHome()
+		const rehearse = fileURLToPath(new URL("../scripts/rehearse.ts", import.meta.url))
+		// With no PP_STACK_MANIFEST, an on-stack part would start with-stack, which loads pp-env too.
+		const extra = { PP_STACK_MANIFEST: undefined }
+		const parts = ["fork", "send-faults", "pool1", "stack", "canary-failures"]
+		const results = await Promise.all(
+			parts.map(async (part) => [part, ...verifiedFirst(await script(rehearse, [part], home, extra, PRELOAD))]),
+		)
+		expect(results).toEqual(parts.map((part) => [part, true, false]))
 	}, 60_000)
 })
 

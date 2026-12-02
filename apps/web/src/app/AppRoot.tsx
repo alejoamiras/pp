@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useState } from "react"
 import type { DataSource } from "../data/source"
 import { accountName } from "../data/wallet/types"
-import { nextFrame } from "../data/timer"
+import { nextFrame, POLL_MS } from "../data/timer"
 import { BridgeScreen } from "../features/bridge/BridgeScreen"
 import { DetailsButton } from "../features/details/Details"
 import { ExitsScreen } from "../features/exits/ExitsScreen"
@@ -70,7 +70,7 @@ function Shell() {
 	)
 }
 
-export function AppRoot({ source, frame = nextFrame, poll = 6_000 }: Props) {
+export function AppRoot({ source, frame = nextFrame, poll = POLL_MS }: Props) {
 	const [client] = useState(
 		() => new QueryClient({ defaultOptions: { queries: { retry: 1, refetchInterval: poll, refetchOnWindowFocus: true } } }),
 	)

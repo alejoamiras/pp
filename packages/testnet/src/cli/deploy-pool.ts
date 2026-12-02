@@ -2,8 +2,8 @@
 // Deploys the own pool on Sepolia: the pinned pool with the postman role granted to the file's ASP
 // postman, the six-decimal test token minted to the canary owner and enabled, every contract's runtime
 // code checked against the build. Writes the candidate `pool` section to the run directory. The forge is
-// hashed before any key is read, and the key reaches only a private copy of the bytes that hashed to the
-// committed digest, under the run root.
+// hashed before any key is read, and the key reaches only pp-env's private copy of bytes that hash to the
+// committed digest.
 import { isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
 import { GuardError, readKeys } from "../guards"
@@ -12,6 +12,7 @@ import { loopback, SEPOLIA } from "../network"
 import { POOL_FIELDS } from "../schema"
 import { feeAboveBudget, scriptFees } from "../funding"
 import { pinnedForge, withPinnedForge } from "../forge"
+import { redact } from "../redact"
 import { assertOwnPool } from "./context"
 import { cliArgs, guarded, logLine, main, report, runDir, runRoot, writeCandidate } from "./common"
 import { sendRpcOf } from "./wallet"
@@ -46,8 +47,8 @@ await main(async () => {
 	const fees = scriptFees(estimate)
 	const dir = runDir(d, "deploy-pool", mode)
 	const pool = await withPinnedForge(forgeBytes, runRoot(mode), async (forge) => {
-		// Past the guards: this entry loads the pool checkout, which a refusal must not need.
-		const { deployPoolOn } = await import("@pp/pp-env/sepolia")
+		// Past the guards: this entry loads no fetched code, and deployPoolOn verifies the checkout before it reads or runs any.
+		const { deployPoolOn } = await import("@pp/pp-env/sepolia/deploy")
 		logLine(`forge's fee caps: max ${fees.maxFeePerGas} wei, tip ${fees.maxPriorityFeePerGas} wei per gas`)
 		return deployPoolOn({
 			rpcUrl: d.network.l1Rpc,
@@ -60,6 +61,7 @@ await main(async () => {
 			runDir: dir,
 			checkBuild: checkPoolPins,
 			forge,
+			scrub: redact,
 			log: logLine,
 		})
 	})

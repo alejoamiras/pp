@@ -33,9 +33,10 @@ export type ChainOptions = { runId: string; service: string; dir: string; cleanu
 
 /** Anvil 1.7.1 on a port claimed under `runId`, as its own process group, with its teardown on `cleanup`. */
 export async function startLocalAnvil(o: ChainOptions): Promise<LocalChain> {
+	const anvil = await resolveAnvil()
 	const port = await claimPort(o.runId, o.service)
 	const owned = spawnOwned(
-		resolveAnvil(),
+		anvil,
 		["--host", "127.0.0.1", "--port", String(port), "--chain-id", String(LOCAL)],
 		join(o.dir, `${o.service}.log`),
 		{ PATH: process.env.PATH ?? "", HOME: o.dir },

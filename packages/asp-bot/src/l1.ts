@@ -1,4 +1,5 @@
 import type { L1Block } from "./decide"
+import { fixed } from "./error-text"
 
 export type L1Tag = "latest" | "safe" | "finalized"
 
@@ -25,6 +26,6 @@ export async function selectBlock(src: BlockSource, tag: L1Tag, aztecTime: bigin
 
 async function blockAt(src: BlockSource, number: bigint): Promise<L1Block> {
 	const block = await src.at(number)
-	if (block.number !== number) throw new Error(`l1: asked for block ${number}, answered ${block.number}`)
+	if (block.number !== number) throw fixed(new Error(`l1: asked for block ${number}, answered ${block.number}`))
 	return block
 }

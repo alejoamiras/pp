@@ -16,7 +16,7 @@ import { SponsoredFPCContract } from "@aztec-labs/noir-contracts.js/SponsoredFPC
 import { EmbeddedWallet } from "@aztec-labs/wallets/embedded"
 import { aspRootRegistryArtifact } from "@pp/bridge-core/asp-registry-artifact"
 import { actorAccount, createActor, FEE_CEILING } from "@pp/bridge-core/sandbox"
-import { type Hex, readRootRecord } from "@pp/label-paths"
+import type { Hex } from "@pp/label-paths"
 import { labelledTokenArtifact } from "@pp/labelled-token"
 import { BaseError, ContractFunctionRevertedError, createPublicClient, http, parseAbi } from "viem"
 import { botSecret, localBotAccounts } from "./accounts"
@@ -27,8 +27,11 @@ import type { L1Block, PostArgs } from "./decide"
 import type { BotConfig } from "./handle"
 import { type BlockSource, type L1Tag, selectBlock } from "./l1"
 import type { Ports } from "./loop"
+import { recordPort } from "./record-port"
+import { registryInstance } from "./registry-instance"
 import { assertQuietAztecLogs } from "./log-level"
 import { checkpointedTip, publishBlock } from "./tip"
+import { fixed } from "./error-text"
 
 const ASP_REGISTRY_ABI = parseAbi(["function latestASPRoot() view returns (uint256)", "error ASPRegistry_EmptyAssociationSet()"])
 
@@ -97,7 +100,7 @@ function l1Source(rpc: string) {
 
 async function blockAt(node: Node, number: number): Promise<{ hash: Hex; time: bigint }> {
 	const data = (await node.getBlockData(number as never)) as BlockDataLike | undefined
-	if (!data) throw new Error(`node: no block ${number}`)
+	if (!data) throw fixed(new Error(`node: no block ${number}`))
 	return { hash: data.blockHash.toString() as Hex, time: data.header.globalVariables.timestamp }
 }
 
@@ -111,6 +114,7 @@ class BotWallet extends EmbeddedWallet {
 
 async function walletFor(s: LiveSpec, node: Node) {
 	assertQuietAztecLogs()
+	const { registry, instance } = await registryInstance(s.registry, node)
 	const wallet = await BotWallet.create(s.aztecNode, {
 		pxeConfig: { proverEnabled: s.proverEnabled, dataDirectory: s.store },
 	})
@@ -119,9 +123,6 @@ async function walletFor(s: LiveSpec, node: Node) {
 		await wallet.registerContract(fpc, SponsoredFPCContract.artifact).catch(() => {})
 		const paymentMethod = new SponsoredFeePaymentMethod(fpc.address)
 		const fee = s.gas === "ceiling" ? { paymentMethod, gasSettings: FEE_CEILING } : { paymentMethod }
-		const registry = AztecAddress.fromStringUnsafe(s.registry)
-		const instance = await node.getContract(registry)
-		if (!instance) throw new Error(`node: no registry at ${s.registry}`)
 		await wallet.registerContract(instance, aspRootRegistryArtifact).catch(() => {})
 		return { wallet, fee, registry: await Contract.at(registry, aspRootRegistryArtifact, wallet) }
 	} catch (e) {
@@ -139,17 +140,17 @@ async function birthLeavesFor(
 ): Promise<{ birthLeaves: Ports["birthLeaves"]; intake?: Hex }> {
 	const tokens = s.tokens.map((t) => AztecAddress.fromStringUnsafe(t))
 	if (tokens.length === 0) return { birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }) }
-	if (!s.secrets.intake) throw new Error("approving births needs the intake's secret")
+	if (!s.secrets.intake) throw fixed(new Error("approving births needs the intake's secret"))
 	const { address: intake } = await actorAccount(wallet, s.secrets.intake)
 	const { id: classId } = await getContractClassFromArtifact(labelledTokenArtifact)
 	for (const token of tokens) {
 		const instance = await node.getContract(token)
-		if (!instance) throw new Error(`node: no token at ${token}`)
+		if (!instance) throw fixed(new Error(`node: no token at ${token}`))
 		// The PXE registers a mismatched artifact silently and fails later on every sync. The original
 		// class counts too: the scan reads the token's whole history, events from before an upgrade included.
 		const { currentContractClassId: now, originalContractClassId: first } = instance
 		if (!now.equals(classId) || !first.equals(classId))
-			throw new Error(`token ${token} runs class ${now} (deployed as ${first}), not the labelled token's ${classId}`)
+			throw fixed(new Error(`token ${token} runs class ${now} (deployed as ${first}), not the labelled token's ${classId}`))
 		await wallet.registerContract(instance, labelledTokenArtifact)
 	}
 	const src = await liveBirthSource({
@@ -184,8 +185,9 @@ async function aspRootAt(l1: ReturnType<typeof l1Source>, aspRegistry: Hex, e: L
 /** Refuses a start whose derived accounts are not the registry's roles at the checkpointed tip: every tick would halt. */
 async function assertRoles(role: Live["role"], node: Node, poster: bigint, intake: Hex | undefined): Promise<void> {
 	const { hash } = await checkpointedTip(node)
-	if ((await role("poster", hash)) !== poster) throw new Error(`the registry's poster is not 0x${poster.toString(16)}`)
-	if (intake && (await role("birth_intake", hash)) !== BigInt(intake)) throw new Error(`the registry's birth intake is not ${intake}`)
+	if ((await role("poster", hash)) !== poster) throw fixed(new Error(`the registry's poster is not 0x${poster.toString(16)}`))
+	if (intake && (await role("birth_intake", hash)) !== BigInt(intake))
+		throw fixed(new Error(`the registry's birth intake is not ${intake}`))
 }
 
 /** The live adapters over `s`; a failed start stops the wallet it created. */
@@ -212,7 +214,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 		const send = { from: actor.address, fee, wait: { waitForStatus: TxStatus.CHECKPOINTED, timeout: s.postTimeoutSec } }
 		const ports: Ports = {
 			tip: () => checkpointedTip(node),
-			record: (at) => readRootRecord({ aztecNode: s.aztecNode, registry: s.registry, at, signal: s.signal }),
+			record: recordPort({ aztecNode: s.aztecNode, registry: s.registry, signal: s.signal }),
 			poster: (at) => role("poster", at),
 			selectL1: (aztecTime, maxNumber) => selectBlock(l1.blocks, s.tag, aztecTime, maxNumber),
 			l1PublishBlock: (tip) => publishBlock(node, tip),
@@ -237,7 +239,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 				const { txHash } = (await call.send({ ...send, wait: NO_WAIT } as never)) as unknown as { txHash: TxHash }
 				sent()
 				const receipt = await waitForTx(node, txHash, { ...send.wait, initialDelay: DefaultWaitOpts.interval })
-				if (receipt.blockNumber === undefined) throw new Error("post_root: no block in its receipt")
+				if (receipt.blockNumber === undefined) throw fixed(new Error("post_root: no block in its receipt"))
 				const l2Block = Number(receipt.blockNumber)
 				s.onPosted?.({ sequence: a.sequence, txHash: receipt.txHash.toString() as Hex, l2Block })
 				return { inclusionTime: (await blockAt(node, l2Block)).time }
@@ -280,8 +282,8 @@ export async function livePorts(c: BotConfig, log: Ports["log"]): Promise<Live &
 		},
 		log,
 	)
-	if (live.poster !== expected.poster) throw new Error(`poster derivation mismatch: ${live.poster} != ${expected.poster}`)
+	if (live.poster !== expected.poster) throw fixed(new Error(`poster derivation mismatch: ${live.poster} != ${expected.poster}`))
 	if (live.birthIntake !== undefined && live.birthIntake !== expected.birthIntake)
-		throw new Error(`intake derivation mismatch: ${live.birthIntake} != ${expected.birthIntake}`)
+		throw fixed(new Error(`intake derivation mismatch: ${live.birthIntake} != ${expected.birthIntake}`))
 	return { ...live, birthIntake: expected.birthIntake }
 }

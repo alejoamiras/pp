@@ -1,4 +1,5 @@
 import { getLogLevel, parseLogLevelEnvVar } from "@aztec-labs/foundation/log"
+import { fixed } from "./error-text"
 
 const BELOW_INFO = new Set(["verbose", "debug", "trace"])
 
@@ -12,6 +13,6 @@ const BELOW_INFO = new Set(["verbose", "debug", "trace"])
 export function assertQuietAztecLogs(spec: string = getLogLevel()): void {
 	const [level, filters] = parseLogLevelEnvVar(spec, "info")
 	if ([level, ...filters.map(([, l]) => l)].some((l) => BELOW_INFO.has(l))) {
-		throw new Error(`asp-bot needs the Aztec logger at info or quieter for every module; LOG_LEVEL is "${spec}"`)
+		throw fixed(new Error(`asp-bot needs the Aztec logger at info or quieter for every module; LOG_LEVEL is "${spec}"`))
 	}
 }

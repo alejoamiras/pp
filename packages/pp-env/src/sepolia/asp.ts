@@ -42,7 +42,7 @@ export async function startMockAsp(o: StartMockAspOptions): Promise<MockAsp> {
 		sendRpcUrl: o.sendRpcUrl,
 		...(o.journalPath && { journal: journalTo(o.journalPath) }),
 	})
-	const labels = await createLabels(o.postmanKey)
+	const labels = await createLabels(o.postmanKey, o.onSecret)
 	const approver = createApprover({ client, wallet, labels, ...depositorsOf(o), deployment: o.deployment, log })
 	await approver.tick()
 	const snapshots = new EvmDeploymentSnapshotSource({ chainId: SEPOLIA, deploymentBlock: o.deployment.deployBlock })
@@ -100,7 +100,7 @@ export async function startMockAsp(o: StartMockAspOptions): Promise<MockAsp> {
 export async function planMockAsp(o: PlanMockAspOptions): Promise<MockAspPlan> {
 	const client = await sepoliaClients(o)
 	await assertPostman(client, o.deployment.accessRouter, privateKeyToAccount(o.postmanKey).address)
-	const labels = await createLabels(o.postmanKey)
+	const labels = await createLabels(o.postmanKey, o.onSecret)
 	return planAssociationSet({
 		client,
 		labels,

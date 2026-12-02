@@ -11,6 +11,7 @@
 // with-stack, which stops it and checks it left nothing behind. Part `pause` runs the guardian's failure
 // and recovery cases on bare local anvils with anvil's well-known keys.
 import { spawnSync } from "node:child_process"
+import { verifiedCheckout } from "@pp/pp-env/verified-checkout"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { CANARY_FAILURES_STEPS, FORK_STEPS, SEND_FAULTS_STEPS, STACK_STEPS } from "../src/rehearse/steps"
@@ -28,7 +29,7 @@ const LISTED: Record<string, readonly string[]> = {
 	stack: STACK_STEPS,
 	"canary-failures": CANARY_FAILURES_STEPS,
 }
-// Loaded on demand: every part but `pause` imports pp-env's entries, which need the pool checkout.
+// Loaded on demand, so `--list` and `pause` need no pool checkout.
 const PARTS: Record<string, () => Promise<Part>> = {
 	fork: async () => (await import("../src/rehearse/fork")).forkRehearsal,
 	"send-faults": async () => (await import("../src/rehearse/send-faults")).sendFaultsRehearsal,
@@ -73,6 +74,9 @@ if (process.env.SEED !== undefined) {
 	console.error("refused: SEED is set, which makes Aztec's randomness predictable; unset it")
 	process.exit(2)
 }
+// Every part but pause loads pp-env's entries, here or in the stack with-stack boots, and they evaluate the
+// fetched SDKs as they load: the checkout is verified before either.
+if (part !== "pause") await verifiedCheckout()
 const self = fileURLToPath(import.meta.url)
 if (ON_STACK.has(part) && !manifest) {
 	const withStack = join(dirname(fileURLToPath(import.meta.resolve("@pp/bridge-core"))), "..", "scripts", "with-stack.ts")

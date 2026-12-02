@@ -12,7 +12,8 @@ const NOT_GRANTED =
 function RequestRow({ request }: { request: OpenedRequest }) {
 	const { source } = useApp()
 	const status = useRequestStatus(source, request.commitment)
-	const state = status.data ?? (status.isError ? "unknown" : "checking")
+	// A failed poll wins over the last answer, which TanStack keeps until a later poll succeeds.
+	const state = status.isError ? "unknown" : (status.data ?? "checking")
 	return (
 		<li
 			data-testid="request-row"
