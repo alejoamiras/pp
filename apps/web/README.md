@@ -48,8 +48,11 @@ cancel replaced it), it waits while any transaction from the account is pending 
 Ethereum endpoint, deposit or not, and starts again once none is and the pool lacks the deposit. It
 reads the pool and the account's mined count at one head block and the pending count after them, and
 starts again only if the head has not moved meanwhile. What it counts as pending is what that endpoint
-holds, so it still starts again while the deposit can land when the endpoint has not received the
-transaction (sent through another node or a private relay), answers the pending count with the latest
+holds at each request. A browser wallet usually sends through its own node, so the endpoint knows of
+the transaction only once the network has carried it there; and an endpoint with several backends can
+show a transaction waiting on one read and miss it on the next with nothing mined, which opens the
+form. So it still starts again while the deposit can land when the endpoint has not received the
+transaction (not yet, or never, as from a private relay), answers the pending count with the latest
 block's, holds the transaction behind a gap in the account's nonces, or answers from a node that has
 not seen a block that changed the answer; and a reorganization after the check can still bring in a
 deposit it read as missing.

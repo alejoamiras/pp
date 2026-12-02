@@ -100,9 +100,10 @@ const checked =
 /**
  * Whether the run's deposit landed, `DEPOSIT_PENDING` while its transaction waits to be mined, or
  * `DEPOSIT_ACCOUNT_PENDING` while the page holds no readable hash for it (none, or one the endpoint does not hold, as
- * after a speed-up or cancel from the wallet) and any transaction from the account waits. The wait is read first, so
- * a deposit mined between the reads is seen landed, and a mined one is looked for at its receipt's block, which a node
- * behind it cannot answer for. "Waiting" is what the page's Ethereum read endpoint holds; where it shows no unmined
+ * after a speed-up or cancel from the wallet) and any transaction from the account waits. With a hash the wait is read
+ * first, so a deposit mined between the reads is seen landed, and a mined one is looked for at its receipt's block,
+ * which a node behind it cannot answer for; without one, a deposit mined during the check reads as waiting until the
+ * next check. "Waiting" is what the page's Ethereum read endpoint holds; where it shows no unmined
  * transactions, the page cannot tell a waiting replacement or lost send, and starts again once the pool lacks it.
  */
 export async function checkLanded(

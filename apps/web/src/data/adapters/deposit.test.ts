@@ -495,9 +495,15 @@ describe("the deposit port", () => {
 		c.state.heads = [HEAD, NEXT, NEXT]
 		c.reads.readContract.mockResolvedValue(0n)
 		expect(await port.seek(intent.id)).toBe("absent")
-		// A block replaced at the same height is read again too.
+		// A block replaced at the same height is read again too, at the new hash: there it holds the deposit.
 		c.state.heads = [HEAD, SIDE, SIDE]
 		expect(await port.seek(intent.id)).toBe("absent")
+		c.reads.readContract.mockImplementation(async ({ functionName, blockHash }) =>
+			functionName === "commitments" && blockHash === SIDE ? 1n : 0n,
+		)
+		c.state.heads = [HEAD, SIDE]
+		expect(await port.seek(intent.id)).toBe("landed")
+		c.reads.readContract.mockResolvedValue(0n)
 		c.state.heads = [HEAD, NEXT, HEAD]
 		expect(await refusal(port.seek(intent.id))).toBe("RPC_FAILED")
 		// A lower head is a node behind the first, which may not have the block that holds the deposit.
