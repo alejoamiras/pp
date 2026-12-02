@@ -1,5 +1,6 @@
 import { MULTICALL3 } from "@pp/bridge-core/batch"
 import { useState } from "react"
+import { flushSync } from "react-dom"
 import type { Address } from "viem"
 import { useApp } from "../../app/context"
 import { useLive } from "../../app/live"
@@ -255,7 +256,8 @@ function CollectAllDialog(p: {
 	const [phase, setPhase] = useState<Phase>({ kind: "review" })
 	const start = async (from: CollectFrom) => {
 		setPhase({ kind: "sending", from })
-		const onPlan = (plan: readonly SettlePlan[]) => setPhase((ph) => (ph.kind === "sending" ? { ...ph, plan } : ph))
+		// Committed before it returns, so the dialog says what is sent before the wallet is asked to sign it.
+		const onPlan = (plan: readonly SettlePlan[]) => flushSync(() => setPhase((ph) => (ph.kind === "sending" ? { ...ph, plan } : ph)))
 		const end = await runCollectAll({ source, live, collecting, refresh }, p.views, from, onPlan)
 		setPhase({ kind: "ended", from, ...end })
 	}

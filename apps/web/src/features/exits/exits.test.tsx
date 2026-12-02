@@ -608,8 +608,11 @@ describe("collect all", () => {
 	test("while the wallet asks, the dialog says what the one transaction carries once the batch shrank to one exit", async () => {
 		const status: ExitStatus[] = ["ready", "ready", "ready"]
 		let mined: (outcomes: SettleOutcome[]) => void = () => {}
+		// What the dialog shows at the moment the wallet is asked, not once React gets round to it.
+		let atWallet = { text: "", states: [] as (string | undefined)[] }
 		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (_ts, _from, on) => {
 			on.plan?.([{ kind: "already", tx: L1_TX_2 }, { kind: "refused" }, { kind: "sending" }])
+			atWallet = { text: screen.getByTestId("collect-all-review").textContent ?? "", states: ticketStates() }
 			on.handoff()
 			return new Promise((resolve) => {
 				mined = resolve
@@ -619,10 +622,10 @@ describe("collect all", () => {
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		await app.user.click(await screen.findByRole("button", { name: /^Collect all 3 paying/ }))
 		await app.user.click(allReview().getByRole("button", { name: "Collect all 3" }))
-		const signing = await allReview().findByText(/Confirm the one transaction in your wallet/)
-		expect(signing.textContent).toMatch(new RegExp(`It collects 1 exit, 0\\.000003 ?USDC, through Multicall3 at ${MULTICALL3}\\.`))
-		expect(signing.textContent).toContain("2 of the 3 listed are not in it.")
-		expect(ticketStates()).toEqual(["already", "refused", "sending"])
+		await waitFor(() => expect(settleBatch).toHaveBeenCalledOnce())
+		expect(atWallet.text).toMatch(new RegExp(`It collects 1 exit, 0\\.000003 ?USDC, through Multicall3 at ${MULTICALL3}\\.`))
+		expect(atWallet.text).toContain("2 of the 3 listed are not in it.")
+		expect(atWallet.states).toEqual(["already", "refused", "sending"])
 		act(() => mined([{ kind: "already", tx: L1_TX_2 }, { kind: "refused" }, { kind: "collected", tx: L1_TX }]))
 		await allReview().findByText("2 of 3 collected")
 	})
