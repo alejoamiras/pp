@@ -101,19 +101,25 @@ describe("payment requests", () => {
 	test.each([
 		["Waiting for payment", "waiting"],
 		["Paid", "paid"],
-	] as const)("a row that read %s reads Status unknown once a later poll fails", async (shown, first) => {
-		let reads = 0
-		const requestStatus = async () => {
-			if (reads++ === 0) return first
-			throw new Error("node down")
-		}
-		const app = renderApp({ poll: 50, patch: (s) => ({ ...s, receipts: { ...s.receipts, requestStatus } }) })
-		await connectAztec(app.user)
-		await act(() => app.source.aztec.openRequest(ME, direct))
-		const row = within(await screen.findByTestId("request-row"))
-		await row.findByText(shown)
-		await row.findByText("Status unknown", undefined, { timeout: 4_000 })
-	})
+	] as const)(
+		"a row that read %s reads Status unknown as soon as a later poll fails, while its retry still runs",
+		async (shown, first) => {
+			let reads = 0
+			// The retry never answers, so only the failed attempt itself can turn the row.
+			const requestStatus = async () => {
+				reads++
+				if (reads === 1) return first
+				if (reads === 2) throw new Error("node down")
+				return new Promise<never>(() => {})
+			}
+			const app = renderApp({ poll: 50, patch: (s) => ({ ...s, receipts: { ...s.receipts, requestStatus } }) })
+			await connectAztec(app.user)
+			await act(() => app.source.aztec.openRequest(ME, direct))
+			const row = within(await screen.findByTestId("request-row"))
+			await row.findByText(shown)
+			await row.findByText("Status unknown", undefined, { timeout: 4_000 })
+		},
+	)
 
 	test("the opening shows its own code when the wallet lists an older request first", async () => {
 		const app = renderApp()

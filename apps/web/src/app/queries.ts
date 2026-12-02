@@ -88,17 +88,18 @@ const limited = (q: { state: { error: unknown } }) => q.state.error instanceof S
 
 /**
  * Polls while on screen, a paid request too, so a payment the chain drops reads "waiting" again. A poll
- * stopped at its page limit is not retried and stops every automatic read; mounting the list reads again.
+ * stopped at its page limit is not retried, and the query reads nothing more during this mount (poll,
+ * focus, reconnect, a refresh after another send); mounting the list reads again.
  */
 export function useRequestStatus(source: DataSource, commitment: bigint) {
 	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
+	const mountedAt = useRef(Date.now())
 	return useQuery({
 		queryKey: ["request-status", commitment.toString()],
 		queryFn: () => source.receipts.requestStatus(commitment),
+		enabled: (q) => !(limited(q) && q.state.errorUpdatedAt >= mountedAt.current),
 		retry: (failures: number, err: unknown) => failures < 1 && !(err instanceof StatusLimitReached),
-		refetchInterval: (q) => (limited(q) || typeof poll !== "number" ? false : poll),
-		refetchOnWindowFocus: (q) => !limited(q),
-		refetchOnReconnect: (q) => !limited(q),
+		refetchInterval: typeof poll === "number" ? poll : false,
 	})
 }
 

@@ -13,7 +13,10 @@ import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
 import { useLabelCheck, useRequestStatus } from "./queries"
 
-afterEach(cleanup)
+afterEach(() => {
+	cleanup()
+	focusManager.setFocused(undefined)
+})
 
 test.each(["poolSize", "birthSize"] as const)(
 	"a record with the same roots and times but another %s is checked again, never shown the old list's state",
@@ -158,13 +161,13 @@ describe("a request's status", () => {
 			defaultOptions: { queries: { retry: 1, retryDelay: 0, refetchInterval: 20, refetchOnWindowFocus: true } },
 		})
 		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-		return () => renderHook(() => useRequestStatus(source, 1n), { wrapper })
+		return { client, render: () => renderHook(() => useRequestStatus(source, 1n), { wrapper }) }
 	}
 	const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 	test("a paid request keeps polling while mounted and stops once unmounted", async () => {
 		const requestStatus = vi.fn(async () => "paid" as const)
-		const view = mount(requestStatus)()
+		const view = mount(requestStatus).render()
 		await waitFor(() => expect(requestStatus.mock.calls.length).toBeGreaterThan(2))
 		view.unmount()
 		const reads = requestStatus.mock.calls.length
@@ -172,20 +175,22 @@ describe("a request's status", () => {
 		expect(requestStatus).toHaveBeenCalledTimes(reads)
 	})
 
-	test("a poll stopped at its page limit is not retried, polled or read on focus; a new mount reads again", async () => {
+	test("a poll stopped at its page limit is not retried, polled, read on focus or refreshed by a send; a new mount reads again", async () => {
 		const requestStatus = vi.fn(async (): Promise<"paid" | "waiting"> => {
 			throw new StatusLimitReached()
 		})
-		const render = mount(requestStatus)
+		const { client, render } = mount(requestStatus)
 		const first = render()
 		await waitFor(() => expect(first.result.current.isError).toBe(true))
 		act(() => focusManager.setFocused(false))
 		act(() => focusManager.setFocused(true))
+		// What every transaction does to the page's reads.
+		await act(() => client.invalidateQueries())
 		await pause(100)
 		expect(requestStatus).toHaveBeenCalledOnce()
+		expect(first.result.current.isError).toBe(true)
 		first.unmount()
 		render()
 		await waitFor(() => expect(requestStatus).toHaveBeenCalledTimes(2))
-		focusManager.setFocused(undefined)
 	})
 })
