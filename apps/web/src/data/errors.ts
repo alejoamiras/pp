@@ -67,10 +67,12 @@ export type DepositCode =
 	| "DEPOSIT_FROM_OWNER"
 	| "DEPOSIT_STEP_REFUSED"
 	| "DEPOSIT_UNCERTAIN"
+	| "DEPOSIT_PENDING"
 	| "DEPOSIT_STEP_REVERTED"
 	| "DEPOSIT_EFFECT_FAILED"
 	| "DEPOSIT_STEP_REPLACED"
 	| "DEPOSIT_QUOTE_CHANGED"
+	| "DEPOSIT_ALLOWANCE_CHANGED"
 
 /**
  * Why a label could not be checked. A list that timed out, did not match the chain, was larger than
@@ -142,7 +144,7 @@ const MESSAGES: Record<UiCode, string> = {
 	TX_UNCONFIRMED:
 		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNSETTLED:
-		"Your last send from this account may still land on Aztec. Sending and claiming wait until Refresh on Balances reads that transaction included or reverted, so the same funds cannot go out twice.",
+		"Your last send from this account may still land on Aztec. Refresh on Balances checks again. The account opens once the page knows how that send ended, so the same funds cannot go out twice.",
 	TX_UNSETTLED_NO_HASH:
 		"Your last send from this account may have gone out, and the page has no transaction to check. Sending and claiming stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
 	WAIT_FINALITY:
@@ -196,6 +198,8 @@ const MESSAGES: Record<UiCode, string> = {
 	DEPOSIT_STEP_REFUSED: "That is not the next step of this deposit, so nothing was sent. Start the deposit again.",
 	DEPOSIT_UNCERTAIN:
 		"Your wallet may have sent this step, and the page could not confirm whether it landed, so it sent nothing more. Check your wallet's activity before you start again: a deposit started while this one still lands deposits twice.",
+	DEPOSIT_PENDING:
+		"Your earlier deposit is still waiting to be included on Ethereum, so the page will not start another yet. Check again in a minute: once it lands or drops out, you can start again.",
 	DEPOSIT_STEP_REVERTED:
 		"This step reverted on Ethereum, so the deposit stopped and nothing more was sent. Start again: the page reads your balance and allowance afresh.",
 	DEPOSIT_EFFECT_FAILED:
@@ -204,6 +208,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"Your wallet replaced this step with a transaction that did something else, so the deposit stopped and nothing more was sent. Start again when you are ready.",
 	DEPOSIT_QUOTE_CHANGED:
 		"The pool's fee or your balance changed after you reviewed this deposit, so nothing was sent. Start again to review the new amounts.",
+	DEPOSIT_ALLOWANCE_CHANGED:
+		"Your token allowance for the pool changed during this deposit, so it stopped before the deposit step and nothing more was sent. Start again: the page reads your balance and allowance afresh.",
 	UNKNOWN: "Something went wrong, and we can't tell whether anything was sent. Reload to check.",
 }
 

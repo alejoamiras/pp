@@ -12,7 +12,7 @@ const pool = poolConfig(env)
 /** No other suite uses this account, so it starts with no balance and no allowance. */
 const OWNER = 6
 
-it("prepares with no balance and no signer; the calls land, the client finds its note and sees it approved later; a residual allowance gets a zero reset", async () => {
+it("prepares with no balance and no signer; the calls land, the client finds its note and sees it approved later; any other standing allowance is reset to exactly the debit", async () => {
 	const seed = seeder(env)
 	const owner = anvilAccount(OWNER).address
 	const client = await openPoolClient({
@@ -35,4 +35,21 @@ it("prepares with no balance and no signer; the calls land, the client finds its
 	await seed.send(OWNER, { from: owner, to: pool.asset, data: residual, value: 0n })
 	const second = await client.prepareDeposit(40n)
 	expect(second.calls.map((c) => c.kind)).toEqual(["approve", "approve", "deposit"])
+
+	// Above the debit, too: the deposit then spends the allowance to zero rather than leaving the rest standing.
+	const allowance = () =>
+		seed.client.readContract({ address: pool.asset, abi: ERC20_ABI, functionName: "allowance", args: [owner, pool.entrypoint] })
+	const above = encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [pool.entrypoint, first.debit + 1n] })
+	await seed.send(OWNER, { from: owner, to: pool.asset, data: above, value: 0n })
+	const third = await client.prepareDeposit(40n)
+	const [reset, exact, deposit] = third.calls
+	expect(third.calls.map((c) => c.kind)).toEqual(["approve", "approve", "deposit"])
+	if (!reset || !exact || !deposit) throw new Error("three calls")
+	await seed.mint(owner, third.debit)
+	await seed.send(OWNER, reset)
+	expect(await allowance()).toBe(0n)
+	await seed.send(OWNER, exact)
+	expect(await allowance()).toBe(third.debit)
+	await seed.send(OWNER, deposit)
+	expect(await allowance()).toBe(0n)
 })

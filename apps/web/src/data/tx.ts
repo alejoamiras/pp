@@ -4,7 +4,7 @@
  */
 import { codeOf, isUserRejection, type UiCode } from "./errors"
 import type { Hex } from "viem"
-import type { Sent } from "./ports"
+import type { AztecReceipt, Sent } from "./ports"
 
 export type TxAction = "transferPrivate" | "unshield" | "shield" | "ragequit" | "exitPublic" | "exitPrivate" | "openRequest" | "payRequest"
 
@@ -58,6 +58,23 @@ export function beforeHandoffOutcome(err: unknown): TxOutcome {
  */
 export const isFinal = (revertBlock: number, finalized: number | undefined): boolean => finalized !== undefined && finalized >= revertBlock
 
+/** `wait`: the receipt now names a newer block, which must be final in turn. */
+export type RevertVerdict = "keep" | "release" | "land" | { wait: number }
+
+/**
+ * What the finality wait does with a reverted send once the finalized tip `finalized` reached its block, given its
+ * receipt read after that tip (`null`: the read failed). A replaced block can carry the same transaction again, so
+ * only a revert the node marks final, in a block the tip has reached, releases; one read included lands. A view
+ * that has not caught up reads a revert at that height unmarked, and keeps the wait. A transaction never read again
+ * as included or reverted, pending or dropped alike, keeps the wait until a reload.
+ */
+export function revertVerdict(r: AztecReceipt | null, finalized: number): RevertVerdict {
+	if (r === null || r.status === "pending") return "keep"
+	if (r.status === "success") return "land"
+	if (!isFinal(r.block, finalized)) return { wait: r.block }
+	return r.final ? "release" : "keep"
+}
+
 /**
  * Actions with a constrained delivery from the account: change, a shield's note and announcement, or an
  * opening's announcement. An exact-chunk ragequit has none, and a payment's note is completed in public.
@@ -67,6 +84,6 @@ export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unsh
 /**
  * Delivering actions whose public step can revert after the wallet proved them: unshield and exit re-check
  * the label's roots, and a shield's debit fails over the public balance. Such a revert holds `DELIVERS`
- * until its block is final.
+ * until its block is final and `revertVerdict` releases it.
  */
 export const REVERT_WAITS_FINALITY: ReadonlySet<TxAction> = new Set(["unshield", "exitPrivate", "shield"])

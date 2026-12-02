@@ -10,6 +10,7 @@ import type { LabelState } from "./stack-types"
 import type { Tone } from "../ui"
 import { type AllowListCode, messageOf } from "./errors"
 import { NO_LIST_CODES } from "./list-post"
+import type { TxAction } from "./tx"
 
 export interface LabelView {
 	text: string
@@ -23,6 +24,13 @@ export interface LabelView {
 }
 
 const CLOSED = { send: false, unshield: false, ragequit: true }
+
+/**
+ * Whether `view` lets its label pay through `action`: a send by `can.send`, an unshield or a private exit by
+ * `can.unshield`. A label row and a spend across labels both ask this, so neither spends a label the other refuses.
+ */
+export const labelOpen = (action: Extract<TxAction, "transferPrivate" | "unshield" | "exitPrivate">, view: LabelView): boolean =>
+	action === "transferPrivate" ? view.can.send : view.can.unshield
 
 export function labelView(state: LabelState): LabelView {
 	if (state === "ACTIVE")

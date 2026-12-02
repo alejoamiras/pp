@@ -1,7 +1,7 @@
 import { useApp } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
 import { messageOf } from "../../data/errors"
-import type { LabelView } from "../../data/labels"
+import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
 
 /**
@@ -15,10 +15,25 @@ export function useActionReason() {
 	return (action: AztecAction & TxAction, label?: LabelView | null): string | undefined => {
 		const code = refusal(action) ?? tx.blocked(action, aztecAccount)
 		if (code !== null) return messageOf(code)
-		if (label === undefined || action === "ragequit") return undefined
+		if (label === undefined || !isLabelSpend(action)) return undefined
 		if (label === null) return "Reading the allow list…"
-		const open = action === "transferPrivate" ? label.can.send : label.can.unshield
-		return open ? undefined : label.reason
+		return labelOpen(action, label) ? undefined : label.reason
+	}
+}
+
+const isLabelSpend = (a: TxAction): a is Parameters<typeof labelOpen>[0] =>
+	a === "transferPrivate" || a === "unshield" || a === "exitPrivate"
+
+/**
+ * Why the account's one-amount Unshield or Withdraw to Ethereum is closed: its grant, a send in flight or one from
+ * this account that may still land, then the notes read its plan rests on. Each label's own state is the plan's to
+ * weigh. `undefined` when it is open.
+ */
+export function useLabelsReason() {
+	const { refusal, tx, aztecAccount } = useApp()
+	return (action: "unshield" | "exitPrivate"): string | undefined => {
+		const code = refusal(action) ?? tx.blocked(action, aztecAccount) ?? refusal("notes")
+		return code === null ? undefined : messageOf(code)
 	}
 }
 

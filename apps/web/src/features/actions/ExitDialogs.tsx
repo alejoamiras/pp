@@ -28,7 +28,7 @@ const COLLECT = "The exit is on Aztec. Collect it on Ethereum from Exits once it
 const COLLECT_PAYER =
 	"Collecting it on Ethereum later takes a funded Ethereum account to pay the gas. Not your pool owner's: collecting from it links the owner to this payee in public."
 const BALANCE_PUBLIC = "Public: your Aztec account, the payee and the amount."
-const PRIVATE_PUBLIC =
+export const PRIVATE_PUBLIC =
 	"Public: the payee and the amount. This transaction does not name your Aztec account, but the amount and the timing can still link it to you."
 
 interface ReviewProps {
@@ -89,7 +89,7 @@ interface Reviewed {
 const reviewed = (payee: Address | null, amount: bigint | null): Reviewed | null => (payee && amount !== null ? { payee, amount } : null)
 
 /** `on` behind the attempt's guard, with the payee joining Exits at the handoff: an exit whose outcome is never read must still be listed. */
-function listedAt(guard: Guard, on: AztecSendHooks, list: () => void): AztecSendHooks {
+export function listedAt(guard: Guard, on: AztecSendHooks, list: () => void): AztecSendHooks {
 	const g = guard(on)
 	return {
 		...g,

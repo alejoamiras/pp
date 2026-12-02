@@ -8,7 +8,14 @@
  * test token is the release gate's check of its code.
  */
 import { ERC20_ABI, PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
-import { type DepositCall, type PoolClient, PoolClientError, type PoolClientErrorCode, type PreparedDeposit } from "@pp/pool-client"
+import {
+	type DepositCall,
+	freshHead,
+	type PoolClient,
+	PoolClientError,
+	type PoolClientErrorCode,
+	type PreparedDeposit,
+} from "@pp/pool-client"
 import {
 	type Address,
 	decodeFunctionData,
@@ -94,7 +101,7 @@ export function depositTerms(t: DepositTarget | null): DepositTerms | null {
 export interface DepositDeps {
 	owner: Address
 	pool: Pick<PoolClient, "prepareDeposit">
-	reads: Pick<PublicClient, "readContract" | "waitForTransactionReceipt">
+	reads: Pick<PublicClient, "readContract" | "getTransactionReceipt" | "waitForTransactionReceipt" | "request">
 	l1: Pick<StackL1, "settleWallet">
 	timing: Parameters<typeof receiptWithin>[1]
 	/** The manifest's pool and bridge. */
@@ -118,8 +125,13 @@ interface Planned {
 
 interface Intent {
 	readonly plan: readonly Planned[]
+	readonly debit: bigint
+	/** The deposit's note commitment, which the vault records once the deposit lands. */
+	readonly commitment: bigint
 	next: number
 	state: "open" | "running" | "ended"
+	/** The block the plan was read at, then the last done step's receipt block: the allowance is never reread below it. */
+	after: bigint
 }
 
 const fail = (code: UiCode) => new BridgeFailure(code)
@@ -142,6 +154,15 @@ const allowance = (d: DepositDeps, at: Hash) =>
 		args: [d.owner, d.manifest.entrypoint],
 		...inBlock(at),
 	})
+
+const inVault = async (d: DepositDeps, commitment: bigint, at?: Hash) =>
+	(await d.reads.readContract({
+		address: d.manifest.poolVault,
+		abi: VAULT_VIEWS,
+		functionName: "commitments",
+		args: [commitment],
+		...inBlock(at),
+	})) !== 0n
 
 /** The session's pool asset is the build's token, and the entrypoint's vault, its asset config and the portal's underlying all agree. */
 async function assetConfig(d: DepositDeps) {
@@ -208,20 +229,18 @@ function preparedDraft(d: DepositDeps, p: PreparedDeposit, c: DepositCall): Draf
 	if (!sameAddress(c.from, d.owner)) throw fail("DEPOSIT_CHECK_FAILED")
 	if (c.kind === "deposit") {
 		if (!sameAddress(c.to, d.manifest.entrypoint)) throw fail("DEPOSIT_CHECK_FAILED")
-		const effect = async (at: Hash) =>
-			(await d.reads.readContract({
-				address: d.manifest.poolVault,
-				abi: VAULT_VIEWS,
-				functionName: "commitments",
-				args: [p.commitment],
-				...inBlock(at),
-			})) !== 0n
-		return { kind: "deposit", amount: p.value, call: c, effect }
+		return { kind: "deposit", amount: p.value, call: c, effect: (at) => inVault(d, p.commitment, at) }
 	}
 	if (!sameAddress(c.to, d.terms.token)) throw fail("DEPOSIT_CHECK_FAILED")
 	const [spender, amount] = approveArgs(c.data)
 	if (!isAddressEqual(spender, d.manifest.entrypoint)) throw fail("DEPOSIT_CHECK_FAILED")
 	return { kind: "approve", amount, call: c, effect: async (at) => (await allowance(d, at)) === amount }
+}
+
+/** Hardening, the last check before the wallet: approvals are none, the debit, or a zero reset then the debit. */
+function exactShape(drafts: readonly Draft[], debit: bigint): boolean {
+	const a = drafts.filter((x) => x.kind === "approve").map((x) => x.amount)
+	return a.length === 0 || (a.length === 1 && a[0] === debit) || (a.length === 2 && a[0] === 0n && a[1] === debit)
 }
 
 /** 128 random bits: an intent id no page script can guess. */
@@ -239,9 +258,10 @@ async function prepare(d: DepositDeps, intents: Map<string, Intent>, value: bigi
 		throw fail("DEPOSIT_CHECK_FAILED")
 	const balance = await balanceOf(d)
 	const drafts = [...(balance < p.debit ? [mintDraft(d, p.debit, p.debit - balance)] : []), ...p.calls.map((c) => preparedDraft(d, p, c))]
+	if (!exactShape(drafts, p.debit)) throw fail("DEPOSIT_CHECK_FAILED")
 	const id = randomId()
 	const plan = drafts.map(({ kind, amount, call, effect }, i): Planned => ({ step: { id: `${id}.${i}`, kind, amount }, call, effect }))
-	intents.set(id, { plan, next: 0, state: "open" })
+	intents.set(id, { plan, debit: p.debit, commitment: p.commitment, next: 0, state: "open", after: p.readAt })
 	return { id, value: p.value, fee: p.fee, debit: p.debit, steps: plan.map((s) => ({ ...s.step })) }
 }
 
@@ -256,8 +276,23 @@ async function settled(sent: Hash, receipt: MinedReceipt, p: Planned): Promise<D
 	return { status: "failed", code: replaced ? "DEPOSIT_STEP_REPLACED" : "DEPOSIT_EFFECT_FAILED", txHash }
 }
 
+/**
+ * Hardening before the deposit step: the allowance must still be exactly the debit. It is read at the head, from a
+ * request of its own, and never below `intent.after`, so a backend still behind the plan's or an approval's block
+ * cannot answer from before it.
+ */
+async function allowanceHolds(d: DepositDeps, intent: Intent): Promise<void> {
+	const head = await freshHead(d.reads)
+	const blockNumber = intent.after > head ? intent.after : head
+	const args = [d.owner, d.manifest.entrypoint] as const
+	const now = await d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "allowance", args, blockNumber })
+	if (now !== intent.debit) throw fail("DEPOSIT_ALLOWANCE_CHANGED")
+}
+
+type Sent = { outcome: DepositStepOutcome; block?: bigint }
+
 /** One step's send, receipt and effect. Throws only while nothing can be out: before the handoff, at its refusal, or on the wallet's no. */
-async function sendStep(d: DepositDeps, p: Planned, handoff: () => void): Promise<DepositStepOutcome> {
+async function sendStep(d: DepositDeps, p: Planned, handoff: () => void): Promise<Sent> {
 	const at = { handedOff: false, refused: false, refusal: undefined as unknown }
 	let hash: Hash
 	try {
@@ -275,10 +310,11 @@ async function sendStep(d: DepositDeps, p: Planned, handoff: () => void): Promis
 	} catch (err) {
 		if (at.refused) throw at.refusal
 		if (!at.handedOff || isWalletRefusal(err)) throw err
-		return { status: "uncertain" }
+		return { outcome: { status: "uncertain" } }
 	}
 	const receipt = await receiptWithin(d.reads, d.timing, hash)
-	return receipt === null ? { status: "uncertain", txHash: hash } : settled(hash, receipt, p)
+	if (receipt === null) return { outcome: { status: "uncertain", txHash: hash } }
+	return { outcome: await settled(hash, receipt, p), block: receipt.blockNumber }
 }
 
 async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: string, stepId: string, handoff: () => void) {
@@ -288,14 +324,25 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 	if (intent === undefined || p === undefined || p.step.id !== stepId) throw fail("DEPOSIT_STEP_REFUSED")
 	intent.state = "running"
 	// Whatever the step ends in, a throw included, ends the intent for good; only a done step reopens it for the next.
-	let outcome: DepositStepOutcome
+	let sent: Sent
 	try {
-		outcome = await sendStep(d, p, handoff)
+		if (p.step.kind === "deposit") await allowanceHolds(d, intent)
+		sent = await sendStep(d, p, handoff)
 	} finally {
 		intent.state = "ended"
 	}
-	if (outcome.status === "done" && ++intent.next < intent.plan.length) intent.state = "open"
-	return outcome
+	if (sent.outcome.status === "done" && sent.block !== undefined && sent.block > intent.after) intent.after = sent.block
+	if (sent.outcome.status === "done" && ++intent.next < intent.plan.length) intent.state = "open"
+	return sent.outcome
+}
+
+async function landed(d: DepositDeps, intents: Map<string, Intent>, intentId: string, minedIn?: Hash): Promise<boolean> {
+	live(d)
+	const intent = intents.get(intentId)
+	if (intent === undefined) throw fail("DEPOSIT_STEP_REFUSED")
+	// A receipt this endpoint lacks rejects: its node is behind a block another node already served.
+	const at = minedIn === undefined ? undefined : (await d.reads.getTransactionReceipt({ hash: minedIn })).blockHash
+	return inVault(d, intent.commitment, at)
 }
 
 /** One port per session: its intents are this session's alone. */
@@ -307,5 +354,6 @@ export function depositPort(d: DepositDeps): DepositPort {
 		quote: (value) => quote(d, value),
 		prepare: (value) => prepare(d, intents, value),
 		run: (intentId, stepId, handoff) => run(d, intents, intentId, stepId, handoff),
+		landed: (intentId, minedIn) => landed(d, intents, intentId, minedIn),
 	}
 }

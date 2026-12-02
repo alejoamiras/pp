@@ -21,14 +21,20 @@ export interface SeriesStep {
 	changes: readonly Change[]
 }
 
-/** The planned `txs` as the steps the dialog runs; a send to `from` itself moves no balance this page shows. */
-export function stepsOf(txs: readonly (readonly LabelSend[])[], from: AztecAddress, to: AztecAddress): SeriesStep[] {
+/** The planned `txs` as the steps a dialog runs, each part moving the balances `changeOf` says. */
+export function stepsOf(txs: readonly (readonly LabelSend[])[], changeOf: (s: LabelSend) => Change[]): SeriesStep[] {
 	return txs.map((sends) => ({
 		sends,
 		amount: sends.reduce((sum, s) => sum + s.amount, 0n),
-		changes: to === from ? [] : sends.flatMap((s) => changesOf("transferPrivate", s.amount, s)),
+		changes: sends.flatMap(changeOf),
 	}))
 }
+
+/** What a send's part moves on this page: its label, unless it goes to `from` itself. */
+export const sendChanges =
+	(from: AztecAddress, to: AztecAddress) =>
+	(s: LabelSend): Change[] =>
+		to === from ? [] : changesOf("transferPrivate", s.amount, s)
 
 /**
  * One step's transaction: from one label through `transferPrivate`, whose `transfer_private` proves fewer circuits

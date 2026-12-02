@@ -16,6 +16,7 @@ import { stageManifest } from "../capabilities"
 import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
 import type { AllowListPort, AztecPort, Deployment, ExitPort, ReceiptPort, SessionPort } from "../ports"
+import { MAX_EXIT_LABELS_PER_TX } from "../chunks"
 import { checkedBatch } from "../send-plan"
 import type { DataSource } from "../source"
 import type { AztecAddress } from "../stack-types"
@@ -91,7 +92,7 @@ const loadSessions = loadOnce(
 
 type ExitSide = {
 	exits: Pick<AztecPort, "ragequit"> & ExitPort
-	withdraw: Pick<AztecPort, "exitPublic" | "exitPrivate">
+	withdraw: Pick<AztecPort, "exitPublic" | "exitPrivate" | "exitPrivateBatch">
 }
 /** Set once the exits load, so forgetting before then loads nothing. */
 let loadedExits: ExitPort | null = null
@@ -118,7 +119,7 @@ const loadExits = loadOnce(
 		}),
 )
 
-type SendSide = Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "shield">
+type SendSide = Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "unshieldBatch" | "shield">
 const loadSends = loadOnce(
 	(): Promise<SendSide> =>
 		Promise.all([importChunk(import("./token-sends")), loadAztec()]).then(([m, side]) =>
@@ -162,10 +163,19 @@ const aztec: AztecPort = {
 		return (await loadSends()).transferBatch(from, { to, sends: rows }, on)
 	},
 	unshield: async (from, a, on) => (await loadSends()).unshield(from, a, on),
+	// As `transferBatch`: copied before the chunk loads.
+	unshieldBatch: async (from, { sends }, on) => {
+		const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
+		return (await loadSends()).unshieldBatch(from, { sends: rows }, on)
+	},
 	shield: async (from, a, on) => (await loadSends()).shield(from, a, on),
 	ragequit: async (from, a, on) => (await loadExits()).exits.ragequit(from, a, on),
 	exitPublic: async (from, a, on) => (await loadExits()).withdraw.exitPublic(from, a, on),
 	exitPrivate: async (from, a, on) => (await loadExits()).withdraw.exitPrivate(from, a, on),
+	exitPrivateBatch: async (from, { payee, sends }, on) => {
+		const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
+		return (await loadExits()).withdraw.exitPrivateBatch(from, { payee, sends: rows }, on)
+	},
 	openRequest: async (from, on) => (await loadRequests()).openRequest(from, on),
 	payRequest: async (from, a, on) => (await loadRequests()).payRequest(from, a, on),
 	requestCodes: async (owner) => (await loadRequests()).requestCodes(owner),

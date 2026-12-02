@@ -60,7 +60,9 @@ never a re-pin of a deployed hub.
   dependency; no nullifier push in the hub or a path dependency but the labelled-token pushes the
   script exempts, each pinned by its function header and statement: those in private entrypoints,
   which run as the token, and one in a TXE test; the claim's recipient, portal, commitment, secret
-  and content are pinned) enforced statically by `scripts/check-sole-consumer.sh`.
+  and content are pinned), checked by `scripts/check-sole-consumer.sh`. The script is a static
+  tripwire over the source text, not a proof: the TXE cases prove the semantics, and it pins the
+  dataflow they rely on.
 - **Keystone**: the register hash (Solidity ↔ Noir ↔ TS) is pinned in
   `contracts/bridge/evm/test/Keystone.t.sol`, the `keystone` crate and
   `packages/bridge-core/src/register-hash.test.ts`; the claim secret (Noir ↔ TS) in the `keystone`
