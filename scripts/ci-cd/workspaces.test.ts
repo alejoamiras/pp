@@ -32,6 +32,7 @@ test("the all-workspace scripts select every workspace", () => {
 		"@pp/bridge-core",
 		"@pp/bridge-spec",
 		"@pp/e2e-kit",
+		"@pp/l1-http",
 		"@pp/label-paths",
 		"@pp/labelled-token",
 		"@pp/local-stack",

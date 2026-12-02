@@ -65,6 +65,8 @@ jobs:
               - 'packages/bridge-core/package.json'
               - 'packages/run-isolation/src/**'
               - 'packages/run-isolation/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/l1-http/package.json'
               - 'packages/bridge-spec/src/**'
               - 'packages/bridge-spec/package.json'
               - 'packages/bridge-spec/vectors/v1.json'

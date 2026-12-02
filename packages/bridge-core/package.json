@@ -44,6 +44,7 @@
 	},
 	"dependencies": {
 		"@pp/bridge-spec": "workspace:*",
+		"@pp/l1-http": "workspace:*",
 		"@pp/pool-client": "workspace:*",
 		"@nulo-sh/resolve-asset": "catalog:",
 		"@nulo-sh/wallet-crypto": "catalog:",

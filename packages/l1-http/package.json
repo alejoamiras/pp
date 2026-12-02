@@ -1,0 +1,23 @@
+{
+	"name": "@pp/l1-http",
+	"private": true,
+	"version": "0.1.0",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./testing": "./test/support/rpc-server.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit",
+		"test": "bun --bun vitest run",
+		"test:node": "vitest run"
+	},
+	"dependencies": {
+		"viem": "catalog:"
+	},
+	"devDependencies": {
+		"@types/bun": "catalog:",
+		"typescript": "catalog:",
+		"vitest": "catalog:"
+	}
+}
