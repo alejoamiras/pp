@@ -219,7 +219,7 @@ function isUnpaid(err: unknown): boolean {
 export type ApproverOptions = ScannerOptions & {
 	labels: Labels
 	wallet: WalletClient<Transport, Chain, Account>
-	/** Default `Date.now`; the post window is measured on it. */
+	/** Default `performance.now`, which no clock step moves; the post window is measured on it. */
 	now?: () => number
 }
 
@@ -236,7 +236,7 @@ export function createApprover(o: ApproverOptions) {
 	const scanner = createDepositScanner(o)
 	const { aspRegistry, deployBlock } = o.deployment
 	const windowMs = o.anyDepositor?.postWindowMs ?? 0
-	const now = o.now ?? Date.now
+	const now = o.now ?? (() => performance.now())
 	let settled = deployBlock - 1n
 	let leaves: readonly bigint[] = []
 	let root = 0n
@@ -256,13 +256,16 @@ export function createApprover(o: ApproverOptions) {
 	}
 
 	async function post(): Promise<void> {
-		attempted = now()
 		const set = [...scanner.approved(), ...scanner.queued()]
 		const setLeaves = set.map(labels.leafOf)
 		const want = await labels.rootOf(setLeaves)
 		// An earlier post whose receipt wait timed out may have landed since: the registry takes duplicates, so re-read first.
 		const latest = await client.readContract({ address: aspRegistry, abi: REGISTRY_ABI, functionName: "latestASPRoot" }).catch(() => 0n)
-		if (latest !== want) await send(want, set.length)
+		if (latest !== want) {
+			// Stamped at the write alone: hashing and the re-read spend nothing, and a no-op post leaves the window open.
+			attempted = now()
+			await send(want, set.length)
+		}
 		scanner.commit()
 		leaves = setLeaves
 		root = want
@@ -368,7 +371,11 @@ export async function planAssociationSet(o: PlanOptions): Promise<MockAspPlan> {
 	const have = new Set(candidate)
 	const dropped = previous.filter((l) => !have.has(l))
 	if (dropped.length > 0)
-		throw new Error(`${dropped.length} of the previous ASP's ${previous.length} leaves would drop out, the first ${dropped[0]}`)
+		throw new Error(
+			`${dropped.length} of the previous ASP's ${previous.length} leaves would drop out, the first ${dropped[0]}: ` +
+				"the new owners or bounds leave them out, or a reorg took their deposits after the running ASP approved them " +
+				"(a dry run with the running settings that refuses too means the reorg)",
+		)
 	const counts = scanner.counts()
 	return {
 		previousLeaves: previous.length,
@@ -377,5 +384,6 @@ export async function planAssociationSet(o: PlanOptions): Promise<MockAspPlan> {
 		nonOwnerLabels: counts.nonOwner,
 		skipped: counts.skipped,
 		root: await labels.rootOf(candidate),
+		previousRoot: latest,
 	}
 }

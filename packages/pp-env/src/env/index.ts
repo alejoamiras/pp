@@ -69,6 +69,7 @@ type LocalAspInputs = {
 	client: PublicClient
 	deployer: LocalWallet
 	deployerKey: Hex
+	deployerIndex: number
 	deployment: PoolDeployment
 	asset: Address
 	cleanup: CleanupStack
@@ -81,7 +82,13 @@ type LocalAspInputs = {
 async function startLocalAsp(o: LocalAspInputs): Promise<MockAspHttpServer> {
 	const { rpcUrl, client, deployment } = o
 	const postmanKey = o.autoApprove
-		? await readyAutoPostman({ rpcUrl, client, deployer: o.deployer, accessRouter: deployment.accessRouter })
+		? await readyAutoPostman({
+				deployerIndex: o.deployerIndex,
+				rpcUrl,
+				client,
+				deployer: o.deployer,
+				accessRouter: deployment.accessRouter,
+			})
 		: o.deployerKey
 	const labels = o.autoApprove ? await createLabels(postmanKey) : undefined
 	const asp = await MockAspHttpServer.start({
@@ -142,7 +149,18 @@ export async function startPoolEnv(o: StartPoolEnvOptions = {}): Promise<PoolEnv
 		const asset = await deployFixture(wallet, client, "TestToken")
 		await enableAsset(wallet, client, deployment.entrypoint, asset)
 		const autoApprove = o.autoApprove === true
-		const asp = await startLocalAsp({ autoApprove, runId, rpcUrl, client, deployer: wallet, deployerKey, deployment, asset, cleanup })
+		const asp = await startLocalAsp({
+			autoApprove,
+			runId,
+			rpcUrl,
+			client,
+			deployer: wallet,
+			deployerKey,
+			deployerIndex,
+			deployment,
+			asset,
+			cleanup,
+		})
 		const { pool, entrypoint, keystore, aspRegistry, deployBlock } = deployment
 		const clientConfig: ClientConfig = {
 			rpcUrl,

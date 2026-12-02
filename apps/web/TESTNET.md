@@ -29,7 +29,14 @@ need").
   within the file's `mockAsp` bounds (`testnet-own-g2.json`: 1,000 tUSD per deposit, 100,000 tUSD and
   2,000 labels in total, one root post per 120 s). A change to the owners or to `mockAsp` restarts the
   ASP only once the same command with `--dry-run --previous <the running ASP's loopback URL>` has passed;
-  if it refuses, keep the running ASP. These and the other commands
+  if it refuses, keep the running ASP. The running ASP can still post between the dry run and its stop,
+  so right after stopping it, read the registry's `latestASPRoot()` (a keyless `cast call`). Start the new
+  ASP only if that still equals the dry run's `previousRoot`; otherwise start the old one again and
+  repeat the dry run. A refusal naming leaves that would drop out can come from a reorg rather than
+  your change: the running ASP approved a deposit that the chain then dropped. To tell which, run the
+  dry run again with the running ASP's own owners and file. If that refuses too, the cause is the chain.
+  No command clears that case: restart the ASP with its current settings, which rebuilds the set from
+  the chain without those leaves, then dry-run your change again. These and the other commands
   named here (`verify-deployment`, `open`, `seed`) are `@pp/testnet`'s:
   `bun packages/testnet/src/cli/<command>.ts <deployment file>`; see `packages/testnet/README.md`.
   On pool1 a bridge also needs the entries open, which the operator does ("Entries", under "The

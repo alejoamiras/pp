@@ -8,8 +8,11 @@ import { ANVIL_ACCOUNTS, anvilKey } from "./harness/anvil.ts"
 import { rpc } from "./harness/rpc.ts"
 import type { PoolDeployment } from "./types.ts"
 
-/** The first index anvil does not fund, and one no stack signs with, so its nonce is the scanner's alone. */
-export const AUTO_POSTMAN_INDEX = ANVIL_ACCOUNTS
+/**
+ * The postman for the env whose deployer is `deployerIndex`: past every index anvil funds and any stack
+ * signs with, and one per deployer, so envs sharing an anvil each own their postman's nonce.
+ */
+export const autoPostmanIndex = (deployerIndex: number): number => ANVIL_ACCOUNTS + deployerIndex
 /** 100 ether: thousands of root posts at anvil's gas price. */
 const POSTMAN_BALANCE = 10n ** 20n
 /** Anvil mines on demand, so this bounds how long a deposit waits for its approval. */
@@ -20,12 +23,13 @@ const SCAN_MS = 1_000
  * postman role. @throws Error when the role does not read back as held
  */
 export async function readyAutoPostman(o: {
+	deployerIndex: number
 	rpcUrl: string
 	client: PublicClient
 	deployer: LocalWallet
 	accessRouter: Address
 }): Promise<Hex> {
-	const key = anvilKey(AUTO_POSTMAN_INDEX)
+	const key = anvilKey(autoPostmanIndex(o.deployerIndex))
 	const postman = privateKeyToAccount(key).address
 	await rpc(o.rpcUrl, "anvil_setBalance", [postman, toHex(POSTMAN_BALANCE)])
 	const hash = await o.deployer.writeContract({

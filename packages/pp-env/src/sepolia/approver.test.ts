@@ -213,6 +213,36 @@ test("posts at most once a window, counting a failed attempt, logs post_unpaid o
 	])
 })
 
+test("a post the registry already holds sends nothing and leaves the window open for the next deposit", async () => {
+	let head = 1
+	let writes = 0
+	// One label is already posted, as after a restart on a synced pool: the fake root is the set's size.
+	const client = fakeClient([deposit(1, stranger(1)), deposit(2, stranger(2), { block: 2 })], { head: () => head, latestRoot: () => 1n })
+	const postman = {
+		account: { address: POSTMAN },
+		writeContract: async () => {
+			writes++
+			return hash(99)
+		},
+	}
+	const anyDepositor = policy({ postWindowMs: 60_000 })
+	const approver = createApprover({
+		client,
+		wallet: postman as never,
+		labels,
+		owners: [],
+		anyDepositor,
+		deployment,
+		log: () => {},
+		now: () => 0,
+	})
+	await approver.tick()
+	expect([writes, approver.approved()]).toEqual([0, [1n]])
+	head = 2
+	await approver.tick()
+	expect([writes, approver.approved()]).toEqual([1, [1n, 2n]])
+})
+
 test("reads a transaction with two deposits once, and approves none of them", async () => {
 	const calls: Call[] = []
 	const client = fakeClient([deposit(1, OWNER, { twice: true }), deposit(2, OWNER)], { calls })
@@ -276,9 +306,10 @@ test("plans the set against the running ASP, posting nothing, and refuses a drop
 		nonOwnerLabels: 1,
 		skipped: 1,
 		root: await planLabels.rootOf([1001n, 1003n]),
+		previousRoot: await planLabels.rootOf([1001n]),
 	})
 	await serve([1001n, 1002n])
-	expect(await plan()).toBe(`1 of the previous ASP's 2 leaves would drop out, the first 1002`)
+	expect(await plan()).toMatch(/^1 of the previous ASP's 2 leaves would drop out, the first 1002: .* or a reorg took their deposits/)
 	await serve([1001n], 5n)
 	expect(await plan()).toMatch(/^the previous ASP's 1 leaves rebuild root \d+, not the registry's latest 5$/)
 	await serve(["0x01"], 0n)

@@ -120,6 +120,8 @@ export type MockAspPlan = {
 	skipped: number
 	/** The candidate set's root. */
 	root: bigint
+	/** The registry's latest root, which the previous ASP's leaves rebuild: unchanged after its stop, or the plan is stale. */
+	previousRoot: bigint
 }
 
 export interface MockAsp {
