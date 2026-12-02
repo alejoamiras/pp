@@ -138,11 +138,20 @@ test("bridges two pool notes in one Ethereum transaction from one wallet request
 	step("claimable")
 	expect(l1.calls("eth_sendTransaction") - sends, "one wallet request sent both notes").toBe(1)
 
+	// The list of bridges in progress reads both as ready, before the reload and after it.
+	const rows = page.getByTestId("bridge-record")
+	const ready = rows.filter({ hasText: "Ready to claim" })
+	await page.getByRole("button", { name: "Balances", exact: true }).click()
+	await expect(rows).toHaveCount(2, { timeout: 30_000 })
+	await expect(ready, "both rows read ready before the reload").toHaveCount(2)
+
 	await page.reload()
 	await l1.setAccount(anvilKey(own.index))
 	// Both notes went whole, so no note row is left to wait for.
 	await page.getByTestId("eth-sign-in").click()
 	const frame = await connectWallet(page, wallet)
+	await expect(rows).toHaveCount(2, { timeout: 60_000 })
+	await expect(ready, "both rows read ready after the reload").toHaveCount(2)
 	await page.getByRole("button", { name: "Claim 2 together" }).click()
 	await expect(screen).toHaveAttribute("data-batch", "claimable", { timeout: WAIT.claimable })
 	step("claimable after reload")

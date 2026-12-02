@@ -11,6 +11,7 @@ import type {
 	ExitStatus,
 	ExitTicket,
 	PoolNoteView,
+	RecoveredView,
 	RegistrationCall,
 	RegistrationStep,
 	RootRecord,
@@ -223,8 +224,8 @@ export interface Session {
 	claim(id: string, on: ClaimHooks, checked: ClaimChecked): Promise<Sent>
 	/** This device's journal, unmined records included. */
 	records(): Promise<BridgeRecordView[]>
-	/** Unclaimed bridges to `recipient`, with the same ids as `records()`. */
-	recover(recipient: AztecAddress): Promise<BridgeRecordView[]>
+	/** Unclaimed bridges to `recipient`, with the same ids as `records()` and the step `records()` gives the same bridge. */
+	recover(recipient: AztecAddress): Promise<RecoveredView[]>
 	/** What the Ethereum RPC knows of a journal record's hash. */
 	l1TxState(hash: Hash): Promise<L1TxState>
 	/**

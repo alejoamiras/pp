@@ -25,7 +25,7 @@ import type { KeyValueStore } from "./journal"
 import { laggingTolerant } from "./lagging"
 import { type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
 import { prepareBridgeSpend } from "./prepare"
-import { type RecordsContext, records, recover } from "./records"
+import { type RecordsContext, type RecoveredBridge, records, recover } from "./records"
 import type { BridgeSession } from "./session"
 import { type SubmitOptions, type SubmitReader, submit } from "./submit"
 import { type BatchContext, type BatchItem, type BatchOptions, portalCapacity, submitBatch } from "./submit-batch"
@@ -65,8 +65,11 @@ export interface BridgeClient {
 	 * into one transaction that pays once through the SponsoredFPC. Never log it: it carries the claim salt.
 	 */
 	claimCall(s: BridgeSession, r: BridgeReceipt): Promise<ExecutionPayload>
-	/** `recipient`'s unclaimed bridges of the session's notes, from chain data alone. */
-	recover(s: BridgeSession, recipient: AztecAddress): Promise<(BridgeReceipt & { id: string })[]>
+	/**
+	 * `recipient`'s unclaimed bridges of the session's notes, from chain data alone, each `mined` until its
+	 * message can be consumed on Aztec and `claimable` after, as `records` reads a journal record.
+	 */
+	recover(s: BridgeSession, recipient: AztecAddress): Promise<RecoveredBridge[]>
 	/** The session's journal records, pending ones included, each with its step read from the chain. */
 	records(s: BridgeSession): Promise<BridgeRecordView[]>
 	/**

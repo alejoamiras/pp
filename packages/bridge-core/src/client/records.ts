@@ -2,7 +2,7 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { claimSecretHash, deriveClaimSalt } from "@pp/bridge-spec"
 import { latestMined, observe, pendingStep } from "./attempts"
 import { guarded } from "./boundary"
-import { type ClaimNode, claimState } from "./claim"
+import { type ClaimNode, type ClaimState, claimState } from "./claim"
 import { Journal, type JournalRecord, type KeyValueStore } from "./journal"
 import { bridgeMessageKey } from "./messages"
 import { bridgedReceipts, type ResolverClient, type ResolverDeployment, resolveNullifier } from "./resolve"
@@ -24,6 +24,11 @@ const lastHash = (r: JournalRecord) => {
 }
 
 const STEP_OF_CLAIM = { found: "claimable", missing: "mined", nullified: "claimed" } as const
+
+type Unclaimed = Exclude<ClaimState, "nullified">
+
+/** An unclaimed bridge `recover` found: `mined` until its message can be consumed on Aztec, then `claimable`. */
+export type RecoveredBridge = BridgeReceipt & { id: string; step: (typeof STEP_OF_CLAIM)[Unclaimed] }
 
 async function viewOf(c: Ctx, record: JournalRecord, spentCommitment: bigint): Promise<BridgeRecordView> {
 	const claimSalt = deriveClaimSalt(c.secrets.claimKey, spentCommitment)
@@ -73,12 +78,19 @@ export function records(ctx: RecordsContext, s: unknown): Promise<BridgeRecordVi
 	})
 }
 
-/** Whether `r` is `who`'s bridge of the note with `commitment`, and not yet claimed. */
-async function unclaimedFor(ctx: RecordsContext, claimKey: Uint8Array, who: AztecAddress, r: BridgeReceipt, commitment: bigint) {
+/** The claim state of `r` when it is `who`'s bridge of the note with `commitment` and not yet claimed; else undefined. */
+async function unclaimedState(
+	ctx: RecordsContext,
+	claimKey: Uint8Array,
+	who: AztecAddress,
+	r: BridgeReceipt,
+	commitment: bigint,
+): Promise<Unclaimed | undefined> {
 	const claimSalt = deriveClaimSalt(claimKey, commitment)
 	const expected = await bridgeMessageKey(ctx.deployment, r, await claimSecretHash(claimSalt, who))
-	if (expected.toLowerCase() !== r.messageKey.toLowerCase()) return false
-	return (await claimState(ctx.node, ctx.deployment.hub, r, claimSalt, who.toString())) !== "nullified"
+	if (expected.toLowerCase() !== r.messageKey.toLowerCase()) return undefined
+	const state = await claimState(ctx.node, ctx.deployment.hub, r, claimSalt, who.toString())
+	return state === "nullified" ? undefined : state
 }
 
 async function spentNotes(pool: SessionPool): Promise<Map<bigint, bigint>> {
@@ -90,19 +102,20 @@ async function spentNotes(pool: SessionPool): Promise<Map<bigint, bigint>> {
 /**
  * `recipient`'s unclaimed bridges of the session's spent notes, from chain data and the signature
  * alone: each portal event whose message, under the session's salt for that note and `recipient`,
- * is the event's own. Ids equal `records()`'s for the same nullifier.
+ * is the event's own. Ids equal `records()`'s for the same nullifier, and each step is the one `records()`
+ * gives a journal record in the same claim state.
  */
-export function recover(ctx: RecordsContext, s: unknown, recipient: AztecAddress): Promise<(BridgeReceipt & { id: string })[]> {
+export function recover(ctx: RecordsContext, s: unknown, recipient: AztecAddress): Promise<RecoveredBridge[]> {
 	return guarded(async () => {
 		const { session, secrets } = useSession(s, ctx.deployment.id)
 		const who = AztecAddress.fromStringUnsafe(String(recipient.toString()))
 		const journal = new Journal(ctx.store, secrets.journal, ctx.deployment.id)
 		const spent = await spentNotes(session.pool)
-		const found: (BridgeReceipt & { id: string })[] = []
+		const found: RecoveredBridge[] = []
 		for (const r of await bridgedReceipts(ctx.reader, ctx.deployment, [...spent.keys()])) {
 			const commitment = spent.get(r.nullifier)
-			if (commitment !== undefined && (await unclaimedFor(ctx, secrets.claimKey, who, r, commitment)))
-				found.push({ ...r, id: await journal.id(r.nullifier) })
+			const state = commitment === undefined ? undefined : await unclaimedState(ctx, secrets.claimKey, who, r, commitment)
+			if (state) found.push({ ...r, id: await journal.id(r.nullifier), step: STEP_OF_CLAIM[state] })
 		}
 		return found
 	})

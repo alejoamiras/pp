@@ -9,7 +9,12 @@
  * with `parseAztecAddress`, which reads either form. The shapes that carry an Aztec address are
  * re-declared over the package's own type with only that field swapped.
  */
-import type { BridgeRecordView as CoreBridgeRecordView, ExitTicket as CoreExitTicket, ragequitChunks } from "@pp/bridge-core"
+import type {
+	BridgeRecordView as CoreBridgeRecordView,
+	ExitTicket as CoreExitTicket,
+	RecoveredBridge,
+	ragequitChunks,
+} from "@pp/bridge-core"
 import type { Hex } from "viem"
 
 export type {
@@ -34,6 +39,9 @@ export type AztecAddress = Brand<Hex, "AztecAddress">
 
 /** `id` equals `recover`'s id for the same nullifier; a reverted send reads `{ error: "REVERTED" }`. */
 export type BridgeRecordView = Omit<CoreBridgeRecordView, "recipient"> & { recipient: AztecAddress }
+
+/** A bridge `recover` lists: unclaimed, so `mined` until its message can be consumed on Aztec, then `claimable`. */
+export type RecoveredView = BridgeRecordView & { step: RecoveredBridge["step"] }
 
 /** Distributes over the ticket kinds, so each keeps its own fields. */
 type WithAztecToken<T> = T extends unknown ? Omit<T, "token"> & { token: AztecAddress } : never
