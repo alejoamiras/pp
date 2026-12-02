@@ -896,20 +896,75 @@ describe("a tick's own time", () => {
 })
 
 describe("Ethereum answers checked against the API and the record", () => {
+	/** A bot on a 300 s floor whose clock is Aztec's, and a matched tick 300 s on that posts a heartbeat. */
+	function floored(p: Ports, s: ReturnType<typeof chain>["s"]) {
+		const bot = new Poster(p, new SnapshotBook(), {
+			self: SELF,
+			inclusionMarginSec: 144n,
+			aspFloorMs: 300_000,
+			now: () => Number(s.aztecTime) * 1000,
+		})
+		const matchedTick = async () => {
+			s.aztecTime += 300n
+			s.l1 = { number: s.l1.number + 25n, hash: `0x${(s.l1.number + 25n).toString(16)}`, timestamp: s.aztecTime - 100n }
+			expect((await bot.tick()).post).toBe(true)
+		}
+		return { bot, matchedTick }
+	}
+
+	it("lends nothing from a matched tick's ask that failed: a change in its floor waits", async () => {
+		const { s, ports, advance } = chain()
+		let down = false
+		const aspRoot = async () => {
+			if (down) throw new Error("timed out")
+			return ports.aspRoot()
+		}
+		const { bot, matchedTick } = floored({ ...ports, aspRoot }, s)
+		expect((await bot.tick()).post).toBe(true)
+		await matchedTick()
+		down = true
+		await matchedTick()
+		down = false
+		advance(root(set2), set2)
+		expect(await bot.tick()).toEqual({ post: false, reason: "asp_deferred" })
+		expect(s.fetches).toBe(1)
+	})
+
+	it("downloads an unchanged list once when Ethereum's root leads the API's in a matched tick's floor, again only after a failed download", async () => {
+		for (const fails of [false, true]) {
+			const { s, ports } = chain()
+			const aspLeaves = async () => {
+				if (fails && s.fetches === 1) {
+					s.fetches++
+					throw new Error("connection reset")
+				}
+				return ports.aspLeaves()
+			}
+			const { bot, matchedTick } = floored({ ...ports, aspLeaves }, s)
+			expect((await bot.tick()).post).toBe(true)
+			await matchedTick()
+			// Ethereum's root moves to set2's while the API still serves set1.
+			s.chainRoot = root(set2)
+			s.aztecTime += 30n
+			const reason = fails ? "error" : "asp_root_mismatch"
+			expect(await bot.tick(), `fails ${fails}`).toEqual({ post: false, reason })
+			expect([s.roots, s.fetches]).toEqual([2, 2])
+			s.aztecTime += 30n
+			expect(await bot.tick()).toEqual({ post: false, reason: "asp_deferred" })
+			// No matched tick asks while Ethereum's root is unmatched, so nothing is lent again; after a failed
+			// download the held set is gone, and the next attempt downloads the unchanged list once more.
+			for (const roots of [3, 4]) {
+				s.aztecTime += 300n
+				expect(await bot.tick()).toEqual({ post: false, reason: "asp_root_mismatch" })
+				expect([s.roots, s.fetches], `fails ${fails}`).toEqual([roots, fails ? 3 : 2])
+			}
+		}
+	})
+
 	it("posts a root change, and a recovery after a reset, on the first tick in the floor of a matched tick's ask, asking nothing more", async () => {
 		for (const apiAhead of [false, true]) {
 			const { s, ports, advance, reset } = chain()
-			const bot = new Poster(ports, new SnapshotBook(), {
-				self: SELF,
-				inclusionMarginSec: 144n,
-				aspFloorMs: 300_000,
-				now: () => Number(s.aztecTime) * 1000,
-			})
-			const matchedTick = async () => {
-				s.aztecTime += 300n
-				s.l1 = { number: s.l1.number + 25n, hash: `0x${(s.l1.number + 25n).toString(16)}`, timestamp: s.aztecTime - 100n }
-				expect((await bot.tick()).post).toBe(true)
-			}
+			const { bot, matchedTick } = floored(ports, s)
 			expect((await bot.tick()).post).toBe(true)
 			// The API serves set2 before the selected block holds it, either before this ask or only after it.
 			if (apiAhead) s.aspLeaves = set2

@@ -72,7 +72,7 @@ function errorText(e: unknown): string {
 
 const ROOT_MISMATCH = {
 	why: "the ASP's leaves do not hash to the selected Ethereum block's root; around an update either side can lead",
-	next: "nothing is posted and /latest keeps a snapshot this process holds; the bot asks the API's root again on a later tick, no sooner than its request floor, and downloads the leaves only when that root is not the one of the set it holds; if this persists, compare the API's leaves with the registry's root",
+	next: "nothing is posted and /latest keeps a snapshot this process holds; the bot asks the API's root again on a later tick, no sooner than its request floor, and downloads the leaves when that root is not the one of the set it holds (or once, when Ethereum's root moved within the floor of a matched tick's ask); if this persists, compare the API's leaves with the registry's root",
 }
 
 const SIZE_MISMATCH = {
@@ -106,7 +106,10 @@ export class Poster {
 	/** Whether a list change has been held since the last landed post. */
 	private holding = false
 	private lastAsk = Number.NEGATIVE_INFINITY
-	/** The root a steady-state ask answered, until an attempt uses the floor that ask started. */
+	/**
+	 * The answer of the steady-state ask that started the running floor, for one attempt in that floor. Cleared when
+	 * an attempt or another ask starts, so a failed ask lends nothing; a reset's `drop` keeps it for the recovery.
+	 */
 	private lent: bigint | undefined
 	/** The Aztec time at which the API last named `pool`'s root as its own; `null` while no set is matched. */
 	private confirmedAt: bigint | null = null
@@ -121,9 +124,10 @@ export class Poster {
 	private unresolvedTicks = 0
 
 	/**
-	 * `aspFloorMs` (default 0) is the least time between two attempts at the ASP API, counted from the start
-	 * of each. An attempt asks the API's root, and downloads the leaves in the same attempt only when that
-	 * root is not the held set's. `now` (default `performance.now()`) must be monotonic. `listCadenceSec`
+	 * `aspFloorMs` (default 0) is the least time between two requests of the ASP API's root, counted from the
+	 * start of each. An attempt asks the API's root, and downloads the leaves in the same attempt when that root
+	 * is not the held set's; in the floor of a matched tick's ask it takes that ask's answer (`apiRootFor`).
+	 * `now` (default `performance.now()`) must be monotonic. `listCadenceSec`
 	 * (default 0) is the least Aztec chain time between two list-changing posts, read times on both sides.
 	 * A tick that takes longer than `tickWarnSec` (default 300) to decide writes `tick_slow`; pending births
 	 * that stop falling, and unresolved ones, warn after `pendingStallTicks` ticks (default 10).
@@ -392,9 +396,9 @@ export class Poster {
 
 	/**
 	 * A matched root reuses its leaves; the tick asks the API's root for it after deciding (`confirm`). Any other
-	 * root takes one attempt: the API's root, then the leaves only when that root is not the held set's. A set is
-	 * used only when it is the API's current one in this attempt: just downloaded, or still what the API's root
-	 * names.
+	 * root takes one attempt: the API's root, or in the floor of that ask its answer (`apiRootFor`), then the leaves
+	 * when that root is not the held set's or `apiRootFor` dropped the held set. A set is used only when it is the
+	 * API's current one by this attempt's answer: just downloaded, or what that answer names.
 	 */
 	private async poolFor(root: bigint, aztecTime: bigint): Promise<Pool | "deferred" | null> {
 		if (this.pool?.root === root) return this.pool
@@ -415,13 +419,13 @@ export class Poster {
 		return held
 	}
 
-	/** Starts an attempt when the request floor allows one; the floor counts from each start, failed ones too. */
 	/**
 	 * The API's root for an attempt at Ethereum's `root`, or `undefined` while the floor holds. In the floor of a
-	 * steady-state ask the attempt asks nothing more and takes that ask's answer, so the ask never holds a root
-	 * change back. When that answer was the matched set's root, Ethereum's root has moved off it since, so the held
-	 * set is dropped and the leaves downloaded. The ask and the attempt make the floor's one attempt: one root
-	 * request, at most one download.
+	 * steady-state ask that got an answer, the attempt asks nothing more and takes that answer, so the ask holds no
+	 * root change back; after a failed ask the change waits for the floor. When that answer was the matched set's
+	 * root, Ethereum's root has moved off it since and the API may have too, so the held set is dropped and the
+	 * leaves downloaded, an unchanged list when Ethereum leads the API. The ask and the attempt make the floor's one
+	 * attempt: one root request, at most one download.
 	 */
 	private async apiRootFor(root: bigint, aztecTime: bigint): Promise<bigint | undefined> {
 		const lent = this.lent
@@ -435,6 +439,7 @@ export class Poster {
 		return lent
 	}
 
+	/** Starts an attempt when the request floor allows one; the floor counts from each start, failed ones too. */
 	private ask(): boolean {
 		const now = this.now()
 		if (now - this.lastAsk < (this.opts.aspFloorMs ?? 0)) return false
@@ -449,6 +454,7 @@ export class Poster {
 	 */
 	private async confirm(pool: Pool, e: L1Block, aztecTime: bigint): Promise<void> {
 		if (!this.ask()) return
+		this.lent = undefined
 		const since = this.confirmedAt
 		const sinceSec = since === null ? null : aztecTime > since ? aztecTime - since : 0n
 		const fields = { chainRoot: pool.root, l1Block: e.number, l1Hash: e.hash, sinceSec }

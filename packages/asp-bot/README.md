@@ -271,29 +271,36 @@ since one chain can host several pools. It treats every answer as untrusted:
 Every post carries the root the ASP registry holds on Ethereum at the selected block, with that
 block's time and a set that hashes to that root; the API cannot make the bot post anything else.
 The root endpoint names the API's current set and signals that its leaves changed: a set counts as
-current when it was downloaded in this attempt, or when the root endpoint still answers its root.
+current when it was downloaded in this attempt, or when the root answer the attempt uses names its root.
 
 The operator's terms for its API: the root at most once every 5 minutes, the leaves only when the root
-changes. The standalone makes at most one attempt every 5 minutes. An attempt asks the API's root, and
-downloads the leaves in the same attempt only when that root is not the root of the set it holds. The
-5 minutes count from the start of each attempt, so a failed or timed-out request uses the allowance too.
+changes. The standalone asks the root at most once every 5 minutes and downloads the leaves at most once
+in those 5 minutes. An attempt asks the API's root, and downloads the leaves in the same attempt when that
+root is not the root of the set it holds; the steady state below is the one other case. The 5 minutes
+count from the start of each root request, so a failed or timed-out one uses the allowance too.
 - **Steady state.** While Ethereum's root is the one the bot last matched, an attempt, made after the
   tick decides, asks the API's root alone and compares it (see Trusted inputs). A change of Ethereum's
   root within the 5 minutes that ask started, or the recovery after a reset or a size mismatch, takes
-  that ask's answer and asks no root again: it downloads the leaves when the answer was a root other
-  than the held set's, or when it was the matched root, which Ethereum's has left since. So that ask
-  delays no change, and with it the floor's requests stay one root and at most one download. A second
-  change in the same 5 minutes, or one after an ask that got no answer, waits for the next attempt.
+  that ask's answer and asks no root again. It downloads the leaves when that answer is not the held
+  set's root, and also when it is the matched root, which Ethereum's has left since and the API may
+  have too. So an ask that got an answer delays no change. The cost: when Ethereum leads the API, that
+  download returns the unchanged list, once for such a change. It does not repeat in later floors while
+  Ethereum's root stays unmatched, since only a matched tick's ask lends its answer. If it fails, the
+  held set stays dropped, so the next attempt downloads again. A second change in the same 5 minutes, or
+  a change after an ask that got no answer, waits for the next attempt.
 - **Root changes and mismatches.** When Ethereum's root changes, after an admin's reset or after a list
-  fails a check, the bot makes an attempt. It keeps the set it downloads, matched or not, while the API's
-  root stays that set's root. When that set does not hash to Ethereum's root, the bot posts nothing new,
-  keeps serving a snapshot it holds, and asks the API's root again after the 5 minutes, downloading
-  nothing until that root changes. The `asp_root_mismatch` line says whether the attempt downloaded.
+  fails a check, the bot makes an attempt. It keeps the set it downloads, matched or not, and downloads
+  again only when the API's root is not that set's root, or once as in the steady state above. When that
+  set does not hash to Ethereum's root, the bot posts nothing new, keeps serving a snapshot it holds, and
+  asks the API's root again after the 5 minutes, downloading nothing until that root changes. The
+  `asp_root_mismatch` line says whether the attempt downloaded (`fetched`); its `apiRoot` is the root
+  answer the attempt used, in the steady-state case the matched tick's, which can trail the set just
+  downloaded (`aspRoot`).
 - **Known limits.** A root endpoint that keeps answering a root other than that of the set its last
   download returned (one that lags leaves that keep changing) gets a download on every attempt, one per
-  floor. A root request that fails or times out ends the attempt: nothing is downloaded and no new root
-  is posted until the next attempt, 300 s after the failed one started; a root already matched can
-  still be posted from memory.
+  floor. A root request that fails or times out, a matched tick's included, ends the attempt: nothing is
+  downloaded and no new root is posted until the next attempt, 300 s after the failed one started; a
+  root already matched can still be posted from memory.
 - **Resets and size mismatches.** When the bot reads a new cleared sequence, or a posted root comes with
   a list of another length, it drops every set it holds, so its next attempt downloads the leaves even
   if the API's root has not changed. A set downloaded since a reset is reused while Ethereum's root
