@@ -504,21 +504,28 @@ describe("a bridge of several notes", () => {
 		expect(batchStage(p.machine())).toBe("claimed")
 	})
 
-	test("a claim whose read before the chunk never settles holds the send and the chunk only until the screen goes, and sends nothing", async () => {
-		const p = await page()
-		await p.bridge(160n * USDC)
-		await followed(p)
-		vi.spyOn(p.session, "records").mockReturnValue(new Promise(() => {}))
-		const claim = vi.spyOn(p.batchPort, "claim")
-		const run = new AbortController()
-		const claiming = p.driver.claimBatch(p.picks(), p.dispatch, run.signal)
-		await Promise.resolve()
-		expect([p.driver.claiming(), p.outstanding.lock.holder()]).toEqual([true, "claim"])
-		expect(p.picks().map((x) => x.claim)).toEqual(["sending", "sending"])
-		run.abort()
-		await claiming
-		expect([p.driver.claiming(), p.outstanding.lock.holder(), claim.mock.calls.length]).toEqual([false, null, 0])
-	})
+	test.each([
+		["the read before the chunk", (p: Page) => vi.spyOn(p.session, "records").mockReturnValue(new Promise(() => {}))],
+		["the claim's own check", (p: Page) => vi.spyOn(p.batchPort, "claim").mockReturnValue(new Promise(() => {}))],
+	])(
+		"a claim whose %s never settles holds the send and the chunk only until the screen goes, and nothing reaches the wallet",
+		async (_wait, hang) => {
+			const p = await page()
+			await p.bridge(160n * USDC)
+			await followed(p)
+			const sent = p.control.state().sent.aztec
+			const hung = hang(p)
+			const run = new AbortController()
+			const claiming = p.driver.claimBatch(p.picks(), p.dispatch, run.signal)
+			await vi.waitFor(() => expect(hung).toHaveBeenCalled())
+			expect([p.driver.claiming(), p.outstanding.lock.holder()]).toEqual([true, "claim"])
+			expect(p.picks().map((x) => x.claim)).toEqual(["sending", "sending"])
+			run.abort()
+			await claiming
+			const out = [p.driver.claiming(), p.outstanding.lock.holder(), p.outstanding.claims.size, p.control.state().sent.aztec]
+			expect(out).toEqual([false, null, 0, sent])
+		},
+	)
 
 	test("the read before a chunk keeps a bridge recover lists at the card's amount over an earlier attempt to another account, and leaves one listed at another amount unread, which Check again never hands to that account", async () => {
 		const p = await page()

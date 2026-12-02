@@ -620,7 +620,7 @@ const claimContext = (st: State, ctx: LiveContext, recipient: AztecAddress): Cla
 /**
  * Sends through `send` behind the claim's handoff check and reads what came of it; nothing here resends.
  * `release` frees the page's Aztec send once the send settles, or at once when the run is aborted before
- * the handoff, which then refuses, so nothing can reach the wallet.
+ * the handoff, which then refuses, so nothing can reach the wallet, and the claim ends there.
  */
 async function sendClaim(
 	st: State,
@@ -630,21 +630,29 @@ async function sendClaim(
 	release: () => void,
 ): Promise<BridgeEvent> {
 	let handedOff = false
-	const abandoned = () => {
-		if (!handedOff) release()
-	}
-	signal.addEventListener("abort", abandoned, { once: true })
-	if (signal.aborted) abandoned()
+	let stop = () => {}
+	// The handoff refuses once aborted, so a send not handed off by then can never reach the wallet:
+	// nothing waits on its reads, which may never settle.
+	const abandonedBefore = new Promise<never>((_, reject) => {
+		stop = () => {
+			if (handedOff) return
+			release()
+			reject(new ContextChanged())
+		}
+	})
+	abandonedBefore.catch(() => {})
+	signal.addEventListener("abort", stop, { once: true })
+	if (signal.aborted) stop()
 	const handoff = () => {
 		if (signal.aborted || st.deps.claimRefusal() !== null || !claimCurrent(c, st.deps.context())) throw new ContextChanged()
 		handedOff = true
 	}
 	try {
-		return sentOutcome(await send({ epoch: c.epoch, handoff }))
+		return sentOutcome(await Promise.race([send({ epoch: c.epoch, handoff }), abandonedBefore]))
 	} catch (err) {
 		return claimOutcome(st, err, c, handedOff)
 	} finally {
-		signal.removeEventListener("abort", abandoned)
+		signal.removeEventListener("abort", stop)
 		release()
 	}
 }
@@ -1171,7 +1179,7 @@ async function sendChunk(
 		const checked = { from, amounts: chunk.map((p) => p.record.amount) }
 		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on, checked).catch(noteClaimed(claimed)), release)
 		// Read while the chunk still counts as out, so no batch send starts before its events land.
-		if (event.type === "failed" && !signal.aborted) reread = await rereadChunk(st, chunk, claimed)
+		if (event.type === "failed" && !signal.aborted) reread = (await unlessAborted(rereadChunk(st, chunk, claimed), signal)) ?? []
 	} finally {
 		release()
 	}
