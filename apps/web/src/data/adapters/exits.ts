@@ -73,6 +73,32 @@ const RE_READ = 0n
 const FIRST_READ = 1n << 128n
 const LISTING_RANK = 1n << 129n
 
+/** Collects send as a bridge spend does, pinned to their sender, behind the guard. */
+function collects(client: BridgeClient, l1: ExitDeps["l1"]): Pick<ExitPort, "settle" | "settleBatch" | "settleLimit"> {
+	const page = (err: unknown): never => {
+		throw asPageError(err)
+	}
+	return {
+		settle: (t, from, on) =>
+			client
+				.settle(
+					t,
+					l1.settleWallet(from, () => on.handoff()),
+				)
+				.catch(page),
+		settleBatch: (ts, from, on) =>
+			client
+				.settleBatch(
+					ts,
+					l1.settleWallet(from, () => on.handoff()),
+					(plan) => on.plan?.(plan),
+				)
+				.catch(page),
+		// An unread pin leaves Collect all out, never the per-ticket collect.
+		settleLimit: () => client.settleLimit().catch(() => 0),
+	}
+}
+
 export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort {
 	const client = d.client ?? exitClient(d.manifest)
 	const pool = readLimiter(READS_IN_FLIGHT)
@@ -155,15 +181,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				return pool(rank, () => client.exitStatus(t))
 			},
 		),
-		settle: (t, from, on) =>
-			client
-				.settle(
-					t,
-					d.l1.settleWallet(from, () => on.handoff()),
-				)
-				.catch((err: unknown) => {
-					throw asPageError(err)
-				}),
+		...collects(client, d.l1),
 		forget() {
 			generation++
 			finalEvents.clear()

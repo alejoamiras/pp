@@ -195,6 +195,8 @@ const exits: ExitPort = {
 	tickets: (payee) => exitRead((e) => e.tickets(payee)),
 	status: (t) => exitRead((e) => e.status(t)),
 	settle: async (t, from, on) => (await loadExits()).exits.settle(t, from, on),
+	settleBatch: async (ts, from, on) => (await loadExits()).exits.settleBatch(ts, from, on),
+	settleLimit: () => exitRead((e) => e.settleLimit()),
 	forget: () => {
 		forgets++
 		loadedExits?.forget()

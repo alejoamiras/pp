@@ -21,7 +21,7 @@ package re-derives it rather than trusting a file.
 
 | File | Purpose |
 |---|---|
-| `client/` | The bridge client: the session and its keys, the sealed journal, the spend checks, `submit` and `submitBatch` (up to `MAX_BATCH` spends in one Multicall3 `aggregate3`) and their resolver, claims, `records` and `recover`, and exits (`ragequitPayload`, `exitPublicPayload`, `exitPrivatePayload`, `exitTickets`, `exitStatus`, `settle`). `createBridgeClient` wires them over the manifest's RPC and node and checks the deployment once. |
+| `client/` | The bridge client: the session and its keys, the sealed journal, the spend checks, `submit` and `submitBatch` (up to `MAX_BATCH` spends in one Multicall3 `aggregate3`) and their resolver, claims, `records` and `recover`, and exits (`ragequitPayload`, `exitPublicPayload`, `exitPrivatePayload`, `exitTickets`, `exitStatus`, `settle`, and `settleBatch`: up to `MAX_SETTLES` tickets of one payee in one Multicall3 `aggregate3`, each call allowed to fail alone). `createBridgeClient` wires them over the manifest's RPC and node and checks the deployment once. |
 | `hub-l2.ts` | Reads of the L2 hub: `hubAt`, an ERC-20's token binding through `token_for` or straight from public storage (`hubBindingAt`), and the portal the hub records for a token (`hubPortalAt`). |
 | `l1-receipt.ts` / `l1-to-l2-readiness.ts` | The resilient receipt wait, and when an L1→L2 message becomes consumable. |
 | `hub-token.ts` / `portal-address.ts` | The L2 token the hub derives for an ERC-20 (`LabelledToken`, `deployer = hub`, `salt = erc20`, the hub's ASP registry among its constructor arguments) and the portal clone the factory derives (salt = token). Both pinned against the on-chain derivations. |
@@ -70,7 +70,13 @@ sponsored FPC exists, which today means the local network and the testnet.
 Exits: `exitTickets` reads the hub's `RagequitTicket` and `PublicExitTicket` events for the
 manifest's token and matches each to its own Outbox message, so identical exits in one transaction
 settle separately. `exitStatus` and `settle` key a ticket by its witness's `(epoch, leafId)`, never
-by content. `ragequitPayload` and `exitPublicPayload` build the hub's `ragequit` and `exit_public`
+by content. `settleBatch` reads each ticket again and simulates the batch, leaving out what would
+fail until exactly the batch it sends passes, then sends with a gas limit from a per-ticket bound
+rather than an estimate, which a batch whose calls may fail could pass while an inner settle runs out
+of gas. Each ticket's outcome is the portal's `ExitSettled` for its pair, all read at the receipt's own
+block, which must still be canonical; the outer call's status decides nothing, and a sent
+ticket it cannot confirm reads `uncertain`, never unpaid. It is refused where Multicall3's pinned code
+is missing (`settleLimit()` is then 0). `ragequitPayload` and `exitPublicPayload` build the hub's `ragequit` and `exit_public`
 for the holder's wallet to send, from the request as it was at the call, and refuse a payee whose
 checksum fails or whom the portal would never pay before building. `exitPrivatePayload` builds the
 hub's `exit_private`, which spends a label's notes under `unshield`'s registry check (the caller
