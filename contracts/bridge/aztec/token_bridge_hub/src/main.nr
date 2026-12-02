@@ -84,7 +84,7 @@ pub contract TokenBridgeHub {
         decimals: u8,
         register_leaf_index: Field,
     ) {
-        let _ = self.internal._bind(erc20, portal, name_word, symbol_word, decimals, register_leaf_index);
+        self.internal._bind(erc20, portal, name_word, symbol_word, decimals, register_leaf_index);
     }
 
     // The register message is consumed BEFORE anything is published or enqueued, so a wrong-metadata
@@ -98,7 +98,7 @@ pub contract TokenBridgeHub {
         symbol_word: Field,
         decimals: u8,
         register_leaf_index: Field,
-    ) -> AztecAddress {
+    ) {
         let l1_factory = self.storage.l1_factory.read();
         let content = get_register_content_hash(erc20, portal, name_word, symbol_word, decimals);
         self.context.consume_l1_to_l2_message(content, [REGISTER_SECRET], l1_factory, register_leaf_index);
@@ -120,7 +120,6 @@ pub contract TokenBridgeHub {
         publish_contract_instance_for_public_execution(self.context, token);
         self.enqueue(LabelledToken::at(token).constructor(name, symbol, decimals, hub, registry));
         self.enqueue_self._register(erc20, portal, token);
-        token
     }
 
     // First registration wins: both PublicImmutables refuse a second initialize, so a second

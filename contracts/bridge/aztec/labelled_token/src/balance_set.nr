@@ -98,16 +98,10 @@ impl LabelledBalanceSet<&mut PrivateContext> {
 
 impl LabelledBalanceSet<UtilityContext> {
     pub unconstrained fn balance_of(self) -> u128 {
+        let notes = self.all_notes();
         let mut total = 0 as u128;
-        let mut offset = 0;
-        let mut more = true;
-        while more {
-            let notes = self.set.view_notes(NoteViewerOptions::new().set_offset(offset));
-            for i in 0..notes.len() {
-                total += notes.get(i).value;
-            }
-            offset += notes.len();
-            more = notes.len() == notes.max_len();
+        for i in 0..notes.len() {
+            total += notes[i].value;
         }
         total
     }
@@ -117,26 +111,20 @@ impl LabelledBalanceSet<UtilityContext> {
     pub unconstrained fn labels(self, start: u32) -> BoundedVec<(Field, u128), LABELS_PER_PAGE> {
         // A vector, not a BoundedVec: every shield mints a new label, so no cap on an owner's labels holds.
         let mut seen: [(Field, u128)] = @[];
-        let mut note_offset = 0;
-        let mut more = true;
-        while more {
-            let notes = self.set.view_notes(NoteViewerOptions::new().set_offset(note_offset));
-            for i in 0..notes.len() {
-                let note = notes.get(i);
-                let mut found = false;
-                for j in 0..seen.len() {
-                    let (label, sum) = seen[j];
-                    if !found & (label == note.label) {
-                        seen[j] = (label, sum + note.value);
-                        found = true;
-                    }
-                }
-                if !found {
-                    seen = seen.push_back((note.label, note.value));
+        let notes = self.all_notes();
+        for i in 0..notes.len() {
+            let note = notes[i];
+            let mut found = false;
+            for j in 0..seen.len() {
+                let (label, sum) = seen[j];
+                if !found & (label == note.label) {
+                    seen[j] = (label, sum + note.value);
+                    found = true;
                 }
             }
-            note_offset += notes.len();
-            more = notes.len() == notes.max_len();
+            if !found {
+                seen = seen.push_back((note.label, note.value));
+            }
         }
         let mut page = BoundedVec::new();
         for j in start..seen.len() {
@@ -164,6 +152,22 @@ impl LabelledBalanceSet<UtilityContext> {
             values.push(notes.get(i).value);
         }
         values
+    }
+
+    /// Every note of the set, one note-viewer page at a time.
+    unconstrained fn all_notes(self) -> [LabelledNote] {
+        let mut all = @[];
+        let mut offset = 0;
+        let mut more = true;
+        while more {
+            let notes = self.set.view_notes(NoteViewerOptions::new().set_offset(offset));
+            for i in 0..notes.len() {
+                all = all.push_back(notes.get(i));
+            }
+            offset += notes.len();
+            more = notes.len() == notes.max_len();
+        }
+        all
     }
 }
 

@@ -172,7 +172,7 @@ pub contract LabelledToken {
     #[external("public")]
     #[only_self]
     fn finish_checked_burn(anchored_root: Field) {
-        assert_current(self.context, self.storage.config.read().registry, anchored_root);
+        self.internal._assert_root_current(anchored_root);
     }
 
     /// Pays `amount` of the caller's `label` notes to `to`. `path` proves `label` against the
@@ -235,7 +235,7 @@ pub contract LabelledToken {
     #[external("public")]
     #[only_self]
     fn finish_unshield(owner: AztecAddress, amount: u128, anchored_root: Field) {
-        assert_current(self.context, self.storage.config.read().registry, anchored_root);
+        self.internal._assert_root_current(anchored_root);
         self.internal._credit_public(owner, amount);
         self.emit(Transfer { from: PRIVATE_ADDRESS_MAGIC_VALUE, to: owner, amount });
     }
@@ -393,6 +393,13 @@ pub contract LabelledToken {
         assert(amount != 0, "zero amount");
         self.storage.private_balances.at(owner).sub(label, amount);
         check_label(self.context, self.storage.config.read().registry, label, path).root
+    }
+
+    /// The unshield check's public half: the root the private step proved against is still the
+    /// registry's current one.
+    #[internal("public")]
+    fn _assert_root_current(anchored_root: Field) {
+        assert_current(self.context, self.storage.config.read().registry, anchored_root);
     }
 
     #[internal("public")]
