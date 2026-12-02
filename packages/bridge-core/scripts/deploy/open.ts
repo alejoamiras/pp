@@ -27,7 +27,7 @@ import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
 import { type ClientTiming, clientTiming, LOCAL_TIMING } from "../../src/client/timing"
 import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import { assertGenerationBindings, rollupEndpointsOf } from "../../src/generation-bindings"
-import { hubBindingAt } from "../../src/hub-l2"
+import { hubBindingAt, hubPortalAt } from "../../src/hub-l2"
 import { artifactClassIds, deriveHub, NO_ASP_REGISTRY } from "../generation"
 import { assertV1Hub } from "./v1-hub"
 
@@ -136,6 +136,7 @@ async function checkTokens(c: OpenContext, tokenClassId: string): Promise<void> 
 	for (const p of c.portals) {
 		if (!p.l2Token) continue
 		same(`hub.token_of(${p.asset})`, await hubBindingAt(c.node, c.hub, p.asset), p.l2Token)
+		same(`hub.portal_of(${p.l2Token})`, await hubPortalAt(c.node, c.hub, p.l2Token), p.portal)
 		const token = await c.node.getContract(AztecAddress.fromStringUnsafe(p.l2Token))
 		same(`${p.l2Token} class`, token?.currentContractClassId, tokenClassId)
 		if (!(await c.node.getContractClass(Fr.fromHexString(tokenClassId))))
@@ -169,7 +170,7 @@ async function checkRegistry(c: OpenContext): Promise<void> {
  * rollup, its Inbox, Outbox and version, and the node's, all equal to `expected.rollup`; every factory
  * and implementation binding (the implementation is the factory's nonce-1 CREATE) and every portal;
  * the hub address recomputed from its constructor arguments, and its v1 class; each given L2 token's
- * binding and published class; the registry's class and, when given, its roles; no pending owner; and
+ * binding, the portal the hub records for it, and its published class; the registry's class and, when given, its roles; no pending owner; and
  * that head still canonical. Every L1 read is at one head's hash.
  * @throws OpenRefusedError, BindingMismatchError or LegacyHubError; a failed read rejects with its own error.
  */

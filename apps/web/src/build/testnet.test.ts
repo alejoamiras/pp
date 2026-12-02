@@ -63,7 +63,7 @@ describe("testnetTarget", () => {
 					},
 					bridge: {
 						factory: "0x2000000000000000000000000000000000000001",
-						portal: "0x2000000000000000000000000000000000000002",
+						portal: "0xa4c880376575a318301c3e0c4074d50ad85818df",
 						hub: "0x2000000000000000000000000000000000000000000000000000000000000003",
 						token: "0x2c3c9abda19e4319926e0910a4f66c11dae314923644099936b3d6d31a918e40",
 						registry: "0x2000000000000000000000000000000000000000000000000000000000000005",
@@ -92,7 +92,7 @@ describe("testnetTarget", () => {
 		expect(text).not.toContain("4860")
 	})
 
-	test("refuses any other target, chain, endpoint or fee contract, token pins that do not derive its token, and an incomplete file", async () => {
+	test("refuses any other target, chain, endpoint or fee contract, a portal or token pins its other pins do not derive, and an incomplete file", async () => {
 		const refusals: [string, (d: Draft) => void, RegExp][] = [
 			["operator section", (d) => (d.operator = {}), /operator/],
 			["local chain", (d) => (d.network.l1ChainId = 31337), /Sepolia/],
@@ -125,6 +125,11 @@ describe("testnetTarget", () => {
 				/deployment-\d+\.json the token pins derive no token/,
 			],
 			["ASP off loopback", (d) => (d.pool = { ...d.pool, aspApiUrl: "https://asp.example" }), /aspApiUrl/],
+			[
+				"a portal that is not its factory's clone for its asset, named with its file",
+				(d) => (d.bridge = { ...(d.bridge as object), portal: "0x2000000000000000000000000000000000000002" }),
+				/deployment-\d+\.json bridge\.portal 0x2000000000000000000000000000000000000002 is not the clone bridge\.factory creates for pool\.asset/,
+			],
 		]
 		for (const [what, edit, message] of refusals) await expect(testnetTarget(file(edit), {}, FPC), what).rejects.toThrow(message)
 		await expect(testnetTarget(join(dir, "absent.json"), {}, FPC)).rejects.toThrow(/cannot be read/)

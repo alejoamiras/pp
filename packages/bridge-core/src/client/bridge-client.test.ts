@@ -1,6 +1,7 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
+import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import type { LabelPath } from "@pp/bridge-spec"
 import { type Address, type Hex, type PublicClient, toHex } from "viem"
 import { describe, expect, expectTypeOf, it, vi } from "vitest"
@@ -11,6 +12,7 @@ import {
 	FakeChain,
 	fakePool,
 	HUB,
+	IMPLEMENTATION,
 	manifest,
 	memoryStore,
 	OWNER,
@@ -38,10 +40,16 @@ vi.mock("./exits-chain", async (actual) => ({
 	settle: vi.fn(async (c: ExitContext) => c.timing),
 }))
 
-const IMPLEMENTATION: Address = "0x00000000000000000000000000000000000000b2"
 const INBOX: Address = "0x00000000000000000000000000000000000000b3"
 const OUTBOX: Address = "0x00000000000000000000000000000000000000b4"
 const OTHER: Address = "0x00000000000000000000000000000000000000b5"
+const PORTAL_SLOT = await deriveStorageSlotInMap(tokenBridgeHubArtifact.storageLayout.portal_of!.slot, new Fr(7n))
+
+/** The hub's storage binds the asset to token 7 and records `portal` for it; the SponsoredFPC's balance is the other read. */
+const storageWith = (portal: bigint) => async (_block: unknown, contract: { toString(): string }, at?: Fr) => {
+	if (BigInt(contract.toString()) !== BigInt(HUB)) return new Fr(10n ** 18n)
+	return new Fr(at?.equals(PORTAL_SLOT) ? portal : 7n)
+}
 
 /** The reads `assertGenerationBindings` makes, answering as a generation bound to `manifest()` would. */
 const BINDINGS: Record<string, unknown> = {
@@ -110,11 +118,7 @@ function setup(o: Setup = {}) {
 			rollupVersion: o.rollupVersion ?? 1,
 			l1ContractAddresses: { inboxAddress: INBOX, outboxAddress: OUTBOX },
 		})),
-		// The hub's storage holds its token binding; the SponsoredFPC's balance is the other read.
-		getPublicStorageAt: vi.fn(
-			async (_block: unknown, contract: { toString(): string }) =>
-				new Fr(BigInt(contract.toString()) === BigInt(HUB) ? 7n : 10n ** 18n),
-		),
+		getPublicStorageAt: vi.fn(storageWith(BigInt(PORTAL))),
 		// This commit's hub at HUB, its token everywhere else (the registry included, which need only exist).
 		getContract: vi.fn(async (address: { toString(): string }) => {
 			const artifact = BigInt(address.toString()) === BigInt(HUB) ? tokenBridgeHubArtifact : labelledTokenArtifact
@@ -152,6 +156,7 @@ describe("createBridgeClient", () => {
 		["a portal bound to another hub", { reads: { L2_HUB: toHex(9n, { size: 32 }) } }, "DEPLOYMENT_MISMATCH"],
 		["a portal bound to another vault", { reads: { POOL: OTHER } }, "DEPLOYMENT_MISMATCH"],
 		["a portal the factory does not hold for the asset", { reads: { portalOf: OTHER } }, "DEPLOYMENT_MISMATCH"],
+		["a portal that is not the factory's clone for the asset", { reads: { IMPLEMENTATION: OTHER } }, "DEPLOYMENT_MISMATCH"],
 		["a manifest naming another L2 token than the hub binds", { token: toHex(8n, { size: 32 }) }, "DEPLOYMENT_MISMATCH"],
 		["a scan start after the portal's creation", { createdAt: 99n }, "DEPLOYMENT_MISMATCH"],
 	])("refuses %s before acting", async (_, o, code) => {
@@ -173,6 +178,18 @@ describe("createBridgeClient", () => {
 			BigInt(contract.toString()) === BigInt(HUB) ? Fr.ZERO : new Fr(10n ** 18n),
 		)
 		await expect(unbound.client.records(await openSession())).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
+	})
+
+	it.each([
+		["another portal", BigInt(OTHER)],
+		["no portal", 0n],
+	])("refuses a hub that records %s for the manifest's token", async (_, portal) => {
+		const t = setup()
+		t.node.getPublicStorageAt.mockImplementation(storageWith(portal))
+		const pool = fakePool()
+		await expect(t.client.records(await openSession(pool))).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
+		expect(pool.notes).not.toHaveBeenCalled()
+		expect(t.node.getPublicStorageAt.mock.calls.some(([, , at]) => at?.equals(PORTAL_SLOT))).toBe(true)
 	})
 
 	it("stops the scan for the portal's creation at the first window holding it", async () => {

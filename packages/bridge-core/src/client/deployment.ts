@@ -2,7 +2,8 @@ import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { type Address, getAbiItem, type Hex, keccak256, type PublicClient } from "viem"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { assertGenerationBindings, BindingMismatchError, type BindingsClient, rollupEndpointsOf } from "../generation-bindings"
-import { hubBindingAt } from "../hub-l2"
+import { hubBindingAt, hubPortalAt } from "../hub-l2"
+import { predictPortal } from "../portal-address"
 import type { StackManifest } from "../stack-manifest"
 import { guarded } from "./boundary"
 import { BridgeClientError } from "./errors"
@@ -35,10 +36,13 @@ export function namedDeployment(m: StackManifest): NamedDeployment {
 
 /**
  * `d` once the L1 RPC and the Aztec node agree with it: both are on its chain; its portal is the
- * factory's clone for the pool's asset, bound to its hub, its vault and the rollup the node follows;
- * the hub binds the asset to its token; and the portal was created at or after its scan start, which
- * every bridge lookup begins from. Reads are trusted, so this catches a manifest whose parts disagree
- * or an endpoint on another chain, not an RPC that lies consistently.
+ * factory's CREATE2 clone for the pool's asset and the one the factory holds for it, bound to its hub,
+ * its vault and the rollup the node follows; the hub binds the asset to its token and records its
+ * portal for that token, the sender each claim consumes from and the portal each exit pays through;
+ * and the portal was created at or after its scan start, which every bridge lookup begins from. The
+ * hub is read under this tree's storage layout, so a hub of another layout reads as a mismatch. Reads
+ * are trusted, so this catches a manifest whose parts disagree or an endpoint on another chain, not an
+ * RPC that lies consistently.
  * @throws BridgeClientError `CHAIN_MISMATCH`, `DEPLOYMENT_MISMATCH`; `RPC_FAILED` when a read fails
  */
 export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode, d: NamedDeployment): Promise<ClientDeployment> {
@@ -49,6 +53,7 @@ export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode,
 		const rollup = await rollupEndpointsOf({ getNodeInfo: async () => info })
 		const factory = { address: d.factory, abi: PORTAL_FACTORY_ABI } as const
 		const implementation = await reader.readContract({ ...factory, functionName: "IMPLEMENTATION" })
+		if (predictPortal(d.factory, implementation, d.asset) !== d.portal.toLowerCase()) throw new BridgeClientError("DEPLOYMENT_MISMATCH")
 		// The client has no expectation of its own for the guardian or the cap; it takes the chain's,
 		// so what the check binds is the hub, the rollup, the vault and the portal.
 		const [guardian, lifetimeCap] = await Promise.all([
@@ -59,8 +64,9 @@ export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode,
 		await assertGenerationBindings(reader, { ...expected, portals: [{ token: d.asset, portal: d.portal }] }, "client").catch((e) => {
 			throw e instanceof BindingMismatchError ? new BridgeClientError("DEPLOYMENT_MISMATCH") : e
 		})
-		const token = await hubBindingAt(node, d.hub, d.asset)
+		const [token, portal] = await Promise.all([hubBindingAt(node, d.hub, d.asset), hubPortalAt(node, d.hub, d.token)])
 		if (token === undefined || BigInt(token) !== BigInt(d.token)) throw new BridgeClientError("DEPLOYMENT_MISMATCH")
+		if (portal?.toLowerCase() !== d.portal.toLowerCase()) throw new BridgeClientError("DEPLOYMENT_MISMATCH")
 		const head = await freshHead(reader)
 		const created = await windowedLogs(d.deployBlock, head, true, (fromBlock, toBlock) =>
 			reader.getLogs({ address: d.factory, event: PORTAL_CREATED, args: { token: d.asset, portal: d.portal }, fromBlock, toBlock }),

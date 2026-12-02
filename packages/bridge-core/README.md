@@ -51,10 +51,12 @@ install the libs and `forge build` first ([`contracts/bridge/evm/README.md`](../
 ## The bridge client
 
 Before its first action, `createBridgeClient` checks that the L1 RPC and the Aztec node are on the
-manifest's chain. It also checks that the portal is the factory's clone for the pool's asset, bound
-to the manifest's hub and vault and to the rollup the node follows; that the hub binds the asset to
-the manifest's token; and that the portal was created at or after the manifest's scan start. Reads
-are trusted beyond that.
+manifest's chain. It also checks that the portal is the factory's CREATE2 clone for the pool's asset
+and the one the factory holds for it, bound to the manifest's hub and vault and to the rollup the
+node follows; that the hub binds the asset to the manifest's token and records the manifest's portal
+for that token, the portal its claims and exits use; and that the portal was created at or after the
+manifest's scan start. The hub's storage is read under this tree's layout, so a hub of another
+layout is refused as a mismatch. Reads are trusted beyond that.
 
 Fees: every L2 transaction the client builds pays through the SponsoredFPC: the claim, and with it
 the recipient's account deployment, which the wallet sends in the same transaction (`preflight`

@@ -4,6 +4,7 @@
  * and to the ASP and the bot through the app's own server (`SAME_ORIGIN`). It serves the own pool or
  * the operator's `pool1`, each with the default ceremony bundle, which the app already pins.
  */
+import { portalPinsProblem } from "@pp/testnet/portal-pins"
 import { isPinned, parseDeployment, requireSections } from "@pp/testnet/schema"
 import { SAME_ORIGIN } from "./same-origin.ts"
 import { attempt, fail, type PublicTarget, readJson, type TargetEnv } from "./target.ts"
@@ -13,7 +14,10 @@ const SEPOLIA = 11_155_111
 /** Inputs of the other modes; any of them beside `PP_DEPLOYMENT` is a mistake about which build this is. */
 const OTHER_INPUTS = ["PP_STACK_MANIFEST", "PP_SANDBOX_ARTIFACTS", "PP_DATA", "PP_WEB_WALLETS"] as const
 
-/** The deployment at `file`, with its pool and bridge, refused unless it is the own pool or pool1 on Sepolia over pinned endpoints. */
+/**
+ * The deployment at `file`, with its pool and bridge, refused unless it is the own pool or pool1 on
+ * Sepolia over pinned endpoints and its portal is its factory's clone for its asset.
+ */
 export function readTestnetDeployment(file: string) {
 	const json = readJson(file)
 	const d = attempt(file, () => requireSections(parseDeployment(json), ["pool", "bridge"]))
@@ -28,6 +32,8 @@ export function readTestnetDeployment(file: string) {
 	// The schema also admits a loopback stand-in for the operator's API, which only a fork rehearsal reaches.
 	if (d.target === "pool1" && !isPinned("aspApi", d.pool.aspApiUrl))
 		fail(file, `pool.aspApiUrl ${d.pool.aspApiUrl} is not the operator's pinned ASP API`)
+	const portal = portalPinsProblem(d)
+	if (portal) fail(file, portal)
 	return d
 }
 
