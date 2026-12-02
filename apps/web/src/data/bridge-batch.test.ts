@@ -520,7 +520,7 @@ describe("a bridge of several notes", () => {
 		expect([p.driver.claiming(), p.outstanding.lock.holder(), claim.mock.calls.length]).toEqual([false, null, 0])
 	})
 
-	test("the read before a chunk keeps a bridge recover lists at the card's amount over an earlier attempt to another account, and leaves one listed at another amount unread", async () => {
+	test("the read before a chunk keeps a bridge recover lists at the card's amount over an earlier attempt to another account, and leaves one listed at another amount unread, which Check again never hands to that account", async () => {
 		const p = await page()
 		await p.bridge(160n * USDC)
 		await followed(p)
@@ -539,6 +539,8 @@ describe("a bridge of several notes", () => {
 		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
 		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[b.record?.id]])
 		expect(p.picks().map((x) => x.claim ?? x.state)).toEqual(["unread", "claimed"])
+		await p.driver.checkPick(p.picks()[0] as BatchPick, ACCOUNTS.aztec, p.dispatch, p.signal)
+		expect(p.picks()[0]).toMatchObject({ state: "bridged", claim: "unread", record: { recipient: ACCOUNTS.aztec } })
 	})
 
 	test("a bridged outcome whose record reads claimed places its pick claimed, with no claim to wait on", async () => {

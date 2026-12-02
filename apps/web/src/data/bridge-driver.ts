@@ -828,14 +828,18 @@ function afterThrow(st: State, found: Found, note: bigint, code: UiCode): PickPa
 }
 
 /**
- * A pick read again once verified bridged. With no record and no unclaimed bridge in that reading, it
- * stays bridged and `unread`, for Check again: core drops a claimed record on the read that sees it, so
- * a claim elsewhere reads the same as a `recover` read that missed the bridge's event.
+ * A pick read again once verified bridged. With no record and no unclaimed bridge in that reading, or a
+ * record to another recipient, it stays bridged and `unread`, for Check again: core drops a claimed record
+ * on the read that sees it, so a claim elsewhere reads the same as a `recover` read that missed the
+ * bridge's event.
  */
 function rereadPick(st: State, pick: BatchPick, found: Found): PickPatch {
-	if (found.kind === "consumed" && pick.state === "bridged" && pick.record)
-		return { note: pick.note, state: "bridged", record: pick.record, claim: "unread" }
-	return foundPick(st, found, pick.note)
+	if (pick.state !== "bridged" || !pick.record) return foundPick(st, found, pick.note)
+	const unread: PickPatch = { note: pick.note, state: "bridged", record: pick.record, claim: "unread" }
+	if (found.kind === "consumed") return unread
+	// The batch was verified bridged to its recipient; a record of the note to another is an earlier attempt's.
+	const other = "record" in found && (found.record as BridgeRecordView).recipient !== pick.record.recipient
+	return other ? unread : foundPick(st, found, pick.note)
 }
 
 /**
