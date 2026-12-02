@@ -108,7 +108,7 @@ async function bench(nodeUrl: string) {
 		"the sender's stock balance",
 	)
 
-	// One landed send per token opens the sender's handshakes with its recipient and with itself.
+	// One landed send per token opens the sender's handshake with its recipient, so the measured sends reuse it.
 	const known = { ours: await AztecAddress.random(), stock: await AztecAddress.random() }
 	const fresh = await Promise.all(Array.from({ length: SAMPLES + 1 }, () => AztecAddress.random()))
 	await registry.post(POOL.root, BIRTH.root)

@@ -140,7 +140,7 @@ describe("transfer_private_labels at the nullifier limit, as a first transaction
 
 	// 1 + 2 (constructor) + 4 × 5 + 4 × 4 + 8 handshakes = 47 before the kernel squashes; change spends no
 	// nullifier.
-	test("8 parts, both pairs cold, land, and a fresh recipient device finds every note", async () => {
+	test("8 parts to a cold recipient land, and a fresh recipient device finds every note", async () => {
 		const to = await undeployed()
 		const parts = HEAVY.map((l, i): [bigint, bigint] => [l, (HEAVY_NOTES[i] ?? 0) === 4 ? 35n : 25n])
 		const proven = await proveFirst(heavy, heavy.account, heavy.token.methods.transfer_private_labels(to.from, ...slots(parts)))

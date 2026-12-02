@@ -77,7 +77,7 @@ unconstrained fn labels_known_recipient_one_two_four() {
         mint(s, s.user, 50, POOL_LABELS[i]);
     }
     post_now(s, POOL_ROOT, BIRTH_ROOT);
-    // Lands the user's handshakes with the admin and with itself.
+    // Lands the user's handshake with the admin.
     transfer(s, s.user, s.admin, 1, POOL_LABELS[4], POOL_PATHS[4]);
     pay(s, s.admin, [(20, POOL_LABELS[0], POOL_PATHS[0])]);
     pay(s, s.admin, [(20, POOL_LABELS[0], POOL_PATHS[0]), (20, POOL_LABELS[1], POOL_PATHS[1])]);
@@ -203,7 +203,7 @@ unconstrained fn labels_failure_invalid_recipient() {
     pay(s, AztecAddress::from_field(3), [(20, L, POOL_PATHS[0])]);
 }
 
-// The self pair cold: each slot's payment and change open their own handshakes, and both stay in the label.
+// The self pair cold: each slot's payment to the user opens its own handshake, and payment and change stay in the label.
 #[test]
 unconstrained fn labels_to_self_keeps_each_label() {
     let s = setup();
