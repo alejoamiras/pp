@@ -166,8 +166,7 @@ pub contract TokenBridgeHub {
     fn ragequit(token: AztecAddress, payee: EthAddress, amount: u128, label: Field) {
         let from = self.msg_sender();
         let portal = self.storage.portal_of.at(token).read();
-        // The portal refuses to pay itself (`PayeeIsPortal`), so this exit would burn and never settle.
-        assert(payee != portal, "exit payee is the portal");
+        assert_payee_not_portal(payee, portal);
         let content = ragequit_content_v1(payee, amount, label);
         self.call(LabelledToken::at(token).burn_for_exit(from, amount, label));
         self.context.message_portal(portal, content);
@@ -186,8 +185,7 @@ pub contract TokenBridgeHub {
     #[external("public")]
     fn exit_public(token: AztecAddress, payee: EthAddress, amount: u128) {
         let portal = self.storage.portal_of.at(token).read();
-        // The portal refuses to pay itself (`PayeeIsPortal`), so this exit would burn and never settle.
-        assert(payee != portal, "exit payee is the portal");
+        assert_payee_not_portal(payee, portal);
         let content = exit_content_v1(payee, amount);
         self.call(LabelledToken::at(token).burn_public_for_exit(self.msg_sender(), amount));
         self.context.message_portal(portal, content);
@@ -204,8 +202,7 @@ pub contract TokenBridgeHub {
     fn exit_private(token: AztecAddress, payee: EthAddress, amount: u128, label: Field, path: LabelPath) {
         let from = self.msg_sender();
         let portal = self.storage.portal_of.at(token).read();
-        // The portal refuses to pay itself (`PayeeIsPortal`), so this exit would burn and never settle.
-        assert(payee != portal, "exit payee is the portal");
+        assert_payee_not_portal(payee, portal);
         let content = exit_content_v1(payee, amount);
         self.call(LabelledToken::at(token).burn_checked_for_exit(from, amount, label, path));
         self.context.message_portal(portal, content);
@@ -245,6 +242,12 @@ pub contract TokenBridgeHub {
     }
 
     // ── Library ────────────────────────────────────────────────────────────────────────────
+
+    // The portal refuses to pay itself (`PayeeIsPortal`), so an exit to it would burn and never settle.
+    #[contract_library_method]
+    fn assert_payee_not_portal(payee: EthAddress, portal: EthAddress) {
+        assert(payee != portal, "exit payee is the portal");
+    }
 
     // The L1 word is the only datum shared by event, message, manifest and journal. `to_bytes` is a
     // 31-limb decomposition, so a word wider than 31 bytes cannot reach the constructor hash at all.

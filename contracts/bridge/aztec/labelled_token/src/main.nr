@@ -18,6 +18,7 @@ pub contract LabelledToken {
         assert_current, birth_intake_at_anchor, check_label, expire_at_anchor, LabelPath,
     };
     use aztec::{
+        context::PrivateContext,
         macros::{
             events::event,
             functions::{external, initializer, internal, only_self, view},
@@ -139,12 +140,10 @@ pub contract LabelledToken {
     /// holds its keys, as spending the note requires anyway.
     #[external("private")]
     fn mint_from_bridge(to: AztecAddress, amount: u128, label: Field) {
-        assert(self.msg_sender() == self.storage.config.read().minter, "caller is not minter");
+        assert_minter(self.msg_sender(), self.storage.config.read().minter);
         assert(amount != 0, "zero amount");
         assert(label != 0, "zero label");
-        // Delivery to an off-curve address silently encrypts to a random key: nobody could spend or
-        // exit the note.
-        assert(to.is_valid(), "invalid recipient");
+        assert_deliverable(to);
         self.storage.private_balances.at(to).add_own(label, amount);
     }
 
@@ -152,7 +151,7 @@ pub contract LabelledToken {
     /// no expiry, so it works whatever the registry's state. The change keeps the label.
     #[external("private")]
     fn burn_for_exit(from: AztecAddress, amount: u128, label: Field) {
-        assert(self.msg_sender() == self.storage.config.read().minter, "caller is not minter");
+        assert_minter(self.msg_sender(), self.storage.config.read().minter);
         assert(amount != 0, "zero amount");
         self.storage.private_balances.at(from).sub(label, amount);
     }
@@ -162,9 +161,9 @@ pub contract LabelledToken {
     /// still be current. The change keeps the label; nothing public names `from`.
     #[external("private")]
     fn burn_checked_for_exit(from: AztecAddress, amount: u128, label: Field, path: LabelPath) {
-        assert(self.msg_sender() == self.storage.config.read().minter, "caller is not minter");
+        assert_minter(self.msg_sender(), self.storage.config.read().minter);
         // The burn, its change and the caller's message must all revert with the public step.
-        assert(self.context.in_revertible_phase(), "setup phase");
+        assert_revertible(self.context);
         let anchored_root = self.internal._checked_debit(from, amount, label, path);
         self.enqueue_self.finish_checked_burn(anchored_root);
     }
@@ -180,8 +179,7 @@ pub contract LabelledToken {
     #[external("private")]
     fn transfer_private(to: AztecAddress, amount: u128, label: Field, path: LabelPath) {
         assert(!to.is_zero(), "zero recipient");
-        // As for a mint: an off-curve recipient's note is encrypted to a random key.
-        assert(to.is_valid(), "invalid recipient");
+        assert_deliverable(to);
         let _ = self.internal._checked_debit(self.msg_sender(), amount, label, path);
         self.storage.private_balances.at(to).add(label, amount);
     }
@@ -197,8 +195,7 @@ pub contract LabelledToken {
         paths: [LabelPath; MAX_LABELS],
     ) {
         assert(!to.is_zero(), "zero recipient");
-        // As for a mint: an off-curve recipient's note is encrypted to a random key.
-        assert(to.is_valid(), "invalid recipient");
+        assert_deliverable(to);
         let owner = self.msg_sender();
         let mut used = 0;
         for i in 0..MAX_LABELS {
@@ -226,7 +223,7 @@ pub contract LabelledToken {
     fn unshield(amount: u128, label: Field, path: LabelPath) {
         // The spend, its change and the queued credit must all be revertible, or a failed public
         // step could not undo them.
-        assert(self.context.in_revertible_phase(), "setup phase");
+        assert_revertible(self.context);
         let owner = self.msg_sender();
         let anchored_root = self.internal._checked_debit(owner, amount, label, path);
         self.enqueue_self.finish_unshield(owner, amount, anchored_root);
@@ -247,10 +244,9 @@ pub contract LabelledToken {
     #[external("private")]
     fn shield(to: AztecAddress, amount: u128) {
         // The note, the birth nullifier and the announcement must revert with the public debit.
-        assert(self.context.in_revertible_phase(), "setup phase");
+        assert_revertible(self.context);
         assert(!to.is_zero(), "zero recipient");
-        // As for a transfer: an off-curve recipient's note is encrypted to a random key.
-        assert(to.is_valid(), "invalid recipient");
+        assert_deliverable(to);
         assert(amount != 0, "zero amount");
         let payer = self.msg_sender();
         // Safety: the prover picks the secret. A repeated one hits the birth nullifier; a guessable one
@@ -286,7 +282,7 @@ pub contract LabelledToken {
     #[external("private")]
     fn open_request() -> Field {
         // A reverted app phase would keep a setup-phase opening payable while the intake refuses it.
-        assert(self.context.in_revertible_phase(), "setup phase");
+        assert_revertible(self.context);
         // Safety: the recipient proves this. The birth nullifier rejects a repeated secret; a guessable key
         // lets its guesser pay, which only spends the request.
         let secret = unsafe { random() };
@@ -295,7 +291,7 @@ pub contract LabelledToken {
         assert(label != 0, "zero label");
         self.context.push_nullifier_unsafe(request_nullifier(secret));
         let owner = self.msg_sender();
-        assert(owner.is_valid(), "invalid recipient");
+        assert_deliverable(owner);
         // Safety: the owner proves this, and a guessable value only exposes its own label and address.
         let randomness = unsafe { random() };
         let partial = PartialLabelledNote::new(self.context, owner, label, randomness);
@@ -321,7 +317,7 @@ pub contract LabelledToken {
     #[external("private")]
     fn pay_request(commitment: Field, key: Field, amount: u128) {
         // The completion nullifier must revert with the public step, so a failed payment leaves it payable.
-        assert(self.context.in_revertible_phase(), "setup phase");
+        assert_revertible(self.context);
         assert(amount != 0, "zero amount");
         // No expiry: `finish_pay_request` reverts unless this intake equals the registry's when it runs.
         let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
@@ -374,7 +370,7 @@ pub contract LabelledToken {
     /// Burns `amount` of `from`'s public balance for the bridge's exit.
     #[external("public")]
     fn burn_public_for_exit(from: AztecAddress, amount: u128) {
-        assert(self.msg_sender() == self.storage.config.read().minter, "caller is not minter");
+        assert_minter(self.msg_sender(), self.storage.config.read().minter);
         assert(amount != 0, "zero amount");
         self.internal._debit_public(from, amount);
         self.emit(Transfer { from, to: AztecAddress::zero(), amount });
@@ -459,5 +455,25 @@ pub contract LabelledToken {
         start: u32,
     ) -> BoundedVec<u128, VALUES_PER_PAGE> {
         self.storage.private_balances.at(owner).values_of(label, start)
+    }
+
+    // ── Preconditions ──────────────────────────────────────────────────────────────────────
+
+    #[contract_library_method]
+    fn assert_minter(caller: AztecAddress, minter: AztecAddress) {
+        assert(caller == minter, "caller is not minter");
+    }
+
+    // A note or announcement to an off-curve address is encrypted to a random key: nobody could read,
+    // spend or exit it.
+    #[contract_library_method]
+    fn assert_deliverable(to: AztecAddress) {
+        assert(to.is_valid(), "invalid recipient");
+    }
+
+    // For a private call whose effects must revert with a public step it enqueues; each caller says why.
+    #[contract_library_method]
+    fn assert_revertible(context: &mut PrivateContext) {
+        assert(context.in_revertible_phase(), "setup phase");
     }
 }
