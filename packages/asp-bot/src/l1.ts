@@ -1,5 +1,20 @@
+import { boundedHttp } from "@pp/l1-http"
+import { createPublicClient } from "viem"
 import type { L1Block } from "./decide"
 import { fixed } from "./error-text"
+
+/**
+ * How long one attempt at the bot's L1 reads may run, its body included. They are block headers without transactions,
+ * 5.5 to 15.1 KB of JSON over eight testnet blocks measured (69 B per transaction hash; a 200M-gas block of plain
+ * transfers would be about 660 KB), and one call's 32-byte word. 10 s carries 15 KB at 12 kbit/s and 660 KB at
+ * 530 kbit/s. A read that never answers fails its tick at its step after about 55 s, and the next tick follows within
+ * `IDLE_TICK_MS`, inside the 300 s heartbeat.
+ */
+export const L1_READ_TIMEOUT_MS = 10_000
+
+/** The bot's L1 reader. CCIP-read off: a contract another party controls must not answer a read with a URL to fetch. */
+export const l1Client = (rpc: string) =>
+	createPublicClient({ transport: boundedHttp(rpc, { timeout: L1_READ_TIMEOUT_MS }), ccipRead: false })
 
 export type L1Tag = "latest" | "safe" | "finalized"
 
