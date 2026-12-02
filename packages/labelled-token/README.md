@@ -34,9 +34,11 @@ sender, unless the pair already shares an interactive handshake (see below).
   suite, run under Bun like this package's own: deploy the token with its test minter and a real
   registry, post roots, move the birth intake, shield, and read the announcement, the `ShieldDebited`
   log and a tx's nullifiers.
-- `scripts/gates.ts`: `bun run gates` profiles every private function into `bench/gates.json`;
-  `gates:check` fails on drift or on a function over `bench/budget.json`; `gates -- --stock` profiles
-  the stock aztec-standards Token into `bench/stock-gates.json`.
+- `scripts/gates.ts`: `bun run gates` profiles every private function of the token into
+  `bench/gates.json` and of the hub into `bench/hub-gates.json`; `gates:check` fails on drift in either
+  or on a function over `bench/budget.json` or `bench/hub-budget.json`; `gates -- --stock` profiles the
+  stock aztec-standards Token into `bench/stock-gates.json`. A change that moves a hub circuit
+  regenerates `bench/hub-gates.json` with it.
 - `scripts/handoff.ts`: `bun run handoff` writes `bench/handoff.json`, the class id and the address a
   hub derives for this token (`deployer = hub`, `salt = erc20`, the factory words as `str<31>`), for
   a zero and a non-zero registry. `test/handoff.test.ts` fails when it is stale.
