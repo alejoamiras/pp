@@ -15,7 +15,7 @@ pub contract LabelledToken {
     };
     use asp_registry::AspRootRegistry;
     use asp_registry::label_check::{
-        assert_current, birth_intake_at_anchor, check_label, LabelPath, SPEND_WINDOW,
+        assert_current, birth_intake_at_anchor, check_label, expire_at_anchor, LabelPath,
     };
     use aztec::{
         macros::{
@@ -273,8 +273,7 @@ pub contract LabelledToken {
         let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
         // As for a note: an announcement to an off-curve address is encrypted to a random key.
         assert(intake.is_valid(), "invalid intake");
-        let anchor = self.context.get_anchor_block_header().timestamp();
-        self.context.set_expiration_timestamp(anchor + SPEND_WINDOW);
+        let _ = expire_at_anchor(self.context);
         self.emit(BirthAnnouncement { label, secret, owner: payer, amount }).deliver_to(intake, delivery());
     }
 
@@ -307,8 +306,7 @@ pub contract LabelledToken {
         assert(intake.is_valid(), "invalid intake");
         let key_hash = request_key_hash(key);
         self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));
-        let anchor = self.context.get_anchor_block_header().timestamp();
-        self.context.set_expiration_timestamp(anchor + SPEND_WINDOW);
+        let _ = expire_at_anchor(self.context);
         self.emit(RequestAnnouncement { label, secret, key_hash, commitment: partial.commitment }).deliver_to(
             intake,
             delivery(),
@@ -328,6 +326,7 @@ pub contract LabelledToken {
         // The completion nullifier must revert with the public step, so a failed payment leaves it payable.
         assert(self.context.in_revertible_phase(), "setup phase");
         assert(amount != 0, "zero amount");
+        // No expiry: `finish_pay_request` reverts unless this intake is still the registry's when it runs.
         let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
         let partial = PartialLabelledNote { commitment };
         partial.assert_valid(self.context, request_key_hash(key), intake);

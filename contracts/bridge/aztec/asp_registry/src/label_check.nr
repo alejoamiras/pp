@@ -64,18 +64,25 @@ pub fn birth_intake_at_anchor(context: &mut PrivateContext, registry: AztecAddre
     intake
 }
 
+/// The one expiry rule for a transaction that read the registry at its anchor: it lands by
+/// `anchor + SPEND_WINDOW`, or by an earlier expiry the caller already set. Returns the anchor's time.
+pub fn expire_at_anchor(context: &mut PrivateContext) -> u64 {
+    let anchor = context.get_anchor_block_header().timestamp();
+    context.set_expiration_timestamp(anchor + SPEND_WINDOW);
+    anchor
+}
+
 /// The root of the record at the anchor, which must be posted and fresh, with that record's time.
 pub(crate) fn fresh_root(context: &mut PrivateContext, registry: AztecAddress) -> TreeRoot {
     assert(!registry.is_zero(), "registry unset");
     let record = record_at_anchor(context, registry);
     // Zero means nothing posted as of the anchor: before the first post, or since a poster change.
     assert(record.root != 0, "root unset");
-    let anchor = context.get_anchor_block_header().timestamp();
+    let anchor = expire_at_anchor(context);
     // Holds only through `post_root`'s `root_time <= now`; a record dated after its anchor would
     // stretch the freshness window.
     assert(record.root_time <= anchor, "root after anchor");
     assert(record.root_time + MAX_ROOT_AGE >= anchor + SPEND_WINDOW, "root too old");
-    context.set_expiration_timestamp(anchor + SPEND_WINDOW);
     TreeRoot { root: record.root, time: record.root_time }
 }
 
