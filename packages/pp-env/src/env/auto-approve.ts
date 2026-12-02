@@ -4,7 +4,7 @@ import type { LocalWallet } from "../client/types.ts"
 import { createDepositScanner } from "../sepolia/approver.ts"
 import { ACCESS_ABI, hasPostman, POSTMAN_ROLE } from "../sepolia/chain.ts"
 import type { Labels } from "../sepolia/labels.ts"
-import { anvilKey } from "./harness/anvil.ts"
+import { mnemonicKey } from "./harness/anvil.ts"
 import { rpc } from "./harness/rpc.ts"
 import type { PoolDeployment } from "./types.ts"
 
@@ -13,7 +13,7 @@ import type { PoolDeployment } from "./types.ts"
  * which no funded account, deployer or stack actor signs from, and one per deployer, so envs sharing an
  * anvil each own their postman's nonce.
  */
-export const autoPostmanKey = (deployerIndex: number): Hex => anvilKey(deployerIndex, 1)
+export const autoPostmanKey = (deployerIndex: number): Hex => mnemonicKey(1, deployerIndex)
 /** 100 ether: thousands of root posts at anvil's gas price. */
 const POSTMAN_BALANCE = 10n ** 20n
 /** Anvil mines on demand, so this bounds how long a deposit waits for its approval. */

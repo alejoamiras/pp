@@ -16,7 +16,7 @@ describe.skipIf(!process.env.PP_ENV_INTEGRATION)("a pool env with auto-approval"
 	let user: PoolUser
 	let labels: Labels
 
-	const aspJson = async (path: string): Promise<Record<string, unknown>> => (await fetch(env.asp.url + path)).json()
+	const aspJson = async (path: string) => (await (await fetch(env.asp.url + path)).json()) as Record<string, unknown>
 	// Waits on the ASP before the user's first sync: this client runs the checkout's unpatched SDK, which
 	// promotes a note it already synced as PENDING only on evidence the mock ASP's snapshot never carries.
 	const approvedAtAsp = async (label: bigint, timeoutMs = 30_000): Promise<void> => {
