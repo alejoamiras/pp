@@ -6,7 +6,7 @@
  */
 import type { Address } from "viem"
 import type { AztecAddress } from "../stack-types"
-import { assertOneTx, assertSpendable, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
+import { assertOneTx, assertSpendable, MAX_EXIT_LABELS_PER_TX, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
@@ -15,7 +15,7 @@ import { assertPayment, parseOpenedRequests } from "../request-code"
 import { assertIntakeOpen, fixtureLabelState } from "./allow-list"
 import { checkedBatch, type LabelSend } from "../send-plan"
 import { type FixtureOp, readGate } from "./faults"
-import type { AztecNote } from "./seed"
+import type { AztecNote, WorldState } from "./seed"
 import type { World } from "./world"
 
 const desc = (a: AztecNote, b: AztecNote) => (a.value > b.value ? -1 : a.value < b.value ? 1 : 0)
@@ -143,8 +143,16 @@ function spend(w: World, owner: AztecAddress, label: bigint, amount: bigint): bi
 	return picked.change
 }
 
-/** One transaction of checked transfers: any label that fails reverts it whole, as the chain would, so nothing applies. */
-function batchSpend(w: World, from: AztecAddress, to: AztecAddress, sends: readonly LabelSend[]) {
+/**
+ * One transaction of checked spends, one part per label: any label that fails reverts it whole, as the chain
+ * would, so nothing applies; otherwise each part's change stays with `from` and `credit` lands it.
+ */
+function batchSpend(
+	w: World,
+	from: AztecAddress,
+	sends: readonly LabelSend[],
+	credit: (s: WorldState, send: LabelSend, i: number) => void,
+) {
 	return () => {
 		const picks: { send: LabelSend; gone: Set<AztecNote>; change: bigint }[] = []
 		for (const send of sends) {
@@ -157,12 +165,9 @@ function batchSpend(w: World, from: AztecAddress, to: AztecAddress, sends: reado
 		w.update((s) => {
 			const gone = new Set(picks.flatMap((p) => [...p.gone]))
 			s.aztecNotes = s.aztecNotes.filter((n) => !gone.has(n))
-			for (const {
-				send: { label, amount },
-				change,
-			} of picks) {
-				if (change > 0n) s.aztecNotes.push({ owner: from, label, value: change })
-				s.aztecNotes.push({ owner: to, label, value: amount })
+			for (const [i, { send, change }] of picks.entries()) {
+				if (change > 0n) s.aztecNotes.push({ owner: from, label: send.label, value: change })
+				credit(s, send, i)
 			}
 		})
 		return null
@@ -194,19 +199,26 @@ function publicOf(w: World, owner: AztecAddress): bigint {
 	return w.s.publicBalances.find((b) => b.owner === owner)?.amount ?? 0n
 }
 
-function addPublic(w: World, owner: AztecAddress, delta: bigint): void {
-	w.update((s) => {
-		const row = s.publicBalances.find((b) => b.owner === owner)
-		if (row) row.amount += delta
-		else s.publicBalances.push({ owner, amount: delta })
-	})
+function creditPublic(s: WorldState, owner: AztecAddress, delta: bigint): void {
+	const row = s.publicBalances.find((b) => b.owner === owner)
+	if (row) row.amount += delta
+	else s.publicBalances.push({ owner, amount: delta })
 }
 
-function addExit(w: World, a: { kind: "ragequit" | "public"; payee: Address; amount: bigint; label: bigint }): void {
+function addPublic(w: World, owner: AztecAddress, delta: bigint): void {
+	w.update((s) => creditPublic(s, owner, delta))
+}
+
+type ExitFields = { kind: "ragequit" | "public"; payee: Address; amount: bigint; label: bigint }
+
+/** A ticket from message `index` of transaction `l2TxHash`. */
+function pushExit(w: World, s: WorldState, a: ExitFields, l2TxHash: `0x${string}`, index: number): void {
+	s.exits.push({ deployment: w.deployment.id, l2TxHash, messageIndexInTx: index, ...a, readyAtAztecBlock: w.aztecBlock() + 2 })
+}
+
+function addExit(w: World, a: ExitFields): void {
 	const l2TxHash = w.nextHex(32)
-	w.update((s) => {
-		s.exits.push({ deployment: w.deployment.id, l2TxHash, messageIndexInTx: 0, ...a, readyAtAztecBlock: w.aztecBlock() + 2 })
-	})
+	w.update((s) => pushExit(w, s, a, l2TxHash, 0))
 }
 
 function checkPayee(w: World, payee: Address): void {
@@ -222,7 +234,42 @@ async function transferBatch(w: World, from: AztecAddress, { to, sends }: Parame
 	for (const s of rows) assertListed(w, s.label)
 	assertOneTx(rows.map((s) => ({ notes: noteValues(w, from, s.label), amount: s.amount })))
 	on.handoff()
-	return send(w, "transferPrivate", on, batchSpend(w, from, to, rows))
+	return send(
+		w,
+		"transferPrivate",
+		on,
+		batchSpend(w, from, rows, (s, { label, amount }) => s.aztecNotes.push({ owner: to, label, value: amount })),
+	)
+}
+
+/** As `transferBatch`, one call per label: each part's ticket or credit lands with the rest or none does. */
+function exitBatches(w: World): Pick<AztecPort, "exitPrivateBatch" | "unshieldBatch"> {
+	const assertParts = (from: AztecAddress, rows: readonly LabelSend[]) => {
+		for (const s of rows) assertListed(w, s.label)
+		for (const s of rows) assertSpendable(noteValues(w, from, s.label), s.amount)
+	}
+	return {
+		async exitPrivateBatch(from, { payee, sends }, on) {
+			const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
+			checkPayee(w, payee)
+			assertParts(from, rows)
+			on.handoff()
+			return send(w, "exitPrivate", on, (txHash) =>
+				batchSpend(w, from, rows, (s, { amount }, i) => pushExit(w, s, { kind: "public", payee, amount, label: 0n }, txHash, i))(),
+			)
+		},
+		async unshieldBatch(from, { sends }, on) {
+			const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
+			assertParts(from, rows)
+			on.handoff()
+			return send(
+				w,
+				"unshield",
+				on,
+				batchSpend(w, from, rows, (s, { amount }) => creditPublic(s, from, amount)),
+			)
+		},
+	}
 }
 
 /** The opener's wallet lists its codes as a wallet answers `getPrivateEvents`, through the same parser. */
@@ -327,6 +374,7 @@ export function fixtureAztec(w: World): AztecPort {
 			})
 		},
 		...requestSends(w),
+		...exitBatches(w),
 		async exitPrivate(from, { payee, amount, label }, on) {
 			checkPayee(w, payee)
 			assertListed(w, label)

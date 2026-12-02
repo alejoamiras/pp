@@ -146,10 +146,12 @@ describe("dispatch", () => {
 			["transferPrivate", ["transferPrivate", "notes"]],
 			["transferBatch", ["transferLabels", "notes"]],
 			["unshield", ["unshield", "notes"]],
+			["unshieldBatch", ["unshield", "notes"]],
 			["ragequit", ["ragequit", "notes"]],
 			["shield", ["shield", "publicBalance"]],
 			["exitPublic", ["exitPublic", "publicBalance"]],
 			["exitPrivate", ["exitPrivate", "notes"]],
+			["exitPrivateBatch", ["exitPrivate", "notes"]],
 			["openRequest", ["openRequest", "requestCodes"]],
 			["payRequest", ["payRequest", "publicBalance"]],
 		]

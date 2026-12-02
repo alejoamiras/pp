@@ -5,16 +5,20 @@ import type { UiCode } from "../../data/errors"
 import type { Stage } from "../../data/pending"
 import type { Sent } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
+import type { TxAction } from "../../data/tx"
 import type { Fact } from "../../ui"
 import type { SeriesStep, StepResult } from "./series"
 import { detailOf, type Guard, guarded } from "./shared"
 
-/** A send as fixed at the click: its transactions, to whom, and what the dialog shows while it is out. */
+/** A send as fixed at the click: its transactions, to whom on Aztec if anyone, and what the dialog shows while it is out. */
 export interface Series {
 	steps: readonly SeriesStep[]
-	recipient: AztecAddress
+	recipient?: AztecAddress
 	summary: readonly Fact[]
 }
+
+/** The actions a series runs: a send, or a one-amount unshield or private exit. */
+export type SeriesAction = Extract<TxAction, "transferPrivate" | "unshield" | "exitPrivate">
 
 /** `since`: when the current step started, for its elapsed time. */
 export type SeriesState =
@@ -25,12 +29,12 @@ export type SeriesState =
 type Call = (step: SeriesStep, guard: Guard) => Promise<Sent>
 
 /**
- * Runs a send's transactions one at a time through the page's send lock, each as its own `run`, and
- * starts the next only after the last landed and its balances were read. Stop, before the wallet holds
- * the current one, ends the send there; closing the dialog stops it before the next wallet ask, while
+ * Runs a series' transactions one at a time through the page's send lock, each as its own `run` of `action`,
+ * and starts the next only after the last landed and its balances were read. Stop, before the wallet holds
+ * the current one, ends the series there; closing the dialog stops it before the next wallet ask, while
  * one the wallet already holds goes on as any send does.
  */
-export function useSendSeries(from: AztecAddress) {
+export function useSendSeries(from: AztecAddress, action: SeriesAction = "transferPrivate") {
 	const { tx } = useApp()
 	const latest = useRef(tx)
 	latest.current = tx
@@ -56,7 +60,7 @@ export function useSendSeries(from: AztecAddress) {
 		let txHash: Hex | undefined
 		const id = ++stepNo.current
 		const outcome = await latest.current.run(
-			"transferPrivate",
+			action,
 			from,
 			async (hooks) => {
 				const sent = await call(step, (on) =>
@@ -76,7 +80,7 @@ export function useSendSeries(from: AztecAddress) {
 				amount: step.amount,
 				changes: step.changes,
 				signal,
-				recipient: series.recipient,
+				...(series.recipient ? { recipient: series.recipient } : {}),
 				onStage: (stage) => live(n) && setState((s) => (s.kind === "sending" ? { ...s, stage } : s)),
 			},
 		)

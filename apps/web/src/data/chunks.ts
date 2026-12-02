@@ -48,6 +48,19 @@ export function assertSpendable(noteValues: readonly bigint[], amount: bigint): 
 /** Labels one `transfer_private_labels` call pays: the token's `MAX_LABELS`. */
 export const MAX_LABELS_PER_TX = 8
 
+/** Labels one `exit_private` or `unshield` call spends. */
+export const EXIT_LABELS_PER_CALL = 1
+
+/** Labels one transaction of exits or unshields spends: one call per `EXIT_LABELS_PER_CALL` labels, behind one sponsored payment. */
+export const MAX_EXIT_LABELS_PER_TX = SPONSORED_CALLS_PER_TX * EXIT_LABELS_PER_CALL
+
+/**
+ * Whether one transaction of exits or unshields carries `parts`. Only the entrypoint's calls bind: on the local
+ * network, four calls of 8 notes with change, in an account's first transaction, pushed 40 nullifiers, 4 of 8
+ * messages and 8 public calls.
+ */
+export const exitFits = (parts: readonly PartShape[]): boolean => parts.length <= MAX_EXIT_LABELS_PER_TX
+
 /**
  * Nullifiers one transaction may push before the kernels squash any: the PXE refuses past 64, the protocol's own
  * included. One is kept for an account entrypoint that pushes its own (a cancellable one).

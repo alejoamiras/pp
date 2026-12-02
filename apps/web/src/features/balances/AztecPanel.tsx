@@ -11,14 +11,21 @@ import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
 import { busyReasonId, NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
-import { useRequestReason, useSendReason } from "./reasons"
+import { useLabelsReason, useRequestReason, useSendReason } from "./reasons"
 import { Requests } from "./Requests"
 
 /**
- * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`
- * pays from whichever labels it takes; `request` opens a payment request to the account.
+ * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`,
+ * `unshield-labels` and `exit-labels` pay from whichever labels they take; `request` opens a payment request to
+ * the account.
  */
-export type HomeAction = { kind: LabelAction; label: bigint } | { kind: PublicAction } | { kind: "send" } | { kind: "request" }
+export type HomeAction =
+	| { kind: LabelAction; label: bigint }
+	| { kind: PublicAction }
+	| { kind: "send" }
+	| { kind: "unshield-labels" }
+	| { kind: "exit-labels" }
+	| { kind: "request" }
 
 const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 
@@ -137,16 +144,22 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	)
 }
 
-/** The account's one Send, once it holds a label; which labels pay is the dialog's to work out. */
-function SendButton({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
+/**
+ * The account's Send, Unshield and Withdraw to Ethereum, once it holds a label; which labels pay is each dialog's
+ * to work out, by the labels' own rows' gates.
+ */
+function LabelsButtons({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
 	const { aztec, refusal } = useApp()
 	const sendReason = useSendReason()
+	const labelsReason = useLabelsReason()
 	const refused = refusal("balances") !== null
 	const balances = useBalances(aztec, account, !refused)
 	if (refused || !balances.data || balances.data.length === 0) return null
 	const reason = sendReason()
+	const unshield = labelsReason("unshield")
+	const exit = labelsReason("exitPrivate")
 	return (
-		<div>
+		<div className="flex flex-wrap items-start gap-1.5" data-testid="labels-actions">
 			<ActionButton
 				variant="primary"
 				disabledReason={reason}
@@ -154,6 +167,16 @@ function SendButton({ account, onAction }: { account: AztecAddress; onAction(a: 
 				onClick={() => onAction({ kind: "send" })}
 			>
 				Send
+			</ActionButton>
+			<ActionButton
+				disabledReason={unshield}
+				sharedReasonId={busyReasonId(unshield)}
+				onClick={() => onAction({ kind: "unshield-labels" })}
+			>
+				Unshield
+			</ActionButton>
+			<ActionButton disabledReason={exit} sharedReasonId={busyReasonId(exit)} onClick={() => onAction({ kind: "exit-labels" })}>
+				Withdraw to Ethereum
 			</ActionButton>
 		</div>
 	)
@@ -211,7 +234,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			<AllowListProgressLine />
 			<TxStatus account={account} />
 			<p className={CAP}>Private</p>
-			<SendButton account={account} onAction={onAction} />
+			<LabelsButtons account={account} onAction={onAction} />
 			<Disclosure title="Notes" data-testid="notes">
 				<PrivateBalances account={account} onAction={onAction} />
 			</Disclosure>

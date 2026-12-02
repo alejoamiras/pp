@@ -3,25 +3,35 @@ import { useState } from "react"
 import { type AnswersAt, rereadFrom } from "../../app/answers"
 import { useApp } from "../../app/context"
 import { ALLOW_LIST_KEY } from "../../app/queries"
-import { planSend, sendMax } from "../../data/send-plan"
+import { planSend, type SendLimits, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
-import { ActionButton, Bone, Callout, Field, Loading, Modal, plainAmount } from "../../ui"
+import { ActionButton, Field, Modal, plainAmount } from "../../ui"
 import { useSendReason } from "../balances/reasons"
-import { useSendFunds } from "./send-funds"
-import { MAX_TXS, sendStep, seriesEnd, stepsOf } from "./series"
-import { RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
+import { type FundsFor, useSendFunds } from "./send-funds"
+import { MAX_TXS, sendChanges, sendStep, seriesEnd, stepsOf } from "./series"
+import { FundsSkeleton, ReadFailed, RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
 import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useRecipient } from "./shared"
 import { useSendSeries } from "./useSendSeries"
 
-/** The amount field and what it plans; `room` is null until every label is read, and before every read answered since `at`. */
-function useSendForm(account: AztecAddress, at: AnswersAt | null) {
-	const funds = useSendFunds(account, at)
-	const limits = { maxTxs: MAX_TXS }
+/**
+ * The amount field and what it plans for `action`'s labels, packed and split by `rule` (a send's when absent); `room`
+ * is null until every label is read, and before every read answered since `at`.
+ */
+export function usePlanForm(
+	account: AztecAddress,
+	at: AnswersAt | null,
+	action: FundsFor = "transferPrivate",
+	rule: Omit<SendLimits, "maxTxs"> = {},
+) {
+	const funds = useSendFunds(account, at, action)
+	const limits: SendLimits = { ...rule, maxTxs: MAX_TXS }
 	const room = funds.ready ? sendMax(funds.funds, limits) : null
 	const amount = useAmount(room?.max ?? 0n)
 	const planned = funds.ready && amount.amount !== null ? planSend(funds.funds, amount.amount, limits) : null
 	return { funds, limits, room, amount, plan: planned && "txs" in planned ? planned : null }
 }
+
+export type PlanForm = ReturnType<typeof usePlanForm>
 
 /** Everything the dialog keeps across a send: the form, so a failure or a remainder comes back to it filled. */
 function useSendDialog(account: AztecAddress) {
@@ -30,7 +40,7 @@ function useSendDialog(account: AztecAddress) {
 	const to = useRecipient()
 	// A remainder is planned from reads started after its click, never from what was cached or out before.
 	const [at, setAt] = useState<AnswersAt | null>(null)
-	const form = useSendForm(account, at)
+	const form = usePlanForm(account, at)
 	const series = useSendSeries(account)
 	const facts = useFactsOf()
 	const { state } = series
@@ -38,7 +48,7 @@ function useSendDialog(account: AztecAddress) {
 		const { plan, amount } = form
 		const recipient = to.recipient
 		if (!plan || !recipient || amount.amount === null) return
-		const steps = stepsOf(plan.txs, account, recipient)
+		const steps = stepsOf(plan.txs, sendChanges(account, recipient))
 		const labels = steps.reduce((n, s) => n + s.sends.length, 0)
 		const summary = [
 			{ key: "to", term: "To", value: recipient, mono: true },
@@ -58,30 +68,6 @@ function useSendDialog(account: AztecAddress) {
 }
 
 type Dialog = ReturnType<typeof useSendDialog>
-
-function FundsSkeleton({ status, paused }: { status: string; paused: boolean }) {
-	return (
-		<Loading status={status} paused={paused}>
-			<li className="grid gap-2">
-				<Bone className="h-3 w-24" />
-				<Bone box className="h-9 w-full" />
-				<Bone className="h-3 w-40" />
-			</li>
-		</Loading>
-	)
-}
-
-function ReadFailed({ status, account }: { status: string; account: AztecAddress }) {
-	const client = useQueryClient()
-	return (
-		<Callout tone="bad" title="We could not read your labels" role="alert">
-			<p>{status}</p>
-			<div className="mt-2">
-				<ActionButton onClick={() => void client.refetchQueries({ queryKey: ["aztec", account] })}>Try again</ActionButton>
-			</div>
-		</Callout>
-	)
-}
 
 function AmountPart({ form, from, recipient }: { form: Dialog["form"]; from: AztecAddress; recipient: AztecAddress | null }) {
 	const { funds, room } = form

@@ -8,16 +8,18 @@ import {
 	getAllFunctionAbis,
 } from "@aztec-labs/aztec.js/abi"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { BridgeClient } from "@pp/bridge-core"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import type { Address } from "viem"
 import { registeredBy } from "../capabilities"
-import { assertSpendable } from "../chunks"
+import { assertSpendable, MAX_EXIT_LABELS_PER_TX } from "../chunks"
 import { BridgeFailure } from "../errors"
 import { parseAztecAddress } from "../parse"
 import type { AztecPort, AztecSendHooks, Sent } from "../ports"
+import { checkedBatch } from "../send-plan"
 import type { AztecAddress, LabelPath } from "../stack-types"
-import { type AztecDeps, sendThroughWallet } from "./aztec"
+import { type AztecDeps, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { checkedSend, pathArg, type TokenSendDeps } from "./token-sends"
 
 export interface WithdrawDeps extends Omit<TokenSendDeps, "registry"> {
@@ -53,19 +55,20 @@ async function expectCall(c: FunctionCall | undefined, e: Expected): Promise<voi
 }
 
 /**
- * Checks `p` is the sponsor, then exactly `call`, paid by `fpc`, with no witnesses, capsules or hashed
- * arguments of its own: neither call takes any. A wallet grant scopes targets and function names only,
+ * Checks `p` is the sponsor, then exactly `calls` in order, paid by `fpc`, with no witnesses, capsules or hashed
+ * arguments of its own: none of these calls takes any. A wallet grant scopes targets and function names only,
  * so the confirmed arguments are compared here.
  * @throws BridgeFailure `SPEND_MISMATCH` on any other call, order, argument, flag, fee payer or extra input
  */
-async function expectPayload(p: ExecutionPayload, fpc: AztecAddress, call: Expected): Promise<void> {
+async function expectPayload(p: ExecutionPayload, fpc: AztecAddress, calls: readonly Expected[]): Promise<void> {
 	const bare = p.authWitnesses.length === 0 && p.capsules.length === 0 && p.extraHashedArgs.length === 0
-	if (!bare || p.calls.length !== 2 || parseAztecAddress(p.feePayer?.toString() ?? "") !== fpc) throw new BridgeFailure("SPEND_MISMATCH")
+	if (!bare || p.calls.length !== 1 + calls.length || parseAztecAddress(p.feePayer?.toString() ?? "") !== fpc)
+		throw new BridgeFailure("SPEND_MISMATCH")
 	await expectCall(p.calls[0], { to: fpc, artifact: null, name: SPONSOR, args: [] })
-	await expectCall(p.calls[1], call)
+	for (const [i, call] of calls.entries()) await expectCall(p.calls[i + 1], call)
 }
 
-export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "exitPrivate"> {
+export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "exitPrivate" | "exitPrivateBatch"> {
 	const { hub, token } = d.aztec.deployment
 	const hubCall = (name: "exit_public" | "exit_private", args: unknown[]): Expected => ({
 		to: hub,
@@ -73,6 +76,8 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 		name,
 		args: [SdkAddress.fromStringUnsafe(token), ...args],
 	})
+	const exitCall = (payee: Address, a: { amount: bigint; label: bigint }, path: LabelPath): Expected =>
+		hubCall("exit_private", [EthAddress.fromString(payee), a.amount, new Fr(a.label), pathArg(path)])
 	const send = (
 		aztec: AztecDeps,
 		action: "exitPublic" | "exitPrivate",
@@ -93,7 +98,7 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 		async exitPublic(from, a, on) {
 			const { payee, amount } = a
 			const payload = await d.client.exitPublicPayload({ payee, amount })
-			await expectPayload(payload, d.sponsoredFpc, hubCall("exit_public", [EthAddress.fromString(payee), amount]))
+			await expectPayload(payload, d.sponsoredFpc, [hubCall("exit_public", [EthAddress.fromString(payee), amount])])
 			// A balance spent since the form fails the wallet's simulation past the handoff, which holds the account.
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 			return send(d.aztec, "exitPublic", from, payload, on)
@@ -103,15 +108,38 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 			return checkedSend(d.allowList, [label], on, async ([path], hooks) => {
 				const checked = path as LabelPath
 				const payload = await d.client.exitPrivatePayload({ payee, amount, label, path: checked })
-				await expectPayload(
-					payload,
-					d.sponsoredFpc,
-					hubCall("exit_private", [EthAddress.fromString(payee), amount, new Fr(label), pathArg(checked)]),
-				)
+				await expectPayload(payload, d.sponsoredFpc, [exitCall(payee, { amount, label }, checked)])
 				// The notes as they are now: one spend takes at most the label's 8 largest.
 				assertSpendable(await d.notes(from, label), amount)
 				return send(d.aztec, "exitPrivate", from, payload, hooks)
 			})
+		},
+		async exitPrivateBatch(from, { payee, sends }, on) {
+			const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
+			return checkedSend(
+				d.allowList,
+				rows.map((r) => r.label),
+				on,
+				async (paths, hooks) => {
+					// Each part refused alone as `exitPrivate` refuses it (no extra call or input, which the batch would drop),
+					// then its hub call behind one payment.
+					const calls: Expected[] = []
+					const parts: ExecutionPayload[] = []
+					for (const [i, r] of rows.entries()) {
+						const path = paths[i] as LabelPath
+						const part = await d.client.exitPrivatePayload({ payee, ...r, path })
+						const call = exitCall(payee, r, path)
+						await expectPayload(part, d.sponsoredFpc, [call])
+						calls.push(call)
+						parts.push(new ExecutionPayload(part.calls.slice(1), [], []))
+					}
+					const payload = await sponsoredBatch(d.sponsoredFpc, parts)
+					await expectPayload(payload, d.sponsoredFpc, calls)
+					// As `exitPrivate`, each label's notes as they are now.
+					for (const r of rows) assertSpendable(await d.notes(from, r.label), r.amount)
+					return send(d.aztec, "exitPrivate", from, payload, hooks)
+				},
+			)
 		},
 	}
 }
