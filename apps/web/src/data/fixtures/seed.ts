@@ -147,7 +147,7 @@ export interface WorldState {
 	poolAsset?: { balance: bigint; allowance: bigint }
 	/** An operator's pool, as pool1: sessions offer no deposit. */
 	operator?: true
-	/** Deposit transactions sent under `PENDING`, which the Ethereum read endpoint holds unmined until they drop. */
+	/** Deposit transactions sent under `PENDING`, and replacements under `SPED_UP`, which the Ethereum read endpoint holds unmined until they drop. */
 	pendingTxs?: Hash[]
 	/** A deposit step's wallet request waits after the handoff, its prompt open, until `answerDeposits`. */
 	depositsHeld?: boolean

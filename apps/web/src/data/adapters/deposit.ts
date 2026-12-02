@@ -23,13 +23,15 @@ import {
 	getAddress,
 	type Hash,
 	type Hex,
+	hexToBigInt,
+	hexToNumber,
 	isAddress,
 	isAddressEqual,
 	type PublicClient,
 } from "viem"
 import type { DepositTarget } from "../../build/target"
 import { BridgeFailure, isWalletRefusal, type UiCode } from "../errors"
-import type { DepositIntent, DepositPort, DepositQuote, DepositStep, DepositStepOutcome } from "../ports"
+import type { DepositIntent, DepositPort, DepositQuote, DepositSeen, DepositStep, DepositStepOutcome } from "../ports"
 import type { StackL1 } from "./l1"
 import { type MinedReceipt, receiptWithin, sendFromOwner } from "./owner-send"
 
@@ -336,13 +338,56 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 	return sent.outcome
 }
 
-async function landed(d: DepositDeps, intents: Map<string, Intent>, intentId: string, minedIn?: Hash): Promise<boolean> {
+function prepared(d: DepositDeps, intents: Map<string, Intent>, intentId: string): Intent {
 	live(d)
 	const intent = intents.get(intentId)
 	if (intent === undefined) throw fail("DEPOSIT_STEP_REFUSED")
+	return intent
+}
+
+async function landed(d: DepositDeps, intents: Map<string, Intent>, intentId: string, minedIn: Hash): Promise<boolean> {
+	const intent = prepared(d, intents, intentId)
 	// A receipt this endpoint lacks rejects: its node is behind a block another node already served.
-	const at = minedIn === undefined ? undefined : (await d.reads.getTransactionReceipt({ hash: minedIn })).blockHash
-	return inVault(d, intent.commitment, at)
+	const { blockHash } = await d.reads.getTransactionReceipt({ hash: minedIn })
+	return inVault(d, intent.commitment, blockHash)
+}
+
+async function readHead(d: DepositDeps): Promise<{ hash: Hash; number: bigint }> {
+	const head = await d.reads.request({ method: "eth_getBlockByNumber", params: ["latest", false] })
+	if (!head?.hash || !head.number) throw fail("RPC_FAILED")
+	return { hash: head.hash, number: hexToBigInt(head.number) }
+}
+
+/**
+ * The vault and the owner's mined count are read at block `at`, so a node behind it throws instead of answering from
+ * before it, and the pending count after them, so a transaction mined since reads waiting, never absent.
+ */
+async function seekAt(d: DepositDeps, commitment: bigint, at: Hash): Promise<DepositSeen> {
+	if (await inVault(d, commitment, at)) return "landed"
+	const pinned = { blockHash: at, requireCanonical: true }
+	const mined = hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, pinned] }))
+	const pending = hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, "pending"] }))
+	if (pending < mined) throw fail("RPC_FAILED")
+	return pending > mined ? "waiting" : "absent"
+}
+
+/**
+ * `absent` stands only while the head is still the block it was read at once the pending count is in: a block mined or
+ * replaced during the reads, which may hold the deposit or drop what hid it, is read again at the new head, once. A
+ * lower head comes from a node behind the one that named the first, and reading there could miss the deposit.
+ */
+async function seek(d: DepositDeps, intents: Map<string, Intent>, intentId: string): Promise<DepositSeen> {
+	const intent = prepared(d, intents, intentId)
+	let at = await readHead(d)
+	for (let tries = 0; tries < 2; tries++) {
+		const seen = await seekAt(d, intent.commitment, at.hash)
+		if (seen !== "absent") return seen
+		const now = await readHead(d)
+		if (now.hash === at.hash) return "absent"
+		if (now.number < at.number) break
+		at = now
+	}
+	throw fail("RPC_FAILED")
 }
 
 /** One port per session: its intents are this session's alone. */
@@ -355,5 +400,6 @@ export function depositPort(d: DepositDeps): DepositPort {
 		prepare: (value) => prepare(d, intents, value),
 		run: (intentId, stepId, handoff) => run(d, intents, intentId, stepId, handoff),
 		landed: (intentId, minedIn) => landed(d, intents, intentId, minedIn),
+		seek: (intentId) => seek(d, intents, intentId),
 	}
 }
