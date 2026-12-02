@@ -44,10 +44,12 @@ count. `births_stalled` warns once when the pending count has not fallen for `pe
 (default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
 throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `record`, `poster`,
 `l1Ceiling` (the Aztec node's Ethereum block for the tip's checkpoint), `l1Block`, `aspRootAt`, `aspApi`
-(the ASP API's root or leaves), `births` or `post`.
+(the ASP API's root or leaves), `births` or `post`. Once the stop signal is set, the runner starts no tick,
+and a tick that throws then writes `tick_abandoned` with the same fields instead, since teardown stops the
+wallet and the reads under it. A tick whose failure surfaced before the signal stays `tick_failed`.
 
-An `error` on any line (`tick_failed`, `births_pending`, `asp_root_unconfirmed`, `teardown_step`,
-`fatal`) is fixed words. The bot's own errors, the record reader's and the ASP request's are
+An `error` on any line (`tick_failed`, `tick_abandoned`, `births_pending`, `asp_root_unconfirmed`,
+`teardown_step`, `fatal`) is fixed words. The bot's own errors, the record reader's and the ASP request's are
 logged whole. Any other error, from the Aztec node client, viem, the wallet or the runtime, is logged as
 `client <class>`, with its numeric code when it has one (`client Error, code -32702`) or a connection
 failure's code from a fixed list (`ECONNREFUSED`, `ETIMEDOUT`, …). The Aztec client puts the host's URL and

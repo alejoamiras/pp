@@ -64,4 +64,26 @@ describe("the runner", () => {
 		await r.step()
 		expect(ticks).toHaveLength(5)
 	})
+
+	it("starts no tick once stopped, a stop that came while the block number was read included", async () => {
+		let stopped = false
+		const ticks: boolean[] = []
+		const r = new Runner({
+			tick: async (postNow) => {
+				ticks.push(postNow)
+				return { post: false, reason: "unchanged" }
+			},
+			blockNumber: async () => {
+				stopped = true
+				return 7
+			},
+			readiness: () => null,
+			emit: () => {},
+			now: () => 0,
+			stopped: () => stopped,
+		})
+		r.postNow(1)
+		await r.step()
+		expect(ticks).toEqual([])
+	})
 })

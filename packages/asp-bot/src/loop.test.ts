@@ -542,6 +542,35 @@ describe("a tick, edges", () => {
 		expect(await poster({ ...ports, aspRootAt: async () => null }).tick()).toEqual({ post: false, reason: "empty_set" })
 	})
 
+	it("logs a tick that fails after the stop as abandoned, by its step and fixed words, and one that failed before it as failed", async () => {
+		const { ports } = chain()
+		const lines: Record<string, unknown>[] = []
+		let stopping = false
+		let record = ports.record
+		const p: Ports = { ...ports, record: (at) => record(at), log: (event, f) => lines.push({ event, ...f }) }
+		const bot = new Poster(p, new SnapshotBook(), {
+			self: SELF,
+			inclusionMarginSec: 144n,
+			stopping: () => stopping,
+		})
+		const client = new Error("fetch https://user:key@node.example/ failed", { cause: { code: -32603 } })
+		// The stop first, then the failure it causes: the wallet under the tick has stopped.
+		record = async () => {
+			stopping = true
+			throw client
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		// The failure first, then the stop: the line was written as the failure surfaced.
+		stopping = false
+		record = async () => Promise.reject(client)
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		stopping = true
+		expect(lines.map((l) => [l.event, l.step, l.error])).toEqual([
+			["tick_abandoned", "record", "client Error, code -32603"],
+			["tick_failed", "record", "client Error, code -32603"],
+		])
+	})
+
 	it("logs a failed tick, and a birth scan that failed, whose rejection is not an Error", async () => {
 		const { ports } = chain()
 		const lines: Record<string, unknown>[] = []

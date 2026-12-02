@@ -56,7 +56,7 @@ type Halt =
 /** `asp_deferred`: the ASP API is needed but its request floor has not passed; not logged, since it repeats every tick. */
 export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred" | "error" }
 
-/** The part of a tick that was running, as `tick_failed` names it: each read, the API attempt, then the send. */
+/** The part of a tick that was running, as `tick_failed` and `tick_abandoned` name it: each read, the API attempt, then the send. */
 export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "post"
 
 type Pool = { root: bigint; leaves: bigint[] }
@@ -134,7 +134,9 @@ export class Poster {
 	 * `now` (default `performance.now()`) must be monotonic. `listCadenceSec`
 	 * (default 0) is the least Aztec chain time between two list-changing posts, read times on both sides.
 	 * A tick that takes longer than `tickWarnSec` (default 300) to decide writes `tick_slow`; pending births
-	 * that stop falling, and unresolved ones, warn after `pendingStallTicks` ticks (default 10).
+	 * that stop falling, and unresolved ones, warn after `pendingStallTicks` ticks (default 10). A tick that fails
+	 * once `stopping` returns true writes `tick_abandoned` instead of `tick_failed`, since teardown stops the
+	 * wallet and the reads under a running tick.
 	 */
 	constructor(
 		private readonly ports: Ports,
@@ -147,6 +149,7 @@ export class Poster {
 			listCadenceSec?: bigint
 			tickWarnSec?: number
 			pendingStallTicks?: number
+			stopping?: () => boolean
 		},
 	) {}
 
@@ -156,7 +159,7 @@ export class Poster {
 		try {
 			return await this.run(postNow)
 		} catch (e) {
-			this.log("tick_failed", { step: this.ctx.step, error: errorText(e) })
+			this.log(this.opts.stopping?.() ? "tick_abandoned" : "tick_failed", { step: this.ctx.step, error: errorText(e) })
 			return { post: false, reason: "error" }
 		} finally {
 			const ms = this.ctx.decidedMs ?? this.elapsedMs()

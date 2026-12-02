@@ -301,6 +301,7 @@ async function run(
 		listCadenceSec: BigInt(c.listCadenceSec ?? 0),
 		...(c.tickWarnSec ? { tickWarnSec: c.tickWarnSec } : {}),
 		...(c.pendingStallTicks ? { pendingStallTicks: c.pendingStallTicks } : {}),
+		stopping: () => o.signal.aborted,
 	})
 	const served = () => (o.signal.aborted ? undefined : own.served())
 	const runner = new Runner({
@@ -314,6 +315,7 @@ async function run(
 			if (e.event === "ready" && post) o.onReady?.({ url: server.url, post })
 		},
 		now: Date.now,
+		stopped: () => o.signal.aborted,
 	})
 	await loop(runner, o.signal, inflight)
 }
