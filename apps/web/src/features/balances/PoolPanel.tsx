@@ -4,7 +4,7 @@ import { useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
-import type { Bridgeable } from "../../data/bridge-driver"
+import { awaitsApproval } from "../../data/bridge-driver"
 import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
 import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
@@ -119,11 +119,6 @@ function MainBridge({ pool }: { pool: PoolState }) {
 }
 
 const AWAITING_APPROVAL = "Nothing to bridge yet: a note can be bridged once the pool approves it."
-
-/** Whether approval alone stands between the notes and a bridge: none usable, each waiting on it, and the portal not full. */
-function awaitsApproval(figure: Bridgeable): boolean {
-	return figure.max === 0n && figure.input.capacity > 0n && figure.left.length > 0 && figure.left.every((l) => l.why === "not-approved")
-}
 
 /** A record whose transaction the RPC holds unmined: its hash, and no send until it lands or drops. */
 function InFlightNote({ record }: { record: BridgeRecordView }) {

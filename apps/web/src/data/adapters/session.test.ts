@@ -293,16 +293,18 @@ describe("the stack session", () => {
 		await expect(state(() => Promise.reject(new Error("fetch failed")), found)).rejects.toThrow("fetch failed")
 	})
 
-	test("reads the owner's ETH at the latest block, or at a block no earlier than a receipt it is given", async () => {
+	test("reads the owner's ETH at the endpoint's head, or at a block no earlier than one it is given, and names that block", async () => {
 		const getBalance = vi.fn(async (_: { address: Address; blockNumber?: bigint }) => 5n)
 		const r = rig({ reads: { getBalance, getBlockNumber: async () => 20n } as unknown as SessionDeps["reads"] })
 		const session = await r.open()
-		for (const after of [undefined, 30n, 10n]) await session.ethBalance(after)
-		expect(getBalance.mock.calls.map(([a]) => a)).toEqual([
-			{ address: OWNER },
-			{ address: OWNER, blockNumber: 30n },
-			{ address: OWNER, blockNumber: 20n },
+		const reads = []
+		for (const after of [undefined, 30n, 10n]) reads.push(await session.ethBalance(after))
+		expect(reads).toEqual([
+			{ wei: 5n, at: 20n },
+			{ wei: 5n, at: 30n },
+			{ wei: 5n, at: 20n },
 		])
+		expect(getBalance.mock.calls.map(([a]) => a.blockNumber)).toEqual([20n, 30n, 20n])
 	})
 
 	test("a reverted retry beside an earlier attempt still out is unconfirmed after a reload, never a bridge", async () => {

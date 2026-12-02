@@ -357,9 +357,10 @@ function registration(
 	const { w } = c
 	const sent = new Map<Hash, { fn: RegistrationCall["function"]; fault: string | null }>()
 	return {
-		async ethBalance() {
+		async ethBalance(after = 0n) {
 			live()
-			return w.s.ethBalance?.[c.owner.toLowerCase()] ?? 10n ** 18n
+			const head = BigInt(w.s.l1Block)
+			return { wei: w.s.ethBalance?.[c.owner.toLowerCase()] ?? 10n ** 18n, at: head > after ? head : after }
 		},
 		async registrationStep(): Promise<RegistrationStep> {
 			live()

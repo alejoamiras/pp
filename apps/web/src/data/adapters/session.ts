@@ -462,11 +462,11 @@ function stackSession(c: Ctx): Session {
 		records: () => records(c),
 		recover: (recipient) => recover(c, recipient),
 		l1TxState: (hash) => l1TxState(deps.reads, hash),
-		async ethBalance(after) {
+		async ethBalance(after = 0n) {
 			live()
-			if (after === undefined) return deps.reads.getBalance({ address: s.l1Address })
 			const head = await deps.reads.getBlockNumber()
-			return deps.reads.getBalance({ address: s.l1Address, blockNumber: head > after ? head : after })
+			const at = head > after ? head : after
+			return { wei: await deps.reads.getBalance({ address: s.l1Address, blockNumber: at }), at }
 		},
 		batch: batchPort(c, live),
 		...(c.deposit ? { deposit: depositPort({ ...c.deposit, ...sendDeps(c), open: () => open }) } : {}),

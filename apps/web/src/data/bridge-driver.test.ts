@@ -2,6 +2,8 @@ import type { Address, Hex, TypedDataDefinition } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress, BridgeRecordView, PoolNoteView, StaleRootCode } from "./stack-types"
 import {
+	awaitsApproval,
+	type Bridgeable,
 	createBridgeDriver,
 	createOutstanding,
 	type LiveContext,
@@ -114,7 +116,7 @@ function harness(
 		records: async () => [],
 		recover: async () => [],
 		l1TxState: async () => "unknown",
-		ethBalance: async () => 10n ** 18n,
+		ethBalance: async () => ({ wei: 10n ** 18n, at: 0n }),
 		registrationStep: async () => ({ status: "registered" }),
 		sendRegistration: async () => {
 			throw new Error("unused")
@@ -209,6 +211,19 @@ const CHANGES = {
 } as const
 const CHANGE_KINDS = Object.keys(CHANGES) as (keyof typeof CHANGES)[]
 const HELD_CHANGES = (["preflight", "prove", "reprove"] as const).flatMap((gate) => CHANGE_KINDS.map((change) => [gate, change] as const))
+
+test("approval alone stands in the way only while at least one note is left out and every one left out waits for it", () => {
+	const figure = (left: Bridgeable["left"]): Bridgeable => ({
+		max: 0n,
+		left,
+		maxBatch: 4,
+		input: { notes: [], asset: OTHER, busy: new Set(), capacity: 10n, maxBatch: 4 },
+	})
+	const waiting = { note: 1n, why: "not-approved" } as const
+	expect(awaitsApproval(figure([waiting]))).toBe(true)
+	expect(awaitsApproval(figure([waiting, { note: 2n, why: "busy" }]))).toBe(false)
+	expect(awaitsApproval(figure([]))).toBe(false)
+})
 
 describe("each refusal sends nothing", () => {
 	test("a failed preflight stops the Submit that re-runs it", async () => {

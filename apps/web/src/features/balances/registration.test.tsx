@@ -11,15 +11,15 @@ afterEach(cleanup)
 const step = () => within(screen.getByTestId("register-step"))
 const registerButton = () => step().getByRole<HTMLButtonElement>("button", { name: "Register" })
 
-/** The fixture session with its owner's ETH read through `read`. */
+/** The fixture session with its owner's ETH read through `read`, at `after` or else at block 5. */
 const withBalance =
-	(read: () => Promise<bigint>) =>
+	(read: (after?: bigint) => Promise<bigint>) =>
 	(s: DataSource): DataSource => ({
 		...s,
 		sessions: {
 			...s.sessions,
 			async open(a) {
-				return { ...(await s.sessions.open(a)), ethBalance: read }
+				return { ...(await s.sessions.open(a)), ethBalance: async (after) => ({ wei: await read(after), at: after ?? 5n }) }
 			},
 		},
 	})
@@ -117,6 +117,28 @@ describe("the pool registration step", () => {
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
 		await waitFor(() => expect(registerButton().disabled).toBe(false))
 		expect(step().queryByText(messageOf("REGISTER_NO_ETH"))).toBeNull()
+	})
+
+	test("a refusal for no ETH stands against reads that may predate it, and gives way to ETH read from its block on", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		// At the latest block: the page's first read, the run's read of none, then a lagging backend's older answer.
+		const latest = [10n ** 18n, 0n]
+		const funded = { now: false }
+		const read = async (after?: bigint) => (after === undefined ? (latest.shift() ?? 10n ** 18n) : funded.now ? 10n ** 18n : 0n)
+		const app = renderApp({ poll: 6_000, patch: withBalance(read) })
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		await waitFor(() => expect(latest).toHaveLength(1))
+		await app.user.click(registerButton())
+		await waitFor(() => expect(registerButton().disabled).toBe(true))
+		expect(step().getAllByText(messageOf("REGISTER_NO_ETH"))).toHaveLength(1)
+		funded.now = true
+		await act(() => vi.advanceTimersByTimeAsync(6_000))
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		expect(screen.queryByTestId("register-failed")).toBeNull()
+		expect(app.control.state().sent.l1).toBe(0)
 	})
 
 	test("says before any send that an owner with no ETH cannot pay for it, and sends nothing", async () => {

@@ -83,7 +83,7 @@ function world(o: {
 			balances.push(after)
 			const next = eth.shift() ?? 10n ** 18n
 			if (next === "fail") throw new Error("the RPC dropped the balance read")
-			return next
+			return { wei: next, at: after ?? chain.block }
 		},
 	} satisfies Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt" | "ethBalance">
 	const run = () => registerOwner({ session, live: () => ctx.now, chainId: CHAIN })
@@ -160,11 +160,11 @@ describe("registerOwner", () => {
 			{ code: "RPC_INCONSISTENT", txHash: hash(1) },
 			["setAuthPolicy"],
 		],
-		["an owner with no ETH, before any send", { eth: [0n] }, { code: "REGISTER_NO_ETH" }, []],
+		["an owner with no ETH, before any send", { eth: [0n] }, { code: "REGISTER_NO_ETH", at: 10n }, []],
 		[
 			"an owner left with no ETH by its first call, naming that call",
 			{ eth: [1n, 0n] },
-			{ code: "REGISTER_NO_ETH", done: hash(1) },
+			{ code: "REGISTER_NO_ETH", done: hash(1), at: 11n },
 			["setAuthPolicy"],
 		],
 	] as const)("stops on %s", async (_, o, failure, asked) => {

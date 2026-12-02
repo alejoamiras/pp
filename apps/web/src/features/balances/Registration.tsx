@@ -56,14 +56,15 @@ function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boo
 }
 
 /**
- * The owner's ETH as last read, `undefined` until a read stands; a failed read clears it, leaving the send to decide.
- * A read of none is read again at the app's poll, so funding the owner opens Register without a reload.
+ * The owner's ETH as last read at a block no earlier than `after`, `undefined` until such a read stands; a failed read
+ * clears it, leaving the send to decide. A read of none is read again at the app's poll, so funding the owner opens
+ * Register without a reload.
  */
-function useEthBalance(session: Session): bigint | undefined {
+function useEthBalance(session: Session, after: bigint | undefined): bigint | undefined {
 	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
 	const eth = useQuery({
-		queryKey: [REGISTRATION_KEY, "eth", session.owner],
-		queryFn: () => session.ethBalance(),
+		queryKey: [REGISTRATION_KEY, "eth", session.owner, after?.toString() ?? null],
+		queryFn: async () => (await session.ethBalance(after)).wei,
 		refetchInterval: (q) => (typeof poll === "number" && q.state.data === 0n ? poll : false),
 	})
 	return eth.isSuccess ? eth.data : undefined
@@ -112,10 +113,12 @@ function useRegisterRun(session: Session) {
 
 function RegisterStep({ session, next, onCheck }: { session: Session; next: RegistrationCall["function"]; onCheck(): void }) {
 	const { register, busy, failed } = useRegisterRun(session)
-	const eth = useEthBalance(session)
+	const refusedAt = failed?.code === "REGISTER_NO_ETH" ? failed.at : undefined
+	// After a refusal for no ETH, only a read from its block on speaks for the balance; an older one may predate it.
+	const eth = useEthBalance(session, refusedAt)
 	const block = useRegisterBlock(session, busy, eth)
-	// Once a balance read stands, it speaks for the balance now: a run refused for none keeps only the call that mined.
-	const quiet = failed?.code === "REGISTER_NO_ETH" && eth !== undefined
+	// A read from the refusal's block on answers it: none is the button's reason, and ETH means it was added since.
+	const quiet = refusedAt !== undefined && eth !== undefined
 	const shown = failed && !busy && !(quiet && failed.done === undefined) ? failed : undefined
 	const calls = next === "setAuthPolicy" ? "two Ethereum transactions" : "one more Ethereum transaction"
 	return (
