@@ -12,6 +12,31 @@ export const BIRTH_INTAKE_SLOT = 11n
 /** The registry's `SIZES_SLOT`, outside its declared storage: the pool list's length here, the birth list's one slot up. A test pins it to the source. */
 export const SIZES_SLOT = 0x6c6973745f73697a6573n
 
+/** One field of the record {@link readRootRecord} returns: the Noir field it mirrors, that field's type and its storage slot. */
+export type RecordSlot = { field: keyof RootRecord; noir: string; type: "u32" | "u64" | "Field"; slot: bigint }
+
+const laidOut = (base: bigint, fields: Omit<RecordSlot, "slot">[]): RecordSlot[] => fields.map((f, i) => ({ ...f, slot: base + BigInt(i) }))
+
+/**
+ * Where {@link readRootRecord} reads each field, the one table behind both its reads and its decode: `RootRecord`'s
+ * fields in declared order from {@link ROOT_RECORD_SLOT}, one slot each, then `ListSizes`' from {@link SIZES_SLOT}.
+ * A test pins the order, the names and the types to the artifact's `get_current` and `get_sizes`.
+ */
+export const RECORD_LAYOUT: readonly RecordSlot[] = [
+	...laidOut(ROOT_RECORD_SLOT, [
+		{ field: "sequence", noir: "sequence", type: "u64" },
+		{ field: "poolRoot", noir: "pool_root", type: "Field" },
+		{ field: "birthRoot", noir: "birth_root", type: "Field" },
+		{ field: "l1Block", noir: "l1_block", type: "u64" },
+		{ field: "rootTime", noir: "root_time", type: "u64" },
+		{ field: "root", noir: "root", type: "Field" },
+	]),
+	...laidOut(SIZES_SLOT, [
+		{ field: "poolSize", noir: "pool", type: "u32" },
+		{ field: "birthSize", noir: "birth", type: "u32" },
+	]),
+]
+
 export class RegistryAddressError extends Error {
 	constructor(value: unknown) {
 		super(`registry must be an AztecAddress string (0x and 64 lower-case hex digits, below p): ${String(value)}`)
@@ -23,8 +48,8 @@ const ADDRESS = /^0x[0-9a-f]{64}$/
 const HASH = /^0x[0-9a-fA-F]{64}$/
 const DECIMAL = /^(0|[1-9][0-9]*)$/
 const FIELD = /^0x[0-9a-fA-F]{1,64}$/
-const U64_LIMIT = 2n ** 64n
-const U32_LIMIT = 2n ** 32n
+/** The exclusive bound of a storage word of each Noir type. */
+const LIMIT: Record<RecordSlot["type"], bigint> = { u32: 2n ** 32n, u64: 2n ** 64n, Field: BN254_P }
 
 type Reply<T> = { result?: T; error?: { code?: unknown } }
 
@@ -275,7 +300,7 @@ export async function readRootRecord(a: {
 	if (typeof a.registry !== "string" || !ADDRESS.test(a.registry) || BigInt(a.registry) >= BN254_P)
 		throw new RegistryAddressError(a.registry)
 	const anchor = await blockAnchor(a.aztecNode, a.at, a.signal)
-	const slots = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
+	const slots = RECORD_LAYOUT.map((e) => e.slot)
 	// The first slot to fail ends the others, so none keeps retrying after the read has failed.
 	const batch = linked(a.signal)
 	const read = (s: bigint) =>
@@ -297,16 +322,7 @@ export async function readRootRecord(a: {
 	const after = await blockAnchor(a.aztecNode, anchor.number, a.signal)
 	if (after.hash.toLowerCase() !== anchor.hash.toLowerCase())
 		throw new Error(`node_getBlockData: block ${anchor.number} became ${after.hash} while ${anchor.hash} was read`)
-	const record = {
-		sequence: decode(raw[0], "sequence", U64_LIMIT),
-		poolRoot: decode(raw[1], "poolRoot", BN254_P),
-		birthRoot: decode(raw[2], "birthRoot", BN254_P),
-		l1Block: decode(raw[3], "l1Block", U64_LIMIT),
-		rootTime: decode(raw[4], "rootTime", U64_LIMIT),
-		root: decode(raw[5], "root", BN254_P),
-		poolSize: decode(raw[6], "poolSize", U32_LIMIT),
-		birthSize: decode(raw[7], "birthSize", U32_LIMIT),
-	}
+	const record = Object.fromEntries(RECORD_LAYOUT.map((e, i) => [e.field, decode(raw[i], e.field, LIMIT[e.type])])) as RootRecord
 	checkRootRecord(record)
 	return record
 }
