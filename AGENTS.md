@@ -68,7 +68,7 @@ with warm package and toolchain caches.
 | ASP registry TXE | `bash contracts/bridge/aztec/scripts/run-txe-tests.sh --crate asp_registry`, then `--crate asp_registry_probe` | 1 min 45 s · 1.5 min |
 | L2 nargo tests + pinned commits | `bun scripts/ci-cd/crates.ts nargo-test && bun scripts/ci-cd/crates.ts check-pins` (keystone requires every v1 test by name) | 52 s |
 | Labelled token TXE | `bash contracts/bridge/aztec/scripts/run-txe-tests.sh --crate labelled_token` | 3 min |
-| Labelled token gates | `bun run --cwd packages/labelled-token gates:check` | 4 s |
+| Labelled token and hub gates | `bun run --cwd packages/labelled-token gates:check` | 6 s |
 | Labelled token fixtures | `bun run --cwd packages/labelled-token fixtures:check` | 27 s |
 | Wire-format vectors | `bun run --cwd packages/bridge-spec vectors:check`, then `vectors:mutate -- --suite ts\|sol\|nr` | < 1 s, then 3 s · 5 s · 45 s |
 | Sole consumer | `bash contracts/bridge/aztec/scripts/check-sole-consumer.sh` | < 1 s |

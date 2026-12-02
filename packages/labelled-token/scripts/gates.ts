@@ -1,11 +1,12 @@
 /**
- * Static app-circuit gates of every private function, from `aztec profile gates`.
+ * Static app-circuit gates of every private function of the token and the hub, from `aztec profile gates`.
  *
- *   gates.ts           profile the committed token artifact into bench/gates.json
+ *   gates.ts           profile the committed artifacts into bench/gates.json (token) and bench/hub-gates.json
  *   gates.ts --stock   profile the stock aztec-standards Token into bench/stock-gates.json
- *   gates.ts --check   profile again; fail if bench/gates.json differs or a function is over bench/budget.json
+ *   gates.ts --check   profile again; fail if a committed profile differs or a function is over its budget
+ *                      (bench/budget.json, bench/hub-budget.json)
  *
- * CI's parity job proves the committed artifact compiles from source to the same class id, which
+ * CI's parity job proves each committed artifact compiles from source to the same class id, which
  * fixes every private function's circuit, so profiling the committed artifact measures the source.
  */
 import { spawnSync } from "node:child_process"
@@ -20,7 +21,17 @@ export type Gates = Record<string, number>
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), "..")
 const bench = join(pkg, "bench")
-const tokenArtifact = join(pkg, "../../contracts/bridge/aztec/labelled_token/target/labelled_token-LabelledToken.json")
+const contracts = join(pkg, "../../contracts/bridge/aztec")
+
+/** Each profiled artifact with its committed profile and budget, both under bench/. */
+export const TARGETS = [
+	{ artifact: join(contracts, "labelled_token/target/labelled_token-LabelledToken.json"), gates: "gates.json", budget: "budget.json" },
+	{
+		artifact: join(contracts, "token_bridge_hub/target/token_bridge_hub_contract-TokenBridgeHub.json"),
+		gates: "hub-gates.json",
+		budget: "hub-budget.json",
+	},
+] as const
 
 /** Profiles one artifact. The CLI reads every JSON in its directory, so the artifact is copied alone. */
 export function profile(artifact: string): Gates {
@@ -70,11 +81,16 @@ const readGates = (name: string): Gates => JSON.parse(readFileSync(join(bench, n
 const writeGates = (name: string, gates: Gates) => writeFileSync(join(bench, name), `${JSON.stringify(gates, null, "\t")}\n`)
 
 function check(): number {
-	const fresh = profile(tokenArtifact)
-	const problems = [...drift(fresh, readGates("gates.json")), ...overBudget(fresh, readGates("budget.json"))]
-	for (const p of problems) console.error(`✖ ${p}`)
-	if (problems.length === 0) console.log(`✔ ${Object.keys(fresh).length} private functions match bench/gates.json and their budgets`)
-	return problems.length === 0 ? 0 : 1
+	let failed = false
+	for (const t of TARGETS) {
+		const fresh = profile(t.artifact)
+		const problems = [...drift(fresh, readGates(t.gates)), ...overBudget(fresh, readGates(t.budget))]
+		for (const p of problems) console.error(`✖ bench/${t.gates}: ${p}`)
+		if (problems.length === 0)
+			console.log(`✔ ${Object.keys(fresh).length} private functions match bench/${t.gates} and bench/${t.budget}`)
+		failed ||= problems.length > 0
+	}
+	return failed ? 1 : 0
 }
 
 if (import.meta.main) {
@@ -86,6 +102,6 @@ if (import.meta.main) {
 		})
 		writeGates("stock-gates.json", profile(stock))
 	} else {
-		writeGates("gates.json", profile(tokenArtifact))
+		for (const t of TARGETS) writeGates(t.gates, profile(t.artifact))
 	}
 }

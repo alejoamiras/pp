@@ -232,8 +232,8 @@ jobs:
 
   token-gates:
     name: labelled token gates
-    # Parity fixes every private function's circuit, so profiling the committed artifact measures
-    # the source; a hand-edited bench/gates.json fails here.
+    # Parity fixes every private function's circuit, so profiling the committed artifacts measures
+    # the source; a hand-edited or stale bench/gates.json or bench/hub-gates.json fails here.
     needs: [crates, parity]
     runs-on: ubuntu-latest
     timeout-minutes: 30

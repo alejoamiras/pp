@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
-import { drift, type Gates, overBudget } from "../scripts/gates"
+import { drift, type Gates, overBudget, TARGETS } from "../scripts/gates"
 
 const bench = (name: string): Gates => JSON.parse(readFileSync(join(import.meta.dirname, "../bench", name), "utf8")) as Gates
 
 describe("gate budgets", () => {
-	test("every measured private function has a budget and stays within it", () => {
-		expect(overBudget(bench("gates.json"), bench("budget.json"))).toEqual([])
+	test.each(TARGETS.map((t) => [t.gates, t.budget]))("every function in %s has a budget in %s and stays within it", (gates, budget) => {
+		expect(overBudget(bench(gates), bench(budget))).toEqual([])
 	})
 
 	test("the checks report what they should", () => {
