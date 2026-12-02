@@ -22,7 +22,7 @@ export type LabelCheck = { state: "ACTIVE"; path: LabelPath } | { state: "ABSENT
 export type LabelPathCacheOptions = {
 	/** Runs after each hash of a tree build, with that build's exact total. It must not call `check` or `verify`. */
 	onProgress?: (hashed: number, total: number) => void
-	/** Verified trees kept; default 2, one per list. */
+	/** Verified trees kept; default 2, one per list. Under 2, a check after `verify` builds a tree again. */
 	maxTrees?: number
 }
 
@@ -65,17 +65,18 @@ export class LabelPathCache {
 		this.keepOnly(r)
 		if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return { state: "STALE_ROOT", reason: "snapshot" }
 		if (!rootFresh(r, nowSec)) return { state: "STALE_ROOT", reason: "age" }
+		assertSizes(r, s)
+		// Nothing runs between the length check and the copy, so the copy has the lengths just checked.
 		const own = owned(s)
-		assertSizes(r, own)
 		const path = lookupPath(own, label, (t) => this.tree(t))
 		return path === null ? { state: "ABSENT" } : { state: "ACTIVE", path }
 	}
 
 	/**
 	 * Builds, or reuses while its list is the same, each of `s`'s lists' trees, and drops every tree kept
-	 * for another root, so a later `check` of any label under `s`'s roots hashes nothing. Compare `s`'s
-	 * declared roots and lengths with the record's first. Throws `SnapshotError("RootMismatch")` for a list
-	 * that does not build to its declared root.
+	 * for another root, so a later `check` of any label under `s`'s roots builds no tree while both stay
+	 * kept (the default `maxTrees`). Compare `s`'s declared roots and lengths with the record's first.
+	 * Throws `SnapshotError("RootMismatch")` for a list that does not build to its declared root.
 	 */
 	verify(s: AspSnapshot): void {
 		const own = owned(s)

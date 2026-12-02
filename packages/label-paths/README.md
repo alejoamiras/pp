@@ -34,7 +34,8 @@ Browser-safe helpers for checking a label against the ASP registry on Aztec. The
    - Each list's length is compared with the record's. A list of another length throws
      `SnapshotError("SizeMismatch")` before anything is hashed.
    - Both lists' trees are built, or taken from the cache, before the label's leaf is looked up in
-     the birth list, then the pool list; after `verify`, that builds nothing. A hit is `ACTIVE` with
+     the birth list, then the pool list; after `verify`, with the default `maxTrees`, that builds no
+     tree. A hit is `ACTIVE` with
      the path to pass to the contract: the path in that list, then the other list's root. A miss is
      `ABSENT`. A list that does not build to its root throws `SnapshotError("RootMismatch")`, whatever
      the label.

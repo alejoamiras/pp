@@ -148,6 +148,13 @@ describe("LabelPathCache", () => {
 			"SizeMismatch: birthLeaves",
 		)
 		expect(() => labelState(record({ poolSize: 1n }), snap, label(0), T)).toThrow("SizeMismatch: poolLeaves")
+		// Refused by its length alone: the list is not even read.
+		const unread = Object.assign([...poolLeaves, 1n], {
+			[Symbol.iterator]: (): never => {
+				throw new Error("read")
+			},
+		})
+		expect(() => cache.check(record(), { ...snap, poolLeaves: unread }, label(0), T)).toThrow("SizeMismatch: poolLeaves")
 		expect(hashed).toBe(0)
 		expect(cache.check(r, served(five), 1n, T)).toEqual({ state: "ACTIVE", path: pathFor(full, 1n) })
 	})
