@@ -2,22 +2,21 @@ import { describe, expect, it } from "vitest"
 import { onceFulfilled } from "./once"
 
 describe("onceFulfilled", () => {
-	it("runs again after an attempt that threw, or that rejected while two callers waited on it", async () => {
+	it("drops an attempt two callers shared once it rejects, before they see it, and runs again", async () => {
 		const answers: (() => Promise<number>)[] = [
 			() => {
 				throw new Error("threw")
 			},
-			() => Promise.reject(new Error("rejected")),
+			() => new Promise((_, no) => setTimeout(() => no(new Error("rejected")), 0)),
 			() => Promise.resolve(7),
 		]
 		let calls = 0
 		const get = onceFulfilled(() => (answers[calls++] as () => Promise<number>)())
-		await expect(get()).rejects.toThrow("threw")
+		expect(() => get()).toThrow("threw")
 		const [first, second] = [get(), get()]
 		expect(second).toBe(first)
-		await expect(first).rejects.toThrow("rejected")
 		await expect(second).rejects.toThrow("rejected")
-		expect(await get()).toBe(7)
+		expect(await first.catch(() => get())).toBe(7)
 		expect(calls).toBe(3)
 	})
 
