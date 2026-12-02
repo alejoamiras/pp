@@ -1,6 +1,7 @@
 {
 	"claim_from_pool": 46000,
 	"exit_private": 19000,
+	"exit_private_pair": 20000,
 	"ragequit": 24000,
 	"register_token": 53000
 }

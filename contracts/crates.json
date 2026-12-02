@@ -6,7 +6,7 @@
 			"kind": "contract",
 			"parity": true,
 			"nargo": { "filter": "keystone", "floor": 3 },
-			"txe": { "floor": 66 }
+			"txe": { "floor": 73 }
 		},
 		{
 			"name": "asp_registry",
@@ -31,7 +31,7 @@
 			"kind": "contract",
 			"parity": true,
 			"txe": {
-				"floor": 124,
+				"floor": 143,
 				"stage": [
 					"contracts/bridge/aztec/bridge_stub/target/bridge_stub-BridgeStub.json",
 					"contracts/bridge/aztec/asp_registry/target/asp_registry-AspRootRegistry.json"

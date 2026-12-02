@@ -25,6 +25,7 @@ const SURFACES = [
 			"claim_from_pool",
 			"constructor",
 			"exit_private",
+			"exit_private_pair",
 			"exit_public",
 			"portal_for",
 			"ragequit",
