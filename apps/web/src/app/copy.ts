@@ -5,7 +5,7 @@
 
 /** On the page, verbatim. */
 export const RECOVERY_PLAIN =
-	"You can leave from any device that has your account's keys. Two exceptions: if your wallet agreed a private handshake with someone who paid you, those funds stay hidden on a restored device until your wallet restores that handshake's key; and if another device holding your keys made a payment and left out the message that returns its change, that change stays hidden."
+	"You can leave from any device that has your account's keys. Two exceptions: if your wallet agreed a private handshake with someone who paid you, those funds stay hidden on a restored device until your wallet restores that handshake's key; and if a device holding your keys spends and leaves out the message that returns the change, that change stays hidden."
 
 /** In the Details drawer and the README, verbatim; backticks mark code. */
 export const RECOVERY_PRECISE =
