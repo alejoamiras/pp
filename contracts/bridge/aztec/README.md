@@ -50,9 +50,9 @@ never a re-pin of a deployed hub.
 ## Tests
 
 - **TXE**: `scripts/run-txe-tests.sh` rebuilds the crate (the suite deploys the contract from its
-  `target/` artifact), then runs every test named in `token_bridge_hub/txe-manifest.txt` against a
-  TXE server whose dependencies are the committed mini-project `txe-server/` (frozen
-  lockfile — never an ad-hoc `bun add`). `token_bridge_hub/txe-ts-map.md` maps every cross-boundary
+  `target/` artifact), runs its Nargo suite against a TXE server whose dependencies are the
+  committed mini-project `txe-server/` (frozen lockfile — never an ad-hoc `bun add`), and requires
+  every test named in `token_bridge_hub/txe-manifest.txt` to have passed. `token_bridge_hub/txe-ts-map.md` maps every cross-boundary
   property to its L1 / TS counterpart. The TXE cannot run the protocol registry publish
   (`publish_contract_instance_for_public_execution`) and a TXE block carries no L2→L1 message, so
   the hub network suite (`bun run --cwd packages/bridge-core test:hub`) is the gate for both.
