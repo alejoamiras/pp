@@ -10,7 +10,11 @@ const MAX_FEE_BPS = 10_000n
 /** `FeeCalculator.calcFee`: rounded down. */
 export const depositFee = (value: bigint, feeBps: bigint): bigint => (value * feeBps) / MAX_FEE_BPS
 
-/** Nothing when the allowance covers the debit; else a zero reset on a residual allowance, then exactly the debit. */
+/**
+ * Nothing when the allowance covers the debit; else a zero reset on a residual allowance, then exactly the debit.
+ * An allowance that already covers the debit is reused unchanged, so the entrypoint can pull up to that allowance if
+ * its fee rises before the deposit mines.
+ */
 export function expectedApprovals(allowance: bigint, debit: bigint): bigint[] {
 	if (allowance >= debit) return []
 	return allowance === 0n ? [debit] : [0n, debit]
