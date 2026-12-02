@@ -6,7 +6,8 @@
 import type { Hex } from "viem"
 import type { UiCode } from "../../data/errors"
 import { type Change, changesOf } from "../../data/pending"
-import type { LabelSend } from "../../data/send-plan"
+import type { AztecPort, AztecSendHooks, Sent } from "../../data/ports"
+import { checkedBatch, type LabelSend } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { UNCONFIRMED } from "../../data/tx"
 
@@ -27,6 +28,25 @@ export function stepsOf(txs: readonly (readonly LabelSend[])[], from: AztecAddre
 		amount: sends.reduce((sum, s) => sum + s.amount, 0n),
 		changes: to === from ? [] : sends.flatMap((s) => changesOf("transferPrivate", s.amount, s)),
 	}))
+}
+
+/**
+ * One step's transaction: from one label through `transferPrivate`, whose `transfer_private` proves fewer circuits
+ * than the batch entry for the same effects; from two or more through `transferBatch`. Every step is checked as a
+ * batch first, so one label keeps the batch's refusals.
+ * @throws RangeError as `checkedBatch`, before anything is read
+ */
+export async function sendStep(
+	aztec: Pick<AztecPort, "transferPrivate" | "transferBatch">,
+	from: AztecAddress,
+	to: AztecAddress,
+	sends: readonly LabelSend[],
+	on: AztecSendHooks,
+): Promise<Sent> {
+	const rows = checkedBatch(sends)
+	const [only] = rows
+	if (only && rows.length === 1) return aztec.transferPrivate(from, { to, amount: only.amount, label: only.label }, on)
+	return aztec.transferBatch(from, { to, sends: rows }, on)
 }
 
 /** What one transaction came to; `stopped`: the user stopped it before the wallet held it. */

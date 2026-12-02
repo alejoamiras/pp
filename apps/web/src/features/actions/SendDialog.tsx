@@ -8,7 +8,7 @@ import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Bone, Callout, Field, Loading, Modal, plainAmount } from "../../ui"
 import { useSendReason } from "../balances/reasons"
 import { useSendFunds } from "./send-funds"
-import { MAX_TXS, seriesEnd, stepsOf } from "./series"
+import { MAX_TXS, sendStep, seriesEnd, stepsOf } from "./series"
 import { RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
 import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useRecipient } from "./shared"
 import { useSendSeries } from "./useSendSeries"
@@ -47,7 +47,7 @@ function useSendDialog(account: AztecAddress) {
 		]
 		const s = { steps, recipient, summary }
 		const on = bound(live, account, { fail: (code) => series.fail(s, code) })
-		if (on) void series.start(s, (step, guard) => aztec.transferBatch(account, { to: recipient, sends: step.sends }, guard(on)))
+		if (on) void series.start(s, (step, guard) => sendStep(aztec, account, recipient, step.sends, guard(on)))
 	}
 	const rest = (amount: bigint) => {
 		series.reset()
