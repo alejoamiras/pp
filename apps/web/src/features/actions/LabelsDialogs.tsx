@@ -4,9 +4,8 @@ import type { Address } from "viem"
 import { type AnswersAt, rereadFrom } from "../../app/answers"
 import { useApp } from "../../app/context"
 import { ALLOW_LIST_KEY } from "../../app/queries"
-import { exitFits } from "../../data/chunks"
 import { changesOf } from "../../data/pending"
-import { type LabelSend, payEvenShares } from "../../data/send-plan"
+import type { LabelSend } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Facts, Modal, plainAmount } from "../../ui"
 import { useLabelsReason } from "../balances/reasons"
@@ -31,13 +30,6 @@ const END: Record<LabelsAction, EndCopy> = {
 	},
 	unshield: { done: "Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.", verb: "Unshield" },
 }
-
-/**
- * Up to four labels to a transaction, each paying an even share up to what it holds: a ticket or credit that equals a
- * label's whole balance can be matched to the bridge that funded it, and a tiny last ticket costs more to collect
- * than it pays.
- */
-const EXIT_RULE = { fits: exitFits, split: payEvenShares }
 
 const UNSHIELD_PUBLIC = "Public: your Aztec account and each label's amount, credited to your public balance."
 
@@ -100,7 +92,7 @@ function useLabelsSpend(account: AztecAddress, action: LabelsAction) {
 	const client = useQueryClient()
 	// A remainder is planned from reads started after its click, never from what was cached or out before.
 	const [at, setAt] = useState<AnswersAt | null>(null)
-	const form = usePlanForm(account, at, action, EXIT_RULE)
+	const form = usePlanForm(account, at, action, "exit")
 	const series = useSendSeries(account, action)
 	const { state } = series
 	const rest = (amount: bigint) => {
@@ -160,7 +152,7 @@ function LabelsShell(p: {
 	)
 }
 
-/** One unshield from as many of the account's labels as it takes, in even shares (`EXIT_RULE`). */
+/** One unshield from as many of the account's labels as it takes, in even shares (the planner's "exit" rule). */
 export function UnshieldLabelsDialog({ account, onClose }: { account: AztecAddress; onClose(): void }) {
 	const { aztec, live } = useApp()
 	const s = useLabelsSpend(account, "unshield")
@@ -241,7 +233,7 @@ function ExitLabelsReview({ r, onBack, onConfirm }: { r: ExitReviewed; onBack():
 	)
 }
 
-/** One private exit from as many of the account's labels as it takes, in even shares (`EXIT_RULE`). */
+/** One private exit from as many of the account's labels as it takes, in even shares (the planner's "exit" rule). */
 export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; onClose(): void }) {
 	const { aztec, live, addPayee } = useApp()
 	const s = useLabelsSpend(account, "exitPrivate")

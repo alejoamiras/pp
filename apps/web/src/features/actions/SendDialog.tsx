@@ -3,7 +3,7 @@ import { useState } from "react"
 import { type AnswersAt, rereadFrom } from "../../app/answers"
 import { useApp } from "../../app/context"
 import { ALLOW_LIST_KEY } from "../../app/queries"
-import { planSend, type SendLimits, sendMax } from "../../data/send-plan"
+import { type PlanRule, planSend, type SendLimits, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Field, Modal, plainAmount } from "../../ui"
 import { useSendReason } from "../balances/reasons"
@@ -17,14 +17,9 @@ import { useSendSeries } from "./useSendSeries"
  * The amount field and what it plans for `action`'s labels, packed and split by `rule` (a send's when absent); `room`
  * is null until every label is read, and before every read answered since `at`.
  */
-export function usePlanForm(
-	account: AztecAddress,
-	at: AnswersAt | null,
-	action: FundsFor = "transferPrivate",
-	rule: Omit<SendLimits, "maxTxs"> = {},
-) {
+export function usePlanForm(account: AztecAddress, at: AnswersAt | null, action: FundsFor = "transferPrivate", rule: PlanRule = "send") {
 	const funds = useSendFunds(account, at, action)
-	const limits: SendLimits = { ...rule, maxTxs: MAX_TXS }
+	const limits: SendLimits = { maxTxs: MAX_TXS, rule }
 	const room = funds.ready ? sendMax(funds.funds, limits) : null
 	const amount = useAmount(room?.max ?? 0n)
 	const planned = funds.ready && amount.amount !== null ? planSend(funds.funds, amount.amount, limits) : null

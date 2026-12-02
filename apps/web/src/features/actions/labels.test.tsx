@@ -129,7 +129,7 @@ describe("one amount from as many labels as it takes", () => {
 		const app = renderApp({ store: withLabels([10, 10, 10, 10]), patch: b.patch })
 		const dialog = await open(app, "Withdraw to Ethereum")
 		// No time beside the approvals: none is measured for these calls.
-		const r = await review(app, dialog, "80")
+		const r = await review(app, dialog, "75")
 		expect(within(r.getByTestId("send-preview")).getByText(/approvals? in your wallet/).textContent).toBe("2 approvals in your wallet")
 		expect(previewLabels(r)).toEqual([[LABELS.active, ...EXTRA.slice(0, 3)], [EXTRA[3]]])
 		r.getByText("5, one per label")
@@ -140,10 +140,11 @@ describe("one amount from as many labels as it takes", () => {
 		await ended("done")
 		expect(b.calls).toEqual([[LABELS.active, ...EXTRA.slice(0, 3)], [EXTRA[3]]])
 		expect(b.payees).toEqual([PAYEE, PAYEE])
+		// Even shares across the series, not per transaction: the 10s hold less than 15 and pay all; the 40 pays 35.
 		// The first transaction's four tickets share its hash, one message each.
 		const exits = app.control.state().exits.slice(-5)
 		expect(exits.map((e) => [e.amount, e.messageIndexInTx])).toEqual([
-			[String(usdc(40)), 0],
+			[String(usdc(35)), 0],
 			[String(usdc(10)), 1],
 			[String(usdc(10)), 2],
 			[String(usdc(10)), 3],
