@@ -263,6 +263,28 @@ describe("the incremental birth scan", () => {
 		expect(reader.position?.frontier).toEqual(first)
 	})
 
+	it("keeps no verdict from a tick whose pin is replaced after its receipts are read", async () => {
+		const chain = new Chain()
+		const src = new ModelSource(chain, "throwing", () => 1)
+		const reader = new BirthReader(src, TOKENS, INTAKE, () => {})
+		chain.mine([await buildTx({ kind: "shield", token: 1, secrets: [0], flaw: "none" })])
+		src.tick(0, 0, new Map())
+		const first = pinOf(chain.tip)
+		await reader.leaves(first)
+		chain.mine([await buildTx({ kind: "shield", token: 1, secrets: [1], flaw: "none" })])
+		const second = pinOf(chain.tip)
+		// Calls: sync, link, three reads per token, the new shield's receipt (9), then the end check (10).
+		src.tick(0, 0, new Map([[10, () => reorg(chain, 1, 0)]]))
+		await expect(reader.leaves(second)).rejects.toThrow(`block ${second.number} changed during the birth scan`)
+		// The next pin links to the first, so a verdict that leaked into the kept facts would stand here.
+		const third = pinOf(chain.tip)
+		src.tick(0, 0, new Map())
+		const { leaves } = await reader.leaves(third)
+		const ref = await referenceLeaves(referenceView(chain, chain.tip), TOKENS, INTAKE, third)
+		expect(sorted(leaves ?? [])).toEqual(sorted(ref))
+		expect(ref).toHaveLength(1)
+	})
+
 	const throwing = "returns the full scan's set at every tick that returns one, under reorgs and failed reads"
 	const pt = propertyParams(import.meta.url, throwing, 250, 20_000)
 	it(

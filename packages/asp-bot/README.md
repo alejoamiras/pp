@@ -132,6 +132,11 @@ Limits of an inconsistent node, all cleared by the next tick whose answers agree
   answers would. `contested` shows it when the hidden member was judged; a member the PXE never
   returned is not counted.
 
+The bot reads each block's `RequestPaid` events once, so it trusts an anchored page to be complete. A
+payment the node leaves out of the page for its block stays unknown, and one it places in another
+block than its receipt stays refused and counted as `unresolved`, until a restart or a rollback below
+that block reads it again. `paidEvents` on every tick line shows a difference across a restart.
+
 ### Payment requests
 
 A request's label takes two transactions: the opening (A), which sends the intake
@@ -152,8 +157,8 @@ the code, which logs `RequestPaid { commitment, payer, amount }` in public. Agai
 4. Each candidate B is checked the same way and must carry the commitment's completion nullifier.
    The payer and amount come from B's own `RequestPaid` log for that commitment, never from the
    event endpoint. Two standing payments refuse the request (`double_paid`); a payment above the pin
-   leaves it pending, and one the log query places in another block than its receipt is refused for
-   the tick (`inconsistent`).
+   leaves it pending, and one the log query places in another block than its receipt is refused
+   (`inconsistent`) until that block's page is read again.
 5. Among the requests that stand, every label and every commitment named more than once is refused
    (`duplicate`); an exact repeat of one event counts once.
 
