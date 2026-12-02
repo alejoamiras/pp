@@ -5,11 +5,12 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 
 ## What a tick does
 
-1. Reads the checkpointed Aztec tip, its number and hash from one `getChainTips` answer, and the
-   registry's record at that hash, and selects the newest Ethereum block whose time is not after the
-   tip's: from `latest` in the standalone, from the configured tag under `startBot`.
+1. Reads the checkpointed Aztec tip, its number, hash and checkpoint from one `getChainTips` answer,
+   and the registry's record at that hash, and selects the newest Ethereum block whose time is not
+   after the tip's: from `latest` in the standalone, from the configured tag under `startBot`.
 2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
-   and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root.
+   and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root. For
+   the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
 3. Builds the approved birth set from the verdicts it kept since its last pin and the blocks after it
    (see Births), and halts with `births_pending` while a birth is still unjudged.
 4. Halts with `size_mismatch` when the record holds one of these roots with a list of another length.
@@ -26,9 +27,10 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 5. Posts when the pool root or the birth root changed, or when 300 s of Aztec chain time passed since
    the last post, with the length of each list. Before sending, it checks the registry's `post_root`
    assertions itself (sequence, non-zero root, monotonic block and time, observation lag ≤ 1800 s,
-   lengths), so a refused post is a logged skip, not a failed transaction. The lag counts the tick's
-   own time since it read the tip, and is checked again once the snapshot body is built, just before
-   the send; a late post is skipped with `lag` and changes nothing the bot serves.
+   lengths) and the bound on the block number (see Trusted inputs), so a refused post is a logged
+   skip, not a failed transaction. The lag counts the tick's own time since it read the tip, and is
+   checked again once the snapshot body is built, just before the send; a late post is skipped with
+   `lag` and changes nothing the bot serves.
 
 Each length is the one the bot built its root from, so the record commits the list the bot saw: a
 feed that lied when the bot posted is not caught by any client (see `@pp/label-paths`).
@@ -258,7 +260,7 @@ since one chain can host several pools. It treats every answer as untrusted:
 - no error quotes the answer or the URL.
 
 Every post carries the root the ASP registry holds on Ethereum at the selected block, with that
-block's time and a set that hashes to that root; neither endpoint can make the bot post anything else.
+block's time and a set that hashes to that root; the API cannot make the bot post anything else.
 The root endpoint names the API's current set and signals that its leaves changed: a set counts as
 current when it was downloaded in this attempt, or when the root endpoint still answers its root.
 
@@ -266,7 +268,9 @@ The operator's terms for its API: the root at most once every 5 minutes, the lea
 changes. The standalone makes at most one attempt every 5 minutes. An attempt asks the API's root, and
 downloads the leaves in the same attempt only when that root is not the root of the set it holds. The
 5 minutes count from the start of each attempt, so a failed or timed-out request uses the allowance too.
-- **Steady state.** While Ethereum's root is the one the bot last matched, it asks the API nothing.
+- **Steady state.** While Ethereum's root is the one the bot last matched, an attempt asks the API's
+  root alone and compares it (see Trusted inputs). A change of Ethereum's root that follows waits for
+  the floor that ask started.
 - **Root changes and mismatches.** When Ethereum's root changes, after an admin's reset or after a list
   fails a check, the bot makes an attempt. It keeps the set it downloads, matched or not, while the API's
   root stays that set's root. When that set does not hash to Ethereum's root, the bot posts nothing new,
@@ -285,6 +289,51 @@ downloads the leaves in the same attempt only when that root is not the root of 
   second process for the same pool asks the root and downloads the leaves at once. Run one process per
   pool, and do not restart it in a loop.
 - **The local stack.** Its child bot has no floor.
+
+## Trusted inputs
+
+The Ethereum endpoint is trusted: the bot takes its blocks, and the registry's root at them, as given.
+Two checks bound what it takes.
+
+- **The block number.** The Aztec node names the Ethereum block that carried the tip's checkpoint, by
+  its own view of Ethereum. The selected block's time is not after the tip's, so its number is not past
+  that block's; the bot refuses one more than 32 past it, a margin for a chain that makes several
+  blocks a second, as the local stack's automining anvil does. A node that cannot name that block fails
+  the tick, so no post goes out without the bound.
+- **The API's root.** While Ethereum's root is the one the bot last matched, each attempt asks the
+  API's root (above) and compares. A difference is logged and the bot keeps posting, so the Ethereum
+  endpoint is still trusted for a root that stays unchanged. A halt on a lasting difference comes
+  once a run on the testnet has measured how long an honest API and the registry differ.
+
+What the lines mean to an operator:
+
+- `l1_block_ahead {sequence, l1Block, l1Ceiling}`: the Ethereum endpoint's selected block is more than
+  32 past the block the Aztec node says carried the tip's checkpoint, and nothing was posted on that
+  tick. Endpoints that follow the same chain do not log it: check that both follow the same one, and
+  compare the block at `l1Block` with another Ethereum endpoint's.
+- `asp_root_differs {chainRoot, apiRoot, sinceSec}`: the API names a root other than the one the
+  registry holds at the selected block, and the bot posted that block's root as before. `sinceSec` is
+  the Aztec chain time since the API last named `chainRoot` (or since the bot matched it). A few
+  lines around an operator update are expected, since the selected block trails Ethereum's head; a
+  `sinceSec` that keeps growing means the two disagree. Compare `apiRoot` with `latestASPRoot()` read
+  from another Ethereum endpoint: if they agree, the bot's endpoint is behind, so replace it; if not,
+  ask the API's operator.
+- `asp_root_unconfirmed {chainRoot, sinceSec, error}`: the ask failed, so nothing confirmed
+  `chainRoot`, and the bot posted as before. Lines on every attempt mean the API is unreachable from
+  the bot.
+
+### Resetting the record
+
+The admin's `set_poster` clears the record at the next sequence; the bot then fetches the feed again
+on its floor and posts the current root, cadence or not (see step 4 of What a tick does). It is how an
+operator moves past a post the bot cannot follow:
+
+- `record_ahead` on every tick for minutes while Ethereum advances: the record names a block number
+  the selected block does not reach;
+- a record root other than `latestASPRoot()` at the record's block, read from another Ethereum endpoint.
+
+Fix the cause first, by replacing the Ethereum endpoint or fixing the feed, then reset; a reset alone
+lets the bot post what it posted before.
 
 ## Tests
 
