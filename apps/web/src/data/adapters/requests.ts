@@ -22,7 +22,7 @@ import { browserTimer, POLL_MS } from "../timer"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, boundTo, grantedPayload, registerScoped, sendThroughWallet } from "./aztec"
 import { assertIntakeOpen, pausedRefusal } from "./intake"
-import { paidInHistory, requestStatuses } from "./request-status"
+import { finalizedNow, type Opening, paidInHistory, requestStatuses } from "./request-status"
 
 export interface RequestDeps {
 	aztec: AztecDeps
@@ -49,7 +49,7 @@ async function tokenEvent(name: string, signature: string, fieldNames: string[])
 }
 
 const requestOpened = () => tokenEvent("RequestOpened", "RequestOpened(Field,Field,Field)", ["commitment", "key", "label"])
-const requestPaid = () => tokenEvent("RequestPaid", "RequestPaid(Field,(Field),u128)", ["commitment", "payer", "amount"])
+export const requestPaid = () => tokenEvent("RequestPaid", "RequestPaid(Field,(Field),u128)", ["commitment", "payer", "amount"])
 
 /** aztec.js checks a wallet's answer against its schema and throws zod's error, possibly wrapped, when the shape differs. */
 function isSchemaRefusal(err: unknown): boolean {
@@ -112,20 +112,24 @@ async function dryRun(
 
 /**
  * Each listed request's opening block, from the wallet's raw entries that the parser reads as that
- * same request and transaction; entries that disagree make it `null`, as does an unusable block.
+ * same request and transaction, with the finalized tip read before the wallet answered. Entries that
+ * disagree make it `null`, as does an unusable block or an unread tip.
  */
-function openingsOf(found: unknown, rows: readonly OpenedRequest[]): Map<bigint, number | null> {
-	const out = new Map<bigint, number | null>(rows.map((r) => [r.commitment, null]))
-	const seen = new Set<bigint>()
+function openingsOf(found: unknown, rows: readonly OpenedRequest[], finalized: number | null): Map<bigint, Opening | null> {
+	const blocks = new Map<bigint, number | null>()
 	for (const entry of Array.isArray(found) ? found : []) {
 		const [one] = parseOpenedRequests([entry])
 		if (!one || !rows.some((r) => r.commitment === one.commitment && r.txHash === one.txHash)) continue
 		const block = (entry as { metadata?: { l2BlockNumber?: unknown } }).metadata?.l2BlockNumber
 		const usable = typeof block === "number" && Number.isSafeInteger(block) && block >= 1 ? block : null
-		out.set(one.commitment, seen.has(one.commitment) && out.get(one.commitment) !== usable ? null : usable)
-		seen.add(one.commitment)
+		blocks.set(one.commitment, blocks.has(one.commitment) && blocks.get(one.commitment) !== usable ? null : usable)
 	}
-	return out
+	return new Map(
+		rows.map((r) => {
+			const block = blocks.get(r.commitment) ?? null
+			return [r.commitment, block === null || finalized === null ? null : { block, finalized }]
+		}),
+	)
 }
 
 export function stackRequests(
@@ -136,19 +140,15 @@ export function stackRequests(
 	const tokenOn = (wallet: Wallet) => Contract.at(sdk(token), labelledTokenArtifact, wallet)
 	const hooks = (on: AztecSendHooks) => ({ epoch: on.epoch, handoff: () => on.handoff(), sent: () => on.sent?.() })
 	const paidEvent = loadOnce(requestPaid)
-	const statuses = requestStatuses({
-		node: d.aztec.node,
-		paidEvent,
-		token,
-		timer: d.timer ?? browserTimer,
-		gapMs: d.statusGapMs ?? POLL_MS,
-	})
+	const chain = { node: d.aztec.node, timer: d.timer ?? browserTimer }
+	const statuses = requestStatuses({ ...chain, paidEvent, token, gapMs: d.statusGapMs ?? POLL_MS })
 	/**
-	 * `err` as it came, unless the token's history shows the request paid. Every failure here stood
-	 * after the old history check, which said "already paid" first; a scan cut by its limit finds nothing.
+	 * `err` as it came, unless the token's history shows the request paid. Every failure before the
+	 * handoff stood after the old history check, which said "already paid" first; a scan cut by its
+	 * limit, or by a late read, finds nothing.
 	 */
 	const paidOr = async (err: unknown, commitment: bigint) =>
-		codeOf(err) !== "REQUEST_PAID" && (await paidInHistory(d.aztec.node, paidEvent, token, commitment))
+		codeOf(err) !== "REQUEST_PAID" && (await paidInHistory(chain, paidEvent, token, commitment))
 			? new BridgeFailure("REQUEST_PAID")
 			: err
 	return {
@@ -161,16 +161,23 @@ export function stackRequests(
 			assertPayment({ code, amount })
 			// A balance spent since the dialog opened would fail the public step past the handoff, which holds the account.
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			let payload: Parameters<Wallet["simulateTx"]>[0]
+			let handedOff = false
 			try {
 				await assertIntakeOpen(d.aztec.node, d.registry)
 				const held = boundTo(d.aztec, on.epoch)
-				payload = await tokenOn(held.wallet).methods.pay_request(new Fr(code.commitment), new Fr(code.key), amount).request({ fee })
+				const payload = await tokenOn(held.wallet)
+					.methods.pay_request(new Fr(code.commitment), new Fr(code.key), amount)
+					.request({ fee })
 				await dryRun(d, held, from, payload, code.commitment)
+				const handoff = () => {
+					handedOff = true
+					on.handoff()
+				}
+				return await sendThroughWallet(d.aztec, { ...hooks(on), handoff, from, payload, contracts: registeredBy("payRequest") })
 			} catch (err) {
-				throw await paidOr(err, code.commitment)
+				// Past the handoff a failure may hide a send, so it stays exactly as it came.
+				throw handedOff ? err : await paidOr(err, code.commitment)
 			}
-			return sendThroughWallet(d.aztec, { ...hooks(on), from, payload, contracts: registeredBy("payRequest") })
 		},
 		async requestCodes(owner) {
 			const held = d.aztec.current()
@@ -179,10 +186,12 @@ export function stackRequests(
 			if (!held.grant.privateEvents.includes(token)) throw new BridgeFailure("NOT_GRANTED")
 			await registerScoped(d.aztec, held, ["token"])
 			const filter = { contractAddress: sdk(token), scopes: [sdk(owner)] }
+			// Read before the wallet answers: an opening listed above this tip may still move to an earlier block.
+			const finalized = await finalizedNow(chain)
 			try {
 				const found = await held.wallet.getPrivateEvents(await requestOpened(), filter)
 				const rows = parseOpenedRequests(found)
-				statuses.listed(owner, openingsOf(found, rows))
+				statuses.listed(owner, openingsOf(found, rows, finalized))
 				return rows
 			} catch (err) {
 				throw isSchemaRefusal(err) ? new BridgeFailure("EVENTS_UNREADABLE") : err

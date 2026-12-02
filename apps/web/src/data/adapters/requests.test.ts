@@ -14,11 +14,11 @@ import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
-import { MAX_PAID_PAGES, STATUS_WINDOW } from "./request-status"
+import { MAX_PAID_PAGES, READ_DEADLINE_MS, STATUS_WINDOW } from "./request-status"
 import { stackRequests } from "./requests"
 
 /** The token's `RequestPaid` logs in chain order, and the most a page holds (the node's cap). */
-type PaidLog = { commitment: bigint; block: number; tx?: number }[]
+type PaidLog = { commitment: bigint; block: number; tx?: number; log?: number }[]
 const chain = vi.hoisted(() => ({ log: [] as PaidLog, cap: 20 }))
 const birth = vi.hoisted(() => ({ fail: false }))
 
@@ -62,14 +62,17 @@ const othersPaid = (count: number, from = 1): PaidLog =>
 	Array.from({ length: count }, (_, i) => ({ commitment: 0x1000n + BigInt(from + i), block: from + i }))
 
 type Cursor = { blockNumber: number; txIndexWithinBlock: number; logIndexWithinTx: number }
-const after = (l: Cursor, c: Cursor) =>
-	l.blockNumber !== c.blockNumber ? l.blockNumber > c.blockNumber : l.txIndexWithinBlock > c.txIndexWithinBlock
+const after = (l: Cursor, c: Cursor) => {
+	if (l.blockNumber !== c.blockNumber) return l.blockNumber > c.blockNumber
+	if (l.txIndexWithinBlock !== c.txIndexWithinBlock) return l.txIndexWithinBlock > c.txIndexWithinBlock
+	return l.logIndexWithinTx > c.logIndexWithinTx
+}
 
 /** The node's answer to a tagged query: logs in `[fromBlock, toBlock)` after `afterLog`, at most `chain.cap`. */
 async function servedPage(q: { tags: unknown[]; fromBlock?: number; toBlock?: number }) {
 	const afterLog = (q.tags[0] as { afterLog?: Cursor } | undefined)?.afterLog
 	const logs = chain.log
-		.map((e) => ({ blockNumber: e.block, txIndexWithinBlock: e.tx ?? 0, logIndexWithinTx: 0, commitment: e.commitment }))
+		.map((e) => ({ blockNumber: e.block, txIndexWithinBlock: e.tx ?? 0, logIndexWithinTx: e.log ?? 0, commitment: e.commitment }))
 		.filter((l) => l.blockNumber >= (q.fromBlock ?? 1) && (q.toBlock === undefined || l.blockNumber < q.toBlock))
 		.filter((l) => !afterLog || after(l, afterLog))
 	return [logs.slice(0, chain.cap)]
@@ -92,7 +95,7 @@ function grantAt(stage: Stage, edit: (caps: Record<string, unknown>[]) => Record
 type Tips = { proposed: number; finalized: number }
 
 function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Tips } = {}) {
-	const tips = o.tips ?? { proposed: 40_000, finalized: 39_990 }
+	const tips = { ...(o.tips ?? { proposed: 40_000, finalized: 39_990 }) }
 	const wallet = {
 		getAccounts: vi.fn(async () => [{ alias: "me", item: SdkAddress.fromStringUnsafe(ME) }]),
 		getChainInfo: vi.fn(async () => ({ chainId: new Fr(31337n), version: new Fr(5n) })),
@@ -122,14 +125,28 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		),
 		getPublicLogsByTags: vi.fn(servedPage),
 	}
-	const clock = { now: 0, sleeps: [] as number[] }
+	const clock = { now: 0, sleeps: [] as number[], failNext: false }
+	const deadlines: (() => void)[] = []
 	const timer = {
 		now: () => clock.now,
-		sleep: async (ms: number) => {
+		sleep: (ms: number, signal?: AbortSignal): Promise<boolean> => {
+			// A read's deadline passes only when the test calls `expire`.
+			if (ms === READ_DEADLINE_MS)
+				return new Promise((resolve) => {
+					signal?.addEventListener("abort", () => resolve(false))
+					deadlines.push(() => resolve(true))
+				})
+			if (clock.failNext) {
+				clock.failNext = false
+				return Promise.reject(new Error("clock gone"))
+			}
 			clock.sleeps.push(ms)
 			clock.now += ms
-			return true
+			return Promise.resolve(true)
 		},
+	}
+	const expire = () => {
+		for (const fire of deadlines.splice(0)) fire()
 	}
 	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => held }
 	const requests = stackRequests({
@@ -141,7 +158,7 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		statusGapMs: GAP_MS,
 	})
 	const handoff = vi.fn()
-	/** Lists `rows` as `owner`'s wallet answers: each opened in its block, in a transaction of its own. */
+	/** Lists `rows` as `owner`'s wallet answers: each opened in its block, in a transaction of its own. The listing reads the tips once. */
 	const list = async (rows: { commitment: bigint; block: unknown }[], owner = ME) => {
 		wallet.getPrivateEvents.mockResolvedValueOnce(
 			rows.map((r, i) => ({
@@ -153,7 +170,7 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 	}
 	const pageReads = () =>
 		node.getPublicLogsByTags.mock.calls.map(([q]) => q as { fromBlock?: number; referenceBlock?: unknown; toBlock?: number })
-	return { wallet, node, requests, handoff, clock, list, pageReads, on: () => ({ epoch: 3, handoff }) }
+	return { wallet, node, requests, handoff, clock, tips, expire, list, pageReads, on: () => ({ epoch: 3, handoff }) }
 }
 const calledFns = (p: ExecutionPayload) => p.calls.map((c) => c.name)
 const pay = (r: ReturnType<typeof rig>, amount = 5n) => r.requests.payRequest(ME, { code: CODE, amount }, r.on())
@@ -315,6 +332,30 @@ describe("paying past a long payment history", () => {
 		expect(cut.node.getPublicLogsByTags).toHaveBeenCalledTimes(MAX_PAID_PAGES)
 		for (const r of [unknown, paused, privateOnly, cut]) nothingSent(r)
 	})
+
+	test("a failure inside the send but before its handoff is already-paid when the history shows it; one past the handoff stays itself", async () => {
+		chain.log = [{ commitment: CODE.commitment, block: 31 }]
+		const early = rig()
+		early.node.getNodeInfo.mockRejectedValueOnce(new Error("node down"))
+		await expect(pay(early)).rejects.toMatchObject({ code: "REQUEST_PAID" })
+		nothingSent(early)
+		const late = rig()
+		const declined = { code: 4001, message: "User rejected" }
+		late.wallet.sendTx.mockRejectedValueOnce(declined)
+		await expect(pay(late)).rejects.toBe(declined)
+		expect([late.handoff.mock.calls.length, late.node.getPublicLogsByTags.mock.calls]).toEqual([1, []])
+	})
+
+	test("a history read that stalls past its deadline is abandoned, and the refusal it held surfaces", async () => {
+		const r = rig()
+		r.wallet.simulateTx.mockRejectedValue(new Error("Assertion failed: reading an unknown nullifier 'validity'"))
+		r.node.getChainTips.mockImplementationOnce(() => new Promise<never>(() => {}))
+		const refused = pay(r)
+		await vi.waitFor(() => expect(r.node.getChainTips).toHaveBeenCalledOnce())
+		r.expire()
+		await expect(refused).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
+		nothingSent(r)
+	})
 })
 
 describe("request status", () => {
@@ -356,6 +397,14 @@ describe("request status", () => {
 		expect(r.pageReads()).toHaveLength(2 * (Math.ceil(31 / 7) + 1))
 	})
 
+	test("a page that ends inside a transaction resumes at that transaction's next log", async () => {
+		chain.cap = 2
+		chain.log = [0x1001n, 0x1002n, CODE.commitment].map((commitment, log) => ({ commitment, block: 5, tx: 0, log }))
+		const r = rig()
+		await r.list([{ commitment: CODE.commitment, block: 5 }])
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("paid")
+	})
+
 	test("an opening that is missing, not a safe integer or past the tip reads unknown and does not move the window", async () => {
 		const r = rig()
 		const bad = [undefined, 2 ** 53, 40_001].map((block, i) => ({ commitment: 0xd0n + BigInt(i), block }))
@@ -368,12 +417,19 @@ describe("request status", () => {
 		const none = rig()
 		await none.list(bad)
 		await expect(none.requests.requestStatus(0xd0n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
-		expect(none.node.getPublicLogsByTags).not.toHaveBeenCalled()
+		// A listing without the finalized tip read before it has no usable opening either.
+		const untimed = rig()
+		untimed.node.getChainTips.mockRejectedValueOnce(new Error("node down"))
+		await untimed.list([{ commitment: CODE.commitment, block: 9_000 }])
+		await expect(untimed.requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		for (const quiet of [none, untimed]) expect(quiet.node.getPublicLogsByTags).not.toHaveBeenCalled()
 	})
 
-	test("an older row moves the next poll's window down; an opening not yet final reads from finality's window", async () => {
+	test("an older row moves the next poll's window down; an opening above the tip finalized at its listing reads from that tip's window", async () => {
 		const r = rig({ tips: { proposed: 40_000, finalized: 30_000 } })
 		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		// Finality passing the opening since its listing does not lift the start: the opening may have moved down.
+		r.tips.finalized = 39_990
 		await r.requests.requestStatus(CODE.commitment)
 		await r.list([
 			{ commitment: CODE.commitment, block: 35_000 },
@@ -398,13 +454,20 @@ describe("request status", () => {
 		await expect(rig({ grant }).requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
-	test("unusable tips or pages read unknown; a payment gone from the chain reads waiting at the next poll", async () => {
+	test("unusable, failed or stalled tips or pages read unknown; a payment gone from the chain reads waiting at the next poll", async () => {
 		const failing = rig()
 		await failing.list([{ commitment: CODE.commitment, block: 9_000 }])
 		failing.node.getChainTips.mockRejectedValueOnce(new Error("node down"))
 		await expect(failing.requests.requestStatus(CODE.commitment)).rejects.toThrow("node down")
 		failing.node.getChainTips.mockResolvedValueOnce({ proposed: { number: 10, hash: at("cc") }, finalized: { block: { number: 11 } } })
 		await expect(failing.requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		// A stalled page read ends the poll at its deadline and holds no later one.
+		failing.node.getPublicLogsByTags.mockImplementationOnce(() => new Promise<never>(() => {}))
+		const stalled = failing.requests.requestStatus(CODE.commitment)
+		await vi.waitFor(() => expect(failing.node.getPublicLogsByTags).toHaveBeenCalledOnce())
+		failing.expire()
+		await expect(stalled).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		await expect(failing.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
 
 		const pages = [
 			[{ blockNumber: 40_001, txIndexWithinBlock: 0, logIndexWithinTx: 0, commitment: 1n }],
@@ -437,19 +500,24 @@ describe("request status", () => {
 			await new Promise<void>((resolve) => (release = resolve))
 			return { proposed: { number: 40_000, hash: at("cc") }, finalized: { block: { number: 39_990 } } }
 		})
+		// Tip reads below count the two listings' as well as the polls'.
 		const running = r.requests.requestStatus(CODE.commitment)
 		const joined = r.requests.requestStatus(CODE.commitment)
-		await vi.waitFor(() => expect(r.node.getChainTips).toHaveBeenCalledTimes(1))
+		await vi.waitFor(() => expect(r.node.getChainTips).toHaveBeenCalledTimes(2))
 		await r.list([
 			{ commitment: CODE.commitment, block: 9_000 },
 			{ commitment: 0xc3n, block: 9_500 },
 		])
 		const listedLater = r.requests.requestStatus(0xc3n)
 		await new Promise((resolve) => setTimeout(resolve, 20))
-		expect(r.node.getChainTips).toHaveBeenCalledTimes(1)
+		expect(r.node.getChainTips).toHaveBeenCalledTimes(3)
 		release()
 		await expect(Promise.all([running, joined, listedLater])).resolves.toEqual(["waiting", "waiting", "waiting"])
-		expect([r.node.getChainTips.mock.calls.length, r.clock.sleeps]).toEqual([2, [GAP_MS]])
+		expect([r.node.getChainTips.mock.calls.length, r.clock.sleeps]).toEqual([4, [GAP_MS]])
+		// A wait that fails ends only its own poll.
+		r.clock.failNext = true
+		await expect(r.requests.requestStatus(CODE.commitment)).rejects.toThrow("clock gone")
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
 	})
 
 	test("a poll stopped at the page limit reads every row of its account unknown, the paid one too", async () => {
