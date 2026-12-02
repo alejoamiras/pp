@@ -605,6 +605,14 @@ check_hub() {
 	src=$(crate_source "$crate")
 	deps=$(path_deps "$crate") || return 1
 
+	# `find` does not descend into a linked directory, while nargo follows it, so a link would hide
+	# source from every scan below.
+	while IFS= read -r dep; do
+		[ -n "$dep" ] || continue
+		[ -z "$(find "$dep" -type l -print -quit)" ] ||
+			{ violation "the hub or a path dependency holds a symbolic link"; return 1; }
+	done <<<"$crate
+$deps"
 	n=$(count 'consume_l1_to_l2_message' "$src")
 	[ "$n" -eq 2 ] || { violation "expected 2 consume_l1_to_l2_message sites in the hub, found $n"; return 1; }
 	local all="$src"
@@ -796,6 +804,15 @@ self_test() {
 	printf '# a comment\naztec = { tag = "v6.0.0", git = "https://example.invalid/aztec-nr", directory = "aztec" } # pinned\n' >>"$tmp/control_wider/hub/Nargo.toml"
 	perl -i -pe 's/^(type = .*)$/$1\nversion = "0.1.0"/; s/^(pp_hash = .*)$/$1 # hashes/; s/^bridge_message = \{ path = ("[^"]*") \}$/bridge_message={path=$1}/' "$tmp/control_wider/hub/Nargo.toml"
 	check_crate "$tmp/control_wider/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the wider control is rejected" >&2; fails=$((fails + 1)); }
+
+	# A path dependency whose `src` is a link to a directory holding a consume.
+	fixture link_src_1 's/(\n}\n)$/\n$1/'
+	printf 'linked = { path = "../linked" }\n' >>"$tmp/link_src_1/hub/Nargo.toml"
+	mkdir -p "$tmp/link_src_1/linked/real"
+	printf '[package]\nname = "linked"\ntype = "lib"\n' >"$tmp/link_src_1/linked/Nargo.toml"
+	printf 'pub fn f(context: &mut PrivateContext) {\n    context.consume_l1_to_l2_message(0, [0], 0, 0);\n}\n' >"$tmp/link_src_1/linked/real/lib.nr"
+	ln -s real "$tmp/link_src_1/linked/src"
+	expect link_src_1 "the hub or a path dependency holds a symbolic link"
 
 	# Counts and banned primitives.
 	fixture stray_consume 's/(\n}\n)$/\n    fn claim_bearer(raw: Field, leaf: Field) { self.context.consume_l1_to_l2_message(raw, [raw], portal, leaf); }$1/'
