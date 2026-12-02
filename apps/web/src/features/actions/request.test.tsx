@@ -119,11 +119,14 @@ describe("payment requests", () => {
 			const app = renderApp({ poll: 50, patch: (s) => ({ ...s, receipts: { ...s.receipts, requestStatus } }) })
 			await connectAztec(app.user)
 			await act(() => app.source.aztec.openRequest(ME, direct))
-			const row = within(await screen.findByTestId("request-row"))
+			const rowElement = await screen.findByTestId("request-row")
+			const row = within(rowElement)
 			await row.findByText(shown)
 			await row.findByText("Status unknown", undefined, { timeout: 4_000 })
 			await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3))
 			row.getByText("Status unknown")
+			// The last answer's amount never stands beside a failure.
+			expect(rowElement.querySelector("span:has(> small)")).toBeNull()
 		},
 	)
 

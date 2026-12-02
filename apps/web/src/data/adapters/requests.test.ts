@@ -463,13 +463,15 @@ describe("request status", () => {
 		expect(first).toMatchObject({ fromBlock: windowOf(10_030), toBlock: 40_001, referenceBlock: { number: 40_000, hash: at("cc") } })
 	})
 
-	test("a listed request's payment whose logged amount is not a u128 above zero reads unknown", async () => {
-		for (const amount of [0n, 1n << 128n, 5]) {
+	test("a listed request's payment reads its logged amount only when it is a u128 above zero, and unknown otherwise", async () => {
+		const read = async (amount: unknown) => {
 			chain.log = [{ commitment: CODE.commitment, block: 9_001, amount }]
 			const r = rig()
 			await r.list([{ commitment: CODE.commitment, block: 9_000 }])
-			await expect(r.requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+			return r.requests.requestStatus(CODE.commitment)
 		}
+		for (const amount of [1n, (1n << 128n) - 1n]) await expect(read(amount)).resolves.toEqual({ status: "paid", amount })
+		for (const amount of [0n, -1n, 1n << 128n, 5]) await expect(read(amount)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
 	test("reads as many pages per poll whatever the payments made before the opening's window", async () => {

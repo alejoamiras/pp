@@ -53,12 +53,14 @@ describe("request status through aztec.js's event reader", () => {
 		statuses.listing(OWNER)(
 			new Map([
 				[0xc3n, { block: 10, finalized: 90 }],
+				[0x1000n, { block: 10, finalized: 90 }],
 				[WANTED, { block: 10, finalized: 90 }],
 			]),
 		)
-		// The amount comes from the payment's log as aztec.js decodes it.
-		await expect(Promise.all([statuses.status(0xc3n), statuses.status(WANTED)])).resolves.toEqual([
+		// Each row's amount comes from its own payment's log as aztec.js decodes it.
+		await expect(Promise.all([statuses.status(0xc3n), statuses.status(0x1000n), statuses.status(WANTED)])).resolves.toEqual([
 			{ status: "waiting" },
+			{ status: "paid", amount: 1n },
 			{ status: "paid", amount: 5_000_000n },
 		])
 		expect(reads()).toBe(Math.ceil(46 / cap) * 2 + 1)
