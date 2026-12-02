@@ -1,0 +1,18 @@
+{
+	"version": "1.7.1",
+	"release": "https://github.com/foundry-rs/foundry/releases/tag/v1.7.1",
+	"platforms": {
+		"linux-x64": {
+			"archive": "foundry_v1.7.1_linux_amd64.tar.gz",
+			"archiveSha256": "cf7e688ed0c4c48adffca788b496076e31060b67ac5afe1e43dbb5499c20c88b",
+			"forge": "4f77da0810de94325734855d0ad58d70640aa8a5b2a837608ddf8c26da34355c",
+			"anvil": "10c1c727d6c1de973aeb160e59875b9a9a23464d6e74149ee8abb30b3500311b"
+		},
+		"darwin-arm64": {
+			"archive": "foundry_v1.7.1_darwin_arm64.tar.gz",
+			"archiveSha256": "eacdc67718fac857cad9e19c7f6729dd80de731d09df81856391d093cfcab547",
+			"forge": "e729589084ca2f1479354353d1ec3d4789451b577f4cdee4e7dc57cae64a38fa",
+			"anvil": "5c9f9aad323062b1c0421a63595741430acaea150da3611e38c45071e4cf4e28"
+		}
+	}
+}

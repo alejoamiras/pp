@@ -17,7 +17,7 @@ import { installPoseidon, mintTestToken } from "../../src/env/deploy.ts"
 import { ANVIL_ACCOUNTS, anvilKey, DEPLOYER_INDEX, LOG_DIR, USER_INDEX } from "../../src/env/harness/anvil.ts"
 import { rpc, waitFor } from "../../src/env/harness/rpc.ts"
 import { RUNS_DIR } from "../../src/env/index.ts"
-import { anvilBin, cleanEnv, forgeBin } from "../../src/env/tools.ts"
+import { anvilBin, checkedForge, cleanEnv } from "../../src/env/tools.ts"
 import {
 	deployPoolOn,
 	type MockAsp,
@@ -47,6 +47,8 @@ describe.skipIf(!process.env.PP_ENV_INTEGRATION)("@pp/pp-env/sepolia on a chain-
 	let stranger: PoolUser
 	let ownerLabel: bigint
 	let strangerLabel: bigint
+	/** What each start hands its caller to scrub: the X25519 key it derived. */
+	const secrets: Hex[] = []
 
 	const wallet = (key: Hex) =>
 		createWalletClient({
@@ -64,6 +66,7 @@ describe.skipIf(!process.env.PP_ENV_INTEGRATION)("@pp/pp-env/sepolia on a chain-
 			port: aspPort,
 			owners: [owner.address],
 			pollMs: 200,
+			onSecret: (value) => secrets.push(value),
 			log: (l) => console.log("[asp]", l),
 		})
 	const rootPosts = () =>
@@ -116,7 +119,7 @@ describe.skipIf(!process.env.PP_ENV_INTEGRATION)("@pp/pp-env/sepolia on a chain-
 			checkBuild: async () => {
 				sentBeforeCheck = await client.getTransactionCount({ address: deployer })
 			},
-			forge: forgeBin(),
+			forge: await checkedForge(),
 		})
 		expect(sentBeforeCheck).toBe(0)
 		const config: ClientConfig = {
@@ -143,6 +146,16 @@ describe.skipIf(!process.env.PP_ENV_INTEGRATION)("@pp/pp-env/sepolia on a chain-
 
 	afterAll(() => cleanup.run(), 120_000)
 
+	test("a start hands its derived X25519 private key, and nothing else, to its caller once", () => {
+		const [secret] = secrets
+		expect([secrets.length, /^0x[0-9a-f]{64}$/.test(secret ?? ""), secret === postmanKey, secret === asp.publicKey]).toEqual([
+			1,
+			true,
+			false,
+			false,
+		])
+	})
+
 	test("only chain 11155111 is accepted, and only a postman key starts the ASP", async () => {
 		const wrong = {
 			rpcUrl,
@@ -152,7 +165,7 @@ describe.skipIf(!process.env.PP_ENV_INTEGRATION)("@pp/pp-env/sepolia on a chain-
 			mint: { to: owner.address, amount: 1n },
 			runDir: "",
 			checkBuild: () => {},
-			forge: forgeBin(),
+			forge: await checkedForge(),
 		}
 		await expect(deployPoolOn(wrong)).rejects.toThrow("chain 1 refused")
 		await expect(

@@ -39,8 +39,10 @@ repository.
   `contracts/bridge/evm`. The forge that Aztec bundles is used only to build the sandbox's
   deploy artifacts. CI installs Foundry through
   [`setup-foundry`](.github/actions/setup-foundry/install.sh), which checks the release archive
-  against a committed SHA-256 and never runs `foundryup`; a bump changes the version and the hash
-  there.
+  against a committed SHA-256 and never runs `foundryup`. Every forge and Foundry anvil that pp-env,
+  `@pp/sepolia-fork` and `@pp/testnet` run is checked against
+  [`packages/pp-env/toolchain.json`](packages/pp-env/toolchain.json), whose README says how to install
+  the pinned release by hand and what is not checked; a bump changes the version and the hashes in both files.
 
 ## Fast loop
 

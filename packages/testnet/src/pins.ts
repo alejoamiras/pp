@@ -1,6 +1,6 @@
 /**
- * What a run's inputs are pinned to, beside the bridge's creation code (`creation.ts`): the forge
- * binary, the own pool's creation code in pp-env's fetched build, and the L2 contract class ids.
+ * What a run's inputs are pinned to, beside the bridge's creation code (`creation.ts`) and pp-env's
+ * Foundry pin: the own pool's creation code in pp-env's fetched build, and the L2 contract class ids.
  * `bun run pins` rewrites the two derived files after a bump; `verify-inputs` checks all of them.
  */
 import { createHash } from "node:crypto"
@@ -14,9 +14,6 @@ import { type Hex, keccak256 } from "viem"
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(here(path), "utf8")) as T
-
-/** The Foundry release's linux-x64 forge, the binary setup-foundry installs; a CI-gating test keeps the two on one version. */
-export const FORGE = readJson<{ version: string; sha256: Record<string, string> }>("../toolchain.json")
 
 export const sha256File = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex")
 

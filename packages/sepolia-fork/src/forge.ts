@@ -31,12 +31,13 @@ type Ran = { stdout: string; exit: string | undefined }
  */
 async function forge(args: string[], o: Forge): Promise<Ran> {
 	o.signal?.throwIfAborted()
+	const bin = o.bin ?? (await resolveFoundry("forge"))
 	const outFile = join(o.dataDir, `forge-${args[0]}.out`)
 	const out = openSync(outFile, "w", 0o600)
 	const log = openSync(join(o.dataDir, "forge.log"), "a", 0o600)
 	let owned: OwnedChild
 	try {
-		const child = spawnWatched(o.bin ?? resolveFoundry("forge"), [...args, "--root", EVM_DIR], {
+		const child = spawnWatched(bin, [...args, "--root", EVM_DIR], {
 			stdio: ["ignore", out, log],
 			env: o.env,
 		})

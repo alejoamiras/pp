@@ -17,7 +17,8 @@ import {
 	URL_PINNED_DEPS,
 	zkeyCircuit,
 } from "../pins.ts"
-import { assertFfiDisabled, cleanEnv, forgeBin, forgeEnv, run } from "../tools.ts"
+import { type Checkout, checkout } from "../checkout.ts"
+import { assertFfiDisabled, checkedForge, cleanEnv, forgeEnv, run } from "../tools.ts"
 import { parseCeremonyTable } from "./ceremony.ts"
 import { listFiles, sha256File, sha256Hex, treeDigest } from "./digest.ts"
 import { downloadVerified, type LfsPointer, parsePointer, requestBatch } from "./lfs.ts"
@@ -206,8 +207,9 @@ async function buildInPlace(target: string, staged: Staged, log: Log): Promise<v
 	const { lfs, urlPinnedDeps, timings } = staged
 	const src = join(target, "src")
 	const contracts = join(src, CONTRACTS_DIR)
-	await assertFfiDisabled(contracts)
-	const forgeBuild = [forgeBin(), "build", "--skip", "test", "--root", contracts, ...forgeLibraryFlags()]
+	const forge = await checkedForge()
+	await assertFfiDisabled(contracts, forge)
+	const forgeBuild = [forge, "build", "--skip", "test", "--root", contracts, ...forgeLibraryFlags()]
 	await timed(timings, "forgeBuild", () => run(forgeBuild, { env: forgeEnv() }))
 	log(`forge: built (${timings.forgeBuild} ms)`)
 	const files = await manifest(src)
@@ -247,6 +249,13 @@ export async function verifyFetched(target: string): Promise<ReadyRecord> {
 	await assertBuiltHere(src)
 	assertUrlPinned(await urlPinnedDigests(src))
 	return ready
+}
+
+/** The fetched checkout once {@link verifyFetched} passes on it: what every deploy builds and runs from. */
+export async function verifiedCheckout(): Promise<Checkout> {
+	const co = checkout()
+	await verifyFetched(co.target)
+	return co
 }
 
 function incomplete(target: string): Error {
