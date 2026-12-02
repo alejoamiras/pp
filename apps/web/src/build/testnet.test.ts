@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseStackManifest } from "@pp/bridge-core/stack-manifest"
 import { parseDeployment } from "@pp/testnet/schema"
-import { afterAll, describe, expect, test } from "vitest"
+import { afterAll, describe, expect, test, vi } from "vitest"
 import { scratchDir } from "../../scripts/proc"
 import { resolveSameOrigin } from "./same-origin"
 import { sponsoredFpcAddress } from "./sponsored-fpc"
@@ -159,6 +159,20 @@ describe("testnetTarget", () => {
 		for (const name of ["PP_STACK_MANIFEST", "PP_SANDBOX_ARTIFACTS", "PP_DATA", "PP_WEB_WALLETS"])
 			for (const value of ["x", ""])
 				await expect(testnetTarget(FIXTURE, { [name]: value }, FPC), name).rejects.toThrow(new RegExp(`${name} is set`))
+	})
+
+	test("names the file when its token check cannot even load", async () => {
+		vi.resetModules()
+		vi.doMock("@pp/testnet/token-pins", () => {
+			throw new Error("module load failed")
+		})
+		try {
+			const { testnetTarget: fresh } = await import("./testnet")
+			await expect(fresh(FIXTURE, {}, FPC)).rejects.toThrow(/testnet-own\.json its token pins could not be checked: /)
+		} finally {
+			vi.doUnmock("@pp/testnet/token-pins")
+			vi.resetModules()
+		}
 	})
 })
 

@@ -7,7 +7,7 @@
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact } from "./artifacts"
-import { deriveHubTokenInstance, hubTokenConstructor, hubTokenInstance, hubTokenSalt } from "./hub-token"
+import { deriveHubTokenInstance, hubTokenConstructor, hubTokenConstructorArgs, hubTokenInstance, hubTokenSalt } from "./hub-token"
 
 const HUB = AztecAddress.fromBigIntUnsafe(0x1234000000000000000000000000000000000000000000000000000000000abcn)
 const ERC20 = "0x00000000000000000000000000000000000e2c20"
@@ -71,5 +71,13 @@ describe("hub token keystone", () => {
 				hubTokenInstance(ctor, { hub: HUB, erc20: ERC20, words, tokenClassId: TOKEN_CLASS_ID, registry: REGISTRY }),
 			).rejects.toThrow(`${key} must be 0x00 followed by 31 bytes`)
 		}
+	})
+
+	it("takes decimals 0 through 255 and refuses any other value", () => {
+		for (const decimals of [0, 255]) expect(hubTokenConstructorArgs(HUB, { ...WORDS, decimals }, REGISTRY)[2]).toBe(decimals)
+		for (const decimals of [-1, 256, 1.5, Number.NaN])
+			expect(() => hubTokenConstructorArgs(HUB, { ...WORDS, decimals }, REGISTRY), String(decimals)).toThrow(
+				"decimals must be a uint8",
+			)
 	})
 })

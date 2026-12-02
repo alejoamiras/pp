@@ -45,8 +45,9 @@ export async function testnetTarget(file: string | undefined, env: TargetEnv, fp
 	for (const name of OTHER_INPUTS) if (env[name] !== undefined) fail(name, "is set; a testnet build reads PP_DEPLOYMENT alone")
 	const d = readTestnetDeployment(file)
 	const { expected } = attempt(file, () => requireSections(d, ["expected"]))
-	const { tokenPinsProblem } = await import("@pp/testnet/token-pins")
-	const problem = await tokenPinsProblem({ ...d, expected })
+	const problem = await import("@pp/testnet/token-pins")
+		.then((m) => m.tokenPinsProblem({ ...d, expected }))
+		.catch((e: unknown) => `its token pins could not be checked: ${e instanceof Error ? e.message : String(e)}`)
 	if (problem) fail(file, problem)
 	return testnetTargetOf(file, d, fpc)
 }
