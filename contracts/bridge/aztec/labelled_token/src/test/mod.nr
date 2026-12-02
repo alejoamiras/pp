@@ -9,5 +9,6 @@ mod public;
 mod request;
 mod shield;
 mod transfer;
+mod unshield_pair;
 pub mod utils;
 mod views;
