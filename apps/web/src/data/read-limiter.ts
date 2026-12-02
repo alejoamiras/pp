@@ -34,3 +34,16 @@ export function readLimiter(size: number): <T>(rank: bigint, read: () => Promise
 			next()
 		})
 }
+
+/** `call`, except that a call while another for the same `key` is queued or running joins that one. */
+export function coalesced<A extends unknown[], T>(key: (...a: A) => string, call: (...a: A) => Promise<T>): (...a: A) => Promise<T> {
+	const running = new Map<string, Promise<T>>()
+	return (...a) => {
+		const k = key(...a)
+		const joined = running.get(k)
+		if (joined !== undefined) return joined
+		const started = call(...a).finally(() => running.delete(k))
+		running.set(k, started)
+		return started
+	}
+}

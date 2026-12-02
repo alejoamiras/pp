@@ -5,6 +5,7 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { type AbiType, decodeFunctionSignature, type EventMetadataDefinition, EventSelector } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeL2ToL1MessageHash } from "@aztec-labs/stdlib/hash"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { computeL2ToL1MembershipWitness, getL2ToL1MessageLeafId, type OutboxRootsReader } from "@aztec-labs/stdlib/messaging"
@@ -50,7 +51,7 @@ export type ExitProof = ExitWitness & { numCheckpointsInEpoch: bigint; leafIndex
 
 export type ExitNode = Pick<
 	AztecNode,
-	"getPublicLogsByTags" | "getTxReceipt" | "getL2ToL1Messages" | "getBlock" | "getCheckpointsData" | "getBlockNumber" | "getBlockData"
+	"getPublicLogsByTags" | "getTxReceipt" | "getL2ToL1Messages" | "getBlock" | "getCheckpointsData" | "getChainTips"
 >
 
 export type ExitReader = Pick<PublicClient, "getLogs" | "request" | "simulateContract" | "waitForTransactionReceipt">
@@ -130,8 +131,8 @@ function bodyOf(kind: TicketKind, e: Record<string, unknown>): TicketBody {
 	return kind === "ragequit" ? { kind, ...common, label: integer(e.label) } : { kind, ...common }
 }
 
-/** A ticket event as the hub emitted it: what it says, its transaction and its L2 block. */
-export type TicketEvent = { body: TicketBody; tx: Hex; block: number }
+/** A ticket event as the hub emitted it: what it says, its transaction, and its L2 block's number and hash. */
+export type TicketEvent = { body: TicketBody; tx: Hex; block: number; blockHash: Hex }
 
 type Found = TicketEvent
 
@@ -160,6 +161,7 @@ async function found(
 		body: bodyOf(kind, e.event),
 		tx: e.metadata.txHash.toString() as Hex,
 		block: Number(e.metadata.l2BlockNumber),
+		blockHash: e.metadata.l2BlockHash.toString() as Hex,
 	}))
 }
 
@@ -167,11 +169,14 @@ async function found(
  * One transaction's tickets, each with its index among the transaction's own messages. `group` is
  * ticket events of `tx` in emission order, holding every event with each body it holds (one payee's
  * events qualify): identical bodies take the transaction's matching messages in turn.
- * @throws BridgeClientError `RPC_INCONSISTENT` when the transaction does not carry a ticket's message
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt is of another block than the events (an
+ * inclusion on another fork can order the messages otherwise) or does not carry a ticket's message
  */
 export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly TicketEvent[]): Promise<ExitTicket[]> {
 	const receipt = await c.node.getTxReceipt(TxHash.fromString(tx), { includeTxEffect: true })
 	if (!receipt.txEffect) throw new BridgeClientError("RPC_INCONSISTENT")
+	const at = receipt.blockHash?.toString().toLowerCase()
+	if (group.some((f) => f.blockHash.toLowerCase() !== at)) throw new BridgeClientError("RPC_INCONSISTENT")
 	const messages = receipt.txEffect.l2ToL1Msgs.map((m) => m.toString() as Hex)
 	const indices = messageIndices(
 		group.map((f) => exitMessageHash(c.deployment, f.body).toString() as Hex),
@@ -182,21 +187,26 @@ export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly T
 
 /**
  * The hub's ticket events for the deployment's token from L2 block `fromBlock` (default: the first)
- * to the node's tip, optionally only those paying `payee`, ordered by block. Every page is anchored at
- * the tip's hash, so a backend behind it fails the read; `finalized` is the node's finalized block,
- * read first, capped at that tip: every event at or below it is in the answer and is final.
- * @throws BridgeClientError `RPC_INCONSISTENT` when the node names no tip
+ * to the node's proposed tip, optionally only those paying `payee`, ordered by block. One chain-tips
+ * answer gives both that tip and the finalized block, so both are of one branch; every page is anchored
+ * at the tip's hash, so a backend without it fails the read. `finalized` is capped at the tip: every
+ * event at or below it is in the answer and is final.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the tips name no proposed block or no finalized one
  */
 export async function exitTicketEvents(
 	c: ExitContext,
 	a: { payee?: Address; fromBlock?: bigint },
 ): Promise<{ events: TicketEvent[]; finalized: number }> {
-	const finalized = Number(await c.node.getBlockNumber("finalized"))
-	const tip = await c.node.getBlockData("latest")
-	if (!tip) throw new BridgeClientError("RPC_INCONSISTENT")
-	const anchor = { number: tip.header.getBlockNumber(), hash: tip.blockHash }
+	const tips = await c.node.getChainTips()
+	const finalized = tips?.finalized?.block?.number
+	if (!tips?.proposed?.hash || typeof tips.proposed.number !== "number" || typeof finalized !== "number") {
+		throw new BridgeClientError("RPC_INCONSISTENT")
+	}
+	const anchor = { number: tips.proposed.number, hash: BlockHash.fromString(tips.proposed.hash) }
 	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
-	const all = (await Promise.all([found(c, "ragequit", from, anchor), found(c, "public", from, anchor)])).flat()
+	// One kind after the other: a listing is one request at a time, and a failure stops it.
+	const all: Found[] = []
+	for (const kind of ["ragequit", "public"] as const) all.push(...(await found(c, kind, from, anchor)))
 	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
 	const events = all
 		.filter((f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)))

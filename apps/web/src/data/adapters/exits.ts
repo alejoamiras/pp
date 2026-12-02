@@ -19,7 +19,7 @@ import { registeredBy } from "../capabilities"
 import { BridgeFailure } from "../errors"
 import { parseAztecAddress } from "../parse"
 import type { AztecPort, Deployment, ExitBody, ExitPort, ExitRow } from "../ports"
-import { readLimiter } from "../read-limiter"
+import { coalesced, readLimiter } from "../read-limiter"
 import type { AztecAddress, ExitTicket } from "../stack-types"
 import { type AztecDeps, sendThroughWallet } from "./aztec"
 import type { StackL1 } from "./l1"
@@ -79,7 +79,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 	// A transaction's tickets are kept per payee: its group, and so its read, holds only that payee's events.
 	const finalEvents = new Map<string, { from?: bigint; events: TicketEvent[] }>()
 	const finalTx = new Map<string, CoreExitTicket[]>()
-	const statusRead = new Set<string>()
+	const attempted = new Set<string>()
 	const keyOf = (tx: Hex, i: number) => ({ deployment: d.deployment.id, l2TxHash: tx, messageIndexInTx: i })
 	/** A transaction's rows; one whose read fails lists its events without tickets, and leaves every other row alone. */
 	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number): Promise<ExitRow[]> => {
@@ -119,28 +119,35 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				sent: () => on.sent?.(),
 			})
 		},
-		async tickets(payee) {
-			const p = payee.toLowerCase() as Address
-			const kept = finalEvents.get(p) ?? { events: [] }
-			const read = await pool(LISTING_RANK, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
-			const { finalized } = read
-			// Hardening: an event below the cursor is one already kept, and listing it twice would break its transaction's indices.
-			const events = kept.from === undefined ? read.events : read.events.filter((e) => BigInt(e.block) >= (kept.from as bigint))
-			const from = BigInt(finalized) + 1n
-			// Each write is its own snapshot plus what it read, so a poll that ends late only moves the cursor back.
-			finalEvents.set(p, {
-				from: kept.from !== undefined && kept.from > from ? kept.from : from,
-				events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
-			})
-			const groups = byTransaction([...kept.events, ...events])
-			return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized)))).flat()
-		},
-		async status(t) {
-			const key = `${t.l2TxHash}:${t.messageIndexInTx}`
-			const status = await pool(statusRead.has(key) ? t.amount : FIRST_READ + t.amount, () => client.exitStatus(t))
-			statusRead.add(key)
-			return status
-		},
+		tickets: coalesced(
+			(payee: Address) => payee.toLowerCase(),
+			async (payee: Address): Promise<ExitRow[]> => {
+				const p = payee.toLowerCase() as Address
+				const kept = finalEvents.get(p) ?? { events: [] }
+				const read = await pool(LISTING_RANK, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
+				const { finalized } = read
+				// Hardening: an event below the cursor is one already kept, and listing it twice would break its transaction's indices.
+				const events = kept.from === undefined ? read.events : read.events.filter((e) => BigInt(e.block) >= (kept.from as bigint))
+				const from = BigInt(finalized) + 1n
+				// Each write is its own snapshot plus what it read, so a poll that ends late only moves the cursor back.
+				finalEvents.set(p, {
+					from: kept.from !== undefined && kept.from > from ? kept.from : from,
+					events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
+				})
+				const groups = byTransaction([...kept.events, ...events])
+				return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized)))).flat()
+			},
+		),
+		status: coalesced(
+			(t: ExitTicket) => `${t.l2TxHash}:${t.messageIndexInTx}`,
+			(t: ExitTicket) => {
+				const key = `${t.l2TxHash}:${t.messageIndexInTx}`
+				// Its first attempt, answered or not, is the only one that ranks as a first read.
+				const rank = attempted.has(key) ? t.amount : FIRST_READ + t.amount
+				attempted.add(key)
+				return pool(rank, () => client.exitStatus(t))
+			},
+		),
 		settle: (t, from, on) =>
 			client
 				.settle(

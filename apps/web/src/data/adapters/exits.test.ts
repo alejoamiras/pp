@@ -181,6 +181,7 @@ describe("the exits adapter", () => {
 		body: { kind: "ragequit", token: TOKEN, payee: PAYEE, amount, label: LABEL },
 		tx,
 		block,
+		blockHash: `0x${block.toString(16).padStart(64, "0")}`,
 	})
 	const [TX_A, TX_B, TX_C] = [A32("a1"), A32("b2"), A32("c3")] as Hex[]
 	const txsRead = (r: ReturnType<typeof rig>) => r.client.exitTicketsInTx.mock.calls.map(([tx]) => tx)
@@ -318,6 +319,43 @@ describe("the exits adapter", () => {
 			held[i]?.()
 		}
 		await Promise.all(reads)
+	})
+
+	test("ranks a row read again after a failed first read as a re-read, below a smaller row's first read", async () => {
+		const r = rig()
+		const ticket = (tx: Hex, amount: bigint) =>
+			({ kind: "public", token: TOKEN, payee: PAYEE, amount, l2TxHash: tx, messageIndexInTx: 0 }) as CoreExitTicket
+		const large = ticket(TX_A, 100n)
+		r.client.exitStatus.mockRejectedValueOnce(new BridgeClientError("RPC_FAILED", { source: "HttpRequestError" }))
+		await expect(r.exits.status(large as never)).rejects.toMatchObject({ code: "RPC_FAILED" })
+		const asked: Hex[] = []
+		const held: (() => void)[] = []
+		r.client.exitStatus.mockImplementation(async (t) => {
+			asked.push(t.l2TxHash)
+			await new Promise<void>((ok) => held.push(ok))
+			return "ready"
+		})
+		const busy = [TX_B, TX_C, L2_TX, A32("d4") as Hex].map((tx) => r.exits.status(ticket(tx, 1n) as never))
+		await vi.waitFor(() => expect(held).toHaveLength(4))
+		const reads = [r.exits.status(large as never), r.exits.status(ticket(A32("e5") as Hex, 1n) as never)]
+		held[0]?.()
+		await vi.waitFor(() => expect(asked).toHaveLength(5))
+		expect(asked[4]).toBe(A32("e5"))
+		for (let i = 1; i < 6; i++) {
+			await vi.waitFor(() => expect(held.length).toBeGreaterThan(i))
+			held[i]?.()
+		}
+		await Promise.all([...busy, ...reads])
+	})
+
+	test("joins a status read or a listing to the one already queued or running for the same row or payee", async () => {
+		const r = rig()
+		const t = { kind: "public", token: TOKEN, payee: PAYEE, amount: 1n, l2TxHash: TX_A, messageIndexInTx: 0 } as CoreExitTicket
+		await Promise.all([r.exits.status(t as never), r.exits.status(t as never)])
+		await Promise.all([r.exits.tickets(PAYEE), r.exits.tickets(PAYEE.toUpperCase() as Address)])
+		expect([r.client.exitStatus.mock.calls.length, r.client.exitTicketEvents.mock.calls.length]).toEqual([1, 1])
+		await r.exits.status(t as never)
+		expect(r.client.exitStatus.mock.calls.length).toBe(2)
 	})
 
 	test("lists each payee's own tickets of a finalized transaction that pays two payees, whichever is listed first", async () => {

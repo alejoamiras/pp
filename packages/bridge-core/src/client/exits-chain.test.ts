@@ -6,6 +6,7 @@ import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { EventSelector } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeL2ToL1MessageHash, computeLogTag } from "@aztec-labs/stdlib/hash"
+import { MAX_LOGS_PER_TAG } from "@aztec-labs/stdlib/interfaces/api-limit"
 import { Tag } from "@aztec-labs/stdlib/logs"
 import { computeL2ToL1MembershipWitnessFromMessagesInEpoch } from "@aztec-labs/stdlib/messaging"
 import { TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
@@ -78,6 +79,7 @@ const settledFor = (t: ExitTicket, w: { epoch: bigint; leafId: bigint }, tx: Has
 })
 
 const TIP_HASH = toHex(0x7en, { size: 32 })
+const zeroHash = toHex(0n, { size: 32 })
 const TX_A = toHex(0xaan, { size: 32 })
 const TX_B = toHex(0xbbn, { size: 32 })
 
@@ -133,9 +135,12 @@ async function world() {
 	}
 	const hashOf = (n: bigint) => toHex(n + (state.fork << 64n), { size: 32 })
 	const node = {
-		getPublicLogsByTags: vi.fn(async (q: { tags: Tag[]; fromBlock?: number; toBlock?: number }) => [
-			logs.filter((l) => l.tag.equals(q.tags[0]!) && l.blockNumber >= (q.fromBlock ?? 0) && l.blockNumber < (q.toBlock ?? Infinity)),
-		]),
+		// A cursor's later page is the empty one: no tag here holds a full page of its own.
+		getPublicLogsByTags: vi.fn(async (q: { tags: (Tag | { tag: Tag })[]; fromBlock?: number; toBlock?: number }) => {
+			const t = q.tags[0]!
+			if ("tag" in t) return [[]]
+			return [logs.filter((l) => l.tag.equals(t) && l.blockNumber >= (q.fromBlock ?? 0) && l.blockNumber < (q.toBlock ?? Infinity))]
+		}),
 		// The node leaves the effect out unless asked for it.
 		getTxReceipt: vi.fn(async (h: TxHash, o?: { includeTxEffect?: boolean }) => {
 			const tx = h.toString() as Hex
@@ -146,6 +151,7 @@ async function world() {
 				txHash: h,
 				epochNumber: 1,
 				blockNumber: blocks[tx],
+				blockHash: toHex(blocks[tx]!, { size: 32 }),
 				txIndexInBlock: 0,
 				...(o?.includeTxEffect ? { txEffect: { l2ToL1Msgs: msgs } } : {}),
 			}
@@ -153,8 +159,10 @@ async function world() {
 		getL2ToL1Messages: vi.fn(async () => [epoch]),
 		getBlock: vi.fn(async (n: number) => ({ checkpointNumber: 1, indexWithinCheckpoint: n - 5 })),
 		getCheckpointsData: vi.fn(async () => [{ checkpointNumber: 1 }]),
-		getBlockNumber: vi.fn(async (_tag?: string) => state.finalized),
-		getBlockData: vi.fn(async (_at: unknown) => ({ header: { getBlockNumber: () => state.tip }, blockHash: TIP_HASH }) as unknown),
+		getChainTips: vi.fn(async () => ({
+			proposed: { number: state.tip, hash: TIP_HASH },
+			finalized: { block: { number: state.finalized, hash: zeroHash }, checkpoint: { number: 1, hash: zeroHash } },
+		})),
 	}
 	const zero = toHex(0n, { size: 32 })
 	const header = ([tag]: readonly unknown[]) => {
@@ -289,17 +297,44 @@ describe("exit tickets", () => {
 		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
-	it("anchors every event read at the node's tip and counts as final only what that read covers, a finalized block past the tip included", async () => {
+	it("takes its tip and finalized block from one chain-tips answer, anchors every event page at that tip, and counts as final only what the read covers", async () => {
 		const { c, node, state } = await world()
 		state.finalized = 6
 		state.tip = 5
 		const { events, finalized } = await exitTicketEvents(c, {})
-		expect([events.map((e) => e.tx), finalized]).toEqual([[TX_A], 5])
-		for (const [q] of node.getPublicLogsByTags.mock.calls as unknown as [{ referenceBlock: unknown; toBlock: number }][]) {
-			expect([q.referenceBlock, q.toBlock]).toEqual([{ number: 5, hash: TIP_HASH }, 6])
-		}
+		expect([events.map((e) => e.tx), finalized, node.getChainTips.mock.calls.length]).toEqual([[TX_A], 5, 1])
+		const anchors = (
+			node.getPublicLogsByTags.mock.calls as unknown as [{ referenceBlock: { number: number; hash: unknown }; toBlock: number }][]
+		).map(([q]) => [q.referenceBlock.number, q.referenceBlock.hash?.toString(), q.toBlock])
+		expect(anchors).toEqual([
+			[5, TIP_HASH, 6],
+			[5, TIP_HASH, 6],
+		])
 		state.tip = 6
 		expect((await exitTicketEvents(c, {})).finalized).toBe(6)
+		node.getChainTips.mockResolvedValueOnce({ proposed: { number: 6, hash: TIP_HASH } } as never)
+		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	it("anchors a second page of events as it anchors the first", async () => {
+		const { c, node } = await world()
+		const read = node.getPublicLogsByTags.getMockImplementation()!
+		node.getPublicLogsByTags.mockImplementationOnce(async (q) => {
+			const [page] = await read(q)
+			const full = Array.from({ length: MAX_LOGS_PER_TAG }, (_, i) => ({ ...page![0]!, txIndexWithinBlock: 0, logIndexWithinTx: i }))
+			return [full]
+		})
+		await exitTicketEvents(c, {})
+		const calls = node.getPublicLogsByTags.mock.calls as unknown as [{ referenceBlock: { number: number }; toBlock: number }][]
+		expect(calls.length).toBe(3)
+		for (const [q] of calls) expect([q.referenceBlock.number, q.toBlock]).toEqual([1_000, 1_001])
+	})
+
+	it("refuses a transaction's receipt from another block than its events", async () => {
+		const { c, node } = await world()
+		const read = node.getTxReceipt.getMockImplementation()!
+		node.getTxReceipt.mockImplementation(async (h, o) => ({ ...(await read(h, o)), blockHash: toHex(0x99n, { size: 32 }) }) as never)
+		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
 	it("reads a ticket as proving while its transaction comes back without its effect", async () => {
