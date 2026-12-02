@@ -10,7 +10,8 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
    tip's: from `latest` in the standalone, from the configured tag under `startBot`.
 2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root.
-3. Rebuilds the approved birth set (see Births).
+3. Builds the approved birth set from the verdicts it kept since its last pin and the blocks after it
+   (see Births), and halts with `births_pending` while a birth is still unjudged.
 4. Halts with `size_mismatch` when the record holds one of these roots with a list of another length.
    One root has one honest list, so one of the two lists is collapsed, and the feed must not replace
    the length on chain. It drops the list it fetched and downloads the feed again on a later tick, no
@@ -25,10 +26,19 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 5. Posts when the pool root or the birth root changed, or when 300 s of Aztec chain time passed since
    the last post, with the length of each list. Before sending, it checks the registry's `post_root`
    assertions itself (sequence, non-zero root, monotonic block and time, observation lag ≤ 1800 s,
-   lengths), so a refused post is a logged skip, not a failed transaction.
+   lengths), so a refused post is a logged skip, not a failed transaction. The lag counts the tick's
+   own time since it read the tip, and is checked again once the snapshot body is built, just before
+   the send; a late post is skipped with `lag` and changes nothing the bot serves.
 
 Each length is the one the bot built its root from, so the record commits the list the bot saw: a
 feed that lied when the bot posted is not caught by any client (see `@pp/label-paths`).
+
+Every line the tick writes carries `tickMs`, the tick's time so far, and once the births are read their
+counts: `births` and `requests` judged, `fresh` receipts read, `pending`, `unresolved`, `contested`,
+`paidEvents`, `rescan` (`none`, `rollback` or `full`) and `syncMs`, the PXE sync. A tick that takes more
+than `tickWarnSec` (default 300) to decide writes `tick_slow`; the wait for a post's inclusion does not
+count. `births_stalled` warns once when the pending count has not fallen for `pendingStallTicks` ticks
+(default 10), and `births_unresolved` once when some births have stayed unresolved that long.
 
 ### The list cadence
 
@@ -77,15 +87,50 @@ root once the bot approves it. For each token in `config.tokens`, the bot's PXE 
 keys and decrypts the `BirthAnnouncement { label, secret, owner, amount }` events the token sends the
 registry's birth intake. For a shield, `owner` is the payer, whoever the note went to. It approves one only when the announcement's own transaction proves it:
 
-- the transaction succeeded, in a block at or below the tick's checkpointed block;
+- the transaction succeeded, in a block at or below the tick's checkpointed block that is that block
+  or in its archive, with an effect that is a leaf of the block's tx-effects tree (the node's witnesses,
+  verified by the bot), and in the block where the PXE found the announcement;
 - `label` equals `birthLabel(token, owner, amount, secret)` (`@pp/bridge-spec/birth`);
-- the same transaction carries the token's public `ShieldDebited { birth_id, owner, amount }` with
-  `birth_id = birthId(label, secret)`, and the siloed birth nullifier.
+- the same transaction's verified effect carries the token's public `ShieldDebited { birth_id, owner,
+  amount }` with `birth_id = birthId(label, secret)`, and the siloed birth nullifier.
 
-The birth set, the sorted `hash_1(label)` of every approved birth, is rebuilt from the PXE on every
-tick. A restart or a `set_poster` therefore loses no birth. While the PXE is behind the
+The birth set is the sorted `hash_1(label)` of every approved birth. While the PXE is behind the
 checkpointed block, the tick posts nothing: a partial set would drop births from the root. Logs name
 a refused birth by its transaction hash and a reason, never by an announced field.
+
+### What a tick reads
+
+A verdict proven against the pin, a receipt anchored at or below it whose status agrees with itself
+and, for an announcement, sits in the block the PXE found the event in, is a fact about the pin's chain.
+The bot keeps such verdicts in memory with the pin they were read at, and a later tick reuses them
+when its own pin links to that one: the same block, or a later one whose archive proves it. Each tick
+still reads every event from the PXE, which is local, but reads receipts only for events it has not
+judged, and `RequestPaid` events only for the blocks after the last pin. A tick costs what changed
+since the last one, not the whole history.
+
+- **Reorg.** When the last pin does not link, the tick rolls back to the node's proven tip, kept with the
+  pin once its archive proved it: verdicts at or below that block stay, and the tick reads again above
+  it. Without such a block it scans in full. A rollback or rescan logs `birth_rescan`.
+- **Failed reads.** A failed read that finds events (the PXE, the payment query, the link check) or a
+  pin that changes during the tick fails the tick, keeping nothing. A failed receipt read leaves its
+  event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
+  once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
+- **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
+  contradicts itself, or an event the PXE reports in another block than its receipt is refused for
+  the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
+  no longer returns, or reports in another block, stands and counts as unresolved. `contested` counts
+  the unresolved items that share a label or a commitment with another request.
+- **Restart.** The kept verdicts live in memory only, so a restart, like a reorg below the proven tip,
+  costs one full scan. At 2^18 births, 135 ms per node call and 8 reads in flight, that is about 17
+  minutes when shields come 21 to a transaction, and hours when every birth is its own transaction.
+
+Limits of an inconsistent node, all cleared by the next tick whose answers agree:
+
+- after a restart or a rollback, one post can omit a label an earlier post had;
+- in a conflict group (a label or commitment more than one opening names, or a commitment with more
+  than one candidate payment), one post can admit a label the rules refuse, as a full scan of the same
+  answers would. `contested` shows it when the hidden member was judged; a member the PXE never
+  returned is not counted.
 
 ### Payment requests
 
@@ -93,8 +138,10 @@ A request's label takes two transactions: the opening (A), which sends the intak
 `RequestAnnouncement { label, secret, key_hash, commitment }`, and a payment (B) by any holder of
 the code, which logs `RequestPaid { commitment, payer, amount }` in public. Against the tick's pin:
 
-1. The bot pages the token's `RequestPaid` events to find candidate payments by commitment. An
-   unpaid request costs one PXE event and no receipt read; it stays pending and is not logged.
+1. The bot pages the token's `RequestPaid` events over the blocks after its last pin, each page
+   anchored at the pin's hash, so the node answers as of that block or refuses, and keeps them as
+   candidate payments by commitment. An unpaid request costs one PXE event and no receipt read; it
+   stays pending and is not logged.
 2. It reads the announcements through the intake's PXE only, which checks each event against its
    own transaction, and refuses one with a field outside the scalar field (`invalid_fields`).
 3. For a paid commitment, A must have succeeded at or below the pin, in a block that is the pin or
@@ -105,7 +152,8 @@ the code, which logs `RequestPaid { commitment, payer, amount }` in public. Agai
 4. Each candidate B is checked the same way and must carry the commitment's completion nullifier.
    The payer and amount come from B's own `RequestPaid` log for that commitment, never from the
    event endpoint. Two standing payments refuse the request (`double_paid`); a payment above the pin
-   leaves it pending.
+   leaves it pending, and one the log query places in another block than its receipt is refused for
+   the tick (`inconsistent`).
 5. Among the requests that stand, every label and every commitment named more than once is refused
    (`duplicate`); an exact repeat of one event counts once.
 
@@ -120,10 +168,10 @@ and amount the bot never saw; nothing the bot decides depends on them today.
 
 The bot reads one intake, the one its intake secret derives.
 
-- **Pause and resume.** `set_birth_intake(0)` refuses shields, openings and payments proven after it
-  ("birth intake unset"). A shield or opening proven before the pause still lands until its expiry,
-  `SPEND_WINDOW` (30 minutes) after its anchor, and announces to the paused intake; a payment proven
-  before the pause reverts with "intake changed", which leaves its request payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)` resumes,
+- **Pause and resume.** `set_birth_intake(0)` refuses shields, openings and payments anchored after it
+  ("birth intake unset"). A shield or opening anchored before the pause still lands until its expiry,
+  `SPEND_WINDOW` (30 minutes) after its anchor, and announces to the paused intake; a payment anchored
+  before the pause and executed after it reverts with "intake changed", which leaves its request payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)` resumes,
   and every code opened before the pause is payable again. Do not restart a standalone bot during
   the pause: it refuses to start while the registry names another intake.
 - **Rotation.** Do not move to another intake while balances are outstanding. The bot restarted
@@ -227,7 +275,12 @@ downloads the leaves in the same attempt only when that root is not the root of 
 
 ## Tests
 
-- Unit: `bun run --cwd packages/asp-bot test`.
+- Unit: `bun run --cwd packages/asp-bot test`. `src/births/incremental.property.test.ts` replays random
+  histories (reorgs, restarts, failed and contradictory reads) against a chain model and checks every
+  set the reader returns against a full scan of the same chain at the same pin.
+- Tick cost: `bun run --cwd packages/asp-bot bench:tick` times the birth half of a tick against a fake
+  node that sleeps 135 ms per call: the old full scan against the new tick, then about 2^18 kept births
+  with the network's most arrivals between ticks, and the kept state's memory.
 - Against the local stack (after `bun run demo:prepare` once per worktree):
   `bun run --cwd packages/asp-bot test:integration` boots `bun run demo`, deploys a registry per
   suite and runs them end to end. `bot` checks the first post. `births` checks a shield's birth, a
