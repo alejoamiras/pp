@@ -10,7 +10,7 @@ import type { RelayedScriptOptions } from "./relayed-script.ts"
 
 const KEY = `0x${"11".repeat(32)}` as const
 const RAW = await signed(0)
-const DEPLOYER = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+const DEPLOYER = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A" as const
 
 let dir: string
 let co: Checkout
