@@ -23,6 +23,8 @@ import {
 } from "./exits-chain"
 import type { KeyValueStore } from "./journal"
 import { laggingTolerant } from "./lagging"
+import { MAX_SETTLES } from "./multicall"
+import { type SettleOutcome, settleBatch } from "./settle-batch"
 import { bridgeNode } from "./node-transport"
 import { type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
 import { prepareBridgeSpend } from "./prepare"
@@ -110,6 +112,10 @@ export interface BridgeClient {
 	exitStatus(t: ExitTicket): Promise<ExitStatus>
 	/** Settles `t` on Ethereum from `l1`, or returns the transaction that already did. */
 	settle(t: ExitTicket, l1: WalletClient): Promise<Hash>
+	/** Settles tickets of one payee in one Multicall3 transaction; see `settleBatch` for the checks and outcomes. */
+	settleBatch(tickets: readonly ExitTicket[], l1: WalletClient): Promise<SettleOutcome[]>
+	/** Most tickets `settleBatch` takes here: `MAX_SETTLES` where Multicall3's pinned code is, else 0. */
+	settleLimit(): Promise<number>
 }
 
 export type ClientIo = {
@@ -230,5 +236,7 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		exitTicketsInTx: (tx, group) => exits((c) => exitTicketsInTx(c, tx, group)),
 		exitStatus: (t) => exits((c) => exitStatus(exitReads(c), t)),
 		settle: (t, l1) => exits((c) => settle(c, t, l1)),
+		settleBatch: (tickets, l1) => exits((c) => settleBatch(c, tickets, l1)),
+		settleLimit: () => exits(async (c) => (c.deployment.maxBatch > 1 ? MAX_SETTLES : 0)),
 	} satisfies BridgeClient)
 }

@@ -427,27 +427,50 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 	}
 }
 
+/**
+ * A wallet's send. Awaited inside the try: a wallet client can throw before it returns a promise.
+ * Anything but the user's no may follow a broadcast, as in `submit`, so it is never reported as a failed read.
+ */
+export async function walletSend(write: () => Promise<Hash>): Promise<Hash> {
+	try {
+		return await write()
+	} catch (e) {
+		throw walletRefusal(e) ?? new BridgeClientError("UNCERTAIN", innermostSource(e))
+	}
+}
+
+/** The portal's settle calldata for a ready ticket, as a direct settle sends it. */
+export function settleData(t: ExitTicket, w: ExitProof): Hex {
+	const proof = [w.epoch, w.numCheckpointsInEpoch, w.leafIndex, w.path] as const
+	return t.kind === "ragequit"
+		? encodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, functionName: "settleRagequit", args: [t.payee, t.amount, t.label, ...proof] })
+		: encodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, functionName: "settlePublicExit", args: [t.payee, t.amount, ...proof] })
+}
+
+/**
+ * The wallet's account, once it is on the deployment's chain.
+ * @throws BridgeClientError `RPC_FAILED` without an account; `CHAIN_MISMATCH` on another chain
+ */
+export async function settlingAccount(c: ExitContext, l1: WalletClient): Promise<Account> {
+	const { account, chain } = l1
+	if (!account) throw new BridgeClientError("RPC_FAILED", { source: "AccountNotFoundError" })
+	if ((await l1.getChainId()) !== c.deployment.chainId || (chain && chain.id !== c.deployment.chainId))
+		throw new BridgeClientError("CHAIN_MISMATCH")
+	return account
+}
+
 async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t: ExitTicket, w: ExitProof): Promise<Hash> {
 	const base = { address: c.deployment.portal, abi: PROCESSOR_PORTAL_ABI, account } as const
 	const proof = [w.epoch, w.numCheckpointsInEpoch, w.leafIndex, w.path] as const
 	const chain = l1.chain ?? null
-	// Awaited inside the try: a wallet client can throw before it returns a promise. Anything but the
-	// user's no may follow a broadcast, as in `submit`, so it is never reported as a failed read.
-	const send = async (write: () => Promise<Hash>): Promise<Hash> => {
-		try {
-			return await write()
-		} catch (e) {
-			throw walletRefusal(e) ?? new BridgeClientError("UNCERTAIN", innermostSource(e))
-		}
-	}
 	if (t.kind === "ragequit") {
 		const call = { ...base, functionName: "settleRagequit", args: [t.payee, t.amount, t.label, ...proof] } as const
 		await c.reader.simulateContract(call)
-		return send(() => l1.writeContract({ ...call, chain }))
+		return walletSend(() => l1.writeContract({ ...call, chain }))
 	}
 	const call = { ...base, functionName: "settlePublicExit", args: [t.payee, t.amount, ...proof] } as const
 	await c.reader.simulateContract(call)
-	return send(() => l1.writeContract({ ...call, chain }))
+	return walletSend(() => l1.writeContract({ ...call, chain }))
 }
 
 /**
@@ -460,10 +483,7 @@ async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t:
  * wallet's send fails any other way than the user's refusal; `REVERTED`
  */
 export async function settle(c: ExitContext, t: ExitTicket, l1: WalletClient): Promise<Hash> {
-	const { account, chain } = l1
-	if (!account) throw new BridgeClientError("RPC_FAILED", { source: "AccountNotFoundError" })
-	if ((await l1.getChainId()) !== c.deployment.chainId || (chain && chain.id !== c.deployment.chainId))
-		throw new BridgeClientError("CHAIN_MISMATCH")
+	const account = await settlingAccount(c, l1)
 	const io = exitReads(c)
 	return settleWith(io, t, async (w) => {
 		const hash = await sendSettle(c, l1, account, t, w)

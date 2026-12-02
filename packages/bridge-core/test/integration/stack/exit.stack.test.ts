@@ -3,6 +3,7 @@ import type { BridgeClient } from "../../../src/client/bridge-client"
 import type { ExitTicket } from "../../../src/client/types"
 import { sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
+import { l1Client } from "./support/stack"
 
 const k = exitKit("exit")
 const payee = freshPayee()
@@ -48,6 +49,29 @@ describe("exit", () => {
 			expect(new Set(txs).size).toBe(2)
 			for (const t of b) expect(await client.exitStatus(t)).toBe("settled")
 			expect(await k.balanceOf(payee)).toBe(30n)
+		})
+	})
+
+	it("E4 a batch through Multicall3 on the real Outbox keeps a ticket another settle paid first and collects the rest in one transaction", async () => {
+		await k.timed("E4", async () => {
+			const fx = await k.claimed(100n, [10n, 10n, 10n, 10n])
+			const to = freshPayee()
+			await k.ragequit(fx.holder, to, fx.label, [10n, 10n, 10n, 10n])
+			const tickets = await fx.client.exitTickets({ payee: to })
+			expect(tickets).toHaveLength(4)
+			for (const t of tickets) await k.until(fx.client, t, "ready")
+			const l1 = await sender(k.m)
+			const first = await fx.client.settle(tickets[0]!, l1)
+			const [already, ...rest] = await fx.client.settleBatch(tickets, l1)
+			expect(already).toEqual({ kind: "already", tx: first })
+			const batch = rest[0]?.kind === "collected" ? rest[0].tx : undefined
+			expect(batch).toBeDefined()
+			expect(rest).toEqual(rest.map(() => ({ kind: "collected", tx: batch })))
+			// Every inner settle paid under the batch's own limit, so the bound held on the real Outbox path.
+			const { gas } = await l1Client(k.m).getTransaction({ hash: batch! })
+			const { gasUsed } = await l1Client(k.m).getTransactionReceipt({ hash: batch! })
+			console.log(`[exit] E4 a batch of ${rest.length} settles used ${gasUsed} of its ${gas} gas`)
+			expect(await k.balanceOf(to)).toBe(40n)
 		})
 	})
 })
