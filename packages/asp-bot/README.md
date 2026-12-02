@@ -113,7 +113,9 @@ since the last one, not the whole history.
   it. Without such a block it scans in full. A rollback or rescan logs `birth_rescan`.
 - **Failed reads.** A failed read that finds events (the PXE, the payment query, the link check), a
   payment page that places a payment outside the blocks it was asked for or a payment whose verdict is
-  kept in a new block, or a pin that changes during the tick fails the tick, keeping nothing. A failed receipt read leaves its
+  kept in a new block, or a pin that changes during the tick fails the tick, keeping nothing. A node that
+  keeps re-reporting such a kept payment fails every tick: nothing is posted, heartbeats included, until
+  its answers agree again or the bot restarts. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
   once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that

@@ -142,8 +142,9 @@ export class BirthReader {
 		const staged = emptyFacts()
 		if (base.from <= pin.number) {
 			for (const p of await this.src.payments(token, base.from, pin)) {
-				// The page for a block is read once, so one that contradicts itself or a kept verdict fails the tick. A
-				// candidate kept without a verdict holds only an earlier page's block, which a reorg can honestly move.
+				// The page for a block is read once, so one that contradicts itself or a kept verdict fails the tick. A candidate
+				// kept without a verdict may carry a block an earlier page misreported, which a later page may correct; refusing
+				// that would fail every tick from then on.
 				const txs = staged.paidIn.get(p.commitment) ?? new Map<string, number>()
 				const block = txs.get(p.txHash) ?? p.block
 				const proven = facts.payments.has(paymentKey(p.commitment, p.txHash))
