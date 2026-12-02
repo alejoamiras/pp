@@ -145,6 +145,27 @@ describe("checkDeposit", () => {
 			"target",
 		],
 		[
+			"a deposit to a malformed address",
+			(p) => {
+				p.to = "0x05"
+			},
+			"target",
+		],
+		[
+			"a deposit whose value is no number",
+			(p) => {
+				p.value = "one"
+			},
+			"target",
+		],
+		[
+			"an approval with another selector",
+			(p) => {
+				p.approvals = [{ ...approve(ENTRYPOINT, VALUE + 1n), data: "0xdeadbeef" }]
+			},
+			"approvals",
+		],
+		[
 			"a proof of another value",
 			(p) => {
 				p.signals[2] = VALUE + 1n

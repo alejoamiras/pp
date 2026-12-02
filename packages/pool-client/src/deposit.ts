@@ -1,4 +1,4 @@
-import { type Address, decodeFunctionData, encodeAbiParameters, type Hex, isAddressEqual, keccak256, size } from "viem"
+import { type Abi, type Address, decodeFunctionData, encodeAbiParameters, type Hex, isAddress, isAddressEqual, keccak256, size } from "viem"
 import { ENTRYPOINT_ABI, ERC20_ABI } from "./abi.ts"
 import { type DepositCheck, PoolClientError } from "./errors.ts"
 import { BN254_SCALAR_MODULUS } from "./sdk.ts"
@@ -43,16 +43,34 @@ export type DepositKeys = { open(noteData: NoteData): { opening: ChangeOpening; 
 const fail = (check: DepositCheck, why: string) => new PoolClientError("DEPOSIT_CHECK_FAILED", `${check}: ${why}`, { check })
 
 function call(kind: DepositCall["kind"], tx: SdkTx, to: Address, owner: Address, check: DepositCheck): DepositCall {
-	if (typeof tx.to !== "string" || !isAddressEqual(tx.to as Address, to)) throw fail(check, `${kind} targets ${String(tx.to)}, not ${to}`)
-	if (BigInt(tx.value) !== 0n) throw fail(check, `${kind} carries value ${tx.value}`)
+	const target = typeof tx.to === "string" && isAddress(tx.to, { strict: false }) ? tx.to : undefined
+	if (target === undefined || !isAddressEqual(target, to)) throw fail(check, `${kind} targets ${String(tx.to)}, not ${to}`)
+	if (!zeroValue(tx.value)) throw fail(check, `${kind} carries value ${String(tx.value)}`)
 	return { kind, from: owner, to, data: tx.data, value: 0n }
+}
+
+function zeroValue(v: unknown): boolean {
+	try {
+		return BigInt(v as bigint | string) === 0n
+	} catch {
+		return false
+	}
+}
+
+/** The SDK's calldata decoded, or the check named failed: an unknown selector or a bad encoding is no call this checks. */
+function decoded<const A extends Abi>(abi: A, data: Hex, check: DepositCheck) {
+	try {
+		return decodeFunctionData({ abi, data })
+	} catch {
+		throw fail(check, "the call does not decode")
+	}
 }
 
 function approvals(txs: readonly SdkTx[], e: DepositExpected): DepositCall[] {
 	if (txs.length !== e.approvals.length) throw fail("approvals", `expected ${e.approvals.length} approvals, got ${txs.length}`)
 	return txs.map((tx, i) => {
 		const c = call("approve", tx, e.asset, e.owner, "approvals")
-		const { functionName, args } = decodeFunctionData({ abi: ERC20_ABI, data: tx.data })
+		const { functionName, args } = decoded(ERC20_ABI, tx.data, "approvals")
 		if (functionName !== "approve") throw fail("approvals", `call ${i} is ${functionName}, not approve`)
 		const [spender, amount] = args
 		if (!isAddressEqual(spender, e.entrypoint)) throw fail("approvals", `approval ${i} names spender ${spender}`)
@@ -73,9 +91,9 @@ export function checkDeposit(
 ): { commitment: bigint; label: bigint; calls: DepositCall[] } {
 	const approves = approvals(r.approvalTxs, e)
 	const deposit = call("deposit", r.depositTx, e.entrypoint, e.owner, "target")
-	const decoded = decodeFunctionData({ abi: ENTRYPOINT_ABI, data: r.depositTx.data })
-	if (decoded.functionName !== "deposit") throw fail("target", `the entrypoint call is ${decoded.functionName}, not deposit`)
-	const [proof, noteData, aspCiphertext] = decoded.args
+	const entry = decoded(ENTRYPOINT_ABI, r.depositTx.data, "target")
+	if (entry.functionName !== "deposit") throw fail("target", `the entrypoint call is ${entry.functionName}, not deposit`)
+	const [proof, noteData, aspCiphertext] = entry.args
 	const [commitment, tokenId, value, context] = proof.pubSignals
 	if (tokenId !== BigInt(e.asset) || value !== e.value) throw fail("public", "the proof's asset or value differs from the request")
 	const opened = k.open(noteData)
