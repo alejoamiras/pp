@@ -7,8 +7,8 @@ import { fixed } from "./error-text"
  * How long one attempt at the bot's L1 reads may run, its body included. They are block headers without transactions,
  * 5.5 to 15.1 KB of JSON over eight testnet blocks measured (69 B per transaction hash; a 200M-gas block of plain
  * transfers would be about 660 KB), and one call's 32-byte word. 10 s carries 15 KB at 12 kbit/s and 660 KB at
- * 530 kbit/s. A read that never answers fails its tick at its step after about 55 s, and the next tick follows within
- * `IDLE_TICK_MS`, inside the 300 s heartbeat.
+ * 530 kbit/s. A read that never answers fails its tick at its step after about 41 s (55 s at most when error answers name
+ * a Retry-After), and the next tick follows within `IDLE_TICK_MS`, inside the 300 s heartbeat.
  */
 export const L1_READ_TIMEOUT_MS = 10_000
 

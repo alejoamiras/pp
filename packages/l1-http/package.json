@@ -5,7 +5,11 @@
 	"type": "module",
 	"exports": {
 		".": "./src/index.ts",
-		"./testing": "./test/support/rpc-server.ts"
+		"./testing": {
+			"types": "./test/support/rpc-server.ts",
+			"bun": "./test/support/rpc-server.ts",
+			"node": "./test/support/rpc-server.ts"
+		}
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit",

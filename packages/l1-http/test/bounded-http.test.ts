@@ -1,10 +1,11 @@
 import { createPublicClient, http, type Transport } from "viem"
-import { afterAll, expect, it } from "vitest"
+import { afterAll, afterEach, expect, it, vi } from "vitest"
 import { BOUNDED_HTTP_KEY, boundedHttp } from "../src/index.ts"
 import { answerBlock, rpcServers, stallBody } from "./support/rpc-server.ts"
 
 const servers = rpcServers()
 afterAll(() => servers.close())
+afterEach(() => void vi.unstubAllGlobals())
 
 const reader = (transport: Transport) => createPublicClient({ transport, ccipRead: false })
 
@@ -26,6 +27,16 @@ it("ends a read whose body stalls after its headers at the timeout, and the next
 	expect(requests).toBe(2)
 })
 
+it("ends at the timeout a body that the runtime leaves open once the request is aborted", async () => {
+	const partial = new TextEncoder().encode('{"jsonrpc":"2.0","id":')
+	vi.stubGlobal("fetch", async () => {
+		const body = new ReadableStream<Uint8Array>({ start: (c) => c.enqueue(partial) })
+		return new Response(body, { headers: { "content-type": "application/json" } })
+	})
+	const reads = reader(boundedHttp("http://127.0.0.1:9", { timeout: 300, retryCount: 0 }))
+	await expect(reads.getBlockNumber({ cacheTime: 0 })).rejects.toMatchObject({ name: "TimeoutError" })
+})
+
 it("waits at most its bound on a retry's Retry-After, however long the answer names", async () => {
 	let requests = 0
 	const url = await servers.serve(({ id }, res) => {
@@ -37,8 +48,9 @@ it("waits at most its bound on a retry's Retry-After, however long the answer na
 	expect(requests).toBe(2)
 })
 
-it("answers as viem's own fetch does for an error status with a body, a body that is not JSON, no body, and one past the cap", async () => {
+it("answers as viem's own fetch does for an error status with a body, a body that is not JSON, no body (204, 205, 304), and one past the cap", async () => {
 	const MiB = 1024 * 1024
+	const NO_BODY: Record<string, number> = { "/empty": 204, "/reset": 205, "/not-modified": 304 }
 	const url = await servers.serve(({ id, path }, res) => {
 		if (path === "/ok") return answerBlock(res, id)
 		if (path === "/down") return void res.writeHead(503, { "content-type": "text/plain", "retry-after": "2" }).end("upstream down")
@@ -51,7 +63,7 @@ it("answers as viem's own fetch does for an error status with a body, a body tha
 		if (path === "/announced")
 			return void res.writeHead(200, { "content-type": "application/json", "content-length": String(11 * MiB) }).write("{")
 		if (path === "/large") return void res.writeHead(200, { "content-type": "application/json" }).write("x".repeat(10 * MiB + 1))
-		res.writeHead(204).end()
+		res.writeHead(NO_BODY[path] ?? 204).end()
 	})
 	const outcome = (transport: Transport) =>
 		reader(transport)
@@ -68,7 +80,7 @@ it("answers as viem's own fetch does for an error status with a body, a body tha
 				}),
 			)
 	const outcomes = []
-	for (const path of ["/ok", "/down", "/rpc-error", "/text", "/empty", "/announced", "/large"]) {
+	for (const path of ["/ok", "/down", "/rpc-error", "/text", "/empty", "/reset", "/not-modified", "/announced", "/large"]) {
 		const viems = await outcome(http(`${url}${path}`, { retryCount: 0 }))
 		expect(await outcome(boundedHttp(`${url}${path}`, { timeout: 10_000, retryCount: 0 })), path).toEqual(viems)
 		outcomes.push(viems)
@@ -79,6 +91,8 @@ it("answers as viem's own fetch does for an error status with a body, a body tha
 		"InvalidInputRpcError",
 		"HttpRequestError",
 		"result",
+		"result",
+		"HttpRequestError",
 		"ResponseBodyTooLargeError",
 		"ResponseBodyTooLargeError",
 	])

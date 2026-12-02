@@ -6,41 +6,53 @@ import ts from "typescript"
 /**
  * viem's own `http` transport reads an answer's body after its timeout is cleared, so a body that stalls after its
  * headers holds the read for good. The workspaces that read an Ethereum RPC in production build every transport with
- * `@pp/l1-http`'s `boundedHttp`, and this refuses viem's `http` anywhere in their sources: a named import or re-export
- * of it, or a namespace import of viem that could reach it. Test files are skipped by name; scripts and e2e, which talk
- * to a local anvil, live outside these directories.
+ * `@pp/l1-http`'s `boundedHttp`, and this refuses direct use of viem's HTTP client anywhere in their sources: a named
+ * import or re-export of `http` or `getHttpRpcClient`, viem taken as a namespace or re-exported whole, and viem loaded
+ * at run time (`import()`, `require`, `import x = require`). A module of ours that re-exports viem's `http` from outside
+ * these directories is not seen. Test files are skipped by name; scripts and e2e, which talk to a local anvil, live
+ * outside these directories.
  */
 const ROOT = join(import.meta.dir, "..", "..")
 const DIRS = ["packages/pool-client/src", "packages/bridge-core/src", "packages/asp-bot/src", "apps/web/src"]
 const SOURCE = /\.[cm]?[jt]sx?$/
 const TEST = /\.(test|spec)\.[cm]?[jt]sx?$/
 const VIEM = /^viem(?:\/|$)/
+const HTTP_NAMES: ReadonlySet<string> = new Set(["http", "getHttpRpcClient"])
 
-const fromViem = (s: ts.Statement): s is ts.ImportDeclaration | ts.ExportDeclaration =>
-	(ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) &&
-	s.moduleSpecifier !== undefined &&
-	ts.isStringLiteral(s.moduleSpecifier) &&
-	VIEM.test(s.moduleSpecifier.text)
+const isViem = (n: ts.Node | undefined): boolean => n !== undefined && ts.isStringLiteralLike(n) && VIEM.test(n.text)
 
-/** The nodes of one import or export from viem that can reach its `http`, each with the reason. */
-function reaches(s: ts.ImportDeclaration | ts.ExportDeclaration): [ts.Node, string][] {
+/** What one static import or export from viem names that reaches its HTTP client, each with the reason. */
+function declared(s: ts.ImportDeclaration | ts.ExportDeclaration): [ts.Node, string][] {
 	const bindings = ts.isImportDeclaration(s) ? s.importClause?.namedBindings : s.exportClause
 	if (bindings === undefined) return ts.isExportDeclaration(s) ? [[s, "re-exports all of viem"]] : []
 	if (ts.isNamespaceImport(bindings) || ts.isNamespaceExport(bindings)) return [[s, "takes viem as a namespace"]]
 	const named = bindings.elements as ts.NodeArray<ts.ImportSpecifier | ts.ExportSpecifier>
-	return named.filter((e) => (e.propertyName ?? e.name).text === "http").map((e) => [e, "names viem's http"])
+	return named.filter((e) => HTTP_NAMES.has((e.propertyName ?? e.name).text)).map((e) => [e, "names viem's HTTP client"])
 }
 
-/** Each place in `text` that can reach viem's `http`, as `file:line: reason`. */
+/** What node `n` itself does that can reach viem's HTTP client, each with the reason. */
+function reaches(n: ts.Node): [ts.Node, string][] {
+	if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && isViem(n.moduleSpecifier)) return declared(n)
+	if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference) && isViem(n.moduleReference.expression))
+		return [[n, "requires viem"]]
+	if (!ts.isCallExpression(n) || !isViem(n.arguments[0])) return []
+	if (n.expression.kind === ts.SyntaxKind.ImportKeyword) return [[n, "imports viem at run time"]]
+	return ts.isIdentifier(n.expression) && n.expression.text === "require" ? [[n, "requires viem"]] : []
+}
+
+/** Each place in `text` that can reach viem's HTTP client, as `file:line: reason`. */
 export function viemHttp(file: string, text: string): string[] {
 	const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-	return sf.statements
-		.filter(fromViem)
-		.flatMap(reaches)
-		.map(([n, why]) => `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}: ${why}`)
+	const found: [ts.Node, string][] = []
+	const visit = (n: ts.Node): void => {
+		found.push(...reaches(n))
+		ts.forEachChild(n, visit)
+	}
+	visit(sf)
+	return found.map(([n, why]) => `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}: ${why}`)
 }
 
-test("the matcher catches viem's http however it is named, and passes viem's other names and other modules' http", () => {
+test("the matcher catches viem's HTTP client however it is reached, and passes viem's other names and other modules", () => {
 	const caught = [
 		`import { http } from "viem"`,
 		`import { createPublicClient, http as h } from "viem"`,
@@ -48,6 +60,10 @@ test("the matcher catches viem's http however it is named, and passes viem's oth
 		`export { http } from "viem"`,
 		`export * from "viem"`,
 		`import { http } from "viem/utils"`,
+		`import { getHttpRpcClient } from "viem/utils"`,
+		`async function f() { const { http } = await import("viem") }`,
+		`const viem = require("viem")`,
+		`import viem = require("viem")`,
 	]
 	for (const line of caught) expect(viemHttp("f.ts", line), line).toHaveLength(1)
 	const passed = [
@@ -56,11 +72,13 @@ test("the matcher catches viem's http however it is named, and passes viem's oth
 		`import http from "node:http"`,
 		`import { http } from "./local"`,
 		`import "viem"`,
+		`async function f() { await import("./local") }`,
+		`const http = require("node:http")`,
 	]
 	for (const line of passed) expect(viemHttp("f.ts", line), line).toEqual([])
 })
 
-test("no production source that reads an Ethereum RPC builds viem's own http transport", () => {
+test("no production source that reads an Ethereum RPC builds viem's own HTTP client", () => {
 	const listed = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...DIRS], { cwd: ROOT })
 	expect(listed.exitCode).toBe(0)
 	const files = listed.stdout

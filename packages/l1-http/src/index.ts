@@ -31,25 +31,43 @@ function clampRetryAfter(headers: Headers, maxS: number): Headers {
 	return clamped
 }
 
-/** The whole body, refused as viem refuses it: an announced length past the cap before reading, else at the cap. */
-async function readBody(res: Response & { body: ReadableStream<Uint8Array> }): Promise<Uint8Array<ArrayBuffer>> {
+/** Statuses in 200–599 whose answer has no body: a Response built with one, even empty, throws. */
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304])
+
+/**
+ * The whole body, refused as viem refuses it: an announced length past the cap before reading, else at the cap. An
+ * abort of `signal` cancels the read itself, so the bound holds even where a runtime leaves the body open on abort, and
+ * rejects with the signal's reason, which viem reads as its timeout.
+ */
+async function readBody(
+	res: Response & { body: ReadableStream<Uint8Array> },
+	signal?: AbortSignal | null,
+): Promise<Uint8Array<ArrayBuffer>> {
 	const announced = res.headers.get("content-length")
 	if (announced && Number(announced) > MAX_BODY_BYTES) {
 		await res.body.cancel().catch(() => {})
 		throw new ResponseBodyTooLargeError({ maxSize: MAX_BODY_BYTES, size: Number(announced) })
 	}
 	const reader = res.body.getReader()
+	const stop = () => void reader.cancel(signal?.reason).catch(() => {})
+	signal?.addEventListener("abort", stop, { once: true })
 	const chunks: Uint8Array[] = []
 	let size = 0
-	for (;;) {
-		const { done, value } = await reader.read()
-		if (done) break
-		size += value.byteLength
-		if (size > MAX_BODY_BYTES) {
-			await reader.cancel().catch(() => {})
-			throw new ResponseBodyTooLargeError({ maxSize: MAX_BODY_BYTES, size })
+	try {
+		signal?.throwIfAborted()
+		for (;;) {
+			const { done, value } = await reader.read()
+			signal?.throwIfAborted()
+			if (done) break
+			size += value.byteLength
+			if (size > MAX_BODY_BYTES) {
+				await reader.cancel().catch(() => {})
+				throw new ResponseBodyTooLargeError({ maxSize: MAX_BODY_BYTES, size })
+			}
+			chunks.push(value)
 		}
-		chunks.push(value)
+	} finally {
+		signal?.removeEventListener("abort", stop)
 	}
 	const body = new Uint8Array(size)
 	let at = 0
@@ -68,17 +86,26 @@ async function readBody(res: Response & { body: ReadableStream<Uint8Array> }): P
 function boundedFetch(maxRetryAfterS: number) {
 	return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
 		const res = await fetch(input, init)
-		const body = res.body ? await readBody(res as Response & { body: ReadableStream<Uint8Array> }) : null
-		return new Response(body, { status: res.status, statusText: res.statusText, headers: clampRetryAfter(res.headers, maxRetryAfterS) })
+		const meta = { status: res.status, statusText: res.statusText, headers: clampRetryAfter(res.headers, maxRetryAfterS) }
+		if (res.body === null || NULL_BODY_STATUSES.has(res.status)) {
+			await res.body?.cancel().catch(() => {})
+			return new Response(null, meta)
+		}
+		return new Response(await readBody(res as Response & { body: ReadableStream<Uint8Array> }, init?.signal), meta)
 	}
 }
 
 /**
  * viem's `http` at `url` with every wait on an answer bounded: each attempt, its body included, within `timeout`; a body
  * within 10 MiB, refused on its announced length before any of it is read; a retry's Retry-After within
- * `maxRetryAfterS`. Every answer it lets through reaches viem as viem's own fetch would have delivered it, so viem's
- * errors and retries are unchanged. A read that never answers fails after at most `retryCount + 1` timeouts and the
- * waits between them.
+ * `maxRetryAfterS`. Every answer with a status in 200–599 reaches viem as viem's own fetch would have delivered it, so
+ * viem's errors and retries are unchanged. A read that never answers fails after `retryCount + 1` timeouts and viem's
+ * backoff between them (about 4 × `timeout` + 1 s at the defaults); a retry after an error answer that names a
+ * Retry-After waits up to `maxRetryAfterS` instead of the backoff.
+ *
+ * Two limits. A per-request `signal` (viem's `request(args, { signal })`) replaces viem's timer, so such a read is
+ * bounded by that signal alone. An answer whose status lies outside 200–599 cannot be rebuilt as a Response; it reaches
+ * viem as an `HttpRequestError` without its status, which viem retries.
  */
 export function boundedHttp(url: string, o: BoundedHttpOptions): HttpTransport {
 	const { timeout, retryCount, maxRetryAfterS = MAX_RETRY_AFTER_S } = o
