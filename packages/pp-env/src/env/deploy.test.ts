@@ -5,12 +5,12 @@ import { join } from "node:path"
 import { keccak256, type PublicClient } from "viem"
 import { SENDER, signed } from "../send-path.fixtures.ts"
 import type { Checkout } from "./checkout.ts"
-import { deployPool } from "./deploy.ts"
+import { deployPool, ensureFixtures } from "./deploy.ts"
 import type { RelayedScriptOptions } from "./relayed-script.ts"
 
 const KEY = `0x${"11".repeat(32)}` as const
 const RAW = await signed(0)
-const DEPLOYER = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+const DEPLOYER = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A" as const
 
 let dir: string
 let co: Checkout
@@ -100,6 +100,26 @@ test.each([
 	// The fake script prints no deployment, so the deploy fails after it ran.
 	await expect(deploy(() => {}, skip)).rejects.toThrow()
 	expect(await calls()).toEqual(want)
+})
+
+test("a named forge runs the ffi check, the keyless build and the keyed script, and forgeBin's never runs", async () => {
+	const named = join(dir, "named-forge")
+	await writeFile(
+		named,
+		`#!/usr/bin/env bash\necho "named $1 key=\${PRIVATE_KEY:+set}" >> '${dir}/forge.log'\n[ "$1" = config ] && echo '{"ffi":false}'\nexit 0\n`,
+		{ mode: 0o755 },
+	)
+	const o = { rpcUrl: "http://127.0.0.1:1", co, deployerKey: KEY, deployer: DEPLOYER, workDir: join(dir, "run") }
+	// The fake script prints no deployment, so the deploy fails after it ran.
+	await expect(deployPool({ ...o, client: {} as PublicClient, forge: named })).rejects.toThrow()
+	expect(await calls()).toEqual(["named config key=", "named build key=", "named script key=set"])
+})
+
+test("the fixture build runs the forge it is given, once per binary, and forgeBin's never", async () => {
+	const named = join(dir, "fixtures-forge")
+	await writeFile(named, `#!/usr/bin/env bash\necho "fixtures $1" >> '${dir}/forge.log'\n`, { mode: 0o755 })
+	await Promise.all([ensureFixtures(named), ensureFixtures(named)])
+	expect(await calls()).toEqual(["fixtures build"])
 })
 
 test("the keyed script, a direct child that alone holds the key, sends through the relay, which is gone after", async () => {

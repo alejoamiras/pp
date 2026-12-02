@@ -1,6 +1,7 @@
 // verify-inputs <deployment file>
 // Loads no key. Checks, in order: the deployment file and its pinned endpoints, a clean working tree
-// (its line names the HEAD commit), the frozen lockfile, the forge binary's digest (PP_FORGE or PATH),
+// (its line names the HEAD commit), the frozen lockfile, the digest of the forge a keyed run uses (PP_FORGE,
+// else ~/.cache/pp/tools/foundry-1.7.1/forge),
 // FFI off, a forced bridge build against its pins, the own pool's pins or an operator's pool against its
 // `operator` block, the L2 class ids, and both endpoints' reads. Prints one line per check; exits 1 if any fails.
 import { assertTransport, GuardError } from "../guards"
@@ -15,8 +16,8 @@ import {
 	checkTree,
 	probeL1,
 	probeNode,
-	resolveForge,
 } from "../inputs"
+import { forgeBin } from "../forge"
 import { checkOperator } from "../operator"
 import type { TestnetDeployment } from "../schema"
 import { clientsOf, cliArgs, loadDeployment, main, report } from "./common"
@@ -37,9 +38,9 @@ await main(async () => {
 		throw new GuardError("argv", "verify-inputs takes the deployment file alone and checks live inputs")
 	const d = loadDeployment(file)
 	assertTransport(d, mode, true)
-	const forge = resolveForge(process.env)
+	const forge = forgeBin()
 	const results: CheckResult[] = [checkTree(), checkLockfile(), checkForge(forge)]
-	if (forge && results.every((r) => r.ok)) results.push(checkFfi(forge), checkBuild(forge))
+	if (results.every((r) => r.ok)) results.push(checkFfi(forge), checkBuild(forge))
 	if (d.target === "own") results.push(checkPoolPins())
 	const { l1, node } = clientsOf(d)
 	if (d.target !== "own") results.push(await operatorPins(l1, d))

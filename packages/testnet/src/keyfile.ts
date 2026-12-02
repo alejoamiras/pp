@@ -7,7 +7,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFi
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { isHex } from "viem"
-import { GuardError } from "./errors"
+import { GuardError, markKeysRead } from "./errors"
 
 /** A key's role decides how it is checked; L2 secrets are field elements, L1 keys secp256k1 private keys. */
 export type KeySpec = { name: string; kind: "l1" | "l2" }
@@ -142,6 +142,7 @@ export function loadKeys(
 	} finally {
 		closeSync(fd)
 	}
+	markKeysRead()
 	const { values } = parseKeyLines(text, path, new Set(specs.map((s) => s.name)))
 	const out: Record<string, `0x${string}`> = {}
 	for (const { name, kind } of specs) {

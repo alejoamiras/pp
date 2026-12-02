@@ -4,12 +4,13 @@
  */
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { type ParseArgsConfig, parseArgs } from "node:util"
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { createPublicClient, type PublicClient } from "viem"
 import { assertForkNode, assertL1Chain, assertNode, assertNoSeed, assertTransport, GuardError, type Mode } from "../guards"
+import { refusalLine } from "../errors"
 import { redact } from "../redact"
 import { generationName, parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
 import { l1Read, sendRpcOf } from "./wallet"
@@ -23,10 +24,16 @@ export type CliArgs<O extends Options> = {
 	rest: string[]
 }
 
-const MODE_OPTIONS = { rehearse: { type: "string" }, "rehearse-fork": { type: "string" } } as const satisfies Options
+const MODE_OPTIONS = {
+	rehearse: { type: "string" },
+	"rehearse-fork": { type: "string" },
+	"rehearse-fork-send": { type: "string" },
+} as const satisfies Options
 
 /**
- * The deployment file first, then `options`; `--rehearse <manifest>` and `--rehearse-fork <url>` exclude each other.
+ * The deployment file first, then `options`; `--rehearse <manifest>` and `--rehearse-fork <url>` exclude each
+ * other, and `--rehearse-fork-send <url>`, the endpoint in front of the fork that a fork run sends to, needs
+ * `--rehearse-fork`.
  * @throws GuardError `argv`
  */
 export function cliArgs<O extends Options>(argv: string[], options: O): CliArgs<O> {
@@ -38,13 +45,15 @@ export function cliArgs<O extends Options>(argv: string[], options: O): CliArgs<
 	}
 	const [file, ...rest] = parsed.positionals
 	if (!file) throw new GuardError("argv", "the deployment file comes first")
-	const { rehearse, "rehearse-fork": fork } = parsed.values as { rehearse?: string; "rehearse-fork"?: string }
+	const v = parsed.values as { rehearse?: string; "rehearse-fork"?: string; "rehearse-fork-send"?: string }
+	const [rehearse, fork, send] = [v.rehearse, v["rehearse-fork"], v["rehearse-fork-send"]]
 	if (rehearse !== undefined && fork !== undefined) throw new GuardError("argv", "--rehearse and --rehearse-fork exclude each other")
+	if (send !== undefined && fork === undefined) throw new GuardError("argv", "--rehearse-fork-send needs --rehearse-fork")
 	const mode: Mode =
 		rehearse !== undefined
 			? { kind: "rehearse", manifest: rehearse }
 			: fork !== undefined
-				? { kind: "rehearse-fork", url: fork }
+				? { kind: "rehearse-fork", url: fork, ...(send !== undefined && { sendUrl: send }) }
 				: { kind: "live" }
 	return { file, mode, values: parsed.values as CliArgs<O>["values"], rest }
 }
@@ -69,12 +78,16 @@ export function clientsOf(d: TestnetDeployment) {
 }
 
 /**
- * The file's send endpoint serves the mode's chain, as its read endpoint must.
- * @throws GuardError `chain`
+ * The file's send endpoint serves the mode's chain, as its read endpoint must, and on a fork is the pinned
+ * anvil too.
+ * @throws GuardError `chain` or `fork`
  */
 export async function assertSendChain(d: TestnetDeployment, mode: Mode): Promise<void> {
 	const send = sendRpcOf(d)
-	if (send !== d.network.l1Rpc) await assertL1Chain(createPublicClient({ transport: l1Read(send), ccipRead: false }), mode)
+	if (send === d.network.l1Rpc) return
+	const client = createPublicClient({ transport: l1Read(send), ccipRead: false })
+	await assertL1Chain(client, mode)
+	await assertForkNode(client, mode)
 }
 
 export type Guarded<K extends Section> = {
@@ -114,13 +127,21 @@ export const sendLogPath = (d: TestnetDeployment, run: string, mode: Mode): stri
 export function runDir(d: TestnetDeployment, run: string, mode: Mode): string {
 	const name = generationName(d)
 	const target = mode.kind === "live" ? name : `${name}-${mode.kind}`
-	// A rehearsal keeps its runs under its own root, so a finished rehearsal's journal never reads as
-	// a deploy to resume and two rehearsals never share one; a live run ignores it.
-	const rehearsalRoot = mode.kind === "live" ? undefined : process.env.PP_TESTNET_RUN_ROOT
-	const dir = join(rehearsalRoot || join(homedir(), ".cache", "pp", "testnet"), target, run)
+	const dir = join(runRoot(mode), target, run)
 	mkdirSync(dir, { recursive: true, mode: 0o700 })
 	chmodSync(dir, 0o700)
 	return dir
+}
+
+/**
+ * Where a run keeps its files. A rehearsal keeps them under its own root, `PP_TESTNET_RUN_ROOT`, so a
+ * finished rehearsal's journal never reads as a deploy to resume, two rehearsals never share one, and its
+ * cleanup removes what a killed run left; a live run ignores it. A relative root is taken from the working
+ * directory, as `deploy-pool` hands forge's copy under it to pp-env, which takes absolute paths only.
+ */
+export function runRoot(mode: Mode): string {
+	const rehearsalRoot = mode.kind === "live" ? undefined : process.env.PP_TESTNET_RUN_ROOT
+	return rehearsalRoot ? resolve(rehearsalRoot) : join(homedir(), ".cache", "pp", "testnet")
 }
 
 const bigints = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v)
@@ -151,7 +172,7 @@ export async function main(body: () => Promise<number | undefined>): Promise<nev
 		process.exit((await body()) ?? 0)
 	} catch (e) {
 		const refused = e instanceof GuardError
-		logLine(`${refused ? "refused" : "failed"}: ${e instanceof Error ? e.message : String(e)}`)
+		logLine(refused ? refusalLine(e) : `failed: ${e instanceof Error ? e.message : String(e)}`)
 		process.exit(refused ? 2 : 1)
 	}
 }

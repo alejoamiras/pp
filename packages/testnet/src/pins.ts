@@ -15,7 +15,7 @@ import { type Hex, keccak256 } from "viem"
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(here(path), "utf8")) as T
 
-/** The Foundry 1.7.1 release's linux-x64 forge, the binary CI's foundry-toolchain step installs. */
+/** The Foundry release's linux-x64 forge, the binary setup-foundry installs; a CI-gating test keeps the two on one version. */
 export const FORGE = readJson<{ version: string; sha256: Record<string, string> }>("../toolchain.json")
 
 export const sha256File = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex")

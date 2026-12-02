@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 // Upstream code runs in subprocesses with only these variables: no agent sockets, tokens or ambient FOUNDRY_*.
 const ENV_KEEP = ["PATH", "HOME", "LANG", "TMPDIR", "COREPACK_HOME"] as const
@@ -14,9 +14,12 @@ export function cleanEnv(extra: Record<string, string> = {}): Record<string, str
 	return { ...env, ...extra }
 }
 
-/** The repository's single Foundry pin. */
+/**
+ * The repository's single Foundry pin, as an absolute path: a bare `PP_FORGE=forge` would be read from the
+ * working directory but run from `PATH`. An empty `PP_FORGE` counts as unset.
+ */
 export function forgeBin(): string {
-	return process.env.PP_FORGE ?? join(homedir(), ".cache/pp/tools/foundry-1.7.1/forge")
+	return process.env.PP_FORGE ? resolve(process.env.PP_FORGE) : join(homedir(), ".cache/pp/tools/foundry-1.7.1/forge")
 }
 
 export function anvilBin(): string {
@@ -69,8 +72,8 @@ export async function installConfiguredSolc(contractsRoot: string): Promise<stri
  * Upstream's foundry.toml enables ffi, and Forge ignores FOUNDRY_FFI=false when the file sets it,
  * so the fetch patches the file and every forge call re-checks the effective value first.
  */
-export async function assertFfiDisabled(contractsRoot: string): Promise<void> {
-	const { stdout } = await run([forgeBin(), "config", "--json", "--root", contractsRoot], { env: forgeEnv() })
+export async function assertFfiDisabled(contractsRoot: string, forge: string = forgeBin()): Promise<void> {
+	const { stdout } = await run([forge, "config", "--json", "--root", contractsRoot], { env: forgeEnv() })
 	const ffi = (JSON.parse(stdout) as { ffi?: unknown }).ffi
 	if (ffi !== false)
 		throw new Error(`forge reports ffi=${String(ffi)} for ${contractsRoot}; refusing to run upstream Solidity with shell access`)

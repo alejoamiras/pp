@@ -17,6 +17,7 @@ import { shieldOf } from "../canary/amounts"
 import { runCanary } from "../canary/run"
 import { settleListed } from "../canary/settle"
 import { liveSpendIo } from "../checked-transfer"
+import { refusalLine } from "../errors"
 import { GuardError, type Mode, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { checkOperator } from "../operator"
@@ -106,7 +107,7 @@ function finish(r: CanaryReport, s: State, failure: unknown): number {
 		emit("unsettled", { burns: unsettled.join(" ") })
 	}
 	const path = r.finish(outcome)
-	if (failure !== undefined) logLine(`${outcome.exitClass === "REFUSED" ? "refused" : "failed"}: ${describe(failure)}`)
+	if (failure !== undefined) logLine(failure instanceof GuardError ? refusalLine(failure) : `failed: ${describe(failure)}`)
 	emit("canary-report", { path, exitClass: outcome.exitClass, exitCode: outcome.exitCode })
 	return outcome.exitCode
 }

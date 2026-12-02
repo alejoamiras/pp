@@ -12,6 +12,7 @@ import {
 	checkBeforeOpen,
 	type GuardianL1,
 	type GuardianWallet,
+	type OpenCaps,
 	type OpenContext,
 	OpenRefusedError,
 	openDeployedEntries,
@@ -355,6 +356,18 @@ describe("pauseEntries", () => {
 		expect(c.sent).toMatchObject([{ nonce: 5, maxFeePerGas: 200n, paused: true }])
 	})
 
+	it("signs nothing when the wallet prepares another nonce than the one it chose, naming both", async () => {
+		const { c, l1, guardian } = chainOf({})
+		const prepare = guardian.prepareTransactionRequest
+		guardian.prepareTransactionRequest = (async (r: object) => ({ ...(await prepare(r as never)), nonce: 9 })) as never
+		const sign = vi.spyOn(guardian, "signTransaction")
+		const signed: number[] = []
+		await expect(pauseEntries(target(l1), guardian, { ...FAST, onSigned: (s) => signed.push(s.nonce) })).rejects.toThrow(
+			"the wallet prepared nonce 9, not 5",
+		)
+		expect([sign.mock.calls.length, signed, c.sent]).toEqual([0, [], []])
+	})
+
 	it("queues after an open still pending, so the open cannot land after it", async () => {
 		const { c, l1, guardian } = chainOf({ pending: 6 })
 		const r = await pauseEntries(target(l1), guardian, FAST)
@@ -649,6 +662,90 @@ describe("openDeployedEntries", () => {
 		await expect(openDeployedEntries(ctx, guardian, { ...FAST, onSigned: signed })).rejects.toEqual(refusedAt(check))
 		expect(signed).not.toHaveBeenCalled()
 		expect(c.sent).toEqual([])
+	})
+
+	it.each([
+		// A max fee under the base fee: the open never mines.
+		["never mines", (_c: Chain, _tx: Tx) => {}, /timed out/],
+		// A gas limit under what the call uses: it mines, out of gas, and takes its nonce.
+		[
+			"reverts",
+			(c: Chain, tx: Tx) => {
+				c.block += 1n
+				c.receipts.set(tx.hash, {
+					status: "reverted",
+					blockNumber: c.block,
+					blockHash: w(Number(c.block)),
+					transactionHash: tx.hash,
+				})
+				c.latest = tx.nonce + 1
+			},
+			/reverted/,
+		],
+	])(
+		"sends its one transaction at the caps, and one that %s leaves what an uncapped open leaves, naming the caps",
+		async (_, onSend, why) => {
+			const run = async (caps?: OpenCaps) => {
+				const base = (await world()).ctx
+				const { c, l1, guardian } = chainOf({ paused: true })
+				c.onSend = (tx) => onSend(c, tx)
+				const prepared: unknown[] = []
+				const prepare = guardian.prepareTransactionRequest
+				guardian.prepareTransactionRequest = (async (r: never) => {
+					prepared.push(r)
+					return prepare(r)
+				}) as never
+				const reads = base.l1.readContract
+				const ctx = {
+					...base,
+					l1: {
+						...l1,
+						...base.l1,
+						readContract: (async (q: { functionName: string }) =>
+							q.functionName === "entriesPaused" ? c.paused : reads(q as never)) as GuardianL1["readContract"],
+					} as GuardianL1,
+				}
+				const error = await openDeployedEntries(ctx, guardian, { ...FAST, ...(caps && { caps }) }).catch((e: Error) => e)
+				const state = { paused: c.paused, sent: c.sent.map((t) => t.nonce), latest: c.latest }
+				return { error: error instanceof Error ? error.message : "opened", state, prepared }
+			}
+			const caps = { gas: 30_000n, maxFeePerGas: 7n, maxPriorityFeePerGas: 1n }
+			const [capped, uncapped] = [await run(caps), await run()]
+			expect(capped.prepared).toEqual([expect.objectContaining(caps)])
+			expect(capped.error).toMatch(why)
+			expect(capped.error).toMatch(/; the open was capped at 30000 gas and 7 wei per gas$/)
+			expect(uncapped.error).toMatch(why)
+			expect(uncapped.error).not.toMatch(/capped/)
+			expect([capped.state, capped.state.paused]).toEqual([uncapped.state, true])
+		},
+	)
+
+	it.each([
+		["a higher fee", { maxFeePerGas: 70n }, "the wallet prepared maxFeePerGas 70, not 7"],
+		["another nonce", { nonce: 9 }, "the wallet prepared nonce 9, not 5"],
+		["a blob transaction", { type: "eip4844" }, "the wallet prepared type eip4844, not eip1559"],
+		["a blob fee", { maxFeePerBlobGas: 1n }, "the wallet prepared maxFeePerBlobGas, which this open does not carry"],
+	])("signs nothing when the wallet prepares %s, as an eth_fillTransaction answer can", async (_, change, message) => {
+		const base = (await world()).ctx
+		const { c, l1, guardian } = chainOf({ paused: true })
+		const prepare = guardian.prepareTransactionRequest
+		guardian.prepareTransactionRequest = (async (r: object) => ({ ...(await prepare(r as never)), ...change })) as never
+		const sign = vi.spyOn(guardian, "signTransaction")
+		const ctx = { ...base, l1: { ...l1, ...base.l1 } as GuardianL1 }
+		const caps = { gas: 30_000n, maxFeePerGas: 7n, maxPriorityFeePerGas: 1n }
+		await expect(openDeployedEntries(ctx, guardian, { ...FAST, caps, nonce: 5 })).rejects.toThrow(message)
+		expect([sign.mock.calls.length, c.sent]).toEqual([0, []])
+	})
+
+	it("signs nothing when the wallet prepares another nonce than the one given, with no caps", async () => {
+		const base = (await world()).ctx
+		const { c, l1, guardian } = chainOf({ paused: true })
+		const prepare = guardian.prepareTransactionRequest
+		guardian.prepareTransactionRequest = (async (r: object) => ({ ...(await prepare(r as never)), nonce: 9 })) as never
+		const sign = vi.spyOn(guardian, "signTransaction")
+		const ctx = { ...base, l1: { ...l1, ...base.l1 } as GuardianL1 }
+		await expect(openDeployedEntries(ctx, guardian, { ...FAST, nonce: 5 })).rejects.toThrow("the wallet prepared nonce 9, not 5")
+		expect([sign.mock.calls.length, c.sent]).toEqual([0, []])
 	})
 
 	it("refuses another transaction's receipt at its nonce, even one that opened entries", async () => {
