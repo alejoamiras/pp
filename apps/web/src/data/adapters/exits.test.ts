@@ -2,15 +2,23 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import { type BridgeClient, BridgeClientError, type ExitTicket as CoreExitTicket, type ExitStatus, type TicketEvent } from "@pp/bridge-core"
+import {
+	type BridgeClient,
+	BridgeClientError,
+	bridgeNode,
+	type ExitTicket as CoreExitTicket,
+	type ExitStatus,
+	NODE_REQUEST_DEADLINE_MS,
+	type TicketEvent,
+} from "@pp/bridge-core"
 import type { Address, Hash, Hex, WalletClient } from "viem"
-import { describe, expect, test, vi } from "vitest"
+import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { exitKey } from "../../app/queries"
 import type { StackManifestJson } from "../../build/target"
 import { stageManifest } from "../capabilities"
 import { ProviderError } from "../errors"
 import { bindAztecSend, bindL1Send, type SendContext } from "../sends"
-import type { AztecAddress } from "../stack-types"
+import type { AztecAddress, ExitTicket } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
@@ -269,6 +277,42 @@ describe("the exits adapter", () => {
 		await r.exits.tickets(PAYEE)
 		expect(r.client.exitTicketEvents).toHaveBeenLastCalledWith({ payee: PAYEE, fromBlock: undefined })
 		expect(txsRead(r)).toEqual([TX_A, TX_A, TX_A, TX_B, TX_B])
+	})
+
+	test("transaction reads the node never answers end at the bridge node's deadline, free their slots, and list their rows as unread", async () => {
+		vi.useFakeTimers()
+		onTestFinished(() => {
+			vi.useRealTimers()
+			vi.unstubAllGlobals()
+		})
+		vi.stubGlobal(
+			"fetch",
+			(_url: string, init: { signal?: AbortSignal }) =>
+				new Promise((_, fail) => init.signal?.addEventListener("abort", () => fail(init.signal?.reason))),
+		)
+		const node = bridgeNode("http://127.0.0.1:9")
+		const r = rig()
+		// Four transactions, one read each: every slot holds a read the node never answers.
+		const txs = [TX_A, TX_B, TX_C, L2_TX]
+		r.client.exitTicketEvents.mockResolvedValue({ events: txs.map((tx, i) => event(tx, 3 + i)), finalized: 0 })
+		r.client.exitTicketsInTx.mockImplementation(async () => {
+			await node.getChainTips()
+			return []
+		})
+		let statusRead = false
+		r.client.exitStatus.mockImplementation(async () => {
+			statusRead = true
+			return "proving"
+		})
+		const listing = r.exits.tickets(PAYEE)
+		await vi.waitFor(() => expect(r.client.exitTicketsInTx).toHaveBeenCalledTimes(4))
+		const status = r.exits.status({ ...event(TX_A, 3).body, l2TxHash: TX_A, messageIndexInTx: 0 } as ExitTicket)
+		// The fourth attempt starts at 96 s and is still running at 120 s.
+		await vi.advanceTimersByTimeAsync(4 * NODE_REQUEST_DEADLINE_MS)
+		expect(statusRead).toBe(false)
+		await vi.advanceTimersByTimeAsync(6_000)
+		expect((await listing).map((v) => [v.key.l2TxHash, v.key.unread, v.ticket])).toEqual(txs.map((tx) => [tx, PAYEE, null]))
+		expect(await status).toBe("proving")
 	})
 
 	test("lists the payee's own exit with its status among a thousand others whose status reads partly fail, with few reads in flight, largest first", async () => {
