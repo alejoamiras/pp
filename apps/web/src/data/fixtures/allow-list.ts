@@ -4,7 +4,7 @@
  * the record's root stands in for the hash of both and is 0 only once cleared.
  * A check answers at once and builds no tree, so its path is a placeholder.
  */
-import { MAX_ROOT_AGE, SPEND_WINDOW } from "@pp/label-paths"
+import { rootFresh } from "@pp/label-paths"
 import type { AspSnapshot, LabelCheck, LabelState, RootRecord } from "../stack-types"
 import { AllowListError, BridgeFailure } from "../errors"
 import { noListCode } from "../list-post"
@@ -55,7 +55,7 @@ function posted(w: World): Posted {
  */
 function checkIn({ record: r, snapshot: s }: Posted, label: bigint, nowSec: bigint): LabelCheck {
 	if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return { state: "STALE_ROOT", reason: "snapshot" }
-	if (r.rootTime > nowSec || r.rootTime + MAX_ROOT_AGE < nowSec + SPEND_WINDOW) return { state: "STALE_ROOT", reason: "age" }
+	if (!rootFresh(r, nowSec)) return { state: "STALE_ROOT", reason: "age" }
 	const index = [s.birthLeaves.indexOf(label), s.poolLeaves.indexOf(label)].find((i) => i >= 0)
 	return index === undefined ? { state: "ABSENT" } : { state: "ACTIVE", path: { index, depth: 1, siblings: [] } }
 }
