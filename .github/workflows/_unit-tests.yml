@@ -30,7 +30,14 @@ jobs:
         with:
           node-version: 24
 
+      # testnet's deploy-pool hashes forge before it reads a key, so its refusals past that check are
+      # tested only beside the pinned forge; here a missing or other forge fails them instead of skipping.
+      - name: Install Foundry
+        uses: ./.github/actions/setup-foundry
+
       - name: Unit tests in every workspace
+        env:
+          PP_TESTNET_PINNED_FORGE: required
         run: bun run test:all
 
       # The committed vectors and the keystone's generated Noir must equal a fresh generation, and

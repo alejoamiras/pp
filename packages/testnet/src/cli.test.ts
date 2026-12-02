@@ -3,7 +3,6 @@ import { createHash } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Fr } from "@aztec-labs/aztec.js/fields"
@@ -14,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vites
 import { FEE_FLOOR_WEI, needOf, pauseHeadroomShort } from "./funding"
 import { isKeyValue, KEY_NAMES, keyFilePath } from "./keyfile"
 import { loopback } from "./network"
+import { forgeBin } from "./forge"
 import { FORGE } from "./pins"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { configuredTarget } from "./schema"
@@ -31,11 +31,7 @@ type Run = { code: number | null; out: string }
  * hashes before it reads a key: its refusals past that check are tested only beside it, and skip without it
  * unless `PP_TESTNET_PINNED_FORGE=required`.
  */
-const PINNED_FORGE = [
-	process.env.PP_FORGE,
-	join(homedir(), ".cache/pp/tools/foundry-1.7.1/forge"),
-	...(process.env.PATH ?? "").split(delimiter).map((d) => join(d, "forge")),
-].find(
+const PINNED_FORGE = [forgeBin(), ...(process.env.PATH ?? "").split(delimiter).map((d) => join(d, "forge"))].find(
 	(p) =>
 		p !== undefined &&
 		existsSync(p) &&

@@ -1122,6 +1122,18 @@ test("the unit-test workflow runs this suite", () => {
 	expect(steps.map((step) => step.run)).toContain("bun run test:ci-gating")
 })
 
+// testnet's keyed runs refuse any forge but the one packages/testnet/toolchain.json pins, and the unit
+// job tests deploy-pool beside the forge setup-foundry installs, so both must name one version.
+test("the unit job installs the forge version testnet pins, and requires it", () => {
+	const installed = readFileSync(join(ROOT, ".github/actions/setup-foundry/install.sh"), "utf8").match(/^version=(\S+)$/m)?.[1]
+	const pinned: string = JSON.parse(readFileSync(join(ROOT, "packages/testnet/toolchain.json"), "utf8")).version
+	expect(pinned).toBe(`forge Version: ${installed}`)
+	const steps: Step[] = workflow("_unit-tests.yml").jobs["unit-tests"].steps
+	const foundry = steps.findIndex((s) => s.uses === "./.github/actions/setup-foundry")
+	const tests = steps.findIndex((s) => s.run === "bun run test:all")
+	expect([foundry >= 0 && foundry < tests, steps[tests]?.env?.PP_TESTNET_PINNED_FORGE]).toEqual([true, "required"])
+})
+
 // Each pull request saved its own copy of the browsers, readable only by it, and those copies
 // pushed main's caches out under the repository's cache limit.
 test("setup-playwright saves the browser cache only outside pull requests", () => {
