@@ -168,6 +168,30 @@ describe("payment requests", () => {
 		expect(shown).toBe(formatRequestCode(app.source.deployment.token, opened))
 	})
 
+	test("an opening whose balances fail to read once it lands still shows its code", async () => {
+		let unreadable = false
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					balancesByLabel: async (owner) => {
+						if (unreadable) throw new Error("the wallet did not answer")
+						return s.aztec.balancesByLabel(owner)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		const dialog = await openDialog(app, "Request a payment")
+		unreadable = true
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		const shown = (await dialog.findByTestId("request-code", undefined, { timeout: 5_000 })).textContent
+		const [opened] = await app.source.aztec.requestCodes(ME)
+		if (!opened) throw new Error("the fixture wallet lists no request")
+		expect(shown).toBe(formatRequestCode(app.source.deployment.token, opened))
+	})
+
 	test("another token's code is refused as pasted; a wrong key and a paid request are refused before anything is sent", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
