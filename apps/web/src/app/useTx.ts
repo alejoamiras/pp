@@ -1,5 +1,5 @@
 import { type Query, type QueryClient, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import type { Hex } from "viem"
 import type { AztecAddress } from "../data/stack-types"
 import { isWalletRefusal, NothingSent, type UiCode } from "../data/errors"
@@ -343,9 +343,10 @@ function useCheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Retu
  */
 function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: ReturnType<typeof useLand>) {
 	const { kept, release, keeps, revertsNow, finalized, finalizedRead } = w
-	// A read that answers after the page let go of this hook lands nothing.
+	// A read that answers after the page let go of this hook lands nothing. A layout cleanup runs in the commit that
+	// removes the hook; a passive one can run tasks later, after such a read.
 	const alive = useRef(true)
-	useEffect(() => {
+	useLayoutEffect(() => {
 		alive.current = true
 		return () => {
 			alive.current = false

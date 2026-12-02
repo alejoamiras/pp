@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
-import type { ReactNode } from "react"
+import { type ReactNode, useLayoutEffect, useState } from "react"
 import type { Hex } from "viem"
-import { afterEach, expect, test, vi } from "vitest"
+import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import { BridgeFailure, NothingSent, type UiCode } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { ACCOUNTS } from "../data/fixtures/seed"
@@ -23,14 +23,21 @@ const OPTS = { amount: 5n, changes: [] }
 
 /**
  * `reading` is the account's balance read a refresh starts after a send; it lands when that promise settles.
- * `tips` answers the node's proven and finalized blocks, counting each read in `reads`.
+ * `tips` answers the node's proven and finalized blocks, counting each read in `reads`. `host` renders around the hook.
  */
 function tx(
-	o: { receipts?: ReceiptPort; reading?: Promise<bigint>; tips?: { proven(): number; finalized(): number }; timer?: Timer } = {},
+	o: {
+		receipts?: ReceiptPort
+		reading?: Promise<bigint>
+		tips?: { proven(): number; finalized(): number }
+		timer?: Timer
+		host?: (hook: ReactNode) => ReactNode
+	} = {},
 ) {
 	const { source, control } = createFixtureSource(null)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+	const { host = (hook: ReactNode) => hook } = o
+	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{host(children)}</QueryClientProvider>
 	const { reading } = o
 	const refresh = () =>
 		void (reading && client.fetchQuery({ queryKey: ["aztec", FROM, "balances"], queryFn: () => reading }).catch(() => {}))
@@ -205,6 +212,8 @@ test("a reverted unshield read again in a newer block waits for that block; one 
 		.mockResolvedValue({ status: "reverted", block: 42, final: true })
 	const { result, client } = tx({ receipts: receiptsOf(aztec), tips: { proven: () => 42, finalized: () => finalized } })
 	// Reads of the same block in the same millisecond, as a fast node or a coarse clock gives: each one checks.
+	vi.useFakeTimers({ toFake: ["Date"] })
+	onTestFinished(() => void vi.useRealTimers())
 	const poll = async (tip: number) => {
 		finalized = tip
 		await readTip(client)
@@ -282,6 +291,39 @@ test("a receipt read that answers included after the page let go of the hook lan
 	expect(lock.holder()).toBeNull()
 })
 
+test("a receipt read that answers included in the commit that removes the hook, before its passive effects run, takes no lock", async () => {
+	let answer: (r: AztecReceipt) => void = () => {}
+	let drop = () => {}
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockImplementationOnce(() => new Promise((r) => (answer = r)))
+	function Answers() {
+		useLayoutEffect(() => answer({ status: "success" }), [])
+		return null
+	}
+	function Swap({ hook }: { hook: ReactNode }) {
+		const [on, setOn] = useState(true)
+		drop = () => setOn(false)
+		return on ? hook : <Answers />
+	}
+	const tips = { proven: () => 40, finalized: () => 40 }
+	const host = (hook: ReactNode) => <Swap hook={hook} />
+	const { result, lock } = tx({ receipts: receiptsOf(aztec), tips, reading: new Promise(() => {}), host })
+	await act(async () => {
+		await result.current.run("unshield", FROM, revertingAt(40), OPTS)
+	})
+	await waitFor(() => expect(aztec).toHaveBeenCalledTimes(1))
+	// Outside act, a removal on the default lane runs its passive cleanups in a later task than its commit.
+	const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+	const was = env.IS_REACT_ACT_ENVIRONMENT
+	env.IS_REACT_ACT_ENVIRONMENT = false
+	try {
+		drop()
+		await new Promise((r) => setTimeout(r, 50))
+	} finally {
+		env.IS_REACT_ACT_ENVIRONMENT = was
+	}
+	expect(lock.holder()).toBeNull()
+})
+
 test("a read of the tip while a receipt read is still out reads that receipt no second time", async () => {
 	let answer: (r: AztecReceipt) => void = () => {}
 	const aztec = vi
@@ -323,7 +365,7 @@ test("two held unshields one Refresh reads reverted are kept at once: one read f
 	finalized = 44
 	await readTip(client)
 	await waitFor(() => expect(result.current.blocked("shield", FROM)).toBeNull())
-	expect(aztec.mock.calls.at(-1)).toEqual([LATER])
+	expect(aztec.mock.calls.slice(2)).toEqual([[TX_HASH], [LATER]])
 })
 
 test("a held unshield a Refresh reads reverted joins the wait, and lands as its own account's once read included", async () => {
