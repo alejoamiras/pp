@@ -237,7 +237,7 @@ export interface RequestStatuses {
 	 * The listed request's status from its owner's next poll, or the running one if that poll holds the
 	 * row. "waiting" only when the poll read to the tip from a bound at or below the row's opening.
 	 * @throws StatusLimitReached when the poll stopped at its page limit, for every row it held;
-	 *   RPC_INCONSISTENT for a row no listing holds, an unusable opening or an unusable or late answer
+	 *   RPC_INCONSISTENT for a row no recorded listing holds, an unusable opening or an unusable or late answer
 	 */
 	status(commitment: bigint): Promise<"paid" | "waiting">
 }

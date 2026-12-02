@@ -152,7 +152,12 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		clock.now += ms
 		for (const d of deadlines) if (d.due <= clock.now) d.fire()
 	}
-	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => held }
+	let connected = held
+	/** The page connects again: the same account and grant through a wallet object it has not registered with. */
+	const reconnect = () => {
+		connected = { ...held, wallet: { ...wallet } as unknown as Wallet }
+	}
+	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => connected }
 	const requests = stackRequests({
 		aztec,
 		sponsoredFpc: FPC,
@@ -162,12 +167,13 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		statusGapMs: GAP_MS,
 	})
 	const handoff = vi.fn()
-	/** Lists `rows` as `owner`'s wallet answers: each opened in its block, in a transaction of its own. The listing reads the tips once. */
+	/** The wallet's events for `rows`: each opened in its block, in a transaction of its own. */
 	const events = (rows: { commitment: bigint; block: unknown }[]) =>
 		rows.map((r, i) => ({
 			event: { commitment: r.commitment, key: 1n, label: 7n },
 			metadata: { txHash: hex(BigInt(i + 1)), l2BlockNumber: r.block },
 		}))
+	/** Lists `rows` as `owner`'s wallet answers. The listing reads the tips once. */
 	const list = async (rows: { commitment: bigint; block: unknown }[], owner = ME) => {
 		wallet.getPrivateEvents.mockResolvedValueOnce(events(rows))
 		return requests.requestCodes(owner)
@@ -175,12 +181,10 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 	/** Starts a listing whose wallet answer waits for the returned function. */
 	const listLater = (owner = ME) => {
 		let answer = (_: unknown) => {}
-		wallet.getPrivateEvents.mockImplementationOnce(
-			() =>
-				new Promise((resolve) => {
-					answer = resolve
-				}),
-		)
+		const answered = new Promise((resolve) => {
+			answer = resolve
+		})
+		wallet.getPrivateEvents.mockImplementationOnce(() => answered)
 		const listing = requests.requestCodes(owner)
 		return (rows: { commitment: bigint; block: unknown }[]) => {
 			answer(events(rows))
@@ -201,6 +205,7 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		events,
 		list,
 		listLater,
+		reconnect,
 		pageReads,
 		on: () => ({ epoch: 3, handoff }),
 	}
@@ -569,20 +574,29 @@ describe("request status", () => {
 		await earlier([{ commitment: 0xc4n, block: 9_200 }])
 		await expect(r.requests.requestStatus(0xc4n)).resolves.toBe("waiting")
 		await expect(r.requests.requestStatus(0xc3n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+
+		// In the ordinary order, the earlier one finishing first, the later one's rows are recorded after it.
+		const first = r.listLater()
+		const second = r.listLater()
+		await first([{ commitment: 0xc8n, block: 9_500 }])
+		await second([{ commitment: 0xc9n, block: 9_600 }])
+		await expect(r.requests.requestStatus(0xc9n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(0xc8n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
 	test("a listing's place is taken per account when it starts, before its first read", async () => {
 		const r = rig({ grant: grantAt("2e", (c) => c, [ME, OTHER]) })
-		const tips = r.node.getChainTips.getMockImplementation()
+		// The first listing waits on its wallet's registration; after a reconnect a second one runs to the end.
 		let release = () => {}
-		r.node.getChainTips.mockImplementationOnce(async () => {
-			await new Promise<void>((resolve) => {
-				release = resolve
-			})
-			return tips?.()
-		})
+		r.wallet.registerContract.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					release = resolve
+				}),
+		)
 		const stalled = r.requests.requestCodes(ME)
-		await vi.waitFor(() => expect(r.node.getChainTips).toHaveBeenCalledOnce())
+		await vi.waitFor(() => expect(r.wallet.registerContract).toHaveBeenCalledOnce())
+		r.reconnect()
 		await r.list([
 			{ commitment: CODE.commitment, block: 9_000 },
 			{ commitment: 0xc3n, block: 9_100 },
@@ -606,16 +620,17 @@ describe("request status", () => {
 		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
 		await older([{ commitment: CODE.commitment, block: 35_000 }])
 		await r.requests.requestStatus(CODE.commitment)
-		// One at another block lowers nothing and does not reset what the row's own block kept.
+		// One at another block neither moves the shown row to its block nor lowers it, now or at the next listing.
 		r.tips.finalized = 20_000
 		const stale = r.listLater()
 		await vi.waitFor(() => expect(r.wallet.getPrivateEvents).toHaveBeenCalledTimes(3))
 		r.tips.finalized = 39_990
 		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
 		await stale([{ commitment: CODE.commitment, block: 34_000 }])
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
 		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
 		await r.requests.requestStatus(CODE.commitment)
-		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001), windowOf(30_001)])
+		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001), windowOf(30_001), windowOf(30_001)])
 	})
 
 	test.each(["between the two after it", "after both"])(
@@ -642,6 +657,8 @@ describe("request status", () => {
 		r.tips.finalized = 39_990
 		await r.list([{ commitment: CODE.commitment, block: undefined }])
 		await late([{ commitment: CODE.commitment, block: 35_000 }])
+		// The row stays unusable until a recorded listing shows it at a block.
+		await expect(r.requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
 		await r.requests.requestStatus(CODE.commitment)
 		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001)])
