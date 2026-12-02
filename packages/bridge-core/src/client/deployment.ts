@@ -40,8 +40,8 @@ export function namedDeployment(m: StackManifest): NamedDeployment {
  * its vault and the rollup the node follows; the hub binds the asset to its token and records its
  * portal for that token, the sender each claim consumes from and the portal each exit pays through;
  * and the portal was created at or after its scan start, which every bridge lookup begins from. The
- * hub's entries are read at the slots this tree's hub layout names and its class is not checked, so an
- * honest hub of another layout reads as a mismatch, while one storing these words there passes. Reads
+ * hub's entries are read at the slots this tree's hub layout names and its class is not checked: a hub
+ * that keeps them elsewhere reads as a mismatch, and one storing these words there passes. Reads
  * and the code at `d`'s addresses are trusted, so this catches a manifest whose parts disagree or an
  * endpoint on another chain, not an RPC that lies consistently.
  * @throws BridgeClientError `CHAIN_MISMATCH`, `DEPLOYMENT_MISMATCH`; `RPC_FAILED` when a read fails

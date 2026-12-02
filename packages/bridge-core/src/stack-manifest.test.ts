@@ -142,6 +142,15 @@ describe("stack manifest", () => {
 		expect(() => parseStackManifest(json)).toThrow(field)
 	})
 
+	it("names a malformed Aztec address and a non-loopback URL together", () => {
+		const both = {
+			...decoded(FULL),
+			l1Rpc: "https://rpc.example.org",
+			bridge: { ...(decoded(FULL).bridge as object), token: `0x${"cd".repeat(31)}` },
+		}
+		expect(() => parseStackManifest(both)).toThrow(/bridge\.token: expected a 32-byte.*l1Rpc: chain 31337 needs a loopback/)
+	})
+
 	it("accepts a remote URL off chain 31337", () => {
 		const sepolia = { ...decoded(POOL_ONLY), chainId: 11155111, l1Rpc: "https://rpc.example.org" }
 		expect(parseStackManifest(sepolia).l1Rpc).toBe("https://rpc.example.org")

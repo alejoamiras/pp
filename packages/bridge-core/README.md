@@ -55,10 +55,10 @@ manifest's chain. It also checks that the portal is the factory's CREATE2 clone 
 and the one the factory holds for it, bound to the manifest's hub and vault and to the rollup the
 node follows; that the hub binds the asset to the manifest's token and records the manifest's portal
 for that token, the portal its claims and exits use; and that the portal was created at or after the
-manifest's scan start. The hub's entries are read at the slots this tree's hub layout names, and
-its class is not checked: an honest hub of another layout reads as a mismatch, but a hub that stores
-these words at these slots passes whatever its code. Reads, and the code at the manifest's
-addresses, are trusted beyond that.
+manifest's scan start. The hub's two entries are read at the slots this tree's hub layout names,
+and its class is not checked: the answer depends only on the words at those slots, so a hub that
+keeps these entries elsewhere reads as a mismatch, and one that stores these words there passes
+whatever its code. Reads, and the code at the manifest's addresses, are trusted beyond that.
 
 Fees: every L2 transaction the client builds pays through the SponsoredFPC: the claim, and with it
 the recipient's account deployment, which the wallet sends in the same transaction (`preflight`
