@@ -59,6 +59,8 @@ jobs:
               - 'packages/pool-client/package.json'
               - 'packages/run-isolation/src/**'
               - 'packages/run-isolation/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/l1-http/package.json'
               - 'packages/testnet/pool-creation-codes.json'
               - 'vitest.base.ts'
               - 'package.json'

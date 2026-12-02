@@ -98,23 +98,26 @@ const checked =
 	}
 
 /**
- * Whether the run's deposit landed, or `DEPOSIT_PENDING` while its transaction waits to be mined. The wait is read
- * first, so a deposit mined between the two reads is seen landed, and a mined one is looked for at its receipt's
- * block, which a node behind it cannot answer for. Its limits: "waiting" is what the page's Ethereum read endpoint
- * holds, and another node may hold otherwise; a speed-up or cancel from the wallet replaces the hash, so the one the
- * page holds reads unknown while its replacement waits; and a send lost with no hash leaves only the pool.
+ * Whether the run's deposit landed, `DEPOSIT_PENDING` while its transaction waits to be mined, or
+ * `DEPOSIT_ACCOUNT_PENDING` while the page holds no readable hash for it (none, or one the endpoint does not hold, as
+ * after a speed-up or cancel from the wallet) and any transaction from the account waits. With a hash the wait is read
+ * first, so a deposit mined between the reads is seen landed, and a mined one is looked for at its receipt's block,
+ * which a node behind it cannot answer for; without one, a deposit mined during the check reads as waiting until the
+ * next check. "Waiting" is what the page's Ethereum read endpoint holds; where it shows no unmined
+ * transactions, the page cannot tell a waiting replacement or lost send, and starts again once the pool lacks it.
  */
 export async function checkLanded(
 	session: Pick<Session, "l1TxState">,
-	port: Pick<DepositPort, "landed">,
+	port: Pick<DepositPort, "landed" | "seek">,
 	run: Run,
 	intent: DepositIntent,
 ): Promise<boolean | UiCode> {
 	const hash = run.result?.ok === false ? run.result.txHash : undefined
-	if (hash === undefined) return port.landed(intent.id)
-	const state = await session.l1TxState(hash)
+	const state = hash === undefined ? "unknown" : await session.l1TxState(hash)
 	if (state === "pending") return "DEPOSIT_PENDING"
-	return port.landed(intent.id, state === "unknown" ? undefined : hash)
+	if (hash !== undefined && state !== "unknown") return port.landed(intent.id, hash)
+	const seen = await port.seek(intent.id)
+	return seen === "waiting" ? "DEPOSIT_ACCOUNT_PENDING" : seen === "landed"
 }
 
 /** The dialog's stages; a later click, Back or closing makes every earlier run's next handoff refuse. */

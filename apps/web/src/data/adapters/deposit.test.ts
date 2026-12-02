@@ -16,6 +16,7 @@ import type { StackManifestJson } from "../../build/target"
 import { codeOf, ProviderError } from "../errors"
 import type { DepositIntent, DepositPort } from "../ports"
 import { type DepositDeps, depositPort, depositTerms } from "./deposit"
+import { depositPlans } from "../../test-utils/deposit-plans"
 import { type SessionDeps, stackSessions } from "./session"
 
 const OWNER: Address = "0x00000000000000000000000000000000000000A1"
@@ -26,6 +27,10 @@ const PORTAL: Address = "0x0000000000000000000000000000000000000007"
 const OTHER: Address = "0x00000000000000000000000000000000000000b2"
 const COMMITMENT = 77n
 const BLOCK: Hash = `0x${"b1".repeat(32)}`
+/** The head block the reading node names when Start again pins its reads. */
+const HEAD: Hash = `0x${"c1".repeat(32)}`
+const NEXT: Hash = `0x${"c2".repeat(32)}`
+const SIDE: Hash = `0x${"c3".repeat(32)}`
 const DEPOSIT_DATA: Hex = "0xdead"
 const MINT = parseAbi(["function mint(address to, uint256 amount)"])
 
@@ -57,6 +62,12 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 		servesTo: undefined as bigint | undefined,
 		/** An allowance another tab or app sets in a block after the steps', which a read below `from` does not see. */
 		later: undefined as { from: bigint; allowance: bigint } | undefined,
+		/** The owner's transaction count at the head block, and the one the node answers at "pending". */
+		mined: 0,
+		pending: 0,
+		/** The head hashes the node names in turn, then HEAD (NEXT is one block higher); a count must be pinned to the one it named last. */
+		heads: [] as Hash[],
+		named: HEAD,
 	}
 	const sent: { to: Address; data: Hex }[] = []
 	const wallets: Wallet[] = []
@@ -82,9 +93,16 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 	const reads = {
 		/** What viem's `getBlockNumber` can answer from a head request already in flight: the steps' block. */
 		getBlockNumber: vi.fn(async () => 9n),
-		request: vi.fn(async ({ method }: { method: string }) => {
-			if (method !== "eth_blockNumber") throw new Error(`unexpected ${method}`)
-			return toHex(state.head)
+		request: vi.fn(async ({ method, params }: { method: string; params?: readonly unknown[] }) => {
+			if (method === "eth_blockNumber") return toHex(state.head)
+			if (method === "eth_getBlockByNumber") {
+				state.named = state.heads.shift() ?? HEAD
+				return { hash: state.named, number: toHex(state.named === NEXT ? state.head + 1n : state.head) }
+			}
+			if (method !== "eth_getTransactionCount") throw new Error(`unexpected ${method}`)
+			if (params?.[1] === "pending") return toHex(state.pending)
+			if ((params?.[1] as { blockHash?: Hash } | undefined)?.blockHash !== state.named) throw new Error("unpinned count")
+			return toHex(state.mined)
 		}),
 		readContract: vi.fn(
 			async ({
@@ -212,34 +230,7 @@ describe("the deposit port", () => {
 	})
 
 	test("mints only the shortfall, approves as prepared (a standing allowance above the debit reset first), and deposits last, each done once the chain shows it", async () => {
-		const cases = [
-			[
-				{ balance: 10n, allowance: 0n },
-				[
-					["mint", 1_000n],
-					["approve", 1_010n],
-					["deposit", 1_000n],
-				],
-			],
-			[
-				{ balance: 2_000n, allowance: 5n },
-				[
-					["approve", 0n],
-					["approve", 1_010n],
-					["deposit", 1_000n],
-				],
-			],
-			[{ balance: 2_000n, allowance: 1_010n }, [["deposit", 1_000n]]],
-			[
-				{ balance: 2_000n, allowance: 5_000n },
-				[
-					["approve", 0n],
-					["approve", 1_010n],
-					["deposit", 1_000n],
-				],
-			],
-		] as const
-		for (const [start, steps] of cases) {
+		for (const { start, steps } of depositPlans(1_000n, 1_010n)) {
 			const c = chain(start)
 			const port = c.port()
 			expect(await port.quote(1_000n)).toEqual({
@@ -352,7 +343,7 @@ describe("the deposit port", () => {
 		// before the only step. The node's head names that block while a head request in flight still names the steps'
 		// block; the read follows the node's head.
 		const starts = [{ balance: 2_000n }, { balance: 2_000n, allowance: 1_010n }]
-		for (const [start, changed] of starts.flatMap((s) => [5_000n, 1_009n, 0n].map((a) => [s, a] as const))) {
+		for (const [start, changed] of starts.flatMap((s) => [5_000n, 1_011n, 1_009n, 0n].map((a) => [s, a] as const))) {
 			const c = chain(start)
 			const p = c.port()
 			const intent = await p.prepare(1_000n)
@@ -411,7 +402,7 @@ describe("the deposit port", () => {
 		expect(c.sendTransaction).not.toHaveBeenCalled()
 	})
 
-	test("reads at the latest block whether an unconfirmed deposit's note is in the vault, only for an intent it prepared", async () => {
+	test("reads at one pinned head block whether an unconfirmed deposit's note is in the vault, only for an intent it prepared", async () => {
 		// The standing allowance is the debit, so each plan is the deposit alone.
 		const c = chain({ balance: 5_000n, allowance: 1_010n })
 		const port = c.port()
@@ -419,12 +410,16 @@ describe("the deposit port", () => {
 		expect(intent.steps.map((s) => s.kind)).toEqual(["deposit"])
 		c.wallets.push("no-receipt")
 		expect(await runAll(port, intent)).toEqual(["uncertain"])
-		expect(await port.landed(intent.id)).toBe(false)
+		expect(await port.seek(intent.id)).toBe("absent")
 		c.state.commitments.set(COMMITMENT, 1n)
-		expect(await port.landed(intent.id)).toBe(true)
-		const read = c.reads.readContract.mock.lastCall?.[0]
-		expect(read).toMatchObject({ address: VAULT, functionName: "commitments", args: [COMMITMENT] })
-		expect(read).not.toHaveProperty("blockHash")
+		expect(await port.seek(intent.id)).toBe("landed")
+		expect(c.reads.readContract.mock.lastCall?.[0]).toMatchObject({
+			address: VAULT,
+			functionName: "commitments",
+			args: [COMMITMENT],
+			blockHash: HEAD,
+			requireCanonical: true,
+		})
 		const own = 78n
 		c.prepareDeposit.mockResolvedValueOnce({ ...(await c.prepareDeposit(1_000n)), commitment: own })
 		const lost = await port.prepare(1_000n)
@@ -432,14 +427,89 @@ describe("the deposit port", () => {
 		c.state.commitments.clear()
 		c.wallets.push("lose")
 		expect(await runAll(port, lost)).toEqual(["uncertain"])
-		expect(await port.landed(lost.id)).toBe(false)
+		expect(await port.seek(lost.id)).toBe("absent")
 		c.state.commitments.set(own, 1n)
-		expect(await port.landed(lost.id)).toBe(true)
-		expect(await refusal(port.landed("unknown"))).toBe("DEPOSIT_STEP_REFUSED")
-		expect(await refusal(c.port().landed(intent.id))).toBe("DEPOSIT_STEP_REFUSED")
+		expect(await port.seek(lost.id)).toBe("landed")
+		for (const p of [port.seek("unknown"), c.port().seek(intent.id), c.port().landed(intent.id, BLOCK)])
+			expect(await refusal(p)).toBe("DEPOSIT_STEP_REFUSED")
 		c.close()
-		expect(await refusal(port.landed(intent.id))).toBe("SESSION_CLOSED")
+		expect(await refusal(port.seek(intent.id))).toBe("SESSION_CLOSED")
 		expect(c.sent).toHaveLength(1)
+	})
+
+	test("reads waiting while the endpoint's pending count is above the owner's count at the pinned block, and cannot tell below it", async () => {
+		const c = chain({ balance: 5_000n, allowance: 1_010n })
+		const port = c.port()
+		const intent = await port.prepare(1_000n)
+		c.wallets.push("lose")
+		expect(await runAll(port, intent)).toEqual(["uncertain"])
+		c.state.mined = 4
+		c.state.pending = 5
+		c.reads.request.mockClear()
+		expect(await port.seek(intent.id)).toBe("waiting")
+		// The mined count is pinned to the vault's block, and the pending count read after both.
+		expect(c.reads.request.mock.calls.map(([q]) => q)).toEqual([
+			{ method: "eth_getBlockByNumber", params: ["latest", false] },
+			{ method: "eth_getTransactionCount", params: [OWNER, { blockHash: HEAD, requireCanonical: true }] },
+			{ method: "eth_getTransactionCount", params: [OWNER, "pending"] },
+		])
+		expect(c.reads.readContract.mock.lastCall?.[0]).toMatchObject({ functionName: "commitments", blockHash: HEAD })
+		// The deposit in the pool wins over any other transaction still waiting.
+		c.state.commitments.set(COMMITMENT, 1n)
+		expect(await port.seek(intent.id)).toBe("landed")
+		c.state.commitments.clear()
+		c.state.pending = 4
+		expect(await port.seek(intent.id)).toBe("absent")
+		// Only a node behind the pinned block counts fewer pending than mined there.
+		c.state.pending = 3
+		expect(await refusal(port.seek(intent.id))).toBe("RPC_FAILED")
+		// A node without the pinned block throws instead of answering from before it.
+		c.reads.readContract.mockRejectedValueOnce(new Error("block not found"))
+		await expect(port.seek(intent.id)).rejects.toThrow("block not found")
+		c.reads.request.mockResolvedValueOnce(null as never)
+		expect(await refusal(port.seek(intent.id))).toBe("RPC_FAILED")
+		// The one send is the lost deposit's.
+		expect(c.sendTransaction).toHaveBeenCalledTimes(1)
+	})
+
+	test("reads absent only while the head stays put through the pending count, reading once more at a new head", async () => {
+		const c = chain({ balance: 5_000n, allowance: 1_010n })
+		const port = c.port()
+		const intent = await port.prepare(1_000n)
+		c.wallets.push("lose")
+		expect(await runAll(port, intent)).toEqual(["uncertain"])
+		c.reads.request.mockClear()
+		expect(await port.seek(intent.id)).toBe("absent")
+		expect(c.reads.request.mock.calls.map(([q]) => q.method)).toEqual([
+			"eth_getBlockByNumber",
+			"eth_getTransactionCount",
+			"eth_getTransactionCount",
+			"eth_getBlockByNumber",
+		])
+		// The deposit is mined in the block after HEAD while the counts are read.
+		c.reads.readContract.mockImplementation(async ({ functionName, blockHash }) =>
+			functionName === "commitments" && blockHash === NEXT ? 1n : 0n,
+		)
+		c.state.heads = [HEAD, NEXT]
+		expect(await port.seek(intent.id)).toBe("landed")
+		c.state.heads = [HEAD, NEXT, NEXT]
+		c.reads.readContract.mockResolvedValue(0n)
+		expect(await port.seek(intent.id)).toBe("absent")
+		// A block replaced at the same height is read again too, at the new hash: there it holds the deposit.
+		c.state.heads = [HEAD, SIDE, SIDE]
+		expect(await port.seek(intent.id)).toBe("absent")
+		c.reads.readContract.mockImplementation(async ({ functionName, blockHash }) =>
+			functionName === "commitments" && blockHash === SIDE ? 1n : 0n,
+		)
+		c.state.heads = [HEAD, SIDE]
+		expect(await port.seek(intent.id)).toBe("landed")
+		c.reads.readContract.mockResolvedValue(0n)
+		c.state.heads = [HEAD, NEXT, HEAD]
+		expect(await refusal(port.seek(intent.id))).toBe("RPC_FAILED")
+		// A lower head is a node behind the first, which may not have the block that holds the deposit.
+		c.state.heads = [NEXT, HEAD]
+		expect(await refusal(port.seek(intent.id))).toBe("RPC_FAILED")
+		expect(c.sendTransaction).toHaveBeenCalledTimes(1)
 	})
 
 	test("reads a mined deposit's note at its receipt's block, and rejects from a node without that receipt", async () => {
@@ -454,7 +524,6 @@ describe("the deposit port", () => {
 		c.reads.readContract.mockImplementation(async ({ functionName, blockHash }) =>
 			functionName === "commitments" && blockHash === BLOCK ? 1n : 0n,
 		)
-		expect(await port.landed(intent.id)).toBe(false)
 		c.reads.getTransactionReceipt.mockResolvedValueOnce({ blockHash: BLOCK })
 		expect(await port.landed(intent.id, hash)).toBe(true)
 		expect(c.reads.getTransactionReceipt).toHaveBeenLastCalledWith({ hash })

@@ -1,0 +1,45 @@
+# @pp/l1-http
+
+viem's `http` transport with every wait on an Ethereum answer bounded. pool-client, bridge-core's L1 reader, the web
+app's reads, the ASP bot and the testnet operator CLIs build their transports here; `scripts/ci-cd/l1-transports.test.ts`
+keeps viem's own `http` out of their sources.
+
+## Why
+
+viem clears its request timeout once `fetch` resolves, which happens when the headers arrive, and reads the body after. A
+body that stalls after its headers then holds the read, and everything queued behind it, for good. It also waits out
+whatever Retry-After an error answer names, an hour included.
+
+## Use
+
+```ts
+import { boundedHttp } from "@pp/l1-http"
+
+const reads = createPublicClient({ transport: boundedHttp(rpcUrl, { timeout: 10_000 }), ccipRead: false })
+```
+
+- `timeout` (required, ms): how long one attempt may run, body included. Size it from the caller's largest honest
+  answer, and say how in a comment beside the constant.
+- `retryCount`: viem's, 3 by default. A read that never answers fails after `retryCount + 1` timeouts and viem's backoff
+  between them: about 4 × `timeout` + 1 s at the defaults.
+- `maxRetryAfterS`: how long a retry after an error answer naming a Retry-After may wait, 5 s by default.
+- `redirect`: `"error"` refuses every redirect before a request reaches its target; viem reads the refusal as an
+  `HttpRequestError` and retries it. `fetch`'s own `"follow"` when absent.
+
+A body is capped at 10 MiB, viem's own default. An announced `content-length` past the cap is refused before any of the
+body is read, and anything else past the cap is refused at the cap. An abort cancels the body read itself, whether or
+not the runtime closes the stream. Every answer with a status in 200–599 reaches viem as viem's own fetch would deliver
+it, so viem's errors and retry rules are unchanged.
+
+Wrappers that spread the transport (`laggingTolerant`, pool-client's `recordingHeads`) keep its `key`,
+`BOUNDED_HTTP_KEY`. Each caller pins its transport's key and timeout in a test. A wrapper that retries on its own
+multiplies the bound: `laggingTolerant` retries a block read up to 3 more times.
+
+## Limits
+
+- A per-request `signal` (viem's `request(args, { signal })`) replaces viem's timer, so such a read is bounded by that
+  signal alone. No caller passes one today.
+- An answer whose status lies outside 200–599 cannot be rebuilt as a `Response`. It reaches viem as an
+  `HttpRequestError` without its status, which viem retries.
+
+`@pp/l1-http/testing` (Bun and Node only) holds the local JSON-RPC server these tests use, with a stalled-body answer.

@@ -3,7 +3,7 @@
 // pinned L1 URLs, the factory and the guardian's address alone: no build, node or other endpoint check can block it.
 import { type GuardianL1, type GuardianWallet, PauseError, pauseEntries } from "@pp/bridge-core/deploy"
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
-import { type Address, createPublicClient, http, isAddress, isAddressEqual } from "viem"
+import { type Address, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
 import { assertForkNode, assertL1Chain, assertTransport, GuardError, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
@@ -12,7 +12,7 @@ import { pendingToReplace, replaceArgs, type TxReader } from "../pending"
 import { requireSections, type TestnetDeployment } from "../schema"
 import { journalTo } from "@pp/pp-env/send-log"
 import { assertSendChain, cliArgs, clientsOf, loadDeployment, main, report, sendLogPath } from "./common"
-import { l1Wallet } from "./wallet"
+import { l1Readers, l1Wallet } from "./wallet"
 
 /**
  * The file's endpoint, then, live, every other pinned L1 URL, with redirects refused: a backend may not
@@ -20,8 +20,7 @@ import { l1Wallet } from "./wallet"
  */
 function readersOf(d: TestnetDeployment, l1: TxReader, live: boolean): TxReader[] {
 	const others = live ? PINNED_URLS.l1Rpc.filter((u) => u !== d.network.l1Rpc) : []
-	const read = (url: string) => http(url, { fetchOptions: { redirect: "error" } })
-	return [l1, ...others.map((url) => createPublicClient({ transport: read(url), ccipRead: false }) as TxReader)]
+	return [l1, ...l1Readers(others)]
 }
 
 await main(async () => {

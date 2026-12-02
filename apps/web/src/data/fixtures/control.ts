@@ -55,7 +55,7 @@ export interface FixtureControl {
 	unregisterOwner(account?: Address): void
 	/** Leaves an Ethereum account (the owner by default) with no ETH. */
 	unfundOwner(account?: Address): void
-	/** Every deposit transaction sent under `PENDING` drops out unmined. */
+	/** Every deposit transaction sent under `PENDING`, and every replacement waiting under `SPED_UP`, drops out unmined. */
 	dropPendingTxs(): void
 	/** Deposit steps wait with the wallet after their handoff, as an open prompt, until `answerDeposits`. */
 	holdDeposits(): void
