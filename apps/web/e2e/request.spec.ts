@@ -12,7 +12,7 @@ import { messageOf } from "../src/data/errors"
 import { CODE_PRIVACY, FIND_CODE_MS, PAYMENT_PUBLIC } from "../src/features/actions/RequestDialogs"
 import { formatAmount, plainAmount } from "../src/ui/format"
 import { seededStack } from "./stack"
-import { amountOf, bridgeAndClaim, stepLog, submitted, watchPage } from "./support"
+import { amountOf, bridgeAndClaim, stepLog, submitted, walletCalls, watchPage } from "./support"
 
 test.use({ family: "request", cells: 2, spares: 0 })
 test.skip(({ run }) => run.mode !== "stack", "the sandbox build has no bot to admit the paid note; the unit suite covers the fixture world")
@@ -73,6 +73,18 @@ test("one account requests a payment, the other pays the code from its public ba
 	await dialog.getByRole("button", { name: "Close" }).click()
 	await expect(amountOf(publicRow)).toHaveText(shown(unshielded), { timeout: WAIT.read })
 
+	// The page's own reads of the token's payment logs: a status poll, or a payment's history scan.
+	const token = s.manifest.bridge.token.toLowerCase().slice(2)
+	let logReads = 0
+	page.on("request", (request) => {
+		let own = false
+		try {
+			own = request.frame() === page.mainFrame()
+		} catch {}
+		const body = request.postData()?.toLowerCase() ?? ""
+		if (own && body.includes("getpubliclogsbytags") && body.includes(token)) logReads++
+	})
+
 	await switchTo(recipient)
 	const requests = page.getByRole("list", { name: "Requests" })
 	await expect(page.getByText("No payment requests yet")).toBeVisible({ timeout: WAIT.read })
@@ -93,6 +105,7 @@ test("one account requests a payment, the other pays the code from its public ba
 	await expect(requestRow).toHaveCount(1, { timeout: WAIT.read })
 	await expect(requestRow).toHaveAttribute("data-status", "waiting", { timeout: WAIT.read })
 	await expect(requestRow).toContainText("Waiting for payment")
+	expect(logReads, "the row's status was read from the page, where the second payment's reads are counted").toBeGreaterThan(0)
 	await expect(page.getByTestId("label-row"), "an open request holds no note yet").toHaveCount(0)
 
 	await switchTo(payer ?? "")
@@ -114,10 +127,15 @@ test("one account requests a payment, the other pays the code from its public ba
 	await publicRow.getByRole("button", { name: "Pay a request" }).click()
 	await pay.getByLabel("Request code").fill(code)
 	await pay.getByLabel(/Amount/).fill(plainAmount(1n, s.decimals))
+	const before = { reads: logReads, sends: await walletCalls(frame, "sendTx") }
 	step("start")
 	await pay.getByRole("button", { name: "Pay", exact: true }).click()
 	await expect(pay.getByText(messageOf("REQUEST_PAID"))).toBeVisible({ timeout: WAIT.sent })
 	step("second payment refused as paid")
+	expect(
+		{ reads: logReads, sends: await walletCalls(frame, "sendTx") },
+		"refused by the dry run itself: no history scan ran, and the wallet was never asked to send",
+	).toEqual(before)
 	await pay.getByRole("button", { name: "Cancel" }).click()
 	await expect(amountOf(publicRow), "the refused payment moved nothing").toHaveText(shown(unshielded - paid))
 
