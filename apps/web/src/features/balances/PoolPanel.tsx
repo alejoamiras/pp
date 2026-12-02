@@ -395,7 +395,7 @@ function NoteList({ rows, pool }: { rows: readonly NoteRow[]; pool: PoolState })
 function noNotesText(first: boolean, deposits: boolean): string {
 	const how = deposits ? "Use Mint and deposit" : "Deposit through the pool app"
 	if (first) return `Your account is registered. ${how} to create your first note.`
-	return `This app finds no notes for this account in this pool. ${how} to create one. Notes from an earlier version of this app, or from another account, don't show here.`
+	return `This app finds no notes for this account in this pool. ${how} to create one.`
 }
 
 /** `none`: the pool lists no note at all for the owner, spent and exited ones included. */
