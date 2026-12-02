@@ -86,6 +86,7 @@ jobs:
               - 'packages/run-isolation/package.json'
               - 'packages/l1-http/src/**'
               - 'packages/l1-http/package.json'
+              - 'packages/l1-http/test/support/**'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'

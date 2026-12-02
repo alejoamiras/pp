@@ -9,11 +9,21 @@ import ts from "typescript"
  * `@pp/l1-http`'s `boundedHttp`, and this refuses direct use of viem's HTTP client anywhere in their sources: a named
  * import or re-export of `http`, `getHttpRpcClient` or `rpc`, viem taken as a namespace or re-exported whole, and viem loaded
  * at run time (`import()`, `require`, `import x = require`). A module of ours that re-exports viem's `http` from outside
- * these directories is not seen. Test files are skipped by name; scripts and e2e, which talk to a local anvil, and the
- * testnet rehearsal live outside these directories.
+ * these paths is not seen. Test files are skipped by name. bridge-core's deploy entry and its client factory are in, since
+ * the testnet deploy CLI drives them against Sepolia; its other scripts and e2e, which talk to a local anvil, and the
+ * testnet rehearsal are out.
  */
 const ROOT = join(import.meta.dir, "..", "..")
-const DIRS = ["packages/pool-client/src", "packages/bridge-core/src", "packages/asp-bot/src", "apps/web/src", "packages/testnet/src/cli"]
+const PATHS = [
+	"packages/pool-client/src",
+	"packages/bridge-core/src",
+	"packages/bridge-core/scripts/deploy",
+	"packages/bridge-core/scripts/script-bootstrap.ts",
+	"packages/asp-bot/src",
+	"apps/web/src",
+	"packages/testnet/src",
+]
+const EXCLUDED = ["packages/testnet/src/rehearse"]
 const SOURCE = /\.[cm]?[jt]sx?$/
 const TEST = /\.(test|spec)\.[cm]?[jt]sx?$/
 const VIEM = /^viem(?:\/|$)/
@@ -81,16 +91,20 @@ test("the matcher catches viem's HTTP client however it is reached, and passes v
 })
 
 test("no production source that reads an Ethereum RPC builds viem's own HTTP client", () => {
-	const listed = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...DIRS], { cwd: ROOT })
+	const excluded = EXCLUDED.map((p) => `:(exclude)${p}`)
+	const listed = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...PATHS, ...excluded], {
+		cwd: ROOT,
+	})
 	expect(listed.exitCode).toBe(0)
 	const files = listed.stdout
 		.toString()
 		.split("\0")
 		.filter((f) => SOURCE.test(f) && !TEST.test(f))
-	for (const dir of DIRS)
+	for (const path of PATHS)
 		expect(
-			files.some((f) => f.startsWith(`${dir}/`)),
-			dir,
+			files.some((f) => f === path || f.startsWith(`${path}/`)),
+			path,
 		).toBe(true)
+	expect(files.some((f) => EXCLUDED.some((p) => f.startsWith(`${p}/`)))).toBe(false)
 	expect(files.flatMap((f) => viemHttp(f, readFileSync(join(ROOT, f), "utf8")))).toEqual([])
 })

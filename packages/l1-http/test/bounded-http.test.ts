@@ -20,6 +20,22 @@ it("carries its key, the caller's timeout and redirect rule, and keeps viem's th
 	expect(boundedHttp("http://127.0.0.1:9", { timeout: 1, redirect: "error" })({}).value?.fetchOptions).toEqual({ redirect: "error" })
 })
 
+it.each([307, 302])("with redirect error, refuses a %i before its target sees a request; without, follows it", async (status) => {
+	let target = 0
+	const to = await servers.serve(({ id }, res) => {
+		target++
+		answerBlock(res, id)
+	})
+	const from = await servers.serve((_req, res) => void res.writeHead(status, { location: `${to}/` }).end())
+	const refusing = boundedHttp(from, { timeout: 1000, retryCount: 0, redirect: "error" })
+	await expect(reader(refusing).getBlockNumber({ cacheTime: 0 })).rejects.toMatchObject({ name: "HttpRequestError" })
+	expect(target).toBe(0)
+	await reader(boundedHttp(from, { timeout: 1000, retryCount: 0 }))
+		.getBlockNumber({ cacheTime: 0 })
+		.catch(() => {})
+	expect(target).toBe(1)
+})
+
 it("ends a read whose body stalls after its headers at the timeout, and the next read on the same endpoint answers", async () => {
 	let requests = 0
 	const url = await servers.serve(({ id }, res) => (requests++ > 0 ? answerBlock(res, id) : stallBody(res)))
