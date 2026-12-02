@@ -132,7 +132,10 @@ pub contract LabelledToken {
         self.storage.config.initialize(Config { minter, registry });
     }
 
-    /// Mints a note under the pool label `label` to `to`. No public effect: the amount stays private.
+    /// Mints a note under the pool label `label` to `to`. No public effect: the amount stays private. The note
+    /// is delivered unproved under `to`'s own secret (`add_own`), so `to` must be the account proving the call:
+    /// the token cannot check that, and its minter guarantees it (the hub's `claim_from_pool` mints only to its
+    /// caller). A mint proven by another account fails at proving unless that wallet also holds `to`'s keys.
     #[external("private")]
     fn mint_from_bridge(to: AztecAddress, amount: u128, label: Field) {
         assert(self.msg_sender() == self.storage.config.read().minter, "caller is not minter");
@@ -141,7 +144,7 @@ pub contract LabelledToken {
         // Delivery to an off-curve address silently encrypts to a random key: nobody could spend or
         // exit the note.
         assert(to.is_valid(), "invalid recipient");
-        self.storage.private_balances.at(to).add(label, amount);
+        self.storage.private_balances.at(to).add_own(label, amount);
     }
 
     /// Burns `amount` of `from`'s `label` notes for the bridge's exit. It reads no registry and sets
@@ -153,7 +156,7 @@ pub contract LabelledToken {
         let balance = self.storage.private_balances.at(from);
         let taken = balance.try_sub(label, amount);
         assert(taken >= amount, "Balance too low");
-        balance.add_change(label, taken - amount);
+        balance.add_own(label, taken - amount);
     }
 
     /// Burns `amount` of `from`'s `label` notes for the bridge's screened exit, under `unshield`'s
@@ -391,7 +394,7 @@ pub contract LabelledToken {
         let taken = balance.try_sub(label, amount);
         assert(taken >= amount, "Balance too low");
         let anchored = check_label(self.context, self.storage.config.read().registry, label, path);
-        balance.add_change(label, taken - amount);
+        balance.add_own(label, taken - amount);
         anchored.root
     }
 

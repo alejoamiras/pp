@@ -137,7 +137,8 @@ pub contract TokenBridgeHub {
 
     // The commitment and the secret are rebuilt with the caller as recipient, so only the bound
     // account can claim and the note keeps the label inside the pool's change commitment.
-    // INVARIANT: the only consumer of a bridge message; `check-sole-consumer.sh` pins this dataflow.
+    // INVARIANT: the only consumer of a bridge message; `check-sole-consumer.sh` pins this dataflow. The token
+    // delivers the mint under the recipient's own secret, so the recipient must stay the caller.
     #[external("private")]
     fn claim_from_pool(
         token: AztecAddress,

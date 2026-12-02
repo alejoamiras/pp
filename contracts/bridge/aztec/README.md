@@ -5,7 +5,8 @@ at construction to `[token_class_id, l1_factory, registry]`. It consumes the fac
 message (sender-keyed to the factory, the portal inside the content), derives and publishes the
 token's L2 `LabelledToken` (`deployer = hub`, `salt = erc20`, minter = hub, the hub's ASP registry
 in its constructor) and mints into it from a pool withdrawal's bridge message (`claim_from_pool`:
-the claiming account is the recipient, and the note keeps the pool's label). `ragequit` burns a
+the claiming account is the recipient, the note keeps the pool's label, and the token delivers it under
+the claimer's own secret). `ragequit` burns a
 label's notes and sends the portal the message that pays an Ethereum address, with a public
 `RagequitTicket` that names no Aztec account; every refusal comes before the burn. A transaction's
 fee payer is public, so a ragequit paid from the holder's own Fee Juice names the holder: pay it

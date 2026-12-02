@@ -27,7 +27,7 @@ pub global LABELS_PER_PAGE: u32 = 16;
 /// Note values one `values_of` page returns: one note-viewer page.
 pub global VALUES_PER_PAGE: u32 = 10;
 
-/// Every note to a recipient is delivered this way; change goes back through `add_change`. Constrained, so a
+/// Every note to a recipient is delivered this way; change and the bridge mint go through `add_own`. Constrained, so a
 /// dishonest sender cannot commit a note whose log its recipient cannot find. A non-interactive handshake, so the wallet cannot pick an
 /// interactive one, which publishes nothing on chain and fails while the recipient is offline. An
 /// existing handshake for the pair, of either kind, is still reused.
@@ -57,12 +57,14 @@ impl LabelledBalanceSet<&mut PrivateContext> {
         }
     }
 
-    /// Credits a spend's change under `label` back to the set's owner. A zero amount writes no note.
-    pub fn add_change(self, label: Field, amount: u128) {
+    /// Credits `amount` under `label` to the set's owner, delivered by the owner's own prover: a spend's
+    /// change, or a mint whose minter mints only to its caller. A zero amount writes no note.
+    pub fn add_own(self, label: Field, amount: u128) {
         if amount != 0 {
             // Constrained self-delivery would open the owner's own pair, whose announcement is tagged from
-            // its address alone. The price: the change's log is not proved, and it shares the owner's one
-            // tag sequence with request openings, so two of them proven from the same state carry the same tag.
+            // its address alone. The price: the log is not proved, only a prover holding the owner's keys can
+            // write it, and it shares the owner's one tag sequence with request openings, so two of them
+            // proven from the same state carry the same tag.
             self.set.insert(LabelledNote { label, value: amount }).deliver(self_delivery(self.owner));
         }
     }
