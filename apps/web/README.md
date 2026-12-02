@@ -120,4 +120,4 @@ Run from the repository root with `bun run --cwd apps/web <script>`.
 
 ## Recovery
 
-A holder can always leave from a device restored from the account's keys alone, with one exception: balance notes tagged under an interactive handshake that the holder's wallet signed for that note's (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key (`eph_pk.x`). A wallet that signs interactive handshakes must back up each key. A wallet that cannot sign one, such as the embedded test wallet, is not affected.
+A holder can always leave from a device restored from the account's keys alone, with two exceptions: balance notes tagged under an interactive handshake that the holder's wallet signed for that note's (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key (`eph_pk.x`); and change whose log was withheld by the device that built the spend, which only a device holding the account's keys can do (shared keys, delegated proving). A wallet that signs interactive handshakes must back up each key. A wallet that cannot sign one, such as the embedded test wallet, is not affected by the first.

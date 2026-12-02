@@ -73,13 +73,15 @@ removes every port row and directory it made.
 
 ## Leaving from a restored device
 
-A holder can always leave from a device restored from the account's keys alone, with one exception:
+A holder can always leave from a device restored from the account's keys alone, with two exceptions:
 balance notes tagged under an interactive handshake that the holder's wallet signed for that note's
 (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key
-(`eph_pk.x`). A wallet that signs interactive handshakes must back up each key. A wallet that cannot
-sign one, such as the embedded test wallet, is not affected.
+(`eph_pk.x`); and change whose log was withheld by the device that built the spend, which only a
+device holding the account's keys can do (shared keys, delegated proving). A wallet that signs
+interactive handshakes must back up each key. A wallet that cannot sign one, such as the embedded
+test wallet, is not affected by the first.
 
-The exception exists because a handshake belongs to the (sender, recipient) pair across every app.
+The first exception exists because a handshake belongs to the (sender, recipient) pair across every app.
 The token asks for a non-interactive handshake, which is announced on chain, but aztec-nr reuses any
 handshake that already exists for the pair. A recipient's sync rediscovers only announced ones, so a
 note tagged under a handshake another app opened interactively is invisible to a device that never
@@ -90,3 +92,8 @@ ephPk })`); the aztec.js `Wallet` interface has none.
 embedded wallet cannot open an interactive handshake at all. A test wallet that answers the
 registry's signature request ([`test/net/handshake.ts`](test/net/handshake.ts)) reproduces the loss:
 a keys-only restore sees no balance and cannot burn until it imports the key, and then it can.
+
+The second is the price of `add_change`: the change's log is not proved, so the device that builds a
+spend can leave it out. [`test/net/change.test.ts`](test/net/change.test.ts) proves two spends from one
+state before sending either; the owner's device and a keys-only restore each find both changes, and
+the restore leaves with them.
