@@ -8,6 +8,7 @@ import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import type { PoolNoteView } from "@pp/pool-client"
+import { messageOf } from "../src/data/errors"
 import { CODE_PRIVACY, FIND_CODE_MS, PAYMENT_PUBLIC } from "../src/features/actions/RequestDialogs"
 import { formatAmount, plainAmount } from "../src/ui/format"
 import { seededStack } from "./stack"
@@ -25,7 +26,8 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // Fails if the wallet refuses the stage's data grant or either send, if the page cannot read the new code
 // back through the wallet's private events and match it to its opening, if the code another account pastes
 // does not pay that request from its public balance, if the recipient's list does not read the payment from
-// the node, or if the recipient's wallet never finds the completed note or the bot never admits its label.
+// the node, if a second payment of the paid code is not refused as paid before anything is sent, or if the
+// recipient's wallet never finds the completed note or the bot never admits its label.
 // The unit suite fakes the wallet and the node, and the token's network suite drives no page or grant.
 test("one account requests a payment, the other pays the code from its public balance, and the first sees it paid under a new label that turns Enabled", async ({
 	page,
@@ -108,8 +110,19 @@ test("one account requests a payment, the other pays the code from its public ba
 	// Long after the switch's own read settled, so the list the payer cached before the opening cannot pass for it.
 	await expect(page.getByText("No payment requests yet"), "the payer lists none of the recipient's requests").toBeVisible()
 
+	// Paying the paid code again: the dry run refuses it as already paid, before the wallet is asked to send.
+	await publicRow.getByRole("button", { name: "Pay a request" }).click()
+	await pay.getByLabel("Request code").fill(code)
+	await pay.getByLabel(/Amount/).fill(plainAmount(1n, s.decimals))
+	step("start")
+	await pay.getByRole("button", { name: "Pay", exact: true }).click()
+	await expect(pay.getByText(messageOf("REQUEST_PAID"))).toBeVisible({ timeout: WAIT.sent })
+	step("second payment refused as paid")
+	await pay.getByRole("button", { name: "Cancel" }).click()
+	await expect(amountOf(publicRow), "the refused payment moved nothing").toHaveText(shown(unshielded - paid))
+
 	const txs = await submitted(frame)
-	expect(txs, "the claim, the unshield, the opening and the payment, each once").toHaveLength(4)
+	expect(txs, "the claim, the unshield, the opening and the payment, each once; the refused payment sent nothing").toHaveLength(4)
 	const node = createAztecNodeClient(s.manifest.aztecNode)
 	for (const tx of txs) expect((await node.getTxReceipt(TxHash.fromString(tx.hash))).hasExecutionSucceeded(), tx.hash).toBe(true)
 
