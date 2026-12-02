@@ -1,6 +1,7 @@
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
-import { type Address, createPublicClient, type Hash, type Hex, http, type WalletClient } from "viem"
+import { boundedHttp } from "@pp/l1-http"
+import { type Address, createPublicClient, type Hash, type Hex, type WalletClient } from "viem"
 import type { StackManifest } from "../stack-manifest"
 import { guarded, translate } from "./boundary"
 import { abortable, type ClaimNode, claimCall, claimPayload, type WaitClaimableOptions, waitClaimable } from "./claim"
@@ -30,7 +31,7 @@ import type { BridgeSession } from "./session"
 import { type SubmitOptions, type SubmitReader, submit } from "./submit"
 import { onceFulfilled } from "./once"
 import { type BatchContext, type BatchItem, type BatchOptions, portalCapacity, submitBatch } from "./submit-batch"
-import { type ClientTiming, clientTiming, LOCAL_TIMING } from "./timing"
+import { type ClientTiming, clientTiming, L1_READ_TIMEOUT_MS, LOCAL_TIMING } from "./timing"
 import type { BridgeReceipt, BridgeRecordView, ExitStatus, ExitTicket, PreparedBridgeSpend } from "./types"
 
 /**
@@ -147,7 +148,7 @@ export function clientIo(manifest: StackManifest, store: KeyValueStore, timing: 
  */
 export const l1Reader = (url: string, timing: ClientTiming) =>
 	createPublicClient({
-		transport: laggingTolerant(http(url), timing.pollingIntervalMs),
+		transport: laggingTolerant(boundedHttp(url, { timeout: L1_READ_TIMEOUT_MS }), timing.pollingIntervalMs),
 		pollingInterval: timing.pollingIntervalMs,
 		ccipRead: false,
 	})
