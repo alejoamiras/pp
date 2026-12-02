@@ -166,9 +166,11 @@ describe.skipIf(!RUN)("asp-bot against the local stack", () => {
 		it("logs any other failure of the L1 root read as a failed tick, not as an empty set", async () => {
 			const codeless = `0x${randomBytes(20).toString("hex")}` as Hex
 			const events = await eventsUntil(configOf("codeless", { manifest: withAspRegistry(codeless) }), "tick_failed")
-			expect(events.find((e) => e.event === "tick_failed")?.error).toContain(
-				'The contract function "latestASPRoot" returned no data ("0x").',
-			)
+			// viem's text names the RPC URL, so the line carries its class alone.
+			expect(events.find((e) => e.event === "tick_failed")).toMatchObject({
+				step: "aspRootAt",
+				error: "client ContractFunctionExecutionError",
+			})
 			expect(events.map((e) => e.event)).not.toContain("empty_set")
 		})
 	})

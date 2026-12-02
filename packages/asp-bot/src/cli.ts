@@ -2,6 +2,7 @@
 // protocol in `protocol.ts` and stops when its stdin closes or on SIGTERM.
 import { createInterface } from "node:readline"
 import { PortClaimConflict, registerHostPorts } from "@pp/bridge-core/sandbox"
+import { errorText } from "./error-text"
 import type { BotConfig } from "./handle"
 import { livePorts } from "./live"
 import { Poster } from "./loop"
@@ -67,6 +68,6 @@ try {
 	await run(JSON.parse(process.env.PP_BOT_CONFIG ?? "") as BotConfig)
 	process.exit(0)
 } catch (e) {
-	emit({ event: "fatal", error: e instanceof Error ? e.message : String(e) })
+	emit({ event: "fatal", error: errorText(e) })
 	process.exit(1)
 }

@@ -5,6 +5,7 @@ import { judgeToken, type TokenTick } from "./judge"
 import { absorb, emptyFacts, factCount, factsThrough, type Generation, paymentKey, type TokenFacts } from "./kept"
 import { Limiter } from "./limit"
 import { type BirthPin, type BirthSource, sameBlock } from "./source"
+import { fixed } from "../error-text"
 
 export type { BirthPin, BirthSource, FoundBirth, FoundRequest } from "./source"
 
@@ -89,14 +90,14 @@ export class BirthReader {
 		const started = this.now()
 		const synced = await this.src.syncedBlock()
 		const syncMs = Math.round(this.now() - started)
-		if (synced < pin.number) throw new Error(`intake PXE at block ${synced}, behind the pinned block ${pin.number}`)
+		if (synced < pin.number) throw fixed(new Error(`intake PXE at block ${synced}, behind the pinned block ${pin.number}`))
 		const base = await this.base(pin)
 		const ticks: TokenTick[] = []
 		for (const token of this.tokens) ticks.push(await this.discover(token, base, pin))
 		const judged = await this.judge(ticks, pin)
 		const nextProven = await this.provenFor(pin, proven, base.proven)
 		const now = await this.src.blockHash(pin.number)
-		if (now.toLowerCase() !== pin.hash.toLowerCase()) throw new Error(`block ${pin.number} changed during the birth scan`)
+		if (now.toLowerCase() !== pin.hash.toLowerCase()) throw fixed(new Error(`block ${pin.number} changed during the birth scan`))
 		this.commit(pin, nextProven, base, ticks)
 		const { tally } = judged
 		for (const r of tally.refused) this.refuse(r)
@@ -149,7 +150,9 @@ export class BirthReader {
 				const block = txs.get(p.txHash) ?? p.block
 				const proven = facts.payments.has(paymentKey(p.commitment, p.txHash))
 				if (p.block < base.from || p.block > pin.number || block !== p.block || proven) {
-					throw new Error(`payment query for blocks ${base.from} to ${pin.number} placed tx ${p.txHash} in block ${p.block}`)
+					throw fixed(
+						new Error(`payment query for blocks ${base.from} to ${pin.number} placed tx ${p.txHash} in block ${p.block}`),
+					)
 				}
 				staged.paidIn.set(p.commitment, txs.set(p.txHash, p.block))
 			}

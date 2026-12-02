@@ -11,6 +11,7 @@ import { ownPosts } from "./own-posts"
 import { Poster, type Ports } from "./loop"
 import { Runner } from "./runner"
 import { SnapshotBook, serve } from "./server"
+import { errorText, fixed } from "./error-text"
 
 export { isBotUserAgent } from "./asp"
 
@@ -64,36 +65,37 @@ const stderrLog: Ports["log"] = (event, fields) =>
 export function checkStandaloneConfig(c: StandaloneBotConfig, s: BotSecrets): void {
 	const margin = c.inclusionMarginSec
 	if (!Number.isSafeInteger(margin) || margin < 0 || BigInt(margin) >= MAX_OBSERVATION_LAG)
-		throw new RangeError(`inclusionMarginSec must be in [0, ${MAX_OBSERVATION_LAG}): ${margin}`)
+		throw fixed(new RangeError(`inclusionMarginSec must be in [0, ${MAX_OBSERVATION_LAG}): ${margin}`))
 	if (!Number.isSafeInteger(c.postTimeoutSec) || c.postTimeoutSec <= 0)
-		throw new RangeError(`postTimeoutSec must be positive: ${c.postTimeoutSec}`)
+		throw fixed(new RangeError(`postTimeoutSec must be positive: ${c.postTimeoutSec}`))
 	const cadence = c.listCadenceSec ?? 0
 	if (!Number.isSafeInteger(cadence) || cadence < 0 || cadence > MAX_LIST_CADENCE_SEC)
-		throw new RangeError(`listCadenceSec must be in [0, ${MAX_LIST_CADENCE_SEC}]: ${cadence}`)
-	if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65_535) throw new RangeError(`port must be in [1, 65535]: ${c.port}`)
+		throw fixed(new RangeError(`listCadenceSec must be in [0, ${MAX_LIST_CADENCE_SEC}]: ${cadence}`))
+	if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65_535) throw fixed(new RangeError(`port must be in [1, 65535]: ${c.port}`))
 	checkWithin("readConcurrency", c.readConcurrency, 1, 32)
 	checkWithin("tickWarnSec", c.tickWarnSec, 1, 1799)
 	checkWithin("pendingStallTicks", c.pendingStallTicks, 1, 1000)
 	if (c.deployment.tokens.length > 0 !== (s.intake !== undefined))
-		throw new RangeError("secrets.intake is required with tokens and refused without them")
+		throw fixed(new RangeError("secrets.intake is required with tokens and refused without them"))
 	checkAspConfig(c)
 }
 
 /** An optional integer setting, absent or in `[min, max]`. */
 function checkWithin(name: string, v: number | undefined, min: number, max: number): void {
 	if (v !== undefined && (!Number.isSafeInteger(v) || v < min || v > max))
-		throw new RangeError(`${name} must be in [${min}, ${max}]: ${v}`)
+		throw fixed(new RangeError(`${name} must be in [${min}, ${max}]: ${v}`))
 }
 
 /** The scope and name every ASP request carries, checked at runtime because the config arrives as JSON. */
 function checkAspConfig(c: StandaloneBotConfig): void {
 	const { chainId, entrypoint } = c.deployment
-	if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new RangeError(`deployment.chainId must be a positive integer: ${chainId}`)
+	if (!Number.isSafeInteger(chainId) || chainId <= 0)
+		throw fixed(new RangeError(`deployment.chainId must be a positive integer: ${chainId}`))
 	if (typeof entrypoint !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(entrypoint))
-		throw new RangeError("deployment.entrypoint must be a 20-byte hex address")
+		throw fixed(new RangeError("deployment.entrypoint must be a 20-byte hex address"))
 	const ua = c.userAgent
 	if (ua !== undefined && !isBotUserAgent(ua))
-		throw new RangeError(`userAgent must be printable ASCII of at most 128 characters starting with ${BOT_PRODUCT}`)
+		throw fixed(new RangeError(`userAgent must be printable ASCII of at most 128 characters starting with ${BOT_PRODUCT}`))
 }
 
 const scopeOf = (d: StandaloneBotConfig["deployment"]): AspScope => ({ chainId: d.chainId, entrypoint: d.entrypoint })
@@ -192,7 +194,7 @@ export function loggedStep(log: Ports["log"], step: string, fn: () => Promise<Re
 		try {
 			end(await fn())
 		} catch (e) {
-			end({ error: e instanceof Error ? e.message : String(e) })
+			end({ error: errorText(e) })
 			throw e
 		}
 	}
@@ -256,7 +258,7 @@ async function run(
 	cleanup.push(
 		loggedStep(log, "port_release", async () => {
 			if (!(await releaseNamed([{ port: c.port, service: "asp-bot", owner: c.runId }])))
-				throw new Error(`the port registry stayed locked; ${c.port} is still listed for ${c.runId}`)
+				throw fixed(new Error(`the port registry stayed locked; ${c.port} is still listed for ${c.runId}`))
 		}),
 	)
 	const store = ownedWalletStore("aspbot")

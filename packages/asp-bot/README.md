@@ -46,6 +46,13 @@ throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `r
 `l1Ceiling` (the Aztec node's Ethereum block for the tip's checkpoint), `l1Block`, `aspRootAt`, `aspApi`
 (the ASP API's root or leaves), `births` or `post`.
 
+An `error` on any line (`tick_failed`, `births_pending`, `asp_root_unconfirmed`, `teardown_step`, `fatal`)
+is fixed words. The bot's own errors, the record reader's and the ASP request's are logged whole. Any other
+error, from the Aztec node client, viem, the wallet or the runtime, is logged as `client <class>`, with its
+code when it has one (`client Error, code -32702`). The Aztec client puts the host's URL and the answer's body
+into its text, and viem the URL and the request, and a URL can carry a key. A rejection that is not an Error
+is logged as `a rejection that is not an Error`.
+
 ### The list cadence
 
 Every change to either list moves the root that a client's path proves against, so a change landing

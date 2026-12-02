@@ -3,6 +3,7 @@ import { MAX_OBSERVATION_LAG, MAX_ROOT_AGE, parseAspSnapshot, type RootRecord } 
 import { describe, expect, it } from "vitest"
 import type { L1Block, PostArgs } from "./decide"
 import { NO_BIRTHS } from "./births/reader"
+import { fixed } from "./error-text"
 import { type Ports, Poster } from "./loop"
 import { MAX_HELD_PER_SEQUENCE, respond, SnapshotBook } from "./server"
 
@@ -253,7 +254,7 @@ describe("a tick", () => {
 		}
 		t = 300_000
 		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
-		expect([errors, s.record.sequence, s.record.poolRoot]).toEqual([["sequence not next"], 2n, 0n])
+		expect([errors, s.record.sequence, s.record.poolRoot]).toEqual([["client Error"], 2n, 0n])
 		const status = (n: string) => respond("GET", `/v1/snapshots/${n}`, book).status
 		// Until the bot reads the clear, it still holds the body its fenced post would have named.
 		expect(status("2")).toBe(200)
@@ -541,7 +542,7 @@ describe("a tick, edges", () => {
 		expect(await poster({ ...ports, aspRootAt: async () => null }).tick()).toEqual({ post: false, reason: "empty_set" })
 	})
 
-	it("logs a failed tick, and a birth scan that failed, whose rejection cannot be printed", async () => {
+	it("logs a failed tick, and a birth scan that failed, whose rejection is not an Error", async () => {
 		const { ports } = chain()
 		const lines: Record<string, unknown>[] = []
 		const unprintable = Object.create(null)
@@ -551,9 +552,30 @@ describe("a tick, edges", () => {
 		const pending = async () => ({ leaves: null, counts: NO_BIRTHS, error: unprintable })
 		expect(await poster({ ...ports, birthLeaves: pending, log }).tick()).toEqual({ post: false, reason: "births_pending" })
 		expect(lines.filter((l) => l.error !== undefined).map((l) => [l.event, l.error])).toEqual([
-			["tick_failed", "an error that cannot be printed"],
-			["births_pending", "an error that cannot be printed"],
+			["tick_failed", "a rejection that is not an Error"],
+			["births_pending", "a rejection that is not an Error"],
 		])
+	})
+
+	it("logs a client's error by its class and code alone, never its text, which can name the endpoint and echo the answer", async () => {
+		const { ports } = chain()
+		const lines: Record<string, unknown>[] = []
+		const log = (event: string, f?: Record<string, unknown>) => lines.push({ event, ...f })
+		const leak = "https://node.example/v1?key=secret"
+		// As the Aztec node client builds a failed call's error.
+		const client = new Error(`Error 500 from server ${leak}: {"echo":"body"}`, { cause: { code: -32702, message: leak } })
+		await poster({ ...ports, tip: async () => Promise.reject(client), log }).tick()
+		const pending = async () => ({ leaves: null, counts: NO_BIRTHS, error: new TypeError(`fetch ${leak} failed`) })
+		await poster({ ...ports, birthLeaves: pending, log }).tick()
+		// The bot's own errors, and the record reader's, are fixed words and logged whole.
+		const own = fixed(new Error("node_getBlockData: no block for 0x07"))
+		await poster({ ...ports, record: async () => Promise.reject(own), log }).tick()
+		expect(lines.filter((l) => l.error !== undefined).map((l) => [l.event, l.error])).toEqual([
+			["tick_failed", "client Error, code -32702"],
+			["births_pending", "client TypeError"],
+			["tick_failed", "node_getBlockData: no block for 0x07"],
+		])
+		expect(JSON.stringify(lines, (_, v) => (typeof v === "bigint" ? `${v}` : v))).not.toContain("node.example")
 	})
 
 	it("names the step a failed tick stopped at", async () => {
@@ -580,7 +602,7 @@ describe("a tick, edges", () => {
 			expect(
 				lines.find((l) => l.event === "tick_failed"),
 				port,
-			).toMatchObject({ step, error: "socket closed" })
+			).toMatchObject({ step, error: "client Error" })
 		}
 	})
 
@@ -612,7 +634,7 @@ describe("a tick, edges", () => {
 		expect([s.logs.includes("root_time_in_future"), s.logs.includes("unchanged")]).toEqual([true, false])
 	})
 
-	it("logs a thrown non-Error as itself, and never holds a list whose posted root is 0 to a length", async () => {
+	it("logs a thrown non-Error in fixed words, and never holds a list whose posted root is 0 to a length", async () => {
 		const { s, ports } = chain()
 		const errors: unknown[] = []
 		const log: Ports["log"] = (event, f) => {
@@ -622,7 +644,7 @@ describe("a tick, edges", () => {
 			throw "anvil down"
 		}
 		expect(await poster({ ...ports, log, selectL1: failing }).tick()).toEqual({ post: false, reason: "error" })
-		expect(errors).toEqual(["anvil down"])
+		expect(errors).toEqual(["a rejection that is not an Error"])
 		s.record = { ...s.record, birthSize: 3n }
 		expect(await poster(ports).tick()).not.toMatchObject({ reason: "size_mismatch" })
 	})
@@ -860,7 +882,7 @@ describe("a tick's own time", () => {
 			throw new Error("node down")
 		}
 		await t.bot.tick()
-		expect(t.lines.find((l) => l.event === "tick_failed")).toMatchObject({ tickMs: 0, error: "node down" })
+		expect(t.lines.find((l) => l.event === "tick_failed")).toMatchObject({ tickMs: 0, error: "client Error" })
 	})
 
 	it("writes one tick_slow line for a tick that decides past the setting, an early halt or a failed tick included, but not for the wait for inclusion", async () => {
@@ -897,7 +919,7 @@ describe("a tick's own time", () => {
 			return { leaves: [], counts: counts(c) }
 		}
 		for (let i = 0; i < 8; i++) expect(await t.bot.tick()).toEqual({ post: false, reason: "births_pending" })
-		expect(t.lines.filter((l) => l.event === "births_pending").every((l) => l.error === "node: 429")).toBe(true)
+		expect(t.lines.filter((l) => l.event === "births_pending").every((l) => l.error === "client Error")).toBe(true)
 		expect((await t.bot.tick()).post).toBe(true)
 		const warnings = t.lines.filter((l) => l.event === "births_stalled" || l.event === "births_unresolved")
 		expect(warnings.map((l) => [l.event, l.pending, l.lowest])).toEqual([
@@ -1095,7 +1117,7 @@ describe("Ethereum answers checked against the API and the record", () => {
 			chainRoot: root(set1),
 			l1Block: 11n,
 			sinceSec: 300n,
-			error: "asp down",
+			error: "client Error",
 		})
 		// Ethereum's root moves inside the floor that failed ask started: no request until it ends.
 		advance(root(set2), set2)
@@ -1103,7 +1125,7 @@ describe("Ethereum answers checked against the API and the record", () => {
 		expect(order).toEqual(["post", "post", "ask"])
 	})
 
-	it("asks after a send that fails too, and logs an ask's rejection that cannot be printed", async () => {
+	it("asks after a send that fails too, and logs an ask's rejection that is not an Error", async () => {
 		const { s, ports } = chain()
 		const lines: Record<string, unknown>[] = []
 		const p: Ports = { ...ports, log: (event, f) => lines.push({ event, ...f }) }
@@ -1121,9 +1143,9 @@ describe("Ethereum answers checked against the API and the record", () => {
 		expect(lines.find((l) => l.event === "asp_root_unconfirmed")).toMatchObject({
 			l1Block: 11n,
 			l1Hash: "0x0b",
-			error: "an error that cannot be printed",
+			error: "a rejection that is not an Error",
 		})
-		expect(lines.find((l) => l.event === "tick_failed")).toMatchObject({ error: "timed out" })
+		expect(lines.find((l) => l.event === "tick_failed")).toMatchObject({ error: "client Error" })
 	})
 
 	it("counts sinceSec from the API's last answer naming the matched root, from a match after a reset, and never below 0", async () => {

@@ -2,6 +2,7 @@ import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
 import type { BirthCounts, BirthScan } from "./births/reader"
 import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
+import { errorText } from "./error-text"
 import type { Prepared, SnapshotBook } from "./server"
 
 /**
@@ -63,16 +64,6 @@ type Pool = { root: bigint; leaves: bigint[] }
 type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
 const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
-
-/** A rejection as text, without throwing for one that cannot be printed, such as a null-prototype object. */
-function errorText(e: unknown): string {
-	if (e instanceof Error) return e.message
-	try {
-		return String(e)
-	} catch {
-		return "an error that cannot be printed"
-	}
-}
 
 const ROOT_MISMATCH = {
 	why: "the ASP's leaves do not hash to the selected Ethereum block's root; around an update either side can lead",

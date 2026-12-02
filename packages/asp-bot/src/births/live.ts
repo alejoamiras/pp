@@ -15,6 +15,7 @@ import type { Anchoring, BirthAnnouncement, PaidLog, Receipt, RequestPaid, Shiel
 import { eventMeta } from "./events"
 import { allPages, PAYMENTS_PER_PAGE } from "./pages"
 import type { BirthPin, BirthSource } from "./source"
+import { fixed } from "../error-text"
 
 type RawDebit = { birth_id: bigint; owner: AztecAddress; amount: bigint }
 type RawRequest = { label: bigint; secret: bigint; key_hash: bigint; commitment: bigint }
@@ -36,7 +37,7 @@ function anchorer(node: AztecNode) {
 	const pinHeader = (pin: BirthPin) => {
 		if (pinned?.pin.hash !== pin.hash || pinned.pin.number !== pin.number) {
 			const header = headerOf(BlockHash.fromString(pin.hash)).then((h) => {
-				if (h?.getBlockNumber() !== pin.number) throw new Error(`node: no header for the pinned block ${pin.number}`)
+				if (h?.getBlockNumber() !== pin.number) throw fixed(new Error(`node: no header for the pinned block ${pin.number}`))
 				return h
 			})
 			// A failed read is not kept: the local network can hold one pin for many scans.
@@ -146,7 +147,7 @@ export async function liveBirthSource(o: {
 				const answer = await o.node.getPublicLogsByTags({ ...query, tags: [{ tag: new Tag(paidTag), afterLog }] })
 				// One page per tag asked; the node's schema also admits none, which must not read as the end.
 				const [logs] = answer
-				if (answer.length !== 1 || !logs) throw new Error("node: no page of payments in the answer")
+				if (answer.length !== 1 || !logs) throw fixed(new Error("node: no page of payments in the answer"))
 				return logs
 			}
 			const logs = await allPages(page, fromBlock, pin.number)
@@ -180,11 +181,11 @@ export async function liveBirthSource(o: {
 		},
 		async isAncestor(pin, block) {
 			const found = await ancestor(pin, BlockHash.fromString(block.hash))
-			if (found === "headerless") throw new Error(`node: block ${block.number} is in the pin's archive without a header`)
+			if (found === "headerless") throw fixed(new Error(`node: block ${block.number} is in the pin's archive without a header`))
 			if (found !== "absent") return found.getBlockNumber() === block.number
 			// No proof either way: a block the node still reports at that height means the node is inconsistent.
 			if ((await o.blockHash(block.number)).toLowerCase() === block.hash.toLowerCase()) {
-				throw new Error(`node: no archive witness for block ${block.number}, which it still reports`)
+				throw fixed(new Error(`node: no archive witness for block ${block.number}, which it still reports`))
 			}
 			return false
 		},

@@ -3,6 +3,7 @@ import { CheckpointNumber } from "@aztec-labs/foundation/branded-types"
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import type { Hex } from "@pp/label-paths"
 import type { AztecTip } from "./loop"
+import { fixed } from "./error-text"
 
 /**
  * The checkpointed tip, its number, hash and checkpoint from one `getChainTips` answer and its time from the
@@ -16,7 +17,7 @@ export async function checkpointedTip(node: Pick<AztecNode, "getChainTips" | "ge
 	const at = BlockHash.fromString(block.hash)
 	const header = (await node.getBlockData({ hash: at }))?.header
 	if (!header || !(await header.hash()).equals(at) || header.getBlockNumber() !== Number(block.number)) {
-		throw new Error(`node: no block ${block.hash} at ${block.number}`)
+		throw fixed(new Error(`node: no block ${block.hash} at ${block.number}`))
 	}
 	const tip: AztecTip = {
 		number: Number(block.number),
@@ -40,6 +41,7 @@ export async function publishBlock(node: Pick<AztecNode, "getCheckpoint">, tip: 
 	const c = await node.getCheckpoint({ number: CheckpointNumber(number) }, { includeL1PublishInfo: true })
 	const same = c !== undefined && (await c.header.hash()).toString().toLowerCase() === hash.toLowerCase()
 	const holds = same && c.startBlock <= tip.number && tip.number < c.startBlock + c.blockCount
-	if (!holds || !c.l1?.published) throw new Error(`node: no Ethereum block for checkpoint ${number} ${hash} holding block ${tip.number}`)
+	if (!holds || !c.l1?.published)
+		throw fixed(new Error(`node: no Ethereum block for checkpoint ${number} ${hash} holding block ${tip.number}`))
 	return c.l1.blockNumber
 }
