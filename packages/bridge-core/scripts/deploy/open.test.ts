@@ -356,6 +356,18 @@ describe("pauseEntries", () => {
 		expect(c.sent).toMatchObject([{ nonce: 5, maxFeePerGas: 200n, paused: true }])
 	})
 
+	it("signs nothing when the wallet prepares another nonce than the one it chose, naming both", async () => {
+		const { c, l1, guardian } = chainOf({})
+		const prepare = guardian.prepareTransactionRequest
+		guardian.prepareTransactionRequest = (async (r: object) => ({ ...(await prepare(r as never)), nonce: 9 })) as never
+		const sign = vi.spyOn(guardian, "signTransaction")
+		const signed: number[] = []
+		await expect(pauseEntries(target(l1), guardian, { ...FAST, onSigned: (s) => signed.push(s.nonce) })).rejects.toThrow(
+			"the wallet prepared nonce 9, not 5",
+		)
+		expect([sign.mock.calls.length, signed, c.sent]).toEqual([0, [], []])
+	})
+
 	it("queues after an open still pending, so the open cannot land after it", async () => {
 		const { c, l1, guardian } = chainOf({ pending: 6 })
 		const r = await pauseEntries(target(l1), guardian, FAST)
