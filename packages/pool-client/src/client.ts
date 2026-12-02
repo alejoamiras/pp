@@ -124,12 +124,13 @@ export type DepositContext = {
 }
 
 /** The entrypoint's config for the pool's asset, refused when it does not take `value`. */
-async function assetConfig(value: bigint, { pool, publicClient }: DepositContext) {
+async function assetConfig(value: bigint, { pool, publicClient }: DepositContext, blockNumber?: bigint) {
 	const config = await publicClient.readContract({
 		address: pool.entrypoint,
 		abi: ENTRYPOINT_ABI,
 		functionName: "assets",
 		args: [pool.asset],
+		...(blockNumber === undefined ? {} : { blockNumber }),
 	})
 	if (!config.enabled) throw new PoolClientError("ASSET_NOT_ENABLED", `the entrypoint does not take ${pool.asset}`)
 	if (value < config.minAmount) throw new PoolClientError("AMOUNT_OUT_OF_RANGE", `value is below the minimum deposit ${config.minAmount}`)
@@ -143,17 +144,20 @@ export async function prepareDeposit(value: bigint, c: DepositContext): Promise<
 	await assetConfig(value, c)
 	await c.artifacts.ensure("deposit")
 	const r = await c.sdk.session.prepareDeposit({ tokenId: pool.asset, value: toHex(value) as SdkHex })
-	// Read after proving, which takes long enough for the fee or the allowance to move, so the plan is the freshest.
-	const config = await assetConfig(value, c)
+	// Read after proving, which takes long enough for the fee or the allowance to move, and both at one block that a
+	// caller can reread from.
+	const readAt = await freshHead(publicClient)
+	const config = await assetConfig(value, c, readAt)
 	const allowance = await publicClient.readContract({
 		address: pool.asset,
 		abi: ERC20_ABI,
 		functionName: "allowance",
 		args: [owner, pool.entrypoint],
+		blockNumber: readAt,
 	})
 	const { fee, debit, approvals } = planDeposit(value, config.vettingFeeBPS, allowance)
 	const expected = { owner, asset: pool.asset, entrypoint: pool.entrypoint, value, approvals }
-	const prepared: PreparedDeposit = { value, fee, debit, asset: pool.asset, ...checkDeposit(r, expected, c.keys) }
+	const prepared: PreparedDeposit = { value, fee, debit, asset: pool.asset, readAt, ...checkDeposit(r, expected, c.keys) }
 	return deepFreeze(prepared)
 }
 

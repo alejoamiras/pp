@@ -78,6 +78,8 @@ export type PreparedDeposit = {
 	/** `value + fee`, what the entrypoint pulls from the owner. */
 	debit: bigint
 	asset: Address
+	/** The block the fee and the allowance behind `calls` were read at: the allowance is the plan's at this block and any later one until it moves. */
+	readAt: bigint
 	commitment: bigint
 	label: bigint
 	calls: readonly DepositCall[]

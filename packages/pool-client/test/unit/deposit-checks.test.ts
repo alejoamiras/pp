@@ -247,15 +247,16 @@ it("plans approvals that leave exactly the debit, whatever allowance stands", ()
 	expect(depositFee(1_000_000n, 50n)).toBe(5_000n)
 })
 
-it("plans from the fee and the allowance as they read after proving, which can move while it proves", async () => {
+it("plans from the fee and the allowance as they read after proving, which can move while it proves, both at one fresh head it returns", async () => {
 	let proved = false
+	const pinned: (bigint | undefined)[] = []
 	const publicClient = {
-		readContract: async ({ functionName }: { functionName: string }) =>
-			functionName === "assets"
-				? { enabled: true, minAmount: 1n, vettingFeeBPS: proved ? 100n : 0n, maxRelayFee: 0n }
-				: proved
-					? 7n
-					: 0n,
+		request: async ({ method }: { method: string }) => (method === "eth_blockNumber" ? toHex(proved ? 12n : 3n) : null),
+		readContract: async ({ functionName, blockNumber }: { functionName: string; blockNumber?: bigint }) => {
+			if (proved) pinned.push(blockNumber)
+			if (functionName === "assets") return { enabled: true, minAmount: 1n, vettingFeeBPS: proved ? 100n : 0n, maxRelayFee: 0n }
+			return proved ? 7n : 0n
+		},
 	}
 	const session = {
 		prepareDeposit: async () => {
@@ -271,7 +272,9 @@ it("plans from the fee and the allowance as they read after proving, which can m
 		artifacts: { ensure: async () => {} } as never,
 		keys,
 	})
-	expect([out.fee, out.debit, out.calls.map((c) => c.kind)]).toEqual([1n, VALUE + 1n, ["approve", "approve", "deposit"]])
+	const steps = out.calls.map((c) => (c.kind === "approve" ? decodeFunctionData({ abi: ERC20_ABI, data: c.data }).args[1] : c.kind))
+	expect([out.fee, out.debit, steps]).toEqual([1n, VALUE + 1n, [0n, VALUE + 1n, "deposit"]])
+	expect([out.readAt, pinned]).toEqual([12n, [12n, 12n]])
 })
 
 it("plans the debit with its fee: an allowance of the bare value is reset, one of the debit is kept", () => {

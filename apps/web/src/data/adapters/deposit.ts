@@ -8,7 +8,14 @@
  * test token is the release gate's check of its code.
  */
 import { ERC20_ABI, PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
-import { type DepositCall, type PoolClient, PoolClientError, type PoolClientErrorCode, type PreparedDeposit } from "@pp/pool-client"
+import {
+	type DepositCall,
+	freshHead,
+	type PoolClient,
+	PoolClientError,
+	type PoolClientErrorCode,
+	type PreparedDeposit,
+} from "@pp/pool-client"
 import {
 	type Address,
 	decodeFunctionData,
@@ -94,7 +101,7 @@ export function depositTerms(t: DepositTarget | null): DepositTerms | null {
 export interface DepositDeps {
 	owner: Address
 	pool: Pick<PoolClient, "prepareDeposit">
-	reads: Pick<PublicClient, "readContract" | "waitForTransactionReceipt" | "getBlockNumber">
+	reads: Pick<PublicClient, "readContract" | "waitForTransactionReceipt" | "request">
 	l1: Pick<StackL1, "settleWallet">
 	timing: Parameters<typeof receiptWithin>[1]
 	/** The manifest's pool and bridge. */
@@ -121,8 +128,8 @@ interface Intent {
 	readonly debit: bigint
 	next: number
 	state: "open" | "running" | "ended"
-	/** The block of the last done step's receipt, `null` before the first. */
-	after: bigint | null
+	/** The block the plan was read at, then the last done step's receipt block: the allowance is never reread below it. */
+	after: bigint
 }
 
 const fail = (code: UiCode) => new BridgeFailure(code)
@@ -251,7 +258,7 @@ async function prepare(d: DepositDeps, intents: Map<string, Intent>, value: bigi
 	if (!exactShape(drafts, p.debit)) throw fail("DEPOSIT_CHECK_FAILED")
 	const id = randomId()
 	const plan = drafts.map(({ kind, amount, call, effect }, i): Planned => ({ step: { id: `${id}.${i}`, kind, amount }, call, effect }))
-	intents.set(id, { plan, debit: p.debit, next: 0, state: "open", after: null })
+	intents.set(id, { plan, debit: p.debit, next: 0, state: "open", after: p.readAt })
 	return { id, value: p.value, fee: p.fee, debit: p.debit, steps: plan.map((s) => ({ ...s.step })) }
 }
 
@@ -267,12 +274,13 @@ async function settled(sent: Hash, receipt: MinedReceipt, p: Planned): Promise<D
 }
 
 /**
- * Hardening before the deposit step: the allowance must still be exactly the debit. It is read no earlier than the
- * last step's receipt, so a backend still behind that block cannot answer from before an approval it has not seen.
+ * Hardening before the deposit step: the allowance must still be exactly the debit. It is read at the head, from a
+ * request of its own, and never below `intent.after`, so a backend still behind the plan's or an approval's block
+ * cannot answer from before it.
  */
 async function allowanceHolds(d: DepositDeps, intent: Intent): Promise<void> {
-	const head = await d.reads.getBlockNumber({ cacheTime: 0 })
-	const blockNumber = intent.after !== null && intent.after > head ? intent.after : head
+	const head = await freshHead(d.reads)
+	const blockNumber = intent.after > head ? intent.after : head
 	const args = [d.owner, d.manifest.entrypoint] as const
 	const now = await d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "allowance", args, blockNumber })
 	if (now !== intent.debit) throw fail("DEPOSIT_ALLOWANCE_CHANGED")
@@ -320,7 +328,7 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 	} finally {
 		intent.state = "ended"
 	}
-	if (sent.outcome.status === "done") intent.after = sent.block ?? intent.after
+	if (sent.outcome.status === "done" && sent.block !== undefined && sent.block > intent.after) intent.after = sent.block
 	if (sent.outcome.status === "done" && ++intent.next < intent.plan.length) intent.state = "open"
 	return sent.outcome
 }

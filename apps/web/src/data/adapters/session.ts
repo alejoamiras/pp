@@ -85,7 +85,13 @@ export interface SessionDeps {
 	deposit: DepositTarget | null
 	reads: Pick<
 		PublicClient,
-		"getBalance" | "getBlockNumber" | "getTransaction" | "getTransactionReceipt" | "waitForTransactionReceipt" | "readContract"
+		| "getBalance"
+		| "getBlockNumber"
+		| "getTransaction"
+		| "getTransactionReceipt"
+		| "waitForTransactionReceipt"
+		| "readContract"
+		| "request"
 	>
 	prover: DelegatingProver
 	/** Where pool-client fetches the pinned proving files: the page's own server. */
