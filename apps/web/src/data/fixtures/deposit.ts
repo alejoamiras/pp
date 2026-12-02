@@ -74,6 +74,28 @@ async function send(c: Ctx, fault: string | null, handoff: () => void): Promise<
 	}
 }
 
+/** A sent step's outcome under the send fault; `PENDING` leaves its hash waiting, `SPED_UP` a replacement's instead. */
+function sent(w: World, fault: string | null, hash: Hash, step: DepositStep, intent: Intent): DepositStepOutcome {
+	if (fault === "PENDING" || fault === "SPED_UP") {
+		const waiting = fault === "PENDING" ? hash : (w.nextHex(32) as Hash)
+		w.update((s) => {
+			s.pendingTxs = [...(s.pendingTxs ?? []), waiting]
+		})
+		return { status: "uncertain", txHash: hash }
+	}
+	if (fault === "UNCONFIRMED") {
+		applyStep(w, step, intent)
+		return { status: "uncertain", txHash: hash }
+	}
+	if (fault === "REVERTED") {
+		w.update((s) => void s.l1Block++)
+		return { status: "failed", code: "DEPOSIT_STEP_REVERTED", txHash: hash }
+	}
+	applyStep(w, step, intent)
+	intent.open = ++intent.next < intent.steps.length
+	return { status: "done", txHash: hash }
+}
+
 export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 	const { w } = c
 	const intents = new Map<string, Intent>()
@@ -85,6 +107,12 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 		const fee = (value * FIXTURE_DEPOSIT.feeBps) / 10_000n
 		const balance = w.s.poolAsset?.balance ?? 0n
 		return { value, fee, debit: value + fee, balance, shortfall: value + fee > balance ? value + fee - balance : 0n }
+	}
+	async function landed(intentId: string): Promise<boolean> {
+		live()
+		const intent = intents.get(intentId) ?? fail("DEPOSIT_STEP_REFUSED")
+		await readGate(w, "landed")
+		return intent.commitment !== undefined && w.s.notes.some((n) => n.commitment === intent.commitment)
 	}
 	return {
 		token: FIXTURE_ASSET,
@@ -113,30 +141,13 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			await beforeSend(w, step, intent)
 			const fault = w.takeFault("send")
 			const hash = await send(c, fault, handoff)
-			if (hash === null) return { status: "uncertain" }
-			if (fault === "PENDING") {
-				w.update((s) => {
-					s.pendingTxs = [...(s.pendingTxs ?? []), hash]
-				})
-				return { status: "uncertain", txHash: hash }
-			}
-			if (fault === "UNCONFIRMED") {
-				applyStep(w, step, intent)
-				return { status: "uncertain", txHash: hash }
-			}
-			if (fault === "REVERTED") {
-				w.update((s) => void s.l1Block++)
-				return { status: "failed", code: "DEPOSIT_STEP_REVERTED", txHash: hash }
-			}
-			applyStep(w, step, intent)
-			intent.open = ++intent.next < intent.steps.length
-			return { status: "done", txHash: hash }
+			return hash === null ? { status: "uncertain" } : sent(w, fault, hash, step, intent)
 		},
-		async landed(intentId) {
-			live()
-			const intent = intents.get(intentId) ?? fail("DEPOSIT_STEP_REFUSED")
-			await readGate(w, "landed")
-			return intent.commitment !== undefined && w.s.notes.some((n) => n.commitment === intent.commitment)
+		landed,
+		/** The owner sends only deposit steps here, so any transaction the read endpoint holds pending is one of them. */
+		async seek(intentId) {
+			if (await landed(intentId)) return "landed"
+			return (w.s.pendingTxs?.length ?? 0) > 0 ? "waiting" : "absent"
 		},
 	}
 }

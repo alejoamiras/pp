@@ -234,6 +234,9 @@ export type DepositStepOutcome =
 	| { status: "failed"; code: UiCode; txHash: Hash }
 	| { status: "uncertain"; txHash?: Hash }
 
+/** What Start again reads of a deposit whose own transaction it cannot read; see {@link DepositPort.seek}. */
+export type DepositSeen = "landed" | "waiting" | "absent"
+
 /** A test-token deposit to the owner's own note. Opaque: every call it sends is built and kept inside. */
 export interface DepositPort {
 	/** The pool asset it mints and deposits. */
@@ -264,12 +267,21 @@ export interface DepositPort {
 	run(intentId: string, stepId: string, handoff: () => void): Promise<DepositStepOutcome>
 	/**
 	 * Whether intent `intentId`'s deposit is in the pool: its note's commitment, read in the vault at the block of
-	 * `minedIn`'s receipt, a transaction the caller already read in a block, else at the latest block. Sends nothing.
-	 * `false` also while its transaction is still pending.
+	 * `minedIn`'s receipt, a transaction the caller already read in a block. Sends nothing.
 	 * @throws `DEPOSIT_STEP_REFUSED` for an intent this port never prepared, `SESSION_CLOSED` once the session ends,
 	 * and the read endpoint's failure, a node without `minedIn`'s receipt or its canonical block included
 	 */
-	landed(intentId: string, minedIn?: Hash): Promise<boolean>
+	landed(intentId: string, minedIn: Hash): Promise<boolean>
+	/**
+	 * Intent `intentId`'s deposit where its own transaction cannot be read: `landed` when its note's commitment is in
+	 * the vault, else `waiting` when the read endpoint holds a transaction from the owner that is not mined, else
+	 * `absent`. The vault and the owner's mined count are read at one head block, by hash and only while canonical.
+	 * An endpoint that answers "pending" as "latest" shows no waiting transaction, so there the deposit reads `absent`
+	 * once the vault lacks it. Sends nothing.
+	 * @throws as `landed`, a node without that block included, and `RPC_FAILED` for a pending count below the mined
+	 * one, which only a node behind that block answers
+	 */
+	seek(intentId: string): Promise<DepositSeen>
 }
 
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */

@@ -2,9 +2,9 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import type { Hash } from "viem"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { messageOf } from "../../data/errors"
+import { messageOf, type UiCode } from "../../data/errors"
 import { FIXTURE_DEPOSIT } from "../../data/fixtures/deposit"
-import type { DepositIntent, L1TxState } from "../../data/ports"
+import type { DepositIntent, DepositSeen } from "../../data/ports"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
 import { checkLanded, type Run } from "./DepositDialog"
 
@@ -201,23 +201,43 @@ describe("mint and deposit", () => {
 		expect(control.state().sent.l1).toBe(1)
 	})
 
-	test("Start again looks for a mined or reverted deposit at its receipt's block, and for any other at the latest", async () => {
+	test("Start again looks for a mined or reverted deposit at its receipt's block, and for any other through the pinned read", async () => {
 		const hash: Hash = `0x${"a".repeat(64)}`
 		const intent = { id: "i" } as DepositIntent
-		const run: Run = { intent, done: 0, result: { ok: false, code: "RPC_FAILED", txHash: hash, uncertain: true } }
-		const cases: [L1TxState, Hash | undefined][] = [
-			["mined", hash],
-			["reverted", hash],
-			["unknown", undefined],
-		]
-		for (const [state, minedIn] of cases) {
-			const landed = vi.fn(async () => true)
-			expect(await checkLanded({ l1TxState: async () => state }, { landed }, run, intent)).toBe(true)
-			expect(landed).toHaveBeenCalledWith("i", minedIn)
+		const held: Run = { intent, done: 0, result: { ok: false, code: "RPC_FAILED", txHash: hash, uncertain: true } }
+		const lost: Run = { intent, done: 0, result: { ok: false, code: "DEPOSIT_UNCERTAIN", uncertain: true } }
+		const port = (seen: DepositSeen | Error) => ({
+			landed: vi.fn(async () => true),
+			seek: vi.fn(async () => {
+				if (seen instanceof Error) throw seen
+				return seen
+			}),
+		})
+		for (const state of ["mined", "reverted"] as const) {
+			const p = port("absent")
+			expect(await checkLanded({ l1TxState: async () => state }, p, held, intent)).toBe(true)
+			expect(p.landed).toHaveBeenCalledWith("i", hash)
+			expect(p.seek).not.toHaveBeenCalled()
 		}
-		const landed = vi.fn(async () => true)
-		expect(await checkLanded({ l1TxState: async () => "pending" }, { landed }, run, intent)).toBe("DEPOSIT_PENDING")
-		expect(landed).not.toHaveBeenCalled()
+		const cases: [Run, DepositSeen, boolean | UiCode][] = [
+			[held, "landed", true],
+			[held, "absent", false],
+			[held, "waiting", "DEPOSIT_ACCOUNT_PENDING"],
+			[lost, "waiting", "DEPOSIT_ACCOUNT_PENDING"],
+			[lost, "absent", false],
+		]
+		for (const [run, seen, want] of cases) {
+			const p = port(seen)
+			const l1TxState = vi.fn(async () => "unknown" as const)
+			expect(await checkLanded({ l1TxState }, p, run, intent)).toBe(want)
+			expect(p.seek).toHaveBeenCalledWith("i")
+			expect([p.landed.mock.calls.length, l1TxState.mock.calls.length]).toEqual([0, run === held ? 1 : 0])
+		}
+		// A pinned read that throws decides nothing: the dialog shows it and keeps the form closed.
+		await expect(checkLanded({ l1TxState: async () => "unknown" }, port(new Error("block not found")), lost, intent)).rejects.toThrow()
+		const p = port("landed")
+		expect(await checkLanded({ l1TxState: async () => "pending" }, p, held, intent)).toBe("DEPOSIT_PENDING")
+		expect([p.landed.mock.calls.length, p.seek.mock.calls.length]).toEqual([0, 0])
 	})
 
 	test("an unconfirmed deposit is still checked after leaving Balances and coming back", async () => {
@@ -298,6 +318,24 @@ describe("mint and deposit", () => {
 		await user.click(button("Start again"))
 		expect((await dialog().findByTestId("deposit-recheck")).dataset.code).toBe("DEPOSIT_PENDING")
 		dialog().getByText(messageOf("DEPOSIT_PENDING"))
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		act(() => control.dropPendingTxs())
+		await user.click(button("Start again"))
+		await dialog().findByLabelText("Amount (USDC)")
+		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("Start again while a transaction from the account waits and the deposit's own hash reads unknown says so and starts nothing, until it drops out", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "SPED_UP"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		await user.click(button("Start again"))
+		expect((await dialog().findByTestId("deposit-recheck")).dataset.code).toBe("DEPOSIT_ACCOUNT_PENDING")
+		dialog().getByText(
+			"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute.",
+		)
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 		act(() => control.dropPendingTxs())
 		await user.click(button("Start again"))
