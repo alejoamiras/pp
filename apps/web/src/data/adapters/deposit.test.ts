@@ -92,10 +92,10 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 			return hash
 		}),
 	}))
-	/** pool-client's checked deposit: approvals from the allowance as it reads it now. */
+	/** pool-client's checked deposit: approvals that leave the allowance as it reads it now at exactly the debit. */
 	const prepareDeposit = vi.fn(async (value: bigint): Promise<PreparedDeposit> => {
 		const debit = value + (value * CONFIG.vettingFeeBPS) / 10_000n
-		const amounts = state.allowance >= debit ? [] : state.allowance === 0n ? [debit] : [0n, debit]
+		const amounts = state.allowance === debit ? [] : state.allowance === 0n ? [debit] : [0n, debit]
 		const calls = [
 			...amounts.map((a) => ({ kind: "approve" as const, from: OWNER, to: TOKEN, data: approve(a), value: 0n as const })),
 			{ kind: "deposit" as const, from: OWNER, to: ENTRYPOINT, data: DEPOSIT_DATA, value: 0n as const },
@@ -160,7 +160,7 @@ describe("the deposit port", () => {
 		expect([c.prepareDeposit.mock.calls.length, c.sendTransaction.mock.calls.length]).toEqual([0, 0])
 	})
 
-	test("mints only the shortfall, approves as prepared, and deposits last, each done once the chain shows it", async () => {
+	test("mints only the shortfall, approves as prepared (a standing allowance above the debit reset first), and deposits last, each done once the chain shows it", async () => {
 		const cases = [
 			[
 				{ balance: 10n, allowance: 0n },
@@ -179,6 +179,14 @@ describe("the deposit port", () => {
 				],
 			],
 			[{ balance: 2_000n, allowance: 1_010n }, [["deposit", 1_000n]]],
+			[
+				{ balance: 2_000n, allowance: 5_000n },
+				[
+					["approve", 0n],
+					["approve", 1_010n],
+					["deposit", 1_000n],
+				],
+			],
 		] as const
 		for (const [start, steps] of cases) {
 			const c = chain(start)
@@ -195,6 +203,8 @@ describe("the deposit port", () => {
 			expect(await runAll(port, intent)).toEqual(steps.map(() => "done"))
 			expect(c.sent.at(-1)).toEqual({ to: ENTRYPOINT, data: DEPOSIT_DATA })
 			expect(c.state.commitments.get(COMMITMENT)).toBe(1n)
+			// The deposit pulls exactly the debit the approvals left, so no allowance stays standing.
+			expect(c.state.allowance).toBe(0n)
 			// Each step's effect is read in its receipt's block, by hash, as canonical.
 			const pinned = c.reads.readContract.mock.calls.map(([q]) => q as { blockHash?: Hash; requireCanonical?: boolean })
 			expect(pinned.filter((q) => q.blockHash !== undefined)).toEqual(

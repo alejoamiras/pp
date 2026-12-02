@@ -13,7 +13,7 @@ import {
 	type TransactionReceipt,
 } from "viem"
 import { ENTRYPOINT_ABI, ERC20_ABI, POOL_VAULT_EVENTS_ABI } from "./abi.ts"
-import { checkDeposit, depositFee, expectedApprovals } from "./deposit.ts"
+import { checkDeposit, depositFee, exactApprovals } from "./deposit.ts"
 import { PoolClientError } from "./errors.ts"
 import { type RootReader, readRoots, staleRoot } from "./fresh.ts"
 import { deriveKeys, normaliseSignature, verifySigner } from "./keys.ts"
@@ -143,7 +143,7 @@ async function prepareDeposit(value: bigint, c: DepositContext): Promise<Prepare
 	await c.artifacts.ensure("deposit")
 	const r = await c.sdk.session.prepareDeposit({ tokenId: pool.asset, value: toHex(value) as SdkHex })
 	const fee = depositFee(value, config.vettingFeeBPS)
-	const expected = { owner, asset: pool.asset, entrypoint: pool.entrypoint, value, approvals: expectedApprovals(allowance, value + fee) }
+	const expected = { owner, asset: pool.asset, entrypoint: pool.entrypoint, value, approvals: exactApprovals(allowance, value + fee) }
 	const prepared: PreparedDeposit = { value, fee, debit: value + fee, asset: pool.asset, ...checkDeposit(r, expected, c.keys) }
 	return deepFreeze(prepared)
 }

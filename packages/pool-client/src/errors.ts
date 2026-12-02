@@ -18,7 +18,7 @@ export type PoolClientErrorCode =
 
 export type SpendCheck = "shape" | "request" | "params" | "public" | "nullifier" | "change" | "context"
 
-export type DepositCheck = "approvals" | "target" | "public" | "note" | "context" | "ciphertext"
+export type DepositCheck = "target" | "public" | "note" | "context" | "ciphertext"
 
 export type ArtifactFile = "wasm" | "provingKey" | "verificationKey"
 

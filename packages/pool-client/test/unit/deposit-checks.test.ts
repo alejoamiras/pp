@@ -1,10 +1,10 @@
 // A deposit whose calldata, signals, noteData and context agree, under anvil account 13's real keys and
 // the same note opener the client uses. Proof points are dummies: checkDeposit never verifies them.
-import { type Address, encodeFunctionData, getAddress, type Hex, toHex } from "viem"
+import { type Address, decodeFunctionData, encodeFunctionData, getAddress, type Hex, toHex } from "viem"
 import { beforeAll, describe, expect, it } from "vitest"
 import { ENTRYPOINT_ABI, ERC20_ABI } from "../../src/abi.ts"
 import { spendKeys } from "../../src/client.ts"
-import { checkDeposit, type DepositExpected, depositContext, depositFee, expectedApprovals, type SdkTx } from "../../src/deposit.ts"
+import { checkDeposit, type DepositExpected, depositContext, depositFee, exactApprovals, type SdkTx } from "../../src/deposit.ts"
 import { deriveKeys } from "../../src/keys.ts"
 import { NoteComputationService, PoseidonHashService } from "../../src/sdk.ts"
 import type { NoteData } from "../../src/types.ts"
@@ -101,35 +101,23 @@ describe("checkDeposit", () => {
 		])
 	})
 
+	it("encodes each approval itself, on the pool's asset for its entrypoint, whatever approvals the SDK planned", () => {
+		const p = parts()
+		p.approvals = [approve(OTHER, 2n ** 255n, OTHER)]
+		const out = checkDeposit(build(p), { ...expected, approvals: [0n, VALUE + 1n] }, keys)
+		const approvals = out.calls.filter((c) => c.kind === "approve")
+		expect(approvals.map((c) => [c.to, c.from, c.value])).toEqual([
+			[ASSET, expected.owner, 0n],
+			[ASSET, expected.owner, 0n],
+		])
+		expect(approvals.map((c) => decodeFunctionData({ abi: ERC20_ABI, data: c.data }))).toEqual([
+			{ functionName: "approve", args: [ENTRYPOINT, 0n] },
+			{ functionName: "approve", args: [ENTRYPOINT, VALUE + 1n] },
+		])
+		expect(out.calls.map((c) => c.kind)).toEqual(["approve", "approve", "deposit"])
+	})
+
 	it.each<[string, (p: Parts) => void, string]>([
-		[
-			"an approval for another amount",
-			(p) => {
-				p.approvals = [approve(ENTRYPOINT, VALUE + 2n)]
-			},
-			"approvals",
-		],
-		[
-			"an approval to another spender",
-			(p) => {
-				p.approvals = [approve(OTHER, VALUE + 1n)]
-			},
-			"approvals",
-		],
-		[
-			"an approval on another token",
-			(p) => {
-				p.approvals = [approve(ENTRYPOINT, VALUE + 1n, OTHER)]
-			},
-			"approvals",
-		],
-		[
-			"an extra zero reset",
-			(p) => {
-				p.approvals.unshift(approve(ENTRYPOINT, 0n))
-			},
-			"approvals",
-		],
 		[
 			"a deposit to another contract",
 			(p) => {
@@ -157,13 +145,6 @@ describe("checkDeposit", () => {
 				p.value = "one"
 			},
 			"target",
-		],
-		[
-			"an approval with another selector",
-			(p) => {
-				p.approvals = [{ ...approve(ENTRYPOINT, VALUE + 1n), data: "0xdeadbeef" }]
-			},
-			"approvals",
 		],
 		[
 			"a proof of another value",
@@ -217,25 +198,39 @@ describe("checkDeposit", () => {
 	})
 
 	it("checks the calldata it hands back, not a second read of the SDK's", () => {
-		const p = parts()
-		const [sent, shown] = [approve(OTHER, VALUE + 1n).data, approve(ENTRYPOINT, VALUE + 1n).data]
+		const good = build(parts()).depositTx
+		const bad = build({ ...parts(), signals: [mine.commitment, BigInt(ASSET), VALUE + 1n, depositContext(mine.noteData)] }).depositTx
 		let reads = 0
-		const shifty = { ...approve(ENTRYPOINT, VALUE + 1n) }
-		Object.defineProperty(shifty, "data", { get: () => (reads++ === 0 ? sent : shown) })
-		p.approvals = [shifty]
-		expect(() => checkDeposit(build(p), expected, keys)).toThrow(
-			expect.objectContaining({ code: "DEPOSIT_CHECK_FAILED", check: "approvals" }),
+		const shifty = { ...good }
+		Object.defineProperty(shifty, "data", { get: () => (reads++ === 0 ? bad.data : good.data) })
+		expect(() => checkDeposit({ depositTx: shifty }, expected, keys)).toThrow(
+			expect.objectContaining({ code: "DEPOSIT_CHECK_FAILED", check: "public" }),
 		)
 	})
 })
 
-it("plans approvals as the SDK does, from the allowance alone", () => {
-	expect([
-		expectedApprovals(0n, 101n),
-		expectedApprovals(5n, 101n),
-		expectedApprovals(101n, 101n),
-		expectedApprovals(500n, 101n),
-	]).toEqual([[101n], [0n, 101n], [], []])
+it("plans approvals that leave exactly the debit, whatever allowance stands", () => {
+	expect([exactApprovals(0n, 101n), exactApprovals(5n, 101n), exactApprovals(101n, 101n), exactApprovals(500n, 101n)]).toEqual([
+		[101n],
+		[0n, 101n],
+		[],
+		[0n, 101n],
+	])
 	expect([depositFee(100n, 50n), depositFee(199n, 50n)]).toEqual([0n, 0n])
 	expect(depositFee(1_000_000n, 50n)).toBe(5_000n)
+})
+
+// Every class the rule tells apart (none, below, equal, above), at each edge of a uint256 allowance.
+it("over every standing allowance, the plan ends at the debit and never moves one non-zero allowance to another", () => {
+	const MAX = 2n ** 256n - 1n
+	for (const debit of [1n, 101n, 2n ** 128n, MAX])
+		for (const standing of [0n, 1n, debit - 1n, debit, debit + 1n, 2n * debit, MAX]) {
+			if (standing < 0n || standing > MAX) continue
+			let allowance = standing
+			for (const amount of exactApprovals(standing, debit)) {
+				expect(allowance !== 0n && amount !== 0n, `${standing} → ${amount} for ${debit}`).toBe(false)
+				allowance = amount
+			}
+			expect(allowance, `from ${standing} for ${debit}`).toBe(debit)
+		}
 })
