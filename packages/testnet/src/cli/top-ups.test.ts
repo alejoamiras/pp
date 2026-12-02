@@ -69,20 +69,28 @@ describe("a top-up run", () => {
 		expect(sends.map((raw) => Number(parseTransaction(raw).nonce))).toEqual([LANDED_NONCE])
 	})
 
-	it("whose receipt read fails after a send names the send's hash and the error's class, not the endpoint's text", async () => {
+	it("whose receipt read fails after a send stops there, naming the send's hash and the error's class, not the endpoint's text", async () => {
 		const hash: Hex = `0x${"ab".repeat(32)}`
 		const recipient: Address = "0x00000000000000000000000000000000000000a2"
-		const sender = { wallet: { chain: undefined, sendTransaction: async () => hash }, path: { visible: async () => 10 } }
+		let sent = 0
+		const sendTransaction = async () => {
+			sent++
+			return hash
+		}
+		const sender = { wallet: { chain: undefined, sendTransaction }, path: { visible: async () => 10 } }
 		const l1 = {
 			waitForTransactionReceipt: async () => {
 				throw Object.assign(new Error("upstream said: secret-node-text"), { name: "TimeoutError" })
 			},
 		}
 		const plan: Plan = {
-			sends: [{ roles: ["guardian"], address: recipient, balance: 0n, need: 1n, amount: 1n, transferGas: 21_000n }],
+			sends: [
+				{ roles: ["guardian"], address: recipient, balance: 0n, need: 1n, amount: 1n, transferGas: 21_000n },
+				{ roles: ["aspPostman"], address: `0x${"a3".repeat(20)}`, balance: 0n, need: 1n, amount: 1n, transferGas: 21_000n },
+			],
 			deployerNeed: 0n,
 			transferGas: 0n,
-			total: 1n,
+			total: 2n,
 		}
 		const run = sendTopUps(plan, {
 			l1: l1 as unknown as TopUpRun["l1"],
@@ -95,5 +103,6 @@ describe("a top-up run", () => {
 		await expect(run).rejects.toMatchObject({
 			message: `the top-up ${hash} to ${recipient} was sent; a read after it failed: TimeoutError`,
 		})
+		expect(sent).toBe(1)
 	})
 })

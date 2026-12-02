@@ -427,6 +427,16 @@ function conflictWords(e: unknown): string | undefined {
 
 type Sent = Omit<Signed, "serialized"> & { taken?: true }
 
+/** `e`'s class name when it is a plain identifier, else "Error": never text an endpoint could have put there. */
+function nameOf(e: unknown): string {
+	try {
+		const name: unknown = e instanceof Error ? e.name : undefined
+		return typeof name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name) ? name : "Error"
+	} catch {
+		return "Error"
+	}
+}
+
 /** PAUSE_UNCONFIRMED naming `sent`, for a failure after it was signed: never a bare RPC error without its hash. */
 const unconfirmed = (sent: Sent, what: string, e: unknown) =>
 	new PauseError(
@@ -434,7 +444,7 @@ const unconfirmed = (sent: Sent, what: string, e: unknown) =>
 		sent.nonce,
 		`${sent.hash} ${what}: ${e instanceof Error ? e.message : String(e)}`,
 		sent.hash,
-		`${what} (${e instanceof Error ? e.name : "Error"})`,
+		`${what} (${nameOf(e)})`,
 	)
 
 async function sendPause(
@@ -541,7 +551,6 @@ async function confirmFinal(
 	timing: ClientTiming,
 	waits: PauseWaits,
 ): Promise<"paused" | "reopened"> {
-	if (receipt.status !== "success") throw new Error(`setEntriesPaused(true) reverted (${receipt.transactionHash})`)
 	// An open queued right behind the pause can run after it in the same block.
 	if (!(await pausedAt(l1, factory, receipt.blockHash))) return "reopened"
 	const deadline = Date.now() + waits.finalityMs
@@ -558,7 +567,13 @@ async function confirmFinal(
 		finalized = await l1.getBlock({ blockTag: "finalized" })
 	}
 	if ((await l1.getBlock({ blockNumber: receipt.blockNumber })).hash !== receipt.blockHash)
-		throw new PauseError("PAUSE_UNCONFIRMED", nonce, `the pause's block ${receipt.blockNumber} was reorged out`)
+		throw new PauseError(
+			"PAUSE_UNCONFIRMED",
+			nonce,
+			`the pause's block ${receipt.blockNumber} was reorged out`,
+			receipt.transactionHash,
+			"mined; its block was reorged out",
+		)
 	if (!(await pausedAt(l1, factory, finalized.hash))) return "reopened"
 	const head = await headAtLeast(
 		l1,
@@ -566,7 +581,14 @@ async function confirmFinal(
 		Math.max(deadline, Date.now() + OWN_RECEIPT_READS * timing.pollingIntervalMs),
 		timing,
 	)
-	if (!head) throw new PauseError("PAUSE_UNCONFIRMED", nonce, `the endpoint's head stayed below finalized block ${finalized.number}`)
+	if (!head)
+		throw new PauseError(
+			"PAUSE_UNCONFIRMED",
+			nonce,
+			`the endpoint's head stayed below finalized block ${finalized.number}`,
+			receipt.transactionHash,
+			"final; the endpoint's head stayed below its finalized block",
+		)
 	return (await pausedAt(l1, factory, head.hash)) ? "paused" : "reopened"
 }
 
@@ -607,6 +629,14 @@ async function confirmed(
 	timing: ClientTiming,
 	waits: PauseWaits,
 ): Promise<"paused" | "reopened"> {
+	if (receipt.status !== "success")
+		throw new PauseError(
+			"PAUSE_UNCONFIRMED",
+			sent.nonce,
+			`setEntriesPaused(true) reverted (${sent.hash})`,
+			sent.hash,
+			"mined; it reverted",
+		)
 	try {
 		return await confirmFinal(l1, factory, receipt, sent.nonce, timing, waits)
 	} catch (e) {
@@ -637,17 +667,26 @@ export async function pauseEntries(
 	const waits = o.waits ?? PAUSE_WAITS
 	const wasPaused = await pausedAt(f.l1, f.factory)
 	let nonce = o.nonce
-	let last = { nonce: -1, outcome: "taken" }
+	let last: Last | undefined
 	for (let send = 0; send < PAUSE_SENDS; send++) {
 		if (send > 0) await sleep(timing.pollingIntervalMs)
 		// Only the first send replaces: a resend goes to a fresh nonce, where nothing of ours is pending.
-		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined)
+		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined).catch((e: unknown) => {
+			throw last && !(e instanceof PauseError) ? afterLast(last, `preparing the next send failed (${nameOf(e)})`) : e
+		})
 		const landed = await landing(f.l1, guardian.account.address, sent, timing, waits)
 		const outcome = landed === "taken" ? landed : await confirmed(f.l1, f.factory, landed, sent, timing, waits)
 		if (outcome === "paused") return { hash: sent.hash, nonce: sent.nonce, wasPaused }
-		last = { nonce: sent.nonce, outcome }
+		last = { ...sent, outcome }
 		nonce = undefined
 	}
+	throw afterLast(last as Last, `after ${PAUSE_SENDS} sends`)
+}
+
+type Last = Sent & { outcome: "taken" | "reopened" }
+
+/** PAUSE_UNCONFIRMED naming the last send and why it did not hold, then `then`. */
+function afterLast(last: Last, then: string): PauseError {
 	const why = last.outcome === "taken" ? "another transaction took the last send's nonce" : "entries reopened after the last pause"
-	throw new PauseError("PAUSE_UNCONFIRMED", last.nonce, `${why}, after ${PAUSE_SENDS} sends`)
+	return new PauseError("PAUSE_UNCONFIRMED", last.nonce, `${why}, ${then}`, last.hash, `${why}, ${then}`)
 }

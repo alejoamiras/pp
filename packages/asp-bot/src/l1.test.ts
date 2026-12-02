@@ -14,11 +14,16 @@ it("refuses a redirect: the endpoint answers 307 and its target sees no request"
 	const servers = rpcServers()
 	onTestFinished(() => servers.close())
 	let target = 0
+	let asked = 0
 	const to = await servers.serve(({ id }, res) => {
 		target++
 		answerBlock(res, id)
 	})
-	const from = await servers.serve((_req, res) => void res.writeHead(307, { location: `${to}/` }).end())
+	const from = await servers.serve((_req, res) => {
+		asked++
+		res.writeHead(307, { location: `${to}/` }).end()
+	})
 	await expect(l1Client(from).getBlockNumber({ cacheTime: 0 })).rejects.toMatchObject({ name: "HttpRequestError" })
+	expect(asked).toBeGreaterThan(0)
 	expect(target).toBe(0)
 })

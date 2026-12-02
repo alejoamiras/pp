@@ -9,7 +9,6 @@
 // and paid by the demo owner's own key, then deposits for it as `--recipient` does. Prints the label the
 // ASP approves: the depositor is the canary owner every way. The pool's ASP must already be serving: the
 // deposit encrypts its label to the key the ASP serves.
-import type { SepoliaPoolUser } from "@pp/pp-env/sepolia"
 import { verifiedCheckout } from "@pp/pp-env/verified-checkout"
 import { type Address, erc20Abi, getAddress, type Hex, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
@@ -59,20 +58,6 @@ function assertBalance(owner: Address, asset: Address, held: bigint, debit: bigi
 		throw new GuardError("balance", `${owner} holds ${held} of ${asset}, ${debit - held} short of the deposit's debit ${debit}`)
 }
 
-/**
- * Registers `registrant`'s keystore, which refuses before sending when a half is already set under other
- * keys than its signature derives; with no registrant, `--no-register` checks the owner's registration.
- * @returns whether a registration ran, which may have sent transactions
- */
-async function prepareKeystore(registrant: SepoliaPoolUser | undefined, owner: SepoliaPoolUser, noRegister: boolean): Promise<boolean> {
-	if (registrant) {
-		await registrant.registerKeystore()
-		return true
-	}
-	if (noRegister) await owner.checkKeystore()
-	return false
-}
-
 await main(async () => {
 	const { file, mode, values } = cliArgs(process.argv.slice(2), {
 		"no-register": { type: "boolean" },
@@ -114,9 +99,14 @@ await main(async () => {
 	const user = await userOf(keys.owner)
 	const value = d.expected.amounts.note
 	const registrant = keys.demo ? await userOf(keys.demo) : !recipient && !noRegister ? user : undefined
-	// A registration takes blocks, and the SDK sizes its approval from the fee it reads next.
+	// `--no-register` only reads; a registration refuses before sending when a half is already set under other keys.
+	if (!registrant && noRegister) await user.checkKeystore()
 	const { label, commitment, debit } = await withSendLog(sendLog, async () => {
-		if (await prepareKeystore(registrant, user, noRegister)) await checkDepositDebit(l1, entrypoint, asset, d.expected.amounts)
+		if (registrant) {
+			await registrant.registerKeystore()
+			// A registration takes blocks, and the SDK sizes its approval from the fee it reads next.
+			await checkDepositDebit(l1, entrypoint, asset, d.expected.amounts)
+		}
 		const { label, commitment } = recipient ? await user.depositFor({ asset, value, recipient }) : await user.deposit({ asset, value })
 		const after = await balance().catch((e: unknown) => {
 			throw new Error(

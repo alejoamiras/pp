@@ -170,7 +170,7 @@ export async function withSendLog<T>(sendLog: string, sends: () => Promise<T>): 
 	try {
 		return await sends()
 	} catch (e) {
-		logLine(`this run may have sent transactions before it failed; the send log ${sendLog} holds each one's hash`)
+		logLine(`if this run sent any transaction before it failed, the send log ${sendLog} holds its hash`)
 		throw e
 	}
 }
