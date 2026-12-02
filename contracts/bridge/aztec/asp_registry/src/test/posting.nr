@@ -1,11 +1,12 @@
 use crate::AspRootRegistry::{self, ListSizes, RootPosted, RootRecord};
 use crate::test::utils::{
-    BIRTH_ROOT, current, event_logs, POOL_ROOT, post_at, post_roots_at, post_sized_at, raw_sizes, setup, sizes,
+    BIRTH_ROOT, current, event_logs, POOL_ROOT, post_at, post_roots_at, post_sized_at, raw_record, raw_sizes, setup,
+    sizes,
 };
-use pp_hash::hash_2;
+use pp_hash::{hash_2, MAX_SUBTREE_DEPTH};
 
-// 2^18, the most leaves one subtree holds.
-global MAX_SIZE: u32 = 262144;
+// The most leaves one subtree, and so one list, can hold.
+global MAX_SIZE: u32 = 1 << MAX_SUBTREE_DEPTH;
 
 #[test]
 unconstrained fn post_root_accepts_first_post() {
@@ -83,6 +84,17 @@ unconstrained fn post_root_stores_sizes() {
     post_sized_at(s, s.poster, s.t0, 1, POOL_ROOT, BIRTH_ROOT, 100, s.t0, 5, 4);
     assert_eq(sizes(s), ListSizes { pool: 5, birth: 4 });
     assert_eq(raw_sizes(s), [5, 4]);
+}
+
+// Off-chain readers fetch the record slot by slot, so each field must sit at its declared offset.
+#[test]
+unconstrained fn post_root_stores_record_fields_in_declared_order() {
+    let s = setup();
+    post_at(s, s.poster, s.t0, 1, 100, s.t0 - 10);
+    assert_eq(
+        raw_record(s),
+        [1, POOL_ROOT, BIRTH_ROOT, 100, (s.t0 - 10) as Field, hash_2([POOL_ROOT, BIRTH_ROOT])],
+    );
 }
 
 #[test]
