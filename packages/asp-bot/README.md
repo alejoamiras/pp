@@ -125,9 +125,10 @@ since the last one, not the whole history.
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
   once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
 - **Page limit.** The payment scan asks each page for the payments after the last one before, and fails
-  the tick at step `births` when a full page ends at or before that one or outside the blocks it was
-  asked for. It stops at `MAX_PAYMENT_PAGES`, 5,000 pages of 20: a scan that finds 100,000 payments
-  fails the tick the same way. A full scan reads every payment since the token's deployment, so a
+  the tick at step `births` when an answer has no page, a page holds more than 20, or any payment on a
+  page, short pages included, does not come after the one before it or lies outside the blocks asked
+  for. It stops at `MAX_PAYMENT_PAGES`, 5,000 pages of 20: a scan that finds 100,000 payments fails the
+  tick the same way. A full scan reads every payment since the token's deployment, so a
   deployment past that count fails every full scan, and needs the constant raised.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
   contradicts itself, or an event the PXE reports in another block than its receipt is refused for
@@ -223,21 +224,23 @@ because a sequence the bot no longer holds must never be served from a cache. An
 gets 405. `@pp/label-paths` checks each list's length and root against the record, so the server can
 neither forge a path nor leave a label out.
 
-A post's sequence is served from the moment the node acknowledges its transaction with a hash, because
-the record names it as soon as the post is in a proposed block. A send that fails before then holds
-nothing, even one the node took whose acknowledgement was lost: if it lands, its sequence has no body
-here until a tick finds the same lists or the next post lands. Each tick that finds the record naming
-lists this process holds no body for, as the poster, logs `record_unheld {sequence, poolRoot,
-birthRoot}`. After a start, the first tick logs it too, then holds the record's body if its own lists
-are the record's. `/latest` moves at the checkpoint. A 404 means this process does not hold
-that sequence, or holds more than one send there not yet resolved.
+A post's sequence is served from the moment the node acknowledges its transaction, when the wallet
+returns the hash it computed, because the record names it as soon as the post is in a proposed block.
+A send that fails before then holds nothing, even one the node took whose acknowledgement was lost: if
+it lands, its sequence has no body here until a tick finds the same lists or the next post lands. Each
+tick that finds the record naming lists this process holds no body for, as the poster, logs
+`record_unheld {sequence, poolRoot, birthRoot}`. After a start, the first tick logs it too, then holds
+the record's body if its own lists are the record's. `/latest` moves at the checkpoint. A 404 means
+this process does not hold that sequence, or holds more than one send there not yet resolved.
 
 The bot keeps the body of each outstanding post until its sequence resolves. A send whose wait timed out
 may still land after a later post at the same sequence with other lists, so each keeps its body, and
 whichever lands is served once the bot reads the record. While two or more are outstanding at one
 sequence, that sequence answers 404 until a record read resolves it: the first tick after one of them
-is checkpointed. Below the record, sends never resolved at one sequence are dropped together. At most 4
-are kept per sequence, each a full pair of lists; a fifth drops the oldest and logs `body_dropped
+is checkpointed. If the record moves past that sequence before such a read, as when `set_poster` clears
+it at the next one, all of them are dropped, the one that landed included, and that sequence answers
+404. At
+most 4 distinct pairs of lists are kept per sequence; a fifth drops the oldest and logs `body_dropped
 {sequence, poolRoot, birthRoot}`, and if that send lands after all its record has no body here until
 the next post.
 

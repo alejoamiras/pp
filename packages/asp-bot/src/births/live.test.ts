@@ -208,6 +208,15 @@ describe("liveBirthSource", () => {
 			await expect(scan(async () => repeated)).rejects.toThrow(/^node: a page of payments is out of order$/)
 			const beyond = [page[0], { ...page[1], blockNumber: BlockNumber(PIN.number + 1) }]
 			await expect(scan(async () => beyond)).rejects.toThrow(/^node: a page of payments is outside the scan$/)
+			// A short page after a full one that repeats the full page's last log.
+			const overlap = async (read: number) => (read === 1 ? page : [page[19]])
+			await expect(scan(overlap)).rejects.toThrow(/^node: a page of payments is out of order$/)
+		})
+
+		it("ends a scan of one block, the pin, at an empty page after a full one", async () => {
+			const atPin = await fullPage(() => PIN.number)
+			const src = await sourceOver({ node: { getPublicLogsByTags: async () => [atPin.splice(0)] } })
+			expect(await src.payments(token, PIN.number, PIN)).toHaveLength(20)
 		})
 
 		it(`stops at ${MAX_PAYMENT_PAGES} full pages, which only a scan of 100,000 payments reaches`, async () => {

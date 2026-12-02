@@ -1069,9 +1069,9 @@ describe("Ethereum answers checked against the API and the record", () => {
 		const lines: Record<string, unknown>[] = []
 		const p: Ports = {
 			...ports,
-			post: async (a) => {
+			post: async (a, sent) => {
 				order.push("post")
-				return ports.post(a)
+				return ports.post(a, sent)
 			},
 			log: (event, f) => lines.push({ event, ...f }),
 		}
@@ -1324,13 +1324,17 @@ describe("outstanding sends at one sequence", () => {
 		// set2 lands at 2 and `set_poster` clears the record at 3, both before the bot reads again.
 		t.land(t.timedOut[0] as PostArgs)
 		t.reset()
-		const [older, newer] = t.timedOut.map((a) => a.rootTime) as [bigint, bigint]
-		// Past set2's age, not set3's: one losing body left alone would be served.
-		t.s.aztecTime = older + MAX_ROOT_AGE + 1n
-		expect(t.s.aztecTime <= newer + MAX_ROOT_AGE).toBe(true)
 		t.mode.now = "land"
+		// Both bodies are fresh, and both go at once.
+		t.s.aztecTime += 30n
 		await t.bot.tick()
 		expect([t.book.has(2n), t.status("2")]).toEqual([false, 404])
+		// Past set2's age, not set3's: had set3's body been left alone, it would be served now.
+		const [older, newer] = t.timedOut.map((a) => a.rootTime) as [bigint, bigint]
+		t.s.aztecTime = older + MAX_ROOT_AGE + 1n
+		expect(t.s.aztecTime <= newer + MAX_ROOT_AGE).toBe(true)
+		await t.bot.tick()
+		expect(t.status("2")).toBe(404)
 	})
 
 	it("waits for a send whose dropped body the logger cannot report", async () => {
