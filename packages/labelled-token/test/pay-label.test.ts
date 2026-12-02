@@ -1,26 +1,13 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import { describe, expect, test } from "vitest"
-import { clean, part } from "./noir-source"
+import { clean, part, topLevel } from "./noir-source"
 
 // `pay_label` spends `owner`'s notes with no authorization witness, so its safety is a source property:
 // only the token calls it, by name and from one place, passing that call's own caller as `owner`, and it
 // debits `owner` and no one else.
 
 const SRC = join(import.meta.dirname, "../../../contracts/bridge/aztec/labelled_token/src")
-
-/** `code` with every nested block blanked, positions kept: what runs at the top level of a body. */
-function topLevel(code: string): string {
-	let depth = 0
-	return [...code]
-		.map((c) => {
-			if (c === "{") depth++
-			const kept = depth > 0 ? " " : c
-			if (c === "}") depth--
-			return kept
-		})
-		.join("")
-}
 
 const PARAMS = "owner: AztecAddress, to: AztecAddress, amount: u128, label: Field, path: LabelPath"
 const BODY = "let _ = self.internal._checked_debit(owner, amount, label, path); self.storage.private_balances.at(to).add(label, amount);"

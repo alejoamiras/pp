@@ -326,7 +326,7 @@ pub contract LabelledToken {
         // The completion nullifier must revert with the public step, so a failed payment leaves it payable.
         assert(self.context.in_revertible_phase(), "setup phase");
         assert(amount != 0, "zero amount");
-        // No expiry: `finish_pay_request` reverts unless this intake is still the registry's when it runs.
+        // No expiry: `finish_pay_request` reverts unless this intake equals the registry's when it runs.
         let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
         let partial = PartialLabelledNote { commitment };
         partial.assert_valid(self.context, request_key_hash(key), intake);

@@ -70,3 +70,16 @@ export function part(code: string, name: string, open: "(" | "{"): string | null
 	}
 	return null
 }
+
+/** `code` with every nested block blanked, positions kept: what runs at the top level of a body. */
+export function topLevel(code: string): string {
+	let depth = 0
+	return [...code]
+		.map((c) => {
+			if (c === "{") depth++
+			const kept = depth > 0 ? " " : c
+			if (c === "}") depth--
+			return kept
+		})
+		.join("")
+}
