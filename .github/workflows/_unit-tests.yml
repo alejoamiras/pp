@@ -40,6 +40,10 @@ jobs:
           PP_TESTNET_PINNED_FORGE: required
         run: bun run test:all
 
+      # l1-http's transport runs in browsers, Bun and Node; `test:all` runs its suite on Bun alone.
+      - name: l1-http on Node
+        run: bun run --cwd packages/l1-http test:node
+
       # The committed vectors and the keystone's generated Noir must equal a fresh generation, and
       # the TS parity suite must fail on a flipped vector in every section.
       - name: Wire-format vectors are current

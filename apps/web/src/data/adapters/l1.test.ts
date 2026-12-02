@@ -1,3 +1,5 @@
+import { L1_READ_TIMEOUT_MS } from "@pp/bridge-core/timing"
+import { BOUNDED_HTTP_KEY } from "@pp/l1-http"
 import { type Address, getAddress, type Hash, type Hex, parseAbi, toHex } from "viem"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import type { Attempt } from "../ports"
@@ -118,6 +120,14 @@ describe("the stack's Ethereum port", () => {
 
 	test("reads with CCIP-read off, so an OffchainLookup revert sends the page nowhere", () => {
 		expect(stackL1(TARGET, undefined).reads.ccipRead).toBe(false)
+	})
+
+	test("reads over the bounded transport, each attempt within the bridge client's bound, body included", () => {
+		expect(stackL1(TARGET, undefined).reads.transport).toMatchObject({
+			key: BOUNDED_HTTP_KEY,
+			timeout: L1_READ_TIMEOUT_MS,
+			retryCount: 3,
+		})
 	})
 
 	describe("a read pinned to a receipt's block", () => {

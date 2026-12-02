@@ -71,6 +71,8 @@ jobs:
               - 'packages/label-paths/package.json'
               - 'packages/run-isolation/src/**'
               - 'packages/run-isolation/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/l1-http/package.json'
               - 'packages/testnet/src/**'
               - 'packages/testnet/package.json'
               - 'packages/sepolia-fork/src/**'

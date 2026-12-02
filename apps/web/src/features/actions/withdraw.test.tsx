@@ -194,6 +194,28 @@ describe("the label's withdrawal to Ethereum", () => {
 		expect(app.control.state().exits).toEqual([])
 	})
 
+	test("a withdrawal that reverts and is taken back to its form ends as sent once it is read included", async () => {
+		let included = false
+		const app = renderApp({
+			poll: 50,
+			patch: (s) => ({
+				...s,
+				clock: { ...s.clock, aztecFinalized: async () => Number.MAX_SAFE_INTEGER },
+				receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+			}),
+		})
+		await connectAztec(app.user)
+		app.control.failNext("exitPrivate", "REVERTED")
+		const dialog = await openWithdraw(app)
+		const confirm = await review(app, dialog, "5")
+		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
+		await dialog.findByText(messageOf("WITHDRAW_REVERTED"))
+		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: "Back" }))
+		await waitFor(() => expect(dialog.queryByTestId("exit-review")).toBeNull())
+		included = true
+		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
+	})
+
 	test("the button is closed with Unshield's reason on a label that cannot unshield", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)

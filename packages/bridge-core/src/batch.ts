@@ -8,4 +8,13 @@ export {
 	type SelectionInput,
 	selectBridgeNotes,
 } from "./client/select"
-export { type BatchSpend, batchCall, bridgeCalldata, MULTICALL3, MULTICALL3_ABI, MULTICALL3_CODEHASH } from "./client/multicall"
+export {
+	type BatchSpend,
+	batchCall,
+	bridgeCalldata,
+	MAX_SETTLES,
+	MULTICALL3,
+	MULTICALL3_ABI,
+	MULTICALL3_CODEHASH,
+	settleBatchCall,
+} from "./client/multicall"

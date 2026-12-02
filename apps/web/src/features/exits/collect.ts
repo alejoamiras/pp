@@ -1,0 +1,72 @@
+import type { Hash } from "viem"
+import type { CollectFailure } from "../../app/context"
+import type { LiveStore } from "../../app/live"
+import { BridgeFailure, codeOf, isWalletRefusal, type UiCode } from "../../data/errors"
+import { bindL1Send } from "../../data/sends"
+import { type CollectFrom, sameAddress } from "./CollectReview"
+
+/** The Ethereum transaction a coded failure names, read as untrusted and lower-cased so one transaction has one spelling. */
+const hashOf = (err: unknown): Hash | undefined => {
+	const h = typeof err === "object" && err !== null ? (err as { l1TxHash?: unknown }).l1TxHash : undefined
+	return typeof h === "string" && /^0x[0-9a-fA-F]{64}$/.test(h) ? (h.toLowerCase() as Hash) : undefined
+}
+
+export function failureOf(err: unknown, refused: "owner" | "context" | null): CollectFailure {
+	if (refused === "owner") return { code: "SENDER_IS_OWNER" }
+	if (refused === "context") return { code: "CONTEXT_CHANGED" }
+	if (isWalletRefusal(err)) return { code: "WALLET_REJECTED" }
+	const txHash = hashOf(err)
+	return { code: codeOf(err) ?? "RPC_FAILED", ...(txHash ? { txHash } : {}) }
+}
+
+/**
+ * The collect's handoff: the confirmed sender, chain and demo choice, and the owner's address only
+ * with the user's yes to it, since the owner may have signed in since the review.
+ */
+export function collectHandoff(live: LiveStore, from: CollectFrom) {
+	const bound = bindL1Send(live.context, from.sender, from.chainId, from.demo)
+	let owner = false
+	return {
+		handoff() {
+			if (!from.asOwner && sameAddress(live.context().owner, from.sender)) {
+				owner = true
+				throw new BridgeFailure("SENDER_IS_OWNER")
+			}
+			bound.handoff()
+		},
+		refused: (): "owner" | "context" | null => (owner ? "owner" : bound.refused() ? "context" : null),
+	}
+}
+
+export const REFRESH_FIRST =
+	"Refresh before collecting again: an exit pays out once, so a second collect fails but still costs gas, and sent from another account it also shows that account next to the payee in public."
+
+/** Where the page's sentence for a code speaks of a bridge note, a collect says what it means for an exit. */
+export const COLLECT_MESSAGES: Partial<Record<UiCode, string>> = {
+	UNCERTAIN: `This page could not confirm whether your collect went out. ${REFRESH_FIRST}`,
+	UNKNOWN: `Something went wrong while collecting, and the collect may have gone out. ${REFRESH_FIRST}`,
+	REVERTED:
+		"The collect reverted on Ethereum and paid nothing. Refresh: if another payer collected this exit first, it shows as Collected.",
+	SENDER_IS_OWNER: "Your pool owner signed in with the sending account before the collect went out, so nothing was sent.",
+}
+
+/** Outcomes where the collect may be on Ethereum, as is any other one that names a transaction but a revert. */
+const COLLECT_UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "UNKNOWN"])
+
+export const unconfirmed = (f: CollectFailure): boolean =>
+	f.code !== "REVERTED" && (COLLECT_UNCONFIRMED.has(f.code) || f.txHash !== undefined)
+
+/** Every collect transaction that may still pay the exit out, oldest first: the earlier ones', then this failure's own. */
+export const pendingOf = (f: CollectFailure | undefined): readonly Hash[] =>
+	f === undefined ? [] : [...new Set([...(f.earlier ?? []), ...(unconfirmed(f) && f.txHash ? [f.txHash] : [])])]
+
+/**
+ * What a row keeps once a retry fails with `f`: earlier collects that may still pay stay on record by
+ * hash. An earlier one with no hash to carry stands as it was when the retry sent nothing, since a
+ * refused retry says nothing about it.
+ */
+export function afterRetry(before: CollectFailure | undefined, f: CollectFailure): CollectFailure {
+	if (before && unconfirmed(before) && !before.txHash && !f.txHash && !unconfirmed(f)) return before
+	const earlier = pendingOf(before).filter((h) => h !== f.txHash)
+	return earlier.length > 0 ? { ...f, earlier } : f
+}

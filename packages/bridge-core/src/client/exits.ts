@@ -108,6 +108,25 @@ export async function settledAt<W extends ExitWitness>(io: ExitReads<W>, t: Exit
 	return tx
 }
 
+/**
+ * Each ticket's consumed flag and settling transaction at `at`, with each witness derived there; `null`
+ * for a ticket with no witness at that header.
+ * @throws BridgeClientError `RPC_INCONSISTENT` unless `at` is still canonical once the reads end, or as `settledTx` does
+ */
+export async function settledAllAt<W extends ExitWitness>(
+	io: ExitReads<W>,
+	tickets: readonly ExitTicket[],
+	at: ExitPin,
+): Promise<({ tx: Hash | null; consumed: boolean } | null)[]> {
+	const out: ({ tx: Hash | null; consumed: boolean } | null)[] = []
+	for (const t of tickets) {
+		const w = await io.witness(t, at)
+		out.push(w ? await settledAtPin(io, t, w, at) : null)
+	}
+	await io.holds(at)
+	return out
+}
+
 type Decision<W extends ExitWitness> = ExitState<W> | { status: "consumed"; witness: W }
 
 /**

@@ -48,6 +48,23 @@ export type BatchSpend = Pick<PreparedBridgeSpend, "proof" | "noteData" | "secre
 export const bridgeCalldata = (s: BatchSpend): Hex =>
 	encodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, functionName: "bridgeFromPool", args: [s.proof, s.noteData, s.secretHash] })
 
+/** Most exit tickets one batched settle carries. */
+export const MAX_SETTLES = 16
+
+/**
+ * One `aggregate3` call carrying each settle calldata to `portal`, in the order given, each allowed to
+ * fail alone: a ticket another payer settled first must not revert the rest. The outer call then
+ * succeeds whatever its inner calls did, so a ticket's outcome is read from the portal, never from it.
+ */
+export function settleBatchCall(portal: Address, calls: readonly Hex[]) {
+	return {
+		address: MULTICALL3,
+		abi: MULTICALL3_ABI,
+		functionName: "aggregate3" as const,
+		args: [calls.map((callData) => ({ target: portal, allowFailure: true, callData }))] as const,
+	}
+}
+
 /**
  * One `aggregate3` call carrying each spend to `portal`, in the order given, with no value. The send
  * passes `allowFailure: false`, so one revert reverts all; `true` is for `eth_call` diagnostics only,

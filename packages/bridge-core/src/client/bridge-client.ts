@@ -1,6 +1,7 @@
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
-import { type Address, createPublicClient, type Hash, type Hex, http, type WalletClient } from "viem"
+import { boundedHttp } from "@pp/l1-http"
+import { type Address, createPublicClient, type Hash, type Hex, type WalletClient } from "viem"
 import type { StackManifest } from "../stack-manifest"
 import { guarded, translate } from "./boundary"
 import { abortable, type ClaimNode, claimCall, claimPayload, type WaitClaimableOptions, waitClaimable } from "./claim"
@@ -22,6 +23,8 @@ import {
 } from "./exits-chain"
 import type { KeyValueStore } from "./journal"
 import { laggingTolerant } from "./lagging"
+import { MAX_SETTLES } from "./multicall"
+import { type SettleOutcome, type SettlePlan, settleBatch } from "./settle-batch"
 import { bridgeNode } from "./node-transport"
 import { type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
 import { prepareBridgeSpend } from "./prepare"
@@ -30,7 +33,7 @@ import type { BridgeSession } from "./session"
 import { type SubmitOptions, type SubmitReader, submit } from "./submit"
 import { onceFulfilled } from "./once"
 import { type BatchContext, type BatchItem, type BatchOptions, portalCapacity, submitBatch } from "./submit-batch"
-import { type ClientTiming, clientTiming, LOCAL_TIMING } from "./timing"
+import { type ClientTiming, clientTiming, L1_READ_TIMEOUT_MS, LOCAL_TIMING } from "./timing"
 import type { BridgeReceipt, BridgeRecordView, ExitStatus, ExitTicket, PreparedBridgeSpend } from "./types"
 
 /**
@@ -109,6 +112,10 @@ export interface BridgeClient {
 	exitStatus(t: ExitTicket): Promise<ExitStatus>
 	/** Settles `t` on Ethereum from `l1`, or returns the transaction that already did. */
 	settle(t: ExitTicket, l1: WalletClient): Promise<Hash>
+	/** Settles tickets of one payee in one Multicall3 transaction; see `settleBatch` for the checks, the plan and the outcomes. */
+	settleBatch(tickets: readonly ExitTicket[], l1: WalletClient, onPlan?: (plan: readonly SettlePlan[]) => void): Promise<SettleOutcome[]>
+	/** Most tickets `settleBatch` takes here: `MAX_SETTLES` where Multicall3's pinned code is, else 0. */
+	settleLimit(): Promise<number>
 }
 
 export type ClientIo = {
@@ -147,7 +154,7 @@ export function clientIo(manifest: StackManifest, store: KeyValueStore, timing: 
  */
 export const l1Reader = (url: string, timing: ClientTiming) =>
 	createPublicClient({
-		transport: laggingTolerant(http(url), timing.pollingIntervalMs),
+		transport: laggingTolerant(boundedHttp(url, { timeout: L1_READ_TIMEOUT_MS }), timing.pollingIntervalMs),
 		pollingInterval: timing.pollingIntervalMs,
 		ccipRead: false,
 	})
@@ -177,19 +184,21 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	const recordsContext = async (): Promise<RecordsContext> => ({ deployment: await deployment(), reader, node, store })
 	const exitContext = async (): Promise<ExitContext> => ({ deployment: await deployment(), reader, node, timing })
 	const exits = <T>(f: (c: ExitContext) => Promise<T>) => guarded(async () => f(await exitContext()))
-	// `read` takes the request's fields by name at the call, before anything awaits: an app that
-	// reuses a mutable form object would otherwise get a payload other than the one its user
-	// confirmed. Named reads, not a spread, so a getter-backed form keeps working; a read that throws
-	// still rejects as the client's error.
-	const payload = <A>(read: () => A, build: (d: ClientDeployment, a: A) => Promise<ExecutionPayload>): Promise<ExecutionPayload> => {
+	// `read` takes the request at the call, before anything awaits: an app that reuses a mutable
+	// form object or list would otherwise get a payload or batch other than the one its user
+	// confirmed. A read that throws still rejects as the client's error.
+	const atCall = <A, T>(read: () => A, run: (a: A) => Promise<T>): Promise<T> => {
 		let asCalled: A
 		try {
 			asCalled = read()
 		} catch (e) {
 			return Promise.reject(translate(e))
 		}
-		return guarded(async () => build((await exitContext()).deployment, asCalled))
+		return run(asCalled)
 	}
+	// Named reads, not a spread, so a getter-backed form keeps working.
+	const payload = <A>(read: () => A, build: (d: ClientDeployment, a: A) => Promise<ExecutionPayload>): Promise<ExecutionPayload> =>
+		atCall(read, (a) => guarded(async () => build((await exitContext()).deployment, a)))
 	return Object.freeze({
 		preflight: async (a) => preflight({ deployment: await deployment(), node, preflights }, a),
 		submit: (spend, l1, s, o) => submit(submitContext, spend, l1, s, o),
@@ -229,5 +238,11 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		exitTicketsInTx: (tx, group) => exits((c) => exitTicketsInTx(c, tx, group)),
 		exitStatus: (t) => exits((c) => exitStatus(exitReads(c), t)),
 		settle: (t, l1) => exits((c) => settle(c, t, l1)),
+		settleBatch: (tickets, l1, onPlan) =>
+			atCall(
+				() => tickets.map((t) => ({ ...t })),
+				(own) => exits((c) => settleBatch(c, own, l1, onPlan)),
+			),
+		settleLimit: () => exits(async (c) => (c.deployment.maxBatch > 1 ? MAX_SETTLES : 0)),
 	} satisfies BridgeClient)
 }

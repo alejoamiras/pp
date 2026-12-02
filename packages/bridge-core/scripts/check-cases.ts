@@ -34,6 +34,7 @@ export const CASE_GROUPS = {
 		"E1u",
 		"E2",
 		"E3",
+		"E4",
 		"X1",
 		"X2",
 		"BT1",

@@ -18,14 +18,14 @@ import { aspRootRegistryArtifact } from "@pp/bridge-core/asp-registry-artifact"
 import { actorAccount, createActor, FEE_CEILING } from "@pp/bridge-core/sandbox"
 import type { Hex } from "@pp/label-paths"
 import { labelledTokenArtifact } from "@pp/labelled-token"
-import { BaseError, ContractFunctionRevertedError, createPublicClient, http, parseAbi } from "viem"
+import { BaseError, ContractFunctionRevertedError, parseAbi } from "viem"
 import { botSecret, localBotAccounts } from "./accounts"
 import { fetchLeaves, fetchRoot } from "./asp"
 import { liveBirthSource } from "./births/live"
 import { BirthReader, NO_BIRTHS } from "./births/reader"
 import type { L1Block, PostArgs } from "./decide"
 import type { BotConfig } from "./handle"
-import { type BlockSource, type L1Tag, selectBlock } from "./l1"
+import { type BlockSource, type L1Tag, l1Client, selectBlock } from "./l1"
 import type { Ports } from "./loop"
 import { recordPort } from "./record-port"
 import { registryInstance } from "./registry-instance"
@@ -84,8 +84,7 @@ export type Live = {
 }
 
 function l1Source(rpc: string) {
-	// CCIP-read off: a contract another party controls must not answer a read with a URL to fetch.
-	const client = createPublicClient({ transport: http(rpc), ccipRead: false })
+	const client = l1Client(rpc)
 	const header = (b: { number: bigint | null; hash: Hex | null; timestamp: bigint }): L1Block => ({
 		number: b.number ?? 0n,
 		hash: b.hash ?? "0x",

@@ -271,11 +271,11 @@ function EndCallout({ end, n, total, copy }: { end: Ended; n: number; total: big
 	return (
 		<Callout tone="attn" title="Partly sent" role="alert">
 			<p>{out} The rest was not sent.</p>
-			<p>
-				{end.failure
-					? `Transaction ${end.landed + 1}: ${messageOf(end.failure.code)}`
-					: "You stopped it before your wallet was asked."}
-			</p>
+			{end.failure ? (
+				<p>{`Transaction ${end.landed + 1}: ${messageOf(end.failure.code)}`}</p>
+			) : end.stopped ? (
+				<p>You stopped it before your wallet was asked.</p>
+			) : null}
 			{end.failure?.txHash ? <p className="font-mono text-meta">Transaction {shortHex(end.failure.txHash)}</p> : null}
 			<RevertLine reason={end.failure?.reason} />
 		</Callout>

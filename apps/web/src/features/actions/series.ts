@@ -66,14 +66,15 @@ export type StepFailure = Extract<StepResult, { kind: "failed" }>
 /**
  * How a send ended. `landed` counts its first transactions, which landed; `rest` is what was not sent.
  * - `failed`: nothing landed and nothing can, so the form comes back as it was.
- * - `partial`: some landed and the rest cannot; `failure` is null when the user stopped it.
+ * - `partial`: some landed and the rest cannot; `failure` is null when the user stopped it (`stopped`) or the last
+ *   landed after another answer, with its balances read, and the series had already ended.
  * - `paused`: the last one landed but its balances were not read in time; the rest waits for a read.
  * - `held`: the last one may still land, so nothing more is offered.
  */
 export type SeriesEnd =
 	| { kind: "done"; read: boolean }
 	| { kind: "failed"; failure: StepFailure }
-	| { kind: "partial"; landed: number; sent: bigint; rest: bigint; failure: StepFailure | null }
+	| { kind: "partial"; landed: number; sent: bigint; rest: bigint; failure: StepFailure | null; stopped: boolean }
 	| { kind: "paused"; landed: number; sent: bigint; rest: bigint }
 	| { kind: "held"; landed: number; sent: bigint; failure: StepFailure }
 
@@ -83,11 +84,14 @@ export function seriesEnd(steps: readonly SeriesStep[], results: readonly StepRe
 	const sent = steps.slice(0, landed).reduce((sum, s) => sum + s.amount, 0n)
 	const rest = steps.reduce((sum, s) => sum + s.amount, 0n) - sent
 	const last = results.at(-1)
-	if (last?.kind === "landed") return landed === steps.length ? { kind: "done", read: last.read } : { kind: "paused", landed, sent, rest }
+	if (last?.kind === "landed") {
+		if (landed === steps.length) return { kind: "done", read: last.read }
+		return last.read ? { kind: "partial", landed, sent, rest, failure: null, stopped: false } : { kind: "paused", landed, sent, rest }
+	}
 	const failure = last?.kind === "failed" ? last : null
 	if (failure && UNCONFIRMED.has(failure.code)) return { kind: "held", landed, sent, failure }
 	if (failure && landed === 0) return { kind: "failed", failure }
-	return { kind: "partial", landed, sent, rest, failure }
+	return { kind: "partial", landed, sent, rest, failure, stopped: failure === null }
 }
 
 /**

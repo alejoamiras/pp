@@ -18,12 +18,14 @@ import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, 
 /**
  * Past `preparing` the wallet holds the request, so closing the dialog no longer stops the send.
  * `summary`: what the send carries, fixed at the click, so a refetch under the dialog cannot change it.
+ * `landed`: the attempt that landed, which can be an earlier one than the form now shows when the page
+ * lands it later.
  */
 export type ActionState =
 	| { kind: "idle" }
 	| { kind: "sending"; stage: Stage; summary: readonly Fact[] }
 	| { kind: "failed"; code: UiCode; reason?: string; txHash?: Hex }
-	| { kind: "done"; read: boolean }
+	| { kind: "done"; read: boolean; landed: Landed }
 
 /** Wraps a send's hooks so its handoff refuses once the attempt was stopped. */
 export type Guard = <H extends AztecSendHooks>(on: H) => H
@@ -35,6 +37,12 @@ export interface SendRequest {
 	amount: bigint
 	changes: readonly Change[]
 	recipient?: AztecAddress
+}
+
+/** A send that landed, as its dialog asked for it, with its transaction when the wallet named one. */
+export interface Landed {
+	request: SendRequest
+	txHash?: Hex
 }
 
 const handedOff = (s: ActionState) => s.kind === "sending" && s.stage !== "preparing"
@@ -78,11 +86,16 @@ export function useAction(from: AztecAddress) {
 			stopper.current?.abort()
 		}
 	}, [])
+	// The last attempt that failed with a transaction the page may still land, on a Refresh or after its revert:
+	// kept through a refused retry and a stop, so that landing still ends this dialog as sent, with what it sent.
+	const unsettled = useRef<(Landed & { txHash: Hex }) | null>(null)
 	const setFor = (n: number, s: ActionState) => {
 		if (mounted.current && attempt.current === n) setState(s)
 	}
+	const u = unsettled.current
+	const later = state.kind !== "sending" && u ? tx.landedLater.get(u.txHash) : undefined
 	return {
-		state,
+		state: u === null || later === undefined ? state : ({ kind: "done", read: later, landed: u } as const),
 		async send(r: SendRequest, call: (guard: Guard) => Promise<Sent>): Promise<boolean> {
 			const { action, summary, amount, changes, recipient } = r
 			const n = ++attempt.current
@@ -90,14 +103,27 @@ export function useAction(from: AztecAddress) {
 			const { signal } = stopper.current
 			setState({ kind: "sending", stage: "preparing", summary })
 			const onStage = (stage: Stage) => setFor(n, { kind: "sending", stage, summary })
-			const outcome = await tx.run(action, from, (hooks) => call((on) => guarded(on, () => attempt.current === n, hooks)), {
+			let txHash: Hex | undefined
+			const handed = async (hooks: SendHooks) => {
+				const sent = await call((on) => guarded(on, () => attempt.current === n, hooks))
+				txHash = sent.txHash
+				return sent
+			}
+			const outcome = await tx.run(action, from, handed, {
 				amount,
 				changes,
 				onStage,
 				signal,
 				...(recipient ? { recipient } : {}),
 			})
-			setFor(n, outcome.ok ? { kind: "done", read: outcome.read } : { kind: "failed", code: outcome.code, ...detailOf(outcome) })
+			// A hash the page already landed is no later landing of this attempt.
+			if (!outcome.ok && outcome.txHash && mounted.current && tx.landedNow(outcome.txHash) === undefined)
+				unsettled.current = { request: r, txHash: outcome.txHash }
+			const landed: Landed = { request: r, ...(txHash ? { txHash } : {}) }
+			setFor(
+				n,
+				outcome.ok ? { kind: "done", read: outcome.read, landed } : { kind: "failed", code: outcome.code, ...detailOf(outcome) },
+			)
 			return outcome.ok && attempt.current === n
 		},
 		fail: (code: UiCode) => setState({ kind: "failed", code }),
@@ -293,12 +319,12 @@ interface ShellProps {
 	action: string
 	state: ActionState
 	onClose(): void
-	/** What happened, in the page's words, after a success. */
-	done: string
+	/** What happened, in the page's words, after a success; from what the landed attempt sent when that matters. */
+	done: string | ((landed: Landed) => string)
 	/** After a success whose balances were not read in time; a send that moves no balance says `done` again. */
 	unread?: string
-	/** Below the success, for what the send's outcome leads to. */
-	after?: ReactNode
+	/** Below the success, for what the landed send leads to. */
+	after?: (landed: Landed) => ReactNode
 	children: ReactNode
 }
 
@@ -357,9 +383,9 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 			{state.kind === "done" ? (
 				<>
 					<Callout tone="ok" title="Sent" role="status">
-						{state.read ? done : unread}
+						{state.read ? (typeof done === "string" ? done : done(state.landed)) : unread}
 					</Callout>
-					{after}
+					{after?.(state.landed)}
 				</>
 			) : state.kind === "sending" ? (
 				<SendingView summary={state.summary} stage={state.stage} />

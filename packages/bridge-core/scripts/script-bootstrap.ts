@@ -4,6 +4,8 @@
  * interleave L1, node and wallet creation with domain logic in their own order.
  */
 import { ownedWalletStore } from "./wallet-store"
+import { L1_READ_TIMEOUT_MS } from "../src/client/timing"
+import { boundedHttp } from "@pp/l1-http"
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { EmbeddedWallet } from "@aztec-labs/wallets/embedded"
 import {
@@ -11,14 +13,16 @@ import {
 	type Chain,
 	createPublicClient,
 	createWalletClient,
-	http,
 	type PublicClient,
 	type Transport,
 	type WalletClient,
 } from "viem"
 
-/** A transport that refuses a redirect, which would take reads and sends off the endpoint named. */
-const pinned = (rpcUrl: string) => http(rpcUrl, { fetchOptions: { redirect: "error" } })
+/**
+ * A transport that refuses a redirect, which would take reads and sends off the endpoint named, with every wait held to
+ * bridge-core's L1 read bound: the testnet deploy CLI drives these clients against Sepolia.
+ */
+const pinned = (rpcUrl: string) => boundedHttp(rpcUrl, { timeout: L1_READ_TIMEOUT_MS, redirect: "error" })
 
 /** L1 wallet + public client pair. Generic over chain + account so viem's
  *  literal narrowing survives — `writeContract`/`deployContract` keep their

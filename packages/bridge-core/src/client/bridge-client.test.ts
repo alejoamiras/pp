@@ -3,6 +3,7 @@ import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import type { LabelPath } from "@pp/bridge-spec"
+import { BOUNDED_HTTP_KEY } from "@pp/l1-http"
 import { type Address, type Hex, type PublicClient, toHex } from "viem"
 import { describe, expect, expectTypeOf, it, vi } from "vitest"
 import {
@@ -23,7 +24,7 @@ import {
 } from "../test/client-fakes"
 import { MULTICALL3_RUNTIME } from "../../scripts/sandbox/multicall3"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
-import { type BridgeClient, bridgeClientOver, type ClientIo, clientIo, createBridgeClient } from "./bridge-client"
+import { type BridgeClient, bridgeClientOver, type ClientIo, clientIo, createBridgeClient, l1Reader } from "./bridge-client"
 import type { WaitClaimableOptions } from "./claim"
 import { BridgeClientError } from "./errors"
 import type { ExitContext } from "./exits-chain"
@@ -31,7 +32,7 @@ import type { prepareBridgeSpend } from "./prepare"
 import { MAX_BATCH } from "./select"
 import type { BridgeSession } from "./session"
 import type { SubmitOptions } from "./submit"
-import { type ClientTiming, LOCAL_TIMING, PUBLIC_CHAIN_TIMING } from "./timing"
+import { type ClientTiming, L1_READ_TIMEOUT_MS, LOCAL_TIMING, PUBLIC_CHAIN_TIMING } from "./timing"
 import type { BridgeReceipt, ExitTicket } from "./types"
 
 // A settle that reports the context the client built for it: its chain path is exits-chain's test.
@@ -291,6 +292,15 @@ describe("createBridgeClient", () => {
 		expect((reader as unknown as PublicClient).pollingInterval).toBe(want.pollingIntervalMs)
 	})
 
+	it("reads L1 over the bounded transport, each attempt within 10 s, body included, with viem's three retries", () => {
+		expect(L1_READ_TIMEOUT_MS).toBe(10_000)
+		expect(l1Reader("http://127.0.0.1:9", LOCAL_TIMING).transport).toMatchObject({
+			key: BOUNDED_HTTP_KEY,
+			timeout: L1_READ_TIMEOUT_MS,
+			retryCount: 3,
+		})
+	})
+
 	it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])("refuses a timing value of %s when it is built", (v) => {
 		const journal = memoryStore().store
 		for (const timing of [
@@ -383,6 +393,21 @@ describe("createBridgeClient", () => {
 		path.index = 0
 		const call = (await built).calls.find((c) => c.name === "exit_private")
 		expect(call?.args.slice(1, 7).map((x) => x.toBigInt())).toEqual([0xbeefn, 1n, 3n, 1n, 1n, 5n])
+	})
+
+	it("settleBatch checks and sends the tickets as called, not as the caller edits its list before it resolves", async () => {
+		const ticket = (payee: Address, messageIndexInTx: number): ExitTicket => ({
+			kind: "public",
+			token: HUB,
+			payee,
+			amount: 1n,
+			l2TxHash: toHex(1n, { size: 32 }),
+			messageIndexInTx,
+		})
+		const given = [ticket("0x000000000000000000000000000000000000bEEF", 0), ticket("0x000000000000000000000000000000000000bEEF", 1)]
+		const run = setup().client.settleBatch(given, {} as never)
+		given[1] = ticket("0x000000000000000000000000000000000000dEaD", 1)
+		await expect(run).rejects.toMatchObject({ code: "STAGE_UNSUPPORTED" })
 	})
 
 	it("refuses to wait for a claim when the deployment check fails", async () => {

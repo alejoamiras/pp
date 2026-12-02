@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import { type Address, getAddress } from "viem"
+import { type Address, getAddress, isAddressEqual } from "viem"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import type { ExitStatus, ExitTicket } from "../../data/stack-types"
+import { MAX_SETTLES, MULTICALL3 } from "@pp/bridge-core/batch"
+import type { ExitStatus, ExitTicket, SettleOutcome } from "../../data/stack-types"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { ExitPort, ExitView } from "../../data/ports"
+import { shortHex } from "../../ui"
 import { renderApp, signIn } from "../../test-utils/app"
+import type { CollectFailure } from "../../app/context"
+import type { InFlight } from "../../app/useInFlight"
+import { collectable } from "./collect-batch"
 
 afterEach(cleanup)
 
@@ -29,7 +34,12 @@ const L1_TX_2 = `0x${"ce".repeat(32)}` as const
  * An exits port over whole views, read again at each call: the list gives each view's row, and a
  * status read finds its exit's status in a fresh read of its payee's views.
  */
-function withViews(p: { tickets(payee: Address): Promise<ExitView[]>; settle: ExitPort["settle"] }): ExitPort {
+function withViews(p: {
+	tickets(payee: Address): Promise<ExitView[]>
+	settle: ExitPort["settle"]
+	settleBatch?: ExitPort["settleBatch"]
+	limit?: number
+}): ExitPort {
 	const same = (a: ExitTicket, b: ExitTicket) => a.l2TxHash === b.l2TxHash && a.messageIndexInTx === b.messageIndexInTx
 	return {
 		tickets: async (payee) =>
@@ -43,6 +53,12 @@ function withViews(p: { tickets(payee: Address): Promise<ExitView[]>; settle: Ex
 			return v.status
 		},
 		settle: p.settle,
+		settleBatch:
+			p.settleBatch ??
+			(async () => {
+				throw new Error("no batch expected")
+			}),
+		settleLimit: async () => p.limit ?? MAX_SETTLES,
 		forget: () => {},
 	}
 }
@@ -447,6 +463,8 @@ describe("exits", () => {
 						tickets: async () => [{ key: view.key, body, ticket: view.ticket }, unread],
 						status: () => new Promise<ExitStatus>((ok, fail) => reads.push({ ok, fail })),
 						settle: vi.fn(),
+						settleBatch: vi.fn(),
+						settleLimit: async () => 0,
 						forget: () => {},
 					},
 				}
@@ -475,5 +493,267 @@ describe("exits", () => {
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		await screen.findByText("No payee to look up")
 		expect(screen.queryByText("No exits yet")).toBeNull()
+	})
+})
+type Control = ReturnType<typeof renderApp>["control"]
+type Spec = { payee: Address; amount: bigint; label?: bigint }
+
+/** Exits read from `status` at each call, one per spec at its own message index; a spec with a label is a ragequit. */
+function collectAllApp(
+	specs: Spec[],
+	status: ExitStatus[],
+	settleBatch: ExitPort["settleBatch"],
+	limit?: number,
+	settle: ExitPort["settle"] = vi.fn(),
+) {
+	const views = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
+		specs.map(({ payee, amount, label }, i) => {
+			const base = { token: d.token, payee, amount, l2TxHash: L2_TX, messageIndexInTx: i }
+			const ticket: ExitTicket = label === undefined ? { kind: "public", ...base } : { kind: "ragequit", ...base, label }
+			return { key: { deployment: d.id, l2TxHash: L2_TX, messageIndexInTx: i }, ticket, status: status[i] ?? "ready" }
+		})
+	return renderApp({
+		patch: (s) => ({
+			...s,
+			exits: withViews({
+				tickets: async (payee) => views(s.deployment).filter((v) => isAddressEqual(v.ticket.payee, payee)),
+				settle,
+				settleBatch,
+				...(limit === undefined ? {} : { limit }),
+			}),
+		}),
+	})
+}
+
+/**
+ * A batch as the port answers it: a ticket already settled reads `already`, one in `unpaid` goes out and
+ * does not pay, the rest are collected by `L1_TX`. Nothing is sent unless the handoff passes.
+ */
+const batchOver = (status: ExitStatus[], o: { unpaid?: number[]; before?: () => void } = {}) =>
+	vi.fn<ExitPort["settleBatch"]>(async (ts, _from, on) => {
+		const settled = ts.map((t) => status[t.messageIndexInTx] === "settled")
+		o.before?.()
+		on.plan?.(settled.map((s) => (s ? { kind: "already", tx: L1_TX_2 } : { kind: "sending" })))
+		on.handoff()
+		return ts.map((t, i): SettleOutcome => {
+			if (settled[i]) return { kind: "already", tx: L1_TX_2 }
+			if (o.unpaid?.includes(i)) return { kind: "failed", tx: L1_TX }
+			status[t.messageIndexInTx] = "settled"
+			return { kind: "collected", tx: L1_TX }
+		})
+	})
+
+const allReview = () => within(screen.getByTestId("collect-all-review"))
+const ticketStates = () =>
+	allReview()
+		.getAllByTestId("collect-all-ticket")
+		.map((li) => li.dataset.state)
+const fact = (term: string) => allReview().getByText(term).nextElementSibling?.textContent
+const owned = (n: number): Spec[] => Array.from({ length: n }, (_, i) => ({ payee: ACCOUNTS.owner, amount: BigInt(i + 1) }))
+
+describe("collect all", () => {
+	test("reviews one payee's ready exits, their total and Multicall3's full address, then collects them in one batch from the reviewed sender", async () => {
+		const status: ExitStatus[] = ["ready", "ready", "ready", "proving", "ready"]
+		const owner = ACCOUNTS.owner
+		const specs = [
+			{ payee: owner, amount: 1_250_000n, label: LABELS.active },
+			{ payee: owner, amount: 2_000_000n },
+			{ payee: owner, amount: 2_500_000n },
+			{ payee: owner, amount: 4_000_000n },
+			{ payee: ACCOUNTS.sender, amount: 1n },
+		]
+		const settleBatch = batchOver(status)
+		const app = collectAllApp(specs, status, settleBatch)
+		await signIn(app.user)
+		act(() => app.control.selectL1Account("sender"))
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: new RegExp(`^Collect all 3 paying ${shortHex(owner)}`) }))
+		// The sender's own single ready exit gets no Collect all of its own.
+		expect(screen.getAllByTestId("collect-all")).toHaveLength(1)
+		expect(ticketStates()).toEqual(["listed", "listed", "listed"])
+		expect(fact("Total of 3 exits")).toBe("5.75USDC")
+		// In full, as the wallet prompt shows it.
+		expect(fact("Sent to (Multicall3)")).toBe(MULTICALL3)
+		allReview().getByText(/Your wallet shows one call to Multicall3 at the address above/)
+		allReview().getByText(
+			new RegExp(`The 3 collects are one transaction from ${ACCOUNTS.sender} that pays ${owner} under the labels listed`),
+		)
+		status[1] = "settled"
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 3" }))
+		await allReview().findByText("All 3 exits are collected")
+		allReview().getByText("1 had already been collected by another transaction.")
+		expect(ticketStates()).toEqual(["collected", "already", "collected"])
+		expect(settleBatch).toHaveBeenCalledOnce()
+		const [tickets, from] = settleBatch.mock.calls[0]!
+		expect(tickets.map((t) => t.messageIndexInTx)).toEqual([0, 1, 2])
+		expect(from).toEqual({ sender: ACCOUNTS.sender, demo: false })
+	})
+
+	test("a refused confirmation sends nothing, and the new review of what is left starts with the owner opt-in unchecked", async () => {
+		const status: ExitStatus[] = ["ready", "ready", "ready"]
+		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async () => {
+			throw new ProviderError(4001, "User rejected the request.")
+		})
+		const app = collectAllApp(owned(3), status, settleBatch)
+		await signIn(app.user)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 3 paying/ }))
+		allReview().getByText(new RegExp(`Collect these 3 exits from the pool owner's address ${ACCOUNTS.owner} anyway`))
+		const confirm = () => allReview().getByRole<HTMLButtonElement>("button", { name: "Collect all 3" })
+		expect(confirm().disabled).toBe(true)
+		await app.user.click(allReview().getByTestId("collect-owner-override"))
+		await app.user.click(confirm())
+		await allReview().findByText(messageOf("WALLET_REJECTED"))
+		expect(ticketStates()).toEqual(["failed", "failed", "failed"])
+		await app.user.click(allReview().getByRole("button", { name: "Collect the remaining 3" }))
+		expect(ticketStates()).toEqual(["listed", "listed", "listed"])
+		expect(allReview().getByTestId<HTMLInputElement>("collect-owner-override").checked).toBe(false)
+		expect(confirm().disabled).toBe(true)
+	})
+
+	test("while the wallet asks, the dialog says what the one transaction carries once the batch shrank to one exit", async () => {
+		const status: ExitStatus[] = ["ready", "ready", "ready"]
+		let mined: (outcomes: SettleOutcome[]) => void = () => {}
+		// What the dialog shows at the moment the wallet is asked, not once React gets round to it.
+		let atWallet = { text: "", states: [] as (string | undefined)[] }
+		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (_ts, _from, on) => {
+			on.plan?.([{ kind: "already", tx: L1_TX_2 }, { kind: "refused" }, { kind: "sending" }])
+			atWallet = { text: screen.getByTestId("collect-all-review").textContent ?? "", states: ticketStates() }
+			on.handoff()
+			return new Promise((resolve) => {
+				mined = resolve
+			})
+		})
+		const app = collectAllApp(owned(3), status, settleBatch)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 3 paying/ }))
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 3" }))
+		await waitFor(() => expect(settleBatch).toHaveBeenCalledOnce())
+		expect(atWallet.text).toMatch(new RegExp(`It collects 1 exit, 0\\.000003 ?USDC, through Multicall3 at ${MULTICALL3}\\.`))
+		expect(atWallet.text).toContain("2 of the 3 listed are not in it.")
+		expect(atWallet.states).toEqual(["already", "refused", "sending"])
+		act(() => mined([{ kind: "already", tx: L1_TX_2 }, { kind: "refused" }, { kind: "collected", tx: L1_TX }]))
+		await allReview().findByText("2 of 3 collected")
+	})
+
+	test("a refused retry of each exit a batch may have paid keeps it held, so no Collect all offers them again", async () => {
+		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (ts, _from, on) => {
+			on.plan?.(ts.map(() => ({ kind: "sending" })))
+			on.handoff()
+			// The wallet's answer was lost after it may have broadcast: no hash.
+			throw new BridgeFailure("UNCERTAIN")
+		})
+		const settle = vi.fn<ExitPort["settle"]>(async () => {
+			throw new ProviderError(4001, "User rejected the request.")
+		})
+		const app = collectAllApp(owned(2), ["ready", "ready"], settleBatch, undefined, settle)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 2" }))
+		await allReview().findByText(/could not confirm whether your collect went out/)
+		await app.user.click(allReview().getByRole("button", { name: "Close" }))
+		for (const n of [0, 1]) {
+			const row = within(screen.getAllByTestId("exit-row")[n] as HTMLElement)
+			await confirmCollect(app.user, row.getByRole("button", { name: "Collect on Ethereum" }))
+			await waitFor(() => expect(settle).toHaveBeenCalledTimes(n + 1))
+		}
+		for (const row of screen.getAllByTestId("exit-row")) {
+			const alert = within(await within(row).findByRole("alert"))
+			alert.getByText("Not confirmed")
+			alert.getByText(/could not confirm whether your collect went out/)
+		}
+		expect(screen.queryByTestId("collect-all")).toBeNull()
+	})
+
+	test("a send that may have gone out holds only the exits its plan carried, named or not, and none is offered in a Collect all again", async () => {
+		const status: ExitStatus[] = ["ready", "ready", "ready"]
+		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (_ts, _from, on) => {
+			on.plan?.([{ kind: "sending" }, { kind: "already", tx: L1_TX_2 }, { kind: "sending" }])
+			on.handoff()
+			// The wallet's answer was lost after it may have broadcast: no hash.
+			throw new BridgeFailure("UNCERTAIN")
+		})
+		const app = collectAllApp(owned(3), status, settleBatch)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 3 paying/ }))
+		status[1] = "settled"
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 3" }))
+		await allReview().findByText(/could not confirm whether your collect went out/)
+		expect(ticketStates()).toEqual(["unconfirmed", "already", "unconfirmed"])
+		await app.user.click(allReview().getByRole("button", { name: "Close" }))
+		await waitFor(() => expect(screen.getAllByTestId("exit-row").filter((r) => within(r).queryByText("Not confirmed"))).toHaveLength(2))
+		expect(screen.queryByTestId("collect-all")).toBeNull()
+	})
+
+	test.each([
+		["did not pay", { kind: "failed", tx: L1_TX }, "failed", /went out but did not pay/, 1],
+		["could not be confirmed", { kind: "uncertain", tx: L1_TX }, "unconfirmed", /which this page could not confirm/, 0],
+	] as const)("an exit the mined batch %s reads so with the batch's transaction", async (_, outcome, state, note, offered) => {
+		const status: ExitStatus[] = ["ready", "ready", "ready"]
+		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (ts, _from, on) => {
+			on.plan?.(ts.map(() => ({ kind: "sending" })))
+			on.handoff()
+			status[0] = "settled"
+			status[2] = "settled"
+			return [{ kind: "collected", tx: L1_TX }, outcome, { kind: "collected", tx: L1_TX }]
+		})
+		const app = collectAllApp(owned(3), status, settleBatch)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 3 paying/ }))
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 3" }))
+		await allReview().findByText("2 of 3 collected")
+		allReview().getByText(note)
+		allReview().getByTitle(L1_TX)
+		expect(ticketStates()).toEqual(["collected", state, "collected"])
+		expect(allReview().queryAllByRole("button", { name: "Collect the remaining 1" })).toHaveLength(offered)
+	})
+
+	test.each([
+		["account", (c: Control) => c.selectL1Account("sender")],
+		["chain", (c: Control) => c.setL1Chain(1)],
+	])("sends nothing once the wallet's %s is no longer the reviewed one at the handoff", async (_, change) => {
+		const status: ExitStatus[] = ["ready", "ready"]
+		const settleBatch = batchOver(status, { before: () => change(app.control) })
+		const app = collectAllApp(owned(2), status, settleBatch)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 2" }))
+		await allReview().findByText(messageOf("CONTEXT_CHANGED"))
+		expect(status).toEqual(["ready", "ready"])
+	})
+
+	test("a ready exit joins a batch only while no earlier collect of it may still pay", () => {
+		const v: ExitView = {
+			key: { deployment: "d", l2TxHash: L2_TX, messageIndexInTx: 0 },
+			ticket: {
+				kind: "public",
+				token: L1_TX as ExitTicket["token"],
+				payee: ACCOUNTS.owner,
+				amount: 1n,
+				l2TxHash: L2_TX,
+				messageIndexInTx: 0,
+			},
+			status: "ready",
+		}
+		const after = (f?: CollectFailure) => ({ has: () => false, failure: () => f }) as unknown as InFlight<CollectFailure>
+		expect(collectable(after(), v)).toBe(true)
+		expect(collectable(after({ code: "REVERTED", txHash: L1_TX }), v)).toBe(true)
+		expect(collectable(after({ code: "REVERTED", txHash: L1_TX, earlier: [L1_TX_2] }), v)).toBe(false)
+		expect(collectable(after({ code: "UNKNOWN" }), v)).toBe(false)
+	})
+
+	test.each([
+		[0, null],
+		[2, "Collect 2 of 3 paying"],
+	])("with a batch limit of %i the page offers %s", async (limit, name) => {
+		const app = collectAllApp(owned(3), ["ready", "ready", "ready"], batchOver([]), limit)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await waitFor(() => expect(screen.getAllByTestId("exit-row").map((r) => r.dataset.status)).toEqual(["ready", "ready", "ready"]))
+		if (name === null) {
+			expect(screen.queryByTestId("collect-all")).toBeNull()
+			return
+		}
+		await app.user.click(await screen.findByRole("button", { name: new RegExp(`^${name}`) }))
+		expect(ticketStates()).toEqual(["listed", "listed"])
 	})
 })

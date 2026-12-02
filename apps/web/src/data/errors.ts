@@ -68,6 +68,7 @@ export type DepositCode =
 	| "DEPOSIT_STEP_REFUSED"
 	| "DEPOSIT_UNCERTAIN"
 	| "DEPOSIT_PENDING"
+	| "DEPOSIT_ACCOUNT_PENDING"
 	| "DEPOSIT_STEP_REVERTED"
 	| "DEPOSIT_EFFECT_FAILED"
 	| "DEPOSIT_STEP_REPLACED"
@@ -136,9 +137,9 @@ const MESSAGES: Record<UiCode, string> = {
 	NO_SENDER: "Connect your Ethereum wallet first.",
 	TX_REVERTED: "The transaction reverted on Aztec. Refresh your balances, then try again.",
 	UNSHIELD_REVERTED:
-		"The unshield reverted, which can happen when the allow list changes before it lands. Nothing was spent, and the fee was sponsored. Try again once that transaction is final: sending, unshielding, withdrawing from a label and claiming wait until then.",
+		"The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final, another block can still carry the same transaction: the page reads it again then and shows it as sent if it landed. Send, Shield, Unshield, Withdraw, Request a payment and Claim wait until then; try again after that if it still reads reverted.",
 	WITHDRAW_REVERTED:
-		"The withdrawal reverted, which can happen when the allow list changes before it lands. Nothing was spent, and the fee was sponsored. Try again once that transaction is final: sending, unshielding, withdrawing from a label and claiming wait until then.",
+		"The withdrawal reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final, another block can still carry the same transaction: the page reads it again then and shows it as sent if it landed. Send, Shield, Unshield, Withdraw, Request a payment and Claim wait until then; try again after that if it still reads reverted.",
 	TX_DROPPED:
 		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNCONFIRMED:
@@ -148,7 +149,7 @@ const MESSAGES: Record<UiCode, string> = {
 	TX_UNSETTLED_NO_HASH:
 		"Your last send from this account may have gone out, and the page has no transaction to check. Sending and claiming stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
 	WAIT_FINALITY:
-		"Send, Shield, Unshield, Withdraw, Request a payment and Claim wait for finality: the reverted transaction's block must be finalized first. Refresh on Balances to check.",
+		"Send, Shield, Unshield, Withdraw, Request a payment and Claim wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
 	CLAIM_BUSY: "Wait for your claim on Aztec to finish: the page sends one Aztec transaction at a time.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",
@@ -200,6 +201,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"Your wallet may have sent this step, and the page could not confirm whether it landed, so it sent nothing more. Check your wallet's activity before you start again: a deposit started while this one still lands deposits twice.",
 	DEPOSIT_PENDING:
 		"Your earlier deposit is still waiting to be included on Ethereum, so the page will not start another yet. Check again in a minute: once it lands or drops out, you can start again.",
+	DEPOSIT_ACCOUNT_PENDING:
+		"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute.",
 	DEPOSIT_STEP_REVERTED:
 		"This step reverted on Ethereum, so the deposit stopped and nothing more was sent. Start again: the page reads your balance and allowance afresh.",
 	DEPOSIT_EFFECT_FAILED:

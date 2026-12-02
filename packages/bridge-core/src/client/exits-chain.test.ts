@@ -35,7 +35,10 @@ import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
 import { exitState, exitStatus } from "./exits"
 import { assertExitPayee, type ExitContext, exitReads, exitTicketEvents, exitTickets, ragequitPayload, settle } from "./exits-chain"
+import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
+import { MAX_SETTLES, MULTICALL3 } from "./multicall"
 import { sponsoredFpcAddress } from "./payload"
+import { settleBatch, settleBatchGas } from "./settle-batch"
 import type { ExitTicket } from "./types"
 
 const TOKEN = toHex(7n, { size: 32 })
@@ -986,6 +989,211 @@ describe("settle", () => {
 			return { status: receiptStatus, transactionHash: ours, blockNumber: state.head }
 		})
 		await expect(settle(c, t!, l1)).rejects.toMatchObject({ code, l1TxHash: ours })
+	})
+})
+
+type Call3 = { target: Address; allowFailure: boolean; callData: Hex }
+type Batch = { functionName: string; args: readonly unknown[] }
+
+/**
+ * `world`'s chain running `aggregate3` as Multicall3 does with every call allowed to fail: one
+ * transaction, each settle on its own. `refuse` fails those calls of the next simulation; `skip` drops
+ * those calls of the next batch sent, as an inner call that ran out of gas.
+ */
+function withMulticall(w: Awaited<ReturnType<typeof world>>, o: { refuse?: number[]; skip?: number[] } = {}) {
+	const { state, reader, writeContract } = w
+	const single = writeContract.getMockImplementation()!
+	const leaf = (data: Hex) => {
+		const { functionName, args } = decodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, data })
+		const path = args.at(-1) as Hex[]
+		const [payee, amount, label] = args as unknown as [Address, bigint, bigint]
+		const epoch = args.at(-4) as bigint
+		const leafId = 2n ** BigInt(path.length) + (args.at(-2) as bigint)
+		return { epoch, leafId, payee, amount, label: functionName === "settleRagequit" ? label : 0n }
+	}
+	const calls = (call: Batch) => call.args[0] as Call3[]
+	reader.simulateContract.mockImplementation((async (call: Batch) => {
+		if (call.functionName !== "aggregate3") return {}
+		const refused = new Set(o.refuse ?? [])
+		o.refuse = []
+		return {
+			result: calls(call).map((x, n) => {
+				const l = leaf(x.callData)
+				return { success: !refused.has(n) && !state.consumed.has(`${l.epoch}:${l.leafId}`), returnData: "0x" }
+			}),
+		}
+	}) as never)
+	writeContract.mockImplementation(async (call) => {
+		if (call.functionName !== "aggregate3") return single(call)
+		const skipped = new Set(o.skip ?? [])
+		o.skip = []
+		const tx = toHex(0xb0n + BigInt(state.head), { size: 32 })
+		state.head += 1n
+		for (const [n, x] of calls(call).entries()) {
+			const { epoch, leafId, ...paid } = leaf(x.callData)
+			if (skipped.has(n) || state.consumed.has(`${epoch}:${leafId}`)) continue
+			state.consumed.add(`${epoch}:${leafId}`)
+			state.settled.push({ epoch, leafId, tx, block: state.head, ...paid })
+		}
+		return tx
+	})
+	// A batch that paid nothing still mined, in the head block as the canonical branch has it now.
+	reader.waitForTransactionReceipt.mockImplementation(async ({ hash }: { hash: Hash }) => receiptAt(state, hash))
+}
+
+const receiptAt = (state: Awaited<ReturnType<typeof world>>["state"], hash: Hash) => ({
+	status: "success",
+	transactionHash: hash,
+	blockNumber: state.head,
+	blockHash: toHex(state.head + (state.fork << 64n), { size: 32 }),
+})
+
+describe("settleBatch", () => {
+	const batching = (c: ExitContext): ExitContext => ({ ...c, deployment: { ...c.deployment, maxBatch: 4 } })
+	/** The three identical public exits to one payee: B's two and C's twin. */
+	async function setup(o: Parameters<typeof withMulticall>[1] = {}) {
+		const w = await world({ twin: true })
+		withMulticall(w, o)
+		w.state.posted = true
+		const c = batching(w.c)
+		const listed = (await exitTickets(c, {})).filter((t) => t.kind === "public" && BigInt(t.payee) === BigInt(OUT.payee))
+		expect(listed).toHaveLength(2)
+		// C's twin has a message but no ticket event, so it is built as its listing would read.
+		const tickets = [...listed, { ...listed[0]!, l2TxHash: TX_C, messageIndexInTx: 0 }]
+		return { ...w, c, tickets }
+	}
+
+	it("sends one aggregate3 of each ticket's settle to the portal, each allowed to fail, with no value and a gas limit of its own, and reads each outcome from the portal", async () => {
+		const { c, l1, writeContract, tickets } = await setup()
+		const paths = await Promise.all(tickets.map(async (t) => (await witnessOf(c, t))!.path))
+		const outcomes = await settleBatch(c, tickets, l1)
+		expect(writeContract).toHaveBeenCalledOnce()
+		const call = writeContract.mock.calls[0]![0] as Batch & Record<string, unknown>
+		// An estimate would let an inner settle run out of gas while the batch succeeds.
+		expect(call).toMatchObject({ address: MULTICALL3, functionName: "aggregate3", value: 0n, gas: settleBatchGas(paths) })
+		expect((call.args[0] as Call3[]).map((x) => [x.target, x.allowFailure])).toEqual(tickets.map(() => [PORTAL, true]))
+		const [first] = outcomes
+		expect(first?.kind).toBe("collected")
+		expect(outcomes).toEqual(tickets.map(() => first))
+		for (const t of tickets) expect(await status(c, t)).toBe("settled")
+	})
+
+	it("keeps one another payer settled first as already, leaves out one its simulation refuses, and reads one the mined batch did not pay as failed though the batch succeeded", async () => {
+		const { c, state, l1, writeContract, tickets } = await setup({ refuse: [0], skip: [0] })
+		const [paid, refused, unpaid] = tickets as [ExitTicket, ExitTicket, ExitTicket]
+		const w = (await witnessOf(c, paid))!
+		const other = toHex(0xf2n, { size: 32 })
+		state.consumed.add(`${w.epoch}:${w.leafId}`)
+		state.settled.push(settledFor(paid, w, other, 250n))
+		const outcomes = await settleBatch(c, tickets, l1)
+		const sent = writeContract.mock.calls[0]![0] as Batch
+		expect(sent.args[0] as Call3[]).toHaveLength(1)
+		expect(outcomes).toEqual([
+			{ kind: "already", tx: other },
+			{ kind: "refused" },
+			{ kind: "failed", tx: toHex(0xb0n + 300n, { size: 32 }) },
+		])
+		expect(await status(c, refused)).toBe("ready")
+		expect(await status(c, unpaid)).toBe("ready")
+	})
+
+	it("refuses two payees, a repeated ticket or more than MAX_SETTLES before anything is read, and a deployment without Multicall3's pinned code", async () => {
+		const { c, l1, reader, writeContract, tickets } = await setup()
+		const [t] = tickets as [ExitTicket]
+		const elsewhere = { ...t, payee: getAddress(OUT_ELSEWHERE.payee), messageIndexInTx: 1 }
+		const many = Array.from({ length: MAX_SETTLES + 1 }, (_, i) => ({ ...t, messageIndexInTx: i }))
+		for (const bad of [[t, elsewhere], [t, t], many]) await expect(settleBatch(c, bad, l1)).rejects.toBeInstanceOf(RangeError)
+		expect(reader.request).not.toHaveBeenCalled()
+		const unpinned = { ...c, deployment: { ...c.deployment, maxBatch: 1 } }
+		await expect(settleBatch(unpinned, tickets, l1)).rejects.toMatchObject({ code: "STAGE_UNSUPPORTED" })
+		expect(writeContract).not.toHaveBeenCalled()
+	})
+
+	it("reports the user's refusal as a refusal", async () => {
+		const { c, l1, writeContract, tickets } = await setup()
+		writeContract.mockRejectedValueOnce(new UserRejectedRequestError(new Error("no")))
+		await expect(settleBatch(c, tickets, l1)).rejects.toMatchObject({ code: "RPC_FAILED", source: "UserRejectedRequestError" })
+	})
+
+	it("hears the plan before the wallet is asked, and simulates the batch that shrank at its own limit before sending it", async () => {
+		const { c, l1, reader, writeContract, tickets } = await setup({ refuse: [1] })
+		const [a, left, b] = await Promise.all(tickets.map(async (t) => (await witnessOf(c, t))!.path))
+		const paths = [a!, b!]
+		const onPlan = vi.fn()
+		await settleBatch(c, tickets, l1, onPlan)
+		expect(onPlan.mock.calls).toEqual([[[{ kind: "sending" }, { kind: "refused" }, { kind: "sending" }]]])
+		expect(onPlan.mock.invocationCallOrder[0]).toBeLessThan(writeContract.mock.invocationCallOrder[0]!)
+		const simulated = reader.simulateContract.mock.calls.map(([x]) => x as Batch & { gas: bigint })
+		expect(simulated.map((x) => [(x.args[0] as Call3[]).length, x.gas])).toEqual([
+			[3, settleBatchGas([a!, left!, b!])],
+			[2, settleBatchGas(paths)],
+		])
+		expect(writeContract.mock.calls[0]![0]).toMatchObject({ gas: settleBatchGas(paths) })
+	})
+
+	it("reads each sent ticket's outcome at the receipt's own block, though the head has moved on", async () => {
+		const { c, l1, state, reader, tickets } = await setup({ skip: [1] })
+		let from = 0
+		let at: Hash | undefined
+		reader.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }: { hash: Hash }) => {
+			const r = receiptAt(state, hash)
+			from = state.calls.length
+			at = r.blockHash
+			state.head += 2n
+			return r
+		})
+		const outcomes = await settleBatch(c, tickets, l1)
+		expect(outcomes.map((o) => o.kind)).toEqual(["collected", "failed", "collected"])
+		const after = state.calls.slice(from)
+		expect(after.length).toBeGreaterThan(0)
+		expect(after).toEqual(after.map(() => ({ blockHash: at })))
+	})
+
+	type World = Awaited<ReturnType<typeof setup>>
+	it.each([
+		["no receipt in time", (w: World) => w.reader.waitForTransactionReceipt.mockRejectedValueOnce(new Error("timed out")), "uncertain"],
+		[
+			"a receipt whose block then left the chain",
+			(w: World) =>
+				w.reader.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }: { hash: Hash }) => {
+					const r = receiptAt(w.state, hash)
+					w.state.fork += 1n
+					return r
+				}),
+			"uncertain",
+		],
+		[
+			"a read after the receipt that fails",
+			(w: World) =>
+				w.reader.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }: { hash: Hash }) => {
+					w.reader.getLogs.mockRejectedValueOnce(new Error("down"))
+					return receiptAt(w.state, hash)
+				}),
+			"uncertain",
+		],
+		[
+			"the receipt of a replacement",
+			(w: World) =>
+				w.reader.waitForTransactionReceipt.mockImplementationOnce(async () => receiptAt(w.state, toHex(0xfen, { size: 32 }))),
+			"collected",
+		],
+		[
+			"a consumed leaf whose event the reads do not find",
+			async (w: World) => {
+				const x = (await witnessOf(w.c, w.tickets[1]!))!
+				w.reader.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }: { hash: Hash }) => {
+					w.state.consumed.add(`${x.epoch}:${x.leafId}`)
+					return receiptAt(w.state, hash)
+				})
+			},
+			"collected",
+		],
+	] as const)("after %s, keeps what was known before the send and never reads a sent ticket as unpaid", async (_, arrange, paid) => {
+		const w = await setup({ refuse: [0], skip: [0] })
+		await arrange(w)
+		const outcomes = await settleBatch(w.c, w.tickets, w.l1)
+		const tx = (await w.writeContract.mock.results[0]!.value) as Hash
+		expect(outcomes).toEqual([{ kind: "refused" }, { kind: "uncertain", tx }, { kind: paid, tx }])
 	})
 })
 
