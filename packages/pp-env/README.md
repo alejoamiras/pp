@@ -23,6 +23,8 @@ await env.submitViaStub(stub, spend, 12)
 await env.stop()
 ```
 
+`startPoolEnv({ autoApprove: true })`, which `bun run demo` passes, approves every deposit of the pool's asset as it lands, with no bound, so no `approveLabel` call is needed. Its roots post from anvil index 16, funded and granted the postman role at start, so they never race the deployer's sends for a nonce, and `env.asp.approveLabel` still works beside it. This env's own client runs the pool checkout's SDK, without the patch `@pp/pool-client` carries, so a note it has already synced as pending stays pending after its approval, since the mock ASP's event snapshot names no deposit: wait for the approval before the user's first sync after the deposit.
+
 `@pp/pp-env/client` holds the user-side helpers alone (key derivation from a wallet signature, the SDK wiring for registration, deposits and note discovery), with no dependency on the environment. Spends are proved and checked by `@pp/pool-client`. `ClientConfig.circuitBundle` names one of pool-client's pinned bundles (default `ceremony`); deposits read their circuit files through pool-client too, hashed against that bundle.
 
 `@pp/pp-env/fork` serves a fork of a live chain that the caller owns. `attachForkPoolEnv` refuses any node but an anvil on 127.0.0.1 (not `localhost` or `[::1]`), on a port registered to the caller's `runId`, reporting the exact `clientVersion` and chain the caller names. It then starts a mock ASP that publishes as the registry's real postman through anvil impersonation, and returns a `ClientConfig` for `createPoolUser`. It starts no anvil and holds no key. Its `stop()` closes the ASP and releases only the `<runId>:pool` port row.
