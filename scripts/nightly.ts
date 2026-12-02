@@ -298,7 +298,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/asp-bot",
 		argv: ["bun", "run", "test", "src/asp.property.test.ts", "src/births/incremental.property.test.ts"],
 		minutes: 5,
-		expected: 7,
+		expected: 8,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
 	boundedSuite({

@@ -2,7 +2,7 @@ import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Receipt } from "./check"
 import { combine, type Refused, type Tally } from "./combine"
 import { judgeToken, type TokenTick } from "./judge"
-import { absorb, emptyFacts, factCount, factsThrough, type Generation, type TokenFacts } from "./kept"
+import { absorb, emptyFacts, factCount, factsThrough, type Generation, paymentKey, type TokenFacts } from "./kept"
 import { Limiter } from "./limit"
 import { type BirthPin, type BirthSource, sameBlock } from "./source"
 
@@ -142,10 +142,12 @@ export class BirthReader {
 		const staged = emptyFacts()
 		if (base.from <= pin.number) {
 			for (const p of await this.src.payments(token, base.from, pin)) {
-				// The page for a block is read once, so one that contradicts itself or the kept facts fails the tick.
+				// The page for a block is read once, so one that contradicts itself or a kept verdict fails the tick. A
+				// candidate kept without a verdict holds only an earlier page's block, which a reorg can honestly move.
 				const txs = staged.paidIn.get(p.commitment) ?? new Map<string, number>()
 				const block = txs.get(p.txHash) ?? p.block
-				if (p.block < base.from || p.block > pin.number || block !== p.block || facts.paidIn.get(p.commitment)?.has(p.txHash)) {
+				const proven = facts.payments.has(paymentKey(p.commitment, p.txHash))
+				if (p.block < base.from || p.block > pin.number || block !== p.block || proven) {
 					throw new Error(`payment query for blocks ${base.from} to ${pin.number} placed tx ${p.txHash} in block ${p.block}`)
 				}
 				staged.paidIn.set(p.commitment, txs.set(p.txHash, p.block))

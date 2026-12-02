@@ -153,7 +153,6 @@ export type Fault =
 	| "disagree"
 	| "no_witness"
 	| "outside"
-	| "again"
 
 const THROWING: readonly Fault[] = ["throw", "behind"]
 
@@ -242,17 +241,15 @@ export class ModelSource implements BirthSource {
 	}
 
 	/**
-	 * `outside` places a payment past the pin, `again` adds an earlier block's payment to the page as the pin's: the
-	 * page contradicts its range or the kept facts. An omission or a move inside the range is trusted, so not modelled.
+	 * `outside` places a payment past the pin, which the page's range refutes. An omission or a move inside the range
+	 * is trusted, so not modelled; a judged payment moved inside it has a deterministic test of its own.
 	 */
 	async payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<RequestPaid[]> {
-		const f = this.fault(["throw", "outside", "again"])
+		const f = this.fault(["throw", "outside"])
 		const top = this.pinned(pin, `Reference block ${pin.hash} not found in the node. This might indicate a reorg has occurred.`)
 		const found = paidEvents(this.chain, top, token, fromBlock, pin.number)
 		const [first] = found
 		if (f === "outside" && first) return [{ ...first, block: pin.number + 1 }, ...found.slice(1)]
-		const [earlier] = paidEvents(this.chain, top, token, 1, fromBlock - 1)
-		if (f === "again" && earlier) return [...found, { ...earlier, block: pin.number }]
 		return found
 	}
 

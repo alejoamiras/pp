@@ -265,38 +265,64 @@ describe("the incremental birth scan", () => {
 		expect(reader.position?.frontier).toEqual(first)
 	})
 
+	/** A node whose payment page can add every earlier payment again as the pin's, or place each payment in block 2. */
+	class Paging extends ModelSource {
+		page: "honest" | "again" | "misplace" = "honest"
+		async payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<RequestPaid[]> {
+			const found = await super.payments(token, fromBlock, pin)
+			if (this.page === "misplace") return found.map((p) => ({ ...p, block: 2 }))
+			if (this.page === "honest") return found
+			const earlier = (await super.payments(token, 1, pin)).filter((p) => p.block < fromBlock)
+			return [...found, ...earlier.map((p) => ({ ...p, block: pin.number }))]
+		}
+	}
+	const opening = () => buildTx({ kind: "open", token: 0, secret: 0, commitment: 0, flaw: "none" })
+	const payment = () => buildTx({ kind: "pay", token: 0, commitments: [0], flaw: "none" })
+	async function matchesReference(reader: BirthReader, chain: Chain, proven: BirthPin): Promise<BirthScan> {
+		const pin = pinOf(chain.tip)
+		const scan = await reader.leaves(pin, proven)
+		expect(sorted(scan.leaves ?? [])).toEqual(sorted(await referenceLeaves(referenceView(chain, chain.tip), TOKENS, INTAKE, pin)))
+		return scan
+	}
+
 	it("fails a tick whose payment page re-reports a kept payment in a later block, so a rollback keeps the payment", async () => {
 		const chain = new Chain()
-		let again = false
-		/** A node whose page, once `again` is set, adds every earlier payment again, placed in the pinned block. */
-		class Repeating extends ModelSource {
-			async payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<RequestPaid[]> {
-				const found = await super.payments(token, fromBlock, pin)
-				if (!again) return found
-				const earlier = (await super.payments(token, 1, pin)).filter((p) => p.block < fromBlock)
-				return [...found, ...earlier.map((p) => ({ ...p, block: pin.number }))]
-			}
-		}
-		const src = new Repeating(chain, "throwing", () => 1)
+		const src = new Paging(chain, "throwing", () => 1)
 		const reader = new BirthReader(src, TOKENS, INTAKE, () => {})
-		chain.mine([
-			await buildTx({ kind: "open", token: 0, secret: 0, commitment: 0, flaw: "none" }),
-			await buildTx({ kind: "pay", token: 0, commitments: [0], flaw: "none" }),
-		])
+		chain.mine([await opening(), await payment()])
 		src.tick(0, 0, new Map())
 		const proven = pinOf(chain.tip)
-		expect((await reader.leaves(proven, proven)).leaves).toHaveLength(1)
+		expect((await matchesReference(reader, chain, proven)).leaves).toHaveLength(1)
 		chain.mine([])
+		await matchesReference(reader, chain, proven)
 		chain.mine([])
-		again = true
-		await expect(reader.leaves(pinOf(chain.tip), proven)).rejects.toThrow("payment")
-		again = false
-		// A reorg above the proven block rolls back to it; the payment it holds must survive.
+		src.page = "again"
+		await expect(reader.leaves(pinOf(chain.tip), proven)).rejects.toThrow("payment query")
+		src.page = "honest"
+		// Replacing the blocks above the proven one rolls back to it, and the payment it holds must survive.
 		reorg(chain, 2, 0)
-		const pin = pinOf(chain.tip)
-		const { leaves } = await reader.leaves(pin, proven)
-		expect(reader.position?.proven).toEqual(proven)
-		expect(sorted(leaves ?? [])).toEqual(sorted(await referenceLeaves(referenceView(chain, chain.tip), TOKENS, INTAKE, pin)))
+		expect((await matchesReference(reader, chain, proven)).counts.rescan).toBe("rollback")
+	})
+
+	it("takes an honest page that moves a candidate kept without a verdict, after a reorg re-includes it higher", async () => {
+		const chain = new Chain()
+		const src = new Paging(chain, "throwing", () => 1)
+		const reader = new BirthReader(src, TOKENS, INTAKE, () => {})
+		chain.mine([await opening()])
+		chain.mine([])
+		chain.mine([])
+		const proven = pinOf(chain.tip)
+		const paid = await payment()
+		chain.mine([paid])
+		chain.mine([])
+		src.tick(0, 0, new Map())
+		src.page = "misplace"
+		expect((await reader.leaves(pinOf(chain.tip), proven)).counts.unresolved).toBe(1)
+		src.page = "honest"
+		chain.prune(2)
+		chain.mine([])
+		chain.mine([paid])
+		expect((await matchesReference(reader, chain, proven)).counts.rescan).toBe("rollback")
 	})
 
 	it("keeps no verdict from a tick whose pin is replaced after its receipts are read", async () => {

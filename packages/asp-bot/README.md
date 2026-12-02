@@ -112,8 +112,8 @@ since the last one, not the whole history.
   pin once its archive proved it: verdicts at or below that block stay, and the tick reads again above
   it. Without such a block it scans in full. A rollback or rescan logs `birth_rescan`.
 - **Failed reads.** A failed read that finds events (the PXE, the payment query, the link check), a
-  payment page that places a payment outside the blocks it was asked for or a kept payment in a new
-  block, or a pin that changes during the tick fails the tick, keeping nothing. A failed receipt read leaves its
+  payment page that places a payment outside the blocks it was asked for or a payment whose verdict is
+  kept in a new block, or a pin that changes during the tick fails the tick, keeping nothing. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
   once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
@@ -135,8 +135,8 @@ Limits of an inconsistent node, all cleared by the next tick whose answers agree
 
 The bot reads each block's `RequestPaid` events once, so it trusts an anchored page to be complete. A
 payment the node leaves out of the page for its block stays unknown, and one it places in another
-block than its receipt stays refused and counted as `unresolved`, until a restart or a rollback below
-that block reads it again. `paidEvents` on every tick line shows a difference across a restart.
+block than its receipt stays refused and counted as `unresolved`, until a restart, or a rollback that
+reads its block again. `paidEvents` on every tick line shows a difference across a restart.
 
 ### Payment requests
 
