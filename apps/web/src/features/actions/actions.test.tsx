@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
+import type { Hex } from "viem"
 import type { AztecAddress } from "../../data/stack-types"
 import { BridgeFailure, messageOf, PAYEE_MESSAGES, ProviderError, revertCopy } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
@@ -648,6 +649,49 @@ describe("the action dialogs", () => {
 		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
 	})
 
+	test("an unshield retried after its revert is final, reverting again, ends as sent once the retry is read included", async () => {
+		const hashes: Hex[] = ["0x01", "0x02"]
+		let included = false
+		const app = renderApp({
+			poll: 50,
+			patch: (s) => ({
+				...s,
+				clock: { ...s.clock, aztecFinalized: async () => 40 },
+				aztec: {
+					...s.aztec,
+					unshield: async (_from, _a, on) => {
+						on.handoff()
+						on.sent?.()
+						return { txHash: hashes.shift() ?? "0x03", status: "reverted", block: 40 }
+					},
+				},
+				receipts: {
+					...s.receipts,
+					aztec: async (h) =>
+						h === "0x01"
+							? { status: "reverted", block: 40, final: true }
+							: included
+								? { status: "success" }
+								: { status: "pending" },
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		// The first revert reads final, which ends the wait it started.
+		const sendFromRow = () => labelRow(LABELS.active).getByRole("button", { name: "Send from this label", hidden: true })
+		await waitFor(() => expect(disabled(sendFromRow())).toBe(false))
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await waitFor(() => expect(hashes).toEqual([]))
+		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		included = true
+		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
+	})
+
 	test.each([
 		["TX_DROPPED", "Not confirmed", "DROPPED"],
 		// A private send has no public step, so a reverted answer for one is no answer.
@@ -692,6 +736,9 @@ describe("the action dialogs", () => {
 		expect(dialog.getByText("Amount").nextElementSibling?.textContent).toBe("42.005 USDC")
 	})
 })
+
+const SHIELDED_HERE = "Shielded. The new label reads Not enabled yet until the allow list includes it, then Enabled."
+const SHIELDED_THERE = "Shielded. The recipient sees a new label that reads Not enabled yet until the allow list includes it."
 
 describe("the shield dialog", () => {
 	const openShield = async (app: ReturnType<typeof renderApp>) => {
@@ -757,6 +804,55 @@ describe("the shield dialog", () => {
 		)
 	})
 
+	test.each([
+		["this account, read", ACCOUNTS.aztec, ACCOUNTS.aztec2, false, SHIELDED_HERE],
+		["another account, read", ACCOUNTS.aztec2, ACCOUNTS.aztec, false, SHIELDED_THERE],
+		["this account, unread", ACCOUNTS.aztec, ACCOUNTS.aztec2, true, UNREAD],
+	] as const)(
+		"a shield to %s after a retry to the other recipient the wait refused says what it sent",
+		async (_, first, retry, unread, said) => {
+			let included = false
+			let unreadable = false
+			const app = renderApp({
+				poll: 50,
+				patch: (s) => ({
+					...s,
+					clock: { ...s.clock, aztecFinalized: async () => 40 },
+					aztec: {
+						...s.aztec,
+						balancesByLabel: async (owner) => {
+							if (unreadable) throw new Error("the wallet did not answer")
+							return s.aztec.balancesByLabel(owner)
+						},
+						shield: async (_from, _a, on) => {
+							on.handoff()
+							on.sent?.()
+							return { txHash: "0x01", status: "reverted", block: 40 }
+						},
+					},
+					receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+				}),
+			})
+			await connectAztec(app.user)
+			const dialog = await openShield(app)
+			const to = async (address: AztecAddress) => {
+				await app.user.clear(dialog.getByLabelText("To on Aztec"))
+				await app.user.type(dialog.getByLabelText("To on Aztec"), address)
+			}
+			await to(first)
+			await app.user.type(dialog.getByLabelText(/Amount/), "5")
+			await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+			await dialog.findByText(messageOf("TX_REVERTED"))
+			await to(retry)
+			await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+			await dialog.findByText(messageOf("WAIT_FINALITY"))
+			unreadable = unread
+			included = true
+			// A failed balance read is retried about a second later before a landing ends unread.
+			await dialog.findByText(said, undefined, { timeout: 5_000 })
+		},
+	)
+
 	test("a shield the public balance no longer covers is refused before the wallet is asked", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
@@ -795,7 +891,7 @@ describe("the shield dialog", () => {
 		const dialog = await openShield(app)
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
-		await dialog.findByText(/^Shielded\./)
+		await dialog.findByText(SHIELDED_HERE)
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
 		const label = await waitFor(() => {
 			const born = screen.getAllByTestId("label-row").find((r) => !before.has(r.dataset.label))

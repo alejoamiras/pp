@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { BridgeFailure, messageOf, REQUEST_CODE_MESSAGES } from "../../data/errors"
 import { ACCOUNTS } from "../../data/fixtures/seed"
@@ -140,6 +140,56 @@ describe("payment requests", () => {
 		const [first, newer] = await app.source.aztec.requestCodes(ME)
 		if (!newer) throw new Error("the fixture wallet lists one request")
 		expect([first?.commitment, shown]).toEqual([older.commitment, formatRequestCode(app.source.deployment.token, newer)])
+	})
+
+	test("an opening the page lands later, on a Refresh, shows its own code", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					openRequest: async (from, on) => {
+						const { txHash } = await s.aztec.openRequest(from, on)
+						if (!txHash) throw new Error("the fixture wallet named no transaction")
+						return { txHash, status: "dropped" }
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		const dialog = await openDialog(app, "Request a payment")
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		await dialog.findByText(messageOf("TX_DROPPED"))
+		// The page's own Refresh, behind the open dialog: a pointer cannot reach it there.
+		fireEvent.click(screen.getByRole("button", { name: "Refresh", hidden: true }))
+		const shown = (await dialog.findByTestId("request-code")).textContent
+		const [opened] = await app.source.aztec.requestCodes(ME)
+		if (!opened) throw new Error("the fixture wallet lists no request")
+		expect(shown).toBe(formatRequestCode(app.source.deployment.token, opened))
+	})
+
+	test("an opening whose balances fail to read once it lands still shows its code", async () => {
+		let unreadable = false
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					balancesByLabel: async (owner) => {
+						if (unreadable) throw new Error("the wallet did not answer")
+						return s.aztec.balancesByLabel(owner)
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		const dialog = await openDialog(app, "Request a payment")
+		unreadable = true
+		await app.user.click(dialog.getByRole("button", { name: "Create the code" }))
+		const shown = (await dialog.findByTestId("request-code", undefined, { timeout: 5_000 })).textContent
+		const [opened] = await app.source.aztec.requestCodes(ME)
+		if (!opened) throw new Error("the fixture wallet lists no request")
+		expect(shown).toBe(formatRequestCode(app.source.deployment.token, opened))
 	})
 
 	test("another token's code is refused as pasted; a wrong key and a paid request are refused before anything is sent", async () => {
