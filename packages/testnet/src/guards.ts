@@ -7,7 +7,7 @@ import { parseStackManifest } from "@pp/bridge-core"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { mnemonicToAccount } from "viem/accounts"
-import { GuardError } from "./errors"
+import { GuardError, markKeysRead } from "./errors"
 import { isKeyValue, type KeySpec, keyFilePath, loadKeys } from "./keyfile"
 import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
 import { remember } from "./redact"
@@ -250,6 +250,7 @@ function fileKeys(specs: readonly KeySpec[], mode: Mode, sources: KeySources): R
 }
 
 function envKeys(specs: readonly KeySpec[], env: NodeJS.ProcessEnv, addressOf: (key: Hex) => Address): Record<string, Hex> {
+	markKeysRead()
 	const out: Record<string, Hex> = {}
 	for (const { name, kind } of specs) {
 		const variable = `PP_REHEARSE_${name}`

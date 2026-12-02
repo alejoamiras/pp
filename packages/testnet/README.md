@@ -109,9 +109,20 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
 ## Commands
 
 `bun packages/testnet/src/cli/<command>.ts <deployment file> [public arguments]`. Argv carries addresses,
-hashes and allowlisted URLs only. A guard refusal exits 2 and a failure exits 1. Every guard refusal comes
-before any key is read except five, which come after: `account` (a key for another account than the
-file's), `balance`, `fees` and `gas` (what the signer holds or would pay), and `deploy`'s `journal`.
+hashes and allowlisted URLs only. A guard refusal exits 2 and a failure exits 1. A refusal before the key
+read has signed and sent nothing. These refusals can also come after it, and then their line ends
+`(after the key read)`: `account`, `balance`, `env`, `fees`, `funds`, `gas`, `journal` and `keys`.
+
+- `keys`: a line, name or value of the key file, or a rehearsal's key variable, is not right.
+- `account`: a key is for another account than the file's.
+- `balance` (`seed`), `fees` (`deploy-pool`) and `gas` (`open`): what the signer holds or would pay. For
+  `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce.
+- `journal`: `deploy`'s journal is already there.
+- `env`: a canary rehearsal's `PP_TESTNET_EPOCH_PROOF_BUDGET_MS` is not a whole number of milliseconds.
+- `funds`: a live `fund` checks its limits again before each top-up.
+
+Each comes before the run signs anything, except `funds`: a live `fund`'s exit 2 can follow top-ups it
+already sent, each named by its `funded` line.
 
 | Command | Keys | Does |
 |---|---|---|

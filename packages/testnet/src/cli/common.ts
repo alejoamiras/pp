@@ -4,12 +4,13 @@
  */
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { type ParseArgsConfig, parseArgs } from "node:util"
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { createPublicClient, type PublicClient } from "viem"
 import { assertForkNode, assertL1Chain, assertNode, assertNoSeed, assertTransport, GuardError, type Mode } from "../guards"
+import { refusalLine } from "../errors"
 import { redact } from "../redact"
 import { generationName, parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
 import { l1Read, sendRpcOf } from "./wallet"
@@ -135,11 +136,12 @@ export function runDir(d: TestnetDeployment, run: string, mode: Mode): string {
 /**
  * Where a run keeps its files. A rehearsal keeps them under its own root, `PP_TESTNET_RUN_ROOT`, so a
  * finished rehearsal's journal never reads as a deploy to resume, two rehearsals never share one, and its
- * cleanup removes what a killed run left; a live run ignores it.
+ * cleanup removes what a killed run left; a live run ignores it. A relative root is taken from the working
+ * directory, as `deploy-pool` hands forge's copy under it to pp-env, which takes absolute paths only.
  */
 export function runRoot(mode: Mode): string {
 	const rehearsalRoot = mode.kind === "live" ? undefined : process.env.PP_TESTNET_RUN_ROOT
-	return rehearsalRoot || join(homedir(), ".cache", "pp", "testnet")
+	return rehearsalRoot ? resolve(rehearsalRoot) : join(homedir(), ".cache", "pp", "testnet")
 }
 
 const bigints = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v)
@@ -170,7 +172,7 @@ export async function main(body: () => Promise<number | undefined>): Promise<nev
 		process.exit((await body()) ?? 0)
 	} catch (e) {
 		const refused = e instanceof GuardError
-		logLine(`${refused ? "refused" : "failed"}: ${e instanceof Error ? e.message : String(e)}`)
+		logLine(refused ? refusalLine(e) : `failed: ${e instanceof Error ? e.message : String(e)}`)
 		process.exit(refused ? 2 : 1)
 	}
 }

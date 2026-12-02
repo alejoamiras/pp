@@ -18,6 +18,7 @@ import { FORGE } from "./pins"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { configuredTarget } from "./schema"
 import { scratchHome, writeKeyFile } from "./test-support"
+import { AFTER_KEY_READ } from "./errors"
 
 const CLI = fileURLToPath(new URL("./cli/", import.meta.url))
 const committed = (name: string) => JSON.parse(readFileSync(fileURLToPath(new URL(`../deployments/${name}.json`, import.meta.url)), "utf8"))
@@ -31,11 +32,16 @@ type Run = { code: number | null; out: string }
  * hashes before it reads a key: its refusals past that check are tested only beside it, and skip without it
  * unless `PP_TESTNET_PINNED_FORGE=required`.
  */
+const sha256Of = (p: string): string | undefined => {
+	try {
+		return createHash("sha256").update(readFileSync(p)).digest("hex")
+	} catch {
+		// A path that cannot be read as a file, such as a directory named forge, is not the pinned forge.
+		return undefined
+	}
+}
 const PINNED_FORGE = [forgeBin(), ...(process.env.PATH ?? "").split(delimiter).map((d) => join(d, "forge"))].find(
-	(p) =>
-		p !== undefined &&
-		existsSync(p) &&
-		createHash("sha256").update(readFileSync(p)).digest("hex") === FORGE.sha256[`${process.platform}-${process.arch}`],
+	(p) => p !== undefined && existsSync(p) && sha256Of(p) === FORGE.sha256[`${process.platform}-${process.arch}`],
 )
 if (!PINNED_FORGE && process.env.PP_TESTNET_PINNED_FORGE === "required") throw new Error("no pinned forge on this host")
 
@@ -49,8 +55,16 @@ const forkKeys = (home: string) => join(home, "fork-keys")
  * Runs a CLI with `home` as `$HOME` and {@link forkKeys} as its scratch key home, stdin closed; async, so
  * this process keeps serving the fake L1. An `extra` value of `undefined` unsets that variable.
  */
-const cli = (name: string, args: string[], home: string, extra: Record<string, string | undefined> = {}): Promise<Run> =>
-	script(join(CLI, `${name}.ts`), args, home, extra)
+/** Every run checks that a refusal it printed after its key read is one {@link AFTER_KEY_READ} lists. */
+const cli = async (name: string, args: string[], home: string, extra: Record<string, string | undefined> = {}): Promise<Run> => {
+	const r = await script(join(CLI, `${name}.ts`), args, home, extra)
+	const after = [...r.out.matchAll(/^refused: ([a-z-]+): .* \(after the key read\)$/gm)].map((m) => m[1])
+	expect(
+		after.filter((g) => !(AFTER_KEY_READ as readonly string[]).includes(g as string)),
+		`${name}: ${r.out}`,
+	).toEqual([])
+	return r
+}
 
 function script(path: string, args: string[], home: string, extra: Record<string, string | undefined> = {}): Promise<Run> {
 	const env = { PATH: process.env.PATH, HOME: home, PP_TESTNET_SCRATCH_HOME: forkKeys(home), ...extra }
@@ -296,7 +310,8 @@ describe("every key-reading CLI on a fork", () => {
 		const values = keys.map(([, v]) => v)
 		const results = await runAll(home)
 		for (const [name, r] of results) {
-			const refusal = name === "addresses" ? r.code === 0 : r.code === 2 && /refused: account: /.test(r.out)
+			const refusal =
+				name === "addresses" ? r.code === 0 : r.code === 2 && /refused: account: .* \(after the key read\)$/m.test(r.out)
 			expect([name, refusal, leaks(r.out, values)]).toEqual([name, true, []])
 		}
 		// Both file owners, and no owner at all beside --any-depositor, pass the owner check, so the refusal is the postman key's.
@@ -316,12 +331,12 @@ describe("every key-reading CLI on a fork", () => {
 			garbage.map(([n, v]) => `${n}=${v}`),
 		)
 		for (const [name, r] of await runAll(home))
-			expect([name, r.code, r.out.includes("SENTINEL"), /refused: keys: \S+ in .* is not a valid/.test(r.out)]).toEqual([
+			expect([
 				name,
-				2,
-				false,
-				true,
-			])
+				r.code,
+				r.out.includes("SENTINEL"),
+				/refused: keys: \S+ in .* is not a valid.* \(after the key read\)$/m.test(r.out),
+			]).toEqual([name, 2, false, true])
 	}, 60_000)
 
 	it("refuses an L1 that is not the pinned anvil before opening the key file", async () => {
@@ -343,7 +358,12 @@ describe("every key-reading CLI on a fork", () => {
 			runs.map(async ([name, args]) => [name, await cli(name, [...args, "--rehearse-fork", rpc], home)]),
 		)
 		for (const [name, r] of results as [string, Run][])
-			expect([name, r.code, /refused: fork: .*Geth/.test(r.out)]).toEqual([name, 2, true])
+			expect([name, r.code, /refused: fork: .*Geth/.test(r.out), r.out.includes("(after the key read)")]).toEqual([
+				name,
+				2,
+				true,
+				false,
+			])
 	}, 60_000)
 
 	it("fund refuses a plan whose snapshot block misses a top-up that landed after it, before reading a key", async () => {
