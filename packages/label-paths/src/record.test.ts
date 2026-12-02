@@ -1,7 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { join } from "node:path"
 import ts from "typescript"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import pkg from "../package.json"
 import { combineRoots } from "@pp/bridge-spec"
 import { BIRTH_INTAKE_SLOT, checkRootRecord, type Hex, RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
@@ -79,7 +81,9 @@ describe("readRootRecord", () => {
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY, at: upper })).resolves.toMatchObject({ root: ROOT })
 
 		fakeNode((c) => (c.method === "node_getBlockData" ? node(c) : { error: { message: "pruned" } }))
-		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("node_getPublicStorageAt: pruned")
+		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow(
+			"node_getPublicStorageAt: node error (1 attempt)",
+		)
 		fakeNode((c) => (c.method === "node_getBlockData" ? node(c) : { result: `0x1${"0".repeat(16)}` }))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("sequence out of range")
 		fakeNode(nodeWith([7n, 111n, 222n, 99n, 1_234n, ROOT, 2n ** 32n, 3n]))
@@ -105,6 +109,252 @@ describe("readRootRecord", () => {
 			`block 12 became ${B} while ${HASH} was read`,
 		)
 		expect(calls.map((c) => c.method)).toEqual(["node_getBlockData", ...Array(8).fill("node_getPublicStorageAt"), "node_getBlockData"])
+	})
+
+	it("reads through a node that closes each kept-alive connection on its next request", async () => {
+		let closed = 0
+		const server = createServer((req, res) => {
+			const socket = req.socket as typeof req.socket & { served?: boolean }
+			if (socket.served) {
+				closed++
+				return void socket.destroy()
+			}
+			socket.served = true
+			let body = ""
+			req.on("data", (c) => {
+				body += c
+			})
+			req.on("end", () => {
+				res.setHeader("content-type", "application/json")
+				res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, ...(node(JSON.parse(body) as Call) as object) }))
+			})
+		})
+		await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok))
+		onTestFinished(
+			() =>
+				new Promise<void>((done) => {
+					server.close(() => done())
+					server.closeAllConnections()
+				}),
+		)
+		const { port } = server.address() as AddressInfo
+		const read = () => readRootRecord({ aztecNode: `http://127.0.0.1:${port}`, registry: REGISTRY })
+		expect((await read()).sequence).toBe(7n)
+		expect((await read()).sequence).toBe(7n)
+		expect(closed).toBeGreaterThan(0)
+	})
+
+	describe("retry", () => {
+		const URL_ = "https://node.example/v2/secretkey123"
+		type Sent = { method: string; params: unknown[]; body: string; keepalive?: boolean }
+		/** Stubs `fetch` with `answer`, which may throw or return a Response; records every request. */
+		const stub = (answer: (c: Sent, n: number, signal: AbortSignal) => Response | Promise<Response>) => {
+			const sent: Sent[] = []
+			vi.stubGlobal("fetch", async (_url: string, init: { body: string; keepalive?: boolean; signal: AbortSignal }) => {
+				const c = { ...(JSON.parse(init.body) as Call), body: init.body, keepalive: init.keepalive }
+				sent.push(c)
+				return answer(c, sent.length, init.signal)
+			})
+			return sent
+		}
+		const json = (o: object) => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, ...o }))
+		const broken = (status: number) =>
+			new Response(
+				new ReadableStream({
+					pull: (c) => c.error(new TypeError(`reset at ${URL_}`)),
+				}),
+				{ status },
+			)
+		/** Settles only when its signal aborts, with the signal's reason, as `fetch` does. */
+		const never = (_: Sent, __: number, signal: AbortSignal) =>
+			new Promise<Response>((_ok, fail) => signal.addEventListener("abort", () => fail(signal.reason)))
+		const read = (signal?: AbortSignal) => readRootRecord({ aztecNode: URL_, registry: REGISTRY, signal })
+		const outcome = (p: Promise<unknown>) =>
+			p.then(
+				() => "resolved",
+				(e: unknown) => (e instanceof Error ? e.message : String(e)),
+			)
+
+		it("retries a transport failure twice with the same body on fresh connections, and quotes neither the runtime nor the URL", async () => {
+			vi.useFakeTimers()
+			onTestFinished(() => void vi.useRealTimers())
+			const reset = Object.assign(new TypeError(`socket closed at ${URL_.replace("node.example", "NODE.example:443")}`), {
+				code: "ECONNRESET",
+			})
+			let sent = stub(() => {
+				throw reset
+			})
+			const exhausted = outcome(read())
+			const counts: number[] = []
+			for (const step of [249, 1, 998, 1, 1]) {
+				await vi.advanceTimersByTimeAsync(step)
+				counts.push(sent.length)
+			}
+			// 250 ms, then 1 s more.
+			expect(counts).toEqual([1, 2, 2, 2, 3])
+			expect(await exhausted).toBe("node_getBlockData: failed in transport, ECONNRESET (3 attempts)")
+			expect(sent.map((c) => c.keepalive)).toEqual([undefined, false, false])
+			expect(new Set(sent.map((c) => c.body)).size).toBe(1)
+
+			// A 2xx body that fails mid-read is a transport failure too.
+			sent = stub((c, n) => (n === 1 ? broken(200) : json(node(c) as object)))
+			const recovered = read()
+			await vi.advanceTimersByTimeAsync(250)
+			expect((await recovered).sequence).toBe(7n)
+			expect(sent).toHaveLength(11)
+
+			// An error status ends the read on its headers: its body, which never ends, is cancelled unread.
+			const cancelled = vi.fn()
+			const stalled = (status: number) => new Response(new ReadableStream({ cancel: cancelled }), { status })
+			const terminal: [string, Parameters<typeof stub>[0], string][] = [
+				["its own timeout", never, "node_getBlockData: no answer within 10 s (1 attempt)"],
+				[
+					"the runtime's timeout",
+					() => {
+						throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } })
+					},
+					"node_getBlockData: the runtime timed out, UND_ERR_CONNECT_TIMEOUT (1 attempt)",
+				],
+				[
+					"an abort no caller asked for",
+					() => {
+						throw new DOMException("aborted", "AbortError")
+					},
+					"node_getBlockData: aborted (1 attempt)",
+				],
+				["an HTTP status, its body stalled", () => stalled(502), "node_getBlockData: HTTP 502 (1 attempt)"],
+				["an answer that is not JSON", () => new Response("<html>"), "node_getBlockData: the answer is not JSON (1 attempt)"],
+				[
+					"a node error echoing the URL",
+					() => json({ error: { code: -32000, message: `bad key secretkey123 at ${URL_}` } }),
+					"node_getBlockData: node error -32000 (1 attempt)",
+				],
+			]
+			for (const [name, answer, message] of terminal) {
+				sent = stub(answer)
+				const failed = outcome(read())
+				await vi.advanceTimersByTimeAsync(10_000)
+				expect(await failed, name).toBe(message)
+				expect(sent, name).toHaveLength(1)
+			}
+			expect(cancelled).toHaveBeenCalledOnce()
+
+			// A terminal answer after a retry counts both attempts.
+			sent = stub((_, n) => {
+				if (n === 1) throw new TypeError("socket closed")
+				return new Response("down", { status: 503 })
+			})
+			const late = outcome(read())
+			await vi.advanceTimersByTimeAsync(250)
+			expect(await late).toBe("node_getBlockData: HTTP 503 (2 attempts)")
+		})
+
+		it("throws the caller's own reason at an abort before a request, during one or during a wait, leaving no timer", async () => {
+			vi.useFakeTimers()
+			onTestFinished(() => void vi.useRealTimers())
+			// A reason whose code getter throws: the reader never reads it.
+			const reason = Object.defineProperty(new Error("stopped"), "code", {
+				get() {
+					throw new Error("read the reason")
+				},
+			})
+			const stop = new AbortController()
+			stop.abort(reason)
+			let sent = stub(() => json({}))
+			await expect(read(stop.signal)).rejects.toBe(reason)
+			expect(sent).toEqual([])
+
+			for (const answer of [
+				never,
+				() => {
+					throw new TypeError("socket closed")
+				},
+			]) {
+				const later = new AbortController()
+				// A listener of the caller's, added first, that keeps later listeners from hearing the abort.
+				later.signal.addEventListener("abort", (e) => e.stopImmediatePropagation())
+				sent = stub(answer)
+				const aborted = read(later.signal).catch((e: unknown) => e)
+				await vi.advanceTimersByTimeAsync(100)
+				later.abort(reason)
+				expect(await aborted).toBe(reason)
+				expect(vi.getTimerCount()).toBe(0)
+				await vi.advanceTimersByTimeAsync(2_000)
+				expect(sent).toHaveLength(1)
+			}
+		})
+
+		it("ends the other slot reads, in flight or waiting, once one fails or the caller aborts", async () => {
+			vi.useFakeTimers()
+			onTestFinished(() => void vi.useRealTimers())
+			let open = 0
+			const slots = (first: Parameters<typeof stub>[0]) =>
+				stub((c, n, signal) => {
+					if (c.method === "node_getBlockData") return json(node(c) as object)
+					if (BigInt(c.params[2] as string) === SLOTS[0]) return first(c, n, signal)
+					// The others alternate: a reset that waits to retry, or a request still in flight.
+					if (n % 2 === 0) throw new TypeError("socket closed")
+					open++
+					signal.addEventListener("abort", () => open--)
+					return never(c, n, signal)
+				})
+			const storage = (sent: Sent[]) => sent.filter((c) => c.method === "node_getPublicStorageAt")
+
+			let sent = slots(() => json({ error: { code: -32001 } }))
+			expect(await outcome(read())).toBe("node_getPublicStorageAt: node error -32001 (1 attempt)")
+			await vi.advanceTimersByTimeAsync(15_000)
+			expect([storage(sent).length, open, vi.getTimerCount()]).toEqual([8, 0, 0])
+
+			const stop = new AbortController()
+			const reason = new Error("stopped")
+			sent = slots(never)
+			const aborted = read(stop.signal).catch((e: unknown) => e)
+			await vi.advanceTimersByTimeAsync(100)
+			stop.abort(reason)
+			expect(await aborted).toBe(reason)
+			await vi.advanceTimersByTimeAsync(15_000)
+			expect([storage(sent).length, open, vi.getTimerCount()]).toEqual([8, 0, 0])
+		})
+
+		it("without AbortSignal.any, removes every listener it puts on the caller's signal", async () => {
+			const any = AbortSignal.any
+			Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true, writable: true })
+			onTestFinished(() => void Object.defineProperty(AbortSignal, "any", { value: any, configurable: true, writable: true }))
+			const caller = new AbortController()
+			const add = vi.spyOn(caller.signal, "addEventListener")
+			const remove = vi.spyOn(caller.signal, "removeEventListener")
+			stub((c) => json(node(c) as object))
+			expect((await read(caller.signal)).sequence).toBe(7n)
+			expect(add.mock.calls.length).toBeGreaterThan(0)
+			expect(remove.mock.calls.length).toBe(add.mock.calls.length)
+		})
+
+		it("retries a slot read at the same anchor, and still refuses a block that replaced the anchor meanwhile", async () => {
+			vi.useFakeTimers()
+			onTestFinished(() => void vi.useRealTimers())
+			const B = `0x${"de".repeat(32)}`
+			let looked = 0
+			let slotFailed = false
+			const sent = stub((c) => {
+				if (c.method === "node_getBlockData") {
+					looked++
+					return json({ result: { blockHash: looked === 1 ? HASH : B, header: { globalVariables: { blockNumber: 12 } } } })
+				}
+				if (BigInt(c.params[2] as string) === SLOTS[3] && !slotFailed) {
+					slotFailed = true
+					throw new TypeError("socket closed")
+				}
+				return json(node(c) as object)
+			})
+			const failed = outcome(read())
+			await vi.advanceTimersByTimeAsync(250)
+			expect(await failed).toBe(`node_getBlockData: block 12 became ${B} while ${HASH} was read`)
+			const slot3 = sent.filter((c) => c.method === "node_getPublicStorageAt" && BigInt(c.params[2] as string) === SLOTS[3])
+			expect(slot3.map((c) => c.params[0])).toEqual([
+				{ number: 12, hash: HASH },
+				{ number: 12, hash: HASH },
+			])
+		})
 	})
 
 	it("accepts only records the registry can write: a post, or set_poster's reset", () => {

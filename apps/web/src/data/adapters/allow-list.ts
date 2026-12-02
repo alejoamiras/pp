@@ -84,7 +84,7 @@ async function latestBlock(nodeUrl: string, fetchFn: typeof fetch): Promise<{ ha
 	return { hash: blockHash as Hex, timestamp: BigInt(header.globalVariables.timestamp) }
 }
 
-/** `p`, or a cancel as soon as `signal` aborts, for a read that takes no signal of its own. */
+/** `p`, or a cancel as soon as `signal` aborts: a read given `signal` rejects with its reason, not `LIST_CANCELLED`. */
 function unlessCancelled<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		const stop = () => reject(new AllowListError("LIST_CANCELLED"))
@@ -228,7 +228,7 @@ class StackAllowList implements AllowListPort {
 		if (text !== null) return text
 		// After a restart the bot serves only what it posts next; a heartbeat keeps the lists. A clear
 		// answers 404 too, until the next post.
-		const read = readRootRecord({ aztecNode: this.d.nodeUrl, registry: this.d.registry }).catch(() => null)
+		const read = readRootRecord({ aztecNode: this.d.nodeUrl, registry: this.d.registry, signal }).catch(() => null)
 		const latest = await unlessCancelled(read, signal)
 		const none = latest && noListCode(latest)
 		if (none) throw new AllowListError(none)
