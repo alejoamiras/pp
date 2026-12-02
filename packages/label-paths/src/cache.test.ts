@@ -97,8 +97,8 @@ describe("LabelPathCache", () => {
 		expect(() => cache.check(record(), replaced, label(3), T)).toThrow("RootMismatch: poolRoot")
 		expect(() => cache.check(record(), replaced, 999n, T)).toThrow("RootMismatch: poolRoot")
 		expect(cache.check(record(), snap, label(3), T)).toEqual({ state: "ACTIVE", path: pathFor(snap, label(3)) })
-		// Both lists for the first ABSENT, the replaced pool list twice, and `pathFor`'s own build.
-		expect(calls.builds).toBe(5)
+		// Both lists for the first ABSENT, the replaced pool list twice, and `pathFor`'s own two.
+		expect(calls.builds).toBe(6)
 	})
 
 	it("compares the declared roots with the record before any hash, and says why a root is stale", () => {
@@ -124,7 +124,8 @@ describe("LabelPathCache", () => {
 		expect(() => cache.check(record(), liar, forged, T)).toThrow(SnapshotError)
 		expect(() => cache.check(record(), liar, forged, T)).toThrow("RootMismatch: poolRoot")
 		expect(cache.check(record(), snap, label(0), T).state).toBe("ACTIVE")
-		expect(calls.builds).toBe(3)
+		// The birth list once, the liar's pool list twice, then the honest pool list.
+		expect(calls.builds).toBe(4)
 	})
 
 	it("refuses a list whose length is not the record's before any hash, collapsed, cut or in the other list", () => {
@@ -149,6 +150,16 @@ describe("LabelPathCache", () => {
 		expect(() => labelState(record({ poolSize: 1n }), snap, label(0), T)).toThrow("SizeMismatch: poolLeaves")
 		expect(hashed).toBe(0)
 		expect(cache.check(r, served(five), 1n, T)).toEqual({ state: "ACTIVE", path: pathFor(full, 1n) })
+	})
+
+	it("verifies both lists before any label, so a check after hashes nothing, and refuses a list off its root", () => {
+		const cache = new LabelPathCache()
+		cache.verify(snap)
+		expect(calls.builds).toBe(2)
+		expect([cache.check(record(), snap, label(0), T).state, cache.check(record(), snap, 999n, T).state]).toEqual(["ACTIVE", "ABSENT"])
+		expect(calls.builds).toBe(2)
+		const off = { ...snap, birthLeaves: [...birthLeaves.slice(1), aspLeaf(4242n)].sort((a, b) => (a < b ? -1 : 1)) }
+		expect(() => new LabelPathCache().verify(off)).toThrow("RootMismatch: birthRoot")
 	})
 
 	it("drops a tree once the record moves to a new root, and builds the new one once", () => {

@@ -8,6 +8,7 @@ import {
 	rootFresh,
 	SnapshotError,
 	type Subtree,
+	subtrees,
 } from "./snapshot"
 
 /**
@@ -46,10 +47,10 @@ export class LabelPathCache {
 
 	/**
 	 * Same rules as `labelState`; `r` is the record at the anchor block and `nowSec` its time plus the
-	 * proving budget. `ACTIVE` comes only from a list that builds to its declared root, and `ABSENT` only
-	 * once both lists do: each is built, or the tree kept for its root is reused while its list is the
-	 * same. Throws `SnapshotError("RootMismatch")` when a list it needs does not build to its root, whether
-	 * or not the label is in it; that list is not kept, and a tree already verified for the root stays.
+	 * proving budget. Any answer but `STALE_ROOT` comes only once both lists build to their declared roots:
+	 * each is built, or the tree kept for its root is reused while its list is the same. Throws
+	 * `SnapshotError("RootMismatch")` when either list does not build to its root, whatever the label;
+	 * that list is not kept, and a tree already verified for the root stays.
 	 * Throws `SnapshotError("SizeMismatch")`, before any tree is built, when either list's length is not the
 	 * record's, and `assertRecordRoot`'s `RootMismatch` first of all.
 	 */
@@ -61,6 +62,15 @@ export class LabelPathCache {
 		assertSizes(r, s)
 		const path = lookupPath(s, label, (t) => this.tree(t))
 		return path === null ? { state: "ABSENT" } : { state: "ACTIVE", path }
+	}
+
+	/**
+	 * Builds, or reuses while its list is the same, each of `s`'s lists' trees, so a later `check` of any
+	 * label hashes nothing. Compare `s`'s declared roots and lengths with the record's first. Throws
+	 * `SnapshotError("RootMismatch")` for a list that does not build to its declared root.
+	 */
+	verify(s: AspSnapshot): void {
+		for (const t of subtrees(s)) this.tree(t)
 	}
 
 	private tree(t: Subtree): LeanImt | null {

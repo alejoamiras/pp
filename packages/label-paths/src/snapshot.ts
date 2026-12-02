@@ -118,27 +118,24 @@ export function verifiedTree(t: Subtree): LeanImt | null {
 
 /**
  * The label's path to the registry root over both lists, or `null` when its leaf is in neither. `tree`
- * returns a list's tree checked against its root, or throws. The leaf is found by value, since a
- * revocation shifts every later leaf; on a hit only that list's tree is asked for, and on a miss every
- * list's is, so a `null` never rests on a list that was not checked against its root.
+ * returns a list's tree checked against its root, or throws. Every list's tree is asked for before the
+ * leaf is looked up, so which lists are checked never depends on the label. The leaf is found by value,
+ * since a revocation shifts every later leaf.
  */
 export function lookupPath(s: AspSnapshot, label: bigint, tree: (t: Subtree) => LeanImt | null): LabelPath | null {
 	const leaf = aspLeaf(label)
-	const lists = subtrees(s)
-	for (const t of lists) {
+	const lists = subtrees(s).map((t) => ({ t, built: tree(t) }))
+	for (const { t, built } of lists) {
 		const index = t.leaves.indexOf(leaf)
-		if (index < 0) continue
-		// A non-empty list with a root, or `tree` has thrown.
-		const built = tree(t) as LeanImt
-		return combinedPath(built.path(index), t.side, t.other)
+		// A list holding the leaf is not empty, so `tree` returned its tree.
+		if (index >= 0) return combinedPath((built as LeanImt).path(index), t.side, t.other)
 	}
-	for (const t of lists) tree(t)
 	return null
 }
 
 /**
- * The label's path to the registry root over both lists (`lookupPath`), building each tree it needs.
- * Throws `SnapshotError("RootMismatch")` when a list it builds does not rebuild to its root, and
+ * The label's path to the registry root over both lists (`lookupPath`), building both trees on every
+ * call. Throws `SnapshotError("RootMismatch")` when either list does not rebuild to its root, and
  * `SpecRangeError("ZeroRoot")` for a birth label beside an empty pool list, which no record holds.
  */
 export function pathFor(s: AspSnapshot, label: bigint): LabelPath | null {

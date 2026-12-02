@@ -89,9 +89,12 @@ function chain() {
 	return { s, fetchFn, post }
 }
 
-/** In-process workers over the real job code; `hold` keeps each check unanswered until a `release`. */
-function workers(o: { hold?: boolean } = {}) {
-	const made: { requests: JobRequest[]; terminated: boolean; crash(): void; release(): void }[] = []
+/**
+ * In-process workers over the real job code; `hold` keeps each check unanswered until a `release`, and
+ * `holdLoads` each load until a `releaseLoads`.
+ */
+function workers(o: { hold?: boolean; holdLoads?: boolean } = {}) {
+	const made: { requests: JobRequest[]; terminated: boolean; crash(): void; release(): void; releaseLoads(): void }[] = []
 	const factory = (): JobWorker => {
 		let crash = () => {}
 		let reply: Parameters<JobWorker["onReply"]>[0] = () => {}
@@ -102,12 +105,16 @@ function workers(o: { hold?: boolean } = {}) {
 			for (const req of checks.slice(released)) jobs.handle(req)
 			released = checks.length
 		}
-		const log = { requests: [] as JobRequest[], terminated: false, crash: () => crash(), release }
+		const releaseLoads = () => {
+			for (const req of log.requests.filter((q) => q.kind === "load")) jobs.handle(req)
+		}
+		const log = { requests: [] as JobRequest[], terminated: false, crash: () => crash(), release, releaseLoads }
 		made.push(log)
 		return {
 			post(req) {
 				log.requests.push(req)
-				if (!(o.hold && req.kind === "check")) queueMicrotask(() => jobs.handle(req))
+				const held = req.kind === "check" ? o.hold : o.holdLoads
+				if (!held) queueMicrotask(() => jobs.handle(req))
 			},
 			onReply(f) {
 				reply = f
@@ -123,7 +130,7 @@ function workers(o: { hold?: boolean } = {}) {
 	return { made, factory, loads: () => made.flatMap((w) => w.requests).filter((r) => r.kind === "load").length }
 }
 
-function rig(o: { hold?: boolean } = {}) {
+function rig(o: { hold?: boolean; holdLoads?: boolean } = {}) {
 	const c = chain()
 	const w = workers(o)
 	const timer = virtualTimer()
@@ -210,21 +217,32 @@ describe("the stack's allow list", () => {
 		expect(progress).toHaveLength(reported)
 	})
 
-	test("a loaded list shows progress again only to build its other list's tree", async () => {
+	test("a load shows its trees' builds before the check answers, and a loaded list shows nothing more", async () => {
 		const r = rig()
 		const birthLeaves = [33n, 44n].map(aspLeaf).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 		const birthRoot = buildLeanImt(birthLeaves).root
 		const record = { ...recordOf(7n), root: combineRoots(poolRoot, birthRoot), birthRoot, birthSize: 2n }
 		r.s.snapshots.set(7n, serializeAspSnapshot({ sequence: 7n, poolRoot, birthRoot, poolLeaves, birthLeaves }))
 		const view = { record, nowSec: 1_100n }
-		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
 		const progress: unknown[] = []
 		r.port.onProgress((p) => progress.push(p))
+		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
+		expect(progress).toEqual([{ hashed: 0, total: 0 }, { hashed: 1, total: 1 }, null])
 		await expect(r.port.check(view, 44n)).resolves.toMatchObject({ state: "ACTIVE" })
-		expect(progress).toEqual([{ hashed: 1, total: 1 }, null])
 		await expect(r.port.check(view, 33n)).resolves.toMatchObject({ state: "ACTIVE" })
-		expect(progress).toHaveLength(2)
-		expect(r.w.loads()).toBe(1)
+		expect([progress.length, r.w.loads()]).toEqual([3, 1])
+	})
+
+	test("a load the worker takes minutes to verify is not cut: the check waits for it, then answers", async () => {
+		const r = rig({ holdLoads: true })
+		r.s.snapshots.set(7n, body(7n))
+		const checked = r.port.check({ record: recordOf(7n), nowSec: 1_100n }, 11n)
+		await vi.waitFor(() => expect(r.w.loads()).toBe(1))
+		// Past every bound the page sets near a check: the download's idle and total limits, the quiet moment.
+		r.timer.advance(600_000)
+		await flush()
+		r.w.made[0]?.releaseLoads()
+		await expect(checked).resolves.toMatchObject({ state: "ACTIVE" })
 	})
 
 	test("a check of a loaded list that runs on shows, with its Cancel, after a quiet moment", async () => {
