@@ -7,7 +7,7 @@ import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { z } from "zod"
 import { stageManifest } from "../capabilities"
-import { StatusLimitReached } from "../errors"
+import { BridgeFailure, StatusLimitReached } from "../errors"
 import { BN254_P } from "../parse"
 import type { Stage } from "../ports"
 import type { AztecAddress } from "../stack-types"
@@ -126,15 +126,15 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		getPublicLogsByTags: vi.fn(servedPage),
 	}
 	const clock = { now: 0, sleeps: [] as number[], failNext: false }
-	const deadlines: (() => void)[] = []
+	const deadlines: { due: number; fire: () => void }[] = []
 	const timer = {
 		now: () => clock.now,
 		sleep: (ms: number, signal?: AbortSignal): Promise<boolean> => {
-			// A read's deadline, the one sleep with a signal, passes only when the test calls `expire`.
+			// A read's deadline, the one sleep with a signal, passes only at `expire`, or at `advance` past its due time.
 			if (signal)
 				return new Promise((resolve) => {
 					signal?.addEventListener("abort", () => resolve(false))
-					deadlines.push(() => resolve(true))
+					deadlines.push({ due: clock.now + ms, fire: () => resolve(true) })
 				})
 			if (clock.failNext) {
 				clock.failNext = false
@@ -146,7 +146,11 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		},
 	}
 	const expire = () => {
-		for (const fire of deadlines.splice(0)) fire()
+		for (const { fire } of deadlines.splice(0)) fire()
+	}
+	const advance = (ms: number) => {
+		clock.now += ms
+		for (const d of deadlines) if (d.due <= clock.now) d.fire()
 	}
 	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => held }
 	const requests = stackRequests({
@@ -170,7 +174,7 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 	}
 	const pageReads = () =>
 		node.getPublicLogsByTags.mock.calls.map(([q]) => q as { fromBlock?: number; referenceBlock?: unknown; toBlock?: number })
-	return { wallet, node, requests, handoff, clock, tips, expire, list, pageReads, on: () => ({ epoch: 3, handoff }) }
+	return { wallet, node, requests, handoff, clock, tips, expire, advance, list, pageReads, on: () => ({ epoch: 3, handoff }) }
 }
 const calledFns = (p: ExecutionPayload) => p.calls.map((c) => c.name)
 const pay = (r: ReturnType<typeof rig>, amount = 5n) => r.requests.payRequest(ME, { code: CODE, amount }, r.on())
@@ -333,19 +337,21 @@ describe("paying past a long payment history", () => {
 		for (const r of [unknown, paused, privateOnly, cut]) nothingSent(r)
 	})
 
-	test("a failure inside the send but before its handoff is already-paid when the history shows it; one past the handoff stays itself", async () => {
+	test("a failure inside the send but before its handoff is already-paid when the history shows it; the page's own refusal at the handoff and one past it stay themselves", async () => {
 		chain.log = [{ commitment: CODE.commitment, block: 31 }]
 		const early = rig()
 		early.node.getNodeInfo.mockRejectedValueOnce(new Error("node down"))
 		await expect(pay(early)).rejects.toMatchObject({ code: "REQUEST_PAID" })
 		nothingSent(early)
-		// The page's own handoff refusing (an attempt stopped there) sent nothing either.
+		// An attempt stopped during the dry run: the page's own handoff refuses, and its error comes back
+		// at once, with no history read to hold the send lock for an outcome nobody is shown.
 		const stopped = rig()
+		const refusal = new BridgeFailure("CONTEXT_CHANGED")
 		stopped.handoff.mockImplementationOnce(() => {
-			throw new Error("attempt stopped")
+			throw refusal
 		})
-		await expect(pay(stopped)).rejects.toMatchObject({ code: "REQUEST_PAID" })
-		expect(stopped.wallet.sendTx).not.toHaveBeenCalled()
+		await expect(pay(stopped)).rejects.toBe(refusal)
+		expect([stopped.wallet.sendTx.mock.calls, stopped.node.getPublicLogsByTags.mock.calls]).toEqual([[], []])
 		const late = rig()
 		const declined = { code: 4001, message: "User rejected" }
 		late.wallet.sendTx.mockRejectedValueOnce(declined)
@@ -375,6 +381,25 @@ describe("paying past a long payment history", () => {
 		})
 		await expect(pay(r)).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
 		expect(r.node.getPublicLogsByTags).toHaveBeenCalledTimes(Math.ceil(HISTORY_BUDGET_MS / slow))
+		nothingSent(r)
+	})
+
+	test("a history read started with less than a read deadline of the budget left is cut at the budget's end", async () => {
+		chain.log = othersPaid(MAX_PAID_PAGES * 20)
+		const r = rig()
+		r.wallet.simulateTx.mockRejectedValue(new Error("Assertion failed: reading an unknown nullifier 'validity'"))
+		const slow = 25_000
+		let reads = 0
+		r.node.getPublicLogsByTags.mockImplementation(async (q) => {
+			if (++reads > 2) return new Promise<never>(() => {})
+			r.clock.now += slow
+			return servedPage(q)
+		})
+		const refused = pay(r)
+		await vi.waitFor(() => expect(reads).toBe(3))
+		// The third read started with 10 s of the budget left: it is cut then, not a full read deadline later.
+		r.advance(HISTORY_BUDGET_MS - 2 * slow)
+		await expect(refused).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
 		nothingSent(r)
 	})
 })
@@ -461,6 +486,20 @@ describe("request status", () => {
 		])
 		await r.requests.requestStatus(CODE.commitment)
 		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001), windowOf(30_001), 1])
+	})
+
+	test("the lowest tip kept for a row's block outlives listings where the row is unusable or absent, and resets when its block changes", async () => {
+		const r = rig({ tips: { proposed: 40_000, finalized: 30_000 } })
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		r.tips.finalized = 39_990
+		r.node.getChainTips.mockRejectedValueOnce(new Error("node down"))
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await r.list([{ commitment: 0xc3n, block: 39_000 }])
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await r.requests.requestStatus(CODE.commitment)
+		await r.list([{ commitment: CODE.commitment, block: 36_000 }])
+		await r.requests.requestStatus(CODE.commitment)
+		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001), windowOf(36_000)])
 	})
 
 	test("each account polls apart: one account's running poll never answers another's row, nor does another adapter", async () => {

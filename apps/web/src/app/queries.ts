@@ -88,7 +88,8 @@ const limited = (q: { state: { error: unknown } }) => q.state.error instanceof S
 
 /**
  * Polls while on screen, a paid request too, so a payment the chain drops reads "waiting" again. A
- * failed poll is not retried: it stays the query's error, through any refetch, until a poll succeeds.
+ * failed poll is not retried. Once the query has answered, a failure stays its error through any
+ * refetch until a poll succeeds; one that never answered is pending ("Checking") while it refetches.
  * Once a poll in this mount stops at its page limit the query reads nothing more (poll, focus,
  * reconnect, a refresh after another send); mounting the list reads again.
  */

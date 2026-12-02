@@ -143,8 +143,8 @@ export function stackRequests(
 	const chain = { node: d.aztec.node, timer: d.timer ?? browserTimer }
 	const statuses = requestStatuses({ ...chain, paidEvent, token, gapMs: d.statusGapMs ?? POLL_MS })
 	/**
-	 * `err` as it came, unless the token's history shows the request paid. Every failure before the
-	 * handoff stood after the old history check, which said "already paid" first; a scan cut by its
+	 * `err` as it came, unless the token's history shows the request paid: the failures before the
+	 * handoff that stood after the old history check, which said "already paid" first. A scan cut by its
 	 * page limit, its time budget or a late read finds nothing.
 	 */
 	const paidOr = async (err: unknown, commitment: bigint) =>
@@ -161,7 +161,7 @@ export function stackRequests(
 			assertPayment({ code, amount })
 			// A balance spent since the dialog opened would fail the public step past the handoff, which holds the account.
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			let handedOff = false
+			let at: "before" | "refused" | "past" = "before"
 			try {
 				await assertIntakeOpen(d.aztec.node, d.registry)
 				const held = boundTo(d.aztec, on.epoch)
@@ -169,15 +169,22 @@ export function stackRequests(
 					.methods.pay_request(new Fr(code.commitment), new Fr(code.key), amount)
 					.request({ fee })
 				await dryRun(d, held, from, payload, code.commitment)
-				// Set once the page's own handoff accepted: a handoff that throws sent nothing.
 				const handoff = () => {
-					on.handoff()
-					handedOff = true
+					try {
+						on.handoff()
+					} catch (err) {
+						at = "refused"
+						throw err
+					}
+					at = "past"
 				}
 				return await sendThroughWallet(d.aztec, { ...hooks(on), handoff, from, payload, contracts: registeredBy("payRequest") })
 			} catch (err) {
-				// Past the handoff a failure may hide a send, so it stays exactly as it came.
-				throw handedOff ? err : await paidOr(err, code.commitment)
+				// Past the handoff a failure may hide a send, so it stays exactly as it came. The page's own
+				// handoff refusing means this attempt was stopped and its outcome is never shown, so it also
+				// stays as it came, without a history check holding the send lock. Any other failure before
+				// the handoff takes that check.
+				throw at === "before" ? await paidOr(err, code.commitment) : err
 			}
 		},
 		async requestCodes(owner) {

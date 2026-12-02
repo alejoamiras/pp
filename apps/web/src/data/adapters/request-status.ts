@@ -19,7 +19,7 @@ export const STATUS_WINDOW = 1024
 export const MAX_PAID_PAGES = 500
 /** The longest a scan waits for one node read, tighter than any transport deadline so a stalled read releases the send lock sooner; the read is abandoned, not aborted. */
 export const READ_DEADLINE_MS = 30_000
-/** The longest the history check behind a refused payment may run, the send lock held throughout; past it the refusal shows as it came. */
+/** The longest the history check after a payment's failure before its handoff may run, the send lock held throughout; past it the failure shows as it came. */
 export const HISTORY_BUDGET_MS = 60_000
 /** The node's most logs per tag and page (`MAX_LOGS_PER_TAG`); a page holding more is refused. */
 const PAGE = 20
@@ -202,7 +202,7 @@ export async function paidInHistory(
 
 /**
  * One poll of `rows`. A row's opening counts only when it is at or below the proposed tip. The read
- * starts no later than one past the finalized tip, as read now and as read before the listing: an
+ * starts no later than one past the finalized tip, as read now and as kept from the listings: an
  * opening not final when listed may have moved to an earlier block since.
  */
 async function pollRows(c: StatusChain, meta: PaidEvent, token: AztecAddress, rows: Openings): Promise<Read> {
@@ -226,7 +226,7 @@ export interface RequestStatusDeps extends StatusChain {
 }
 
 export interface RequestStatuses {
-	/** Replaces `owner`'s rows with those of its wallet's latest listing; a row listed again at the same block keeps its lowest finalized tip. */
+	/** Replaces `owner`'s rows with those of its wallet's latest listing; a row at a block it was listed at before keeps the lowest finalized tip read for it there. */
 	listed(owner: AztecAddress, rows: Openings): void
 	/**
 	 * The listed request's status from its owner's next poll, or the running one if that poll holds the
@@ -238,17 +238,25 @@ export interface RequestStatuses {
 }
 
 /**
- * A row as listed again. The same block keeps the lowest finalized tip it was listed under: a wallet
- * still on a fork the page's node left would otherwise lift the start past where the opening moved.
+ * `o` under the lowest finalized tip any listing of `commitment` at the same block was read under. `kept`
+ * holds it for the session, through listings where the row was unusable or absent; a new block starts
+ * from its own tip. A wallet still on a fork the page's node left would otherwise lift the start past
+ * where the opening moved.
  */
-const relisted = (before: Opening | null | undefined, now: Opening | null): Opening | null =>
-	before && now && before.block === now.block ? { block: now.block, finalized: Math.min(before.finalized, now.finalized) } : now
+function lowestAt(kept: Map<bigint, Opening>, commitment: bigint, o: Opening): Opening {
+	const before = kept.get(commitment)
+	const opening = before?.block === o.block ? { block: o.block, finalized: Math.min(before.finalized, o.finalized) } : o
+	kept.set(commitment, opening)
+	return opening
+}
 
 type Cadence = { running: { rows: ReadonlySet<bigint>; done: Promise<Read> } | null; queued: Promise<Read> | null; endedAt: number | null }
 
 /** Statuses for the page's accounts: per owner, one poll at a time, spaced by `gapMs` from the last one's end. */
 export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 	const openings = new Map<AztecAddress, Openings>()
+	/** Per owner, every commitment its listings showed with a usable opening, at its lowest tip for its last block. */
+	const lowest = new Map<AztecAddress, Map<bigint, Opening>>()
 	const ownerOf = new Map<bigint, AztecAddress>()
 	const cadences = new Map<AztecAddress, Cadence>()
 
@@ -296,8 +304,12 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 		listed(owner, rows) {
 			for (const [commitment, holder] of ownerOf) if (holder === owner && !rows.has(commitment)) ownerOf.delete(commitment)
 			for (const commitment of rows.keys()) ownerOf.set(commitment, owner)
-			const before = openings.get(owner)
-			openings.set(owner, new Map([...rows].map(([commitment, o]) => [commitment, relisted(before?.get(commitment), o)])))
+			const kept = lowest.get(owner) ?? new Map<bigint, Opening>()
+			lowest.set(owner, kept)
+			openings.set(
+				owner,
+				new Map([...rows].map(([commitment, o]) => [commitment, o === null ? null : lowestAt(kept, commitment, o)])),
+			)
 		},
 		async status(commitment) {
 			const owner = ownerOf.get(commitment)
