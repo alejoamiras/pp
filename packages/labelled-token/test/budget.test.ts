@@ -16,5 +16,12 @@ describe("gate budgets", () => {
 		expect(overBudget({}, { f: 1 })).toEqual(["f: budgeted, not measured"])
 		expect(drift({ f: 1 }, { g: 1 })).toHaveLength(2)
 		expect(drift({ f: 1 }, { f: 1 })).toEqual([])
+		// A function named like an Object.prototype member gets no inherited budget or count.
+		expect(overBudget({ constructor: 5, toString: 5 }, {})).toEqual(["constructor: no budget", "toString: no budget"])
+		expect(overBudget({}, { constructor: 5 })).toEqual(["constructor: budgeted, not measured"])
+		expect(drift({}, { constructor: 5 })).toEqual(["constructor: committed 5, measured none"])
+		// A budget that is not a count is reported, never compared.
+		expect(overBudget({ f: 20_000 }, JSON.parse('{"f": "19,000"}'))).toEqual(['f: budget "19,000" is not a positive whole number'])
+		expect(overBudget({ f: 20_000 }, { f: 0 })).toEqual(["f: budget 0 is not a positive whole number"])
 	})
 })

@@ -55,39 +55,55 @@ export function profile(artifact: string): Gates {
 	}
 }
 
+// Own keys only: a function named like an Object.prototype member (the hub has a `constructor`) would
+// otherwise find an inherited value instead of a missing budget.
+const own = (g: Gates, fn: string): unknown => (Object.hasOwn(g, fn) ? g[fn] : undefined)
+const isCount = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0
+
 /**
  * Every function must have a budget and stay within it, and every budget must be measured: the
- * profiler skips a function flagged `is_unconstrained`, a flag the class id does not bind.
+ * profiler skips a function flagged `is_unconstrained`, a flag the class id does not bind. A budget
+ * or a count that is not a positive whole number is reported, never compared.
  */
 export function overBudget(gates: Gates, budget: Gates): string[] {
-	const measured = Object.entries(gates).flatMap(([fn, n]) => {
-		const cap = budget[fn]
+	const measured = Object.keys(gates).flatMap((fn) => {
+		const [n, cap] = [own(gates, fn), own(budget, fn)]
 		if (cap === undefined) return [`${fn}: no budget`]
+		if (!isCount(cap)) return [`${fn}: budget ${JSON.stringify(cap)} is not a positive whole number`]
+		if (!isCount(n)) return [`${fn}: ${JSON.stringify(n)} gates is not a positive whole number`]
 		return n > cap ? [`${fn}: ${n} gates, budget ${cap}`] : []
 	})
-	const unmeasured = Object.keys(budget).filter((fn) => gates[fn] === undefined)
+	const unmeasured = Object.keys(budget).filter((fn) => own(gates, fn) === undefined)
 	return [...measured, ...unmeasured.map((fn) => `${fn}: budgeted, not measured`)]
 }
 
 /** Differences between a fresh profile and the committed one, in both directions. */
 export function drift(fresh: Gates, committed: Gates): string[] {
 	const names = new Set([...Object.keys(fresh), ...Object.keys(committed)])
-	return [...names].flatMap((fn) =>
-		fresh[fn] === committed[fn] ? [] : [`${fn}: committed ${committed[fn] ?? "none"}, measured ${fresh[fn] ?? "none"}`],
-	)
+	return [...names].flatMap((fn) => {
+		const [now, was] = [own(fresh, fn), own(committed, fn)]
+		return now === was ? [] : [`${fn}: committed ${JSON.stringify(was) ?? "none"}, measured ${JSON.stringify(now) ?? "none"}`]
+	})
 }
 
 const readGates = (name: string): Gates => JSON.parse(readFileSync(join(bench, name), "utf8")) as Gates
 const writeGates = (name: string, gates: Gates) => writeFileSync(join(bench, name), `${JSON.stringify(gates, null, "\t")}\n`)
 
+/** Every target is checked and reported, whatever an earlier one threw. */
 function check(): number {
 	let failed = false
 	for (const t of TARGETS) {
-		const fresh = profile(t.artifact)
-		const problems = [...drift(fresh, readGates(t.gates)), ...overBudget(fresh, readGates(t.budget))]
+		let problems: string[]
+		let count = 0
+		try {
+			const fresh = profile(t.artifact)
+			count = Object.keys(fresh).length
+			problems = [...drift(fresh, readGates(t.gates)), ...overBudget(fresh, readGates(t.budget))]
+		} catch (e) {
+			problems = [e instanceof Error ? e.message : String(e)]
+		}
 		for (const p of problems) console.error(`✖ bench/${t.gates}: ${p}`)
-		if (problems.length === 0)
-			console.log(`✔ ${Object.keys(fresh).length} private functions match bench/${t.gates} and bench/${t.budget}`)
+		if (problems.length === 0) console.log(`✔ ${count} private functions match bench/${t.gates} and bench/${t.budget}`)
 		failed ||= problems.length > 0
 	}
 	return failed ? 1 : 0
