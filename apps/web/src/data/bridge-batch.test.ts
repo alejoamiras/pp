@@ -520,6 +520,27 @@ describe("a bridge of several notes", () => {
 		expect([p.driver.claiming(), p.outstanding.lock.holder(), claim.mock.calls.length]).toEqual([false, null, 0])
 	})
 
+	test("the read before a chunk keeps a bridge recover lists at the card's amount over an earlier attempt to another account, and leaves one listed at another amount unread", async () => {
+		const p = await page()
+		await p.bridge(160n * USDC)
+		await followed(p)
+		const [a, b] = p.picks() as [BatchPick, BatchPick]
+		const records = p.session.records.bind(p.session)
+		const recover = p.session.recover.bind(p.session)
+		// Earlier attempts under both ids to another account, as the journal could keep them.
+		vi.spyOn(p.session, "records").mockImplementation(async () =>
+			(await records()).map((r) => (r.id === a.record?.id || r.id === b.record?.id ? { ...r, recipient: ACCOUNTS.aztec2 } : r)),
+		)
+		// A bridge under a's id at another amount than the card showed.
+		vi.spyOn(p.session, "recover").mockImplementation(async (to) =>
+			(await recover(to)).map((r) => (r.id === a.record?.id ? { ...r, amount: r.amount + 1n } : r)),
+		)
+		const claim = vi.spyOn(p.batchPort, "claim")
+		await p.driver.claimBatch(p.picks(), p.dispatch, p.signal)
+		expect(claim.mock.calls.map(([ids]) => ids)).toEqual([[b.record?.id]])
+		expect(p.picks().map((x) => x.claim ?? x.state)).toEqual(["unread", "claimed"])
+	})
+
 	test("a bridged outcome whose record reads claimed places its pick claimed, with no claim to wait on", async () => {
 		const p = await page()
 		const submit = p.batchPort.submit.bind(p.batchPort)

@@ -1044,19 +1044,26 @@ function unlessAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T | null>
 	})
 }
 
-/** What `stalePicks` makes of one pick, from the journal's record of it and `recover`'s ids (`null`: that read failed). */
-function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: ReadonlySet<string> | null): PickPatch[] {
-	// One id under another recipient is not the bridge the card showed.
-	if (seen && seen.recipient !== p.record.recipient) return [{ note: p.note, claim: "unread" }]
-	if (seen?.step === "claimed") return [{ note: p.note, state: "claimed", record: p.record }]
-	return listed === null || seen?.step === "claimable" || listed.has(p.record.id) ? [] : [{ note: p.note, claim: "unread" }]
+/**
+ * What `stalePicks` makes of one pick, from the journal's record under its id and `recover`'s listing
+ * (id to amount; `null`: that read failed). `recover` checks the recipient on chain, so a listing decides
+ * by amount; otherwise only a journal record of the same recipient and amount speaks for the pick, as an
+ * earlier attempt under the id can name another of either.
+ */
+function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: ReadonlyMap<string, bigint> | null): PickPatch[] {
+	const unread: PickPatch[] = [{ note: p.note, claim: "unread" }]
+	const amount = listed?.get(p.record.id)
+	if (amount !== undefined) return amount === p.record.amount ? [] : unread
+	const same = seen?.recipient === p.record.recipient && seen.amount === p.record.amount
+	if (same && seen?.step === "claimed") return [{ note: p.note, state: "claimed", record: p.record }]
+	return listed === null || (same && seen?.step === "claimable") ? [] : unread
 }
 
 /**
  * `picks` read again before their chunk goes, as the claim's own check reads them, or `null` once
  * `signal` aborts. One the journal reads claimed (core reads that from the chain) is claimed, even when
- * `recover` failed; one the journal names under another recipient, or, with both reads in, one neither
- * claimable in the journal nor among `recover`'s unclaimed bridges, is `unread`, for Check again. So one
+ * `recover` failed; one `recover` lists at another amount, or, with both reads in, one neither claimable
+ * in the journal nor among `recover`'s unclaimed bridges, is `unread`, for Check again (`staleOf`). So one
  * stale record leaves the chunk instead of refusing it. With the journal unread nothing is dropped here,
  * and the adapter's own check refuses the chunk.
  */
@@ -1071,7 +1078,7 @@ async function stalePicks(
 	const [journal, open] = reads
 	if (journal.status === "rejected") return []
 	const seen = new Map(journal.value.map((r) => [r.id, r]))
-	const listed = open.status === "fulfilled" ? new Set(open.value.map((r) => r.id)) : null
+	const listed = open.status === "fulfilled" ? new Map(open.value.map((r) => [r.id, r.amount])) : null
 	return picks.flatMap((p) => staleOf(p, seen.get(p.record.id), listed))
 }
 
