@@ -124,6 +124,12 @@ since the last one, not the whole history.
   its answers agree again or the bot restarts. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
   once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
+- **Page limit.** The payment scan asks each page for the payments after the last one before, and fails
+  the tick at step `births` when an answer has no page, a page holds more than 20, or any payment on a
+  page, short pages included, does not come after the one before it or lies outside the blocks asked
+  for. It stops at `MAX_PAYMENT_PAGES`, 5,000 pages of 20: a scan that finds 100,000 payments fails the
+  tick the same way. A full scan reads every payment since the token's deployment, so a
+  deployment past that count fails every full scan, and needs the constant raised.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
   contradicts itself, or an event the PXE reports in another block than its receipt is refused for
   the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
@@ -218,16 +224,32 @@ because a sequence the bot no longer holds must never be served from a cache. An
 gets 405. `@pp/label-paths` checks each list's length and root against the record, so the server can
 neither forge a path nor leave a label out.
 
-A post's sequence is served from the moment the bot sends it, because the record names it as soon as
-the post is in a proposed block. `/latest` moves at the checkpoint. A 404 means this process does not
-hold that sequence.
+A post's sequence is served from the moment the node acknowledges its transaction, when the wallet
+returns the hash it computed, because the record names it as soon as the post is in a proposed block.
+A send that fails before then holds nothing, even one the node took whose acknowledgement was lost: if
+it lands, its sequence has no body here until a tick finds the same lists or the next post lands. Each
+tick that finds the record naming lists this process holds no body for, as the poster, logs
+`record_unheld {sequence, poolRoot, birthRoot}`. After a start, the first tick logs it too, then holds
+the record's body if its own lists are the record's. `/latest` moves at the checkpoint. A 404 means
+this process does not hold that sequence, or holds more than one send there not yet resolved.
+
+The bot keeps the body of each outstanding post until its sequence resolves. A send whose wait timed out
+may still land after a later post at the same sequence with other lists, so each keeps its body, and
+whichever lands is served once the bot reads the record. While two or more are outstanding at one
+sequence, that sequence answers 404 until a record read resolves it: the first tick after one of them
+is checkpointed. If the record moves past that sequence before such a read, as when `set_poster` clears
+it at the next one, all of them are dropped, the one that landed included, and that sequence answers
+404. At
+most 4 distinct pairs of lists are kept per sequence; a fifth drops the oldest and logs `body_dropped
+{sequence, poolRoot, birthRoot}`, and if that send lands after all its record has no body here until
+the next post.
 
 A sequence is held while a transaction can still use it. A record serves anchors up to its root time
 plus 1800 s, and their spends land by root time plus 3600 s (`MAX_ROOT_AGE`). Each tick therefore
 drops every body whose root time plus 3600 s is before the Aztec tip's time, taking the later of the
 post's root time and that of the record that matched the body. The current record's body, which
-`/latest` serves, and that of a send not yet checkpointed stay at any age. At a post every 300 s that
-is about 13 bodies.
+`/latest` serves, and those of sends not yet checkpointed stay at any age. At a post every 300 s that
+is about 13 bodies, and up to 4 more while sends at the next sequence are outstanding.
 
 ## Running it
 

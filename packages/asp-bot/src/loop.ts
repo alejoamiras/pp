@@ -2,7 +2,7 @@ import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
 import type { BirthCounts, BirthScan } from "./births/reader"
 import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
-import type { SnapshotBook } from "./server"
+import type { Prepared, SnapshotBook } from "./server"
 
 /**
  * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `checkpoint`, by
@@ -35,8 +35,12 @@ export interface Ports {
 	aspLeaves(): Promise<bigint[]>
 	/** Approved birth leaves as of `tip`, with the scan's counts; `leaves` is null while a judgment is pending. */
 	birthLeaves(tip: AztecTip): Promise<BirthScan>
-	/** Sends `post_root` and resolves once it is checkpointed, with its block's time. */
-	post(args: PostArgs): Promise<{ inclusionTime: bigint }>
+	/**
+	 * Sends `post_root` and resolves once it is checkpointed, with its block's time. Calls `sent` once, when the
+	 * node has acknowledged the transaction with its hash, before waiting; never when the send fails before that,
+	 * even if the node took the transaction and only its acknowledgement was lost.
+	 */
+	post(args: PostArgs, sent: () => void): Promise<{ inclusionTime: bigint }>
 	log(event: string, fields?: Record<string, unknown>): void
 }
 
@@ -212,6 +216,10 @@ export class Poster {
 		this.ctx.step = "poster"
 		const poster = await p.poster(tip.hash)
 		if (poster !== this.opts.self) return this.halt("not_poster", { poster: `0x${poster.toString(16)}` })
+		// A send whose acknowledgement was lost can land without its body; after a restart, until this tick holds it.
+		if (record.poolRoot !== 0n && !this.book.servesLatest(record.sequence)) {
+			this.log("record_unheld", { sequence: record.sequence, poolRoot: record.poolRoot, birthRoot: record.birthRoot })
+		}
 		this.ctx.step = "l1Ceiling"
 		const l1Ceiling = await p.l1PublishBlock(tip)
 		this.ctx.step = "l1Block"
@@ -336,9 +344,10 @@ export class Poster {
 		}
 		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
 		if (changes) this.pending.push({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
-		// Held first: the record names the sequence once the post is proposed, before `post` resolves at the checkpoint.
-		this.book.install(prepared)
-		const { inclusionTime } = await this.ports.post(args)
+		// Held once the node acknowledges the transaction: the record names the sequence once the post is proposed,
+		// before `post` resolves at the checkpoint. A send that fails before then holds nothing, so one whose
+		// acknowledgement was lost can land without a body here; `holdCurrent` holds it again while the lists match.
+		const { inclusionTime } = await this.ports.post(args, () => this.install(prepared))
 		this.book.setCurrent(args)
 		this.lastReadTime = readTime
 		if (changes) this.lastChangeReadTime = readTime
@@ -347,6 +356,17 @@ export class Poster {
 		this.holding = false
 		this.log("posted", { ...args, readTime, inclusionTime, age: inclusionTime - args.rootTime, ...(held ? { held } : {}) })
 		return d
+	}
+
+	/** Holds a sent post's body; one dropped at the bound is logged, since its record would have no body here. */
+	private install(p: Prepared): void {
+		const dropped = this.book.install(p)
+		if (!dropped) return
+		try {
+			this.log("body_dropped", { sequence: p.sequence, poolRoot: dropped.poolRoot, birthRoot: dropped.birthRoot })
+		} catch {
+			// Runs between the broadcast and the wait: a logger that cannot write loses the line, never the wait.
+		}
 	}
 
 	/**

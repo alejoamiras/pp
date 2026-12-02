@@ -101,6 +101,24 @@ describe("snapshot routes", () => {
 		expect([book.servesLatest(7n), respond("GET", "/v1/snapshots/latest", book).status]).toEqual([false, 404])
 	})
 
+	it("says /latest serves nothing while a second send with other lists is held at the current sequence", () => {
+		const book = new SnapshotBook()
+		book.hold(snapshot(8n), 0n)
+		book.setCurrent(record(8n))
+		const other = [aspLeaf(9n)]
+		book.hold({ ...snapshot(8n), poolRoot: buildLeanImt(other).root, poolLeaves: other }, 0n)
+		expect([book.servesLatest(8n), respond("GET", "/v1/snapshots/latest", book).status]).toEqual([false, 404])
+	})
+
+	it("keeps the later root time when a send repeats the lists of one held at its sequence", () => {
+		const book = new SnapshotBook()
+		book.hold(snapshot(2n), 500n)
+		book.hold(snapshot(2n), 100n)
+		// A record past 2 leaves 2 to its age: 100 s would already have dropped it.
+		book.prune(100n + MAX_ROOT_AGE + 1n, 3n)
+		expect(book.has(2n)).toBe(true)
+	})
+
 	it("keeps a body while a spend can still land on its record, and the record's and a pending send's at any age", () => {
 		const now = 10_000n
 		const book = new SnapshotBook()
