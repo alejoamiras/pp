@@ -37,7 +37,8 @@ export interface Ports {
 	birthLeaves(tip: AztecTip): Promise<BirthScan>
 	/**
 	 * Sends `post_root` and resolves once it is checkpointed, with its block's time. Calls `sent` once, when the
-	 * transaction has its hash and has gone to the node, before waiting; never when the send fails before that.
+	 * node has acknowledged the transaction with its hash, before waiting; never when the send fails before that,
+	 * even if the node took the transaction and only its acknowledgement was lost.
 	 */
 	post(args: PostArgs, sent: () => void): Promise<{ inclusionTime: bigint }>
 	log(event: string, fields?: Record<string, unknown>): void
@@ -215,6 +216,10 @@ export class Poster {
 		this.ctx.step = "poster"
 		const poster = await p.poster(tip.hash)
 		if (poster !== this.opts.self) return this.halt("not_poster", { poster: `0x${poster.toString(16)}` })
+		// A send whose acknowledgement was lost can land without its body; after a restart, until this tick holds it.
+		if (record.poolRoot !== 0n && !this.book.servesLatest(record.sequence)) {
+			this.log("record_unheld", { sequence: record.sequence, poolRoot: record.poolRoot, birthRoot: record.birthRoot })
+		}
 		this.ctx.step = "l1Ceiling"
 		const l1Ceiling = await p.l1PublishBlock(tip)
 		this.ctx.step = "l1Block"
@@ -339,8 +344,9 @@ export class Poster {
 		}
 		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
 		if (changes) this.pending.push({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
-		// Held from the transaction hash on: the record names the sequence once the post is proposed, before `post`
-		// resolves at the checkpoint, and a send that fails before it has a hash never reached the network.
+		// Held once the node acknowledges the transaction: the record names the sequence once the post is proposed,
+		// before `post` resolves at the checkpoint. A send that fails before then holds nothing, so one whose
+		// acknowledgement was lost can land without a body here; `holdCurrent` holds it again while the lists match.
 		const { inclusionTime } = await this.ports.post(args, () => this.install(prepared))
 		this.book.setCurrent(args)
 		this.lastReadTime = readTime
@@ -355,7 +361,12 @@ export class Poster {
 	/** Holds a sent post's body; one dropped at the bound is logged, since its record would have no body here. */
 	private install(p: Prepared): void {
 		const dropped = this.book.install(p)
-		if (dropped) this.log("body_dropped", { sequence: p.sequence, poolRoot: dropped.poolRoot, birthRoot: dropped.birthRoot })
+		if (!dropped) return
+		try {
+			this.log("body_dropped", { sequence: p.sequence, poolRoot: dropped.poolRoot, birthRoot: dropped.birthRoot })
+		} catch {
+			// Runs between the broadcast and the wait: a logger that cannot write loses the line, never the wait.
+		}
 	}
 
 	/**

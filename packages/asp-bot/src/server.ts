@@ -41,13 +41,15 @@ export class SnapshotBook {
 	}
 
 	/**
-	 * Holds a prepared body beside the others at its sequence, replacing one with the same lists. Past
-	 * {@link MAX_HELD_PER_SEQUENCE} the oldest is dropped and its lists returned: a record that lands on that send
-	 * then has no body here until the next post.
+	 * Holds a prepared body beside the others at its sequence, replacing one with the same lists, whose body is
+	 * the same, and keeping the later `rootTime` of the two. Past {@link MAX_HELD_PER_SEQUENCE} the oldest is
+	 * dropped and its lists returned: a record that lands on that send then has no body here until the next post.
 	 */
 	install(p: Prepared): Lists | undefined {
-		const held = (this.held.get(p.sequence) ?? []).filter((h) => !sameLists(h, p.held))
-		held.push(p.held)
+		const before = this.held.get(p.sequence) ?? []
+		const same = before.find((h) => sameLists(h, p.held))
+		const held = before.filter((h) => h !== same)
+		held.push(same && same.rootTime > p.held.rootTime ? { ...p.held, rootTime: same.rootTime } : p.held)
 		this.held.set(p.sequence, held)
 		return held.length > MAX_HELD_PER_SEQUENCE ? held.shift() : undefined
 	}
@@ -55,14 +57,14 @@ export class SnapshotBook {
 	/**
 	 * Run right after `setCurrent` of the same record: drops each body whose spends can no longer land
 	 * (`rootTime + MAX_ROOT_AGE` before Aztec's `now`), except the record's and newer ones, which are sends
-	 * not yet checkpointed or failed ones that a retry can overwrite.
+	 * not yet checkpointed or failed ones that a retry can overwrite. Below the record, sends never resolved
+	 * at one sequence are dropped together: the record moved past before a read could tell which landed.
 	 */
 	prune(now: bigint, recordSequence: bigint): void {
 		for (const [sequence, held] of this.held) {
 			if (sequence >= recordSequence) continue
-			const kept = held.filter((h) => h.rootTime + MAX_ROOT_AGE >= now)
-			if (kept.length > 0) this.held.set(sequence, kept)
-			else this.held.delete(sequence)
+			const [only] = held
+			if (held.length > 1 || !only || only.rootTime + MAX_ROOT_AGE < now) this.held.delete(sequence)
 		}
 	}
 
@@ -97,7 +99,7 @@ export class SnapshotBook {
 
 	/** Whether `/latest` serves exactly `sequence`'s snapshot. */
 	servesLatest(sequence: bigint): boolean {
-		return this.current === sequence && this.held.has(sequence)
+		return this.current === sequence && this.body(sequence) !== undefined
 	}
 }
 

@@ -223,14 +223,20 @@ because a sequence the bot no longer holds must never be served from a cache. An
 gets 405. `@pp/label-paths` checks each list's length and root against the record, so the server can
 neither forge a path nor leave a label out.
 
-A post's sequence is served from the moment its transaction has a hash and has gone to the node, because
-the record names it as soon as the post is in a proposed block; a send that fails before then holds
-nothing. `/latest` moves at the checkpoint. A 404 means this process does not hold that sequence.
+A post's sequence is served from the moment the node acknowledges its transaction with a hash, because
+the record names it as soon as the post is in a proposed block. A send that fails before then holds
+nothing, even one the node took whose acknowledgement was lost: if it lands, its sequence has no body
+here until a tick finds the same lists or the next post lands. Each tick that finds the record naming
+lists this process holds no body for, as the poster, logs `record_unheld {sequence, poolRoot,
+birthRoot}`. After a start, the first tick logs it too, then holds the record's body if its own lists
+are the record's. `/latest` moves at the checkpoint. A 404 means this process does not hold
+that sequence, or holds more than one send there not yet resolved.
 
 The bot keeps the body of each outstanding post until its sequence resolves. A send whose wait timed out
 may still land after a later post at the same sequence with other lists, so each keeps its body, and
 whichever lands is served once the bot reads the record. While two or more are outstanding at one
-sequence, that sequence answers 404 until the next record read settles it, at most one tick. At most 4
+sequence, that sequence answers 404 until a record read resolves it: the first tick after one of them
+is checkpointed. Below the record, sends never resolved at one sequence are dropped together. At most 4
 are kept per sequence, each a full pair of lists; a fifth drops the oldest and logs `body_dropped
 {sequence, poolRoot, birthRoot}`, and if that send lands after all its record has no body here until
 the next post.
@@ -240,7 +246,7 @@ plus 1800 s, and their spends land by root time plus 3600 s (`MAX_ROOT_AGE`). Ea
 drops every body whose root time plus 3600 s is before the Aztec tip's time, taking the later of the
 post's root time and that of the record that matched the body. The current record's body, which
 `/latest` serves, and those of sends not yet checkpointed stay at any age. At a post every 300 s that
-is about 13 bodies, and up to 3 more while sends at the next sequence are outstanding.
+is about 13 bodies, and up to 4 more while sends at the next sequence are outstanding.
 
 ## Running it
 
