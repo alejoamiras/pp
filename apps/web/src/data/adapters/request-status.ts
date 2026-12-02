@@ -19,6 +19,8 @@ export const STATUS_WINDOW = 1024
 export const MAX_PAID_PAGES = 500
 /** The longest a scan waits for one node read, tighter than any transport deadline so a stalled read releases the send lock sooner; the read is abandoned, not aborted. */
 export const READ_DEADLINE_MS = 30_000
+/** The longest the history check behind a refused payment may run, the send lock held throughout; past it the refusal shows as it came. */
+export const HISTORY_BUDGET_MS = 60_000
 /** The node's most logs per tag and page (`MAX_LOGS_PER_TAG`); a page holding more is refused. */
 const PAGE = 20
 
@@ -37,22 +39,29 @@ type Read = { paid: ReadonlySet<bigint>; covered: ReadonlySet<bigint> }
 const unknown = () => new BridgeFailure("RPC_INCONSISTENT")
 const safe = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n)
 const HASH = /^0x[0-9a-fA-F]{64}$/
-const never = new Promise<never>(() => {})
 
-/** `read`, or RPC_INCONSISTENT once `READ_DEADLINE_MS` pass without its answer. */
-async function withinDeadline<T>(timer: Timer, read: Promise<T>): Promise<T> {
+/**
+ * `read()`'s answer, or RPC_INCONSISTENT once `READ_DEADLINE_MS` pass, or sooner at timer time `until`;
+ * past `until` the read is not started.
+ */
+function withinDeadline<T>(timer: Timer, until: number, read: () => Promise<T>): Promise<T> {
+	const ms = Math.min(READ_DEADLINE_MS, until - timer.now())
+	if (!(ms > 0)) return Promise.reject(unknown())
 	const stop = new AbortController()
-	const late = timer.sleep(READ_DEADLINE_MS, stop.signal).then((elapsed) => (elapsed ? Promise.reject(unknown()) : never))
-	try {
-		return await Promise.race([read, late])
-	} finally {
-		stop.abort()
-	}
+	// Both sides settle this promise and nothing else: a promise left pending for good would keep every
+	// read it was raced with alive.
+	return new Promise<T>((resolve, reject) => {
+		timer.sleep(ms, stop.signal).then((elapsed) => elapsed && reject(unknown()), reject)
+		Promise.resolve()
+			.then(read)
+			.then(resolve, reject)
+			.finally(() => stop.abort())
+	})
 }
 
 /** @throws RPC_INCONSISTENT unless both tips are integers with `0 <= finalized <= proposed` and the proposed tip names its hash */
-async function chainTips(c: StatusChain): Promise<Tips> {
-	const tips = (await withinDeadline(c.timer, c.node.getChainTips())) as
+async function chainTips(c: StatusChain, until = Number.POSITIVE_INFINITY): Promise<Tips> {
+	const tips = (await withinDeadline(c.timer, until, () => c.node.getChainTips())) as
 		| Partial<Awaited<ReturnType<AztecNode["getChainTips"]>>>
 		| undefined
 	const proposed = tips?.proposed?.number
@@ -96,7 +105,7 @@ function positionOf(log: unknown, prev: Position | null, from: number, tips: Tip
  * of exactly `PAGE` logs, so a node with a lower cap would end every scan at its first page; the
  * cursor here comes from the raw logs, and only an empty page ends a scan.
  */
-function pagesFrom(c: StatusChain, tips: Tips) {
+function pagesFrom(c: StatusChain, tips: Tips, until: number) {
 	// The node client sends its parameters as JSON, where a block hash is its hex string and a log
 	// cursor its three numbers.
 	const referenceBlock = { number: BlockNumber(tips.proposed), hash: tips.hash } as unknown as LogsQuery["referenceBlock"]
@@ -108,8 +117,10 @@ function pagesFrom(c: StatusChain, tips: Tips) {
 			const tag = q.tags[0]
 			const afterLog = after && { blockNumber: after[0], txIndexWithinBlock: after[1], logIndexWithinTx: after[2] }
 			const tags = afterLog ? ([{ tag, afterLog }] as unknown as LogsQuery["tags"]) : q.tags
-			const answer = await withinDeadline(c.timer, c.node.getPublicLogsByTags({ ...q, tags, referenceBlock, toBlock }))
-			raw = Array.isArray(answer?.[0]) ? answer[0] : []
+			const answer = await withinDeadline(c.timer, until, () => c.node.getPublicLogsByTags({ ...q, tags, referenceBlock, toBlock }))
+			// One tag asked, one list of logs answered: aztec.js would read only the first of several.
+			if (!Array.isArray(answer) || answer.length !== 1 || !Array.isArray(answer[0])) throw unknown()
+			raw = answer[0]
 			return answer
 		},
 	} as unknown as AztecNode
@@ -140,11 +151,19 @@ function pageOf(
  * Which of `want` the token logged a payment of from block `from` up to the proposed tip; it stops
  * early once every one is seen, and otherwise only at an empty page.
  * @throws StatusLimitReached after `MAX_PAID_PAGES` page reads, the empty one included; RPC_INCONSISTENT
- *   for a late read, or a page that is oversized or holds a log out of order, outside the range or
- *   without a commitment
+ *   for a late read, a read past timer time `until`, or a page that is malformed, oversized or holds a
+ *   log out of order, outside the range or without a commitment
  */
-async function paidSince(c: StatusChain, meta: PaidEvent, token: AztecAddress, from: number, tips: Tips, want: ReadonlySet<bigint>) {
-	const pages = pagesFrom(c, tips)
+async function paidSince(
+	c: StatusChain,
+	meta: PaidEvent,
+	token: AztecAddress,
+	from: number,
+	tips: Tips,
+	want: ReadonlySet<bigint>,
+	until = Number.POSITIVE_INFINITY,
+) {
+	const pages = pagesFrom(c, tips, until)
 	const filter = { contractAddress: SdkAddress.fromStringUnsafe(token), fromBlock: BlockNumber(from) }
 	const seen = new Set<bigint>()
 	let last: Position | null = null
@@ -162,8 +181,8 @@ async function paidSince(c: StatusChain, meta: PaidEvent, token: AztecAddress, f
 
 /**
  * Whether the token logged a payment of `commitment` since its first block, within `MAX_PAID_PAGES`
- * pages. Any failure, the page limit and a late read included, reads `false`: the answer only ever
- * names a refusal.
+ * pages and `HISTORY_BUDGET_MS`. Any failure, either limit and a late read included, reads `false`:
+ * the answer only ever names a refusal.
  */
 export async function paidInHistory(
 	c: StatusChain,
@@ -171,9 +190,11 @@ export async function paidInHistory(
 	token: AztecAddress,
 	commitment: bigint,
 ): Promise<boolean> {
+	const until = c.timer.now() + HISTORY_BUDGET_MS
 	try {
 		const meta = await paidEvent()
-		return (await paidSince(c, meta, token, 1, await chainTips(c), new Set([commitment]))).has(commitment)
+		const tips = await chainTips(c, until)
+		return (await paidSince(c, meta, token, 1, tips, new Set([commitment]), until)).has(commitment)
 	} catch {
 		return false
 	}
@@ -205,7 +226,7 @@ export interface RequestStatusDeps extends StatusChain {
 }
 
 export interface RequestStatuses {
-	/** Replaces `owner`'s rows with those of its wallet's latest listing. */
+	/** Replaces `owner`'s rows with those of its wallet's latest listing; a row listed again at the same block keeps its lowest finalized tip. */
 	listed(owner: AztecAddress, rows: Openings): void
 	/**
 	 * The listed request's status from its owner's next poll, or the running one if that poll holds the
@@ -215,6 +236,13 @@ export interface RequestStatuses {
 	 */
 	status(commitment: bigint): Promise<"paid" | "waiting">
 }
+
+/**
+ * A row as listed again. The same block keeps the lowest finalized tip it was listed under: a wallet
+ * still on a fork the page's node left would otherwise lift the start past where the opening moved.
+ */
+const relisted = (before: Opening | null | undefined, now: Opening | null): Opening | null =>
+	before && now && before.block === now.block ? { block: now.block, finalized: Math.min(before.finalized, now.finalized) } : now
 
 type Cadence = { running: { rows: ReadonlySet<bigint>; done: Promise<Read> } | null; queued: Promise<Read> | null; endedAt: number | null }
 
@@ -268,7 +296,8 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 		listed(owner, rows) {
 			for (const [commitment, holder] of ownerOf) if (holder === owner && !rows.has(commitment)) ownerOf.delete(commitment)
 			for (const commitment of rows.keys()) ownerOf.set(commitment, owner)
-			openings.set(owner, new Map(rows))
+			const before = openings.get(owner)
+			openings.set(owner, new Map([...rows].map(([commitment, o]) => [commitment, relisted(before?.get(commitment), o)])))
 		},
 		async status(commitment) {
 			const owner = ownerOf.get(commitment)

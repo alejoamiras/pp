@@ -14,7 +14,7 @@ import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
-import { MAX_PAID_PAGES, READ_DEADLINE_MS, STATUS_WINDOW } from "./request-status"
+import { HISTORY_BUDGET_MS, MAX_PAID_PAGES, STATUS_WINDOW } from "./request-status"
 import { stackRequests } from "./requests"
 
 /** The token's `RequestPaid` logs in chain order, and the most a page holds (the node's cap). */
@@ -130,8 +130,8 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 	const timer = {
 		now: () => clock.now,
 		sleep: (ms: number, signal?: AbortSignal): Promise<boolean> => {
-			// A read's deadline passes only when the test calls `expire`.
-			if (ms === READ_DEADLINE_MS)
+			// A read's deadline, the one sleep with a signal, passes only when the test calls `expire`.
+			if (signal)
 				return new Promise((resolve) => {
 					signal?.addEventListener("abort", () => resolve(false))
 					deadlines.push(() => resolve(true))
@@ -339,6 +339,13 @@ describe("paying past a long payment history", () => {
 		early.node.getNodeInfo.mockRejectedValueOnce(new Error("node down"))
 		await expect(pay(early)).rejects.toMatchObject({ code: "REQUEST_PAID" })
 		nothingSent(early)
+		// The page's own handoff refusing (an attempt stopped there) sent nothing either.
+		const stopped = rig()
+		stopped.handoff.mockImplementationOnce(() => {
+			throw new Error("attempt stopped")
+		})
+		await expect(pay(stopped)).rejects.toMatchObject({ code: "REQUEST_PAID" })
+		expect(stopped.wallet.sendTx).not.toHaveBeenCalled()
 		const late = rig()
 		const declined = { code: 4001, message: "User rejected" }
 		late.wallet.sendTx.mockRejectedValueOnce(declined)
@@ -354,6 +361,20 @@ describe("paying past a long payment history", () => {
 		await vi.waitFor(() => expect(r.node.getChainTips).toHaveBeenCalledOnce())
 		r.expire()
 		await expect(refused).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
+		nothingSent(r)
+	})
+
+	test("a history check whose reads each answer just inside the deadline stops at its time budget, and the refusal surfaces", async () => {
+		chain.log = othersPaid(MAX_PAID_PAGES * 20)
+		const r = rig()
+		r.wallet.simulateTx.mockRejectedValue(new Error("Assertion failed: reading an unknown nullifier 'validity'"))
+		const slow = 25_000
+		r.node.getPublicLogsByTags.mockImplementation(async (q) => {
+			r.clock.now += slow
+			return servedPage(q)
+		})
+		await expect(pay(r)).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
+		expect(r.node.getPublicLogsByTags).toHaveBeenCalledTimes(Math.ceil(HISTORY_BUDGET_MS / slow))
 		nothingSent(r)
 	})
 })
@@ -431,12 +452,15 @@ describe("request status", () => {
 		// Finality passing the opening since its listing does not lift the start: the opening may have moved down.
 		r.tips.finalized = 39_990
 		await r.requests.requestStatus(CODE.commitment)
+		// Nor does a wallet listing the same block again, under that newer tip, while it may still be on the old fork.
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await r.requests.requestStatus(CODE.commitment)
 		await r.list([
 			{ commitment: CODE.commitment, block: 35_000 },
 			{ commitment: 0xc3n, block: 5 },
 		])
 		await r.requests.requestStatus(CODE.commitment)
-		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001), 1])
+		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001), windowOf(30_001), 1])
 	})
 
 	test("each account polls apart: one account's running poll never answers another's row, nor does another adapter", async () => {
@@ -477,10 +501,12 @@ describe("request status", () => {
 			],
 			Array.from({ length: 21 }, (_, i) => ({ blockNumber: 9_100 + i, txIndexWithinBlock: 0, logIndexWithinTx: 0, commitment: 1n })),
 		]
-		for (const page of pages) {
+		const paidLater = { blockNumber: 9_100, txIndexWithinBlock: 0, logIndexWithinTx: 0, commitment: CODE.commitment }
+		// The last answer holds two lists for the one tag asked, the payment in the second.
+		for (const answer of [...pages.map((page) => [page]), [[], [paidLater]]]) {
 			const r = rig()
 			await r.list([{ commitment: CODE.commitment, block: 9_000 }])
-			r.node.getPublicLogsByTags.mockResolvedValueOnce([page] as never)
+			r.node.getPublicLogsByTags.mockResolvedValueOnce(answer as never)
 			await expect(r.requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		}
 

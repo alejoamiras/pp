@@ -145,7 +145,7 @@ export function stackRequests(
 	/**
 	 * `err` as it came, unless the token's history shows the request paid. Every failure before the
 	 * handoff stood after the old history check, which said "already paid" first; a scan cut by its
-	 * limit, or by a late read, finds nothing.
+	 * page limit, its time budget or a late read finds nothing.
 	 */
 	const paidOr = async (err: unknown, commitment: bigint) =>
 		codeOf(err) !== "REQUEST_PAID" && (await paidInHistory(chain, paidEvent, token, commitment))
@@ -169,9 +169,10 @@ export function stackRequests(
 					.methods.pay_request(new Fr(code.commitment), new Fr(code.key), amount)
 					.request({ fee })
 				await dryRun(d, held, from, payload, code.commitment)
+				// Set once the page's own handoff accepted: a handoff that throws sent nothing.
 				const handoff = () => {
-					handedOff = true
 					on.handoff()
+					handedOff = true
 				}
 				return await sendThroughWallet(d.aztec, { ...hooks(on), handoff, from, payload, contracts: registeredBy("payRequest") })
 			} catch (err) {

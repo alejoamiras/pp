@@ -54,4 +54,26 @@ describe("request status through aztec.js's event reader", () => {
 		await expect(statuses.status(0xc3n)).resolves.toBe("waiting")
 		expect(reads()).toBe(Math.ceil(46 / cap) * 2 + 1)
 	})
+
+	const gc = (globalThis as { Bun?: { gc(force: boolean): void } }).Bun?.gc
+	test.skipIf(!gc)("a read answered before its deadline is not kept once the scan is done", async () => {
+		const { node } = nodeWith(others(140), 7)
+		const answers: WeakRef<object>[] = []
+		const watched = {
+			...node,
+			getPublicLogsByTags: async (q: Parameters<StatusNode["getPublicLogsByTags"]>[0]) => {
+				const answer = await node.getPublicLogsByTags(q)
+				answers.push(new WeakRef(answer))
+				return answer
+			},
+		} as StatusNode
+		await expect(paidInHistory(chainOf(watched), requestPaid, TOKEN, WANTED)).resolves.toBe(false)
+		for (let i = 0; i < 3; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 0))
+			gc?.(true)
+		}
+		// A conservative collector may keep a stray one; a leak keeps every answer.
+		expect(answers.length).toBe(21)
+		expect(answers.filter((a) => a.deref() !== undefined).length).toBeLessThan(4)
+	})
 })
