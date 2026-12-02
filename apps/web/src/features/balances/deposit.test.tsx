@@ -113,9 +113,54 @@ describe("mint and deposit", () => {
 		await user.click(button("Start again"))
 		await dialog().findByText(LANDED)
 		expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("done")
+		expect(progress()).toEqual([
+			["Prove the deposit", "done"],
+			["Deposit 100 USDC", "done"],
+		])
+		expect(dialog().queryByText("unconfirmed")).toBeNull()
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 		expect(dialog().queryByRole("button", { name: "Start again" })).toBeNull()
 		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("closed while Start again checks, the dialog reopens on that run and checks again", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "UNCONFIRMED"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		act(() => control.hangNext("landed"))
+		await user.click(button("Start again"))
+		await dialog().findByText("Checking whether your deposit landed…")
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		expect((await dialog().findByTestId("deposit-failed")).dataset.code).toBe("DEPOSIT_UNCERTAIN")
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		await user.click(button("Start again"))
+		await dialog().findByText(LANDED)
+		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("Start again checks a deposit mined as failed, which a reorg can undo, and never an unconfirmed mint", async () => {
+		const first = await openDialog()
+		await review(first.user, "100")
+		act(() => first.control.failNext("send", "PENDING"))
+		await first.user.click(button("Mint and deposit"))
+		await dialog().findByTestId("deposit-failed")
+		act(() => first.control.failNext("landed", "RPC_FAILED"))
+		await first.user.click(button("Start again"))
+		await dialog().findByLabelText("Amount (USDC)")
+		cleanup()
+
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "REVERTED"))
+		await user.click(button("Deposit"))
+		expect((await dialog().findByTestId("deposit-failed")).dataset.code).toBe("DEPOSIT_STEP_REVERTED")
+		act(() => control.failNext("landed", "RPC_FAILED"))
+		await user.click(button("Start again"))
+		await dialog().findByText(messageOf("RPC_FAILED"))
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 	})
 
 	test("Start again after an unconfirmed deposit not in the pool starts over, and a failed read starts nothing", async () => {

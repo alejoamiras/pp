@@ -27,6 +27,8 @@ interface Run {
 	landed?: true
 	/** Why Start again could not tell whether the deposit landed; it started nothing. */
 	recheck?: UiCode
+	/** Start again is reading whether the deposit landed. */
+	checking?: true
 }
 
 type View =
@@ -61,17 +63,26 @@ function useDepositBlock(session: Session): string | undefined {
 	return undefined
 }
 
-/** The run's intent when it stopped unconfirmed at its deposit, the one step that may have made a note; else `null`. */
-function unconfirmedDeposit(run: Run): DepositIntent | null {
+/**
+ * The run's intent when it stopped at its deposit, the one step that makes a note, after that send may have gone
+ * out: unconfirmed, or mined and judged failed, which a reorg can undo. Else `null`.
+ */
+function depositMaybeOut(run: Run): DepositIntent | null {
 	const failed = run.result?.ok === false ? run.result : null
-	if (!failed?.uncertain || failed.at === undefined) return null
+	if (!failed || failed.at === undefined || !(failed.uncertain || failed.txHash)) return null
 	return run.intent?.steps[failed.at]?.kind === "deposit" ? run.intent : null
 }
 
+/** A run whose deposit may be in the pool, kept by the dialog's parent so that closing the dialog does not skip its check. */
+export interface Held {
+	readonly quote: DepositQuote
+	readonly run: Run
+}
+
 /** The dialog's stages; a later click, Back or closing makes every earlier run's next handoff refuse. */
-function useDepositFlow(session: Session, port: DepositPort) {
+function useDepositFlow(session: Session, port: DepositPort, held: Held | null, onHold: (h: Held | null) => void) {
 	const { source, live, refresh } = useApp()
-	const [view, setView] = useState<View>({ kind: "form" })
+	const [view, setView] = useState<View>(held ? { kind: "run", ...held } : { kind: "form" })
 	const attempt = useRef(0)
 	useEffect(
 		() => () => {
@@ -111,23 +122,30 @@ function useDepositFlow(session: Session, port: DepositPort) {
 				if (e.kind === "done") show({ done: e.index + 1 })
 			})
 			show({ result })
+			if (depositMaybeOut(run)) onHold({ quote, run })
 			refresh()
 		},
 		back() {
 			attempt.current++
 			setView({ kind: "form" })
 		},
-		/** Back to the form, unless the run stopped unconfirmed at its deposit: then only once the pool shows it did not land. */
+		/**
+		 * Back to the form, unless the run's deposit may have gone out: then only once the pool shows it did not land.
+		 * A check the dialog closes on keeps the run held, so reopening checks again.
+		 */
 		async again(quote: DepositQuote, run: Run) {
 			const n = ++attempt.current
-			const intent = unconfirmedDeposit(run)
+			const intent = depositMaybeOut(run)
 			if (intent === null) return setView({ kind: "form" })
+			const { recheck: _, checking: __, ...rest } = run
+			setView({ kind: "run", quote, run: { ...rest, checking: true } })
 			const landed = await port.landed(intent.id).catch((err: unknown) => codeOf(err) ?? "RPC_FAILED")
 			if (!current(n)) return
-			if (landed === false) return setView({ kind: "form" })
-			const { recheck: _, ...rest } = run
-			setView({ kind: "run", quote, run: landed === true ? { ...rest, landed } : { ...rest, recheck: landed } })
-			if (landed === true) refresh()
+			if (typeof landed !== "boolean") return setView({ kind: "run", quote, run: { ...rest, recheck: landed } })
+			onHold(null)
+			if (!landed) return setView({ kind: "form" })
+			setView({ kind: "run", quote, run: { ...rest, landed } })
+			refresh()
 		},
 	}
 }
@@ -164,8 +182,7 @@ function Outcome({ run, result }: { run: Run; result: DepositResult }) {
 	if (run.landed)
 		return (
 			<Callout tone="ok" title="Your earlier deposit landed" role="status">
-				Its note is in the pool, so the page started no new deposit. The list below shows the note and whether the pool's ASP has
-				approved it.
+				Its note is in the pool, so the page started no new deposit.
 			</Callout>
 		)
 	if (result.ok)
@@ -210,6 +227,10 @@ function QuoteFacts({ quote }: { quote: DepositQuote }) {
 interface Props {
 	session: Session
 	port: DepositPort
+	/** A run of this session to reopen on, whose deposit may be in the pool. */
+	held: Held | null
+	/** Called with a run whose deposit may be in the pool when it stops, and with `null` once Start again has checked it. */
+	onHold(h: Held | null): void
 	onClose(): void
 }
 
@@ -263,8 +284,8 @@ function stateOf(view: View): string {
 	return view.run.result.ok || view.run.landed ? "done" : "stopped"
 }
 
-export function DepositDialog({ session, port, onClose }: Props) {
-	const flow = useDepositFlow(session, port)
+export function DepositDialog({ session, port, held, onHold, onClose }: Props) {
+	const flow = useDepositFlow(session, port, held, onHold)
 	const field = useDepositAmount(port.maxValue)
 	const block = useDepositBlock(session)
 	const units = useUnits()
@@ -291,7 +312,12 @@ export function DepositDialog({ session, port, onClose }: Props) {
 			{view.kind === "run" && view.run.result ? <Outcome run={view.run} result={view.run.result} /> : null}
 			<div className="flex justify-end gap-2">
 				{view.kind === "run" && view.run.result?.ok === false && !view.run.landed ? (
-					<ActionButton onClick={() => void flow.again(view.quote, view.run)}>Start again</ActionButton>
+					<ActionButton
+						disabledReason={view.run.checking ? "Checking whether your deposit landed…" : undefined}
+						onClick={() => void flow.again(view.quote, view.run)}
+					>
+						Start again
+					</ActionButton>
 				) : null}
 				<ActionButton onClick={onClose}>Close</ActionButton>
 			</div>
@@ -301,12 +327,23 @@ export function DepositDialog({ session, port, onClose }: Props) {
 
 /**
  * The dialog and its open state, for a parent that outlives the entry it opens from: the first deposit
- * replaces the empty list holding that entry. It shows only for the session it was opened in.
+ * replaces the empty list holding that entry. It shows only for the session it was opened in, and reopens on a run
+ * of that session whose deposit may be in the pool until Start again has checked it.
  */
 export function useDepositDialog(session: Session): { open(): void; dialog: ReactNode } {
 	const [openIn, setOpenIn] = useState<Session | null>(null)
+	const [held, setHeld] = useState<{ session: Session; held: Held } | null>(null)
 	const port = session.deposit
-	const dialog = openIn === session && port ? <DepositDialog session={session} port={port} onClose={() => setOpenIn(null)} /> : null
+	const dialog =
+		openIn === session && port ? (
+			<DepositDialog
+				session={session}
+				port={port}
+				held={held?.session === session ? held.held : null}
+				onHold={(h) => setHeld(h ? { session, held: h } : null)}
+				onClose={() => setOpenIn(null)}
+			/>
+		) : null
 	return { open: () => setOpenIn(session), dialog }
 }
 

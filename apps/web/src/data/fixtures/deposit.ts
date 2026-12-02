@@ -1,8 +1,8 @@
 /**
  * The fixture deposit: the stack port's rules without a chain. Its amount checks and step order are the
  * stack's, each step goes out through the guarded wallet as the next one of its intent, and a step's
- * effect lands in the world only once it is done: the mint on the balance, an approval on the
- * allowance, the deposit as a new pending note.
+ * effect lands in the world only once it is done, or under the `UNCONFIRMED` fault: the mint on the
+ * balance, an approval on the allowance, the deposit as a new pending note.
  */
 import type { Address, Hash } from "viem"
 import { BridgeFailure, providerCode, type UiCode } from "../errors"
