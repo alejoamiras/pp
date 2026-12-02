@@ -17,8 +17,8 @@ for that token with entries paused (bridge-core's `@pp/bridge-core/deploy`), rea
 back, checks that the hub is the v1 class and only then opens entries. The `seed` step registers
 the demo's pool user and gives it two approved notes of 100. By default the mock ASP also approves
 every later deposit it can bind to its commitment, so a deposit made from the page turns approved
-without a test or a person approving it; it posts those roots from anvil account 16, which pp-env
-funds and grants the postman role. `--no-auto-approve` turns that off for suites that approve
+without a test or a person approving it; it posts those roots from a postman key on the mnemonic's
+second account path, which pp-env funds and grants the postman role. `--no-auto-approve` turns that off for suites that approve
 labels themselves: both `with-stack.ts` scripts pass it. The `bot` step starts `@pp/asp-bot` as
 `<runId>-bot` on the bridge's ASP registry, whose poster and intake it derives from the run id, and
 approves the births of the bridge's labelled token. It finishes only once the first post has
@@ -143,7 +143,7 @@ depends on being re-posted.
 ## Accounts
 
 Anvil account 0 is the node's publisher; bridge actors start at 1; pp-env uses 13 (user), 14
-(deployer) and, with auto-approval on, 16 (the mock ASP's postman, outside anvil's 16 funded accounts); bridge-core's harness uses 15, which owns the stack's bridge. The demo's pool user is
+(deployer) and, with auto-approval on, the mock ASP's postman on the mnemonic's second account path; bridge-core's harness uses 15, which owns the stack's bridge. The demo's pool user is
 13 (registered, two approved notes of 100) and its separate Ethereum sender is 12: a bridge sent
 from the note owner's own address is refused. The probe suite also uses 10 to 12.
 

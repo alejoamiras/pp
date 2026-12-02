@@ -30,11 +30,13 @@ need").
   2,000 labels in total, one root post per 120 s). A change to the owners or to `mockAsp` restarts the
   ASP only once the same command with `--dry-run --previous <the running ASP's loopback URL>` has passed;
   if it refuses, keep the running ASP. The running ASP can still post between the dry run and its stop,
-  so right after stopping it, read the registry's `latestASPRoot()` (a keyless `cast call`). Start the new
-  ASP only if that still equals the dry run's `previousRoot`; otherwise start the old one again and
-  repeat the dry run. A refusal naming leaves that would drop out can come from a reorg rather than
-  your change: the running ASP approved a deposit that the chain then dropped. To tell which, run the
-  dry run again with the running ASP's own owners and file. If that refuses too, the cause is the chain.
+  and a post whose receipt it stopped waiting for can mine later. So right after stopping it, check two
+  keyless reads (`cast`): the postman's pending nonce equals its latest nonce, so nothing it sent is still
+  in flight, and the registry's `latestASPRoot()` still equals the dry run's `previousRoot`. Start the new
+  ASP only if both hold; otherwise start the old one again, wait, and repeat the dry run. A refusal naming
+  leaves that would drop out need not come from your change. To tell, run the dry run again with the
+  running ASP's own owners and file. If that refuses too, your change is not the cause: the chain no
+  longer yields those leaves, a reorg being the likely reason, and the refusal does not say which deposit.
   No command clears that case: restart the ASP with its current settings, which rebuilds the set from
   the chain without those leaves, then dry-run your change again. These and the other commands
   named here (`verify-deployment`, `open`, `seed`) are `@pp/testnet`'s:

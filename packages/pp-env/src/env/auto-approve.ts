@@ -4,15 +4,16 @@ import type { LocalWallet } from "../client/types.ts"
 import { createDepositScanner } from "../sepolia/approver.ts"
 import { ACCESS_ABI, hasPostman, POSTMAN_ROLE } from "../sepolia/chain.ts"
 import type { Labels } from "../sepolia/labels.ts"
-import { ANVIL_ACCOUNTS, anvilKey } from "./harness/anvil.ts"
+import { anvilKey } from "./harness/anvil.ts"
 import { rpc } from "./harness/rpc.ts"
 import type { PoolDeployment } from "./types.ts"
 
 /**
- * The postman for the env whose deployer is `deployerIndex`: past every index anvil funds and any stack
- * signs with, and one per deployer, so envs sharing an anvil each own their postman's nonce.
+ * The postman key for the env whose deployer is `deployerIndex`: on the mnemonic's second account path,
+ * which no funded account, deployer or stack actor signs from, and one per deployer, so envs sharing an
+ * anvil each own their postman's nonce.
  */
-export const autoPostmanIndex = (deployerIndex: number): number => ANVIL_ACCOUNTS + deployerIndex
+export const autoPostmanKey = (deployerIndex: number): Hex => anvilKey(deployerIndex, 1)
 /** 100 ether: thousands of root posts at anvil's gas price. */
 const POSTMAN_BALANCE = 10n ** 20n
 /** Anvil mines on demand, so this bounds how long a deposit waits for its approval. */
@@ -29,7 +30,7 @@ export async function readyAutoPostman(o: {
 	deployer: LocalWallet
 	accessRouter: Address
 }): Promise<Hex> {
-	const key = anvilKey(autoPostmanIndex(o.deployerIndex))
+	const key = autoPostmanKey(o.deployerIndex)
 	const postman = privateKeyToAccount(key).address
 	await rpc(o.rpcUrl, "anvil_setBalance", [postman, toHex(POSTMAN_BALANCE)])
 	const hash = await o.deployer.writeContract({

@@ -243,6 +243,39 @@ test("a post the registry already holds sends nothing and leaves the window open
 	expect([writes, approver.approved()]).toEqual([1, [1n, 2n]])
 })
 
+test("the window runs from the write, not from the slow hashing before it", async () => {
+	let head = 1
+	let time = 0
+	let writes = 0
+	const client = fakeClient([deposit(1, stranger(1)), deposit(2, stranger(2), { block: 2 })], { head: () => head })
+	// Hashing the set takes 20 s, so the first write goes out at 20 s.
+	const slow: Labels = {
+		...labels,
+		rootOf: async (l) => {
+			time += 20_000
+			return BigInt(l.length)
+		},
+	}
+	const postman = {
+		account: { address: POSTMAN },
+		writeContract: async () => {
+			writes++
+			return hash(99)
+		},
+	}
+	const anyDepositor = policy({ postWindowMs: 60_000 })
+	const o = { client, wallet: postman as never, labels: slow, owners: [], anyDepositor, deployment, log: () => {} }
+	const approver = createApprover({ ...o, now: () => time })
+	await approver.tick()
+	head = 2
+	time = 70_000
+	await approver.tick()
+	expect(writes).toBe(1)
+	time = 80_000
+	await approver.tick()
+	expect([writes, approver.approved()]).toEqual([2, [1n, 2n]])
+})
+
 test("reads a transaction with two deposits once, and approves none of them", async () => {
 	const calls: Call[] = []
 	const client = fakeClient([deposit(1, OWNER, { twice: true }), deposit(2, OWNER)], { calls })
@@ -309,7 +342,7 @@ test("plans the set against the running ASP, posting nothing, and refuses a drop
 		previousRoot: await planLabels.rootOf([1001n]),
 	})
 	await serve([1001n, 1002n])
-	expect(await plan()).toMatch(/^1 of the previous ASP's 2 leaves would drop out, the first 1002: .* or a reorg took their deposits/)
+	expect(await plan()).toMatch(/^1 of the previous ASP's 2 leaves would drop out, the first 1002: .* the chain no longer yields them/)
 	await serve([1001n], 5n)
 	expect(await plan()).toMatch(/^the previous ASP's 1 leaves rebuild root \d+, not the registry's latest 5$/)
 	await serve(["0x01"], 0n)

@@ -15,8 +15,9 @@ export const ANVIL_ACCOUNTS = 16
 export const DEPLOYER_INDEX = 14
 export const USER_INDEX = 13
 
-export function anvilKey(index: number): Hex {
-	const key = mnemonicToAccount(ANVIL_MNEMONIC, { addressIndex: index }).getHdKey().privateKey
+/** The key at `index` on the mnemonic's account path `account`; anvil funds the first 16 of account 0 alone. */
+export function anvilKey(index: number, account = 0): Hex {
+	const key = mnemonicToAccount(ANVIL_MNEMONIC, { accountIndex: account, addressIndex: index }).getHdKey().privateKey
 	if (!key) throw new Error(`no private key for anvil index ${index}`)
 	return `0x${Buffer.from(key).toString("hex")}`
 }

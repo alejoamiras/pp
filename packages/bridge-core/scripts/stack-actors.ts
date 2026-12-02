@@ -1,8 +1,7 @@
 /**
  * Actors on a running local stack, for its scripts and its test suite: pool owners, Ethereum senders
  * and Aztec devices. Owners and senders sign from mnemonic indices far above the stack's own (0 for
- * the node's publisher, 12 to 15 for the demo, pp-env and the bridge deployer, 30 for the demo's
- * auto-approving postman), funded here and drawn
+ * the node's publisher, 12 to 15 for the demo, pp-env and the bridge deployer), funded here and drawn
  * afresh per process, so a re-run on a kept stack never meets a registered owner or a used nonce.
  * Local stack only: funding goes through anvil's own methods.
  */

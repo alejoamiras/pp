@@ -373,8 +373,8 @@ export async function planAssociationSet(o: PlanOptions): Promise<MockAspPlan> {
 	if (dropped.length > 0)
 		throw new Error(
 			`${dropped.length} of the previous ASP's ${previous.length} leaves would drop out, the first ${dropped[0]}: ` +
-				"the new owners or bounds leave them out, or a reorg took their deposits after the running ASP approved them " +
-				"(a dry run with the running settings that refuses too means the reorg)",
+				"the new owners or bounds leave them out, or the chain no longer yields them, a reorg being the likely reason " +
+				"(a dry run with the running settings that refuses too rules the settings out)",
 		)
 	const counts = scanner.counts()
 	return {
