@@ -389,6 +389,9 @@ describe("the stack session", () => {
 		const session = await r.open()
 		const [recovered] = await session.recover(RECIPIENT)
 		expect(recovered).toMatchObject({ id: "r1", recipient: RECIPIENT, step: "claimable", l1TxHash: TX })
+		expect(recovered?.receipt, "the receipt a claim sends carries no id or step").toEqual(RECEIPT)
+		r.client.recover.mockResolvedValueOnce([{ ...RECEIPT, id: "r1", step: "mined" }])
+		expect((await session.recover(RECIPIENT))[0]?.step).toBe("mined")
 		const [listed] = await session.records()
 		expect(listed?.recipient).toBe(RECIPIENT)
 		const signal = new AbortController().signal
