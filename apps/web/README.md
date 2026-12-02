@@ -99,8 +99,10 @@ When a shield, an unshield or a withdrawal from a label reverts, the page holds 
 unshields, withdrawals from a label, shields, request openings and claims, for every account, until
 the node marks that revert final. Once the node's finalized block reaches the revert's block, the
 page reads the transaction again before it ends the hold. If it reads included, the page shows it as
-done by the same rule and ends the hold. If it is never read again as included or reverted, the hold
-stays until the page reloads.
+done by the same rule, in the dialog that sent it too, and ends the hold. If it is never read again as
+included or reverted, the hold stays until the page reloads. For a ragequit, a public withdrawal and
+a request payment the page does not read a reverted transaction again, so one included after its
+block was replaced is not shown.
 
 ## The allow-list check
 
