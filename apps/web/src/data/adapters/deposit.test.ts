@@ -412,9 +412,11 @@ describe("the deposit port", () => {
 	})
 
 	test("reads at the latest block whether an unconfirmed deposit's note is in the vault, only for an intent it prepared", async () => {
-		const c = chain({ balance: 5_000n, allowance: 5_000n })
+		// The standing allowance is the debit, so each plan is the deposit alone.
+		const c = chain({ balance: 5_000n, allowance: 1_010n })
 		const port = c.port()
 		const intent = await port.prepare(1_000n)
+		expect(intent.steps.map((s) => s.kind)).toEqual(["deposit"])
 		c.wallets.push("no-receipt")
 		expect(await runAll(port, intent)).toEqual(["uncertain"])
 		expect(await port.landed(intent.id)).toBe(false)
@@ -426,6 +428,7 @@ describe("the deposit port", () => {
 		const own = 78n
 		c.prepareDeposit.mockResolvedValueOnce({ ...(await c.prepareDeposit(1_000n)), commitment: own })
 		const lost = await port.prepare(1_000n)
+		expect(lost.steps.map((s) => s.kind)).toEqual(["deposit"])
 		c.state.commitments.clear()
 		c.wallets.push("lose")
 		expect(await runAll(port, lost)).toEqual(["uncertain"])
@@ -440,9 +443,10 @@ describe("the deposit port", () => {
 	})
 
 	test("reads a mined deposit's note at its receipt's block, and rejects from a node without that receipt", async () => {
-		const c = chain({ balance: 5_000n, allowance: 5_000n })
+		const c = chain({ balance: 5_000n, allowance: 1_010n })
 		const port = c.port()
 		const intent = await port.prepare(1_000n)
+		expect(intent.steps.map((s) => s.kind)).toEqual(["deposit"])
 		c.wallets.push("no-receipt")
 		expect(await runAll(port, intent)).toEqual(["uncertain"])
 		const hash: Hash = `0x${"1".padStart(64, "0")}`
