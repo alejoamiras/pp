@@ -135,8 +135,9 @@ pub contract AspRootRegistry {
         );
     }
 
-    /// A dead address freezes posting. Clearing the block and the time lets the next poster recover
-    /// from a stolen key's `l1_block = u64::MAX`. The cleared record takes the next sequence, so a post
+    /// A dead address freezes posting. Clearing the block and the time lets the next poster recover from
+    /// an `l1_block` at the top of its range, whether a stolen key or the poster's Ethereum endpoint
+    /// supplied it. The cleared record takes the next sequence, so a post
     /// prepared against the record it replaces can no longer land. Each post or reset adds one, so the
     /// sequence cannot run out.
     #[external("public")]

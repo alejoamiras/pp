@@ -83,7 +83,8 @@ pub contract LabelledToken {
     }
 
     /// The public side of a paid request: the payer, the amount, and the commitment it completed, which
-    /// hides the recipient and the label.
+    /// hides the recipient and the label; a root post that adds only the label's leaf can tie this payment
+    /// to that leaf.
     #[event]
     struct RequestPaid {
         commitment: Field,
@@ -271,9 +272,9 @@ pub contract LabelledToken {
 
     /// Opens a request to pay the caller: a note under a new birth label whose amount its payer sets later.
     /// Returns the commitment; the code a payer needs is the commitment and the payment key, delivered back
-    /// in `RequestOpened`. Neither reveals the caller or the label. The label is announced to the registry's
-    /// birth intake now and spends once the registry's root admits it, which the intake does after the
-    /// payment.
+    /// in `RequestOpened`. Neither reveals the caller or the label, though a root post that adds only the
+    /// label's leaf can tie it to the payment. The label is announced to the registry's birth intake now and
+    /// spends once the registry's root admits it, which the intake does after the payment.
     #[external("private")]
     fn open_request() -> Field {
         // A reverted app phase would keep a setup-phase opening payable while the intake refuses it.
