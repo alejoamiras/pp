@@ -766,8 +766,8 @@ function heldReads() {
 /** The value beside a fact's term on screen. */
 const fact = (term: string) => screen.getAllByText(term).find((e) => e.tagName === "DT")?.nextElementSibling?.textContent
 
-/** A batch of A and B bridged to claimable, then a reload over the same store, on Balances. */
-async function reloadedBatch(store = storeWith(B60), then?: (first: App) => Promise<void>) {
+/** A batch of A and B bridged to claimable, then a reload over the same store, on Balances; `patch` is the reload's. */
+async function reloadedBatch(store = storeWith(B60), then?: (first: App) => Promise<void>, patch?: (s: DataSource) => DataSource) {
 	const first = await home(store)
 	await openMain(first, "160")
 	await submit(first)
@@ -776,7 +776,7 @@ async function reloadedBatch(store = storeWith(B60), then?: (first: App) => Prom
 	await screen.findByTestId("claim-card")
 	await then?.(first)
 	first.unmount()
-	return home(store)
+	return home(store, patch)
 }
 
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
@@ -916,6 +916,27 @@ describe("a bridge of several notes", () => {
 		])
 		await app.user.click(within(rows()[0] as HTMLElement).getByRole("button", { name: "Open" }))
 		screen.getByText("Approve the claim in your Aztec wallet")
+	})
+
+	test("after a reload, a record's Open and Claim together wait while the main form picks its notes, which reads idle", async () => {
+		const hold = { on: false }
+		const app = await reloadedBatch(
+			storeWith(B60, C40),
+			undefined,
+			sessionWith((session) => {
+				const port = session.batch as NonNullable<Session["batch"]>
+				return { batch: { ...port, limits: () => (hold.on ? new Promise<never>(() => {}) : port.limits()) } }
+			}),
+		)
+		await openMain(app, "40")
+		hold.on = true
+		await submit(app)
+		await app.user.click(sections().getByRole("button", { name: "Balances" }))
+		const open = within(screen.getAllByTestId("bridge-record")[0] as HTMLElement).getByRole("button", { name: "Open" })
+		expect([open, screen.getByRole("button", { name: "Claim 2 together" })].map((b) => [disabled(b), reasonOf(b)])).toEqual([
+			[true, "Finish the bridge in progress first."],
+			[true, "Finish the bridge in progress first."],
+		])
 	})
 
 	test("after a reload, records still pending at the RPC show as one transaction's group, each note's row keeping its own", async () => {

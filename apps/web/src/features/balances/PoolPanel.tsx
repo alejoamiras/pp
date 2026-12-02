@@ -42,11 +42,15 @@ function useScreenHeld(): string | undefined {
 	return undefined
 }
 
-/** Why the bridge on screen must not be replaced by another, or `undefined`: a wallet or the prover still has it. */
+/**
+ * Why the bridge on screen must not be replaced by another, or `undefined`: a wallet, the prover or the
+ * note picking still has it.
+ */
 function useScreenBusy(): string | undefined {
 	const { bridge } = useApp()
 	const held = useScreenHeld()
-	if (bridge.subject && (BUSY.has(bridge.machine.phase) || batchBusy(bridge.machine))) return "Finish the bridge in progress first."
+	const m = bridge.machine
+	if (bridge.subject && (bridge.picking || BUSY.has(m.phase) || batchBusy(m))) return "Finish the bridge in progress first."
 	return held
 }
 

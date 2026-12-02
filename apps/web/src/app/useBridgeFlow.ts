@@ -422,6 +422,8 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		machine,
 		subject,
 		screen: useMemo(() => screenMode(machine, subject, picking), [machine, subject, picking]),
+		/** The main form's Submit is reading the notes to pick, while the machine still reads idle. */
+		picking,
 		open,
 		resume,
 		readBack,
