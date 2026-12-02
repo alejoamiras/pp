@@ -530,6 +530,32 @@ describe("a tick, edges", () => {
 		expect(await poster({ ...ports, aspRootAt: async () => null }).tick()).toEqual({ post: false, reason: "empty_set" })
 	})
 
+	it("names the step a failed tick stopped at", async () => {
+		const steps: [keyof Ports, string][] = [
+			["tip", "tip"],
+			["record", "record"],
+			["poster", "poster"],
+			["selectL1", "l1Block"],
+			["aspRootAt", "aspRootAt"],
+			["aspRoot", "aspApi"],
+			["birthLeaves", "births"],
+			["post", "post"],
+		]
+		for (const [port, step] of steps) {
+			const { ports } = chain()
+			const lines: Record<string, unknown>[] = []
+			const failing = async () => {
+				throw new Error("socket closed")
+			}
+			const bot = poster({ ...ports, [port]: failing, log: (event, f) => lines.push({ event, ...f }) })
+			expect(await bot.tick(), port).toEqual({ post: false, reason: "error" })
+			expect(
+				lines.find((l) => l.event === "tick_failed"),
+				port,
+			).toMatchObject({ step, error: "socket closed" })
+		}
+	})
+
 	it("builds the birth root over the birth leaves sorted ascending", async () => {
 		const { s, ports } = chain()
 		const births = [7n, 3n, 9n, 1n, 8n, 2n, 10n, 5n, 4n, 6n]

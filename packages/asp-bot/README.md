@@ -38,7 +38,9 @@ counts: `births` and `requests` judged, `fresh` receipts read, `pending`, `unres
 `paidEvents`, `rescan` (`none`, `rollback` or `full`) and `syncMs`, the PXE sync. A tick that takes more
 than `tickWarnSec` (default 300) to decide writes `tick_slow`; the wait for a post's inclusion does not
 count. `births_stalled` warns once when the pending count has not fallen for `pendingStallTicks` ticks
-(default 10), and `births_unresolved` once when some births have stayed unresolved that long.
+(default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
+throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `record`, `poster`,
+`l1Block`, `aspRootAt`, `aspApi` (the ASP API's root or leaves), `births` or `post`.
 
 ### The list cadence
 

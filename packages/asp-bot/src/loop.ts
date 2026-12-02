@@ -41,6 +41,9 @@ type Halt =
 /** `asp_deferred`: the ASP API is needed but its request floor has not passed; not logged, since it repeats every tick. */
 export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred" | "error" }
 
+/** The part of a tick that was running, as `tick_failed` names it: each read, the API attempt, then the send. */
+export type Step = "tip" | "record" | "poster" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "post"
+
 type Pool = { root: bigint; leaves: bigint[] }
 /** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
 type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
@@ -86,7 +89,7 @@ export class Poster {
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
 	private resetAt: bigint | null = null
 	/** The running tick: its start, its birth counts once scanned, and its duration when it decided. */
-	private ctx: { started: number; counts?: BirthCounts; decidedMs?: number } = { started: 0 }
+	private ctx: { started: number; step: Step; counts?: BirthCounts; decidedMs?: number } = { started: 0, step: "tip" }
 	/** The sorted birth leaves and root last built, rebuilt only when the leaves differ. */
 	private births: { leaves: bigint[]; root: bigint } | null = null
 	/** The lowest pending count since it last dropped, and the ticks since then; `warned` once per stall. */
@@ -117,11 +120,11 @@ export class Poster {
 
 	/** One tick; the caller never runs two at once. A failed read or send is one log line and a skipped tick. */
 	async tick(postNow = false): Promise<TickResult> {
-		this.ctx = { started: this.now() }
+		this.ctx = { started: this.now(), step: "tip" }
 		try {
 			return await this.run(postNow)
 		} catch (e) {
-			this.log("tick_failed", { error: e instanceof Error ? e.message : String(e) })
+			this.log("tick_failed", { step: this.ctx.step, error: e instanceof Error ? e.message : String(e) })
 			return { post: false, reason: "error" }
 		} finally {
 			const ms = this.ctx.decidedMs ?? this.elapsedMs()
@@ -167,6 +170,7 @@ export class Poster {
 	private async run(postNow: boolean): Promise<TickResult> {
 		const p = this.ports
 		const tip = await p.tip()
+		this.ctx.step = "record"
 		const record = await p.record(tip.hash)
 		// `set_poster` clears at a sequence of its own, so a cleared sequence names one reset: a list cached
 		// before it is dropped once, and one fetched since is reused while the chain's root stays the same.
@@ -177,12 +181,16 @@ export class Poster {
 		// Before any other read can fail: after `set_poster` clears the roots, `/latest` must stop serving.
 		this.book.setCurrent(record)
 		this.book.prune(tip.time, record.sequence)
+		this.ctx.step = "poster"
 		const poster = await p.poster(tip.hash)
 		if (poster !== this.opts.self) return this.halt("not_poster", { poster: `0x${poster.toString(16)}` })
+		this.ctx.step = "l1Block"
 		const selected = await p.selectL1(tip.time)
 		if (!selected) return this.halt("no_l1_block", { aztecTime: tip.time })
+		this.ctx.step = "aspRootAt"
 		const root = await p.aspRootAt(selected)
 		if (root === null) return this.halt("empty_set", { l1Block: selected.number })
+		this.ctx.step = "aspApi"
 		const at = this.listAt(await this.poolFor(root), selected, tip.time - record.rootTime)
 		if (at === "deferred") return { post: false, reason: "asp_deferred" }
 		if (!at) return { post: false, reason: "asp_root_mismatch" }
@@ -193,6 +201,7 @@ export class Poster {
 	private async decideOn(tip: AztecTip, record: RootRecord, at: ListAt, postNow: boolean): Promise<TickResult> {
 		const { pool, e } = at
 		this.noteLanded(record)
+		this.ctx.step = "births"
 		const scan = await this.ports.birthLeaves(tip)
 		this.ctx.counts = scan.counts
 		this.watch(scan.counts)
@@ -236,6 +245,7 @@ export class Poster {
 			else if (d.reason !== "unchanged") this.log(d.reason, { sequence: record.sequence, l1Block: e.number })
 			return d
 		}
+		this.ctx.step = "post"
 		if (at.earlier && !(await this.stillMatched(at))) return { post: false, reason: "matched_block_unconfirmed" }
 		return this.send(d, record, { pool, birthLeaves }, tip.time)
 	}
