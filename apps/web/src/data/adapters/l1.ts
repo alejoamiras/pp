@@ -13,7 +13,6 @@ import {
 	defineChain,
 	getAddress,
 	type Hash,
-	http,
 	isAddress,
 	isAddressEqual,
 	isHash,
@@ -24,6 +23,8 @@ import {
 	type WalletClient,
 } from "viem"
 import { laggingTolerant } from "@pp/bridge-core/lagging"
+import { L1_READ_TIMEOUT_MS } from "@pp/bridge-core/timing"
+import { boundedHttp } from "@pp/l1-http"
 import type { PublicTarget } from "../../build/target"
 import { chainName } from "../chain"
 import { BridgeFailure, hasWalletCode, isUserRejection } from "../errors"
@@ -109,9 +110,10 @@ export function stackL1(
 	const chain = targetChain(t)
 	// It reads the operator's live contracts, whose `OffchainLookup` revert must not send the page elsewhere
 	// whatever the CSP allows. A read naming a block a load-balanced backend has not reached yet is retried
-	// at the transport, as the bridge client's own reader does on the same endpoint.
+	// at the transport, as the bridge client's own reader does on the same endpoint, and within the same bound per attempt.
 	const lagMs = bridgeTiming({ chainId: t.l1ChainId, l1Rpc: t.l1RpcUrl }).pollingIntervalMs
-	const reads = createPublicClient({ chain, transport: laggingTolerant(http(t.l1RpcUrl), lagMs), ccipRead: false })
+	const transport = laggingTolerant(boundedHttp(t.l1RpcUrl, { timeout: L1_READ_TIMEOUT_MS }), lagMs)
+	const reads = createPublicClient({ chain, transport, ccipRead: false })
 	const need = (): InjectedWallet => {
 		if (!wallet) throw new BridgeFailure("NO_SENDER")
 		return wallet

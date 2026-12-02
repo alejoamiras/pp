@@ -84,6 +84,8 @@ jobs:
               - 'packages/labelled-token/test/net/**'
               - 'packages/run-isolation/src/**'
               - 'packages/run-isolation/package.json'
+              - 'packages/l1-http/src/**'
+              - 'packages/l1-http/package.json'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'
