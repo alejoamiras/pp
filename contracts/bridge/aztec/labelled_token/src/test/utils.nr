@@ -122,7 +122,7 @@ pub unconstrained fn ragequit(s: Setup, from: AztecAddress, amount: u128, label:
 pub unconstrained fn exit_checked(s: Setup, from: AztecAddress, amount: u128, label: Field, path: LabelPath) {
     s.env.call_private(
         from,
-        BridgeStub::at(s.stub).exit_checked(s.token, amount, label, path.index, path.depth, path.siblings),
+        BridgeStub::at(s.stub).exit_checked(s.token, amount, label, path),
     );
 }
 

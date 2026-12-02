@@ -9,10 +9,10 @@ mod test;
 use aztec::protocol::traits::{Deserialize, Serialize};
 use poseidon::poseidon::bn254;
 
-/// The deepest path: a subtree path plus the level that joins the pool and birth subtrees.
-pub global MAX_DEPTH: u32 = 19;
 /// The deepest path inside one subtree, so each list holds at most `2^MAX_SUBTREE_DEPTH` leaves.
 pub global MAX_SUBTREE_DEPTH: u32 = 18;
+/// The deepest path: a subtree path plus the level that joins the pool and birth subtrees.
+pub global MAX_DEPTH: u32 = MAX_SUBTREE_DEPTH + 1;
 
 /// A path in `@zk-kit/lean-imt`'s proof format, ending at the registry's posted root. `depth` counts
 /// siblings (a lone left child is promoted unhashed, so it is not the tree height); bit `i` of `index`
