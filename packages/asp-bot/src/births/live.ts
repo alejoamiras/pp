@@ -13,7 +13,7 @@ import { type LogCursor, Tag } from "@aztec-labs/stdlib/logs"
 import { type BlockHeader, type TxEffect, type TxReceipt, verifyTxEffectMembershipWitness } from "@aztec-labs/stdlib/tx"
 import type { Anchoring, BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
 import { eventMeta } from "./events"
-import { allPages } from "./pages"
+import { allPages, PAYMENTS_PER_PAGE } from "./pages"
 import type { BirthPin, BirthSource } from "./source"
 
 type RawDebit = { birth_id: bigint; owner: AztecAddress; amount: bigint }
@@ -135,7 +135,13 @@ export async function liveBirthSource(o: {
 		async payments(token, fromBlock, pin): Promise<RequestPaid[]> {
 			// Anchored at the pin's hash: the node answers as of that block, or throws once it no longer holds it.
 			const referenceBlock = { number: BlockNumber(pin.number), hash: BlockHash.fromString(pin.hash) }
-			const query = { contractAddress: token, fromBlock: BlockNumber(fromBlock), toBlock: through(pin.number), referenceBlock }
+			const query = {
+				contractAddress: token,
+				fromBlock: BlockNumber(fromBlock),
+				toBlock: through(pin.number),
+				referenceBlock,
+				limitPerTag: PAYMENTS_PER_PAGE,
+			}
 			const page = async (afterLog: LogCursor | undefined) => {
 				const answer = await o.node.getPublicLogsByTags({ ...query, tags: [{ tag: new Tag(paidTag), afterLog }] })
 				// One page per tag asked; the node's schema also admits none, which must not read as the end.
