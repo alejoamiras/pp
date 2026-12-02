@@ -130,9 +130,9 @@ describe("LeanIMT properties (the TS tree against its own paths; Noir agreement 
 
 	// About 20 s to build on a fast host, so only the nightly sets FC_DEEP.
 	it.runIf(process.env.FC_DEEP === "1")(
-		"a tree of 2^17 + 1 leaves gives its first leaf a depth-18 path and its last a depth-1 path",
+		"a tree one leaf past a full tree a level short gives its first leaf a full-depth path and its last a depth-1 path",
 		() => {
-			const n = 2 ** 17 + 1
+			const n = 2 ** (MAX_SUBTREE_DEPTH - 1) + 1
 			const leaves = Array.from({ length: n }, (_, i) => BigInt(i + 1))
 			const tree = buildLeanImt(leaves)
 			expect(tree.path(0).depth).toBe(MAX_SUBTREE_DEPTH)
