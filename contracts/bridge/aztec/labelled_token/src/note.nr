@@ -61,7 +61,8 @@ impl NoteHash for LabelledNote {
 }
 
 /// How a request reaches its own owner. Unconstrained, so the prover picks the ciphertext and tag: a
-/// modified prover can tag a message for any handshake partner, not only itself. An address-derived
+/// modified prover can tag a message for any address, not only itself, since anyone can make any address
+/// a handshake partner. An address-derived
 /// secret, as the handshake registry stores its own notes: a non-interactive handshake would announce
 /// itself under a tag derived from the recipient's address alone, so whoever finds the opening could test
 /// it against candidate owners.

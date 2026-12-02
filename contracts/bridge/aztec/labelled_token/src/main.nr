@@ -74,7 +74,8 @@ pub contract LabelledToken {
     }
 
     /// The request's code, back to the recipient who opened it: a wallet's send returns no private return
-    /// value. `randomness` opens the commitment, so a reader can check that it pays the account it reads for.
+    /// value. It is delivered to the opener only, and `randomness` opens the commitment, so anyone who reads
+    /// this event can show which account the request pays.
     #[event]
     struct RequestOpened {
         commitment: Field,
@@ -83,9 +84,10 @@ pub contract LabelledToken {
         randomness: Field,
     }
 
-    /// The public side of a paid request: the payer, the amount, and the commitment it completed, which
-    /// hides the recipient and the label; a root post that adds only the label's leaf can tie this payment
-    /// to that leaf.
+    /// The public side of a paid request: the payer, the amount, and the commitment it completed. The
+    /// commitment hides the recipient from whoever lacks its randomness, and the label from all but the
+    /// opener and the registry's birth intake, whose `RequestAnnouncement` pairs label and commitment; a
+    /// root post that adds only the label's leaf can tie this payment to that leaf.
     #[event]
     struct RequestPaid {
         commitment: Field,
