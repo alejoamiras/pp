@@ -109,8 +109,8 @@ type Call = { readonly to: Address; readonly data: Hex }
 interface Planned {
 	readonly step: DepositStep
 	readonly call: Call
-	/** Whether the chain shows what the step is for. */
-	effect(): Promise<boolean>
+	/** Whether the chain shows what the step is for at block `at`, its receipt's; a node behind `at` throws. */
+	effect(at: bigint): Promise<boolean>
 }
 
 interface Intent {
@@ -125,11 +125,17 @@ function live(d: DepositDeps): void {
 	if (!d.open()) throw fail("SESSION_CLOSED")
 }
 
-const balanceOf = (d: DepositDeps) =>
-	d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "balanceOf", args: [d.owner] })
+const balanceOf = (d: DepositDeps, blockNumber?: bigint) =>
+	d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "balanceOf", args: [d.owner], blockNumber })
 
-const allowance = (d: DepositDeps) =>
-	d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "allowance", args: [d.owner, d.manifest.entrypoint] })
+const allowance = (d: DepositDeps, blockNumber: bigint) =>
+	d.reads.readContract({
+		address: d.terms.token,
+		abi: ERC20_ABI,
+		functionName: "allowance",
+		args: [d.owner, d.manifest.entrypoint],
+		blockNumber,
+	})
 
 /** The session's pool asset is the build's token, and the entrypoint's vault, its asset config and the portal's underlying all agree. */
 async function assetConfig(d: DepositDeps) {
@@ -145,7 +151,6 @@ async function assetConfig(d: DepositDeps) {
 	return config
 }
 
-/** The amount against the build's bound before any read, then the binding, then the entrypoint's minimum. */
 async function checked(d: DepositDeps, value: bigint) {
 	live(d)
 	if (typeof value !== "bigint" || value <= 0n) throw fail("DEPOSIT_AMOUNT_INVALID")
@@ -179,28 +184,38 @@ type Draft = Omit<Planned, "step"> & Omit<DepositStep, "id">
 
 function mintDraft(d: DepositDeps, debit: bigint, shortfall: bigint): Draft {
 	const data = encodeFunctionData({ abi: MINT_ABI, functionName: "mint", args: [d.owner, shortfall] })
-	return { kind: "mint", amount: shortfall, call: { to: d.terms.token, data }, effect: async () => (await balanceOf(d)) >= debit }
+	return { kind: "mint", amount: shortfall, call: { to: d.terms.token, data }, effect: async (at) => (await balanceOf(d, at)) >= debit }
+}
+
+const sameAddress = (a: string, b: Address) => isAddress(a, { strict: false }) && isAddressEqual(a, b)
+
+function approveArgs(data: Hex): readonly [Address, bigint] {
+	try {
+		const decoded = decodeFunctionData({ abi: ERC20_ABI, data })
+		if (decoded.functionName === "approve") return decoded.args
+	} catch {}
+	throw fail("DEPOSIT_CHECK_FAILED")
 }
 
 /** A prepared call, refused unless it is the owner's approval of the entrypoint on the token, or its deposit at the entrypoint. */
 function preparedDraft(d: DepositDeps, p: PreparedDeposit, c: DepositCall): Draft {
-	if (!isAddressEqual(c.from, d.owner)) throw fail("DEPOSIT_CHECK_FAILED")
+	if (!sameAddress(c.from, d.owner)) throw fail("DEPOSIT_CHECK_FAILED")
 	if (c.kind === "deposit") {
-		if (!isAddressEqual(c.to, d.manifest.entrypoint)) throw fail("DEPOSIT_CHECK_FAILED")
-		const effect = async () =>
+		if (!sameAddress(c.to, d.manifest.entrypoint)) throw fail("DEPOSIT_CHECK_FAILED")
+		const effect = async (at: bigint) =>
 			(await d.reads.readContract({
 				address: d.manifest.poolVault,
 				abi: VAULT_VIEWS,
 				functionName: "commitments",
 				args: [p.commitment],
+				blockNumber: at,
 			})) !== 0n
 		return { kind: "deposit", amount: p.value, call: c, effect }
 	}
-	const decoded = decodeFunctionData({ abi: ERC20_ABI, data: c.data })
-	if (decoded.functionName !== "approve" || !isAddressEqual(c.to, d.terms.token)) throw fail("DEPOSIT_CHECK_FAILED")
-	const [spender, amount] = decoded.args
+	if (!sameAddress(c.to, d.terms.token)) throw fail("DEPOSIT_CHECK_FAILED")
+	const [spender, amount] = approveArgs(c.data)
 	if (!isAddressEqual(spender, d.manifest.entrypoint)) throw fail("DEPOSIT_CHECK_FAILED")
-	return { kind: "approve", amount, call: c, effect: async () => (await allowance(d)) === amount }
+	return { kind: "approve", amount, call: c, effect: async (at) => (await allowance(d, at)) === amount }
 }
 
 /** 128 random bits: an intent id no page script can guess. */
@@ -221,14 +236,14 @@ async function prepare(d: DepositDeps, intents: Map<string, Intent>, value: bigi
 	const id = randomId()
 	const plan = drafts.map(({ kind, amount, call, effect }, i): Planned => ({ step: { id: `${id}.${i}`, kind, amount }, call, effect }))
 	intents.set(id, { plan, next: 0, state: "open" })
-	return { id, value: p.value, fee: p.fee, debit: p.debit, steps: plan.map((s) => s.step) }
+	return { id, value: p.value, fee: p.fee, debit: p.debit, steps: plan.map((s) => ({ ...s.step })) }
 }
 
 /** What a mined step came to: done only once its effect shows, which also accepts a replacement that did the same. */
 async function settled(sent: Hash, receipt: MinedReceipt, p: Planned): Promise<DepositStepOutcome> {
 	const txHash = receipt.hash
 	if (receipt.status !== "success") return { status: "failed", code: "DEPOSIT_STEP_REVERTED", txHash }
-	const shows = await p.effect().catch(() => null)
+	const shows = await p.effect(receipt.blockNumber).catch(() => null)
 	if (shows === null) return { status: "uncertain", txHash }
 	if (shows) return { status: "done", txHash }
 	const replaced = txHash.toLowerCase() !== sent.toLowerCase()
@@ -266,6 +281,7 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 	const p = intent?.state === "open" ? intent.plan[intent.next] : undefined
 	if (intent === undefined || p === undefined || p.step.id !== stepId) throw fail("DEPOSIT_STEP_REFUSED")
 	intent.state = "running"
+	// Whatever the step ends in, a throw included, ends the intent for good; only a done step reopens it for the next.
 	let outcome: DepositStepOutcome
 	try {
 		outcome = await sendStep(d, p, handoff)

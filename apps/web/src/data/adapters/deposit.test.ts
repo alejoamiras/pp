@@ -21,8 +21,11 @@ const MINT = parseAbi(["function mint(address to, uint256 amount)"])
 /** Fee 1%, minimum 10, so a deposit of 1,000 debits 1,010. */
 const CONFIG = { enabled: true, minAmount: 10n, vettingFeeBPS: 100n, maxRelayFee: 0n }
 
-/** What the wallet or the chain does with the next send; `speed-up` mines the same call under another hash, `cancel` a self-transfer. */
-type Wallet = "mine" | "revert" | "no-effect" | "cancel" | "speed-up" | "no-receipt" | "reject" | "lose"
+/**
+ * What the wallet or the chain does with the next send; `speed-up` mines the same call under another hash, `cancel` a
+ * self-transfer, and `behind` mines it where the reading node has not caught up: its latest state lacks the effect.
+ */
+type Wallet = "mine" | "revert" | "no-effect" | "cancel" | "speed-up" | "no-receipt" | "reject" | "lose" | "behind"
 
 const approve = (amount: bigint) => encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [ENTRYPOINT, amount] })
 
@@ -32,6 +35,7 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 	const sent: { to: Address; data: Hex }[] = []
 	const wallets: Wallet[] = []
 	const pending = new Map<Hash, { to: Address; data: Hex; wallet: Wallet }>()
+	let behind = false
 	const apply = (to: Address, data: Hex) => {
 		if (isAddressEqual(to, ENTRYPOINT)) {
 			state.commitments.set(COMMITMENT, 1n)
@@ -44,21 +48,25 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 		if (functionName === "approve") state.allowance = args[1] as bigint
 	}
 	const reads = {
-		readContract: vi.fn(async ({ functionName, args }: { functionName: string; args?: readonly unknown[] }) => {
-			const answers: Record<string, () => unknown> = {
-				poolVault: () => o.vault ?? VAULT,
-				assets: () => o.config ?? CONFIG,
-				underlying: () => o.underlying ?? TOKEN,
-				balanceOf: () => state.balance,
-				allowance: () => state.allowance,
-				commitments: () => state.commitments.get(args?.[0] as bigint) ?? 0n,
-			}
-			return (answers[functionName] as () => unknown)()
-		}),
+		readContract: vi.fn(
+			async ({ functionName, args, blockNumber }: { functionName: string; args?: readonly unknown[]; blockNumber?: bigint }) => {
+				if (behind && blockNumber !== undefined) throw new Error("header not found")
+				const answers: Record<string, () => unknown> = {
+					poolVault: () => o.vault ?? VAULT,
+					assets: () => o.config ?? CONFIG,
+					underlying: () => o.underlying ?? TOKEN,
+					balanceOf: () => state.balance,
+					allowance: () => state.allowance,
+					commitments: () => state.commitments.get(args?.[0] as bigint) ?? 0n,
+				}
+				return (answers[functionName] as () => unknown)()
+			},
+		),
 		waitForTransactionReceipt: vi.fn(async ({ hash }: { hash: Hash }) => {
 			const p = pending.get(hash)
 			if (!p || p.wallet === "no-receipt") throw new Error("timed out")
 			if (p.wallet === "mine" || p.wallet === "speed-up") apply(p.to, p.data)
+			if (p.wallet === "behind") behind = true
 			const replaced = p.wallet === "cancel" || p.wallet === "speed-up"
 			return {
 				status: p.wallet === "revert" ? "reverted" : "success",
@@ -216,6 +224,7 @@ describe("the deposit port", () => {
 		["mined without its effect", "no-effect", { status: "failed", code: "DEPOSIT_EFFECT_FAILED" }],
 		["replaced by a transaction that did something else", "cancel", { status: "failed", code: "DEPOSIT_STEP_REPLACED" }],
 		["unconfirmed within the wait", "no-receipt", { status: "uncertain", txHash: `0x${"1".padStart(64, "0")}` }],
+		["mined past what the reading node has seen", "behind", { status: "uncertain", txHash: `0x${"1".padStart(64, "0")}` }],
 		["lost past the handoff", "lose", { status: "uncertain" }],
 	] as const)("a step %s ends the intent and is never sent again", async (_, wallet, outcome) => {
 		const c = chain()
@@ -264,6 +273,19 @@ describe("the deposit port", () => {
 			"PROVING_FILES_FAILED",
 			"DEPOSIT_CHECK_FAILED",
 		])
+	})
+
+	test("refuses a prepared call it cannot read as checked, a malformed address or an unknown selector, before any send", async () => {
+		const c = chain()
+		const port = c.port()
+		const good = await c.prepareDeposit(1_000n)
+		const [approval, deposit] = good.calls
+		expect([approval?.kind, deposit?.kind]).toEqual(["approve", "deposit"])
+		for (const bad of [{ to: "0x05" }, { from: "not an address" }, { data: "0xdeadbeef" }]) {
+			c.prepareDeposit.mockResolvedValueOnce({ ...good, calls: [{ ...approval, ...bad } as never, deposit as never] })
+			expect(await refusal(port.prepare(1_000n)), JSON.stringify(bad)).toBe("DEPOSIT_CHECK_FAILED")
+		}
+		expect(c.sendTransaction).not.toHaveBeenCalled()
 	})
 })
 

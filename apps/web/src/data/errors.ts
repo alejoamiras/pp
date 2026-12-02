@@ -69,6 +69,7 @@ export type DepositCode =
 	| "DEPOSIT_STEP_REVERTED"
 	| "DEPOSIT_EFFECT_FAILED"
 	| "DEPOSIT_STEP_REPLACED"
+	| "DEPOSIT_QUOTE_CHANGED"
 
 /**
  * Why a label could not be checked. A list that timed out, did not match the chain, was larger than
@@ -198,6 +199,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"This step mined, but the chain does not show what it should have done, so the deposit stopped and nothing more was sent. Start again: the page reads your balance and allowance afresh.",
 	DEPOSIT_STEP_REPLACED:
 		"Your wallet replaced this step with a transaction that did something else, so the deposit stopped and nothing more was sent. Start again when you are ready.",
+	DEPOSIT_QUOTE_CHANGED:
+		"The pool's fee or your balance changed after you reviewed this deposit, so nothing was sent. Start again to review the new amounts.",
 	UNKNOWN: "Something went wrong, and we can't tell whether anything was sent. Reload to check.",
 }
 

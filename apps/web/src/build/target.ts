@@ -229,8 +229,8 @@ function stackTarget(file: string, sponsoredFpc: string | undefined, demoSender:
 		botUrl: m.bot.url,
 		sponsoredFpc,
 		demoSender: localDemoSender(m, demoSender),
-		// A stack's own ASP caps no deposit's value.
-		deposit: { token: p.asset, maxValue: null },
+		// Only the local stack's own ASP, which caps no value; a manifest naming a remote pool gets no deposit.
+		deposit: isLocalStack(m) ? { token: p.asset, maxValue: null } : null,
 	}
 }
 

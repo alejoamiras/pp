@@ -406,7 +406,6 @@ function batchPort(c: Ctx, live: () => void): BatchPort {
 	}
 }
 
-/** What a deposit reads and sends through: the owner's pool client, the page's reads, its guarded wallet and the receipt wait. */
 const sendDeps = (c: Ctx): Pick<DepositDeps, "owner" | "pool" | "reads" | "l1" | "timing"> => ({
 	owner: c.s.l1Address,
 	pool: c.s.pool,

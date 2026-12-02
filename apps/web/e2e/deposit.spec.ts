@@ -1,7 +1,8 @@
 /**
  * Mint and deposit on a stack build, as an owner no other spec knows: it registers, mints what it
- * lacks, approves and deposits from the page through the injected wallet, sees the stack's own
- * auto-approval reach the note in the same session, and bridges part of it. Payer: anvil, at two fresh
+ * lacks, approves and deposits from the page through the injected wallet, sees the note bridgeable
+ * without a reload once the stack's own auto-approval lands, and bridges part of it. A first read may
+ * already be approved, so the pending-to-approved turn is the unit suites' to prove. Payer: anvil, at two fresh
  * funded indices, the owner and the spend's sender. Estimated 90 s, measured 29 s on a 192-core host
  * (51 s with the worker's setup).
  */
@@ -24,8 +25,8 @@ const WAIT = { registered: 15_000, deposited: 15_000, approved: 35_000, mined: 8
 const step = stepLog("deposit-spec")
 
 // Fails if the page cannot register a fresh owner, mint its shortfall, approve and deposit through the
-// injected wallet as one checked run; if a note the page synced as pending does not turn bridgeable in
-// the same session once the ASP approves it; or if that note cannot be spent by the bridge.
+// injected wallet as one checked run; if the note never turns bridgeable without a reload once the ASP
+// approves it; or if the bridge cannot spend it.
 test("a fresh owner registers, mints and deposits from the page, sees the note turn bridgeable without a reload, and bridges part of it", async ({
 	page,
 	run,

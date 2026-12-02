@@ -88,8 +88,14 @@ function useDepositFlow(session: Session, port: DepositPort) {
 				if (current(n)) setView({ kind: "run", quote, run })
 			}
 			show({})
-			const deps = { port, owner: session.owner, live: live.context, chainId: source.deployment.chainId, current: () => current(n) }
-			const result = await runDeposit(deps, quote.value, (e) => {
+			const deps = {
+				port,
+				owner: session.owner,
+				live: live.walletContext,
+				chainId: source.deployment.chainId,
+				current: () => current(n),
+			}
+			const result = await runDeposit(deps, quote, (e) => {
 				if (e.kind === "prepared") show({ intent: e.intent })
 				if (e.kind === "done") show({ done: e.index + 1 })
 			})

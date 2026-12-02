@@ -6,7 +6,7 @@
  */
 import { type Address, type Hash, isAddressEqual } from "viem"
 import { codeOf, isWalletRefusal, type UiCode } from "./errors"
-import type { DepositIntent, DepositPort } from "./ports"
+import type { DepositIntent, DepositPort, DepositQuote } from "./ports"
 import { bindOwnerSend, type SendContext } from "./sends"
 
 export interface DepositDeps {
@@ -57,17 +57,28 @@ function stoppable(d: DepositDeps, demo: boolean): ReturnType<typeof bindOwnerSe
 	}
 }
 
-/** Proves a deposit of `value`, then sends its steps one at a time, reporting each through `on`. */
-export async function runDeposit(d: DepositDeps, value: bigint, on: (e: DepositEvent) => void): Promise<DepositResult> {
+/** Whether the intent takes and mints what the user reviewed: a fee or balance moved since leaves either changed. */
+function asReviewed(intent: DepositIntent, reviewed: Pick<DepositQuote, "debit" | "shortfall">): boolean {
+	const minted = intent.steps.find((s) => s.kind === "mint")?.amount ?? 0n
+	return intent.debit === reviewed.debit && minted === reviewed.shortfall
+}
+
+/** Proves the reviewed deposit, then sends its steps one at a time, reporting each through `on`. */
+export async function runDeposit(
+	d: DepositDeps,
+	reviewed: Pick<DepositQuote, "value" | "debit" | "shortfall">,
+	on: (e: DepositEvent) => void,
+): Promise<DepositResult> {
 	const now = d.live()
 	const refused = precheck(d, now)
 	if (refused) return refused
 	let intent: DepositIntent
 	try {
-		intent = await d.port.prepare(value)
+		intent = await d.port.prepare(reviewed.value)
 	} catch (err) {
 		return { ok: false, code: codeOf(err) ?? "PROVE_FAILED" }
 	}
+	if (!asReviewed(intent, reviewed)) return { ok: false, code: "DEPOSIT_QUOTE_CHANGED" }
 	on({ kind: "prepared", intent })
 	const bound = stoppable(d, now.demo ?? false)
 	let last: Hash | undefined

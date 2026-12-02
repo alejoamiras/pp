@@ -18,6 +18,8 @@ const INTENT: DepositIntent = {
 		{ id: "i.2", kind: "deposit", amount: 100n },
 	],
 }
+/** The quote the user confirmed, which `INTENT` matches. */
+const REVIEWED = { value: 100n, debit: 101n, shortfall: 101n }
 
 /** A port whose steps run their handoff, then answer from `outcomes` (done by default). */
 function rig(outcomes: DepositStepOutcome[] = []) {
@@ -46,7 +48,7 @@ describe("a deposit run", () => {
 		] as const) {
 			const r = rig()
 			r.ctx.now = { ...r.ctx.now, ...now }
-			expect(await runDeposit(r.deps, 100n, () => {})).toEqual({ ok: false, code })
+			expect(await runDeposit(r.deps, REVIEWED, () => {})).toEqual({ ok: false, code })
 			expect(r.port.prepare).not.toHaveBeenCalled()
 		}
 	})
@@ -59,7 +61,7 @@ describe("a deposit run", () => {
 		]
 		for (const change of changes) {
 			const r = rig()
-			const result = await runDeposit(r.deps, 100n, (e) => e.kind === "done" && change(r))
+			const result = await runDeposit(r.deps, REVIEWED, (e) => e.kind === "done" && change(r))
 			expect(result).toEqual({ ok: false, code: "CONTEXT_CHANGED", at: 1 })
 			expect(r.sent).toEqual(["i.0"])
 		}
@@ -71,7 +73,7 @@ describe("a deposit run", () => {
 			{ status: "done", txHash: tx },
 			{ status: "uncertain", txHash: tx },
 		])
-		expect(await runDeposit(uncertain.deps, 100n, () => {})).toEqual({
+		expect(await runDeposit(uncertain.deps, REVIEWED, () => {})).toEqual({
 			ok: false,
 			code: "DEPOSIT_UNCERTAIN",
 			at: 1,
@@ -80,7 +82,18 @@ describe("a deposit run", () => {
 		})
 		expect(uncertain.sent).toEqual(["i.0", "i.1"])
 		const ok = rig()
-		expect((await runDeposit(ok.deps, 100n, () => {})).ok).toBe(true)
+		expect((await runDeposit(ok.deps, REVIEWED, () => {})).ok).toBe(true)
 		expect(ok.sent).toEqual(["i.0", "i.1", "i.2"])
+	})
+
+	test("sends nothing when the prepared debit or mint differs from the quote the user reviewed", async () => {
+		for (const reviewed of [
+			{ ...REVIEWED, debit: 100n },
+			{ ...REVIEWED, shortfall: 0n },
+		]) {
+			const r = rig()
+			expect(await runDeposit(r.deps, reviewed, () => {})).toEqual({ ok: false, code: "DEPOSIT_QUOTE_CHANGED" })
+			expect(r.sent).toEqual([])
+		}
 	})
 })
