@@ -78,7 +78,7 @@ pub contract BridgeStub {
 
     /// Another app's message to the caller that opens the caller's self-pair handshake as an
     /// interactive one. Handshakes are per (sender, recipient) and shared across apps, so the token's
-    /// later self-deliveries reuse it.
+    /// later constrained deliveries to the caller (a send or a shield to itself) reuse it.
     #[external("private")]
     fn probe_interactive_handshake() {
         let me = self.msg_sender();

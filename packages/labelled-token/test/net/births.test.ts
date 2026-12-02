@@ -111,7 +111,7 @@ beforeAll(async () => {
 	bob = await holder(await connectPeer(nodeUrl))
 	await fund(alice, 60n, 40n)
 	await fund(bob, 40n, 0n)
-	await fund(carol, 10n, 0n)
+	await fund(carol, 10n, 1n)
 })
 
 describe("births", () => {
@@ -142,13 +142,17 @@ describe("births", () => {
 	})
 
 	test("a shield over the public balance reverts and leaves no note, announcement or birth nullifier", async () => {
+		// A send to itself opens carol's own pair first: a reverted first contact leaves the pair unopened,
+		// and the next send to it opens it again instead of failing.
+		await heartbeat()
+		await carol.token.methods.transfer_private(carol.from, 1n, L, LIVE.path(L, birthRoot)).send(sendOpts(carol) as never)
 		const { receipt } = await shield(carol, base.node, 15n)
 		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
 		const effect = await base.node.getTxEffect(receipt.txHash)
 		// Only the tx's own nullifier survives: no birth nullifier, no note, no delivered message.
 		expect([effect?.data.nullifiers.length, effect?.data.noteHashes.length, effect?.data.privateLogs.length]).toEqual([1, 0, 0])
 		expect(await publicBalance(carol.token, carol.from)).toBe(10n)
-		expect(await labels(carol.token, carol.from)).toEqual([])
+		expect(await labels(carol.token, carol.from)).toEqual([[L, 1n]])
 		expect((await announcements(desk.wallet, deployed.token.address, intake)).length).toBe(1)
 
 		// Each constrained delivery proves its predecessor's sequence nullifier, which the revert dropped,

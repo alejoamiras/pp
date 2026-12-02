@@ -357,8 +357,12 @@ describe("the hub on a local network", () => {
 			for (const p of [claimed, exited]) expect((await land(world.base.node, p)).executionResult).toBe(TxExecutionResult.SUCCESS)
 			const tags = async (p: Proven) =>
 				((await world.base.node.getTxEffect(p.tx.getTxHash()))?.data.privateLogs ?? []).map((l) => l.fields[0]?.toString())
+			// Each transaction's one private log is its note's: the claim's mint and the ragequit's change.
 			const [ofClaim, ofExit] = [await tags(claimed), await tags(exited)]
-			expect(ofClaim.filter((t) => t !== undefined && ofExit.includes(t))).toHaveLength(1)
+			expect(ofClaim).toHaveLength(1)
+			expect(ofExit).toHaveLength(1)
+			expect(ofClaim[0]).toBeDefined()
+			expect(ofClaim[0]).toBe(ofExit[0])
 			await settled(
 				() => labelBalance(claimer, x.label),
 				(v) => v === x.amount,
