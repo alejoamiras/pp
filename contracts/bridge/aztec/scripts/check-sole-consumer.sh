@@ -261,8 +261,8 @@ dep_source() {
 
 # The path dependencies the Nargo.toml at $1 declares, one per line. A manifest must keep to these
 # lines, so that no TOML spelling declares a dependency this reader misses: blank or comment lines;
-# `[package]` then `key = string` or a one-line array of strings; `[dependencies]` then
-# `name = { path = string }` or a git source of `git`, `tag`, `rev`, `branch` and `directory`
+# `[package]` then `key = string` or a one-line array of strings; `[dependencies]` then a lower-case
+# `name = { path = string }`, so no crate shares a name with a type the hub uses, or a git source of `git`, `tag`, `rev`, `branch` and `directory`
 # strings. A string holds no escape. Otherwise prints only the number of the first other line and
 # fails.
 manifest_paths() {
@@ -272,13 +272,14 @@ manifest_paths() {
 		my $str = qr/(?:"[^"\\]*"|\x27[^\x27]*\x27)/;
 		my $tail = qr/\s*(?:#.*)?$/;
 		my $key = qr/[A-Za-z0-9_-]+/;
+		my $crate = qr/[a-z0-9_-]+/;
 		my $git = qr/(?:git|tag|rev|branch|directory) *= *$str/;
 		chomp;
 		next if /^\s*(?:#.*)?$/;
 		if (/^\[(package|dependencies)\]$tail/) { $table = $1; next }
 		next if $table eq "package" && /^$key *= *(?:$str|\[ *(?:$str(?: *, *$str)*)? *,? *\])$tail/;
-		if ($table eq "dependencies" && /^$key *= *\{ *path *= *($str) *\}$tail/) { push @paths, substr($1, 1, -1); next }
-		next if $table eq "dependencies" && /^$key *= *\{ *$git(?: *, *$git)* *\}$tail/;
+		if ($table eq "dependencies" && /^$crate *= *\{ *path *= *($str) *\}$tail/) { push @paths, substr($1, 1, -1); next }
+		next if $table eq "dependencies" && /^$crate *= *\{ *$git(?: *, *$git)* *\}$tail/;
 		print "$.\n";
 		$bad = 1;
 		exit 1;
@@ -468,7 +469,9 @@ check_claim() {
 	body=$(fn_body claim_from_pool "$src")
 	params=$(fn_params "$body") || { violation "claim_from_pool's parameter list does not close"; return 1; }
 	! printf '%s' "$params" | grep -qE '\bmut\b' || { violation "claim_from_pool takes a mutable parameter"; return 1; }
-	printf '%s' "$params" | grep -qE '\bclaim_salt:' || { violation "claim_from_pool does not take claim_salt"; return 1; }
+	# A mutable reference changes `self`'s storage or context, or a pinned value, with no assignment.
+	! printf '%s' "$body" | grep -qE '&[[:space:]]*mut\b' || { violation "claim_from_pool takes a mutable reference"; return 1; }
+	printf '%s' "$params" | grep -qE '\bclaim_salt[[:space:]]*:' || { violation "claim_from_pool does not take claim_salt"; return 1; }
 	! printf '%s' "$params" | grep -qi secret || { violation "claim_from_pool takes a secret parameter"; return 1; }
 
 	r=$(bind_once "$body" 'self\.msg_sender\(\)') ||
@@ -914,7 +917,7 @@ self_test() {
 	printf 'pub fn take(context: &mut PrivateContext, c: Field, s: Field, p: EthAddress, i: Field) {\n    context.consume_l1_to_l2_message(c, [s], p, i);\n}\n' >"$tmp/quoted_path_dep/evil/src/lib.nr"
 	expect quoted_path_dep "a path dependency consumes an L1 to L2 message: evil"
 	local form
-	for form in 1 2 3 4; do
+	for form in 1 2 3 4 6; do
 		fixture "manifest_form_$form" 's/(\n}\n)$/\n$1/'
 		mkdir -p "$tmp/manifest_form_$form/evil/src"
 		printf '[package]\nname = "evil"\ntype = "lib"\n' >"$tmp/manifest_form_$form/evil/Nargo.toml"
@@ -924,7 +927,8 @@ self_test() {
 	printf '"evil" = { path = "../evil" }\n' >>"$tmp/manifest_form_2/hub/Nargo.toml"
 	printf '[dependencies.evil]\npath = "../evil"\n' >>"$tmp/manifest_form_3/hub/Nargo.toml"
 	printf 'evil = { path = "..\\u002Fevil" }\n' >>"$tmp/manifest_form_4/hub/Nargo.toml"
-	for form in 1 2 3 4; do
+	printf 'Evil = { path = "../evil" }\n' >>"$tmp/manifest_form_6/hub/Nargo.toml"
+	for form in 1 2 3 4 6; do
 		expect "manifest_form_$form" "hub/Nargo.toml line 9 is not in a form the guard reads"
 	done
 	fixture manifest_form_5 's/(\n}\n)$/\n$1/'
@@ -1044,6 +1048,8 @@ self_test() {
 	expect claim_assign_1 "claim_from_pool assigns to amount"
 	fixture claim_assign_2 's/(        let portal = )/        self.storage = other;\n$1/'
 	expect claim_assign_2 "claim_from_pool assigns to self"
+	fixture claim_ref_1 's/(        let portal = )/        let s = &mut self.storage;\n$1/'
+	expect claim_ref_1 "claim_from_pool takes a mutable reference"
 	local mint='self\.call\(LabelledToken::at\(token\)\.mint_from_bridge\(recipient, amount, label\)\);'
 	local consume='self\.context\.consume_l1_to_l2_message\(content, \[secret\], portal, message_leaf_index\);'
 	local order="claim_from_pool does not bind its five values, consume, then mint, as top-level statements"
