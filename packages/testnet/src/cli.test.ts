@@ -111,6 +111,9 @@ const BRIDGE = {
 	token: word(21),
 	registry: word(22),
 	deployBlock: "2",
+	decimals: 6,
+	nameWord: word(25),
+	symbolWord: word(26),
 	factoryTx: word(23),
 }
 

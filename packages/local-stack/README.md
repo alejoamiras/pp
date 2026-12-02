@@ -62,7 +62,9 @@ SANDBOX_L1_RPC=http://127.0.0.1:… SANDBOX_NODE_URL=http://127.0.0.1:…
 ## The manifest
 
 `PP_STACK_MANIFEST` names a `StackManifest` (`@pp/bridge-core`, `parseStackManifest`). It is
-written atomically, only once the stack is ready, and removed first on teardown. It is the one
+written atomically, only once the stack is ready, and removed first on teardown. Its `bridge` block
+carries the token's decimals and name and symbol words, which the deploy derived the token from; a
+manifest written without them fails the strict parse, so restart a stack kept from before. It is the one
 source of truth for consumers; the printed `SANDBOX_*` pair exists for scaffold-harness suites,
 which attach through it. The stack refuses to boot while either variable is non-empty, because
 scaffold's harness would attach to the chain they name and the pool would be deployed onto it.

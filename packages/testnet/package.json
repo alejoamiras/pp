@@ -6,7 +6,8 @@
 	"description": "The bridge on Sepolia and Aztec testnet: the deployment file, the key file and its guarded CLIs, and the rehearsal.",
 	"type": "module",
 	"exports": {
-		"./schema": "./src/schema.ts"
+		"./schema": "./src/schema.ts",
+		"./token-pins": "./src/token-pins.ts"
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit -p tsconfig.json",

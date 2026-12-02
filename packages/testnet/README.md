@@ -13,6 +13,12 @@ package deploys with pp-env's pinned build and approves through its own mock ASP
 existing pool and the operator's ASP. A run never edits the checkout: it writes a candidate section to
 `~/.cache/pp/testnet/<target>/<run>/`, which is checked and committed before the next run.
 
+The `bridge` section pins the token's `decimals`, `nameWord` and `symbolWord` as the factory registered
+them. `bridge.token` commits to all three: `@pp/testnet/token-pins` derives it from the file alone, under
+`expected.tokenClassId`, so the answer does not depend on which token class the checkout builds. The web
+build refuses a file whose pins do not derive its token, and `src/token-pins.test.ts` checks every
+committed file.
+
 A redeploy on a target is a new file with `generation: <n>` (2 or more; a file without one is the
 first) and its own `botPort`. Its runs go to `~/.cache/pp/testnet/<target>-g<n>/<run>/` and its bot's
 run id carries `<target>-g<n>`, so the earlier generation's journal, bot and pause stay its own.

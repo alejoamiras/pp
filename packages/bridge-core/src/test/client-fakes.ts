@@ -65,6 +65,9 @@ export function manifest(hub: Hex = HUB): StackManifest {
 			token: toHex(7n, { size: 32 }),
 			registry: toHex(0n, { size: 32 }),
 			deployBlock: 100n,
+			decimals: 6,
+			nameWord: "0x0054657374000000000000000000000000000000000000000000000000000000",
+			symbolWord: "0x0054535400000000000000000000000000000000000000000000000000000000",
 		},
 	}
 }
