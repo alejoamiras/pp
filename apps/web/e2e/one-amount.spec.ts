@@ -47,10 +47,10 @@ const step = stepLog("one-amount-spec")
 // Fails if the wallet refuses one transaction of two unshield calls, or of two exit_private calls,
 // behind the sponsored payment and through the grant; if the token refuses either label's checked path
 // in one transaction; if the exit's transaction publishes any public log but the hub's two tickets or
-// names the account in one; if Exits does not list both tickets from the chain; or if Collect all does not
-// pay both in one Multicall3 transaction through the browser wallet, with the page's gas limit and the
-// portal's events read back. The unit suite fakes the wallet, the token and the chain; the bridge stack
-// suite's batch skips the page and the wallet.
+// names the account in one; if Exits does not list both tickets from the chain; or if Collect all through
+// the browser wallet does not leave both read back as collected and the payee holding exactly the
+// withdrawal. The unit suite fakes the wallet, the token and the chain; the bridge stack suite's batch,
+// which checks the gas limit sent, skips the page and the wallet.
 test("unshields one amount from two labels in one approval, then withdraws another from two labels in one approval as two tickets that Exits lists and collects in one transaction", async ({
 	page,
 	run,
