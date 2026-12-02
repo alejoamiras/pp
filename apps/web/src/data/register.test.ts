@@ -36,6 +36,8 @@ function world(o: {
 		now: { owner: OWNER, account: o.account ?? OWNER, chainId: CHAIN, epoch: null, aztecAccounts: [] },
 	}
 	const steps: (bigint | undefined)[] = []
+	/** Each balance read's `after`, in order. */
+	const balances: (bigint | undefined)[] = []
 	const asked: RegistrationCall["function"][] = []
 	const pending = new Map<Hash, { fn: RegistrationCall["function"]; wallet: Wallet }>()
 	const afterReceipt: (() => void)[] = []
@@ -77,14 +79,15 @@ function world(o: {
 			const mined = REPLACES.has(p.wallet) ? REPLACEMENT : hash
 			return { status: p.wallet === "revert" ? "reverted" : "success", blockNumber: chain.block, hash: mined }
 		},
-		async ethBalance() {
+		async ethBalance(after) {
+			balances.push(after)
 			const next = eth.shift() ?? 10n ** 18n
 			if (next === "fail") throw new Error("the RPC dropped the balance read")
 			return next
 		},
 	} satisfies Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt" | "ethBalance">
 	const run = () => registerOwner({ session, live: () => ctx.now, chainId: CHAIN })
-	return { chain, ctx, steps, asked, afterReceipt, run }
+	return { chain, ctx, steps, balances, asked, afterReceipt, run }
 }
 
 const hash = (i: number) => `0x${i.toString(16).padStart(64, "0")}`
@@ -170,10 +173,11 @@ describe("registerOwner", () => {
 		expect(w.asked).toEqual(asked)
 	})
 
-	it("sends anyway when the balance read fails: only a read of none refuses", async () => {
+	it("reads the balance before each send, the second no earlier than the first receipt, and sends anyway when it fails", async () => {
 		const w = world({ wallets: [], eth: ["fail", "fail"] })
 		expect(await w.run()).toEqual({ ok: true })
 		expect(w.asked).toEqual(["setAuthPolicy", "setViewingKey"])
+		expect(w.balances).toEqual([undefined, 11n])
 	})
 
 	it("refuses the second step once the selected account changed after the first receipt", async () => {

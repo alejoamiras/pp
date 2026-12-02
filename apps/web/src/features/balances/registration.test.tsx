@@ -2,6 +2,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { messageOf } from "../../data/errors"
+import { LABELS } from "../../data/fixtures/seed"
 import type { DataSource } from "../../data/source"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
 
@@ -9,6 +10,19 @@ afterEach(cleanup)
 
 const step = () => within(screen.getByTestId("register-step"))
 const registerButton = () => step().getByRole<HTMLButtonElement>("button", { name: "Register" })
+
+/** The fixture session with its owner's ETH read through `read`. */
+const withBalance =
+	(read: () => Promise<bigint>) =>
+	(s: DataSource): DataSource => ({
+		...s,
+		sessions: {
+			...s.sessions,
+			async open(a) {
+				return { ...(await s.sessions.open(a)), ethBalance: read }
+			},
+		},
+	})
 
 function unregistered(patch?: (s: DataSource) => DataSource) {
 	const app = renderApp(patch ? { patch } : {})
@@ -54,6 +68,55 @@ describe("the pool registration step", () => {
 			)
 			cleanup()
 		}
+	})
+
+	test("an owner this page registered whose notes have all left the pool is not told of a first note", async () => {
+		const app = renderApp({
+			store: seededStore((s) => {
+				s.notes = [{ commitment: 0x1001n, label: LABELS.bridgeable, value: 1n, status: "exited" }]
+				s.bridges = []
+			}),
+		})
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		await app.user.click(registerButton())
+		await screen.findByText(/^This app finds no notes for this account in this pool\./)
+	})
+
+	test("reads an owner with no ETH again at the app's poll, and a read that then fails leaves Register to the send", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		const reads: bigint[] = [0n, 0n]
+		const app = renderApp({ poll: 6_000, patch: withBalance(async () => reads.shift() ?? Promise.reject(new Error("dropped"))) })
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await step().findByText(messageOf("REGISTER_NO_ETH"))
+		await act(() => vi.advanceTimersByTimeAsync(6_000))
+		expect(reads).toEqual([])
+		expect(registerButton().disabled).toBe(true)
+		await act(() => vi.advanceTimersByTimeAsync(6_000))
+		await waitFor(() => expect(registerButton().disabled).toBe(false), { timeout: 4_000 })
+	})
+
+	test("a run its first call left with no ETH names that call once, and no-ETH text outlives neither the balance nor a top-up", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		const held = { sent: () => 0, topped: false }
+		const app = renderApp({ poll: 6_000, patch: withBalance(async () => (held.sent() === 0 || held.topped ? 10n ** 18n : 0n)) })
+		held.sent = () => app.control.state().sent.l1
+		app.control.unregisterOwner()
+		await clickSignIn(app.user)
+		await screen.findByTestId("register-step")
+		await app.user.click(registerButton())
+		const failed = await screen.findByTestId("register-failed")
+		expect(failed.dataset.code).toBe("REGISTER_NO_ETH")
+		within(failed).getByText(/The keystore now holds the key an earlier transaction of this registration was for/)
+		await waitFor(() => expect(step().getAllByText(messageOf("REGISTER_NO_ETH"))).toHaveLength(1))
+		held.topped = true
+		await act(() => vi.advanceTimersByTimeAsync(6_000))
+		await waitFor(() => expect(registerButton().disabled).toBe(false))
+		expect(step().queryByText(messageOf("REGISTER_NO_ETH"))).toBeNull()
 	})
 
 	test("says before any send that an owner with no ETH cannot pay for it, and sends nothing", async () => {

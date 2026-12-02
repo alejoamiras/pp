@@ -133,6 +133,22 @@ describe("the main entry", () => {
 		expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe(why)
 	})
 
+	test("keeps the zero figure while the portal is full, since no approval would open it", async () => {
+		const store = memoryStore()
+		createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
+			for (const n of s.notes) n.status = "pending"
+		})
+		const full = sessionWith((session) => {
+			const batch = session.batch
+			return batch ? { batch: { ...batch, limits: async () => ({ ...(await batch.limits()), capacity: 0n }) } } : {}
+		})
+		const app = renderApp({ store, patch: full })
+		act(() => app.control.selectL1Account("owner"))
+		await signIn(app.user)
+		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toMatch(/^Bridge at most 0 USDC/))
+		expect(mainEntry().queryByText(/Nothing to bridge yet/)).toBeNull()
+	})
+
 	test("shows the most one bridge carries, and no row calls a usable note out of it, since an amount can pick any", async () => {
 		await home(storeWith(...FIVE))
 		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 230 USDC (up to 4 notes)"))

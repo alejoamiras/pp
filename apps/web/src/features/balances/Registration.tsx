@@ -3,7 +3,7 @@
  * in for the note list: senders cannot encrypt to the owner, or its spends have no keystore leaf.
  * Notes this client already found under its own viewing key still count in the total above it.
  */
-import { useIsMutating, useMutation, useMutationState, useQuery } from "@tanstack/react-query"
+import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import { isAddressEqual } from "viem"
 import { useApp } from "../../app/context"
@@ -30,10 +30,11 @@ const REGISTER_MESSAGES: Partial<Record<UiCode, string>> = {
 
 const UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "TX_UNCONFIRMED", "RPC_INCONSISTENT", "REVERTED"])
 
-function RegisterFailed({ failed, onCheck }: { failed: Failed; onCheck(): void }) {
+/** `quiet` leaves out the code's sentence, for a refusal something current on screen already answers. */
+function RegisterFailed({ failed, quiet, onCheck }: { failed: Failed; quiet: boolean; onCheck(): void }) {
 	return (
 		<div className="mt-2 grid gap-1" role="alert" data-testid="register-failed" data-code={failed.code}>
-			<p>{REGISTER_MESSAGES[failed.code] ?? messageOf(failed.code)}</p>
+			{quiet ? null : <p>{REGISTER_MESSAGES[failed.code] ?? messageOf(failed.code)}</p>}
 			{failed.done ? (
 				<p className="text-xs" title={failed.done}>
 					The keystore now holds the key an earlier transaction of this registration was for, and that transaction mined:{" "}
@@ -54,22 +55,28 @@ function RegisterFailed({ failed, onCheck }: { failed: Failed; onCheck(): void }
 	)
 }
 
-/** How often an owner with no ETH is read again, so funding it opens Register without a reload. */
-const UNFUNDED_POLL_MS = 15_000
-
-/** Why the owner cannot register from here now, or `undefined`. */
-function useRegisterBlock(session: Session, busy: boolean): string | undefined {
-	const { source, live } = useApp()
-	const { account, chainId } = useLive(live)
+/**
+ * The owner's ETH as last read, `undefined` until a read stands; a failed read clears it, leaving the send to decide.
+ * A read of none is read again at the app's poll, so funding the owner opens Register without a reload.
+ */
+function useEthBalance(session: Session): bigint | undefined {
+	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
 	const eth = useQuery({
 		queryKey: [REGISTRATION_KEY, "eth", session.owner],
 		queryFn: () => session.ethBalance(),
-		refetchInterval: (q) => (q.state.data === 0n ? UNFUNDED_POLL_MS : false),
+		refetchInterval: (q) => (typeof poll === "number" && q.state.data === 0n ? poll : false),
 	})
+	return eth.isSuccess ? eth.data : undefined
+}
+
+/** Why the owner cannot register from here now, or `undefined`. */
+function useRegisterBlock(session: Session, busy: boolean, eth: bigint | undefined): string | undefined {
+	const { source, live } = useApp()
+	const { account, chainId } = useLive(live)
 	if (busy) return "Your Ethereum wallet has the registration."
 	if (account === null || !isAddressEqual(account, session.owner)) return messageOf("REGISTER_FROM_OWNER")
 	if (chainId !== source.deployment.chainId) return messageOf("CHAIN_MISMATCH")
-	if (eth.data === 0n) return messageOf("REGISTER_NO_ETH")
+	if (eth === 0n) return messageOf("REGISTER_NO_ETH")
 	return undefined
 }
 
@@ -92,6 +99,8 @@ function useRegisterRun(session: Session) {
 		mutationKey,
 		mutationFn: () => registerOwner({ session, live: live.walletContext, chainId: source.deployment.chainId }),
 		onSettled: () => refresh(),
+		// The outcome outlives every observer until a reload: once registered, the step that observed it is gone.
+		gcTime: Number.POSITIVE_INFINITY,
 	})
 	const busy = useIsMutating({ mutationKey }) > 0
 	const latest = useMutationState({ filters: { mutationKey }, select: (m) => m.state }).at(-1)
@@ -103,7 +112,11 @@ function useRegisterRun(session: Session) {
 
 function RegisterStep({ session, next, onCheck }: { session: Session; next: RegistrationCall["function"]; onCheck(): void }) {
 	const { register, busy, failed } = useRegisterRun(session)
-	const block = useRegisterBlock(session, busy)
+	const eth = useEthBalance(session)
+	const block = useRegisterBlock(session, busy, eth)
+	// Once a balance read stands, it speaks for the balance now: a run refused for none keeps only the call that mined.
+	const quiet = failed?.code === "REGISTER_NO_ETH" && eth !== undefined
+	const shown = failed && !busy && !(quiet && failed.done === undefined) ? failed : undefined
 	const calls = next === "setAuthPolicy" ? "two Ethereum transactions" : "one more Ethereum transaction"
 	return (
 		<Callout tone="attn" title="Register with the pool" role="status">
@@ -118,7 +131,7 @@ function RegisterStep({ session, next, onCheck }: { session: Session; next: Regi
 					</ActionButton>
 					<SwitchNetwork variant="secondary" />
 				</div>
-				{failed && !busy ? <RegisterFailed failed={failed} onCheck={onCheck} /> : null}
+				{shown ? <RegisterFailed failed={shown} quiet={quiet} onCheck={onCheck} /> : null}
 			</div>
 		</Callout>
 	)

@@ -4,6 +4,7 @@ import { useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
+import type { Bridgeable } from "../../data/bridge-driver"
 import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
 import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
@@ -91,7 +92,8 @@ function MainBridge({ pool }: { pool: PoolState }) {
 			</div>
 		)
 	const data = figure.data
-	const empty = data?.max === 0n ? nothingBridgeable(data.left) : undefined
+	const awaiting = data !== undefined && awaitsApproval(data)
+	const empty = awaiting ? AWAITING_APPROVAL : data?.max === 0n ? messageOf("NOTE_NOT_BRIDGEABLE") : undefined
 	const failed = figure.isError ? messageOf(codeOf(figure.error) ?? "RPC_FAILED") : undefined
 	const reason = block ?? failed ?? empty
 	return (
@@ -99,7 +101,7 @@ function MainBridge({ pool }: { pool: PoolState }) {
 			<ActionButton
 				variant="primary"
 				disabledReason={reason}
-				sharedReasonId={empty !== undefined && reason === empty ? emptyId : undefined}
+				sharedReasonId={awaiting && reason === empty ? emptyId : undefined}
 				onClick={() => {
 					bridge.openMain()
 					go("bridge")
@@ -109,18 +111,18 @@ function MainBridge({ pool }: { pool: PoolState }) {
 			</ActionButton>
 			{data ? (
 				<p id={emptyId} className="text-meta text-ink-2">
-					{empty ?? <BridgeableFigure figure={data} />}
+					{awaiting ? AWAITING_APPROVAL : <BridgeableFigure figure={data} />}
 				</p>
 			) : null}
 		</div>
 	)
 }
 
-/** Why no amount bridges now: most often a note still waiting for the pool's approval. */
-function nothingBridgeable(left: readonly Left[]): string {
-	return left.some((l) => l.why === "not-approved")
-		? "Nothing to bridge yet: a note can be bridged once the pool approves it."
-		: messageOf("NOTE_NOT_BRIDGEABLE")
+const AWAITING_APPROVAL = "Nothing to bridge yet: a note can be bridged once the pool approves it."
+
+/** Whether approval alone stands between the notes and a bridge: none usable, each waiting on it, and the portal not full. */
+function awaitsApproval(figure: Bridgeable): boolean {
+	return figure.max === 0n && figure.input.capacity > 0n && figure.left.length > 0 && figure.left.every((l) => l.why === "not-approved")
 }
 
 /** A record whose transaction the RPC holds unmined: its hash, and no send until it lands or drops. */
@@ -389,18 +391,19 @@ function NoteList({ rows, pool }: { rows: readonly NoteRow[]; pool: PoolState })
 	)
 }
 
-/** What an empty list says: plainly the newcomer case when this page registered the owner, which can then hold no note. */
-function noNotesText(registered: boolean, deposits: boolean): string {
+/** What an empty list says: plainly the newcomer case when it is one, an owner this page registered that never held a note. */
+function noNotesText(first: boolean, deposits: boolean): string {
 	const how = deposits ? "Use Mint and deposit" : "Deposit through the pool app"
-	if (registered) return `Your account is registered. ${how} to create your first note.`
+	if (first) return `Your account is registered. ${how} to create your first note.`
 	return `This app finds no notes for this account in this pool. ${how} to create one. Notes from an earlier version of this app, or from another account, don't show here.`
 }
 
-function NoNotes({ session, onDeposit }: { session: Session; onDeposit(): void }) {
+/** `none`: the pool lists no note at all for the owner, spent and exited ones included. */
+function NoNotes({ session, none, onDeposit }: { session: Session; none: boolean; onDeposit(): void }) {
 	const registered = useRegisteredHere(session)
 	return (
 		<EmptyState title="No notes yet" action={<DepositEntry session={session} onOpen={onDeposit} variant="primary" />}>
-			{noNotesText(registered, session.deposit !== undefined)}
+			{noNotesText(registered && none, session.deposit !== undefined)}
 		</EmptyState>
 	)
 }
@@ -427,7 +430,7 @@ function PoolNotes({ session, onDeposit }: { session: Session; onDeposit(): void
 		)
 	const view = poolNotesView(pool.data.notes)
 	if (view.rows.length === 0 && view.emptyCount === 0 && pool.data.bridges.length === 0)
-		return <NoNotes session={session} onDeposit={onDeposit} />
+		return <NoNotes session={session} none={pool.data.notes.length === 0} onDeposit={onDeposit} />
 	return (
 		<div className="grid gap-3">
 			<BridgesInProgress pool={pool.data} />

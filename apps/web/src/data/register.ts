@@ -74,7 +74,7 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 		if (stop) return run.failed(stop)
 		run.movedPast(last)
 		// Only a read of exactly none refuses: a failed read leaves the send, and the wallet, to decide.
-		if ((await d.session.ethBalance().catch(() => null)) === 0n) return run.failed({ ok: false, code: "REGISTER_NO_ETH" })
+		if ((await d.session.ethBalance(last?.block).catch(() => null)) === 0n) return run.failed({ ok: false, code: "REGISTER_NO_ETH" })
 		const mined = await sendOne(d, step.call, bound)
 		if ("ok" in mined) return run.failed(mined)
 		run.mined(mined)
