@@ -73,8 +73,8 @@ settle separately. `exitStatus` and `settle` key a ticket by its witness's `(epo
 by content. `settleBatch` reads each ticket again and simulates the batch, leaving out what would
 fail until exactly the batch it sends passes, then sends with a gas limit from a per-ticket bound
 rather than an estimate, which a batch whose calls may fail could pass while an inner settle runs out
-of gas. Each ticket's outcome is the portal's `ExitSettled` for its pair, all read at one header after
-the receipt, whose block must still be canonical; the outer call's status decides nothing, and a sent
+of gas. Each ticket's outcome is the portal's `ExitSettled` for its pair, all read at the receipt's own
+block, which must still be canonical; the outer call's status decides nothing, and a sent
 ticket it cannot confirm reads `uncertain`, never unpaid. It is refused where Multicall3's pinned code
 is missing (`settleLimit()` is then 0). `ragequitPayload` and `exitPublicPayload` build the hub's `ragequit` and `exit_public`
 for the holder's wallet to send, from the request as it was at the call, and refuse a payee whose

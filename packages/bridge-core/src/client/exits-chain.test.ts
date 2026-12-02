@@ -1131,15 +1131,22 @@ describe("settleBatch", () => {
 		expect(writeContract.mock.calls[0]![0]).toMatchObject({ gas: settleBatchGas(paths) })
 	})
 
-	it("sends the tickets it was given though the caller's array changes while it reads", async () => {
-		const { c, l1, writeContract, tickets } = await setup()
-		const given = [...tickets]
-		const run = settleBatch(c, given, l1)
-		given[1] = { ...given[0]!, payee: getAddress(OUT_ELSEWHERE.payee), messageIndexInTx: 1 }
-		await run
-		const calls = (writeContract.mock.calls[0]![0] as Batch).args[0] as Call3[]
-		const payees = calls.map((x) => decodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, data: x.callData }).args[0])
-		expect(payees).toEqual(tickets.map((t) => t.payee))
+	it("reads each sent ticket's outcome at the receipt's own block, though the head has moved on", async () => {
+		const { c, l1, state, reader, tickets } = await setup({ skip: [1] })
+		let from = 0
+		let at: Hash | undefined
+		reader.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }: { hash: Hash }) => {
+			const r = receiptAt(state, hash)
+			from = state.calls.length
+			at = r.blockHash
+			state.head += 2n
+			return r
+		})
+		const outcomes = await settleBatch(c, tickets, l1)
+		expect(outcomes.map((o) => o.kind)).toEqual(["collected", "failed", "collected"])
+		const after = state.calls.slice(from)
+		expect(after.length).toBeGreaterThan(0)
+		expect(after).toEqual(after.map(() => ({ blockHash: at })))
 	})
 
 	type World = Awaited<ReturnType<typeof setup>>

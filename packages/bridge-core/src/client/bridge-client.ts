@@ -184,19 +184,21 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	const recordsContext = async (): Promise<RecordsContext> => ({ deployment: await deployment(), reader, node, store })
 	const exitContext = async (): Promise<ExitContext> => ({ deployment: await deployment(), reader, node, timing })
 	const exits = <T>(f: (c: ExitContext) => Promise<T>) => guarded(async () => f(await exitContext()))
-	// `read` takes the request's fields by name at the call, before anything awaits: an app that
-	// reuses a mutable form object would otherwise get a payload other than the one its user
-	// confirmed. Named reads, not a spread, so a getter-backed form keeps working; a read that throws
-	// still rejects as the client's error.
-	const payload = <A>(read: () => A, build: (d: ClientDeployment, a: A) => Promise<ExecutionPayload>): Promise<ExecutionPayload> => {
+	// `read` takes the request at the call, before anything awaits: an app that reuses a mutable
+	// form object or list would otherwise get a payload or batch other than the one its user
+	// confirmed. A read that throws still rejects as the client's error.
+	const atCall = <A, T>(read: () => A, run: (a: A) => Promise<T>): Promise<T> => {
 		let asCalled: A
 		try {
 			asCalled = read()
 		} catch (e) {
 			return Promise.reject(translate(e))
 		}
-		return guarded(async () => build((await exitContext()).deployment, asCalled))
+		return run(asCalled)
 	}
+	// Named reads, not a spread, so a getter-backed form keeps working.
+	const payload = <A>(read: () => A, build: (d: ClientDeployment, a: A) => Promise<ExecutionPayload>): Promise<ExecutionPayload> =>
+		atCall(read, (a) => guarded(async () => build((await exitContext()).deployment, a)))
 	return Object.freeze({
 		preflight: async (a) => preflight({ deployment: await deployment(), node, preflights }, a),
 		submit: (spend, l1, s, o) => submit(submitContext, spend, l1, s, o),
@@ -236,7 +238,11 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		exitTicketsInTx: (tx, group) => exits((c) => exitTicketsInTx(c, tx, group)),
 		exitStatus: (t) => exits((c) => exitStatus(exitReads(c), t)),
 		settle: (t, l1) => exits((c) => settle(c, t, l1)),
-		settleBatch: (tickets, l1, onPlan) => exits((c) => settleBatch(c, tickets, l1, onPlan)),
+		settleBatch: (tickets, l1, onPlan) =>
+			atCall(
+				() => tickets.map((t) => ({ ...t })),
+				(own) => exits((c) => settleBatch(c, own, l1, onPlan)),
+			),
 		settleLimit: () => exits(async (c) => (c.deployment.maxBatch > 1 ? MAX_SETTLES : 0)),
 	} satisfies BridgeClient)
 }

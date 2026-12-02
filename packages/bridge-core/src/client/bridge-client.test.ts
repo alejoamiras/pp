@@ -395,6 +395,21 @@ describe("createBridgeClient", () => {
 		expect(call?.args.slice(1, 7).map((x) => x.toBigInt())).toEqual([0xbeefn, 1n, 3n, 1n, 1n, 5n])
 	})
 
+	it("settleBatch checks and sends the tickets as called, not as the caller edits its list before it resolves", async () => {
+		const ticket = (payee: Address, messageIndexInTx: number): ExitTicket => ({
+			kind: "public",
+			token: HUB,
+			payee,
+			amount: 1n,
+			l2TxHash: toHex(1n, { size: 32 }),
+			messageIndexInTx,
+		})
+		const given = [ticket("0x000000000000000000000000000000000000bEEF", 0), ticket("0x000000000000000000000000000000000000bEEF", 1)]
+		const run = setup().client.settleBatch(given, {} as never)
+		given[1] = ticket("0x000000000000000000000000000000000000dEaD", 1)
+		await expect(run).rejects.toMatchObject({ code: "STAGE_UNSUPPORTED" })
+	})
+
 	it("refuses to wait for a claim when the deployment check fails", async () => {
 		const t = setup({ chainId: 1 })
 		const receipt = { messageKey: toHex(1n, { size: 32 }) } as BridgeReceipt
