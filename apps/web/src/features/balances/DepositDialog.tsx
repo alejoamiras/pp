@@ -83,8 +83,8 @@ function depositMaybeOut(run: Run): DepositIntent | null {
 	return at !== undefined && run.intent?.steps[at]?.kind === "deposit" ? run.intent : null
 }
 
-/** Whether a dialog opens on the kept run rather than the form: a second deposit waits for the first's check. */
-const reopens = (kept: DepositRun | null) => kept !== null && !kept.run.landed && depositMaybeOut(kept.run) !== null
+/** Whether the dialog shows the kept run at any stage, the form included: a second deposit waits for the first's check. */
+const holds = (kept: DepositRun | null) => kept !== null && !kept.run.landed && depositMaybeOut(kept.run) !== null
 
 /** Records what Start again read of run `id`: a landed run stays kept to say so, one not in the pool is dropped. */
 const checked =
@@ -108,9 +108,8 @@ async function checkLanded(session: Session, port: DepositPort, run: Run, intent
 
 /** The dialog's stages; a later click, Back or closing makes every earlier run's next handoff refuse. */
 function useDepositFlow(session: Session, port: DepositPort) {
-	const { source, live, refresh, depositRun, setDepositRun } = useApp()
-	const kept = depositRun?.session === session ? depositRun : null
-	const [view, setView] = useState<View>(() => (reopens(kept) ? { kind: "run" } : { kind: "form" }))
+	const { source, live, refresh, depositRun: kept, setDepositRun } = useApp()
+	const [view, setView] = useState<View>({ kind: "form" })
 	const attempt = useRef(0)
 	useEffect(
 		() => () => {
@@ -120,7 +119,8 @@ function useDepositFlow(session: Session, port: DepositPort) {
 	)
 	const current = (n: number) => attempt.current === n
 	return {
-		view,
+		// Read from the kept run on every render, so no stage reached before its latest update can offer a second deposit.
+		view: view.kind !== "run" && holds(kept) ? ({ kind: "run" } as const) : view,
 		kept,
 		async review(value: bigint) {
 			const n = ++attempt.current
@@ -374,7 +374,9 @@ export function DepositDialog({ session, port, onClose }: Props) {
 /**
  * The dialog and its open state, for a parent that outlives the entry it opens from: the first deposit
  * replaces the empty list holding that entry. It shows only for the session it was opened in, and opens on that
- * session's run while its deposit may be on its way or in the pool, until Start again has checked it.
+ * session's run while its deposit may be on its way or in the pool, until Start again has checked it. The hold lasts
+ * no longer than the session, and a wallet that never answers the deposit's request keeps the dialog on that run for
+ * all of it.
  */
 export function useDepositDialog(session: Session): { open(): void; dialog: ReactNode } {
 	const [openIn, setOpenIn] = useState<Session | null>(null)

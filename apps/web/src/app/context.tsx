@@ -64,7 +64,10 @@ export interface App {
 	addPayee(payee: Address): void
 	/** Collects in flight by exit key, so leaving and reopening the Exits screen cannot send one twice or lose its failure. */
 	collecting: InFlight<CollectFailure>
-	/** The latest deposit run, so that closing its dialog or leaving Balances cannot lose a deposit that may be in the pool. */
+	/**
+	 * The session's latest deposit run, so that closing its dialog or leaving Balances cannot lose a deposit that may be in
+	 * the pool. A run ends with its session.
+	 */
 	depositRun: DepositRun | null
 	setDepositRun: Dispatch<SetStateAction<DepositRun | null>>
 	refresh(): void
@@ -183,6 +186,9 @@ export function AppProvider({ source, frame, children }: Props) {
 	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const collecting = useInFlight<CollectFailure>()
 	const [depositRun, setDepositRun] = useState<DepositRun | null>(null)
+	useEffect(() => {
+		setDepositRun((k) => (k?.session === session ? k : null))
+	}, [session])
 	const app: App = {
 		source,
 		live,
@@ -195,7 +201,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		payees,
 		addPayee,
 		collecting,
-		depositRun,
+		depositRun: depositRun?.session === session ? depositRun : null,
 		setDepositRun,
 		refresh,
 		forget,

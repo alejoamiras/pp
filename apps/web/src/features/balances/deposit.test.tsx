@@ -160,6 +160,19 @@ describe("mint and deposit", () => {
 		expect(control.state().sent.l1).toBe(1)
 	})
 
+	test("an unconfirmed deposit's run ends with its session: after signing in again the dialog opens on the form", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "UNCONFIRMED"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Sign out" }))
+		await signIn(user)
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await dialog().findByLabelText("Amount (USDC)")
+	})
+
 	test("closed while Start again checks, the dialog reopens on that run and checks again", async () => {
 		const { user, control } = await openDialog({ store: funded() })
 		await review(user, "100")
