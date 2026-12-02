@@ -42,6 +42,15 @@ wallet prompt per step. Before it proves, it checks the amount against the pool'
 file's maximum and reads that the pool, its token and the bridge on chain agree with the build; it
 sends nothing it did not build or check itself, and it never sends a step again on its own.
 
+After a step whose outcome it could not read, Start again first checks whether the deposit landed. When
+the page cannot read the deposit's own transaction (the wallet returned no hash, or a speed-up or
+cancel replaced it), it waits while any transaction from the account is pending at the page's
+Ethereum endpoint, deposit or not, and starts again once none is and the pool lacks the deposit. It
+reads the pool and the account's mined count at one head block, and the pending count after them.
+Three cases still start again while the deposit can land: an endpoint that answers the pending count
+with the latest block's; a transaction the endpoint holds behind a gap in the account's nonces; and
+a reorganization after the check that brings in a deposit it read as missing.
+
 Two rules hold in every build. A collect first shows the account it is sent from and the payee, and
 says when that transaction links the two in public; it refuses the signed-in pool owner's address
 unless the user accepts that link for it. An Aztec send whose outcome the page could not read, or
