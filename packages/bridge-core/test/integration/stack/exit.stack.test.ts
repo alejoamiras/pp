@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { BridgeClient } from "../../../src/client/bridge-client"
+import { settleBatchGas } from "../../../src/client/settle-batch"
 import type { ExitTicket } from "../../../src/client/types"
 import { sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
@@ -52,7 +53,7 @@ describe("exit", () => {
 		})
 	})
 
-	it("E4 a batch through Multicall3 on the real Outbox keeps a ticket another settle paid first and collects the rest in one transaction", async () => {
+	it("E4 a batch through Multicall3 on the real Outbox pays four tickets to a fresh payee in one transaction at its own gas limit, then reads them all as already and sends nothing", async () => {
 		await k.timed("E4", async () => {
 			const fx = await k.claimed(100n, [10n, 10n, 10n, 10n])
 			const to = freshPayee()
@@ -60,18 +61,23 @@ describe("exit", () => {
 			const tickets = await fx.client.exitTickets({ payee: to })
 			expect(tickets).toHaveLength(4)
 			for (const t of tickets) await k.until(fx.client, t, "ready")
+			const paths = await Promise.all(tickets.map(async (t) => (await k.witness(t))!.path))
 			const l1 = await sender(k.m)
-			const first = await fx.client.settle(tickets[0]!, l1)
-			const [already, ...rest] = await fx.client.settleBatch(tickets, l1)
-			expect(already).toEqual({ kind: "already", tx: first })
-			const batch = rest[0]?.kind === "collected" ? rest[0].tx : undefined
+			const outcomes = await fx.client.settleBatch(tickets, l1)
+			const batch = outcomes[0]?.kind === "collected" ? outcomes[0].tx : undefined
 			expect(batch).toBeDefined()
-			expect(rest).toEqual(rest.map(() => ({ kind: "collected", tx: batch })))
-			// Every inner settle paid under the batch's own limit, so the bound held on the real Outbox path.
+			// The payee's first balance write and the epoch's bitmap word both land in this batch: an inner
+			// settle the limit starved would read failed here, or refused by the simulation at that limit.
+			expect(outcomes).toEqual(tickets.map(() => ({ kind: "collected", tx: batch })))
 			const { gas } = await l1Client(k.m).getTransaction({ hash: batch! })
 			const { gasUsed } = await l1Client(k.m).getTransactionReceipt({ hash: batch! })
-			console.log(`[exit] E4 a batch of ${rest.length} settles used ${gasUsed} of its ${gas} gas`)
+			console.log(`[exit] E4 a batch of ${tickets.length} settles at path ${paths[0]?.length} used ${gasUsed} of its ${gas} gas`)
+			expect(gas).toBe(settleBatchGas(paths))
 			expect(await k.balanceOf(to)).toBe(40n)
+			const address = l1.account!.address
+			const nonce = await l1Client(k.m).getTransactionCount({ address })
+			expect(await fx.client.settleBatch(tickets, l1)).toEqual(tickets.map(() => ({ kind: "already", tx: batch })))
+			expect(await l1Client(k.m).getTransactionCount({ address })).toBe(nonce)
 		})
 	})
 })

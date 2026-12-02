@@ -108,6 +108,26 @@ export async function settledAt<W extends ExitWitness>(io: ExitReads<W>, t: Exit
 	return tx
 }
 
+/**
+ * Each ticket's consumed flag and settling transaction, all at one fresh header at or above `floor` with
+ * each witness derived there; `null` for a ticket with no witness at that header.
+ */
+export async function settledAllAt<W extends ExitWitness>(
+	io: ExitReads<W>,
+	tickets: readonly ExitTicket[],
+	floor: bigint,
+): Promise<({ tx: Hash | null; consumed: boolean } | null)[]> {
+	const [reads] = await atOnePin(io, floor, async (at) => {
+		const out: ({ tx: Hash | null; consumed: boolean } | null)[] = []
+		for (const t of tickets) {
+			const w = await io.witness(t, at)
+			out.push(w ? await settledAtPin(io, t, w, at) : null)
+		}
+		return out
+	})
+	return reads
+}
+
 type Decision<W extends ExitWitness> = ExitState<W> | { status: "consumed"; witness: W }
 
 /**

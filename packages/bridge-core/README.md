@@ -70,11 +70,13 @@ sponsored FPC exists, which today means the local network and the testnet.
 Exits: `exitTickets` reads the hub's `RagequitTicket` and `PublicExitTicket` events for the
 manifest's token and matches each to its own Outbox message, so identical exits in one transaction
 settle separately. `exitStatus` and `settle` key a ticket by its witness's `(epoch, leafId)`, never
-by content. `settleBatch` reads each ticket again, simulates the batch and leaves out what would
-fail, then sends with a gas limit from a per-ticket bound rather than an estimate, which a batch whose
-calls may fail could pass while an inner settle runs out of gas. Each ticket's outcome is the portal's
-`ExitSettled` for its pair, read after the receipt; the outer call's status decides nothing. It is
-refused where Multicall3's pinned code is missing (`settleLimit()` is then 0). `ragequitPayload` and `exitPublicPayload` build the hub's `ragequit` and `exit_public`
+by content. `settleBatch` reads each ticket again and simulates the batch, leaving out what would
+fail until exactly the batch it sends passes, then sends with a gas limit from a per-ticket bound
+rather than an estimate, which a batch whose calls may fail could pass while an inner settle runs out
+of gas. Each ticket's outcome is the portal's `ExitSettled` for its pair, all read at one header after
+the receipt, whose block must still be canonical; the outer call's status decides nothing, and a sent
+ticket it cannot confirm reads `uncertain`, never unpaid. It is refused where Multicall3's pinned code
+is missing (`settleLimit()` is then 0). `ragequitPayload` and `exitPublicPayload` build the hub's `ragequit` and `exit_public`
 for the holder's wallet to send, from the request as it was at the call, and refuse a payee whose
 checksum fails or whom the portal would never pay before building. `exitPrivatePayload` builds the
 hub's `exit_private`, which spends a label's notes under `unshield`'s registry check (the caller
