@@ -1,0 +1,61 @@
+import type { Address, Hash } from "viem"
+import { describe, expect, test } from "vitest"
+import { depositPlans } from "../../test-utils/deposit-plans"
+import { codeOf } from "../errors"
+import { FIXTURE_DEPOSIT, fixtureDeposit } from "./deposit"
+import { createWorld } from "./world"
+
+const OWNER: Address = "0x00000000000000000000000000000000000000A1"
+const VALUE = 100_000_000n
+const DEBIT = VALUE + (VALUE * FIXTURE_DEPOSIT.feeBps) / 10_000n
+
+/** The fixture port over a world whose owner starts at `start`, with a wallet that counts what it is asked to send. */
+function port(start: { balance: bigint; allowance: bigint }) {
+	const w = createWorld({ chainId: 31337, storage: null })
+	w.update((s) => {
+		s.poolAsset = { ...start }
+	})
+	const asked = { sends: 0 }
+	const provider = {
+		request: async () => {
+			asked.sends++
+			return `0x${asked.sends.toString(16).padStart(64, "0")}` as Hash
+		},
+	}
+	return { w, asked, deposit: fixtureDeposit({ w, provider, owner: OWNER }, () => {}) }
+}
+
+const refusal = (p: Promise<unknown>) => p.then(() => "resolved", codeOf)
+
+describe("the fixture deposit port", () => {
+	test("plans the stack port's steps for each standing balance and allowance, and the deposit leaves no allowance standing", async () => {
+		for (const { start, steps } of depositPlans(VALUE, DEBIT)) {
+			const { w, deposit } = port(start)
+			const intent = await deposit.prepare(VALUE)
+			expect(intent.steps.map((s) => [s.kind, s.amount])).toEqual(steps)
+			for (const s of intent.steps) expect((await deposit.run(intent.id, s.id, () => {})).status).toBe("done")
+			expect(w.s.poolAsset?.allowance).toBe(0n)
+		}
+	})
+
+	test("refuses the deposit step, asking the wallet nothing, once the allowance is no longer exactly the debit, and the intent stays ended", async () => {
+		const starts = [
+			{ balance: 2n * DEBIT, allowance: 0n },
+			{ balance: 2n * DEBIT, allowance: DEBIT },
+		]
+		for (const [start, changed] of starts.flatMap((s) => [5n * DEBIT, DEBIT - 1n, 0n].map((a) => [s, a] as const))) {
+			const { w, asked, deposit } = port(start)
+			const intent = await deposit.prepare(VALUE)
+			for (const s of intent.steps.slice(0, -1)) expect((await deposit.run(intent.id, s.id, () => {})).status).toBe("done")
+			const before = [asked.sends, w.s.notes.length]
+			// Another tab or app moves the allowance after the approvals.
+			w.update((s) => {
+				s.poolAsset = { balance: start.balance, allowance: changed }
+			})
+			const last = intent.steps.at(-1)?.id as string
+			expect(await refusal(deposit.run(intent.id, last, () => {})), `${start.allowance} ${changed}`).toBe("DEPOSIT_ALLOWANCE_CHANGED")
+			expect(await refusal(deposit.run(intent.id, last, () => {}))).toBe("DEPOSIT_STEP_REFUSED")
+			expect([asked.sends, w.s.notes.length]).toEqual(before)
+		}
+	})
+})

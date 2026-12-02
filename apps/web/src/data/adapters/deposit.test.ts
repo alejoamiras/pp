@@ -16,6 +16,7 @@ import type { StackManifestJson } from "../../build/target"
 import { codeOf, ProviderError } from "../errors"
 import type { DepositIntent, DepositPort } from "../ports"
 import { type DepositDeps, depositPort, depositTerms } from "./deposit"
+import { depositPlans } from "../../test-utils/deposit-plans"
 import { type SessionDeps, stackSessions } from "./session"
 
 const OWNER: Address = "0x00000000000000000000000000000000000000A1"
@@ -212,34 +213,7 @@ describe("the deposit port", () => {
 	})
 
 	test("mints only the shortfall, approves as prepared (a standing allowance above the debit reset first), and deposits last, each done once the chain shows it", async () => {
-		const cases = [
-			[
-				{ balance: 10n, allowance: 0n },
-				[
-					["mint", 1_000n],
-					["approve", 1_010n],
-					["deposit", 1_000n],
-				],
-			],
-			[
-				{ balance: 2_000n, allowance: 5n },
-				[
-					["approve", 0n],
-					["approve", 1_010n],
-					["deposit", 1_000n],
-				],
-			],
-			[{ balance: 2_000n, allowance: 1_010n }, [["deposit", 1_000n]]],
-			[
-				{ balance: 2_000n, allowance: 5_000n },
-				[
-					["approve", 0n],
-					["approve", 1_010n],
-					["deposit", 1_000n],
-				],
-			],
-		] as const
-		for (const [start, steps] of cases) {
+		for (const { start, steps } of depositPlans(1_000n, 1_010n)) {
 			const c = chain(start)
 			const port = c.port()
 			expect(await port.quote(1_000n)).toEqual({
