@@ -530,6 +530,33 @@ describe("a tick, edges", () => {
 		expect(await poster({ ...ports, aspRootAt: async () => null }).tick()).toEqual({ post: false, reason: "empty_set" })
 	})
 
+	it("names the step a failed tick stopped at", async () => {
+		const steps: [keyof Ports, string][] = [
+			["tip", "tip"],
+			["record", "record"],
+			["poster", "poster"],
+			["selectL1", "l1Block"],
+			["aspRootAt", "aspRootAt"],
+			["aspRoot", "aspApi"],
+			["aspLeaves", "aspApi"],
+			["birthLeaves", "births"],
+			["post", "post"],
+		]
+		for (const [port, step] of steps) {
+			const { ports } = chain()
+			const lines: Record<string, unknown>[] = []
+			const failing = async () => {
+				throw new Error("socket closed")
+			}
+			const bot = poster({ ...ports, [port]: failing, log: (event, f) => lines.push({ event, ...f }) })
+			expect(await bot.tick(), port).toEqual({ post: false, reason: "error" })
+			expect(
+				lines.find((l) => l.event === "tick_failed"),
+				port,
+			).toMatchObject({ step, error: "socket closed" })
+		}
+	})
+
 	it("builds the birth root over the birth leaves sorted ascending", async () => {
 		const { s, ports } = chain()
 		const births = [7n, 3n, 9n, 1n, 8n, 2n, 10n, 5n, 4n, 6n]
@@ -601,10 +628,11 @@ describe("a tick, edges", () => {
 			// Ethereum moves on to set3 while the API already serves set4: no set matches the selected block.
 			advance(root(set3), set4)
 			let failed = 0
-			ports.aspRootAt = async (e) => {
-				if (e.number !== matched) return s.chainRoot
+			// A failed read throws synchronously, as an adapter can before it returns a promise.
+			ports.aspRootAt = (e) => {
+				if (e.number !== matched) return Promise.resolve(s.chainRoot)
 				if (failed++ < failing) throw new Error("block not canonical")
-				return root(set2)
+				return Promise.resolve(root(set2))
 			}
 			s.aztecTime = 1_600n
 			for (let i = 0; i < Math.min(failing, 2); i++)

@@ -17,9 +17,14 @@ export interface WalletDriver {
 	/**
 	 * From the app's connect button: the app's one Extension option, the wallet's Allow, both emoji
 	 * grids compared before either side confirms, then the capability grant of every account the
-	 * wallet lists. Returns the grid both showed.
+	 * wallet lists. Returns once the app reads connected, with the grid both showed.
 	 */
 	connect(app: Page): Promise<string[]>
+	/**
+	 * `connect` for an origin the wallet allowed before, as after a page reload: no Allow, and a grant
+	 * only when the wallet asks for one, which it does for accounts the origin was not granted.
+	 */
+	reconnect(app: Page): Promise<string[]>
 	/**
 	 * Runs `trigger` with the execute window's wait already armed, then confirms once the window
 	 * allows it. Returns the window for the caller's record; it closes itself once the wallet answers.
@@ -84,12 +89,48 @@ async function firstRunTab(context: BrowserContext, origin: string): Promise<Pag
 	return context.waitForEvent("page", { predicate: isOnboarding, timeout: STEP_MS })
 }
 
+/** Grants the app every account the capabilities window lists. */
+async function grantEvery(grant: Page): Promise<void> {
+	const accounts = grant.getByTestId("cap-account-item")
+	await accounts.first().waitFor({ timeout: STEP_MS })
+	// The wallet preselects a lone account but not one of several, and a click toggles.
+	for (const account of await accounts.all()) if ((await account.getAttribute("data-selected")) === null) await account.click()
+	await expect(grant.locator('[data-testid="cap-account-item"]:not([data-selected])')).toHaveCount(0)
+	await untilClickable(grant, "cap-approve-btn", STEP_MS)
+	await grant.getByTestId("cap-approve-btn").click()
+	await closed(grant)
+}
+
+/** The app's Aztec panel once its connect has finished, the wallet's grant included. */
+const connectedPanel = (app: Page) => app.locator('[data-testid="connect-panel"][data-state="connected"]')
+
+/** Picks the app's one Extension option, compares both emoji grids and confirms in the wallet; returns the grid. */
+async function verifiedGrid(app: Page, verifying: Promise<Page>): Promise<string[]> {
+	const option = app.getByTestId("wallet-option").filter({ hasText: "Extension" })
+	await expect(option, "the app lists exactly one extension wallet").toHaveCount(1)
+	await option.click()
+	const verify = await verifying
+	await expect(app.getByTestId("emoji-cell")).toHaveCount(CELLS)
+	const appGrid = (await app.getByTestId("emoji-cell").allTextContents()).flatMap(emojiCells)
+	await expect(verify.getByTestId("verify-emoji-grid")).toBeVisible({ timeout: STEP_MS })
+	const walletGrid = emojiCells(await verify.getByTestId("verify-emoji-grid").innerText())
+	expect(walletGrid, "the wallet's verify window shows the app's nine symbols in order").toEqual(appGrid)
+	await untilClickable(verify, "verify-confirm-btn", STEP_MS)
+	await verify.getByTestId("verify-confirm-btn").click()
+	await closed(verify)
+	return appGrid
+}
+
 export function walletDriver(context: BrowserContext, extensionId: string, password: string): WalletDriver {
 	const origin = `chrome-extension://${extensionId}`
 	let popupPage: Page | undefined
 	/** A wait for the wallet's next `kind` window, to arm before the action that opens it. */
-	const nextWindow = (kind: string, timeout = STEP_MS) =>
-		context.waitForEvent("page", { predicate: (p) => p.url().startsWith(`${origin}/src/popup/index.html#/windows/${kind}`), timeout })
+	const nextWindow = (kind: string, timeout = STEP_MS, signal?: AbortSignal) =>
+		context.waitForEvent("page", {
+			predicate: (p) => p.url().startsWith(`${origin}/src/popup/index.html#/windows/${kind}`),
+			timeout,
+			signal,
+		})
 
 	return {
 		async onboard() {
@@ -160,30 +201,34 @@ export function walletDriver(context: BrowserContext, extensionId: string, passw
 			const verifying = nextWindow("verify", 2 * STEP_MS)
 			await untilClickable(discover, "discover-allow-btn", STEP_MS)
 			await discover.getByTestId("discover-allow-btn").click()
-			const option = app.getByTestId("wallet-option").filter({ hasText: "Extension" })
-			await expect(option, "the app lists exactly one extension wallet").toHaveCount(1)
-			await option.click()
-			const verify = await verifying
-			await expect(app.getByTestId("emoji-cell")).toHaveCount(CELLS)
-			const appGrid = (await app.getByTestId("emoji-cell").allTextContents()).flatMap(emojiCells)
-			await expect(verify.getByTestId("verify-emoji-grid")).toBeVisible({ timeout: STEP_MS })
-			const walletGrid = emojiCells(await verify.getByTestId("verify-emoji-grid").innerText())
-			expect(walletGrid, "the wallet's verify window shows the app's nine symbols in order").toEqual(appGrid)
-			await untilClickable(verify, "verify-confirm-btn", STEP_MS)
-			await verify.getByTestId("verify-confirm-btn").click()
-			await closed(verify)
+			const grid = await verifiedGrid(app, verifying)
 			const granting = nextWindow("capabilities")
 			await app.getByTestId("emoji-confirm").click()
-			const grant = await granting
-			const accounts = grant.getByTestId("cap-account-item")
-			await accounts.first().waitFor({ timeout: STEP_MS })
-			// The wallet preselects a lone account but not one of several, and a click toggles.
-			for (const account of await accounts.all()) if ((await account.getAttribute("data-selected")) === null) await account.click()
-			await expect(grant.locator('[data-testid="cap-account-item"]:not([data-selected])')).toHaveCount(0)
-			await untilClickable(grant, "cap-approve-btn", STEP_MS)
-			await grant.getByTestId("cap-approve-btn").click()
-			await closed(grant)
-			return appGrid
+			await grantEvery(await granting)
+			await connectedPanel(app).waitFor({ timeout: STEP_MS })
+			return grid
+		},
+
+		async reconnect(app) {
+			const verifying = nextWindow("verify", 2 * STEP_MS)
+			await app.getByTestId("connect-button").click()
+			const grid = await verifiedGrid(app, verifying)
+			// Either the grant window opens or the app connects first; the loser's wait is aborted.
+			const stop = new AbortController()
+			const granting = nextWindow("capabilities", STEP_MS, stop.signal)
+			const connected = connectedPanel(app).waitFor({ timeout: STEP_MS, signal: stop.signal })
+			for (const settled of [granting, connected]) settled.catch(() => undefined)
+			try {
+				await app.getByTestId("emoji-confirm").click()
+				const grant = await Promise.race([granting, connected.then(() => null)])
+				if (grant) {
+					await grantEvery(grant)
+					await connected
+				}
+			} finally {
+				stop.abort()
+			}
+			return grid
 		},
 
 		async approveExecute(trigger) {

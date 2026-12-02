@@ -498,7 +498,8 @@ describe("the action dialogs", () => {
 
 	test.each([
 		["TX_DROPPED", "Not confirmed", "DROPPED"],
-		["TX_REVERTED", "It did not go through", "REVERTED"],
+		// A private send has no public step, so a reverted answer for one is no answer.
+		["TX_UNCONFIRMED", "Not confirmed", "REVERTED"],
 		["LABEL_ABSENT", "It did not go through", null],
 		["LIST_STALE", "It did not go through", null],
 		["OVER_NOTE_CAP", "It did not go through", null],

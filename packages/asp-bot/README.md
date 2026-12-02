@@ -38,7 +38,9 @@ counts: `births` and `requests` judged, `fresh` receipts read, `pending`, `unres
 `paidEvents`, `rescan` (`none`, `rollback` or `full`) and `syncMs`, the PXE sync. A tick that takes more
 than `tickWarnSec` (default 300) to decide writes `tick_slow`; the wait for a post's inclusion does not
 count. `births_stalled` warns once when the pending count has not fallen for `pendingStallTicks` ticks
-(default 10), and `births_unresolved` once when some births have stayed unresolved that long.
+(default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
+throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `record`, `poster`,
+`l1Block`, `aspRootAt`, `aspApi` (the ASP API's root or leaves), `births` or `post`.
 
 ### The list cadence
 
@@ -228,7 +230,10 @@ is about 13 bodies.
 `startBot(config)` starts the bot in its own process group and resolves once `/latest` serves. The
 handle's `postNow()` asks for a post at once, and `stop()` closes the bot's stdin and sends SIGTERM to
 the bot alone, then to the rest of its group (the PXE's bb helpers) once it has gone, SIGKILL past
-`killAfterMs`. It then releases the bot's port row and, with `removeDataOnStop`, deletes its wallet
+`killAfterMs`. The bot exits once the tick in flight ends; a record read in it that retries a dropped
+connection can hold that up to about 64 s longer (three requests in turn, each up to 1.25 s of waits
+and two more 10 s attempts), so a stop can reach SIGKILL at the default `killAfterMs` of 30 s. It then
+releases the bot's port row and, with `removeDataOnStop`, deletes its wallet
 store. On the local network, the poster and
 intake accounts derive from the stack's run id (`localBotAccounts`), so no key is configured.
 

@@ -22,7 +22,7 @@ package re-derives it rather than trusting a file.
 | File | Purpose |
 |---|---|
 | `client/` | The bridge client: the session and its keys, the sealed journal, the spend checks, `submit` and `submitBatch` (up to `MAX_BATCH` spends in one Multicall3 `aggregate3`) and their resolver, claims, `records` and `recover`, and exits (`ragequitPayload`, `exitPublicPayload`, `exitPrivatePayload`, `exitTickets`, `exitStatus`, `settle`). `createBridgeClient` wires them over the manifest's RPC and node and checks the deployment once. |
-| `hub-l2.ts` | Reads of the L2 hub: `hubAt`, and an ERC-20's token binding through `token_for` or straight from public storage (`hubBindingAt`). |
+| `hub-l2.ts` | Reads of the L2 hub: `hubAt`, an ERC-20's token binding through `token_for` or straight from public storage (`hubBindingAt`), and the portal the hub records for a token (`hubPortalAt`). |
 | `l1-receipt.ts` / `l1-to-l2-readiness.ts` | The resilient receipt wait, and when an L1→L2 message becomes consumable. |
 | `hub-token.ts` / `portal-address.ts` | The L2 token the hub derives for an ERC-20 (`LabelledToken`, `deployer = hub`, `salt = erc20`, the hub's ASP registry among its constructor arguments) and the portal clone the factory derives (salt = token). Both pinned against the on-chain derivations. |
 | `register-hash.ts` / `claim-secret.ts` | The keystones: the factory's `register` message (Solidity ↔ Noir ↔ TS) and the recipient-committed private-claim secret (Noir ↔ TS, re-exported from `@pp/bridge-spec/claim-secret`). |
@@ -51,10 +51,14 @@ install the libs and `forge build` first ([`contracts/bridge/evm/README.md`](../
 ## The bridge client
 
 Before its first action, `createBridgeClient` checks that the L1 RPC and the Aztec node are on the
-manifest's chain. It also checks that the portal is the factory's clone for the pool's asset, bound
-to the manifest's hub and vault and to the rollup the node follows; that the hub binds the asset to
-the manifest's token; and that the portal was created at or after the manifest's scan start. Reads
-are trusted beyond that.
+manifest's chain. It also checks that the portal is the factory's CREATE2 clone for the pool's asset
+and the one the factory holds for it, bound to the manifest's hub and vault and to the rollup the
+node follows; that the hub binds the asset to the manifest's token and records the manifest's portal
+for that token, the portal its claims and exits use; and that the portal was created at or after the
+manifest's scan start. The hub's two entries are read at the slots this tree's hub layout names,
+and its class is not checked: the answer depends only on the words at those slots, so a hub that
+keeps these entries elsewhere reads as a mismatch, and one that stores these words there passes
+whatever its code. Reads, and the code at the manifest's addresses, are trusted beyond that.
 
 Fees: every L2 transaction the client builds pays through the SponsoredFPC: the claim, and with it
 the recipient's account deployment, which the wallet sends in the same transaction (`preflight`

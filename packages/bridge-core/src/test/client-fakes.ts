@@ -17,6 +17,7 @@ import {
 } from "viem"
 import { vi } from "vitest"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
+import { predictPortal } from "../portal-address"
 import type { StackManifest } from "../stack-manifest"
 import type { KeyValueStore } from "../client/journal"
 import { bridgeMessageKey } from "../client/messages"
@@ -35,8 +36,11 @@ export const payeeOf = (word: string): Address => {
 export const OWNER: Address = "0x00000000000000000000000000000000000000Ff"
 export const SENDER: Address = "0x00000000000000000000000000000000000000e5"
 export const SIGNATURE: Hex = `0x${"11".repeat(32)}${"22".repeat(32)}1b`
-export const PORTAL: Address = "0x00000000000000000000000000000000000000a1"
 export const ASSET: Address = "0x00000000000000000000000000000000000000c3"
+export const FACTORY: Address = "0x00000000000000000000000000000000000000f1"
+export const IMPLEMENTATION: Address = "0x00000000000000000000000000000000000000b2"
+/** The factory's clone for the asset, as the client's deployment check derives it. */
+export const PORTAL: Address = predictPortal(FACTORY, IMPLEMENTATION, ASSET)
 export const VAULT: Address = "0x00000000000000000000000000000000000000d4"
 export const HUB: Hex = toHex(0x0b5n, { size: 32 })
 export const SPENT_COMMITMENT = 123n
@@ -59,7 +63,7 @@ export function manifest(hub: Hex = HUB): StackManifest {
 			aspApiUrl: "http://127.0.0.1:3000",
 		},
 		bridge: {
-			factory: "0x00000000000000000000000000000000000000f1",
+			factory: FACTORY,
 			portal: PORTAL,
 			hub,
 			token: toHex(7n, { size: 32 }),

@@ -4,13 +4,14 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import type { Hex } from "viem"
 import { afterEach, expect, test, vi } from "vitest"
-import { BridgeFailure, NothingSent } from "../data/errors"
+import { BridgeFailure, NothingSent, type UiCode } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { ACCOUNTS } from "../data/fixtures/seed"
 import type { Stage } from "../data/pending"
 import type { ReceiptPort, Sent } from "../data/ports"
 import { createSendLock } from "../data/send-lock"
 import type { AztecAddress } from "../data/stack-types"
+import { UNCONFIRMED } from "../data/tx"
 import { READ_WAIT_MS, type SendHooks, useTx } from "./useTx"
 
 afterEach(cleanup)
@@ -141,6 +142,44 @@ test.each(["shield", "unshield"] as const)(
 		await waitFor(() => expect(held()).toEqual([null, null, null]))
 	},
 )
+
+test.each(["transferPrivate", "openRequest"] as const)(
+	"a reverted answer for a %s, a send with no public step, keeps the account held with its hash",
+	async (action) => {
+		const { result } = tx()
+		const reverting = async (on: SendHooks): Promise<Sent> => {
+			on.handedOff()
+			on.sent()
+			return { status: "reverted", txHash: TX_HASH, block: 40 }
+		}
+		let outcome: { ok: boolean; code?: string; txHash?: Hex } = { ok: true }
+		await act(async () => {
+			outcome = (await result.current.run(action, FROM, reverting, OPTS)) as typeof outcome
+		})
+		expect([outcome.ok, UNCONFIRMED.has(outcome.code as UiCode), outcome.txHash]).toEqual([false, true, TX_HASH])
+		expect([result.current.blocked(action, FROM), result.current.claimBlocked(FROM)]).toEqual(["TX_UNSETTLED", "TX_UNSETTLED"])
+	},
+)
+
+test("Refresh keeps a held send with no public step held on a reverted receipt, and releases a held unshield on one", async () => {
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "reverted", block: 40 })
+	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
+	const unconfirmed = async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		return { status: "unconfirmed", txHash: TX_HASH }
+	}
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unconfirmed, OPTS)
+		await result.current.run("unshield", OTHER, unconfirmed, OPTS)
+	})
+	await act(async () => {
+		await result.current.check()
+	})
+	expect([result.current.blocked("transferPrivate", FROM), result.current.blocked("transferPrivate", OTHER)]).toEqual([
+		"TX_UNSETTLED",
+		"WAIT_FINALITY",
+	])
+})
 
 test("a revert already holds a claim when the send lock frees, before the page renders it", async () => {
 	const { result } = tx()
