@@ -61,10 +61,11 @@ impl NoteHash for LabelledNote {
     }
 }
 
-/// How a request reaches its own owner. Unconstrained, since the owner gains nothing by hiding a message
-/// from itself. An address-derived secret, as the handshake registry stores its own notes: a non-interactive
-/// handshake would announce itself under a tag derived from the recipient's address alone, so whoever finds
-/// the opening could test it against candidate owners.
+/// How a request reaches its own owner. Unconstrained, so the prover picks the ciphertext and tag: a
+/// modified prover can tag a message for any handshake partner, not only itself. An address-derived
+/// secret, as the handshake registry stores its own notes: a non-interactive handshake would announce
+/// itself under a tag derived from the recipient's address alone, so whoever finds the opening could test
+/// it against candidate owners.
 pub(crate) fn self_delivery(owner: AztecAddress) -> OnchainUnconstrainedDelivery {
     MessageDelivery::onchain_unconstrained().with_sender(owner).via_address_derived_secret()
 }
@@ -133,8 +134,8 @@ impl PartialLabelledNote {
 
     /// Binds the payment key's hash and the intake that received the announcement, so only a key holder can
     /// pay. A payment anchored after a rotation finds no validity nullifier, and one anchored during a pause
-    /// fails reading the intake ("birth intake unset"); one proven before either reverts in public on
-    /// "intake changed".
+    /// fails reading the intake ("birth intake unset"); one anchored before either reverts in public on
+    /// "intake changed", unless the intake is the same one again by then.
     pub(crate) fn validity(self, key_hash: Field, intake: AztecAddress) -> Field {
         request_validity(self.commitment, key_hash, intake)
     }

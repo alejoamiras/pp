@@ -1,6 +1,6 @@
 // Recipient-committed private-claim secret derivation. The one code object BOTH the
 // hub contract (which consumes with it) and the keystone (which pins it against
-// the TS mirror in packages/bridge-core/src/claim-secret.ts) depend on — a single source
+// the TS mirror in packages/bridge-spec/src/claim-secret.ts) depend on — a single source
 // so the two toolchains cannot drift a deposit into an unclaimable state.
 //
 // The property: the L1->L2 private-deposit message commits to

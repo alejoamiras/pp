@@ -19,8 +19,8 @@ pub use pp_hash::LabelPath;
 
 pub global MAX_OBSERVATION_LAG: u64 = 1800;
 pub global MAX_ROOT_AGE: u64 = 3600;
-// One of the PXE's expiry rounding steps (3600, 1800, 1 s), so the deadline survives exactly and
-// these spends share their expiry offset with other transactions.
+// One of the PXE's expiry rounding steps (3600, 1800, 1 s), so the deadline survives exactly; these
+// spends share their expiry offset only with transactions whose expiry is 30 to under 60 minutes away.
 pub global SPEND_WINDOW: u64 = 1800;
 
 #[derive(Deserialize, Eq, Serialize)]
