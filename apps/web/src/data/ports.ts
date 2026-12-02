@@ -303,6 +303,8 @@ export interface Session {
 	 * @throws BridgeFailure `KEYSTORE_MISMATCH`, `KEYS_REGISTERED_ELSEWHERE`
 	 */
 	registrationStep(after?: bigint): Promise<RegistrationStep>
+	/** The owner's ETH in wei at the latest block, from the page's Ethereum read endpoint; sends nothing. */
+	ethBalance(): Promise<bigint>
 	/**
 	 * Sends `call` from the owner through the injected wallet, pinned to the owner and the deployment's chain
 	 * behind the guard, which runs `handoff` right before the wallet is asked. Resolves with the wallet's hash.

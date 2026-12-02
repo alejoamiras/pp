@@ -27,7 +27,10 @@ function world(o: {
 	account?: Address
 	stepRefuses?: UiCode /** The read, counted from 1, that fails. */
 	stepFailsAt?: number
+	/** The owner's ETH at each balance read in turn, or a read that fails; 1 ETH past the list. */
+	eth?: readonly (bigint | "fail")[]
 }) {
+	const eth = [...(o.eth ?? [])]
 	const chain = { auth: o.auth ?? false, viewing: false, block: 10n }
 	const ctx: { now: SendContext & { owner: Address | null } } = {
 		now: { owner: OWNER, account: o.account ?? OWNER, chainId: CHAIN, epoch: null, aztecAccounts: [] },
@@ -74,7 +77,12 @@ function world(o: {
 			const mined = REPLACES.has(p.wallet) ? REPLACEMENT : hash
 			return { status: p.wallet === "revert" ? "reverted" : "success", blockNumber: chain.block, hash: mined }
 		},
-	} satisfies Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt">
+		async ethBalance() {
+			const next = eth.shift() ?? 10n ** 18n
+			if (next === "fail") throw new Error("the RPC dropped the balance read")
+			return next
+		},
+	} satisfies Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt" | "ethBalance">
 	const run = () => registerOwner({ session, live: () => ctx.now, chainId: CHAIN })
 	return { chain, ctx, steps, asked, afterReceipt, run }
 }
@@ -149,10 +157,23 @@ describe("registerOwner", () => {
 			{ code: "RPC_INCONSISTENT", txHash: hash(1) },
 			["setAuthPolicy"],
 		],
+		["an owner with no ETH, before any send", { eth: [0n] }, { code: "REGISTER_NO_ETH" }, []],
+		[
+			"an owner left with no ETH by its first call, naming that call",
+			{ eth: [1n, 0n] },
+			{ code: "REGISTER_NO_ETH", done: hash(1) },
+			["setAuthPolicy"],
+		],
 	] as const)("stops on %s", async (_, o, failure, asked) => {
 		const w = world({ wallets: [], ...o })
 		expect(await w.run()).toStrictEqual({ ok: false, ...failure })
 		expect(w.asked).toEqual(asked)
+	})
+
+	it("sends anyway when the balance read fails: only a read of none refuses", async () => {
+		const w = world({ wallets: [], eth: ["fail", "fail"] })
+		expect(await w.run()).toEqual({ ok: true })
+		expect(w.asked).toEqual(["setAuthPolicy", "setViewingKey"])
 	})
 
 	it("refuses the second step once the selected account changed after the first receipt", async () => {

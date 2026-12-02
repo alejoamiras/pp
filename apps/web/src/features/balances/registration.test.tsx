@@ -33,6 +33,15 @@ describe("the pool registration step", () => {
 		expect(control.state().sent.l1).toBe(2)
 	})
 
+	test("says before any send that an owner with no ETH cannot pay for it, and sends nothing", async () => {
+		const { user, control } = unregistered()
+		control.unfundOwner()
+		await clickSignIn(user)
+		await step().findByText(messageOf("REGISTER_NO_ETH"))
+		expect(registerButton().disabled).toBe(true)
+		expect(control.state().sent.l1).toBe(0)
+	})
+
 	test("reads the wallet's no as a refusal that set nothing, and resumes from the chain", async () => {
 		const { user, control } = unregistered()
 		await clickSignIn(user)

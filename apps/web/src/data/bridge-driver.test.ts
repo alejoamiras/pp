@@ -114,6 +114,7 @@ function harness(
 		records: async () => [],
 		recover: async () => [],
 		l1TxState: async () => "unknown",
+		ethBalance: async () => 10n ** 18n,
 		registrationStep: async () => ({ status: "registered" }),
 		sendRegistration: async () => {
 			throw new Error("unused")

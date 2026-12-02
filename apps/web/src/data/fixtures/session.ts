@@ -350,10 +350,17 @@ export const FIXTURE_KEYSTORE: Address = "0x000000000000000000000000000000000000
 const REGISTERED = { authPolicy: true, viewingKey: true } as const
 const CALL_DATA: Record<RegistrationCall["function"], Hex> = { setAuthPolicy: "0x7a1e0001", setViewingKey: "0x7a1e0002" }
 
-function registration(c: Ctx, live: () => void): Pick<Session, "registrationStep" | "sendRegistration" | "registrationReceipt"> {
+function registration(
+	c: Ctx,
+	live: () => void,
+): Pick<Session, "registrationStep" | "sendRegistration" | "registrationReceipt" | "ethBalance"> {
 	const { w } = c
 	const sent = new Map<Hash, { fn: RegistrationCall["function"]; fault: string | null }>()
 	return {
+		async ethBalance() {
+			live()
+			return w.s.ethBalance?.[c.owner.toLowerCase()] ?? 10n ** 18n
+		},
 		async registrationStep(): Promise<RegistrationStep> {
 			live()
 			const fault = w.takeFault("register")

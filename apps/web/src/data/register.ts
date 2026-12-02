@@ -14,7 +14,7 @@ import type { RegistrationCall, RegistrationStep } from "./stack-types"
 export type RegisterResult = { ok: true } | { ok: false; code: UiCode; txHash?: Hash; done?: Hash }
 
 export interface RegisterDeps {
-	session: Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt">
+	session: Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt" | "ethBalance">
 	/** `owner` is the signed-in owner, `null` once its session closes. */
 	live: () => SendContext & { readonly owner: Address | null }
 	chainId: number
@@ -73,6 +73,8 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 		const stop = stopBefore(step.call, last, calls)
 		if (stop) return run.failed(stop)
 		run.movedPast(last)
+		// Only a read of exactly none refuses: a failed read leaves the send, and the wallet, to decide.
+		if ((await d.session.ethBalance().catch(() => null)) === 0n) return run.failed({ ok: false, code: "REGISTER_NO_ETH" })
 		const mined = await sendOne(d, step.call, bound)
 		if ("ok" in mined) return run.failed(mined)
 		run.mined(mined)

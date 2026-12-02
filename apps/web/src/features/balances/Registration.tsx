@@ -54,13 +54,22 @@ function RegisterFailed({ failed, onCheck }: { failed: Failed; onCheck(): void }
 	)
 }
 
+/** How often an owner with no ETH is read again, so funding it opens Register without a reload. */
+const UNFUNDED_POLL_MS = 15_000
+
 /** Why the owner cannot register from here now, or `undefined`. */
 function useRegisterBlock(session: Session, busy: boolean): string | undefined {
 	const { source, live } = useApp()
 	const { account, chainId } = useLive(live)
+	const eth = useQuery({
+		queryKey: [REGISTRATION_KEY, "eth", session.owner],
+		queryFn: () => session.ethBalance(),
+		refetchInterval: (q) => (q.state.data === 0n ? UNFUNDED_POLL_MS : false),
+	})
 	if (busy) return "Your Ethereum wallet has the registration."
 	if (account === null || !isAddressEqual(account, session.owner)) return messageOf("REGISTER_FROM_OWNER")
 	if (chainId !== source.deployment.chainId) return messageOf("CHAIN_MISMATCH")
+	if (eth.data === 0n) return messageOf("REGISTER_NO_ETH")
 	return undefined
 }
 

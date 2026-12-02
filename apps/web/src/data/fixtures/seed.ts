@@ -141,6 +141,8 @@ export interface WorldState {
 	shareSecond?: boolean
 	/** Which of each Ethereum account's two keys the keystore holds, by lower-case address; an account absent here is registered. */
 	keystore?: Record<string, { authPolicy: boolean; viewingKey: boolean }>
+	/** Each Ethereum account's ETH in wei, by lower-case address; an account absent here holds 1 ETH. */
+	ethBalance?: Record<string, bigint>
 	/** The owner's pool-asset balance on Ethereum and its allowance to the entrypoint; absent reads as none of either. */
 	poolAsset?: { balance: bigint; allowance: bigint }
 	/** An operator's pool, as pool1: sessions offer no deposit. */

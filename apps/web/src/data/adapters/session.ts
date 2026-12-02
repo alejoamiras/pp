@@ -83,7 +83,7 @@ export interface SessionDeps {
 	manifest: StackManifestJson
 	/** As the build inlined it; `null` gives sessions no deposit. */
 	deposit: DepositTarget | null
-	reads: Pick<PublicClient, "getTransaction" | "getTransactionReceipt" | "waitForTransactionReceipt" | "readContract">
+	reads: Pick<PublicClient, "getBalance" | "getTransaction" | "getTransactionReceipt" | "waitForTransactionReceipt" | "readContract">
 	prover: DelegatingProver
 	/** Where pool-client fetches the pinned proving files: the page's own server. */
 	artifacts: ArtifactSource
@@ -459,6 +459,10 @@ function stackSession(c: Ctx): Session {
 		records: () => records(c),
 		recover: (recipient) => recover(c, recipient),
 		l1TxState: (hash) => l1TxState(deps.reads, hash),
+		async ethBalance() {
+			live()
+			return deps.reads.getBalance({ address: s.l1Address })
+		},
 		batch: batchPort(c, live),
 		...(c.deposit ? { deposit: depositPort({ ...c.deposit, ...sendDeps(c), open: () => open }) } : {}),
 		close() {
