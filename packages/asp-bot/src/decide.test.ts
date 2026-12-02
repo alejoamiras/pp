@@ -1,6 +1,6 @@
 import { combineRoots } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
-import { type DecideInput, decide, MAX_HELD_ROOT_AGE_SEC, type SkipReason } from "./decide"
+import { type DecideInput, decide, L1_CEILING_MARGIN, MAX_HELD_ROOT_AGE_SEC, type SkipReason } from "./decide"
 
 const record = {
 	sequence: 4n,
@@ -16,6 +16,7 @@ const base: DecideInput = {
 	record,
 	aztecTime: 5_400n,
 	e: { number: 120n, hash: "0x01", timestamp: 5_240n },
+	l1Ceiling: 120n,
 	poolRoot: 11n,
 	birthRoot: 0n,
 	poolSize: 3n,
@@ -66,6 +67,20 @@ describe("decide", () => {
 		expect(aged(base.aztecTime - 1_200n)).toBe("post")
 		// Unchanged lists still heartbeat on their own clock.
 		expect(reasonOf({ ...held, lastReadTime: base.aztecTime - 300n })).toBe("post")
+	})
+
+	it("refuses a block more than the margin past the one that carried the Aztec block's checkpoint, after a reset too", () => {
+		const cleared = { ...record, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, root: 0n, poolSize: 0n, birthSize: 0n }
+		expect(L1_CEILING_MARGIN).toBe(32n)
+		// The selected block is 120: 32 past 88 posts, 33 past 87 does not.
+		for (const r of [record, cleared]) {
+			expect(reasonOf({ record: r, lastReadTime: null, l1Ceiling: 88n })).toBe("post")
+			expect(reasonOf({ record: r, lastReadTime: null, l1Ceiling: 87n })).toBe("l1_block_ahead")
+		}
+		// Ahead of the cadence: a change inside it is refused there, never held at that block.
+		const held = { poolRoot: 12n, poolSize: 4n, listCadenceSec: 600n, lastChangeReadTime: base.aztecTime - 1n }
+		expect(reasonOf({ ...held, l1Ceiling: 88n })).toBe("list_held")
+		expect(reasonOf({ ...held, l1Ceiling: 87n })).toBe("l1_block_ahead")
 	})
 
 	it("mirrors every post_root assertion before sending", () => {

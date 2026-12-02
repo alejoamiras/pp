@@ -1,14 +1,21 @@
 import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
 import type { BirthCounts, BirthScan } from "./births/reader"
-import { type Decision, decide, type L1Block, lagged, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
+import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
 import type { SnapshotBook } from "./server"
 
 /**
- * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `proven` is the
- * node's proven tip from the same answer, unverified; absent before the first proven block.
+ * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `checkpoint`, by
+ * number and hash, holds it. `proven` is the node's proven tip from the same answer, unverified; absent before the
+ * first proven block.
  */
-export type AztecTip = { number: number; hash: Hex; time: bigint; proven?: { number: number; hash: string } }
+export type AztecTip = {
+	number: number
+	hash: Hex
+	time: bigint
+	checkpoint: { number: number; hash: string }
+	proven?: { number: number; hash: string }
+}
 
 /** What a tick reads and does; the live adapters wrap viem, the Aztec node, the ASP API and the wallet. */
 export interface Ports {
@@ -16,7 +23,10 @@ export interface Ports {
 	record(at: Hex): Promise<RootRecord>
 	/** The registry's poster at `at`, as a field. */
 	poster(at: Hex): Promise<bigint>
-	selectL1(aztecTime: bigint): Promise<L1Block | null>
+	/** The newest Ethereum block whose time is not after `aztecTime`, at or below block `maxNumber`. */
+	selectL1(aztecTime: bigint, maxNumber: bigint): Promise<L1Block | null>
+	/** The Ethereum block that carried `tip`'s checkpoint, as the Aztec node saw it; throws when the node names none. */
+	l1PublishBlock(tip: AztecTip): Promise<bigint>
 	/** `latestASPRoot()` at `e`; `null` while the association set is empty. */
 	aspRootAt(e: L1Block): Promise<bigint | null>
 	/** The root the ASP API claims for the set it serves now. */
@@ -42,7 +52,7 @@ type Halt =
 export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred" | "error" }
 
 /** The part of a tick that was running, as `tick_failed` names it: each read, the API attempt, then the send. */
-export type Step = "tip" | "record" | "poster" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "post"
+export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "post"
 
 type Pool = { root: bigint; leaves: bigint[] }
 /** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
@@ -50,9 +60,19 @@ type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
 const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
 
+/** A rejection as text, without throwing for one that cannot be printed, such as a null-prototype object. */
+function errorText(e: unknown): string {
+	if (e instanceof Error) return e.message
+	try {
+		return String(e)
+	} catch {
+		return "an error that cannot be printed"
+	}
+}
+
 const ROOT_MISMATCH = {
 	why: "the ASP's leaves do not hash to the selected Ethereum block's root; around an update either side can lead",
-	next: "nothing is posted and /latest keeps a snapshot this process holds; the bot asks the API's root again on a later tick, no sooner than its request floor, and downloads the leaves only when that root is not the one of the set it holds; if this persists, compare the API's leaves with the registry's root",
+	next: "nothing is posted and /latest keeps a snapshot this process holds; the bot asks the API's root again on a later tick, no sooner than its request floor, and downloads the leaves when that root is not the one of the set it holds (or once, when Ethereum's root moved within the floor of a matched tick's ask); if this persists, compare the API's leaves with the registry's root",
 }
 
 const SIZE_MISMATCH = {
@@ -86,6 +106,13 @@ export class Poster {
 	/** Whether a list change has been held since the last landed post. */
 	private holding = false
 	private lastAsk = Number.NEGATIVE_INFINITY
+	/**
+	 * The answer of the steady-state ask that started the running floor, for one attempt in that floor. Cleared when
+	 * an attempt or another ask starts, so a failed ask lends nothing; a reset's `drop` keeps it for the recovery.
+	 */
+	private lent: bigint | undefined
+	/** The Aztec time at which the API last named `pool`'s root as its own; `null` while no set is matched. */
+	private confirmedAt: bigint | null = null
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
 	private resetAt: bigint | null = null
 	/** The running tick: its start, its birth counts once scanned, and its duration when it decided. */
@@ -97,9 +124,10 @@ export class Poster {
 	private unresolvedTicks = 0
 
 	/**
-	 * `aspFloorMs` (default 0) is the least time between two attempts at the ASP API, counted from the start
-	 * of each. An attempt asks the API's root, and downloads the leaves in the same attempt only when that
-	 * root is not the held set's. `now` (default `performance.now()`) must be monotonic. `listCadenceSec`
+	 * `aspFloorMs` (default 0) is the least time between two requests of the ASP API's root, counted from the
+	 * start of each. An attempt asks the API's root, and downloads the leaves in the same attempt when that root
+	 * is not the held set's; in the floor of a matched tick's ask it takes that ask's answer (`apiRootFor`).
+	 * `now` (default `performance.now()`) must be monotonic. `listCadenceSec`
 	 * (default 0) is the least Aztec chain time between two list-changing posts, read times on both sides.
 	 * A tick that takes longer than `tickWarnSec` (default 300) to decide writes `tick_slow`; pending births
 	 * that stop falling, and unresolved ones, warn after `pendingStallTicks` ticks (default 10).
@@ -124,7 +152,7 @@ export class Poster {
 		try {
 			return await this.run(postNow)
 		} catch (e) {
-			this.log("tick_failed", { step: this.ctx.step, error: e instanceof Error ? e.message : String(e) })
+			this.log("tick_failed", { step: this.ctx.step, error: errorText(e) })
 			return { post: false, reason: "error" }
 		} finally {
 			const ms = this.ctx.decidedMs ?? this.elapsedMs()
@@ -184,21 +212,36 @@ export class Poster {
 		this.ctx.step = "poster"
 		const poster = await p.poster(tip.hash)
 		if (poster !== this.opts.self) return this.halt("not_poster", { poster: `0x${poster.toString(16)}` })
+		this.ctx.step = "l1Ceiling"
+		const l1Ceiling = await p.l1PublishBlock(tip)
 		this.ctx.step = "l1Block"
-		const selected = await p.selectL1(tip.time)
+		const selected = await p.selectL1(tip.time, l1Ceiling)
 		if (!selected) return this.halt("no_l1_block", { aztecTime: tip.time })
+		// A guard, since `selectL1` stays at or below the ceiling: before the block can be held or kept as the
+		// fallback for a later post.
+		if (selected.number > l1Ceiling + L1_CEILING_MARGIN) {
+			this.log("l1_block_ahead", { sequence: record.sequence, l1Block: selected.number, l1Hash: selected.hash, l1Ceiling })
+			return { post: false, reason: "l1_block_ahead" }
+		}
 		this.ctx.step = "aspRootAt"
 		const root = await p.aspRootAt(selected)
 		if (root === null) return this.halt("empty_set", { l1Block: selected.number })
+		const matched = this.pool?.root === root
 		this.ctx.step = "aspApi"
-		const at = this.listAt(await this.poolFor(root), selected, tip.time - record.rootTime)
+		const at = this.listAt(await this.poolFor(root, tip.time), selected, tip.time - record.rootTime)
 		if (at === "deferred") return { post: false, reason: "asp_deferred" }
 		if (!at) return { post: false, reason: "asp_root_mismatch" }
-		return this.decideOn(tip, record, at, postNow)
+		try {
+			return await this.decideOn(tip, record, at, postNow, l1Ceiling)
+		} finally {
+			// After the decision, a failed send included, so the ask never counts toward a post's lag or `tick_slow`.
+			this.ctx.decidedMs ??= this.elapsedMs()
+			if (matched && this.pool?.root === root) await this.confirm(this.pool, selected, tip.time)
+		}
 	}
 
 	/** Builds the birth set as of `tip`, then decides and, when it says so, posts `at.pool` at `at.e` with it. */
-	private async decideOn(tip: AztecTip, record: RootRecord, at: ListAt, postNow: boolean): Promise<TickResult> {
+	private async decideOn(tip: AztecTip, record: RootRecord, at: ListAt, postNow: boolean, l1Ceiling: bigint): Promise<TickResult> {
 		const { pool, e } = at
 		this.noteLanded(record)
 		this.ctx.step = "births"
@@ -207,8 +250,7 @@ export class Poster {
 		this.watch(scan.counts)
 		// A set missing an unjudged birth would drop it from the next root.
 		if (!scan.leaves) {
-			const error = scan.error instanceof Error ? scan.error.message : String(scan.error)
-			return this.halt("births_pending", { error })
+			return this.halt("births_pending", { error: errorText(scan.error) })
 		}
 		const birthLeaves = [...scan.leaves].sort(ascending)
 		const birthRoot = this.birthRoot(birthLeaves)
@@ -228,6 +270,7 @@ export class Poster {
 			record,
 			aztecTime: tip.time,
 			e,
+			l1Ceiling,
 			poolRoot: pool.root,
 			birthRoot,
 			poolSize: BigInt(pool.leaves.length),
@@ -242,7 +285,8 @@ export class Poster {
 		this.ctx.decidedMs = this.elapsedMs()
 		if (!d.post) {
 			if (d.reason === "list_held") this.hold(record, e, tip.time)
-			else if (d.reason !== "unchanged") this.log(d.reason, { sequence: record.sequence, l1Block: e.number })
+			else if (d.reason !== "unchanged")
+				this.log(d.reason, { sequence: record.sequence, l1Block: e.number, l1Hash: e.hash, l1Ceiling })
 			return d
 		}
 		this.ctx.step = "aspRootAt"
@@ -351,17 +395,15 @@ export class Poster {
 	}
 
 	/**
-	 * A matched root reuses its leaves without asking the API. Any other root takes one attempt: the API's
-	 * root, then the leaves only when that root is not the held set's. A set is used only when it is the
-	 * API's current one in this attempt: just downloaded, or still what the API's root names.
+	 * A matched root reuses its leaves; the tick asks the API's root for it after deciding (`confirm`). Any other
+	 * root takes one attempt: the API's root, or in the floor of that ask its answer (`apiRootFor`), then the leaves
+	 * when that root is not the held set's or `apiRootFor` dropped the held set. A set is used only when it is the
+	 * API's current one by this attempt's answer: just downloaded, or what that answer names.
 	 */
-	private async poolFor(root: bigint): Promise<Pool | "deferred" | null> {
+	private async poolFor(root: bigint, aztecTime: bigint): Promise<Pool | "deferred" | null> {
 		if (this.pool?.root === root) return this.pool
-		const now = this.now()
-		if (now - this.lastAsk < (this.opts.aspFloorMs ?? 0)) return "deferred"
-		// Before the request: an attempt that fails or times out uses the allowance too.
-		this.lastAsk = now
-		const apiRoot = await this.ports.aspRoot()
+		const apiRoot = await this.apiRootFor(root, aztecTime)
+		if (apiRoot === undefined) return "deferred"
 		const fetched = this.held?.root !== apiRoot
 		if (fetched) {
 			const leaves = await this.ports.aspLeaves()
@@ -373,11 +415,64 @@ export class Poster {
 			return null
 		}
 		this.pool = held
+		this.confirmedAt = aztecTime
 		return held
+	}
+
+	/**
+	 * The API's root for an attempt at Ethereum's `root`, or `undefined` while the floor holds. In the floor of a
+	 * steady-state ask that got an answer, the attempt asks nothing more and takes that answer, so the ask holds no
+	 * root change back; after a failed ask the change waits for the floor. When that answer was the matched set's
+	 * root, Ethereum's root has moved off it since and the API may have too, so the held set is dropped and the
+	 * leaves downloaded, an unchanged list when Ethereum leads the API. The ask and the attempt make the floor's one
+	 * attempt: one root request, at most one download.
+	 */
+	private async apiRootFor(root: bigint, aztecTime: bigint): Promise<bigint | undefined> {
+		const lent = this.lent
+		this.lent = undefined
+		if (this.ask()) {
+			const apiRoot = await this.ports.aspRoot()
+			if (apiRoot === this.pool?.root) this.confirmedAt = aztecTime
+			return apiRoot
+		}
+		if (lent !== undefined && lent === this.pool?.root && lent !== root) this.held = null
+		return lent
+	}
+
+	/** Starts an attempt when the request floor allows one; the floor counts from each start, failed ones too. */
+	private ask(): boolean {
+		const now = this.now()
+		if (now - this.lastAsk < (this.opts.aspFloorMs ?? 0)) return false
+		this.lastAsk = now
+		return true
+	}
+
+	/**
+	 * Asks the API's root while Ethereum's at block `e` is the matched set's, so a heartbeat does not rest on the
+	 * Ethereum endpoint alone. Another root, or no answer, is logged with the Aztec time since the API last named
+	 * the matched one (0 when the pinned block's time went back); neither stops a post. Never throws.
+	 */
+	private async confirm(pool: Pool, e: L1Block, aztecTime: bigint): Promise<void> {
+		if (!this.ask()) return
+		this.lent = undefined
+		const since = this.confirmedAt
+		const sinceSec = since === null ? null : aztecTime > since ? aztecTime - since : 0n
+		const fields = { chainRoot: pool.root, l1Block: e.number, l1Hash: e.hash, sinceSec }
+		let apiRoot: bigint
+		try {
+			apiRoot = await this.ports.aspRoot()
+		} catch (error) {
+			this.log("asp_root_unconfirmed", { ...fields, error: errorText(error) })
+			return
+		}
+		this.lent = apiRoot
+		if (apiRoot === pool.root) this.confirmedAt = aztecTime
+		else this.log("asp_root_differs", { ...fields, apiRoot })
 	}
 
 	private drop(): void {
 		this.pool = null
+		this.confirmedAt = null
 		this.poolAt = null
 		this.held = null
 		this.holding = false

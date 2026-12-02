@@ -153,9 +153,9 @@ describe("block selection", () => {
 			},
 			at: async (n) => blocks[Number(n)]!,
 		}
-		expect((await selectBlock(src, "finalized", 1_000n + 12n * 390n + 5n))?.number).toBe(390n)
-		expect((await selectBlock(src, "finalized", 1_000n + 12n * 399n))?.number).toBe(399n)
-		expect(await selectBlock(src, "finalized", 1_000n + 12n * 142n)).toBeNull()
+		expect((await selectBlock(src, "finalized", 1_000n + 12n * 390n + 5n, 1_000n))?.number).toBe(390n)
+		expect((await selectBlock(src, "finalized", 1_000n + 12n * 399n, 1_000n))?.number).toBe(399n)
+		expect(await selectBlock(src, "finalized", 1_000n + 12n * 142n, 1_000n)).toBeNull()
 		expect(tags).toEqual(["finalized", "finalized", "finalized"])
 	})
 
@@ -173,8 +173,35 @@ describe("block selection", () => {
 				return blocks[Number(n)]!
 			},
 		}
-		expect((await selectBlock(src, "latest", 1_000n))?.number).toBe(0n)
-		expect(await selectBlock(src, "latest", 999n)).toBeNull()
+		expect((await selectBlock(src, "latest", 1_000n, 10n))?.number).toBe(0n)
+		expect(await selectBlock(src, "latest", 999n, 10n)).toBeNull()
 		expect(read.every((n) => n >= 0n)).toBe(true)
+	})
+
+	it("starts at the block that carried the tip's checkpoint, however many blocks follow it within the tip's time", async () => {
+		// An automining chain: 100 transactions after block 50, all mined in the Aztec tip's second.
+		const blocks = Array.from({ length: 151 }, (_, i) => ({
+			number: BigInt(i),
+			hash: "0x01" as const,
+			timestamp: 1_000n + BigInt(Math.min(i, 50)),
+		}))
+		const src: BlockSource = { head: async () => blocks[150]!, at: async (n) => blocks[Number(n)]! }
+		expect((await selectBlock(src, "latest", 1_050n, 50n))?.number).toBe(50n)
+		expect((await selectBlock(src, "latest", 1_049n, 50n))?.number).toBe(49n)
+		expect((await selectBlock(src, "latest", 1_050n, 150n))?.number).toBe(150n)
+	})
+
+	it("caps a finalized head too, and refuses a block answered at another height than asked, capped or walking back", async () => {
+		const blocks = Array.from({ length: 151 }, (_, i) => ({
+			number: BigInt(i),
+			hash: "0x01" as const,
+			timestamp: 1_000n + 12n * BigInt(i),
+		}))
+		const honest: BlockSource = { head: async () => blocks[150]!, at: async (n) => blocks[Number(n)]! }
+		expect((await selectBlock(honest, "finalized", 1_000n + 12n * 150n, 100n))?.number).toBe(100n)
+		// One height answered with the block above it.
+		const lying = (asked: bigint): BlockSource => ({ ...honest, at: async (n) => blocks[Number(n) + (n === asked ? 1 : 0)]! })
+		await expect(selectBlock(lying(100n), "finalized", 1_000n + 12n * 150n, 100n)).rejects.toThrow("asked for block 100, answered 101")
+		await expect(selectBlock(lying(99n), "latest", 1_000n + 12n * 99n, 100n)).rejects.toThrow("asked for block 99, answered 100")
 	})
 })

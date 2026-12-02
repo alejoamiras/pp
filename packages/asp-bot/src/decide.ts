@@ -17,6 +17,15 @@ export const MAX_LIST_CADENCE_SEC = 900
 
 const U64_LIMIT = 2n ** 64n
 
+/**
+ * How far the posted block may run past the one that carried the pinned Aztec block's checkpoint. Selection
+ * never returns a block above that one, so only a block matched on an earlier tick comes past it, once that
+ * ceiling moves back: an Aztec rewind, or a node behind the one read before. A post past the next honest block
+ * holds later posts back until the chain passes it (`record_ahead`): 32 blocks bound that wait to 32 Sepolia
+ * blocks, at least 384 s and longer by any missed slot.
+ */
+export const L1_CEILING_MARGIN = 32n
+
 /** An Ethereum block header, as selected for a post. */
 export type L1Block = { number: bigint; hash: Hex; timestamp: bigint }
 
@@ -26,6 +35,8 @@ export type DecideInput = {
 	/** That Aztec block's timestamp, `A`. */
 	aztecTime: bigint
 	e: L1Block
+	/** The Ethereum block that carried the pinned Aztec block's checkpoint, by the Aztec node's own view. */
+	l1Ceiling: bigint
 	/** `latestASPRoot()` at `e`. */
 	poolRoot: bigint
 	birthRoot: bigint
@@ -67,6 +78,7 @@ export type SkipReason =
 	| "no_newer_block"
 	| "zero_pool_root"
 	| "record_ahead"
+	| "l1_block_ahead"
 	| "root_time_regressed"
 	| "new_time_on_same_block"
 	| "root_time_in_future"
@@ -126,6 +138,8 @@ function refused(i: DecideInput): SkipReason | null {
 }
 
 export function decide(i: DecideInput): Decision {
+	// Before the cadence, so a change is never held at a block past the bound, as a block matched before a rewind.
+	if (i.e.number > i.l1Ceiling + L1_CEILING_MARGIN) return skip("l1_block_ahead")
 	const no = wanted(i)
 	if (no) return no
 	const reason = refused(i)
