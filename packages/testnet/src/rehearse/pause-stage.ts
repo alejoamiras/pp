@@ -159,6 +159,9 @@ export async function stage(c: CaseCtx, o: { proxy?: boolean } = {}): Promise<St
 		token: word(6),
 		registry: word(7),
 		deployBlock: f.block,
+		decimals: 6,
+		nameWord: word(8),
+		symbolWord: word(9),
 		factoryTx: f.tx,
 	}
 	const file = join(c.dir, `${c.name}.json`)

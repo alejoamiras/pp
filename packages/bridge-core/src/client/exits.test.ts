@@ -1,7 +1,7 @@
 import type { Hash, Hex } from "viem"
 import { describe, expect, it, vi } from "vitest"
 import { BridgeClientError } from "./errors"
-import { allPages, type ExitPin, type ExitReads, exitState, messageIndices, settleWith } from "./exits"
+import { allPages, type ExitPin, type ExitReads, exitState, exitStatus, messageIndices, settleWith } from "./exits"
 import type { ExitTicket } from "./types"
 
 const T: ExitTicket = {
@@ -74,8 +74,22 @@ describe("exitState", () => {
 		expect(await exitState(reads({ settled: [TX] }), T)).toEqual({ status: "settled", tx: TX })
 	})
 
-	it("refuses an exact pair's event whose leaf the same header's Outbox has not consumed", async () => {
-		await expect(exitState(reads({ settled: [TX], consumed: false }), T)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	it("reads a leaf the pinned header has not consumed as ready without looking for its event, whatever another branch holds", async () => {
+		const io = reads({ settled: [TX], consumed: false })
+		const scan = vi.spyOn(io, "settledTx")
+		expect(await exitState(io, T)).toEqual({ status: "ready", witness: W })
+		expect(await exitStatus(io, T)).toBe("ready")
+		expect(scan).not.toHaveBeenCalled()
+	})
+
+	it("reads status from the consumed flag alone, never scanning for the settling transaction", async () => {
+		const io = reads({ settled: [TX] })
+		const scan = vi.spyOn(io, "settledTx")
+		expect(await exitStatus(reads({ witness: false }), T)).toBe("proving")
+		expect(await exitStatus(reads({}), T)).toBe("ready")
+		expect(await exitStatus(io, T)).toBe("settled")
+		expect(scan).not.toHaveBeenCalled()
+		await expect(exitStatus(reads({ moved: true }), T)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
 	it("re-reads once, at a header no lower than the first, when the leaf is consumed but its event is missing, then reports the inconsistency", async () => {
@@ -87,7 +101,7 @@ describe("exitState", () => {
 	})
 
 	it("reads one decision at one header, and refuses it when that header moved during the reads", async () => {
-		const io = reads({})
+		const io = reads({ settled: [TX] })
 		await exitState(io, T)
 		expect(io.used).toEqual([io.pinned[0]?.at, io.pinned[0]?.at, io.pinned[0]?.at])
 		expect(io.holds).toHaveBeenCalledWith(io.pinned[0]?.at)

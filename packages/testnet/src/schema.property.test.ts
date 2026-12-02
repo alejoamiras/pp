@@ -6,7 +6,7 @@ import { parseDeployment, serializeDeployment } from "./schema"
 
 // ─── Each field's accepted forms, written from the file's contract rather than read from the schema ───
 
-type Kind = "address" | "word" | "selector" | "decimal" | "port" | "positive" | "bps" | "chain" | "url"
+type Kind = "address" | "word" | "selector" | "decimal" | "port" | "positive" | "bps" | "uint8" | "chain" | "url"
 const int = (v: unknown, lo: number, hi: number) => Number.isSafeInteger(v) && (v as number) >= lo && (v as number) <= hi
 const ACCEPTS: Record<Kind, (v: unknown) => boolean> = {
 	address: (v) => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v) && !/^0x0{40}$/.test(v),
@@ -16,6 +16,7 @@ const ACCEPTS: Record<Kind, (v: unknown) => boolean> = {
 	port: (v) => int(v, 1024, 65_535),
 	positive: (v) => int(v, 1, Number.MAX_SAFE_INTEGER),
 	bps: (v) => int(v, 0, 10_000),
+	uint8: (v) => int(v, 0, 255),
 	chain: (v) => v === 11_155_111 || v === 31_337,
 	// Written with `://`, surrounding whitespace aside: the parser's repair of `https:/host` is not taken.
 	url: (v) => typeof v === "string" && /^https?:\/\//i.test(v.trim()) && URL.canParse(v.trim()),
@@ -30,9 +31,22 @@ const KEYED: Record<string, Kind> = {
 	l1SendRpc: "url",
 	aztecNode: "url",
 	vettingFeeBps: "bps",
+	decimals: "uint8",
 	selector: "selector",
 }
-const WORDS = new Set(["fpc", "l2Deployer", "botPoster", "birthIntake", "tokenClassId", "hub", "token", "registry", "factoryTx"])
+const WORDS = new Set([
+	"fpc",
+	"l2Deployer",
+	"botPoster",
+	"birthIntake",
+	"tokenClassId",
+	"hub",
+	"token",
+	"registry",
+	"nameWord",
+	"symbolWord",
+	"factoryTx",
+])
 const DECIMALS = new Set(["lifetimeCap", "debit", "note", "bridge", "shield", "minDeposit", "deployBlock"])
 
 /** The kind of the leaf at `path`; undefined for the top-level fields and `aspApiUrl`, which have their own property. */
@@ -121,7 +135,18 @@ const full = fc.record({
 		accessRouter: address,
 		relay: address,
 	}),
-	bridge: fc.record({ factory: address, portal: address, hub: word, token: word, registry: word, deployBlock: decimal, factoryTx: word }),
+	bridge: fc.record({
+		factory: address,
+		portal: address,
+		hub: word,
+		token: word,
+		registry: word,
+		deployBlock: decimal,
+		decimals: fc.integer({ min: 0, max: 255 }),
+		nameWord: word,
+		symbolWord: word,
+		factoryTx: word,
+	}),
 })
 
 const recase = (a: string, upper: boolean) => `0x${upper ? a.slice(2).toUpperCase() : a.slice(2).toLowerCase()}`

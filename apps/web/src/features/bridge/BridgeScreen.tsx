@@ -1,5 +1,5 @@
 import { useApp } from "../../app/context"
-import { type BridgeMachine, pickAmount, RESUBMITS } from "../../data/bridge-machine"
+import { type BatchPick, type BridgeMachine, pickAmount, RESUBMITS } from "../../data/bridge-machine"
 import { batchStage } from "../../data/model"
 import type { Screen } from "../../data/screen"
 import { ActionButton, Callout, LabelCrossing, Panel, plainAmount } from "../../ui"
@@ -41,6 +41,20 @@ function eyebrow(m: BridgeMachine, mode: View): string {
 	return `Bridge in progress · step ${n} of 6`
 }
 
+/** A batch's notes and its Ethereum transactions: one for a run, any number for bridges read back together. */
+function batchSource(picks: readonly BatchPick[]): string {
+	// A pick's own hash goes when its state changes; its record keeps the one it was bridged in.
+	const txs = new Set(
+		picks.flatMap((p) => {
+			const hash = p.record?.l1TxHash ?? p.l1TxHash
+			return hash ? [hash.toLowerCase()] : []
+		}),
+	)
+	return txs.size > 1
+		? `From ${picks.length} pool notes, in ${txs.size} Ethereum transactions.`
+		: `From ${picks.length} pool notes, in one Ethereum transaction.`
+}
+
 /** Where the bridge's funds come from: one note and its change, or a batch's notes. */
 function Source({ mode }: { mode: View }) {
 	const { bridge, source } = useApp()
@@ -48,8 +62,7 @@ function Source({ mode }: { mode: View }) {
 	const { subject, machine: m } = bridge
 	const note = subject?.note ?? null
 	const amount = amountOf(m, subject)
-	if (mode === "batch")
-		return <p className="text-meta text-ink-3">From {m.batch?.picks.length} pool notes, in one Ethereum transaction.</p>
+	if (mode === "batch") return <p className="text-meta text-ink-3">{batchSource(m.batch?.picks ?? [])}</p>
 	// The main form lists its own picks, live or frozen.
 	if (!note || (subject?.main && mode === "form")) return null
 	return (

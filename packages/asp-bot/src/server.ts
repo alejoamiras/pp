@@ -4,6 +4,9 @@ import { type AspSnapshot, MAX_ROOT_AGE, type RootRecord, serializeAspSnapshot }
 
 type Held = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint; rootTime: bigint; body: string }
 
+/** A serialized snapshot not yet served: `install` puts it in the book. */
+export type Prepared = { sequence: bigint; held: Held }
+
 /** Snapshots this process can back: the ones it posted and the record it found current at start, while a transaction can use them. */
 export class SnapshotBook {
 	private readonly held = new Map<bigint, Held>()
@@ -15,9 +18,19 @@ export class SnapshotBook {
 	 * won that sequence. Throws if the snapshot's roots do not rebuild.
 	 */
 	hold(s: AspSnapshot, rootTime: bigint): void {
+		this.install(this.prepare(s, rootTime))
+	}
+
+	/** Serializes `s`, which rebuilds both trees, and changes nothing the book serves. Throws as `hold` does. */
+	prepare(s: AspSnapshot, rootTime: bigint): Prepared {
 		const body = serializeAspSnapshot(s)
 		const [poolSize, birthSize] = [BigInt(s.poolLeaves.length), BigInt(s.birthLeaves.length)]
-		this.held.set(s.sequence, { poolRoot: s.poolRoot, birthRoot: s.birthRoot, poolSize, birthSize, rootTime, body })
+		return { sequence: s.sequence, held: { poolRoot: s.poolRoot, birthRoot: s.birthRoot, poolSize, birthSize, rootTime, body } }
+	}
+
+	/** Serves a prepared body under its sequence, replacing one held there. */
+	install(p: Prepared): void {
+		this.held.set(p.sequence, p.held)
 	}
 
 	/**

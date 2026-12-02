@@ -167,6 +167,12 @@ export interface BatchLimits {
 	capacity: bigint
 }
 
+/** What a claim's caller showed before the wallet asks: the recipient it sends from and each record's amount. */
+export interface ClaimChecked {
+	readonly from: AztecAddress
+	readonly amounts: readonly bigint[]
+}
+
 /** Several notes in one Ethereum transaction, and their claims in one Aztec transaction. */
 export interface BatchPort {
 	limits(): Promise<BatchLimits>
@@ -178,11 +184,13 @@ export interface BatchPort {
 	 */
 	submit(ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<readonly BatchOutcome[]>
 	/**
-	 * Claims 1 to `SPONSORED_CALLS_PER_TX` records of one recipient in one sponsored transaction.
+	 * Claims 1 to `SPONSORED_CALLS_PER_TX` records of one recipient, `checked.from`, in one sponsored
+	 * transaction sent from it. `checked` is what the caller showed: the recipient and each id's amount,
+	 * in order, which no receipt this port read since may replace.
 	 * @throws RangeError for a count outside that or a second recipient, and `NOT_CLAIMABLE` for a record
-	 *   claimed already or not found, both before the handoff
+	 *   claimed already, not found, or not to `from` at its checked amount, all before the handoff
 	 */
-	claim(ids: readonly string[], on: ClaimHooks): Promise<Sent>
+	claim(ids: readonly string[], on: ClaimHooks, checked: ClaimChecked): Promise<Sent>
 }
 
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */
@@ -207,8 +215,12 @@ export interface Session {
 	 */
 	submit(p: Proved, a: Attempt, on: SubmitHooks, o?: { acceptUncertain?: true }): Promise<BridgeRecordView>
 	waitClaimable(id: string, signal: AbortSignal): Promise<void>
-	/** Sends from the record's recipient. */
-	claim(id: string, on: ClaimHooks): Promise<Sent>
+	/**
+	 * Sends from the record's recipient, which must be `checked.from` with the receipt at `checked.amounts[0]`:
+	 * what the caller showed, which no receipt this session read since may replace.
+	 * @throws `NOT_CLAIMABLE` before the handoff otherwise
+	 */
+	claim(id: string, on: ClaimHooks, checked: ClaimChecked): Promise<Sent>
 	/** This device's journal, unmined records included. */
 	records(): Promise<BridgeRecordView[]>
 	/** Unclaimed bridges to `recipient`, with the same ids as `records()`. */
@@ -248,9 +260,12 @@ export interface LabelBalance {
 	balance: bigint
 }
 
+/** `complete` is false when the account holds more labels than the page reads: `rows` is then a prefix. */
+export type LabelBalances = { rows: LabelBalance[]; complete: boolean }
+
 /** Every send names its account and pays with SponsoredFPC, all through the wallet. */
 export interface AztecPort {
-	balancesByLabel(owner: AztecAddress): Promise<LabelBalance[]>
+	balancesByLabel(owner: AztecAddress): Promise<LabelBalances>
 	/** Note values, largest first. */
 	notesByLabel(owner: AztecAddress, label: bigint): Promise<bigint[]>
 	publicBalance(owner: AztecAddress): Promise<bigint>
@@ -325,13 +340,31 @@ export interface ExitKey {
 	l2TxHash: Hex
 	messageIndexInTx: number
 }
+/** What an exit's ticket event says, before its transaction is read. */
+export type ExitBody = ExitTicket extends infer T ? (T extends ExitTicket ? Omit<T, "l2TxHash" | "messageIndexInTx"> : never) : never
+
+/**
+ * A listed exit. `ticket` is null when its transaction could not be read: its message index, which a
+ * status read and a collect need, is then unknown, and `key.messageIndexInTx` is its place among the
+ * transaction's ticket events paying `key.unread`, the payee it was listed for.
+ */
+export interface ExitRow {
+	key: ExitKey & { unread?: Address }
+	body: ExitBody
+	ticket: ExitTicket | null
+}
+
+/** A listed exit whose ticket was read, with its status. */
 export interface ExitView {
 	key: ExitKey
 	ticket: ExitTicket
 	status: ExitStatus
 }
 export interface ExitPort {
-	tickets(payee: Address): Promise<ExitView[]>
+	/** Every exit paying `payee`, oldest first; one transaction that cannot be read leaves only its own rows without a ticket. */
+	tickets(payee: Address): Promise<ExitRow[]>
+	/** One ticket's status; reads of larger amounts start first. */
+	status(t: ExitTicket): Promise<ExitStatus>
 	/**
 	 * Sends from `from.sender`, through the local demo's dev account only when `from.demo` names the
 	 * page's choice of it, or returns the transaction that already settled `t`.

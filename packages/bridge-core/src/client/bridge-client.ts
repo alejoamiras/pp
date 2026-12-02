@@ -1,15 +1,26 @@
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
-import { type Address, createPublicClient, type Hash, http, type WalletClient } from "viem"
+import { type Address, createPublicClient, type Hash, type Hex, http, type WalletClient } from "viem"
 import type { StackManifest } from "../stack-manifest"
 import { guarded, translate } from "./boundary"
 import { abortable, type ClaimNode, claimCall, claimPayload, type WaitClaimableOptions, waitClaimable } from "./claim"
 import { type ClientDeployment, type DeploymentNode, type DeploymentReader, namedDeployment, verifyDeployment } from "./deployment"
 import { type ExitPrivateNode, type ExitPrivateRequest, exitPrivatePayload } from "./exit-private"
 import { exitPublicPayload } from "./exit-public"
-import { exitStatusOf, exitState } from "./exits"
-import { type ExitContext, type ExitNode, type ExitReader, exitReads, exitTickets, ragequitPayload, settle } from "./exits-chain"
+import { exitStatus } from "./exits"
+import {
+	type ExitContext,
+	type ExitNode,
+	type ExitReader,
+	exitReads,
+	exitTicketEvents,
+	exitTickets,
+	exitTicketsInTx,
+	ragequitPayload,
+	settle,
+	type TicketEvent,
+} from "./exits-chain"
 import type { KeyValueStore } from "./journal"
 import { laggingTolerant } from "./lagging"
 import { type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
@@ -83,6 +94,13 @@ export interface BridgeClient {
 	exitPrivatePayload(a: ExitPrivateRequest): Promise<ExecutionPayload>
 	/** The deployment token's ragequit and public exit tickets from L2 block `fromBlock` on, from chain data alone. */
 	exitTickets(a: { payee?: Address; fromBlock?: bigint }): Promise<ExitTicket[]>
+	/**
+	 * `exitTickets` in two steps, so a caller can keep what is final and read each transaction on its
+	 * own: the ticket events from `fromBlock` on, with the node's finalized block read before them.
+	 */
+	exitTicketEvents(a: { payee?: Address; fromBlock?: bigint }): Promise<{ events: TicketEvent[]; finalized: number }>
+	/** One transaction's tickets from its ticket events, as `exitTickets` indexes them. */
+	exitTicketsInTx(tx: Hex, group: readonly TicketEvent[]): Promise<ExitTicket[]>
 	/** `proving` until an Outbox root covers the ticket, then `ready`, then `settled` once the portal paid its exact leaf. */
 	exitStatus(t: ExitTicket): Promise<ExitStatus>
 	/** Settles `t` on Ethereum from `l1`, or returns the transaction that already did. */
@@ -209,7 +227,9 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 				(deployment, x) => exitPrivatePayload({ deployment, node }, x),
 			),
 		exitTickets: (a) => exits((c) => exitTickets(c, a)),
-		exitStatus: (t) => exits(async (c) => exitStatusOf(await exitState(exitReads(c), t))),
+		exitTicketEvents: (a) => exits((c) => exitTicketEvents(c, a)),
+		exitTicketsInTx: (tx, group) => exits((c) => exitTicketsInTx(c, tx, group)),
+		exitStatus: (t) => exits((c) => exitStatus(exitReads(c), t)),
 		settle: (t, l1) => exits((c) => settle(c, t, l1)),
 	} satisfies BridgeClient)
 }

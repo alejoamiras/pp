@@ -13,19 +13,23 @@ const header = (id: number, number: number, timestamp: bigint) => ({
 
 describe("the checkpointed tip", () => {
 	// Block 10 as the tips answer names it, and a block 10′ that a prune put at the same height since.
-	const tips = async () => ({ checkpointed: { block: { number: 10, hash: hashOf(0xa10) } } })
+	const tips = async (proven = 0) => ({
+		checkpointed: { block: { number: 10, hash: hashOf(0xa10) } },
+		proven: { block: { number: proven, hash: hashOf(0xa00 + proven) } },
+	})
 
-	it("pairs a number with its own block's hash and time", async () => {
+	it("pairs a number with its own block's hash and time, and passes on the proven tip of the same answer once there is one", async () => {
 		const asked: string[] = []
-		const node = {
-			getChainTips: tips,
+		const node = (proven: number) => ({
+			getChainTips: () => tips(proven),
 			getBlockData: async (p: { hash: BlockHash }) => {
 				asked.push(p.hash.toString())
 				return { header: header(0xa10, 10, 1_000n) }
 			},
-		}
-		expect(await checkpointedTip(node as never)).toEqual({ number: 10, hash: hashOf(0xa10), time: 1_000n })
+		})
+		expect(await checkpointedTip(node(0) as never)).toEqual({ number: 10, hash: hashOf(0xa10), time: 1_000n })
 		expect(asked).toEqual([hashOf(0xa10)])
+		expect((await checkpointedTip(node(8) as never)).proven).toEqual({ number: 8, hash: hashOf(0xa08) })
 	})
 
 	it("fails the tick rather than take a pruned block's replacement, or no block", async () => {

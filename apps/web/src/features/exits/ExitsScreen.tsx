@@ -1,12 +1,13 @@
-import { useState } from "react"
+import { useQueryClient } from "@tanstack/react-query"
+import { type ReactNode, useState } from "react"
 import type { Address, Hash } from "viem"
 import { type CollectFailure, useApp } from "../../app/context"
 import { type LiveStore, useLive } from "../../app/live"
-import { exitKey, useExits } from "../../app/queries"
+import { exitKey, useExitStatus, useExits } from "../../app/queries"
 import type { ExitStatus } from "../../data/stack-types"
 import { BridgeFailure, codeOf, isWalletRefusal, messageOf, PAYEE_MESSAGES, type UiCode } from "../../data/errors"
 import { inputPrompt, parsePayee } from "../../data/parse"
-import type { ExitView } from "../../data/ports"
+import type { ExitBody, ExitRow as ListedRow, ExitView } from "../../data/ports"
 import { bindL1Send } from "../../data/sends"
 import {
 	ActionButton,
@@ -138,7 +139,7 @@ function CollectFailed({ failed }: { failed: Failed }) {
 	)
 }
 
-function ExitRow({ view }: { view: ExitView }) {
+function ReadExit({ view }: { view: ExitView }) {
 	const { source, live } = useApp()
 	const { state, collect, earlier } = useCollect(view)
 	const [reviewing, setReviewing] = useState(false)
@@ -146,29 +147,8 @@ function ExitRow({ view }: { view: ExitView }) {
 	const fromDemo = useLive(live).demo && source.l1.demo !== undefined
 	const note = view.status === "ready" && fromDemo ? DEMO_COLLECT_NOTE : s.note
 	const collecting = view.status === "ready" && state.kind === "collecting"
-	const { ticket } = view
 	return (
-		<li
-			data-testid="exit-row"
-			data-key={exitKey(view)}
-			data-status={view.status}
-			className="grid gap-2 rounded-row border border-edge bg-glass-2 px-3 py-2.5"
-		>
-			<div className="flex flex-wrap items-center justify-between gap-2.5">
-				<span className="flex flex-wrap items-center gap-2">
-					<span className="font-semibold">
-						{ticket.kind === "ragequit" ? "Leave to Ethereum (ragequit)" : "Withdraw to Ethereum"}
-					</span>
-					{ticket.kind === "ragequit" ? <LabelChip label={ticket.label} /> : null}
-				</span>
-				<Amount exact value={ticket.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
-			</div>
-			<div className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
-				<StateBadge tone={s.tone}>{s.text}</StateBadge>
-				<span className="font-mono" title={ticket.payee}>
-					to {shortHex(ticket.payee)}
-				</span>
-			</div>
+		<ExitItem body={view.ticket} rowKey={exitKey(view)} status={view.status} badge={<StateBadge tone={s.tone}>{s.text}</StateBadge>}>
 			{collecting ? (
 				<Callout tone="wait" busy role="status" title="Collecting on Ethereum">
 					This row updates once it is mined.
@@ -196,8 +176,67 @@ function ExitRow({ view }: { view: ExitView }) {
 			) : null}
 			{/* A failure read before the exit was settled says nothing once the chain shows it paid. */}
 			{state.kind === "failed" && view.status !== "settled" ? <CollectFailed failed={state} /> : null}
+		</ExitItem>
+	)
+}
+
+/** One exit's row: what its ticket event says, its status badge, and what can be done with it. */
+function ExitItem(p: { body: ExitBody; rowKey: string; status: string; badge: ReactNode; children?: ReactNode }) {
+	const { source } = useApp()
+	const { body } = p
+	return (
+		<li
+			data-testid="exit-row"
+			data-key={p.rowKey}
+			data-status={p.status}
+			className="grid gap-2 rounded-row border border-edge bg-glass-2 px-3 py-2.5"
+		>
+			<div className="flex flex-wrap items-center justify-between gap-2.5">
+				<span className="flex flex-wrap items-center gap-2">
+					<span className="font-semibold">
+						{body.kind === "ragequit" ? "Leave to Ethereum (ragequit)" : "Withdraw to Ethereum"}
+					</span>
+					{body.kind === "ragequit" ? <LabelChip label={body.label} /> : null}
+				</span>
+				<Amount exact value={body.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
+			</div>
+			<div className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
+				{p.badge}
+				<span className="font-mono" title={body.payee}>
+					to {shortHex(body.payee)}
+				</span>
+			</div>
+			{p.children}
 		</li>
 	)
+}
+
+/** A row whose ticket or status could not be read: it offers nothing until a Refresh reads it. */
+function UnreadableExit({ row }: { row: ListedRow }) {
+	return (
+		<ExitItem
+			body={row.body}
+			rowKey={exitKey(row)}
+			status="unreadable"
+			badge={<StateBadge tone="bad">Status could not be read</StateBadge>}
+		>
+			<p className="text-xs text-ink-3">Refresh to read it again.</p>
+		</ExitItem>
+	)
+}
+
+/** A listed exit. Its status is read on its own, so a row that cannot be read leaves every other row as it is. */
+function ExitRow({ row }: { row: ListedRow }) {
+	return row.ticket === null ? <UnreadableExit row={row} /> : <ExitWithStatus row={{ ...row, ticket: row.ticket }} />
+}
+
+function ExitWithStatus({ row }: { row: ListedRow & { ticket: ExitView["ticket"] } }) {
+	const { source } = useApp()
+	const status = useExitStatus(source, row)
+	// A failed read keeps its last data, which must not offer a Collect the chain may no longer allow.
+	if (status.isError) return <UnreadableExit row={row} />
+	if (status.data !== undefined) return <ReadExit view={{ key: row.key, ticket: row.ticket, status: status.data }} />
+	return <ExitItem body={row.body} rowKey={exitKey(row)} status="checking" badge={<StateBadge tone="neutral">Checking</StateBadge>} />
 }
 
 function PayeeLookup({ onAdd }: { onAdd(p: Address): void }) {
@@ -227,6 +266,7 @@ export function ExitsScreen() {
 	const { owner, account } = useLive(live)
 	const all = [...new Set([owner, account, ...payees].filter((p): p is Address => p !== null))]
 	const exits = useExits(source, all)
+	const client = useQueryClient()
 	return (
 		<Panel
 			data-testid="exits-screen"
@@ -237,33 +277,33 @@ export function ExitsScreen() {
 				{all.length === 0 ? (
 					<EmptyState title="No payee to look up">Connect your Ethereum wallet, or enter a payee below.</EmptyState>
 				) : null}
-				{exits.isError ? (
-					<Callout tone="bad" title="We could not read your exits" role="alert">
+				{exits.failed.map((f) => (
+					<Callout key={f.payee} tone="bad" title={`We could not read the exits paying ${shortHex(f.payee)}`} role="alert">
 						<p>Check your connection, then try again.</p>
 						<div className="mt-2">
-							<ActionButton onClick={() => void exits.refetch()}>Try again</ActionButton>
+							<ActionButton onClick={() => void f.refetch()}>Try again</ActionButton>
 						</div>
 					</Callout>
-				) : null}
-				{all.length > 0 && exits.isPending ? (
-					<Loading status="Reading your exits…" paused={exits.isPaused}>
+				))}
+				{exits.pending ? (
+					<Loading status="Reading your exits…" paused={exits.paused}>
 						<SkeletonRow lead="h-5 w-48">
 							<Bone className="my-0.5 h-3 w-2/3" />
 						</SkeletonRow>
 					</Loading>
 				) : null}
-				{exits.data?.length === 0 ? (
+				{all.length > 0 && !exits.pending && exits.failed.length === 0 && exits.rows.length === 0 ? (
 					<EmptyState title="No exits yet">Exits you start from a label or your public balance show here.</EmptyState>
 				) : null}
-				{exits.data && exits.data.length > 0 ? (
+				{exits.rows.length > 0 ? (
 					<ul className="grid gap-2">
-						{exits.data.map((v) => (
-							<ExitRow key={exitKey(v)} view={v} />
+						{exits.rows.map((v) => (
+							<ExitRow key={exitKey(v)} row={v} />
 						))}
 					</ul>
 				) : null}
 				<div className="flex flex-wrap gap-2">
-					<ActionButton onClick={() => void exits.refetch()}>Refresh</ActionButton>
+					<ActionButton onClick={() => void client.invalidateQueries({ queryKey: ["exits"] })}>Refresh</ActionButton>
 				</div>
 				<PayeeLookup onAdd={addPayee} />
 			</div>

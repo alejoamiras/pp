@@ -249,13 +249,13 @@ export function fixtureAztec(w: World): AztecPort {
 	return {
 		async balancesByLabel(owner) {
 			await readGate(w, "balancesByLabel")
-			const rows = await readAllPages(async (start) => balancesView(w, owner, start), BALANCES_PAGE)
-			return rows.map(parseBalanceRow).filter((b): b is LabelBalance => b !== null)
+			const { items, complete } = await readAllPages(async (start) => balancesView(w, owner, start), BALANCES_PAGE)
+			return { rows: items.map(parseBalanceRow).filter((b): b is LabelBalance => b !== null), complete }
 		},
 		async notesByLabel(owner, label) {
 			await readGate(w, "notesByLabel")
-			const values = await readAllPages(async (start) => notesView(w, owner, label, start), NOTES_PAGE)
-			return values.map(parseU128).filter((v): v is bigint => v !== null)
+			const { items } = await readAllPages(async (start) => notesView(w, owner, label, start), NOTES_PAGE)
+			return items.map(parseU128).filter((v): v is bigint => v !== null)
 		},
 		async publicBalance(owner) {
 			await readGate(w, "publicBalance")

@@ -219,7 +219,17 @@ function BatchSettled({ m, batch, stage }: { m: BridgeMachine; batch: BatchRun; 
 				<FailureCallout failure={m.failure} batch={batch} />
 			</>
 		)
-	if (stage === "claimable") return <ClaimCard batch={batch} action />
+	if (stage === "claimable") {
+		// The notes this claim leaves out keep their rows: claimed, still waiting on Aztec, or unread.
+		const chunk = new Set(readyChunk(batch.picks, SPONSORED_CALLS_PER_TX).map((p) => p.note))
+		const rest = batch.picks.filter((p) => !chunk.has(p.note))
+		return (
+			<>
+				<ClaimCard batch={batch} action />
+				{rest.length > 0 ? <PickRows picks={rest} /> : null}
+			</>
+		)
+	}
 	const now = BATCH_NOW[stage]
 	return (
 		<>

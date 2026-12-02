@@ -125,7 +125,18 @@ describe("the deployment file", () => {
 				accessRouter: a,
 				relay: a,
 			},
-			bridge: { factory: a, portal: a, hub: word, token: word, registry: word, deployBlock: 6n, factoryTx: word },
+			bridge: {
+				factory: a,
+				portal: a,
+				hub: word,
+				token: word,
+				registry: word,
+				deployBlock: 6n,
+				decimals: 6,
+				nameWord: word,
+				symbolWord: word,
+				factoryTx: word,
+			},
 		}
 		const m = toStackManifest(d)
 		expect(m).toMatchObject({ chainId: 11155111, l1Rpc: own.network.l1Rpc, bridge: { deployBlock: 6n } })

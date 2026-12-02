@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseStackManifest } from "@pp/bridge-core/stack-manifest"
 import { parseDeployment } from "@pp/testnet/schema"
-import { afterAll, describe, expect, test } from "vitest"
+import { afterAll, describe, expect, test, vi } from "vitest"
 import { scratchDir } from "../../scripts/proc"
 import { resolveSameOrigin } from "./same-origin"
 import { sponsoredFpcAddress } from "./sponsored-fpc"
@@ -18,7 +18,7 @@ type Draft = {
 	network: Record<string, unknown>
 	pool?: Record<string, unknown>
 	bridge?: unknown
-	expected: Record<string, unknown>
+	expected?: Record<string, unknown>
 }
 const base = (from = FIXTURE): Draft => JSON.parse(readFileSync(from, "utf8"))
 /** Every string under `v`, hex without its prefix: each is a value the fixture makes distinct. */
@@ -37,8 +37,8 @@ function file(edit: (d: Draft) => void, from = FIXTURE): string {
 }
 
 describe("testnetTarget", () => {
-	test("is exactly the file's public fields, with the ASP and the bot behind the page's origin", () => {
-		expect(testnetTarget(FIXTURE, {}, FPC)).toEqual({
+	test("is exactly the file's public fields, with the ASP and the bot behind the page's origin", async () => {
+		expect(await testnetTarget(FIXTURE, {}, FPC)).toEqual({
 			nodeUrl: "https://aztec-testnet.drpc.org",
 			l1RpcUrl: "https://sepolia.gateway.tenderly.co",
 			l1ChainId: 11155111,
@@ -65,9 +65,12 @@ describe("testnetTarget", () => {
 						factory: "0x2000000000000000000000000000000000000001",
 						portal: "0x2000000000000000000000000000000000000002",
 						hub: "0x2000000000000000000000000000000000000000000000000000000000000003",
-						token: "0x2000000000000000000000000000000000000000000000000000000000000004",
+						token: "0x2c3c9abda19e4319926e0910a4f66c11dae314923644099936b3d6d31a918e40",
 						registry: "0x2000000000000000000000000000000000000000000000000000000000000005",
 						deployBlock: "9700100",
+						decimals: 6,
+						nameWord: "0x0054657374205553440000000000000000000000000000000000000000000000",
+						symbolWord: "0x0074555344000000000000000000000000000000000000000000000000000000",
 					},
 				},
 				botUrl: "/bot",
@@ -77,19 +80,19 @@ describe("testnetTarget", () => {
 		})
 	})
 
-	test("resolves in the page to a manifest the adapters accept", () => {
-		const t = resolveSameOrigin(testnetTarget(FIXTURE, {}, FPC), "http://localhost:28600")
+	test("resolves in the page to a manifest the adapters accept", async () => {
+		const t = resolveSameOrigin(await testnetTarget(FIXTURE, {}, FPC), "http://localhost:28600")
 		expect(parseStackManifest(t.stack?.manifest).pool.aspApiUrl).toBe("http://localhost:28600/asp")
 	})
 
-	test("carries nothing from the expected section or the description", () => {
-		const text = JSON.stringify(testnetTarget(FIXTURE, {}, FPC)).toLowerCase()
+	test("carries nothing from the expected section or the description", async () => {
+		const text = JSON.stringify(await testnetTarget(FIXTURE, {}, FPC)).toLowerCase()
 		for (const leaf of leaves([base().expected, base().description])) expect(text, leaf).not.toContain(leaf.toLowerCase())
 		// The loopback ports stay with the server: the page reaches them through its own origin.
 		expect(text).not.toContain("4860")
 	})
 
-	test("refuses any other target, chain, endpoint or fee contract, and an incomplete file", () => {
+	test("refuses any other target, chain, endpoint or fee contract, token pins that do not derive its token, and an incomplete file", async () => {
 		const refusals: [string, (d: Draft) => void, RegExp][] = [
 			["operator section", (d) => (d.operator = {}), /operator/],
 			["local chain", (d) => (d.network.l1ChainId = 31337), /Sepolia/],
@@ -99,41 +102,90 @@ describe("testnetTarget", () => {
 			["other FPC", (d) => (d.network.fpc = `0x${"11".repeat(32)}`), /canonical SponsoredFPC/],
 			["no bridge", (d) => (d.bridge = undefined), /bridge/],
 			["no pool", (d) => (d.pool = undefined), /pool/],
+			["no expected section", (d) => (d.expected = undefined), /no expected section/],
+			[
+				"decimals the token was not made with",
+				(d) => (d.bridge = { ...(d.bridge as object), decimals: 18 }),
+				/is not the hub's token/,
+			],
+			[
+				"another symbol word",
+				(d) => (d.bridge = { ...(d.bridge as object), symbolWord: `0x00${"41".repeat(31)}` }),
+				/is not the hub's token/,
+			],
+			[
+				"another name word",
+				(d) => (d.bridge = { ...(d.bridge as object), nameWord: `0x00${"41".repeat(31)}` }),
+				/is not the hub's token/,
+			],
+			["another token class", (d) => (d.expected = { ...d.expected, tokenClassId: `0x${"1".repeat(64)}` }), /is not the hub's token/],
+			[
+				"a hub outside the field, named with its file",
+				(d) => (d.bridge = { ...(d.bridge as object), hub: `0x${"f".repeat(64)}` }),
+				/deployment-\d+\.json the token pins derive no token/,
+			],
 			["ASP off loopback", (d) => (d.pool = { ...d.pool, aspApiUrl: "https://asp.example" }), /aspApiUrl/],
 		]
-		for (const [what, edit, message] of refusals) expect(() => testnetTarget(file(edit), {}, FPC), what).toThrow(message)
-		expect(() => testnetTarget(join(dir, "absent.json"), {}, FPC)).toThrow(/cannot be read/)
+		for (const [what, edit, message] of refusals) await expect(testnetTarget(file(edit), {}, FPC), what).rejects.toThrow(message)
+		await expect(testnetTarget(join(dir, "absent.json"), {}, FPC)).rejects.toThrow(/cannot be read/)
 		// The schema refuses any target but own and pool1; the build has no rule of its own for it.
-		expect(() =>
+		await expect(
 			testnetTarget(
 				file((d) => (d.target = "v9"), POOL1),
 				{},
 				FPC,
 			),
-		).toThrow(/target: Invalid option/)
+		).rejects.toThrow(/target: Invalid option/)
 	})
 
-	test("takes pool1 with its ASP behind the page's origin, and only with the ceremony bundle", () => {
+	test("takes pool1 with its ASP behind the page's origin, and only with the ceremony bundle", async () => {
 		const entrypoint = base(POOL1).pool?.entrypoint
-		expect(testnetTarget(POOL1, {}, FPC)).toEqual(
-			testnetTarget(
+		expect(await testnetTarget(POOL1, {}, FPC)).toEqual(
+			await testnetTarget(
 				file((d) => (d.pool = { ...d.pool, entrypoint })),
 				{},
 				FPC,
 			),
 		)
 		const standIn = file((d) => (d.pool = { ...d.pool, aspApiUrl: "http://127.0.0.1:9000" }), POOL1)
-		expect(() => testnetTarget(standIn, {}, FPC)).toThrow(/operator's pinned ASP API/)
+		await expect(testnetTarget(standIn, {}, FPC)).rejects.toThrow(/operator's pinned ASP API/)
 		const preCeremony = join(dir, `deployment-${n++}.json`)
 		writeFileSync(preCeremony, JSON.stringify({ ...JSON.parse(readFileSync(POOL1, "utf8")), bundle: "pre-ceremony" }))
-		expect(() => testnetTarget(preCeremony, {}, FPC)).toThrow(/ceremony bundle the app pins/)
+		await expect(testnetTarget(preCeremony, {}, FPC)).rejects.toThrow(/ceremony bundle the app pins/)
 	})
 
-	test("reads PP_DEPLOYMENT alone", () => {
-		expect(() => testnetTarget(undefined, {}, FPC)).toThrow(/PP_DEPLOYMENT is not set/)
+	test("reads PP_DEPLOYMENT alone", async () => {
+		await expect(testnetTarget(undefined, {}, FPC)).rejects.toThrow(/PP_DEPLOYMENT is not set/)
 		for (const name of ["PP_STACK_MANIFEST", "PP_SANDBOX_ARTIFACTS", "PP_DATA", "PP_WEB_WALLETS"])
 			for (const value of ["x", ""])
-				expect(() => testnetTarget(FIXTURE, { [name]: value }, FPC), name).toThrow(new RegExp(`${name} is set`))
+				await expect(testnetTarget(FIXTURE, { [name]: value }, FPC), name).rejects.toThrow(new RegExp(`${name} is set`))
+	})
+
+	test("names the file, with the cause, when its token check cannot load or throws", async () => {
+		const cases: [() => object, RegExp][] = [
+			// vitest rewords a factory's own error, so only the presence of a cause is checked here.
+			[
+				() => {
+					throw new Error("module load failed")
+				},
+				/testnet-own\.json its token pins could not be checked: \S/,
+			],
+			[
+				() => ({ tokenPinsProblem: () => Promise.reject(new Error("check failed")) }),
+				/testnet-own\.json its token pins could not be checked: check failed/,
+			],
+		]
+		for (const [factory, message] of cases) {
+			vi.resetModules()
+			vi.doMock("@pp/testnet/token-pins", factory)
+			try {
+				const { testnetTarget: fresh } = await import("./testnet")
+				await expect(fresh(FIXTURE, {}, FPC)).rejects.toThrow(message)
+			} finally {
+				vi.doUnmock("@pp/testnet/token-pins")
+				vi.resetModules()
+			}
+		}
 	})
 })
 

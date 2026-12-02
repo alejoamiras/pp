@@ -2,6 +2,7 @@ import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { MAX_OBSERVATION_LAG, MAX_ROOT_AGE, parseAspSnapshot, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 import type { L1Block, PostArgs } from "./decide"
+import { NO_BIRTHS } from "./births/reader"
 import { type Ports, Poster } from "./loop"
 import { respond, SnapshotBook } from "./server"
 
@@ -48,7 +49,7 @@ function chain() {
 			s.fetches++
 			return s.aspLeaves
 		},
-		birthLeaves: async () => [],
+		birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
 		// The registry's rule: a post must take the sequence after the record it lands on.
 		post: async (a: PostArgs) => {
 			if (a.sequence !== s.record.sequence + 1n) throw new Error("sequence not next")
@@ -173,7 +174,7 @@ describe("a tick", () => {
 
 		// The birth list is held to its posted length too.
 		const births = [7n, 9n].map(aspLeaf)
-		ports.birthLeaves = async () => [...births]
+		ports.birthLeaves = async () => ({ leaves: [...births], counts: NO_BIRTHS })
 		s.aztecTime += 300n
 		expect((await bot.tick()).post).toBe(true)
 		expect(s.record.birthSize).toBe(2n)
@@ -441,7 +442,7 @@ describe("the 11-28 burst on a fake clock", () => {
 				requests.push({ kind: "leaves", at: hms(t), root: root(setAt(t)) })
 				return setAt(t)
 			},
-			birthLeaves: async () => [],
+			birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
 			// The registry's rules, and the Ethereum root at the posted block, which the bot must never misstate.
 			post: async (a: PostArgs) => {
 				const inclusion = BigInt(t) + 72n
@@ -532,7 +533,7 @@ describe("a tick, edges", () => {
 	it("builds the birth root over the birth leaves sorted ascending", async () => {
 		const { s, ports } = chain()
 		const births = [7n, 3n, 9n, 1n, 8n, 2n, 10n, 5n, 4n, 6n]
-		await poster({ ...ports, birthLeaves: async () => [...births] }).tick()
+		await poster({ ...ports, birthLeaves: async () => ({ leaves: [...births], counts: NO_BIRTHS }) }).tick()
 		expect([s.record.sequence, s.record.birthRoot]).toEqual([1n, root([...births].sort((a, b) => (a < b ? -1 : 1)))])
 	})
 
@@ -702,6 +703,21 @@ describe("a tick, edges", () => {
 		expect(s.record.sequence).toBe(3n)
 	})
 
+	it("keeps the birth root while the birth leaves stay, and builds it again when they change", async () => {
+		const { s, ports, advance } = chain()
+		let births = [aspLeaf(7n)]
+		const bot = poster({ ...ports, birthLeaves: async () => ({ leaves: [...births], counts: NO_BIRTHS }) })
+		expect((await bot.tick()).post).toBe(true)
+		const first = s.record.birthRoot
+		advance(root(set2), set2)
+		expect((await bot.tick()).post).toBe(true)
+		expect(s.record.birthRoot).toBe(first)
+		births = [aspLeaf(8n), aspLeaf(7n)]
+		advance(root(set3), set3)
+		expect((await bot.tick()).post).toBe(true)
+		expect(s.record.birthRoot).toBe(root([aspLeaf(7n), aspLeaf(8n)].sort((a, b) => (a < b ? -1 : 1))))
+	})
+
 	it("after a restart, holds the chain's record when its roots and lengths are the lists it builds", async () => {
 		const ours = chain()
 		ours.s.record = {
@@ -717,5 +733,114 @@ describe("a tick, edges", () => {
 		const kept = new SnapshotBook()
 		await poster(ours.ports, kept).tick()
 		expect(kept.has(1n)).toBe(true)
+	})
+})
+
+describe("a tick's own time", () => {
+	/** A poster on a fake clock, in ms, that logs every line with its fields. */
+	function timed(opts: { tickWarnSec?: number; pendingStallTicks?: number } = {}) {
+		const c = chain()
+		const clock = { ms: 0 }
+		const lines: Record<string, unknown>[] = []
+		c.ports.log = (event, f) => lines.push({ event, ...f })
+		const book = new SnapshotBook()
+		const bot = new Poster(c.ports, book, { self: SELF, inclusionMarginSec: 144n, now: () => clock.ms, ...opts })
+		return { ...c, clock, lines, book, bot }
+	}
+	const counts = (c: Partial<typeof NO_BIRTHS>) => ({ ...NO_BIRTHS, births: 3, fresh: 1, ...c })
+
+	it("puts the tick's duration on every line it writes, and the birth counts once the births are scanned", async () => {
+		const t = timed()
+		t.ports.birthLeaves = async () => {
+			t.clock.ms += 2_500
+			return { leaves: [], counts: counts({}) }
+		}
+		await t.bot.tick()
+		expect(t.lines.find((l) => l.event === "posted")).toMatchObject({ tickMs: 2_500, births: 3, fresh: 1, pending: 0, rescan: "none" })
+		t.s.poster = 0xdeadn
+		await t.bot.tick()
+		const halt = t.lines.find((l) => l.event === "not_poster")
+		expect(halt).toMatchObject({ tickMs: 0 })
+		expect(halt).not.toHaveProperty("births")
+		t.ports.poster = async () => {
+			throw new Error("node down")
+		}
+		await t.bot.tick()
+		expect(t.lines.find((l) => l.event === "tick_failed")).toMatchObject({ tickMs: 0, error: "node down" })
+	})
+
+	it("writes one tick_slow line for a tick that decides past the setting, an early halt or a failed tick included, but not for the wait for inclusion", async () => {
+		const t = timed({ tickWarnSec: 60 })
+		const post = t.ports.post
+		t.ports.post = async (a) => {
+			t.clock.ms += 600_000
+			return post(a)
+		}
+		await t.bot.tick()
+		expect(t.lines.filter((l) => l.event === "tick_slow")).toEqual([])
+		t.ports.selectL1 = async () => {
+			t.clock.ms += 61_000
+			return null
+		}
+		await t.bot.tick()
+		t.ports.selectL1 = async () => {
+			t.clock.ms += 61_000
+			throw new Error("anvil down")
+		}
+		await t.bot.tick()
+		expect(t.lines.filter((l) => l.event === "tick_slow").map((l) => [l.decisionMs, l.limitSec])).toEqual([
+			[61_000, 60],
+			[61_000, 60],
+		])
+	})
+
+	it("halts while a birth is pending, warns once when the pending count stops falling and once while some stay unresolved", async () => {
+		const t = timed({ pendingStallTicks: 3 })
+		const seen = [5, 5, 5, 5, 4, 4, 4, 4, 0].map((pending) => ({ pending, unresolved: 1 }))
+		t.ports.birthLeaves = async () => {
+			const c = seen.shift() ?? { pending: 0, unresolved: 0 }
+			if (c.pending > 0) return { leaves: null, counts: counts(c), error: new Error("node: 429") }
+			return { leaves: [], counts: counts(c) }
+		}
+		for (let i = 0; i < 8; i++) expect(await t.bot.tick()).toEqual({ post: false, reason: "births_pending" })
+		expect(t.lines.filter((l) => l.event === "births_pending").every((l) => l.error === "node: 429")).toBe(true)
+		expect((await t.bot.tick()).post).toBe(true)
+		const warnings = t.lines.filter((l) => l.event === "births_stalled" || l.event === "births_unresolved")
+		expect(warnings.map((l) => [l.event, l.pending, l.lowest])).toEqual([
+			["births_unresolved", 5, undefined],
+			["births_stalled", 5, 5],
+			["births_stalled", 4, 4],
+		])
+	})
+
+	it("skips a post that the time spent building its body makes too late, changing nothing, and keeps a body held earlier", async () => {
+		const t = timed()
+		/** Serializing takes `slow` ms: the body rebuilds both trees. */
+		let slow = 0
+		const prepare = t.book.prepare.bind(t.book)
+		t.book.prepare = (snapshot, rootTime) => {
+			t.clock.ms += slow
+			return prepare(snapshot, rootTime)
+		}
+		// A first send times out after its body was held under sequence 1.
+		const post = t.ports.post
+		t.ports.post = async () => {
+			throw new Error("timeout")
+		}
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
+		const held = t.book.body(1n)
+		expect(held).toBeDefined()
+		// 244 s of lag at the read: 1557 s more lands the post past 1800 s.
+		t.ports.post = post
+		slow = 1_557_000
+		t.s.chainRoot = root(set2)
+		t.s.aspLeaves = set2
+		expect(await t.bot.tick(true)).toEqual({ post: false, reason: "lag" })
+		expect(t.book.body(1n)).toBe(held)
+		expect(t.s.record.sequence).toBe(0n)
+		expect(t.lines.find((l) => l.event === "lag")).toMatchObject({ atSend: true, sequence: 0n })
+		slow = 0
+		expect(await t.bot.tick()).toMatchObject({ post: true, args: { sequence: 1n, poolRoot: root(set2) } })
+		expect(parseAspSnapshot(JSON.parse(t.book.body(1n) as string)).poolLeaves).toEqual(set2)
 	})
 })

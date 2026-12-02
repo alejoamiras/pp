@@ -38,6 +38,12 @@ export type StandaloneBotConfig = {
 	listCadenceSec?: number
 	/** Sent with every ASP API request; default `pp-aztec-bridge-bot/<version>`. Must start with that product token. */
 	userAgent?: string
+	/** Birth receipt reads in flight at once, in [1, 32]; default 8. */
+	readConcurrency?: number
+	/** A tick that takes longer than this to decide writes `tick_slow`, in [1, 1799]; default 300. */
+	tickWarnSec?: number
+	/** Ticks of pending births not falling, or unresolved ones, before one warning, in [1, 1000]; default 10. */
+	pendingStallTicks?: number
 }
 
 /** `intake` exactly when `deployment.tokens` is non-empty. */
@@ -65,9 +71,18 @@ export function checkStandaloneConfig(c: StandaloneBotConfig, s: BotSecrets): vo
 	if (!Number.isSafeInteger(cadence) || cadence < 0 || cadence > MAX_LIST_CADENCE_SEC)
 		throw new RangeError(`listCadenceSec must be in [0, ${MAX_LIST_CADENCE_SEC}]: ${cadence}`)
 	if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65_535) throw new RangeError(`port must be in [1, 65535]: ${c.port}`)
+	checkWithin("readConcurrency", c.readConcurrency, 1, 32)
+	checkWithin("tickWarnSec", c.tickWarnSec, 1, 1799)
+	checkWithin("pendingStallTicks", c.pendingStallTicks, 1, 1000)
 	if (c.deployment.tokens.length > 0 !== (s.intake !== undefined))
 		throw new RangeError("secrets.intake is required with tokens and refused without them")
 	checkAspConfig(c)
+}
+
+/** An optional integer setting, absent or in `[min, max]`. */
+function checkWithin(name: string, v: number | undefined, min: number, max: number): void {
+	if (v !== undefined && (!Number.isSafeInteger(v) || v < min || v > max))
+		throw new RangeError(`${name} must be in [${min}, ${max}]: ${v}`)
 }
 
 /** The scope and name every ASP request carries, checked at runtime because the config arrives as JSON. */
@@ -269,6 +284,7 @@ async function run(
 			onPosted: own.posted,
 			checkRoles: true,
 			signal: o.signal,
+			...(c.readConcurrency ? { readConcurrency: c.readConcurrency } : {}),
 		},
 		log,
 	)
@@ -281,6 +297,8 @@ async function run(
 		inclusionMarginSec: BigInt(c.inclusionMarginSec),
 		aspFloorMs: ASP_FLOOR_MS,
 		listCadenceSec: BigInt(c.listCadenceSec ?? 0),
+		...(c.tickWarnSec ? { tickWarnSec: c.tickWarnSec } : {}),
+		...(c.pendingStallTicks ? { pendingStallTicks: c.pendingStallTicks } : {}),
 	})
 	const served = () => (o.signal.aborted ? undefined : own.served())
 	const runner = new Runner({

@@ -22,7 +22,17 @@ const POOL_ONLY: StackManifest = {
 
 const FULL: StackManifest = {
 	...POOL_ONLY,
-	bridge: { factory: evm(6), portal: evm(7), hub: aztec(8), token: aztec(9), registry: aztec(10), deployBlock: 2n ** 64n + 1n },
+	bridge: {
+		factory: evm(6),
+		portal: evm(7),
+		hub: aztec(8),
+		token: aztec(9),
+		registry: aztec(10),
+		deployBlock: 2n ** 64n + 1n,
+		decimals: 6,
+		nameWord: aztec(13),
+		symbolWord: aztec(14),
+	},
 	bot: { url: "http://localhost:19002", poster: aztec(11), birthIntake: aztec(12) },
 	artifacts: { baseUrl: "http://[::1]:19003/artifacts" },
 }

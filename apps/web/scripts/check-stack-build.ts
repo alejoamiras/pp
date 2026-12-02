@@ -42,7 +42,17 @@ const LOCAL_MANIFEST = {
 		deployBlock: "7",
 		aspApiUrl: "http://127.0.0.1:18600",
 	},
-	bridge: { factory: A20("06"), portal: A20("07"), hub: A32("08"), token: A32("09"), registry: A32("0a"), deployBlock: "9" },
+	bridge: {
+		factory: A20("06"),
+		portal: A20("07"),
+		hub: A32("08"),
+		token: A32("09"),
+		registry: A32("0a"),
+		deployBlock: "9",
+		decimals: 6,
+		nameWord: A32("0b"),
+		symbolWord: A32("0c"),
+	},
 	bot: { url: "http://127.0.0.1:18700", ...SENTINELS },
 }
 
@@ -106,7 +116,7 @@ const leaves = (v: unknown): string[] =>
 
 async function checkTestnetOutput(dist: string, files: Output[]): Promise<void> {
 	const d = JSON.parse(readFileSync(TESTNET_FILE, "utf8")) as { description: string; expected: unknown }
-	const target = testnetTarget(TESTNET_FILE, {}, await sponsoredFpcAddress())
+	const target = await testnetTarget(TESTNET_FILE, {}, await sponsoredFpcAddress())
 	const built = (file: string): unknown => JSON.parse(readFileSync(join(dist, file), "utf8"))
 	if (!isDeepStrictEqual(built(TARGET_FILE), JSON.parse(JSON.stringify(target))))
 		throw new Error(`the testnet build's ${TARGET_FILE} is not its target`)

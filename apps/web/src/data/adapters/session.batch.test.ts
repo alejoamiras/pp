@@ -26,6 +26,8 @@ const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
 const TX: Hash = `0x${"ab".repeat(32)}`
 const RECIPIENT = A32("1c") as AztecAddress
+/** What a claim's caller showed: `RECIPIENT`, and each record's amount in order. */
+const checked = (...amounts: bigint[]) => ({ from: RECIPIENT, amounts })
 const HUB = A32("08") as AztecAddress
 const TOKEN = A32("09") as AztecAddress
 const MANIFEST: StackManifestJson = {
@@ -42,7 +44,17 @@ const MANIFEST: StackManifestJson = {
 		deployBlock: "12",
 		aspApiUrl: "http://127.0.0.1:8600",
 	},
-	bridge: { factory: A20("06"), portal: A20("07"), hub: HUB, token: TOKEN, registry: A32("0a"), deployBlock: "34" },
+	bridge: {
+		factory: A20("06"),
+		portal: A20("07"),
+		hub: HUB,
+		token: TOKEN,
+		registry: A32("0a"),
+		deployBlock: "34",
+		decimals: 6,
+		nameWord: "0x0054657374000000000000000000000000000000000000000000000000000000",
+		symbolWord: "0x0054535400000000000000000000000000000000000000000000000000000000",
+	},
 }
 
 const receipt = (nullifier: bigint): BridgeReceipt => ({
@@ -223,22 +235,32 @@ describe("the stack session's batches", () => {
 		r.client.records.mockResolvedValue([stale] as never)
 		await r.batch.submit([p7, p8], [a7, a8], hooks)
 		r.client.recover.mockResolvedValue([{ id: "r1", ...copied }] as never)
-		await expect(r.batch.claim(["r1"], on)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
+		await expect(r.batch.claim(["r1"], on, checked(copied.amount))).resolves.toEqual({ txHash: A32("dd"), status: "success" })
 		expect(r.client.claimCall).toHaveBeenCalledWith(expect.anything(), copied)
 
 		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, l1TxHash: TX }] as never)
-		await expect(r.batch.claim(["r1"], on), "another receipt under the id").rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
+		await expect(r.batch.claim(["r1"], on, checked(copied.amount)), "another receipt under the id").rejects.toMatchObject({
+			code: "NOT_CLAIMABLE",
+		})
 		expect(r.sends).toHaveLength(1)
 	})
 
-	test("refuses a chunk holding a record claimed since it was read before asking the wallet, and sends a ready one once", async () => {
+	test("refuses a chunk holding a record claimed since it was read, or one not to the checked recipient at its checked amount, before asking the wallet, and sends a ready one once", async () => {
 		const r = await rig()
+		const both = checked(70n, 70n)
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimed")])
-		await expect(r.batch.claim(["r1", "r2"], on)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: ["r2"] })
+		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: ["r2"] })
+		// A claimed record under the id at another amount (an earlier attempt) refuses the chunk without being named claimed.
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), { ...view("r2", 92n, "claimed"), amount: 50n }])
+		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: [] })
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])
+		await expect(r.batch.claim(["r1", "r2"], on, { ...both, from: A32("2d") as AztecAddress })).rejects.toMatchObject({
+			code: "NOT_CLAIMABLE",
+		})
+		await expect(r.batch.claim(["r1", "r2"], on, checked(70n, 71n))).rejects.toMatchObject({ code: "NOT_CLAIMABLE" })
 		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 
-		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])
-		await expect(r.batch.claim(["r1", "r2"], on)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
+		await expect(r.batch.claim(["r1", "r2"], on, both)).resolves.toEqual({ txHash: A32("dd"), status: "success" })
 		const [payload] = r.sends
 		expect(payload?.calls.map((c) => [parseAztecAddress(c.to), c.name])).toEqual([
 			[r.fpc, "sponsor_unconditionally"],
@@ -250,9 +272,11 @@ describe("the stack session's batches", () => {
 
 	test("a chunk whose recover read fails still names the record the journal read claimed, and the driver places that pick claimed", async () => {
 		const r = await rig()
-		// The page read r2 claimable; another device has claimed it since.
+		// The page and the driver's read before the chunk saw r2 claimable; another device claimed it since.
 		r.client.records.mockResolvedValueOnce([view("r2", 92n, "claimable")])
 		const [record] = (await r.session.records()) as [BridgeRecordView]
+		r.client.records.mockResolvedValueOnce([view("r2", 92n, "claimable")])
+		r.client.recover.mockResolvedValueOnce([])
 		r.client.records.mockResolvedValueOnce([view("r2", 92n, "claimed")])
 		r.client.recover.mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
 		const deployment = attempt(1, 7n).deployment

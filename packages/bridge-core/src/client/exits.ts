@@ -77,9 +77,8 @@ async function atOnePin<W extends ExitWitness, T>(
 }
 
 /**
- * The settling transaction and the consumed flag at `at`. An event the header's own state has not
- * consumed came from another branch.
- * @throws BridgeClientError `RPC_INCONSISTENT` for an event with the pair unconsumed at `at`
+ * The consumed flag at `at`, and the settling transaction only when consumed: the portal consumes a
+ * leaf and emits its `ExitSettled` in one call, so an unconsumed leaf has no event on `at`'s branch.
  */
 async function settledAtPin<W extends ExitWitness>(
 	io: ExitReads<W>,
@@ -87,9 +86,8 @@ async function settledAtPin<W extends ExitWitness>(
 	w: ExitWitness,
 	at: ExitPin,
 ): Promise<{ tx: Hash | null; consumed: boolean }> {
-	const [tx, consumed] = await Promise.all([io.settledTx(t, w, at), io.consumed(w, at)])
-	if (tx && !consumed) throw new BridgeClientError("RPC_INCONSISTENT")
-	return { tx, consumed }
+	if (!(await io.consumed(w, at))) return { tx: null, consumed: false }
+	return { tx: await io.settledTx(t, w, at), consumed: true }
 }
 
 /**
@@ -128,7 +126,20 @@ export async function exitState<W extends ExitWitness>(io: ExitReads<W>, t: Exit
 	throw new BridgeClientError("RPC_INCONSISTENT")
 }
 
-export const exitStatusOf = (s: ExitState<ExitWitness>): ExitStatus => s.status
+/**
+ * The ticket's status at one fresh header, without the history scan that finding its settling
+ * transaction takes: the Outbox lets only the portal consume the leaf, and the portal does so only in
+ * the call that settles it, so the consumed flag alone tells settled from ready.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the header moved during the reads
+ */
+export async function exitStatus<W extends ExitWitness>(io: ExitReads<W>, t: ExitTicket): Promise<ExitStatus> {
+	const [status] = await atOnePin(io, undefined, async (at): Promise<ExitStatus> => {
+		const witness = await io.witness(t, at)
+		if (!witness) return "proving"
+		return (await io.consumed(witness, at)) ? "settled" : "ready"
+	})
+	return status
+}
 
 /**
  * Settles a ready ticket, or returns the transaction that already did. If another payer settles

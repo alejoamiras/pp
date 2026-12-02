@@ -1,3 +1,4 @@
+import { encodeAbiParameters, type Hex } from "viem"
 import { beforeEach, expect, test, vi } from "vitest"
 import { BridgeFailure } from "../errors"
 import type { DataSource } from "../source"
@@ -19,6 +20,9 @@ const mocked = vi.hoisted(() => ({
 					token: `0x${"0".repeat(62)}33`,
 					registry: `0x${"0".repeat(62)}44`,
 					factory: `0x${"55".repeat(20)}`,
+					decimals: 6,
+					nameWord: `0x00${"4e".repeat(4)}${"00".repeat(27)}`,
+					symbolWord: `0x00${"53".repeat(3)}${"00".repeat(28)}`,
 				},
 				pool: { asset: `0x${"66".repeat(20)}` },
 			},
@@ -29,9 +33,12 @@ const mocked = vi.hoisted(() => ({
 	},
 }))
 vi.mock("../../target", () => mocked)
-vi.mock("./l1", () => ({ stackL1: () => ({ reads: {} }) }))
+/** The stack's L1 reads; a case sets `call` to answer the factory's `registrationOf`. */
+const l1Reads = vi.hoisted(() => ({ call: async (_req: unknown): Promise<{ data?: Hex }> => ({ data: "0x" }) }))
+vi.mock("./l1", () => ({ stackL1: () => ({ reads: l1Reads }) }))
 vi.mock("./clock", () => ({ stackClock: () => ({}) }))
-vi.mock("./token", () => ({ readToken: async () => ({ decimals: 18, symbol: "T" }) }))
+const readToken = vi.hoisted(() => vi.fn<typeof import("./token").readToken>(async () => ({ decimals: 18, symbol: "T" })))
+vi.mock("./token", () => ({ readToken }))
 
 /** What the aztec chunk's build step throws once, after the import succeeded. */
 let buildFailure: Error | null = null
@@ -146,6 +153,46 @@ test.each([
 	await expect(call(source)).rejects.toMatchObject({ name: "BridgeFailure", code: "PAGE_LOAD_FAILED" })
 	failing.delete(chunk)
 	await expect(call(source)).resolves.toEqual(loaded)
+})
+
+test("the token's read is held to the manifest's portal and pins", async () => {
+	await (await import("./index")).loadSource()
+	expect(readToken).toHaveBeenLastCalledWith(expect.anything(), {
+		factory: `0x${"55".repeat(20)}`,
+		asset: `0x${"66".repeat(20)}`,
+		portal: `0x${"11".repeat(20)}`,
+		decimals: 6,
+		nameWord: `0x00${"4e".repeat(4)}${"00".repeat(27)}`,
+		symbolWord: `0x00${"53".repeat(3)}${"00".repeat(28)}`,
+	})
+})
+
+test("a stack build refuses a registration whose decimals or either word differ from the manifest's, and takes one that matches", async () => {
+	const { readToken: actual, REGISTRATION_OF } = await vi.importActual<typeof import("./token")>("./token")
+	const pins = {
+		decimals: 6,
+		nameWord: `0x00${"4e".repeat(4)}${"00".repeat(27)}` as Hex,
+		symbolWord: `0x00${"53".repeat(3)}${"00".repeat(28)}` as Hex,
+	}
+	const answer = (o: Partial<typeof pins>) =>
+		encodeAbiParameters(REGISTRATION_OF.outputs, [
+			{ portal: `0x${"11".repeat(20)}`, registerIndex: 0n, registerKey: `0x${"00".repeat(32)}`, ...pins, ...o },
+		])
+	const other = `0x00${"41".repeat(3)}${"00".repeat(28)}` as Hex
+	readToken.mockImplementation(actual)
+	try {
+		for (const differ of [{ decimals: 18 }, { nameWord: other }, { symbolWord: other }]) {
+			l1Reads.call = async () => ({ data: answer(differ) })
+			await expect((await import("./index")).loadSource(), JSON.stringify(differ)).rejects.toMatchObject({
+				code: "DEPLOYMENT_MISMATCH",
+			})
+		}
+		l1Reads.call = async () => ({ data: answer({}) })
+		await expect((await import("./index")).loadSource()).resolves.toMatchObject({ deployment: { decimals: 6, symbol: "SSS" } })
+	} finally {
+		readToken.mockImplementation(async () => ({ decimals: 18, symbol: "T" }))
+		l1Reads.call = async () => ({ data: "0x" })
+	}
 })
 
 test("a batch is copied before its chunk loads, so a caller's change meanwhile reaches nothing", async () => {

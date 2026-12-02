@@ -52,6 +52,7 @@ import type {
 	Attempt,
 	BatchOutcome,
 	BatchPort,
+	ClaimChecked,
 	ClaimHooks,
 	L1TxState,
 	Proved,
@@ -377,15 +378,19 @@ async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Att
  * tell it from a send, so each record must read unclaimed now: claimable in the journal, or among
  * `recover`'s unclaimed bridges with the receipt being claimed. The latter holds over a journal record
  * of an earlier attempt under the same id, which core reads against that attempt's amount and
- * recipient. A journal record read claimed refuses the chunk and is named in the refusal, since core
- * drops it on that read, even when `recover` failed; otherwise either read failing refuses it.
+ * recipient. A journal record read claimed refuses the chunk, since core drops it on that read, even
+ * when `recover` failed, and the refusal names it only when it is this receipt's claim (the checked
+ * recipient and amount); otherwise either read failing refuses it.
  */
 async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: BridgeReceipt }[], recipient: AztecAddress) {
 	const [read, listed] = await Promise.allSettled([records(c), recover(c, recipient)])
 	const views = read.status === "fulfilled" ? read.value : []
 	const step = (id: string) => views.find((v) => v.id === id)?.step
-	const claimed = chunk.filter((k) => step(k.id) === "claimed").map((k) => k.id)
-	if (claimed.length > 0) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
+	// Named claimed only as this receipt's claim: an earlier attempt under the id can name another recipient or amount.
+	const same = ({ id, receipt: r }: (typeof chunk)[number]) =>
+		views.some((v) => v.id === id && v.recipient === recipient && v.amount === r.amount)
+	const claimed = chunk.filter((k) => step(k.id) === "claimed" && same(k)).map((k) => k.id)
+	if (chunk.some((k) => step(k.id) === "claimed")) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 	for (const r of [read, listed]) if (r.status === "rejected") throw r.reason
 	const open = listed.status === "fulfilled" ? listed.value : []
 	const recovered = ({ id, receipt: r }: (typeof chunk)[number]) =>
@@ -393,12 +398,14 @@ async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: Br
 	if (chunk.some((k) => step(k.id) !== "claimable" && !recovered(k))) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 }
 
-async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks): Promise<Sent> {
+async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from, amounts }: ClaimChecked): Promise<Sent> {
 	if (ids.length === 0 || ids.length > SPONSORED_CALLS_PER_TX || new Set(ids).size !== ids.length)
 		throw new RangeError(`a claim batch carries 1 to ${SPONSORED_CALLS_PER_TX} distinct records`)
 	const known = await Promise.all(ids.map((id) => knownOrRead(c, id)))
-	const from = (known[0] as Known).recipient
-	if (known.some((k) => k.recipient !== from)) throw new RangeError("a claim batch claims to one recipient")
+	const to = (known[0] as Known).recipient
+	if (known.some((k) => k.recipient !== to)) throw new RangeError("a claim batch claims to one recipient")
+	// A read since the caller's check can have replaced an id's cached receipt; the claim goes only as checked.
+	if (to !== from || known.some((k, i) => k.receipt.amount !== amounts[i])) throw new BridgeFailure("NOT_CLAIMABLE")
 	await assertUnclaimed(
 		c,
 		ids.map((id, i) => ({ id, receipt: (known[i] as Known).receipt })),
@@ -420,9 +427,9 @@ function batchPort(c: Ctx, live: () => void): BatchPort {
 			live()
 			return submitBatch(c, ps, attempts, on)
 		},
-		async claim(ids, on) {
+		async claim(ids, on, checked) {
 			live()
-			return claimBatch(c, ids, on)
+			return claimBatch(c, ids, on, checked)
 		},
 	}
 }
@@ -455,9 +462,11 @@ function stackSession(c: Ctx): Session {
 		async waitClaimable(id, signal) {
 			await c.client.waitClaimable((await knownOrRead(c, id)).receipt, { signal })
 		},
-		async claim(id, on) {
+		async claim(id, on, { from, amounts }) {
 			live()
 			const { receipt, recipient } = await knownOrRead(c, id)
+			// A `recover` read since the record was shown (the pool's own poll) can replace the cached receipt.
+			if (recipient !== from || receipt.amount !== amounts[0]) throw new BridgeFailure("NOT_CLAIMABLE")
 			const payload = await c.client.claimPayload(s, receipt)
 			return sendThroughWallet(deps.aztec, {
 				epoch: on.epoch,

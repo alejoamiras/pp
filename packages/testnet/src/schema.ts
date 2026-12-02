@@ -138,6 +138,10 @@ const bridgeSchema = z
 		token: word,
 		registry: word,
 		deployBlock: decimal,
+		/** The token's decimals and its name and symbol words as the factory registered them; `token` commits to all three. */
+		decimals: z.number().int().min(0).max(255),
+		nameWord: word,
+		symbolWord: word,
 		/** The factory's creation transaction, from the deploy journal. */
 		factoryTx: word,
 	})

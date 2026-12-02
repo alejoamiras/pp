@@ -1,5 +1,5 @@
 import type { BridgePick } from "@pp/bridge-core/batch"
-import { type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "../data/stack-types"
 import type { Refusal } from "../data/actions"
 import {
@@ -11,6 +11,7 @@ import {
 	type ShownContext,
 	shownOf,
 } from "../data/bridge-driver"
+import type { ClaimSet } from "../data/bridge-group"
 import { type BatchPick, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
 import { BridgeFailure, type UiCode } from "../data/errors"
 import type { Session } from "../data/ports"
@@ -235,7 +236,7 @@ function useFollowBatch({ driver, dispatch, machine, run, following }: BatchDeps
 		const waiting = batch.picks.filter((p) => p.state === "bridged" && p.claim === "waiting" && !following.current.has(p.note))
 		if (waiting.length === 0) return
 		for (const p of waiting) following.current.add(p.note)
-		void driver.followBatch(waiting, dispatch, run.current.signal)
+		void driver.followBatch(waiting, dispatch, run.current.signal, batch.readBack === true)
 	}, [driver, dispatch, batch, run, following])
 }
 
@@ -355,8 +356,9 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const driver = useDriver(deps)
 	const { preflight, checkedFor } = usePreflight(driver, dispatch, run)
 	// The driver's `context` is this same `live.context` (`useDriver`).
-	const { live } = deps
+	const { live, sendLock } = deps
 	const shownNow = useCallback(() => shownOf(live.context()), [live])
+	const holder = useSyncExternalStore(sendLock.subscribe, sendLock.holder)
 	const fresh = useCallback(() => {
 		run.current.abort()
 		run.current = new AbortController()
@@ -379,6 +381,20 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 			setSubject({ note, amount: null, recipient: null })
 		},
 		[fresh],
+	)
+
+	/**
+	 * `claimSet`'s bridges on a fresh screen as one batch, whose claim chunks carry them together. Ignored
+	 * while a claim chunk of the page is out, read now, as the screen that would hold its answer can lag it.
+	 */
+	const readBack = useCallback(
+		(set: ClaimSet) => {
+			if (driver?.claiming()) return
+			fresh()
+			dispatch({ type: "read-back", recipient: set.recipient, picks: set.picks })
+			setSubject({ note: null, amount: null, recipient: set.recipient, shown: shownNow(), main: true, picked: set.notes })
+		},
+		[driver, fresh, shownNow],
 	)
 
 	const resume = useCallback(
@@ -407,8 +423,13 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		machine,
 		subject,
 		screen: useMemo(() => screenMode(machine, subject, picking), [machine, subject, picking]),
+		/** The main form's Submit is reading the notes to pick, while the machine still reads idle. */
+		picking,
+		/** A claim of this page holds its Aztec send, even one whose screen a sign-out closed. */
+		claimHeld: holder === "claim",
 		open,
 		resume,
+		readBack,
 		submit,
 		resend,
 		retry,

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
+import { type Address, getAddress } from "viem"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { ExitStatus, ExitTicket } from "../../data/stack-types"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
-import type { ExitView } from "../../data/ports"
+import type { ExitPort, ExitView } from "../../data/ports"
 import { renderApp, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
@@ -23,6 +24,27 @@ async function confirmCollect(user: User, button?: HTMLElement): Promise<void> {
 const L2_TX = `0x${"ab".repeat(32)}` as const
 const L1_TX = `0x${"cd".repeat(32)}` as const
 const L1_TX_2 = `0x${"ce".repeat(32)}` as const
+
+/**
+ * An exits port over whole views, read again at each call: the list gives each view's row, and a
+ * status read finds its exit's status in a fresh read of its payee's views.
+ */
+function withViews(p: { tickets(payee: Address): Promise<ExitView[]>; settle: ExitPort["settle"] }): ExitPort {
+	const same = (a: ExitTicket, b: ExitTicket) => a.l2TxHash === b.l2TxHash && a.messageIndexInTx === b.messageIndexInTx
+	return {
+		tickets: async (payee) =>
+			(await p.tickets(payee)).map(({ key, ticket }) => {
+				const { l2TxHash: _, messageIndexInTx: __, ...body } = ticket
+				return { key, body, ticket }
+			}),
+		status: async (t) => {
+			const v = (await p.tickets(t.payee)).find((v) => same(v.ticket, t))
+			if (v === undefined) throw new Error("no such exit")
+			return v.status
+		},
+		settle: p.settle,
+	}
+}
 
 /** One ready public exit to the owner. */
 const oneReady = (d: { id: string; token: ExitTicket["token"] }): ExitView[] => [
@@ -56,7 +78,7 @@ describe("exits", () => {
 			return L2_TX
 		})
 		const app = renderApp({
-			patch: (s) => ({ ...s, exits: { tickets: async () => views(s.deployment.id, s.deployment.token), settle } }),
+			patch: (s) => ({ ...s, exits: withViews({ tickets: async () => views(s.deployment.id, s.deployment.token), settle }) }),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		const statuses = () => screen.getAllByTestId("exit-row").map((r) => r.dataset.status)
@@ -86,12 +108,12 @@ describe("exits", () => {
 			const app = renderApp({
 				patch: (s) => ({
 					...s,
-					exits: {
+					exits: withViews({
 						tickets: async () => oneReady(s.deployment),
 						settle: async () => {
 							throw new BridgeFailure(code, l1TxHash ? { l1TxHash } : {})
 						},
-					},
+					}),
 				}),
 			})
 			await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -112,12 +134,12 @@ describe("exits", () => {
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				exits: {
+				exits: withViews({
 					tickets: async () => oneReady(s.deployment),
 					settle: async () => {
 						throw outcomes.shift()
 					},
-				},
+				}),
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -144,12 +166,12 @@ describe("exits", () => {
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				exits: {
+				exits: withViews({
 					tickets: async () => oneReady(s.deployment),
 					settle: async () => {
 						throw outcomes.shift()
 					},
-				},
+				}),
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -168,13 +190,13 @@ describe("exits", () => {
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				exits: {
+				exits: withViews({
 					tickets: async () => oneReady(s.deployment).map((v) => ({ ...v, status: settled ? "settled" : v.status })),
 					settle: async () => {
 						settled = true
 						throw new BridgeFailure("UNCERTAIN")
 					},
-				},
+				}),
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -186,7 +208,7 @@ describe("exits", () => {
 	test("an exit's amount shows in full on its row and in the review that collects it", async () => {
 		const views = (d: { id: string; token: ExitTicket["token"] }): ExitView[] =>
 			oneReady(d).map((v) => ({ ...v, ticket: { ...v.ticket, amount: 25_005_000n } }))
-		const app = renderApp({ patch: (s) => ({ ...s, exits: { tickets: async () => views(s.deployment), settle: vi.fn() } }) })
+		const app = renderApp({ patch: (s) => ({ ...s, exits: withViews({ tickets: async () => views(s.deployment), settle: vi.fn() }) }) })
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		within(await screen.findByTestId("exit-row")).getByText("25.005")
 		await app.user.click(screen.getByRole("button", { name: "Collect on Ethereum" }))
@@ -195,7 +217,7 @@ describe("exits", () => {
 
 	test("the review names sender and payee, says a separate sender is linked to the payee, and refuses the owner without an explicit yes", async () => {
 		const settle = vi.fn(async () => L1_TX)
-		const app = renderApp({ patch: (s) => ({ ...s, exits: { tickets: async () => oneReady(s.deployment), settle } }) })
+		const app = renderApp({ patch: (s) => ({ ...s, exits: withViews({ tickets: async () => oneReady(s.deployment), settle }) }) })
 		await signIn(app.user)
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		const open = async () => {
@@ -226,7 +248,7 @@ describe("exits", () => {
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				exits: {
+				exits: withViews({
 					tickets: async () => oneReady(s.deployment),
 					settle: async (_t, _from, on) => {
 						await new Promise<void>((r) => {
@@ -240,7 +262,7 @@ describe("exits", () => {
 						sent()
 						return L1_TX
 					},
-				},
+				}),
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -259,10 +281,10 @@ describe("exits", () => {
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				exits: {
+				exits: withViews({
 					tickets: async () => oneReady(s.deployment),
 					settle,
-				},
+				}),
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -282,7 +304,7 @@ describe("exits", () => {
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				exits: {
+				exits: withViews({
 					tickets: async () => [
 						{
 							key: { deployment: s.deployment.id, l2TxHash: L2_TX, messageIndexInTx: 0 },
@@ -307,7 +329,7 @@ describe("exits", () => {
 						}
 						return L2_TX
 					},
-				},
+				}),
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -326,25 +348,51 @@ describe("exits", () => {
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
-				exits: {
+				exits: withViews({
 					...s.exits,
 					tickets: async () => {
 						reads++
 						return down ? Promise.reject(new Error("rpc down")) : []
 					},
-				},
+				}),
 			}),
 		})
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		await waitFor(() => expect(reads).toBe(1))
 		await act(async () => {})
 		await act(() => vi.advanceTimersByTimeAsync(1_000))
-		await screen.findByText("We could not read your exits")
+		await screen.findByText(/^We could not read the exits paying /)
 		expect(reads).toBe(2)
 		down = false
 		await app.user.click(screen.getByRole("button", { name: "Try again" }))
 		await screen.findByText("No exits yet")
-		expect(screen.queryByText("We could not read your exits")).toBeNull()
+		expect(screen.queryByText(/^We could not read the exits paying /)).toBeNull()
+	})
+
+	test("a payee looked up whose exits cannot be read leaves the account's exits listed and collectable", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		const OTHER = "0x00000000000000000000000000000000000000d9"
+		const settle = vi.fn(async () => L1_TX)
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				exits: withViews({
+					tickets: async (p) => (p.toLowerCase() === OTHER ? Promise.reject(new Error("rpc down")) : oneReady(s.deployment)),
+					settle,
+				}),
+			}),
+		})
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await screen.findByTestId("exit-row")
+		await app.user.type(screen.getByLabelText("Look up exits for another payee"), getAddress(OTHER))
+		await app.user.click(screen.getByRole("button", { name: "Look up" }))
+		await act(async () => {})
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		await screen.findByRole("alert")
+		expect(screen.getAllByTestId("exit-row").map((r) => r.dataset.status)).toEqual(["ready"])
+		await confirmCollect(app.user)
+		await waitFor(() => expect(settle).toHaveBeenCalledOnce())
 	})
 
 	test.each(["EXIT_NOT_READY", "TICKET_NOT_FOUND"] as const)(
@@ -353,7 +401,10 @@ describe("exits", () => {
 			const app = renderApp({
 				patch: (s) => ({
 					...s,
-					exits: { tickets: async () => oneReady(s.deployment), settle: async () => Promise.reject(new BridgeFailure(code)) },
+					exits: withViews({
+						tickets: async () => oneReady(s.deployment),
+						settle: async () => Promise.reject(new BridgeFailure(code)),
+					}),
 				}),
 			})
 			await app.user.click(screen.getByRole("button", { name: "Exits" }))
@@ -368,7 +419,7 @@ describe("exits", () => {
 	)
 
 	test("the review closes Collect with the chain's reason while the wallet is on another chain", async () => {
-		const app = renderApp({ patch: (s) => ({ ...s, exits: { ...s.exits, tickets: async () => oneReady(s.deployment) } }) })
+		const app = renderApp({ patch: (s) => ({ ...s, exits: withViews({ ...s.exits, tickets: async () => oneReady(s.deployment) }) }) })
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		act(() => app.control.setL1Chain(1))
 		await app.user.click(await screen.findByRole("button", { name: "Collect on Ethereum" }))
@@ -377,6 +428,44 @@ describe("exits", () => {
 		review().getByText(messageOf("CHAIN_MISMATCH"))
 		act(() => app.control.setL1Chain(31337))
 		await waitFor(() => expect(collect().disabled).toBe(false))
+	})
+
+	test("a row whose ticket cannot be read says so and offers nothing; a read row keeps its status and Collect while its next read waits, and drops Collect once that read fails", async () => {
+		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		const reads: { ok(s: ExitStatus): void; fail(e: Error): void }[] = []
+		const app = renderApp({
+			patch: (s) => {
+				const [view] = oneReady(s.deployment) as [ExitView]
+				const { l2TxHash: _, messageIndexInTx: __, ...body } = view.ticket
+				const unread = { key: { ...view.key, messageIndexInTx: 1, unread: ACCOUNTS.owner }, body, ticket: null }
+				return {
+					...s,
+					exits: {
+						tickets: async () => [{ key: view.key, body, ticket: view.ticket }, unread],
+						status: () => new Promise<ExitStatus>((ok, fail) => reads.push({ ok, fail })),
+						settle: vi.fn(),
+					},
+				}
+			},
+		})
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		const statuses = () => screen.getAllByTestId("exit-row").map((r) => r.dataset.status)
+		await waitFor(() => expect(statuses()).toEqual(["checking", "unreadable"]))
+		within(screen.getAllByTestId("exit-row")[1] as HTMLElement).getByText("Status could not be read")
+		act(() => reads[0]?.ok("ready"))
+		await waitFor(() => expect(statuses()).toEqual(["ready", "unreadable"]))
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		await waitFor(() => expect(reads).toHaveLength(2))
+		expect(statuses()).toEqual(["ready", "unreadable"])
+		expect(screen.getAllByRole("button", { name: "Collect on Ethereum" })).toHaveLength(1)
+		act(() => reads[1]?.fail(new Error("rpc down")))
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		await waitFor(() => expect(reads).toHaveLength(3))
+		act(() => reads[2]?.fail(new Error("rpc down")))
+		await waitFor(() => expect(statuses()).toEqual(["unreadable", "unreadable"]))
+		expect(screen.queryByRole("button", { name: "Collect on Ethereum" })).toBeNull()
 	})
 
 	test("with no Ethereum account and no payee entered, the screen says there is no payee to look up", async () => {

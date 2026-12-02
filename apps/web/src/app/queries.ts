@@ -6,9 +6,9 @@ import { type Query, type QueryClient, queryOptions, useQueries, useQuery, useQu
 import { useCallback, useRef, useSyncExternalStore } from "react"
 import type { Address } from "viem"
 import { codeOf } from "../data/errors"
-import type { AztecAddress, LabelCheck } from "../data/stack-types"
+import type { AztecAddress, ExitTicket, LabelCheck } from "../data/stack-types"
 import { listPost, spendFresh } from "../data/list-post"
-import type { AllowListProgress, AllowListView, AztecPort, ExitView, Session } from "../data/ports"
+import type { AllowListProgress, AllowListView, AztecPort, ExitRow, Session } from "../data/ports"
 import { readPool } from "../data/reconcile"
 import type { DataSource } from "../data/source"
 
@@ -30,12 +30,21 @@ export function usePool(session: Session | null, recipients: readonly AztecAddre
 
 export const balancesKey = (account: AztecAddress | null) => ["aztec", account, "balances"] as const
 
-export function useBalances(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
-	return useQuery({
+const balances = (aztec: AztecPort, account: AztecAddress | null, enabled: boolean) =>
+	queryOptions({
 		queryKey: balancesKey(account),
 		queryFn: () => aztec.balancesByLabel(account as AztecAddress),
 		enabled: enabled && account !== null,
 	})
+
+/** The labels read; a cut list is a prefix, which `useBalancesCut` tells. */
+export function useBalances(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
+	return useQuery({ ...balances(aztec, account, enabled), select: (b) => b.rows })
+}
+
+/** Whether the account holds more labels than the page could read, from the read `useBalances` shares. */
+export function useBalancesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
+	return useQuery({ ...balances(aztec, account, enabled), select: (b) => !b.complete }).data === true
 }
 
 export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
@@ -200,17 +209,28 @@ export function useAllowListProgress(source: DataSource): AllowListProgress | nu
 }
 
 /** `deployment:l2TxHash:messageIndexInTx`: identical exits differ only by their message index. */
-export const exitKey = (v: ExitView): string => `${v.key.deployment}:${v.key.l2TxHash}:${v.key.messageIndexInTx}`
+export const exitKey = (v: Pick<ExitRow, "key">): string =>
+	`${v.key.deployment}:${v.key.l2TxHash}:${v.key.messageIndexInTx}${"unread" in v.key && v.key.unread ? `:unread:${v.key.unread.toLowerCase()}` : ""}`
 
+/** One list per payee, so a payee that cannot be read hides only its own exits. */
 export function useExits(source: DataSource, payees: readonly Address[]) {
-	return useQuery({
-		queryKey: ["exits", ...payees],
-		queryFn: async () => {
-			const lists = await Promise.all(payees.map((p) => source.exits.tickets(p)))
-			const rows = new Map<string, ExitView>()
-			for (const v of lists.flat()) rows.set(exitKey(v), v)
-			return [...rows.values()]
+	return useQueries({
+		queries: payees.map((p) => ({ queryKey: ["exits", p], queryFn: () => source.exits.tickets(p) })),
+		combine: (lists) => {
+			const rows = new Map<string, ExitRow>()
+			for (const l of lists) for (const v of l.data ?? []) rows.set(exitKey(v), v)
+			return {
+				rows: [...rows.values()],
+				failed: lists.flatMap((l, i) => (l.isError ? [{ payee: payees[i] as Address, refetch: l.refetch }] : [])),
+				// Until every payee has answered once, "no exits" is not yet known.
+				pending: lists.some((l) => l.isPending),
+				paused: lists.some((l) => l.isPaused),
+			}
 		},
-		enabled: payees.length > 0,
 	})
+}
+
+/** A listed exit's status, read on its own: a row keeps its last status while the next read waits. */
+export function useExitStatus(source: DataSource, row: ExitRow & { ticket: ExitTicket }) {
+	return useQuery({ queryKey: ["exits", "status", exitKey(row)], queryFn: () => source.exits.status(row.ticket) })
 }

@@ -7,12 +7,17 @@ export const BALANCES_PAGE = 16
 export const NOTES_PAGE = 10
 const MAX_PAGES = 64
 
-export async function readAllPages<T>(page: (start: number) => Promise<readonly T[]>, size: number): Promise<T[]> {
-	const out: T[] = []
+/** `complete` is false when the bound stopped the read with entries still to come. */
+export async function readAllPages<T>(
+	page: (start: number) => Promise<readonly T[]>,
+	size: number,
+): Promise<{ items: T[]; complete: boolean }> {
+	const items: T[] = []
 	for (let i = 0; i < MAX_PAGES; i++) {
-		const items = await page(out.length)
-		out.push(...items.slice(0, size))
-		if (items.length < size) return out
+		const got = await page(items.length)
+		items.push(...got.slice(0, size))
+		if (got.length < size) return { items, complete: true }
 	}
-	return out
+	// Every page was full: one more read tells an exact fit from a cut.
+	return { items, complete: (await page(items.length)).length === 0 }
 }

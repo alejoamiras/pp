@@ -62,7 +62,17 @@ const MANIFEST: StackManifestJson = {
 		deployBlock: "12",
 		aspApiUrl: "http://127.0.0.1:8600",
 	},
-	bridge: { factory: A20("06"), portal: A20("07"), hub: HUB, token: TOKEN, registry: A32("0a"), deployBlock: "34" },
+	bridge: {
+		factory: A20("06"),
+		portal: A20("07"),
+		hub: HUB,
+		token: TOKEN,
+		registry: A32("0a"),
+		deployBlock: "34",
+		decimals: 6,
+		nameWord: "0x0054657374000000000000000000000000000000000000000000000000000000",
+		symbolWord: "0x0054535400000000000000000000000000000000000000000000000000000000",
+	},
 }
 const DEPLOYMENT_ID = `31337:${A20("07")}:${HUB}`
 
@@ -81,11 +91,14 @@ const missingReceipt = () => Promise.reject(new TransactionReceiptNotFoundError(
 const missingTx = () => Promise.reject(new TransactionNotFoundError({ hash: TX }))
 
 /** The 2a grant as a wallet that echoes the request answers it. */
-const GRANT = parseGrant(stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: FPC }), {
-	granted: stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: FPC }).capabilities.map((c) =>
-		c.type === "accounts" ? { ...c, accounts: [{ alias: "a", item: RECIPIENT }] } : c,
-	),
-})
+/** The stage's grant, with `accounts` as the wallet's shared accounts. */
+const grantOf = (...accounts: AztecAddress[]) =>
+	parseGrant(stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: FPC }), {
+		granted: stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: FPC }).capabilities.map((c) =>
+			c.type === "accounts" ? { ...c, accounts: accounts.map((item, i) => ({ alias: `a${i}`, item })) } : c,
+		),
+	})
+const GRANT = grantOf(RECIPIENT)
 
 const CLAIM: ExecutionPayload = {
 	calls: [
@@ -418,7 +431,7 @@ describe("the stack session", () => {
 			() => session.preflight(RECIPIENT, 1),
 			() => session.prove(attempt(1)),
 			() => session.submit({} as never, attempt(1), hooks()),
-			() => session.claim("r1", claim),
+			() => session.claim("r1", claim, { from: RECIPIENT, amounts: [70n] }),
 			() => session.registrationStep(),
 			() => session.sendRegistration({ function: "setAuthPolicy", from: OWNER, to: OWNER, data: "0x01", value: 0n }, () => {}),
 		]
@@ -561,7 +574,7 @@ describe("a claim's handoff", () => {
 			sendRefusal: () => null,
 		})
 		const claim = () => driver.claim(RECORD, (e) => events.push(e.type), new AbortController().signal)
-		return { ...r, ctx, events, claim, revoke: () => (granted = false) }
+		return { ...r, session, ctx, events, claim, revoke: () => (granted = false) }
 	}
 
 	test("sends from the recipient, paid inside the payload, after teaching a fresh wallet the hub and the token", async () => {
@@ -578,6 +591,25 @@ describe("a claim's handoff", () => {
 		expect(taught.map(([i]) => i.address.toString())).toEqual([HUB, TOKEN])
 		expect(taught[0]?.[1]).toBe(tokenBridgeHubArtifact)
 		expect(c.events.at(-1)).toBe("claimed")
+	})
+
+	const OTHER = A32("2d") as AztecAddress
+	test.each([
+		["at another amount", RECIPIENT, 71n],
+		["to another recipient", OTHER, 70n],
+	] as const)("a receipt read under the record's id since it was shown, %s, reaches no sendTx", async (_case, to, amount) => {
+		const c = await claimRig()
+		// Both accounts shared by the wallet, so only the claim's own check can refuse the other.
+		c.aztecWallet.wallet.getAccounts.mockResolvedValue(
+			[RECIPIENT, OTHER].map((a) => ({ alias: a, item: SdkAddress.fromStringUnsafe(a) })),
+		)
+		c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: grantOf(RECIPIENT, OTHER) })
+		// The pool's poll reads `recover`, which caches what it lists under each id.
+		c.client.recover.mockResolvedValueOnce([{ ...RECEIPT, amount, id: "r1" }] as never)
+		await c.session.recover(to)
+		await c.claim()
+		expect(c.aztecWallet.wallet.sendTx).not.toHaveBeenCalled()
+		expect(c.events.at(-1)).toBe("failed")
 	})
 
 	const CHANGES = {
