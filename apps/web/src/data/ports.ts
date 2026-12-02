@@ -15,6 +15,7 @@ import type {
 	RegistrationCall,
 	RegistrationStep,
 	RootRecord,
+	SettleOutcome,
 	StaleRootCode,
 } from "./stack-types"
 import type { UiCode } from "./errors"
@@ -489,6 +490,18 @@ export interface ExitPort {
 	 * page's choice of it, or returns the transaction that already settled `t`.
 	 */
 	settle(t: ExitTicket, from: Pick<Attempt, "sender" | "demo">, on: Pick<SubmitHooks, "handoff">): Promise<Hash>
+	/**
+	 * Settles 1 to `settleLimit()` tickets of one payee in one Multicall3 transaction from `from.sender`,
+	 * as `settle` sends; each outcome, in the order given, is read from the portal after the receipt.
+	 * @throws as `settle`; `UNCERTAIN` naming the transaction covers every ticket it carried
+	 */
+	settleBatch(
+		ts: readonly ExitTicket[],
+		from: Pick<Attempt, "sender" | "demo">,
+		on: Pick<SubmitHooks, "handoff">,
+	): Promise<SettleOutcome[]>
+	/** Most tickets one `settleBatch` takes: 0 where Multicall3's pinned code is missing or unread. */
+	settleLimit(): Promise<number>
 	/** Drops what the reads kept for the session; a read still running keeps nothing it read. */
 	forget(): void
 }

@@ -1,4 +1,5 @@
-import { type BatchSpend, bridgeCalldata, MULTICALL3, MULTICALL3_ABI } from "@pp/bridge-core/batch"
+import { PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
+import { type BatchSpend, bridgeCalldata, MAX_SETTLES, MULTICALL3, MULTICALL3_ABI } from "@pp/bridge-core/batch"
 import { type Address, encodeFunctionData, getAddress, type Hash, type Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { demoSender } from "./demo-sender"
@@ -67,6 +68,45 @@ describe("the local demo's sender, for a batch", () => {
 		["more calls than one batch carries", { data: aggregate(Array(5).fill(call())) }],
 		["calls in input beside data", { data: aggregate([call()]), input: aggregate([call({ target: ADDRESS })]) }],
 	])("refuses %s, sending nothing", async (_name, tx) => {
+		const n = node(PINNED)
+		await n.s.ready()
+		await expect(n.send(tx)).rejects.toMatchObject({ code: 4001 })
+		expect(n.sent).toEqual([])
+	})
+
+	// Encoded with the portal's own ABI, so the sender's copy of the settle signatures cannot drift unseen.
+	const settle = (kind: "settleRagequit" | "settlePublicExit") =>
+		kind === "settleRagequit"
+			? encodeFunctionData({
+					abi: PROCESSOR_PORTAL_ABI,
+					functionName: kind,
+					args: [ADDRESS, 5n, 7n, 1n, 1n, 0n, [`0x${"33".repeat(32)}`]],
+				})
+			: encodeFunctionData({
+					abi: PROCESSOR_PORTAL_ABI,
+					functionName: kind,
+					args: [ADDRESS, 5n, 1n, 1n, 1n, [`0x${"33".repeat(32)}`]],
+				})
+	const settles = (calls: Call[]) => ({ data: aggregate(calls), gas: "0x1e8480" })
+	const settleCall = (over: Partial<Call> = {}) => call({ allowFailure: true, callData: settle("settlePublicExit"), ...over })
+
+	test("sends aggregate3 of portal settles allowed to fail alone, with no value and a gas limit of its own", async () => {
+		const n = node(PINNED)
+		await n.s.ready()
+		await expect(n.send(settles([settleCall(), settleCall({ callData: settle("settleRagequit") })]))).resolves.toBe(TX)
+		await expect(n.send(settles(Array(MAX_SETTLES).fill(settleCall())))).resolves.toBe(TX)
+		expect(n.sent).toHaveLength(2)
+	})
+
+	test.each([
+		["a settle to another target", settles([settleCall(), settleCall({ target: ADDRESS })])],
+		["a call that is no settle", settles([settleCall(), settleCall({ callData: bridgeCalldata(SPEND) })])],
+		["a value", { ...settles([settleCall()]), value: "0x1" }],
+		["no gas limit of its own", { data: aggregate([settleCall()]) }],
+		["a settle not allowed to fail", settles([settleCall({ allowFailure: false })])],
+		["a settle with bytes past its arguments", settles([settleCall({ callData: `${settle("settlePublicExit")}00` })])],
+		["more settles than one batch carries", settles(Array(MAX_SETTLES + 1).fill(settleCall()))],
+	])("refuses a settle batch with %s, sending nothing", async (_name, tx) => {
 		const n = node(PINNED)
 		await n.s.ready()
 		await expect(n.send(tx)).rejects.toMatchObject({ code: 4001 })

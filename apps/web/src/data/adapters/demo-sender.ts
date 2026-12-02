@@ -3,9 +3,9 @@
  * from the stack's demo address with no second wallet. It holds an address, never a key; it talks only
  * to the manifest's literal loopback L1 endpoint, with redirects refused; and it sends nothing until
  * its deployment check has passed, then only from its own address: to the portal, or to Multicall3 for
- * a batch of portal bridges once its own check found Multicall3's pinned code.
+ * a batch of portal bridges or of portal settles once its own check found Multicall3's pinned code.
  */
-import { bridgeCalldata, MAX_BATCH, MULTICALL3, MULTICALL3_ABI, MULTICALL3_CODEHASH } from "@pp/bridge-core/batch"
+import { bridgeCalldata, MAX_BATCH, MAX_SETTLES, MULTICALL3, MULTICALL3_ABI, MULTICALL3_CODEHASH } from "@pp/bridge-core/batch"
 import {
 	type Address,
 	decodeFunctionData,
@@ -66,7 +66,27 @@ function isBridgeCall(data: Hex): boolean {
 	return bridgeCalldata({ proof, noteData, secretHash }) === data.toLowerCase()
 }
 
-type Tx = { from?: unknown; to?: unknown; data?: unknown; input?: unknown; value?: unknown }
+/** The portal's two settles. A call must re-encode to its own bytes, so a skipped byte or a drift from the portal's ABI refuses it. */
+const SETTLES = parseAbi([
+	"function settleRagequit(address payee, uint256 amount, uint256 label, uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, bytes32[] path)",
+	"function settlePublicExit(address payee, uint256 amount, uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, bytes32[] path)",
+])
+
+function isSettleCall(data: Hex): boolean {
+	const call = decodeFunctionData({ abi: SETTLES, data })
+	return encodeFunctionData({ abi: SETTLES, ...call } as Parameters<typeof encodeFunctionData>[0]) === data.toLowerCase()
+}
+
+/** Whether `test` holds of `data`; one that does not decode is a no. */
+const decodes = (test: (data: Hex) => boolean, data: Hex): boolean => {
+	try {
+		return test(data)
+	} catch {
+		return false
+	}
+}
+
+type Tx = { from?: unknown; to?: unknown; data?: unknown; input?: unknown; value?: unknown; gas?: unknown }
 
 /** No value, or a hex zero; one that does not parse (`BigInt("0x")` throws) is a value. */
 function noValue(value: unknown): boolean {
@@ -78,28 +98,43 @@ function noValue(value: unknown): boolean {
 	}
 }
 
+type Call3 = { target: Address; allowFailure: boolean; callData: Hex }
+
+/** The calls of a canonical `aggregate3`, or `null`: the decode skips trailing bytes, an address's upper padding and where each offset points; re-encoding does not. */
+function aggregateCalls(data: Hex): readonly Call3[] | null {
+	try {
+		const [calls] = decodeFunctionData({ abi: MULTICALL3_ABI, data }).args
+		return encodeFunctionData({ abi: MULTICALL3_ABI, functionName: "aggregate3", args: [calls] }) === data.toLowerCase() ? calls : null
+	} catch {
+		return null
+	}
+}
+
+/** 1 to `MAX_BATCH` portal bridges, none allowed to fail alone. */
+const bridges = (calls: readonly Call3[]) =>
+	calls.length <= MAX_BATCH && calls.every((c) => !c.allowFailure && decodes(isBridgeCall, c.callData))
+
+/** 1 to `MAX_SETTLES` portal settles, each allowed to fail alone, so one another payer settled first leaves the rest. */
+const settles = (calls: readonly Call3[]) =>
+	calls.length <= MAX_SETTLES && calls.every((c) => c.allowFailure && decodes(isSettleCall, c.callData))
+
 /**
- * Why a send to Multicall3 is refused, or `null` for `aggregate3` of 1 to `MAX_BATCH` portal bridges,
- * none allowed to fail alone, with no value. `input` is refused outright: a node may run it instead of `data`.
+ * Why a send to Multicall3 is refused, or `null` for `aggregate3` to this deployment's portal alone, with no
+ * value, of `bridges` or of `settles`, the latter with a gas limit of its own. `input` is refused outright: a
+ * node may run it instead of `data`.
  */
 function batchRefusal(tx: Tx, portal: Address): string | null {
 	if (tx.input !== undefined) return "a batch carries its calls in data only"
 	if (!noValue(tx.value)) return "a batch carries no value"
 	if (typeof tx.data !== "string" || !isHex(tx.data)) return "a batch needs its calls"
-	try {
-		const { args } = decodeFunctionData({ abi: MULTICALL3_ABI, data: tx.data })
-		const [calls] = args
-		// The decode skips trailing bytes, an address's upper padding and where each offset points; re-encoding does not.
-		const canonical = encodeFunctionData({ abi: MULTICALL3_ABI, functionName: "aggregate3", args: [calls] }) === tx.data.toLowerCase()
-		const ok =
-			canonical &&
-			calls.length >= 1 &&
-			calls.length <= MAX_BATCH &&
-			calls.every((c) => !c.allowFailure && isAddressEqual(c.target, portal) && isBridgeCall(c.callData))
-		return ok ? null : "a batch carries only portal bridges that cannot fail alone"
-	} catch {
-		return "a batch carries only portal bridges that cannot fail alone"
-	}
+	const calls = aggregateCalls(tx.data)
+	const toPortal = calls !== null && calls.length >= 1 && calls.every((c) => isAddressEqual(c.target, portal))
+	if (toPortal && bridges(calls)) return null
+	if (!toPortal || !settles(calls)) return "a batch carries only portal bridges that cannot fail alone, or portal settles that can"
+	// Each settle may fail alone, so a limit the node estimates could starve one while the batch succeeds.
+	return typeof tx.gas === "string" && isHex(tx.gas) && tx.gas !== "0x" && BigInt(tx.gas) > 0n
+		? null
+		: "a settle batch names its gas limit"
 }
 
 /** Whether Multicall3's address holds the pinned runtime; a failed read is a no, which only turns batches off. */

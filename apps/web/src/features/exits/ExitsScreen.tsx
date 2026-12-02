@@ -1,14 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { type ReactNode, useState } from "react"
-import type { Address, Hash } from "viem"
+import type { Address } from "viem"
 import { type CollectFailure, useApp } from "../../app/context"
-import { type LiveStore, useLive } from "../../app/live"
-import { exitKey, useExitStatus, useExits } from "../../app/queries"
+import { useLive } from "../../app/live"
+import { exitKey, useExitStatus, useExits, useExitViews } from "../../app/queries"
 import type { ExitStatus } from "../../data/stack-types"
-import { BridgeFailure, codeOf, isWalletRefusal, messageOf, PAYEE_MESSAGES, type UiCode } from "../../data/errors"
+import { messageOf, PAYEE_MESSAGES } from "../../data/errors"
 import { inputPrompt, parsePayee } from "../../data/parse"
 import type { ExitBody, ExitRow as ListedRow, ExitView } from "../../data/ports"
-import { bindL1Send } from "../../data/sends"
 import {
 	ActionButton,
 	Amount,
@@ -24,7 +23,9 @@ import {
 	shortHex,
 	type Tone,
 } from "../../ui"
-import { type CollectFrom, CollectReview, sameAddress, TxHashes } from "./CollectReview"
+import { CollectAll } from "./CollectAll"
+import { COLLECT_MESSAGES, collectHandoff, failureOf, pendingOf, REFRESH_FIRST, unconfirmed } from "./collect"
+import { type CollectFrom, CollectReview, TxHashes } from "./CollectReview"
 
 const STATUS: Record<ExitStatus, { text: string; tone: Tone; note: string }> = {
 	proving: {
@@ -38,39 +39,6 @@ const STATUS: Record<ExitStatus, { text: string; tone: Tone; note: string }> = {
 
 type Failed = CollectFailure
 type Collect = { kind: "idle" } | { kind: "collecting" } | ({ kind: "failed" } & Failed)
-
-/** The Ethereum transaction a coded failure names, read as untrusted and lower-cased so one transaction has one spelling. */
-const hashOf = (err: unknown): Hash | undefined => {
-	const h = typeof err === "object" && err !== null ? (err as { l1TxHash?: unknown }).l1TxHash : undefined
-	return typeof h === "string" && /^0x[0-9a-fA-F]{64}$/.test(h) ? (h.toLowerCase() as Hash) : undefined
-}
-
-function failureOf(err: unknown, refused: "owner" | "context" | null): Failed {
-	if (refused === "owner") return { code: "SENDER_IS_OWNER" }
-	if (refused === "context") return { code: "CONTEXT_CHANGED" }
-	if (isWalletRefusal(err)) return { code: "WALLET_REJECTED" }
-	const txHash = hashOf(err)
-	return { code: codeOf(err) ?? "RPC_FAILED", ...(txHash ? { txHash } : {}) }
-}
-
-/**
- * The collect's handoff: the confirmed sender, chain and demo choice, and the owner's address only
- * with the user's yes to it, since the owner may have signed in since the review.
- */
-function collectHandoff(live: LiveStore, from: CollectFrom) {
-	const bound = bindL1Send(live.context, from.sender, from.chainId, from.demo)
-	let owner = false
-	return {
-		handoff() {
-			if (!from.asOwner && sameAddress(live.context().owner, from.sender)) {
-				owner = true
-				throw new BridgeFailure("SENDER_IS_OWNER")
-			}
-			bound.handoff()
-		},
-		refused: (): "owner" | "context" | null => (owner ? "owner" : bound.refused() ? "context" : null),
-	}
-}
 
 function useCollect(view: ExitView) {
 	const { source, live, collecting, refresh } = useApp()
@@ -96,27 +64,6 @@ function useCollect(view: ExitView) {
 	const state: Collect = collecting.has(key) ? { kind: "collecting" } : failed ? { kind: "failed", ...failed } : { kind: "idle" }
 	return { state, collect, earlier: pendingOf(failed) }
 }
-
-const REFRESH_FIRST =
-	"Refresh before collecting again: an exit pays out once, so a second collect fails but still costs gas, and sent from another account it also shows that account next to the payee in public."
-
-/** Where the page's sentence for a code speaks of a bridge note, a collect says what it means for an exit. */
-const COLLECT_MESSAGES: Partial<Record<UiCode, string>> = {
-	UNCERTAIN: `This page could not confirm whether your collect went out. ${REFRESH_FIRST}`,
-	UNKNOWN: `Something went wrong while collecting, and the collect may have gone out. ${REFRESH_FIRST}`,
-	REVERTED:
-		"The collect reverted on Ethereum and paid nothing. Refresh: if another payer collected this exit first, it shows as Collected.",
-	SENDER_IS_OWNER: "Your pool owner signed in with the sending account before the collect went out, so nothing was sent.",
-}
-
-/** Outcomes where the collect may be on Ethereum, as is any other one that names a transaction but a revert. */
-const COLLECT_UNCONFIRMED: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "UNKNOWN"])
-
-const unconfirmed = (f: Failed): boolean => f.code !== "REVERTED" && (COLLECT_UNCONFIRMED.has(f.code) || f.txHash !== undefined)
-
-/** Every collect transaction that may still pay the exit out, oldest first: the earlier ones', then this failure's own. */
-const pendingOf = (f: Failed | undefined): readonly Hash[] =>
-	f === undefined ? [] : [...new Set([...(f.earlier ?? []), ...(unconfirmed(f) && f.txHash ? [f.txHash] : [])])]
 
 const DEMO_COLLECT_NOTE = "Collecting sends one Ethereum transaction from the local demo's dev account, no wallet."
 
@@ -266,6 +213,7 @@ export function ExitsScreen() {
 	const { owner, account } = useLive(live)
 	const all = [...new Set([owner, account, ...payees].filter((p): p is Address => p !== null))]
 	const exits = useExits(source, all)
+	const views = useExitViews(source, exits.rows)
 	const client = useQueryClient()
 	return (
 		<Panel
@@ -295,6 +243,7 @@ export function ExitsScreen() {
 				{all.length > 0 && !exits.pending && exits.failed.length === 0 && exits.rows.length === 0 ? (
 					<EmptyState title="No exits yet">Exits you start from a label or your public balance show here.</EmptyState>
 				) : null}
+				<CollectAll views={views} />
 				{exits.rows.length > 0 ? (
 					<ul className="grid gap-2">
 						{exits.rows.map((v) => (

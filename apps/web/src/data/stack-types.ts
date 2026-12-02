@@ -24,6 +24,7 @@ export type {
 	BridgeSession,
 	BridgeStep,
 	ExitStatus,
+	SettleOutcome,
 	SpendCheckName,
 	StackManifest,
 	StaleRootCode,

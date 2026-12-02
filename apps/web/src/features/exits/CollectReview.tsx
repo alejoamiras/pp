@@ -17,31 +17,52 @@ export interface CollectFrom {
 
 export const sameAddress = (a: Address | null, b: Address | null): boolean => a !== null && b !== null && isAddressEqual(a, b)
 
-const DEMO_NOTE = "Sent from the local demo's dev account, with no wallet prompt."
+export const DEMO_NOTE = "Sent from the local demo's dev account, with no wallet prompt."
 
-function refusal(sender: Address | null, chainOk: boolean, ownerUnaccepted: boolean): string | undefined {
+export function refusal(sender: Address | null, chainOk: boolean, ownerUnaccepted: boolean): string | undefined {
 	if (sender === null) return messageOf("NO_SENDER")
 	if (!chainOk) return messageOf("CHAIN_MISMATCH")
 	return ownerUnaccepted ? "Collect from another account, or confirm the public link first." : undefined
 }
 
-/** The payee collecting its own exit adds no link: the ticket already names it. */
-function LinkNote({ sender, payee, label }: { sender: Address; payee: Address; label: boolean }) {
+/**
+ * The payee collecting its own exit adds no link: the ticket already names it. `count`: the exits one
+ * review collects, all paying `payee`; `label`: whether any of them names a label.
+ */
+export function LinkNote({ sender, payee, label, count = 1 }: { sender: Address; payee: Address; label: boolean; count?: number }) {
 	if (isAddressEqual(sender, payee)) return null
 	return (
 		<Callout tone="attn" title="This links two addresses in public">
-			The collect is a transaction from {sender} that pays {payee}
-			{label ? " under this label" : ""}, so anyone can see them together on Ethereum.
+			{count > 1 ? (
+				<>
+					The {count} collects are transactions from {sender} that pay {payee}
+					{label ? " under the labels listed" : ""}, so anyone can see them together on Ethereum.
+				</>
+			) : (
+				<>
+					The collect is a transaction from {sender} that pays {payee}
+					{label ? " under this label" : ""}, so anyone can see them together on Ethereum.
+				</>
+			)}
 		</Callout>
 	)
 }
 
-function OwnerBlock(p: { sender: Address; payee: Address; label: boolean; accepted: boolean; onAccept(yes: boolean): void }) {
+export function OwnerBlock(p: {
+	sender: Address
+	payee: Address
+	label: boolean
+	count?: number
+	accepted: boolean
+	onAccept(yes: boolean): void
+}) {
+	const these = (p.count ?? 1) > 1 ? `these ${p.count} exits ` : ""
+	const labels = these ? " and the labels listed" : " and this label"
 	return (
 		<Callout tone="bad" title="This is your pool owner's address">
 			<p>
-				Collecting from it links the pool owner to this payee{p.label ? " and this label" : ""} on Ethereum, publicly and
-				permanently. Collect from another funded Ethereum account instead.
+				Collecting {these}from it links the pool owner to this payee{p.label ? labels : ""} on Ethereum, publicly and permanently.
+				Collect from another funded Ethereum account instead.
 			</p>
 			<label className="mt-2 flex items-start gap-2">
 				<input
@@ -52,8 +73,8 @@ function OwnerBlock(p: { sender: Address; payee: Address; label: boolean; accept
 					onChange={(e) => p.onAccept(e.target.checked)}
 				/>
 				<span>
-					Collect from the pool owner's address {p.sender} anyway. I understand this links it to {p.payee} in public, and that the
-					link is permanent.
+					Collect {these}from the pool owner's address {p.sender} anyway. I understand this links it to {p.payee} in public, and
+					that the link is permanent.
 				</span>
 			</label>
 		</Callout>

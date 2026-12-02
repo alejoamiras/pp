@@ -8,7 +8,7 @@ import type { Address } from "viem"
 import { codeOf, StatusLimitReached } from "../data/errors"
 import type { AztecAddress, ExitTicket, LabelCheck } from "../data/stack-types"
 import { listPost, spendFresh } from "../data/list-post"
-import type { AllowListProgress, AllowListView, AztecPort, ExitRow, Session } from "../data/ports"
+import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, Session } from "../data/ports"
 import { readPool } from "../data/reconcile"
 import type { DataSource } from "../data/source"
 
@@ -253,7 +253,30 @@ export function useExits(source: DataSource, payees: readonly Address[]) {
 	})
 }
 
+type ReadRow = ExitRow & { ticket: ExitTicket }
+
+const exitStatus = (source: DataSource, row: ReadRow) =>
+	queryOptions({ queryKey: ["exits", "status", exitKey(row)], queryFn: () => source.exits.status(row.ticket) })
+
 /** A listed exit's status, read on its own: a row keeps its last status while the next read waits. */
-export function useExitStatus(source: DataSource, row: ExitRow & { ticket: ExitTicket }) {
-	return useQuery({ queryKey: ["exits", "status", exitKey(row)], queryFn: () => source.exits.status(row.ticket) })
+export function useExitStatus(source: DataSource, row: ReadRow) {
+	return useQuery(exitStatus(source, row))
+}
+
+/** Most tickets one batched collect carries here; under the exits key, so a Refresh reads Multicall3's pin again. */
+export function useSettleLimit(source: DataSource) {
+	return useQuery({ queryKey: ["exits", "settle-limit"], queryFn: () => source.exits.settleLimit() })
+}
+
+/** The listed exits whose status reads answered and did not fail last, through the rows' own reads. */
+export function useExitViews(source: DataSource, rows: readonly ExitRow[]): ExitView[] {
+	const read = rows.filter((r): r is ReadRow => r.ticket !== null)
+	return useQueries({
+		queries: read.map((row) => exitStatus(source, row)),
+		combine: (statuses) =>
+			statuses.flatMap((s, i) => {
+				const row = read[i]
+				return row && !s.isError && s.data !== undefined ? [{ key: row.key, ticket: row.ticket, status: s.data }] : []
+			}),
+	})
 }
