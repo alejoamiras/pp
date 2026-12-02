@@ -6,7 +6,16 @@ import ts from "typescript"
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import pkg from "../package.json"
 import { combineRoots } from "@pp/bridge-spec"
-import { BIRTH_INTAKE_SLOT, checkRootRecord, type Hex, RegistryAddressError, ROOT_RECORD_SLOT, readRootRecord, SIZES_SLOT } from "./record"
+import {
+	BIRTH_INTAKE_SLOT,
+	checkRootRecord,
+	type Hex,
+	RECORD_LAYOUT,
+	RegistryAddressError,
+	ROOT_RECORD_SLOT,
+	readRootRecord,
+	SIZES_SLOT,
+} from "./record"
 import { MAX_LEAVES, MAX_OBSERVATION_LAG, MAX_ROOT_AGE, type RootRecord, SPEND_WINDOW } from "./snapshot"
 
 const REGISTRY_DIR = join(__dirname, "../../../contracts/bridge/aztec/asp_registry")
@@ -14,6 +23,7 @@ const REGISTRY = `0x${"0a".repeat(32)}` as Hex
 const HASH = `0x${"bc".repeat(32)}`
 const ROOT = combineRoots(111n, 222n)
 const VALUES = [7n, 111n, 222n, 99n, 1_234n, ROOT, 5n, 3n]
+// Spelled out, not taken from RECORD_LAYOUT: the reads and the decode below check the layout from outside.
 const SLOTS = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
 
 type Call = { method: string; params: unknown[] }
@@ -411,6 +421,64 @@ describe("readRootRecord", () => {
 			["MAX_OBSERVATION_LAG", "MAX_ROOT_AGE", "SPEND_WINDOW"].map(global),
 		)
 		expect(MAX_LEAVES).toBe(2 ** 18)
+	})
+
+	it("reads each field where the artifact's getters lay it out, so a reorder on either side fails here", () => {
+		const artifact = JSON.parse(readFileSync(join(REGISTRY_DIR, "target/asp_registry-AspRootRegistry.json"), "utf8"))
+		type AbiType = { kind: string; sign?: string; width?: number }
+		const returned = (fn: string) =>
+			artifact.functions.find((f: { name: string }) => f.name === fn).abi.return_type.abi_type as {
+				path: string
+				fields: { name: string; type: AbiType }[]
+			}
+		const typeOf = (t: AbiType) =>
+			t.kind === "field" ? "Field" : t.kind === "integer" && t.sign === "unsigned" ? `u${t.width}` : t.kind
+		// The ABI lists a struct's fields in declared order, the order a derived `Packable` stores them in; a
+		// hand-written one could store them in another order behind the same ABI.
+		const sources = readdirSync(join(REGISTRY_DIR, "src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".nr"))
+		const crate = sources.map((f) => readFileSync(join(REGISTRY_DIR, "src", f), "utf8")).join("\n")
+		const production = sources
+			.filter((f) => !f.startsWith("test"))
+			.map((f) => readFileSync(join(REGISTRY_DIR, "src", f), "utf8"))
+			.join("\n")
+		for (const name of ["RootRecord", "ListSizes"]) {
+			expect(crate, name).toMatch(new RegExp(`#\\[derive\\([^)]*\\bPackable\\b[^)]*\\)\\]\\s*pub struct ${name} \\{`))
+			expect(crate, name).not.toMatch(new RegExp(`\\bimpl\\b[^{]*\\bPackable\\b[^{]*\\bfor\\s+${name}\\b`))
+		}
+		const expected = (fn: string, path: string, base: bigint) => {
+			const struct = returned(fn)
+			expect(struct.path).toBe(path)
+			return struct.fields.map((f, i) => ({ noir: f.name, type: typeOf(f.type), slot: base + BigInt(i) }))
+		}
+		const record = expected("get_current", "AspRootRegistry::RootRecord", ROOT_RECORD_SLOT)
+		const sizes = expected("get_sizes", "AspRootRegistry::ListSizes", SIZES_SLOT)
+		expect(RECORD_LAYOUT.map(({ noir, type, slot }) => ({ noir, type, slot }))).toEqual([...record, ...sizes])
+		// The getters must read what the reader reads: `current` as `WithHash` over the whole record, the sizes at
+		// SIZES_SLOT. The TXE suite pins the raw sizes words themselves (`raw_sizes`).
+		expect(crate).toMatch(new RegExp(`\\bcurrent: PublicMutable<WithHash<RootRecord, ${record.length}>, Context>,`))
+		expect(crate).toMatch(/\bfn get_sizes\(\) -> ListSizes \{\s*self\.context\.storage_read\(SIZES_SLOT\)\s*\}/)
+		expect(production.match(/\bstorage_write\(SIZES_SLOT, ListSizes \{/g)).toHaveLength(2)
+		expect(production.match(/\bstorage_(read|write)\(SIZES_SLOT\b/g)).toHaveLength(3)
+
+		// `WithHash<RootRecord, 6>` takes one slot per field and one for the hash, up to the next declared slot.
+		const layout = artifact.outputs.globals.storage[0].value.fields[1].value.fields as {
+			name: string
+			value: { fields: { value: { value: string } }[] }
+		}[]
+		const slot = (name: string) => BigInt(`0x${layout.find((f) => f.name === name)!.value.fields[0]!.value.value}`)
+		expect(layout[layout.findIndex((f) => f.name === "current") + 1]?.name).toBe("birth_intake")
+		expect(slot("birth_intake") - slot("current")).toBe(BigInt(record.length + 1))
+		const sample: RootRecord = {
+			sequence: 0n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			root: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		}
+		expect(RECORD_LAYOUT.map((e) => e.field).sort()).toEqual(Object.keys(sample).sort())
 	})
 })
 
