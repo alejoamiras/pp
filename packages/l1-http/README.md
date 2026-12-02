@@ -1,8 +1,8 @@
 # @pp/l1-http
 
 viem's `http` transport with every wait on an Ethereum answer bounded. pool-client, bridge-core's L1 reader, the web
-app's reads and the ASP bot build their transports here; `scripts/ci-cd/l1-transports.test.ts` keeps viem's own `http`
-out of their sources.
+app's reads, the ASP bot and the testnet operator CLIs build their transports here; `scripts/ci-cd/l1-transports.test.ts`
+keeps viem's own `http` out of their sources.
 
 ## Why
 
@@ -23,6 +23,8 @@ const reads = createPublicClient({ transport: boundedHttp(rpcUrl, { timeout: 10_
 - `retryCount`: viem's, 3 by default. A read that never answers fails after `retryCount + 1` timeouts and viem's backoff
   between them: about 4 × `timeout` + 1 s at the defaults.
 - `maxRetryAfterS`: how long a retry after an error answer naming a Retry-After may wait, 5 s by default.
+- `redirect`: `"error"` refuses every redirect before a request reaches its target; viem reads the refusal as an
+  `HttpRequestError` and retries it. `fetch`'s own `"follow"` when absent.
 
 A body is capped at 10 MiB, viem's own default. An announced `content-length` past the cap is refused before any of the
 body is read, and anything else past the cap is refused at the cap. An abort cancels the body read itself, whether or

@@ -1,6 +1,8 @@
 import { laggingTolerant, PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
+import { L1_READ_TIMEOUT_MS } from "@pp/bridge-core/timing"
+import { boundedHttp } from "@pp/l1-http"
 import { type JournalEntry, SendPath, sendThrough } from "@pp/pp-env/send-path"
-import { type Address, createWalletClient, type Hex, http, isAddressEqual } from "viem"
+import { type Address, createWalletClient, type Hex, isAddressEqual } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { GuardError } from "../guards"
 import type { TestnetDeployment } from "../schema"
@@ -8,9 +10,11 @@ import type { TestnetDeployment } from "../schema"
 /** The file's send endpoint; a rehearsal file without one sends where it reads. */
 export const sendRpcOf = (d: TestnetDeployment): string => d.network.l1SendRpc ?? d.network.l1Rpc
 
-/** A read transport over `url` with redirects refused, outlasting a lagging backend at the public chain's polling interval. */
-export const l1Read = (url: string) =>
-	laggingTolerant(http(url, { fetchOptions: { redirect: "error" } }), PUBLIC_CHAIN_TIMING.pollingIntervalMs)
+/** A read transport over `url`, redirects refused, every wait held to bridge-core's L1 read bound: these CLIs make its reads. */
+export const l1Bounded = (url: string) => boundedHttp(url, { timeout: L1_READ_TIMEOUT_MS, redirect: "error" })
+
+/** {@link l1Bounded}, outlasting a lagging backend at the public chain's polling interval. */
+export const l1Read = (url: string) => laggingTolerant(l1Bounded(url), PUBLIC_CHAIN_TIMING.pollingIntervalMs)
 
 /** A send path from `senders` over the file's two endpoints. */
 export const sendPathOf = (d: TestnetDeployment, senders: readonly Address[], journal?: (e: JournalEntry) => void) =>

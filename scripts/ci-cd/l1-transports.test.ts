@@ -9,11 +9,11 @@ import ts from "typescript"
  * `@pp/l1-http`'s `boundedHttp`, and this refuses direct use of viem's HTTP client anywhere in their sources: a named
  * import or re-export of `http`, `getHttpRpcClient` or `rpc`, viem taken as a namespace or re-exported whole, and viem loaded
  * at run time (`import()`, `require`, `import x = require`). A module of ours that re-exports viem's `http` from outside
- * these directories is not seen. Test files are skipped by name; scripts and e2e, which talk to a local anvil, live
- * outside these directories.
+ * these directories is not seen. Test files are skipped by name; scripts and e2e, which talk to a local anvil, and the
+ * testnet rehearsal live outside these directories.
  */
 const ROOT = join(import.meta.dir, "..", "..")
-const DIRS = ["packages/pool-client/src", "packages/bridge-core/src", "packages/asp-bot/src", "apps/web/src"]
+const DIRS = ["packages/pool-client/src", "packages/bridge-core/src", "packages/asp-bot/src", "apps/web/src", "packages/testnet/src/cli"]
 const SOURCE = /\.[cm]?[jt]sx?$/
 const TEST = /\.(test|spec)\.[cm]?[jt]sx?$/
 const VIEM = /^viem(?:\/|$)/

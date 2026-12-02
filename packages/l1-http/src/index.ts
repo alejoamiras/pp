@@ -20,6 +20,12 @@ export type BoundedHttpOptions = {
 	retryCount?: number
 	/** The bound on a retry's Retry-After, in seconds; 5 when absent. */
 	maxRetryAfterS?: number
+	/**
+	 * `"error"` refuses every redirect: `fetch` rejects before a request reaches the target, which viem reads as an
+	 * `HttpRequestError` and retries. `fetch`'s own `"follow"` when absent. `"manual"` is not offered: its opaque answer
+	 * has status 0, which cannot be rebuilt as a `Response`.
+	 */
+	redirect?: "error" | "follow"
 }
 
 /** `headers`, with a Retry-After that viem reads as more than `maxS` seconds (any digit, then an integer parse) set to `maxS`. */
@@ -110,12 +116,13 @@ function boundedFetch(maxRetryAfterS: number) {
  * viem as an `HttpRequestError` without its status, which viem retries.
  */
 export function boundedHttp(url: string, o: BoundedHttpOptions): HttpTransport {
-	const { timeout, retryCount, maxRetryAfterS = MAX_RETRY_AFTER_S } = o
+	const { timeout, retryCount, maxRetryAfterS = MAX_RETRY_AFTER_S, redirect } = o
 	return http(url, {
 		key: BOUNDED_HTTP_KEY,
 		timeout,
 		retryCount,
 		fetchFn: boundedFetch(maxRetryAfterS),
 		maxResponseBodySize: MAX_BODY_BYTES,
+		...(redirect && { fetchOptions: { redirect } }),
 	})
 }

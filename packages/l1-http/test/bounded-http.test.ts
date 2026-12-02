@@ -9,13 +9,15 @@ afterEach(() => void vi.unstubAllGlobals())
 
 const reader = (transport: Transport) => createPublicClient({ transport, ccipRead: false })
 
-it("carries its key and the caller's timeout, and keeps viem's three retries unless told otherwise", () => {
+it("carries its key, the caller's timeout and redirect rule, and keeps viem's three retries unless told otherwise", () => {
 	expect(boundedHttp("http://127.0.0.1:9", { timeout: 1234 })({}).config).toMatchObject({
 		key: BOUNDED_HTTP_KEY,
 		timeout: 1234,
 		retryCount: 3,
 	})
 	expect(boundedHttp("http://127.0.0.1:9", { timeout: 1, retryCount: 0 })({}).config.retryCount).toBe(0)
+	expect(boundedHttp("http://127.0.0.1:9", { timeout: 1 })({}).value?.fetchOptions).toBeUndefined()
+	expect(boundedHttp("http://127.0.0.1:9", { timeout: 1, redirect: "error" })({}).value?.fetchOptions).toEqual({ redirect: "error" })
 })
 
 it("ends a read whose body stalls after its headers at the timeout, and the next read on the same endpoint answers", async () => {
