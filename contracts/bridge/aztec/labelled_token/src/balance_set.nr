@@ -1,6 +1,6 @@
 // Adapted from aztec-standards v6.0.0 (`balance_set`, `MultiBalanceSet`).
 // Copyright (c) 2024-2026 Aztec Foundation. MIT License; see THIRD_PARTY_LICENSE.
-use crate::note::LabelledNote;
+use crate::note::{LabelledNote, self_delivery};
 use aztec::{
     context::{PrivateContext, UtilityContext},
     messages::delivery::{MessageDelivery, OnchainConstrainedDelivery},
@@ -27,8 +27,8 @@ pub global LABELS_PER_PAGE: u32 = 16;
 /// Note values one `values_of` page returns: one note-viewer page.
 pub global VALUES_PER_PAGE: u32 = 10;
 
-/// Every balance note is delivered this way. Constrained, so a dishonest sender cannot commit a note
-/// whose log its owner cannot find. A non-interactive handshake, so the wallet cannot pick an
+/// Every note to a recipient is delivered this way; change goes back through `add_change`. Constrained, so a
+/// dishonest sender cannot commit a note whose log its recipient cannot find. A non-interactive handshake, so the wallet cannot pick an
 /// interactive one, which publishes nothing on chain and fails while the recipient is offline. An
 /// existing handshake for the pair, of either kind, is still reused.
 pub fn delivery() -> OnchainConstrainedDelivery {
@@ -40,11 +40,12 @@ pub fn delivery() -> OnchainConstrainedDelivery {
 /// re-checks in the circuit.
 pub struct LabelledBalanceSet<Context> {
     set: PrivateSet<LabelledNote, Context>,
+    owner: AztecAddress,
 }
 
 impl<Context> OwnedStateVariable<Context> for LabelledBalanceSet<Context> {
     fn new(context: Context, storage_slot: Field, owner: AztecAddress) -> Self {
-        Self { set: PrivateSet::new(context, storage_slot, owner) }
+        Self { set: PrivateSet::new(context, storage_slot, owner), owner }
     }
 }
 
@@ -53,6 +54,15 @@ impl LabelledBalanceSet<&mut PrivateContext> {
     pub fn add(self, label: Field, amount: u128) {
         if amount != 0 {
             self.set.insert(LabelledNote { label, value: amount }).deliver(delivery());
+        }
+    }
+
+    /// Credits a spend's change under `label` back to the set's owner. A zero amount writes no note.
+    pub fn add_change(self, label: Field, amount: u128) {
+        if amount != 0 {
+            // Constrained self-delivery would open the owner's own pair, whose announcement is tagged from
+            // its address alone; the price is that the change's log is not proved.
+            self.set.insert(LabelledNote { label, value: amount }).deliver(self_delivery(self.owner));
         }
     }
 
