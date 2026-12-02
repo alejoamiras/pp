@@ -28,7 +28,6 @@ let alice: Holder
 let bob: Holder
 let racer: Holder
 let fresh: Holder
-let revertedBlock = 0
 
 async function holder(peer: { wallet: Wallet; fee: Record<string, unknown> }): Promise<Holder> {
 	const actor = await createActor(peer.wallet, base.node, peer.fee, freshActorSecret())
@@ -91,7 +90,7 @@ describe("move: anchor vs inclusion", () => {
 		await expect(transfer(alice, bob, 1n).simulate({ from: alice.from } as never)).rejects.toThrow(/NotMember/)
 	})
 
-	test("an unshield reverts when only birth_root changes; its notes stay spendable, but only in exact chunks until the revert is final", async () => {
+	test("an unshield reverts when only birth_root changes; its notes stay spendable, change included, before the revert is final", async () => {
 		await mint(racer, 40n)
 		await mint(racer, 20n)
 		await settledBalance(racer, 60n)
@@ -110,17 +109,16 @@ describe("move: anchor vs inclusion", () => {
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason?.message).toMatch(/^Assertion failed/)
 		const receipt = await land(base.node, proven)
 		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
-		revertedBlock = Number(receipt.blockNumber)
+		const reverted = Number(receipt.blockNumber)
 		expect(await publicBalance(racer.token, racer.from)).toBe(0n)
 		expect(await values(racer.token, racer.from, L)).toEqual([40n, 20n])
 
-		// The revert dropped the change note's sequence nullifier, which the next self-send must prove.
-		// On an attached network another client's blocks may already have made the revert final.
-		if (inject("ownsNetwork")) {
-			await expect(ragequit(racer, 10n).send(sendOpts(racer) as never)).rejects.toThrow(/reading an unknown nullifier/)
-		}
-		await ragequit(racer, 40n).send(sendOpts(racer) as never)
-		await settledBalance(racer, 20n)
+		const partial = await prove(racer, ragequit(racer, 10n))
+		// Proven while the revert is not final; an attached network may already be past it.
+		if (inject("ownsNetwork")) expect(Number(await base.node.getBlockNumber("finalized"))).toBeLessThan(reverted)
+		expect((await land(base.node, partial)).executionResult).toBe(TxExecutionResult.SUCCESS)
+		await settledBalance(racer, 50n)
+		expect(await values(racer.token, racer.from, L)).toEqual([30n, 20n])
 	})
 
 	test("an unshield lands after a heartbeat re-post of the same roots, and after A→B→A", async () => {
@@ -139,14 +137,6 @@ describe("move: anchor vs inclusion", () => {
 		expect((await land(base.node, aba)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		expect(await publicBalance(fresh.token, fresh.from)).toBe(15n)
 		await settledBalance(fresh, 15n)
-	})
-
-	test("once the reverted unshield is final, its sender's change-making send lands again", async () => {
-		// The idle network finalizes nothing until more blocks arrive; each heartbeat post mines one.
-		for (let i = 0; i < 10 && Number(await base.node.getBlockNumber("finalized")) < revertedBlock; i++) await heartbeat()
-		expect(Number(await base.node.getBlockNumber("finalized"))).toBeGreaterThanOrEqual(revertedBlock)
-		await ragequit(racer, 5n).send(sendOpts(racer) as never)
-		await settledBalance(racer, 15n)
 	})
 })
 

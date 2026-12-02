@@ -14,22 +14,34 @@ const POOL = tree([L1, L2])
 const BIRTH = tree([0xb1abe1n])
 const nodeUrl = inject("nodeUrl")
 
+type Holder = Device & Awaited<ReturnType<typeof attach>>
+
 let base: L2Base
 let deployed: Deployed
 let registry: Registry
-let secret: `0x${string}`
-let holder: Device & Awaited<ReturnType<typeof attach>>
+let minter: Device
 
 beforeAll(async () => {
 	base = await connectL2(nodeUrl)
-	const minter = { wallet: base.wallet, from: base.relayer, fee: base.fee }
+	minter = { wallet: base.wallet, from: base.relayer, fee: base.fee }
 	registry = await deployRegistry(minter, base.node)
 	deployed = await deployStage(minter, registry.address)
+})
+
+/** A device holding the account `secret` derives, deploying the account first when asked. */
+async function device(secret: `0x${string}`, deploy: boolean): Promise<Holder> {
 	const peer = await connectPeer(nodeUrl)
-	secret = freshActorSecret()
-	const actor = await createActor(peer.wallet, base.node, peer.fee, secret)
-	const d = { wallet: peer.wallet, from: actor.address, fee: peer.fee }
-	holder = { ...d, ...(await attach(d, deployed)) }
+	const from = deploy
+		? (await createActor(peer.wallet, base.node, peer.fee, secret)).address
+		: (await actorAccount(peer.wallet, secret)).address
+	const d = { wallet: peer.wallet, from, fee: peer.fee }
+	return { ...d, ...(await attach(d, deployed)) }
+}
+
+/** A new account on its own device, holding 50 of L1 and 40 of L2. */
+async function funded(): Promise<{ secret: `0x${string}`; holder: Holder }> {
+	const secret = freshActorSecret()
+	const holder = await device(secret, true)
 	const { stub } = await attach(minter, deployed)
 	await stub.methods.mint(deployed.token.address, holder.from, 50n, L1).send(sendOpts(minter) as never)
 	await stub.methods.mint(deployed.token.address, holder.from, 40n, L2).send(sendOpts(minter) as never)
@@ -38,7 +50,10 @@ beforeAll(async () => {
 		(v) => v === 90n,
 		"funded balance",
 	)
-})
+	return { secret, holder }
+}
+
+const send = async (h: Holder) => h.token.methods.transfer_private(await AztecAddress.random(), 20n, L1, POOL.path(L1, BIRTH.root))
 
 const key = (xs: [bigint, bigint][]) =>
 	xs
@@ -46,7 +61,7 @@ const key = (xs: [bigint, bigint][]) =>
 		.sort()
 		.join(",")
 
-const holds = (d: Device & { token: typeof holder.token }, want: [bigint, bigint][]) =>
+const holds = (d: Holder, want: [bigint, bigint][]) =>
 	settled(
 		async () => key(await labels(d.token, d.from)),
 		(v) => v === key(want),
@@ -55,23 +70,18 @@ const holds = (d: Device & { token: typeof holder.token }, want: [bigint, bigint
 
 describe("change", () => {
 	test("two spends proven from the same state each return change that the owner's device and a keys-only restore find", async () => {
+		const { secret, holder } = await funded()
 		await registry.post(POOL.root, BIRTH.root)
-		const send = await prove(
-			holder,
-			holder.token.methods.transfer_private(await AztecAddress.random(), 20n, L1, POOL.path(L1, BIRTH.root)),
-		)
+		const paid = await prove(holder, await send(holder))
 		const exit = await prove(holder, holder.stub.methods.ragequit(deployed.token.address, 15n, L2))
-		for (const proven of [send, exit]) expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
+		for (const proven of [paid, exit]) expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
 
 		await holds(holder, [
 			[L1, 30n],
 			[L2, 25n],
 		])
 
-		const peer = await connectPeer(nodeUrl)
-		const account = await actorAccount(peer.wallet, secret)
-		const d = { wallet: peer.wallet, from: account.address, fee: peer.fee }
-		const restored = { ...d, ...(await attach(d, deployed)) }
+		const restored = await device(secret, false)
 		await holds(restored, [
 			[L1, 30n],
 			[L2, 25n],
@@ -83,5 +93,25 @@ describe("change", () => {
 			(v) => v === 0n,
 			"balance after leaving",
 		)
+	})
+
+	test("two devices holding the account's keys spend at once, and each device and a keys-only restore find both changes", async () => {
+		const { secret, holder } = await funded()
+		const other = await device(secret, false)
+		await settled(
+			() => balance(other.token, other.from),
+			(v) => v === 90n,
+			"the second device's balance",
+		)
+		await registry.post(POOL.root, BIRTH.root)
+		const paid = await prove(holder, await send(holder))
+		const exit = await prove(other, other.stub.methods.ragequit(deployed.token.address, 15n, L2))
+		for (const proven of [paid, exit]) expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
+
+		const want: [bigint, bigint][] = [
+			[L1, 30n],
+			[L2, 25n],
+		]
+		for (const d of [holder, other, await device(secret, false)]) await holds(d, want)
 	})
 })
