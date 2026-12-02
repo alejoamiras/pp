@@ -137,7 +137,10 @@ export async function liveBirthSource(o: {
 			const referenceBlock = { number: BlockNumber(pin.number), hash: BlockHash.fromString(pin.hash) }
 			const query = { contractAddress: token, fromBlock: BlockNumber(fromBlock), toBlock: through(pin.number), referenceBlock }
 			const page = async (afterLog: LogCursor | undefined) => {
-				const [logs = []] = await o.node.getPublicLogsByTags({ ...query, tags: [{ tag: new Tag(paidTag), afterLog }] })
+				const answer = await o.node.getPublicLogsByTags({ ...query, tags: [{ tag: new Tag(paidTag), afterLog }] })
+				// One page per tag asked; the node's schema also admits none, which must not read as the end.
+				const [logs] = answer
+				if (answer.length !== 1 || !logs) throw new Error("node: no page of payments in the answer")
 				return logs
 			}
 			const logs = await allPages(page, fromBlock, pin.number)
