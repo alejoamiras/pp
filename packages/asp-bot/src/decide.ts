@@ -19,9 +19,10 @@ const U64_LIMIT = 2n ** 64n
 
 /**
  * How far the posted block may run past the one that carried the pinned Aztec block's checkpoint. Selection
- * starts at or below that block, so only an endpoint that misreports a block's number comes near it. A post
- * past the next honest block holds later posts back until the chain passes it (`record_ahead`): 32 blocks
- * bound that wait to 32 Sepolia blocks, at least 384 s and longer by any missed slot.
+ * never returns a block above that one, so only a block matched on an earlier tick comes past it, once that
+ * ceiling moves back: an Aztec rewind, or a node behind the one read before. A post past the next honest block
+ * holds later posts back until the chain passes it (`record_ahead`): 32 blocks bound that wait to 32 Sepolia
+ * blocks, at least 384 s and longer by any missed slot.
  */
 export const L1_CEILING_MARGIN = 32n
 

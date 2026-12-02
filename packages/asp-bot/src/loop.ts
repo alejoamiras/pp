@@ -106,6 +106,8 @@ export class Poster {
 	/** Whether a list change has been held since the last landed post. */
 	private holding = false
 	private lastAsk = Number.NEGATIVE_INFINITY
+	/** The root a steady-state ask answered, until an attempt uses the floor that ask started. */
+	private lent: bigint | undefined
 	/** The Aztec time at which the API last named `pool`'s root as its own; `null` while no set is matched. */
 	private confirmedAt: bigint | null = null
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
@@ -146,7 +148,7 @@ export class Poster {
 		try {
 			return await this.run(postNow)
 		} catch (e) {
-			this.log("tick_failed", { step: this.ctx.step, error: e instanceof Error ? e.message : String(e) })
+			this.log("tick_failed", { step: this.ctx.step, error: errorText(e) })
 			return { post: false, reason: "error" }
 		} finally {
 			const ms = this.ctx.decidedMs ?? this.elapsedMs()
@@ -211,7 +213,8 @@ export class Poster {
 		this.ctx.step = "l1Block"
 		const selected = await p.selectL1(tip.time, l1Ceiling)
 		if (!selected) return this.halt("no_l1_block", { aztecTime: tip.time })
-		// Before the block can be held or kept as the fallback for a later post.
+		// A guard, since `selectL1` stays at or below the ceiling: before the block can be held or kept as the
+		// fallback for a later post.
 		if (selected.number > l1Ceiling + L1_CEILING_MARGIN) {
 			this.log("l1_block_ahead", { sequence: record.sequence, l1Block: selected.number, l1Hash: selected.hash, l1Ceiling })
 			return { post: false, reason: "l1_block_ahead" }
@@ -243,8 +246,7 @@ export class Poster {
 		this.watch(scan.counts)
 		// A set missing an unjudged birth would drop it from the next root.
 		if (!scan.leaves) {
-			const error = scan.error instanceof Error ? scan.error.message : String(scan.error)
-			return this.halt("births_pending", { error })
+			return this.halt("births_pending", { error: errorText(scan.error) })
 		}
 		const birthLeaves = [...scan.leaves].sort(ascending)
 		const birthRoot = this.birthRoot(birthLeaves)
@@ -396,9 +398,8 @@ export class Poster {
 	 */
 	private async poolFor(root: bigint, aztecTime: bigint): Promise<Pool | "deferred" | null> {
 		if (this.pool?.root === root) return this.pool
-		if (!this.ask()) return "deferred"
-		const apiRoot = await this.ports.aspRoot()
-		if (apiRoot === this.pool?.root) this.confirmedAt = aztecTime
+		const apiRoot = await this.apiRootFor(root, aztecTime)
+		if (apiRoot === undefined) return "deferred"
 		const fetched = this.held?.root !== apiRoot
 		if (fetched) {
 			const leaves = await this.ports.aspLeaves()
@@ -415,6 +416,25 @@ export class Poster {
 	}
 
 	/** Starts an attempt when the request floor allows one; the floor counts from each start, failed ones too. */
+	/**
+	 * The API's root for an attempt at Ethereum's `root`, or `undefined` while the floor holds. In the floor of a
+	 * steady-state ask the attempt asks nothing more and takes that ask's answer, so the ask never holds a root
+	 * change back. When that answer was the matched set's root, Ethereum's root has moved off it since, so the held
+	 * set is dropped and the leaves downloaded. The ask and the attempt make the floor's one attempt: one root
+	 * request, at most one download.
+	 */
+	private async apiRootFor(root: bigint, aztecTime: bigint): Promise<bigint | undefined> {
+		const lent = this.lent
+		this.lent = undefined
+		if (this.ask()) {
+			const apiRoot = await this.ports.aspRoot()
+			if (apiRoot === this.pool?.root) this.confirmedAt = aztecTime
+			return apiRoot
+		}
+		if (lent !== undefined && lent === this.pool?.root && lent !== root) this.held = null
+		return lent
+	}
+
 	private ask(): boolean {
 		const now = this.now()
 		if (now - this.lastAsk < (this.opts.aspFloorMs ?? 0)) return false
@@ -439,6 +459,7 @@ export class Poster {
 			this.log("asp_root_unconfirmed", { ...fields, error: errorText(error) })
 			return
 		}
+		this.lent = apiRoot
 		if (apiRoot === pool.root) this.confirmedAt = aztecTime
 		else this.log("asp_root_differs", { ...fields, apiRoot })
 	}

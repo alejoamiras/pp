@@ -236,10 +236,17 @@ handle's `postNow()` asks for a post at once, and `stop()` closes the bot's stdi
 the bot alone, then to the rest of its group (the PXE's bb helpers) once it has gone, SIGKILL past
 `killAfterMs`. The bot exits once the tick in flight ends; a record read in it that retries a dropped
 connection can hold that up to about 64 s longer (three requests in turn, each up to 1.25 s of waits
-and two more 10 s attempts), so a stop can reach SIGKILL at the default `killAfterMs` of 30 s. It then
+and two more 10 s attempts), so a stop can reach SIGKILL at the default `killAfterMs` of 30 s. The ASP
+API's root, asked after a matched tick decides, can add up to its 10 s timeout. It then
 releases the bot's port row and, with `removeDataOnStop`, deletes its wallet
 store. On the local network, the poster and
 intake accounts derive from the stack's run id (`localBotAccounts`), so no key is configured.
+
+The bot needs its Aztec node to serve a checkpoint with its Ethereum publish data (`getCheckpoint`
+with `includeL1PublishInfo`): against a node that does not, every tick fails at step `l1Ceiling` and
+nothing is posted. Before a bot starts against a node it has not run on, ask that node once, without a
+key, for the checkpointed tip's checkpoint with that data, and check that it names a published
+Ethereum block.
 
 Either runner refuses to start while the Aztec logger (`LOG_LEVEL`) is below info for any module: the
 bot's PXE decrypts the intake's births, and the SDK logs decrypted events and notes at verbose and debug.
@@ -272,7 +279,11 @@ downloads the leaves in the same attempt only when that root is not the root of 
 5 minutes count from the start of each attempt, so a failed or timed-out request uses the allowance too.
 - **Steady state.** While Ethereum's root is the one the bot last matched, an attempt, made after the
   tick decides, asks the API's root alone and compares it (see Trusted inputs). A change of Ethereum's
-  root that follows waits for the floor that ask started.
+  root within the 5 minutes that ask started, or the recovery after a reset or a size mismatch, takes
+  that ask's answer and asks no root again: it downloads the leaves when the answer was a root other
+  than the held set's, or when it was the matched root, which Ethereum's has left since. So that ask
+  delays no change, and with it the floor's requests stay one root and at most one download. A second
+  change in the same 5 minutes, or one after an ask that got no answer, waits for the next attempt.
 - **Root changes and mismatches.** When Ethereum's root changes, after an admin's reset or after a list
   fails a check, the bot makes an attempt. It keeps the set it downloads, matched or not, while the API's
   root stays that set's root. When that set does not hash to Ethereum's root, the bot posts nothing new,
@@ -299,11 +310,11 @@ Two checks bound what it takes.
 
 - **The block number.** The Aztec node names the Ethereum block that carried the tip's checkpoint, by
   its own view of Ethereum, from the checkpoint whose hash the tips answer gave. Selection starts at or
-  below that block, however many blocks follow it, so an endpoint on the node's chain is never refused.
-  A block the endpoint answers at another height than the one asked for fails the tick. A block more
-  than 32 past it is refused before anything is held, kept for a later post, or posted, the block a
-  held change matched included. A node that cannot name that block fails the tick, so no post goes out
-  without the bound.
+  below that block, however many blocks follow it, so an endpoint on the node's chain is never refused,
+  and never returns a block past it: a block the endpoint answers at another height than the one asked
+  for fails the tick. A block a held change matched on an earlier tick can be past it once the node's
+  block moves back; more than 32 past, it is refused before it is posted. A node that cannot name that
+  block fails the tick, so no post goes out without the bound.
 - **The API's root.** While Ethereum's root is the one the bot last matched, each attempt asks the
   API's root (above), after the tick has decided, and compares. A difference is logged and the bot
   keeps posting, so the Ethereum endpoint is still trusted for a root that stays unchanged. A halt on a
@@ -313,10 +324,12 @@ Two checks bound what it takes.
 What the lines mean to an operator. The last two are observations made on ticks where Ethereum's root is
 the matched one, whether or not that tick posts:
 
-- `l1_block_ahead {sequence, l1Block, l1Hash, l1Ceiling}`: the bot's Ethereum endpoint gave block
-  `l1Hash` at number `l1Block`, more than 32 past the block the Aztec node says carried the tip's
-  checkpoint, and nothing was posted on that tick. Check that both endpoints follow the same chain:
-  ask a second Ethereum endpoint for its block at `l1Block` and whether that block is finalized.
+- `l1_block_ahead {sequence, l1Block, l1Hash, l1Ceiling}`: the block a held change matched on an
+  earlier tick, `l1Hash` at number `l1Block`, is more than 32 past `l1Ceiling`, the block the Aztec node
+  now says carried the tip's checkpoint, and nothing was posted on that tick. Selection never goes past
+  that block, so the node's block moved back: the Aztec chain rewound, or the bot's Aztec node is behind
+  the one it read before, as after a restart onto another node. It clears when a newer block matches
+  or the node's block comes back within 32 of `l1Block`. Compare the node's tips with another Aztec node's.
 - `asp_root_differs {chainRoot, l1Block, l1Hash, apiRoot, sinceSec}`: the API names a root other than
   `chainRoot`, the registry's root at block `l1Hash` (number `l1Block`) by the bot's Ethereum endpoint;
   the bot keeps posting `chainRoot`. `sinceSec` is the Aztec chain time since the API last named
