@@ -3,6 +3,7 @@
 //! Assert messages are the shared rejection names.
 
 pub mod birth;
+mod circom_poseidon;
 mod test;
 
 use aztec::protocol::traits::{Deserialize, Serialize};
@@ -23,14 +24,23 @@ pub struct LabelPath {
     pub siblings: [Field; MAX_DEPTH],
 }
 
-/// circom Poseidon over one input (the ASP leaf is `hash_1([label])`).
+/// circom Poseidon over one input (the ASP leaf is `hash_1([label])`). In a circuit it takes the pinned
+/// permutation, which costs half the library's gates; unconstrained and public code keep the library's.
 pub fn hash_1(inputs: [Field; 1]) -> Field {
-    bn254::hash_1(inputs)
+    if std::runtime::is_unconstrained() {
+        bn254::hash_1(inputs)
+    } else {
+        circom_poseidon::permute(circom_poseidon::x5_2_config(), [0, inputs[0]])[0]
+    }
 }
 
-/// circom Poseidon over two inputs (a pool commitment, a LeanIMT node).
+/// circom Poseidon over two inputs (a pool commitment, a LeanIMT node), dispatched as `hash_1`.
 pub fn hash_2(inputs: [Field; 2]) -> Field {
-    bn254::hash_2(inputs)
+    if std::runtime::is_unconstrained() {
+        bn254::hash_2(inputs)
+    } else {
+        circom_poseidon::permute(circom_poseidon::x5_3_config(), [0, inputs[0], inputs[1]])[0]
+    }
 }
 
 /// The root `path` implies for `leaf`. Asserts `depth <= 19`, `index < 2^depth` and zero siblings past
@@ -39,20 +49,28 @@ pub fn hash_2(inputs: [Field; 2]) -> Field {
 pub fn lean_imt_root(leaf: Field, path: LabelPath) -> Field {
     let depth = path.depth as u32;
     assert(depth <= MAX_DEPTH, "DepthOutOfRange");
-    assert((path.index as u64) < (1 as u64 << depth as u64), "IndexOutOfRange");
+    // One decomposition gives every level's direction and the range check below.
+    let bits: [bool; 32] = (path.index as Field).to_le_bits();
+    // `active[i]` is `i < depth`, built from equalities, which cost less than comparisons.
+    let mut active = [false; MAX_DEPTH];
+    let mut on = depth != 0;
+    for i in 0..MAX_DEPTH {
+        active[i] = on;
+        on = on & (depth != i + 1);
+    }
+    // `index < 2^depth`: no bit at or above `depth`.
+    for i in 0..32 {
+        let below = if i < MAX_DEPTH { active[i] } else { false };
+        assert(below | !bits[i], "IndexOutOfRange");
+    }
     let mut node = leaf;
     for i in 0..MAX_DEPTH {
-        let active = i < depth;
         let sibling = path.siblings[i];
-        assert(active | (sibling == 0), "SiblingOutOfRange");
+        assert(active[i] | (sibling == 0), "SiblingOutOfRange");
         // Order the pair, then hash once: a hash inside each branch of a runtime `if` costs both.
-        let (l, r) = if ((path.index >> i) & 1) == 1 {
-            (sibling, node)
-        } else {
-            (node, sibling)
-        };
+        let (l, r) = if bits[i] { (sibling, node) } else { (node, sibling) };
         let parent = hash_2([l, r]);
-        node = if active { parent } else { node };
+        node = if active[i] { parent } else { node };
     }
     node
 }
