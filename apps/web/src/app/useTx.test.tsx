@@ -8,7 +8,7 @@ import { BridgeFailure, NothingSent, type UiCode } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { ACCOUNTS } from "../data/fixtures/seed"
 import type { Stage } from "../data/pending"
-import type { ReceiptPort, Sent } from "../data/ports"
+import type { ReceiptPort, Sent, Timer } from "../data/ports"
 import { createSendLock } from "../data/send-lock"
 import type { AztecAddress } from "../data/stack-types"
 import { UNCONFIRMED } from "../data/tx"
@@ -25,7 +25,9 @@ const OPTS = { amount: 5n, changes: [] }
  * `reading` is the account's balance read a refresh starts after a send; it lands when that promise settles.
  * `tips` answers the node's proven and finalized blocks, counting each read in `reads`.
  */
-function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint>; tips?: { proven(): number; finalized(): number } } = {}) {
+function tx(
+	o: { receipts?: ReceiptPort; reading?: Promise<bigint>; tips?: { proven(): number; finalized(): number }; timer?: Timer } = {},
+) {
 	const { source, control } = createFixtureSource(null)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -38,7 +40,8 @@ function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint>; tips?: { pro
 		reads.count++
 		return read()
 	}
-	const withReceipts = o.receipts ? { ...source, receipts: o.receipts } : source
+	const timed = o.timer ? { ...source, timer: o.timer } : source
+	const withReceipts = o.receipts ? { ...timed, receipts: o.receipts } : timed
 	// The proven tip is no clock method: a page that reads it, as one did, lifts a hold the PXE still keeps.
 	const clock = tips && { ...source.clock, aztecProven: tip(tips.proven), aztecFinalized: tip(tips.finalized) }
 	const s = clock ? { ...withReceipts, clock } : withReceipts
@@ -53,6 +56,19 @@ const landing = async (on: SendHooks): Promise<Sent> => {
 	on.sent()
 	return { status: "success", txHash: TX_HASH }
 }
+
+/** A send handed to the wallet whose wait for its block ended unanswered. */
+const unanswered =
+	(txHash = TX_HASH) =>
+	async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		return { status: "unconfirmed", txHash }
+	}
+
+const included = (): ReceiptPort => ({
+	aztec: vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "success" }),
+	requestStatus: async () => "waiting",
+})
 
 test.each([
 	{ when: "before the handoff", handed: false, error: new Error("the node's socket closed"), code: "NOT_SENT", held: null },
@@ -164,13 +180,9 @@ test.each(["transferPrivate", "openRequest"] as const)(
 test("Refresh keeps a held send with no public step held on a reverted receipt, and releases a held unshield on one", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "reverted", block: 40 })
 	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
-	const unconfirmed = async (on: SendHooks): Promise<Sent> => {
-		on.handedOff()
-		return { status: "unconfirmed", txHash: TX_HASH }
-	}
 	await act(async () => {
-		await result.current.run("transferPrivate", FROM, unconfirmed, OPTS)
-		await result.current.run("unshield", OTHER, unconfirmed, OPTS)
+		await result.current.run("transferPrivate", FROM, unanswered(), OPTS)
+		await result.current.run("unshield", OTHER, unanswered(), OPTS)
 	})
 	await act(async () => {
 		await result.current.check()
@@ -215,15 +227,7 @@ test("check returns nothing for a receipt read whose chunk failed to load: the s
 		.mockResolvedValueOnce({ status: "success" })
 	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
 	await act(async () => {
-		await result.current.run(
-			"unshield",
-			FROM,
-			async (on) => {
-				on.handedOff()
-				return { status: "unconfirmed", txHash: TX_HASH }
-			},
-			OPTS,
-		)
+		await result.current.run("unshield", FROM, unanswered(), OPTS)
 	})
 	expect(result.current.blocked("unshield", FROM)).toBe("TX_UNSETTLED")
 	await act(async () => {
@@ -235,6 +239,85 @@ test("check returns nothing for a receipt read whose chunk failed to load: the s
 	})
 	expect(aztec.mock.calls).toEqual([[TX_HASH], [TX_HASH]])
 	expect(result.current.blocked("unshield", FROM)).toBe(null)
+})
+
+test("a held send read included while the page's send is taken stays held, and the next Refresh lands it", async () => {
+	const { result, lock } = tx({ receipts: included() })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unanswered(), { ...OPTS, recipient: OTHER })
+	})
+	const release = lock.take("claim")
+	await act(async () => {
+		await result.current.check()
+	})
+	act(() => release?.())
+	expect([result.current.blocked("transferPrivate", FROM), result.current.isNewRecipient(FROM, OTHER)]).toEqual(["TX_UNSETTLED", true])
+	await act(async () => {
+		await result.current.check()
+	})
+	expect([result.current.blocked("transferPrivate", FROM), result.current.isNewRecipient(FROM, OTHER)]).toEqual([null, false])
+})
+
+test("one Refresh that reads two held sends included lands them in turn, each shown as included under the lock", async () => {
+	let land: (v: bigint) => void = () => {}
+	const { result, lock } = tx({ receipts: included(), reading: new Promise((r) => (land = r)) })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unanswered(), OPTS)
+		await result.current.run("unshield", OTHER, unanswered(), OPTS)
+	})
+	const holders: unknown[] = []
+	lock.subscribe(() => holders.push(lock.holder()))
+	let checked: Promise<void> = Promise.resolve()
+	await act(async () => {
+		checked = result.current.check()
+	})
+	expect([result.current.activity?.from, result.current.activity?.stage, holders]).toEqual([FROM, "included", ["send"]])
+	await act(async () => {
+		land(1n)
+		await checked
+	})
+	expect(holders).toEqual(["send", null, "send", null])
+	expect([result.current.activity, result.current.blocked("unshield", FROM), result.current.blocked("unshield", OTHER)]).toEqual([
+		null,
+		null,
+		null,
+	])
+})
+
+test("a held send's receipt read that never returns holds back no other held send in the same Refresh", async () => {
+	const slow: Hex = `0x${"cd".repeat(32)}`
+	const aztec = vi.fn<ReceiptPort["aztec"]>((h) => (h === slow ? new Promise(() => {}) : Promise.resolve({ status: "success" })))
+	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unanswered(slow), OPTS)
+		await result.current.run("unshield", OTHER, unanswered(), OPTS)
+	})
+	await act(async () => {
+		void result.current.check()
+	})
+	await waitFor(() => expect(result.current.blocked("unshield", OTHER)).toBeNull())
+	expect(result.current.blocked("transferPrivate", FROM)).toBe("TX_UNSETTLED")
+})
+
+test("a landing that fails holds back no other held send the same Refresh reads included, and fails that Refresh", async () => {
+	// A timer that breaks its contract and rejects: the one way a landing can fail.
+	const timer: Timer = { now: () => 0, sleep: () => Promise.reject(new Error("the timer failed")) }
+	const { result, lock } = tx({ receipts: included(), reading: new Promise(() => {}), timer })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unanswered(), OPTS)
+		await result.current.run("unshield", OTHER, unanswered(), OPTS)
+	})
+	let failed: unknown
+	await act(async () => {
+		await result.current.check().catch((e: unknown) => (failed = e))
+	})
+	await waitFor(() => expect(result.current.blocked("unshield", OTHER)).toBeNull())
+	expect([failed, result.current.blocked("unshield", FROM), result.current.activity, lock.holder()]).toEqual([
+		new Error("the timer failed"),
+		null,
+		null,
+		null,
+	])
 })
 
 test("a landed send keeps its lock and its pending change through the stages until its account's balances are read again", async () => {

@@ -276,6 +276,57 @@ describe("the action dialogs", () => {
 		await waitFor(() => expect(disabled(row().getByRole("button", { name: "Send from this label" }))).toBe(false))
 	})
 
+	test("a held send that Refresh reads included shows as included, keeps the account closed until its balances are read, and knows its recipient", async () => {
+		// The honest case: the send landed, but the page's wait for its block timed out.
+		let hang = false
+		const reads: (() => void)[] = []
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					balancesByLabel: async (owner) => {
+						if (hang) await new Promise<void>((r) => reads.push(r))
+						return s.aztec.balancesByLabel(owner)
+					},
+					transferPrivate: async (from, a, on) => {
+						const sent = await s.aztec.transferPrivate(from, a, on)
+						return { txHash: sent.txHash, status: "unconfirmed" as const }
+					},
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		dialog.getByText("First send to this recipient")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await dialog.findByText(messageOf("TX_UNCONFIRMED"))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		const row = () => labelRow(LABELS.active)
+		const send = () => row().getByRole("button", { name: "Send from this label" })
+		await waitFor(() => row().getAllByText(messageOf("TX_UNSETTLED")))
+		hang = true
+		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
+		await waitFor(() => expect(reads.length).toBeGreaterThan(0))
+		await act(async () => {})
+		const status = screen.queryByTestId("tx-status")
+		expect(
+			[status?.getAttribute("data-stage") ?? null, disabled(send()), row().queryByText("−5 pending")],
+			"while the read Refresh started is out, the send shows as included, the account stays closed, and the balances already read are not moved again",
+		).toEqual(["included", true, null])
+		hang = false
+		await act(async () => {
+			for (const r of reads.splice(0)) r()
+		})
+		await waitFor(() => expect(disabled(send())).toBe(false))
+		const again = await openDialog(app, LABELS.active, "Send from this label")
+		await app.user.type(again.getByLabelText("Recipient on Aztec"), OTHER)
+		expect(again.queryByText("First send to this recipient"), "the included send made the recipient known").toBeNull()
+	})
+
 	test("a wallet send that throws past the handoff holds its account until reload, and the wallet's own no holds nothing", async () => {
 		let refuse = true
 		let reads = 0
