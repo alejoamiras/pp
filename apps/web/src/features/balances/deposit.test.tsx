@@ -169,6 +169,37 @@ describe("mint and deposit", () => {
 		}
 	})
 
+	test("closed while its approval is with the wallet, a reopened dialog keeps the user's review when that run stops", async () => {
+		const { user, control } = await openDialog({
+			store: seededStore((s) => {
+				s.poolAsset = { balance: 10n ** 12n, allowance: 0n }
+			}),
+		})
+		await review(user, "100")
+		act(() => control.holdDeposits())
+		await user.click(button("Deposit"))
+		await waitFor(() => expect(progress()[1]).toEqual(["Approve 100.5 USDC", "current"]))
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await review(user, "50")
+		const reviewKept = async () => {
+			await act(() => new Promise((r) => setTimeout(r, 50)))
+			expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("review")
+			expect(dialog().getByText("Deposit", { selector: "dt" }).nextSibling?.textContent).toBe("50 USDC")
+			expect(dialog().queryByTestId("deposit-failed")).toBeNull()
+		}
+		// The approval lands, and the closed run's deposit step stops short of its handoff.
+		act(() => {
+			control.holdHandoffs()
+			control.answerDeposits()
+		})
+		await waitFor(() => expect(control.state().sent.l1).toBe(1))
+		await reviewKept()
+		act(() => control.releaseHandoffs())
+		await reviewKept()
+		expect(control.state().sent.l1).toBe(1)
+	})
+
 	test("Start again looks for a mined or reverted deposit at its receipt's block, and for any other at the latest", async () => {
 		const hash: Hash = `0x${"a".repeat(64)}`
 		const intent = { id: "i" } as DepositIntent

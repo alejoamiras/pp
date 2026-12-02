@@ -23,6 +23,8 @@ export interface Run {
 	done: number
 	/** `null` while the run goes on. */
 	result: DepositResult | null
+	/** The step the wallet was last asked for: from its handoff on, it may go out. */
+	asked?: number
 	/** Start again found this run's deposit in the pool. */
 	landed?: true
 }
@@ -74,12 +76,13 @@ function useDepositBlock(session: Session): string | undefined {
 }
 
 /**
- * The run's intent while its deposit, the one step that makes a note, may be on its way or in the pool: started and
- * not settled, unconfirmed, or mined and judged failed, which a reorg can undo. Else `null`.
+ * The run's intent while its deposit, the one step that makes a note, may be on its way or in the pool: asked of the
+ * wallet and not settled, unconfirmed, or mined and judged failed, which a reorg can undo. Else `null`; a run whose
+ * deposit's handoff refuses, its dialog closed, never sent it.
  */
 function depositMaybeOut(run: Run): DepositIntent | null {
 	const failed = run.result?.ok === false ? run.result : null
-	const at = run.result === null ? run.done : failed && (failed.uncertain || failed.txHash) ? failed.at : undefined
+	const at = run.result === null ? run.asked : failed && (failed.uncertain || failed.txHash) ? failed.at : undefined
 	return at !== undefined && run.intent?.steps[at]?.kind === "deposit" ? run.intent : null
 }
 
@@ -160,6 +163,7 @@ function useDepositFlow(session: Session, port: DepositPort) {
 			}
 			const result = await runDeposit(deps, quote, (e) => {
 				if (e.kind === "prepared") show({ intent: e.intent })
+				if (e.kind === "asked") show({ asked: e.index })
 				if (e.kind === "done") show({ done: e.index + 1 })
 			})
 			show({ result })

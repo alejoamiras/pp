@@ -61,9 +61,15 @@ describe("a deposit run", () => {
 		]
 		for (const change of changes) {
 			const r = rig()
-			const result = await runDeposit(r.deps, REVIEWED, (e) => e.kind === "done" && change(r))
+			const asked: [number, string[]][] = []
+			const result = await runDeposit(r.deps, REVIEWED, (e) => {
+				if (e.kind === "asked") asked.push([e.index, [...r.sent]])
+				if (e.kind === "done") change(r)
+			})
 			expect(result).toEqual({ ok: false, code: "CONTEXT_CHANGED", at: 1 })
 			expect(r.sent).toEqual(["i.0"])
+			// A step is reported asked once its handoff lets it through, before the wallet sees it; a refused one never is.
+			expect(asked).toEqual([[0, []]])
 		}
 	})
 

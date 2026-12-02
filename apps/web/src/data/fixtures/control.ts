@@ -61,6 +61,10 @@ export interface FixtureControl {
 	holdDeposits(): void
 	/** The wallet answers every held deposit step, as each one's armed fault says. */
 	answerDeposits(): void
+	/** Deposit steps wait before their handoff, as the adapter's reads before each prompt, until `releaseHandoffs`. */
+	holdHandoffs(): void
+	/** Every deposit step held before its handoff goes on to it. */
+	releaseHandoffs(): void
 	/** The Aztec wallet disconnects on its own. */
 	disconnectAztec(): void
 	/** Back to the first state; also clears the stored copy. */
@@ -166,6 +170,14 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 		answerDeposits: () =>
 			w.update((s) => {
 				s.depositsHeld = false
+			}),
+		holdHandoffs: () =>
+			w.update((s) => {
+				s.handoffsHeld = true
+			}),
+		releaseHandoffs: () =>
+			w.update((s) => {
+				s.handoffsHeld = false
 			}),
 		disconnectAztec: () => wallet.remoteDisconnect(),
 		reset: () => w.reset(),

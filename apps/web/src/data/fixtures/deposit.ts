@@ -100,6 +100,7 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			if (!intent || !step || step.id !== stepId) return fail("DEPOSIT_STEP_REFUSED")
 			intent.open = false
 			if (w.s.walletChain !== w.s.chainId) fail("CHAIN_MISMATCH")
+			await w.until(() => !w.s.handoffsHeld)
 			const fault = w.takeFault("send")
 			const hash = await send(c, fault, handoff)
 			if (hash === null) return { status: "uncertain" }

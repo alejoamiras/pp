@@ -151,6 +151,8 @@ export interface WorldState {
 	pendingTxs?: Hash[]
 	/** A deposit step's wallet request waits after the handoff, its prompt open, until `answerDeposits`. */
 	depositsHeld?: boolean
+	/** A deposit step waits before its handoff, as the adapter's reads before each prompt, until `releaseHandoffs`. */
+	handoffsHeld?: boolean
 }
 
 export function seedWorld(chainId: number): WorldState {
