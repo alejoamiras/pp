@@ -62,7 +62,9 @@ between a client's path read and its wallet's anchor fails that spend. The stand
 - A change waits until that much Aztec chain time has passed since the read of this process's last
   list-changing post, then posts with every change the bot can match by then. A post whose send
   failed but which landed counts, once the record shows its roots at its sequence. After `set_poster` clears the record, the
-  first post goes at once.
+  first post goes at once. The bot remembers such sends once per pair of lists at a sequence, at most 4 pairs, as the
+  snapshot book does. A fifth drops the oldest, and the cadence then starts from that send's read, since it may
+  still land unseen.
 - A heartbeat would carry the waiting change, so it waits too, and posts can be up to the cadence
   apart.
 - When an attempt at the ASP API finds no set matching the selected block, as while the operator's
@@ -186,6 +188,12 @@ the code, which logs `RequestPaid { commitment, payer, amount }` in public. Agai
 
 `request_refused` names A, `payment_refused` names a candidate B, each with a reason. The payer and
 amount are what a policy would screen; today the bot admits every request that stands.
+
+Each refusal (`birth_refused`, `request_refused`, `payment_refused`) is logged once per process, up to
+10,000 distinct ones (`REFUSAL_LOG_LIMIT`). Every tick presents every refusal it holds again, so the reader
+cannot forget old ones to make room without logging them again on each tick. Past the limit it writes one
+`refusals_unlogged {limit}` and logs no more refusals until a restart, and those births, requests and
+payments stay refused. Anyone can cause a refusal for the price of a transaction.
 
 The pin is the checkpointed block, not the proven one. A prune of unproven blocks can drop B after a
 root admitting its label is posted, and another code holder can then pay the request with a payer

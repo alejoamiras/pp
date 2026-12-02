@@ -3,7 +3,7 @@ import type { Hex, RootRecord } from "@pp/label-paths"
 import type { BirthCounts, BirthScan } from "./births/reader"
 import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
 import { errorText } from "./error-text"
-import type { Prepared, SnapshotBook } from "./server"
+import { MAX_HELD_PER_SEQUENCE, type Prepared, type SnapshotBook } from "./server"
 
 /**
  * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `checkpoint`, by
@@ -60,6 +60,7 @@ export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred"
 export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "post"
 
 type Pool = { root: bigint; leaves: bigint[] }
+type PendingSend = { sequence: bigint; poolRoot: bigint; birthRoot: bigint; readTime: bigint }
 /** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
 type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
@@ -94,8 +95,8 @@ export class Poster {
 	private held: Pool | null = null
 	private lastReadTime: bigint | null = null
 	private lastChangeReadTime: bigint | null = null
-	/** List-changing posts sent but not known to have landed, with their read times. */
-	private pending: { sequence: bigint; poolRoot: bigint; birthRoot: bigint; readTime: bigint }[] = []
+	/** List-changing posts sent but not known to have landed, with their read times; see `notePending` for the bound. */
+	private pending: PendingSend[] = []
 	/** The newest selected block at which `pool` was matched, where a bot with a cadence can still post it. */
 	private poolAt: L1Block | null = null
 	/** Whether a list change has been held since the last landed post. */
@@ -334,7 +335,7 @@ export class Poster {
 			return { post: false, reason: "lag" }
 		}
 		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
-		if (changes) this.pending.push({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
+		if (changes) this.notePending({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
 		// Held once the node acknowledges the transaction: the record names the sequence once the post is proposed,
 		// before `post` resolves at the checkpoint. A send that fails before then holds nothing, so one whose
 		// acknowledgement was lost can land without a body here; `holdCurrent` holds it again while the lists match.
@@ -372,6 +373,21 @@ export class Poster {
 		if (!ours) return
 		if (this.lastChangeReadTime === null || ours.readTime > this.lastChangeReadTime) this.lastChangeReadTime = ours.readTime
 		this.holding = false
+	}
+
+	/**
+	 * Notes a list-changing send: once per pair of lists at its sequence, keeping the first read, as the book keeps
+	 * one body per pair. Past {@link MAX_HELD_PER_SEQUENCE} pairs at one sequence the oldest is dropped. It may still
+	 * land unseen, so the cadence starts from its read as if it had.
+	 */
+	private notePending(s: PendingSend): void {
+		const same = this.pending.filter((p) => p.sequence === s.sequence)
+		if (same.some((p) => p.poolRoot === s.poolRoot && p.birthRoot === s.birthRoot)) return
+		this.pending.push(s)
+		const [oldest] = same
+		if (same.length < MAX_HELD_PER_SEQUENCE || !oldest) return
+		this.pending = this.pending.filter((p) => p !== oldest)
+		if (this.lastChangeReadTime === null || oldest.readTime > this.lastChangeReadTime) this.lastChangeReadTime = oldest.readTime
 	}
 
 	private cadence(): bigint {

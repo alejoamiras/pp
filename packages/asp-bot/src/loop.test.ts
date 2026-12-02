@@ -1399,6 +1399,30 @@ describe("outstanding sends at one sequence", () => {
 		expect([t.book.has(2n), t.status("2"), t.status("latest")]).toEqual([false, 404, 200])
 	})
 
+	it(`keeps one pending send per pair of lists at a sequence, at most ${MAX_HELD_PER_SEQUENCE}, and counts a dropped one as landed for the cadence`, async () => {
+		const t = outstanding()
+		const state = t.bot as unknown as { pending: { poolRoot: bigint; readTime: bigint }[]; lastChangeReadTime: bigint | null }
+		expect((await t.bot.tick()).post).toBe(true)
+		// The same lists fail before they have a hash on every tick: one entry, not one per tick.
+		t.mode.now = "unsent"
+		t.advance(root(setOf(3)), setOf(3))
+		for (let i = 0; i < 6; i++) await t.bot.tick()
+		expect(state.pending.map((p) => p.poolRoot)).toEqual([root(setOf(3))])
+		t.mode.now = "timeout"
+		for (const n of [4, 5, 6]) {
+			t.advance(root(setOf(n)), setOf(n))
+			await t.bot.tick()
+		}
+		const first = state.pending[0]
+		expect([state.pending.length, first?.poolRoot]).toEqual([MAX_HELD_PER_SEQUENCE, root(setOf(3))])
+		expect(state.lastChangeReadTime).toBeLessThan(first?.readTime as bigint)
+		// A fifth pair drops the oldest, which may still land, so the cadence starts from its read.
+		t.advance(root(setOf(7)), setOf(7))
+		await t.bot.tick()
+		expect(state.pending.map((p) => p.poolRoot)).toEqual([4, 5, 6, 7].map((n) => root(setOf(n))))
+		expect(state.lastChangeReadTime).toBe(first?.readTime)
+	})
+
 	it("holds at most four sends at one sequence: a fifth drops the oldest, whose record then has no body here", async () => {
 		expect(MAX_HELD_PER_SEQUENCE).toBe(4)
 		const t = outstanding()

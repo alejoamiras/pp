@@ -44,7 +44,14 @@ export const NO_BIRTHS: BirthCounts = {
 /** `leaves` is null while any judgment is pending: posting then would drop a birth the rules admit. */
 export type BirthScan = { leaves: bigint[] | null; counts: BirthCounts; error?: unknown }
 
-export type BirthReaderOptions = { readConcurrency?: number; now?: () => number }
+/**
+ * Distinct refusals logged before the reader stops logging them. Every tick presents every refusal it holds again,
+ * so a set that forgot old ones would log them again on each tick.
+ */
+export const REFUSAL_LOG_LIMIT = 10_000
+
+/** `refusalLogLimit` defaults to {@link REFUSAL_LOG_LIMIT}. */
+export type BirthReaderOptions = { readConcurrency?: number; now?: () => number; refusalLogLimit?: number }
 
 /** `prior`: a frontier existed and this tick does not build on it whole; `kept` counts the facts it keeps. */
 type Base = { rescan: Rescan; prior: boolean; kept: number; from: number; proven: BirthPin | null; tokens: Map<string, TokenFacts> }
@@ -59,9 +66,11 @@ const tokenId = (token: AztecAddress) => token.toString().toLowerCase()
  */
 export class BirthReader {
 	private readonly refusedSeen = new Set<string>()
+	private refusalsUnlogged = false
 	private gen: Generation | null = null
 	private readonly readConcurrency: number
 	private readonly now: () => number
+	private readonly refusalLogLimit: number
 
 	/** `intake` is the registry's birth intake this reader serves, whose keys the source's PXE holds. */
 	constructor(
@@ -73,6 +82,7 @@ export class BirthReader {
 	) {
 		this.readConcurrency = opts.readConcurrency ?? 8
 		this.now = opts.now ?? (() => performance.now())
+		this.refusalLogLimit = opts.refusalLogLimit ?? REFUSAL_LOG_LIMIT
 	}
 
 	/** The last committed pin and the rollback point kept with it; null before the first commit. */
@@ -220,9 +230,15 @@ export class BirthReader {
 		return n
 	}
 
+	/** Logs each refusal once, up to the limit; past it, one `refusals_unlogged` line, and the births stay refused. */
 	private refuse(r: Refused): void {
 		const key = `${r.event}:${r.txHash}:${r.reason}`
 		if (this.refusedSeen.has(key)) return
+		if (this.refusedSeen.size >= this.refusalLogLimit) {
+			if (!this.refusalsUnlogged) this.log("refusals_unlogged", { limit: this.refusalLogLimit })
+			this.refusalsUnlogged = true
+			return
+		}
 		this.refusedSeen.add(key)
 		this.log(r.event, { txHash: r.txHash, reason: r.reason })
 	}
