@@ -94,7 +94,7 @@ describe("bridge", () => {
 		expect((await c.records(session)).find((v) => v.nullifier === spend.nullifier)).toBeUndefined()
 	})
 
-	it("B2 a whole-note bridge is found and claimed from the signature alone on a new device", async () => {
+	it("B2 a whole-note bridge is found from the pool signature alone and claimed by the same Aztec account on a new device", async () => {
 		const bob = await owner(m, seed, [100n])
 		const first = client()
 		const bobSession = await sessionOf(m, bob)
