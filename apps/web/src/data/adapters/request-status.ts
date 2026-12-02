@@ -10,7 +10,7 @@ import { BlockNumber } from "@aztec-labs/aztec.js/fields"
 import type { AztecNode } from "@aztec-labs/aztec.js/node"
 import { BridgeFailure, StatusLimitReached } from "../errors"
 import { parseField } from "../parse"
-import type { Timer } from "../ports"
+import type { RequestStatus, Timer } from "../ports"
 import type { AztecAddress } from "../stack-types"
 
 /** Blocks per window: a poll names a window of this many blocks to the node, never a request's own block. */
@@ -34,7 +34,8 @@ type Tips = { proposed: number; hash: string; finalized: number }
 export type Opening = { block: number; finalized: number }
 /** Commitment → its opening, `null` when the wallet's block or the tip read before it was unusable. */
 export type Openings = ReadonlyMap<bigint, Opening | null>
-type Read = { paid: ReadonlySet<bigint>; covered: ReadonlySet<bigint> }
+/** Each paid row's logged amount, and every row the poll read far enough to call waiting. */
+type Read = { paid: ReadonlyMap<bigint, bigint>; covered: ReadonlySet<bigint> }
 
 const unknown = () => new BridgeFailure("RPC_INCONSISTENT")
 const safe = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n)
@@ -127,32 +128,44 @@ function pagesFrom(c: StatusChain, tips: Tips, until: number) {
 	return { anchored, raw: () => raw, moveTo: (p: Position) => (after = p) }
 }
 
-/** A page's commitments and its last log's position, every log checked in order after `prev`; `null` for an empty page. */
+type PaidFields = { commitment?: unknown; amount?: unknown }
+
+/**
+ * A page's payments, each commitment with its amount as decoded, and its last log's position, every
+ * log checked in order after `prev`; `null` for an empty page.
+ */
 function pageOf(
 	logs: unknown[],
-	events: { event?: { commitment?: unknown } }[],
+	events: { event?: PaidFields }[],
 	prev: Position | null,
 	from: number,
 	tips: Tips,
-): { commitments: bigint[]; last: Position } | null {
+): { payments: { commitment: bigint; amount: unknown }[]; last: Position } | null {
 	if (logs.length !== events.length || logs.length > PAGE) throw unknown()
 	if (logs.length === 0) return null
 	let last = prev
-	const commitments = logs.map((log, i) => {
+	const payments = logs.map((log, i) => {
 		last = positionOf(log, last, from, tips)
 		const commitment = parseField(events[i]?.event?.commitment)
 		if (commitment === null) throw unknown()
-		return commitment
+		return { commitment, amount: events[i]?.event?.amount }
 	})
-	return { commitments, last: last as unknown as Position }
+	return { payments, last: last as unknown as Position }
+}
+
+/** A payment's amount as `pay_request` takes it: a u128 above zero. */
+function paidAmount(amount: unknown): bigint {
+	if (typeof amount !== "bigint" || amount <= 0n || amount >= 1n << 128n) throw unknown()
+	return amount
 }
 
 /**
- * Which of `want` the token logged a payment of from block `from` up to the proposed tip; it stops
- * early once every one is seen, and otherwise only at an empty page.
+ * Which of `want` the token logged a payment of from block `from` up to the proposed tip, each with the
+ * amount it logged; it stops early once every one is seen, and otherwise only at an empty page.
  * @throws StatusLimitReached after `MAX_PAID_PAGES` page reads, the empty one included; RPC_INCONSISTENT
- *   for a late read, a read past timer time `until`, or a page that is malformed, oversized or holds a
- *   log out of order, outside the range or without a commitment
+ *   for a late read, a read past timer time `until`, a page that is malformed, oversized or holds a
+ *   log out of order, outside the range or without a commitment, or a payment of one of `want` whose
+ *   amount is not a u128 above zero
  */
 async function paidSince(
 	c: StatusChain,
@@ -165,14 +178,14 @@ async function paidSince(
 ) {
 	const pages = pagesFrom(c, tips, until)
 	const filter = { contractAddress: SdkAddress.fromStringUnsafe(token), fromBlock: BlockNumber(from) }
-	const seen = new Set<bigint>()
+	const seen = new Map<bigint, bigint>()
 	let last: Position | null = null
 	for (let read = 0; read < MAX_PAID_PAGES; read++) {
-		const { events } = await getPublicEvents<{ commitment?: unknown }>(pages.anchored, meta, filter)
+		const { events } = await getPublicEvents<PaidFields>(pages.anchored, meta, filter)
 		const page = pageOf(pages.raw(), events, last, from, tips)
 		if (page === null) return seen
 		last = page.last
-		for (const commitment of page.commitments) if (want.has(commitment)) seen.add(commitment)
+		for (const { commitment, amount } of page.payments) if (want.has(commitment)) seen.set(commitment, paidAmount(amount))
 		if (seen.size === want.size) return seen
 		pages.moveTo(last)
 	}
@@ -211,7 +224,7 @@ async function pollRows(c: StatusChain, meta: PaidEvent, token: AztecAddress, ro
 	for (const [commitment, o] of rows)
 		if (o !== null && safe(o.block) && o.block >= 1 && o.block <= tips.proposed && safe(o.finalized))
 			starts.set(commitment, Math.min(o.block, o.finalized + 1, tips.finalized + 1))
-	if (starts.size === 0) return { paid: new Set(), covered: new Set() }
+	if (starts.size === 0) return { paid: new Map(), covered: new Set() }
 	const earliest = Math.min(...starts.values())
 	const bound = Math.max(1, Math.floor(earliest / STATUS_WINDOW) * STATUS_WINDOW)
 	const covered = new Set(starts.keys())
@@ -235,11 +248,12 @@ export interface RequestStatuses {
 	listing(owner: AztecAddress): (rows: Openings) => void
 	/**
 	 * The listed request's status from its owner's next poll, or the running one if that poll holds the
-	 * row. "waiting" only when the poll read to the tip from a bound at or below the row's opening.
+	 * row: paid with the amount its payment logged, or "waiting" only when the poll read to the tip from
+	 * a bound at or below the row's opening.
 	 * @throws StatusLimitReached when the poll stopped at its page limit, for every row it held;
 	 *   RPC_INCONSISTENT for a row no recorded listing holds, an unusable opening or an unusable or late answer
 	 */
-	status(commitment: bigint): Promise<"paid" | "waiting">
+	status(commitment: bigint): Promise<RequestStatus>
 }
 
 /** Commitment, then the block a listing put its opening at, to the lowest finalized tip kept for it. */
@@ -348,8 +362,9 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 			if (owner === undefined) throw unknown()
 			const c = cadenceOf(owner)
 			const read = await (c.running?.rows.has(commitment) ? c.running.done : (c.queued ?? enqueue(owner, c)))
-			if (read.paid.has(commitment)) return "paid"
-			if (read.covered.has(commitment)) return "waiting"
+			const amount = read.paid.get(commitment)
+			if (amount !== undefined) return { status: "paid", amount }
+			if (read.covered.has(commitment)) return { status: "waiting" }
 			throw unknown()
 		},
 	}

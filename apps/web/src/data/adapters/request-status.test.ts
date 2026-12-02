@@ -18,7 +18,7 @@ function nodeWith(commitments: bigint[], cap: number) {
 		txIndexWithinBlock: Math.floor(i / 2) % 2,
 		logIndexWithinTx: i % 2,
 		// The log's first field is its tag; the event's fields follow: commitment, payer, amount.
-		logData: [Fr.ZERO, new Fr(commitment), new Fr(0x2bn), new Fr(1n)],
+		logData: [Fr.ZERO, new Fr(commitment), new Fr(0x2bn), new Fr(commitment === WANTED ? 5_000_000n : 1n)],
 	}))
 	const later = (l: Cursor, c: Cursor) =>
 		l.blockNumber !== c.blockNumber
@@ -50,8 +50,19 @@ describe("request status through aztec.js's event reader", () => {
 		await expect(paidInHistory(chainOf(node), requestPaid, TOKEN, WANTED)).resolves.toBe(true)
 		expect(reads()).toBe(Math.ceil(46 / cap))
 		const statuses = requestStatuses({ ...chainOf(node), paidEvent: requestPaid, token: TOKEN, gapMs: 0 })
-		statuses.listing(OWNER)(new Map([[0xc3n, { block: 10, finalized: 90 }]]))
-		await expect(statuses.status(0xc3n)).resolves.toBe("waiting")
+		statuses.listing(OWNER)(
+			new Map([
+				[0xc3n, { block: 10, finalized: 90 }],
+				[0x1000n, { block: 10, finalized: 90 }],
+				[WANTED, { block: 10, finalized: 90 }],
+			]),
+		)
+		// Each row's amount comes from its own payment's log as aztec.js decodes it.
+		await expect(Promise.all([statuses.status(0xc3n), statuses.status(0x1000n), statuses.status(WANTED)])).resolves.toEqual([
+			{ status: "waiting" },
+			{ status: "paid", amount: 1n },
+			{ status: "paid", amount: 5_000_000n },
+		])
 		expect(reads()).toBe(Math.ceil(46 / cap) * 2 + 1)
 	})
 

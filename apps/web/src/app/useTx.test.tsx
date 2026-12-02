@@ -67,7 +67,7 @@ const unanswered =
 
 const included = (): ReceiptPort => ({
 	aztec: vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "success" }),
-	requestStatus: async () => "waiting",
+	requestStatus: async () => ({ status: "waiting" as const }),
 })
 
 test.each([
@@ -179,7 +179,7 @@ test.each(["transferPrivate", "openRequest"] as const)(
 
 test("Refresh keeps a held send with no public step held on a reverted receipt, and releases a held unshield on one", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "reverted", block: 40 })
-	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
+	const { result } = tx({ receipts: { aztec, requestStatus: async () => ({ status: "waiting" as const }) } })
 	await act(async () => {
 		await result.current.run("transferPrivate", FROM, unanswered(), OPTS)
 		await result.current.run("unshield", OTHER, unanswered(), OPTS)
@@ -267,7 +267,7 @@ test("check returns nothing for a receipt read whose chunk failed to load: the s
 		.fn<ReceiptPort["aztec"]>()
 		.mockRejectedValueOnce(new BridgeFailure("PAGE_LOAD_FAILED"))
 		.mockResolvedValueOnce({ status: "success" })
-	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
+	const { result } = tx({ receipts: { aztec, requestStatus: async () => ({ status: "waiting" as const }) } })
 	await act(async () => {
 		await result.current.run("unshield", FROM, unanswered(), OPTS)
 	})
@@ -329,7 +329,7 @@ test("one Refresh that reads two held sends included lands them in turn, each sh
 test("a held send's receipt read that never returns holds back no other held send in the same Refresh", async () => {
 	const slow: Hex = `0x${"cd".repeat(32)}`
 	const aztec = vi.fn<ReceiptPort["aztec"]>((h) => (h === slow ? new Promise(() => {}) : Promise.resolve({ status: "success" })))
-	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
+	const { result } = tx({ receipts: { aztec, requestStatus: async () => ({ status: "waiting" as const }) } })
 	await act(async () => {
 		await result.current.run("transferPrivate", FROM, unanswered(slow), OPTS)
 		await result.current.run("unshield", OTHER, unanswered(), OPTS)

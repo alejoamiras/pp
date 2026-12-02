@@ -3,7 +3,7 @@ import { useRequestCodes, useRequestStatus } from "../../app/queries"
 import { codeOf, messageOf } from "../../data/errors"
 import { formatRequestCode, type OpenedRequest } from "../../data/request-code"
 import type { AztecAddress } from "../../data/stack-types"
-import { ActionButton, Callout, CopyButton, EmptyState, Loading, labelHex, SkeletonRow, StateBadge, shortHex } from "../../ui"
+import { ActionButton, Amount, Callout, CopyButton, EmptyState, Loading, labelHex, SkeletonRow, StateBadge, shortHex } from "../../ui"
 
 const NOT_GRANTED =
 	"Your Aztec wallet did not allow this page to read the token's private events, which carry your request codes. Disconnect, connect again, and allow the whole request."
@@ -13,7 +13,8 @@ function RequestRow({ request }: { request: OpenedRequest }) {
 	const { source } = useApp()
 	const status = useRequestStatus(source, request.commitment)
 	// A failed poll wins over the last answer, which TanStack keeps until a later poll succeeds.
-	const state = status.isError ? "unknown" : (status.data ?? "checking")
+	const answer = status.isError ? undefined : status.data
+	const state = status.isError ? "unknown" : (answer?.status ?? "checking")
 	return (
 		<li
 			data-testid="request-row"
@@ -23,8 +24,11 @@ function RequestRow({ request }: { request: OpenedRequest }) {
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2.5">
 				<span className="font-mono text-meta text-ink-2">Request {shortHex(labelHex(request.commitment))}</span>
-				{state === "paid" ? (
-					<StateBadge tone="ok">Paid</StateBadge>
+				{answer?.status === "paid" ? (
+					<span className="flex flex-wrap items-center gap-2">
+						<Amount exact value={answer.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />
+						<StateBadge tone="ok">Paid</StateBadge>
+					</span>
 				) : state === "waiting" ? (
 					<StateBadge tone="wait">Waiting for payment</StateBadge>
 				) : state === "unknown" ? (

@@ -82,7 +82,7 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 	},
 	requests: {
 		path: "./requests",
-		module: { stackRequests: () => ({ requestCodes: async () => [], requestStatus: async () => "waiting" }) },
+		module: { stackRequests: () => ({ requestCodes: async () => [], requestStatus: async () => ({ status: "waiting" }) }) },
 	},
 	session: {
 		path: "./session",
@@ -149,7 +149,7 @@ test.each([
 		loaded: { status: "success" },
 	},
 	{ chunk: "requests", read: "a request's codes", call: (s: DataSource) => s.aztec.requestCodes(OWNER), loaded: [] },
-	{ chunk: "requests", read: "a request's status", call: (s: DataSource) => s.receipts.requestStatus(1n), loaded: "waiting" },
+	{ chunk: "requests", read: "a request's status", call: (s: DataSource) => s.receipts.requestStatus(1n), loaded: { status: "waiting" } },
 	{ chunk: "session", read: "the sessions", call: (s: DataSource) => s.sessions.forget(), loaded: "forgotten" },
 	{ chunk: "session", read: "the exit tickets", call: (s: DataSource) => s.exits.tickets(`0x${"99".repeat(20)}`), loaded: [] },
 	{ chunk: "allow-list", read: "the allow list", call: (s: DataSource) => s.allowList.current(), loaded: "record" },
