@@ -1,7 +1,10 @@
-//! A holder's change goes back to it without opening a handshake for its own pair, on every path that
-//! writes change: the ragequit, the private exit, a send and an unshield.
+//! A holder's claims and change reach it without opening a handshake for its own pair: the claim's mint, and
+//! every path that writes change: the ragequit, the private exit, a send and an unshield.
 
-use crate::test::utils::{deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, register_a, setup_with_asp};
+use crate::test::utils::{
+    claim, deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, register_a, send_bridge_message,
+    setup, setup_with_asp,
+};
 use crate::TokenBridgeHub;
 use aztec::{
     ephemeral::EphemeralArray,
@@ -90,4 +93,20 @@ unconstrained fn first_unshield_with_change_opens_no_own_handshake() {
     h.env.call_private(holder, LabelledToken::at(token).unshield(4, label, only_pool_label()));
     assert_eq(announcements(last_effect(h), holder), 0);
     assert_eq(label_balance(h, token, holder, label), 2);
+}
+
+#[test]
+unconstrained fn first_claims_open_no_own_handshake() {
+    let mut h = setup();
+    let user = h.env.create_light_account();
+    let token = register_a(h);
+    let d = deposit();
+    claim(h, user, token, d, send_bridge_message(h, PORTAL_A, user, d));
+    assert_eq(announcements(last_effect(h), user), 0);
+    let mut e = deposit();
+    e.nullifier += 1;
+    e.label += 1;
+    claim(h, user, token, e, send_bridge_message(h, PORTAL_A, user, e));
+    assert_eq(announcements(last_effect(h), user), 0);
+    assert_eq(h.env.execute_utility(LabelledToken::at(token).balance_of_private(user)), d.amount + e.amount);
 }

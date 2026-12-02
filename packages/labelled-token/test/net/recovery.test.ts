@@ -5,12 +5,16 @@ import { actorAccount, connectL2, connectPeer, createActor, freshActorSecret, se
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { handshakeResponder } from "./handshake"
 import { importHandshake } from "./internals"
+import { deployRegistry, type Registry, tree } from "./registry"
 import { attach, balance, type Deployed, type Device, deployStage, sendOpts } from "./token"
 
 const L = 0x1abe1n
+const POOL = tree([L])
+const BIRTH = tree([0xb4abe1n])
 const nodeUrl = inject("nodeUrl")
 
 let deployed: Deployed
+let registry: Registry
 let secret: `0x${string}`
 let holder: Device
 let mine: { stub: Contract; token: Contract }
@@ -18,7 +22,9 @@ const responder = handshakeResponder()
 
 beforeAll(async () => {
 	const base = await connectL2(nodeUrl)
-	deployed = await deployStage({ wallet: base.wallet, from: base.relayer, fee: base.fee })
+	const minter = { wallet: base.wallet, from: base.relayer, fee: base.fee }
+	registry = await deployRegistry(minter, base.node)
+	deployed = await deployStage(minter, registry.address)
 	const peer = await connectPeer(nodeUrl, responder.hooks)
 	secret = freshActorSecret()
 	const actor = await createActor(peer.wallet, base.node, peer.fee, secret)
@@ -53,13 +59,22 @@ describe("leaving from a restored device", () => {
 		)
 	})
 
-	test("a self-claim reusing an interactive self-handshake is lost to a keys-only restore until its ephemeral key is imported", async () => {
+	test("a send to oneself reusing an interactive self-handshake is lost to a keys-only restore until its ephemeral key is imported", async () => {
 		await mine.stub.methods.probe_interactive_handshake().send(sendOpts(holder) as never)
 		// The wallet simulates before it proves and each run draws a fresh ephemeral key, so the
 		// landed handshake is the last one signed.
 		const signer = responder.signed.at(-1)
 		if (!signer) throw new Error("no handshake was signed")
+		// The mint reaches the holder under its own secret; the exact send to itself leaves no change, so its one
+		// note goes out under the pair's interactive handshake.
 		await mine.stub.methods.mint(deployed.token.address, holder.from, 40n, L).send(sendOpts(holder) as never)
+		await registry.post(POOL.root, BIRTH.root)
+		await settled(
+			() => balance(mine.token, holder.from),
+			(v) => v === 40n,
+			"the minted balance",
+		)
+		await mine.token.methods.transfer_private(holder.from, 40n, L, POOL.path(L, BIRTH.root)).send(sendOpts(holder) as never)
 
 		const restored = await restoredDevice()
 		await stays(() => balance(restored.token, restored.device.from), 0n)

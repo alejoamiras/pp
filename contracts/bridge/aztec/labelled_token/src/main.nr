@@ -132,7 +132,11 @@ pub contract LabelledToken {
         self.storage.config.initialize(Config { minter, registry });
     }
 
-    /// Mints a note under the pool label `label` to `to`. No public effect: the amount stays private.
+    /// Mints a note under the pool label `label` to `to`. No public effect: the amount stays private. The note
+    /// is delivered unproved under `to`'s own secret (`add_own`), which only a wallet holding `to`'s keys can
+    /// write: a stock PXE refuses to prove the call otherwise. The token cannot check who proves it; its minter
+    /// mints only to its caller (the hub's `claim_from_pool`), so a claimer must be an account whose wallet
+    /// holds its keys, as spending the note requires anyway.
     #[external("private")]
     fn mint_from_bridge(to: AztecAddress, amount: u128, label: Field) {
         assert(self.msg_sender() == self.storage.config.read().minter, "caller is not minter");
@@ -141,7 +145,7 @@ pub contract LabelledToken {
         // Delivery to an off-curve address silently encrypts to a random key: nobody could spend or
         // exit the note.
         assert(to.is_valid(), "invalid recipient");
-        self.storage.private_balances.at(to).add(label, amount);
+        self.storage.private_balances.at(to).add_own(label, amount);
     }
 
     /// Burns `amount` of `from`'s `label` notes for the bridge's exit. It reads no registry and sets
@@ -153,7 +157,7 @@ pub contract LabelledToken {
         let balance = self.storage.private_balances.at(from);
         let taken = balance.try_sub(label, amount);
         assert(taken >= amount, "Balance too low");
-        balance.add_change(label, taken - amount);
+        balance.add_own(label, taken - amount);
     }
 
     /// Burns `amount` of `from`'s `label` notes for the bridge's screened exit, under `unshield`'s
@@ -277,8 +281,12 @@ pub contract LabelledToken {
     /// Opens a request to pay the caller: a note under a new birth label whose amount its payer sets later.
     /// Returns the commitment; the code a payer needs is the commitment and the payment key, delivered back
     /// in `RequestOpened`. Neither reveals the caller or the label, though a root post that adds only the
-    /// label's leaf can tie it to the payment. The label is announced to the registry's birth intake now and
-    /// spends once the registry's root admits it, which the intake does after the payment.
+    /// label's leaf can tie it to the payment. The opening's two messages to the caller go out on the caller's
+    /// own tag sequence for this token, so an opening proven from the same state as another self-delivery of
+    /// this token in a transaction that names the caller in public (an unshield that leaves change, a spend
+    /// whose fee the caller pays from its own balance) shares a tag with it, and the payer, who can find the
+    /// opening from the code, can then infer the caller. The label is announced to the registry's birth intake
+    /// now and spends once the registry's root admits it, which the intake does after the payment.
     #[external("private")]
     fn open_request() -> Field {
         // A reverted app phase would keep a setup-phase opening payable while the intake refuses it.
@@ -391,7 +399,7 @@ pub contract LabelledToken {
         let taken = balance.try_sub(label, amount);
         assert(taken >= amount, "Balance too low");
         let anchored = check_label(self.context, self.storage.config.read().registry, label, path);
-        balance.add_change(label, taken - amount);
+        balance.add_own(label, taken - amount);
         anchored.root
     }
 

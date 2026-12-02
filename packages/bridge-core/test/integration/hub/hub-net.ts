@@ -31,7 +31,7 @@ import { createL1Clients, createL2Wallet } from "../../../scripts/script-bootstr
 import { sponsoredFpcFee } from "../../../scripts/script-l2"
 import { hubInstance } from "../../../src/hub-address"
 import { anvilKey, FEE_CEILING, sandboxChain } from "../../../scripts/sandbox/constants"
-import { connectL2, createActor, freshActorSecret, type L2Base } from "../../../scripts/sandbox/l2"
+import { actorAccount, connectL2, createActor, freshActorSecret, type L2Base } from "../../../scripts/sandbox/l2"
 
 /** Below the harness's own index and away from index 0, which the node's publisher signs from. */
 const FACTORY_INDEX = 13
@@ -218,12 +218,15 @@ export async function hubMappings(world: World, token: AztecAddress): Promise<{ 
 	return { token: value(tokenOf), portal: value(portalOf) }
 }
 
-/** A fresh account in a wallet of its own, which knows the hub and the token. */
-export async function newHolder(world: World): Promise<Holder> {
+/**
+ * The account `secret` derives, in a wallet of its own that knows the hub and the token: deployed first by
+ * default, or, with `deploy` false, only registered, as a device restored from the keys alone.
+ */
+export async function newHolder(world: World, secret = freshActorSecret(), deploy = true): Promise<Holder> {
 	const wallet = await createL2Wallet({ nodeUrl: world.nodeUrl, proverEnabled: false, sandboxKeysOnly: true })
 	const { fee } = await sponsoredFpcFee(wallet)
 	const paid = { ...fee, gasSettings: FEE_CEILING }
-	const actor = await createActor(wallet, world.base.node, paid, freshActorSecret(), 1n, () => {})
+	const actor = deploy ? await createActor(wallet, world.base.node, paid, secret, 1n, () => {}) : await actorAccount(wallet, secret, 1n)
 	const servedHub = await world.base.node.getContract(world.hub)
 	const tokenInstance = await world.base.node.getContract(world.token)
 	if (!servedHub || !tokenInstance) throw new Error("the node does not serve the hub or its token")
@@ -248,18 +251,21 @@ export async function sendDeposit(world: World, recipient: AztecAddress, d: Depo
 	return sendToHub(world, world.portal, content, await claimSecretHash(d.claimSalt, recipient))
 }
 
+/** `claim_from_pool` for `d` at leaf `index`, as `h`, unsent. */
+export function claimCall(h: Holder, world: World, d: Deposit, index: bigint) {
+	return h.hub.methods.claim_from_pool(
+		world.token,
+		d.amount,
+		new Fr(d.nullifier),
+		new Fr(d.precommitment),
+		new Fr(d.label),
+		new Fr(d.claimSalt),
+		new Fr(index),
+	)
+}
+
 export function claim(h: Holder, world: World, d: Deposit, index: bigint) {
-	return h.hub.methods
-		.claim_from_pool(
-			world.token,
-			d.amount,
-			new Fr(d.nullifier),
-			new Fr(d.precommitment),
-			new Fr(d.label),
-			new Fr(d.claimSalt),
-			new Fr(index),
-		)
-		.send(h.opts as never) as Promise<{ receipt: { txHash: { toString(): string } } }>
+	return claimCall(h, world, d, index).send(h.opts as never) as Promise<{ receipt: { txHash: { toString(): string } } }>
 }
 
 /** `owner`'s private balance of one label, read through the holder's own wallet. */

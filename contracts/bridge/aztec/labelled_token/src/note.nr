@@ -60,7 +60,7 @@ impl NoteHash for LabelledNote {
     }
 }
 
-/// How a request opening or a spend's change reaches its own owner. Unconstrained, so the prover picks the
+/// How a request opening, a spend's change or a bridge mint reaches its own owner. Unconstrained, so the prover picks the
 /// ciphertext and tag: a modified prover can tag a message for any account, not only itself, since anyone
 /// can make any account a handshake partner, and can leave the message out. An address-derived secret, as
 /// the handshake registry stores its own notes: a non-interactive handshake for the owner's own pair would

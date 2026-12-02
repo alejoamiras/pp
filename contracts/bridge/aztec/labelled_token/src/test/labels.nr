@@ -282,7 +282,7 @@ unconstrained fn six_by_eight_index_zero_pair() {
         s.admin,
         LabelledToken::interface().constructor(NAME, SYMBOL, DECIMALS, s.stub, s.registry),
     );
-    s.env.call_private(s.admin, BridgeStub::at(s.stub).mint(other, s.user, 10, L));
+    s.env.call_private(s.user, BridgeStub::at(s.stub).mint(other, s.user, 10, L));
     s.env.call_private(
         s.user,
         LabelledToken::at(other).transfer_private(s.poster, 10, L, POOL_PATHS[0]),
