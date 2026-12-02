@@ -24,8 +24,8 @@ const CONFIG = { enabled: true, minAmount: 10n, vettingFeeBPS: 100n, maxRelayFee
 
 /**
  * What the wallet or the chain does with the next send; `speed-up` mines the same call under another hash, `cancel` a
- * self-transfer, and `behind` mines it in a block the reading node lacks, behind or on another fork: its latest state
- * lacks the effect.
+ * self-transfer, and `behind` mines it in a block the reading node does not serve within the read client's retries, or
+ * holds off its canonical chain: its latest state lacks the effect.
  */
 type Wallet = "mine" | "revert" | "no-effect" | "cancel" | "speed-up" | "no-receipt" | "reject" | "lose" | "behind"
 
@@ -237,7 +237,7 @@ describe("the deposit port", () => {
 		["mined without its effect", "no-effect", { status: "failed", code: "DEPOSIT_EFFECT_FAILED" }],
 		["replaced by a transaction that did something else", "cancel", { status: "failed", code: "DEPOSIT_STEP_REPLACED" }],
 		["unconfirmed within the wait", "no-receipt", { status: "uncertain", txHash: `0x${"1".padStart(64, "0")}` }],
-		["mined past what the reading node has seen", "behind", { status: "uncertain", txHash: `0x${"1".padStart(64, "0")}` }],
+		["mined in a block the reading node never serves", "behind", { status: "uncertain", txHash: `0x${"1".padStart(64, "0")}` }],
 		["lost past the handoff", "lose", { status: "uncertain" }],
 	] as const)("a step %s ends the intent and is never sent again", async (_, wallet, outcome) => {
 		const c = chain()
