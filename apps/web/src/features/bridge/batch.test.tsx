@@ -10,7 +10,7 @@ import type { Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { PoolNoteView } from "../../data/stack-types"
 import { target } from "../../target"
-import { connectAztec, memoryStore, noteRow, renderApp, signIn } from "../../test-utils/app"
+import { connectAztec, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { labelHex, shortHex } from "../../ui"
 
 afterEach(cleanup)
@@ -364,7 +364,7 @@ describe("the bridge screen, live or frozen", () => {
 		onTestFinished(() => visibility.mockRestore())
 		act(() => void document.dispatchEvent(new Event("visibilitychange", { bubbles: true })))
 		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 360 USDC (up to 4 notes)"))
-		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
+		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
 		expect(spends().map(([note]) => note)).toEqual([A.toString(), B.toString()])
 		screen.getByTestId("linkage")
 		read.open()
@@ -431,7 +431,7 @@ describe("the bridge screen, live or frozen", () => {
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		const second = screen.getAllByTestId("aztec-account").find((t) => t.dataset.address === ACCOUNTS.aztec2)
 		await app.user.click(second as HTMLElement)
-		await app.user.click(screen.getByRole("button", { name: "Back to the bridge in progress" }))
+		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
 		const into = () => within(screen.getByTestId("bridge-form")).getByText("Into (Aztec)").nextElementSibling?.textContent
 		await waitFor(() => expect(into()).toContain(shortHex(ACCOUNTS.aztec2)))
 		await submit(app)

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useState } from "react"
+import { batchStage } from "../data/model"
 import type { DataSource } from "../data/source"
 import { accountName } from "../data/wallet/types"
 import { nextFrame } from "../data/timer"
@@ -7,7 +8,7 @@ import { BridgeScreen } from "../features/bridge/BridgeScreen"
 import { DetailsButton } from "../features/details/Details"
 import { ExitsScreen } from "../features/exits/ExitsScreen"
 import { Home } from "../features/balances/Home"
-import { ActionButton, ConnectionPill, shortHex, Tabs } from "../ui"
+import { ConnectionPill, shortHex, Tabs } from "../ui"
 import { AppProvider, useApp, type View } from "./context"
 import { RECOVERY_PLAIN } from "./copy"
 import { useLive } from "./live"
@@ -23,6 +24,7 @@ interface Props {
 const SECTIONS: { key: View; label: string }[] = [
 	{ key: "home", label: "Balances" },
 	{ key: "exits", label: "Exits" },
+	{ key: "bridge", label: "Bridge" },
 ]
 
 function Header() {
@@ -53,17 +55,18 @@ function Header() {
 
 function Shell() {
 	const { view, go, bridge } = useApp()
-	const tab = view === "bridge" ? null : view
+	// The bridge view exists only while a bridge is open, and a claimed one only until the user leaves it;
+	// otherwise Balances is what shows.
+	const finished = bridge.machine.step === "claimed" || batchStage(bridge.machine) === "claimed"
+	const open = bridge.subject !== null && (view === "bridge" || !finished)
+	const shown = view === "bridge" && !open ? "home" : view
 	return (
 		<main className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 sm:py-8">
 			<Header />
-			<div className="flex flex-wrap items-center gap-3">
-				<Tabs tabs={SECTIONS} current={tab} onSelect={go} label="Sections" />
-				{bridge.subject && view !== "bridge" ? (
-					<ActionButton onClick={() => go("bridge")}>Back to the bridge in progress</ActionButton>
-				) : null}
+			<div className="flex">
+				<Tabs tabs={open ? SECTIONS : SECTIONS.filter((s) => s.key !== "bridge")} current={shown} onSelect={go} label="Sections" />
 			</div>
-			{view === "bridge" && bridge.subject ? <BridgeScreen /> : view === "exits" ? <ExitsScreen /> : <Home />}
+			{shown === "bridge" ? <BridgeScreen /> : shown === "exits" ? <ExitsScreen /> : <Home />}
 			<p className="max-w-prose text-meta text-ink-3">{RECOVERY_PLAIN}</p>
 		</main>
 	)
