@@ -1,4 +1,5 @@
 import type { EventCursor } from "@aztec-labs/aztec.js/events"
+import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { type AspSnapshot, combineRoots, MAX_LEAVES, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 import {
@@ -94,6 +95,30 @@ describe("the list watch", () => {
 		expect([q?.referenceBlock.number, q?.referenceBlock.hash.toString()]).toEqual([40, at.hash])
 		expect(queries[0]).toMatchObject({ fromBlock: 1, toBlock: 41 })
 		expect(String(queries[0]?.contractAddress)).toBe(token)
+	})
+
+	it("counts every live shield from a node whose pages are shorter than aztec.js's, ending only at an empty page", async () => {
+		const shields = [0, 1, 2].map((i) => ({
+			logData: [1n, 2n, 3n, 4n].map((v) => new Fr(v)),
+			blockNumber: 5,
+			txIndexWithinBlock: 0,
+			logIndexWithinTx: i,
+			txHash: `0x${"0c".repeat(32)}`,
+			blockHash: `0x${"0d".repeat(32)}`,
+		}))
+		let reads = 0
+		const node = {
+			getBlockData: async () => ({}),
+			getPublicLogsByTags: async (q: { tags: (object | { afterLog: { logIndexWithinTx: number } })[] }) => {
+				reads++
+				const t = q.tags[0]!
+				const from = "afterLog" in t ? t.afterLog.logIndexWithinTx : -1
+				return [shields.filter((s) => s.logIndexWithinTx > from).slice(0, 1)]
+			},
+		}
+		const io = liveShieldLogs(node as never, `0x${"0b".repeat(32)}`, { number: 40, hash: `0x${"0a".repeat(32)}` })
+		expect(await countShields(io, 40)).toEqual({ kind: "counted", count: 3n })
+		expect(reads).toBe(4)
 	})
 
 	it("knows the record's block only while the node serves that hash at its height", async () => {

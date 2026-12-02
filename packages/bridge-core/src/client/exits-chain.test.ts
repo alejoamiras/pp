@@ -99,20 +99,35 @@ async function world() {
 	const tag = async (kind: keyof typeof SIGNATURES) =>
 		new Tag(await computeLogTag((await EventSelector.fromSignature(SIGNATURES[kind])).toField(), DomainSeparator.EVENT_LOG_TAG))
 	const field = (v: string | bigint) => new Fr(BigInt(v))
-	const log = async (kind: keyof typeof SIGNATURES, tx: Hex, token: Hex, v: { payee: string; amount: string; label?: string }) => ({
+	const log = async (
+		kind: keyof typeof SIGNATURES,
+		tx: Hex,
+		token: Hex,
+		v: { payee: string; amount: string; label?: string },
+		logIndexWithinTx: number,
+	) => ({
 		tag: await tag(kind),
 		logData: [field(0n), field(token), field(v.payee), field(v.amount), ...(v.label ? [field(v.label)] : [])],
-		blockNumber: blocks[tx],
+		blockNumber: blocks[tx]!,
 		blockHash: toHex(blocks[tx]!, { size: 32 }),
 		txHash: TxHash.fromString(tx),
+		txIndexWithinBlock: 0,
+		logIndexWithinTx,
 	})
 	const logs = [
-		await log("ragequit", TX_A, TOKEN, RQ),
-		await log("ragequit", TX_A, OTHER_TOKEN, RQ),
-		await log("public", TX_B, TOKEN, OUT),
-		await log("public", TX_B, TOKEN, OUT_ELSEWHERE),
-		await log("public", TX_B, TOKEN, OUT),
+		await log("ragequit", TX_A, TOKEN, RQ, 0),
+		await log("ragequit", TX_A, OTHER_TOKEN, RQ, 1),
+		await log("public", TX_B, TOKEN, OUT, 0),
+		await log("public", TX_B, TOKEN, OUT_ELSEWHERE, 1),
+		await log("public", TX_B, TOKEN, OUT, 2),
 	]
+	type Position = { blockNumber: number; txIndexWithinBlock: number; logIndexWithinTx: number }
+	const after = (a: Position, b: Position) =>
+		a.blockNumber !== b.blockNumber
+			? a.blockNumber > b.blockNumber
+			: a.txIndexWithinBlock !== b.txIndexWithinBlock
+				? a.txIndexWithinBlock > b.txIndexWithinBlock
+				: a.logIndexWithinTx > b.logIndexWithinTx
 	const state = {
 		posted: false,
 		head: 300n,
@@ -132,15 +147,25 @@ async function world() {
 		/** The Aztec node's finalized block and its latest, which every ticket event read is anchored at. */
 		finalized: 0,
 		tip: 1_000,
+		/** The most logs one page of the node holds. */
+		pageSize: MAX_LOGS_PER_TAG,
 	}
 	const hashOf = (n: bigint) => toHex(n + (state.fork << 64n), { size: 32 })
 	const node = {
-		// A cursor's later page is the empty one: no tag here holds a full page of its own.
-		getPublicLogsByTags: vi.fn(async (q: { tags: (Tag | { tag: Tag })[]; fromBlock?: number; toBlock?: number }) => {
-			const t = q.tags[0]!
-			if ("tag" in t) return [[]]
-			return [logs.filter((l) => l.tag.equals(t) && l.blockNumber >= (q.fromBlock ?? 0) && l.blockNumber < (q.toBlock ?? Infinity))]
-		}),
+		getPublicLogsByTags: vi.fn(
+			async (q: { tags: (Tag | { tag: Tag; afterLog: Position })[]; fromBlock?: number; toBlock?: number }) => {
+				const t = q.tags[0]!
+				const [tag, from] = "afterLog" in t ? [t.tag, t.afterLog] : [t, undefined]
+				const inRange = logs.filter(
+					(l) =>
+						l.tag.equals(tag) &&
+						l.blockNumber >= (q.fromBlock ?? 0) &&
+						l.blockNumber < (q.toBlock ?? Infinity) &&
+						(!from || after(l, from)),
+				)
+				return [inRange.slice(0, state.pageSize)]
+			},
+		),
 		// The node leaves the effect out unless asked for it.
 		getTxReceipt: vi.fn(async (h: TxHash, o?: { includeTxEffect?: boolean }) => {
 			const tx = h.toString() as Hex
@@ -153,7 +178,7 @@ async function world() {
 				blockNumber: blocks[tx],
 				blockHash: toHex(blocks[tx]!, { size: 32 }),
 				txIndexInBlock: 0,
-				...(o?.includeTxEffect ? { txEffect: { l2ToL1Msgs: msgs } } : {}),
+				...(o?.includeTxEffect ? { txEffect: { txHash: h, l2ToL1Msgs: msgs } } : {}),
 			}
 		}),
 		getL2ToL1Messages: vi.fn(async () => [epoch]),
@@ -292,6 +317,11 @@ describe("exit tickets", () => {
 		node.getPublicLogsByTags.mockImplementation(async (q) =>
 			(await read(q)).map((page) => page.map((l) => ({ ...l, blockNumber: l.blockNumber === 5 ? 7 : l.blockNumber }))),
 		)
+		const receipt = node.getTxReceipt.getMockImplementation()!
+		node.getTxReceipt.mockImplementation(async (h, o) => {
+			const r = await receipt(h, o)
+			return { ...r, ...("blockNumber" in r && r.blockNumber === 5 ? { blockNumber: 7 } : {}) } as never
+		})
 		expect((await exitTickets(c, {})).map((t) => t.l2TxHash)).toEqual([TX_B, TX_B, TX_B, TX_A])
 		node.getTxReceipt.mockImplementationOnce(async (h) => ({ status: TxStatus.PROPOSED, txHash: h }) as never)
 		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
@@ -307,6 +337,7 @@ describe("exit tickets", () => {
 			node.getPublicLogsByTags.mock.calls as unknown as [{ referenceBlock: { number: number; hash: unknown }; toBlock: number }][]
 		).map(([q]) => [q.referenceBlock.number, q.referenceBlock.hash?.toString(), q.toBlock])
 		expect(anchors).toEqual([
+			[5, TIP_HASH, 6],
 			[5, TIP_HASH, 6],
 			[5, TIP_HASH, 6],
 		])
@@ -326,8 +357,28 @@ describe("exit tickets", () => {
 		})
 		await exitTicketEvents(c, {})
 		const calls = node.getPublicLogsByTags.mock.calls as unknown as [{ referenceBlock: { number: number }; toBlock: number }][]
-		expect(calls.length).toBe(3)
+		expect(calls.length).toBe(4)
 		for (const [q] of calls) expect([q.referenceBlock.number, q.toBlock]).toEqual([1_000, 1_001])
+	})
+
+	it("lists every ticket from a node whose pages are shorter than aztec.js's, ending each kind only at an empty page", async () => {
+		const { c, state, node } = await world()
+		state.pageSize = 1
+		expect((await exitTickets(c, {})).map((t) => [t.l2TxHash, t.messageIndexInTx])).toEqual([
+			[TX_A, 0],
+			[TX_B, 0],
+			[TX_B, 1],
+			[TX_B, 2],
+		])
+		// Two ragequit logs and three public ones, a page each, then one empty page per kind.
+		expect(node.getPublicLogsByTags).toHaveBeenCalledTimes(7)
+	})
+
+	it("refuses a page of events that does not move past the cursor it was asked after", async () => {
+		const { c, node } = await world()
+		const read = node.getPublicLogsByTags.getMockImplementation()!
+		node.getPublicLogsByTags.mockImplementation(async (q) => read({ ...q, tags: q.tags.map((t) => ("tag" in t ? t.tag : t)) }))
+		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
 	it("refuses a transaction's receipt from another block than its events", async () => {
@@ -335,6 +386,40 @@ describe("exit tickets", () => {
 		const read = node.getTxReceipt.getMockImplementation()!
 		node.getTxReceipt.mockImplementation(async (h, o) => ({ ...(await read(h, o)), blockHash: toHex(0x99n, { size: 32 }) }) as never)
 		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	it("refuses a transaction's receipt that names another transaction, or another block number than its events", async () => {
+		const { c, node } = await world()
+		const read = node.getTxReceipt.getMockImplementation()!
+		const other = TxHash.fromString(toHex(0xccn, { size: 32 }))
+		const lies = [
+			async (h: TxHash, o?: { includeTxEffect?: boolean }) => ({ ...(await read(h, o)), txHash: other }),
+			async (h: TxHash, o?: { includeTxEffect?: boolean }) => {
+				const r = (await read(h, o)) as { txEffect: object }
+				return { ...r, txEffect: { ...r.txEffect, txHash: other } }
+			},
+			async (h: TxHash, o?: { includeTxEffect?: boolean }) => ({ ...(await read(h, o)), blockNumber: 9 }),
+		]
+		for (const lie of lies) {
+			node.getTxReceipt.mockImplementation(lie as never)
+			await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		}
+	})
+
+	it("refuses a ticket's witness from a receipt that names another transaction", async () => {
+		const { c, state, node } = await world()
+		state.posted = true
+		const [ragequit] = await exitTickets(c, {})
+		const read = node.getTxReceipt.getMockImplementation()!
+		const other = TxHash.fromString(toHex(0xccn, { size: 32 }))
+		node.getTxReceipt.mockImplementationOnce(async (h, o) => ({ ...(await read(h, o)), txHash: other }) as never)
+		await expect(status(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		node.getTxReceipt.mockImplementationOnce(async (h, o) => {
+			const r = (await read(h, o)) as { txEffect: object }
+			return { ...r, txEffect: { ...r.txEffect, txHash: other } } as never
+		})
+		await expect(status(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		expect(await status(c, ragequit!)).toBe("ready")
 	})
 
 	it("reads a ticket as proving while its transaction comes back without its effect", async () => {

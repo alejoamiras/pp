@@ -1,10 +1,11 @@
 /** Payment requests on a live network: an opening and its code, a payment, and what the intake and the chain show of them. */
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { BatchCall, type Contract } from "@aztec-labs/aztec.js/contracts"
-import { type EventCursor, getPublicEvents } from "@aztec-labs/aztec.js/events"
+import type { EventCursor } from "@aztec-labs/aztec.js/events"
 import { TxExecutionResult, type TxHash, type TxReceipt } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
+import { publicEventsPage } from "@pp/bridge-core/public-events"
 import { type L2Base, settled } from "@pp/bridge-core/sandbox"
 import { eventMetadata } from "./births"
 import { land, type Proven, prove } from "./internals"
@@ -88,7 +89,7 @@ export async function requestPaid(node: Node, token: AztecAddress, o: { fromBloc
 	let afterEvent: EventCursor | undefined
 	do {
 		const filter = { contractAddress: token, fromBlock: BlockNumber(o.fromBlock ?? 1), afterEvent }
-		const page = await getPublicEvents<Raw>(node as never, meta, filter)
+		const page = await publicEventsPage<Raw>(node as never, meta, filter)
 		for (const { event, metadata } of page.events) {
 			const { commitment, payer, amount } = event
 			out.push({
@@ -99,7 +100,7 @@ export async function requestPaid(node: Node, token: AztecAddress, o: { fromBloc
 				block: Number(metadata.l2BlockNumber),
 			})
 		}
-		afterEvent = page.nextCursor
+		afterEvent = page.next
 	} while (afterEvent)
 	return out
 }

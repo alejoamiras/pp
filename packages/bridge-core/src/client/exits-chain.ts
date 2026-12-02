@@ -1,5 +1,5 @@
 import { OutboxAbi } from "@aztec-foundation/l1-artifacts/OutboxAbi"
-import { type EventCursor, getPublicEvents } from "@aztec-labs/aztec.js/events"
+import type { EventCursor } from "@aztec-labs/aztec.js/events"
 import { BlockNumber, type EpochNumber } from "@aztec-labs/foundation/branded-types"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
@@ -37,6 +37,7 @@ import { BridgeClientError } from "./errors"
 import { allPages, type ExitPin, type ExitReads, type ExitWitness, messageIndices, settledAt, settleWith } from "./exits"
 import { BlockNotServedError, isNotServed, retryLagging } from "./lagging"
 import { callPayload, sponsored } from "./payload"
+import { publicEventsPage } from "./public-events"
 import { windowedLogs } from "./resolve"
 import type { ClientTiming } from "./timing"
 import type { ExitTicket } from "./types"
@@ -148,14 +149,14 @@ async function found(
 ): Promise<Found[]> {
 	const def = (await ticketEvents())[kind]
 	const contractAddress = AztecAddress.fromStringUnsafe(c.deployment.hub)
-	// getPublicEvents reads only getPublicLogsByTags from the node; every page carries the same anchor and bound.
+	// Every page carries the same anchor and bound.
 	const node = {
 		getPublicLogsByTags: (q: LogsQuery) =>
 			c.node.getPublicLogsByTags({ ...q, referenceBlock: anchor, toBlock: BlockNumber(anchor.number + 1) }),
-	} as unknown as AztecNode
+	}
 	const events = await allPages(async (afterEvent: EventCursor | undefined) => {
-		const page = await getPublicEvents<Record<string, unknown>>(node, def, { contractAddress, fromBlock, afterEvent })
-		return { items: page.events, next: page.nextCursor }
+		const page = await publicEventsPage<Record<string, unknown>>(node, def, { contractAddress, fromBlock, afterEvent })
+		return { items: page.events, next: page.next }
 	})
 	return events.map((e) => ({
 		body: bodyOf(kind, e.event),
@@ -165,18 +166,33 @@ async function found(
 	}))
 }
 
+const sameTx = (h: { toString(): string } | undefined, tx: Hex) => h?.toString().toLowerCase() === tx.toLowerCase()
+
+/**
+ * The node's receipt for `tx`, with its effect when the node has one.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt, or its effect, names another transaction
+ */
+async function receiptOf(c: ExitContext, tx: Hex) {
+	const receipt = await c.node.getTxReceipt(TxHash.fromString(tx), { includeTxEffect: true })
+	if (!sameTx(receipt.txHash, tx) || (receipt.txEffect && !sameTx(receipt.txEffect.txHash, tx)))
+		throw new BridgeClientError("RPC_INCONSISTENT")
+	return receipt
+}
+
 /**
  * One transaction's tickets, each with its index among the transaction's own messages. `group` is
  * ticket events of `tx` in emission order, holding every event with each body it holds (one payee's
  * events qualify): identical bodies take the transaction's matching messages in turn.
- * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt is of another block than the events (an
- * inclusion on another fork can order the messages otherwise) or does not carry a ticket's message
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt names another transaction, is of another
+ * block than the events by hash or number (an inclusion on another fork can order the messages otherwise),
+ * or does not carry a ticket's message
  */
 export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly TicketEvent[]): Promise<ExitTicket[]> {
-	const receipt = await c.node.getTxReceipt(TxHash.fromString(tx), { includeTxEffect: true })
+	const receipt = await receiptOf(c, tx)
 	if (!receipt.txEffect) throw new BridgeClientError("RPC_INCONSISTENT")
 	const at = receipt.blockHash?.toString().toLowerCase()
-	if (group.some((f) => f.blockHash.toLowerCase() !== at)) throw new BridgeClientError("RPC_INCONSISTENT")
+	if (group.some((f) => f.blockHash.toLowerCase() !== at || f.block !== receipt.blockNumber))
+		throw new BridgeClientError("RPC_INCONSISTENT")
 	const messages = receipt.txEffect.l2ToL1Msgs.map((m) => m.toString() as Hex)
 	const indices = messageIndices(
 		group.map((f) => exitMessageHash(c.deployment, f.body).toString() as Hex),
@@ -268,10 +284,14 @@ const rootsOf = (c: ExitContext, at: ExitPin): OutboxRootsReader => ({
 
 /**
  * The ticket's witness once the Outbox holds a root covering it at `at`. A ticket whose transaction
- * the node dropped, or whose message index names another message, is not this deployment's exit.
+ * the node dropped, or whose message index names another message, is not this deployment's exit. The
+ * receipt's block is not checked: a ticket carries none, and the witness is checked against the Outbox's
+ * root, so a receipt that places the transaction elsewhere can only lead to an identical message, one
+ * paying the same payee the same amount under the same label.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt names another transaction
  */
 async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<ExitProof | undefined> {
-	const receipt = await c.node.getTxReceipt(TxHash.fromString(t.l2TxHash), { includeTxEffect: true })
+	const receipt = await receiptOf(c, t.l2TxHash)
 	if (receipt.status === TxStatus.DROPPED) throw new BridgeClientError("TICKET_NOT_FOUND")
 	if (!receipt.txEffect) return undefined
 	const hash = exitMessageHash(c.deployment, t)

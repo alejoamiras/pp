@@ -2,19 +2,24 @@ import type { Hash, Hex } from "viem"
 import { BridgeClientError } from "./errors"
 import type { ExitStatus, ExitTicket } from "./types"
 
-/** One page of a cursor-paged query; `next` is absent once the range is exhausted. */
+/** One page of a cursor-paged query, and the cursor after its last item, which a page with items carries. */
 export type Page<T, C> = { items: T[]; next?: C }
 
-/** Reads every page: the SDK's event query returns one page and a cursor, never the whole range. */
+/**
+ * Reads pages until one comes back empty, each asked after the cursor the one before gave. A short page is not the
+ * end: how many items a page holds is the server's choice.
+ * @throws Error when a page with items gives no cursor, which would read the first page again
+ */
 export async function allPages<T, C>(fetch: (after: C | undefined) => Promise<Page<T, C>>): Promise<T[]> {
 	const out: T[] = []
 	let after: C | undefined
-	do {
+	for (;;) {
 		const page = await fetch(after)
+		if (page.items.length === 0) return out
+		if (page.next === undefined) throw new Error("allPages: a page with items gave no cursor")
 		out.push(...page.items)
 		after = page.next
-	} while (after !== undefined)
-	return out
+	}
 }
 
 /**

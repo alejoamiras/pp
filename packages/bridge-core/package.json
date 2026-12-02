@@ -13,6 +13,7 @@
 		"./stack-manifest": "./src/stack-manifest.ts",
 		"./lagging": "./src/client/lagging.ts",
 		"./timing": "./src/client/timing.ts",
+		"./public-events": "./src/client/public-events.ts",
 		"./sandbox": "./scripts/sandbox/index.ts",
 		"./deploy": {
 			"browser": null,
