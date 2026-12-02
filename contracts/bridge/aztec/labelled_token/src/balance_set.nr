@@ -69,11 +69,18 @@ impl LabelledBalanceSet<&mut PrivateContext> {
         }
     }
 
+    /// Spends `amount` of `label`: the only debit of the set, so a spend's change always returns to its
+    /// owner under the same label. Fails with "Balance too low" unless at most `MAX_NOTES` notes cover it.
+    pub fn sub(self, label: Field, amount: u128) {
+        let taken = self.try_sub(label, amount);
+        assert(taken >= amount, "Balance too low");
+        self.add_own(label, taken - amount);
+    }
+
     /// Nullifies up to `MAX_NOTES` notes of `label`, largest first, stopping once `amount` is covered.
     /// The PXE picks the notes; the circuit enforces their label and descending value, not that they
-    /// are the owner's largest. Returns their total, which may fall short of `amount`; the caller
-    /// decides.
-    pub fn try_sub(self, label: Field, amount: u128) -> u128 {
+    /// are the owner's largest. Returns their total, which may fall short of `amount`.
+    fn try_sub(self, label: Field, amount: u128) -> u128 {
         let options = NoteGetterOptions::with_preprocessor(preprocess_min_sum, amount)
             .select(LabelledNote::properties().label, Comparator.EQ, label)
             .sort(LabelledNote::properties().value, SortOrder.DESC)

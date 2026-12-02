@@ -154,10 +154,7 @@ pub contract LabelledToken {
     fn burn_for_exit(from: AztecAddress, amount: u128, label: Field) {
         assert(self.msg_sender() == self.storage.config.read().minter, "caller is not minter");
         assert(amount != 0, "zero amount");
-        let balance = self.storage.private_balances.at(from);
-        let taken = balance.try_sub(label, amount);
-        assert(taken >= amount, "Balance too low");
-        balance.add_own(label, taken - amount);
+        self.storage.private_balances.at(from).sub(label, amount);
     }
 
     /// Burns `amount` of `from`'s `label` notes for the bridge's screened exit, under `unshield`'s
@@ -389,17 +386,13 @@ pub contract LabelledToken {
         self.storage.public_balances.at(owner).read()
     }
 
-    /// Spends `amount` of `owner`'s `label` notes and writes back the change, after proving `label`
-    /// against the registry's root at the anchor; returns that root.
+    /// Spends `amount` of `owner`'s `label` notes, returning the change, then proves `label` against the
+    /// registry's root at the anchor; returns that root.
     #[internal("private")]
     fn _checked_debit(owner: AztecAddress, amount: u128, label: Field, path: LabelPath) -> Field {
         assert(amount != 0, "zero amount");
-        let balance = self.storage.private_balances.at(owner);
-        let taken = balance.try_sub(label, amount);
-        assert(taken >= amount, "Balance too low");
-        let anchored = check_label(self.context, self.storage.config.read().registry, label, path);
-        balance.add_own(label, taken - amount);
-        anchored.root
+        self.storage.private_balances.at(owner).sub(label, amount);
+        check_label(self.context, self.storage.config.read().registry, label, path).root
     }
 
     #[internal("public")]
