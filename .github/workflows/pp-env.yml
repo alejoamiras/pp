@@ -4,20 +4,20 @@ name: pp-env
 # post-fetch suite inside a network namespace that has loopback only.
 #
 # NO `branches:` filter on pull_request, deliberately — see the long note in pr-quick.yml.
-# `push` to main runs it too: only non-PR runs save the fetched checkout to the cache that pull
-# requests restore (see .github/actions/ppv2-fetch).
+# `push` to main or harden runs it too: only non-PR runs save the fetched checkout to the cache that
+# pull requests restore (see .github/actions/ppv2-fetch).
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, harden]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 concurrency:
   # A pull request's runs share its number, so a new push to it cancels the older run. A run for a
-  # push to main or a dispatch is keyed by its commit: it never cancels a pull request's run, nor
-  # one for another commit.
+  # push to main or harden, or a dispatch, is keyed by its commit: it never cancels a pull request's
+  # run, nor one for another commit.
   group: pp-env-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 

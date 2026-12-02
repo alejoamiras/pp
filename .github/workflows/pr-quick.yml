@@ -2,9 +2,9 @@ name: Quality
 
 on:
   workflow_dispatch:
-  # Each landed commit gets its own run on main, with every check but the PR-only ones.
+  # Each commit landed on main or harden gets its own run, with every check but the PR-only ones.
   push:
-    branches: [main]
+    branches: [main, harden]
   pull_request:
     # NO `branches:` filter, deliberately. That key filters on the PR's BASE, so a stacked arc
     # targeting its parent branch would get no CI at all rather than red CI.
@@ -20,8 +20,8 @@ on:
 
 concurrency:
   # A pull request's runs share its number, so a new push to it cancels the older run. A run for a
-  # push to main or a dispatch is keyed by its commit: it never cancels a pull request's run, nor
-  # one for another commit.
+  # push to main or harden, or a dispatch, is keyed by its commit: it never cancels a pull request's
+  # run, nor one for another commit.
   group: pr-quick-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 

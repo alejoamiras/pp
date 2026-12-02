@@ -9,14 +9,14 @@ name: pool-client
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, harden]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 concurrency:
   # A pull request's runs share its number, so a new push to it cancels the older run. A run for a
-  # push to main or a dispatch is keyed by its commit: it never cancels a pull request's run, nor
-  # one for another commit.
+  # push to main or harden, or a dispatch, is keyed by its commit: it never cancels a pull request's
+  # run, nor one for another commit.
   group: pool-client-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
