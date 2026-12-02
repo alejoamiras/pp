@@ -88,6 +88,8 @@ export class Poster {
 	/** Whether a list change has been held since the last landed post. */
 	private holding = false
 	private lastAsk = Number.NEGATIVE_INFINITY
+	/** The Aztec time at which the API last named `pool`'s root as its own; `null` while no set is matched. */
+	private confirmedAt: bigint | null = null
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
 	private resetAt: bigint | null = null
 	/** The running tick: its start, its birth counts once scanned, and its duration when it decided. */
@@ -193,7 +195,7 @@ export class Poster {
 		const root = await p.aspRootAt(selected)
 		if (root === null) return this.halt("empty_set", { l1Block: selected.number })
 		this.ctx.step = "aspApi"
-		const at = this.listAt(await this.poolFor(root), selected, tip.time - record.rootTime)
+		const at = this.listAt(await this.poolFor(root, tip.time), selected, tip.time - record.rootTime)
 		if (at === "deferred") return { post: false, reason: "asp_deferred" }
 		if (!at) return { post: false, reason: "asp_root_mismatch" }
 		return this.decideOn(tip, record, at, postNow)
@@ -355,16 +357,16 @@ export class Poster {
 	}
 
 	/**
-	 * A matched root reuses its leaves without asking the API. Any other root takes one attempt: the API's
-	 * root, then the leaves only when that root is not the held set's. A set is used only when it is the
-	 * API's current one in this attempt: just downloaded, or still what the API's root names.
+	 * A matched root reuses its leaves, and asks only the API's root, on its floor. Any other root takes one
+	 * attempt: the API's root, then the leaves only when that root is not the held set's. A set is used only
+	 * when it is the API's current one in this attempt: just downloaded, or still what the API's root names.
 	 */
-	private async poolFor(root: bigint): Promise<Pool | "deferred" | null> {
-		if (this.pool?.root === root) return this.pool
-		const now = this.now()
-		if (now - this.lastAsk < (this.opts.aspFloorMs ?? 0)) return "deferred"
-		// Before the request: an attempt that fails or times out uses the allowance too.
-		this.lastAsk = now
+	private async poolFor(root: bigint, aztecTime: bigint): Promise<Pool | "deferred" | null> {
+		if (this.pool?.root === root) {
+			await this.confirm(this.pool, aztecTime)
+			return this.pool
+		}
+		if (!this.ask()) return "deferred"
 		const apiRoot = await this.ports.aspRoot()
 		const fetched = this.held?.root !== apiRoot
 		if (fetched) {
@@ -377,11 +379,37 @@ export class Poster {
 			return null
 		}
 		this.pool = held
+		this.confirmedAt = aztecTime
 		return held
+	}
+
+	/** Starts an attempt when the request floor allows one; the floor counts from each start, failed ones too. */
+	private ask(): boolean {
+		const now = this.now()
+		if (now - this.lastAsk < (this.opts.aspFloorMs ?? 0)) return false
+		this.lastAsk = now
+		return true
+	}
+
+	/**
+	 * Asks the API's root while Ethereum's is the matched set's, so a heartbeat does not rest on the Ethereum
+	 * endpoint alone. Another root, or no answer, is logged with the Aztec time since the API last named the
+	 * matched one; neither stops a post.
+	 */
+	private async confirm(pool: Pool, aztecTime: bigint): Promise<void> {
+		if (!this.ask()) return
+		const sinceSec = this.confirmedAt === null ? null : aztecTime - this.confirmedAt
+		const apiRoot = await this.ports.aspRoot().catch((e: unknown) => {
+			this.log("asp_root_unconfirmed", { chainRoot: pool.root, sinceSec, error: e instanceof Error ? e.message : String(e) })
+			return null
+		})
+		if (apiRoot === pool.root) this.confirmedAt = aztecTime
+		else if (apiRoot !== null) this.log("asp_root_differs", { chainRoot: pool.root, apiRoot, sinceSec })
 	}
 
 	private drop(): void {
 		this.pool = null
+		this.confirmedAt = null
 		this.poolAt = null
 		this.held = null
 		this.holding = false

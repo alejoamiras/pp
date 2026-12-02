@@ -483,22 +483,21 @@ describe("the 11-28 burst on a fake clock", () => {
 		const leaves = requests.filter((r) => r.kind === "leaves")
 		expect(leaves).toEqual([
 			{ kind: "leaves", at: "10:09:00", root: R[0] },
-			{ kind: "leaves", at: "10:18:00", root: R[1] },
-			{ kind: "leaves", at: "10:23:00", root: R[2] },
-			{ kind: "leaves", at: "10:31:00", root: R[4] },
-			{ kind: "leaves", at: "10:41:00", root: R[7] },
-			{ kind: "leaves", at: "10:46:00", root: R[8] },
+			{ kind: "leaves", at: "10:19:00", root: R[1] },
+			{ kind: "leaves", at: "10:24:00", root: R[2] },
+			{ kind: "leaves", at: "10:34:00", root: R[4] },
+			{ kind: "leaves", at: "10:44:00", root: R[8] },
 		])
+		// The root is asked on matched ticks too, so asks keep one 5-minute grid; a new root posts at the first
+		// ask after the selected block holds it, and the last update within 5 minutes.
 		const asks = requests.filter((r) => r.kind === "root").map((r) => r.at)
-		expect(asks).toEqual(["10:09:00", "10:18:00", "10:23:00", "10:31:00", "10:36:00", "10:41:00", "10:46:00"])
-		// A root the API serves ahead of the selected block (R4 at 10:31, R7 at 10:41) waits one floor; the
-		// last update posts within 5 minutes.
+		expect(asks).toEqual(Array.from({ length: 12 }, (_, i) => hms(at("10:09:00") + i * 300)))
 		expect(firsts).toEqual([
 			{ at: "10:09:00", poolRoot: R[0], rootTime: "10:06:36", apiRoot: R[0] },
-			{ at: "10:18:00", poolRoot: R[1], rootTime: "10:15:36", apiRoot: R[1] },
-			{ at: "10:23:00", poolRoot: R[2], rootTime: "10:20:36", apiRoot: R[2] },
-			{ at: "10:36:00", poolRoot: R[4], rootTime: "10:33:36", apiRoot: R[4] },
-			{ at: "10:46:00", poolRoot: R[8], rootTime: "10:43:36", apiRoot: R[8] },
+			{ at: "10:19:00", poolRoot: R[1], rootTime: "10:16:36", apiRoot: R[1] },
+			{ at: "10:24:00", poolRoot: R[2], rootTime: "10:21:36", apiRoot: R[2] },
+			{ at: "10:34:00", poolRoot: R[4], rootTime: "10:31:36", apiRoot: R[4] },
+			{ at: "10:44:00", poolRoot: R[8], rootTime: "10:41:36", apiRoot: R[8] },
 		])
 	})
 
@@ -877,7 +876,43 @@ describe("a tick's own time", () => {
 	})
 })
 
-describe("Ethereum blocks bounded by the Aztec node's view", () => {
+describe("Ethereum answers checked against the API and the record", () => {
+	it("asks the API's root once per floor while Ethereum's matches, never its leaves, and logs a different root or none with its age", async () => {
+		const { s, ports } = chain()
+		const lines: [string, Record<string, unknown> | undefined][] = []
+		const p: Ports = { ...ports, log: (event, fields) => lines.push([event, fields]) }
+		const bot = new Poster(p, new SnapshotBook(), {
+			self: SELF,
+			inclusionMarginSec: 144n,
+			aspFloorMs: 300_000,
+			now: () => Number(s.aztecTime) * 1000,
+		})
+		const heartbeat = async () => {
+			s.aztecTime += 300n
+			s.l1 = { number: s.l1.number + 25n, hash: `0x${(s.l1.number + 25n).toString(16)}`, timestamp: s.aztecTime - 100n }
+			return (await bot.tick()).post
+		}
+		expect((await bot.tick()).post).toBe(true)
+		expect(await heartbeat()).toBe(true)
+		// The API drops label 2; every new head still answers the root of the set that held it.
+		s.aspLeaves = [1n].map(aspLeaf)
+		expect([await heartbeat(), await heartbeat()]).toEqual([true, true])
+		p.aspRoot = async () => {
+			s.roots++
+			throw new Error("asp down")
+		}
+		expect(await heartbeat()).toBe(true)
+		const asks = lines.filter(([e]) => e === "asp_root_differs" || e === "asp_root_unconfirmed")
+		expect(asks.map(([e, f]) => [e, f?.sinceSec])).toEqual([
+			["asp_root_differs", 300n],
+			["asp_root_differs", 600n],
+			["asp_root_unconfirmed", 900n],
+		])
+		expect(asks[0]?.[1]).toMatchObject({ chainRoot: root(set1), apiRoot: root([1n].map(aspLeaf)) })
+		// One root request per floor, the download only at the first match.
+		expect([s.roots, s.fetches]).toEqual([5, 1])
+	})
+
 	it("posts nothing for a head past the node's own Ethereum block, before and after a reset, then posts honest heads", async () => {
 		const { s, ports, reset } = chain()
 		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
