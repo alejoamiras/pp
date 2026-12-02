@@ -220,6 +220,20 @@ test("a recipient is known per sender, as a first contact's handshake is", async
 	])
 })
 
+test("forgetting recipients makes every recipient new again, and leaves a held send held", async () => {
+	const { result } = tx()
+	const to = `0x${"2d".repeat(32)}` as AztecAddress
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, landing, { ...OPTS, recipient: to })
+		await result.current.run("unshield", ACCOUNTS.sender as AztecAddress, unanswered(), OPTS)
+	})
+	act(() => result.current.forgetRecipients())
+	expect([result.current.isNewRecipient(FROM, to), result.current.blocked("unshield", ACCOUNTS.sender as AztecAddress)]).toEqual([
+		true,
+		"TX_UNSETTLED",
+	])
+})
+
 test("check returns nothing for a receipt read whose chunk failed to load: the send stays held, and a later check reads it again", async () => {
 	const aztec = vi
 		.fn<ReceiptPort["aztec"]>()

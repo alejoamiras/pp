@@ -249,6 +249,28 @@ describe("the exits adapter", () => {
 		expect(txsRead(r)).toEqual([TX_A, TX_B, TX_B, TX_C, TX_C])
 	})
 
+	test("forgets what it kept for the session, and a listing still running when it forgets keeps nothing", async () => {
+		const r = rig()
+		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_A, 5)], finalized: 7 })
+		await r.exits.tickets(PAYEE)
+		r.exits.forget()
+		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_A, 5)], finalized: 7 })
+		await r.exits.tickets(PAYEE)
+		expect(r.client.exitTicketEvents).toHaveBeenLastCalledWith({ payee: PAYEE, fromBlock: undefined })
+
+		let answer: (v: { events: TicketEvent[]; finalized: number }) => void = () => {}
+		r.client.exitTicketEvents.mockImplementationOnce(() => new Promise((ok) => (answer = ok)))
+		const running = r.exits.tickets(PAYEE)
+		await vi.waitFor(() => expect(r.client.exitTicketEvents).toHaveBeenCalledTimes(3))
+		r.exits.forget()
+		answer({ events: [event(TX_B, 9)], finalized: 9 })
+		await running
+		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_B, 9)], finalized: 9 })
+		await r.exits.tickets(PAYEE)
+		expect(r.client.exitTicketEvents).toHaveBeenLastCalledWith({ payee: PAYEE, fromBlock: undefined })
+		expect(txsRead(r)).toEqual([TX_A, TX_A, TX_A, TX_B, TX_B])
+	})
+
 	test("lists the payee's own exit with its status among a thousand others whose status reads partly fail, with few reads in flight, largest first", async () => {
 		const r = rig()
 		const OWN_TX = A32("0e") as Hex

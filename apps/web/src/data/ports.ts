@@ -443,6 +443,8 @@ export interface ExitPort {
 	 * page's choice of it, or returns the transaction that already settled `t`.
 	 */
 	settle(t: ExitTicket, from: Pick<Attempt, "sender" | "demo">, on: Pick<SubmitHooks, "handoff">): Promise<Hash>
+	/** Drops what the reads kept for the session; a read still running keeps nothing it read. */
+	forget(): void
 }
 
 /** The registry's record and the time of the Aztec block it was read at: one anchor. */

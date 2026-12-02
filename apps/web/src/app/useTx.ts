@@ -227,7 +227,9 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 	)
 
 	const isNewRecipient = useCallback((from: AztecAddress, to: AztecAddress) => !known.has(`${from}:${to}`), [known])
-	return { shown, landed, isNewRecipient }
+	/** Drops the pairs known from landed sends, which say whom each account paid. */
+	const forgetRecipients = useCallback(() => setKnown(new Set()), [])
+	return { shown, landed, isNewRecipient, forgetRecipients }
 }
 
 /** What a Refresh does with a held send, given its receipt read: keep it, release it after a revert, or land it. */
@@ -299,7 +301,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	const waits = useWaits(source)
 	const { holds, hold, reverted, closed, heldBy, waiting } = waits
 	const landing = useLanding(source, refresh, setActivity, update)
-	const { shown, landed, isNewRecipient } = landing
+	const { shown, landed, isNewRecipient, forgetRecipients } = landing
 	const check = useCheck(source, lock, waits, landing)
 
 	const blocked = useCallback(
@@ -380,7 +382,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 		[refresh, closed, heldBy, attempt, shown, landed, lock],
 	)
 
-	return { run, blocked, claimBlocked, check, activity, isNewRecipient }
+	return { run, blocked, claimBlocked, check, activity, isNewRecipient, forgetRecipients }
 }
 
 export type Tx = ReturnType<typeof useTx>

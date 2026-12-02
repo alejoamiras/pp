@@ -27,6 +27,8 @@ const exitOf = (w: World, t: Pick<ExitTicket, "l2TxHash" | "messageIndexInTx">) 
 
 export function fixtureExits(w: World): ExitPort {
 	return {
+		// The fixture world keeps nothing between reads.
+		forget() {},
 		async tickets(payee: Address) {
 			await readGate(w, "tickets")
 			return w.s.exits.filter((e) => isAddressEqual(e.payee, payee)).map((e) => rowOf(w, e))

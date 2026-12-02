@@ -93,14 +93,18 @@ type ExitSide = {
 	exits: Pick<AztecPort, "ragequit"> & ExitPort
 	withdraw: Pick<AztecPort, "exitPublic" | "exitPrivate">
 }
+/** Set once the exits load, so forgetting before then loads nothing. */
+let loadedExits: ExitPort | null = null
 /** The exits and the withdrawals share one bridge client, in the chunk the build lets carry it. */
 const loadExits = loadOnce(
 	(): Promise<ExitSide> =>
 		Promise.all([sessionChunk(), loadAztec()]).then(([m, side]) => {
 			const client = m.exitClient(manifest)
 			const notes: AztecPort["notesByLabel"] = (owner, label) => side.port.notesByLabel(owner, label)
+			const exits = m.stackExits({ manifest, deployment, aztec: side.deps, notes, l1, client })
+			loadedExits = exits
 			return {
-				exits: m.stackExits({ manifest, deployment, aztec: side.deps, notes, l1, client }),
+				exits,
 				withdraw: m.stackWithdraw({
 					aztec: side.deps,
 					allowList,
@@ -169,6 +173,7 @@ const exits: ExitPort = {
 	tickets: async (payee) => (await loadExits()).exits.tickets(payee),
 	status: async (t) => (await loadExits()).exits.status(t),
 	settle: async (t, from, on) => (await loadExits()).exits.settle(t, from, on),
+	forget: () => loadedExits?.forget(),
 }
 /** The allow list loads on first use; its worker starts at the first check. */
 let allowPort: AllowListPort | null = null
