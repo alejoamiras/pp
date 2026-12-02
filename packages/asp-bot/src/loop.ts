@@ -60,6 +60,16 @@ type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
 const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
 
+/** A rejection as text, without throwing for one that cannot be printed, such as a null-prototype object. */
+function errorText(e: unknown): string {
+	if (e instanceof Error) return e.message
+	try {
+		return String(e)
+	} catch {
+		return "an error that cannot be printed"
+	}
+}
+
 const ROOT_MISMATCH = {
 	why: "the ASP's leaves do not hash to the selected Ethereum block's root; around an update either side can lead",
 	next: "nothing is posted and /latest keeps a snapshot this process holds; the bot asks the API's root again on a later tick, no sooner than its request floor, and downloads the leaves only when that root is not the one of the set it holds; if this persists, compare the API's leaves with the registry's root",
@@ -203,7 +213,7 @@ export class Poster {
 		if (!selected) return this.halt("no_l1_block", { aztecTime: tip.time })
 		// Before the block can be held or kept as the fallback for a later post.
 		if (selected.number > l1Ceiling + L1_CEILING_MARGIN) {
-			this.log("l1_block_ahead", { sequence: record.sequence, l1Block: selected.number, l1Ceiling })
+			this.log("l1_block_ahead", { sequence: record.sequence, l1Block: selected.number, l1Hash: selected.hash, l1Ceiling })
 			return { post: false, reason: "l1_block_ahead" }
 		}
 		this.ctx.step = "aspRootAt"
@@ -214,10 +224,13 @@ export class Poster {
 		const at = this.listAt(await this.poolFor(root, tip.time), selected, tip.time - record.rootTime)
 		if (at === "deferred") return { post: false, reason: "asp_deferred" }
 		if (!at) return { post: false, reason: "asp_root_mismatch" }
-		const result = await this.decideOn(tip, record, at, postNow, l1Ceiling)
-		// After the decision, so a slow or failed ask never counts toward a post's lag.
-		if (matched && this.pool?.root === root) await this.confirm(this.pool, selected.number, tip.time)
-		return result
+		try {
+			return await this.decideOn(tip, record, at, postNow, l1Ceiling)
+		} finally {
+			// After the decision, a failed send included, so the ask never counts toward a post's lag or `tick_slow`.
+			this.ctx.decidedMs ??= this.elapsedMs()
+			if (matched && this.pool?.root === root) await this.confirm(this.pool, selected, tip.time)
+		}
 	}
 
 	/** Builds the birth set as of `tip`, then decides and, when it says so, posts `at.pool` at `at.e` with it. */
@@ -266,7 +279,8 @@ export class Poster {
 		this.ctx.decidedMs = this.elapsedMs()
 		if (!d.post) {
 			if (d.reason === "list_held") this.hold(record, e, tip.time)
-			else if (d.reason !== "unchanged") this.log(d.reason, { sequence: record.sequence, l1Block: e.number, l1Ceiling })
+			else if (d.reason !== "unchanged")
+				this.log(d.reason, { sequence: record.sequence, l1Block: e.number, l1Hash: e.hash, l1Ceiling })
 			return d
 		}
 		this.ctx.step = "aspRootAt"
@@ -409,19 +423,20 @@ export class Poster {
 	}
 
 	/**
-	 * Asks the API's root while Ethereum's at `l1Block` is the matched set's, so a heartbeat does not rest on the
+	 * Asks the API's root while Ethereum's at block `e` is the matched set's, so a heartbeat does not rest on the
 	 * Ethereum endpoint alone. Another root, or no answer, is logged with the Aztec time since the API last named
-	 * the matched one (0 when the pinned block's time went back); neither stops a post.
+	 * the matched one (0 when the pinned block's time went back); neither stops a post. Never throws.
 	 */
-	private async confirm(pool: Pool, l1Block: bigint, aztecTime: bigint): Promise<void> {
+	private async confirm(pool: Pool, e: L1Block, aztecTime: bigint): Promise<void> {
 		if (!this.ask()) return
 		const since = this.confirmedAt
-		const fields = { chainRoot: pool.root, l1Block, sinceSec: since === null ? null : aztecTime > since ? aztecTime - since : 0n }
+		const sinceSec = since === null ? null : aztecTime > since ? aztecTime - since : 0n
+		const fields = { chainRoot: pool.root, l1Block: e.number, l1Hash: e.hash, sinceSec }
 		let apiRoot: bigint
 		try {
 			apiRoot = await this.ports.aspRoot()
-		} catch (e) {
-			this.log("asp_root_unconfirmed", { ...fields, error: e instanceof Error ? e.message : String(e) })
+		} catch (error) {
+			this.log("asp_root_unconfirmed", { ...fields, error: errorText(error) })
 			return
 		}
 		if (apiRoot === pool.root) this.confirmedAt = aztecTime

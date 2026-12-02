@@ -21,8 +21,7 @@ const U64_LIMIT = 2n ** 64n
  * How far the posted block may run past the one that carried the pinned Aztec block's checkpoint. Selection
  * starts at or below that block, so only an endpoint that misreports a block's number comes near it. A post
  * past the next honest block holds later posts back until the chain passes it (`record_ahead`): 32 blocks
- * bound that to 32 Sepolia blocks, at least 384 s and longer by any missed slot, well inside the 1,800 s a
- * root stays usable for a spend.
+ * bound that wait to 32 Sepolia blocks, at least 384 s and longer by any missed slot.
  */
 export const L1_CEILING_MARGIN = 32n
 
@@ -126,7 +125,6 @@ function refused(i: DecideInput): SkipReason | null {
 	if (r.sequence + 1n >= U64_LIMIT) return "sequence_overflow"
 	if (i.poolRoot === 0n) return "zero_pool_root"
 	if (e.number < r.l1Block) return "record_ahead"
-	if (e.number > i.l1Ceiling + L1_CEILING_MARGIN) return "l1_block_ahead"
 	if (e.timestamp < r.rootTime) return "root_time_regressed"
 	if (e.number === r.l1Block && e.timestamp !== r.rootTime) return "new_time_on_same_block"
 	if (e.timestamp > i.aztecTime) return "root_time_in_future"
@@ -139,6 +137,8 @@ function refused(i: DecideInput): SkipReason | null {
 }
 
 export function decide(i: DecideInput): Decision {
+	// Before the cadence, so a change is never held at a block past the bound, as a block matched before a rewind.
+	if (i.e.number > i.l1Ceiling + L1_CEILING_MARGIN) return skip("l1_block_ahead")
 	const no = wanted(i)
 	if (no) return no
 	const reason = refused(i)

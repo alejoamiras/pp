@@ -77,6 +77,10 @@ describe("decide", () => {
 			expect(reasonOf({ record: r, lastReadTime: null, l1Ceiling: 88n })).toBe("post")
 			expect(reasonOf({ record: r, lastReadTime: null, l1Ceiling: 87n })).toBe("l1_block_ahead")
 		}
+		// Ahead of the cadence: a change inside it is refused there, never held at that block.
+		const held = { poolRoot: 12n, poolSize: 4n, listCadenceSec: 600n, lastChangeReadTime: base.aztecTime - 1n }
+		expect(reasonOf({ ...held, l1Ceiling: 88n })).toBe("list_held")
+		expect(reasonOf({ ...held, l1Ceiling: 87n })).toBe("l1_block_ahead")
 	})
 
 	it("mirrors every post_root assertion before sending", () => {

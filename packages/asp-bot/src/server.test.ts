@@ -190,4 +190,18 @@ describe("block selection", () => {
 		expect((await selectBlock(src, "latest", 1_049n, 50n))?.number).toBe(49n)
 		expect((await selectBlock(src, "latest", 1_050n, 150n))?.number).toBe(150n)
 	})
+
+	it("caps a finalized head too, and refuses a block answered at another height than asked, capped or walking back", async () => {
+		const blocks = Array.from({ length: 151 }, (_, i) => ({
+			number: BigInt(i),
+			hash: "0x01" as const,
+			timestamp: 1_000n + 12n * BigInt(i),
+		}))
+		const honest: BlockSource = { head: async () => blocks[150]!, at: async (n) => blocks[Number(n)]! }
+		expect((await selectBlock(honest, "finalized", 1_000n + 12n * 150n, 100n))?.number).toBe(100n)
+		// One height answered with the block above it.
+		const lying = (asked: bigint): BlockSource => ({ ...honest, at: async (n) => blocks[Number(n) + (n === asked ? 1 : 0)]! })
+		await expect(selectBlock(lying(100n), "finalized", 1_000n + 12n * 150n, 100n)).rejects.toThrow("asked for block 100, answered 101")
+		await expect(selectBlock(lying(99n), "latest", 1_000n + 12n * 99n, 100n)).rejects.toThrow("asked for block 99, answered 100")
+	})
 })

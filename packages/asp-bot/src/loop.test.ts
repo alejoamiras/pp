@@ -954,6 +954,29 @@ describe("Ethereum answers checked against the API and the record", () => {
 		expect(order).toEqual(["post", "post", "ask"])
 	})
 
+	it("asks after a send that fails too, and logs an ask's rejection that cannot be printed", async () => {
+		const { s, ports } = chain()
+		const lines: Record<string, unknown>[] = []
+		const p: Ports = { ...ports, log: (event, f) => lines.push({ event, ...f }) }
+		const bot = new Poster(p, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
+		expect((await bot.tick()).post).toBe(true)
+		s.aztecTime += 300n
+		s.l1 = { number: 11n, hash: "0x0b", timestamp: s.aztecTime - 100n }
+		p.post = async () => {
+			throw new Error("timed out")
+		}
+		p.aspRoot = async () => {
+			throw Object.create(null)
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		expect(lines.find((l) => l.event === "asp_root_unconfirmed")).toMatchObject({
+			l1Block: 11n,
+			l1Hash: "0x0b",
+			error: "an error that cannot be printed",
+		})
+		expect(lines.find((l) => l.event === "tick_failed")).toMatchObject({ error: "timed out" })
+	})
+
 	it("counts sinceSec from the API's last answer naming the matched root, from a match after a reset, and never below 0", async () => {
 		const { s, ports, reset } = chain()
 		const lines: Record<string, unknown>[] = []
@@ -1001,9 +1024,21 @@ describe("Ethereum answers checked against the API and the record", () => {
 		const matched = s.l1
 		s.ceiling = matched.number
 		s.l1 = { number: 2n ** 64n - 1n, hash: "0xff", timestamp: s.aztecTime - 100n }
+		const read: bigint[] = []
+		p.aspRootAt = async (e) => {
+			read.push(e.number)
+			return s.chainRoot
+		}
 		expect(await bot.tick()).toEqual({ post: false, reason: "l1_block_ahead" })
-		expect(lines.find((l) => l.event === "l1_block_ahead")).toMatchObject({ sequence: 1n, l1Block: 2n ** 64n - 1n, l1Ceiling: 11n })
+		expect(lines.find((l) => l.event === "l1_block_ahead")).toMatchObject({
+			sequence: 1n,
+			l1Block: 2n ** 64n - 1n,
+			l1Hash: "0xff",
+			l1Ceiling: 11n,
+		})
 		expect(ceilings.at(-1)).toBe(11n)
+		// Refused before the registry is read at it.
+		expect(read).toEqual([])
 		// Ethereum moves on to set3 while the API already serves set4: the held set2 posts where it matched.
 		s.ceiling = undefined
 		s.l1 = matched
