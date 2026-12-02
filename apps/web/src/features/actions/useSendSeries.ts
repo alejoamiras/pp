@@ -33,7 +33,7 @@ type Unsettled = { series: Series; results: readonly StepResult[]; txHash: Hex }
 
 /**
  * `s`, unless `u`'s step has landed since, on a Refresh or after its revert: then `u`'s series, ended with that step
- * landed, whatever reset, start or stop came after it, as none of those could send while that step might land.
+ * landed, whatever start, stop or earlier reset came after it, as none of those could send while that step might land.
  */
 function shown(s: SeriesState, u: Unsettled | null, landedLater: ReadonlyMap<Hex, boolean>): SeriesState {
 	const read = s.kind === "sending" || u === null ? undefined : landedLater.get(u.txHash)
@@ -136,6 +136,11 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 			const { series, results } = state
 			setState(results.length === 0 ? { kind: "idle" } : { kind: "ended", series, results: [...results, { kind: "stopped" }] })
 		},
-		reset: () => setState({ kind: "idle" }),
+		reset() {
+			// From the render the click saw: a reset over the landing it showed acts on that end, while one made
+			// before it keeps the step, whose landing then replaces the amount taken into the form.
+			if (unsettled.current && tx.landedLater.has(unsettled.current.txHash)) unsettled.current = null
+			setState({ kind: "idle" })
+		},
 	}
 }
