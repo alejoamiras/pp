@@ -30,6 +30,7 @@ const BLOCK: Hash = `0x${"b1".repeat(32)}`
 /** The head block the reading node names when Start again pins its reads. */
 const HEAD: Hash = `0x${"c1".repeat(32)}`
 const NEXT: Hash = `0x${"c2".repeat(32)}`
+const SIDE: Hash = `0x${"c3".repeat(32)}`
 const DEPOSIT_DATA: Hex = "0xdead"
 const MINT = parseAbi(["function mint(address to, uint256 amount)"])
 
@@ -64,7 +65,7 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 		/** The owner's transaction count at the head block, and the one the node answers at "pending". */
 		mined: 0,
 		pending: 0,
-		/** The head hashes the node names in turn, then HEAD; a count must be pinned to the one it named last. */
+		/** The head hashes the node names in turn, then HEAD (NEXT is one block higher); a count must be pinned to the one it named last. */
 		heads: [] as Hash[],
 		named: HEAD,
 	}
@@ -96,7 +97,7 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 			if (method === "eth_blockNumber") return toHex(state.head)
 			if (method === "eth_getBlockByNumber") {
 				state.named = state.heads.shift() ?? HEAD
-				return { hash: state.named, number: toHex(state.head) }
+				return { hash: state.named, number: toHex(state.named === NEXT ? state.head + 1n : state.head) }
 			}
 			if (method !== "eth_getTransactionCount") throw new Error(`unexpected ${method}`)
 			if (params?.[1] === "pending") return toHex(state.pending)
@@ -494,7 +495,13 @@ describe("the deposit port", () => {
 		c.state.heads = [HEAD, NEXT, NEXT]
 		c.reads.readContract.mockResolvedValue(0n)
 		expect(await port.seek(intent.id)).toBe("absent")
+		// A block replaced at the same height is read again too.
+		c.state.heads = [HEAD, SIDE, SIDE]
+		expect(await port.seek(intent.id)).toBe("absent")
 		c.state.heads = [HEAD, NEXT, HEAD]
+		expect(await refusal(port.seek(intent.id))).toBe("RPC_FAILED")
+		// A lower head is a node behind the first, which may not have the block that holds the deposit.
+		c.state.heads = [NEXT, HEAD]
 		expect(await refusal(port.seek(intent.id))).toBe("RPC_FAILED")
 		expect(c.sendTransaction).toHaveBeenCalledTimes(1)
 	})

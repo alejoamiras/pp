@@ -23,6 +23,7 @@ import {
 	getAddress,
 	type Hash,
 	type Hex,
+	hexToBigInt,
 	hexToNumber,
 	isAddress,
 	isAddressEqual,
@@ -351,10 +352,10 @@ async function landed(d: DepositDeps, intents: Map<string, Intent>, intentId: st
 	return inVault(d, intent.commitment, blockHash)
 }
 
-async function headHash(d: DepositDeps): Promise<Hash> {
+async function readHead(d: DepositDeps): Promise<{ hash: Hash; number: bigint }> {
 	const head = await d.reads.request({ method: "eth_getBlockByNumber", params: ["latest", false] })
-	if (!head?.hash) throw fail("RPC_FAILED")
-	return head.hash
+	if (!head?.hash || !head.number) throw fail("RPC_FAILED")
+	return { hash: head.hash, number: hexToBigInt(head.number) }
 }
 
 /**
@@ -372,16 +373,18 @@ async function seekAt(d: DepositDeps, commitment: bigint, at: Hash): Promise<Dep
 
 /**
  * `absent` stands only while the head is still the block it was read at once the pending count is in: a block mined or
- * replaced during the reads, which may hold the deposit or drop what hid it, is read again at the new head, once.
+ * replaced during the reads, which may hold the deposit or drop what hid it, is read again at the new head, once. A
+ * lower head comes from a node behind the one that named the first, and reading there could miss the deposit.
  */
 async function seek(d: DepositDeps, intents: Map<string, Intent>, intentId: string): Promise<DepositSeen> {
 	const intent = prepared(d, intents, intentId)
-	let at = await headHash(d)
+	let at = await readHead(d)
 	for (let tries = 0; tries < 2; tries++) {
-		const seen = await seekAt(d, intent.commitment, at)
+		const seen = await seekAt(d, intent.commitment, at.hash)
 		if (seen !== "absent") return seen
-		const now = await headHash(d)
-		if (now === at) return "absent"
+		const now = await readHead(d)
+		if (now.hash === at.hash) return "absent"
+		if (now.number < at.number) break
 		at = now
 	}
 	throw fail("RPC_FAILED")
