@@ -477,19 +477,23 @@ describe("exit tickets", () => {
 		expect((await witnessOf(c, twin))?.leafId).toBe(honest?.leafId)
 	})
 
-	it("refuses a checkpoint list out of order or with a gap, or a block outside its checkpoint, and keeps an honest one", async () => {
+	it("refuses a checkpoint list out of order, with a gap or missing its first, or a block outside its checkpoint, and keeps an honest one", async () => {
 		const { c, state, node } = await world({ twin: true, split: true })
 		state.posted = true
 		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
 		const twin: ExitTicket = { ...out, l2TxHash: TX_C, messageIndexInTx: 0 }
 		const [honest, first] = await Promise.all([witnessOf(c, twin), witnessOf(c, { ...out, l2TxHash: TX_B, messageIndexInTx: 0 })])
 		expect([honest?.leafId, first?.leafId].every((id) => id !== undefined) && honest?.leafId !== first?.leafId).toBe(true)
-		const cp = (n: number, startBlock = 4 + n) => ({ checkpointNumber: n, startBlock, blockCount: 1 })
-		// Each list would put C's checkpoint where B's identical exit sits, or its block where it is not.
+		const cp = (n: number, startBlock = 4 + n, blockCount = 1) => ({ checkpointNumber: n, startBlock, blockCount })
+		// Each list would put C's checkpoint where B's identical exit sits, or its block where it is not: C's
+		// block 7 below its checkpoint's first block, at index 1 where the node says 0, or past its blocks.
 		for (const list of [
 			[cp(1), cp(3), cp(2)],
 			[cp(1), cp(3)],
+			[cp(2), cp(3)],
 			[cp(1), cp(2), cp(3, 8)],
+			[cp(1), cp(2), cp(3, 6, 2)],
+			[cp(1), cp(2), cp(3, 7, 0)],
 		]) {
 			node.getCheckpointsData.mockResolvedValueOnce(list as never)
 			await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })

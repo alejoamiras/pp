@@ -286,11 +286,13 @@ const rootsOf = (c: ExitContext, at: ExitPin): OutboxRootsReader => ({
  * The witness's leaf follows the positions the node reports, and an identical exit (same payee, amount
  * and label) elsewhere would pass the Outbox's root check, so the reads must agree with each other: the
  * block the witness reads carries the receipt's hash and holds the ticket's transaction at the receipt's
- * index, and sits where its epoch's checkpoint list places it. This catches inconsistent answers, such
- * as a receipt left from before a reorg. A node that answers falsely but consistently (a forged body,
- * reordered or renumbered checkpoints) still passes: only the Outbox's root is anchored on Ethereum.
+ * index; the epoch's checkpoint list is numbered consecutively and has one entry per entry of the epoch's
+ * messages; and the block lies in its listed checkpoint's blocks at its own index. This catches
+ * inconsistent answers, such as a receipt left from before a reorg. A node that answers falsely but
+ * consistently (a forged body, or checkpoints reordered and renumbered to match) still passes: only the
+ * Outbox's root is anchored on Ethereum.
  * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt names another transaction, its block
- * another hash or another transaction at its index, or the block and checkpoint list disagree
+ * another hash or another transaction at its index, or the block, checkpoint list and messages disagree
  */
 async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<ExitProof | undefined> {
 	const receipt = await receiptOf(c, t.l2TxHash)
@@ -312,19 +314,27 @@ async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<Exit
 
 type FullBlock = BlockResponse<{ includeTransactions: true }>
 type Checkpoints = Awaited<ReturnType<ExitNode["getCheckpointsData"]>>
+type EpochMessages = Awaited<ReturnType<ExitNode["getL2ToL1Messages"]>>
 type Placement = { blockHash?: { toString(): string }; txIndexInBlock?: number }
 
 /**
- * The node the witness reads, refusing a block or checkpoint list that disagrees with the receipt or each
- * other, as `RPC_INCONSISTENT`. The witness reads the block without its body; the same read asks for it,
- * so no request is added. Hardening against inconsistent answers, not against a node that lies consistently.
+ * The node the witness reads, refusing a block, checkpoint list or message list that disagrees with the
+ * receipt or each other, as `RPC_INCONSISTENT`. The witness reads the block without its body; the same read
+ * asks for it, so no request is added. Hardening against inconsistent answers, not against a node that lies
+ * consistently.
  */
 function witnessNode(c: ExitContext, tx: Hex, receipt: Placement): Parameters<typeof computeL2ToL1MembershipWitness>[0] {
-	const seen: { block?: FullBlock; checkpoints?: Checkpoints } = {}
-	// The witness reads both at once, so whichever lands second checks the pair.
+	const seen: { block?: FullBlock; checkpoints?: Checkpoints; messages?: EpochMessages } = {}
+	// The witness reads all three at once, so each read checks whatever has landed before it.
 	const agree = () => {
-		if (seen.block && seen.checkpoints && !inItsCheckpoint(seen.block, seen.checkpoints))
-			throw new BridgeClientError("RPC_INCONSISTENT")
+		const { block, checkpoints, messages } = seen
+		if (checkpoints && messages && messages.length !== checkpoints.length) throw new BridgeClientError("RPC_INCONSISTENT")
+		if (block && checkpoints && !inItsCheckpoint(block, checkpoints)) throw new BridgeClientError("RPC_INCONSISTENT")
+	}
+	const getL2ToL1Messages = async (epoch: Parameters<ExitNode["getL2ToL1Messages"]>[0]) => {
+		seen.messages = await c.node.getL2ToL1Messages(epoch)
+		agree()
+		return seen.messages
 	}
 	const getBlock = async (n: Parameters<ExitNode["getBlock"]>[0]) => {
 		const block = await c.node.getBlock(n, { includeTransactions: true })
@@ -342,7 +352,7 @@ function witnessNode(c: ExitContext, tx: Hex, receipt: Placement): Parameters<ty
 		return checkpoints
 	}
 	return {
-		getL2ToL1Messages: c.node.getL2ToL1Messages.bind(c.node),
+		getL2ToL1Messages,
 		getTxReceipt: c.node.getTxReceipt.bind(c.node),
 		getBlock: getBlock as ExitNode["getBlock"],
 		getCheckpointsData,
