@@ -1,5 +1,8 @@
 import type { Timer } from "./ports"
 
+/** How often the page reads again what it shows; a request's status poll also waits this long after the last one. */
+export const POLL_MS = 6_000
+
 /** The page's monotonic clock; never `Date.now()`, which jumps when the system clock is set. */
 export const browserTimer: Timer = {
 	now: () => performance.now(),
