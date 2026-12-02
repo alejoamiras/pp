@@ -146,12 +146,19 @@ describe("withdrawals to Ethereum", () => {
 			["another label", { label: 78n }],
 			["a path with another sibling", { path: { ...ACTIVE.path, siblings: [8n, ...ACTIVE.path.siblings.slice(1)] } }],
 		]
+		// The batch at its widest, every part wrong: an extra input is refused though the batch would drop it, and an extra
+		// call before the batch would pass the entrypoint's limit.
+		const four = [77n, 78n, 79n, 80n].map((label) => ({ label, amount: 5n }))
 		for (const [what, wrong] of [...wrongs, ...labelled])
-			for (const send of ["exitPublic", "exitPrivate"] as const) {
-				if (labelled.some(([, w]) => w === wrong) && send !== "exitPrivate") continue
+			for (const send of ["exitPublic", "exitPrivate", "exitPrivateBatch"] as const) {
+				if (labelled.some(([, w]) => w === wrong) && send === "exitPublic") continue
 				const r = rig(ACTIVE, wrong)
 				const hooks = on()
-				await expect(r.port[send](ME, confirmed, hooks), `${send}: ${what}`).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
+				const sent =
+					send === "exitPrivateBatch"
+						? r.port.exitPrivateBatch(ME, { payee: PAYEE, sends: four }, hooks)
+						: r.port[send](ME, confirmed, hooks)
+				await expect(sent, `${send}: ${what}`).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
 				expect(hooks.handoff, `${send}: ${what}`).not.toHaveBeenCalled()
 				expect(r.wallet.sendTx, `${send}: ${what}`).not.toHaveBeenCalled()
 			}
@@ -221,6 +228,60 @@ describe("withdrawals to Ethereum", () => {
 		)
 		await expect(moved.port.exitPrivate(ME, confirmed, hooks)).rejects.toThrow("the page's account changed")
 		for (const r of [absent, refused, spent, moved]) expect(r.wallet.sendTx).not.toHaveBeenCalled()
+	})
+
+	test("an exit across labels is the sponsor then one exit_private per label to the one payee, each on its path from one record, notes read after the checks", async () => {
+		const r = rig()
+		r.allowList.check.mockImplementation(async (_v, label) => ({
+			state: "ACTIVE",
+			path: { ...ACTIVE.path, siblings: [label, ...ACTIVE.path.siblings.slice(1)] },
+		}))
+		const sends = [
+			{ label: 77n, amount: 5n },
+			{ label: 78n, amount: 4n },
+		]
+		const hooks = on()
+		await expect(r.port.exitPrivateBatch(ME, { payee: PAYEE, sends }, hooks)).resolves.toMatchObject({ status: "success" })
+		const p = sentPayload(r)
+		expect(p.feePayer?.toString()).toBe(FPC)
+		expect(p.calls.map((c) => [c.to.toString(), c.name])).toEqual([
+			[FPC, "sponsor_unconditionally"],
+			[HUB, "exit_private"],
+			[HUB, "exit_private"],
+		])
+		expect(p.calls.slice(1).map((c) => c.args.slice(0, 7).map((a) => a.toBigInt()))).toEqual(
+			sends.map((s) => [BigInt(TOKEN), BigInt(PAYEE), s.amount, s.label, 1n, 1n, s.label]),
+		)
+		const [first, second] = r.allowList.check.mock.calls.map(([v]) => v)
+		expect(first, "both labels are checked against one record").toBe(second)
+		expect(r.notes.mock.calls.map(([, l]) => l)).toEqual([77n, 78n])
+		expect(r.notes.mock.invocationCallOrder[0]).toBeGreaterThan(r.allowList.check.mock.invocationCallOrder[1] ?? 0)
+		expect(hooks.handoff).toHaveBeenCalledOnce()
+	})
+
+	test("an exit across labels sends nothing when one label is absent or one label's notes no longer cover it", async () => {
+		const sends = [
+			{ label: 77n, amount: 5n },
+			{ label: 78n, amount: 5n },
+		]
+		const absent = rig()
+		absent.allowList.check.mockImplementation(async (_v, label) => (label === 78n ? { state: "ABSENT" } : ACTIVE))
+		await expect(absent.port.exitPrivateBatch(ME, { payee: PAYEE, sends }, on())).rejects.toMatchObject({ code: "LABEL_ABSENT" })
+		expect(absent.client.exitPrivatePayload).not.toHaveBeenCalled()
+		const spent = rig()
+		spent.notes.mockImplementation(async (_o, label) => (label === 78n ? [4n] : [5n]))
+		await expect(spent.port.exitPrivateBatch(ME, { payee: PAYEE, sends }, on())).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+		for (const r of [absent, spent]) expect(r.wallet.sendTx).not.toHaveBeenCalled()
+	})
+
+	test.each([
+		["a label twice", [77n, 77n]],
+		["a fifth label", [1n, 2n, 3n, 4n, 5n]],
+	])("an exit across labels with %s is refused before anything is read", async (_, labels) => {
+		const r = rig()
+		const sends = labels.map((label) => ({ label, amount: 1n }))
+		await expect(r.port.exitPrivateBatch(ME, { payee: PAYEE, sends }, on())).rejects.toBeInstanceOf(RangeError)
+		expect([r.allowList.current, r.notes, r.client.exitPrivatePayload].map((f) => f.mock.calls.length)).toEqual([0, 0, 0])
 	})
 
 	test("the public row's withdraw is exit_public alone, paid by the SponsoredFPC, and refuses a public balance spent since the form", async () => {

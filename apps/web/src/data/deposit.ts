@@ -21,8 +21,8 @@ export interface DepositDeps {
 
 export type DepositEvent =
 	| { kind: "prepared"; intent: DepositIntent }
-	/** Step `index` is about to ask the wallet. */
-	| { kind: "step"; index: number }
+	/** Step `index` passed its handoff: the wallet is being asked, so the step may go out from here on. */
+	| { kind: "asked"; index: number }
 	| { kind: "done"; index: number; txHash: Hash }
 
 /** `at`: the step it stopped at, absent when proving refused; `uncertain`: that step may have gone out. */
@@ -83,8 +83,11 @@ export async function runDeposit(
 	const bound = stoppable(d, now.demo ?? false)
 	let last: Hash | undefined
 	for (const [index, step] of intent.steps.entries()) {
-		on({ kind: "step", index })
-		const out = await d.port.run(intent.id, step.id, bound.handoff).catch((err: unknown) => refusalCode(err, bound.refused()))
+		const handoff = () => {
+			bound.handoff()
+			on({ kind: "asked", index })
+		}
+		const out = await d.port.run(intent.id, step.id, handoff).catch((err: unknown) => refusalCode(err, bound.refused()))
 		if (typeof out === "string") return { ok: false, code: out, at: index }
 		if (out.status === "uncertain") return { ok: false, code: "DEPOSIT_UNCERTAIN", at: index, uncertain: true, ...txOf(out) }
 		if (out.status === "failed") return { ok: false, code: out.code, at: index, txHash: out.txHash }

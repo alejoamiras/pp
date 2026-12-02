@@ -2,11 +2,12 @@
 
 The web app for the label bridge. It shows a pool balance by label, bridges part of a pool note to
 Aztec under the same label, connects an Aztec wallet through the wallet SDK, waits for the bridge and
-claims it, lists private balances by label with their allow-list state, sends privately from as
-many labels as a payment takes (up to four per transaction, one wallet approval each), unshields,
-shields to this account or another (saying first what a payment to another address links), leaves to
-Ethereum (ragequit), withdraws to Ethereum from a label or from the
-public balance, and collects exits on Ethereum.
+claims it, lists private balances by label with their allow-list state, sends privately, unshields
+and withdraws to Ethereum from one label or from as many as an amount takes (one wallet approval per
+transaction; a send packs labels by their notes, an unshield or a withdrawal takes up to four, and a
+withdrawal leaves one ticket per label), shields to this account or another (saying first what a
+payment to another address links), leaves to Ethereum by label (ragequit), withdraws the public
+balance to Ethereum, and collects exits on Ethereum.
 
 Every screen runs on an in-memory fixture world behind the data ports in `src/data/ports.ts`. The
 fixture world keeps chain time (it moves only with blocks) and is driven from tests and the browser
@@ -65,6 +66,26 @@ Ethereum wallet holding the demo's pool user. It takes two minutes:
    "Send from the local dev account": the bridge, and a collect on the Exits screen afterwards,
    then send from anvil's account 12 with no wallet prompt. A wallet switch or a sign-out ends that
    choice.
+
+## When a send is done
+
+The page shows an Aztec send as done at the first block that includes it. The send is settled only
+once that block is checkpointed on Ethereum. If the network replaces the block and the transaction
+is not included again, nothing was sent, though the page said done. What the user then sees:
+
+- No funds are lost. The notes the send spent are spendable again, and balances are right on the
+  next read.
+- A recipient may be unpaid without the sender being told.
+- In a send of several steps, that step counts as paid.
+- A withdrawal to Ethereum never shows its ticket.
+- A claim is offered again on the next visit, once its account is connected.
+
+When a shield, an unshield or a withdrawal from a label reverts, the page holds private sends,
+unshields, withdrawals from a label, shields, request openings and claims, for every account, until
+the node marks that revert final. Once the node's finalized block reaches the revert's block, the
+page reads the transaction again before it ends the hold. If it reads included, the page shows it as
+done by the same rule and ends the hold. If it is never read again as included or reverted, the hold
+stays until the page reloads.
 
 ## The allow-list check
 

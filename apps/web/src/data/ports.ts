@@ -262,6 +262,14 @@ export interface DepositPort {
 	 *   with no step running and `stepId` is its next unfinished step
 	 */
 	run(intentId: string, stepId: string, handoff: () => void): Promise<DepositStepOutcome>
+	/**
+	 * Whether intent `intentId`'s deposit is in the pool: its note's commitment, read in the vault at the block of
+	 * `minedIn`'s receipt, a transaction the caller already read in a block, else at the latest block. Sends nothing.
+	 * `false` also while its transaction is still pending.
+	 * @throws `DEPOSIT_STEP_REFUSED` for an intent this port never prepared, `SESSION_CLOSED` once the session ends,
+	 * and the read endpoint's failure, a node without `minedIn`'s receipt or its canonical block included
+	 */
+	landed(intentId: string, minedIn?: Hash): Promise<boolean>
 }
 
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */
@@ -366,6 +374,14 @@ export interface AztecPort {
 	/** A checked spend, as `transferPrivate`. */
 	unshield(from: AztecAddress, a: { amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
+	 * `unshield` from up to `MAX_EXIT_LABELS_PER_TX` labels in one transaction, one call each behind one sponsored
+	 * payment: every label's path comes from one record, and each label pays once. Each call credits its own amount
+	 * to the public balance, under `from`.
+	 * @throws before anything is read, RangeError as `checkedBatch` with that bound; before the handoff, from each
+	 *   label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part; otherwise as `unshield`
+	 */
+	unshieldBatch(from: AztecAddress, a: { sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
+	/**
 	 * Public balance into a new birth note for `to` under a fresh label; it spends no label, so no path is
 	 * read. The label, the public debit and the announcement name `from`; only the note goes to `to`.
 	 * @throws before the handoff, `RECIPIENT_INVALID` for a `to` off the curve, `OVER_PUBLIC_BALANCE`
@@ -389,6 +405,14 @@ export interface AztecPort {
 	 * @throws `OVER_NOTE_CAP` before the handoff when the label's 8 largest notes, read again, cannot cover `amount`
 	 */
 	exitPrivate(from: AztecAddress, a: { payee: Address; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
+	/**
+	 * `exitPrivate` from up to `MAX_EXIT_LABELS_PER_TX` labels to one payee in one transaction, one call each behind
+	 * one sponsored payment: every label's path comes from one record, each label pays once, and each call publishes
+	 * its own ticket. The whole transaction reverts if the registry's root changed before its public steps.
+	 * @throws before anything is read, RangeError as `checkedBatch` with that bound; before the handoff, from each
+	 *   label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part; otherwise as `exitPrivate`
+	 */
+	exitPrivateBatch(from: AztecAddress, a: { payee: Address; sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * Opens a payment request to `from` under a fresh birth label. The send's answer carries only its hash:
 	 * the code comes back to `from`'s wallet as a private event, which `requestCodes` reads.
@@ -498,8 +522,11 @@ export interface ChainClock {
 	aztecFinalized(): Promise<number>
 }
 
-/** An Aztec transaction as the page's node reads it now: `pending` covers pending, dropped and unknown, none of them final. */
-export type AztecReceipt = { status: "success" } | { status: "reverted"; block: number } | { status: "pending" }
+/**
+ * An Aztec transaction as the page's node reads it now: `pending` covers pending, dropped and unknown, none of them
+ * final. A revert's `final` is the node's own word that its block is finalized.
+ */
+export type AztecReceipt = { status: "success" } | { status: "reverted"; block: number; final: boolean } | { status: "pending" }
 
 /** A request's payment as the token logged it, with the amount it paid, or none yet. */
 export type RequestStatus = { status: "paid"; amount: bigint } | { status: "waiting" }

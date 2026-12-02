@@ -283,7 +283,7 @@ describe("the stack session", () => {
 	})
 
 	test("a hash is mined or reverted by its receipt, pending with only a transaction, unknown with neither; an RPC failure is no answer", async () => {
-		const found = () => Promise.resolve({})
+		const found = () => Promise.resolve({ blockNumber: null })
 		const state = (getTransactionReceipt: () => Promise<unknown>, getTransaction: () => Promise<unknown>) =>
 			l1TxState({ getTransactionReceipt, getTransaction } as unknown as SessionDeps["reads"], TX)
 		await expect(state(async () => ({ status: "success" }), missingTx)).resolves.toBe("mined")
@@ -291,6 +291,31 @@ describe("the stack session", () => {
 		await expect(state(missingReceipt, found)).resolves.toBe("pending")
 		await expect(state(missingReceipt, missingTx)).resolves.toBe("unknown")
 		await expect(state(() => Promise.reject(new Error("fetch failed")), found)).rejects.toThrow("fetch failed")
+		// In a block by the transaction read: its receipt, read again, decides, and one still missing reads pending.
+		const inBlock = async () => ({ blockNumber: 9n })
+		const then = (second: () => Promise<unknown>) => {
+			const receipts = [missingReceipt, second]
+			return () => (receipts.shift() ?? missingReceipt)()
+		}
+		await expect(
+			state(
+				then(async () => ({ status: "success" })),
+				inBlock,
+			),
+		).resolves.toBe("mined")
+		await expect(
+			state(
+				then(async () => ({ status: "reverted" })),
+				inBlock,
+			),
+		).resolves.toBe("reverted")
+		await expect(state(then(missingReceipt), inBlock)).resolves.toBe("pending")
+		await expect(
+			state(
+				then(() => Promise.reject(new Error("fetch failed"))),
+				inBlock,
+			),
+		).rejects.toThrow("fetch failed")
 	})
 
 	test("reads the owner's ETH at the endpoint's head, or at a block no earlier than one it is given, and names that block", async () => {

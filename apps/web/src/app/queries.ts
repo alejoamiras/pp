@@ -203,9 +203,18 @@ function lastSettled(client: QueryClient, lists: readonly unknown[]): LabelCheck
 /** Whether a check of the same lists under `view` is bound to answer `last` again: both times reach a check only through the age cutoff. */
 const standsAt = (last: LabelCheck, view: AllowListView): boolean => (last.state === "STALE_ROOT") !== spendFresh(view)
 
-/** A failed refetch keeps the last finalized block read, which can only be lower than the node's. */
+let finalizedReads = 0
+
+/**
+ * The node's finalized block, and `read`, which moves at every read that lands, even one of the same block, as a
+ * timestamp in the same millisecond does not. A failed refetch keeps the last read, which can only be lower than the node's.
+ */
 export function useAztecFinalized(source: DataSource, enabled: boolean) {
-	return useQuery({ queryKey: ["clock", "aztec", "finalized"], queryFn: () => source.clock.aztecFinalized(), enabled })
+	return useQuery({
+		queryKey: ["clock", "aztec", "finalized"],
+		queryFn: async () => ({ block: await source.clock.aztecFinalized(), read: ++finalizedReads }),
+		enabled,
+	})
 }
 
 /** The running allow-list check's tree build, `null` while none hashes. */

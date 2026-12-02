@@ -1,12 +1,13 @@
 /**
- * Which labels pay a send, and in which transactions. Pure: the caller reads each label's state and notes and
- * passes what each can pay from now. A label pays from one call at most, so at most its 8 largest notes
- * (`spendCap`); a transaction carries the labels the nullifier rule admits at its worst case (`fitsOneTx`); and the
- * labels of one send never repeat across its transactions, so no transaction depends on the wallet having seen an
- * earlier one's nullifiers.
+ * Which labels pay a send, an exit or an unshield, and in which transactions. Pure: the caller reads each label's
+ * state and notes and passes what each can pay from now. A label pays from one call at most, so at most its 8
+ * largest notes (`spendCap`); a transaction carries the labels its packing rule admits at their worst case (a send's
+ * by default); and the labels of one send never repeat across its transactions, so no transaction depends on the
+ * wallet having seen an earlier one's nullifiers.
  */
 import {
 	ACCOUNT_INIT_NULLIFIERS,
+	exitFits,
 	MAX_LABELS_PER_TX,
 	type PartShape,
 	partShape,
@@ -25,12 +26,12 @@ export interface LabelSend {
 /**
  * A copy of `sends` that one transaction can send as asked, taken before anything is read, so a caller's later
  * change to its array or rows reaches neither the checks nor the payload.
- * @throws RangeError when `sends` holds none or more than `MAX_LABELS_PER_TX`, a label twice (two parts would race
- *   for its notes), or an amount outside 1 to 2^128 - 1
+ * @throws RangeError when `sends` holds none or more than `max`, a label twice (two parts would race for its
+ *   notes), or an amount outside 1 to 2^128 - 1
  */
-export function checkedBatch(sends: readonly LabelSend[]): LabelSend[] {
+export function checkedBatch(sends: readonly LabelSend[], max = MAX_LABELS_PER_TX): LabelSend[] {
 	const rows = sends.map(({ label, amount }) => ({ label, amount }))
-	if (rows.length === 0 || rows.length > MAX_LABELS_PER_TX) throw new RangeError(`a batch carries 1 to ${MAX_LABELS_PER_TX} label sends`)
+	if (rows.length === 0 || rows.length > max) throw new RangeError(`a batch carries 1 to ${max} label sends`)
 	if (new Set(rows.map((s) => s.label)).size !== rows.length) throw new RangeError("a batch pays each label once")
 	if (rows.some((s) => s.amount <= 0n || s.amount >= 1n << 128n)) throw new RangeError("a batch sends amounts of 1 to 2^128 - 1")
 	return rows
@@ -45,7 +46,11 @@ export type LabelFunds<R> = { label: bigint; notes: readonly bigint[]; balance: 
 export interface SendLimits {
 	/** Transactions one send may take. */
 	maxTxs: number
+	/** How labels pack into transactions and share the amount (`RULES`); a send's when absent. */
+	rule?: PlanRule
 }
+
+export type PlanRule = "send" | "exit"
 
 export interface SendPlan<R> {
 	/** One entry per transaction, each its label sends in order. */
@@ -83,16 +88,18 @@ function payerOf<R>(f: LabelFunds<R>): Payer | null {
  */
 const CHANGE_RESERVE = 2
 
-const fits = (parts: readonly PartShape[]): boolean =>
+/** A send's packing rule: one `transfer_private_labels` call, under the nullifier rule with room for the last part's change. */
+export const sendFits = (parts: readonly PartShape[]): boolean =>
 	parts.length <= MAX_LABELS_PER_TX &&
 	txNullifiers(parts, worstHandshakes(parts), ACCOUNT_INIT_NULLIFIERS) + CHANGE_RESERVE <= TX_NULLIFIER_BUDGET
 
 /**
  * `able` in pay order, each with the transaction it rides in, packed next-fit until `maxTxs` transactions are full.
- * One part alone always fits (at most 3 + 12 + 2), so a new transaction never starts over budget. A `maxTxs` that is
- * not a whole number rounds down; `NaN` admits none.
+ * One part alone fits either rule (a send's at most 3 + 12 + 2), so a new transaction never starts over budget. A
+ * `maxTxs` that is not a whole number rounds down; `NaN` admits none.
  */
-function packed(able: readonly Payer[], maxTxs: number): { payer: Payer; tx: number }[] {
+function packed(able: readonly Payer[], { maxTxs, rule = "send" }: SendLimits): { payer: Payer; tx: number }[] {
+	const { fits } = RULES[rule]
 	const limit = Math.floor(maxTxs)
 	const out: { payer: Payer; tx: number }[] = []
 	let tx = 0
@@ -114,7 +121,7 @@ function payers<R>(all: readonly LabelFunds<R>[], limits: SendLimits) {
 	const funds = all.filter((f, i) => all.findIndex((g) => g.label === f.label) === i)
 	const able = funds.flatMap((f) => payerOf(f) ?? []).sort(payOrder)
 	const skipped = funds.filter((f): f is Extract<LabelFunds<R>, { reason: R }> => "reason" in f)
-	const usable = packed(able, limits.maxTxs)
+	const usable = packed(able, limits)
 	return { usable, skipped, max: usable.reduce((sum, u) => sum + u.payer.cap, 0n), capped: usable.length < able.length }
 }
 
@@ -125,21 +132,72 @@ export function sendMax<R>(funds: readonly LabelFunds<R>[], limits: SendLimits):
 }
 
 /**
- * The fewest labels that pay `amount`, largest first, the last paying the remainder, in the transactions `sendMax`
- * packed them into, so the recipient learns the fewest labels.
+ * What each label pays of `amount`, from their caps in pay order: each pays all it can until `amount` is covered, so
+ * the fewest labels pay and only the last of them pays less than its cap; the rest pay nothing. `amount` is at most
+ * the caps' sum.
+ */
+export function payLargestFirst(caps: readonly bigint[], amount: bigint): bigint[] {
+	let left = amount
+	return caps.map((cap) => {
+		const pay = cap < left ? cap : left
+		left -= pay
+		return pay
+	})
+}
+
+/**
+ * What each label pays of `amount` in even shares, up to its cap: a label pays all it holds only when the share,
+ * lifted by the smaller labels' shortfall, reaches its cap; the rest pay the share rounded down, and the base units
+ * left over go one each to the largest caps (the later on a tie), so no part exceeds its cap and none is below the
+ * smaller of the least cap and `amount / caps.length`, rounded down. `amount` is at most the caps' sum.
+ */
+export function payEvenShares(caps: readonly bigint[], amount: bigint): bigint[] {
+	const order = caps.map((cap, i) => ({ cap, i })).sort((a, b) => (a.cap !== b.cap ? (a.cap < b.cap ? -1 : 1) : a.i - b.i))
+	const pays = caps.map(() => 0n)
+	let left = amount
+	let k = 0
+	for (; k < order.length; k++) {
+		const { cap, i } = order[k] as { cap: bigint; i: number }
+		if (cap * BigInt(order.length - k) > left) break
+		pays[i] = cap
+		left -= cap
+	}
+	const rest = order.slice(k).reverse()
+	const n = BigInt(rest.length)
+	rest.forEach(({ i }, j) => {
+		pays[i] = left / n + (BigInt(j) < left % n ? 1n : 0n)
+	})
+	return pays
+}
+
+/**
+ * Each rule's packing and split, bound so they never mix: even shares make change on every part, which only the
+ * exit rule's budget holds. One-amount exits and unshields share evenly because a ticket or credit that equals a
+ * label's whole balance can be matched to the bridge that funded it, and a tiny last ticket costs more to collect
+ * than it pays.
+ */
+const RULES: Record<PlanRule, { fits(parts: readonly PartShape[]): boolean; split(caps: readonly bigint[], amount: bigint): bigint[] }> = {
+	send: { fits: sendFits, split: payLargestFirst },
+	exit: { fits: exitFits, split: payEvenShares },
+}
+
+/**
+ * The fewest labels that pay `amount`, largest first, in the transactions `sendMax` packed them into, so the
+ * recipient learns the fewest labels; the rule's split shares the amount among them (a send's: the last pays the rest).
  * Refuses `AMOUNT_INVALID` for an amount of zero or less, and `OVER_MAX` for one above `max`.
  */
 export function planSend<R>(funds: readonly LabelFunds<R>[], amount: bigint, limits: SendLimits): SendPlan<R> | PlanRefusal<R> {
 	const { usable, skipped, max } = payers(funds, limits)
 	if (amount <= 0n) return { refuse: "AMOUNT_INVALID", skipped, max }
 	if (amount > max) return { refuse: "OVER_MAX", skipped, max }
+	const caps = usable.map((u) => u.payer.cap)
+	// The labels largest first takes are a prefix of pay order; a split only shares the amount among them.
+	const used = payLargestFirst(caps, amount).filter((pay) => pay > 0n).length
+	const pays = RULES[limits.rule ?? "send"].split(caps.slice(0, used), amount)
 	const txs: LabelSend[][] = []
-	let left = amount
-	for (const { payer, tx } of usable) {
-		if (left === 0n) break
-		const pay = payer.cap < left ? payer.cap : left
-		txs[tx] = [...(txs[tx] ?? []), { label: payer.label, amount: pay }]
-		left -= pay
-	}
+	usable.forEach(({ payer, tx }, i) => {
+		const pay = pays[i] ?? 0n
+		if (pay > 0n) txs[tx] = [...(txs[tx] ?? []), { label: payer.label, amount: pay }]
+	})
 	return { txs, skipped, max }
 }

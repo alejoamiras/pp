@@ -20,7 +20,11 @@ import type { World } from "./world"
  * - `register`: the registration step throws the code; its calls take the `send` faults, `REVERTED`
  *   and `PENDING` at the receipt.
  * - A deposit's proof takes `prove` (throw the code before any step); each of its steps takes the `send`
- *   faults: `REJECTED`, `LOST` (uncertain, no hash), `PENDING` (uncertain, with a hash) and `REVERTED`.
+ *   faults: `REJECTED`, `LOST` (uncertain, no hash), `PENDING` (uncertain, with a hash the Ethereum read
+ *   endpoint holds pending until `dropPendingTxs`), `UNCONFIRMED`
+ *   (lands, and reads uncertain with its hash) and `REVERTED`; `holdDeposits` keeps each step's request with
+ *   the wallet until `answerDeposits`, and `holdHandoffs` keeps each step before its handoff until
+ *   `releaseHandoffs`. `landed`, its check for the note, takes the reads' faults.
  * - The reads `balancesByLabel`, `notesByLabel`, `publicBalance`, `notes` (the pool's), `tickets`,
  *   `requestCodes` and `requestStatus` (`readGate`): throw the code; `hangNext` holds the next call
  *   forever, as a page still loading. `requestCodes` with `EVENTS_UNREADABLE` is a wallet whose answer
@@ -51,16 +55,21 @@ export const FIXTURE_OPS = [
 	"tickets",
 	"requestCodes",
 	"requestStatus",
+	"landed",
 ] as const
 
 export type FixtureOp = (typeof FIXTURE_OPS)[number]
 
 export const isFixtureOp = (op: unknown): op is FixtureOp => (FIXTURE_OPS as readonly unknown[]).includes(op)
 
-/** The wallet behind the guard; an armed `send` fault or hang answers here, after the guard let it through. */
-export function sendingWallet(inner: Eip1193Provider, fault: string | null, hang: boolean): Eip1193Provider {
+/**
+ * The wallet behind the guard; an armed `send` fault or hang answers here, after the guard let it through, and
+ * once `held` resolves, as a wallet whose prompt is still open.
+ */
+export function sendingWallet(inner: Eip1193Provider, fault: string | null, hang: boolean, held?: () => Promise<void>): Eip1193Provider {
 	return {
 		async request(args) {
+			await held?.()
 			if (fault === "REJECTED") throw new ProviderError(4001, "User rejected the request.")
 			if (fault === "LOST") throw new Error("the wallet's connection dropped")
 			if (hang) return new Promise<never>(() => {})

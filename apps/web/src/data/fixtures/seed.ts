@@ -3,7 +3,7 @@
  * a public balance, an allow list posted four minutes ago). Amounts are in base units of a 6-decimal
  * token. Labels and Aztec addresses are field elements, so each is below the BN254 modulus.
  */
-import { type Address, checksumAddress } from "viem"
+import { type Address, checksumAddress, type Hash } from "viem"
 import type { AztecAddress, PoolNoteStatus } from "../stack-types"
 import type { Deployment } from "../ports"
 import type { FixtureOp } from "./faults"
@@ -154,6 +154,12 @@ export interface WorldState {
 	poolAsset?: { balance: bigint; allowance: bigint }
 	/** An operator's pool, as pool1: sessions offer no deposit. */
 	operator?: true
+	/** Deposit transactions sent under `PENDING`, which the Ethereum read endpoint holds unmined until they drop. */
+	pendingTxs?: Hash[]
+	/** A deposit step's wallet request waits after the handoff, its prompt open, until `answerDeposits`. */
+	depositsHeld?: boolean
+	/** A deposit step waits before its handoff, as the adapter's reads before each prompt, until `releaseHandoffs`. */
+	handoffsHeld?: boolean
 }
 
 export function seedWorld(chainId: number): WorldState {

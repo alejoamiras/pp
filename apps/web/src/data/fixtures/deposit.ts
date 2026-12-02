@@ -1,14 +1,14 @@
 /**
  * The fixture deposit: the stack port's rules without a chain. Its amount checks and step order are the
  * stack's, each step goes out through the guarded wallet as the next one of its intent, and a step's
- * effect lands in the world only once it is done: the mint on the balance, an approval on the
- * allowance, the deposit as a new pending note.
+ * effect lands in the world only once it is done, or under the `UNCONFIRMED` fault: the mint on the
+ * balance, an approval on the allowance, the deposit as a new pending note.
  */
 import type { Address, Hash } from "viem"
 import { BridgeFailure, providerCode, type UiCode } from "../errors"
 import type { DepositPort, DepositQuote, DepositStep, DepositStepOutcome } from "../ports"
 import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
-import { sendingWallet } from "./faults"
+import { readGate, sendingWallet } from "./faults"
 import { FIXTURE_ASSET } from "./seed"
 import type { World } from "./world"
 
@@ -20,6 +20,8 @@ interface Intent {
 	readonly debit: bigint
 	next: number
 	open: boolean
+	/** The deposit's note, once it landed. */
+	commitment?: bigint
 }
 
 const fail = (code: UiCode): never => {
@@ -31,6 +33,7 @@ const approvals = (allowance: bigint, debit: bigint): bigint[] => (allowance >= 
 
 function applyStep(w: World, step: DepositStep, intent: Intent): void {
 	const note = step.kind === "deposit" ? { commitment: BigInt(w.nextHex(31)), label: BigInt(w.nextHex(31)) } : null
+	if (note) intent.commitment = note.commitment
 	w.update((s) => {
 		s.l1Block++
 		const asset = s.poolAsset ?? { balance: 0n, allowance: 0n }
@@ -49,7 +52,8 @@ type Ctx = { w: World; provider: Eip1193Provider; owner: Address }
 
 /** The step's hash, or `null` when the send failed past the handoff and may have gone out. */
 async function send(c: Ctx, fault: string | null, handoff: () => void): Promise<Hash | null> {
-	const wallet = guardedProvider(sendingWallet(c.provider, fault, c.w.takeHang("send")), handoff)
+	const held = () => c.w.until(() => !c.w.s.depositsHeld)
+	const wallet = guardedProvider(sendingWallet(c.provider, fault, c.w.takeHang("send"), held), handoff)
 	try {
 		return (await wallet.request({ method: "eth_sendTransaction", params: [{ from: c.owner, to: FIXTURE_ASSET }] })) as Hash
 	} catch (err) {
@@ -96,10 +100,20 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			if (!intent || !step || step.id !== stepId) return fail("DEPOSIT_STEP_REFUSED")
 			intent.open = false
 			if (w.s.walletChain !== w.s.chainId) fail("CHAIN_MISMATCH")
+			await w.until(() => !w.s.handoffsHeld)
 			const fault = w.takeFault("send")
 			const hash = await send(c, fault, handoff)
 			if (hash === null) return { status: "uncertain" }
-			if (fault === "PENDING") return { status: "uncertain", txHash: hash }
+			if (fault === "PENDING") {
+				w.update((s) => {
+					s.pendingTxs = [...(s.pendingTxs ?? []), hash]
+				})
+				return { status: "uncertain", txHash: hash }
+			}
+			if (fault === "UNCONFIRMED") {
+				applyStep(w, step, intent)
+				return { status: "uncertain", txHash: hash }
+			}
 			if (fault === "REVERTED") {
 				w.update((s) => void s.l1Block++)
 				return { status: "failed", code: "DEPOSIT_STEP_REVERTED", txHash: hash }
@@ -107,6 +121,12 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			applyStep(w, step, intent)
 			intent.open = ++intent.next < intent.steps.length
 			return { status: "done", txHash: hash }
+		},
+		async landed(intentId) {
+			live()
+			const intent = intents.get(intentId) ?? fail("DEPOSIT_STEP_REFUSED")
+			await readGate(w, "landed")
+			return intent.commitment !== undefined && w.s.notes.some((n) => n.commitment === intent.commitment)
 		},
 	}
 }

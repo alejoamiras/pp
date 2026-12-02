@@ -68,8 +68,9 @@ export type DepositCall = {
 }
 
 /**
- * Deep-frozen. `calls` is the approvals, then the deposit, each checked against the allowance and asset
- * config read from the chain and against this client's keys, never against the SDK's own plan.
+ * Deep-frozen. `calls` is the approvals that leave the entrypoint's allowance at exactly `debit`, encoded by this
+ * client for the pool's asset and entrypoint, then the SDK's deposit, checked against the asset config read from
+ * the chain and against this client's keys.
  */
 export type PreparedDeposit = {
 	value: bigint
@@ -77,6 +78,8 @@ export type PreparedDeposit = {
 	/** `value + fee`, what the entrypoint pulls from the owner. */
 	debit: bigint
 	asset: Address
+	/** The block the fee and the allowance behind `calls` were read at: the allowance is the plan's at this block and any later one until it moves. */
+	readAt: bigint
 	commitment: bigint
 	label: bigint
 	calls: readonly DepositCall[]
@@ -105,8 +108,9 @@ export interface PoolClient {
 	registrationStep(after?: bigint): Promise<RegistrationStep>
 	/**
 	 * Proves a deposit of `value` in the pool's asset to this client's owner. Never sends: send `calls` in
-	 * order from the owner, each after the previous one's successful receipt. The approvals fit the allowance
-	 * read here, so prepare again if it moved. Needs no balance and no signer.
+	 * order from the owner, each after the previous one's successful receipt. The approvals set the allowance
+	 * read here to exactly the debit, a zero reset first when another non-zero allowance stands, so prepare again
+	 * if it moved. Needs no balance and no signer.
 	 * @throws PoolClientError `AMOUNT_OUT_OF_RANGE`, `ASSET_NOT_ENABLED`, `DEPOSIT_CHECK_FAILED`
 	 */
 	prepareDeposit(value: bigint): Promise<PreparedDeposit>

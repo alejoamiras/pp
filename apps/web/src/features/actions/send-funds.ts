@@ -12,7 +12,7 @@ import {
 } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
 import { messageOf } from "../../data/errors"
-import { type LabelView, listFailureView } from "../../data/labels"
+import { type LabelView, labelOpen, listFailureView } from "../../data/labels"
 import type { LabelBalance } from "../../data/ports"
 import type { LabelFunds } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
@@ -32,6 +32,9 @@ export type SendFunds =
 	| { ready: false; status: string; paused: boolean; failed: boolean }
 	| { ready: true; funds: LabelFunds<LeftOut>[]; short: boolean }
 
+/** What the funds pay through: a label pays only where its row's button for the same spend is open (`labelOpen`). */
+export type FundsFor = Parameters<typeof labelOpen>[0]
+
 interface LabelRead {
 	balance: LabelBalance
 	view: LabelView | null
@@ -39,11 +42,11 @@ interface LabelRead {
 }
 
 /** One label's funds, or `null` while what decides them is still being read. */
-export function fundsOf({ balance, view, notes }: LabelRead): LabelFunds<LeftOut> | null {
+export function fundsOf({ balance, view, notes }: LabelRead, action: FundsFor = "transferPrivate"): LabelFunds<LeftOut> | null {
 	const { label } = balance
 	const out = (text: string) => ({ label, reason: { text, balance: balance.balance } })
 	if (view === null) return null
-	if (!view.can.send) return out(view.text)
+	if (!labelOpen(action, view)) return out(view.text)
 	if (notes.isError) return out("Notes unreadable")
 	if (!notes.data) return null
 	// The balance can count notes the wallet's notes read does not list yet.
@@ -56,13 +59,13 @@ const UNREADABLE = listFailureView("LIST_UNAVAILABLE")
 const answered = (a: Answered | undefined): boolean => a !== undefined && (a.data || a.error)
 
 /**
- * Every read the Send dialog plans from, under the keys the label rows read, so neither reads twice.
+ * Every read a spend across labels plans from (Send, or `action`'s), under the keys the label rows read, so neither reads twice.
  * With `at`, funds are ready only once each read they rest on answered since: the balances with data,
  * the allow-list record, each listed label's check and each payable label's notes. A check that answered
  * only with a failure since leaves its label out, though an earlier state would stand on the rows. A read
  * that cannot run (offline) or still runs keeps them reading.
  */
-export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null): SendFunds {
+export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null, action: FundsFor = "transferPrivate"): SendFunds {
 	const { source, aztec, refusal } = useApp()
 	const refused = refusal("balances") ?? refusal("notes")
 	const balances = useBalances(aztec, account, refused === null)
@@ -89,7 +92,7 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null)
 		const failedSince = since?.error === true && !since.data
 		return labelStateOf(failedSince ? { error: check.error, isError: true } : check).view
 	})
-	const payable = views.map((v) => v?.can.send === true)
+	const payable = views.map((v) => v !== null && labelOpen(action, v))
 	const notes = useLabelsNotes(
 		aztec,
 		account,
@@ -107,7 +110,7 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null)
 			notesSince.every((n, i) => !payable[i] || answered(n)))
 	const reading = { ready: false, status: fresh ? "Reading your labels…" : "Reading your labels again…", paused, failed: false } as const
 	if (!balances.data || !fresh) return reading
-	const funds = listed.map((balance, i) => fundsOf({ balance, view: views[i] ?? null, notes: notes[i] ?? { isError: false } }))
+	const funds = listed.map((balance, i) => fundsOf({ balance, view: views[i] ?? null, notes: notes[i] ?? { isError: false } }, action))
 	if (funds.some((f) => f === null)) return reading
 	const ready = funds as LabelFunds<LeftOut>[]
 	return { ready: true, funds: ready, short: ready.some((f) => "notes" in f && spendCap(f.notes) < f.balance) }

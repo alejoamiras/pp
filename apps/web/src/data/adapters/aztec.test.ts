@@ -163,14 +163,20 @@ describe("the Aztec adapter", () => {
 		expect([unmoved.mock.calls.length, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([1, 0, 0])
 	})
 
-	test("reads its own transaction's receipt as included, reverted at its block, or pending while not mined; another's is no answer", async () => {
+	test("reads its own transaction's receipt as included, reverted at its block and final only on the node's word, or pending while not mined; another's is no answer", async () => {
 		const r = rig()
 		const hash = at("1d") as Hex
 		const of = (ok: boolean, h: string = hash) => ({ ...receipt(ok), txHash: { toString: () => h } })
 		r.node.getTxReceipt.mockResolvedValueOnce(of(true))
 		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "success" })
 		r.node.getTxReceipt.mockResolvedValueOnce(of(false))
-		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "reverted", block: 17 })
+		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "reverted", block: 17, final: false })
+		for (const status of ["checkpointed", "proven"]) {
+			r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), status })
+			await expect(readReceipt(r.d.node, hash), status).resolves.toEqual({ status: "reverted", block: 17, final: false })
+		}
+		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), status: "finalized" })
+		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "reverted", block: 17, final: true })
 		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(true), isMined: () => false, isPending: () => true })
 		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "pending" })
 		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), blockNumber: undefined } as never)

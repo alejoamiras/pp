@@ -2,11 +2,15 @@ import { describe, expect, test } from "vitest"
 import {
 	ACCOUNT_INIT_NULLIFIERS,
 	assertSpendable,
+	exitFits,
 	fitsOneTx,
+	MAX_EXIT_LABELS_PER_TX,
+	MAX_NOTES_PER_BURN,
 	type PartShape,
 	partShape,
 	ragequitChunks,
 	singleCallAmounts,
+	TX_NULLIFIER_BUDGET,
 	txNullifiers,
 	worstHandshakes,
 } from "./chunks"
@@ -88,5 +92,15 @@ describe("the nullifier rule", () => {
 	] as const)("at the worst case: %s", (_, shape, count, fits) => {
 		expect(txNullifiers(shape, worstHandshakes(shape), ACCOUNT_INIT_NULLIFIERS)).toBe(count)
 		expect(fitsOneTx(shape)).toBe(fits)
+	})
+
+	test("only the entrypoint's calls bind a transaction of exits or unshields: its widest, every label 8 notes with change, stays in budget", () => {
+		// Each label's notes, then its change's delivery and that delivery's handshake, in the account's first transaction.
+		const widest = MAX_EXIT_LABELS_PER_TX * (MAX_NOTES_PER_BURN + 2) + 1 + ACCOUNT_INIT_NULLIFIERS
+		expect(widest).toBeLessThanOrEqual(TX_NULLIFIER_BUDGET)
+		expect([exitFits(parts([MAX_EXIT_LABELS_PER_TX, 8, 1])), exitFits(parts([MAX_EXIT_LABELS_PER_TX + 1, 1, 0]))]).toEqual([
+			true,
+			false,
+		])
 	})
 })

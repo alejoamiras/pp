@@ -210,7 +210,7 @@ export async function readReceipt(node: Pick<AztecNode, "getTxReceipt">, txHash:
 	if (r.hasExecutionSucceeded()) return { status: "success" }
 	const block = Number(r.blockNumber)
 	if (!Number.isSafeInteger(block)) throw new BridgeFailure("RPC_INCONSISTENT")
-	return { status: "reverted", block }
+	return { status: "reverted", block, final: r.status === TxStatus.FINALIZED }
 }
 
 /** A simulation's return value, whether aztec.js hands it back bare or under `result`. */

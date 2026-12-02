@@ -4,7 +4,6 @@ import {
 	getAddress,
 	type Hex,
 	hexToBigInt,
-	http,
 	isAddressEqual,
 	isHex,
 	type PublicClient,
@@ -13,10 +12,12 @@ import {
 	type TransactionReceipt,
 } from "viem"
 import { ENTRYPOINT_ABI, ERC20_ABI, POOL_VAULT_EVENTS_ABI } from "./abi.ts"
-import { checkDeposit, depositFee, expectedApprovals } from "./deposit.ts"
+import { checkDeposit, planDeposit } from "./deposit.ts"
 import { PoolClientError } from "./errors.ts"
 import { type RootReader, readRoots, staleRoot } from "./fresh.ts"
+import { discoverer, type ServedHeads, servedHeads } from "./discovery.ts"
 import { deriveKeys, normaliseSignature, verifySigner } from "./keys.ts"
+import { l1Transport } from "./l1-transport.ts"
 import { openNoteData } from "./note-data.ts"
 import { ownRegistration, type RegistrationReader, registrationStep } from "./registration.ts"
 import { type ArtifactSource, createArtifacts } from "./runtime/artifacts.ts"
@@ -114,7 +115,7 @@ function buildSpend(args: Transact, request: SpendRequest, change: ChangeOpening
 	}
 }
 
-type DepositContext = {
+export type DepositContext = {
 	pool: PoolConfig
 	owner: Address
 	sdk: Session
@@ -123,28 +124,41 @@ type DepositContext = {
 	keys: SpendKeys
 }
 
-async function prepareDeposit(value: bigint, c: DepositContext): Promise<PreparedDeposit> {
-	const { pool, owner, publicClient } = c
-	if (typeof value !== "bigint" || value <= 0n) throw new PoolClientError("AMOUNT_OUT_OF_RANGE", "value must be a positive bigint")
+/** The entrypoint's config for the pool's asset, refused when it does not take `value`. */
+async function assetConfig(value: bigint, { pool, publicClient }: DepositContext, blockNumber?: bigint) {
 	const config = await publicClient.readContract({
 		address: pool.entrypoint,
 		abi: ENTRYPOINT_ABI,
 		functionName: "assets",
 		args: [pool.asset],
+		...(blockNumber === undefined ? {} : { blockNumber }),
 	})
 	if (!config.enabled) throw new PoolClientError("ASSET_NOT_ENABLED", `the entrypoint does not take ${pool.asset}`)
 	if (value < config.minAmount) throw new PoolClientError("AMOUNT_OUT_OF_RANGE", `value is below the minimum deposit ${config.minAmount}`)
+	return config
+}
+
+/** Exported for its unit test; the package's API is `PoolClient.prepareDeposit`. */
+export async function prepareDeposit(value: bigint, c: DepositContext): Promise<PreparedDeposit> {
+	const { pool, owner, publicClient } = c
+	if (typeof value !== "bigint" || value <= 0n) throw new PoolClientError("AMOUNT_OUT_OF_RANGE", "value must be a positive bigint")
+	await assetConfig(value, c)
+	await c.artifacts.ensure("deposit")
+	const r = await c.sdk.session.prepareDeposit({ tokenId: pool.asset, value: toHex(value) as SdkHex })
+	// Read after proving, which takes long enough for the fee or the allowance to move, and both at one block that a
+	// caller can reread from.
+	const readAt = await freshHead(publicClient)
+	const config = await assetConfig(value, c, readAt)
 	const allowance = await publicClient.readContract({
 		address: pool.asset,
 		abi: ERC20_ABI,
 		functionName: "allowance",
 		args: [owner, pool.entrypoint],
+		blockNumber: readAt,
 	})
-	await c.artifacts.ensure("deposit")
-	const r = await c.sdk.session.prepareDeposit({ tokenId: pool.asset, value: toHex(value) as SdkHex })
-	const fee = depositFee(value, config.vettingFeeBPS)
-	const expected = { owner, asset: pool.asset, entrypoint: pool.entrypoint, value, approvals: expectedApprovals(allowance, value + fee) }
-	const prepared: PreparedDeposit = { value, fee, debit: value + fee, asset: pool.asset, ...checkDeposit(r, expected, c.keys) }
+	const { fee, debit, approvals } = planDeposit(value, config.vettingFeeBPS, allowance)
+	const expected = { owner, asset: pool.asset, entrypoint: pool.entrypoint, value, approvals }
+	const prepared: PreparedDeposit = { value, fee, debit, asset: pool.asset, readAt, ...checkDeposit(r, expected, c.keys) }
 	return deepFreeze(prepared)
 }
 
@@ -154,10 +168,11 @@ function client(
 	signature: Hex,
 	sdk: Session,
 	publicClient: PublicClient,
+	heads: ServedHeads,
 	artifacts: ReturnType<typeof createArtifacts>,
 ): PoolClient {
 	const keys = () => spendKeys(owner, signature, sdk.notes)
-	const sync = () => sdk.session.discoverNotes()
+	const sync = discoverer(sdk, heads)
 	const find = (commitment: bigint) => sdk.noteManager.getNotes().find((n) => n.isOwned && BigInt(n.commitment) === commitment)
 
 	async function ownedNote(commitment: bigint): Promise<PoolNoteView> {
@@ -320,9 +335,10 @@ export async function openPoolClient(a: {
 	const artifacts = createArtifacts(a.artifacts, { chainId: pool.chainId })
 	await verifySigner(owner, signature)
 	// CCIP-read off: a contract another party controls must not answer a read with a URL to fetch.
-	const publicClient = createPublicClient({ transport: http(pool.l1Rpc), ccipRead: false })
+	const heads = servedHeads()
+	const publicClient = createPublicClient({ transport: l1Transport(pool.l1Rpc, heads), ccipRead: false })
 	const chainId = await publicClient.getChainId()
 	if (chainId !== pool.chainId) throw new PoolClientError("CHAIN_MISMATCH", `RPC serves chain ${chainId}, the pool is on ${pool.chainId}`)
 	const sdk = await createSession({ pool, owner, keys: deriveKeys(owner, signature), artifacts, publicClient, prover: a.prover })
-	return client(pool, owner, signature, sdk, publicClient, artifacts)
+	return client(pool, owner, signature, sdk, publicClient, heads, artifacts)
 }
