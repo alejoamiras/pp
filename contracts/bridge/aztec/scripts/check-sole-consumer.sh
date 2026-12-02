@@ -220,7 +220,8 @@ dep_source() {
 	done < <(find "$dep/src" -name '*.nr' -print0 | sort -z)
 	id=$(package_id "$dep/Nargo.toml")
 	claim=""
-	for c in "${EXEMPT_CRATE[@]}"; do
+	for x in "${EXEMPTIONS[@]}"; do
+		c=${EXEMPT_CRATE[$x]}
 		if [ "$c" = "$(basename "$dep")" ] || [ "$c" = "${id% *}" ]; then claim=$c; fi
 	done
 	if [ -n "$claim" ]; then
@@ -309,7 +310,7 @@ assert_bound() {
 
 # The operands `_bind` hashes and consumes besides its two locals; a local named as one would change
 # what the hash or the consume reads.
-BIND_OPERANDS="erc20 portal name_word symbol_word decimals register_leaf_index"
+BIND_OPERANDS="self get_register_content_hash erc20 portal name_word symbol_word decimals register_leaf_index"
 
 check_bind() {
 	local src="$1" body f c name
@@ -331,7 +332,7 @@ check_bind() {
 	printf '%s' "$src" | grep -qE 'use register_hash_lib::(REGISTER_SECRET;|\{([^}]*, ?)?REGISTER_SECRET ?[,}])' ||
 		{ violation "the hub does not import REGISTER_SECRET from register_hash_lib"; return 1; }
 	printf '%s' "$body" |
-		grep -qE "consume_l1_to_l2_message\([a-z_]+, \[REGISTER_SECRET\], $f, register_leaf_index\)" ||
+		grep -qE "consume_l1_to_l2_message\([a-z][a-z0-9_]*, \[REGISTER_SECRET\], $f, register_leaf_index\)" ||
 		{ violation "_bind does not consume [REGISTER_SECRET] from l1_factory"; return 1; }
 	[ "$(count '\bREGISTER_SECRET\b' "$src")" -eq 2 ] ||
 		{ violation "REGISTER_SECRET is named beyond its import and _bind's consume"; return 1; }
@@ -740,7 +741,7 @@ self_test() {
 	fixture bind_factory_loop 's/(        )(self\.context\.consume_l1_to_l2_message\(content, \[REGISTER_SECRET\], l1_factory, register_leaf_index\);)/$1for l1_factory in [portal] { $2 }/'
 	expect bind_factory_loop "_bind does not open with the factory read, the content hash and the consume"
 	# The locals' names are free; what they hold, and the order they are used in, is not.
-	fixture bind_locals_renamed 's/let l1_factory = /let factory = /; s/, l1_factory, register_leaf_index/, factory, register_leaf_index/; s/let content = get_register/let message = get_register/; s/consume_l1_to_l2_message\(content, \[REGISTER_SECRET\]/consume_l1_to_l2_message(message, [REGISTER_SECRET]/'
+	fixture bind_locals_renamed 's/let l1_factory = /let factory2 = /; s/, l1_factory, register_leaf_index/, factory2, register_leaf_index/; s/let content = get_register/let message_v1 = get_register/; s/consume_l1_to_l2_message\(content, \[REGISTER_SECRET\]/consume_l1_to_l2_message(message_v1, [REGISTER_SECRET]/'
 	check_crate "$tmp/bind_locals_renamed/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the control with _bind's locals renamed is rejected" >&2; fails=$((fails + 1)); }
 	fixture bind_local_over_operand 's/let l1_factory = /let portal = /; s/, l1_factory, register_leaf_index/, portal, register_leaf_index/'
 	expect bind_local_over_operand "_bind binds portal over an operand of the register hash or the consume"
