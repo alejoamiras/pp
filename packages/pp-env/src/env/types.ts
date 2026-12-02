@@ -31,6 +31,12 @@ export type StartPoolEnvOptions = {
 	 * owns one ordered teardown and calls stop() itself.
 	 */
 	signals?: boolean
+	/**
+	 * Default false. On, the mock ASP serves a labels key this env holds and approves, in chain order,
+	 * every deposit whose label it can bind to its commitment, posting roots from a dedicated postman so
+	 * its sends never share a nonce with the deployer's. Off, approvals come only from `asp.approveLabel`.
+	 */
+	autoApprove?: boolean
 }
 
 export interface PoolEnv {

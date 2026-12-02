@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { type CliDeps, type CliStack, runCli } from "./cli.ts"
+import { type CliDeps, type CliStack, parseArgs, runCli } from "./cli.ts"
 
 function harness(start: CliDeps["startStack"]) {
 	const lines: string[] = []
@@ -28,6 +28,13 @@ const fakeStack = (stopped: string[]): CliStack => ({
 })
 
 describe("demo CLI", () => {
+	test("auto-approval is on unless --no-auto-approve", () => {
+		expect([parseArgs(["demo"]), parseArgs(["demo", "--no-auto-approve", "--keep"])]).toEqual([
+			{ keep: false, autoApprove: true },
+			{ keep: true, autoApprove: false },
+		])
+	})
+
 	test("bad arguments and set attach variables exit 2 before anything starts", async () => {
 		const h = harness(() => Promise.reject(new Error("must not start")))
 		expect(await runCli(["demo", "--kep"], h.deps)).toBe(2)

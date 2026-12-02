@@ -6,6 +6,7 @@ One command brings up everything the bridge and the pool need on one machine:
 bun run demo:prepare  # once per worktree (networked): the pool's checkout and the bridge contracts
 bun run demo          # boot (about 97 s), print how to reach it, tear down
 bun run demo --keep   # boot and hold until SIGINT, SIGTERM or SIGHUP
+bun run demo --no-auto-approve  # the mock ASP approves only what a caller asks it to
 bun run demo:smoke    # with the kept stack's PP_STACK_MANIFEST: bridge, claim, ragequit and settle once
 ```
 
@@ -14,7 +15,11 @@ sandbox harness. Then pp-env deploys the pool on that same anvil: the Poseidon l
 contracts, a 6-decimal test token and the mock ASP. The `bridge` step deploys one bridge generation
 for that token with entries paused (bridge-core's `@pp/bridge-core/deploy`), reads every binding
 back, checks that the hub is the v1 class and only then opens entries. The `seed` step registers
-the demo's pool user and gives it two approved notes of 100. The `bot` step starts `@pp/asp-bot` as
+the demo's pool user and gives it two approved notes of 100. By default the mock ASP also approves
+every later deposit it can bind to its commitment, so a deposit made from the page turns approved
+without a test or a person approving it; it posts those roots from anvil account 16, which pp-env
+funds and grants the postman role. `--no-auto-approve` turns that off for suites that approve
+labels themselves: both `with-stack.ts` scripts pass it. The `bot` step starts `@pp/asp-bot` as
 `<runId>-bot` on the bridge's ASP registry, whose poster and intake it derives from the run id, and
 approves the births of the bridge's labelled token. It finishes only once the first post has
 landed, and the manifest's `bot` block names its snapshot URL. Before starting the bot it mines one
@@ -137,8 +142,8 @@ depends on being re-posted.
 
 ## Accounts
 
-Anvil account 0 is the node's publisher; bridge actors start at 1; pp-env uses 13 (user) and 14
-(deployer); bridge-core's harness uses 15, which owns the stack's bridge. The demo's pool user is
+Anvil account 0 is the node's publisher; bridge actors start at 1; pp-env uses 13 (user), 14
+(deployer) and, with auto-approval on, 16 (the mock ASP's postman, outside anvil's 16 funded accounts); bridge-core's harness uses 15, which owns the stack's bridge. The demo's pool user is
 13 (registered, two approved notes of 100) and its separate Ethereum sender is 12: a bridge sent
 from the note owner's own address is refused. The probe suite also uses 10 to 12.
 
