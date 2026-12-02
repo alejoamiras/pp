@@ -162,6 +162,32 @@ export function walletRefusal(e: unknown): BridgeClientError | null {
 }
 
 /**
+ * viem's errors for a send that reached no node: a wallet without the send method (-32601, -32004,
+ * 4200), and a node's refusal for want of funds, which admits nothing to its pool.
+ */
+const NEVER_SENT: ReadonlySet<unknown> = new Set([
+	"MethodNotFoundRpcError",
+	"MethodNotSupportedRpcError",
+	"UnsupportedProviderMethodError",
+	"InsufficientFundsError",
+])
+
+/**
+ * The error a wallet send that went nowhere ends in, read like `isUserRejection`: the first error below
+ * viem's send wrappers names it. `CHAIN_MISMATCH` for viem's chain check before the request, `RPC_FAILED`
+ * with the class as source for `NEVER_SENT`, `null` for anything else, which may follow a broadcast.
+ *
+ * Only for a send whose repeat costs gas alone. Insufficient funds is viem's reading of the node's
+ * message: a wallet that broadcast through one node and reports another's refusal breaks it.
+ */
+export function neverSent(e: unknown): BridgeClientError | null {
+	const first = causeChain(e).find((x) => !SEND_WRAPPERS.has(field(x, "name")))
+	const name = first === undefined ? undefined : field(first, "name")
+	if (name === "ChainMismatchError") return new BridgeClientError("CHAIN_MISMATCH")
+	return typeof name === "string" && NEVER_SENT.has(name) ? new BridgeClientError("RPC_FAILED", { source: name }) : null
+}
+
+/**
  * Maps any thrown value to a `BridgeClientError` built from allow-listed identifiers only. It never
  * keeps a cause, a lower message, arguments, calldata or a serialized transaction, so whatever the
  * lower layers put in their messages (amounts, openings, signatures) stops here.

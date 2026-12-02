@@ -780,10 +780,17 @@ describe("registration through the stack session", () => {
 		}
 	})
 
-	test("asks the wallet once when viem would retry a failed send through wallet_sendTransaction, and the run reads it as uncertain", async () => {
+	test.each([
+		[-32000, "the node refused the transaction"],
+		[-32000, "insufficient funds for gas * price + value"],
+		[-32000, "nonce too low"],
+		[-32000, "already known"],
+		[-32000, "replacement transaction underpriced"],
+		[-32602, "invalid params"],
+	])("asks the wallet once when viem would retry a send failed with %i %j, and the run reads it as uncertain", async (code, message) => {
 		const { r, sends } = registering({
 			onSend: () => {
-				throw Object.assign(new Error("the node refused the transaction"), { code: -32000 })
+				throw Object.assign(new Error(message), { code })
 			},
 		})
 		const session = await r.open()

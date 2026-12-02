@@ -8,11 +8,18 @@ describe("bridge-core's errors as the page reads them", () => {
 			new BridgeClientError("SPEND_MISMATCH", { source: "UserRejectedRequestError" }),
 			new BridgeClientError("RPC_FAILED", { source: "ARTIFACT_MISMATCH" }),
 			new BridgeClientError("SPEND_MISMATCH", { source: "ProofGenerationFailed" }),
+			new BridgeClientError("UNCERTAIN", { source: "InsufficientFundsError" }),
+			new BridgeClientError("RPC_FAILED", { source: "MethodNotFoundRpcError" }),
 			new Error("boom"),
 			{ code: "RPC_FAILED", source: "UserRejectedRequestError" },
 			null,
 			undefined,
 		]
 		for (const err of passed) expect(asPageError(err), String(err)).toBe(err)
+	})
+
+	test("reads a send the node refused for want of funds as the sender's missing ETH", () => {
+		const err = asPageError(new BridgeClientError("RPC_FAILED", { source: "InsufficientFundsError" }))
+		expect(err).toMatchObject({ code: "SENDER_NO_ETH" })
 	})
 })
