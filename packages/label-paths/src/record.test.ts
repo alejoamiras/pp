@@ -5,7 +5,7 @@ import { join } from "node:path"
 import ts from "typescript"
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import pkg from "../package.json"
-import { combineRoots } from "@pp/bridge-spec"
+import { combineRoots, MAX_SUBTREE_DEPTH } from "@pp/bridge-spec"
 import {
 	BIRTH_INTAKE_SLOT,
 	checkRootRecord,
@@ -420,7 +420,10 @@ describe("readRootRecord", () => {
 		expect([MAX_OBSERVATION_LAG, MAX_ROOT_AGE, SPEND_WINDOW]).toEqual(
 			["MAX_OBSERVATION_LAG", "MAX_ROOT_AGE", "SPEND_WINDOW"].map(global),
 		)
-		expect(MAX_LEAVES).toBe(2 ** 18)
+		expect(main).toContain("\n    global MAX_LIST_SIZE: u32 = 1 << MAX_SUBTREE_DEPTH;\n")
+		const ppHash = readFileSync(join(REGISTRY_DIR, "../pp_hash/src/lib.nr"), "utf8")
+		expect(Number(ppHash.match(/\npub global MAX_SUBTREE_DEPTH: u32 = (\d+);\n/)![1])).toBe(MAX_SUBTREE_DEPTH)
+		expect(MAX_LEAVES).toBe(2 ** MAX_SUBTREE_DEPTH)
 	})
 
 	it("reads each field where the artifact's getters lay it out, so a reorder on either side fails here", () => {
@@ -455,12 +458,16 @@ describe("readRootRecord", () => {
 		expect(RECORD_LAYOUT.map(({ noir, type, slot }) => ({ noir, type, slot }))).toEqual([...record, ...sizes])
 		// The getters must read what the reader reads: `current` as `WithHash` over the whole record, the sizes at
 		// SIZES_SLOT. The TXE suite pins the raw sizes words themselves (`raw_sizes`).
-		expect(crate).toMatch(new RegExp(`\\bcurrent: PublicMutable<WithHash<RootRecord, ${record.length}>, Context>,`))
+		expect(crate).toMatch(new RegExp(`\\bpub global RECORD_FIELDS: u32 = ${record.length};`))
+		expect(crate).toMatch(/\bcurrent: PublicMutable<WithHash<RootRecord, RECORD_FIELDS>, Context>,/)
 		expect(crate).toMatch(/\bfn get_sizes\(\) -> ListSizes \{\s*self\.context\.storage_read\(SIZES_SLOT\)\s*\}/)
-		expect(production.match(/\bstorage_write\(SIZES_SLOT, ListSizes \{/g)).toHaveLength(2)
-		expect(production.match(/\bstorage_(read|write)\(SIZES_SLOT\b/g)).toHaveLength(3)
+		expect(crate).toMatch(
+			/\bfn write_sizes\(context: PublicContext, sizes: ListSizes\) \{\s*context\.storage_write\(SIZES_SLOT, sizes\);\s*\}/,
+		)
+		expect(production.match(/\bwrite_sizes\(self\.context, ListSizes \{/g)).toHaveLength(2)
+		expect(production.match(/\bstorage_(read|write)\(SIZES_SLOT\b/g)).toHaveLength(2)
 
-		// `WithHash<RootRecord, 6>` takes one slot per field and one for the hash, up to the next declared slot.
+		// `WithHash<RootRecord, RECORD_FIELDS>` takes one slot per field and one for the hash, up to the next declared slot.
 		const layout = artifact.outputs.globals.storage[0].value.fields[1].value.fields as {
 			name: string
 			value: { fields: { value: { value: string } }[] }

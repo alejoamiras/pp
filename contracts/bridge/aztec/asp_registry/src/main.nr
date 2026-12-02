@@ -13,11 +13,15 @@ pub contract AspRootRegistry {
     use crate::label_check::MAX_OBSERVATION_LAG;
     use pp_hash::{hash_2, MAX_SUBTREE_DEPTH};
     use aztec::{
+        context::PublicContext,
         macros::{events::event, functions::{external, initializer, view}, storage::storage},
         protocol::{address::AztecAddress, traits::{Deserialize, Packable, Serialize}},
         state_vars::{PublicImmutable, PublicMutable},
         utils::WithHash,
     };
+
+    /// `RootRecord`'s packed length: one storage slot per field, then `WithHash`'s hash in the next.
+    pub global RECORD_FIELDS: u32 = 6;
 
     #[derive(Deserialize, Eq, Packable, Serialize)]
     pub struct RootRecord {
@@ -29,6 +33,16 @@ pub contract AspRootRegistry {
         /// `hash_2([pool_root, birth_root])`, or 0 in a cleared record. Last, so every other field keeps
         /// its storage offset.
         pub root: Field,
+    }
+
+    impl RootRecord {
+        fn posted(sequence: u64, pool_root: Field, birth_root: Field, l1_block: u64, root_time: u64) -> Self {
+            RootRecord { sequence, pool_root, birth_root, l1_block, root_time, root: hash_2([pool_root, birth_root]) }
+        }
+
+        fn cleared(sequence: u64) -> Self {
+            RootRecord { sequence, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0 }
+        }
     }
 
     // Events keep the order of several updates in one block, which a storage read at its end loses.
@@ -82,7 +96,7 @@ pub contract AspRootRegistry {
         admin: PublicImmutable<AztecAddress, Context>,
         poster: PublicMutable<AztecAddress, Context>,
         // Stored with its hash so a private read proves one slot instead of one per field.
-        current: PublicMutable<WithHash<RootRecord, 6>, Context>,
+        current: PublicMutable<WithHash<RootRecord, RECORD_FIELDS>, Context>,
         birth_intake: PublicMutable<AztecAddress, Context>,
     }
 
@@ -123,15 +137,22 @@ pub contract AspRootRegistry {
         assert(pool_size != 0, "zero pool size");
         assert((birth_size == 0) == (birth_root == 0), "birth size and root disagree");
         assert((pool_size <= MAX_LIST_SIZE) & (birth_size <= MAX_LIST_SIZE), "size too large");
-        let root = hash_2([pool_root, birth_root]);
+        let record = RootRecord::posted(sequence, pool_root, birth_root, l1_block, root_time);
         // A cleared record's 0 means "nothing posted"; no post may look like one.
-        assert(root != 0, "zero root");
-        self.storage.current.write(WithHash::new(
-            RootRecord { sequence, pool_root, birth_root, l1_block, root_time, root },
-        ));
-        self.context.storage_write(SIZES_SLOT, ListSizes { pool: pool_size, birth: birth_size });
+        assert(record.root != 0, "zero root");
+        self.storage.current.write(WithHash::new(record));
+        write_sizes(self.context, ListSizes { pool: pool_size, birth: birth_size });
         self.emit(
-            RootPosted { sequence, pool_root, birth_root, l1_block, root_time, root, pool_size, birth_size },
+            RootPosted {
+                sequence,
+                pool_root,
+                birth_root,
+                l1_block,
+                root_time,
+                root: record.root,
+                pool_size,
+                birth_size,
+            },
         );
     }
 
@@ -142,12 +163,10 @@ pub contract AspRootRegistry {
     /// sequence cannot run out.
     #[external("public")]
     fn set_poster(next: AztecAddress) {
-        assert(self.msg_sender() == self.storage.admin.read(), "not admin");
+        assert_admin(self.msg_sender(), self.storage.admin.read());
         let sequence = self.storage.current.read().get_value().sequence + 1;
-        self.storage.current.write(WithHash::new(
-            RootRecord { sequence, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0 },
-        ));
-        self.context.storage_write(SIZES_SLOT, ListSizes { pool: 0, birth: 0 });
+        self.storage.current.write(WithHash::new(RootRecord::cleared(sequence)));
+        write_sizes(self.context, ListSizes { pool: 0, birth: 0 });
         self.storage.poster.write(next);
         self.emit(PosterChanged { sequence, poster: next });
     }
@@ -155,9 +174,20 @@ pub contract AspRootRegistry {
     /// Zero pauses shields anchored after it: the token's read of the intake rejects it.
     #[external("public")]
     fn set_birth_intake(next: AztecAddress) {
-        assert(self.msg_sender() == self.storage.admin.read(), "not admin");
+        assert_admin(self.msg_sender(), self.storage.admin.read());
         self.storage.birth_intake.write(next);
         self.emit(BirthIntakeChanged { intake: next });
+    }
+
+    #[contract_library_method]
+    fn assert_admin(sender: AztecAddress, admin: AztecAddress) {
+        assert(sender == admin, "not admin");
+    }
+
+    // The only write of the sizes `get_sizes` reads.
+    #[contract_library_method]
+    fn write_sizes(context: PublicContext, sizes: ListSizes) {
+        context.storage_write(SIZES_SLOT, sizes);
     }
 
     #[external("public")]

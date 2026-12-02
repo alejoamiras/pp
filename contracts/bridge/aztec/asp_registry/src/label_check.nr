@@ -6,7 +6,7 @@
 //!   `anchor + SPEND_WINDOW`.
 //! So a record serves anchors up to `root_time + 1800`, and their spends land by `root_time + 3600`.
 
-use crate::AspRootRegistry::{self, RootRecord};
+use crate::AspRootRegistry::{self, RECORD_FIELDS, RootRecord};
 use aztec::{
     context::{PrivateContext, PublicContext},
     history::storage::public_storage_historical_read,
@@ -81,7 +81,7 @@ pub(crate) fn fresh_root(context: &mut PrivateContext, registry: AztecAddress) -
 
 /// The whole record, read through its stored hash: one slot proven instead of one per field.
 pub(crate) fn record_at_anchor(context: &mut PrivateContext, registry: AztecAddress) -> RootRecord {
-    WithHash::<RootRecord, 6>::historical_public_storage_read(
+    WithHash::<RootRecord, RECORD_FIELDS>::historical_public_storage_read(
         context.get_anchor_block_header(),
         registry,
         AspRootRegistry::storage_layout().current.slot,

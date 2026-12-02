@@ -1,4 +1,4 @@
-use crate::AspRootRegistry::{self, ListSizes, RootRecord, SIZES_SLOT};
+use crate::AspRootRegistry::{self, ListSizes, RECORD_FIELDS, RootRecord, SIZES_SLOT};
 use aztec::{
     event::event_interface::EventInterface,
     ephemeral::EphemeralArray,
@@ -100,6 +100,18 @@ pub unconstrained fn current(s: Setup) -> RootRecord {
 
 pub unconstrained fn sizes(s: Setup) -> ListSizes {
     s.env.view_public(AspRootRegistry::at(s.registry).get_sizes())
+}
+
+/// The record's raw slots, in storage order, as off-chain readers fetch them.
+pub unconstrained fn raw_record(s: Setup) -> [Field; RECORD_FIELDS] {
+    let slot = AspRootRegistry::storage_layout().current.slot;
+    s.env.public_context_at(s.registry, |context| {
+        let mut words = [0; RECORD_FIELDS];
+        for i in 0..RECORD_FIELDS {
+            words[i] = context.storage_read(slot + i as Field);
+        }
+        words
+    })
 }
 
 /// The two raw slots off-chain readers fetch: `[pool, birth]`.
