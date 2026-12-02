@@ -293,6 +293,7 @@ path_deps() {
 	while [ "${#queue[@]}" -gt 0 ]; do
 		dir="${queue[0]}"
 		queue=("${queue[@]:1}")
+		[ -f "$dir/Nargo.toml" ] || { violation "$(basename "$dir") has no Nargo.toml"; return 1; }
 		rels=$(manifest_paths "$dir/Nargo.toml") ||
 			{ violation "$(basename "$dir")/Nargo.toml line $rels is not in a form the guard reads"; return 1; }
 		while IFS= read -r rel; do
@@ -311,15 +312,72 @@ fn_body() {
 	printf '%s' "$2" | sed -E "s/.*fn $1[[:space:]]*\(/(/; s/ fn .*//"
 }
 
-# Every name a `let`, a `for` or a closure's parameters bind in $1 (tuple patterns included, type
-# annotations dropped). A closure is a `|` where an expression starts (after `(`, `[`, `,`, `=`, `{`,
-# `;`, `=>` or `return`), where no `|` operator can stand.
+# shellcheck disable=SC2016
+# Perl: `names(LIST)` prints every name a comma-separated list of patterns binds. Each pattern loses
+# its own type annotation (a lone `:` outside its brackets) and its path segments (`crate::`); every
+# other lower-case word counts, struct fields included, so a pattern can over-report but not hide.
+PATTERN_NAMES_PL='
+	sub names {
+		my ($s, $d, $cur, @pats) = (shift, 0, "");
+		for my $ch (split //, $s) {
+			$d++ if $ch =~ /[({\[]/;
+			$d-- if $ch =~ /[)}\]]/;
+			if ($ch eq "," && !$d) { push @pats, $cur; $cur = ""; next }
+			$cur .= $ch;
+		}
+		for my $pat (@pats, $cur) {
+			my ($e, $out) = (0, "");
+			for (my $i = 0; $i < length $pat; $i++) {
+				my $ch = substr($pat, $i, 1);
+				$e++ if $ch =~ /[({\[]/;
+				$e-- if $ch =~ /[)}\]]/;
+				if ($ch eq ":" && substr($pat, $i + 1, 1) eq ":") { $out .= "::"; $i++; next }
+				last if $ch eq ":" && !$e;
+				$out .= $ch;
+			}
+			$out =~ s/\b[a-z_][a-z0-9_]*\s*:://g;
+			while ($out =~ /\b([a-z_][a-z0-9_]*)\b/g) { print "$1\n" unless $1 eq "mut" }
+		}
+	}'
+
+# Every name a `let`, a `for` or a closure's parameters bind in $1. A closure is a `|` where an
+# expression starts (after `(`, `[`, `,`, `=`, `{`, `;`, `:`, `=>` or `return`), where no `|`
+# operator can stand. A closure's parameters bind only inside it, so a closure nested directly in
+# another needs no reading of its own: no top-level statement sees either.
 bound_names() {
-	printf '%s' "$1" | perl -ne '
-		sub names { my $l = shift; $l =~ s/:[^,)]*//g; while ($l =~ /\b([a-z_][a-z0-9_]*)\b/g) { print "$1\n" unless $1 eq "mut" } }
+	printf '%s' "$1" | perl -ne "$PATTERN_NAMES_PL"'
 		while (/\blet\s+(.*?)\s*=(?!=)/g) { names($1) }
 		while (/\bfor\s+(.*?)\s+in\b/g) { names($1) }
-		while (/(?:^|[(\[,={;]|=>|\breturn)\s*\|([^|]*)\|/g) { names($1) }'
+		while (/(?:^|[(\[,={;:]|=>|\breturn)\s*\|([^|]*)\|/g) { names($1) }'
+}
+
+# The names the parameter list $1 binds.
+param_names() {
+	printf '%s' "$1" | perl -0777 -ne "$PATTERN_NAMES_PL"' names($_)'
+}
+
+# The parameter list, without its parentheses, of the function whose text from its parameters on is
+# $1; fails if the list never closes.
+fn_params() {
+	printf '%s' "$1" | perl -0777 -ne '
+		my $d = 0;
+		for my $i (0 .. length($_) - 1) {
+			my $c = substr($_, $i, 1);
+			$d++ if $c eq "(";
+			$d-- if $c eq ")";
+			if (!$d) { print substr($_, 1, $i - 1); exit 0 }
+		}
+		exit 1'
+}
+
+# Whether the cleaned header $2 is in $1 exactly once, with no attribute before it.
+lone_header() {
+	printf '%s' "$1" | HEAD="$2" perl -0777 -ne '
+		my $at = index($_, $ENV{HEAD});
+		exit 1 if $at < 0 || index($_, $ENV{HEAD}, $at + 1) >= 0;
+		my $pre = substr($_, 0, $at);
+		$pre =~ s/\s+\z//;
+		exit($pre eq "" || $pre =~ /[{};]\z/ ? 0 : 1)'
 }
 
 # The top-level statements of the function whose text from its parameters on is $1, one per line:
@@ -370,6 +428,8 @@ BIND_OPERANDS="self get_register_content_hash erc20 portal name_word symbol_word
 check_bind() {
 	local src="$1" body f c name
 	[ "$(count 'fn _bind ?\(' "$src")" -eq 1 ] || { violation "no single _bind function"; return 1; }
+	lone_header "$src" "$(printf '%s' '#[internal("private")] fn _bind(' | clean)" ||
+		{ violation "_bind is not marked #[internal(\"private\")] alone"; return 1; }
 	body=$(fn_body _bind "$src")
 	# The sender is the storage-bound factory, read in this body, not a parameter; the content is the
 	# register hash of the arguments. Their local names are free, as in claim_from_pool.
@@ -403,8 +463,11 @@ check_bind() {
 check_claim() {
 	local src="$1" body params r p k s c
 	[ "$(count 'fn claim_from_pool ?\(' "$src")" -eq 1 ] || { violation "no single claim_from_pool function"; return 1; }
+	lone_header "$src" "$(printf '%s' '#[external("private")] fn claim_from_pool(' | clean)" ||
+		{ violation "claim_from_pool is not marked #[external(\"private\")] alone"; return 1; }
 	body=$(fn_body claim_from_pool "$src")
-	params=$(printf '%s' "$body" | sed -E 's/\).*//')
+	params=$(fn_params "$body") || { violation "claim_from_pool's parameter list does not close"; return 1; }
+	! printf '%s' "$params" | grep -qE '\bmut\b' || { violation "claim_from_pool takes a mutable parameter"; return 1; }
 	printf '%s' "$params" | grep -qE '\bclaim_salt:' || { violation "claim_from_pool does not take claim_salt"; return 1; }
 	! printf '%s' "$params" | grep -qi secret || { violation "claim_from_pool takes a secret parameter"; return 1; }
 
@@ -419,10 +482,18 @@ check_claim() {
 	c=$(bind_once "$body" "bridge_content_v1\(nullifier, $k, amount\)") ||
 		{ violation "claim_from_pool does not build the content once with bridge_content_v1(nullifier, commitment, amount)"; return 1; }
 
-	local args
-	args=$(printf '%s' "$params" | grep -oE '[a-z_][a-z0-9_]*:' | tr -d ':' | tr '\n' ' ')
+	local args assigned
+	args=$(param_names "$params" | tr '\n' ' ')
 	assert_bound "$body" "$r $p $k $s $c" claim_from_pool || return 1
-	assert_bound "$body" "$args" claim_from_pool 0 || return 1
+	assert_bound "$body" "self $args" claim_from_pool 0 || return 1
+	# An assignment changes a value without a binding: to `self` (its storage or context), a pinned
+	# local or a parameter.
+	assigned=$(printf '%s' "$body" | NAMES="self $r $p $k $s $c $args" perl -ne '
+		my %pinned = map { $_ => 1 } split " ", $ENV{NAMES};
+		while (/(?<![\w.:])(?<!let )(?<!mut )([a-z_][a-z0-9_]*)(?:\s*(?:\.\s*\w+|\[[^\]]*\]))*\s*(?:[-+*\/%&|^]|<<|>>)?=(?![=>])/g) {
+			if ($pinned{$1}) { print $1; exit }
+		}')
+	[ -z "$assigned" ] || { violation "claim_from_pool assigns to $assigned"; return 1; }
 
 	if [ "$(count 'consume_l1_to_l2_message\(' "$body")" -ne 1 ] ||
 		! printf '%s' "$body" | grep -qE "consume_l1_to_l2_message\($c, \[$s\], $p, message_leaf_index\)"; then
@@ -433,16 +504,19 @@ check_claim() {
 	printf '%s' "$body" | grep -qF -- "$mint" ||
 		{ violation "claim_from_pool does not mint with self.call(LabelledToken::at(token).mint_from_bridge(recipient, amount, label))"; return 1; }
 
-	# The matches above can sit in a branch never taken, a loop or a closure. As top-level statements,
-	# the five bindings run first, then the consume, then the mint, on every call.
-	local stmt bound=0 state=binding
+	# The matches above can sit in a branch never taken, a loop or a closure, or ahead of the binding
+	# they read. As top-level statements, each binding follows the ones it reads, then the consume,
+	# then the mint, run on every call.
+	local stmt seen="" state=binding
 	while IFS= read -r stmt; do
 		case $state in
 		binding)
 			case $stmt in
-			"let $r = self.msg_sender();" | "let $p = self.storage.portal_of.at(token).read();" | \
-				"let $k = hash_2([change_precommitment, label]);" | "let $s = derive_claim_secret(claim_salt, $r);" | \
-				"let $c = bridge_content_v1(nullifier, $k, amount);") bound=$((bound + 1)) ;;
+			"let $r = self.msg_sender();") seen="$seen r" ;;
+			"let $p = self.storage.portal_of.at(token).read();") seen="$seen p" ;;
+			"let $k = hash_2([change_precommitment, label]);") seen="$seen k" ;;
+			"let $s = derive_claim_secret(claim_salt, $r);") case $seen in *r*) seen="$seen s" ;; esac ;;
+			"let $c = bridge_content_v1(nullifier, $k, amount);") case $seen in *k*) seen="$seen c" ;; esac ;;
 			"self.context.consume_l1_to_l2_message($c, [$s], $p, message_leaf_index);") state=consumed ;;
 			esac
 			;;
@@ -452,33 +526,41 @@ check_claim() {
 			;;
 		esac
 	done <<<"$(top_statements "$body")"
-	[ "$bound" -eq 5 ] && [ "$state" = minted ] ||
+	[ "$(printf '%s' "$seen" | wc -w)" -eq 5 ] && [ "$state" = minted ] ||
 		{ violation "claim_from_pool does not bind its five values, consume, then mint, as top-level statements"; return 1; }
 }
 
-# Each function the pinned dataflow calls, the hub's dependency that must provide it and that
-# dependency's directory beside the hub.
-PINNED_IMPORTS="get_register_content_hash:register_hash_lib:register_hash derive_claim_secret:claim_secret_lib:claim_secret bridge_content_v1:bridge_message:bridge_message hash_2:pp_hash:pp_hash"
+# Each item the pinned dataflow names, the hub's dependency that must provide it, that dependency's
+# directory beside the hub, and how the hub uses the item: as a function it calls, or as the head of
+# a path (the token's interface, `LabelledToken::at`).
+PINNED_IMPORTS="get_register_content_hash:register_hash_lib:register_hash:call derive_claim_secret:claim_secret_lib:claim_secret:call bridge_content_v1:bridge_message:bridge_message:call hash_2:pp_hash:pp_hash:call LabelledToken:labelled_token:labelled_token:path"
 
-# The pinned dataflow names each function above, so each must be its dependency's: the dependency is
-# the hub's sibling directory of its name, every mention of the dependency heads a `use` path, every
-# mention of the function is a call or a plain import from it, and no glob import brings in another.
+# The pinned dataflow names each item above, so each must be its dependency's: every mention of the
+# dependency heads a `use` path, the dependency is the hub's sibling directory of its name, every
+# mention of the item is a plain import from it or its use (a call; a path), and no glob import, in
+# any spelling, brings in another. src/main.nr, which holds the contract, imports each function
+# itself. The token's crate is pinned only once the hub names it: the exemptions' own checks place it.
 check_imports() {
-	local crate="$1" src="$2" entry fn dep dir rest
-	[ "$(count '::\*' "$src")" -eq 0 ] || { violation "the hub imports by glob"; return 1; }
+	local crate="$1" src="$2" entry item dep dir form main rest
+	[ "$(count '\buse\b[^;]*\*' "$src")" -eq 0 ] || { violation "the hub imports by glob"; return 1; }
+	main=$(clean <"$crate/src/main.nr")
 	for entry in $PINNED_IMPORTS; do
-		IFS=: read -r fn dep dir <<<"$entry"
-		grep -qxF "$dep = { path = \"../$dir\" }" "$crate/Nargo.toml" ||
-			{ violation "the hub does not take $dep from its sibling directory $dir"; return 1; }
+		IFS=: read -r item dep dir form <<<"$entry"
 		[ "$(count "\\b$dep\\b" "$src")" -eq "$(count "(^|[^[:alnum:]_:])use $dep::" "$src")" ] ||
 			{ violation "the hub names $dep other than as the head of a use path"; return 1; }
-		printf '%s' "$src" | grep -qE "use $dep::($fn;|\\{([^}]*, ?)?$fn ?[,}])" ||
-			{ violation "the hub does not import $fn from $dep"; return 1; }
-		rest=$(printf '%s' "$src" | FN="$fn" DEP="$dep" perl -pe '
+		if [ "$form" = call ] || [ "$(count "\\b$dep\\b" "$src")" -ne 0 ]; then
+			grep -qxF "$dep = { path = \"../$dir\" }" "$crate/Nargo.toml" ||
+				{ violation "the hub does not take $dep from its sibling directory $dir"; return 1; }
+		fi
+		if [ "$form" = call ]; then
+			printf '%s' "$main" | grep -qE "use $dep::($item;|\\{([^}]*, ?)?$item ?[,}])" ||
+				{ violation "src/main.nr does not import $item from $dep"; return 1; }
+		fi
+		rest=$(printf '%s' "$src" | ITEM="$item" DEP="$dep" FORM="$form" perl -pe '
 			s/\buse \Q$ENV{DEP}\E::(?:\{ ?\w+(?: ?, ?\w+)* ?,? ?\}|\w+) ?;//g;
-			s/(?<![\w.:])(?<!fn )\Q$ENV{FN}\E ?\(/(/g')
-		[ "$(count "\\b$fn\\b" "$rest")" -eq 0 ] ||
-			{ violation "the hub names $fn other than in a call or a plain import from $dep"; return 1; }
+			if ($ENV{FORM} eq "call") { s/(?<![\w.:])(?<!fn )\Q$ENV{ITEM}\E ?\(/(/g } else { s/(?<![\w.:])\Q$ENV{ITEM}\E ?:://g }')
+		[ "$(count "\\b$item\\b" "$rest")" -eq 0 ] ||
+			{ violation "the hub names $item other than in a ${form/path/path head} or a plain import from $dep"; return 1; }
 	done
 }
 
@@ -518,6 +600,10 @@ check_hub() {
 	fi
 	n=$(count 'mint_from_bridge[[:space:]]*\(' "$src")
 	[ "$n" -eq 1 ] || { violation "expected 1 mint_from_bridge call in the hub, found $n"; return 1; }
+	# A user macro could rewrite the functions read below after this scan; the aztec-nr macros the
+	# hub uses come from its git dependencies, which are not scanned.
+	[ "$(count '\bquote\b|\bcomptime[[:space:]]*[^{[:space:]]|\bas[[:space:]]+(external|internal)\b' "$all")" -eq 0 ] ||
+		{ violation "the hub or a path dependency holds quote, a comptime item or an alias named external or internal"; return 1; }
 
 	check_bind "$src" || return 1
 	check_claim "$src" || return 1
@@ -570,11 +656,12 @@ contract Hub {
 # Writes fixture $1 as CONTROL with the perl substitution $2 applied (which must change it), beside
 # a stand-in for each pinned dependency.
 fixture() {
-	local dir="$tmp/$1/hub" base out entry fn dep lib
+	local dir="$tmp/$1/hub" base out entry fn dep lib form
 	mkdir -p "$dir/src"
 	printf '[package]\nname = "hub"\ntype = "contract"\n[dependencies]\n' >"$dir/Nargo.toml"
 	for entry in $PINNED_IMPORTS; do
-		IFS=: read -r fn dep lib <<<"$entry"
+		IFS=: read -r fn dep lib form <<<"$entry"
+		[ "$form" = call ] || continue
 		printf '%s = { path = "../%s" }\n' "$dep" "$lib" >>"$dir/Nargo.toml"
 		mkdir -p "$tmp/$1/$lib/src"
 		printf '[package]\nname = "%s"\ntype = "lib"\n' "$dep" >"$tmp/$1/$lib/Nargo.toml"
@@ -840,6 +927,14 @@ self_test() {
 	for form in 1 2 3 4; do
 		expect "manifest_form_$form" "hub/Nargo.toml line 9 is not in a form the guard reads"
 	done
+	fixture manifest_form_5 's/(\n}\n)$/\n$1/'
+	mkdir -p "$tmp/manifest_form_5/evil/src"
+	printf 'evil = { path = "../evil" }\n' >>"$tmp/manifest_form_5/hub/Nargo.toml"
+	expect manifest_form_5 "evil has no Nargo.toml"
+	fixture token_toml_twice 's/(\n}\n)$/\n$1/'
+	token_dep token_toml_twice '' ''
+	printf 'name = "labelled_token"\n' >>"$tmp/token_toml_twice/labelled_token/Nargo.toml"
+	expect token_toml_twice "$off its Nargo.toml must give [package] name = \"labelled_token\" and a type once each, as plain strings, with no multi-line string"
 
 	fixture second_mint 's/(\n}\n)$/\n    fn mint_more(token: AztecAddress, to: AztecAddress, amount: u128, label: Field) {\n        self.call(LabelledToken::at(token).mint_from_bridge(to, amount, label));\n    }$1/'
 	expect second_mint "expected 1 mint_from_bridge call in the hub, found 2"
@@ -932,6 +1027,23 @@ self_test() {
 	expect claim_binder_1 "claim_from_pool rebinds amount"
 	fixture claim_binder_2 's/(        self\.context\.consume_l1_to_l2_message\(content, \[secret\])/        let f = |recipient| recipient;\n$1/'
 	expect claim_binder_2 "claim_from_pool rebinds recipient"
+	local before_consume='s/(        self\.context\.consume_l1_to_l2_message\(content, \[secret\])/'
+	fixture claim_binder_3 "${before_consume}        let Box { v: amount } = Box { v: 7 };\\n\$1/"
+	expect claim_binder_3 "claim_from_pool rebinds amount"
+	fixture claim_binder_4 "${before_consume}        let crate::Box { amount } = Box { amount: 7 };\\n\$1/"
+	expect claim_binder_4 "claim_from_pool rebinds amount"
+	fixture claim_binder_5 's/(        let recipient = self\.msg_sender\(\);\n)/        let self = wrap(self);\n$1/'
+	expect claim_binder_5 "claim_from_pool rebinds self"
+	fixture claim_param_1 "s/        amount: u128,/        amount : u128,/; ${before_consume}        let amount = 7;\\n\$1/"
+	expect claim_param_1 "claim_from_pool rebinds amount"
+	fixture claim_param_2 "s/(        token: AztecAddress,\\n)/        pair: (Field, Field),\\n\$1/; ${before_consume}        let amount = 7;\\n\$1/"
+	expect claim_param_2 "claim_from_pool rebinds amount"
+	fixture claim_param_3 's/        amount: u128,/        mut amount: u128,/'
+	expect claim_param_3 "claim_from_pool takes a mutable parameter"
+	fixture claim_assign_1 "${before_consume}        amount = 7;\\n\$1/"
+	expect claim_assign_1 "claim_from_pool assigns to amount"
+	fixture claim_assign_2 's/(        let portal = )/        self.storage = other;\n$1/'
+	expect claim_assign_2 "claim_from_pool assigns to self"
 	local mint='self\.call\(LabelledToken::at\(token\)\.mint_from_bridge\(recipient, amount, label\)\);'
 	local consume='self\.context\.consume_l1_to_l2_message\(content, \[secret\], portal, message_leaf_index\);'
 	local order="claim_from_pool does not bind its five values, consume, then mint, as top-level statements"
@@ -941,13 +1053,16 @@ self_test() {
 	fixture claim_order_4 "s/($consume)/if label == 0 { \$1 }/"
 	fixture claim_order_5 "s/(        let content = [^\\n]*\\n)(        $consume\\n        $mint\\n)/\$2\$1/"
 	fixture claim_order_6 "s/($consume)(\\n        )($mint)/\$3\$2\$1/"
-	for form in 1 2 3 4 5 6; do
+	fixture claim_order_7 's/(        )(let secret = derive_claim_secret\(claim_salt, recipient\);)/$1if label != 0 { $2 }/'
+	fixture claim_order_8 "s/($consume)/\$1\\n        assert(amount != 0);/"
+	fixture claim_order_9 's/(        let recipient = self\.msg_sender\(\);\n)((?:.*\n)*?)(        let secret = [^\n]*\n)/$3$1$2/'
+	for form in 1 2 3 4 5 6 7 8 9; do
 		expect "claim_order_$form" "$order"
 	done
 
 	# Imports of the functions the dataflow names.
 	fixture import_pin_1 's/use register_hash_lib::\{get_register_content_hash, REGISTER_SECRET\};/use register_hash_lib::REGISTER_SECRET;\nuse fwd::content_hash as get_register_content_hash;/'
-	expect import_pin_1 "the hub does not import get_register_content_hash from register_hash_lib"
+	expect import_pin_1 "src/main.nr does not import get_register_content_hash from register_hash_lib"
 	fixture import_pin_2 's/^(contract Hub \{\n)/mod register_hash_lib {\n    pub fn get_register_content_hash(a: EthAddress, b: EthAddress, c: Field, d: Field, e: u8) -> Field { 0 }\n}\n$1/m'
 	expect import_pin_2 "the hub names register_hash_lib other than as the head of a use path"
 	fixture import_pin_3 's/(\n}\n)$/\n    fn get_register_content_hash(a: EthAddress, b: EthAddress, c: Field, d: Field, e: u8) -> Field { 0 }$1/'
@@ -960,6 +1075,29 @@ self_test() {
 	expect import_pin_5 "the hub does not take register_hash_lib from its sibling directory register_hash"
 	fixture import_pin_6 's/(        let commitment = )/        let hash_2 = |x: [Field; 2]| x[0];\n$1/'
 	expect import_pin_6 "the hub names hash_2 other than in a call or a plain import from pp_hash"
+	fixture import_pin_7 's/^(contract Hub \{\n)/$1    use fwd:: *;\n/m'
+	expect import_pin_7 "the hub imports by glob"
+	fixture import_pin_8 's/^(contract Hub \{\n)/$1    use fwd::{x, *};\n/m'
+	expect import_pin_8 "the hub imports by glob"
+	fixture import_pin_9 's/^use claim_secret_lib::derive_claim_secret;\n//m'
+	printf 'use claim_secret_lib::derive_claim_secret;\n' >"$tmp/import_pin_9/hub/src/t.nr"
+	expect import_pin_9 "src/main.nr does not import derive_claim_secret from claim_secret_lib"
+	fixture import_pin_10 's/^(contract Hub \{\n)/use fwd::Fake as LabelledToken;\n$1/m'
+	expect import_pin_10 "the hub names LabelledToken other than in a path head or a plain import from labelled_token"
+	fixture import_pin_11 's/^(contract Hub \{\n)/use labelled_token::LabelledToken;\n$1/m'
+	printf 'labelled_token = { path = "../fwd" }\n' >>"$tmp/import_pin_11/hub/Nargo.toml"
+	mkdir -p "$tmp/import_pin_11/fwd/src"
+	printf '[package]\nname = "labelled_token"\ntype = "contract"\n' >"$tmp/import_pin_11/fwd/Nargo.toml"
+	printf 'contract LabelledToken {}\n' >"$tmp/import_pin_11/fwd/src/main.nr"
+	expect import_pin_11 "the hub does not take labelled_token from its sibling directory labelled_token"
+
+	# Attributes and macros around the functions read above.
+	fixture claim_attr_1 's/(    #\[external\("private"\)\]\n    fn claim_from_pool)/    #[rewrite]\n$1/'
+	expect claim_attr_1 "claim_from_pool is not marked #[external(\"private\")] alone"
+	fixture bind_attr_1 's/#\[internal\("private"\)\]\n    fn _bind/#[external("private")]\n    fn _bind/'
+	expect bind_attr_1 "_bind is not marked #[internal(\"private\")] alone"
+	fixture hub_macro_1 's/(\n}\n)$/\n    comptime fn rewrite(f: FunctionDefinition) {}$1/'
+	expect hub_macro_1 "the hub or a path dependency holds quote, a comptime item or an alias named external or internal"
 
 	if [ "$fails" -ne 0 ]; then
 		echo "❌ check-sole-consumer self-test FAILED ($fails)" >&2
