@@ -2,10 +2,11 @@
 export type { LabelCheck, LabelPathCacheOptions } from "./cache"
 export { LabelPathCache } from "./cache"
 export { parseAspSnapshot, parseAspSnapshotUnverified, serializeAspSnapshot } from "./codec"
-export type { Hex } from "./record"
+export type { Hex, RecordSlot } from "./record"
 export {
 	BIRTH_INTAKE_SLOT,
 	checkRootRecord,
+	RECORD_LAYOUT,
 	RegistryAddressError,
 	ROOT_RECORD_SLOT,
 	readRootRecord,

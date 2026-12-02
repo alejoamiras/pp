@@ -26,37 +26,51 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# One exempt statement per index (crate, file, function header, statement, and with EXEMPT_ONCE a
-# function name). Every condition must hold, or the statement counts and the violation names the
-# condition and the constant to update:
+# One record per exempt statement, under a stable name: crate, file, function header, statement, and
+# optionally a function name. Every condition must hold, or the statement counts and the violation
+# names the condition and the record to update:
 # - the crate is a contract-type path dependency in the hub's sibling directory of its name, and its
 #   Nargo.toml names it plainly in [package] (no multi-line string anywhere in the file);
 # - neither it nor its path dependencies hold `quote`, a `comptime` item or an alias named `external`
 #   or `internal`, so no user macro can copy or rewrite the function and the attribute is aztec-nr's;
 # - the header is in the file once, with no other attribute before it, and the statement is once in
 #   its brace-matched body;
-# - an EXEMPT_ONCE name appears nowhere else in the crate. The function is private, and Noir refuses
-#   a call to it from any other module, so only `nargo test` runs it.
+# - a record's function name appears nowhere else in the crate. The function is private, and Noir
+#   refuses a call to it from any other module, so only `nargo test` runs it.
+# The header and statement texts are deliberate pins: any edit to an exempt push must edit its record.
 # `shield`, `open_request` and `pay_request` are private entrypoints, so they run as the token: a
 # request's birth, its validity and its completion are the token's own nullifiers. The test pushes from
 # the token's address in TXE.
-EXEMPT_CRATE=(labelled_token labelled_token labelled_token labelled_token labelled_token)
-EXEMPT_FILE=(src/main.nr src/test/shield.nr src/main.nr src/main.nr src/main.nr)
-EXEMPT_HEAD=(
-	'#[external("private")] fn shield(to: AztecAddress, amount: u128) {'
-	'#[test(should_fail_with = "NullifierLeafValue is not updateable")] unconstrained fn shield_failure_repeated_secret() {'
-	'#[external("private")] fn open_request() -> Field {'
-	'#[external("private")] fn open_request() -> Field {'
-	'#[external("private")] fn pay_request(commitment: Field, key: Field, amount: u128) {'
-)
-EXEMPT_STMT=(
+EXEMPTIONS=()
+declare -A EXEMPT_CRATE=() EXEMPT_FILE=() EXEMPT_HEAD=() EXEMPT_STMT=() EXEMPT_ONCE=()
+
+# exempt <name> <crate> <file> <header> <statement> [<function named once>]; records apply in this order.
+exempt() {
+	[ -z "${EXEMPT_CRATE[$1]+set}" ] || { echo "SOLE-CONSUMER: exemption $1 is recorded twice" >&2; exit 1; }
+	EXEMPTIONS+=("$1")
+	EXEMPT_CRATE[$1]=$2
+	EXEMPT_FILE[$1]=$3
+	EXEMPT_HEAD[$1]=$4
+	EXEMPT_STMT[$1]=$5
+	EXEMPT_ONCE[$1]=${6:-}
+}
+
+exempt shield_birth labelled_token src/main.nr \
+	'#[external("private")] fn shield(to: AztecAddress, amount: u128) {' \
 	'self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));'
-	's.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));'
+exempt shield_repeat_test labelled_token src/test/shield.nr \
+	'#[test(should_fail_with = "NullifierLeafValue is not updateable")] unconstrained fn shield_failure_repeated_secret() {' \
+	's.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));' \
+	shield_failure_repeated_secret
+exempt request_birth labelled_token src/main.nr \
+	'#[external("private")] fn open_request() -> Field {' \
 	'self.context.push_nullifier_unsafe(request_nullifier(secret));'
+exempt request_validity labelled_token src/main.nr \
+	'#[external("private")] fn open_request() -> Field {' \
 	'self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));'
+exempt request_completion labelled_token src/main.nr \
+	'#[external("private")] fn pay_request(commitment: Field, key: Field, amount: u128) {' \
 	'self.context.push_nullifier_unsafe(partial.completion_nullifier());'
-)
-EXEMPT_ONCE=('' shield_failure_repeated_secret '' '' '')
 
 # Removes comments (nested block comments included, as Noir nests them) and hex-encodes each string
 # literal's contents, raw strings (`r#"…"#`) included, in one string-aware pass, so neither a comment
@@ -198,7 +212,7 @@ crate_drift() {
 # Every source of the path dependency at $1 of the hub at $2, cleaned and flattened, without the
 # exempt statements that meet every condition above. Each that does not is recorded by `drift`.
 dep_source() {
-	local dep="$1" hub="$2" id claim c why f i k all head stmt out rc found
+	local dep="$1" hub="$2" id claim c why f x k all head stmt out rc found
 	local -a files=() texts=()
 	while IFS= read -r -d '' f; do
 		files+=("${f#"$dep/"}")
@@ -206,7 +220,8 @@ dep_source() {
 	done < <(find "$dep/src" -name '*.nr' -print0 | sort -z)
 	id=$(package_id "$dep/Nargo.toml")
 	claim=""
-	for c in "${EXEMPT_CRATE[@]}"; do
+	for x in "${EXEMPTIONS[@]}"; do
+		c=${EXEMPT_CRATE[$x]}
 		if [ "$c" = "$(basename "$dep")" ] || [ "$c" = "${id% *}" ]; then claim=$c; fi
 	done
 	if [ -n "$claim" ]; then
@@ -217,29 +232,29 @@ dep_source() {
 		fi
 	fi
 	all="${texts[*]}"
-	for i in "${!EXEMPT_CRATE[@]}"; do
-		[ -n "$claim" ] && [ "${EXEMPT_CRATE[$i]}" = "$claim" ] || continue
-		if [ -n "${EXEMPT_ONCE[$i]}" ] && [ "$(count "\\b${EXEMPT_ONCE[$i]}\\b" "$all")" -ne 1 ]; then
-			drift "$claim: ${EXEMPT_ONCE[$i]}, pinned in EXEMPT_ONCE[$i], does not appear exactly once in the crate; update EXEMPT_ONCE[$i] in the same change"
+	for x in "${EXEMPTIONS[@]}"; do
+		[ -n "$claim" ] && [ "${EXEMPT_CRATE[$x]}" = "$claim" ] || continue
+		if [ -n "${EXEMPT_ONCE[$x]}" ] && [ "$(count "\\b${EXEMPT_ONCE[$x]}\\b" "$all")" -ne 1 ]; then
+			drift "$claim: ${EXEMPT_ONCE[$x]}, pinned by exemption $x, does not appear exactly once in the crate; update exemption $x in the same change"
 			continue
 		fi
-		head=$(printf '%s' "${EXEMPT_HEAD[$i]}" | clean)
-		stmt=$(printf '%s' "${EXEMPT_STMT[$i]}" | clean)
+		head=$(printf '%s' "${EXEMPT_HEAD[$x]}" | clean)
+		stmt=$(printf '%s' "${EXEMPT_STMT[$x]}" | clean)
 		found=""
 		for k in "${!files[@]}"; do
-			[ "${files[$k]}" = "${EXEMPT_FILE[$i]}" ] || continue
+			[ "${files[$k]}" = "${EXEMPT_FILE[$x]}" ] || continue
 			found=1
 			rc=0
 			out=$(drop_exempt "${texts[$k]}" "$head" "$stmt") || rc=$?
 			texts[k]=$out
 			case $rc in
-			2) drift "$claim ${EXEMPT_FILE[$i]}: the header pinned in EXEMPT_HEAD[$i] is not there exactly once; update EXEMPT_HEAD[$i] in the same change" ;;
-			3) drift "$claim ${EXEMPT_FILE[$i]}: an attribute precedes the header pinned in EXEMPT_HEAD[$i]; update EXEMPT_HEAD[$i] in the same change" ;;
-			4) drift "$claim ${EXEMPT_FILE[$i]}: the body under EXEMPT_HEAD[$i] does not close" ;;
-			5) drift "$claim ${EXEMPT_FILE[$i]}: the statement pinned in EXEMPT_STMT[$i] is not in that function's body exactly once; update EXEMPT_STMT[$i] in the same change" ;;
+			2) drift "$claim ${EXEMPT_FILE[$x]}: the header pinned by exemption $x is not there exactly once; update exemption $x in the same change" ;;
+			3) drift "$claim ${EXEMPT_FILE[$x]}: an attribute precedes the header pinned by exemption $x; update exemption $x in the same change" ;;
+			4) drift "$claim ${EXEMPT_FILE[$x]}: the body under the header pinned by exemption $x does not close" ;;
+			5) drift "$claim ${EXEMPT_FILE[$x]}: the statement pinned by exemption $x is not in that function's body exactly once; update exemption $x in the same change" ;;
 			esac
 		done
-		[ -n "$found" ] || drift "$claim ${EXEMPT_FILE[$i]}: the file pinned in EXEMPT_FILE[$i] is gone; update EXEMPT_FILE[$i] in the same change"
+		[ -n "$found" ] || drift "$claim ${EXEMPT_FILE[$x]}: the file pinned by exemption $x is gone; update exemption $x in the same change"
 	done
 	printf '%s ' "${texts[@]}"
 }
@@ -293,28 +308,38 @@ assert_bound() {
 	done
 }
 
+# The operands `_bind` hashes and consumes besides its two locals; a local named as one would change
+# what the hash or the consume reads.
+BIND_OPERANDS="self get_register_content_hash erc20 portal name_word symbol_word decimals register_leaf_index"
+
 check_bind() {
-	local src="$1" body
+	local src="$1" body f c name
 	[ "$(count 'fn _bind ?\(' "$src")" -eq 1 ] || { violation "no single _bind function"; return 1; }
 	body=$(fn_body _bind "$src")
-	# The sender is the storage-bound factory, read in this body, not a parameter of that name.
-	printf '%s' "$body" | grep -qF "let l1_factory = self.storage.l1_factory.read();" ||
+	# The sender is the storage-bound factory, read in this body, not a parameter; the content is the
+	# register hash of the arguments. Their local names are free, as in claim_from_pool.
+	f=$(bind_once "$body" 'self\.storage\.l1_factory\.read\(\)') ||
 		{ violation "_bind does not read l1_factory from storage"; return 1; }
-	assert_bound "$body" "l1_factory" _bind || return 1
+	c=$(bind_once "$body" 'get_register_content_hash\(erc20, portal, name_word, symbol_word, decimals\)') ||
+		{ violation "_bind does not compute the content once as get_register_content_hash(erc20, portal, name_word, symbol_word, decimals)"; return 1; }
+	for name in $f $c; do
+		case " $BIND_OPERANDS " in *" $name "*) violation "_bind binds $name over an operand of the register hash or the consume"; return 1 ;; esac
+	done
+	assert_bound "$body" "$f $c" _bind || return 1
 	# The secret is the factory's public constant, imported under its own name and named nowhere else
 	# in the crate but the consume: an alias, global, local, parameter or second import of that name
 	# would let the hub consume with another value.
 	printf '%s' "$src" | grep -qE 'use register_hash_lib::(REGISTER_SECRET;|\{([^}]*, ?)?REGISTER_SECRET ?[,}])' ||
 		{ violation "the hub does not import REGISTER_SECRET from register_hash_lib"; return 1; }
 	printf '%s' "$body" |
-		grep -qE "consume_l1_to_l2_message\([a-z_]+, \[REGISTER_SECRET\], l1_factory, register_leaf_index\)" ||
+		grep -qE "consume_l1_to_l2_message\([a-z][a-z0-9_]*, \[REGISTER_SECRET\], $f, register_leaf_index\)" ||
 		{ violation "_bind does not consume [REGISTER_SECRET] from l1_factory"; return 1; }
 	[ "$(count '\bREGISTER_SECRET\b' "$src")" -eq 2 ] ||
 		{ violation "REGISTER_SECRET is named beyond its import and _bind's consume"; return 1; }
 	# The matches above can sit in a branch never taken or a loop that rebinds a name; as the body's
 	# first three statements, the consume runs on every call, with the storage-read sender.
 	local rest="${body#*\{}"
-	[[ ${rest# } == "let l1_factory = self.storage.l1_factory.read(); let content = get_register_content_hash(erc20, portal, name_word, symbol_word, decimals); self.context.consume_l1_to_l2_message(content, [REGISTER_SECRET], l1_factory, register_leaf_index);"* ]] ||
+	[[ ${rest# } == "let $f = self.storage.l1_factory.read(); let $c = get_register_content_hash(erc20, portal, name_word, symbol_word, decimals); self.context.consume_l1_to_l2_message($c, [REGISTER_SECRET], $f, register_leaf_index);"* ]] ||
 		{ violation "_bind does not open with the factory read, the content hash and the consume"; return 1; }
 }
 
@@ -562,10 +587,10 @@ self_test() {
 	local t0="labelled_token src/main.nr" t1="labelled_token src/test/shield.nr"
 	local off="$primitive; labelled_token no longer qualifies for its exemptions:"
 	local macros="$off it or a path dependency holds quote, a comptime item or an alias named external or internal"
-	local head0="$primitive; $t0: the header pinned in EXEMPT_HEAD[0] is not there exactly once; update EXEMPT_HEAD[0] in the same change"
-	local head1="$primitive; $t1: the header pinned in EXEMPT_HEAD[1] is not there exactly once; update EXEMPT_HEAD[1] in the same change"
-	local stmt0="$primitive; $t0: the statement pinned in EXEMPT_STMT[0] is not in that function's body exactly once; update EXEMPT_STMT[0] in the same change"
-	local stmt1="$primitive; $t1: the statement pinned in EXEMPT_STMT[1] is not in that function's body exactly once; update EXEMPT_STMT[1] in the same change"
+	local head0="$primitive; $t0: the header pinned by exemption shield_birth is not there exactly once; update exemption shield_birth in the same change"
+	local head1="$primitive; $t1: the header pinned by exemption shield_repeat_test is not there exactly once; update exemption shield_repeat_test in the same change"
+	local stmt0="$primitive; $t0: the statement pinned by exemption shield_birth is not in that function's body exactly once; update exemption shield_birth in the same change"
+	local stmt1="$primitive; $t1: the statement pinned by exemption shield_repeat_test is not in that function's body exactly once; update exemption shield_repeat_test in the same change"
 	fixture token_control 's/(\n}\n)$/\n$1/'
 	token_dep token_control '' ''
 	check_crate "$tmp/token_control/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the control with a token is rejected" >&2; fails=$((fails + 1)); }
@@ -601,10 +626,10 @@ self_test() {
 	# A request's validity push moved into an internal function, which runs as its caller.
 	fixture token_request_moved 's/(\n}\n)$/\n$1/'
 	token_dep token_request_moved 's/        self\.context\.push_nullifier_unsafe\(partial\.validity\(key_hash, intake\)\);\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));\n$1/' ''
-	expect token_request_moved "$primitive; $t0: the statement pinned in EXEMPT_STMT[3] is not in that function's body exactly once; update EXEMPT_STMT[3] in the same change"
+	expect token_request_moved "$primitive; $t0: the statement pinned by exemption request_validity is not in that function's body exactly once; update exemption request_validity in the same change"
 	fixture token_pay_internal 's/(\n}\n)$/\n$1/'
 	token_dep token_pay_internal 's/#\[external\("private"\)\]\n    fn pay_request/#[internal("private")]\n    fn pay_request/' ''
-	expect token_pay_internal "$primitive; $t0: the header pinned in EXEMPT_HEAD[4] is not there exactly once; update EXEMPT_HEAD[4] in the same change"
+	expect token_pay_internal "$primitive; $t0: the header pinned by exemption request_completion is not there exactly once; update exemption request_completion in the same change"
 	fixture token_header_twice 's/(\n}\n)$/\n$1/'
 	token_dep token_header_twice 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n//; s/^contract LabelledToken \{\n/mod m {\n    #[external("private")]\n    fn shield(to: AztecAddress, amount: u128) {\n        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n    }\n}\ncontract LabelledToken {\n/m' ''
 	expect token_header_twice "$head0"
@@ -625,7 +650,7 @@ self_test() {
 	expect token_test_other_frame "$stmt1"
 	fixture token_test_called 's/(\n}\n)$/\n$1/'
 	token_dep token_test_called '' 's/$/\npub unconstrained fn push() {\n    shield_failure_repeated_secret();\n}\n/'
-	expect token_test_called "$primitive; labelled_token: shield_failure_repeated_secret, pinned in EXEMPT_ONCE[1], does not appear exactly once in the crate; update EXEMPT_ONCE[1] in the same change"
+	expect token_test_called "$primitive; labelled_token: shield_failure_repeated_secret, pinned by exemption shield_repeat_test, does not appear exactly once in the crate; update exemption shield_repeat_test in the same change"
 	fixture token_test_pub 's/(\n}\n)$/\n$1/'
 	token_dep token_test_pub '' 's/^unconstrained fn shield_failure_repeated_secret/pub unconstrained fn shield_failure_repeated_secret/m'
 	expect token_test_pub "$head1"
@@ -634,7 +659,7 @@ self_test() {
 	expect token_public_shield "$head0"
 	fixture token_attribute_before 's/(\n}\n)$/\n$1/'
 	token_dep token_attribute_before 's/(    #\[external\("private"\)\]\n    fn shield)/    #[clone_to_library]\n$1/' ''
-	expect token_attribute_before "$primitive; $t0: an attribute precedes the header pinned in EXEMPT_HEAD[0]; update EXEMPT_HEAD[0] in the same change"
+	expect token_attribute_before "$primitive; $t0: an attribute precedes the header pinned by exemption shield_birth; update exemption shield_birth in the same change"
 	fixture token_comptime_fn 's/(\n}\n)$/\n$1/'
 	token_dep token_comptime_fn 's/^mod test;\n/mod test;\npub comptime fn clone_to_library(f: FunctionDefinition) {}\n/' ''
 	expect token_comptime_fn "$macros"
@@ -655,7 +680,7 @@ self_test() {
 	expect token_raw_brace "$stmt0"
 	fixture token_unclosed 's/(\n}\n)$/\n$1/'
 	token_dep token_unclosed 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n    \}\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n$1/; s/\n\}\n\z/\n/' ''
-	expect token_unclosed "$primitive; $t0: the body under EXEMPT_HEAD[0] does not close"
+	expect token_unclosed "$primitive; $t0: the body under the header pinned by exemption shield_birth does not close"
 	fixture token_toml_multiline 's/(\n}\n)$/\n$1/'
 	token_dep token_toml_multiline '' '' lib
 	printf '[package]\ndescription = """\nname = "labelled_token"\ntype = "contract"\n"""\n' >"$tmp/token_toml_multiline/labelled_token/Nargo.toml"
@@ -715,6 +740,21 @@ self_test() {
 	expect bind_consume_untaken "_bind does not open with the factory read, the content hash and the consume"
 	fixture bind_factory_loop 's/(        )(self\.context\.consume_l1_to_l2_message\(content, \[REGISTER_SECRET\], l1_factory, register_leaf_index\);)/$1for l1_factory in [portal] { $2 }/'
 	expect bind_factory_loop "_bind does not open with the factory read, the content hash and the consume"
+	# The locals' names are free; what they hold, and the order they are used in, is not.
+	fixture bind_locals_renamed 's/let l1_factory = /let factory2 = /; s/, l1_factory, register_leaf_index/, factory2, register_leaf_index/; s/let content = get_register/let message_v1 = get_register/; s/consume_l1_to_l2_message\(content, \[REGISTER_SECRET\]/consume_l1_to_l2_message(message_v1, [REGISTER_SECRET]/'
+	check_crate "$tmp/bind_locals_renamed/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the control with _bind's locals renamed is rejected" >&2; fails=$((fails + 1)); }
+	fixture bind_local_over_operand 's/let l1_factory = /let portal = /; s/, l1_factory, register_leaf_index/, portal, register_leaf_index/'
+	expect bind_local_over_operand "_bind binds portal over an operand of the register hash or the consume"
+	fixture bind_factory_over_hash 's/let l1_factory = /let get_register_content_hash = /; s/, l1_factory, register_leaf_index/, get_register_content_hash, register_leaf_index/'
+	expect bind_factory_over_hash "_bind binds get_register_content_hash over an operand of the register hash or the consume"
+	fixture bind_content_self 's/let content = get_register/let self = get_register/; s/consume_l1_to_l2_message\(content, \[REGISTER_SECRET\]/consume_l1_to_l2_message(self, [REGISTER_SECRET]/'
+	expect bind_content_self "_bind binds self over an operand of the register hash or the consume"
+	fixture bind_locals_collide 's/let l1_factory = /let x = /; s/, l1_factory, register_leaf_index/, x, register_leaf_index/; s/let content = get_register/let x = get_register/; s/consume_l1_to_l2_message\(content, \[REGISTER_SECRET\]/consume_l1_to_l2_message(x, [REGISTER_SECRET]/'
+	expect bind_locals_collide "_bind rebinds x"
+	fixture bind_content_args 's/get_register_content_hash\(erc20, portal,/get_register_content_hash(portal, erc20,/'
+	expect bind_content_args "_bind does not compute the content once as get_register_content_hash(erc20, portal, name_word, symbol_word, decimals)"
+	fixture bind_content_raw 's/consume_l1_to_l2_message\(content, \[REGISTER_SECRET\]/consume_l1_to_l2_message(raw, [REGISTER_SECRET]/; s/(fn _bind\(erc20: EthAddress,)/$1 raw: Field,/'
+	expect bind_content_raw "_bind does not open with the factory read, the content hash and the consume"
 
 	# claim_from_pool.
 	fixture claim_renamed 's/fn claim_from_pool\(/fn claim_from_pool_v2(/'

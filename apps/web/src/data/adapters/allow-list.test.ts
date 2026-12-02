@@ -1,5 +1,5 @@
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
-import { ROOT_RECORD_SLOT, type RootRecord, SIZES_SLOT, serializeAspSnapshot } from "@pp/label-paths"
+import { RECORD_LAYOUT, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { virtualTimer } from "../../test-utils/timer"
 import type { AllowListView } from "../ports"
@@ -25,7 +25,6 @@ const recordOf = (sequence: bigint, rootTime = 1_000n): RootRecord => ({
 	poolSize: 2n,
 	birthSize: 0n,
 })
-const SLOTS = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
 const body = (sequence: bigint, declared = poolRoot) =>
 	JSON.stringify({
 		...JSON.parse(serializeAspSnapshot({ sequence, poolRoot, birthRoot: 0n, poolLeaves, birthLeaves: [] })),
@@ -79,8 +78,8 @@ function chain() {
 			return answer
 		}
 		const r = blocks.get(at(params[0]))?.record as RootRecord
-		const values = [r.sequence, r.poolRoot, r.birthRoot, r.l1Block, r.rootTime, r.root, r.poolSize, r.birthSize]
-		return Response.json({ result: field(values[SLOTS.indexOf(BigInt(params[2] as string))] as bigint) })
+		const read = RECORD_LAYOUT.find((e) => e.slot === BigInt(params[2] as string))
+		return Response.json({ result: field(r[read?.field as keyof RootRecord]) })
 	}) as typeof fetch
 	const post = (n: number, timestamp: number, record: RootRecord) => {
 		blocks.set(hash(n), { number: n, timestamp, record })

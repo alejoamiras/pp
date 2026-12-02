@@ -50,16 +50,17 @@ never a re-pin of a deployed hub.
 ## Tests
 
 - **TXE**: `scripts/run-txe-tests.sh` rebuilds the crate (the suite deploys the contract from its
-  `target/` artifact), then runs the 52 named tests in `token_bridge_hub/txe-manifest.txt` against a
-  TXE server whose dependencies are the committed mini-project `txe-server/` (frozen
-  lockfile — never an ad-hoc `bun add`). `token_bridge_hub/txe-ts-map.md` maps every cross-boundary
+  `target/` artifact), runs its Nargo suite against a TXE server whose dependencies are the
+  committed mini-project `txe-server/` (frozen lockfile — never an ad-hoc `bun add`), and requires
+  every test named in `token_bridge_hub/txe-manifest.txt` to have passed. `token_bridge_hub/txe-ts-map.md` maps every cross-boundary
   property to its L1 / TS counterpart. The TXE cannot run the protocol registry publish
   (`publish_contract_instance_for_public_execution`) and a TXE block carries no L2→L1 message, so
   the hub network suite (`bun run --cwd packages/bridge-core test:hub`) is the gate for both.
 - **Sole-consumer invariant** (two consume sites, `_bind` and `claim_from_pool`, none in a path
-  dependency; no nullifier push in the hub or a path dependency but two pinned labelled-token
-  statements that run as the token; the claim's recipient, portal, commitment, secret and content are pinned) enforced
-  statically by `scripts/check-sole-consumer.sh`.
+  dependency; no nullifier push in the hub or a path dependency but the labelled-token pushes the
+  script exempts, each pinned by its function header and statement: those in private entrypoints,
+  which run as the token, and one in a TXE test; the claim's recipient, portal, commitment, secret
+  and content are pinned) enforced statically by `scripts/check-sole-consumer.sh`.
 - **Keystone**: the register hash (Solidity ↔ Noir ↔ TS) is pinned in
   `contracts/bridge/evm/test/Keystone.t.sol`, the `keystone` crate and
   `packages/bridge-core/src/register-hash.test.ts`; the claim secret (Noir ↔ TS) in the `keystone`
@@ -106,7 +107,7 @@ What each key can do:
   until its transaction expires. It cannot post unless it makes itself poster, and nobody can change
   the admin.
 
-Events: `post_root` emits `RootPosted` (the record's five fields, then both lengths), `set_poster` emits
+Events: `post_root` emits `RootPosted` (`RootRecord`'s fields in order, then `ListSizes`'), `set_poster` emits
 `PosterChanged` (the cleared record's sequence and the new poster) and `set_birth_intake` emits
 `BirthIntakeChanged`. They keep the order of several updates in one block for a watcher; storage
 stays the authority, and nothing on chain reads them.
