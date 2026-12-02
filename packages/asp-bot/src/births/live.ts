@@ -9,10 +9,11 @@ import { computeRootFromSiblingPath } from "@aztec-labs/foundation/trees"
 import { type ContractArtifact, decodeFromAbi, type EventMetadataDefinition } from "@aztec-labs/stdlib/abi"
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeLogTag, computeMerkleHash } from "@aztec-labs/stdlib/hash"
-import { queryAllPublicLogsByTags, Tag } from "@aztec-labs/stdlib/logs"
+import { type LogCursor, Tag } from "@aztec-labs/stdlib/logs"
 import { type BlockHeader, type TxEffect, type TxReceipt, verifyTxEffectMembershipWitness } from "@aztec-labs/stdlib/tx"
 import type { Anchoring, BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
 import { eventMeta } from "./events"
+import { allPages } from "./pages"
 import type { BirthPin, BirthSource } from "./source"
 
 type RawDebit = { birth_id: bigint; owner: AztecAddress; amount: bigint }
@@ -134,13 +135,12 @@ export async function liveBirthSource(o: {
 		async payments(token, fromBlock, pin): Promise<RequestPaid[]> {
 			// Anchored at the pin's hash: the node answers as of that block, or throws once it no longer holds it.
 			const referenceBlock = { number: BlockNumber(pin.number), hash: BlockHash.fromString(pin.hash) }
-			const query = {
-				contractAddress: token,
-				tags: [new Tag(paidTag)],
-				fromBlock: BlockNumber(fromBlock),
-				toBlock: through(pin.number),
+			const query = { contractAddress: token, fromBlock: BlockNumber(fromBlock), toBlock: through(pin.number), referenceBlock }
+			const page = async (afterLog: LogCursor | undefined) => {
+				const [logs = []] = await o.node.getPublicLogsByTags({ ...query, tags: [{ tag: new Tag(paidTag), afterLog }] })
+				return logs
 			}
-			const [logs = []] = await queryAllPublicLogsByTags(o.node, { ...query, referenceBlock })
+			const logs = await allPages(page, fromBlock, pin.number)
 			return logs.map((l) => ({
 				...(decodeFromAbi(paid.abiType, l.logData.slice(1)) as PaidLog),
 				txHash: l.txHash.toString(),

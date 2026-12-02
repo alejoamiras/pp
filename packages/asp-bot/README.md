@@ -124,6 +124,11 @@ since the last one, not the whole history.
   its answers agree again or the bot restarts. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
   once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
+- **Page limit.** The payment scan asks each page for the payments after the last one before, and fails
+  the tick at step `births` when a full page ends at or before that one or outside the blocks it was
+  asked for. It stops at `MAX_PAYMENT_PAGES`, 5,000 pages of 20: a scan that finds 100,000 payments
+  fails the tick the same way. A full scan reads every payment since the token's deployment, so a
+  deployment past that count fails every full scan, and needs the constant raised.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
   contradicts itself, or an event the PXE reports in another block than its receipt is refused for
   the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
