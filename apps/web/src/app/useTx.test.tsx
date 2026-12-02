@@ -54,6 +54,17 @@ const landing = async (on: SendHooks): Promise<Sent> => {
 	return { status: "success", txHash: TX_HASH }
 }
 
+/** A send handed to the wallet whose wait for its block ended unanswered. */
+const unanswered = async (on: SendHooks): Promise<Sent> => {
+	on.handedOff()
+	return { status: "unconfirmed", txHash: TX_HASH }
+}
+
+const included = (): ReceiptPort => ({
+	aztec: vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "success" }),
+	requestStatus: async () => "waiting",
+})
+
 test.each([
 	{ when: "before the handoff", handed: false, error: new Error("the node's socket closed"), code: "NOT_SENT", held: null },
 	{ when: "before the handoff", handed: false, error: new BridgeFailure("PAGE_LOAD_FAILED"), code: "NOT_SENT", held: null },
@@ -164,13 +175,9 @@ test.each(["transferPrivate", "openRequest"] as const)(
 test("Refresh keeps a held send with no public step held on a reverted receipt, and releases a held unshield on one", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "reverted", block: 40 })
 	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
-	const unconfirmed = async (on: SendHooks): Promise<Sent> => {
-		on.handedOff()
-		return { status: "unconfirmed", txHash: TX_HASH }
-	}
 	await act(async () => {
-		await result.current.run("transferPrivate", FROM, unconfirmed, OPTS)
-		await result.current.run("unshield", OTHER, unconfirmed, OPTS)
+		await result.current.run("transferPrivate", FROM, unanswered, OPTS)
+		await result.current.run("unshield", OTHER, unanswered, OPTS)
 	})
 	await act(async () => {
 		await result.current.check()
@@ -215,15 +222,7 @@ test("check returns nothing for a receipt read whose chunk failed to load: the s
 		.mockResolvedValueOnce({ status: "success" })
 	const { result } = tx({ receipts: { aztec, requestStatus: async () => "waiting" } })
 	await act(async () => {
-		await result.current.run(
-			"unshield",
-			FROM,
-			async (on) => {
-				on.handedOff()
-				return { status: "unconfirmed", txHash: TX_HASH }
-			},
-			OPTS,
-		)
+		await result.current.run("unshield", FROM, unanswered, OPTS)
 	})
 	expect(result.current.blocked("unshield", FROM)).toBe("TX_UNSETTLED")
 	await act(async () => {
@@ -235,6 +234,49 @@ test("check returns nothing for a receipt read whose chunk failed to load: the s
 	})
 	expect(aztec.mock.calls).toEqual([[TX_HASH], [TX_HASH]])
 	expect(result.current.blocked("unshield", FROM)).toBe(null)
+})
+
+test("a held send read included while the page's send is taken stays held, and the next Refresh lands it", async () => {
+	const { result, lock } = tx({ receipts: included() })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unanswered, { ...OPTS, recipient: OTHER })
+	})
+	const release = lock.take("claim")
+	await act(async () => {
+		await result.current.check()
+	})
+	act(() => release?.())
+	expect([result.current.blocked("transferPrivate", FROM), result.current.isNewRecipient(FROM, OTHER)]).toEqual(["TX_UNSETTLED", true])
+	await act(async () => {
+		await result.current.check()
+	})
+	expect([result.current.blocked("transferPrivate", FROM), result.current.isNewRecipient(FROM, OTHER)]).toEqual([null, false])
+})
+
+test("one Refresh that reads two held sends included lands them in turn, each shown as included under the lock", async () => {
+	let land: (v: bigint) => void = () => {}
+	const { result, lock } = tx({ receipts: included(), reading: new Promise((r) => (land = r)) })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unanswered, OPTS)
+		await result.current.run("unshield", OTHER, unanswered, OPTS)
+	})
+	const holders: unknown[] = []
+	lock.subscribe(() => holders.push(lock.holder()))
+	let checked: Promise<void> = Promise.resolve()
+	await act(async () => {
+		checked = result.current.check()
+	})
+	expect([result.current.activity?.from, result.current.activity?.stage, holders]).toEqual([FROM, "included", ["send"]])
+	await act(async () => {
+		land(1n)
+		await checked
+	})
+	expect(holders).toEqual(["send", null, "send", null])
+	expect([result.current.activity, result.current.blocked("unshield", FROM), result.current.blocked("unshield", OTHER)]).toEqual([
+		null,
+		null,
+		null,
+	])
 })
 
 test("a landed send keeps its lock and its pending change through the stages until its account's balances are read again", async () => {
