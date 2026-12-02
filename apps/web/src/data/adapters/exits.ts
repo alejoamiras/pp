@@ -65,9 +65,11 @@ export function exitClient(json: StackManifestJson): BridgeClient {
 /** Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. */
 const READS_IN_FLIGHT = 4
 /**
- * Status reads rank by amount, a row's first read above every re-read so rows read and polled again
- * cannot hold back one never read; listing ranks above both, since a row must be listed to matter.
+ * A row's first status read ranks by amount, above every re-read. Re-reads share one rank, so they go
+ * in the order they came: with at most one read per row queued, a row waits for at most one re-read of
+ * each other row, whatever its amount. Listing ranks above both, since a row must be listed to matter.
  */
+const RE_READ = 0n
 const FIRST_READ = 1n << 128n
 const LISTING_RANK = 1n << 129n
 
@@ -143,7 +145,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 			(t: ExitTicket) => {
 				const key = `${t.l2TxHash}:${t.messageIndexInTx}`
 				// Its first attempt, answered or not, is the only one that ranks as a first read.
-				const rank = attempted.has(key) ? t.amount : FIRST_READ + t.amount
+				const rank = attempted.has(key) ? RE_READ : FIRST_READ + t.amount
 				attempted.add(key)
 				return pool(rank, () => client.exitStatus(t))
 			},

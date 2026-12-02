@@ -348,6 +348,33 @@ describe("the exits adapter", () => {
 		await Promise.all([...busy, ...reads])
 	})
 
+	test("re-reads rows in the order they came, so a larger row polled again cannot hold back a smaller row's re-read", async () => {
+		const r = rig()
+		const ticket = (tx: Hex, amount: bigint) =>
+			({ kind: "public", token: TOKEN, payee: PAYEE, amount, l2TxHash: tx, messageIndexInTx: 0 }) as CoreExitTicket
+		const small = ticket(TX_A, 1n)
+		const large = ticket(TX_B, 100n)
+		await Promise.all([r.exits.status(small as never), r.exits.status(large as never)])
+		const asked: Hex[] = []
+		const held: (() => void)[] = []
+		r.client.exitStatus.mockImplementation(async (t) => {
+			asked.push(t.l2TxHash)
+			await new Promise<void>((ok) => held.push(ok))
+			return "proving"
+		})
+		const busy = [TX_C, L2_TX, A32("d4") as Hex, A32("e5") as Hex].map((tx) => r.exits.status(ticket(tx, 50n) as never))
+		await vi.waitFor(() => expect(held).toHaveLength(4))
+		const reads = [r.exits.status(small as never), r.exits.status(large as never)]
+		held[0]?.()
+		await vi.waitFor(() => expect(asked).toHaveLength(5))
+		expect(asked[4]).toBe(TX_A)
+		for (let i = 1; i < 6; i++) {
+			await vi.waitFor(() => expect(held.length).toBeGreaterThan(i))
+			held[i]?.()
+		}
+		await Promise.all([...busy, ...reads])
+	})
+
 	test("joins a status read or a listing to the one already queued or running for the same row or payee", async () => {
 		const r = rig()
 		const t = { kind: "public", token: TOKEN, payee: PAYEE, amount: 1n, l2TxHash: TX_A, messageIndexInTx: 0 } as CoreExitTicket
