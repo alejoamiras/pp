@@ -1075,11 +1075,12 @@ function staleOf(p: BridgedPick, seen: BridgeRecordView | undefined, listed: Rea
 
 /**
  * `picks` read again before their chunk goes, as the claim's own check reads them, or `null` once
- * `signal` aborts. One the journal reads claimed (core reads that from the chain) is claimed, even when
- * `recover` failed; one `recover` lists at another amount, or, with both reads in, one neither claimable
- * in the journal nor among `recover`'s unclaimed bridges, is `unread`, for Check again (`staleOf`). So one
- * stale record leaves the chunk instead of refusing it. With the journal unread nothing is dropped here,
- * and the adapter's own check refuses the chunk.
+ * `signal` aborts. Per pick (`staleOf`): one `recover` lists stays at the card's amount and is `unread`
+ * at another; one it does not list is claimed when the journal reads it claimed at the pick's recipient
+ * and amount (core reads that from the chain), even when `recover` failed, stays when the journal reads
+ * it claimable so, and is otherwise `unread` once both reads are in, for Check again. So one stale record
+ * leaves the chunk instead of refusing it. With the journal unread nothing is dropped here, and the
+ * adapter's own check refuses the chunk.
  */
 async function stalePicks(
 	st: State,

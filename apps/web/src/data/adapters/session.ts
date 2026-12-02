@@ -378,8 +378,9 @@ async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Att
  * tell it from a send, so each record must read unclaimed now: claimable in the journal, or among
  * `recover`'s unclaimed bridges with the receipt being claimed. The latter holds over a journal record
  * of an earlier attempt under the same id, which core reads against that attempt's amount and
- * recipient. A journal record read claimed refuses the chunk and is named in the refusal, since core
- * drops it on that read, even when `recover` failed; otherwise either read failing refuses it.
+ * recipient. A journal record read claimed refuses the chunk, since core drops it on that read, even
+ * when `recover` failed, and the refusal names it only when it is this receipt's claim (the checked
+ * recipient and amount); otherwise either read failing refuses it.
  */
 async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: BridgeReceipt }[], recipient: AztecAddress) {
 	const [read, listed] = await Promise.allSettled([records(c), recover(c, recipient)])
