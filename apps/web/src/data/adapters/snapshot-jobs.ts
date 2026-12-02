@@ -23,7 +23,8 @@ export function snapshotJobs(post: (reply: JobReply) => void) {
 	const cache = new LabelPathCache({
 		onProgress(hashed, total) {
 			const now = Math.floor((hashed * PROGRESS_STEPS) / total)
-			if (now === step) return
+			// A build's first hash always reports, so a short build after another one still shows.
+			if (now === step && hashed > 1) return
 			step = now
 			post({ kind: "progress", hashed, total })
 		},
@@ -31,7 +32,6 @@ export function snapshotJobs(post: (reply: JobReply) => void) {
 
 	function load(req: Extract<JobRequest, { kind: "load" }>): JobReply {
 		held = null
-		step = -1
 		const snapshot = parseAspSnapshotUnverified(JSON.parse(req.text))
 		const { lists } = req
 		const roots = snapshot.poolRoot === lists.poolRoot && snapshot.birthRoot === lists.birthRoot
@@ -44,11 +44,10 @@ export function snapshotJobs(post: (reply: JobReply) => void) {
 
 	function check(req: Extract<JobRequest, { kind: "check" }>): JobReply {
 		if (held?.key !== req.key) return { kind: "failed", failure: "NOT_LOADED" }
-		step = -1
 		try {
 			return { kind: "checked", result: cache.check(req.record, held.snapshot, req.label, req.nowSec) }
 		} catch (err) {
-			// A list that does not build to its root is dropped: nothing more is checked against it.
+			// A check that throws drops the snapshot: nothing more is checked against it.
 			held = null
 			throw err
 		}

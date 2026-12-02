@@ -162,7 +162,14 @@ describe("LabelPathCache", () => {
 		expect(() => new LabelPathCache().verify(off)).toThrow("RootMismatch: birthRoot")
 	})
 
-	it("drops a tree once the record moves to a new root, and builds the new one once", () => {
+	it("answers from the lists as they were when the check began, whatever `onProgress` does to the caller's", () => {
+		const births = [...birthLeaves]
+		const cache = new LabelPathCache({ onProgress: () => births.splice(0) })
+		const l = birthLabels[1] as bigint
+		expect(cache.check(record(), { ...snap, birthLeaves: births }, l, T)).toEqual({ state: "ACTIVE", path: pathFor(snap, l) })
+	})
+
+	it("drops a tree once the record or a verified snapshot moves to a new root, and builds only the moved list", () => {
 		const cache = new LabelPathCache()
 		expect(cache.check(record(), snap, label(0), T).state).toBe("ACTIVE")
 		const moved = { ...snap, sequence: 8n, poolLeaves: poolLeaves.slice(1), poolRoot: buildLeanImt(poolLeaves.slice(1)).root }
@@ -174,6 +181,9 @@ describe("LabelPathCache", () => {
 		expect(calls.builds).toBe(1)
 		expect(cache.check(record(), snap, label(0), T).state).toBe("ACTIVE")
 		expect(calls.builds).toBe(2)
+		cache.verify(moved)
+		expect(cache.check(next, moved, birthLabels[0] as bigint, T).state).toBe("ACTIVE")
+		expect(calls.builds).toBe(3)
 		for (const maxTrees of [0, 1.5, null]) expect(() => new LabelPathCache({ maxTrees } as never)).toThrow(RangeError)
 	})
 })

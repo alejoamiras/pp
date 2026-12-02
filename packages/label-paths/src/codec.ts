@@ -38,7 +38,7 @@ export function parseAspSnapshot(json: unknown): AspSnapshot {
 /**
  * `parseAspSnapshot` without the root checks: it builds no tree, so its roots are only declared.
  * Pass the result to `LabelPathCache.verify`, or to `LabelPathCache.check`, which checks both lists
- * against their roots before any answer.
+ * against their roots before `ACTIVE` or `ABSENT`.
  */
 export function parseAspSnapshotUnverified(json: unknown): AspSnapshot {
 	const s = decode(json)

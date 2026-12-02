@@ -227,10 +227,10 @@ describe("the stack's allow list", () => {
 		const progress: unknown[] = []
 		r.port.onProgress((p) => progress.push(p))
 		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
-		expect(progress).toEqual([{ hashed: 0, total: 0 }, { hashed: 1, total: 1 }, null])
+		expect(progress).toEqual([{ hashed: 0, total: 0 }, { hashed: 1, total: 1 }, { hashed: 1, total: 1 }, null])
 		await expect(r.port.check(view, 44n)).resolves.toMatchObject({ state: "ACTIVE" })
 		await expect(r.port.check(view, 33n)).resolves.toMatchObject({ state: "ACTIVE" })
-		expect([progress.length, r.w.loads()]).toEqual([3, 1])
+		expect([progress.length, r.w.loads()]).toEqual([4, 1])
 	})
 
 	test("a load the worker takes minutes to verify is not cut: the check waits for it, then answers", async () => {

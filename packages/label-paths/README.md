@@ -39,9 +39,10 @@ Browser-safe helpers for checking a label against the ASP registry on Aztec. The
      `ABSENT`. A list that does not build to its root throws `SnapshotError("RootMismatch")`, whatever
      the label.
    - Verified trees are kept by root. A later snapshot with the same root and the same list (a
-     heartbeat) costs no rebuild. A tree is dropped once the record's roots move on.
+     heartbeat) costs no rebuild. A tree is dropped once the record's roots, or a verified snapshot's,
+     move on.
 5. `onProgress(hashed, total)` reports each build's hashes against its exact total; a Web Worker can
-   forward it. It runs inside the build, so it must not call `check`.
+   forward it. It runs inside the build, so it must not call `check` or `verify`.
 
 A note does not say which list its label came from: a label in either one spends.
 

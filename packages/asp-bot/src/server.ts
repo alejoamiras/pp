@@ -113,9 +113,8 @@ const HEADERS = {
 const SEQUENCE = /^\/v1\/snapshots\/([1-9][0-9]{0,19})$/
 
 /**
- * The two snapshot routes. The query string is dropped unread, so no request can name a label; the page
- * verifies both lists of a snapshot when it downloads it, so whether it downloads again does not depend
- * on a label either.
+ * The two snapshot routes. The query string is dropped unread, so no request can name a label. The page
+ * verifies both lists of a snapshot when it downloads it, before it checks any label.
  */
 export function respond(method: string, url: string, book: SnapshotBook): Reply {
 	if (method !== "GET") return { status: 405, headers: { ...HEADERS, allow: "GET" }, body: "" }
