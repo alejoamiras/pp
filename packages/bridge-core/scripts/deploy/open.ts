@@ -278,17 +278,26 @@ async function signEntriesPaused(
 		data,
 		...(o.nonce === undefined ? {} : { nonce: o.nonce }),
 		...(fees ?? {}),
+		...(o.caps && { type: "eip1559" }),
 	} as never)
-	// viem's `eth_fillTransaction` path overwrites gas and fees with the endpoint's answer.
-	if (o.caps) assertCapsKept(request as Record<string, unknown>, o.caps)
+	// viem's `eth_fillTransaction` path takes gas, fees, nonce and type from the endpoint's answer.
+	if (o.caps)
+		assertPrepared(request as Record<string, unknown>, { ...o.caps, type: "eip1559", ...(o.nonce !== undefined && { nonce: o.nonce }) })
 	const serialized = (await guardian.signTransaction(request as never)) as Hex
 	return { hash: keccak256(serialized), nonce: (request as { nonce: number }).nonce, serialized }
 }
 
-/** @throws Error naming the first cap the prepared request does not carry exactly, before anything is signed */
-function assertCapsKept(request: Record<string, unknown>, caps: OpenCaps): void {
-	for (const [field, want] of Object.entries(caps))
-		if (request[field] !== want) throw new Error(`the wallet prepared ${field} ${String(request[field])}, not the cap ${want}`)
+const FOREIGN_FIELDS = ["gasPrice", "maxFeePerBlobGas", "blobVersionedHashes", "blobs", "authorizationList"] as const
+
+/**
+ * @throws Error before anything is signed, naming the first field of `want` the prepared request does not
+ *   carry exactly, or a legacy-fee, blob or authorization field it gained
+ */
+function assertPrepared(request: Record<string, unknown>, want: Record<string, unknown>): void {
+	for (const [field, value] of Object.entries(want))
+		if (request[field] !== value) throw new Error(`the wallet prepared ${field} ${String(request[field])}, not ${String(value)}`)
+	const foreign = FOREIGN_FIELDS.find((f) => request[f] !== undefined)
+	if (foreign) throw new Error(`the wallet prepared ${foreign}, which this open does not carry`)
 }
 
 /** `entriesPaused` at `blockHash`, or at the latest block when absent. */
@@ -306,21 +315,24 @@ async function pausedAt(l1: OpenL1, factory: Address, blockHash?: Hash): Promise
  * portal names its L2 token, the reader's, the wallet's and the node's L1 chain ids all equal
  * `c.chainId`, the account is the expected guardian, and {@link checkBeforeOpen} passes. Signs, runs
  * {@link checkStillOpenable}, reports the hash and nonce, then broadcasts; requires its own receipt,
- * successful, and entries open at the receipt's block. The one transaction it sends carries `caps` when
- * given, else the wallet's own estimate; a failure after signing names the caps.
+ * successful, and entries open at the receipt's block. The one transaction it sends carries `caps` and
+ * `nonce` when given, else the wallet's own estimate and count; a failure after signing names the caps.
  * @throws Error naming both hashes when another transaction at the nonce mined instead
  */
 export async function openDeployedEntries(
 	c: OpenContext & { l1: GuardianL1 },
 	guardian: GuardianWallet,
-	o: { timing?: ClientTiming; onSigned?: OnSigned; caps?: OpenCaps } = {},
+	o: { timing?: ClientTiming; onSigned?: OnSigned; caps?: OpenCaps; nonce?: number } = {},
 ): Promise<Hash> {
 	const l1 = c.l1
 	if (!c.expected.registryRoles) throw new OpenRefusedError("registryRoles", "a later-process open checks the registry's roles")
 	if (c.portals.some((p) => !p.l2Token)) throw new OpenRefusedError("portals", "every portal must name its L2 token")
 	await assertGuardian(c.chainId, guardian, l1, c.expected.guardian)
 	await checkBeforeOpen(c)
-	const signed = await signEntriesPaused(l1, guardian, c.factory, false, o.caps ? { caps: o.caps } : {})
+	const signed = await signEntriesPaused(l1, guardian, c.factory, false, {
+		...(o.caps && { caps: o.caps }),
+		...(o.nonce !== undefined && { nonce: o.nonce }),
+	})
 	await checkStillOpenable(c)
 	o.onSigned?.({ hash: signed.hash, nonce: signed.nonce })
 	try {

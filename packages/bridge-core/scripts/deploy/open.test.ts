@@ -708,18 +708,20 @@ describe("openDeployedEntries", () => {
 		},
 	)
 
-	it("signs nothing when the wallet prepares other gas or fees than the caps, as an eth_fillTransaction answer would", async () => {
+	it.each([
+		["a higher fee", { maxFeePerGas: 70n }, "the wallet prepared maxFeePerGas 70, not 7"],
+		["another nonce", { nonce: 9 }, "the wallet prepared nonce 9, not 5"],
+		["a blob transaction", { type: "eip4844" }, "the wallet prepared type eip4844, not eip1559"],
+		["a blob fee", { maxFeePerBlobGas: 1n }, "the wallet prepared maxFeePerBlobGas, which this open does not carry"],
+	])("signs nothing when the wallet prepares %s, as an eth_fillTransaction answer can", async (_, change, message) => {
 		const base = (await world()).ctx
 		const { c, l1, guardian } = chainOf({ paused: true })
 		const prepare = guardian.prepareTransactionRequest
-		guardian.prepareTransactionRequest = (async (r: { maxFeePerGas: bigint }) =>
-			prepare({ ...r, maxFeePerGas: r.maxFeePerGas * 10n } as never)) as never
+		guardian.prepareTransactionRequest = (async (r: object) => ({ ...(await prepare(r as never)), ...change })) as never
 		const sign = vi.spyOn(guardian, "signTransaction")
 		const ctx = { ...base, l1: { ...l1, ...base.l1 } as GuardianL1 }
 		const caps = { gas: 30_000n, maxFeePerGas: 7n, maxPriorityFeePerGas: 1n }
-		await expect(openDeployedEntries(ctx, guardian, { ...FAST, caps })).rejects.toThrow(
-			"the wallet prepared maxFeePerGas 70, not the cap 7",
-		)
+		await expect(openDeployedEntries(ctx, guardian, { ...FAST, caps, nonce: 5 })).rejects.toThrow(message)
 		expect([sign.mock.calls.length, c.sent]).toEqual([0, []])
 	})
 

@@ -16,7 +16,7 @@ export function cleanEnv(extra: Record<string, string> = {}): Record<string, str
 
 /**
  * The repository's single Foundry pin, as an absolute path: a bare `PP_FORGE=forge` would be read from the
- * working directory but run from `PATH`.
+ * working directory but run from `PATH`. An empty `PP_FORGE` counts as unset.
  */
 export function forgeBin(): string {
 	return process.env.PP_FORGE ? resolve(process.env.PP_FORGE) : join(homedir(), ".cache/pp/tools/foundry-1.7.1/forge")

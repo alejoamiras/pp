@@ -179,14 +179,11 @@ hashes. A run killed outright (SIGKILL, out of memory, a crash) leaves its store
 of that label is made, which removes those whose owner is gone, or the host reboots. After such a run,
 `ls -ld /dev/shm/pp-*` and remove each store whose name carries a pid no longer running.
 
-`--rehearse <stack manifest>` runs a command against the local stack, at exactly that manifest's L1 and
-node URLs, with sandbox keys from `PP_REHEARSE_<name>` (L1 keys must be anvil's) and never opens a key file.
-`--rehearse-fork <url>` runs an L1 command against a loopback anvil fork of Sepolia, once the URL answers as
-the pinned anvil, reading only there and sending there or to the endpoint `--rehearse-fork-send <url>` names
-in front of it, which must answer as the pinned anvil too. Its key file is the one under `PP_TESTNET_SCRATCH_HOME`,
-which must be set and must be neither `$HOME` nor this account's home in the password database, since a
-live run reads `$HOME`'s; a key file that is a link is refused. A fork has no Aztec node of its own, so
-commands that use L2 rehearse on the local stack only.
+| Flag | Runs a command |
+|---|---|
+| `--rehearse <stack manifest>` | against the local stack, at exactly that manifest's L1 and node URLs, with sandbox keys from `PP_REHEARSE_<name>` (L1 keys must be anvil's); it never opens a key file |
+| `--rehearse-fork <url>` | L1 commands only (a fork has no Aztec node of its own) against a loopback anvil fork of Sepolia, once the URL answers as the pinned anvil; it reads there and sends there. Its key file is the one under `PP_TESTNET_SCRATCH_HOME`, which must be set and must be neither `$HOME`'s, which a live run reads, nor that of this account's home in the password database; a key file that is a link is refused |
+| `--rehearse-fork-send <url>` | with `--rehearse-fork` only, refused alone: sends go to this loopback endpoint in front of the fork instead, which must be the file's `l1SendRpc` and answer as the pinned anvil too. The command line names it; the file alone cannot move where a fork run sends |
 
 ## Stopping the bot
 

@@ -307,8 +307,6 @@ describe("the guards", () => {
 		// Only a fork rehearsal is held to a scratch key file.
 		expect(readKeys(spec, LIVE, { env: {}, file, accountHome: home }, addressOf)).toEqual({ GUARDIAN_KEY: key })
 		expect(readKeys(spec, FORK, { env: {}, file, accountHome: scratchHome() }, addressOf)).toEqual({ GUARDIAN_KEY: key })
-		const scratch = { PP_TESTNET_SCRATCH_HOME: home }
-		expect(readKeys(spec, FORK, { env: scratch, accountHome: scratchHome() }, addressOf)).toEqual({ GUARDIAN_KEY: key })
 		expect(() => readKeys(spec, FORK, { env: {}, file, accountHome: home }, addressOf)).toThrow(/scratch key file/)
 		const passwdHome = scratchHome()
 		expect(() => assertScratchKeyFile(keyFilePath(passwdHome), passwdHome)).toThrow(refusedBy("keys"))

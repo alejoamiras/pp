@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import type { PublicClient } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { checkout } from "../env/checkout.ts"
@@ -16,11 +16,14 @@ import { journalTo, sepoliaClients, sepoliaWallet } from "./wallet.ts"
  * The pool and the fixtures are built keyless and passed to `checkBuild` before the key is used. Then
  * grants `postman` the postman role, deploys the six-decimal test token, enables it and mints `mint`,
  * and checks every deployed contract's runtime code against the build.
- * @throws Error when either chain id is not 11155111, Poseidon's code is not canonical, forge would
+ * @throws Error when `forge` is not an absolute path, either chain id is not 11155111, Poseidon's code is not canonical, forge would
  * recompile, `checkBuild` throws, any transaction fails, or a contract's code is not the build's; what
  * already landed stays
  */
 export async function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool> {
+	// A relative path names one binary for the fixture build, run from here, and another for the pool's,
+	// run from the checkout.
+	if (!isAbsolute(o.forge)) throw new Error(`forge must be an absolute path, not ${o.forge}`)
 	const log = o.log ?? (() => {})
 	const client = await sepoliaClients(o)
 	const co = checkout()

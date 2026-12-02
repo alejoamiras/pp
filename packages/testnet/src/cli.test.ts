@@ -568,10 +568,11 @@ describe("the keyed commands check the binary they run and the key file they ref
 	it("a fork run refuses the key file a live run reads, whatever $HOME is, and a linked one, and reads a scratch one", async () => {
 		const home = scratchHome()
 		const scratch = scratchHome()
+		const keys = { [home]: sentinels(), [scratch]: sentinels() }
 		for (const h of [home, scratch])
 			writeKeyFile(
 				h,
-				sentinels().map(([n, v]) => `${n}=${v}`),
+				(keys[h] ?? []).map(([n, v]) => `${n}=${v}`),
 			)
 		const linked = scratchHome()
 		mkdirSync(dirname(keyFilePath(linked)), { recursive: true, mode: 0o700 })
@@ -583,6 +584,9 @@ describe("the keyed commands check the binary they run and the key file they ref
 		expect(
 			runs.map((r) => r.out.match(/refused: keys: .*(under PP_TESTNET_SCRATCH_HOME|never \$HOME|is a link)/)?.[1] ?? r.code),
 		).toEqual(["under PP_TESTNET_SCRATCH_HOME", "under PP_TESTNET_SCRATCH_HOME", "never $HOME", "is a link", 0])
+		// The run that passed read the scratch file's keys, not $HOME's.
+		const deployerOf = (h: string) => privateKeyToAccount(new Map(keys[h]).get("L1_DEPLOYER_KEY") as `0x${string}`).address
+		expect([runs[4]?.out.includes(deployerOf(scratch)), runs[4]?.out.includes(deployerOf(home))]).toEqual([true, false])
 	}, 60_000)
 
 	it("a fork run sends only where argv names: --rehearse-fork-send names an endpoint in front of the fork", async () => {
@@ -667,10 +671,15 @@ describe("the keyed commands check the binary they run and the key file they ref
 		onTestFinished(() => {
 			answers.eth_getTransactionCount = "0x0"
 		})
+		// A send endpoint of its own is asked for the pending count too.
+		writeFileSync(path, JSON.stringify({ ...d, network: { ...d.network, l1SendRpc: rpc.replace("127.0.0.1", "localhost") } }))
+		seen.length = 0
 		const pending = await open()
-		expect([pending.code, /refused: gas: the guardian has 1 unmined transactions from nonce 0/.test(pending.out)], pending.out).toEqual(
-			[2, true],
-		)
+		expect(
+			[pending.code, /refused: gas: the guardian has 1 unmined transactions from nonce 0 at block 16/.test(pending.out)],
+			pending.out,
+		).toEqual([2, true])
+		expect(seen.filter((m) => m === "eth_getTransactionCount")).toHaveLength(3)
 		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
 })
