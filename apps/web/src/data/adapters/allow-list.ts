@@ -241,7 +241,7 @@ class StackAllowList implements AllowListPort {
 	private async ensureLoaded(view: AllowListView, key: string, signal: AbortSignal): Promise<void> {
 		if (this.loaded === key) return
 		this.loaded = null
-		// Shown, with its Cancel, from the start: the download and the load come before any hash.
+		// Shown, with its Cancel, from the start: the download comes before the load's first hash.
 		this.progress({ hashed: 0, total: 0 })
 		const text = await this.snapshotText(view, key, signal)
 		await this.ask({ kind: "load", key, text, lists: view.record }, signal)

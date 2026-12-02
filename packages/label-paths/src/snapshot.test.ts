@@ -2,7 +2,18 @@ import { aspLeaf, assertLeanImtMember, BN254_P, buildLeanImt, combineRoots } fro
 import { describe, expect, it } from "vitest"
 import fixture from "../test/fixtures/mock-asp.json"
 import { parseAspSnapshot, parseAspSnapshotUnverified, serializeAspSnapshot } from "./codec"
-import { type AspSnapshot, labelState, MAX_LEAVES, pathFor, type RootRecord, rootFresh, SnapshotError, verifySnapshot } from "./snapshot"
+import {
+	type AspSnapshot,
+	labelState,
+	lookupPath,
+	MAX_LEAVES,
+	pathFor,
+	type RootRecord,
+	rootFresh,
+	SnapshotError,
+	verifiedTree,
+	verifySnapshot,
+} from "./snapshot"
 
 const poolLeaves = fixture.leaves.map(BigInt)
 const birthLabels = [11n, 22n, 33n, 44n, 55n]
@@ -38,11 +49,22 @@ describe("snapshots", () => {
 		expect(top.index >> (top.depth - 1)).toBe(1)
 	})
 
-	it("check every list against its root before saying a label is in none", () => {
+	it("check every list against its root before any answer, whichever list holds the label", () => {
 		const cut = { ...snap, poolLeaves: poolLeaves.slice(1) }
-		expect(pathFor(cut, birthLabels[2] as bigint)).not.toBeNull()
+		expect(() => pathFor(cut, birthLabels[2] as bigint)).toThrow("RootMismatch: poolRoot")
 		expect(() => pathFor(cut, 999n)).toThrow("RootMismatch: poolRoot")
 		expect(() => pathFor({ ...snap, birthLeaves: birthLeaves.slice(1) }, 999n)).toThrow("RootMismatch: birthRoot")
+	})
+
+	it("ask for both lists' trees before looking a label up, whichever list holds it", () => {
+		for (const l of [label(0), birthLabels[0] as bigint, 999n]) {
+			const asked: string[] = []
+			lookupPath(snap, l, (t) => {
+				asked.push(t.field)
+				return verifiedTree(t)
+			})
+			expect([l, asked]).toEqual([l, ["birthRoot", "poolRoot"]])
+		}
 	})
 
 	it("find a label by value after a revocation shifted its index", () => {

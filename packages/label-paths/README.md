@@ -20,7 +20,10 @@ Browser-safe helpers for checking a label against the ASP registry on Aztec. The
 2. Fetch `GET <bot>/v1/snapshots/<record.sequence>`. A 404 means the server does not hold that
    sequence: read the latest record and retry. A cleared record (`poolRoot` 0, after the admin's
    `set_poster`) names no posted list: wait for the next post instead of fetching.
-3. `parseAspSnapshotUnverified(await res.json())` checks every field and builds no tree.
+3. `parseAspSnapshotUnverified(await res.json())` checks every field and builds no tree. Compare its
+   roots and lengths with the record's, then call `cache.verify(snapshot)`: it builds both lists'
+   trees, or reuses the ones kept for their roots, before any label is looked up, and throws
+   `SnapshotError("RootMismatch")` for a list that does not build to its root.
 4. `cache.check(record, snapshot, label, anchorTime)` on one long-lived
    `new LabelPathCache({ onProgress })`, by the same rules as the registry's `check_label`:
    - The snapshot's roots are compared with the record's. A mismatch is
@@ -30,14 +33,17 @@ Browser-safe helpers for checking a label against the ASP registry on Aztec. The
      The time rule alone is `rootFresh(record, anchorTime)`, which needs no snapshot.
    - Each list's length is compared with the record's. A list of another length throws
      `SnapshotError("SizeMismatch")` before anything is hashed.
-   - The label's leaf is looked up in the birth list, then the pool list. On a hit only that list's
-     tree is built, and the answer is `ACTIVE` with the path to pass to the contract: the path in
-     that list, then the other list's root. On a miss both trees are built before the answer is
-     `ABSENT`. A list that does not build to its root throws `SnapshotError("RootMismatch")`.
+   - Both lists' trees are built, or taken from the cache, before the label's leaf is looked up in
+     the birth list, then the pool list; after `verify`, with the default `maxTrees`, that builds no
+     tree. A hit is `ACTIVE` with
+     the path to pass to the contract: the path in that list, then the other list's root. A miss is
+     `ABSENT`. A list that does not build to its root throws `SnapshotError("RootMismatch")`, whatever
+     the label.
    - Verified trees are kept by root. A later snapshot with the same root and the same list (a
-     heartbeat) costs no rebuild. A tree is dropped once the record's roots move on.
+     heartbeat) costs no rebuild. A tree is dropped once the record's roots, or a verified snapshot's,
+     move on.
 5. `onProgress(hashed, total)` reports each build's hashes against its exact total; a Web Worker can
-   forward it. It runs inside the build, so it must not call `check`.
+   forward it. It runs inside the build, so it must not call `check` or `verify`.
 
 A note does not say which list its label came from: a label in either one spends.
 
@@ -57,8 +63,9 @@ from. In production the ASP itself posts.
 
 `parseAspSnapshot(json)` builds both trees and checks both roots. On its result,
 `labelState(record, snapshot, label, anchorTime)` gives `ACTIVE`, `ABSENT` or `STALE_ROOT` by the
-same rules, lengths included, and `pathFor(snapshot, label)` gives the path; each builds the trees it
-needs again.
+same rules, lengths included, and `pathFor(snapshot, label)` gives the path. Each builds both trees
+again on every call, a found label's included: a caller that holds a verified snapshot pays two lists'
+builds per lookup.
 
 ## Wire format
 
