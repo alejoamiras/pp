@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 // Upstream code runs in subprocesses with only these variables: no agent sockets, tokens or ambient FOUNDRY_*.
 const ENV_KEEP = ["PATH", "HOME", "LANG", "TMPDIR", "COREPACK_HOME"] as const
@@ -14,9 +14,12 @@ export function cleanEnv(extra: Record<string, string> = {}): Record<string, str
 	return { ...env, ...extra }
 }
 
-/** The repository's single Foundry pin. */
+/**
+ * The repository's single Foundry pin, as an absolute path: a bare `PP_FORGE=forge` would be read from the
+ * working directory but run from `PATH`.
+ */
 export function forgeBin(): string {
-	return process.env.PP_FORGE ?? join(homedir(), ".cache/pp/tools/foundry-1.7.1/forge")
+	return process.env.PP_FORGE ? resolve(process.env.PP_FORGE) : join(homedir(), ".cache/pp/tools/foundry-1.7.1/forge")
 }
 
 export function anvilBin(): string {

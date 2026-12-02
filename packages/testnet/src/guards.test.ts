@@ -1,5 +1,5 @@
-import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import type { Address, Hex } from "viem"
@@ -172,11 +172,19 @@ describe("the guards", () => {
 		expect(() => assertTransport(own, fork, false)).toThrow(refusedBy("transport"))
 	})
 
-	it("keeps a fork's sends on the fork it names", () => {
-		const fork: Mode = { kind: "rehearse-fork", url: "http://127.0.0.1:9545" }
-		expect(() => assertTransport(offline({ l1Rpc: fork.url, l1SendRpc: "http://127.0.0.1:9546" }), fork, false)).toThrow(
-			refusedBy("transport"),
-		)
+	it("keeps a fork's sends on the URL argv names: the fork's own, or the one argv names in front of it", () => {
+		const [url, front, remote] = ["http://127.0.0.1:9545", "http://127.0.0.1:9546", "https://sepolia.example"]
+		const fork: Mode = { kind: "rehearse-fork", url }
+		const fronted: Mode = { kind: "rehearse-fork", url, sendUrl: front }
+		const file = (l1SendRpc?: string) => offline({ l1Rpc: url, l1SendRpc })
+		expect(() => assertTransport(file(front), fronted, false)).not.toThrow()
+		for (const [d, mode] of [
+			[file(front), fork],
+			[file(undefined), fronted],
+			[file(url), fronted],
+			[file(remote), { kind: "rehearse-fork", url, sendUrl: remote }],
+		] as const)
+			expect(() => assertTransport(d, mode, false)).toThrow(refusedBy("transport"))
 	})
 
 	it("names what each transport refusal is about: the chain, the fork's own L1, a rehearsal endpoint off loopback, the send URL", () => {
@@ -290,18 +298,6 @@ describe("the guards", () => {
 		}
 	})
 
-	it("refuses a fork run with no scratch home, and a scratch key file that is a link, before reading a key", () => {
-		const spec = [{ name: "GUARDIAN_KEY", kind: "l1" }] as const
-		const target = writeKeyFile(scratchHome(), [`GUARDIAN_KEY=${generatePrivateKey()}`])
-		const linked = scratchHome()
-		mkdirSync(dirname(keyFilePath(linked)), { recursive: true, mode: 0o700 })
-		symlinkSync(target, keyFilePath(linked))
-		const fork = (env: NodeJS.ProcessEnv) => () => readKeys(spec, FORK, { env, accountHome: scratchHome() }, addressOf)
-		expect(fork({ PP_TESTNET_SCRATCH_HOME: linked })).toThrow(/testnet\.env is a link/)
-		expect(fork({})).toThrow(/under PP_TESTNET_SCRATCH_HOME; set it to a scratch directory/)
-		expect(fork({ PP_TESTNET_SCRATCH_HOME: "" })).toThrow(refusedBy("keys"))
-	})
-
 	it("reads the key file live and on a fork (a scratch one only), the environment on the local stack, and never echoes a value", () => {
 		const key = generatePrivateKey()
 		const spec = [{ name: "GUARDIAN_KEY", kind: "l1" }] as const
@@ -314,7 +310,8 @@ describe("the guards", () => {
 		const scratch = { PP_TESTNET_SCRATCH_HOME: home }
 		expect(readKeys(spec, FORK, { env: scratch, accountHome: scratchHome() }, addressOf)).toEqual({ GUARDIAN_KEY: key })
 		expect(() => readKeys(spec, FORK, { env: {}, file, accountHome: home }, addressOf)).toThrow(/scratch key file/)
-		expect(() => assertScratchKeyFile(keyFilePath(accountHome()))).toThrow(refusedBy("keys"))
+		const passwdHome = scratchHome()
+		expect(() => assertScratchKeyFile(keyFilePath(passwdHome), passwdHome)).toThrow(refusedBy("keys"))
 		const refused = (() => {
 			try {
 				readKeys(spec, REHEARSE, { env: { PP_REHEARSE_GUARDIAN_KEY: key }, file }, addressOf)

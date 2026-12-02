@@ -23,10 +23,16 @@ export type CliArgs<O extends Options> = {
 	rest: string[]
 }
 
-const MODE_OPTIONS = { rehearse: { type: "string" }, "rehearse-fork": { type: "string" } } as const satisfies Options
+const MODE_OPTIONS = {
+	rehearse: { type: "string" },
+	"rehearse-fork": { type: "string" },
+	"rehearse-fork-send": { type: "string" },
+} as const satisfies Options
 
 /**
- * The deployment file first, then `options`; `--rehearse <manifest>` and `--rehearse-fork <url>` exclude each other.
+ * The deployment file first, then `options`; `--rehearse <manifest>` and `--rehearse-fork <url>` exclude each
+ * other, and `--rehearse-fork-send <url>`, the endpoint in front of the fork that a fork run sends to, needs
+ * `--rehearse-fork`.
  * @throws GuardError `argv`
  */
 export function cliArgs<O extends Options>(argv: string[], options: O): CliArgs<O> {
@@ -38,13 +44,15 @@ export function cliArgs<O extends Options>(argv: string[], options: O): CliArgs<
 	}
 	const [file, ...rest] = parsed.positionals
 	if (!file) throw new GuardError("argv", "the deployment file comes first")
-	const { rehearse, "rehearse-fork": fork } = parsed.values as { rehearse?: string; "rehearse-fork"?: string }
+	const v = parsed.values as { rehearse?: string; "rehearse-fork"?: string; "rehearse-fork-send"?: string }
+	const [rehearse, fork, send] = [v.rehearse, v["rehearse-fork"], v["rehearse-fork-send"]]
 	if (rehearse !== undefined && fork !== undefined) throw new GuardError("argv", "--rehearse and --rehearse-fork exclude each other")
+	if (send !== undefined && fork === undefined) throw new GuardError("argv", "--rehearse-fork-send needs --rehearse-fork")
 	const mode: Mode =
 		rehearse !== undefined
 			? { kind: "rehearse", manifest: rehearse }
 			: fork !== undefined
-				? { kind: "rehearse-fork", url: fork }
+				? { kind: "rehearse-fork", url: fork, ...(send !== undefined && { sendUrl: send }) }
 				: { kind: "live" }
 	return { file, mode, values: parsed.values as CliArgs<O>["values"], rest }
 }
@@ -69,12 +77,16 @@ export function clientsOf(d: TestnetDeployment) {
 }
 
 /**
- * The file's send endpoint serves the mode's chain, as its read endpoint must.
- * @throws GuardError `chain`
+ * The file's send endpoint serves the mode's chain, as its read endpoint must, and on a fork is the pinned
+ * anvil too.
+ * @throws GuardError `chain` or `fork`
  */
 export async function assertSendChain(d: TestnetDeployment, mode: Mode): Promise<void> {
 	const send = sendRpcOf(d)
-	if (send !== d.network.l1Rpc) await assertL1Chain(createPublicClient({ transport: l1Read(send), ccipRead: false }), mode)
+	if (send === d.network.l1Rpc) return
+	const client = createPublicClient({ transport: l1Read(send), ccipRead: false })
+	await assertL1Chain(client, mode)
+	await assertForkNode(client, mode)
 }
 
 export type Guarded<K extends Section> = {

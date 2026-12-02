@@ -16,8 +16,11 @@ import type { TestnetDeployment } from "./schema"
 export { GuardError } from "./errors"
 export type { KeySpec } from "./keyfile"
 
-/** Where a run signs: the public chains, the local stack, or a loopback fork of Sepolia this run started. */
-export type Mode = { kind: "live" } | { kind: "rehearse"; manifest: string } | { kind: "rehearse-fork"; url: string }
+/**
+ * Where a run signs: the public chains, the local stack, or a loopback fork of Sepolia this run started,
+ * whose sends go to `sendUrl` when argv names one in front of the fork, else to `url`.
+ */
+export type Mode = { kind: "live" } | { kind: "rehearse"; manifest: string } | { kind: "rehearse-fork"; url: string; sendUrl?: string }
 
 const isLoopback = isLoopbackUrl
 
@@ -26,8 +29,8 @@ export const chainOf = (mode: Mode): number => (mode.kind === "rehearse" ? LOCAL
 
 /**
  * The file's endpoints are the mode's. Live: pinned URLs on Sepolia, a send endpoint required. A
- * rehearsal's send endpoint, when it names one, is loopback, and a fork's is the fork's own URL, since
- * only the L1 endpoint is asked whether it is the pinned anvil. Rehearse: chain 31337 on loopback,
+ * rehearsal's send endpoint, when it names one, is loopback, and a fork's is the send URL argv names, else
+ * the fork's own, so the file alone cannot send elsewhere. Rehearse: chain 31337 on loopback,
  * at exactly the L1 and node URLs of the stack manifest named in argv. Rehearse-fork: Sepolia's id on
  * the loopback URL named in argv, for L1 commands only: a fork has no Aztec node of its own, so an L2
  * command would reach the real testnet. That the URL serves the pinned anvil is {@link assertForkNode}'s
@@ -46,7 +49,7 @@ export function assertTransport(d: TestnetDeployment, mode: Mode, usesL2: boolea
 	if (n.l1SendRpc !== undefined && !isLoopback(n.l1SendRpc))
 		throw new GuardError("transport", `a rehearsal's L1 send endpoint must be loopback, not ${n.l1SendRpc}`)
 	if (mode.kind === "rehearse-fork") {
-		assertForkEndpoints(n, mode.url, usesL2)
+		assertForkEndpoints(n, mode, usesL2)
 		return
 	}
 	if (!isLoopback(n.l1Rpc)) throw new GuardError("transport", `a rehearsal's L1 must be loopback, not ${n.l1Rpc}`)
@@ -54,17 +57,18 @@ export function assertTransport(d: TestnetDeployment, mode: Mode, usesL2: boolea
 	assertStackEndpoints(n, mode.manifest)
 }
 
-/** A fork's L1 reads and sends go to exactly the loopback `url` named in argv; it has no Aztec node. */
-function assertForkEndpoints(n: TestnetDeployment["network"], url: string, usesL2: boolean): void {
+/** A fork's L1 reads and sends go to exactly the loopback URLs argv names; it has no Aztec node. */
+function assertForkEndpoints(n: TestnetDeployment["network"], mode: Mode & { kind: "rehearse-fork" }, usesL2: boolean): void {
 	if (usesL2)
 		throw new GuardError(
 			"transport",
 			"a fork rehearsal has no Aztec node of its own; L2 commands rehearse on the local stack with --rehearse",
 		)
-	if (n.l1Rpc !== url || !isLoopback(url))
+	if (n.l1Rpc !== mode.url || !isLoopback(mode.url))
 		throw new GuardError("transport", `a fork rehearsal signs only on the loopback anvil it started, not ${n.l1Rpc}`)
-	if (n.l1SendRpc !== undefined && n.l1SendRpc !== url)
-		throw new GuardError("transport", `a fork rehearsal sends only to the anvil it started, not ${n.l1SendRpc}`)
+	const send = mode.sendUrl ?? mode.url
+	if ((n.l1SendRpc ?? n.l1Rpc) !== send || !isLoopback(send))
+		throw new GuardError("transport", `a fork rehearsal sends only to ${send}, which argv names, not ${n.l1SendRpc ?? n.l1Rpc}`)
 }
 
 /** An operator's ASP is its pinned API in a live run, and a loopback stand-in in a rehearsal. */
@@ -96,8 +100,9 @@ function assertStackEndpoints(n: TestnetDeployment["network"], manifest: string)
 }
 
 /**
- * On a fork, the L1 answers `web3_clientVersion` with exactly the pinned anvil's version, so a loopback
- * proxy to a public chain is refused before a key is read. A no-op in any other mode.
+ * On a fork, the endpoint answers `web3_clientVersion` with exactly the pinned anvil's version, so a
+ * loopback proxy to a public chain is refused before a key is read; the send endpoint is asked too when it
+ * is another URL. A no-op in any other mode.
  * @throws GuardError `fork`
  */
 export async function assertForkNode(l1: { request(args: { method: "web3_clientVersion" }): Promise<unknown> }, mode: Mode): Promise<void> {

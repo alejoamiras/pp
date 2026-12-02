@@ -73,7 +73,8 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
   another user owns or that group or others can read, a link, and a file with a second hard link. Only
   `deploy-pool`'s Forge child gets a key in its environment, and that child is a private copy, made under
   `~/.cache/pp/testnet/` and removed when the run ends, of the bytes at `PP_FORGE` or
-  `~/.cache/pp/tools/foundry-1.7.1/forge` that hashed to `toolchain.json`'s digest.
+  `~/.cache/pp/tools/foundry-1.7.1/forge` that hashed to `toolchain.json`'s digest. A run killed outright
+  (SIGKILL, a crash) leaves its copy in `~/.cache/pp/testnet/forge-*/`, which is safe to delete.
 - No value is ever formatted into output; every line a command prints is also scrubbed of the values it
   loaded. Every command refuses to run while `SEED` is set, which makes Aztec's randomness predictable.
 - One address is funded by hand: the L1 deployer. `fund` tops each other L1 address up to the summed
@@ -123,7 +124,7 @@ hashes and allowlisted URLs only. A guard refusal exits 2 before any key is read
 | `deploy` | L1 deployer, L2 deployer | the bridge generation with entries paused |
 | `verify-deployment [--pool-only \| --opened] [--bot] [--label <l> --min-sequence <s>]` | none | code, bindings, the deploy block's history, the factory's creation, class ids, paused entries (open ones with `--opened`), the checks before opening, the bot's record and lists (more births than shields, or a shield history the node does not serve from block 1, fails) |
 | `bot` | bot poster, bot intake | the ASP-root poster, snapshot server and birth intake, on the file's loopback port |
-| `open --factory <address>` | guardian | opens entries once every check before opening passes and the guardian holds gas for this open and three pauses at twice today's estimate, and for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
+| `open --factory <address>` | guardian | opens entries once every check before opening passes, the guardian has no unmined transaction, and it holds gas for this open and three pauses at twice today's estimate and, after the most this open can cost (its gas estimate at twice the fee estimate, the caps it is signed with), for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
 | `pause --factory <address> [--nonce <n> [--replace --pending <hash>]]` | guardian | pauses entries; done only when finalized |
 | `canary --min-sequence <s> --post <txHash>` | canary owner, canary sender | the end-to-end canary: bridge, claim, checked spends, a shield, a public and a private exit of one base unit each, the ragequit of the rest, and every burn settled; exit 3 when the epoch proof is not seen in time |
 | `canary --settle <l2TxHash>…` | canary sender | settles burns an earlier canary left, ragequits and exits alike: every one with a ticket, then fails naming any without one, which stay listed unsettled |
@@ -181,7 +182,8 @@ of that label is made, which removes those whose owner is gone, or the host rebo
 `--rehearse <stack manifest>` runs a command against the local stack, at exactly that manifest's L1 and
 node URLs, with sandbox keys from `PP_REHEARSE_<name>` (L1 keys must be anvil's) and never opens a key file.
 `--rehearse-fork <url>` runs an L1 command against a loopback anvil fork of Sepolia, once the URL answers as
-the pinned anvil, reading and sending only there. Its key file is the one under `PP_TESTNET_SCRATCH_HOME`,
+the pinned anvil, reading only there and sending there or to the endpoint `--rehearse-fork-send <url>` names
+in front of it, which must answer as the pinned anvil too. Its key file is the one under `PP_TESTNET_SCRATCH_HOME`,
 which must be set and must be neither `$HOME` nor this account's home in the password database, since a
 live run reads `$HOME`'s; a key file that is a link is refused. A fork has no Aztec node of its own, so
 commands that use L2 rehearse on the local stack only.

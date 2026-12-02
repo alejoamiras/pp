@@ -25,7 +25,7 @@ export async function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool>
 	const client = await sepoliaClients(o)
 	const co = checkout()
 	await assertCanonicalPoseidon(client, co)
-	await ensureFixtures()
+	await ensureFixtures(o.forge)
 	await mkdir(o.runDir, { recursive: true })
 	const account = privateKeyToAccount(o.deployerKey)
 	const before = await client.getBalance({ address: account.address })

@@ -39,7 +39,10 @@ describe("the pinned forge", () => {
 		}
 		await expect(withPinnedForge(failing, o)).rejects.toThrow("deploy failed")
 		let ran = false
-		await expect(withPinnedForge(async () => void (ran = true), { ...o, want: sha256("other") })).rejects.toEqual(refused(/has sha256/))
+		const marks = async () => {
+			ran = true
+		}
+		await expect(withPinnedForge(marks, { ...o, want: sha256("other") })).rejects.toEqual(refused(/has sha256/))
 		expect([ran, seen.length, new Set(seen).size]).toEqual([false, 2, 2])
 		for (const forge of seen)
 			expect([dirname(forge), existsSync(dirname(forge))]).toEqual([expect.stringMatching(/\/forge-\w+$/), false])

@@ -1,6 +1,7 @@
 // open <deployment file> --factory <address>
 // Opens entries with the guardian's own key once checkBeforeOpen passes on the file's expectations, and
-// only while the guardian holds gas for this open and three pauses at twice today's fee estimate, and,
+// only while the guardian has no unmined transaction and holds gas for this open and three pauses at
+// twice today's fee estimate, and,
 // after the most this open can cost, a replacement pause through a 9 gwei estimate, so a fee rise to
 // there cannot leave entries open. The open is capped at its gas estimate and twice the fee estimate.
 import { type GuardianWallet, openDeployedEntries } from "@pp/bridge-core/deploy"
@@ -28,6 +29,17 @@ await main(async () => {
 		throw new GuardError("factory", `--factory must be the file's factory ${d.bridge.factory}`)
 	const { GUARDIAN_KEY } = readKeys(RUN_KEYS.open, mode, { env: process.env }, l1AddressOf)
 	const guardian = l1Wallet(d, GUARDIAN_KEY as `0x${string}`, "guardian", d.expected.guardian, journalTo(sendLogPath(d, "open", mode)))
+	const address = guardian.account.address
+	const [latest, pending] = await Promise.all([
+		l1.getTransactionCount({ address, blockTag: "latest" }),
+		l1.getTransactionCount({ address, blockTag: "pending" }),
+	])
+	// The balance does not yet show what an unmined send of the guardian's will spend.
+	if (pending > latest)
+		throw new GuardError(
+			"gas",
+			`the guardian has ${pending - latest} unmined transactions from nonce ${latest}; let them land, then run open again`,
+		)
 	const [gas, fees, balance] = await Promise.all([
 		l1.estimateContractGas({
 			address: d.bridge.factory,
@@ -37,7 +49,7 @@ await main(async () => {
 			account: guardian.account,
 		}),
 		l1.estimateFeesPerGas(),
-		l1.getBalance({ address: guardian.account.address }),
+		l1.getBalance({ address }),
 	])
 	const caps = { gas, maxFeePerGas: fees.maxFeePerGas * 2n, maxPriorityFeePerGas: fees.maxPriorityFeePerGas * 2n }
 	const need = SENDS * gas * caps.maxFeePerGas

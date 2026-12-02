@@ -279,8 +279,16 @@ async function signEntriesPaused(
 		...(o.nonce === undefined ? {} : { nonce: o.nonce }),
 		...(fees ?? {}),
 	} as never)
+	// viem's `eth_fillTransaction` path overwrites gas and fees with the endpoint's answer.
+	if (o.caps) assertCapsKept(request as Record<string, unknown>, o.caps)
 	const serialized = (await guardian.signTransaction(request as never)) as Hex
 	return { hash: keccak256(serialized), nonce: (request as { nonce: number }).nonce, serialized }
+}
+
+/** @throws Error naming the first cap the prepared request does not carry exactly, before anything is signed */
+function assertCapsKept(request: Record<string, unknown>, caps: OpenCaps): void {
+	for (const [field, want] of Object.entries(caps))
+		if (request[field] !== want) throw new Error(`the wallet prepared ${field} ${String(request[field])}, not the cap ${want}`)
 }
 
 /** `entriesPaused` at `blockHash`, or at the latest block when absent. */

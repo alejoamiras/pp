@@ -265,21 +265,25 @@ export async function withFixtureLock<T>(dir: string, fn: () => Promise<T>): Pro
 	return done.value
 }
 
-/** Builds pp-env's own fixture contracts; `offline` refuses a solc download. */
-export async function buildFixtures(offline: boolean, dir: string = FIXTURES_DIR): Promise<void> {
+/** Builds pp-env's own fixture contracts with `forge`; `offline` refuses a solc download. */
+export async function buildFixtures(offline: boolean, dir: string = FIXTURES_DIR, forge: string = forgeBin()): Promise<void> {
 	await withFixtureLock(dir, () => {
 		const { args, env } = fixtureForge(dir)
-		return run([forgeBin(), "build", ...args, ...(offline ? ["--offline"] : [])], { env })
+		return run([forge, "build", ...args, ...(offline ? ["--offline"] : [])], { env })
 	})
 }
 
-let fixturesReady: Promise<void> | undefined
+const fixturesReady = new Map<string, Promise<void>>()
 
-/** One offline fixture build per process, shared by every env it starts. */
-export function ensureFixtures(): Promise<void> {
-	fixturesReady ??= buildFixtures(true).catch((err) => {
-		fixturesReady = undefined
-		throw err
-	})
-	return fixturesReady
+/** One offline fixture build per process and forge binary, shared by every env it starts. */
+export function ensureFixtures(forge: string = forgeBin()): Promise<void> {
+	let ready = fixturesReady.get(forge)
+	if (!ready) {
+		ready = buildFixtures(true, FIXTURES_DIR, forge).catch((err) => {
+			fixturesReady.delete(forge)
+			throw err
+		})
+		fixturesReady.set(forge, ready)
+	}
+	return ready
 }

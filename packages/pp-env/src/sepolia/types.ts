@@ -33,8 +33,8 @@ export type DeployPoolOnOptions = SendEndpoint & {
 	 */
 	checkBuild: () => void | Promise<void>
 	/**
-	 * The forge binary that builds the pool and runs the keyed script. The caller checks it against its
-	 * pin first: nothing here hashes it.
+	 * The forge binary for every forge run of the deploy: the fixture build, the pool's build and the keyed
+	 * script. The caller checks it against its pin first: nothing here hashes it.
 	 */
 	forge: string
 	log?: (line: string) => void

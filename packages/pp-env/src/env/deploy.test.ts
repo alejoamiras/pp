@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { keccak256, type PublicClient } from "viem"
 import { SENDER, signed } from "../send-path.fixtures.ts"
 import type { Checkout } from "./checkout.ts"
-import { deployPool } from "./deploy.ts"
+import { deployPool, ensureFixtures } from "./deploy.ts"
 import type { RelayedScriptOptions } from "./relayed-script.ts"
 
 const KEY = `0x${"11".repeat(32)}` as const
@@ -113,6 +113,13 @@ test("a named forge runs the ffi check, the keyless build and the keyed script, 
 	// The fake script prints no deployment, so the deploy fails after it ran.
 	await expect(deployPool({ ...o, client: {} as PublicClient, forge: named })).rejects.toThrow()
 	expect(await calls()).toEqual(["named config key=", "named build key=", "named script key=set"])
+})
+
+test("the fixture build runs the forge it is given, once per binary, and forgeBin's never", async () => {
+	const named = join(dir, "fixtures-forge")
+	await writeFile(named, `#!/usr/bin/env bash\necho "fixtures $1" >> '${dir}/forge.log'\n`, { mode: 0o755 })
+	await Promise.all([ensureFixtures(named), ensureFixtures(named)])
+	expect(await calls()).toEqual(["fixtures build"])
 })
 
 test("the keyed script, a direct child that alone holds the key, sends through the relay, which is gone after", async () => {

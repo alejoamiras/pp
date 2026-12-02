@@ -262,7 +262,7 @@ export const sendFaultsRehearsal = (log: (line: string) => void): Promise<SendFa
 			forkUrl: fronts.read.url,
 			sendUrl: fronts.send.url,
 			log,
-			modeArgs: ["--rehearse-fork", fronts.read.url],
+			modeArgs: ["--rehearse-fork", fronts.read.url, "--rehearse-fork-send", fronts.send.url],
 			tag: "send-faults",
 			outputs: [],
 		}

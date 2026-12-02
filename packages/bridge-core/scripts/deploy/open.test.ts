@@ -708,6 +708,21 @@ describe("openDeployedEntries", () => {
 		},
 	)
 
+	it("signs nothing when the wallet prepares other gas or fees than the caps, as an eth_fillTransaction answer would", async () => {
+		const base = (await world()).ctx
+		const { c, l1, guardian } = chainOf({ paused: true })
+		const prepare = guardian.prepareTransactionRequest
+		guardian.prepareTransactionRequest = (async (r: { maxFeePerGas: bigint }) =>
+			prepare({ ...r, maxFeePerGas: r.maxFeePerGas * 10n } as never)) as never
+		const sign = vi.spyOn(guardian, "signTransaction")
+		const ctx = { ...base, l1: { ...l1, ...base.l1 } as GuardianL1 }
+		const caps = { gas: 30_000n, maxFeePerGas: 7n, maxPriorityFeePerGas: 1n }
+		await expect(openDeployedEntries(ctx, guardian, { ...FAST, caps })).rejects.toThrow(
+			"the wallet prepared maxFeePerGas 70, not the cap 7",
+		)
+		expect([sign.mock.calls.length, c.sent]).toEqual([0, []])
+	})
+
 	it("refuses another transaction's receipt at its nonce, even one that opened entries", async () => {
 		const base = (await world()).ctx
 		const { c, l1, guardian } = chainOf({ paused: true })
