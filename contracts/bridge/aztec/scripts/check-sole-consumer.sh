@@ -745,6 +745,10 @@ self_test() {
 	check_crate "$tmp/bind_locals_renamed/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the control with _bind's locals renamed is rejected" >&2; fails=$((fails + 1)); }
 	fixture bind_local_over_operand 's/let l1_factory = /let portal = /; s/, l1_factory, register_leaf_index/, portal, register_leaf_index/'
 	expect bind_local_over_operand "_bind binds portal over an operand of the register hash or the consume"
+	fixture bind_factory_over_hash 's/let l1_factory = /let get_register_content_hash = /; s/, l1_factory, register_leaf_index/, get_register_content_hash, register_leaf_index/'
+	expect bind_factory_over_hash "_bind binds get_register_content_hash over an operand of the register hash or the consume"
+	fixture bind_content_self 's/let content = get_register/let self = get_register/; s/consume_l1_to_l2_message\(content, \[REGISTER_SECRET\]/consume_l1_to_l2_message(self, [REGISTER_SECRET]/'
+	expect bind_content_self "_bind binds self over an operand of the register hash or the consume"
 	fixture bind_locals_collide 's/let l1_factory = /let x = /; s/, l1_factory, register_leaf_index/, x, register_leaf_index/; s/let content = get_register/let x = get_register/; s/consume_l1_to_l2_message\(content, \[REGISTER_SECRET\]/consume_l1_to_l2_message(x, [REGISTER_SECRET]/'
 	expect bind_locals_collide "_bind rebinds x"
 	fixture bind_content_args 's/get_register_content_hash\(erc20, portal,/get_register_content_hash(portal, erc20,/'
