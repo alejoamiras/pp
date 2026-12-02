@@ -261,8 +261,9 @@ dep_source() {
 
 # The path dependencies the Nargo.toml at $1 declares, one per line. A manifest must keep to these
 # lines, so that no TOML spelling declares a dependency this reader misses and every source stays
-# under src/: blank or comment lines; `[package]` then one of a fixed list of keys (no `entry`) set to
-# a string or a one-line array of strings; `[dependencies]` then a lower-case `name = { path = string }`
+# under src/: blank or comment lines; `[package]` then one of a fixed list of keys set to a string or
+# a one-line array of strings (every other key is refused on purpose, `entry`, `backend` and
+# `expression_width` included, even where nargo reads it); `[dependencies]` then a lower-case `name = { path = string }`
 # (so no crate shares a name with a type the hub uses) or a git source of `git`, `tag`, `rev`,
 # `branch` and `directory` strings. A string holds no escape. Otherwise prints only the number of the
 # first other line and fails.
@@ -351,6 +352,18 @@ bound_names() {
 		while (/\blet\s+(.*?)\s*=(?!=)/g) { names($1) }
 		while (/\bfor\s+(.*?)\s+in\b/g) { names($1) }
 		while (/(?:^|[(\[,={;:]|=>|\breturn)\s*\|([^|]*)\|/g) { names($1) }'
+}
+
+# The names of the parameters in the list $1 that are a plain identifier, not a pattern.
+plain_params() {
+	printf '%s' "$1" | perl -0777 -ne '
+		my ($d, $cur, $prev) = (0, "", "");
+		for my $c (split //, "$_,") {
+			if ($c =~ /[<(\[{]/) { $d++ } elsif ($c =~ /[)\]}]/ || ($c eq ">" && $prev ne "-")) { $d-- }
+			$prev = $c;
+			if ($c eq "," && !$d) { print "$1\n" if $cur =~ /^\s*([a-z_][a-z0-9_]*)\s*:/; $cur = ""; next }
+			$cur .= $c;
+		}'
 }
 
 # The names the parameter list $1 binds.
@@ -450,7 +463,7 @@ check_bind() {
 	# The secret is the factory's public constant, imported under its own name and named nowhere else
 	# in the crate but the consume: an alias, global, local, parameter or second import of that name
 	# would let the hub consume with another value.
-	printf '%s' "$src" | grep -qE 'use register_hash_lib::(REGISTER_SECRET;|\{ ?([^}]*, ?)?REGISTER_SECRET ?[,}])' ||
+	printf '%s' "$src" | grep -qE 'use register_hash_lib::(REGISTER_SECRET;|\{ ?([^{}]*, ?)?REGISTER_SECRET ?[,}])' ||
 		{ violation "the hub does not import REGISTER_SECRET from register_hash_lib"; return 1; }
 	printf '%s' "$body" |
 		grep -qE "consume_l1_to_l2_message\([a-z][a-z0-9_]*, \[REGISTER_SECRET\], $f, register_leaf_index\)" ||
@@ -476,11 +489,12 @@ check_claim() {
 	! printf '%s' "$params" | grep -qE '\bmut\b' || { violation "claim_from_pool takes a mutable parameter"; return 1; }
 	# A mutable reference changes `self`'s storage or context, or a pinned value, with no assignment.
 	! printf '%s' "$body" | grep -qE '&[[:space:]]*mut\b' || { violation "claim_from_pool takes a mutable reference"; return 1; }
-	local args assigned name
-	args=" $(param_names "$params" | tr '\n' ' ')"
+	local args assigned name plain
+	plain=" $(plain_params "$params" | tr '\n' ' ')"
 	for name in $CLAIM_INPUTS; do
-		case $args in *" $name "*) ;; *) violation "claim_from_pool does not take $name"; return 1 ;; esac
+		case $plain in *" $name "*) ;; *) violation "claim_from_pool does not take $name"; return 1 ;; esac
 	done
+	args=$(param_names "$params" | tr '\n' ' ')
 	! printf '%s' "$params" | grep -qi secret || { violation "claim_from_pool takes a secret parameter"; return 1; }
 
 	r=$(bind_once "$body" 'self\.msg_sender\(\)') ||
@@ -563,7 +577,7 @@ check_imports() {
 				{ violation "the hub does not take $dep from its sibling directory $dir"; return 1; }
 		fi
 		if [ "$form" = call ]; then
-			printf '%s' "$main" | grep -qE "use $dep::($item;|\\{ ?([^}]*, ?)?$item ?[,}])" ||
+			printf '%s' "$main" | grep -qE "use $dep::($item;|\\{ ?([^{}]*, ?)?$item ?[,}])" ||
 				{ violation "src/main.nr does not import $item from $dep"; return 1; }
 		fi
 		rest=$(printf '%s' "$src" | ITEM="$item" DEP="$dep" FORM="$form" perl -pe '
@@ -778,7 +792,7 @@ self_test() {
 	# and comments elsewhere stay free.
 	fixture control_wider 's/^use bridge_message::bridge_content_v1;/use bridge_message::{\n    bridge_content_v1,\n};/; s/^use register_hash_lib::\{get_register_content_hash, REGISTER_SECRET\};/use register_hash_lib::{\n    REGISTER_SECRET, get_register_content_hash,\n};/m; s/(        let portal =)/        let mut seen = 0;\n        for x in [label, nullifier] { seen += x; }\n        let check = |y: Field| y + seen;\n        assert(check(seen) != 1, "seen");\n$1/; s/(\n}\n)$/\n    fn sum(xs: [Field; 2]) -> Field {\n        let mut t = 0;\n        let comptime_t = 1;\n        for x in xs { t += x; }\n        let f = |y: Field| y + t + comptime_t;\n        f(t)\n    }$1/'
 	printf '# a comment\naztec = { tag = "v6.0.0", git = "https://example.invalid/aztec-nr", directory = "aztec" } # pinned\n' >>"$tmp/control_wider/hub/Nargo.toml"
-	perl -i -pe 's/^(type = .*)$/$1\nversion = "0.1.0"/; s/^(pp_hash = .*)$/$1 # hashes/' "$tmp/control_wider/hub/Nargo.toml"
+	perl -i -pe 's/^(type = .*)$/$1\nversion = "0.1.0"/; s/^(pp_hash = .*)$/$1 # hashes/; s/^bridge_message = \{ path = ("[^"]*") \}$/bridge_message={path=$1}/' "$tmp/control_wider/hub/Nargo.toml"
 	check_crate "$tmp/control_wider/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the wider control is rejected" >&2; fails=$((fails + 1)); }
 
 	# Counts and banned primitives.
@@ -974,6 +988,10 @@ self_test() {
 	expect bind_secret_alias "the hub does not import REGISTER_SECRET from register_hash_lib"
 	fixture bind_secret_renamed_in 's/REGISTER_SECRET\};/OTHER as REGISTER_SECRET};/'
 	expect bind_secret_renamed_in "the hub does not import REGISTER_SECRET from register_hash_lib"
+	fixture bind_secret_nested 's/use register_hash_lib::\{get_register_content_hash, REGISTER_SECRET\};/use register_hash_lib::get_register_content_hash;\nuse register_hash_lib::{ inner::{ OTHER, REGISTER_SECRET } };/'
+	expect bind_secret_nested "the hub does not import REGISTER_SECRET from register_hash_lib"
+	fixture import_nested 's/use bridge_message::bridge_content_v1;/use bridge_message::{ inner::{ other, bridge_content_v1 } };/'
+	expect import_nested "src/main.nr does not import bridge_content_v1 from bridge_message"
 	fixture bind_secret_shadow 's/(contract Hub \{\n)/$1    global REGISTER_SECRET: Field = 7;\n/'
 	expect bind_secret_shadow "REGISTER_SECRET is named beyond its import and _bind's consume"
 	fixture bind_factory_shadowed 's/(let l1_factory = self\.storage\.l1_factory\.read\(\);\n)/$1        let l1_factory = portal;\n/'
@@ -1009,8 +1027,14 @@ self_test() {
 	expect claim_renamed "no single claim_from_pool function"
 	fixture no_claim_salt 's/claim_salt/salt/g'
 	expect no_claim_salt "claim_from_pool does not take claim_salt"
-	fixture claim_input_local 's/        amount: u128,\n/        amt: u128,\n/; s/(        let recipient = self\.msg_sender\(\);\n)/        let amount = amt;\n$1/'
-	expect claim_input_local "claim_from_pool does not take amount"
+	# Literal, not CLAIM_INPUTS, so the list cannot shrink unnoticed.
+	local input
+	for input in token amount nullifier change_precommitment label claim_salt message_leaf_index; do
+		fixture "claim_input_$input" "s/(\\n        )$input: /\${1}${input}_in: /; s/(        let recipient = self\\.msg_sender\\(\\);\\n)/        let $input = ${input}_in;\\n\$1/"
+		expect "claim_input_$input" "claim_from_pool does not take $input"
+	done
+	fixture claim_input_pattern 's/        amount: u128,\n/        AmountIn { amount: _amt }: AmountIn,\n/'
+	expect claim_input_pattern "claim_from_pool does not take amount"
 	fixture raw_secret 's/(        claim_salt: Field,\n)/$1        raw_secret: Field,\n/'
 	expect raw_secret "claim_from_pool takes a secret parameter"
 	fixture recipient_param 's/        let recipient = self\.msg_sender\(\);\n//; s/(        token: AztecAddress,\n)/$1        recipient: AztecAddress,\n/'
