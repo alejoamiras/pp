@@ -9,14 +9,14 @@ name: Web
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, harden]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 concurrency:
   # A pull request's runs share its number, so a new push to it cancels the older run. A run for a
-  # push to main or a dispatch is keyed by its commit: it never cancels a pull request's run, nor
-  # one for another commit.
+  # push to main or harden, or a dispatch, is keyed by its commit: it never cancels a pull request's
+  # run, nor one for another commit.
   group: web-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
@@ -45,6 +45,9 @@ jobs:
         with:
           # The branch, not the commit: on a push, paths-filter compares the push's `before` with it.
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          # The pushed branch too, so every push compares with its own `before`; unset, it is main,
+          # and a harden push would compare with its merge-base with main. Pull requests ignore it.
+          base: ${{ github.ref }}
           # Positive-only, no `!` negations (dorny's some-quantifier footgun). The app and the kit
           # whole; the sources of what they load (bridge-core with its sandbox harness in scripts/,
           # bridge-spec, pool-client, label-paths, run-isolation, testnet and the sepolia-fork helpers it loads, and the local stack the suite boots
