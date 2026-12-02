@@ -3,8 +3,16 @@
 import { type Address, decodeFunctionData, encodeFunctionData, getAddress, type Hex, toHex } from "viem"
 import { beforeAll, describe, expect, it } from "vitest"
 import { ENTRYPOINT_ABI, ERC20_ABI } from "../../src/abi.ts"
-import { spendKeys } from "../../src/client.ts"
-import { checkDeposit, type DepositExpected, depositContext, depositFee, exactApprovals, type SdkTx } from "../../src/deposit.ts"
+import { prepareDeposit, spendKeys } from "../../src/client.ts"
+import {
+	checkDeposit,
+	type DepositExpected,
+	depositContext,
+	depositFee,
+	exactApprovals,
+	planDeposit,
+	type SdkTx,
+} from "../../src/deposit.ts"
 import { deriveKeys } from "../../src/keys.ts"
 import { NoteComputationService, PoseidonHashService } from "../../src/sdk.ts"
 import type { NoteData } from "../../src/types.ts"
@@ -197,6 +205,25 @@ describe("checkDeposit", () => {
 		expect(() => checkDeposit(build(p), expected, keys)).toThrow(expect.objectContaining({ code: "DEPOSIT_CHECK_FAILED", check }))
 	})
 
+	it.each<[string, Hex]>([
+		["calldata that does not decode", "0xdeadbeef"],
+		["another entrypoint function", encodeFunctionData({ abi: ENTRYPOINT_ABI, functionName: "assets", args: [ASSET] })],
+	])("refuses a deposit whose calldata is %s", (_name, data) => {
+		const r = build(parts())
+		expect(() => checkDeposit({ depositTx: { ...r.depositTx, data } }, expected, keys)).toThrow(
+			expect.objectContaining({ code: "DEPOSIT_CHECK_FAILED", check: "target" }),
+		)
+	})
+
+	it("hands back the calldata it checked, whatever a later read of the SDK's would give", () => {
+		const good = build(parts()).depositTx
+		const bad = build({ ...parts(), signals: [mine.commitment, BigInt(ASSET), VALUE + 1n, depositContext(mine.noteData)] }).depositTx
+		let reads = 0
+		const shifty = { ...good }
+		Object.defineProperty(shifty, "data", { get: () => (reads++ === 0 ? good.data : bad.data) })
+		expect(checkDeposit({ depositTx: shifty }, expected, keys).calls.at(-1)?.data).toBe(good.data)
+	})
+
 	it("checks the calldata it hands back, not a second read of the SDK's", () => {
 		const good = build(parts()).depositTx
 		const bad = build({ ...parts(), signals: [mine.commitment, BigInt(ASSET), VALUE + 1n, depositContext(mine.noteData)] }).depositTx
@@ -218,6 +245,38 @@ it("plans approvals that leave exactly the debit, whatever allowance stands", ()
 	])
 	expect([depositFee(100n, 50n), depositFee(199n, 50n)]).toEqual([0n, 0n])
 	expect(depositFee(1_000_000n, 50n)).toBe(5_000n)
+})
+
+it("plans from the fee and the allowance as they read after proving, which can move while it proves", async () => {
+	let proved = false
+	const publicClient = {
+		readContract: async ({ functionName }: { functionName: string }) =>
+			functionName === "assets"
+				? { enabled: true, minAmount: 1n, vettingFeeBPS: proved ? 100n : 0n, maxRelayFee: 0n }
+				: proved
+					? 7n
+					: 0n,
+	}
+	const session = {
+		prepareDeposit: async () => {
+			proved = true
+			return build(parts())
+		},
+	}
+	const out = await prepareDeposit(VALUE, {
+		pool: { asset: ASSET, entrypoint: ENTRYPOINT } as never,
+		owner: expected.owner,
+		sdk: { session } as never,
+		publicClient: publicClient as never,
+		artifacts: { ensure: async () => {} } as never,
+		keys,
+	})
+	expect([out.fee, out.debit, out.calls.map((c) => c.kind)]).toEqual([1n, VALUE + 1n, ["approve", "approve", "deposit"]])
+})
+
+it("plans the debit with its fee: an allowance of the bare value is reset, one of the debit is kept", () => {
+	expect(planDeposit(1_000_000n, 50n, 1_000_000n)).toEqual({ fee: 5_000n, debit: 1_005_000n, approvals: [0n, 1_005_000n] })
+	expect(planDeposit(1_000_000n, 50n, 1_005_000n)).toEqual({ fee: 5_000n, debit: 1_005_000n, approvals: [] })
 })
 
 // Every class the rule tells apart (none, below, equal, above), at each edge of a uint256 allowance.

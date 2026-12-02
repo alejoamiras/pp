@@ -33,7 +33,15 @@ const approve = (amount: bigint) => encodeFunctionData({ abi: ERC20_ABI, functio
 
 /** One chain, and the sends any port over it makes. */
 function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; config?: typeof CONFIG; underlying?: Address } = {}) {
-	const state = { balance: o.balance ?? 0n, allowance: o.allowance ?? 0n, commitments: new Map<bigint, bigint>() }
+	/** Every step mines at block 9; `head` is the block the reading node names as its latest. */
+	const state = {
+		balance: o.balance ?? 0n,
+		allowance: o.allowance ?? 0n,
+		commitments: new Map<bigint, bigint>(),
+		head: 9n,
+		/** The allowance a read below block 9 sees: from before this run's approvals. */
+		before: o.allowance ?? 0n,
+	}
 	const sent: { to: Address; data: Hex }[] = []
 	const wallets: Wallet[] = []
 	const pending = new Map<Hash, { to: Address; data: Hex; wallet: Wallet }>()
@@ -49,16 +57,28 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 		if (functionName === "mint") state.balance += args[1] as bigint
 		if (functionName === "approve") state.allowance = args[1] as bigint
 	}
+	const allowanceAt = (blockNumber?: bigint) => (blockNumber !== undefined && blockNumber < 9n ? state.before : state.allowance)
 	const reads = {
+		getBlockNumber: vi.fn(async () => state.head),
 		readContract: vi.fn(
-			async ({ functionName, args, blockHash }: { functionName: string; args?: readonly unknown[]; blockHash?: Hash }) => {
+			async ({
+				functionName,
+				args,
+				blockHash,
+				blockNumber,
+			}: {
+				functionName: string
+				args?: readonly unknown[]
+				blockHash?: Hash
+				blockNumber?: bigint
+			}) => {
 				if (behind && blockHash !== undefined) throw new Error("block not found")
 				const answers: Record<string, () => unknown> = {
 					poolVault: () => o.vault ?? VAULT,
 					assets: () => o.config ?? CONFIG,
 					underlying: () => o.underlying ?? TOKEN,
 					balanceOf: () => state.balance,
-					allowance: () => state.allowance,
+					allowance: () => allowanceAt(blockNumber),
 					commitments: () => state.commitments.get(args?.[0] as bigint) ?? 0n,
 				}
 				return (answers[functionName] as () => unknown)()
@@ -285,6 +305,52 @@ describe("the deposit port", () => {
 		for (const i of [a, b]) expect(await refusal(port.run(i.id, i.steps[0]?.id as string, () => {}))).toBe("DEPOSIT_STEP_REFUSED")
 		c.close()
 		expect(await refusal(port.quote(1_000n))).toBe("SESSION_CLOSED")
+	})
+
+	test("sends the deposit step only while the allowance is still exactly the debit, read no earlier than the last step's block", async () => {
+		// A node whose head is behind the approvals' block answers from before them; the read names their block instead.
+		const lagging = chain({ balance: 2_000n })
+		lagging.state.head = 8n
+		const port = lagging.port()
+		expect(await runAll(port, await port.prepare(1_000n))).toEqual(["done", "done"])
+		const pre = lagging.reads.readContract.mock.calls.map(([q]) => q as { functionName: string; blockNumber?: bigint })
+		expect(pre.filter((q) => q.functionName === "allowance" && q.blockNumber !== undefined)).toEqual([
+			expect.objectContaining({ blockNumber: 9n }),
+		])
+		// Raised by another tab or app after the approvals, or standing at the debit and raised before the only step.
+		for (const start of [{ balance: 2_000n }, { balance: 2_000n, allowance: 1_010n }]) {
+			const c = chain(start)
+			const p = c.port()
+			const intent = await p.prepare(1_000n)
+			const steps = intent.steps.slice(0, -1)
+			for (const s of steps) expect((await p.run(intent.id, s.id, () => {})).status).toBe("done")
+			c.state.allowance = 5_000n
+			const last = intent.steps.at(-1)?.id as string
+			expect(await refusal(p.run(intent.id, last, () => {}))).toBe("DEPOSIT_ALLOWANCE_CHANGED")
+			expect(c.sent.map((x) => x.to)).not.toContain(ENTRYPOINT)
+			expect(await refusal(p.run(intent.id, last, () => {}))).toBe("DEPOSIT_STEP_REFUSED")
+		}
+	})
+
+	test("refuses, as hardening, approvals other than none, the debit, or a zero reset then the debit", async () => {
+		const c = chain({ balance: 2_000n })
+		const port = c.port()
+		const good = await c.prepareDeposit(1_000n)
+		const deposit = good.calls.at(-1)
+		const call = (amount: bigint) => ({ kind: "approve" as const, from: OWNER, to: TOKEN, data: approve(amount), value: 0n as const })
+		for (const amounts of [
+			[2n ** 256n - 1n],
+			[0n, 2n ** 256n - 1n],
+			[1_010n, 1_010n],
+			[1_010n, 0n],
+			[0n],
+			[5n, 1_010n],
+			[0n, 0n, 1_010n],
+		]) {
+			c.prepareDeposit.mockResolvedValueOnce({ ...good, calls: [...amounts.map(call), deposit as never] })
+			expect(await refusal(port.prepare(1_000n)), amounts.join()).toBe("DEPOSIT_CHECK_FAILED")
+		}
+		expect(c.sendTransaction).not.toHaveBeenCalled()
 	})
 
 	test("maps pool-client's refusals to the page's codes", async () => {

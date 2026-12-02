@@ -32,6 +32,12 @@ export function exactApprovals(allowance: bigint, debit: bigint): bigint[] {
 	return allowance === 0n ? [debit] : [0n, debit]
 }
 
+/** What depositing `value` costs at `feeBps`, and the approvals that leave `allowance` at exactly that debit. */
+export function planDeposit(value: bigint, feeBps: bigint, allowance: bigint): { fee: bigint; debit: bigint; approvals: bigint[] } {
+	const fee = depositFee(value, feeBps)
+	return { fee, debit: value + fee, approvals: exactApprovals(allowance, value + fee) }
+}
+
 /** `ProofLibV2.context`'s binding: `uint256(keccak256(abi.encode(noteData))) % SNARK_SCALAR_FIELD`. */
 export function depositContext(noteData: NoteData): bigint {
 	const encoded = encodeAbiParameters(

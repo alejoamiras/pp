@@ -94,7 +94,7 @@ export function depositTerms(t: DepositTarget | null): DepositTerms | null {
 export interface DepositDeps {
 	owner: Address
 	pool: Pick<PoolClient, "prepareDeposit">
-	reads: Pick<PublicClient, "readContract" | "waitForTransactionReceipt">
+	reads: Pick<PublicClient, "readContract" | "waitForTransactionReceipt" | "getBlockNumber">
 	l1: Pick<StackL1, "settleWallet">
 	timing: Parameters<typeof receiptWithin>[1]
 	/** The manifest's pool and bridge. */
@@ -118,8 +118,11 @@ interface Planned {
 
 interface Intent {
 	readonly plan: readonly Planned[]
+	readonly debit: bigint
 	next: number
 	state: "open" | "running" | "ended"
+	/** The block of the last done step's receipt, `null` before the first. */
+	after: bigint | null
 }
 
 const fail = (code: UiCode) => new BridgeFailure(code)
@@ -224,6 +227,12 @@ function preparedDraft(d: DepositDeps, p: PreparedDeposit, c: DepositCall): Draf
 	return { kind: "approve", amount, call: c, effect: async (at) => (await allowance(d, at)) === amount }
 }
 
+/** Hardening, the last check before the wallet: approvals are none, the debit, or a zero reset then the debit. */
+function exactShape(drafts: readonly Draft[], debit: bigint): boolean {
+	const a = drafts.filter((x) => x.kind === "approve").map((x) => x.amount)
+	return a.length === 0 || (a.length === 1 && a[0] === debit) || (a.length === 2 && a[0] === 0n && a[1] === debit)
+}
+
 /** 128 random bits: an intent id no page script can guess. */
 function randomId(): string {
 	return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")
@@ -239,9 +248,10 @@ async function prepare(d: DepositDeps, intents: Map<string, Intent>, value: bigi
 		throw fail("DEPOSIT_CHECK_FAILED")
 	const balance = await balanceOf(d)
 	const drafts = [...(balance < p.debit ? [mintDraft(d, p.debit, p.debit - balance)] : []), ...p.calls.map((c) => preparedDraft(d, p, c))]
+	if (!exactShape(drafts, p.debit)) throw fail("DEPOSIT_CHECK_FAILED")
 	const id = randomId()
 	const plan = drafts.map(({ kind, amount, call, effect }, i): Planned => ({ step: { id: `${id}.${i}`, kind, amount }, call, effect }))
-	intents.set(id, { plan, next: 0, state: "open" })
+	intents.set(id, { plan, debit: p.debit, next: 0, state: "open", after: null })
 	return { id, value: p.value, fee: p.fee, debit: p.debit, steps: plan.map((s) => ({ ...s.step })) }
 }
 
@@ -256,8 +266,22 @@ async function settled(sent: Hash, receipt: MinedReceipt, p: Planned): Promise<D
 	return { status: "failed", code: replaced ? "DEPOSIT_STEP_REPLACED" : "DEPOSIT_EFFECT_FAILED", txHash }
 }
 
+/**
+ * Hardening before the deposit step: the allowance must still be exactly the debit. It is read no earlier than the
+ * last step's receipt, so a backend still behind that block cannot answer from before an approval it has not seen.
+ */
+async function allowanceHolds(d: DepositDeps, intent: Intent): Promise<void> {
+	const head = await d.reads.getBlockNumber({ cacheTime: 0 })
+	const blockNumber = intent.after !== null && intent.after > head ? intent.after : head
+	const args = [d.owner, d.manifest.entrypoint] as const
+	const now = await d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "allowance", args, blockNumber })
+	if (now !== intent.debit) throw fail("DEPOSIT_ALLOWANCE_CHANGED")
+}
+
+type Sent = { outcome: DepositStepOutcome; block?: bigint }
+
 /** One step's send, receipt and effect. Throws only while nothing can be out: before the handoff, at its refusal, or on the wallet's no. */
-async function sendStep(d: DepositDeps, p: Planned, handoff: () => void): Promise<DepositStepOutcome> {
+async function sendStep(d: DepositDeps, p: Planned, handoff: () => void): Promise<Sent> {
 	const at = { handedOff: false, refused: false, refusal: undefined as unknown }
 	let hash: Hash
 	try {
@@ -275,10 +299,11 @@ async function sendStep(d: DepositDeps, p: Planned, handoff: () => void): Promis
 	} catch (err) {
 		if (at.refused) throw at.refusal
 		if (!at.handedOff || isWalletRefusal(err)) throw err
-		return { status: "uncertain" }
+		return { outcome: { status: "uncertain" } }
 	}
 	const receipt = await receiptWithin(d.reads, d.timing, hash)
-	return receipt === null ? { status: "uncertain", txHash: hash } : settled(hash, receipt, p)
+	if (receipt === null) return { outcome: { status: "uncertain", txHash: hash } }
+	return { outcome: await settled(hash, receipt, p), block: receipt.blockNumber }
 }
 
 async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: string, stepId: string, handoff: () => void) {
@@ -288,14 +313,16 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 	if (intent === undefined || p === undefined || p.step.id !== stepId) throw fail("DEPOSIT_STEP_REFUSED")
 	intent.state = "running"
 	// Whatever the step ends in, a throw included, ends the intent for good; only a done step reopens it for the next.
-	let outcome: DepositStepOutcome
+	let sent: Sent
 	try {
-		outcome = await sendStep(d, p, handoff)
+		if (p.step.kind === "deposit") await allowanceHolds(d, intent)
+		sent = await sendStep(d, p, handoff)
 	} finally {
 		intent.state = "ended"
 	}
-	if (outcome.status === "done" && ++intent.next < intent.plan.length) intent.state = "open"
-	return outcome
+	if (sent.outcome.status === "done") intent.after = sent.block ?? intent.after
+	if (sent.outcome.status === "done" && ++intent.next < intent.plan.length) intent.state = "open"
+	return sent.outcome
 }
 
 /** One port per session: its intents are this session's alone. */
