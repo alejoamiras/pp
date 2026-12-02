@@ -42,7 +42,9 @@ function file(edit: (d: Draft) => void, from = FIXTURE): string {
 	return path
 }
 
-describe("testnetTarget", () => {
+// The token pins check loads the token's and the hub's artifacts on first use, and again after `vi.resetModules`:
+// seconds on a busy host, inside the timer of whichever test calls it first.
+describe("testnetTarget", { timeout: 60_000 }, () => {
 	test("is exactly the file's public fields, with the ASP and the bot behind the page's origin", async () => {
 		expect(await testnetTarget(FIXTURE, {}, FPC)).toEqual({
 			nodeUrl: "https://aztec-testnet.drpc.org",

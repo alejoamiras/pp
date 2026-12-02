@@ -32,8 +32,9 @@ export function useRequestReason() {
 }
 
 /**
- * Why the account's Send is closed: the grant of what its batch dispatches (`transferBatch` needs `transferLabels`
- * and `notes`), then a send in flight or one from this account that may still land. `undefined` when it is open.
+ * Why the account's Send is closed: the grant of what it dispatches (`transferBatch` needs `transferLabels` and
+ * `notes`; `transferPrivate`, for a one-label transaction, comes with them, since a grant keeps the token's scopes
+ * only all together), then a send in flight or one from this account that may still land. `undefined` when it is open.
  */
 export function useSendReason() {
 	const { refusal, tx, aztecAccount } = useApp()

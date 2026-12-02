@@ -12,6 +12,7 @@
 		"l1SendRpc": "https://ethereum-sepolia-rpc.publicnode.com",
 		"aztecNode": "https://aztec-testnet.drpc.org",
 		"botPort": 48604,
+		"botListCadenceSec": 120,
 		"aspPort": 48602
 	},
 	"target": "own",

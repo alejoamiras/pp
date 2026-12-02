@@ -53,6 +53,8 @@ export interface FixtureControl {
 	shareSecondAccount(): void
 	/** Clears an account's keys (the owner's by default) from the fixture keystore, as for one that never registered. */
 	unregisterOwner(account?: Address): void
+	/** Leaves an Ethereum account (the owner by default) with no ETH. */
+	unfundOwner(account?: Address): void
 	/** The Aztec wallet disconnects on its own. */
 	disconnectAztec(): void
 	/** Back to the first state; also clears the stored copy. */
@@ -139,6 +141,12 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 			if (!isAddress(account)) throw new Error(`__ppFixtures.unregisterOwner: bad address ${JSON.stringify(account)}`)
 			w.update((s) => {
 				s.keystore = { ...s.keystore, [account.toLowerCase()]: { authPolicy: false, viewingKey: false } }
+			})
+		},
+		unfundOwner: (account = ACCOUNTS.owner) => {
+			if (!isAddress(account)) throw new Error(`__ppFixtures.unfundOwner: bad address ${JSON.stringify(account)}`)
+			w.update((s) => {
+				s.ethBalance = { ...s.ethBalance, [account.toLowerCase()]: 0n }
 			})
 		},
 		disconnectAztec: () => wallet.remoteDisconnect(),

@@ -84,19 +84,23 @@ describe("payment requests", () => {
 		dialog.getByText(CODE_PRIVACY)
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
 
-		const row = within(await screen.findByTestId("request-row"))
+		const rowElement = await screen.findByTestId("request-row")
+		const row = within(rowElement)
 		await row.findByText("Waiting for payment")
+		expect(rowElement.querySelector("span:has(> small)")).toBeNull()
 		await app.user.click(row.getByRole("button", { name: "Copy code" }))
 		const copied = await navigator.clipboard.readText()
 		expect(copied).toBe(shown)
-		const paying = await pay(app, copied)
+		const paying = await pay(app, copied, "1.234567")
 		await paying.findByText(/^Paid\. /)
 		await app.user.click(paying.getByRole("button", { name: "Close" }))
 		await row.findByText("Paid")
+		// The exact amount paid, beside "Paid", as the token logged it.
+		expect(rowElement.querySelector("span:has(> small)")?.textContent).toBe("1.234567USDC")
 		expect(row.queryByRole("button", { name: "Copy code" })).toBeNull()
 		const { publicBalances, balances, requests } = app.control.state()
-		expect([publicBalances, requests.map((r) => r.paid)]).toEqual([[{ owner: ME, amount: "10000000" }], [true]])
-		expect(balances.filter((b) => b.value === "5000000")).toHaveLength(1)
+		expect([publicBalances, requests.map((r) => r.paid)]).toEqual([[{ owner: ME, amount: "13765433" }], [true]])
+		expect(balances.filter((b) => b.value === "1234567")).toHaveLength(1)
 	})
 
 	test("an entry delivered to this account that does not open for it gets no row and no Copy code; this account's own request still shows", async () => {
@@ -131,8 +135,8 @@ describe("payment requests", () => {
 	})
 
 	test.each([
-		["Waiting for payment", "waiting"],
-		["Paid", "paid"],
+		["Waiting for payment", { status: "waiting" }],
+		["Paid", { status: "paid", amount: 1n }],
 	] as const)(
 		"a row that read %s reads Status unknown once a later poll fails, and keeps it while the next poll runs",
 		async (shown, first) => {
@@ -147,11 +151,14 @@ describe("payment requests", () => {
 			const app = renderApp({ poll: 50, patch: (s) => ({ ...s, receipts: { ...s.receipts, requestStatus } }) })
 			await connectAztec(app.user)
 			await act(() => app.source.aztec.openRequest(ME, direct))
-			const row = within(await screen.findByTestId("request-row"))
+			const rowElement = await screen.findByTestId("request-row")
+			const row = within(rowElement)
 			await row.findByText(shown)
 			await row.findByText("Status unknown", undefined, { timeout: 4_000 })
 			await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3))
 			row.getByText("Status unknown")
+			// The last answer's amount never stands beside a failure.
+			expect(rowElement.querySelector("span:has(> small)")).toBeNull()
 		},
 	)
 

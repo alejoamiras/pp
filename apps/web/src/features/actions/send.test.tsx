@@ -6,7 +6,7 @@ import { AllowListError, messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { listFailureView } from "../../data/labels"
 import { STAGE_COPY } from "../../data/pending"
-import type { AztecPort } from "../../data/ports"
+import type { AztecSendHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { AztecAddress } from "../../data/stack-types"
 import { connectAztec, labelRow, renderApp, seededStore } from "../../test-utils/app"
@@ -41,25 +41,42 @@ const EIGHT = Array.from({ length: 8 }, () => 1.25)
  */
 const twoTxs = () => withLabels(Array.from({ length: 6 }, () => EIGHT))
 
-type Batch = AztecPort["transferBatch"]
+type Send = (on: AztecSendHooks) => Promise<Sent>
+type Entry = "transferPrivate" | "transferBatch"
 
-/** Each batch the dialog sends, by its labels, through `step` (the fixture's own send unless it says otherwise). */
-function batches(step: (n: number, real: Batch, ...a: Parameters<Batch>) => ReturnType<Batch> = (_, real, ...a) => real(...a)) {
+/**
+ * Each transaction the dialog sends, by its labels and the token entry it goes through, through `step` (the
+ * fixture's own send unless it says otherwise).
+ */
+function txs(step: (n: number, send: Send, on: AztecSendHooks) => Promise<Sent> = (_, send, on) => send(on)) {
 	const calls: bigint[][] = []
+	const entries: Entry[] = []
+	const to: AztecAddress[] = []
 	const hashes: string[] = []
+	const through = async (entry: Entry, labels: bigint[], recipient: AztecAddress, send: Send, on: AztecSendHooks) => {
+		calls.push(labels)
+		entries.push(entry)
+		to.push(recipient)
+		const sent = await step(calls.length, send, on)
+		if (sent.txHash) hashes.push(sent.txHash)
+		return sent
+	}
 	const patch = (s: DataSource): DataSource => ({
 		...s,
 		aztec: {
 			...s.aztec,
-			transferBatch: async (...a: Parameters<Batch>) => {
-				calls.push(a[1].sends.map((x) => x.label))
-				const sent = await step(calls.length, s.aztec.transferBatch, ...a)
-				if (sent.txHash) hashes.push(sent.txHash)
-				return sent
-			},
+			transferPrivate: (from, a, on) => through("transferPrivate", [a.label], a.to, (o) => s.aztec.transferPrivate(from, a, o), on),
+			transferBatch: (from, a, on) =>
+				through(
+					"transferBatch",
+					a.sends.map((x) => x.label),
+					a.to,
+					(o) => s.aztec.transferBatch(from, a, o),
+					on,
+				),
 		},
 	})
-	return { calls, hashes, patch }
+	return { calls, entries, to, hashes, patch }
 }
 
 /** Holds the reads passed `through` it while held, until `release`; `busy` counts those not yet returned. */
@@ -198,9 +215,9 @@ describe("the Send dialog", () => {
 	test("runs one transaction after another, each with its own stage, and ends Sent with every hash", async () => {
 		let release = () => {}
 		const second = new Promise<void>((r) => (release = r))
-		const b = batches(async (n, real, ...a) => {
+		const b = txs(async (n, send, on) => {
 			if (n === 2) await second
-			return real(...a)
+			return send(on)
 		})
 		const app = renderApp({ store: twoTxs(), patch: b.patch })
 		const dialog = await openSend(app)
@@ -210,6 +227,8 @@ describe("the Send dialog", () => {
 		const steps = () => dialog.getAllByRole("listitem").filter((li) => li.dataset.status)
 		expect(steps().map((li) => li.dataset.status)).toEqual(["done", "current"])
 		expect(b.calls).toEqual([[LABELS.active, ...EXTRA.slice(0, 5)], [EXTRA[5]]])
+		expect(b.entries).toEqual(["transferBatch", "transferPrivate"])
+		expect(b.to).toEqual([OTHER, OTHER])
 		await act(async () => release())
 		await ended("done")
 		within(dialog.getByRole("status")).getByText("Sent")
@@ -220,11 +239,22 @@ describe("the Send dialog", () => {
 		await waitFor(() => labelRow(EXTRA[5]).getByText("5"))
 	})
 
+	test("sends a two-label transaction through the batch entry", async () => {
+		const b = txs()
+		const app = renderApp({ store: withLabels([[10]]), patch: b.patch })
+		const dialog = await openSend(app)
+		await fill(app, dialog, "45")
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
+		await ended("done")
+		expect(b.calls.map((c) => c.length)).toEqual([2])
+		expect(b.entries).toEqual(["transferBatch"])
+	})
+
 	test("a Stop clicked once the wallet holds a transaction, before the page shows it, stops nothing", async () => {
-		const b = batches(async (n, real, from, a, on) => {
-			if (n === 1) return real(from, a, on)
+		const b = txs(async (n, send, on) => {
+			if (n === 1) return send(on)
 			const stop = await screen.findByRole("button", { name: "Stop" })
-			return real(from, a, {
+			return send({
 				...on,
 				handoff() {
 					on.handoff()
@@ -245,9 +275,9 @@ describe("the Send dialog", () => {
 	test("a Stop before the wallet is asked for the first transaction brings the form back, filled in, and sends nothing", async () => {
 		let release = () => {}
 		const held = new Promise<void>((r) => (release = r))
-		const b = batches(async (_, real, ...a) => {
+		const b = txs(async (_, send, on) => {
 			await held
-			return real(...a)
+			return send(on)
 		})
 		const app = renderApp({ store: twoTxs(), patch: b.patch })
 		const dialog = await openSend(app)
@@ -295,8 +325,8 @@ describe("the Send dialog", () => {
 	test("closing the dialog while the wallet holds a transaction sends none after it", async () => {
 		let release = () => {}
 		const held = new Promise<void>((r) => (release = r))
-		const b = batches(async (_, real, from, a, on) =>
-			real(from, a, {
+		const b = txs(async (_, send, on) =>
+			send({
 				...on,
 				handoff() {
 					on.handoff()
@@ -370,9 +400,9 @@ describe("the Send dialog", () => {
 		"offers nothing more after a transaction answered %s, and keeps the landed one's hash",
 		async (status) => {
 			const unsure = `0x${"5e".repeat(32)}` as const
-			const b = batches(async (n, real, ...a) => {
-				if (n === 1) return real(...a)
-				a[2].handoff()
+			const b = txs(async (n, send, on) => {
+				if (n === 1) return send(on)
+				on.handoff()
 				return status === "reverted" ? { txHash: unsure, status, block: 1 } : { txHash: unsure, status }
 			})
 			const app = renderApp({ store: twoTxs(), patch: b.patch })
@@ -397,13 +427,13 @@ describe("the Send dialog", () => {
 		const stop = how === "stop"
 		let release = () => {}
 		const held = new Promise<void>((r) => (release = r))
-		const b = batches(async (n, real, ...a) => {
-			if (n === 1) return real(...a)
+		const b = txs(async (n, send, on) => {
+			if (n === 1) return send(on)
 			if (stop) {
 				await held
-				return real(...a)
+				return send(on)
 			}
-			a[2].handoff()
+			on.handoff()
 			throw new ProviderError(4001, "User rejected the request.")
 		})
 		const notes = heldNotes()
@@ -447,9 +477,9 @@ describe("the Send dialog", () => {
 
 	test("leaves out of the rest a label whose check fails after the click, though its earlier state stands on the rows", async () => {
 		let failing = false
-		const b = batches(async (n, real, ...a) => {
-			if (n === 1) return real(...a)
-			a[2].handoff()
+		const b = txs(async (n, send, on) => {
+			if (n === 1) return send(on)
+			on.handoff()
 			throw new ProviderError(4001, "User rejected the request.")
 		})
 		const app = renderApp({

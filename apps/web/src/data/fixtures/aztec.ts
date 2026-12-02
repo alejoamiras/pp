@@ -77,7 +77,8 @@ export function fixtureReceipts(w: World): ReceiptPort {
 		aztec: async (txHash) => included.get(w)?.get(txHash) ?? { status: "pending" },
 		async requestStatus(commitment) {
 			await readGate(w, "requestStatus")
-			return w.s.requests?.some((r) => r.commitment === commitment && r.paid) ? "paid" : "waiting"
+			const paid = w.s.requests?.find((r) => r.commitment === commitment && r.paid)?.paid
+			return paid ? { status: "paid", amount: paid.amount } : { status: "waiting" }
 		},
 	}
 }

@@ -25,9 +25,9 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 // Fails if the wallet refuses the stage's data grant or either send, if the page cannot read the new code
 // back through the wallet's private events and match it to its opening, if the code another account pastes
-// does not pay that request from its public balance, if the recipient's list does not read the payment from
-// the node, if a second payment of the paid code is not refused as paid before anything is sent, or if the
-// recipient's wallet never finds the completed note or the bot never admits its label.
+// does not pay that request from its public balance, if the recipient's list does not read the payment and
+// its exact amount from the node, if a second payment of the paid code is not refused as paid before anything
+// is sent, or if the recipient's wallet never finds the completed note or the bot never admits its label.
 // The unit suite fakes the wallet and the node, and the token's network suite drives no page or grant.
 test("one account requests a payment, the other pays the code from its public balance, and the first sees it paid under a new label that turns Enabled", async ({
 	page,
@@ -147,6 +147,9 @@ test("one account requests a payment, the other pays the code from its public ba
 	await switchTo(recipient)
 	await expect(requestRow).toHaveAttribute("data-status", "paid", { timeout: WAIT.read })
 	await expect(requestRow).toContainText("Paid")
+	await expect(amountOf(requestRow), "the exact amount the payment logged").toHaveText(
+		new RegExp(`^${literal(plainAmount(paid, s.decimals))}\\s*${literal(s.symbol)}$`),
+	)
 	const born = page.getByTestId("label-row")
 	await expect(born).toHaveCount(1, { timeout: WAIT.read })
 	await expect(amountOf(born)).toHaveText(shown(paid))

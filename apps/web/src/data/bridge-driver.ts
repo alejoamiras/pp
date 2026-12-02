@@ -213,6 +213,10 @@ export interface Bridgeable {
 	input: SelectionInput
 }
 
+/** Whether approval alone stands between the notes and a bridge: none usable, some left out, each waiting on it, and the portal not full. */
+export const awaitsApproval = (f: Bridgeable): boolean =>
+	f.max === 0n && f.input.capacity > 0n && f.left.length > 0 && f.left.every((l) => l.why === "not-approved")
+
 export type Dispatch = (e: BridgeEvent) => void
 
 interface Flags {

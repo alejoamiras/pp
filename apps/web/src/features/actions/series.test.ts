@@ -1,6 +1,6 @@
-import { describe, expect, test } from "vitest"
+import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "../../data/stack-types"
-import { type StepResult, seriesEnd, stepsOf } from "./series"
+import { type StepResult, sendStep, seriesEnd, stepsOf } from "./series"
 
 const FROM = `0x${"01".repeat(32)}` as AztecAddress
 const TO = `0x${"02".repeat(32)}` as AztecAddress
@@ -49,5 +49,19 @@ describe("how a send ends", () => {
 		["landed, then unconfirmed", [landed(), failed("TX_UNCONFIRMED")], { kind: "held", landed: 1 }],
 	] as const)("%s", (_, results, want) => {
 		expect(seriesEnd(steps, results)).toMatchObject(want)
+	})
+})
+
+describe("one step's transaction", () => {
+	// The planner never makes such an amount; the single entry would read the path and notes before refusing 2^128,
+	// and let 0 through to the wallet.
+	test.each([
+		["0", 0n],
+		["2^128", 1n << 128n],
+	])("refuses one label's amount of %s before either entry is called", async (_, amount) => {
+		const port = { transferPrivate: vi.fn(), transferBatch: vi.fn() }
+		const on = { epoch: 1, handoff: () => {} }
+		await expect(sendStep(port, FROM, TO, [{ label: 3n, amount }], on)).rejects.toBeInstanceOf(RangeError)
+		expect([port.transferPrivate, port.transferBatch].map((f) => f.mock.calls.length)).toEqual([0, 0])
 	})
 })

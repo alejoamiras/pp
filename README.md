@@ -28,6 +28,24 @@ bun run --cwd packages/bridge-core test:integration:stack  # the whole stack sui
 The contract suites need Foundry 1.7.1, halmos 0.3.3 and the Aztec 6.0.0 toolchain.
 [`AGENTS.md`](AGENTS.md) lists every gate with its command and its measured time.
 
+## Stated limit: the Ethereum endpoint sees the user's reads
+
+The web app sends every Ethereum read to the one endpoint its deployment pins, including the reads that name
+the user. Whoever runs that endpoint can link one browser's requests to these:
+
+- the owner's address, through its pool registration, its token balance and allowance, and the pool SDK's calls
+  for that owner;
+- the user's notes, through each lookup by commitment or nullifier;
+- the user's transactions, through each receipt wait and status check by hash;
+- the sender's calls before they are signed, through the simulation and gas estimate of a bridge, a batch or a
+  settlement;
+- the pool roots a proof was built on, read again just before a spend;
+- the status of the user's exits.
+
+The endpoint also sees the browser's IP address and the timing of each request. This is a stated limit of the
+demo. Nothing in the app keeps these reads from that endpoint, so only a deployment whose endpoint the user
+trusts keeps them private. On a local stack, that endpoint is the stack's own anvil.
+
 ## Origin
 
 Derived from [Unleashed](https://github.com/alejoamiras/unleashed) at commit `4d53adc`; see
