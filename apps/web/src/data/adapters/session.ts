@@ -58,7 +58,7 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "../ports"
-import type { AztecAddress, BridgeRecordView } from "../stack-types"
+import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, boundTo, grantedPayload, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { PROVED_CIRCUIT } from "./circuit"
@@ -210,11 +210,11 @@ async function records(c: Ctx): Promise<BridgeRecordView[]> {
 	return views
 }
 
-async function recover(c: Ctx, recipient: AztecAddress): Promise<BridgeRecordView[]> {
-	return (await c.client.recover(c.s, sdk(recipient))).map(({ id, ...receipt }) => {
+async function recover(c: Ctx, recipient: AztecAddress): Promise<RecoveredView[]> {
+	return (await c.client.recover(c.s, sdk(recipient))).map(({ id, step, ...receipt }) => {
 		c.known.set(id, { receipt, recipient })
 		const { nullifier, amount, l1TxHash } = receipt
-		return { id, nullifier, recipient, amount, l1TxHash, step: "mined", receipt }
+		return { id, nullifier, recipient, amount, l1TxHash, step, receipt }
 	})
 }
 

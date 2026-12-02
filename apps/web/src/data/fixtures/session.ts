@@ -9,7 +9,7 @@
  */
 import { MAX_BATCH, MULTICALL3 } from "@pp/bridge-core/batch"
 import { type Address, type Hash, type Hex, isAddressEqual, type TypedDataDefinition } from "viem"
-import type { AztecAddress, BridgeRecordView, PoolNoteView, RegistrationCall, RegistrationStep } from "../stack-types"
+import type { AztecAddress, BridgeRecordView, PoolNoteView, RecoveredView, RegistrationCall, RegistrationStep } from "../stack-types"
 import { SPONSORED_CALLS_PER_TX } from "../chunks"
 import { BridgeFailure, ProviderError, providerCode, type UiCode } from "../errors"
 import { parseAztecAddress } from "../parse"
@@ -45,6 +45,11 @@ function stepOf(w: World, b: FixtureBridge): BridgeRecordView["step"] {
 	if (b.state === "reverted") return { error: "REVERTED" }
 	if (b.state === "claimed") return "claimed"
 	if (b.state === "pending" || b.state === "sent") return "submitted"
+	return minedStep(w, b)
+}
+
+/** A mined, unclaimed bridge's step: claimable once Aztec has passed the block its message landed in. */
+function minedStep(w: World, b: FixtureBridge): RecoveredView["step"] {
 	return w.aztecBlock() > b.minedAtAztecBlock ? "claimable" : "mined"
 }
 
@@ -459,7 +464,8 @@ function makeSession(c: Ctx, signature: Hex): Session {
 		},
 		async recover(recipient) {
 			live()
-			return w.s.bridges.filter((b) => b.owner === c.owner && b.recipient === recipient && b.state === "mined").map((b) => view(w, b))
+			const mined = w.s.bridges.filter((b) => b.owner === c.owner && b.recipient === recipient && b.state === "mined")
+			return mined.map((b) => ({ ...view(w, b), step: minedStep(w, b) }))
 		},
 		async l1TxState(hash) {
 			live()

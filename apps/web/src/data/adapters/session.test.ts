@@ -185,7 +185,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 			await gate.open
 			return CLAIM
 		}),
-		recover: vi.fn(async () => [{ ...RECEIPT, id: "r1" }]),
+		recover: vi.fn(async () => [{ ...RECEIPT, id: "r1", step: "claimable" }]),
 		records: vi.fn(async () => [
 			{ id: "r1", nullifier: 9n, recipient: { toString: () => RECIPIENT }, amount: 70n, step: "mined", receipt: RECEIPT },
 		]),
@@ -387,11 +387,14 @@ describe("the stack session", () => {
 		expect(r.aztecWallet.calls).toHaveLength(3)
 	})
 
-	test("records and recover carry the recipient as the app's hex, and a claim waits on and sends the record they named", async () => {
+	test("records and recover carry the recipient as the app's hex, recover keeps the step core read, and a claim waits on and sends the record they named", async () => {
 		const r = rig()
 		const session = await r.open()
 		const [recovered] = await session.recover(RECIPIENT)
-		expect(recovered).toMatchObject({ id: "r1", recipient: RECIPIENT, step: "mined", l1TxHash: TX })
+		expect(recovered).toMatchObject({ id: "r1", recipient: RECIPIENT, step: "claimable", l1TxHash: TX })
+		expect(recovered?.receipt, "the receipt a claim sends carries no id or step").toEqual(RECEIPT)
+		r.client.recover.mockResolvedValueOnce([{ ...RECEIPT, id: "r1", step: "mined" }])
+		expect((await session.recover(RECIPIENT))[0]?.step).toBe("mined")
 		const [listed] = await session.records()
 		expect(listed?.recipient).toBe(RECIPIENT)
 		const signal = new AbortController().signal
@@ -609,7 +612,7 @@ describe("a claim's handoff", () => {
 		)
 		c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: grantOf(RECIPIENT, OTHER) })
 		// The pool's poll reads `recover`, which caches what it lists under each id.
-		c.client.recover.mockResolvedValueOnce([{ ...RECEIPT, amount, id: "r1" }] as never)
+		c.client.recover.mockResolvedValueOnce([{ ...RECEIPT, amount, id: "r1", step: "claimable" }] as never)
 		await c.session.recover(to)
 		await c.claim()
 		expect(c.aztecWallet.wallet.sendTx).not.toHaveBeenCalled()
