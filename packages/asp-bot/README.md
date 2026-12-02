@@ -230,7 +230,10 @@ is about 13 bodies.
 `startBot(config)` starts the bot in its own process group and resolves once `/latest` serves. The
 handle's `postNow()` asks for a post at once, and `stop()` closes the bot's stdin and sends SIGTERM to
 the bot alone, then to the rest of its group (the PXE's bb helpers) once it has gone, SIGKILL past
-`killAfterMs`. It then releases the bot's port row and, with `removeDataOnStop`, deletes its wallet
+`killAfterMs`. The bot exits once the tick in flight ends; a record read in it that retries a dropped
+connection can hold that up to about 64 s longer (three requests in turn, each up to 1.25 s of waits
+and two more 10 s attempts), so a stop can reach SIGKILL at the default `killAfterMs` of 30 s. It then
+releases the bot's port row and, with `removeDataOnStop`, deletes its wallet
 store. On the local network, the poster and
 intake accounts derive from the stack's run id (`localBotAccounts`), so no key is configured.
 

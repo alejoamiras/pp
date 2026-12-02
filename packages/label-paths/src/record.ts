@@ -26,7 +26,7 @@ const FIELD = /^0x[0-9a-fA-F]{1,64}$/
 const U64_LIMIT = 2n ** 64n
 const U32_LIMIT = 2n ** 32n
 
-type Reply<T> = { result?: T; error?: { message: string } }
+type Reply<T> = { result?: T; error?: { code?: unknown } }
 
 const RPC_TIMEOUT_MS = 10_000
 /** The wait before each further attempt after a transport failure. */
@@ -41,39 +41,68 @@ const TIMEOUT_CODES = new Set([
 	"UND_ERR_BODY_TIMEOUT",
 ])
 
+/** Runtime error names and codes for an abort: never retried. */
+const ABORTS = new Set(["AbortError", "ABORT_ERR", "UND_ERR_ABORTED"])
+
 type Answer = { status: number; text?: string }
-type Sent = Answer | { failed: "timeout" | "transport"; code?: string }
+/** Why an attempt has no answer; only `transport` is retried. */
+type Failure = { failed: "deadline" | "timeout" | "aborted" | "transport"; code?: string }
+
+const WHY: Record<Failure["failed"], string> = {
+	deadline: `no answer within ${RPC_TIMEOUT_MS / 1_000} s`,
+	timeout: "the runtime timed out",
+	aborted: "aborted",
+	transport: "failed in transport",
+}
 
 /**
- * A controller that aborts with `parent` until `release()`. It stands in for `AbortSignal.any`, which browsers
- * the web app serves can lack (Safari before 17.4), and leaves no listener on a long-lived `parent`.
+ * A controller of the caller's own, and a signal that aborts with it or with `parent`: `AbortSignal.any` where the
+ * runtime has it. Elsewhere (Safari before 17.4) it is a listener on `parent`, removed by `release()`, which an
+ * earlier listener that stops the event's propagation keeps from firing.
  */
-function linked(parent: AbortSignal | undefined): { ctl: AbortController; release(): void } {
+function linked(parent: AbortSignal | undefined): { ctl: AbortController; signal: AbortSignal; release(): void } {
 	const ctl = new AbortController()
-	if (!parent) return { ctl, release: () => {} }
+	if (!parent) return { ctl, signal: ctl.signal, release: () => {} }
+	if (typeof AbortSignal.any === "function") return { ctl, signal: AbortSignal.any([parent, ctl.signal]), release: () => {} }
 	const forward = () => ctl.abort(parent.reason)
 	if (parent.aborted) forward()
 	else parent.addEventListener("abort", forward, { once: true })
-	return { ctl, release: () => parent.removeEventListener("abort", forward) }
+	return { ctl, signal: ctl.signal, release: () => parent.removeEventListener("abort", forward) }
 }
 
-const fieldOf = (e: unknown, key: "name" | "code"): unknown[] => {
-	const o = e as { name?: unknown; code?: unknown; cause?: { name?: unknown; code?: unknown } } | null
-	return [o?.[key], o?.cause?.[key]]
+/** `key` on a rejection and on its cause; a getter that throws reads as nothing. */
+function fieldsOf(e: unknown, key: "name" | "code"): unknown[] {
+	const read = (o: unknown, k: string): unknown => {
+		try {
+			return (o as Record<string, unknown> | null | undefined)?.[k]
+		} catch {
+			return undefined
+		}
+	}
+	return [read(e, key), read(read(e, "cause"), key)]
 }
 
-/** A runtime's code for a failure, when it is a bare identifier; never its message, which can quote the URL. */
-const codeOf = (e: unknown) => fieldOf(e, "code").find((c): c is string => typeof c === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(c))
+const among = (values: unknown[], set: Set<string>) => values.some((v) => typeof v === "string" && set.has(v))
 
-const isTimeout = (e: unknown) =>
-	fieldOf(e, "name").includes("TimeoutError") || fieldOf(e, "code").some((c) => typeof c === "string" && TIMEOUT_CODES.has(c))
+/** What a rejection was, by its name and code only: a runtime's message can quote the URL. */
+function failureOf(e: unknown): Failure {
+	const [names, codes] = [fieldsOf(e, "name"), fieldsOf(e, "code")]
+	const code = codes.find((c): c is string => typeof c === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(c))
+	const failed =
+		names.includes("TimeoutError") || among(codes, TIMEOUT_CODES)
+			? "timeout"
+			: among([...names, ...codes], ABORTS)
+				? "aborted"
+				: "transport"
+	return { failed, ...(code ? { code } : {}) }
+}
 
 /**
  * One POST within {@link RPC_TIMEOUT_MS}, body read included. A status other than 2xx returns as soon as its
  * headers arrive, its body cancelled unread. `fresh` asks for a connection of its own.
  */
-async function post(url: string, body: string, signal: AbortSignal | undefined, fresh: boolean): Promise<Sent> {
-	const { ctl, release } = linked(signal)
+async function post(url: string, body: string, signal: AbortSignal | undefined, fresh: boolean): Promise<Answer | Failure> {
+	const { ctl, signal: either, release } = linked(signal)
 	let timedOut = false
 	const timer = setTimeout(() => {
 		timedOut = true
@@ -84,7 +113,7 @@ async function post(url: string, body: string, signal: AbortSignal | undefined, 
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body,
-			signal: ctl.signal,
+			signal: either,
 			...(fresh ? { keepalive: false } : {}),
 		})
 		if (!res.ok) {
@@ -93,54 +122,47 @@ async function post(url: string, body: string, signal: AbortSignal | undefined, 
 		}
 		return { status: res.status, text: await res.text() }
 	} catch (e) {
-		return { failed: timedOut || isTimeout(e) ? "timeout" : "transport", code: codeOf(e) }
+		// The caller's abort is `rpc`'s to throw with its reason, so the rejection is not even read.
+		if (signal?.aborted) return { failed: "aborted" }
+		return timedOut ? { failed: "deadline" } : failureOf(e)
 	} finally {
 		clearTimeout(timer)
 		release()
 	}
 }
 
-function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) return reject(signal.reason)
+/** Waits `ms`, or rejects with `parent`'s reason as soon as it aborts. */
+function pause(ms: number, parent: AbortSignal | undefined): Promise<void> {
+	const { signal, release } = linked(parent)
+	return new Promise<void>((resolve, reject) => {
+		if (signal.aborted) return reject(signal.reason)
 		const stop = () => {
 			clearTimeout(timer)
-			reject(signal?.reason)
+			reject(signal.reason)
 		}
 		const timer = setTimeout(() => {
-			signal?.removeEventListener("abort", stop)
+			signal.removeEventListener("abort", stop)
 			resolve()
 		}, ms)
-		signal?.addEventListener("abort", stop, { once: true })
-	})
+		signal.addEventListener("abort", stop, { once: true })
+	}).finally(release)
 }
 
 /**
- * `text` with `url`, and each part of its path, query and user info of 8 characters or more, replaced by
- * `<node>`: a node, or a gateway before it, can echo the request's URL, and a URL can carry a key.
+ * The reply's result, or why there is none in fixed words: the status, or a JSON-RPC error's code, never a
+ * server's text, since a node or a gateway before it can echo the request's URL, and a URL can carry a key.
  */
-function redact(text: string, url: string): string {
-	const parts = [url]
-	try {
-		const u = new URL(url)
-		parts.push(u.href, u.username, u.password, ...u.pathname.split("/"), ...u.search.slice(1).split(/[&=]/))
-	} catch {}
-	return parts
-		.filter((p) => p.length >= 8)
-		.sort((a, b) => b.length - a.length)
-		.reduce((t, p) => t.split(p).join("<node>"), text)
-}
-
-function replyOf<T>(url: string, method: string, a: Answer): T {
-	if (a.text === undefined) throw new Error(`${method}: HTTP ${a.status}`)
+function resultOf<T>(a: Answer): { result: T } | { why: string } {
+	if (a.text === undefined) return { why: `HTTP ${a.status}` }
 	let reply: Reply<T> | null
 	try {
 		reply = JSON.parse(a.text) as Reply<T> | null
 	} catch {
-		throw new Error(`${method}: the answer is not JSON`)
+		return { why: "the answer is not JSON" }
 	}
-	if (reply?.error) throw new Error(`${method}: ${redact(String(reply.error.message), url)}`)
-	return reply?.result as T
+	if (!reply?.error) return { result: reply?.result as T }
+	const code = reply.error.code
+	return { why: typeof code === "number" && Number.isSafeInteger(code) ? `node error ${code}` : "node error" }
 }
 
 /**
@@ -149,9 +171,9 @@ function replyOf<T>(url: string, method: string, a: Answer): T {
  * out fails that way, and no runtime resends a POST by itself. A further attempt asks for a fresh connection,
  * since after a long idle every pooled one can be closed; Bun honours `keepalive: false` so, and a browser,
  * which pools on its own terms, ignores it. A timeout (this call's own or the runtime's), an abort, an HTTP
- * status or a JSON-RPC error is never retried, and `signal` ends a wait at once. The worst added wait is
- * 1.25 s plus two more attempts of up to {@link RPC_TIMEOUT_MS} each. Errors name the method and the attempts,
- * and never quote the runtime's message or `url`.
+ * status or a JSON-RPC error is never retried, and `signal` ends a wait at once, throwing its reason. The worst
+ * added wait is 1.25 s plus two more attempts of up to {@link RPC_TIMEOUT_MS} each. Errors name the method, why
+ * in fixed words with a status or code, and the attempts made; never a server's or a runtime's text.
  */
 async function rpc<T>(url: string, method: string, params: unknown[], signal?: AbortSignal): Promise<T> {
 	const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
@@ -159,19 +181,17 @@ async function rpc<T>(url: string, method: string, params: unknown[], signal?: A
 		if (signal?.aborted) throw signal.reason
 		const sent = await post(url, body, signal, attempt > 1)
 		if (signal?.aborted) throw signal.reason
-		if (!("failed" in sent)) return replyOf<T>(url, method, sent)
-		const backoff = sent.failed === "timeout" ? undefined : RETRY_BACKOFF_MS[attempt - 1]
-		if (backoff === undefined) throw failure(method, sent, attempt)
+		const backoff = "failed" in sent && sent.failed === "transport" ? RETRY_BACKOFF_MS[attempt - 1] : undefined
+		if (backoff === undefined) return settle<T>(method, sent, attempt)
 		await pause(backoff, signal)
 	}
 }
 
-function failure(method: string, sent: Extract<Sent, { failed: unknown }>, attempt: number): Error {
-	const why =
-		sent.failed === "timeout"
-			? `no answer within ${RPC_TIMEOUT_MS / 1_000} s`
-			: `failed in transport${sent.code ? `, ${sent.code}` : ""}`
-	return new Error(`${method}: ${why} (${attempt} ${attempt === 1 ? "attempt" : "attempts"})`)
+/** The answer's result, or the error that ends the call after `attempt` attempts. */
+function settle<T>(method: string, sent: Answer | Failure, attempt: number): T {
+	const out = "failed" in sent ? { why: `${WHY[sent.failed]}${sent.code ? `, ${sent.code}` : ""}` } : resultOf<T>(sent)
+	if ("result" in out) return out.result
+	throw new Error(`${method}: ${out.why} (${attempt} ${attempt === 1 ? "attempt" : "attempts"})`)
 }
 
 type Anchor = { number: number; hash: Hex }
@@ -259,12 +279,7 @@ export async function readRootRecord(a: {
 	// The first slot to fail ends the others, so none keeps retrying after the read has failed.
 	const batch = linked(a.signal)
 	const read = (s: bigint) =>
-		rpc<unknown>(
-			a.aztecNode,
-			"node_getPublicStorageAt",
-			[anchor, a.registry, `0x${s.toString(16).padStart(64, "0")}`],
-			batch.ctl.signal,
-		)
+		rpc<unknown>(a.aztecNode, "node_getPublicStorageAt", [anchor, a.registry, `0x${s.toString(16).padStart(64, "0")}`], batch.signal)
 	let raw: unknown[]
 	try {
 		raw = await Promise.all(

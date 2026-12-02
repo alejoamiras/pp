@@ -14,8 +14,9 @@ Browser-safe helpers for checking a label against the ASP registry on Aztec. The
    throws `SnapshotError("RootMismatch")`. A request that fails in transport, as on a kept-alive
    connection the node closed, is tried twice more, after 250 ms and then 1 s, at the same block and
    asking for a fresh connection; a timeout, an HTTP status or a node error is not. Pass `signal` to
-   abort the read, waits included. Errors name the JSON-RPC method and the attempts, never the node's
-   URL.
+   abort the read, waits included, with its reason. A failed request's error names the JSON-RPC
+   method, why in fixed words (an HTTP status, a JSON-RPC error code or a runtime's error code) and the
+   attempts made; no error quotes the node's URL or a server's text.
 2. Fetch `GET <bot>/v1/snapshots/<record.sequence>`. A 404 means the server does not hold that
    sequence: read the latest record and retry. A cleared record (`poolRoot` 0, after the admin's
    `set_poster`) names no posted list: wait for the next post instead of fetching.
