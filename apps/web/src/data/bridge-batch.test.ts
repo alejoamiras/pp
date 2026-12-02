@@ -504,12 +504,21 @@ describe("a bridge of several notes", () => {
 		expect(batchStage(p.machine())).toBe("claimed")
 	})
 
+	// The send is the claim's until its answer; the read after a refusal holds only the chunk.
 	test.each([
-		["the read before the chunk", (p: Page) => vi.spyOn(p.session, "records").mockReturnValue(new Promise(() => {}))],
-		["the claim's own check", (p: Page) => vi.spyOn(p.batchPort, "claim").mockReturnValue(new Promise(() => {}))],
-	])(
+		["the read before the chunk", "claim", (p: Page) => vi.spyOn(p.session, "records").mockReturnValue(new Promise(() => {}))],
+		["the claim's own check", "claim", (p: Page) => vi.spyOn(p.batchPort, "claim").mockReturnValue(new Promise(() => {}))],
+		[
+			"the read after a refused claim",
+			null,
+			(p: Page) => {
+				vi.spyOn(p.batchPort, "claim").mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
+				return vi.spyOn(p.session, "nullifierOf").mockReturnValue(new Promise(() => {}))
+			},
+		],
+	] as const)(
 		"a claim whose %s never settles holds the send and the chunk only until the screen goes, and nothing reaches the wallet",
-		async (_wait, hang) => {
+		async (_wait, holder, hang) => {
 			const p = await page()
 			await p.bridge(160n * USDC)
 			await followed(p)
@@ -518,7 +527,7 @@ describe("a bridge of several notes", () => {
 			const run = new AbortController()
 			const claiming = p.driver.claimBatch(p.picks(), p.dispatch, run.signal)
 			await vi.waitFor(() => expect(hung).toHaveBeenCalled())
-			expect([p.driver.claiming(), p.outstanding.lock.holder()]).toEqual([true, "claim"])
+			expect([p.driver.claiming(), p.outstanding.lock.holder()]).toEqual([true, holder])
 			expect(p.picks().map((x) => x.claim)).toEqual(["sending", "sending"])
 			run.abort()
 			await claiming
