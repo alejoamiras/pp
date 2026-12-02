@@ -1,6 +1,16 @@
 import { type BridgeClient, ERC20_ABI, type openBridgeSession } from "@pp/bridge-core"
 import { PoolClientError, type PreparedDeposit } from "@pp/pool-client"
-import { type Address, decodeFunctionData, encodeFunctionData, type Hash, type Hex, isAddressEqual, parseAbi, toHex } from "viem"
+import {
+	type Address,
+	decodeFunctionData,
+	encodeFunctionData,
+	type Hash,
+	type Hex,
+	isAddressEqual,
+	parseAbi,
+	TransactionReceiptNotFoundError,
+	toHex,
+} from "viem"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
 import { codeOf, ProviderError } from "../errors"
@@ -102,6 +112,9 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 				return (answers[functionName] as () => unknown)()
 			},
 		),
+		getTransactionReceipt: vi.fn(async ({ hash }: { hash: Hash }): Promise<{ blockHash: Hash }> => {
+			throw new TransactionReceiptNotFoundError({ hash })
+		}),
 		waitForTransactionReceipt: vi.fn(async ({ hash }: { hash: Hash }) => {
 			const p = pending.get(hash)
 			if (!p || p.wallet === "no-receipt") throw new Error("timed out")
@@ -396,6 +409,62 @@ describe("the deposit port", () => {
 			expect(await refusal(port.prepare(1_000n)), amounts.join()).toBe("DEPOSIT_CHECK_FAILED")
 		}
 		expect(c.sendTransaction).not.toHaveBeenCalled()
+	})
+
+	test("reads at the latest block whether an unconfirmed deposit's note is in the vault, only for an intent it prepared", async () => {
+		// The standing allowance is the debit, so each plan is the deposit alone.
+		const c = chain({ balance: 5_000n, allowance: 1_010n })
+		const port = c.port()
+		const intent = await port.prepare(1_000n)
+		expect(intent.steps.map((s) => s.kind)).toEqual(["deposit"])
+		c.wallets.push("no-receipt")
+		expect(await runAll(port, intent)).toEqual(["uncertain"])
+		expect(await port.landed(intent.id)).toBe(false)
+		c.state.commitments.set(COMMITMENT, 1n)
+		expect(await port.landed(intent.id)).toBe(true)
+		const read = c.reads.readContract.mock.lastCall?.[0]
+		expect(read).toMatchObject({ address: VAULT, functionName: "commitments", args: [COMMITMENT] })
+		expect(read).not.toHaveProperty("blockHash")
+		const own = 78n
+		c.prepareDeposit.mockResolvedValueOnce({ ...(await c.prepareDeposit(1_000n)), commitment: own })
+		const lost = await port.prepare(1_000n)
+		expect(lost.steps.map((s) => s.kind)).toEqual(["deposit"])
+		c.state.commitments.clear()
+		c.wallets.push("lose")
+		expect(await runAll(port, lost)).toEqual(["uncertain"])
+		expect(await port.landed(lost.id)).toBe(false)
+		c.state.commitments.set(own, 1n)
+		expect(await port.landed(lost.id)).toBe(true)
+		expect(await refusal(port.landed("unknown"))).toBe("DEPOSIT_STEP_REFUSED")
+		expect(await refusal(c.port().landed(intent.id))).toBe("DEPOSIT_STEP_REFUSED")
+		c.close()
+		expect(await refusal(port.landed(intent.id))).toBe("SESSION_CLOSED")
+		expect(c.sent).toHaveLength(1)
+	})
+
+	test("reads a mined deposit's note at its receipt's block, and rejects from a node without that receipt", async () => {
+		const c = chain({ balance: 5_000n, allowance: 1_010n })
+		const port = c.port()
+		const intent = await port.prepare(1_000n)
+		expect(intent.steps.map((s) => s.kind)).toEqual(["deposit"])
+		c.wallets.push("no-receipt")
+		expect(await runAll(port, intent)).toEqual(["uncertain"])
+		const hash: Hash = `0x${"1".padStart(64, "0")}`
+		// The node's latest state is a block behind the receipt's.
+		c.reads.readContract.mockImplementation(async ({ functionName, blockHash }) =>
+			functionName === "commitments" && blockHash === BLOCK ? 1n : 0n,
+		)
+		expect(await port.landed(intent.id)).toBe(false)
+		c.reads.getTransactionReceipt.mockResolvedValueOnce({ blockHash: BLOCK })
+		expect(await port.landed(intent.id, hash)).toBe(true)
+		expect(c.reads.getTransactionReceipt).toHaveBeenLastCalledWith({ hash })
+		expect(c.reads.readContract.mock.lastCall?.[0]).toMatchObject({
+			functionName: "commitments",
+			blockHash: BLOCK,
+			requireCanonical: true,
+		})
+		await expect(port.landed(intent.id, hash)).rejects.toBeInstanceOf(TransactionReceiptNotFoundError)
+		expect(c.sent).toHaveLength(1)
 	})
 
 	test("maps pool-client's refusals to the page's codes", async () => {

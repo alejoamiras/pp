@@ -67,6 +67,7 @@ export type DepositCode =
 	| "DEPOSIT_FROM_OWNER"
 	| "DEPOSIT_STEP_REFUSED"
 	| "DEPOSIT_UNCERTAIN"
+	| "DEPOSIT_PENDING"
 	| "DEPOSIT_STEP_REVERTED"
 	| "DEPOSIT_EFFECT_FAILED"
 	| "DEPOSIT_STEP_REPLACED"
@@ -197,6 +198,8 @@ const MESSAGES: Record<UiCode, string> = {
 	DEPOSIT_STEP_REFUSED: "That is not the next step of this deposit, so nothing was sent. Start the deposit again.",
 	DEPOSIT_UNCERTAIN:
 		"Your wallet may have sent this step, and the page could not confirm whether it landed, so it sent nothing more. Check your wallet's activity before you start again: a deposit started while this one still lands deposits twice.",
+	DEPOSIT_PENDING:
+		"Your earlier deposit is still waiting to be included on Ethereum, so the page will not start another yet. Check again in a minute: once it lands or drops out, you can start again.",
 	DEPOSIT_STEP_REVERTED:
 		"This step reverted on Ethereum, so the deposit stopped and nothing more was sent. Start again: the page reads your balance and allowance afresh.",
 	DEPOSIT_EFFECT_FAILED:

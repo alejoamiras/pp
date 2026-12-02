@@ -129,10 +129,18 @@ const unlessMissing = (err: unknown): null => {
 	throw err
 }
 
-export async function l1TxState(reads: SessionDeps["reads"], hash: Hash): Promise<L1TxState> {
+async function receiptState(reads: SessionDeps["reads"], hash: Hash): Promise<L1TxState | null> {
 	const receipt = await reads.getTransactionReceipt({ hash }).catch(unlessMissing)
-	if (receipt) return receipt.status === "success" ? "mined" : "reverted"
-	return (await reads.getTransaction({ hash }).catch(unlessMissing)) ? "pending" : "unknown"
+	return receipt ? (receipt.status === "success" ? "mined" : "reverted") : null
+}
+
+export async function l1TxState(reads: SessionDeps["reads"], hash: Hash): Promise<L1TxState> {
+	const state = await receiptState(reads, hash)
+	if (state) return state
+	const tx = await reads.getTransaction({ hash }).catch(unlessMissing)
+	if (!tx) return "unknown"
+	// A transaction already in a block was mined after its receipt was read, so the receipt is read again.
+	return (tx.blockNumber !== null && (await receiptState(reads, hash))) || "pending"
 }
 
 const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)

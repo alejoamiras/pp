@@ -478,7 +478,7 @@ function makeSession(c: Ctx, signature: Hex): Session {
 		async l1TxState(hash) {
 			live()
 			const b = w.s.bridges.find((x) => x.l1TxHash === hash)
-			if (b === undefined) return "unknown"
+			if (b === undefined) return w.s.pendingTxs?.includes(hash) ? "pending" : "unknown"
 			return b.state === "sent" ? "pending" : b.state === "reverted" ? "reverted" : "mined"
 		},
 		...sendPorts(c, proofs, live),

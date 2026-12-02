@@ -55,6 +55,16 @@ export interface FixtureControl {
 	unregisterOwner(account?: Address): void
 	/** Leaves an Ethereum account (the owner by default) with no ETH. */
 	unfundOwner(account?: Address): void
+	/** Every deposit transaction sent under `PENDING` drops out unmined. */
+	dropPendingTxs(): void
+	/** Deposit steps wait with the wallet after their handoff, as an open prompt, until `answerDeposits`. */
+	holdDeposits(): void
+	/** The wallet answers every held deposit step, as each one's armed fault says. */
+	answerDeposits(): void
+	/** Deposit steps wait before their handoff, as the adapter's reads before each prompt, until `releaseHandoffs`. */
+	holdHandoffs(): void
+	/** Every deposit step held before its handoff goes on to it. */
+	releaseHandoffs(): void
 	/** The Aztec wallet disconnects on its own. */
 	disconnectAztec(): void
 	/** Back to the first state; also clears the stored copy. */
@@ -149,6 +159,26 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 				s.ethBalance = { ...s.ethBalance, [account.toLowerCase()]: 0n }
 			})
 		},
+		dropPendingTxs: () =>
+			w.update((s) => {
+				s.pendingTxs = []
+			}),
+		holdDeposits: () =>
+			w.update((s) => {
+				s.depositsHeld = true
+			}),
+		answerDeposits: () =>
+			w.update((s) => {
+				s.depositsHeld = false
+			}),
+		holdHandoffs: () =>
+			w.update((s) => {
+				s.handoffsHeld = true
+			}),
+		releaseHandoffs: () =>
+			w.update((s) => {
+				s.handoffsHeld = false
+			}),
 		disconnectAztec: () => wallet.remoteDisconnect(),
 		reset: () => w.reset(),
 	}

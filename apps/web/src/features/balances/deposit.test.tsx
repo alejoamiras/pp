@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, describe, expect, test } from "vitest"
+import type { Hash } from "viem"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import { messageOf } from "../../data/errors"
+import type { DepositIntent, L1TxState } from "../../data/ports"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
+import { checkLanded, type Run } from "./DepositDialog"
 
 afterEach(cleanup)
 
@@ -21,6 +24,14 @@ async function openDialog(o: Parameters<typeof renderApp>[0] = {}) {
 	await app.user.click(screen.getByRole("button", { name: "Mint and deposit" }))
 	return app
 }
+
+/** An owner whose balance and allowance cover any deposit, so an intent is its deposit alone. */
+const funded = () =>
+	seededStore((s) => {
+		s.poolAsset = { balance: 10n ** 12n, allowance: 10n ** 12n }
+	})
+
+const LANDED = "Your earlier deposit landed"
 
 async function review(user: ReturnType<typeof renderApp>["user"], amount: string) {
 	const input = dialog().getByLabelText("Amount (USDC)")
@@ -94,6 +105,223 @@ describe("mint and deposit", () => {
 		expect(progress().map(([, status]) => status)).toEqual(["done", "failed", "todo", "todo"])
 		dialog().getByText("unconfirmed")
 		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("Start again after an unconfirmed deposit that landed says so and starts no second deposit", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "UNCONFIRMED"))
+		await user.click(button("Deposit"))
+		expect((await dialog().findByTestId("deposit-failed")).dataset.code).toBe("DEPOSIT_UNCERTAIN")
+		await user.click(button("Start again"))
+		await dialog().findByText(LANDED)
+		expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("done")
+		expect(progress()).toEqual([
+			["Prove the deposit", "done"],
+			["Deposit 100 USDC", "done"],
+		])
+		expect(dialog().queryByText("unconfirmed")).toBeNull()
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		expect(dialog().queryByRole("button", { name: "Start again" })).toBeNull()
+		expect(control.state().sent.l1).toBe(1)
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await dialog().findByLabelText("Amount (USDC)")
+	})
+
+	test("closed while its deposit is with the wallet, the dialog reopens on that run and offers no second deposit", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.hangNext("send"))
+		await user.click(button("Deposit"))
+		await waitFor(() =>
+			expect(progress()).toEqual([
+				["Prove the deposit", "done"],
+				["Deposit 100 USDC", "current"],
+			]),
+		)
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("running")
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		expect(dialog().queryByRole("button", { name: "Deposit" })).toBeNull()
+	})
+
+	test("reopened while its deposit is with the wallet, the dialog stays on that run and shows how it ended", async () => {
+		for (const answer of ["confirm", "reject"] as const) {
+			const { user, control } = await openDialog({ store: funded() })
+			await review(user, "100")
+			act(() => {
+				control.holdDeposits()
+				if (answer === "reject") control.failNext("send", "REJECTED")
+			})
+			await user.click(button("Deposit"))
+			await waitFor(() => expect(progress()[1]).toEqual(["Deposit 100 USDC", "current"]))
+			await user.click(button("Close"))
+			await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+			expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("running")
+			act(() => control.answerDeposits())
+			await waitFor(() => expect(screen.getByTestId("deposit-dialog").dataset.state).toBe(answer === "confirm" ? "done" : "stopped"))
+			if (answer === "confirm") dialog().getByText("Deposited")
+			else expect(dialog().getByTestId("deposit-failed").dataset.code).toBe("WALLET_REJECTED")
+			expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+			cleanup()
+		}
+	})
+
+	test("closed while its approval is with the wallet, a reopened dialog keeps the user's review when that run stops", async () => {
+		const { user, control } = await openDialog({
+			store: seededStore((s) => {
+				s.poolAsset = { balance: 10n ** 12n, allowance: 0n }
+			}),
+		})
+		await review(user, "100")
+		act(() => control.holdDeposits())
+		await user.click(button("Deposit"))
+		await waitFor(() => expect(progress()[1]).toEqual(["Approve 100.5 USDC", "current"]))
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await review(user, "50")
+		const reviewKept = async () => {
+			await act(() => new Promise((r) => setTimeout(r, 50)))
+			expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("review")
+			expect(dialog().getByText("Deposit", { selector: "dt" }).nextSibling?.textContent).toBe("50 USDC")
+			expect(dialog().queryByTestId("deposit-failed")).toBeNull()
+		}
+		// The approval lands, and the closed run's deposit step stops short of its handoff.
+		act(() => {
+			control.holdHandoffs()
+			control.answerDeposits()
+		})
+		await waitFor(() => expect(control.state().sent.l1).toBe(1))
+		await reviewKept()
+		act(() => control.releaseHandoffs())
+		await reviewKept()
+		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("Start again looks for a mined or reverted deposit at its receipt's block, and for any other at the latest", async () => {
+		const hash: Hash = `0x${"a".repeat(64)}`
+		const intent = { id: "i" } as DepositIntent
+		const run: Run = { intent, done: 0, result: { ok: false, code: "RPC_FAILED", txHash: hash, uncertain: true } }
+		const cases: [L1TxState, Hash | undefined][] = [
+			["mined", hash],
+			["reverted", hash],
+			["unknown", undefined],
+		]
+		for (const [state, minedIn] of cases) {
+			const landed = vi.fn(async () => true)
+			expect(await checkLanded({ l1TxState: async () => state }, { landed }, run, intent)).toBe(true)
+			expect(landed).toHaveBeenCalledWith("i", minedIn)
+		}
+		const landed = vi.fn(async () => true)
+		expect(await checkLanded({ l1TxState: async () => "pending" }, { landed }, run, intent)).toBe("DEPOSIT_PENDING")
+		expect(landed).not.toHaveBeenCalled()
+	})
+
+	test("an unconfirmed deposit is still checked after leaving Balances and coming back", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "UNCONFIRMED"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Exits" }))
+		await user.click(screen.getByRole("button", { name: "Balances" }))
+		await user.click(await screen.findByRole("button", { name: "Mint and deposit" }))
+		expect((await dialog().findByTestId("deposit-failed")).dataset.code).toBe("DEPOSIT_UNCERTAIN")
+		await user.click(button("Start again"))
+		await dialog().findByText(LANDED)
+		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("an unconfirmed deposit's run ends with its session: after signing in again the dialog opens on the form", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "UNCONFIRMED"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Sign out" }))
+		await signIn(user)
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await dialog().findByLabelText("Amount (USDC)")
+	})
+
+	test("closed while Start again checks, the dialog reopens on that run and checks again", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "UNCONFIRMED"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		act(() => control.hangNext("landed"))
+		await user.click(button("Start again"))
+		await dialog().findByText("Checking whether your deposit landed…")
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		expect((await dialog().findByTestId("deposit-failed")).dataset.code).toBe("DEPOSIT_UNCERTAIN")
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		await user.click(button("Start again"))
+		await dialog().findByText(LANDED)
+		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("Start again checks a deposit mined as failed, which a reorg can undo, and never an unconfirmed mint", async () => {
+		const first = await openDialog()
+		await review(first.user, "100")
+		act(() => first.control.failNext("send", "PENDING"))
+		await first.user.click(button("Mint and deposit"))
+		await dialog().findByTestId("deposit-failed")
+		act(() => first.control.failNext("landed", "RPC_FAILED"))
+		await first.user.click(button("Start again"))
+		await dialog().findByLabelText("Amount (USDC)")
+		cleanup()
+
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "REVERTED"))
+		await user.click(button("Deposit"))
+		expect((await dialog().findByTestId("deposit-failed")).dataset.code).toBe("DEPOSIT_STEP_REVERTED")
+		act(() => control.failNext("landed", "RPC_FAILED"))
+		await user.click(button("Start again"))
+		await dialog().findByText(messageOf("RPC_FAILED"))
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+	})
+
+	test("Start again after a deposit still waiting to be mined says so and starts nothing, until it drops out", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "PENDING"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		await user.click(button("Start again"))
+		expect((await dialog().findByTestId("deposit-recheck")).dataset.code).toBe("DEPOSIT_PENDING")
+		dialog().getByText(messageOf("DEPOSIT_PENDING"))
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		act(() => control.dropPendingTxs())
+		await user.click(button("Start again"))
+		await dialog().findByLabelText("Amount (USDC)")
+		expect(control.state().sent.l1).toBe(1)
+	})
+
+	test("Start again after an unconfirmed deposit not in the pool starts over, and a failed read starts nothing", async () => {
+		const { user, control } = await openDialog({ store: funded() })
+		await review(user, "100")
+		act(() => control.failNext("send", "LOST"))
+		await user.click(button("Deposit"))
+		await dialog().findByTestId("deposit-failed")
+		act(() => control.failNext("landed", "RPC_FAILED"))
+		await user.click(button("Start again"))
+		await dialog().findByText(messageOf("RPC_FAILED"))
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		await user.click(button("Start again"))
+		await dialog().findByLabelText("Amount (USDC)")
+		expect(dialog().queryByText(LANDED)).toBeNull()
+		// The fixture counts no lost send, so this is nothing sent since.
+		expect(control.state().sent.l1).toBe(0)
+		await user.click(button("Close"))
+		await user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await dialog().findByLabelText("Amount (USDC)")
 	})
 
 	test("an operator's pool offers no deposit", async () => {

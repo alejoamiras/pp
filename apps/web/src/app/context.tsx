@@ -1,5 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query"
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
+import {
+	createContext,
+	type Dispatch,
+	type ReactNode,
+	type SetStateAction,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react"
 import type { Address, Hash } from "viem"
 import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
 import type { AztecAction } from "../data/capabilities"
@@ -10,6 +21,7 @@ import { createSendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
 import type { AztecAddress } from "../data/stack-types"
 import type { AztecConnection } from "../data/wallet/types"
+import type { DepositRun } from "../features/balances/DepositDialog"
 import { type Connect, useConnect } from "../features/connect/useConnect"
 import { createLiveStore, type LiveStore } from "./live"
 import { POOL_KEY, REGISTRATION_KEY, usePool } from "./queries"
@@ -52,6 +64,12 @@ export interface App {
 	addPayee(payee: Address): void
 	/** Collects in flight by exit key, so leaving and reopening the Exits screen cannot send one twice or lose its failure. */
 	collecting: InFlight<CollectFailure>
+	/**
+	 * The session's latest deposit run, so that closing its dialog or leaving Balances cannot lose a deposit that may be in
+	 * the pool. A run ends with its session.
+	 */
+	depositRun: DepositRun | null
+	setDepositRun: Dispatch<SetStateAction<DepositRun | null>>
 	refresh(): void
 	forget(): Promise<void>
 }
@@ -167,6 +185,27 @@ export function AppProvider({ source, frame, children }: Props) {
 
 	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const collecting = useInFlight<CollectFailure>()
-	const app: App = { source, live, eth, ...side, bridge, tx, view, go, payees, addPayee, collecting, refresh, forget }
+	const [depositRun, setDepositRun] = useState<DepositRun | null>(null)
+	// The render that changes the session still holds the old run, but no dialog of the new session is open in it.
+	useEffect(() => {
+		setDepositRun((k) => (k?.session === session ? k : null))
+	}, [session])
+	const app: App = {
+		source,
+		live,
+		eth,
+		...side,
+		bridge,
+		tx,
+		view,
+		go,
+		payees,
+		addPayee,
+		collecting,
+		depositRun,
+		setDepositRun,
+		refresh,
+		forget,
+	}
 	return <AppContext.Provider value={app}>{children}</AppContext.Provider>
 }
