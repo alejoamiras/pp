@@ -16,6 +16,7 @@ import { ENTRYPOINT_ABI, ERC20_ABI, POOL_VAULT_EVENTS_ABI } from "./abi.ts"
 import { checkDeposit, planDeposit } from "./deposit.ts"
 import { PoolClientError } from "./errors.ts"
 import { type RootReader, readRoots, staleRoot } from "./fresh.ts"
+import { discoverer, recordingHeads, type ServedHeads, servedHeads } from "./discovery.ts"
 import { deriveKeys, normaliseSignature, verifySigner } from "./keys.ts"
 import { openNoteData } from "./note-data.ts"
 import { ownRegistration, type RegistrationReader, registrationStep } from "./registration.ts"
@@ -167,10 +168,11 @@ function client(
 	signature: Hex,
 	sdk: Session,
 	publicClient: PublicClient,
+	heads: ServedHeads,
 	artifacts: ReturnType<typeof createArtifacts>,
 ): PoolClient {
 	const keys = () => spendKeys(owner, signature, sdk.notes)
-	const sync = () => sdk.session.discoverNotes()
+	const sync = discoverer(sdk, heads)
 	const find = (commitment: bigint) => sdk.noteManager.getNotes().find((n) => n.isOwned && BigInt(n.commitment) === commitment)
 
 	async function ownedNote(commitment: bigint): Promise<PoolNoteView> {
@@ -333,9 +335,10 @@ export async function openPoolClient(a: {
 	const artifacts = createArtifacts(a.artifacts, { chainId: pool.chainId })
 	await verifySigner(owner, signature)
 	// CCIP-read off: a contract another party controls must not answer a read with a URL to fetch.
-	const publicClient = createPublicClient({ transport: http(pool.l1Rpc), ccipRead: false })
+	const heads = servedHeads()
+	const publicClient = createPublicClient({ transport: recordingHeads(http(pool.l1Rpc), heads), ccipRead: false })
 	const chainId = await publicClient.getChainId()
 	if (chainId !== pool.chainId) throw new PoolClientError("CHAIN_MISMATCH", `RPC serves chain ${chainId}, the pool is on ${pool.chainId}`)
 	const sdk = await createSession({ pool, owner, keys: deriveKeys(owner, signature), artifacts, publicClient, prover: a.prover })
-	return client(pool, owner, signature, sdk, publicClient, artifacts)
+	return client(pool, owner, signature, sdk, publicClient, heads, artifacts)
 }
