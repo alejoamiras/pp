@@ -163,18 +163,33 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 	})
 	const handoff = vi.fn()
 	/** Lists `rows` as `owner`'s wallet answers: each opened in its block, in a transaction of its own. The listing reads the tips once. */
+	const events = (rows: { commitment: bigint; block: unknown }[]) =>
+		rows.map((r, i) => ({
+			event: { commitment: r.commitment, key: 1n, label: 7n },
+			metadata: { txHash: hex(BigInt(i + 1)), l2BlockNumber: r.block },
+		}))
 	const list = async (rows: { commitment: bigint; block: unknown }[], owner = ME) => {
-		wallet.getPrivateEvents.mockResolvedValueOnce(
-			rows.map((r, i) => ({
-				event: { commitment: r.commitment, key: 1n, label: 7n },
-				metadata: { txHash: hex(BigInt(i + 1)), l2BlockNumber: r.block },
-			})),
-		)
+		wallet.getPrivateEvents.mockResolvedValueOnce(events(rows))
 		return requests.requestCodes(owner)
+	}
+	/** Starts a listing whose wallet answer waits for the returned function. */
+	const listLater = (owner = ME) => {
+		let answer = (_: unknown) => {}
+		wallet.getPrivateEvents.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve
+				}),
+		)
+		const listing = requests.requestCodes(owner)
+		return (rows: { commitment: bigint; block: unknown }[]) => {
+			answer(events(rows))
+			return listing
+		}
 	}
 	const pageReads = () =>
 		node.getPublicLogsByTags.mock.calls.map(([q]) => q as { fromBlock?: number; referenceBlock?: unknown; toBlock?: number })
-	return { wallet, node, requests, handoff, clock, tips, expire, advance, list, pageReads, on: () => ({ epoch: 3, handoff }) }
+	return { wallet, node, requests, handoff, clock, tips, expire, advance, list, listLater, pageReads, on: () => ({ epoch: 3, handoff }) }
 }
 const calledFns = (p: ExecutionPayload) => p.calls.map((c) => c.name)
 const pay = (r: ReturnType<typeof rig>, amount = 5n) => r.requests.payRequest(ME, { code: CODE, amount }, r.on())
@@ -515,6 +530,45 @@ describe("request status", () => {
 				.sort(),
 		).toEqual([windowOf(30_000), windowOf(9_000)].sort())
 		await expect(rig({ grant }).requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	test("a listing answered after one that started later does not take back the later one's rows", async () => {
+		const r = rig()
+		const older = r.listLater()
+		await r.list([
+			{ commitment: CODE.commitment, block: 9_000 },
+			{ commitment: 0xc3n, block: 9_100 },
+		])
+		await older([{ commitment: CODE.commitment, block: 9_000 }])
+		await expect(r.requests.requestStatus(0xc3n)).resolves.toBe("waiting")
+
+		// One that started later but failed takes nothing back: the earlier one's rows are the latest read.
+		const earlier = r.listLater()
+		r.wallet.getPrivateEvents.mockRejectedValueOnce(new Error("socket closed"))
+		await expect(r.requests.requestCodes(ME)).rejects.toThrow("socket closed")
+		await earlier([{ commitment: 0xc4n, block: 9_200 }])
+		await expect(r.requests.requestStatus(0xc4n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(0xc3n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	test("a listing answered after one that started later still lowers the start of an opening both list at one block", async () => {
+		const r = rig({ tips: { proposed: 40_000, finalized: 30_000 } })
+		const older = r.listLater()
+		await vi.waitFor(() => expect(r.wallet.getPrivateEvents).toHaveBeenCalledTimes(1))
+		r.tips.finalized = 39_990
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await older([{ commitment: CODE.commitment, block: 35_000 }])
+		await r.requests.requestStatus(CODE.commitment)
+		// One at another block lowers nothing and does not reset what the row's own block kept.
+		r.tips.finalized = 20_000
+		const stale = r.listLater()
+		await vi.waitFor(() => expect(r.wallet.getPrivateEvents).toHaveBeenCalledTimes(3))
+		r.tips.finalized = 39_990
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await stale([{ commitment: CODE.commitment, block: 34_000 }])
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await r.requests.requestStatus(CODE.commitment)
+		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001), windowOf(30_001)])
 	})
 
 	test("unusable, failed or stalled tips or pages read unknown; a payment gone from the chain reads waiting at the next poll", async () => {

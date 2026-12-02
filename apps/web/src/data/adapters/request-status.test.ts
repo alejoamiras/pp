@@ -50,7 +50,7 @@ describe("request status through aztec.js's event reader", () => {
 		await expect(paidInHistory(chainOf(node), requestPaid, TOKEN, WANTED)).resolves.toBe(true)
 		expect(reads()).toBe(Math.ceil(46 / cap))
 		const statuses = requestStatuses({ ...chainOf(node), paidEvent: requestPaid, token: TOKEN, gapMs: 0 })
-		statuses.listed(OWNER, new Map([[0xc3n, { block: 10, finalized: 90 }]]))
+		statuses.listing(OWNER)(new Map([[0xc3n, { block: 10, finalized: 90 }]]))
 		await expect(statuses.status(0xc3n)).resolves.toBe("waiting")
 		expect(reads()).toBe(Math.ceil(46 / cap) * 2 + 1)
 	})

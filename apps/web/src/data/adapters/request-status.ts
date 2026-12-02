@@ -226,8 +226,13 @@ export interface RequestStatusDeps extends StatusChain {
 }
 
 export interface RequestStatuses {
-	/** Replaces `owner`'s rows with those of its wallet's latest listing; a row at a block it was listed at before keeps the lowest finalized tip read for it there. */
-	listed(owner: AztecAddress, rows: Openings): void
+	/**
+	 * Starts a listing of `owner`'s rows; call it before the listing's first read. The function it returns
+	 * replaces `owner`'s rows with the listing's, unless a listing of `owner` that started after it already
+	 * has, since listings can finish out of order. Either way a row at a block it was listed at before
+	 * keeps the lowest finalized tip read for it there.
+	 */
+	listing(owner: AztecAddress): (rows: Openings) => void
 	/**
 	 * The listed request's status from its owner's next poll, or the running one if that poll holds the
 	 * row. "waiting" only when the poll read to the tip from a bound at or below the row's opening.
@@ -250,15 +255,29 @@ function lowestAt(kept: Map<bigint, Opening>, commitment: bigint, o: Opening): O
 	return opening
 }
 
+/**
+ * The tips of a listing whose rows a later-started one already replaced, lowering those kept and shown
+ * for an opening at the same block, so the start does not depend on which listing finished first.
+ */
+function foldTips(kept: Map<bigint, Opening>, shown: Map<bigint, Opening | null> | undefined, rows: Openings): void {
+	for (const [commitment, o] of rows) {
+		if (o === null || (kept.has(commitment) && kept.get(commitment)?.block !== o.block)) continue
+		const lowered = lowestAt(kept, commitment, o)
+		if (shown?.get(commitment)?.block === o.block) shown.set(commitment, lowered)
+	}
+}
+
 type Cadence = { running: { rows: ReadonlySet<bigint>; done: Promise<Read> } | null; queued: Promise<Read> | null; endedAt: number | null }
 
 /** Statuses for the page's accounts: per owner, one poll at a time, spaced by `gapMs` from the last one's end. */
 export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
-	const openings = new Map<AztecAddress, Openings>()
+	const openings = new Map<AztecAddress, Map<bigint, Opening | null>>()
 	/** Per owner, every commitment its listings showed with a usable opening, at its lowest tip for its last block. */
 	const lowest = new Map<AztecAddress, Map<bigint, Opening>>()
 	const ownerOf = new Map<bigint, AztecAddress>()
 	const cadences = new Map<AztecAddress, Cadence>()
+	/** Per owner, how many listings have started and the number of the last one whose rows were recorded. */
+	const listings = new Map<AztecAddress, { started: number; recorded: number }>()
 
 	const start = (owner: AztecAddress, c: Cadence): Promise<Read> => {
 		const rows = openings.get(owner) ?? new Map<bigint, Opening | null>()
@@ -301,15 +320,25 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 	}
 
 	return {
-		listed(owner, rows) {
-			for (const [commitment, holder] of ownerOf) if (holder === owner && !rows.has(commitment)) ownerOf.delete(commitment)
-			for (const commitment of rows.keys()) ownerOf.set(commitment, owner)
-			const kept = lowest.get(owner) ?? new Map<bigint, Opening>()
-			lowest.set(owner, kept)
-			openings.set(
-				owner,
-				new Map([...rows].map(([commitment, o]) => [commitment, o === null ? null : lowestAt(kept, commitment, o)])),
-			)
+		listing(owner) {
+			const l = listings.get(owner) ?? { started: 0, recorded: 0 }
+			listings.set(owner, l)
+			const n = ++l.started
+			return (rows) => {
+				const kept = lowest.get(owner) ?? new Map<bigint, Opening>()
+				lowest.set(owner, kept)
+				if (n <= l.recorded) {
+					foldTips(kept, openings.get(owner), rows)
+					return
+				}
+				l.recorded = n
+				for (const [commitment, holder] of ownerOf) if (holder === owner && !rows.has(commitment)) ownerOf.delete(commitment)
+				for (const commitment of rows.keys()) ownerOf.set(commitment, owner)
+				openings.set(
+					owner,
+					new Map([...rows].map(([commitment, o]) => [commitment, o === null ? null : lowestAt(kept, commitment, o)])),
+				)
+			}
 		},
 		async status(commitment) {
 			const owner = ownerOf.get(commitment)
