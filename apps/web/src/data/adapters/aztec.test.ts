@@ -15,6 +15,7 @@ import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import {
 	type AztecDeps,
+	aztecDeps,
 	entries,
 	grantedPayload,
 	noteValues,
@@ -84,6 +85,30 @@ describe("the Aztec adapter", () => {
 		await expect(sent).resolves.toEqual({ txHash: at("dd"), status: "unconfirmed" })
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
 	}, 10_000)
+
+	test("a receipt poll the node never answers ends at the node's deadline, and the send is kept as unconfirmed, never failed", async () => {
+		vi.useFakeTimers()
+		onTestFinished(() => {
+			vi.useRealTimers()
+			vi.unstubAllGlobals()
+		})
+		const hung = (_url: string, init: { signal?: AbortSignal }) =>
+			new Promise((_, fail) => init.signal?.addEventListener("abort", () => fail(init.signal?.reason)))
+		vi.stubGlobal("fetch", vi.fn(hung))
+		const r = rig()
+		const { node } = aztecDeps("http://127.0.0.1:9", r.d.deployment, r.d.current)
+		const d = { ...r.d, node: { ...r.node, getTxReceipt: node.getTxReceipt.bind(node) } } as unknown as AztecDeps
+		let outcome: unknown = "pending"
+		void sendThroughWallet(d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} }).then(
+			(s) => (outcome = s),
+		)
+		// The wait's poll, then its fallback read: each ends after four 30 s attempts and 6 s of backoff.
+		await vi.advanceTimersByTimeAsync(126_000)
+		expect(outcome).toBe("pending")
+		await vi.advanceTimersByTimeAsync(127_000)
+		expect(outcome).toEqual({ txHash: at("dd"), status: "unconfirmed" })
+		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
+	})
 
 	test("reads a wallet send that throws past the handoff as unconfirmed with no hash, and the wallet's no as a refusal", async () => {
 		const r = rig()

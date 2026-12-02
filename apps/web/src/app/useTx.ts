@@ -24,15 +24,16 @@ import { useAztecFinalized } from "./queries"
  * threw. It keeps its amount and recipient, so a Refresh that reads it included shows and lands it as `run` would.
  * In memory only.
  */
-type Unsettled = { action: TxAction; txHash?: Hex; amount: bigint; recipient?: AztecAddress }
+type Unsettled = { action: TxAction; txHash?: Hex; amount: bigint; recipient?: AztecAddress; era: number }
 
 /** Whether `sent` may still land on Aztec, and so must hold its account: a reverted answer for a send with no public step is none. */
 const mayLand = (action: TxAction, sent: Sent): boolean =>
 	sent.status === "unconfirmed" || sent.status === "dropped" || (sent.status === "reverted" && !PUBLIC_STEP[action])
 
-const unsettled = (action: TxAction, o: RunOptions, txHash?: Hex): Unsettled => ({
+const unsettled = (action: TxAction, o: RunOptions, era: number, txHash?: Hex): Unsettled => ({
 	action,
 	amount: o.amount,
+	era,
 	...(txHash ? { txHash } : {}),
 	...(o.recipient ? { recipient: o.recipient } : {}),
 })
@@ -199,6 +200,9 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 	const client = useQueryClient()
 	// A first contact's handshake is per sender and recipient, so a pair is known once a send between them landed.
 	const [known, setKnown] = useState<ReadonlySet<string>>(() => new Set())
+	// Bumped by `forgetRecipients`: a send begun before it lands without making its pair known again.
+	const era = useRef(0)
+	const eraNow = useCallback(() => era.current, [])
 
 	/** Shows `a` and runs `body` with a watch over its account's reads, under the lock `release` frees; then frees both. */
 	const shown = useCallback(
@@ -217,10 +221,10 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 		[client, setActivity, update],
 	)
 
-	/** Marks `recipient` known and reads `from`'s balances again; true when every read landed. */
+	/** Marks `recipient` known, for a send begun in era `since`, and reads `from`'s balances again; true when every read landed. */
 	const landed = useCallback(
-		(from: AztecAddress, recipient: AztecAddress | undefined, watch: Watch): Promise<boolean> => {
-			if (recipient) setKnown((k) => new Set(k).add(`${from}:${recipient}`))
+		(from: AztecAddress, recipient: AztecAddress | undefined, since: number, watch: Watch): Promise<boolean> => {
+			if (recipient && since === era.current) setKnown((k) => new Set(k).add(`${from}:${recipient}`))
 			return watch.settle(source.timer, refresh)
 		},
 		[source, refresh],
@@ -228,8 +232,11 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 
 	const isNewRecipient = useCallback((from: AztecAddress, to: AztecAddress) => !known.has(`${from}:${to}`), [known])
 	/** Drops the pairs known from landed sends, which say whom each account paid. */
-	const forgetRecipients = useCallback(() => setKnown(new Set()), [])
-	return { shown, landed, isNewRecipient, forgetRecipients }
+	const forgetRecipients = useCallback(() => {
+		era.current++
+		setKnown(new Set())
+	}, [])
+	return { shown, landed, isNewRecipient, forgetRecipients, eraNow }
 }
 
 /** What a Refresh does with a held send, given its receipt read: keep it, release it after a revert, or land it. */
@@ -257,7 +264,7 @@ function useCheck(source: DataSource, lock: SendLock, w: ReturnType<typeof useWa
 			hold(from, null)
 			// No pending change: the balances on screen may already carry the send, read since it was held.
 			const a: Activity = { action: u.action, from, amount: u.amount, changes: [], stage: "included" }
-			return shown(a, release, undefined, (watch) => landed(from, u.recipient, watch))
+			return shown(a, release, undefined, (watch) => landed(from, u.recipient, u.era, watch))
 		},
 		[lock, heldBy, hold, shown, landed],
 	)
@@ -301,7 +308,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	const waits = useWaits(source)
 	const { holds, hold, reverted, closed, heldBy, waiting } = waits
 	const landing = useLanding(source, refresh, setActivity, update)
-	const { shown, landed, isNewRecipient, forgetRecipients } = landing
+	const { shown, landed, isNewRecipient, forgetRecipients, eraNow } = landing
 	const check = useCheck(source, lock, waits, landing)
 
 	const blocked = useCallback(
@@ -328,8 +335,8 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	)
 
 	const answered = useCallback(
-		(action: TxAction, from: AztecAddress, sent: Sent, o: RunOptions): TxOutcome => {
-			if (mayLand(action, sent)) hold(from, unsettled(action, o, sent.txHash))
+		(action: TxAction, from: AztecAddress, sent: Sent, o: RunOptions, since: number): TxOutcome => {
+			if (mayLand(action, sent)) hold(from, unsettled(action, o, since, sent.txHash))
 			const outcome = sentOutcome(action, sent)
 			if (!outcome.ok && sent.status === "reverted") reverted(action, sent.block)
 			return outcome
@@ -338,7 +345,13 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	)
 
 	const attempt = useCallback(
-		async (action: TxAction, from: AztecAddress, send: (on: SendHooks) => Promise<Sent>, o: RunOptions): Promise<TxOutcome> => {
+		async (
+			action: TxAction,
+			from: AztecAddress,
+			send: (on: SendHooks) => Promise<Sent>,
+			o: RunOptions,
+			since: number,
+		): Promise<TxOutcome> => {
 			const stage = (s: Stage) => update.stage(s, o.onStage)
 			let handed = false
 			try {
@@ -349,7 +362,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 					},
 					sent: () => stage("sent"),
 				})
-				const outcome = answered(action, from, sent, o)
+				const outcome = answered(action, from, sent, o, since)
 				if (outcome.ok) stage("included")
 				return outcome
 			} catch (err) {
@@ -357,7 +370,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 				// nothing reads as before it; anything else may hide a send that went out.
 				if (!handed || err instanceof NothingSent) return beforeHandoffOutcome(err instanceof NothingSent ? err.failure : err)
 				if (isWalletRefusal(err)) return { ok: false, code: "WALLET_REJECTED" }
-				hold(from, unsettled(action, o))
+				hold(from, unsettled(action, o, since))
 				return { ok: false, code: "UNKNOWN" }
 			}
 		},
@@ -372,14 +385,15 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 			const release = refused === null ? lock.take("send") : null
 			if (release === null) return { ok: false, code: refused ?? "TX_BUSY" }
 			const a: Activity = { action, from, amount: o.amount, changes: o.changes, stage: "preparing" }
+			const since = eraNow()
 			return shown(a, release, o.signal, async (watch): Promise<RunOutcome> => {
-				const outcome = await attempt(action, from, send, o)
-				if (outcome.ok) return { ok: true, read: await landed(from, o.recipient, watch) }
+				const outcome = await attempt(action, from, send, o, since)
+				if (outcome.ok) return { ok: true, read: await landed(from, o.recipient, since, watch) }
 				refresh()
 				return outcome
 			})
 		},
-		[refresh, closed, heldBy, attempt, shown, landed, lock],
+		[refresh, closed, heldBy, attempt, shown, landed, lock, eraNow],
 	)
 
 	return { run, blocked, claimBlocked, check, activity, isNewRecipient, forgetRecipients }

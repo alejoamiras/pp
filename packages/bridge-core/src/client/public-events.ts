@@ -20,7 +20,8 @@ function after(a: Position, b: Position): boolean {
  * its own `nextCursor` only on a page of exactly its page size, so a reader that stops without one stops at any
  * shorter page, though a node's page size is its own; a run read with this cursor ends only at an empty page.
  * @throws BridgeClientError `RPC_INCONSISTENT` when a log is not strictly after the one before it, the cursor
- * included: a node that ignores the cursor would otherwise never answer an empty page
+ * included, or lies outside the filter's blocks: a node that ignores either would otherwise never answer an
+ * empty page
  */
 export async function publicEventsPage<T>(
 	node: Pick<AztecNode, "getPublicLogsByTags">,
@@ -37,8 +38,10 @@ export async function publicEventsPage<T>(
 	}
 	const { events } = await getPublicEvents<T>(recorded as unknown as AztecNode, def, filter)
 	let before: Position | undefined = filter.afterEvent?.toLogCursor()
+	const { fromBlock, toBlock } = filter
 	for (const log of logs) {
-		if (before && !after(log, before)) throw new BridgeClientError("RPC_INCONSISTENT")
+		const outside = (fromBlock !== undefined && log.blockNumber < fromBlock) || (toBlock !== undefined && log.blockNumber >= toBlock)
+		if (outside || (before && !after(log, before))) throw new BridgeClientError("RPC_INCONSISTENT")
 		before = log
 	}
 	const last = logs.at(-1)

@@ -82,19 +82,21 @@ const TIP_HASH = toHex(0x7en, { size: 32 })
 const zeroHash = toHex(0n, { size: 32 })
 const TX_A = toHex(0xaan, { size: 32 })
 const TX_B = toHex(0xbbn, { size: 32 })
+const TX_C = toHex(0xc7n, { size: 32 })
 
 /**
  * One epoch, one checkpoint, two blocks. Block 5's transaction A ragequits under the deployment's
  * token and another token; block 6's transaction B holds two identical public exits around a third
- * to another payee.
+ * to another payee. With `twin`, block 7's transaction C holds one more exit identical to B's first.
  */
-async function world() {
-	const messages = {
+async function world(o: { twin?: boolean } = {}) {
+	const messages: Record<Hex, Fr[]> = {
 		[TX_A]: [toPortal(RQ.content), Fr.random()],
 		[TX_B]: [toPortal(OUT.content), toPortal(OUT_ELSEWHERE.content), toPortal(OUT.content)],
+		...(o.twin ? { [TX_C]: [toPortal(OUT.content)] } : {}),
 	}
-	const blocks = { [TX_A]: 5, [TX_B]: 6 }
-	const epoch = [[messages[TX_A]], [messages[TX_B]]]
+	const blocks: Record<Hex, number> = { [TX_A]: 5, [TX_B]: 6, ...(o.twin ? { [TX_C]: 7 } : {}) }
+	const epoch = Object.keys(blocks).map((tx) => [messages[tx as Hex]!])
 	const root = computeL2ToL1MembershipWitnessFromMessagesInEpoch([epoch], messages[TX_A][0]!, 0, 0, 0, 0).root
 	const tag = async (kind: keyof typeof SIGNATURES) =>
 		new Tag(await computeLogTag((await EventSelector.fromSignature(SIGNATURES[kind])).toField(), DomainSeparator.EVENT_LOG_TAG))
@@ -182,7 +184,17 @@ async function world() {
 			}
 		}),
 		getL2ToL1Messages: vi.fn(async () => [epoch]),
-		getBlock: vi.fn(async (n: number) => ({ checkpointNumber: 1, indexWithinCheckpoint: n - 5 })),
+		// One transaction per block; the block's hash is the one its receipts and logs name, and its
+		// body comes only when asked for, as a node's does.
+		getBlock: vi.fn(async (n: number, opts?: { includeTransactions?: boolean }) => {
+			const tx = (Object.keys(blocks) as Hex[]).find((h) => blocks[h] === n)
+			return {
+				checkpointNumber: 1,
+				indexWithinCheckpoint: n - 5,
+				hash: { toString: () => toHex(n, { size: 32 }) },
+				...(opts?.includeTransactions ? { body: { txEffects: tx ? [{ txHash: TxHash.fromString(tx) }] : [] } } : {}),
+			}
+		}),
 		getCheckpointsData: vi.fn(async () => [{ checkpointNumber: 1 }]),
 		getChainTips: vi.fn(async () => ({
 			proposed: { number: state.tip, hash: TIP_HASH },
@@ -381,6 +393,16 @@ describe("exit tickets", () => {
 		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
+	it("refuses a page of events holding a log outside the blocks it asked for", async () => {
+		const { c, node, state } = await world()
+		state.tip = 5
+		const read = node.getPublicLogsByTags.getMockImplementation()!
+		node.getPublicLogsByTags.mockImplementation(async (q) => read({ ...q, toBlock: undefined }))
+		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		node.getPublicLogsByTags.mockImplementation(async (q) => read({ ...q, fromBlock: undefined }))
+		await expect(exitTickets(c, { fromBlock: 6n })).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
 	it("refuses a transaction's receipt from another block than its events", async () => {
 		const { c, node } = await world()
 		const read = node.getTxReceipt.getMockImplementation()!
@@ -420,6 +442,26 @@ describe("exit tickets", () => {
 		})
 		await expect(status(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		expect(await status(c, ragequit!)).toBe("ready")
+	})
+
+	it("refuses a witness whose receipt places the ticket where another transaction's identical exit sits, or names another block hash", async () => {
+		const { c, state, node } = await world({ twin: true })
+		state.posted = true
+		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
+		const twin: ExitTicket = { ...out, l2TxHash: TX_C, messageIndexInTx: 0 }
+		const [honest, first] = await Promise.all([witnessOf(c, twin), witnessOf(c, { ...out, l2TxHash: TX_B, messageIndexInTx: 0 })])
+		expect(honest?.leafId).not.toBe(first?.leafId)
+		const read = node.getTxReceipt.getMockImplementation()!
+		// C's own hash and effect, at B's position: B's first message is identical to C's.
+		node.getTxReceipt.mockImplementation(async (h, o) => {
+			const r = await read(h, o)
+			return (h.toString() === TX_C ? { ...r, blockNumber: 6, blockHash: toHex(6, { size: 32 }) } : r) as never
+		})
+		await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		node.getTxReceipt.mockImplementation(async (h, o) => ({ ...(await read(h, o)), blockHash: toHex(0x99n, { size: 32 }) }) as never)
+		await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		node.getTxReceipt.mockImplementation(read)
+		expect((await witnessOf(c, twin))?.leafId).toBe(honest?.leafId)
 	})
 
 	it("reads a ticket as proving while its transaction comes back without its effect", async () => {

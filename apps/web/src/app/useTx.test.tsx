@@ -234,6 +234,37 @@ test("forgetting recipients makes every recipient new again, and leaves a held s
 	])
 })
 
+test("a send begun before recipients were forgotten lands without making its recipient known again, whether it answers or a Refresh lands it", async () => {
+	const { result } = tx({ receipts: included() })
+	let answer: (s: Sent) => void = () => {}
+	const late = async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		return new Promise((ok) => (answer = ok))
+	}
+	let running: Promise<unknown> = Promise.resolve()
+	act(() => {
+		running = result.current.run("transferPrivate", FROM, late, { ...OPTS, recipient: OTHER })
+	})
+	act(() => result.current.forgetRecipients())
+	await act(async () => {
+		answer({ status: "success", txHash: TX_HASH })
+		await running
+	})
+	const sender = ACCOUNTS.sender as AztecAddress
+	await act(async () => {
+		await result.current.run("transferPrivate", sender, unanswered(), { ...OPTS, recipient: OTHER })
+	})
+	act(() => result.current.forgetRecipients())
+	await act(async () => {
+		await result.current.check()
+	})
+	expect([
+		result.current.isNewRecipient(FROM, OTHER),
+		result.current.blocked("transferPrivate", sender),
+		result.current.isNewRecipient(sender, OTHER),
+	]).toEqual([true, null, true])
+})
+
 test("check returns nothing for a receipt read whose chunk failed to load: the send stays held, and a later check reads it again", async () => {
 	const aztec = vi
 		.fn<ReceiptPort["aztec"]>()

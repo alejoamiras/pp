@@ -279,6 +279,22 @@ describe("the exits adapter", () => {
 		expect(txsRead(r)).toEqual([TX_A, TX_A, TX_A, TX_B, TX_B])
 	})
 
+	test("a listing or status read after forget never joins one started before it", async () => {
+		const r = rig()
+		r.client.exitTicketEvents.mockImplementationOnce(() => new Promise(() => {}))
+		r.client.exitStatus.mockImplementationOnce(() => new Promise(() => {}))
+		const t = { ...event(TX_A, 3).body, l2TxHash: TX_A, messageIndexInTx: 0 } as ExitTicket
+		void r.exits.tickets(PAYEE)
+		void r.exits.status(t)
+		await vi.waitFor(() => expect(r.client.exitStatus).toHaveBeenCalledTimes(1))
+		r.exits.forget()
+		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_B, 9)], finalized: 9 })
+		expect((await r.exits.tickets(PAYEE)).map((v) => v.key.l2TxHash)).toEqual([TX_B])
+		await expect(r.exits.status(t)).resolves.toBe("proving")
+		expect(r.client.exitTicketEvents).toHaveBeenCalledTimes(2)
+		expect(r.client.exitStatus).toHaveBeenCalledTimes(2)
+	})
+
 	test("transaction reads the node never answers end at the bridge node's deadline, free their slots, and list their rows as unread", async () => {
 		vi.useFakeTimers()
 		onTestFinished(() => {

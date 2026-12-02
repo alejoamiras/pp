@@ -124,7 +124,8 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 			})
 		},
 		tickets: coalesced(
-			(payee: Address) => payee.toLowerCase(),
+			// A call after `forget` never joins a read started before it.
+			(payee: Address) => `${generation}:${payee.toLowerCase()}`,
 			async (payee: Address): Promise<ExitRow[]> => {
 				const p = payee.toLowerCase() as Address
 				const gen = generation
@@ -145,7 +146,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 			},
 		),
 		status: coalesced(
-			(t: ExitTicket) => `${t.l2TxHash}:${t.messageIndexInTx}`,
+			(t: ExitTicket) => `${generation}:${t.l2TxHash}:${t.messageIndexInTx}`,
 			(t: ExitTicket) => {
 				const key = `${t.l2TxHash}:${t.messageIndexInTx}`
 				// Its first attempt, answered or not, is the only one that ranks as a first read.
