@@ -161,17 +161,30 @@ describe("testnetTarget", () => {
 				await expect(testnetTarget(FIXTURE, { [name]: value }, FPC), name).rejects.toThrow(new RegExp(`${name} is set`))
 	})
 
-	test("names the file when its token check cannot even load", async () => {
-		vi.resetModules()
-		vi.doMock("@pp/testnet/token-pins", () => {
-			throw new Error("module load failed")
-		})
-		try {
-			const { testnetTarget: fresh } = await import("./testnet")
-			await expect(fresh(FIXTURE, {}, FPC)).rejects.toThrow(/testnet-own\.json its token pins could not be checked: /)
-		} finally {
-			vi.doUnmock("@pp/testnet/token-pins")
+	test("names the file, with the cause, when its token check cannot load or throws", async () => {
+		const cases: [() => object, RegExp][] = [
+			// vitest rewords a factory's own error, so only the presence of a cause is checked here.
+			[
+				() => {
+					throw new Error("module load failed")
+				},
+				/testnet-own\.json its token pins could not be checked: \S/,
+			],
+			[
+				() => ({ tokenPinsProblem: () => Promise.reject(new Error("check failed")) }),
+				/testnet-own\.json its token pins could not be checked: check failed/,
+			],
+		]
+		for (const [factory, message] of cases) {
 			vi.resetModules()
+			vi.doMock("@pp/testnet/token-pins", factory)
+			try {
+				const { testnetTarget: fresh } = await import("./testnet")
+				await expect(fresh(FIXTURE, {}, FPC)).rejects.toThrow(message)
+			} finally {
+				vi.doUnmock("@pp/testnet/token-pins")
+				vi.resetModules()
+			}
 		}
 	})
 })

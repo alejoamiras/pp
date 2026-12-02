@@ -16,6 +16,7 @@ type Pinned = Pick<Required<TestnetDeployment>, "pool" | "bridge" | "expected">
 export async function tokenPinsProblem(d: Pinned): Promise<string | undefined> {
 	const { bridge: b } = d
 	let token: string
+	let same: boolean
 	try {
 		const derived = await hubTokenInstance(hubTokenConstructor(labelledTokenArtifact), {
 			hub: AztecAddress.fromStringUnsafe(b.hub),
@@ -25,9 +26,10 @@ export async function tokenPinsProblem(d: Pinned): Promise<string | undefined> {
 			registry: AztecAddress.fromStringUnsafe(b.registry),
 		})
 		token = derived.address.toString()
+		same = BigInt(token) === BigInt(b.token)
 	} catch (e) {
 		return `the token pins derive no token: ${e instanceof Error ? e.message : String(e)}`
 	}
-	if (BigInt(token) === BigInt(b.token)) return undefined
+	if (same) return undefined
 	return `bridge.token ${b.token} is not the hub's token for the file's decimals, nameWord, symbolWord and expected.tokenClassId, which derive ${token}`
 }
