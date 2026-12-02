@@ -385,8 +385,11 @@ async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: Br
 	const [read, listed] = await Promise.allSettled([records(c), recover(c, recipient)])
 	const views = read.status === "fulfilled" ? read.value : []
 	const step = (id: string) => views.find((v) => v.id === id)?.step
-	const claimed = chunk.filter((k) => step(k.id) === "claimed").map((k) => k.id)
-	if (claimed.length > 0) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
+	// Named claimed only as this receipt's claim: an earlier attempt under the id can name another recipient or amount.
+	const same = ({ id, receipt: r }: (typeof chunk)[number]) =>
+		views.some((v) => v.id === id && v.recipient === recipient && v.amount === r.amount)
+	const claimed = chunk.filter((k) => step(k.id) === "claimed" && same(k)).map((k) => k.id)
+	if (chunk.some((k) => step(k.id) === "claimed")) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 	for (const r of [read, listed]) if (r.status === "rejected") throw r.reason
 	const open = listed.status === "fulfilled" ? listed.value : []
 	const recovered = ({ id, receipt: r }: (typeof chunk)[number]) =>

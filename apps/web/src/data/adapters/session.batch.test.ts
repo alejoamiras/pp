@@ -240,6 +240,9 @@ describe("the stack session's batches", () => {
 		const both = checked(70n, 70n)
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimed")])
 		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: ["r2"] })
+		// A claimed record under the id at another amount (an earlier attempt) refuses the chunk without being named claimed.
+		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), { ...view("r2", 92n, "claimed"), amount: 50n }])
+		await expect(r.batch.claim(["r1", "r2"], on, both)).rejects.toMatchObject({ code: "NOT_CLAIMABLE", claimed: [] })
 		r.client.records.mockResolvedValue([view("r1", 91n, "claimable"), view("r2", 92n, "claimable")])
 		await expect(r.batch.claim(["r1", "r2"], on, { ...both, from: A32("2d") as AztecAddress })).rejects.toMatchObject({
 			code: "NOT_CLAIMABLE",
