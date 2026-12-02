@@ -206,6 +206,11 @@ entries differ:
   post; a waiting change goes out once the posted root is 20 minutes old, under the page's 25. Until
   that post, a deposit approved since the last one shows as "Not found in the latest list" ("Not enabled
   yet" once shielded), and Send and Unshield stay closed for it.
+- The own pool's bot batches the same way, at most once every 2 minutes of Aztec chain time
+  (`botListCadenceSec: 120` in `testnet-own-g2.json`): a label approved or shielded within 2 minutes of
+  its last change post waits for the next. Chain time moves in 72-second slots, so a shield's label
+  takes up to about 3 minutes instead of about 30 seconds. The wait is shorter than the bot's 5-minute
+  heartbeat, so its posted root gets no older than without the cadence.
 
 ### Entries
 
@@ -347,7 +352,7 @@ no longer waits, and should post within about 10 minutes of the operator's last 
 estimate; no canary run has timed it yet); while updates come faster than the selected block's lag
 of a minute or two, it can wait until they pause. Since 2026-12-01 pool1's bot also posts list changes
 at most once every 10 minutes, so a label approved or shielded just after a change post waits up to
-10 minutes for the next one; the own pool's bot posts each change at once. No approval came on the own pool on 2026-11-28, so its figure is what that day's posts give for
+10 minutes for the next one; the own pool's bot does the same at most once every 2 minutes, a wait of up to about 2.5 minutes. No approval came on the own pool on 2026-11-28, so its figure is what that day's posts give for
 one, not a timed approval.
 
 The page reads a label as "List out of date" once the posted root is more than 25 minutes old. With
@@ -379,6 +384,9 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | **Withdraw to Ethereum**, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
 | After an exit, until "Ready to collect" (the epoch proof) | 8.6 min, then 34.3 min; 5 to 44 min by where the exit falls in its epoch | — |
 | **Collect on Ethereum** | 12 s, then 23 s | — |
+
+These own-pool rows predate its bot's 2-minute cadence for list changes: a new label, approved or
+shielded, can now wait up to about 2.5 minutes more for its post.
 
 ### pool1
 
