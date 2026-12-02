@@ -102,14 +102,15 @@ async function supervise(o: RunRelayedOptions, relay: SendRelay): Promise<string
 	// last step first, so the group is gone before its log is scrubbed and the signal raised again.
 	const teardown = new CleanupStack()
 	let out = ""
-	let unscrubbed: Error | undefined
+	let unscrubbed: string | undefined
 	teardown.push(async () => {
 		try {
 			out = scrubbedLog(o)
 		} catch (e) {
-			// Named apart from cleanup's own failures, and quoting nothing the script printed.
-			const code = (e as NodeJS.ErrnoException).code ?? "error"
-			unscrubbed = new Error(`forge script's log ${o.logFile} could not be scrubbed (${code}) and may hold what it printed`)
+			// Printed as it happens: after a signal, or a kill step that throws, nothing else reports it. It quotes
+			// nothing the script printed.
+			unscrubbed = `its log ${o.logFile} could not be scrubbed (${(e as NodeJS.ErrnoException).code ?? "error"}) and may hold what it printed`
+			console.error(`forge script: ${unscrubbed}`)
 		}
 	})
 	let survived = false
@@ -129,10 +130,17 @@ async function supervise(o: RunRelayedOptions, relay: SendRelay): Promise<string
 	await child.exited
 	clearInterval(timer)
 	await teardown.run()
-	if (unscrubbed) throw unscrubbed
-	const kept = survived ? " (a member of its group survived SIGKILL)" : ""
-	if (stalled) throw failure(`saw no new receipt for ${limit / 1000} s, so its process group was ended${kept}`, relay, o.relay, out)
-	if (child.exitReason() !== "exit code 0") throw failure(`ended with ${child.exitReason()}${kept}`, relay, o.relay, out)
-	if (survived) throw failure(`exited, but${kept}`, relay, o.relay, out)
+	const why = verdict(child, stalled ? limit : undefined, survived)
+	// An unscrubbed log fails even a clean exit, still naming what landed, and is never quoted.
+	if (unscrubbed) throw failure(`${why ?? "exited 0"}; ${unscrubbed}`, relay, o.relay, "")
+	if (why) throw failure(why, relay, o.relay, out)
 	return out
+}
+
+/** Why a finished script failed: a stall of `stalledMs`, a failed exit, or a member that outlived SIGKILL. */
+function verdict(child: OwnedChild, stalledMs: number | undefined, survived: boolean): string | undefined {
+	const kept = survived ? " (a member of its group survived SIGKILL)" : ""
+	if (stalledMs !== undefined) return `saw no new receipt for ${stalledMs / 1000} s, so its process group was ended${kept}`
+	if (child.exitReason() !== "exit code 0") return `ended with ${child.exitReason()}${kept}`
+	return survived ? `exited, but${kept}` : undefined
 }

@@ -76,7 +76,8 @@ leaves its copy, and the next process that checks a tool removes it. A binary of
 be read, and any platform the file pins nothing for are refused, naming the steps above. On the
 development host (192 cores, load about 115) the check costs each process about 150 ms for forge and
 70 ms for anvil, and the copies hold 85 MB and 44 MB of disk while it runs. `@pp/testnet`'s `deploy-pool`
-hashes forge before it reads a key and keeps its own copy under its run root.
+hashes forge before it reads a key and keeps its own copy under its run root; `deployPoolOn` checks that
+copy again and runs only its own.
 
 Not checked here: the forge and anvil Aztec bundles under `~/.aztec/versions/6.0.0/` (the local stack's
 `aztec-anvil`, another binary, and the sandbox's deploy builds), which the Aztec version pins; the solc

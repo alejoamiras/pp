@@ -33,7 +33,8 @@ case "$1" in
 	script)
 		case " $* " in *" --skip-simulation "*) echo skip-simulation >> '${dir}/forge.log' ;; esac
 		# With \`hang\` present, the key on both streams, its pid, then no exit. With \`probe\`, the key on both streams,
-		# its parent's pid, one send to the script's --rpc-url with its answer logged, then a failed exit.
+		# its parent's pid, one send to the script's --rpc-url with its answer logged (and with \`receipt\`, a read of
+		# its receipt), then an exit with the code \`probe\` holds, else 3.
 		prev=""; for a in "$@"; do [ "$prev" = "--rpc-url" ] && url="$a"; prev="$a"; done
 		if [ -e '${dir}/hang' ]; then
 			echo "pk=$PRIVATE_KEY"; echo "pk=$PRIVATE_KEY" >&2
@@ -45,7 +46,10 @@ case "$1" in
 			echo "parent=$PPID" >> '${dir}/forge.log'
 			curl -s -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_sendRawTransaction","params":["${RAW}"]}' "$url" >> '${dir}/forge.log'
 			echo >> '${dir}/forge.log'
-			exit 3
+			if [ -e '${dir}/receipt' ]; then
+				curl -s -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":2,"method":"eth_getTransactionReceipt","params":["${keccak256(RAW)}"]}' "$url" > /dev/null
+			fi
+			code=$(cat '${dir}/probe'); exit "\${code:-3}"
 		fi ;;
 esac
 `,
@@ -131,23 +135,36 @@ test("the fixture build runs the forge it is given, once per binary", async () =
 	expect(await calls()).toEqual(["fixtures build"])
 })
 
-test("the keyed script, a direct child that alone holds the key, sends through the relay, which is gone after", async () => {
+/** A loopback node that answers a raw send with its hash, recording it, and a receipt read as mined. */
+function startUpstream() {
 	const sends: unknown[] = []
-	const upstream = Bun.serve({
+	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(req) {
-			const body = (await req.json()) as { id: number; params: [`0x${string}`] }
+			const body = (await req.json()) as { id: number; method: string; params: [`0x${string}`] }
+			if (body.method === "eth_getTransactionReceipt")
+				return Response.json({
+					jsonrpc: "2.0",
+					id: body.id,
+					result: { transactionHash: body.params[0], blockNumber: "0x1", status: "0x1" },
+				})
 			sends.push(body.params[0])
 			return Response.json({ jsonrpc: "2.0", id: body.id, result: keccak256(body.params[0]) })
 		},
 	})
+	return { url: `http://127.0.0.1:${server.port}`, sends, stop: () => server.stop(true) }
+}
+
+test("the keyed script, a direct child that alone holds the key, sends through the relay, which is gone after", async () => {
+	const upstream = startUpstream()
+	const sends = upstream.sends
 	const prevRegistry = process.env.PP_PORTS_REGISTRY
 	process.env.PP_PORTS_REGISTRY = join(dir, "ports.md")
 	await writeFile(join(dir, "probe"), "")
 	try {
 		const journalPath = join(dir, "send-path.jsonl")
-		const relay = { sendUrl: `http://127.0.0.1:${upstream.port}`, chainId: 11155111, senders: [SENDER.address], journalPath }
+		const relay = { sendUrl: upstream.url, chainId: 11155111, senders: [SENDER.address], journalPath }
 		// The fake script prints the key on both streams and fails after its one send, so the failure quotes its log.
 		const scrub = (text: string) => text.replaceAll(KEY, "[scrubbed]")
 		const failed = await deploy(() => {}, true, relay, scrub).then(
@@ -172,7 +189,7 @@ test("the keyed script, a direct child that alone holds the key, sends through t
 		if (prevRegistry === undefined) delete process.env.PP_PORTS_REGISTRY
 		else process.env.PP_PORTS_REGISTRY = prevRegistry
 		await rm(join(dir, "probe"), { force: true })
-		upstream.stop(true)
+		upstream.stop()
 	}
 })
 
@@ -225,23 +242,44 @@ await deployPool({ ...${options}, client: {}, checkBuild: () => {}, scrub: (t) =
 	}
 }, 60_000)
 
-test("a scrub that fails is reported as such, quoting nothing the script printed", async () => {
+test("a scrub that fails fails even a clean exit, still reporting what landed and quoting nothing the script printed", async () => {
+	const upstream = startUpstream()
 	const prevRegistry = process.env.PP_PORTS_REGISTRY
 	process.env.PP_PORTS_REGISTRY = join(dir, "ports.md")
+	// The script prints the key on both streams, sends once, reads that send's receipt and exits 0.
+	await writeFile(join(dir, "probe"), "0")
+	await writeFile(join(dir, "receipt"), "")
+	const workDir = await mkdtemp(join(dir, "unscrubbed-"))
+	const journalPath = join(workDir, "send-path.jsonl")
 	try {
-		const relay = { sendUrl: "http://127.0.0.1:1", chainId: 11155111, senders: [SENDER.address], journalPath: join(dir, "scrub.jsonl") }
-		await expect(
-			deploy(
-				() => {},
-				true,
-				relay,
-				() => {
-					throw new Error("pk=0x11")
-				},
-			),
-		).rejects.toThrow(/^forge script's log .*forge-script\.log could not be scrubbed \(error\) and may hold what it printed$/)
+		const failed = await deployPool({
+			rpcUrl: upstream.url,
+			co,
+			deployerKey: KEY,
+			deployer: DEPLOYER,
+			workDir,
+			client: {} as PublicClient,
+			forge: join(dir, "forge"),
+			checkBuild: () => {},
+			skipSimulation: true,
+			relay: { sendUrl: upstream.url, chainId: 11155111, senders: [SENDER.address], journalPath },
+			scrub: () => {
+				throw new Error("scrub broke")
+			},
+		}).then(
+			() => "deployed",
+			(e: Error) => e.message,
+		)
+		const log = join(workDir, "forge-script.log")
+		expect([(await readFile(log, "utf8")).includes(KEY.slice(2)), failed]).toEqual([
+			true,
+			`forge script exited 0; its log ${log} could not be scrubbed (error) and may hold what it printed; 1 transactions landed; send log ${journalPath}\n`,
+		])
 	} finally {
 		if (prevRegistry === undefined) delete process.env.PP_PORTS_REGISTRY
 		else process.env.PP_PORTS_REGISTRY = prevRegistry
+		await rm(join(dir, "probe"), { force: true })
+		await rm(join(dir, "receipt"), { force: true })
+		upstream.stop()
 	}
 })

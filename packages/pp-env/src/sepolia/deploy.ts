@@ -22,8 +22,7 @@ import { journalTo, sepoliaClients, sepoliaWallet } from "./wallet.ts"
  * already landed stays
  */
 export async function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool> {
-	// A relative path names one binary for the fixture build, run from here, and another for the pool's,
-	// run from the checkout.
+	// The caller names its forge exactly: a relative path would be read from this process's working directory.
 	if (!isAbsolute(o.forge)) throw new Error(`forge must be an absolute path, not ${o.forge}`)
 	// Whatever path the caller names, only a private copy of bytes that hash to the pin runs, the key's script included.
 	const forge = await checkedTool("forge", [o.forge])

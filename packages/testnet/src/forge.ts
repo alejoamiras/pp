@@ -1,7 +1,8 @@
 /**
- * The forge `deploy-pool` hands its key to: pp-env's pinned bytes at `forgeBin` (`PP_FORGE`, else the
- * tools cache), hashed before any key is read and run only from a private copy under the run root that
- * lives as long as the keyed run. Every other forge run takes pp-env's `checkedForge` copy.
+ * The forge check `deploy-pool` makes before it reads any key: pp-env's pinned bytes at `forgeBin`
+ * (`PP_FORGE`, else the tools cache), copied privately under the run root for the keyed run. pp-env's
+ * `deployPoolOn` checks that copy against the pin again and runs only a private copy of its own, the
+ * keyed script included. Every other forge run takes pp-env's `checkedForge` copy.
  */
 import { rmSync } from "node:fs"
 import { dirname } from "node:path"

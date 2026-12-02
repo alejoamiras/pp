@@ -73,9 +73,11 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
   another user owns or that group or others can read, a link, and a file with a second hard link. Only
   `deploy-pool`'s Forge child gets a key in its environment, and that child is a private copy of the bytes
   at `PP_FORGE` or `~/.cache/pp/tools/foundry-1.7.1/forge` that hashed to `packages/pp-env/toolchain.json`'s digest, hashed
-  before any key is read. The copy is made under the run root (a rehearsal's `PP_TESTNET_RUN_ROOT`, else
-  `~/.cache/pp/testnet/`) and removed when the run ends. A run killed outright (SIGKILL, a crash) leaves it
-  in `forge-*/` under that root, which is safe to delete; a passing rehearsal removes its root whole.
+  before any key is read. `deploy-pool` copies them under the run root (a rehearsal's `PP_TESTNET_RUN_ROOT`,
+  else `~/.cache/pp/testnet/`); pp-env checks that copy again and runs its own, under
+  `~/.cache/pp/pp-env/checked/`. Both are removed when the run ends. A run killed outright (SIGKILL, a crash)
+  leaves them: `forge-*/` under the run root, which is safe to delete, and pp-env's, which the next check
+  removes; a passing rehearsal removes its root whole.
 - No value is ever formatted into output; every line a command prints is also scrubbed of the values it
   loaded. Every command refuses to run while `SEED` is set, which makes Aztec's randomness predictable.
 - One address is funded by hand: the L1 deployer. `fund` tops each other L1 address up to the summed
