@@ -133,12 +133,14 @@ since the last one, not the whole history.
   its answers agree again or the bot restarts. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
   once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
-- **Page limit.** The payment scan asks each page for the payments after the last one before, and fails
-  the tick at step `births` when an answer has no page, a page holds more than 20, or any payment on a
-  page, short pages included, does not come after the one before it or lies outside the blocks asked
-  for. It stops at `MAX_PAYMENT_PAGES`, 5,000 pages of 20: a scan that finds 100,000 payments fails the
-  tick the same way. A full scan reads every payment since the token's deployment, so a
-  deployment past that count fails every full scan, and needs the constant raised.
+- **Page limit.** The payment scan asks each page for at most 20 payments after the last one before,
+  and reads on until a page comes back empty: a short page is not the end, since a node can serve fewer
+  than asked. It fails the tick at step `births` when an answer has no page, a page holds more than 20,
+  or any payment on a page does not come after the one before it or lies outside the blocks asked for.
+  It reads at most `MAX_PAYMENT_PAGES`, 5,000 pages that carry payments (100,000 at 20 a page): a scan
+  whose next page still carries one fails the tick the same way. A full scan reads every payment since
+  the token's deployment, so a deployment past that count fails every full scan, and needs the constant
+  raised.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
   contradicts itself, or an event the PXE reports in another block than its receipt is refused for
   the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
@@ -159,7 +161,8 @@ Limits of an inconsistent node, all cleared by the next tick whose answers agree
 The bot reads each block's `RequestPaid` events once, so it trusts an anchored page to be complete. A
 payment the node leaves out of the page for its block stays unknown, and one it places in another
 block than its receipt stays refused and counted as `unresolved`, until a restart, or a rollback that
-reads its block again. `paidEvents` on every tick line shows a difference across a restart.
+reads its block again. `paidEvents` on every tick line shows a difference across a restart. What makes
+an honest node's page complete, and what is left to trust, is under The Aztec node in Trusted inputs.
 
 ### Payment requests
 
@@ -394,6 +397,29 @@ the matched one, whether or not that tick posts:
 - `asp_root_unconfirmed {chainRoot, l1Block, l1Hash, sinceSec, error}`: the ask failed or its answer was
   refused, so nothing confirmed `chainRoot`. Lines on every attempt mean the API is unreachable from
   the bot or answers something it cannot read.
+
+### The Aztec node
+
+The bot reads the registry, the payments and the receipts through one Aztec node URL, which can be one
+node or a pool of replicas behind one address.
+
+- **Anchored reads.** The payment pages and the record's slots name the block they read as of by
+  number and hash. An Aztec 6.0.0 node holds such a read briefly when it has not seen that block, for a
+  replica that is a block behind, and then refuses it ("Reference block … not found"; about 6 s on the
+  testnet endpoint). A node writes a block and its logs in one transaction, so one that holds the pin
+  holds every payment at or below it. A replica that is behind therefore fails the tick; it never
+  answers short. What stays trusted is that a replica that answers does not lie: one that drops a payment
+  from a well-formed page is not caught (above).
+- **Page size.** The scan asks for its page size itself and ends only at an empty page, so it does not
+  depend on how many logs a node serves a page. A node that served fewer than 20 used to end every scan
+  after its first page, with no line.
+- **The checkpoint read.** The ceiling step's checkpoint read is not anchored, and a node does not hold
+  it. A replica that has not yet seen the tip's checkpoint on Ethereum fails that one tick at
+  `l1Ceiling`, and the next block's tick reads it again.
+- **What the node learns.** Besides which contracts the bot reads, the node sees the receipts it asks
+  for. The bot reads an opening's receipt only once a payment names its
+  commitment, then that payment's receipt, so the node sees which opening each payment's read follows,
+  and can link a public payment to the private opening it pays.
 
 ### Resetting the record
 
