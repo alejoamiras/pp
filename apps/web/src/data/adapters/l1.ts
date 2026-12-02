@@ -23,11 +23,13 @@ import {
 	toHex,
 	type WalletClient,
 } from "viem"
+import { laggingTolerant } from "@pp/bridge-core/lagging"
 import type { PublicTarget } from "../../build/target"
 import { chainName } from "../chain"
 import { BridgeFailure, hasWalletCode, isUserRejection } from "../errors"
 import type { Attempt, L1Port, SubmitHooks } from "../ports"
 import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
+import { bridgeTiming } from "./timing"
 
 /** A browser wallet: requests plus the two events the page follows. */
 export interface InjectedWallet extends Eip1193Provider {
@@ -106,8 +108,10 @@ export function stackL1(
 ): StackL1 {
 	const chain = targetChain(t)
 	// It reads the operator's live contracts, whose `OffchainLookup` revert must not send the page elsewhere
-	// whatever the CSP allows.
-	const reads = createPublicClient({ chain, transport: http(t.l1RpcUrl), ccipRead: false })
+	// whatever the CSP allows. A read naming a block a load-balanced backend has not reached yet is retried
+	// at the transport, as the bridge client's own reader does on the same endpoint.
+	const lagMs = bridgeTiming({ chainId: t.l1ChainId, l1Rpc: t.l1RpcUrl }).pollingIntervalMs
+	const reads = createPublicClient({ chain, transport: laggingTolerant(http(t.l1RpcUrl), lagMs), ccipRead: false })
 	const need = (): InjectedWallet => {
 		if (!wallet) throw new BridgeFailure("NO_SENDER")
 		return wallet

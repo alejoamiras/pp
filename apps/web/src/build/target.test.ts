@@ -143,12 +143,13 @@ describe("the build target", () => {
 				botUrl: MANIFEST.bot.url,
 				sponsoredFpc: FPC,
 				demoSender: null,
+				deposit: { token: MANIFEST.pool.asset, maxValue: null },
 			},
 		} satisfies PublicTarget)
 		for (const value of Object.values(BOT_SENTINELS)) expect(JSON.stringify(t)).not.toContain(value.slice(2))
 	})
 
-	test("carries the demo sender only on chain 31337 over a loopback L1 RPC, and only a checksummed one", () => {
+	test("carries the demo sender and an uncapped deposit only on chain 31337 over a loopback L1 RPC, and only a checksummed sender", () => {
 		const SENDER = "0xFABB0ac9d68B0B445fB7357272Ff202C5651694a"
 		const withSender = (manifest: unknown, demoSender: string) =>
 			resolveTarget({
@@ -168,6 +169,7 @@ describe("the build target", () => {
 		}
 		expect(withSender(MANIFEST, SENDER).stack?.demoSender).toBe(SENDER)
 		expect(withSender(remote, SENDER).stack?.demoSender).toBeNull()
+		expect(withSender(remote, SENDER).stack?.deposit).toBeNull()
 		for (const bad of [SENDER.toLowerCase(), "0x123"]) expect(() => withSender(MANIFEST, bad), bad).toThrow(/demo sender/)
 		// Only a target that carries the sender bundles the real one.
 		const modules = [withSender(MANIFEST, SENDER), withSender(remote, SENDER), { stack: null }].map(demoSenderModule)

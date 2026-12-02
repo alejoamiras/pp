@@ -29,9 +29,17 @@ public calls do not name the Aztec account. These spends, the shield and the pub
 paid by the SponsoredFPC. On the local stack
 (chain 31337 over a loopback RPC) the build can also send a bridge and collect an exit from anvil's
 dev account, so the demo needs no second wallet account. It is served by `serve`, which also serves
-the three proving files of `transact_1x1`, the one circuit the app proves, from `PP_CIRCUITS_DIR`,
-the pool checkout's circuit builds that the stack's CLI prints; they are never part of a build.
-`serve` refuses to start unless that is an absolute directory.
+the three proving files of each circuit the app proves, from `PP_CIRCUITS_DIR`, the pool checkout's
+circuit builds that the stack's CLI prints; they are never part of a build. Those are `transact_1x1`,
+the spend, and `deposit`, which `serve` leaves out for an operator's pool. `serve` refuses to start
+unless that is an absolute directory.
+
+A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
+deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that
+proves the deposit, mints the test token the owner lacks, approves the entrypoint and deposits, one
+wallet prompt per step. Before it proves, it checks the amount against the pool's minimum and the
+file's maximum and reads that the pool, its token and the bridge on chain agree with the build; it
+sends nothing it did not build or check itself, and it never sends a step again on its own.
 
 Two rules hold in every build. A collect first shows the account it is sent from and the payee, and
 says when that transaction links the two in public; it refuses the signed-in pool owner's address
@@ -103,7 +111,7 @@ Run from the repository root with `bun run --cwd apps/web <script>`.
 | `build:local` | The build the e2e kit runs, with the real wallet connector: against a stack manifest (`PP_STACK_MANIFEST`), or fixtures from a sandbox run's artifacts (`PP_SANDBOX_ARTIFACTS`) |
 | `check:stack-build` | Builds against a synthetic local and remote stack manifest, the testnet fixture file and fixtures; fails on any fixture or build-only module or bot account in a stack build, on an `expected` value in the testnet build or any origin beyond its node and L1 RPC, and unless the demo sender is in the local stack build alone, with no build holding its key |
 | `preview` | Serves a fixture build with its security headers |
-| `serve` | Serves a build with its security headers and the three `transact_1x1` proving files at `/<cid>`, read from `PP_CIRCUITS_DIR`; with `--deployment <file>`, a testnet build on 127.0.0.1 with `/asp` and `/bot` proxied |
+| `serve` | Serves a build with its security headers and the proving files of `transact_1x1` and, except for an operator's pool, `deposit` at `/<cid>`, read from `PP_CIRCUITS_DIR`; with `--deployment <file>`, a testnet build on 127.0.0.1 with `/asp` and `/bot` proxied |
 | `typecheck` | `tsc --noEmit` |
 | `test` | Unit and component tests (Vitest on Bun, jsdom for components) |
 | `test:headers` | Checks both servers' headers the way the e2e kit starts them; `-- --target <file>` checks `serve --deployment` over that file's testnet build instead |

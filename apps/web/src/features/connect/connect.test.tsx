@@ -11,7 +11,7 @@ import type { L1Port } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { emojiMismatchError } from "../../data/wallet/types"
 import { shortHex } from "../../ui"
-import { clickSignIn, connectAztec, renderApp } from "../../test-utils/app"
+import { clickSignIn, connectAztec, renderApp, seededStore } from "../../test-utils/app"
 
 afterEach(cleanup)
 
@@ -308,13 +308,20 @@ describe("connect", () => {
 		await screen.findByText("Notes by label")
 	})
 
-	test("an account with no pool notes gets an empty state naming both causes and the pool app", async () => {
-		const app = renderApp()
-		act(() => app.control.selectL1Account("sender"))
-		await clickSignIn(app.user)
-		await screen.findByText("No pool notes found for this account")
-		screen.getByText(/it has made no deposit yet, or it deposited under another app version/)
-		screen.getByText(/Deposit through the pool app/)
+	test("an account with no pool notes gets an empty state naming both causes, and the deposit or, on an operator's pool, the pool app", async () => {
+		for (const operator of [false, true]) {
+			const store = seededStore((s) => {
+				if (operator) s.operator = true
+			})
+			const app = renderApp({ store })
+			act(() => app.control.selectL1Account("sender"))
+			await clickSignIn(app.user)
+			await screen.findByText("No pool notes found for this account")
+			screen.getByText(/it has made no deposit yet, or it deposited under another app version/)
+			screen.getByText(operator ? /Deposit through the pool app/ : /deposit it here with Mint and deposit/)
+			expect(screen.queryAllByRole("button", { name: "Mint and deposit" }).length).toBe(operator ? 0 : 1)
+			cleanup()
+		}
 	})
 
 	test("a declined grant hides balances and disables the token actions with a reason; connecting again with the grant restores them", async () => {

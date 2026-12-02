@@ -140,6 +140,20 @@ describe("the dev-account choice", () => {
 		screen.getByText(/sends the bridge's Ethereum transaction and pays its gas, so it needs its own ETH on/)
 	})
 
+	test("a deposit after choosing the dev account still goes out from the owner's own wallet", async () => {
+		const app = await demoApp(async () => {})
+		await openForm(app)
+		await app.user.click(screen.getByRole("button", OFFER))
+		await screen.findByTestId("demo-sender")
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await app.user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		const dialog = within(screen.getByTestId("deposit-dialog"))
+		await app.user.type(dialog.getByLabelText("Amount (USDC)"), "100")
+		await app.user.click(dialog.getByRole("button", { name: "Review" }))
+		await app.user.click(await dialog.findByRole("button", { name: "Mint and deposit" }))
+		await waitFor(() => expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("done"))
+	})
+
 	test("clears when the wallet switches account and on sign-out", async () => {
 		const app = await demoApp(async () => {})
 		await openForm(app)

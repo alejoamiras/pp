@@ -27,6 +27,12 @@ run id carries `<target>-g<n>`, so the earlier generation's journal, bot and pau
 list-changing posts; absent, each change posts at once (see `@pp/asp-bot`). pool1's generation 2 sets
 600; the own pool, whose lists change only with its owner's deposits and shields, sets none.
 
+An own file's optional `mockAsp` block bounds what its mock ASP approves of non-owner deposits under
+`asp --any-depositor`, in the asset's base units: `maxValue` per deposit and `valueCap` in total (positive
+decimal strings, `maxValue` at most `valueCap`), `labelCap` labels, and `postWindowSec` between two root
+post attempts (positive integers). An operator target refuses the block. Own generation 2 sets 1,000 tUSD,
+100,000 tUSD, 2,000 labels and 120 s.
+
 An operator target's `operator` block records the pool as it was reviewed, at the block it names: each
 contract's proxy and implementation with their code hashes, the vault's deposit and ragequit verifiers
 with theirs, its 1x1 transact route and the asset's config. `deploy`, `seed`, `open` and `canary` read
@@ -109,6 +115,8 @@ hashes and allowlisted URLs only. A guard refusal exits 2 before any key is read
 | `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary with FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
 | `deploy-pool` (own) | pool deployer | the pinned pool, built with no key and checked against `pool-creation-codes.json` before its key reaches Forge; the test token minted to the canary owner, the postman role for the ASP key, every contract's runtime code checked against the build |
 | `asp --owner <address>…` (own) | ASP postman | the mock ASP on its loopback port: approves only the deposits of the owners given, each the canary owner or the demo owner, posts roots, serves reads only |
+| `asp --any-depositor [--owner <address>…]` (own) | ASP postman | the same, approving the owners' deposits (zero or more) and anyone else's within the file's `mockAsp` bounds, which no flag overrides; refused before any key without that block; one root post attempt per `postWindowSec`, and a `post_unpaid` line naming the postman when it cannot pay |
+| `asp --any-depositor [--owner <address>…] --dry-run --previous <url>` (own) | ASP postman | plans that run against the mock ASP running at the loopback `--previous`, posting nothing and claiming no port: reports `asp-dry-run` with the counts and the new root, and fails unless that ASP serves the same public key, its leaves rebuild the registry's latest root, and every one of them stays in the new set |
 | `seed [--no-register \| --recipient <address> \| --demo]` | canary owner; demo owner with `--demo` | registers and makes the canary deposit, refusing before any signature when the owner holds less of the asset than the debit, and before registering when the keystore holds either half under other keys than the owner's signature derives; with `--no-register`, registers nothing and checks the owner's registration instead; with `--recipient`, deposits for that registered address instead; with `--demo`, registers the demo owner's keystore from its own key and gas, then deposits for it |
 | `deploy` | L1 deployer, L2 deployer | the bridge generation with entries paused |
 | `verify-deployment [--pool-only \| --opened] [--bot] [--label <l> --min-sequence <s>]` | none | code, bindings, the deploy block's history, the factory's creation, class ids, paused entries (open ones with `--opened`), the checks before opening, the bot's record and lists (more births than shields, or a shield history the node does not serve from block 1, fails) |

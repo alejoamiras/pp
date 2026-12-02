@@ -48,6 +48,16 @@ export interface StackManifestJson {
 	}
 }
 
+/**
+ * The page's mint and deposit: `token` is the pool asset it mints and deposits, and `maxValue` the most
+ * one deposit carries, in base units as a decimal string like the manifest's bigints, or `null` where no
+ * ASP bound caps it.
+ */
+export interface DepositTarget {
+	readonly token: string
+	readonly maxValue: string | null
+}
+
 export interface StackTarget {
 	readonly manifest: StackManifestJson
 	/** The ASP bot's snapshot server. */
@@ -56,6 +66,8 @@ export interface StackTarget {
 	readonly sponsoredFpc: string
 	/** The local demo's dev account, as an address only; `null` off chain 31337 or off a loopback L1 RPC. */
 	readonly demoSender: string | null
+	/** `null` where the page offers no deposit: an operator's pool, or an own pool whose file sets no bounds for its mock ASP. */
+	readonly deposit: DepositTarget | null
 }
 
 export interface PublicTarget {
@@ -217,6 +229,8 @@ function stackTarget(file: string, sponsoredFpc: string | undefined, demoSender:
 		botUrl: m.bot.url,
 		sponsoredFpc,
 		demoSender: localDemoSender(m, demoSender),
+		// Only the local stack's own ASP, which caps no value; a manifest naming a remote pool gets no deposit.
+		deposit: isLocalStack(m) ? { token: p.asset, maxValue: null } : null,
 	}
 }
 

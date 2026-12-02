@@ -1,0 +1,112 @@
+/**
+ * The fixture deposit: the stack port's rules without a chain. Its amount checks and step order are the
+ * stack's, each step goes out through the guarded wallet as the next one of its intent, and a step's
+ * effect lands in the world only once it is done: the mint on the balance, an approval on the
+ * allowance, the deposit as a new pending note.
+ */
+import type { Address, Hash } from "viem"
+import { BridgeFailure, providerCode, type UiCode } from "../errors"
+import type { DepositPort, DepositQuote, DepositStep, DepositStepOutcome } from "../ports"
+import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
+import { sendingWallet } from "./faults"
+import { FIXTURE_ASSET } from "./seed"
+import type { World } from "./world"
+
+/** In the 6-decimal fixture asset: 1 at least, 1,000 at most, and a 0.5% fee. */
+export const FIXTURE_DEPOSIT = { minAmount: 1_000_000n, maxValue: 1_000_000_000n, feeBps: 50n } as const
+
+interface Intent {
+	readonly steps: readonly DepositStep[]
+	readonly debit: bigint
+	next: number
+	open: boolean
+}
+
+const fail = (code: UiCode): never => {
+	throw new BridgeFailure(code)
+}
+
+/** As the SDK approves: nothing when the allowance covers the debit, else a zero reset on a residue, then the debit. */
+const approvals = (allowance: bigint, debit: bigint): bigint[] => (allowance >= debit ? [] : allowance === 0n ? [debit] : [0n, debit])
+
+function applyStep(w: World, step: DepositStep, intent: Intent): void {
+	const note = step.kind === "deposit" ? { commitment: BigInt(w.nextHex(31)), label: BigInt(w.nextHex(31)) } : null
+	w.update((s) => {
+		s.l1Block++
+		const asset = s.poolAsset ?? { balance: 0n, allowance: 0n }
+		if (step.kind === "mint") asset.balance += step.amount
+		if (step.kind === "approve") asset.allowance = step.amount
+		if (note) {
+			asset.balance -= intent.debit
+			asset.allowance -= intent.debit
+			s.notes.push({ ...note, value: step.amount, status: "pending" })
+		}
+		s.poolAsset = asset
+	})
+}
+
+type Ctx = { w: World; provider: Eip1193Provider; owner: Address }
+
+/** The step's hash, or `null` when the send failed past the handoff and may have gone out. */
+async function send(c: Ctx, fault: string | null, handoff: () => void): Promise<Hash | null> {
+	const wallet = guardedProvider(sendingWallet(c.provider, fault, c.w.takeHang("send")), handoff)
+	try {
+		return (await wallet.request({ method: "eth_sendTransaction", params: [{ from: c.owner, to: FIXTURE_ASSET }] })) as Hash
+	} catch (err) {
+		// The guard's refusal and the wallet's no are both 4001 and sent nothing; anything else may have.
+		if (providerCode(err) === 4001) throw err
+		return null
+	}
+}
+
+export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
+	const { w } = c
+	const intents = new Map<string, Intent>()
+	async function quote(value: bigint): Promise<DepositQuote> {
+		live()
+		if (typeof value !== "bigint" || value <= 0n) fail("DEPOSIT_AMOUNT_INVALID")
+		if (value > FIXTURE_DEPOSIT.maxValue) fail("DEPOSIT_ABOVE_MAXIMUM")
+		if (value < FIXTURE_DEPOSIT.minAmount) fail("DEPOSIT_BELOW_MINIMUM")
+		const fee = (value * FIXTURE_DEPOSIT.feeBps) / 10_000n
+		const balance = w.s.poolAsset?.balance ?? 0n
+		return { value, fee, debit: value + fee, balance, shortfall: value + fee > balance ? value + fee - balance : 0n }
+	}
+	return {
+		token: FIXTURE_ASSET,
+		maxValue: FIXTURE_DEPOSIT.maxValue,
+		quote,
+		async prepare(value) {
+			const q = await quote(value)
+			const fault = w.takeFault("prove")
+			if (fault !== null) fail(fault as UiCode)
+			const kinds: (readonly [DepositStep["kind"], bigint])[] = [
+				...(q.shortfall > 0n ? [["mint", q.shortfall] as const] : []),
+				...approvals(w.s.poolAsset?.allowance ?? 0n, q.debit).map((a) => ["approve", a] as const),
+				["deposit", value],
+			]
+			const id = w.nextHex(16)
+			const steps = kinds.map(([kind, amount], i) => ({ id: `${id}.${i}`, kind, amount }))
+			intents.set(id, { steps, debit: q.debit, next: 0, open: true })
+			return { id, value, fee: q.fee, debit: q.debit, steps }
+		},
+		async run(intentId, stepId, handoff): Promise<DepositStepOutcome> {
+			live()
+			const intent = intents.get(intentId)
+			const step = intent?.open ? intent.steps[intent.next] : undefined
+			if (!intent || !step || step.id !== stepId) return fail("DEPOSIT_STEP_REFUSED")
+			intent.open = false
+			if (w.s.walletChain !== w.s.chainId) fail("CHAIN_MISMATCH")
+			const fault = w.takeFault("send")
+			const hash = await send(c, fault, handoff)
+			if (hash === null) return { status: "uncertain" }
+			if (fault === "PENDING") return { status: "uncertain", txHash: hash }
+			if (fault === "REVERTED") {
+				w.update((s) => void s.l1Block++)
+				return { status: "failed", code: "DEPOSIT_STEP_REVERTED", txHash: hash }
+			}
+			applyStep(w, step, intent)
+			intent.open = ++intent.next < intent.steps.length
+			return { status: "done", txHash: hash }
+		},
+	}
+}

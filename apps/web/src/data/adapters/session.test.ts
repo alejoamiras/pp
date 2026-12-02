@@ -41,6 +41,7 @@ const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
 const SIGNATURE: Hex = `0x${"5a".repeat(65)}`
 const TX: Hash = `0x${"ab".repeat(32)}`
+const MINED_IN: Hash = `0x${"b1".repeat(32)}`
 const RECIPIENT = A32("1c") as AztecAddress
 const HUB = A32("08") as AztecAddress
 const TOKEN = A32("09") as AztecAddress
@@ -204,6 +205,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 	const storage = memoryStorage({ other: "kept" })
 	const deps: SessionDeps = {
 		manifest: MANIFEST,
+		deposit: null,
 		reads: { getTransaction: missingTx, getTransactionReceipt: missingReceipt } as unknown as SessionDeps["reads"],
 		prover: { cancel: vi.fn() } as unknown as DelegatingProver,
 		artifacts: { kind: "gateway", urls: ["http://127.0.0.1:5173"] },
@@ -253,6 +255,7 @@ describe("the stack session", () => {
 		const r = rig()
 		const sessions = stackSessions({
 			manifest: MANIFEST,
+			deposit: null,
 			reads: {} as SessionDeps["reads"],
 			prover,
 			artifacts,
@@ -501,6 +504,7 @@ describe("the stack session", () => {
 			assertRecoverable: vi.fn(),
 			assertFresh: vi.fn(),
 			registrationStep: vi.fn(),
+			prepareDeposit: vi.fn(),
 		}
 		const pool = { notes: async () => [], prepareSpend, ...unused }
 		vi.mocked(openPoolClient).mockResolvedValue(pool as never)
@@ -673,7 +677,12 @@ describe("registration through the stack session", () => {
 		const step = o.step ?? (async () => ({ status: "send", call: call(OWNER) }))
 		const open = (async () => ({ l1Address: OWNER, pool: { registrationStep: step } })) as unknown as typeof openBridgeSession
 		const reads = {
-			waitForTransactionReceipt: async () => ({ status: "success", blockNumber: 7n, transactionHash: "mined" in o ? o.mined : TX }),
+			waitForTransactionReceipt: async () => ({
+				status: "success",
+				blockNumber: 7n,
+				blockHash: MINED_IN,
+				transactionHash: "mined" in o ? o.mined : TX,
+			}),
 		} as unknown as SessionDeps["reads"]
 		return { r: rig({ open, reads, l1: stackL1({ l1ChainId: 31337, l1RpcUrl: MANIFEST.l1Rpc }, wallet) }), sends }
 	}
@@ -744,7 +753,12 @@ describe("registration through the stack session", () => {
 	test("reads the hash of the transaction that mined, which is another when the wallet replaced the call", async () => {
 		const REPLACEMENT: Hash = `0x${"ee".repeat(32)}`
 		const { r } = registering({ mined: REPLACEMENT })
-		expect(await (await r.open()).registrationReceipt(TX)).toEqual({ status: "success", blockNumber: 7n, hash: REPLACEMENT })
+		expect(await (await r.open()).registrationReceipt(TX)).toEqual({
+			status: "success",
+			blockNumber: 7n,
+			blockHash: MINED_IN,
+			hash: REPLACEMENT,
+		})
 		const nameless = registering({ mined: undefined })
 		expect(await (await nameless.r.open()).registrationReceipt(TX)).toBeNull()
 	})

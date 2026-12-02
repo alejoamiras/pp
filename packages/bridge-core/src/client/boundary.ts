@@ -31,6 +31,8 @@ function fromPool(e: PoolClientError): BridgeClientError {
 		case "ASSET_MISMATCH":
 		case "NOTE_NOT_APPROVED":
 		case "AMOUNT_OUT_OF_RANGE":
+		case "ASSET_NOT_ENABLED":
+		case "DEPOSIT_CHECK_FAILED":
 			return new BridgeClientError("SPEND_MISMATCH", { source: code })
 		default: {
 			const unhandled: never = code

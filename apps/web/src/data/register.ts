@@ -7,7 +7,7 @@
 import { type Address, type Hash, isAddressEqual } from "viem"
 import { codeOf, isWalletRefusal, type UiCode } from "./errors"
 import type { Session } from "./ports"
-import { bindL1Send, type SendContext } from "./sends"
+import { bindOwnerSend, type SendContext } from "./sends"
 import type { RegistrationCall, RegistrationStep } from "./stack-types"
 
 /** `done`: a call of this run that mined and set its key before the run stopped. */
@@ -35,28 +35,7 @@ function sendFailure(err: unknown, refused: boolean, handedOff: boolean): UiCode
 	return codeOf(err) ?? "RPC_FAILED"
 }
 
-interface Bound {
-	handoff(): void
-	refused(): boolean
-}
-
-/** The confirmed context's handoff, refusing too once the owner's session closed. */
-function bindRegistration(d: RegisterDeps, demo: boolean): Bound {
-	const owner = d.session.owner
-	const bound = bindL1Send(d.live, owner, d.chainId, demo)
-	let closed = false
-	return {
-		handoff() {
-			const now = d.live().owner
-			if (now === null || !isAddressEqual(now, owner)) {
-				closed = true
-				throw new Error("the owner's session closed")
-			}
-			bound.handoff()
-		},
-		refused: () => closed || bound.refused(),
-	}
-}
+type Bound = ReturnType<typeof bindOwnerSend>
 
 async function sendOne(d: RegisterDeps, call: RegistrationCall, bound: Bound): Promise<Mined | Failed> {
 	let handedOff = false
@@ -84,7 +63,7 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 	const now = d.live()
 	const refused = precheck(d, now)
 	if (refused) return refused
-	const bound = bindRegistration(d, now.demo ?? false)
+	const bound = bindOwnerSend(d.live, d.session.owner, d.chainId, now.demo ?? false)
 	const run = progress()
 	let last: Mined | undefined
 	for (let calls = 0; ; calls++) {

@@ -1,7 +1,7 @@
 import { AttachRefused, refuseAttach } from "./attach.ts"
 import { newRunId } from "./run-dir.ts"
 
-const USAGE = "usage: bun run demo [--keep]"
+const USAGE = "usage: bun run demo [--keep] [--no-auto-approve]"
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const
 
 type StepLine = { step: string; seconds: number }
@@ -17,7 +17,7 @@ export type CliStack = {
 }
 
 export type CliDeps = {
-	startStack(o: { runId: string; signal: AbortSignal; onStep: (s: StepLine) => void }): Promise<CliStack>
+	startStack(o: { runId: string; signal: AbortSignal; autoApprove: boolean; onStep: (s: StepLine) => void }): Promise<CliStack>
 	newRunId(): string
 	env: Record<string, string | undefined>
 	log(line: string): void
@@ -28,11 +28,13 @@ export type CliDeps = {
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-/** Parses `demo [--keep]`; undefined for anything else. */
-export function parseArgs(args: readonly string[]): { keep: boolean } | undefined {
+const FLAGS = new Set(["--keep", "--no-auto-approve"])
+
+/** Parses `demo [--keep] [--no-auto-approve]`; undefined for anything else. */
+export function parseArgs(args: readonly string[]): { keep: boolean; autoApprove: boolean } | undefined {
 	const [command, ...flags] = args
-	if (command !== "demo" || flags.some((f) => f !== "--keep")) return undefined
-	return { keep: flags.includes("--keep") }
+	if (command !== "demo" || flags.some((f) => !FLAGS.has(f))) return undefined
+	return { keep: flags.includes("--keep"), autoApprove: !flags.includes("--no-auto-approve") }
 }
 
 /**
@@ -68,6 +70,7 @@ export async function runCli(args: readonly string[], deps: CliDeps): Promise<nu
 		stack = await deps.startStack({
 			runId,
 			signal: abort.signal,
+			autoApprove: parsed.autoApprove,
 			onStep: (s) => deps.log(`[stack] ${s.step} up in ${s.seconds.toFixed(1)} s`),
 		})
 	} catch (err) {

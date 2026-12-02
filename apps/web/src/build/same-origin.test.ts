@@ -26,6 +26,7 @@ const stack = (aspApiUrl: string, botUrl: string): StackTarget => ({
 	botUrl,
 	sponsoredFpc: A32,
 	demoSender: null,
+	deposit: null,
 })
 const target = (s: StackTarget | null): PublicTarget => ({
 	nodeUrl: "https://aztec-testnet.drpc.org",

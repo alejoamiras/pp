@@ -55,6 +55,13 @@ export const POOL_VAULT_VIEWS_ABI = [
 		stateMutability: "view",
 	},
 	{ type: "function", name: "keystore", inputs: [], outputs: [{ name: "_keystore", type: "address" }], stateMutability: "view" },
+	{
+		type: "function",
+		name: "commitments",
+		inputs: [{ name: "_commitmentHash", type: "uint256" }],
+		outputs: [{ name: "_createdAt", type: "uint256" }],
+		stateMutability: "view",
+	},
 ] as const
 
 export const KEYSTORE_VIEWS_ABI = [
@@ -106,4 +113,72 @@ export const KEYSTORE_REGISTRATION_ABI = [
 
 export const ASP_REGISTRY_VIEWS_ABI = [
 	{ type: "function", name: "latestASPRoot", inputs: [], outputs: [{ name: "_root", type: "uint256" }], stateMutability: "view" },
+] as const
+
+const uint256 = <const N extends string>(name: N) => ({ name, type: "uint256" }) as const
+
+export const ENTRYPOINT_ABI = [
+	{
+		type: "function",
+		name: "assets",
+		inputs: [{ name: "_asset", type: "address" }],
+		outputs: [
+			{
+				name: "_config",
+				type: "tuple",
+				components: [{ name: "enabled", type: "bool" }, uint256("minAmount"), uint256("vettingFeeBPS"), uint256("maxRelayFee")],
+			},
+		],
+		stateMutability: "view",
+	},
+	{
+		type: "function",
+		name: "deposit",
+		inputs: [
+			{
+				name: "_proof",
+				type: "tuple",
+				components: [
+					{ name: "pA", type: "uint256[2]" },
+					{ name: "pB", type: "uint256[2][2]" },
+					{ name: "pC", type: "uint256[2]" },
+					{ name: "pubSignals", type: "uint256[4]" },
+				],
+			},
+			{
+				name: "_noteData",
+				type: "tuple",
+				components: [
+					{ name: "hint", type: "bytes32" },
+					{ name: "data", type: "bytes" },
+				],
+			},
+			{ name: "_aspCiphertext", type: "bytes" },
+		],
+		outputs: [],
+		stateMutability: "payable",
+	},
+] as const
+
+export const ERC20_ABI = [
+	{
+		type: "function",
+		name: "allowance",
+		inputs: [
+			{ name: "owner", type: "address" },
+			{ name: "spender", type: "address" },
+		],
+		outputs: [{ name: "", type: "uint256" }],
+		stateMutability: "view",
+	},
+	{
+		type: "function",
+		name: "approve",
+		inputs: [
+			{ name: "spender", type: "address" },
+			{ name: "amount", type: "uint256" },
+		],
+		outputs: [{ name: "", type: "bool" }],
+		stateMutability: "nonpayable",
+	},
 ] as const

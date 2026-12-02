@@ -34,9 +34,9 @@ const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const
 /** Registry owners that belong to a stack run: its own rows and those of the services it starts. */
 const OWNER_SUFFIXES = ["", "-pool", "-bot"]
 
-/** Test seam: a JSON argv standing in for `bun run demo --keep`. */
+/** Test seam: a JSON argv standing in for the boot. No auto-approval: the stack suite approves its own labels. */
 const bootArgv = (): string[] =>
-	process.env.PP_WITH_STACK_BOOT ? JSON.parse(process.env.PP_WITH_STACK_BOOT) : ["bun", "run", "demo", "--keep"]
+	process.env.PP_WITH_STACK_BOOT ? JSON.parse(process.env.PP_WITH_STACK_BOOT) : ["bun", "run", "demo", "--keep", "--no-auto-approve"]
 
 type Run = {
 	child: ChildProcess

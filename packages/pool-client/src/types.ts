@@ -58,6 +58,30 @@ export type RegistrationCall = {
 
 export type RegistrationStep = { readonly status: "registered" } | { readonly status: "send"; readonly call: RegistrationCall }
 
+/** One call of a deposit. Send it only from `from`: the token debits and the entrypoint pulls from the sender. */
+export type DepositCall = {
+	readonly kind: "approve" | "deposit"
+	readonly from: Address
+	readonly to: Address
+	readonly data: Hex
+	readonly value: 0n
+}
+
+/**
+ * Deep-frozen. `calls` is the approvals, then the deposit, each checked against the allowance and asset
+ * config read from the chain and against this client's keys, never against the SDK's own plan.
+ */
+export type PreparedDeposit = {
+	value: bigint
+	fee: bigint
+	/** `value + fee`, what the entrypoint pulls from the owner. */
+	debit: bigint
+	asset: Address
+	commitment: bigint
+	label: bigint
+	calls: readonly DepositCall[]
+}
+
 export interface PoolClient {
 	/** Syncs, then lists this client's notes, zero-value change included. */
 	notes(): Promise<PoolNoteView[]>
@@ -79,4 +103,11 @@ export interface PoolClient {
 	 * as `after`. @throws PoolClientError `KEYSTORE_MISMATCH`, `REGISTERED_TO_OTHER_KEYS`
 	 */
 	registrationStep(after?: bigint): Promise<RegistrationStep>
+	/**
+	 * Proves a deposit of `value` in the pool's asset to this client's owner. Never sends: send `calls` in
+	 * order from the owner, each after the previous one's successful receipt. The approvals fit the allowance
+	 * read here, so prepare again if it moved. Needs no balance and no signer.
+	 * @throws PoolClientError `AMOUNT_OUT_OF_RANGE`, `ASSET_NOT_ENABLED`, `DEPOSIT_CHECK_FAILED`
+	 */
+	prepareDeposit(value: bigint): Promise<PreparedDeposit>
 }

@@ -2,7 +2,8 @@
  * The target of a testnet build (`vite build --mode testnet`), read from the deployment file at
  * `PP_DEPLOYMENT` and nothing else. The page talks to the node and the L1 RPC directly, both pinned,
  * and to the ASP and the bot through the app's own server (`SAME_ORIGIN`). It serves the own pool or
- * the operator's `pool1`, each with the default ceremony bundle, which the app already pins.
+ * the operator's `pool1`, each with the default ceremony bundle, which the app already pins; only the
+ * own pool, and only with its mock ASP's bounds in the file, offers a deposit.
  */
 import { portalPinsProblem } from "@pp/testnet/portal-pins"
 import { isPinned, parseDeployment, requireSections } from "@pp/testnet/schema"
@@ -100,6 +101,8 @@ export function testnetTargetOf(file: string, d: ReturnType<typeof readTestnetDe
 			botUrl: SAME_ORIGIN.bot,
 			sponsoredFpc: fpc,
 			demoSender: null,
+			// The page caps a deposit where the ASP stops approving others' deposits; it does not offer one without that bound.
+			deposit: d.target === "own" && d.mockAsp ? { token: p.asset, maxValue: d.mockAsp.maxValue.toString() } : null,
 		},
 	}
 }

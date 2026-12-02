@@ -2,11 +2,11 @@
  * The two servers the e2e kit runs, checked from outside: the preview by its exact command (no
  * `--config`, only `PP_SANDBOX_ARTIFACTS` in the environment) and the app's own `serve` (only
  * `PP_CIRCUITS_DIR`, an empty scratch directory). Over `dist/` each must answer `/`, an asset and an
- * unknown route (and `serve` the proved circuit's three file routes, 503 here without the files) with
- * exactly the build's header set, `/` with `index.html` whatever the request accepts, and over a copy whose `security-headers.json` is missing,
+ * unknown route (and `serve` the spend's and the deposit's three file routes each, 503 here without the
+ * files) with exactly the build's header set, `/` with `index.html` whatever the request accepts, and over a copy whose `security-headers.json` is missing,
  * malformed, incomplete or weakened it must refuse to start. `serve` must also refuse with
- * `PP_CIRCUITS_DIR` unset, empty, relative or naming a file, and answer 404 for any other pinned circuit's
- * files. Run after `bun run build`.
+ * `PP_CIRCUITS_DIR` unset, empty, relative or naming a file, and answer 404 for any other pinned file.
+ * Run after `bun run build`.
  *
  * `--target <file> [--outDir dist-testnet]` checks `serve --deployment` over that file's testnet build
  * instead (`test-headers-testnet.ts`), with `PP_CIRCUITS_DIR` from the environment.
@@ -15,9 +15,9 @@ import { cpSync, existsSync, readdirSync, readFileSync, rmSync, unlinkSync, writ
 import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { resolvePackageAsset } from "@nulo-sh/resolve-asset"
-import { PINNED_CIRCUITS, type PinnedCircuit } from "@pp/pool-client/circuits"
+import { CIRCUIT_BUNDLES, type PinnedCircuit } from "@pp/pool-client/circuits"
 import { HEADER_FILE, parseHeaderFile, type SecurityHeaders } from "../src/build/headers.ts"
-import { PROVED_CIRCUIT, PROVED_PINS } from "../src/data/adapters/circuit.ts"
+import { DEPOSIT_PINS, PROVED_PINS } from "../src/data/adapters/circuit.ts"
 import { claimPort } from "./ports"
 import { APP_ROOT, bunRun, envWithout, type Group, scratchDir } from "./proc"
 import { assertRefusal, assertServed, untilUp } from "./served"
@@ -26,11 +26,11 @@ import { checkTestnet } from "./test-headers-testnet"
 const DIST = join(APP_ROOT, "dist")
 const ARTIFACTS = dirname(resolvePackageAsset("@pp/e2e-kit", "fixtures/build-artifacts/handle.json", { from: import.meta.url }))
 const cidPaths = (p: PinnedCircuit) => [p.wasm, p.provingKey, p.verificationKey].map((cid) => `/${cid}`)
-const PINNED_PATHS = cidPaths(PROVED_PINS)
-/** Pinned files of circuits the app never proves: `serve` must not hand them out. */
-const UNPROVED_PATHS = Object.entries(PINNED_CIRCUITS)
-	.filter(([circuit]) => circuit !== PROVED_CIRCUIT)
-	.flatMap(([, p]) => cidPaths(p))
+const PINNED_PATHS = [...cidPaths(PROVED_PINS), ...cidPaths(DEPOSIT_PINS)]
+/** Every other bundle's pinned files, which the app never proves: `serve` must not hand them out. */
+const UNPROVED_PATHS = [
+	...new Set(Object.values(CIRCUIT_BUNDLES).flatMap((b) => Object.values(b.circuits).flatMap((p) => cidPaths(p)))),
+].filter((path) => !PINNED_PATHS.includes(path))
 /** Holds no proving files, so their routes answer 503: the headers are what this checks. */
 const CIRCUITS = scratchDir("headers-circuits")
 

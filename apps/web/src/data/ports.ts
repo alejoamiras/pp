@@ -193,6 +193,76 @@ export interface BatchPort {
 	claim(ids: readonly string[], on: ClaimHooks, checked: ClaimChecked): Promise<Sent>
 }
 
+/** What a deposit of `value` costs now, as read from the chain. */
+export interface DepositQuote {
+	readonly value: bigint
+	/** The entrypoint's vetting fee, rounded down as it computes it. */
+	readonly fee: bigint
+	/** `value + fee`: what the entrypoint pulls from the owner. */
+	readonly debit: bigint
+	/** The owner's balance of the token. */
+	readonly balance: bigint
+	/** What a mint adds first: `debit - balance` when the balance falls short, else 0. */
+	readonly shortfall: bigint
+}
+
+/** One wallet prompt of a deposit. Its id is bound to its intent and its place in it. */
+export interface DepositStep {
+	readonly id: string
+	readonly kind: "mint" | "approve" | "deposit"
+	/** What it mints or approves; a deposit's value. */
+	readonly amount: bigint
+}
+
+/** A proved deposit and the steps that land it, in order. */
+export interface DepositIntent {
+	readonly id: string
+	readonly value: bigint
+	readonly fee: bigint
+	readonly debit: bigint
+	readonly steps: readonly DepositStep[]
+}
+
+/**
+ * How one step ended once its transaction may be out; anything but `done` ends the intent. `failed`: it
+ * reverted, or mined (as itself or a replacement) without the effect the step exists for; `uncertain`: no
+ * receipt within the wait, or a send that failed past the handoff.
+ */
+export type DepositStepOutcome =
+	| { status: "done"; txHash: Hash }
+	| { status: "failed"; code: UiCode; txHash: Hash }
+	| { status: "uncertain"; txHash?: Hash }
+
+/** A test-token deposit to the owner's own note. Opaque: every call it sends is built and kept inside. */
+export interface DepositPort {
+	/** The pool asset it mints and deposits. */
+	readonly token: Address
+	/** The most one deposit carries, in base units; `null` where nothing caps it. */
+	readonly maxValue: bigint | null
+	/**
+	 * What a deposit of `value` costs, sending nothing.
+	 * @throws before any read, `DEPOSIT_AMOUNT_INVALID` for anything but a positive bigint and `DEPOSIT_ABOVE_MAXIMUM`
+	 *   past `maxValue`; then `DEPOSIT_ASSET_MISMATCH` when the session's pool asset, the entrypoint's vault or asset
+	 *   config, or the portal's underlying disagrees with this deployment, and `DEPOSIT_BELOW_MINIMUM` under the
+	 *   entrypoint's minimum
+	 */
+	quote(value: bigint): Promise<DepositQuote>
+	/**
+	 * Runs `quote`'s checks, proves the deposit and lists its steps: a mint of exactly the shortfall when the
+	 * balance read after proving falls short, the approvals the allowance needs, then the deposit. Asks no wallet.
+	 * @throws as `quote`, then `DEPOSIT_CHECK_FAILED` or `PROVING_FILES_FAILED`
+	 */
+	prepare(value: bigint): Promise<DepositIntent>
+	/**
+	 * Sends step `stepId` from the owner through the guarded wallet, which runs `handoff` right before the wallet
+	 * is asked, waits for its receipt and checks its effect on chain. Throws only while nothing can be out, and the
+	 * intent then ends, except on `DEPOSIT_STEP_REFUSED`.
+	 * @throws `DEPOSIT_STEP_REFUSED`, leaving every intent as it was, unless `intentId` is an open intent of this port
+	 *   with no step running and `stepId` is its next unfinished step
+	 */
+	run(intentId: string, stepId: string, handoff: () => void): Promise<DepositStepOutcome>
+}
+
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */
 export interface Session {
 	readonly owner: Address
@@ -246,6 +316,8 @@ export interface Session {
 	registrationReceipt(hash: Hash): Promise<{ status: "success" | "reverted"; blockNumber: bigint; hash: Hash } | null>
 	/** Absent where the session sends one note at a time. */
 	readonly batch?: BatchPort
+	/** Absent where the build offers no deposit. */
+	readonly deposit?: DepositPort
 	close(): void
 }
 
