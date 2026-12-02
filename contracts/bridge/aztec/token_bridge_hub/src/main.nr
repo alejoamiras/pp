@@ -30,7 +30,8 @@ pub contract TokenBridgeHub {
     use bridge_message::{bridge_content_v1, exit_content_v1, ragequit_content_v1};
     use claim_secret_lib::derive_claim_secret;
     use compressed_string::FieldCompressedString;
-    use labelled_token::{LabelledToken, parts::LabelPart};
+    use labelled_token::LabelledToken;
+    use labelled_token::parts::LabelPart;
     use pp_hash::{hash_2, LabelPath};
     use register_hash_lib::{get_register_content_hash, REGISTER_SECRET};
 
