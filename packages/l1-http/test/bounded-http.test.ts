@@ -37,6 +37,23 @@ it("ends at the timeout a body that the runtime leaves open once the request is 
 	await expect(reads.getBlockNumber({ cacheTime: 0 })).rejects.toMatchObject({ name: "TimeoutError" })
 })
 
+it("cancels the body of an answer whose request was aborted before its body was read", async () => {
+	const abort = new AbortController()
+	let cancelled: unknown = "never"
+	vi.stubGlobal("fetch", async () => {
+		abort.abort(new Error("the caller gave up"))
+		const body = new ReadableStream<Uint8Array>({
+			cancel: (reason) => {
+				cancelled = reason
+			},
+		})
+		return new Response(body, { headers: { "content-type": "application/json" } })
+	})
+	const reads = reader(boundedHttp("http://127.0.0.1:9", { timeout: 10_000, retryCount: 0 }))
+	await expect(reads.request({ method: "eth_blockNumber" }, { signal: abort.signal })).rejects.toThrow()
+	expect(cancelled).toBe(abort.signal.reason)
+})
+
 it("waits at most its bound on a retry's Retry-After, however long the answer names", async () => {
 	let requests = 0
 	const url = await servers.serve(({ id }, res) => {

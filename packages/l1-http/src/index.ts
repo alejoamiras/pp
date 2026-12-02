@@ -50,6 +50,8 @@ async function readBody(
 	}
 	const reader = res.body.getReader()
 	const stop = () => void reader.cancel(signal?.reason).catch(() => {})
+	// An abort before this point fires no listener.
+	if (signal?.aborted) stop()
 	signal?.addEventListener("abort", stop, { once: true })
 	const chunks: Uint8Array[] = []
 	let size = 0

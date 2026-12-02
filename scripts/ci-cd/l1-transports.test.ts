@@ -7,7 +7,7 @@ import ts from "typescript"
  * viem's own `http` transport reads an answer's body after its timeout is cleared, so a body that stalls after its
  * headers holds the read for good. The workspaces that read an Ethereum RPC in production build every transport with
  * `@pp/l1-http`'s `boundedHttp`, and this refuses direct use of viem's HTTP client anywhere in their sources: a named
- * import or re-export of `http` or `getHttpRpcClient`, viem taken as a namespace or re-exported whole, and viem loaded
+ * import or re-export of `http`, `getHttpRpcClient` or `rpc`, viem taken as a namespace or re-exported whole, and viem loaded
  * at run time (`import()`, `require`, `import x = require`). A module of ours that re-exports viem's `http` from outside
  * these directories is not seen. Test files are skipped by name; scripts and e2e, which talk to a local anvil, live
  * outside these directories.
@@ -17,7 +17,8 @@ const DIRS = ["packages/pool-client/src", "packages/bridge-core/src", "packages/
 const SOURCE = /\.[cm]?[jt]sx?$/
 const TEST = /\.(test|spec)\.[cm]?[jt]sx?$/
 const VIEM = /^viem(?:\/|$)/
-const HTTP_NAMES: ReadonlySet<string> = new Set(["http", "getHttpRpcClient"])
+/** viem's `http` transport, its raw client, and `viem/utils`' `rpc`, whose `rpc.http` posts through that client. */
+const HTTP_NAMES: ReadonlySet<string> = new Set(["http", "getHttpRpcClient", "rpc"])
 
 const isViem = (n: ts.Node | undefined): boolean => n !== undefined && ts.isStringLiteralLike(n) && VIEM.test(n.text)
 
@@ -61,6 +62,7 @@ test("the matcher catches viem's HTTP client however it is reached, and passes v
 		`export * from "viem"`,
 		`import { http } from "viem/utils"`,
 		`import { getHttpRpcClient } from "viem/utils"`,
+		`import { rpc } from "viem/utils"; rpc.http("https://rpc.example", { body: {} })`,
 		`async function f() { const { http } = await import("viem") }`,
 		`const viem = require("viem")`,
 		`import viem = require("viem")`,
