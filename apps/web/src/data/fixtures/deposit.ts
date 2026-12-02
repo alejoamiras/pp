@@ -1,8 +1,9 @@
 /**
- * The fixture deposit: the stack port's rules without a chain. Its amount checks and step order are the
- * stack's, each step goes out through the guarded wallet as the next one of its intent, and a step's
- * effect lands in the world only once it is done, or under the `UNCONFIRMED` fault: the mint on the
- * balance, an approval on the allowance, the deposit as a new pending note.
+ * The fixture deposit: the stack port's rules without a chain. Its amount checks, step order and approvals are the
+ * stack's, and so is the deposit step's refusal once the allowance is no longer exactly the debit. Each step goes
+ * out through the guarded wallet as the next one of its intent, and a step's effect lands in the world only once it
+ * is done, or under the `UNCONFIRMED` fault: the mint on the balance, an approval on the allowance, the deposit as a
+ * new pending note.
  */
 import type { Address, Hash } from "viem"
 import { BridgeFailure, providerCode, type UiCode } from "../errors"
@@ -28,8 +29,8 @@ const fail = (code: UiCode): never => {
 	throw new BridgeFailure(code)
 }
 
-/** As the SDK approves: nothing when the allowance covers the debit, else a zero reset on a residue, then the debit. */
-const approvals = (allowance: bigint, debit: bigint): bigint[] => (allowance >= debit ? [] : allowance === 0n ? [debit] : [0n, debit])
+/** As pool-client's `exactApprovals`: none when the allowance is the debit, else the debit, after a zero reset on any other. */
+const approvals = (allowance: bigint, debit: bigint): bigint[] => (allowance === debit ? [] : allowance === 0n ? [debit] : [0n, debit])
 
 function applyStep(w: World, step: DepositStep, intent: Intent): void {
 	const note = step.kind === "deposit" ? { commitment: BigInt(w.nextHex(31)), label: BigInt(w.nextHex(31)) } : null
@@ -46,6 +47,16 @@ function applyStep(w: World, step: DepositStep, intent: Intent): void {
 		}
 		s.poolAsset = asset
 	})
+}
+
+/**
+ * Up to a step's send, each refusal sending nothing: another chain, then a held handoff, then, as the stack port's last
+ * read before its wallet, a deposit step once the allowance is not exactly the debit.
+ */
+async function beforeSend(w: World, step: DepositStep, intent: Intent): Promise<void> {
+	if (w.s.walletChain !== w.s.chainId) fail("CHAIN_MISMATCH")
+	await w.until(() => !w.s.handoffsHeld)
+	if (step.kind === "deposit" && (w.s.poolAsset?.allowance ?? 0n) !== intent.debit) fail("DEPOSIT_ALLOWANCE_CHANGED")
 }
 
 type Ctx = { w: World; provider: Eip1193Provider; owner: Address }
@@ -99,8 +110,7 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			const step = intent?.open ? intent.steps[intent.next] : undefined
 			if (!intent || !step || step.id !== stepId) return fail("DEPOSIT_STEP_REFUSED")
 			intent.open = false
-			if (w.s.walletChain !== w.s.chainId) fail("CHAIN_MISMATCH")
-			await w.until(() => !w.s.handoffsHeld)
+			await beforeSend(w, step, intent)
 			const fault = w.takeFault("send")
 			const hash = await send(c, fault, handoff)
 			if (hash === null) return { status: "uncertain" }

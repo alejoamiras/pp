@@ -3,6 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import type { Hash } from "viem"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { messageOf } from "../../data/errors"
+import { FIXTURE_DEPOSIT } from "../../data/fixtures/deposit"
 import type { DepositIntent, L1TxState } from "../../data/ports"
 import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
 import { checkLanded, type Run } from "./DepositDialog"
@@ -25,10 +26,10 @@ async function openDialog(o: Parameters<typeof renderApp>[0] = {}) {
 	return app
 }
 
-/** An owner whose balance and allowance cover any deposit, so an intent is its deposit alone. */
+/** An owner whose balance covers any deposit and whose allowance is exactly a 100 USDC deposit's debit, so that intent is its deposit alone. */
 const funded = () =>
 	seededStore((s) => {
-		s.poolAsset = { balance: 10n ** 12n, allowance: 10n ** 12n }
+		s.poolAsset = { balance: 10n ** 12n, allowance: 100_000_000n + (100_000_000n * FIXTURE_DEPOSIT.feeBps) / 10_000n }
 	})
 
 const LANDED = "Your earlier deposit landed"
