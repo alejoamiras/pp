@@ -2,7 +2,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test } from "vitest"
 import { messageOf } from "../../data/errors"
-import { renderApp, seededStore, signIn } from "../../test-utils/app"
+import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
 
@@ -65,6 +65,23 @@ describe("mint and deposit", () => {
 		const rows = await screen.findAllByTestId("note-row")
 		expect(rows.some((r) => within(r).queryByText("Not approved yet") && r.textContent?.includes("100"))).toBe(true)
 		expect(rows).toHaveLength(3)
+	})
+
+	test("opened from an empty list, the dialog keeps its outcome once the first note replaces that list", async () => {
+		const app = renderApp({
+			store: seededStore((s) => {
+				s.notes = []
+				s.bridges = []
+			}),
+		})
+		await clickSignIn(app.user)
+		await screen.findByText("No pool notes found for this account")
+		await app.user.click(screen.getByRole("button", { name: "Mint and deposit" }))
+		await review(app.user, "100")
+		await app.user.click(button("Mint and deposit"))
+		await screen.findByText("Notes by label")
+		await waitFor(() => expect(screen.getByTestId("deposit-dialog").dataset.state).toBe("done"))
+		dialog().getByText("Deposited")
 	})
 
 	test("an unconfirmed step stops the run as such, and nothing more is sent", async () => {

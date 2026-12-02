@@ -28,7 +28,7 @@ import { BridgeableFigure, senderOf } from "../bridge/BridgeForm"
 import { TITLES } from "../bridge/Failure"
 import { EthereumSignIn } from "../connect/EthereumSignIn"
 import { OwnerTag } from "../connect/OwnerTag"
-import { DepositEntry } from "./DepositDialog"
+import { DepositEntry, useDepositDialog } from "./DepositDialog"
 import { RegistrationGate } from "./Registration"
 
 const BUSY = new Set(["starting", "proving", "sending", "preflight"])
@@ -377,19 +377,22 @@ function NoteList({ rows, pool }: { rows: readonly NoteRow[]; pool: PoolState })
 	)
 }
 
-function NoNotes({ session }: { session: Session }) {
+function NoNotes({ session, onDeposit }: { session: Session; onDeposit(): void }) {
 	const where = session.deposit
 		? "Mint the pool's test token and deposit it here with Mint and deposit, or sign in with the account you used before."
 		: "Deposit through the pool app, or sign in with the account you used there."
 	return (
-		<EmptyState title="No pool notes found for this account" action={<DepositEntry session={session} variant="primary" />}>
+		<EmptyState
+			title="No pool notes found for this account"
+			action={<DepositEntry session={session} onOpen={onDeposit} variant="primary" />}
+		>
 			This account is registered with the pool, but either it has made no deposit yet, or it deposited under another app version,
 			whose notes this app cannot read. {where}
 		</EmptyState>
 	)
 }
 
-function PoolNotes({ session }: { session: Session }) {
+function PoolNotes({ session, onDeposit }: { session: Session; onDeposit(): void }) {
 	const { connection, bridge } = useApp()
 	const pool = usePool(session, connection?.accounts ?? [], bridge.submitting)
 	if (pool.isPending)
@@ -410,14 +413,15 @@ function PoolNotes({ session }: { session: Session }) {
 			</Callout>
 		)
 	const view = poolNotesView(pool.data.notes)
-	if (view.rows.length === 0 && view.emptyCount === 0 && pool.data.bridges.length === 0) return <NoNotes session={session} />
+	if (view.rows.length === 0 && view.emptyCount === 0 && pool.data.bridges.length === 0)
+		return <NoNotes session={session} onDeposit={onDeposit} />
 	return (
 		<div className="grid gap-3">
 			<BridgesInProgress pool={pool.data} />
 			{view.rows.length > 0 ? <MainBridge pool={pool.data} /> : null}
 			{session.deposit ? (
 				<div>
-					<DepositEntry session={session} />
+					<DepositEntry session={session} onOpen={onDeposit} />
 				</div>
 			) : null}
 			<p className="text-cap font-bold tracking-[0.06em] text-ink-3 uppercase">Notes by label</p>
@@ -439,6 +443,22 @@ function PoolTotal({ session }: { session: Session }) {
 	return <Amount value={total} decimals={source.deployment.decimals} symbol={source.deployment.symbol} size="total" />
 }
 
+function SignedIn({ session }: { session: Session }) {
+	const { eth } = useApp()
+	const deposit = useDepositDialog(session)
+	return (
+		<div className="grid gap-3">
+			<RegistrationGate session={session}>
+				<PoolNotes session={session} onDeposit={deposit.open} />
+			</RegistrationGate>
+			<div>
+				<ActionButton onClick={eth.signOut}>Sign out</ActionButton>
+			</div>
+			{deposit.dialog}
+		</div>
+	)
+}
+
 export function PoolPanel() {
 	const { eth } = useApp()
 	const session = eth.status.kind === "in" ? eth.status.session : null
@@ -449,18 +469,7 @@ export function PoolPanel() {
 			subtitle={session ? shortHex(session.owner) : "Your notes in the pool, by label."}
 			aside={session ? <PoolTotal session={session} /> : undefined}
 		>
-			{session ? (
-				<div className="grid gap-3">
-					<RegistrationGate session={session}>
-						<PoolNotes session={session} />
-					</RegistrationGate>
-					<div>
-						<ActionButton onClick={eth.signOut}>Sign out</ActionButton>
-					</div>
-				</div>
-			) : (
-				<EthereumSignIn />
-			)}
+			{session ? <SignedIn session={session} /> : <EthereumSignIn />}
 		</Panel>
 	)
 }

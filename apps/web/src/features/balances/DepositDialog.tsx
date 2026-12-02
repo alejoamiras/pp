@@ -4,7 +4,7 @@
  * bounds, a deployment the chain contradicts, a proof that fails) comes before the first prompt.
  * Closing the dialog asks the wallet for nothing more; a prompt already open stays the wallet's.
  */
-import { useEffect, useRef, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { isAddressEqual } from "viem"
 import { useApp } from "../../app/context"
 import { useLive } from "../../app/live"
@@ -256,17 +256,31 @@ export function DepositDialog({ session, port, onClose }: Props) {
 	)
 }
 
-/** Mint and deposit, and its dialog; nothing where the session offers no deposit. */
-export function DepositEntry({ session, variant = "secondary" }: { session: Session; variant?: "primary" | "secondary" }) {
-	const [open, setOpen] = useState(false)
+/**
+ * The dialog and its open state, for a parent that outlives the entry it opens from: the first deposit
+ * replaces the empty list holding that entry. It shows only for the session it was opened in.
+ */
+export function useDepositDialog(session: Session): { open(): void; dialog: ReactNode } {
+	const [openIn, setOpenIn] = useState<Session | null>(null)
 	const port = session.deposit
-	if (!port) return null
+	const dialog = openIn === session && port ? <DepositDialog session={session} port={port} onClose={() => setOpenIn(null)} /> : null
+	return { open: () => setOpenIn(session), dialog }
+}
+
+/** Mint and deposit; nothing where the session offers no deposit. */
+export function DepositEntry({
+	session,
+	onOpen,
+	variant = "secondary",
+}: {
+	session: Session
+	onOpen(): void
+	variant?: "primary" | "secondary"
+}) {
+	if (!session.deposit) return null
 	return (
-		<>
-			<ActionButton variant={variant} onClick={() => setOpen(true)}>
-				Mint and deposit
-			</ActionButton>
-			{open ? <DepositDialog session={session} port={port} onClose={() => setOpen(false)} /> : null}
-		</>
+		<ActionButton variant={variant} onClick={onOpen}>
+			Mint and deposit
+		</ActionButton>
 	)
 }
