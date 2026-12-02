@@ -8,21 +8,21 @@
 import { type AbiType, EventSelector } from "@aztec-labs/aztec.js/abi"
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
-import { type EventCursor, getPublicEvents } from "@aztec-labs/aztec.js/events"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import type { AztecNode } from "@aztec-labs/aztec.js/node"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { registeredBy } from "../capabilities"
-import { BridgeFailure, messageMatches } from "../errors"
-import { parseField } from "../parse"
-import type { AztecPort, AztecSendHooks, ReceiptPort, Sent } from "../ports"
-import { assertPayment, parseOpenedRequests } from "../request-code"
+import { BridgeFailure, codeOf, messageCaptures, messageMatches } from "../errors"
+import { loadOnce } from "../lazy"
+import type { AztecPort, AztecSendHooks, ReceiptPort, Sent, Timer } from "../ports"
+import { assertPayment, type OpenedRequest, parseOpenedRequests } from "../request-code"
 import type { AztecAddress } from "../stack-types"
+import { browserTimer, POLL_MS } from "../timer"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, boundTo, grantedPayload, registerScoped, sendThroughWallet } from "./aztec"
 import { assertIntakeOpen, pausedRefusal } from "./intake"
+import { finalizedNow, type Opening, paidInHistory, requestStatuses } from "./request-status"
 
 export interface RequestDeps {
 	aztec: AztecDeps
@@ -32,6 +32,10 @@ export interface RequestDeps {
 	publicBalance: AztecPort["publicBalance"]
 	/** The registry whose birth intake an opening announces to and a payment's validity names. */
 	registry: AztecAddress
+	/** Spaces each account's status polls; the page's monotonic clock unless a test sets one. */
+	timer?: Timer
+	/** The least time between the end of an account's status poll and the start of its next; `POLL_MS` by default. */
+	statusGapMs?: number
 }
 
 type EventMetadata = Parameters<Wallet["getPrivateEvents"]>[0]
@@ -45,7 +49,7 @@ async function tokenEvent(name: string, signature: string, fieldNames: string[])
 }
 
 const requestOpened = () => tokenEvent("RequestOpened", "RequestOpened(Field,Field,Field)", ["commitment", "key", "label"])
-const requestPaid = () => tokenEvent("RequestPaid", "RequestPaid(Field,(Field),u128)", ["commitment", "payer", "amount"])
+export const requestPaid = () => tokenEvent("RequestPaid", "RequestPaid(Field,(Field),u128)", ["commitment", "payer", "amount"])
 
 /** aztec.js checks a wallet's answer against its schema and throws zod's error, possibly wrapped, when the shape differs. */
 function isSchemaRefusal(err: unknown): boolean {
@@ -58,44 +62,74 @@ function isSchemaRefusal(err: unknown): boolean {
 	return false
 }
 
-/** Past this many pages the status reads as unknown, never as unpaid: a node that never ends its answer cannot hold the read. */
-const MAX_PAID_PAGES = 500
-
-/**
- * Whether the token logged a `RequestPaid` for `commitment`. Public logs are tagged by event type, so the
- * node is asked for every payment and the commitment is matched here.
- */
-export async function requestStatus(
-	node: Pick<AztecNode, "getPublicLogsByTags">,
-	token: AztecAddress,
-	commitment: bigint,
-): Promise<"paid" | "waiting"> {
-	const meta = await requestPaid()
-	let afterEvent: EventCursor | undefined
-	for (let page = 0; page < MAX_PAID_PAGES; page++) {
-		const filter = { contractAddress: sdk(token), ...(afterEvent ? { afterEvent } : {}) }
-		const { events, nextCursor } = await getPublicEvents<{ commitment?: unknown }>(node as AztecNode, meta, filter)
-		if (events.some((e) => parseField(e.event?.commitment) === commitment)) return "paid"
-		if (!nextCursor) return "waiting"
-		afterEvent = nextCursor
-	}
-	throw new BridgeFailure("RPC_INCONSISTENT")
-}
-
 /** The token's refusals of a payment whose opening it cannot meet: a validity nullifier nobody pushed, or another intake. */
 const UNKNOWN_REQUEST = /unknown nullifier|intake changed/i
+/** The AVM's refusal of a nullifier already in the tree (Aztec 6.0.0's words), with the siloed value it names. */
+const DUPLICATE_NULLIFIER = /duplicate siloed nullifier (0x[0-9a-fA-F]{64})(?![0-9a-fA-F])/g
 
-/** The token's dry run of `payload` from `from`; nothing is sent, so any failure here sent nothing. */
-async function dryRun(d: RequestDeps, held: HeldWallet, from: AztecAddress, payload: Parameters<Wallet["simulateTx"]>[0]) {
+/**
+ * Whether `err` refuses a second insertion of this request's own completion nullifier, the one
+ * `pay_request` pushes once per commitment. The value comes from `@pp/bridge-spec/birth`, loaded on
+ * this path only because it starts Barretenberg as it loads; a failed load or hash reads `false`.
+ */
+async function refusesAsPaid(err: unknown, token: AztecAddress, commitment: bigint): Promise<boolean> {
+	const named = messageCaptures(err, DUPLICATE_NULLIFIER)
+	if (named.length === 0) return false
+	try {
+		const { siloedRequestCompletion } = await import("@pp/bridge-spec/birth")
+		const own = await siloedRequestCompletion({ token: sdk(token), commitment })
+		return named.some((value) => BigInt(value) === own)
+	} catch {
+		return false
+	}
+}
+
+/**
+ * The token's dry run of `payload` from `from`; nothing is sent, so any failure here sent nothing.
+ * A success must carry the public step's simulation: a wallet that skipped it would pass a paid request.
+ */
+async function dryRun(
+	d: RequestDeps,
+	held: HeldWallet,
+	from: AztecAddress,
+	payload: Parameters<Wallet["simulateTx"]>[0],
+	commitment: bigint,
+) {
 	if (!held.grant.accounts.includes(from)) throw new BridgeFailure("RECIPIENT_NOT_IN_WALLET")
 	if (!grantedPayload(held, "simulation.transactions", payload)) throw new BridgeFailure("NOT_GRANTED")
 	await registerScoped(d.aztec, held, registeredBy("payRequest"))
+	let simulated: Awaited<ReturnType<Wallet["simulateTx"]>>
 	try {
-		await held.wallet.simulateTx(payload, { from: sdk(from) })
+		simulated = await held.wallet.simulateTx(payload, { from: sdk(from) })
 	} catch (err) {
+		if (await refusesAsPaid(err, d.aztec.deployment.token, commitment)) throw new BridgeFailure("REQUEST_PAID")
 		if (await pausedRefusal(err, d.aztec.node, d.registry)) throw new BridgeFailure("INTAKE_PAUSED")
 		throw messageMatches(err, UNKNOWN_REQUEST) ? new BridgeFailure("REQUEST_UNKNOWN") : err
 	}
+	const output = (simulated as { publicOutput?: { revertReason?: unknown } } | undefined)?.publicOutput
+	if (output === undefined || output.revertReason !== undefined) throw new Error("the dry run did not simulate the public step")
+}
+
+/**
+ * Each listed request's opening block, from the wallet's raw entries that the parser reads as that
+ * same request and transaction, with the finalized tip read before the wallet answered. Entries that
+ * disagree make it `null`, as does an unusable block or an unread tip.
+ */
+function openingsOf(found: unknown, rows: readonly OpenedRequest[], finalized: number | null): Map<bigint, Opening | null> {
+	const blocks = new Map<bigint, number | null>()
+	for (const entry of Array.isArray(found) ? found : []) {
+		const [one] = parseOpenedRequests([entry])
+		if (!one || !rows.some((r) => r.commitment === one.commitment && r.txHash === one.txHash)) continue
+		const block = (entry as { metadata?: { l2BlockNumber?: unknown } }).metadata?.l2BlockNumber
+		const usable = typeof block === "number" && Number.isSafeInteger(block) && block >= 1 ? block : null
+		blocks.set(one.commitment, blocks.has(one.commitment) && blocks.get(one.commitment) !== usable ? null : usable)
+	}
+	return new Map(
+		rows.map((r) => {
+			const block = blocks.get(r.commitment) ?? null
+			return [r.commitment, block === null || finalized === null ? null : { block, finalized }]
+		}),
+	)
 }
 
 export function stackRequests(
@@ -105,7 +139,18 @@ export function stackRequests(
 	const { token } = d.aztec.deployment
 	const tokenOn = (wallet: Wallet) => Contract.at(sdk(token), labelledTokenArtifact, wallet)
 	const hooks = (on: AztecSendHooks) => ({ epoch: on.epoch, handoff: () => on.handoff(), sent: () => on.sent?.() })
-	const status = (commitment: bigint) => requestStatus(d.aztec.node, token, commitment)
+	const paidEvent = loadOnce(requestPaid)
+	const chain = { node: d.aztec.node, timer: d.timer ?? browserTimer }
+	const statuses = requestStatuses({ ...chain, paidEvent, token, gapMs: d.statusGapMs ?? POLL_MS })
+	/**
+	 * `err` as it came, unless the token's history shows the request paid: the failures before the
+	 * handoff that stood after the old history check, which said "already paid" first. A scan cut by its
+	 * page limit, its time budget or a late read finds nothing.
+	 */
+	const paidOr = async (err: unknown, commitment: bigint) =>
+		codeOf(err) !== "REQUEST_PAID" && (await paidInHistory(chain, paidEvent, token, commitment))
+			? new BridgeFailure("REQUEST_PAID")
+			: err
 	return {
 		async openRequest(from, on): Promise<Sent> {
 			await assertIntakeOpen(d.aztec.node, d.registry)
@@ -116,14 +161,31 @@ export function stackRequests(
 			assertPayment({ code, amount })
 			// A balance spent since the dialog opened would fail the public step past the handoff, which holds the account.
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			if ((await status(code.commitment)) === "paid") throw new BridgeFailure("REQUEST_PAID")
-			await assertIntakeOpen(d.aztec.node, d.registry)
-			const held = boundTo(d.aztec, on.epoch)
-			const payload = await tokenOn(held.wallet)
-				.methods.pay_request(new Fr(code.commitment), new Fr(code.key), amount)
-				.request({ fee })
-			await dryRun(d, held, from, payload)
-			return sendThroughWallet(d.aztec, { ...hooks(on), from, payload, contracts: registeredBy("payRequest") })
+			let at: "before" | "refused" | "past" = "before"
+			try {
+				await assertIntakeOpen(d.aztec.node, d.registry)
+				const held = boundTo(d.aztec, on.epoch)
+				const payload = await tokenOn(held.wallet)
+					.methods.pay_request(new Fr(code.commitment), new Fr(code.key), amount)
+					.request({ fee })
+				await dryRun(d, held, from, payload, code.commitment)
+				const handoff = () => {
+					try {
+						on.handoff()
+					} catch (err) {
+						at = "refused"
+						throw err
+					}
+					at = "past"
+				}
+				return await sendThroughWallet(d.aztec, { ...hooks(on), handoff, from, payload, contracts: registeredBy("payRequest") })
+			} catch (err) {
+				// Past the handoff a failure may hide a send, so it stays exactly as it came. The page's own
+				// handoff refusing means this attempt was stopped and its outcome is never shown, so it also
+				// stays as it came, without a history check holding the send lock. Any other failure before
+				// the handoff takes that check.
+				throw at === "before" ? await paidOr(err, code.commitment) : err
+			}
 		},
 		async requestCodes(owner) {
 			const held = d.aztec.current()
@@ -132,12 +194,17 @@ export function stackRequests(
 			if (!held.grant.privateEvents.includes(token)) throw new BridgeFailure("NOT_GRANTED")
 			await registerScoped(d.aztec, held, ["token"])
 			const filter = { contractAddress: sdk(token), scopes: [sdk(owner)] }
+			// Read before the wallet answers: an opening listed above this tip may still move to an earlier block.
+			const finalized = await finalizedNow(chain)
 			try {
-				return parseOpenedRequests(await held.wallet.getPrivateEvents(await requestOpened(), filter))
+				const found = await held.wallet.getPrivateEvents(await requestOpened(), filter)
+				const rows = parseOpenedRequests(found)
+				statuses.listed(owner, openingsOf(found, rows, finalized))
+				return rows
 			} catch (err) {
 				throw isSchemaRefusal(err) ? new BridgeFailure("EVENTS_UNREADABLE") : err
 			}
 		},
-		requestStatus: status,
+		requestStatus: (commitment) => statuses.status(commitment),
 	}
 }

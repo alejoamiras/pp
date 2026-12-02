@@ -1,18 +1,23 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MAX_ROOT_AGE, SPEND_WINDOW } from "@pp/label-paths"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { withRoot } from "../test-utils/record"
-import { AllowListError } from "../data/errors"
+import { AllowListError, StatusLimitReached } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { PROVING_BUDGET_SEC } from "../data/list-post"
 import type { AllowListView } from "../data/ports"
+import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
-import { useLabelCheck } from "./queries"
+import { useLabelCheck, useRequestStatus } from "./queries"
 
-afterEach(cleanup)
+afterEach(() => {
+	cleanup()
+	focusManager.setFocused(undefined)
+	vi.restoreAllMocks()
+})
 
 test.each(["poolSize", "birthSize"] as const)(
 	"a record with the same roots and times but another %s is checked again, never shown the old list's state",
@@ -147,4 +152,66 @@ test("a registry never posted that is then reset at the same time is checked aga
 	await waitFor(() => expect(result.current.error).toMatchObject({ code: "LIST_NOT_POSTED" }))
 	rerender({ view: at(1n) })
 	await waitFor(() => expect(result.current.error).toMatchObject({ code: "LIST_RESETTING" }))
+})
+
+describe("a request's status", () => {
+	/** The hook over `requestStatus`, on a client that polls every 20 ms and retries once by default, as the page's does. */
+	function mount(requestStatus: () => Promise<"paid" | "waiting">) {
+		const source = { receipts: { requestStatus } } as unknown as DataSource
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: 1, retryDelay: 0, refetchInterval: 20, refetchOnWindowFocus: true } },
+		})
+		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+		return { client, render: () => renderHook(() => useRequestStatus(source, 1n), { wrapper }) }
+	}
+	const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+	test("a paid request keeps polling while mounted and stops once unmounted", async () => {
+		const requestStatus = vi.fn(async () => "paid" as const)
+		const view = mount(requestStatus).render()
+		await waitFor(() => expect(requestStatus.mock.calls.length).toBeGreaterThan(2))
+		view.unmount()
+		const reads = requestStatus.mock.calls.length
+		await pause(100)
+		expect(requestStatus).toHaveBeenCalledTimes(reads)
+	})
+
+	test("a failed poll is not retried and stays the error through a refresh, until a later poll answers", async () => {
+		let reads = 0
+		let answer = (_: "waiting") => {}
+		const requestStatus = vi.fn(async (): Promise<"paid" | "waiting"> => {
+			reads++
+			if (reads === 1) return "waiting"
+			if (reads === 2) throw new Error("node down")
+			return new Promise<"waiting">((resolve) => (answer = resolve))
+		})
+		const { client, render } = mount(requestStatus)
+		const view = render()
+		await waitFor(() => expect(view.result.current.isError).toBe(true))
+		// What every transaction does to the page's reads, while the next poll is still out; its refetch never answers, so it is not awaited.
+		act(() => void client.invalidateQueries())
+		await pause(60)
+		expect([view.result.current.isError, view.result.current.data]).toEqual([true, "waiting"])
+		act(() => answer("waiting"))
+		await waitFor(() => expect(view.result.current.isError).toBe(false))
+	})
+
+	test("a poll stopped at its page limit is not polled, read on focus or refreshed by a send; a new mount reads again, even in the same millisecond", async () => {
+		vi.spyOn(Date, "now").mockReturnValue(1_000_000)
+		const requestStatus = vi.fn(async (): Promise<"paid" | "waiting"> => {
+			throw new StatusLimitReached()
+		})
+		const { client, render } = mount(requestStatus)
+		const first = render()
+		await waitFor(() => expect(first.result.current.isError).toBe(true))
+		act(() => focusManager.setFocused(false))
+		act(() => focusManager.setFocused(true))
+		await act(() => client.invalidateQueries())
+		await pause(100)
+		expect(requestStatus).toHaveBeenCalledOnce()
+		expect(first.result.current.isError).toBe(true)
+		first.unmount()
+		render()
+		await waitFor(() => expect(requestStatus).toHaveBeenCalledTimes(2))
+	})
 })
