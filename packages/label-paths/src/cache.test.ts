@@ -97,8 +97,8 @@ describe("LabelPathCache", () => {
 		expect(() => cache.check(record(), replaced, label(3), T)).toThrow("RootMismatch: poolRoot")
 		expect(() => cache.check(record(), replaced, 999n, T)).toThrow("RootMismatch: poolRoot")
 		expect(cache.check(record(), snap, label(3), T)).toEqual({ state: "ACTIVE", path: pathFor(snap, label(3)) })
-		// Both lists for the first ABSENT, the replaced pool list twice, and `pathFor`'s own build.
-		expect(calls.builds).toBe(5)
+		// Both lists for the first ABSENT, the replaced pool list twice, and `pathFor`'s own two.
+		expect(calls.builds).toBe(6)
 	})
 
 	it("compares the declared roots with the record before any hash, and says why a root is stale", () => {
@@ -124,7 +124,8 @@ describe("LabelPathCache", () => {
 		expect(() => cache.check(record(), liar, forged, T)).toThrow(SnapshotError)
 		expect(() => cache.check(record(), liar, forged, T)).toThrow("RootMismatch: poolRoot")
 		expect(cache.check(record(), snap, label(0), T).state).toBe("ACTIVE")
-		expect(calls.builds).toBe(3)
+		// The birth list once, the liar's pool list twice, then the honest pool list.
+		expect(calls.builds).toBe(4)
 	})
 
 	it("refuses a list whose length is not the record's before any hash, collapsed, cut or in the other list", () => {
@@ -147,11 +148,35 @@ describe("LabelPathCache", () => {
 			"SizeMismatch: birthLeaves",
 		)
 		expect(() => labelState(record({ poolSize: 1n }), snap, label(0), T)).toThrow("SizeMismatch: poolLeaves")
+		// Refused by its length alone: the list is not even read.
+		const unread = Object.assign([...poolLeaves, 1n], {
+			[Symbol.iterator]: (): never => {
+				throw new Error("read")
+			},
+		})
+		expect(() => cache.check(record(), { ...snap, poolLeaves: unread }, label(0), T)).toThrow("SizeMismatch: poolLeaves")
 		expect(hashed).toBe(0)
 		expect(cache.check(r, served(five), 1n, T)).toEqual({ state: "ACTIVE", path: pathFor(full, 1n) })
 	})
 
-	it("drops a tree once the record moves to a new root, and builds the new one once", () => {
+	it("verifies both lists before any label, so a check after hashes nothing, and refuses a list off its root", () => {
+		const cache = new LabelPathCache()
+		cache.verify(snap)
+		expect(calls.builds).toBe(2)
+		expect([cache.check(record(), snap, label(0), T).state, cache.check(record(), snap, 999n, T).state]).toEqual(["ACTIVE", "ABSENT"])
+		expect(calls.builds).toBe(2)
+		const off = { ...snap, birthLeaves: [...birthLeaves.slice(1), aspLeaf(4242n)].sort((a, b) => (a < b ? -1 : 1)) }
+		expect(() => new LabelPathCache().verify(off)).toThrow("RootMismatch: birthRoot")
+	})
+
+	it("answers from the lists as they were when the check began, whatever `onProgress` does to the caller's", () => {
+		const births = [...birthLeaves]
+		const cache = new LabelPathCache({ onProgress: () => births.splice(0) })
+		const l = birthLabels[1] as bigint
+		expect(cache.check(record(), { ...snap, birthLeaves: births }, l, T)).toEqual({ state: "ACTIVE", path: pathFor(snap, l) })
+	})
+
+	it("drops a tree once the record or a verified snapshot moves to a new root, and builds only the moved list", () => {
 		const cache = new LabelPathCache()
 		expect(cache.check(record(), snap, label(0), T).state).toBe("ACTIVE")
 		const moved = { ...snap, sequence: 8n, poolLeaves: poolLeaves.slice(1), poolRoot: buildLeanImt(poolLeaves.slice(1)).root }
@@ -163,6 +188,9 @@ describe("LabelPathCache", () => {
 		expect(calls.builds).toBe(1)
 		expect(cache.check(record(), snap, label(0), T).state).toBe("ACTIVE")
 		expect(calls.builds).toBe(2)
+		cache.verify(moved)
+		expect(cache.check(next, moved, birthLabels[0] as bigint, T).state).toBe("ACTIVE")
+		expect(calls.builds).toBe(3)
 		for (const maxTrees of [0, 1.5, null]) expect(() => new LabelPathCache({ maxTrees } as never)).toThrow(RangeError)
 	})
 })

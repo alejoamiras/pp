@@ -47,16 +47,17 @@ describe("the allow-list worker", () => {
 		["birth", { birthSize: 1n }],
 	])("answers no check for a record with the held roots but another %s length: that is another list", (_, length) => {
 		const w = rig()
-		expect(w.load()).toEqual([{ kind: "loaded" }])
+		expect(outcome(w.load())).toEqual({ kind: "loaded" })
 		expect(w.check(11n, { ...record, sequence: 8n, ...length })).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
 		expect(outcome(w.check(11n))).toMatchObject({ kind: "checked", result: { state: "ACTIVE" } })
 	})
 
-	test("builds one tree per list, for an absent label too, and answers every later label from it", () => {
+	test("builds each list's tree once, when it loads, and answers every label from it, an absent one too", () => {
 		const w = rig()
-		expect(w.load()).toEqual([{ kind: "loaded" }])
+		const loaded = w.load()
+		expect([builds(loaded), outcome(loaded)]).toEqual([1, { kind: "loaded" }])
 		const absent = w.check(99n)
-		expect(builds(absent)).toBe(1)
+		expect(hashing(absent)).toEqual([])
 		expect(outcome(absent)).toEqual({ kind: "checked", result: { state: "ABSENT" } })
 		const first = w.check(11n)
 		expect(hashing(first)).toEqual([])
@@ -71,22 +72,60 @@ describe("the allow-list worker", () => {
 		expect(outcome(again)).toMatchObject({ kind: "checked", result: { state: "ACTIVE" } })
 	})
 
-	test("drops a list whose found label's tree does not build to the declared root", () => {
-		const w = rig()
-		const forged = JSON.parse(text())
-		forged.poolLeaves = [...forged.poolLeaves.slice(1), String(aspLeaf(55n))]
-		expect(w.load(JSON.stringify(forged))).toEqual([{ kind: "loaded" }])
-		const replies = w.check(22n)
-		expect(builds(replies)).toBe(1)
-		expect(outcome(replies)).toEqual({ kind: "failed", failure: "MISMATCH" })
-		expect(w.check(33n)).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
-	})
+	test.each(["pool", "birth"] as const)(
+		"refuses a snapshot whose %s list does not rebuild to its root when it loads, whichever list a label is in",
+		(bad) => {
+			const born = [55n, 66n].map(aspLeaf).sort((a, b) => (a < b ? -1 : 1))
+			const both = withRoot({ ...record, birthRoot: buildLeanImt(born).root, birthSize: 2n })
+			const forgedLeaves = (honest: bigint[], extra: bigint) => [...honest.slice(1), aspLeaf(extra)].sort((a, b) => (a < b ? -1 : 1))
+			// Written by hand: the codec refuses to serialize a list that does not rebuild to its root.
+			const body = JSON.stringify({
+				sequence: "7",
+				poolRoot: String(both.poolRoot),
+				birthRoot: String(both.birthRoot),
+				poolLeaves: (bad === "pool" ? forgedLeaves(poolLeaves, 77n) : poolLeaves).map(String),
+				birthLeaves: (bad === "birth" ? forgedLeaves(born, 88n) : born).map(String),
+			})
+			const replies: JobReply[] = []
+			const jobs = snapshotJobs((r) => replies.push(r))
+			const send = (req: JobRequest) => {
+				replies.length = 0
+				jobs.handle(req)
+				return outcome(replies)
+			}
+			const key = listsKey(both)
+			const loaded = send({ kind: "load", key, text: body, lists: both })
+			const checks = [22n, 66n, 99n].map((label) => send({ kind: "check", key, record: both, label, nowSec: 1_000n }))
+			expect([loaded, ...checks]).toEqual([
+				{ kind: "failed", failure: "MISMATCH" },
+				...checks.map(() => ({ kind: "failed", failure: "NOT_LOADED" })),
+			])
+		},
+	)
 
 	test("a reload the record refuses drops the list held before it, so no check answers from that one", () => {
 		const w = rig()
-		expect(w.load()).toEqual([{ kind: "loaded" }])
+		expect(outcome(w.load())).toEqual({ kind: "loaded" })
 		expect(w.load(text(), { ...record, poolSize: 5n })).toEqual([{ kind: "failed", failure: "MISMATCH" }])
 		expect(w.check(11n)).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
+	})
+
+	test("reports a new list's build from its start when it loads, after another list's build ended", () => {
+		const listOf = (labels: bigint[]) => {
+			const leaves = labels.map(aspLeaf)
+			const r = withRoot({ ...record, poolRoot: buildLeanImt(leaves).root, poolSize: BigInt(leaves.length) })
+			return {
+				r,
+				body: serializeAspSnapshot({ sequence: 7n, poolRoot: r.poolRoot, birthRoot: 0n, poolLeaves: leaves, birthLeaves: [] }),
+			}
+		}
+		const replies: JobReply[] = []
+		const jobs = snapshotJobs((r) => replies.push(r))
+		for (const { r, body } of [listOf([11n, 22n]), listOf([33n, 44n])]) {
+			replies.length = 0
+			jobs.handle({ kind: "load", key: listsKey(r), text: body, lists: r })
+			expect([builds(replies), outcome(replies)]).toEqual([1, { kind: "loaded" }])
+		}
 	})
 
 	test("reports a large tree's build once per percent at most, and throws a failure that is no list's", () => {
