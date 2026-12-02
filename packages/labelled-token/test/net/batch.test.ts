@@ -90,12 +90,32 @@ async function undeployed(): Promise<Device & { account: UndeployedAccount; toke
 	return { ...d, account: manager as unknown as UndeployedAccount, token: (await attach(d, deployed)).token }
 }
 
-/** `counts[i]` ten-unit notes of `labels[i]` to `to`, four mints per transaction. */
+/**
+ * `counts[i]` ten-unit notes of `labels[i]` to `to`, which stays undeployed. The token delivers a mint only to the
+ * account that proves it, so the sender mints each label's total to itself and then pays one note of each label
+ * per transaction.
+ */
 async function seed(to: AztecAddress, labelList: bigint[], counts: number[]): Promise<void> {
-	const mints = labelList.flatMap((l, i) =>
-		Array.from({ length: counts[i] ?? 0 }, () => sender.stub.methods.mint(deployed.token.address, to, 10n, l)),
-	)
+	const totals = labelList.map((l, i): [bigint, bigint] => [l, 10n * BigInt(counts[i] ?? 0)])
+	const minted = totals.reduce((sum, [, v]) => sum + v, 0n)
+	const before = await balance(sender.token, sender.from)
+	const mints = totals.map(([l, v]) => sender.stub.methods.mint(deployed.token.address, sender.from, v, l))
 	for (let i = 0; i < mints.length; i += 4) await new BatchCall(sender.wallet, mints.slice(i, i + 4)).send(sendOpts(sender) as never)
+	await settled(
+		() => balance(sender.token, sender.from),
+		(v) => v === before + minted,
+		"the sender's seed",
+	)
+	await registry.post(POOL.root, BIRTH.root)
+	for (let round = 0; round < Math.max(...counts); round++) {
+		const parts = labelList.flatMap((l, i): [bigint, bigint][] => ((counts[i] ?? 0) > round ? [[l, 10n]] : []))
+		await sender.token.methods.transfer_private_labels(to, ...slots(parts)).send(sendOpts(sender) as never)
+	}
+	await settled(
+		() => balance(sender.token, sender.from),
+		(v) => v === before,
+		"the sender's balance after seeding",
+	)
 }
 
 const SLOTS = 8

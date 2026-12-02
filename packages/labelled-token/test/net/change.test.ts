@@ -44,9 +44,8 @@ async function device(secret: `0x${string}`, deploy: boolean): Promise<Holder> {
 async function funded(): Promise<{ secret: `0x${string}`; holder: Holder }> {
 	const secret = freshActorSecret()
 	const holder = await device(secret, true)
-	const { stub } = await attach(minter, deployed)
-	await stub.methods.mint(deployed.token.address, holder.from, 50n, L1).send(sendOpts(minter) as never)
-	await stub.methods.mint(deployed.token.address, holder.from, 40n, L2).send(sendOpts(minter) as never)
+	await holder.stub.methods.mint(deployed.token.address, holder.from, 50n, L1).send(sendOpts(holder) as never)
+	await holder.stub.methods.mint(deployed.token.address, holder.from, 40n, L2).send(sendOpts(holder) as never)
 	await settled(
 		() => balance(holder.token, holder.from),
 		(v) => v === 90n,
