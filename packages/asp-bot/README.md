@@ -288,6 +288,12 @@ Ethereum block.
 Either runner refuses to start while the Aztec logger (`LOG_LEVEL`) is below info for any module: the
 bot's PXE decrypts the intake's births, and the SDK logs decrypted events and notes at verbose and debug.
 
+Either runner also refuses to start when the registry's instance does not run the class of the artifact
+the bot was built with (`registry <address> runs class …`), and when a token's instance does not run the
+labelled token's class, now or at its deployment. The PXE registers a mismatched artifact without
+complaint, and the bot then fails every tick: a bot built from another tree must not get that far. The
+registry's current class alone counts, since the bot reads its present storage and never its history.
+
 ## The ASP API
 
 The bot reads the API's root from `GET /association-set/root` and the pool's leaves from

@@ -110,8 +110,24 @@ class BotWallet extends EmbeddedWallet {
 	}
 }
 
+/**
+ * The registry's instance, refused unless it runs the class of the artifact this bot was built with: a bot built
+ * from another tree would register a wrong artifact, which the PXE accepts silently, and then fail every tick.
+ * Only the current class counts, since the bot reads the registry's present storage and never its history.
+ */
+async function registryInstance(s: LiveSpec, node: Node) {
+	const registry = AztecAddress.fromStringUnsafe(s.registry)
+	const instance = await node.getContract(registry)
+	if (!instance) throw fixed(new Error(`node: no registry at ${s.registry}`))
+	const { id } = await getContractClassFromArtifact(aspRootRegistryArtifact)
+	const now = instance.currentContractClassId
+	if (!now.equals(id)) throw fixed(new Error(`registry ${s.registry} runs class ${now}, not the ASP root registry's ${id}`))
+	return { registry, instance }
+}
+
 async function walletFor(s: LiveSpec, node: Node) {
 	assertQuietAztecLogs()
+	const { registry, instance } = await registryInstance(s, node)
 	const wallet = await BotWallet.create(s.aztecNode, {
 		pxeConfig: { proverEnabled: s.proverEnabled, dataDirectory: s.store },
 	})
@@ -120,9 +136,6 @@ async function walletFor(s: LiveSpec, node: Node) {
 		await wallet.registerContract(fpc, SponsoredFPCContract.artifact).catch(() => {})
 		const paymentMethod = new SponsoredFeePaymentMethod(fpc.address)
 		const fee = s.gas === "ceiling" ? { paymentMethod, gasSettings: FEE_CEILING } : { paymentMethod }
-		const registry = AztecAddress.fromStringUnsafe(s.registry)
-		const instance = await node.getContract(registry)
-		if (!instance) throw fixed(new Error(`node: no registry at ${s.registry}`))
 		await wallet.registerContract(instance, aspRootRegistryArtifact).catch(() => {})
 		return { wallet, fee, registry: await Contract.at(registry, aspRootRegistryArtifact, wallet) }
 	} catch (e) {
