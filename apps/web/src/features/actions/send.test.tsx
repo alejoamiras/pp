@@ -365,33 +365,34 @@ describe("the Send dialog", () => {
 		await waitFor(() => expect(disabled(rest())).toBe(false))
 	})
 
-	test("offers nothing more after a transaction that may still land, and keeps the landed one's hash", async () => {
-		const unsure = `0x${"5e".repeat(32)}` as const
-		const b = batches(async (n, real, ...a) => {
-			if (n === 1) return real(...a)
-			a[2].handoff()
-			return { txHash: unsure, status: "unconfirmed" as const }
-		})
-		const app = renderApp({ store: twoTxs(), patch: b.patch })
-		const dialog = await openSend(app)
-		await fill(app, dialog, "95")
-		await app.user.click(dialog.getByRole("button", { name: "Send" }))
-		const alert = within(await dialog.findByRole("alert"))
-		alert.getByText("Not confirmed")
-		alert.getByText(`Transaction 2 of 2: ${messageOf("TX_UNCONFIRMED")}`)
-		alert.getByText(`Transaction ${shortHex(unsure)}`)
-		dialog.getByText("90 USDC of 95 USDC went out in 1 of 2 transactions.")
-		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
-		expect(dialog.queryByRole("button", { name: /Send the remaining/ })).toBeNull()
-	})
-
-	const REVERTED = `0x${"7a".repeat(32)}` as const
+	// A private send has no public step, so a reverted answer for one may still land too.
+	test.each(["unconfirmed", "reverted"] as const)(
+		"offers nothing more after a transaction answered %s, and keeps the landed one's hash",
+		async (status) => {
+			const unsure = `0x${"5e".repeat(32)}` as const
+			const b = batches(async (n, real, ...a) => {
+				if (n === 1) return real(...a)
+				a[2].handoff()
+				return status === "reverted" ? { txHash: unsure, status, block: 1 } : { txHash: unsure, status }
+			})
+			const app = renderApp({ store: twoTxs(), patch: b.patch })
+			const dialog = await openSend(app)
+			await fill(app, dialog, "95")
+			await app.user.click(dialog.getByRole("button", { name: "Send" }))
+			const alert = within(await dialog.findByRole("alert"))
+			alert.getByText("Not confirmed")
+			alert.getByText(`Transaction 2 of 2: ${messageOf("TX_UNCONFIRMED")}`)
+			alert.getByText(`Transaction ${shortHex(unsure)}`)
+			dialog.getByText("90 USDC of 95 USDC went out in 1 of 2 transactions.")
+			within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
+			expect(dialog.queryByRole("button", { name: /Send the remaining/ })).toBeNull()
+		},
+	)
 
 	// `last`: the read after the click held longest, so each row proves that read alone keeps the plan away.
 	test.each([
 		["the wallet declines the second transaction", "decline", "Transaction 2: The wallet declined; nothing was sent.", "record"],
 		["the user stops it before the wallet is asked", "stop", "You stopped it before your wallet was asked.", "notes"],
-		["the second transaction reverts", "revert", `Transaction 2: ${messageOf("TX_REVERTED")}`, "record"],
 	] as const)("after %s, says what went out and offers the rest, filled in and planned again", async (_, how, why, last) => {
 		const stop = how === "stop"
 		let release = () => {}
@@ -403,7 +404,6 @@ describe("the Send dialog", () => {
 				return real(...a)
 			}
 			a[2].handoff()
-			if (how === "revert") return { txHash: REVERTED, status: "reverted" as const, block: 1 }
 			throw new ProviderError(4001, "User rejected the request.")
 		})
 		const notes = heldNotes()
@@ -420,7 +420,6 @@ describe("the Send dialog", () => {
 		alert.getByText("Partly sent")
 		alert.getByText("90 USDC of 95 USDC went out in 1 of 2 transactions. The rest was not sent.")
 		alert.getByText(why)
-		if (how === "revert") alert.getByText(`Transaction ${shortHex(REVERTED)}`)
 		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
 		await act(async () => release())
 		act(() => onlineManager.setOnline(false))

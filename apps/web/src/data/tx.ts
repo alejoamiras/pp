@@ -8,6 +8,18 @@ import type { Sent } from "./ports"
 
 export type TxAction = "transferPrivate" | "unshield" | "shield" | "ragequit" | "exitPublic" | "exitPrivate" | "openRequest" | "payRequest"
 
+/** Whether each action's transaction has a public step, read from the contracts' enqueues: only such a transaction can revert. */
+export const PUBLIC_STEP: Readonly<Record<TxAction, boolean>> = {
+	transferPrivate: false,
+	openRequest: false,
+	unshield: true,
+	shield: true,
+	ragequit: true,
+	exitPublic: true,
+	exitPrivate: true,
+	payRequest: true,
+}
+
 /** What a reverted send of each action says; any other action reads `TX_REVERTED`. */
 const REVERTED: Partial<Record<TxAction, UiCode>> = { unshield: "UNSHIELD_REVERTED", exitPrivate: "WITHDRAW_REVERTED" }
 
@@ -20,6 +32,8 @@ export function sentOutcome(action: TxAction, sent: Sent): TxOutcome {
 	// Without a hash the wallet's send threw: whether it went out, only a reload and the wallet can tell.
 	if (sent.status === "unconfirmed")
 		return sent.txHash ? { ok: false, code: "TX_UNCONFIRMED", txHash: sent.txHash } : { ok: false, code: "UNKNOWN" }
+	// Aztec includes a transaction with no public call only as succeeded, so this answer is none.
+	if (!PUBLIC_STEP[action]) return { ok: false, code: "TX_UNCONFIRMED", txHash: sent.txHash }
 	return { ok: false, code: REVERTED[action] ?? "TX_REVERTED", ...(sent.reason ? { reason: sent.reason } : {}) }
 }
 
