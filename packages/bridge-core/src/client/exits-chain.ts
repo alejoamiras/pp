@@ -8,7 +8,12 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeL2ToL1MessageHash } from "@aztec-labs/stdlib/hash"
 import type { AztecNode, BlockResponse } from "@aztec-labs/stdlib/interfaces/client"
-import { computeL2ToL1MembershipWitness, getL2ToL1MessageLeafId, type OutboxRootsReader } from "@aztec-labs/stdlib/messaging"
+import {
+	computeCheckpointOutHash,
+	computeL2ToL1MembershipWitness,
+	getL2ToL1MessageLeafId,
+	type OutboxRootsReader,
+} from "@aztec-labs/stdlib/messaging"
 import { type ExecutionPayload, TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { exitContentV1, ragequitContentV1 } from "@pp/bridge-spec"
 import {
@@ -280,15 +285,12 @@ const rootsOf = (c: ExitContext, at: ExitPin): OutboxRootsReader => ({
  * The ticket's witness once the Outbox holds a root covering it at `at`. A ticket whose transaction
  * the node dropped, or whose message index names another message, is not this deployment's exit.
  * The witness's leaf follows the positions the node reports, and an identical exit (same payee, amount
- * and label) elsewhere would pass the Outbox's root check, so the reads must agree with each other: the
- * block the witness reads carries the receipt's hash and holds the ticket's transaction at the receipt's
- * index; the epoch's checkpoint list is numbered consecutively and has one entry per entry of the epoch's
- * messages; and the block lies in its listed checkpoint's blocks at its own index. This catches
- * inconsistent answers, such as a receipt left from before a reorg. A node that answers falsely but
- * consistently (a forged body, or checkpoints reordered and renumbered to match) still passes: only the
- * Outbox's root is anchored on Ethereum.
- * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt names another transaction, its block
- * another hash or another transaction at its index, or the block, checkpoint list and messages disagree
+ * and label) elsewhere would pass the Outbox's root check, so a witness is returned only from reads that
+ * agree (`agreeing`). This catches inconsistent answers, such as a receipt left from before a reorg. A node
+ * that answers falsely but consistently (a forged body, or checkpoints reordered, renumbered and rehashed
+ * to match) still passes: only the Outbox's root is anchored on Ethereum.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt names another transaction, or a witness is
+ * built, or its build fails, from reads that disagree
  */
 async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<ExitProof | undefined> {
 	const receipt = await receiptOf(c, t.l2TxHash)
@@ -296,9 +298,28 @@ async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<Exit
 	if (!receipt.txEffect) return undefined
 	const hash = exitMessageHash(c.deployment, t)
 	if (!receipt.txEffect.l2ToL1Msgs[t.messageIndexInTx]?.equals(hash)) throw new BridgeClientError("TICKET_NOT_FOUND")
-	const node = witnessNode(c, t.l2TxHash, receipt)
-	const w = await computeL2ToL1MembershipWitness(node, rootsOf(c, at), hash, receipt, t.messageIndexInTx)
+	const { node, agree } = witnessReads(c, t.l2TxHash, receipt)
+	const roots = rootsOf(c, at)
+	let rootsRead = false
+	const outbox: OutboxRootsReader = {
+		getRoots: async (epoch) => {
+			const held = await roots.getRoots(epoch)
+			rootsRead = true
+			return held
+		},
+	}
+	// The checks keep a witness from being built out of reads that disagree, so they apply only where one is
+	// built; elsewhere the ticket reads as proving, since reads near the tip, a moment apart, disagree honestly.
+	let w: Awaited<ReturnType<typeof computeL2ToL1MembershipWitness>>
+	try {
+		w = await computeL2ToL1MembershipWitness(node, outbox, hash, receipt, t.messageIndexInTx)
+	} catch (err) {
+		// Past the roots, the SDK throws only while building; reads that disagree are then why it failed.
+		if (rootsRead && !agree(Number.POSITIVE_INFINITY)) throw new BridgeClientError("RPC_INCONSISTENT")
+		throw err
+	}
 	if (!w) return undefined
+	if (!agree(w.numCheckpointsInEpoch)) throw new BridgeClientError("RPC_INCONSISTENT")
 	return {
 		epoch: BigInt(w.epochNumber),
 		leafId: getL2ToL1MessageLeafId(w),
@@ -314,45 +335,39 @@ type EpochMessages = Awaited<ReturnType<ExitNode["getL2ToL1Messages"]>>
 type Placement = { blockHash?: { toString(): string }; txIndexInBlock?: number }
 
 /**
- * The node the witness reads, refusing a block, checkpoint list or message list that disagrees with the
- * receipt or each other, as `RPC_INCONSISTENT`. The witness reads the block without its body; the same read
- * asks for it, so no request is added. Hardening against inconsistent answers, not against a node that lies
- * consistently.
+ * The node the witness reads, keeping each answer, and `agree(covered)`: whether those answers agree
+ * (`agreeing`) over the epoch's first `covered` checkpoints. The witness reads the block without its body;
+ * the same read asks for it, so no request is added.
  */
-function witnessNode(c: ExitContext, tx: Hex, receipt: Placement): Parameters<typeof computeL2ToL1MembershipWitness>[0] {
-	const seen: { block?: FullBlock; checkpoints?: Checkpoints; messages?: EpochMessages } = {}
-	// The witness reads all three at once, so each read checks whatever has landed before it.
-	const agree = () => {
-		const { block, checkpoints, messages } = seen
-		if (checkpoints && messages && messages.length !== checkpoints.length) throw new BridgeClientError("RPC_INCONSISTENT")
-		if (block && checkpoints && !inItsCheckpoint(block, checkpoints)) throw new BridgeClientError("RPC_INCONSISTENT")
-	}
-	const getL2ToL1Messages = async (epoch: Parameters<ExitNode["getL2ToL1Messages"]>[0]) => {
-		seen.messages = await c.node.getL2ToL1Messages(epoch)
-		agree()
-		return seen.messages
-	}
-	const getBlock = async (n: Parameters<ExitNode["getBlock"]>[0]) => {
-		const block = await c.node.getBlock(n, { includeTransactions: true })
-		if (block && !atPosition(block, tx, receipt)) throw new BridgeClientError("RPC_INCONSISTENT")
-		seen.block = block
-		agree()
-		return block
-	}
-	const getCheckpointsData = async (q: Parameters<ExitNode["getCheckpointsData"]>[0]) => {
-		const checkpoints = await c.node.getCheckpointsData(q)
-		const first = checkpoints[0]?.checkpointNumber ?? 0
-		if (!checkpoints.every((cp, i) => cp.checkpointNumber === first + i)) throw new BridgeClientError("RPC_INCONSISTENT")
-		seen.checkpoints = checkpoints
-		agree()
-		return checkpoints
-	}
-	return {
-		getL2ToL1Messages,
+function witnessReads(c: ExitContext, tx: Hex, receipt: Placement) {
+	const seen: Partial<Seen> = {}
+	const node: Parameters<typeof computeL2ToL1MembershipWitness>[0] = {
+		getL2ToL1Messages: async (epoch) => (seen.messages = await c.node.getL2ToL1Messages(epoch)),
 		getTxReceipt: c.node.getTxReceipt.bind(c.node),
-		getBlock: getBlock as ExitNode["getBlock"],
-		getCheckpointsData,
+		getBlock: (async (n: Parameters<ExitNode["getBlock"]>[0]) =>
+			(seen.block = await c.node.getBlock(n, { includeTransactions: true }))) as ExitNode["getBlock"],
+		getCheckpointsData: async (q) => (seen.checkpoints = await c.node.getCheckpointsData(q)),
 	}
+	return { node, agree: (covered: number) => agreeing(seen, tx, receipt, covered) }
+}
+
+type Seen = { block: FullBlock | undefined; checkpoints: Checkpoints; messages: EpochMessages }
+
+/**
+ * Whether the witness's reads agree with the receipt and each other: the block carries the receipt's hash
+ * and holds `tx` at the receipt's index; the checkpoint list is numbered consecutively; each of the first
+ * `covered` checkpoints both lists hold carries the out hash of the message entry at its index, so the SDK
+ * finds the block's checkpoint at its place in the epoch; and the block lies in its checkpoint at its index.
+ * Lists that differ only past those checkpoints agree.
+ */
+function agreeing(seen: Partial<Seen>, tx: Hex, receipt: Placement, covered: number): boolean {
+	const { block, checkpoints = [], messages = [] } = seen
+	if (!block || !atPosition(block, tx, receipt)) return false
+	const first = checkpoints[0]?.checkpointNumber ?? 0
+	if (!checkpoints.every((cp, i) => cp.checkpointNumber === first + i)) return false
+	const shared = checkpoints.slice(0, Math.min(covered, messages.length))
+	if (!shared.every((cp, i) => computeCheckpointOutHash(messages[i] ?? []).equals(cp.checkpointOutHash))) return false
+	return inItsCheckpoint(block, checkpoints)
 }
 
 /**

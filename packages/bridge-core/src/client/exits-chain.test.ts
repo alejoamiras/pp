@@ -8,7 +8,7 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeL2ToL1MessageHash, computeLogTag } from "@aztec-labs/stdlib/hash"
 import { MAX_LOGS_PER_TAG } from "@aztec-labs/stdlib/interfaces/api-limit"
 import { Tag } from "@aztec-labs/stdlib/logs"
-import { computeL2ToL1MembershipWitnessFromMessagesInEpoch } from "@aztec-labs/stdlib/messaging"
+import { computeCheckpointOutHash, computeL2ToL1MembershipWitnessFromMessagesInEpoch } from "@aztec-labs/stdlib/messaging"
 import { TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { OutboxAbi } from "@aztec-foundation/l1-artifacts/OutboxAbi"
 import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
@@ -104,8 +104,13 @@ async function world(o: { twin?: boolean; split?: boolean } = {}) {
 		(_, n) => computeL2ToL1MembershipWitnessFromMessagesInEpoch(inEpoch.slice(0, n + 1), messages[TX_A][0]!, 0, 0, 0, 0).root,
 	)
 	const checkpoints = o.split
-		? perBlock.map((_, i) => ({ checkpointNumber: i + 1, startBlock: 5 + i, blockCount: 1 }))
-		: [{ checkpointNumber: 1, startBlock: 5, blockCount: perBlock.length }]
+		? perBlock.map((_, i) => ({
+				checkpointNumber: i + 1,
+				startBlock: 5 + i,
+				blockCount: 1,
+				checkpointOutHash: computeCheckpointOutHash(inEpoch[i]!),
+			}))
+		: [{ checkpointNumber: 1, startBlock: 5, blockCount: perBlock.length, checkpointOutHash: computeCheckpointOutHash(inEpoch[0]!) }]
 	const tag = async (kind: keyof typeof SIGNATURES) =>
 		new Tag(await computeLogTag((await EventSelector.fromSignature(SIGNATURES[kind])).toField(), DomainSeparator.EVENT_LOG_TAG))
 	const field = (v: string | bigint) => new Fr(BigInt(v))
@@ -140,6 +145,8 @@ async function world(o: { twin?: boolean; split?: boolean } = {}) {
 				: a.logIndexWithinTx > b.logIndexWithinTx
 	const state = {
 		posted: false,
+		/** Once posted, how many of the epoch's first checkpoints the Outbox's highest root covers. */
+		provenCheckpoints: Number.POSITIVE_INFINITY,
 		head: 300n,
 		cachedHead: undefined as bigint | undefined,
 		/** How far the reader's backend trails the one that serves receipts, at each next latest-header read; then 0. */
@@ -222,7 +229,9 @@ async function world(o: { twin?: boolean; split?: boolean } = {}) {
 		if (to !== D.outbox) throw new Error(`unexpected call to ${to}`)
 		const { functionName, args } = decodeFunctionData({ abi: OutboxAbi, data })
 		if (functionName === "getRoots") {
-			const held = Array.from({ length: 32 }, (_, i) => (state.posted && roots[i] ? roots[i].toString() : zero)) as Hex[]
+			const held = Array.from({ length: 32 }, (_, i) =>
+				state.posted && roots[i] && i < state.provenCheckpoints ? roots[i].toString() : zero,
+			) as Hex[]
 			return encodeFunctionResult({ abi: OutboxAbi, functionName, result: held as never })
 		}
 		if (functionName !== "hasMessageBeenConsumedAtEpoch") throw new Error(`unexpected ${functionName}`)
@@ -453,7 +462,7 @@ describe("exit tickets", () => {
 		expect(await status(c, ragequit!)).toBe("ready")
 	})
 
-	it("refuses a witness whose receipt places the ticket where another transaction's identical exit sits, or names another block hash", async () => {
+	it("refuses a witness built where the receipt puts the ticket at another transaction's identical exit, names another block hash or the block comes without its body, and reads proving while no root covers it", async () => {
 		const { c, state, node } = await world({ twin: true })
 		state.posted = true
 		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
@@ -461,30 +470,46 @@ describe("exit tickets", () => {
 		const [honest, first] = await Promise.all([witnessOf(c, twin), witnessOf(c, { ...out, l2TxHash: TX_B, messageIndexInTx: 0 })])
 		expect(honest?.leafId).not.toBe(first?.leafId)
 		const read = node.getTxReceipt.getMockImplementation()!
-		// C's own hash and effect, at B's position: B's first message is identical to C's.
-		node.getTxReceipt.mockImplementation(async (h, o) => {
-			const r = await read(h, o)
-			return (h.toString() === TX_C ? { ...r, blockNumber: 6, blockHash: toHex(6, { size: 32 }) } : r) as never
-		})
-		await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
-		node.getTxReceipt.mockImplementation(async (h, o) => ({ ...(await read(h, o)), blockHash: toHex(0x99n, { size: 32 }) }) as never)
-		await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
-		node.getTxReceipt.mockImplementation(read)
-		// A block served without the body it was asked for.
 		const block = node.getBlock.getMockImplementation()!
-		node.getBlock.mockImplementationOnce(async (n) => block(n))
-		await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		for (const disagree of [
+			// C's own hash and effect, at B's position: B's first message is identical to C's.
+			() =>
+				node.getTxReceipt.mockImplementation(async (h, o) => {
+					const r = await read(h, o)
+					return (h.toString() === TX_C ? { ...r, blockNumber: 6, blockHash: toHex(6, { size: 32 }) } : r) as never
+				}),
+			() =>
+				node.getTxReceipt.mockImplementation(
+					async (h, o) => ({ ...(await read(h, o)), blockHash: toHex(0x99n, { size: 32 }) }) as never,
+				),
+			() => node.getBlock.mockImplementation(async (n) => block(n)),
+		]) {
+			disagree()
+			state.posted = true
+			await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+			state.posted = false
+			expect(await status(c, twin)).toBe("proving")
+			node.getTxReceipt.mockImplementation(read)
+			node.getBlock.mockImplementation(block)
+		}
+		state.posted = true
 		expect((await witnessOf(c, twin))?.leafId).toBe(honest?.leafId)
 	})
 
-	it("refuses a checkpoint list out of order, with a gap or missing its first, or a block outside its checkpoint, and keeps an honest one", async () => {
+	it("refuses a witness built from a checkpoint list out of order, with a gap or missing its first, or a block outside its checkpoint, reads proving while no root covers it, and keeps an honest one", async () => {
 		const { c, state, node } = await world({ twin: true, split: true })
 		state.posted = true
 		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
 		const twin: ExitTicket = { ...out, l2TxHash: TX_C, messageIndexInTx: 0 }
 		const [honest, first] = await Promise.all([witnessOf(c, twin), witnessOf(c, { ...out, l2TxHash: TX_B, messageIndexInTx: 0 })])
 		expect([honest?.leafId, first?.leafId].every((id) => id !== undefined) && honest?.leafId !== first?.leafId).toBe(true)
-		const cp = (n: number, startBlock = 4 + n, blockCount = 1) => ({ checkpointNumber: n, startBlock, blockCount })
+		const hashes = (await node.getCheckpointsData({})).map((x) => x.checkpointOutHash)
+		const cp = (n: number, startBlock = 4 + n, blockCount = 1) => ({
+			checkpointNumber: n,
+			startBlock,
+			blockCount,
+			checkpointOutHash: hashes[n - 1],
+		})
 		// Each list would put C's checkpoint where B's identical exit sits, or its block where it is not: C's
 		// block 7 below its checkpoint's first block, at index 1 where the node says 0, or past its blocks.
 		for (const list of [
@@ -495,10 +520,71 @@ describe("exit tickets", () => {
 			[cp(1), cp(2), cp(3, 6, 2)],
 			[cp(1), cp(2), cp(3, 7, 0)],
 		]) {
+			state.posted = true
 			node.getCheckpointsData.mockResolvedValueOnce(list as never)
 			await expect(witnessOf(c, twin)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+			state.posted = false
+			node.getCheckpointsData.mockResolvedValueOnce(list as never)
+			expect(await status(c, twin)).toBe("proving")
 		}
+		state.posted = true
 		expect((await witnessOf(c, twin))?.leafId).toBe(honest?.leafId)
+	})
+
+	it("reads a witness whose build fails on reads that disagree as inconsistent, never as proving", async () => {
+		const { c, state, node } = await world({ twin: true, split: true })
+		state.posted = true
+		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
+		const inC: ExitTicket = { ...out, l2TxHash: TX_C, messageIndexInTx: 0 }
+		const [first, ...rest] = (await node.getL2ToL1Messages()) as Fr[][][][]
+		// The first checkpoint's messages unlike its out hash and the Outbox's root, so the SDK's root check throws.
+		const altered = [[[[...first![0]![0]!, Fr.random()]]], ...rest]
+		node.getL2ToL1Messages.mockResolvedValueOnce(altered as never)
+		await expect(witnessOf(c, inC)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		node.getL2ToL1Messages.mockResolvedValueOnce(altered as never)
+		await expect(status(c, inC)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	// Near the tip, a checkpoint can land between the epoch's two list reads, or each read can reach a replica
+	// at another height: one list then holds a trailing checkpoint the other lacks.
+	it("reads a ticket as proving while the epoch's message and checkpoint lists differ by a trailing checkpoint", async () => {
+		const { c, node } = await world({ twin: true, split: true })
+		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
+		const [inB, inC]: ExitTicket[] = [
+			{ ...out, l2TxHash: TX_B, messageIndexInTx: 0 },
+			{ ...out, l2TxHash: TX_C, messageIndexInTx: 0 },
+		]
+		const messages = (await node.getL2ToL1Messages()) as unknown[]
+		const checkpoints = (await node.getCheckpointsData({})) as unknown[]
+		for (const [ticket, messageCount, checkpointCount] of [
+			[inC, 3, 2],
+			[inB, 3, 2],
+			[inC, 2, 3],
+		] as const) {
+			node.getL2ToL1Messages.mockResolvedValueOnce(messages.slice(0, messageCount) as never)
+			node.getCheckpointsData.mockResolvedValueOnce(checkpoints.slice(0, checkpointCount) as never)
+			expect(await status(c, ticket)).toBe("proving")
+		}
+	})
+
+	it("builds a covered ticket's witness while the epoch's lists differ by a checkpoint past the ones the Outbox covers", async () => {
+		const { c, state, node } = await world({ twin: true, split: true })
+		state.posted = true
+		state.provenCheckpoints = 2
+		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
+		const inB: ExitTicket = { ...out, l2TxHash: TX_B, messageIndexInTx: 0 }
+		const honest = await witnessOf(c, inB)
+		expect(honest?.numCheckpointsInEpoch).toBe(2n)
+		const messages = (await node.getL2ToL1Messages()) as unknown[]
+		const checkpoints = (await node.getCheckpointsData({})) as unknown[]
+		for (const [messageCount, checkpointCount] of [
+			[3, 2],
+			[2, 3],
+		] as const) {
+			node.getL2ToL1Messages.mockResolvedValueOnce(messages.slice(0, messageCount) as never)
+			node.getCheckpointsData.mockResolvedValueOnce(checkpoints.slice(0, checkpointCount) as never)
+			expect(await witnessOf(c, inB)).toEqual(honest)
+		}
 	})
 
 	it("reads a ticket as proving while its transaction comes back without its effect", async () => {
