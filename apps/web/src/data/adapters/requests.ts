@@ -205,6 +205,7 @@ export function stackRequests(
 			if (held === null) throw new BridgeFailure("CONTEXT_CHANGED")
 			if (!held.grant.accounts.includes(owner)) throw new BridgeFailure("RECIPIENT_NOT_IN_WALLET")
 			if (!held.grant.privateEvents.includes(token)) throw new BridgeFailure("NOT_GRANTED")
+			const record = statuses.listing(owner)
 			await registerScoped(d.aztec, held, ["token"])
 			const filter = { contractAddress: sdk(token), scopes: [sdk(owner)] }
 			// Read before the wallet answers: an opening listed above this tip may still move to an earlier block.
@@ -213,7 +214,7 @@ export function stackRequests(
 				const found = await held.wallet.getPrivateEvents(await requestOpened(), filter)
 				const opens = opensFor(owner)
 				const rows = await parseOpenedRequests(found, opens)
-				statuses.listed(owner, await openingsOf(found, rows, finalized, opens))
+				record(await openingsOf(found, rows, finalized, opens))
 				return rows
 			} catch (err) {
 				throw isSchemaRefusal(err) ? new BridgeFailure("EVENTS_UNREADABLE") : err

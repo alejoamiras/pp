@@ -220,6 +220,48 @@ test("a recipient is known per sender, as a first contact's handshake is", async
 	])
 })
 
+test("forgetting recipients makes every recipient new again, and leaves a held send held", async () => {
+	const { result } = tx()
+	const to = `0x${"2d".repeat(32)}` as AztecAddress
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, landing, { ...OPTS, recipient: to })
+		await result.current.run("unshield", ACCOUNTS.sender as AztecAddress, unanswered(), OPTS)
+	})
+	act(() => result.current.forgetRecipients())
+	expect([result.current.isNewRecipient(FROM, to), result.current.blocked("unshield", ACCOUNTS.sender as AztecAddress)]).toEqual([
+		true,
+		"TX_UNSETTLED",
+	])
+})
+
+test("a send begun before recipients were forgotten lands without making its recipient known again, whether it answers or a Refresh lands it", async () => {
+	const { result } = tx({ receipts: included() })
+	let answer: (s: Sent) => void = () => {}
+	const late = async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		return new Promise((ok) => (answer = ok))
+	}
+	let running: Promise<unknown> = Promise.resolve()
+	act(() => {
+		running = result.current.run("transferPrivate", FROM, late, { ...OPTS, recipient: OTHER })
+	})
+	act(() => result.current.forgetRecipients())
+	await act(async () => {
+		answer({ status: "success", txHash: TX_HASH })
+		await running
+	})
+	expect(result.current.isNewRecipient(FROM, OTHER)).toBe(true)
+	const sender = ACCOUNTS.sender as AztecAddress
+	await act(async () => {
+		await result.current.run("transferPrivate", sender, unanswered(), { ...OPTS, recipient: OTHER })
+	})
+	act(() => result.current.forgetRecipients())
+	await act(async () => {
+		await result.current.check()
+	})
+	expect([result.current.blocked("transferPrivate", sender), result.current.isNewRecipient(sender, OTHER)]).toEqual([null, true])
+})
+
 test("check returns nothing for a receipt read whose chunk failed to load: the send stays held, and a later check reads it again", async () => {
 	const aztec = vi
 		.fn<ReceiptPort["aztec"]>()

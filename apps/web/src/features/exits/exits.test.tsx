@@ -43,6 +43,7 @@ function withViews(p: { tickets(payee: Address): Promise<ExitView[]>; settle: Ex
 			return v.status
 		},
 		settle: p.settle,
+		forget: () => {},
 	}
 }
 
@@ -446,6 +447,7 @@ describe("exits", () => {
 						tickets: async () => [{ key: view.key, body, ticket: view.ticket }, unread],
 						status: () => new Promise<ExitStatus>((ok, fail) => reads.push({ ok, fail })),
 						settle: vi.fn(),
+						forget: () => {},
 					},
 				}
 			},

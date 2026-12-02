@@ -1,4 +1,3 @@
-import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { type Address, createPublicClient, type Hash, type Hex, http, type WalletClient } from "viem"
@@ -23,11 +22,13 @@ import {
 } from "./exits-chain"
 import type { KeyValueStore } from "./journal"
 import { laggingTolerant } from "./lagging"
+import { bridgeNode } from "./node-transport"
 import { type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
 import { prepareBridgeSpend } from "./prepare"
 import { type RecordsContext, type RecoveredBridge, records, recover } from "./records"
 import type { BridgeSession } from "./session"
 import { type SubmitOptions, type SubmitReader, submit } from "./submit"
+import { onceFulfilled } from "./once"
 import { type BatchContext, type BatchItem, type BatchOptions, portalCapacity, submitBatch } from "./submit-batch"
 import { type ClientTiming, clientTiming, LOCAL_TIMING } from "./timing"
 import type { BridgeReceipt, BridgeRecordView, ExitStatus, ExitTicket, PreparedBridgeSpend } from "./types"
@@ -137,7 +138,7 @@ export function createBridgeClient(a: { manifest: StackManifest; journal: KeyVal
 
 /** The L1 reader polls at `timing`'s interval, and its block-naming reads outlast a lagging backend. */
 export function clientIo(manifest: StackManifest, store: KeyValueStore, timing: ClientTiming = LOCAL_TIMING): ClientIo {
-	return { reader: l1Reader(manifest.l1Rpc, timing), node: createAztecNodeClient(manifest.aztecNode), store }
+	return { reader: l1Reader(manifest.l1Rpc, timing), node: bridgeNode(manifest.aztecNode), store }
 }
 
 /**
@@ -161,15 +162,8 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	const named = namedDeployment(manifest)
 	const { reader, node, store } = io
 	const preflights = new Preflights()
-	let verified: Promise<ClientDeployment> | undefined
 	// Kept once it passes; a failed check, a transient read included, runs again on the next call.
-	const deployment = () => {
-		verified ??= verifyDeployment(reader, node, named).catch((e: unknown) => {
-			verified = undefined
-			throw e
-		})
-		return verified
-	}
+	const deployment = onceFulfilled(() => verifyDeployment(reader, node, named))
 	const { receiptTimeoutMs } = timing
 	const submitContext = async (): Promise<BatchContext> => ({
 		deployment: await deployment(),

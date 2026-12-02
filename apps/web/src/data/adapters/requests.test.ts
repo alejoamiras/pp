@@ -172,7 +172,12 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		clock.now += ms
 		for (const d of deadlines) if (d.due <= clock.now) d.fire()
 	}
-	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => held }
+	let connected = held
+	/** The page connects again: the same account and grant through a wallet object it has not registered with. */
+	const reconnect = () => {
+		connected = { ...held, wallet: { ...wallet } as unknown as Wallet }
+	}
+	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => connected }
 	const requests = stackRequests({
 		aztec,
 		sponsoredFpc: FPC,
@@ -182,19 +187,48 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		statusGapMs: GAP_MS,
 	})
 	const handoff = vi.fn()
-	/** Lists `rows` as `owner`'s wallet answers: each opened in its block, in a transaction of its own. The listing reads the tips once. */
+	/** The wallet's events for `rows`: each opened in its block, in a transaction of its own. */
+	const events = (rows: { commitment: bigint; block: unknown }[]) =>
+		rows.map((r, i) => ({
+			event: { commitment: r.commitment, key: 1n, label: LISTED.label, randomness: r.commitment },
+			metadata: { txHash: hex(BigInt(i + 1)), l2BlockNumber: r.block },
+		}))
+	/** Lists `rows` as `owner`'s wallet answers. The listing reads the tips once. */
 	const list = async (rows: { commitment: bigint; block: unknown }[], owner = ME) => {
-		wallet.getPrivateEvents.mockResolvedValueOnce(
-			rows.map((r, i) => ({
-				event: { commitment: r.commitment, key: 1n, label: LISTED.label, randomness: r.commitment },
-				metadata: { txHash: hex(BigInt(i + 1)), l2BlockNumber: r.block },
-			})),
-		)
+		wallet.getPrivateEvents.mockResolvedValueOnce(events(rows))
 		return requests.requestCodes(owner)
+	}
+	/** Starts a listing whose wallet answer waits for the returned function. */
+	const listLater = (owner = ME) => {
+		let answer = (_: unknown) => {}
+		const answered = new Promise((resolve) => {
+			answer = resolve
+		})
+		wallet.getPrivateEvents.mockImplementationOnce(() => answered)
+		const listing = requests.requestCodes(owner)
+		return (rows: { commitment: bigint; block: unknown }[]) => {
+			answer(events(rows))
+			return listing
+		}
 	}
 	const pageReads = () =>
 		node.getPublicLogsByTags.mock.calls.map(([q]) => q as { fromBlock?: number; referenceBlock?: unknown; toBlock?: number })
-	return { wallet, node, requests, handoff, clock, tips, expire, advance, list, pageReads, on: () => ({ epoch: 3, handoff }) }
+	return {
+		wallet,
+		node,
+		requests,
+		handoff,
+		clock,
+		tips,
+		expire,
+		advance,
+		events,
+		list,
+		listLater,
+		reconnect,
+		pageReads,
+		on: () => ({ epoch: 3, handoff }),
+	}
 }
 const calledFns = (p: ExecutionPayload) => p.calls.map((c) => c.name)
 const pay = (r: ReturnType<typeof rig>, amount = 5n) => r.requests.payRequest(ME, { code: CODE, amount }, r.on())
@@ -546,6 +580,119 @@ describe("request status", () => {
 				.sort(),
 		).toEqual([windowOf(30_000), windowOf(9_000)].sort())
 		await expect(rig({ grant }).requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	test("a listing answered after one that started later does not take back the later one's rows", async () => {
+		const r = rig()
+		const older = r.listLater()
+		await r.list([
+			{ commitment: CODE.commitment, block: 9_000 },
+			{ commitment: 0xc3n, block: 9_100 },
+		])
+		await older([
+			{ commitment: CODE.commitment, block: 9_000 },
+			{ commitment: 0xc5n, block: 5 },
+		])
+		await expect(r.requests.requestStatus(0xc3n)).resolves.toBe("waiting")
+		// Nor does it add a row of its own, or move the read down to it.
+		await expect(r.requests.requestStatus(0xc5n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		expect(r.pageReads().every((q) => q.fromBlock === windowOf(9_000))).toBe(true)
+
+		// One that started later but failed takes nothing back: the earlier one's rows are the latest read.
+		const earlier = r.listLater()
+		r.wallet.getPrivateEvents.mockRejectedValueOnce(new Error("socket closed"))
+		await expect(r.requests.requestCodes(ME)).rejects.toThrow("socket closed")
+		await earlier([{ commitment: 0xc4n, block: 9_200 }])
+		await expect(r.requests.requestStatus(0xc4n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(0xc3n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+
+		// In the ordinary order, the earlier one finishing first, the later one's rows are recorded after it.
+		const first = r.listLater()
+		const second = r.listLater()
+		await first([{ commitment: 0xc8n, block: 9_500 }])
+		await second([{ commitment: 0xc9n, block: 9_600 }])
+		await expect(r.requests.requestStatus(0xc9n)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(0xc8n)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	test("a listing's place is taken per account when it starts, before its first read", async () => {
+		const r = rig({ grant: grantAt("2e", (c) => c, [ME, OTHER]) })
+		// The first listing waits on its wallet's registration; after a reconnect a second one runs to the end.
+		let release = () => {}
+		r.wallet.registerContract.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					release = resolve
+				}),
+		)
+		const stalled = r.requests.requestCodes(ME)
+		await vi.waitFor(() => expect(r.wallet.registerContract).toHaveBeenCalledOnce())
+		r.reconnect()
+		await r.list([
+			{ commitment: CODE.commitment, block: 9_000 },
+			{ commitment: 0xc3n, block: 9_100 },
+		])
+		r.wallet.getPrivateEvents.mockResolvedValueOnce(r.events([{ commitment: CODE.commitment, block: 9_000 }]))
+		release()
+		await stalled
+		await expect(r.requests.requestStatus(0xc3n)).resolves.toBe("waiting")
+		// Another account's later listing does not stand in the way of this one's.
+		const mine = r.listLater(ME)
+		await r.list([{ commitment: 0xc6n, block: 9_300 }], OTHER)
+		await mine([{ commitment: 0xc7n, block: 9_400 }])
+		await expect(r.requests.requestStatus(0xc7n)).resolves.toBe("waiting")
+	})
+
+	test("a listing answered after one that started later still lowers the start of an opening both list at one block", async () => {
+		const r = rig({ tips: { proposed: 40_000, finalized: 30_000 } })
+		const older = r.listLater()
+		await vi.waitFor(() => expect(r.wallet.getPrivateEvents).toHaveBeenCalledTimes(1))
+		r.tips.finalized = 39_990
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await older([{ commitment: CODE.commitment, block: 35_000 }])
+		await r.requests.requestStatus(CODE.commitment)
+		// One at another block neither moves the shown row to its block nor lowers it, now or at the next listing.
+		r.tips.finalized = 20_000
+		const stale = r.listLater()
+		await vi.waitFor(() => expect(r.wallet.getPrivateEvents).toHaveBeenCalledTimes(3))
+		r.tips.finalized = 39_990
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await stale([{ commitment: CODE.commitment, block: 34_000 }])
+		await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("waiting")
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await r.requests.requestStatus(CODE.commitment)
+		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001), windowOf(30_001), windowOf(30_001)])
+	})
+
+	test.each(["between the two after it", "after both"])(
+		"a late listing's tip stays with its block when the row moves away and back, answered %s",
+		async (when) => {
+			chain.log = [{ commitment: CODE.commitment, block: 31_001 }]
+			const r = rig({ tips: { proposed: 40_000, finalized: 30_000 } })
+			const late = r.listLater()
+			await vi.waitFor(() => expect(r.wallet.getPrivateEvents).toHaveBeenCalledOnce())
+			r.tips.finalized = 30_500
+			await r.list([{ commitment: CODE.commitment, block: 31_000 }])
+			if (when === "between the two after it") await late([{ commitment: CODE.commitment, block: 35_000 }])
+			r.tips.finalized = 39_990
+			await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+			if (when === "after both") await late([{ commitment: CODE.commitment, block: 35_000 }])
+			await expect(r.requests.requestStatus(CODE.commitment)).resolves.toBe("paid")
+		},
+	)
+
+	test("a late listing keeps its tip for an opening the recorded one shows unusable, for the next listing at that block", async () => {
+		const r = rig({ tips: { proposed: 40_000, finalized: 30_000 } })
+		const late = r.listLater()
+		await vi.waitFor(() => expect(r.wallet.getPrivateEvents).toHaveBeenCalledOnce())
+		r.tips.finalized = 39_990
+		await r.list([{ commitment: CODE.commitment, block: undefined }])
+		await late([{ commitment: CODE.commitment, block: 35_000 }])
+		// The row stays unusable until a recorded listing shows it at a block.
+		await expect(r.requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		await r.list([{ commitment: CODE.commitment, block: 35_000 }])
+		await r.requests.requestStatus(CODE.commitment)
+		expect(r.pageReads().map((q) => q.fromBlock)).toEqual([windowOf(30_001)])
 	})
 
 	test("unusable, failed or stalled tips or pages read unknown; a payment gone from the chain reads waiting at the next poll", async () => {

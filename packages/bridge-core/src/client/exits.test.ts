@@ -54,11 +54,17 @@ const reads = (o: Partial<{ witness: boolean | boolean[]; settled: (Hash | null)
 }
 
 describe("exit tickets", () => {
-	it("reads every page of a cursor-paged query", async () => {
-		const pages = [{ items: [1, 2], next: "a" }, { items: [3], next: "b" }, { items: [4] }]
-		const fetch = vi.fn(async (after: string | undefined) => pages[after === undefined ? 0 : after === "a" ? 1 : 2] ?? { items: [] })
+	it("reads pages of a cursor-paged query past a short one, until one comes back empty", async () => {
+		const pages: Record<string, { items: number[]; next?: string }> = {
+			"": { items: [1, 2], next: "a" },
+			a: { items: [3], next: "b" },
+			b: { items: [4], next: "c" },
+			c: { items: [] },
+		}
+		const fetch = vi.fn(async (after: string | undefined) => pages[after ?? ""] as { items: number[]; next?: string })
 		expect(await allPages(fetch)).toEqual([1, 2, 3, 4])
-		expect(fetch.mock.calls.map((c) => c[0])).toEqual([undefined, "a", "b"])
+		expect(fetch.mock.calls.map((c) => c[0])).toEqual([undefined, "a", "b", "c"])
+		await expect(allPages(async () => ({ items: [1] }))).rejects.toThrow("gave no cursor")
 	})
 
 	it("gives identical tickets in one transaction successive occurrences", () => {

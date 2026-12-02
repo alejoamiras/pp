@@ -151,15 +151,19 @@ export function AppProvider({ source, frame, children }: Props) {
 	}, [session, queryClient])
 
 	const { connect } = side
+	const { forgetRecipients } = tx
+	// Held sends and the revert wait stay: they describe transactions that may still land, which forgetting does not change.
 	const forget = useCallback(async () => {
 		bridge.close()
 		eth.signOut()
 		await connect.close()
 		await source.sessions.forget()
 		queryClient.clear()
+		source.exits.forget()
+		forgetRecipients()
 		setPayees([])
 		go("home")
-	}, [bridge, eth, connect, source, queryClient, go])
+	}, [bridge, eth, connect, source, queryClient, forgetRecipients, go])
 
 	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const collecting = useInFlight<CollectFailure>()
