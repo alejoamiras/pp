@@ -67,6 +67,26 @@ Ethereum wallet holding the demo's pool user. It takes two minutes:
    then send from anvil's account 12 with no wallet prompt. A wallet switch or a sign-out ends that
    choice.
 
+## When a send is done
+
+The page shows an Aztec send as done at the first block that includes it. The send is settled only
+once that block is checkpointed on Ethereum. If the network replaces the block and the transaction
+is not included again, nothing was sent, though the page said done. What the user then sees:
+
+- No funds are lost. The notes the send spent are spendable again, and balances are right on the
+  next read.
+- A recipient may be unpaid without the sender being told.
+- In a send of several steps, that step counts as paid.
+- A withdrawal to Ethereum never shows its ticket.
+- A claim is offered again on the next visit, once its account is connected.
+
+When a shield, an unshield or a withdrawal from a label reverts, the page holds private sends,
+unshields, withdrawals from a label, shields, request openings and claims, for every account, until
+the node marks that revert final. Once the node's finalized block reaches the revert's block, the
+page reads the transaction again before it ends the hold. If it reads included, the page shows it as
+done by the same rule and ends the hold. If it is never read again as included or reverted, the hold
+stays until the page reloads.
+
 ## The allow-list check
 
 A snapshot is untrusted input from the bot, so it is parsed and hashed only in the worker, and only
