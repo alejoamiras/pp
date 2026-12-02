@@ -25,7 +25,7 @@ const A20 = (n: string) => `0x${n.repeat(20)}`
 const A32 = (n: string) => `0x${n.repeat(32)}`
 
 /** Fields the target never copies; each value appears nowhere else in the manifest. */
-const SENTINELS = { poster: A32("5e"), birthIntake: A32("5f") }
+const SENTINELS = { poster: A32("2e"), birthIntake: A32("2f") }
 
 /** Loopback only, as the schema requires on 31337; nothing here names a live network. */
 const LOCAL_MANIFEST = {

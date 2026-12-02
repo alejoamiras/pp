@@ -22,7 +22,7 @@ package re-derives it rather than trusting a file.
 | File | Purpose |
 |---|---|
 | `client/` | The bridge client: the session and its keys, the sealed journal, the spend checks, `submit` and `submitBatch` (up to `MAX_BATCH` spends in one Multicall3 `aggregate3`) and their resolver, claims, `records` and `recover`, and exits (`ragequitPayload`, `exitPublicPayload`, `exitPrivatePayload`, `exitTickets`, `exitStatus`, `settle`). `createBridgeClient` wires them over the manifest's RPC and node and checks the deployment once. |
-| `hub-l2.ts` | Reads of the L2 hub: `hubAt`, and an ERC-20's token binding through `token_for` or straight from public storage (`hubBindingAt`). |
+| `hub-l2.ts` | Reads of the L2 hub: `hubAt`, an ERC-20's token binding through `token_for` or straight from public storage (`hubBindingAt`), and the portal the hub records for a token (`hubPortalAt`). |
 | `l1-receipt.ts` / `l1-to-l2-readiness.ts` | The resilient receipt wait, and when an L1→L2 message becomes consumable. |
 | `hub-token.ts` / `portal-address.ts` | The L2 token the hub derives for an ERC-20 (`LabelledToken`, `deployer = hub`, `salt = erc20`, the hub's ASP registry among its constructor arguments) and the portal clone the factory derives (salt = token). Both pinned against the on-chain derivations. |
 | `register-hash.ts` / `claim-secret.ts` | The keystones: the factory's `register` message (Solidity ↔ Noir ↔ TS) and the recipient-committed private-claim secret (Noir ↔ TS, re-exported from `@pp/bridge-spec/claim-secret`). |
@@ -55,8 +55,10 @@ manifest's chain. It also checks that the portal is the factory's CREATE2 clone 
 and the one the factory holds for it, bound to the manifest's hub and vault and to the rollup the
 node follows; that the hub binds the asset to the manifest's token and records the manifest's portal
 for that token, the portal its claims and exits use; and that the portal was created at or after the
-manifest's scan start. The hub's storage is read under this tree's layout, so a hub of another
-layout is refused as a mismatch. Reads are trusted beyond that.
+manifest's scan start. The hub's entries are read at the slots this tree's hub layout names, and
+its class is not checked: an honest hub of another layout reads as a mismatch, but a hub that stores
+these words at these slots passes whatever its code. Reads, and the code at the manifest's
+addresses, are trusted beyond that.
 
 Fees: every L2 transaction the client builds pays through the SponsoredFPC: the claim, and with it
 the recipient's account deployment, which the wallet sends in the same transaction (`preflight`

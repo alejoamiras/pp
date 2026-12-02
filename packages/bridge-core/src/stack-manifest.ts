@@ -15,9 +15,12 @@ const evmAddress = z
 	.string()
 	.regex(/^0x[0-9a-fA-F]{40}$/, "expected a 20-byte 0x hex address")
 	.transform((a) => a as Address)
+/** BN254's scalar field: an Aztec address is one element, and a word at or above this is none. */
+const FIELD_MODULUS = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
 const aztecAddress = z
 	.string()
-	.regex(/^0x[0-9a-fA-F]{64}$/, "expected a 32-byte 0x hex address")
+	.regex(/^0x[0-9a-fA-F]{64}$/, { error: "expected a 32-byte 0x hex address", abort: true })
+	.refine((a) => BigInt(a) < FIELD_MODULUS, "expected an Aztec address, a field element below the BN254 modulus")
 	.transform((a) => a as Hex)
 /** JSON has no bigint, and a JSON number loses precision past 2^53, so bigints travel as decimal strings. */
 const word = z

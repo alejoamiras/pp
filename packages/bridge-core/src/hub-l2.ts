@@ -57,8 +57,8 @@ export async function hubRegistryAt(node: PublicStorageReader, hub: string): Pro
  * The portal the hub records for an L2 token, read as `hubBindingAt` reads a binding: the L1 sender
  * its claim consumes from and the portal its exits pay through. Undefined when it records none; a
  * word wider than an address comes back whole, so it equals no portal. The slot comes from this
- * tree's hub layout, so a hub deployed under another layout reads as a mismatch, which is the right
- * answer for a hub this tree cannot drive.
+ * tree's hub layout, so an honest hub deployed under another layout reads as a mismatch, the right
+ * answer for a hub this tree cannot drive; the read does not establish the hub's class.
  */
 export async function hubPortalAt(node: PublicStorageReader, hub: string, token: string): Promise<string | undefined> {
 	const slot = await deriveStorageSlotInMap(hubSlot("portal_of"), AztecAddress.fromStringUnsafe(token))
