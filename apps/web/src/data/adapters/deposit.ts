@@ -109,8 +109,11 @@ type Call = { readonly to: Address; readonly data: Hex }
 interface Planned {
 	readonly step: DepositStep
 	readonly call: Call
-	/** Whether the chain shows what the step is for at block `at`, its receipt's; a node behind `at` throws. */
-	effect(at: bigint): Promise<boolean>
+	/**
+	 * Whether the chain shows what the step is for in block `at`, its receipt's, read by hash as canonical:
+	 * a node that lacks that block, or holds it off the canonical chain, throws.
+	 */
+	effect(at: Hash): Promise<boolean>
 }
 
 interface Intent {
@@ -125,16 +128,19 @@ function live(d: DepositDeps): void {
 	if (!d.open()) throw fail("SESSION_CLOSED")
 }
 
-const balanceOf = (d: DepositDeps, blockNumber?: bigint) =>
-	d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "balanceOf", args: [d.owner], blockNumber })
+/** Pins a read to one block, by hash and only while canonical; none reads the latest. */
+const inBlock = (blockHash?: Hash) => (blockHash ? { blockHash, requireCanonical: true } : {})
 
-const allowance = (d: DepositDeps, blockNumber: bigint) =>
+const balanceOf = (d: DepositDeps, at?: Hash) =>
+	d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "balanceOf", args: [d.owner], ...inBlock(at) })
+
+const allowance = (d: DepositDeps, at: Hash) =>
 	d.reads.readContract({
 		address: d.terms.token,
 		abi: ERC20_ABI,
 		functionName: "allowance",
 		args: [d.owner, d.manifest.entrypoint],
-		blockNumber,
+		...inBlock(at),
 	})
 
 /** The session's pool asset is the build's token, and the entrypoint's vault, its asset config and the portal's underlying all agree. */
@@ -202,13 +208,13 @@ function preparedDraft(d: DepositDeps, p: PreparedDeposit, c: DepositCall): Draf
 	if (!sameAddress(c.from, d.owner)) throw fail("DEPOSIT_CHECK_FAILED")
 	if (c.kind === "deposit") {
 		if (!sameAddress(c.to, d.manifest.entrypoint)) throw fail("DEPOSIT_CHECK_FAILED")
-		const effect = async (at: bigint) =>
+		const effect = async (at: Hash) =>
 			(await d.reads.readContract({
 				address: d.manifest.poolVault,
 				abi: VAULT_VIEWS,
 				functionName: "commitments",
 				args: [p.commitment],
-				blockNumber: at,
+				...inBlock(at),
 			})) !== 0n
 		return { kind: "deposit", amount: p.value, call: c, effect }
 	}
@@ -243,7 +249,7 @@ async function prepare(d: DepositDeps, intents: Map<string, Intent>, value: bigi
 async function settled(sent: Hash, receipt: MinedReceipt, p: Planned): Promise<DepositStepOutcome> {
 	const txHash = receipt.hash
 	if (receipt.status !== "success") return { status: "failed", code: "DEPOSIT_STEP_REVERTED", txHash }
-	const shows = await p.effect(receipt.blockNumber).catch(() => null)
+	const shows = await p.effect(receipt.blockHash).catch(() => null)
 	if (shows === null) return { status: "uncertain", txHash }
 	if (shows) return { status: "done", txHash }
 	const replaced = txHash.toLowerCase() !== sent.toLowerCase()

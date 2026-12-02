@@ -46,6 +46,7 @@ export function sendFromOwner(
 export interface MinedReceipt {
 	status: "success" | "reverted"
 	blockNumber: bigint
+	blockHash: Hash
 	/** The transaction that mined: another than the one asked for when the wallet replaced it. */
 	hash: Hash
 }
@@ -58,7 +59,10 @@ export function receiptWithin(
 ): Promise<MinedReceipt | null> {
 	// viem answers a replaced transaction with its replacement's receipt; one naming no transaction is none.
 	return reads.waitForTransactionReceipt({ hash, timeout: timing.receiptTimeoutMs, pollingInterval: timing.pollingIntervalMs }).then(
-		(r) => (isHash(r.transactionHash) ? { status: r.status, blockNumber: r.blockNumber, hash: r.transactionHash } : null),
+		(r) =>
+			isHash(r.transactionHash) && isHash(r.blockHash)
+				? { status: r.status, blockNumber: r.blockNumber, blockHash: r.blockHash, hash: r.transactionHash }
+				: null,
 		() => null,
 	)
 }

@@ -15,6 +15,7 @@ const VAULT: Address = "0x0000000000000000000000000000000000000001"
 const PORTAL: Address = "0x0000000000000000000000000000000000000007"
 const OTHER: Address = "0x00000000000000000000000000000000000000b2"
 const COMMITMENT = 77n
+const BLOCK: Hash = `0x${"b1".repeat(32)}`
 const DEPOSIT_DATA: Hex = "0xdead"
 const MINT = parseAbi(["function mint(address to, uint256 amount)"])
 
@@ -23,7 +24,8 @@ const CONFIG = { enabled: true, minAmount: 10n, vettingFeeBPS: 100n, maxRelayFee
 
 /**
  * What the wallet or the chain does with the next send; `speed-up` mines the same call under another hash, `cancel` a
- * self-transfer, and `behind` mines it where the reading node has not caught up: its latest state lacks the effect.
+ * self-transfer, and `behind` mines it in a block the reading node lacks, behind or on another fork: its latest state
+ * lacks the effect.
  */
 type Wallet = "mine" | "revert" | "no-effect" | "cancel" | "speed-up" | "no-receipt" | "reject" | "lose" | "behind"
 
@@ -49,8 +51,8 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 	}
 	const reads = {
 		readContract: vi.fn(
-			async ({ functionName, args, blockNumber }: { functionName: string; args?: readonly unknown[]; blockNumber?: bigint }) => {
-				if (behind && blockNumber !== undefined) throw new Error("header not found")
+			async ({ functionName, args, blockHash }: { functionName: string; args?: readonly unknown[]; blockHash?: Hash }) => {
+				if (behind && blockHash !== undefined) throw new Error("block not found")
 				const answers: Record<string, () => unknown> = {
 					poolVault: () => o.vault ?? VAULT,
 					assets: () => o.config ?? CONFIG,
@@ -71,6 +73,7 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 			return {
 				status: p.wallet === "revert" ? "reverted" : "success",
 				blockNumber: 9n,
+				blockHash: BLOCK,
 				transactionHash: replaced ? `0x${"e".repeat(64)}` : hash,
 			}
 		}),
@@ -192,6 +195,11 @@ describe("the deposit port", () => {
 			expect(await runAll(port, intent)).toEqual(steps.map(() => "done"))
 			expect(c.sent.at(-1)).toEqual({ to: ENTRYPOINT, data: DEPOSIT_DATA })
 			expect(c.state.commitments.get(COMMITMENT)).toBe(1n)
+			// Each step's effect is read in its receipt's block, by hash, as canonical.
+			const pinned = c.reads.readContract.mock.calls.map(([q]) => q as { blockHash?: Hash; requireCanonical?: boolean })
+			expect(pinned.filter((q) => q.blockHash !== undefined)).toEqual(
+				steps.map(() => expect.objectContaining({ blockHash: BLOCK, requireCanonical: true })),
+			)
 		}
 		const c = chain({ balance: 10n })
 		const port = c.port()
@@ -217,6 +225,11 @@ describe("the deposit port", () => {
 		expect(await refusal(port.run(a.id, first.id, handoff))).toBe("DEPOSIT_STEP_REFUSED")
 		expect((await running).status).toBe("done")
 		expect(c.sendTransaction).toHaveBeenCalledTimes(1)
+		// A returned step is a copy: a done step's id stays spent though the page rewrites the next step to carry it.
+		const next = second.id
+		;(second as { id: string }).id = first.id
+		expect(await refusal(port.run(a.id, first.id, handoff))).toBe("DEPOSIT_STEP_REFUSED")
+		expect((await port.run(a.id, next, handoff)).status).toBe("done")
 	})
 
 	test.each([
