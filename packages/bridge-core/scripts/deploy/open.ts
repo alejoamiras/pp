@@ -281,8 +281,8 @@ async function signEntriesPaused(
 		...(o.caps && { type: "eip1559" }),
 	} as never)
 	// viem's `eth_fillTransaction` path takes gas, fees, nonce and type from the endpoint's answer.
-	if (o.caps)
-		assertPrepared(request as Record<string, unknown>, { ...o.caps, type: "eip1559", ...(o.nonce !== undefined && { nonce: o.nonce }) })
+	const want = { ...(o.caps && { ...o.caps, type: "eip1559" }), ...(o.nonce !== undefined && { nonce: o.nonce }) }
+	assertPrepared(request as Record<string, unknown>, want, o.caps !== undefined)
 	const serialized = (await guardian.signTransaction(request as never)) as Hex
 	return { hash: keccak256(serialized), nonce: (request as { nonce: number }).nonce, serialized }
 }
@@ -291,12 +291,12 @@ const FOREIGN_FIELDS = ["gasPrice", "maxFeePerBlobGas", "blobVersionedHashes", "
 
 /**
  * @throws Error before anything is signed, naming the first field of `want` the prepared request does not
- *   carry exactly, or a legacy-fee, blob or authorization field it gained
+ *   carry exactly, or, when `capped`, a legacy-fee, blob or authorization field it gained
  */
-function assertPrepared(request: Record<string, unknown>, want: Record<string, unknown>): void {
+function assertPrepared(request: Record<string, unknown>, want: Record<string, unknown>, capped: boolean): void {
 	for (const [field, value] of Object.entries(want))
 		if (request[field] !== value) throw new Error(`the wallet prepared ${field} ${String(request[field])}, not ${String(value)}`)
-	const foreign = FOREIGN_FIELDS.find((f) => request[f] !== undefined)
+	const foreign = capped && FOREIGN_FIELDS.find((f) => request[f] !== undefined)
 	if (foreign) throw new Error(`the wallet prepared ${foreign}, which this open does not carry`)
 }
 

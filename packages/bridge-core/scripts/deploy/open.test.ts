@@ -725,6 +725,17 @@ describe("openDeployedEntries", () => {
 		expect([sign.mock.calls.length, c.sent]).toEqual([0, []])
 	})
 
+	it("signs nothing when the wallet prepares another nonce than the one given, with no caps", async () => {
+		const base = (await world()).ctx
+		const { c, l1, guardian } = chainOf({ paused: true })
+		const prepare = guardian.prepareTransactionRequest
+		guardian.prepareTransactionRequest = (async (r: object) => ({ ...(await prepare(r as never)), nonce: 9 })) as never
+		const sign = vi.spyOn(guardian, "signTransaction")
+		const ctx = { ...base, l1: { ...l1, ...base.l1 } as GuardianL1 }
+		await expect(openDeployedEntries(ctx, guardian, { ...FAST, nonce: 5 })).rejects.toThrow("the wallet prepared nonce 9, not 5")
+		expect([sign.mock.calls.length, c.sent]).toEqual([0, []])
+	})
+
 	it("refuses another transaction's receipt at its nonce, even one that opened entries", async () => {
 		const base = (await world()).ctx
 		const { c, l1, guardian } = chainOf({ paused: true })

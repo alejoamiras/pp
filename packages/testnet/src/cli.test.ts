@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { homedir } from "node:os"
+import { delimiter, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
@@ -12,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vites
 import { FEE_FLOOR_WEI, needOf, pauseHeadroomShort } from "./funding"
 import { isKeyValue, KEY_NAMES, keyFilePath } from "./keyfile"
 import { loopback } from "./network"
+import { FORGE } from "./pins"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { configuredTarget } from "./schema"
 import { scratchHome, writeKeyFile } from "./test-support"
@@ -22,6 +25,23 @@ const OWN = committed("testnet-own")
 const POOL1 = committed("testnet-pool1")
 
 type Run = { code: number | null; out: string }
+
+/**
+ * The pinned forge on this host (`PP_FORGE`, the tools cache, else a `forge` on PATH), which `deploy-pool`
+ * hashes before it reads a key: its refusals past that check are tested only beside it, and skip without it
+ * unless `PP_TESTNET_PINNED_FORGE=required`.
+ */
+const PINNED_FORGE = [
+	process.env.PP_FORGE,
+	join(homedir(), ".cache/pp/tools/foundry-1.7.1/forge"),
+	...(process.env.PATH ?? "").split(delimiter).map((d) => join(d, "forge")),
+].find(
+	(p) =>
+		p !== undefined &&
+		existsSync(p) &&
+		createHash("sha256").update(readFileSync(p)).digest("hex") === FORGE.sha256[`${process.platform}-${process.arch}`],
+)
+if (!PINNED_FORGE && process.env.PP_TESTNET_PINNED_FORGE === "required") throw new Error("no pinned forge on this host")
 
 /**
  * A fork run's scratch key home inside `home`, which is the child's `$HOME`: a fork run refuses `$HOME`'s
@@ -247,7 +267,7 @@ describe("keys", () => {
 describe("every key-reading CLI on a fork", () => {
 	const RUNS = (bare: string, full: string, bounded: string): [string, string[]][] => [
 		["fund", [full]],
-		["deploy-pool", [bare]],
+		...(PINNED_FORGE ? [["deploy-pool", [bare]] as [string, string[]]] : []),
 		["asp", [full, "--owner", addr(7)]],
 		["asp", [full, "--owner", addr(7), "--owner", addr(24)]],
 		["asp", [bounded, "--any-depositor"]],
@@ -264,7 +284,10 @@ describe("every key-reading CLI on a fork", () => {
 				deploymentFile(home, { pool: false }),
 				deploymentFile(home, { pool: true }),
 				deploymentFile(home, { pool: true, mockAsp: true }),
-			).map(async ([name, args]) => [name, await cli(name, [...args, "--rehearse-fork", rpc], home)] as const),
+			).map(
+				async ([name, args]) =>
+					[name, await cli(name, [...args, "--rehearse-fork", rpc], home, { PP_FORGE: PINNED_FORGE })] as const,
+			),
 		)
 
 	it("prints no key value when the keys belong to other accounts", async () => {
@@ -341,26 +364,32 @@ describe("every key-reading CLI on a fork", () => {
 		])
 	}, 60_000)
 
-	it("deploy-pool refuses caps its balance from a fund at the floor does not cover, past its key's checks and before any send", async () => {
-		const home = scratchHome()
-		answers.eth_getBalance = `0x${needOf("poolDeployer", FEE_FLOOR_WEI).toString(16)}`
-		onTestFinished(() => {
-			answers.eth_getBalance = "0x56bc75e2d63100000"
-		})
-		const key = generatePrivateKey()
-		writeKeyFile(
-			forkKeys(home),
-			sentinels().map(([n, v]) => `${n}=${n === "POOL_DEPLOYER_KEY" ? key : v}`),
-		)
-		const file = deploymentFile(home, { pool: false }, { poolDeployer: privateKeyToAccount(key).address })
-		seen.length = 0
-		// The fake L1's base fee and tip are 1 gwei each, so viem estimates 2.2 gwei.
-		const r = await cli("deploy-pool", [file, "--rehearse-fork", rpc], home)
-		expect([r.code, /refused: fees: .* under the .* ETH .* fee estimate of 2.2 gwei; .*wait/.test(r.out), leaks(r.out, [key])]).toEqual(
-			[2, true, []],
-		)
-		expect(seen).not.toContain("eth_sendRawTransaction")
-	}, 60_000)
+	it.skipIf(!PINNED_FORGE)(
+		"deploy-pool refuses caps its balance from a fund at the floor does not cover, past its key's checks and before any send",
+		async () => {
+			const home = scratchHome()
+			answers.eth_getBalance = `0x${needOf("poolDeployer", FEE_FLOOR_WEI).toString(16)}`
+			onTestFinished(() => {
+				answers.eth_getBalance = "0x56bc75e2d63100000"
+			})
+			const key = generatePrivateKey()
+			writeKeyFile(
+				forkKeys(home),
+				sentinels().map(([n, v]) => `${n}=${n === "POOL_DEPLOYER_KEY" ? key : v}`),
+			)
+			const file = deploymentFile(home, { pool: false }, { poolDeployer: privateKeyToAccount(key).address })
+			seen.length = 0
+			// The fake L1's base fee and tip are 1 gwei each, so viem estimates 2.2 gwei.
+			const r = await cli("deploy-pool", [file, "--rehearse-fork", rpc], home, { PP_FORGE: PINNED_FORGE })
+			expect([
+				r.code,
+				/refused: fees: .* under the .* ETH .* fee estimate of 2.2 gwei; .*wait/.test(r.out),
+				leaks(r.out, [key]),
+			]).toEqual([2, true, []])
+			expect(seen).not.toContain("eth_sendRawTransaction")
+		},
+		60_000,
+	)
 
 	it("fund --quote reads no key: it answers with no key file at all", async () => {
 		const home = scratchHome()
@@ -608,7 +637,7 @@ describe("the keyed commands check the binary they run and the key file they ref
 		expect(runs.map((r) => r.out.match(/refused: (\w+): /)?.[1] ?? r.code)).toEqual(["transport", 0, "argv"])
 	}, 60_000)
 
-	it("deploy-pool refuses a forge other than the pinned build, at PP_FORGE or the tools cache, before a key reaches it", async () => {
+	it("deploy-pool refuses a forge other than the pinned build, at PP_FORGE or the tools cache, before reading a key", async () => {
 		const keys = scratchHome()
 		const key = generatePrivateKey()
 		writeKeyFile(
@@ -628,8 +657,9 @@ describe("the keyed commands check the binary they run and the key file they ref
 				PP_TESTNET_SCRATCH_HOME: keys,
 				PP_FORGE: join(viaEnv, "forge"),
 			}),
+			// No key file at all: the forge refusal comes first.
 			cli("deploy-pool", [deploymentFile(viaCache, { pool: false }, deployer), "--rehearse-fork", rpc], viaCache, {
-				PP_TESTNET_SCRATCH_HOME: keys,
+				PP_TESTNET_SCRATCH_HOME: undefined,
 			}),
 		])
 		for (const r of runs) expect([r.code, /refused: forge: /.test(r.out), leaks(r.out, [key])], r.out).toEqual([2, true, []])

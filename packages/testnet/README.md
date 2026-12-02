@@ -71,10 +71,11 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
   addresses only. It never rewrites a name.
 - Each command parses the file itself and keeps only the names it needs. It refuses a file or directory
   another user owns or that group or others can read, a link, and a file with a second hard link. Only
-  `deploy-pool`'s Forge child gets a key in its environment, and that child is a private copy, made under
-  `~/.cache/pp/testnet/` and removed when the run ends, of the bytes at `PP_FORGE` or
-  `~/.cache/pp/tools/foundry-1.7.1/forge` that hashed to `toolchain.json`'s digest. A run killed outright
-  (SIGKILL, a crash) leaves its copy in `~/.cache/pp/testnet/forge-*/`, which is safe to delete.
+  `deploy-pool`'s Forge child gets a key in its environment, and that child is a private copy of the bytes
+  at `PP_FORGE` or `~/.cache/pp/tools/foundry-1.7.1/forge` that hashed to `toolchain.json`'s digest, hashed
+  before any key is read. The copy is made under the run root (a rehearsal's `PP_TESTNET_RUN_ROOT`, else
+  `~/.cache/pp/testnet/`) and removed when the run ends. A run killed outright (SIGKILL, a crash) leaves it
+  in `forge-*/` under that root, which is safe to delete; a passing rehearsal removes its root whole.
 - No value is ever formatted into output; every line a command prints is also scrubbed of the values it
   loaded. Every command refuses to run while `SEED` is set, which makes Aztec's randomness predictable.
 - One address is funded by hand: the L1 deployer. `fund` tops each other L1 address up to the summed
@@ -108,7 +109,9 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
 ## Commands
 
 `bun packages/testnet/src/cli/<command>.ts <deployment file> [public arguments]`. Argv carries addresses,
-hashes and allowlisted URLs only. A guard refusal exits 2 before any key is read; a failure exits 1.
+hashes and allowlisted URLs only. A guard refusal exits 2 and a failure exits 1. Every guard refusal comes
+before any key is read except five, which come after: `account` (a key for another account than the
+file's), `balance`, `fees` and `gas` (what the signer holds or would pay), and `deploy`'s `journal`.
 
 | Command | Keys | Does |
 |---|---|---|
@@ -124,7 +127,7 @@ hashes and allowlisted URLs only. A guard refusal exits 2 before any key is read
 | `deploy` | L1 deployer, L2 deployer | the bridge generation with entries paused |
 | `verify-deployment [--pool-only \| --opened] [--bot] [--label <l> --min-sequence <s>]` | none | code, bindings, the deploy block's history, the factory's creation, class ids, paused entries (open ones with `--opened`), the checks before opening, the bot's record and lists (more births than shields, or a shield history the node does not serve from block 1, fails) |
 | `bot` | bot poster, bot intake | the ASP-root poster, snapshot server and birth intake, on the file's loopback port |
-| `open --factory <address>` | guardian | opens entries once every check before opening passes, the guardian has no unmined transaction, and it holds gas for this open and three pauses at twice today's estimate and, after the most this open can cost (its gas estimate at twice the fee estimate, the caps it is signed with), for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
+| `open --factory <address>` | guardian | opens entries once every check before opening passes, the read and the send endpoint both count the guardian's nonce pending (no unmined transaction, and neither endpoint behind), and it holds gas for this open and three pauses at twice today's estimate and, after the most this open can cost (its gas estimate at twice the fee estimate, the caps it is signed with), for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
 | `pause --factory <address> [--nonce <n> [--replace --pending <hash>]]` | guardian | pauses entries; done only when finalized |
 | `canary --min-sequence <s> --post <txHash>` | canary owner, canary sender | the end-to-end canary: bridge, claim, checked spends, a shield, a public and a private exit of one base unit each, the ragequit of the rest, and every burn settled; exit 3 when the epoch proof is not seen in time |
 | `canary --settle <l2TxHash>…` | canary sender | settles burns an earlier canary left, ragequits and exits alike: every one with a ticket, then fails naming any without one, which stay listed unsettled |
@@ -135,6 +138,9 @@ the hash on that line. After PAUSE_NONCE_OCCUPIED, wait for the pending transact
 same way with its hash (an open's is in `open`'s log). A replacement reads that transaction from every
 pinned endpoint, refuses one that is not the guardian's at that nonce, and outbids each of its fee fields
 by a quarter, paying at least four times the estimate.
+
+When `open` exits on a lagging read, or on the two endpoints disagreeing on the guardian's nonce, run it
+again.
 
 Run order for the own target: `keys`, `addresses` (commit `expected`, the demo accounts included), `fund`,
 `verify-inputs`, `deploy-pool`, `verify-deployment --pool-only`, `asp` with an `--owner` for the canary
@@ -232,7 +238,7 @@ reused pid's files belong to its new owner, and another pid namespace can hold t
 | `test` | unit tests, including the key-reading commands spawned with sentinel keys, those that reach L1 against a fake loopback one |
 | `pins`, `pins:check` | rewrite or compare the pool creation codes and class ids (needs pp-env's fetch and the L2 artifacts) |
 | `rehearse fork` | the own target on an anvil fork of Sepolia, with keys generated into a scratch home: `keys`, `fund`, `deploy-pool`, `verify-deployment --pool-only`, the mock ASP for both owners (one port, its admin route answering 404), `seed` and `seed --recipient` approved while a stranger's own deposit stays pending, `seed --demo` approved, the ASP stopping clean, then each L1 key's gas against its budget and no key value in any output or run file. About 50 s (needs pp-env's fetch) |
-| `rehearse send-faults` | `fund` and `deploy-pool` on an anvil fork of Sepolia, reading and sending through fronts that inject faults: 429s in a row, a lost answer whose re-send anvil answers "transaction already imported", a stale nonce and null receipt after each of two writes, a reverted estimate, one read error, and a stale count at forge's last nonce, past which the wallet's sends must go on at the next nonces; each must fire, each stale entry on its own, and every transaction lands once (one hash per nonce in the send log) before `verify-deployment --pool-only`. First, each from its own snapshot after `fund`, two negative cases: a send refused past the budget must stop `deploy-pool` naming its hash, nonce and the transactions landed, its refusals spanning at least 33 s; and `deploy-pool` killed outright mid-deploy must leave forge to end by itself (about 10 s), with every transaction the pool deployer landed in the dead command's send log. About 100 s (needs pp-env's fetch) |
+| `rehearse send-faults` | `fund` and `deploy-pool` on an anvil fork of Sepolia, reading and sending through fronts that inject faults: 429s in a row, a lost answer whose re-send anvil answers "transaction already imported", a stale nonce and null receipt after each of two writes, a reverted estimate, one read error, and a stale count at forge's last nonce, past which the wallet's sends must go on at the next nonces; each must fire, each stale entry on its own, and every transaction lands once (one hash per nonce in the send log) before `verify-deployment --pool-only`. First, each from its own snapshot after `fund`, two negative cases: a send refused past the budget must stop `deploy-pool` naming its hash, nonce and the transactions landed, its refusals spanning at least 33 s; and `deploy-pool` killed outright mid-deploy must leave forge to end by itself (about 10 s), with every transaction the pool deployer landed in the dead command's send log and its forge copy under the rehearsal's run root. About 100 s (needs pp-env's fetch) |
 | `rehearse pool1` | the operator target on an anvil fork of Sepolia, depositing a 101 note whose 1% fee rounds differently down than up (the committed amounts are checked by read): `fund`, `verify-deployment --pool-only`, `seed` refused with none of the asset, `seed --no-register` failing for an owner with no registration, `seed`, `seed --no-register`, and `seed` refused on a file whose vault implementation hash moved, none of the stopped runs sending or moving the asset; every request to the operator's ASP passes a loopback recording front to a stand-in, the bot's leaves request included, and is printed. About 30 s (needs pp-env's fetch) |
 | `rehearse stack` | on a local stack (the one at `PP_STACK_MANIFEST`, else one bridge-core's with-stack boots, stops and checks for residue), with `--rehearse` and anvil's well-known keys: `addresses`, `deploy`, `verify-deployment` with `--opened` refused while paused, the bot stopped and restarted, `verify-deployment --bot`, `open`, `verify-deployment` refused and `--opened --bot` passing on the open entries; then a second generation on the same target while the first bot runs (`deploy`, `verify-deployment`, its own bot beside the first, `verify-deployment --bot`, `open`, `--opened --bot`), the canary on it with real proofs, its shield and both exits, `pause` of the first generation while the second stays open, and `verify-deployment --opened --bot` on the second counting at least one shield per birth; every request the bots and the canary make to the ASP passes a recording front and must carry no named account; then each generation's gas against the budgets. About 5 min on a kept stack (needs `bun run demo:prepare`) |
 | `rehearse canary-failures` | on such a stack, each case staged behind a loopback proxy: an approval the bot posts while its `finalized` is held below it, a self-transfer the node refuses (red before any burn), an Outbox with no root (exit 3, then `canary --settle` over every burn), a canary interrupted once its public exit landed (then `canary --settle` over its burns), and an interrupted canary followed by `pause`. About 19 min. `rehearse stack canary-failures` runs both in turn on one stack: about 27 min with its boot and stop |

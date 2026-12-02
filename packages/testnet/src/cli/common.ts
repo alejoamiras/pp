@@ -126,13 +126,20 @@ export const sendLogPath = (d: TestnetDeployment, run: string, mode: Mode): stri
 export function runDir(d: TestnetDeployment, run: string, mode: Mode): string {
 	const name = generationName(d)
 	const target = mode.kind === "live" ? name : `${name}-${mode.kind}`
-	// A rehearsal keeps its runs under its own root, so a finished rehearsal's journal never reads as
-	// a deploy to resume and two rehearsals never share one; a live run ignores it.
-	const rehearsalRoot = mode.kind === "live" ? undefined : process.env.PP_TESTNET_RUN_ROOT
-	const dir = join(rehearsalRoot || join(homedir(), ".cache", "pp", "testnet"), target, run)
+	const dir = join(runRoot(mode), target, run)
 	mkdirSync(dir, { recursive: true, mode: 0o700 })
 	chmodSync(dir, 0o700)
 	return dir
+}
+
+/**
+ * Where a run keeps its files. A rehearsal keeps them under its own root, `PP_TESTNET_RUN_ROOT`, so a
+ * finished rehearsal's journal never reads as a deploy to resume, two rehearsals never share one, and its
+ * cleanup removes what a killed run left; a live run ignores it.
+ */
+export function runRoot(mode: Mode): string {
+	const rehearsalRoot = mode.kind === "live" ? undefined : process.env.PP_TESTNET_RUN_ROOT
+	return rehearsalRoot || join(homedir(), ".cache", "pp", "testnet")
 }
 
 const bigints = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v)

@@ -1,0 +1,85 @@
+/**
+ * What `open` reads of the guardian before it signs, and the one open it then sends: signed at the nonce
+ * its balance was read with, capped at its gas estimate and twice the fee estimate.
+ */
+import { PORTAL_FACTORY_ABI } from "@pp/bridge-core"
+import { type GuardianWallet, type OpenCaps, openDeployedEntries } from "@pp/bridge-core/deploy"
+import { type Address, formatEther, formatGwei, type Hash, type PublicClient } from "viem"
+import { GuardError } from "./errors"
+import { PAUSE_CEILING_WEI, pauseHeadroomShort } from "./funding"
+
+/** Sends the guardian must be able to pay for before an open: the open and three pauses. */
+const SENDS = 4n
+
+/** The read endpoint, and the send endpoint when it is another. */
+export type OpenReaders = { l1: PublicClient; send?: PublicClient }
+
+/**
+ * The guardian's nonce and balance at one block, once the read and the send endpoint both count exactly
+ * that nonce pending: none past it, since the balance does not show what one will spend, and none short of
+ * it. Then the open's caps, once that balance covers them and a replacement pause after the most this open
+ * can cost.
+ * @throws GuardError `gas`
+ */
+export async function fundedOpen(r: OpenReaders, address: Address, factory: Address): Promise<OpenCaps & { nonce: number }> {
+	const { number: blockNumber } = await r.l1.getBlock({ blockTag: "latest" })
+	const [nonce, balance, ...pending] = await Promise.all([
+		r.l1.getTransactionCount({ address, blockNumber }),
+		r.l1.getBalance({ address, blockNumber }),
+		...[r.l1, ...(r.send ? [r.send] : [])].map((c) => c.getTransactionCount({ address, blockTag: "pending" })),
+	])
+	const ahead = Math.max(...pending) - nonce
+	if (ahead > 0)
+		throw new GuardError(
+			"gas",
+			`the guardian has ${ahead} unmined transactions from nonce ${nonce} at block ${blockNumber}; let them land, then run open again`,
+		)
+	// A count below the nonce means the endpoints disagree; signed at a nonce the send endpoint has not
+	// reached, the open would wait there and could land after a later pause.
+	const behind = Math.min(...pending)
+	if (behind < nonce)
+		throw new GuardError(
+			"gas",
+			`the read endpoint has the guardian at nonce ${nonce} at block ${blockNumber}, an endpoint counts ${behind} pending; they must agree, run open again`,
+		)
+	const [gas, fees] = await Promise.all([
+		r.l1.estimateContractGas({
+			address: factory,
+			abi: PORTAL_FACTORY_ABI,
+			functionName: "setEntriesPaused",
+			args: [false],
+			account: address,
+		}),
+		r.l1.estimateFeesPerGas(),
+	])
+	const caps = { gas, maxFeePerGas: fees.maxFeePerGas * 2n, maxPriorityFeePerGas: fees.maxPriorityFeePerGas * 2n }
+	const need = SENDS * gas * caps.maxFeePerGas
+	if (balance < need)
+		throw new GuardError("gas", `the guardian holds ${formatEther(balance)} ETH, an open and three pauses need ${formatEther(need)}`)
+	const openMax = gas * caps.maxFeePerGas
+	const short = pauseHeadroomShort(balance - openMax)
+	if (short > 0n)
+		throw new GuardError(
+			"gas",
+			`the guardian holds ${formatEther(balance)} ETH, ${formatEther(short)} ETH short of a replacement pause through a ${formatGwei(PAUSE_CEILING_WEI)} gwei estimate after this open's most of ${formatEther(openMax)} ETH`,
+		)
+	return { ...caps, nonce }
+}
+
+type Open = typeof openDeployedEntries
+
+/**
+ * Opens entries through `open` (bridge-core's) once {@link fundedOpen} passes, at the nonce and caps it read.
+ * @throws GuardError `gas` with nothing signed, as {@link fundedOpen} does
+ */
+export async function openFunded(
+	ctx: Parameters<Open>[0],
+	readers: OpenReaders,
+	guardian: GuardianWallet,
+	factory: Address,
+	o: Omit<NonNullable<Parameters<Open>[2]>, "caps" | "nonce">,
+	open: Open = openDeployedEntries,
+): Promise<Hash> {
+	const { nonce, ...caps } = await fundedOpen(readers, guardian.account.address, factory)
+	return open(ctx, guardian, { ...o, caps, nonce })
+}
