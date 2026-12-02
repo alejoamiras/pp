@@ -10,11 +10,11 @@ import type { Session } from "./ports"
 import { bindOwnerSend, type SendContext } from "./sends"
 import type { RegistrationCall, RegistrationStep } from "./stack-types"
 
-/** `done`: a call of this run that mined and set its key before the run stopped. */
-export type RegisterResult = { ok: true } | { ok: false; code: UiCode; txHash?: Hash; done?: Hash }
+/** `done`: a call of this run that mined and set its key before the run stopped; `at`: the block a no-ETH refusal read none at. */
+export type RegisterResult = { ok: true } | { ok: false; code: UiCode; txHash?: Hash; done?: Hash; at?: bigint }
 
 export interface RegisterDeps {
-	session: Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt">
+	session: Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt" | "ethBalance">
 	/** `owner` is the signed-in owner, `null` once its session closes. */
 	live: () => SendContext & { readonly owner: Address | null }
 	chainId: number
@@ -73,6 +73,9 @@ export async function registerOwner(d: RegisterDeps): Promise<RegisterResult> {
 		const stop = stopBefore(step.call, last, calls)
 		if (stop) return run.failed(stop)
 		run.movedPast(last)
+		// Only a read of exactly none refuses: a failed read leaves the send, and the wallet, to decide.
+		const eth = await d.session.ethBalance(last?.block).catch(() => null)
+		if (eth?.wei === 0n) return run.failed({ ok: false, code: "REGISTER_NO_ETH", at: eth.at })
 		const mined = await sendOne(d, step.call, bound)
 		if ("ok" in mined) return run.failed(mined)
 		run.mined(mined)

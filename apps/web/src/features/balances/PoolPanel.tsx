@@ -1,8 +1,10 @@
 import type { Left } from "@pp/bridge-core/batch"
+import { useId } from "react"
 import { useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
+import { awaitsApproval } from "../../data/bridge-driver"
 import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
 import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
@@ -29,7 +31,7 @@ import { TITLES } from "../bridge/Failure"
 import { EthereumSignIn } from "../connect/EthereumSignIn"
 import { OwnerTag } from "../connect/OwnerTag"
 import { DepositEntry, useDepositDialog } from "./DepositDialog"
-import { RegistrationGate } from "./Registration"
+import { RegistrationGate, useRegisteredHere } from "./Registration"
 
 const BUSY = new Set(["starting", "proving", "sending", "preflight"])
 
@@ -80,6 +82,8 @@ function MainBridge({ pool }: { pool: PoolState }) {
 	const { bridge, go } = useApp()
 	const block = useBridgeBlock(pool.bridgeUnavailable)
 	const figure = useBridgeable()
+	// With nothing to bridge, the figure's line says why in place of a zero, and the button points at it.
+	const emptyId = useId()
 	if (figure.isPending)
 		return (
 			<div data-testid="bridge-main" className="grid gap-1.5">
@@ -88,13 +92,16 @@ function MainBridge({ pool }: { pool: PoolState }) {
 			</div>
 		)
 	const data = figure.data
-	const empty = data?.max === 0n ? messageOf("NOTE_NOT_BRIDGEABLE") : undefined
+	const awaiting = data !== undefined && awaitsApproval(data)
+	const empty = awaiting ? AWAITING_APPROVAL : data?.max === 0n ? messageOf("NOTE_NOT_BRIDGEABLE") : undefined
 	const failed = figure.isError ? messageOf(codeOf(figure.error) ?? "RPC_FAILED") : undefined
+	const reason = block ?? failed ?? empty
 	return (
 		<div data-testid="bridge-main" className="grid gap-1.5">
 			<ActionButton
 				variant="primary"
-				disabledReason={block ?? failed ?? empty}
+				disabledReason={reason}
+				sharedReasonId={awaiting && reason === empty ? emptyId : undefined}
 				onClick={() => {
 					bridge.openMain()
 					go("bridge")
@@ -103,13 +110,15 @@ function MainBridge({ pool }: { pool: PoolState }) {
 				Bridge to Aztec
 			</ActionButton>
 			{data ? (
-				<p className="text-meta text-ink-2">
-					<BridgeableFigure figure={data} />
+				<p id={emptyId} className="text-meta text-ink-2">
+					{awaiting ? AWAITING_APPROVAL : <BridgeableFigure figure={data} />}
 				</p>
 			) : null}
 		</div>
 	)
 }
+
+const AWAITING_APPROVAL = "Nothing to bridge yet: a note can be bridged once the pool approves it."
 
 /** A record whose transaction the RPC holds unmined: its hash, and no send until it lands or drops. */
 function InFlightNote({ record }: { record: BridgeRecordView }) {
@@ -377,17 +386,19 @@ function NoteList({ rows, pool }: { rows: readonly NoteRow[]; pool: PoolState })
 	)
 }
 
-function NoNotes({ session, onDeposit }: { session: Session; onDeposit(): void }) {
-	const where = session.deposit
-		? "Mint the pool's test token and deposit it here with Mint and deposit, or sign in with the account you used before."
-		: "Deposit through the pool app, or sign in with the account you used there."
+/** What an empty list says: plainly the newcomer case when it is one, an owner this page registered that never held a note. */
+function noNotesText(first: boolean, deposits: boolean): string {
+	const how = deposits ? "Use Mint and deposit" : "Deposit through the pool app"
+	if (first) return `Your account is registered. ${how} to create your first note.`
+	return `This app finds no notes for this account in this pool. ${how} to create one.`
+}
+
+/** `none`: the pool lists no note at all for the owner, spent and exited ones included. */
+function NoNotes({ session, none, onDeposit }: { session: Session; none: boolean; onDeposit(): void }) {
+	const registered = useRegisteredHere(session)
 	return (
-		<EmptyState
-			title="No pool notes found for this account"
-			action={<DepositEntry session={session} onOpen={onDeposit} variant="primary" />}
-		>
-			This account is registered with the pool, but either it has made no deposit yet, or it deposited under another app version,
-			whose notes this app cannot read. {where}
+		<EmptyState title="No notes yet" action={<DepositEntry session={session} onOpen={onDeposit} variant="primary" />}>
+			{noNotesText(registered && none, session.deposit !== undefined)}
 		</EmptyState>
 	)
 }
@@ -414,7 +425,7 @@ function PoolNotes({ session, onDeposit }: { session: Session; onDeposit(): void
 		)
 	const view = poolNotesView(pool.data.notes)
 	if (view.rows.length === 0 && view.emptyCount === 0 && pool.data.bridges.length === 0)
-		return <NoNotes session={session} onDeposit={onDeposit} />
+		return <NoNotes session={session} none={pool.data.notes.length === 0} onDeposit={onDeposit} />
 	return (
 		<div className="grid gap-3">
 			<BridgesInProgress pool={pool.data} />

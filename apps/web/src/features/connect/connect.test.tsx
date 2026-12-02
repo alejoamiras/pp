@@ -308,7 +308,7 @@ describe("connect", () => {
 		await screen.findByText("Notes by label")
 	})
 
-	test("an account with no pool notes gets an empty state naming both causes, and the deposit or, on an operator's pool, the pool app", async () => {
+	test("an account with no pool notes is told so, and offered the deposit or, on an operator's pool, the pool app", async () => {
 		for (const operator of [false, true]) {
 			const store = seededStore((s) => {
 				if (operator) s.operator = true
@@ -316,9 +316,10 @@ describe("connect", () => {
 			const app = renderApp({ store })
 			act(() => app.control.selectL1Account("sender"))
 			await clickSignIn(app.user)
-			await screen.findByText("No pool notes found for this account")
-			screen.getByText(/it has made no deposit yet, or it deposited under another app version/)
-			screen.getByText(operator ? /Deposit through the pool app/ : /deposit it here with Mint and deposit/)
+			await screen.findByText("No notes yet")
+			screen.getByText(
+				`This app finds no notes for this account in this pool. ${operator ? "Deposit through the pool app" : "Use Mint and deposit"} to create one.`,
+			)
 			expect(screen.queryAllByRole("button", { name: "Mint and deposit" }).length).toBe(operator ? 0 : 1)
 			cleanup()
 		}

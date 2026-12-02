@@ -75,7 +75,7 @@ describe("mint and deposit", () => {
 			}),
 		})
 		await clickSignIn(app.user)
-		await screen.findByText("No pool notes found for this account")
+		await screen.findByText("No notes yet")
 		await app.user.click(screen.getByRole("button", { name: "Mint and deposit" }))
 		await review(app.user, "100")
 		await app.user.click(button("Mint and deposit"))

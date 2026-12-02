@@ -304,6 +304,12 @@ export interface Session {
 	 */
 	registrationStep(after?: bigint): Promise<RegistrationStep>
 	/**
+	 * The owner's ETH in wei from the page's Ethereum read endpoint and the block it was read `at`: the endpoint's
+	 * head, or `after` when that is later, so a lagging backend cannot answer from before a block the caller holds.
+	 * Sends nothing.
+	 */
+	ethBalance(after?: bigint): Promise<{ wei: bigint; at: bigint }>
+	/**
 	 * Sends `call` from the owner through the injected wallet, pinned to the owner and the deployment's chain
 	 * behind the guard, which runs `handoff` right before the wallet is asked. Resolves with the wallet's hash.
 	 * @throws BridgeFailure `REGISTER_FROM_OWNER` when `call` is not the owner's, before anything is asked;

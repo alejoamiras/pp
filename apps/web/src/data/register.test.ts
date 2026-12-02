@@ -27,12 +27,17 @@ function world(o: {
 	account?: Address
 	stepRefuses?: UiCode /** The read, counted from 1, that fails. */
 	stepFailsAt?: number
+	/** The owner's ETH at each balance read in turn, or a read that fails; 1 ETH past the list. */
+	eth?: readonly (bigint | "fail")[]
 }) {
+	const eth = [...(o.eth ?? [])]
 	const chain = { auth: o.auth ?? false, viewing: false, block: 10n }
 	const ctx: { now: SendContext & { owner: Address | null } } = {
 		now: { owner: OWNER, account: o.account ?? OWNER, chainId: CHAIN, epoch: null, aztecAccounts: [] },
 	}
 	const steps: (bigint | undefined)[] = []
+	/** Each balance read's `after`, in order. */
+	const balances: (bigint | undefined)[] = []
 	const asked: RegistrationCall["function"][] = []
 	const pending = new Map<Hash, { fn: RegistrationCall["function"]; wallet: Wallet }>()
 	const afterReceipt: (() => void)[] = []
@@ -74,9 +79,15 @@ function world(o: {
 			const mined = REPLACES.has(p.wallet) ? REPLACEMENT : hash
 			return { status: p.wallet === "revert" ? "reverted" : "success", blockNumber: chain.block, hash: mined }
 		},
-	} satisfies Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt">
+		async ethBalance(after) {
+			balances.push(after)
+			const next = eth.shift() ?? 10n ** 18n
+			if (next === "fail") throw new Error("the RPC dropped the balance read")
+			return { wei: next, at: after ?? chain.block }
+		},
+	} satisfies Pick<Session, "owner" | "registrationStep" | "sendRegistration" | "registrationReceipt" | "ethBalance">
 	const run = () => registerOwner({ session, live: () => ctx.now, chainId: CHAIN })
-	return { chain, ctx, steps, asked, afterReceipt, run }
+	return { chain, ctx, steps, balances, asked, afterReceipt, run }
 }
 
 const hash = (i: number) => `0x${i.toString(16).padStart(64, "0")}`
@@ -149,10 +160,24 @@ describe("registerOwner", () => {
 			{ code: "RPC_INCONSISTENT", txHash: hash(1) },
 			["setAuthPolicy"],
 		],
+		["an owner with no ETH, before any send", { eth: [0n] }, { code: "REGISTER_NO_ETH", at: 10n }, []],
+		[
+			"an owner left with no ETH by its first call, naming that call",
+			{ eth: [1n, 0n] },
+			{ code: "REGISTER_NO_ETH", done: hash(1), at: 11n },
+			["setAuthPolicy"],
+		],
 	] as const)("stops on %s", async (_, o, failure, asked) => {
 		const w = world({ wallets: [], ...o })
 		expect(await w.run()).toStrictEqual({ ok: false, ...failure })
 		expect(w.asked).toEqual(asked)
+	})
+
+	it("reads the balance before each send, the second no earlier than the first receipt, and sends anyway when it fails", async () => {
+		const w = world({ wallets: [], eth: ["fail", "fail"] })
+		expect(await w.run()).toEqual({ ok: true })
+		expect(w.asked).toEqual(["setAuthPolicy", "setViewingKey"])
+		expect(w.balances).toEqual([undefined, 11n])
 	})
 
 	it("refuses the second step once the selected account changed after the first receipt", async () => {
