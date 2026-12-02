@@ -102,6 +102,19 @@ test.each([
 	expect(await calls()).toEqual(want)
 })
 
+test("a named forge runs the ffi check, the keyless build and the keyed script, and forgeBin's never runs", async () => {
+	const named = join(dir, "named-forge")
+	await writeFile(
+		named,
+		`#!/usr/bin/env bash\necho "named $1 key=\${PRIVATE_KEY:+set}" >> '${dir}/forge.log'\n[ "$1" = config ] && echo '{"ffi":false}'\nexit 0\n`,
+		{ mode: 0o755 },
+	)
+	const o = { rpcUrl: "http://127.0.0.1:1", co, deployerKey: KEY, deployer: DEPLOYER, workDir: join(dir, "run") }
+	// The fake script prints no deployment, so the deploy fails after it ran.
+	await expect(deployPool({ ...o, client: {} as PublicClient, forge: named })).rejects.toThrow()
+	expect(await calls()).toEqual(["named config key=", "named build key=", "named script key=set"])
+})
+
 test("the keyed script, a direct child that alone holds the key, sends through the relay, which is gone after", async () => {
 	const sends: unknown[] = []
 	const upstream = Bun.serve({

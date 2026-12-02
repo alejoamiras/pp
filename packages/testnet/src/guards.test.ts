@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import type { Address, Hex } from "viem"
@@ -172,6 +172,13 @@ describe("the guards", () => {
 		expect(() => assertTransport(own, fork, false)).toThrow(refusedBy("transport"))
 	})
 
+	it("keeps a fork's sends on the fork it names", () => {
+		const fork: Mode = { kind: "rehearse-fork", url: "http://127.0.0.1:9545" }
+		expect(() => assertTransport(offline({ l1Rpc: fork.url, l1SendRpc: "http://127.0.0.1:9546" }), fork, false)).toThrow(
+			refusedBy("transport"),
+		)
+	})
+
 	it("names what each transport refusal is about: the chain, the fork's own L1, a rehearsal endpoint off loopback, the send URL", () => {
 		const local = offline({ l1ChainId: 31337, l1Rpc: "http://127.0.0.1:8545", aztecNode: "http://127.0.0.1:8080" })
 		expect(() => assertTransport(local, LIVE, true)).toThrow("the file names chain 31337, this mode signs on 11155111")
@@ -281,6 +288,18 @@ describe("the guards", () => {
 			if (path === undefined) delete process.env.PATH
 			else process.env.PATH = path
 		}
+	})
+
+	it("refuses a fork run with no scratch home, and a scratch key file that is a link, before reading a key", () => {
+		const spec = [{ name: "GUARDIAN_KEY", kind: "l1" }] as const
+		const target = writeKeyFile(scratchHome(), [`GUARDIAN_KEY=${generatePrivateKey()}`])
+		const linked = scratchHome()
+		mkdirSync(dirname(keyFilePath(linked)), { recursive: true, mode: 0o700 })
+		symlinkSync(target, keyFilePath(linked))
+		const fork = (env: NodeJS.ProcessEnv) => () => readKeys(spec, FORK, { env, accountHome: scratchHome() }, addressOf)
+		expect(fork({ PP_TESTNET_SCRATCH_HOME: linked })).toThrow(/testnet\.env is a link/)
+		expect(fork({})).toThrow(/under PP_TESTNET_SCRATCH_HOME; set it to a scratch directory/)
+		expect(fork({ PP_TESTNET_SCRATCH_HOME: "" })).toThrow(refusedBy("keys"))
 	})
 
 	it("reads the key file live and on a fork (a scratch one only), the environment on the local stack, and never echoes a value", () => {

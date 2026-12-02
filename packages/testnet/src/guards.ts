@@ -1,6 +1,7 @@
 /** The checks every testnet CLI runs before it reads a key, and the one place that reads keys. */
-import { readFileSync, realpathSync } from "node:fs"
+import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { spawnSync } from "node:child_process"
+import { homedir } from "node:os"
 import { dirname } from "node:path"
 import { parseStackManifest } from "@pp/bridge-core"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
@@ -25,7 +26,8 @@ export const chainOf = (mode: Mode): number => (mode.kind === "rehearse" ? LOCAL
 
 /**
  * The file's endpoints are the mode's. Live: pinned URLs on Sepolia, a send endpoint required. A
- * rehearsal's send endpoint, when it names one, is loopback. Rehearse: chain 31337 on loopback,
+ * rehearsal's send endpoint, when it names one, is loopback, and a fork's is the fork's own URL, since
+ * only the L1 endpoint is asked whether it is the pinned anvil. Rehearse: chain 31337 on loopback,
  * at exactly the L1 and node URLs of the stack manifest named in argv. Rehearse-fork: Sepolia's id on
  * the loopback URL named in argv, for L1 commands only: a fork has no Aztec node of its own, so an L2
  * command would reach the real testnet. That the URL serves the pinned anvil is {@link assertForkNode}'s
@@ -44,18 +46,25 @@ export function assertTransport(d: TestnetDeployment, mode: Mode, usesL2: boolea
 	if (n.l1SendRpc !== undefined && !isLoopback(n.l1SendRpc))
 		throw new GuardError("transport", `a rehearsal's L1 send endpoint must be loopback, not ${n.l1SendRpc}`)
 	if (mode.kind === "rehearse-fork") {
-		if (usesL2)
-			throw new GuardError(
-				"transport",
-				"a fork rehearsal has no Aztec node of its own; L2 commands rehearse on the local stack with --rehearse",
-			)
-		if (n.l1Rpc !== mode.url || !isLoopback(mode.url))
-			throw new GuardError("transport", `a fork rehearsal signs only on the loopback anvil it started, not ${n.l1Rpc}`)
+		assertForkEndpoints(n, mode.url, usesL2)
 		return
 	}
 	if (!isLoopback(n.l1Rpc)) throw new GuardError("transport", `a rehearsal's L1 must be loopback, not ${n.l1Rpc}`)
 	if (usesL2 && !isLoopback(n.aztecNode)) throw new GuardError("transport", `a rehearsal's node must be loopback, not ${n.aztecNode}`)
 	assertStackEndpoints(n, mode.manifest)
+}
+
+/** A fork's L1 reads and sends go to exactly the loopback `url` named in argv; it has no Aztec node. */
+function assertForkEndpoints(n: TestnetDeployment["network"], url: string, usesL2: boolean): void {
+	if (usesL2)
+		throw new GuardError(
+			"transport",
+			"a fork rehearsal has no Aztec node of its own; L2 commands rehearse on the local stack with --rehearse",
+		)
+	if (n.l1Rpc !== url || !isLoopback(url))
+		throw new GuardError("transport", `a fork rehearsal signs only on the loopback anvil it started, not ${n.l1Rpc}`)
+	if (n.l1SendRpc !== undefined && n.l1SendRpc !== url)
+		throw new GuardError("transport", `a fork rehearsal sends only to the anvil it started, not ${n.l1SendRpc}`)
 }
 
 /** An operator's ASP is its pinned API in a live run, and a loopback stand-in in a rehearsal. */
@@ -175,16 +184,27 @@ export function accountHome(uid: number = process.getuid?.() ?? -1): string {
 }
 
 /**
- * A fork rehearsal reads the key file under `$HOME`, which must be a scratch home: the account's own
- * home holds the real file.
+ * A fork rehearsal's key file is in neither directory a live run may read: `$HOME`'s, which `keyFilePath`
+ * defaults to, and the password database's home, which `$HOME` can differ from. It is not a link either;
+ * the directories are compared before the file is looked at, so the real one is never looked at here.
  * @throws GuardError `keys`
  */
 export function assertScratchKeyFile(file: string, home: string = accountHome()): void {
-	if (real(dirname(file)) === real(dirname(keyFilePath(home))))
+	const dir = real(dirname(file))
+	if ([homedir(), home].some((h) => dir === real(dirname(keyFilePath(h)))))
 		throw new GuardError(
 			"keys",
-			"a fork rehearsal reads a scratch key file; set PP_TESTNET_SCRATCH_HOME to a scratch directory, never this account's home",
+			"a fork rehearsal reads a scratch key file; set PP_TESTNET_SCRATCH_HOME to a scratch directory, never $HOME or this account's home",
 		)
+	if (isLink(file)) throw new GuardError("keys", `${file} is a link; a fork rehearsal reads a scratch key file itself`)
+}
+
+const isLink = (path: string): boolean => {
+	try {
+		return lstatSync(path).isSymbolicLink()
+	} catch {
+		return false
+	}
 }
 
 /** Where a CLI's keys come from: the key file (live, fork) and the environment (local stack). */
@@ -208,10 +228,15 @@ export function readKeys(
 }
 
 /**
- * A fork rehearsal's key file sits under `PP_TESTNET_SCRATCH_HOME`, else `$HOME`, so the command keeps the
- * real home that its tools, port registry and compiler store live under.
+ * A fork rehearsal's key file sits under `PP_TESTNET_SCRATCH_HOME`, never `$HOME`'s, which a live run reads;
+ * the command keeps `$HOME` for its tools, port registry and compiler store.
+ * @throws GuardError `keys` when it is unset or empty
  */
-const forkKeyFile = (env: NodeJS.ProcessEnv) => keyFilePath(env.PP_TESTNET_SCRATCH_HOME || undefined)
+function forkKeyFile(env: NodeJS.ProcessEnv): string {
+	if (!env.PP_TESTNET_SCRATCH_HOME)
+		throw new GuardError("keys", "a fork rehearsal reads its key file under PP_TESTNET_SCRATCH_HOME; set it to a scratch directory")
+	return keyFilePath(env.PP_TESTNET_SCRATCH_HOME)
+}
 
 function fileKeys(specs: readonly KeySpec[], mode: Mode, sources: KeySources): Record<string, Hex> {
 	const file = sources.file ?? (mode.kind === "rehearse-fork" ? forkKeyFile(sources.env) : keyFilePath())

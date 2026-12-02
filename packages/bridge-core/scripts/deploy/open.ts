@@ -247,6 +247,8 @@ async function assertGuardian(chainId: number, guardian: GuardianWallet, l1: Ope
 
 type Signed = { hash: Hash; nonce: number; serialized: Hex }
 type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }
+/** An open's gas limit and fee fields, so it costs at most `gas × maxFeePerGas`. */
+export type OpenCaps = Fees & { gas: bigint }
 
 const atLeast = (a: bigint, b: bigint) => (a > b ? a : b)
 /** 1.25 times `x`, rounded up: above every client's replacement bump (geth's is 10%). */
@@ -265,10 +267,10 @@ async function signEntriesPaused(
 	guardian: GuardianWallet,
 	factory: Address,
 	paused: boolean,
-	o: { nonce?: number; feeFactor?: bigint; outbid?: Fees },
+	o: { nonce?: number; feeFactor?: bigint; outbid?: Fees; caps?: OpenCaps },
 ): Promise<Signed> {
 	const data = encodeFunctionData({ abi: PORTAL_FACTORY_ABI, functionName: "setEntriesPaused", args: [paused] })
-	const fees = o.feeFactor ? feesOf(await l1.estimateFeesPerGas(), o.feeFactor, o.outbid) : undefined
+	const fees = o.caps ?? (o.feeFactor ? feesOf(await l1.estimateFeesPerGas(), o.feeFactor, o.outbid) : undefined)
 	const request = await guardian.prepareTransactionRequest({
 		account: guardian.account,
 		chain: guardian.chain,
@@ -296,23 +298,35 @@ async function pausedAt(l1: OpenL1, factory: Address, blockHash?: Hash): Promise
  * portal names its L2 token, the reader's, the wallet's and the node's L1 chain ids all equal
  * `c.chainId`, the account is the expected guardian, and {@link checkBeforeOpen} passes. Signs, runs
  * {@link checkStillOpenable}, reports the hash and nonce, then broadcasts; requires its own receipt,
- * successful, and entries open at the receipt's block.
+ * successful, and entries open at the receipt's block. The one transaction it sends carries `caps` when
+ * given, else the wallet's own estimate; a failure after signing names the caps.
  * @throws Error naming both hashes when another transaction at the nonce mined instead
  */
 export async function openDeployedEntries(
 	c: OpenContext & { l1: GuardianL1 },
 	guardian: GuardianWallet,
-	o: { timing?: ClientTiming; onSigned?: OnSigned } = {},
+	o: { timing?: ClientTiming; onSigned?: OnSigned; caps?: OpenCaps } = {},
 ): Promise<Hash> {
 	const l1 = c.l1
 	if (!c.expected.registryRoles) throw new OpenRefusedError("registryRoles", "a later-process open checks the registry's roles")
 	if (c.portals.some((p) => !p.l2Token)) throw new OpenRefusedError("portals", "every portal must name its L2 token")
-	const timing = clientTiming(o.timing)
 	await assertGuardian(c.chainId, guardian, l1, c.expected.guardian)
 	await checkBeforeOpen(c)
-	const signed = await signEntriesPaused(l1, guardian, c.factory, false, {})
+	const signed = await signEntriesPaused(l1, guardian, c.factory, false, o.caps ? { caps: o.caps } : {})
 	await checkStillOpenable(c)
 	o.onSigned?.({ hash: signed.hash, nonce: signed.nonce })
+	try {
+		await landOpen(l1, guardian, c.factory, signed, clientTiming(o.timing))
+	} catch (e) {
+		if (!o.caps) throw e
+		const caps = `the open was capped at ${o.caps.gas} gas and ${o.caps.maxFeePerGas} wei per gas`
+		throw new Error(`${e instanceof Error ? e.message : String(e)}; ${caps}`, { cause: e })
+	}
+	return signed.hash
+}
+
+/** Broadcasts the signed open and requires its own successful receipt, with entries open at its block. */
+async function landOpen(l1: GuardianL1, guardian: GuardianWallet, factory: Address, signed: Signed, timing: ClientTiming): Promise<void> {
 	await guardian.sendRawTransaction({ serializedTransaction: signed.serialized })
 	const receipt = await l1.waitForTransactionReceipt({
 		hash: signed.hash,
@@ -322,8 +336,7 @@ export async function openDeployedEntries(
 	if (receipt.transactionHash.toLowerCase() !== signed.hash.toLowerCase())
 		throw new Error(`${receipt.transactionHash} mined at this open's nonce instead of ${signed.hash}`)
 	if (receipt.status !== "success") throw new Error(`setEntriesPaused(false) reverted (${signed.hash})`)
-	if (await pausedAt(l1, c.factory, receipt.blockHash)) throw new Error(`entries still paused at block ${receipt.blockNumber}`)
-	return signed.hash
+	if (await pausedAt(l1, factory, receipt.blockHash)) throw new Error(`entries still paused at block ${receipt.blockNumber}`)
 }
 
 // ─── Pause ───────────────────────────────────────────────────────────────────

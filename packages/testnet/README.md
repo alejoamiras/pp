@@ -71,7 +71,9 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
   addresses only. It never rewrites a name.
 - Each command parses the file itself and keeps only the names it needs. It refuses a file or directory
   another user owns or that group or others can read, a link, and a file with a second hard link. Only
-  `deploy-pool`'s Forge child gets a key in its environment.
+  `deploy-pool`'s Forge child gets a key in its environment, and that child is a private copy, made under
+  `~/.cache/pp/testnet/` and removed when the run ends, of the bytes at `PP_FORGE` or
+  `~/.cache/pp/tools/foundry-1.7.1/forge` that hashed to `toolchain.json`'s digest.
 - No value is ever formatted into output; every line a command prints is also scrubbed of the values it
   loaded. Every command refuses to run while `SEED` is set, which makes Aztec's randomness predictable.
 - One address is funded by hand: the L1 deployer. `fund` tops each other L1 address up to the summed
@@ -112,7 +114,7 @@ hashes and allowlisted URLs only. A guard refusal exits 2 before any key is read
 | `keys` | writes every missing name | creates the key file; prints addresses |
 | `addresses` | every name | prints every key's address, for `expected`; no network |
 | `fund [--quote]` | L1 deployer | tops the other L1 addresses up to their roles' budgets |
-| `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary with FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
+| `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary (`PP_FORGE`, else `~/.cache/pp/tools/foundry-1.7.1/forge`, where `deploy-pool` takes it) with FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
 | `deploy-pool` (own) | pool deployer | the pinned pool, built with no key and checked against `pool-creation-codes.json` before its key reaches Forge; the test token minted to the canary owner, the postman role for the ASP key, every contract's runtime code checked against the build |
 | `asp --owner <address>…` (own) | ASP postman | the mock ASP on its loopback port: approves only the deposits of the owners given, each the canary owner or the demo owner, posts roots, serves reads only |
 | `asp --any-depositor [--owner <address>…]` (own) | ASP postman | the same, approving the owners' deposits (zero or more) and anyone else's within the file's `mockAsp` bounds, which no flag overrides; refused before any key without that block; one root post attempt per `postWindowSec`, and a `post_unpaid` line naming the postman when it cannot pay |
@@ -179,8 +181,10 @@ of that label is made, which removes those whose owner is gone, or the host rebo
 `--rehearse <stack manifest>` runs a command against the local stack, at exactly that manifest's L1 and
 node URLs, with sandbox keys from `PP_REHEARSE_<name>` (L1 keys must be anvil's) and never opens a key file.
 `--rehearse-fork <url>` runs an L1 command against a loopback anvil fork of Sepolia, once the URL answers as
-the pinned anvil, with the key file of a scratch `$HOME`, refusing this account's own home. A fork has no
-Aztec node of its own, so commands that use L2 rehearse on the local stack only.
+the pinned anvil, reading and sending only there. Its key file is the one under `PP_TESTNET_SCRATCH_HOME`,
+which must be set and must be neither `$HOME` nor this account's home in the password database, since a
+live run reads `$HOME`'s; a key file that is a link is refused. A fork has no Aztec node of its own, so
+commands that use L2 rehearse on the local stack only.
 
 ## Stopping the bot
 

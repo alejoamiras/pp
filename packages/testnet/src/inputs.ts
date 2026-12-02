@@ -4,7 +4,7 @@
  */
 import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
-import { delimiter, join } from "node:path"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
@@ -21,15 +21,6 @@ export type CheckResult = { name: string; ok: boolean; detail: string }
 
 const pass = (name: string, detail: string): CheckResult => ({ name, ok: true, detail })
 const fail = (name: string, detail: string): CheckResult => ({ name, ok: false, detail })
-
-/** `PP_FORGE`, else the first `forge` on `PATH`. */
-export function resolveForge(env: NodeJS.ProcessEnv): string | undefined {
-	if (env.PP_FORGE) return env.PP_FORGE
-	return (env.PATH ?? "")
-		.split(delimiter)
-		.map((dir) => join(dir, "forge"))
-		.find((p) => existsSync(p))
-}
 
 const run = (cmd: string, args: string[], cwd: string) =>
 	spawnSync(cmd, args, { cwd, encoding: "utf8", env: { ...process.env, FOUNDRY_PROFILE: "default" }, maxBuffer: 64 * 1024 * 1024 })
@@ -62,9 +53,12 @@ export function checkLockfile(): CheckResult {
 	return after === before ? pass("lockfile", `bun.lock ${after}`) : fail("lockfile", `bun.lock changed: ${before} → ${after}`)
 }
 
-/** The binary's digest is the committed release's for this platform, and it reports that version. */
-export function checkForge(forge: string | undefined): CheckResult {
-	if (!forge) return fail("forge", "no forge on PATH and PP_FORGE unset")
+/**
+ * The binary's digest is the committed release's for this platform, and it reports that version. `forge`
+ * is the path a keyed run resolves too, `forgeBin()`; that run hashes its own copy again before use.
+ */
+export function checkForge(forge: string): CheckResult {
+	if (!existsSync(forge)) return fail("forge", `no forge at ${forge}; set PP_FORGE to the pinned binary`)
 	const platform = `${process.platform}-${process.arch}`
 	const want = FORGE.sha256[platform]
 	if (!want) return fail("forge", `no committed digest for ${platform}`)

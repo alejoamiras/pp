@@ -12,6 +12,7 @@ import {
 	checkBeforeOpen,
 	type GuardianL1,
 	type GuardianWallet,
+	type OpenCaps,
 	type OpenContext,
 	OpenRefusedError,
 	openDeployedEntries,
@@ -650,6 +651,62 @@ describe("openDeployedEntries", () => {
 		expect(signed).not.toHaveBeenCalled()
 		expect(c.sent).toEqual([])
 	})
+
+	it.each([
+		// A max fee under the base fee: the open never mines.
+		["never mines", (_c: Chain, _tx: Tx) => {}, /timed out/],
+		// A gas limit under what the call uses: it mines, out of gas, and takes its nonce.
+		[
+			"reverts",
+			(c: Chain, tx: Tx) => {
+				c.block += 1n
+				c.receipts.set(tx.hash, {
+					status: "reverted",
+					blockNumber: c.block,
+					blockHash: w(Number(c.block)),
+					transactionHash: tx.hash,
+				})
+				c.latest = tx.nonce + 1
+			},
+			/reverted/,
+		],
+	])(
+		"sends its one transaction at the caps, and one that %s leaves what an uncapped open leaves, naming the caps",
+		async (_, onSend, why) => {
+			const run = async (caps?: OpenCaps) => {
+				const base = (await world()).ctx
+				const { c, l1, guardian } = chainOf({ paused: true })
+				c.onSend = (tx) => onSend(c, tx)
+				const prepared: unknown[] = []
+				const prepare = guardian.prepareTransactionRequest
+				guardian.prepareTransactionRequest = (async (r: never) => {
+					prepared.push(r)
+					return prepare(r)
+				}) as never
+				const reads = base.l1.readContract
+				const ctx = {
+					...base,
+					l1: {
+						...l1,
+						...base.l1,
+						readContract: (async (q: { functionName: string }) =>
+							q.functionName === "entriesPaused" ? c.paused : reads(q as never)) as GuardianL1["readContract"],
+					} as GuardianL1,
+				}
+				const error = await openDeployedEntries(ctx, guardian, { ...FAST, ...(caps && { caps }) }).catch((e: Error) => e)
+				const state = { paused: c.paused, sent: c.sent.map((t) => t.nonce), latest: c.latest }
+				return { error: error instanceof Error ? error.message : "opened", state, prepared }
+			}
+			const caps = { gas: 30_000n, maxFeePerGas: 7n, maxPriorityFeePerGas: 1n }
+			const [capped, uncapped] = [await run(caps), await run()]
+			expect(capped.prepared).toEqual([expect.objectContaining(caps)])
+			expect(capped.error).toMatch(why)
+			expect(capped.error).toMatch(/; the open was capped at 30000 gas and 7 wei per gas$/)
+			expect(uncapped.error).toMatch(why)
+			expect(uncapped.error).not.toMatch(/capped/)
+			expect([capped.state, capped.state.paused]).toEqual([uncapped.state, true])
+		},
+	)
 
 	it("refuses another transaction's receipt at its nonce, even one that opened entries", async () => {
 		const base = (await world()).ctx

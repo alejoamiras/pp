@@ -69,8 +69,8 @@ export async function installConfiguredSolc(contractsRoot: string): Promise<stri
  * Upstream's foundry.toml enables ffi, and Forge ignores FOUNDRY_FFI=false when the file sets it,
  * so the fetch patches the file and every forge call re-checks the effective value first.
  */
-export async function assertFfiDisabled(contractsRoot: string): Promise<void> {
-	const { stdout } = await run([forgeBin(), "config", "--json", "--root", contractsRoot], { env: forgeEnv() })
+export async function assertFfiDisabled(contractsRoot: string, forge: string = forgeBin()): Promise<void> {
+	const { stdout } = await run([forge, "config", "--json", "--root", contractsRoot], { env: forgeEnv() })
 	const ffi = (JSON.parse(stdout) as { ffi?: unknown }).ffi
 	if (ffi !== false)
 		throw new Error(`forge reports ffi=${String(ffi)} for ${contractsRoot}; refusing to run upstream Solidity with shell access`)

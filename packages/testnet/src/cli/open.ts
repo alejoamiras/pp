@@ -1,7 +1,8 @@
 // open <deployment file> --factory <address>
 // Opens entries with the guardian's own key once checkBeforeOpen passes on the file's expectations, and
-// only while the guardian holds gas for this open and three pauses at twice today's fee estimate, and
-// for a replacement pause through a 9 gwei estimate, so a fee rise to there cannot leave entries open.
+// only while the guardian holds gas for this open and three pauses at twice today's fee estimate, and,
+// after the most this open can cost, a replacement pause through a 9 gwei estimate, so a fee rise to
+// there cannot leave entries open. The open is capped at its gas estimate and twice the fee estimate.
 import { type GuardianWallet, openDeployedEntries } from "@pp/bridge-core/deploy"
 import { PORTAL_FACTORY_ABI, PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { formatEther, formatGwei, isAddress, isAddressEqual } from "viem"
@@ -38,16 +39,19 @@ await main(async () => {
 		l1.estimateFeesPerGas(),
 		l1.getBalance({ address: guardian.account.address }),
 	])
-	const need = SENDS * gas * fees.maxFeePerGas * 2n
+	const caps = { gas, maxFeePerGas: fees.maxFeePerGas * 2n, maxPriorityFeePerGas: fees.maxPriorityFeePerGas * 2n }
+	const need = SENDS * gas * caps.maxFeePerGas
 	if (balance < need)
 		throw new GuardError("gas", `the guardian holds ${formatEther(balance)} ETH, an open and three pauses need ${formatEther(need)}`)
-	const short = pauseHeadroomShort(balance)
+	const openMax = gas * caps.maxFeePerGas
+	const short = pauseHeadroomShort(balance - openMax)
 	if (short > 0n)
 		throw new GuardError(
 			"gas",
-			`the guardian holds ${formatEther(balance)} ETH, ${formatEther(short)} ETH short of a replacement pause through a ${formatGwei(PAUSE_CEILING_WEI)} gwei estimate`,
+			`the guardian holds ${formatEther(balance)} ETH, ${formatEther(short)} ETH short of a replacement pause through a ${formatGwei(PAUSE_CEILING_WEI)} gwei estimate after this open's most of ${formatEther(openMax)} ETH`,
 		)
 	const hash = await openDeployedEntries(openContextOf(d, l1, node), guardian as unknown as GuardianWallet, {
+		caps,
 		timing: PUBLIC_CHAIN_TIMING,
 		onSigned: (s) => report("open-signed", { factory, nonce: s.nonce, hash: s.hash }),
 	})

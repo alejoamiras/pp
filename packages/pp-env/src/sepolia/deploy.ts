@@ -42,6 +42,7 @@ export async function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool>
 			workDir: o.runDir,
 			client,
 			checkBuild: o.checkBuild,
+			forge: o.forge,
 			// Sepolia runs a later fork than the pool's `prague`, which charges far more for state creation.
 			skipSimulation: true,
 			// forge 1.7.1 under `--skip-simulation` re-sends a failed send without its gas limit and waits forever

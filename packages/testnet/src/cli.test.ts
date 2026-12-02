@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Fr } from "@aztec-labs/aztec.js/fields"
@@ -9,7 +9,7 @@ import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { encodeAbiParameters, maxUint256, toFunctionSelector } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest"
-import { FEE_FLOOR_WEI, needOf } from "./funding"
+import { FEE_FLOOR_WEI, needOf, pauseHeadroomShort } from "./funding"
 import { isKeyValue, KEY_NAMES, keyFilePath } from "./keyfile"
 import { loopback } from "./network"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
@@ -23,14 +23,24 @@ const POOL1 = committed("testnet-pool1")
 
 type Run = { code: number | null; out: string }
 
-/** Runs a CLI under `home` with stdin closed; async, so this process keeps serving the fake L1. */
-const cli = (name: string, args: string[], home: string, extra: Record<string, string> = {}): Promise<Run> =>
+/**
+ * A fork run's scratch key home inside `home`, which is the child's `$HOME`: a fork run refuses `$HOME`'s
+ * key file. Children get a fresh `$HOME` because Bun's `os.homedir()` follows `HOME` only at startup.
+ */
+const forkKeys = (home: string) => join(home, "fork-keys")
+
+/**
+ * Runs a CLI with `home` as `$HOME` and {@link forkKeys} as its scratch key home, stdin closed; async, so
+ * this process keeps serving the fake L1. An `extra` value of `undefined` unsets that variable.
+ */
+const cli = (name: string, args: string[], home: string, extra: Record<string, string | undefined> = {}): Promise<Run> =>
 	script(join(CLI, `${name}.ts`), args, home, extra)
 
-function script(path: string, args: string[], home: string, extra: Record<string, string> = {}): Promise<Run> {
+function script(path: string, args: string[], home: string, extra: Record<string, string | undefined> = {}): Promise<Run> {
+	const env = { PATH: process.env.PATH, HOME: home, PP_TESTNET_SCRATCH_HOME: forkKeys(home), ...extra }
 	return new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [path, ...args], {
-			env: { PATH: process.env.PATH, HOME: home, ...extra },
+			env: Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined)),
 			stdio: ["ignore", "pipe", "pipe"],
 		})
 		let out = ""
@@ -261,7 +271,7 @@ describe("every key-reading CLI on a fork", () => {
 		const home = scratchHome()
 		const keys = sentinels()
 		writeKeyFile(
-			home,
+			forkKeys(home),
 			keys.map(([n, v]) => `${n}=${v}`),
 		)
 		const values = keys.map(([, v]) => v)
@@ -283,7 +293,7 @@ describe("every key-reading CLI on a fork", () => {
 		const home = scratchHome()
 		const garbage = KEY_NAMES.map((k, i) => [k.name, `SENTINEL-${i}-NOT-A-KEY`] as const)
 		writeKeyFile(
-			home,
+			forkKeys(home),
 			garbage.map(([n, v]) => `${n}=${v}`),
 		)
 		for (const [name, r] of await runAll(home))
@@ -339,7 +349,7 @@ describe("every key-reading CLI on a fork", () => {
 		})
 		const key = generatePrivateKey()
 		writeKeyFile(
-			home,
+			forkKeys(home),
 			sentinels().map(([n, v]) => `${n}=${n === "POOL_DEPLOYER_KEY" ? key : v}`),
 		)
 		const file = deploymentFile(home, { pool: false }, { poolDeployer: privateKeyToAccount(key).address })
@@ -371,7 +381,7 @@ describe("seed", () => {
 		const [key, demoKey] = [generatePrivateKey(), generatePrivateKey()]
 		const own: Record<string, string> = { CANARY_OWNER_KEY: key, DEMO_OWNER_KEY: demoKey }
 		writeKeyFile(
-			home,
+			forkKeys(home),
 			sentinels().map(([n, v]) => `${n}=${own[n] ?? v}`),
 		)
 		const derived = { canaryOwner: privateKeyToAccount(key).address, demoOwner: privateKeyToAccount(demoKey).address }
@@ -395,7 +405,7 @@ describe("seed's balance check", () => {
 		const home = scratchHome()
 		const key = generatePrivateKey()
 		writeKeyFile(
-			home,
+			forkKeys(home),
 			sentinels().map(([n, v]) => `${n}=${n === "CANARY_OWNER_KEY" ? key : v}`),
 		)
 		const owner = privateKeyToAccount(key).address
@@ -497,7 +507,7 @@ describe("the demo accounts", () => {
 		const run = (name: string, args: string[], expected: Record<string, string | undefined>) => {
 			const home = scratchHome()
 			writeKeyFile(
-				home,
+				forkKeys(home),
 				keys.map(([n, v]) => `${n}=${v}`),
 			)
 			return cli(name, [deploymentFile(home, { pool: true }, { canaryOwner, ...expected }), ...args, "--rehearse-fork", rpc], home)
@@ -551,5 +561,85 @@ describe("asp --any-depositor", () => {
 		const runs = await Promise.all(cases.map(([args]) => cli("asp", [...args, "--rehearse-fork", rpc], home)))
 		expect(runs.map((r, i) => [r.code, (cases[i] as [string[], RegExp])[1].test(r.out)])).toEqual(cases.map(() => [2, true]))
 		expect(existsSync(keyFilePath(home))).toBe(false)
+	}, 60_000)
+})
+
+describe("the keyed commands check the binary they run and the key file they refuse", () => {
+	it("a fork run refuses the key file a live run reads, whatever $HOME is, and reads a scratch one", async () => {
+		const home = scratchHome()
+		const scratch = scratchHome()
+		for (const h of [home, scratch])
+			writeKeyFile(
+				h,
+				sentinels().map(([n, v]) => `${n}=${v}`),
+			)
+		const file = deploymentFile(home, { pool: true })
+		const run = (extra: Record<string, string | undefined>) => cli("addresses", [file, "--rehearse-fork", rpc], home, extra)
+		const runs = await Promise.all([
+			run({ PP_TESTNET_SCRATCH_HOME: undefined }),
+			run({ PP_TESTNET_SCRATCH_HOME: home }),
+			run({ PP_TESTNET_SCRATCH_HOME: scratch }),
+		])
+		expect(runs.map((r) => [r.code, /refused: keys: /.test(r.out)])).toEqual([
+			[2, true],
+			[2, true],
+			[0, false],
+		])
+	}, 60_000)
+
+	it("deploy-pool refuses a forge other than the pinned build, at PP_FORGE or the tools cache, before a key reaches it", async () => {
+		const keys = scratchHome()
+		const key = generatePrivateKey()
+		writeKeyFile(
+			keys,
+			sentinels().map(([n, v]) => `${n}=${n === "POOL_DEPLOYER_KEY" ? key : v}`),
+		)
+		const log = join(keys, "forge.log")
+		const fake = `#!/bin/sh\necho "$1 key=\${PRIVATE_KEY:+set}" >> '${log}'\n`
+		const [viaEnv, viaCache] = [scratchHome(), scratchHome()]
+		writeFileSync(join(viaEnv, "forge"), fake, { mode: 0o755 })
+		const cached = join(viaCache, ".cache/pp/tools/foundry-1.7.1/forge")
+		mkdirSync(dirname(cached), { recursive: true })
+		writeFileSync(cached, fake, { mode: 0o755 })
+		const deployer = { poolDeployer: privateKeyToAccount(key).address }
+		const runs = await Promise.all([
+			cli("deploy-pool", [deploymentFile(viaEnv, { pool: false }, deployer), "--rehearse-fork", rpc], viaEnv, {
+				PP_TESTNET_SCRATCH_HOME: keys,
+				PP_FORGE: join(viaEnv, "forge"),
+			}),
+			cli("deploy-pool", [deploymentFile(viaCache, { pool: false }, deployer), "--rehearse-fork", rpc], viaCache, {
+				PP_TESTNET_SCRATCH_HOME: keys,
+			}),
+		])
+		for (const r of runs) expect([r.code, /refused: forge: /.test(r.out), leaks(r.out, [key])], r.out).toEqual([2, true, []])
+		expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("key=set")
+	}, 60_000)
+
+	it("open refuses a guardian whose balance covers a replacement pause only before this open's own cost", async () => {
+		const home = scratchHome()
+		// Anvil's first well-known key: the only kind a local-stack rehearsal reads.
+		const guardianKey = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+		const path = deploymentFile(home, { pool: true }, { guardian: privateKeyToAccount(guardianKey).address })
+		const d = JSON.parse(readFileSync(path, "utf8"))
+		d.network = { ...d.network, l1ChainId: 31337, aztecNode: rpc }
+		writeFileSync(path, JSON.stringify(d))
+		const manifest = join(home, "own-stack.json")
+		const { accessRouter: _a, relay: _r, ...pool } = d.pool
+		writeFileSync(manifest, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool }))
+		Object.assign(answers, {
+			eth_chainId: "0x7a69",
+			[NODE_INFO]: nodeInfo({ ...OWN.network, l1ChainId: 31337 }),
+			eth_getBalance: `0x${pauseHeadroomShort(0n).toString(16)}`,
+		})
+		onTestFinished(() => {
+			delete answers[NODE_INFO]
+			Object.assign(answers, { eth_chainId: "0xaa36a7", eth_getBalance: "0x56bc75e2d63100000" })
+		})
+		seen.length = 0
+		const r = await cli("open", [path, "--factory", BRIDGE.factory, "--rehearse", manifest], home, {
+			PP_REHEARSE_GUARDIAN_KEY: guardianKey,
+		})
+		expect([r.code, /refused: gas: .*short of a replacement pause/.test(r.out)], r.out).toEqual([2, true])
+		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
 })
