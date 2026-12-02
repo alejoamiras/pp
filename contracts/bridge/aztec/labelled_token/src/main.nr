@@ -1,5 +1,6 @@
 pub mod balance_set;
 pub mod note;
+pub mod parts;
 mod test;
 
 use aztec::macros::aztec;
@@ -12,6 +13,7 @@ pub contract LabelledToken {
     use crate::{
         balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
         note::{PartialLabelledNote, self_delivery},
+        parts::{debit_parts, LabelPart},
     };
     use asp_registry::AspRootRegistry;
     use asp_registry::label_check::{
@@ -168,6 +170,19 @@ pub contract LabelledToken {
         self.enqueue_self.finish_checked_burn(anchored_root);
     }
 
+    /// `burn_checked_for_exit` for two of `from`'s labels, both checked against one root read: the hub's
+    /// exit pair burns their sum under one message and one ticket. Refused in the setup phase and for a
+    /// zero part.
+    #[external("private")]
+    fn burn_checked_pair(from: AztecAddress, parts: [LabelPart; 2]) {
+        assert(self.msg_sender() == self.storage.config.read().minter, "caller is not minter");
+        // As for one label: the burns, their change and the caller's message revert with the public step.
+        assert(self.context.in_revertible_phase(), "setup phase");
+        let registry = self.storage.config.read().registry;
+        let (anchored_root, _) = debit_parts(self.context, registry, self.storage.private_balances.at(from), parts);
+        self.enqueue_self.finish_checked_burn(anchored_root);
+    }
+
     #[external("public")]
     #[only_self]
     fn finish_checked_burn(anchored_root: Field) {
@@ -182,6 +197,22 @@ pub contract LabelledToken {
         assert_deliverable(to);
         let _ = self.internal._checked_debit(self.msg_sender(), amount, label, path);
         self.storage.private_balances.at(to).add(label, amount);
+    }
+
+    /// Pays `to` from two of the caller's labels in one call: each part as `transfer_private` pays it, both
+    /// labels checked against one root read. Both parts must pay; the call's 16 nullifiers bound which
+    /// pairs fit.
+    #[external("private")]
+    fn transfer_private_pair(to: AztecAddress, parts: [LabelPart; 2]) {
+        assert(!to.is_zero(), "zero recipient");
+        // As for a mint: an off-curve recipient's note is encrypted to a random key.
+        assert(to.is_valid(), "invalid recipient");
+        let registry = self.storage.config.read().registry;
+        let _ = debit_parts(self.context, registry, self.storage.private_balances.at(self.msg_sender()), parts);
+        let recipient = self.storage.private_balances.at(to);
+        for i in 0..2 {
+            recipient.add(parts[i].label, parts[i].amount);
+        }
     }
 
     /// Pays `to` from up to `MAX_LABELS` of the caller's labels, all or nothing. Slot `i` pays
@@ -227,6 +258,19 @@ pub contract LabelledToken {
         let owner = self.msg_sender();
         let anchored_root = self.internal._checked_debit(owner, amount, label, path);
         self.enqueue_self.finish_unshield(owner, amount, anchored_root);
+    }
+
+    /// `unshield` for two of the caller's labels, both checked against one root read: one public credit of
+    /// their sum, so the split between the labels stays private. Refused in the setup phase and for a zero
+    /// part.
+    #[external("private")]
+    fn unshield_pair(parts: [LabelPart; 2]) {
+        // As for one label: the spends, their change and the queued credit must all be revertible.
+        assert(self.context.in_revertible_phase(), "setup phase");
+        let owner = self.msg_sender();
+        let registry = self.storage.config.read().registry;
+        let (anchored_root, sum) = debit_parts(self.context, registry, self.storage.private_balances.at(owner), parts);
+        self.enqueue_self.finish_unshield(owner, sum, anchored_root);
     }
 
     #[external("public")]

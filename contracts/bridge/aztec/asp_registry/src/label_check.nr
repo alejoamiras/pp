@@ -43,6 +43,22 @@ pub fn check_label(context: &mut PrivateContext, registry: AztecAddress, label: 
     anchored
 }
 
+/// `check_label` for `W >= 1` labels against one record: the first label's check reads the record and sets
+/// the expiry, and every other label is checked against the root it returned. The same caller duties apply.
+pub fn check_labels<let W: u32>(
+    context: &mut PrivateContext,
+    registry: AztecAddress,
+    labels: [Field; W],
+    paths: [LabelPath; W],
+) -> TreeRoot {
+    let anchored = check_label(context, registry, labels[0], paths[0]);
+    for i in 1..W {
+        assert(paths[i].depth != 0, "path depth zero");
+        assert_lean_imt_member(hash_1([labels[i]]), paths[i], anchored.root);
+    }
+    anchored
+}
+
 /// For the unshield's `only_self` public step, enqueued with the root its private check returned: it
 /// must still be the registry's current root.
 pub unconstrained fn assert_current(context: PublicContext, registry: AztecAddress, anchored_root: Field) {

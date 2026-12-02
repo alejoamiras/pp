@@ -30,7 +30,7 @@ pub contract TokenBridgeHub {
     use bridge_message::{bridge_content_v1, exit_content_v1, ragequit_content_v1};
     use claim_secret_lib::derive_claim_secret;
     use compressed_string::FieldCompressedString;
-    use labelled_token::LabelledToken;
+    use labelled_token::{LabelledToken, parts::LabelPart};
     use pp_hash::{hash_2, LabelPath};
     use register_hash_lib::{get_register_content_hash, REGISTER_SECRET};
 
@@ -205,6 +205,21 @@ pub contract TokenBridgeHub {
         assert_payee_not_portal(payee, portal);
         let content = exit_content_v1(payee, amount);
         self.call(LabelledToken::at(token).burn_checked_for_exit(from, amount, label, path));
+        self.context.message_portal(portal, content);
+        self.enqueue_self._exit_ticket(token, payee, amount);
+    }
+
+    /// `exit_private` for two of the caller's labels: the token burns both under one root read, and one
+    /// message and one ticket carry their sum, so the split between the labels stays private.
+    #[external("private")]
+    fn exit_private_pair(token: AztecAddress, payee: EthAddress, parts: [LabelPart; 2]) {
+        let from = self.msg_sender();
+        let portal = self.storage.portal_of.at(token).read();
+        // The portal refuses to pay itself (`PayeeIsPortal`), so this exit would burn and never settle.
+        assert(payee != portal, "exit payee is the portal");
+        let amount = parts[0].amount + parts[1].amount;
+        let content = exit_content_v1(payee, amount);
+        self.call(LabelledToken::at(token).burn_checked_pair(from, parts));
         self.context.message_portal(portal, content);
         self.enqueue_self._exit_ticket(token, payee, amount);
     }
