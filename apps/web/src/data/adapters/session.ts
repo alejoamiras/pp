@@ -462,9 +462,11 @@ function stackSession(c: Ctx): Session {
 		async waitClaimable(id, signal) {
 			await c.client.waitClaimable((await knownOrRead(c, id)).receipt, { signal })
 		},
-		async claim(id, on) {
+		async claim(id, on, { from, amounts }) {
 			live()
 			const { receipt, recipient } = await knownOrRead(c, id)
+			// A `recover` read since the record was shown (the pool's own poll) can replace the cached receipt.
+			if (recipient !== from || receipt.amount !== amounts[0]) throw new BridgeFailure("NOT_CLAIMABLE")
 			const payload = await c.client.claimPayload(s, receipt)
 			return sendThroughWallet(deps.aztec, {
 				epoch: on.epoch,

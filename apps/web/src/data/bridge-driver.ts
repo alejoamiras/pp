@@ -667,7 +667,8 @@ async function claim(st: State, record: BridgeRecordView, dispatch: Dispatch, si
 		const c = claimContext(st, ctx, record.recipient)
 		st.claims.set(record.id, null)
 		dispatch({ type: "claiming" })
-		event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on), release)
+		const checked = { from: record.recipient, amounts: [record.amount] }
+		event = await sendClaim(st, c, signal, (on) => st.deps.session.claim(record.id, on, checked), release)
 	} finally {
 		release()
 	}

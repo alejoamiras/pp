@@ -485,7 +485,10 @@ describe("each refusal sends nothing", () => {
 		const h = harness()
 		h.atClaimable()
 		await h.claim()
-		expect(h.session.claim).toHaveBeenCalledWith(CLAIMABLE.id, expect.objectContaining({ epoch: 1 }))
+		expect(h.session.claim).toHaveBeenCalledWith(CLAIMABLE.id, expect.objectContaining({ epoch: 1 }), {
+			from: CLAIMABLE.recipient,
+			amounts: [CLAIMABLE.amount],
+		})
 	})
 
 	test.each(["reprove", "claim"] as const)("a superseded run held at %s never reaches the wallet or the new screen", async (gate) => {

@@ -461,8 +461,10 @@ function makeSession(c: Ctx, signature: Hex): Session {
 			return submit(c, a, on, o)
 		},
 		waitClaimable: (id, signal) => waitClaimable(c, id, signal),
-		async claim(id, on) {
+		async claim(id, on, { from, amounts }) {
 			live()
+			const b = w.s.bridges.find((x) => x.id === id)
+			if (b && (b.recipient !== from || b.amount !== amounts[0])) throw new BridgeFailure("NOT_CLAIMABLE")
 			return claim(c, id, on)
 		},
 		async records() {

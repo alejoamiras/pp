@@ -215,8 +215,12 @@ export interface Session {
 	 */
 	submit(p: Proved, a: Attempt, on: SubmitHooks, o?: { acceptUncertain?: true }): Promise<BridgeRecordView>
 	waitClaimable(id: string, signal: AbortSignal): Promise<void>
-	/** Sends from the record's recipient. */
-	claim(id: string, on: ClaimHooks): Promise<Sent>
+	/**
+	 * Sends from the record's recipient, which must be `checked.from` with the receipt at `checked.amounts[0]`:
+	 * what the caller showed, which no receipt this session read since may replace.
+	 * @throws `NOT_CLAIMABLE` before the handoff otherwise
+	 */
+	claim(id: string, on: ClaimHooks, checked: ClaimChecked): Promise<Sent>
 	/** This device's journal, unmined records included. */
 	records(): Promise<BridgeRecordView[]>
 	/** Unclaimed bridges to `recipient`, with the same ids as `records()`. */

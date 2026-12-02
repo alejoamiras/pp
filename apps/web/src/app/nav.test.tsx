@@ -72,7 +72,10 @@ test("a claim that lands while the user is elsewhere keeps Bridge listed and say
 				...s.sessions,
 				async open(a) {
 					const session = await s.sessions.open(a)
-					return { ...session, claim: (id, on) => new Promise((done) => (land = () => done(session.claim(id, on)))) }
+					return {
+						...session,
+						claim: (id, on, checked) => new Promise((done) => (land = () => done(session.claim(id, on, checked)))),
+					}
 				},
 			},
 		}),
