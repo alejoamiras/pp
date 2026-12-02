@@ -102,6 +102,13 @@ export interface FixtureRequest {
 	key: bigint
 	/** The birth label the paid note carries. */
 	label: bigint
+	/**
+	 * Opens `commitment` for `owner` under `fixtureCommitment`. Absent in a world stored before it was
+	 * kept, whose request then lists no code.
+	 */
+	randomness?: bigint
+	/** The account whose wallet lists the request's event; `owner` when absent. */
+	deliveredTo?: AztecAddress
 	txHash: `0x${string}`
 	paid?: { payer: AztecAddress; amount: bigint }
 }

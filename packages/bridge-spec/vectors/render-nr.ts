@@ -176,6 +176,13 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				'        assert(compute_siloed_nullifier(token, completion) == siloed_completion, f"request[{i}]");',
 			].join("\n"),
 		),
+	noteCommitment: (s) =>
+		sectionTest(
+			"note_commitment",
+			"(Field, Field, Field, Field)",
+			s.noteCommitment.map((c) => tuple([c.owner, c.label, c.randomness, c.commitment].map(n))),
+			'        let (owner, label, randomness, commitment) = cases[i];\n        assert(note_commitment(AztecAddress::from_field(owner), label, randomness) == commitment, f"noteCommitment[{i}]");',
+		),
 }
 
 const arg = (r: Rejection, k: string) => n(r.args[k] as string)
@@ -217,6 +224,7 @@ export function noirTestNames(s: Sections): string[] {
 		"claim_secret_hash",
 		"birth",
 		"request",
+		"note_commitment",
 	]
 	return [...sections.map((x) => `v1_${x}`), ...s.rejections.flatMap((r, i) => (r.langs.includes("nr") ? [rejectionTestName(r, i)] : []))]
 }
@@ -234,8 +242,8 @@ use bridge_message::{
 use claim_secret_lib::derive_claim_secret;
 use pp_hash::{assert_lean_imt_member, hash_1, hash_2, LabelPath, lean_imt_root};
 use pp_hash::birth::{
-    birth_id, birth_label, birth_nullifier, request_completion, request_key_hash, request_label, request_nullifier,
-    request_validity,
+    birth_id, birth_label, birth_nullifier, note_commitment, request_completion, request_key_hash, request_label,
+    request_nullifier, request_validity,
 };
 `
 
@@ -254,6 +262,7 @@ export function renderNoir(s: Sections): string {
 		"claimSecretHash",
 		"birth",
 		"request",
+		"noteCommitment",
 	]
 	const tests = order.map((k) => (SECTION_TESTS[k] as (s: Sections) => string)(s))
 	return `${HEADER}\n${[...tests, ...rejectionTests(s)].join("\n\n")}\n`

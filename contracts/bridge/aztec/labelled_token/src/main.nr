@@ -74,12 +74,13 @@ pub contract LabelledToken {
     }
 
     /// The request's code, back to the recipient who opened it: a wallet's send returns no private return
-    /// value.
+    /// value. `randomness` opens the commitment, so a reader can check that it pays the account it reads for.
     #[event]
     struct RequestOpened {
         commitment: Field,
         key: Field,
         label: Field,
+        randomness: Field,
     }
 
     /// The public side of a paid request: the payer, the amount, and the commitment it completed, which
@@ -288,7 +289,9 @@ pub contract LabelledToken {
         self.context.push_nullifier_unsafe(request_nullifier(secret));
         let owner = self.msg_sender();
         assert(owner.is_valid(), "invalid recipient");
-        let partial = PartialLabelledNote::new(self.context, owner, label);
+        // Safety: the owner proves this, and a guessable value only exposes its own label and address.
+        let randomness = unsafe { random() };
+        let partial = PartialLabelledNote::new(self.context, owner, label, randomness);
         let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
         assert(intake.is_valid(), "invalid intake");
         let key_hash = request_key_hash(key);
@@ -299,7 +302,10 @@ pub contract LabelledToken {
             intake,
             delivery(),
         );
-        self.emit(RequestOpened { commitment: partial.commitment, key, label }).deliver_to(owner, self_delivery(owner));
+        self.emit(RequestOpened { commitment: partial.commitment, key, label, randomness }).deliver_to(
+            owner,
+            self_delivery(owner),
+        );
         partial.commitment
     }
 

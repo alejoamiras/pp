@@ -14,8 +14,10 @@ a new version (§ Adding v2), never an edit of v1.
 | `@pp/bridge-spec` | `TAGS`, `BN254_P`, `U128_MAX`, `MAX_DEPTH`, `MAX_SUBTREE_DEPTH`, `POOL_SIDE`, `BIRTH_SIDE`, `sha256ToField`, `bridgeDataV1`, `bridgeContentV1`, `exitContentV1`, `ragequitContentV1`, `circomPoseidon1/2`, `changeCommitment`, `aspLeaf`, `buildLeanImt`, `leanImtRoot`, `assertLeanImtMember`, `combineRoots`, `combinedPath`, `deriveClaimKey`, `deriveClaimSalt`, `claimSecretHash`, `SpecRangeError` | no (`claimSecretHash` imports the mirror lazily) |
 | `@pp/bridge-spec/claim-secret` | the claim-secret mirror of Noir `claim_secret_lib` (`deriveTokenClaimSecret`, `tokenClaimSecretHash`) | yes |
 | `@pp/bridge-spec/birth` | `birthLabel`, `birthNullifier`, `siloedBirthNullifier`, `birthId` | yes |
+| `@pp/bridge-spec/note-commitment` | `noteCommitment`, `DOM_SEP__PARTIAL_NOTE_COMMITMENT` (§ Birth hashes) | on the first call (async Poseidon) |
 
-`src/import-guard.test.ts` fails if anything reachable from the root entry imports `@aztec-labs/*`.
+`src/import-guard.test.ts` fails if anything reachable from the root entry imports `@aztec-labs/*`,
+or if `./note-commitment` imports more of it than the async Poseidon and the field type.
 
 ## Words and hashing
 
@@ -118,6 +120,13 @@ Aztec Poseidon2 with frozen `u32` separators, in TS (`@pp/bridge-spec/birth`) an
 The protocol silos the inner nullifier by the token's address; `siloedBirthNullifier` returns the
 value that appears on chain.
 
+Every labelled note's first hash round is its commitment,
+`poseidon2_hash_with_separator([owner, label, randomness], 568912195)` under aztec-nr's
+`DOM_SEP__PARTIAL_NOTE_COMMITMENT` (Noir `pp_hash::birth::note_commitment`, TS
+`@pp/bridge-spec/note-commitment`). A request's `RequestOpened` event carries the commitment with its
+label and randomness, so a reader recomputes it for an address. Zero is accepted for every input, and
+an out-of-range randomness is refused without its value.
+
 ## Label paths
 
 `LabelPath { index, depth, siblings[19] }` is `@zk-kit/lean-imt`'s proof format: `depth` counts
@@ -160,6 +169,7 @@ from a 131,073-leaf tree) copied into the corpus.
 | `claimKey`, `claimSalt` | 7 (one signature in three forms), 8 | TS |
 | `claimSecretHash` | 8 | TS, Noir |
 | `birth` | 12 | TS, Noir (the siloed nullifier through the protocol's silo helper) |
+| `noteCommitment` | 18: 0, 1 and p − 1 for each input, a small fixed row, eight drawn | TS, Noir |
 
 Plus `counts` and `noirTests` (the generated Noir test names). Each suite writes its required
 sections, sizes and rejection names by hand, so a generator that drops a vector together with its

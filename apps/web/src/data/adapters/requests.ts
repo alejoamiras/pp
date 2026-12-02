@@ -14,11 +14,12 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { AztecNode } from "@aztec-labs/aztec.js/node"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
+import { noteCommitment } from "@pp/bridge-spec/note-commitment"
 import { registeredBy } from "../capabilities"
 import { BridgeFailure, messageMatches } from "../errors"
 import { parseField } from "../parse"
 import type { AztecPort, AztecSendHooks, ReceiptPort, Sent } from "../ports"
-import { assertPayment, parseOpenedRequests } from "../request-code"
+import { assertPayment, type OpensForReader, parseOpenedRequests } from "../request-code"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, boundTo, grantedPayload, registerScoped, sendThroughWallet } from "./aztec"
@@ -44,8 +45,15 @@ async function tokenEvent(name: string, signature: string, fieldNames: string[])
 	return { eventSelector: await EventSelector.fromSignature(signature), abiType: abiType as AbiType, fieldNames }
 }
 
-const requestOpened = () => tokenEvent("RequestOpened", "RequestOpened(Field,Field,Field)", ["commitment", "key", "label"])
+const requestOpened = () =>
+	tokenEvent("RequestOpened", "RequestOpened(Field,Field,Field,Field)", ["commitment", "key", "label", "randomness"])
 const requestPaid = () => tokenEvent("RequestPaid", "RequestPaid(Field,(Field),u128)", ["commitment", "payer", "amount"])
+
+/** Whether an opening recomputes, under the token's note commitment, to its commitment for `owner`. */
+const opensFor =
+	(owner: AztecAddress): OpensForReader =>
+	async (r) =>
+		(await noteCommitment({ owner: sdk(owner).toBigInt(), ...r })) === r.commitment
 
 /** aztec.js checks a wallet's answer against its schema and throws zod's error, possibly wrapped, when the shape differs. */
 function isSchemaRefusal(err: unknown): boolean {
@@ -133,7 +141,7 @@ export function stackRequests(
 			await registerScoped(d.aztec, held, ["token"])
 			const filter = { contractAddress: sdk(token), scopes: [sdk(owner)] }
 			try {
-				return parseOpenedRequests(await held.wallet.getPrivateEvents(await requestOpened(), filter))
+				return await parseOpenedRequests(await held.wallet.getPrivateEvents(await requestOpened(), filter), opensFor(owner))
 			} catch (err) {
 				throw isSchemaRefusal(err) ? new BridgeFailure("EVENTS_UNREADABLE") : err
 			}

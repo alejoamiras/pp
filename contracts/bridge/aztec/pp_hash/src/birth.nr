@@ -1,9 +1,17 @@
 //! Hashes of a label born on Aztec by a shield. The bot recomputes them (TS `@pp/bridge-spec/birth`)
 //! to approve a birth, so a drift leaves valid births pending.
 
+use aztec::note::partial_note::DOM_SEP__PARTIAL_NOTE_COMMITMENT;
 use aztec::protocol::address::AztecAddress;
 use aztec::protocol::hash::poseidon2_hash_with_separator;
 use aztec::protocol::traits::ToField;
+
+/// The first hash round of every labelled note: it commits to the owner and the label under the note's
+/// randomness, and the second round adds the slot and the value. A request's page recomputes it (TS
+/// `@pp/bridge-spec/note-commitment`) to list only the requests that pay the account reading them.
+pub fn note_commitment(owner: AztecAddress, label: Field, randomness: Field) -> Field {
+    poseidon2_hash_with_separator([owner.to_field(), label, randomness], DOM_SEP__PARTIAL_NOTE_COMMITMENT)
+}
 
 /// Frozen separators: the ASCII words "pbl1", "pbn1", "pbi1".
 pub global DOM_SEP__PP_BIRTH_LABEL: u32 = 0x70626c31;

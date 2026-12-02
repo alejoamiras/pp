@@ -2,6 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { noteCommitment } from "@pp/bridge-spec/note-commitment"
 import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { describe, expect, test, vi } from "vitest"
 import { z } from "zod"
@@ -25,10 +26,17 @@ vi.mock("@aztec-labs/aztec.js/events", async (actual) => ({
 }))
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
-const [HUB, TOKEN, FPC, ME, REGISTRY] = [at("08"), at("09"), at("0c"), at("1c"), at("0e")]
+const [HUB, TOKEN, FPC, ME, REGISTRY, OTHER] = [at("08"), at("09"), at("0c"), at("1c"), at("0e"), at("2b")]
 const T = { hub: HUB, token: TOKEN, sponsoredFpc: FPC }
 const HASH = at("ab")
 const CODE = { commitment: 0xc0n, key: 0x4e7n }
+
+/** A `RequestOpened` event's commitment and opening for a note that pays `owner`. */
+const openedFor = async (owner: AztecAddress, label: bigint, randomness: bigint) => ({
+	commitment: await noteCommitment({ owner: BigInt(owner), label, randomness }),
+	label,
+	randomness,
+})
 
 function grantAt(stage: Stage, edit: (caps: Record<string, unknown>[]) => Record<string, unknown>[] = (c) => c) {
 	const manifest = stageManifest(stage, T)
@@ -78,18 +86,29 @@ describe("payment requests through the wallet", () => {
 		expect(refused.wallet.getPrivateEvents).not.toHaveBeenCalled()
 
 		const r = rig()
+		const own = await openedFor(ME, 0x7an, 0x2an)
 		r.wallet.getPrivateEvents.mockResolvedValue([
 			{
-				event: { commitment: new Fr(CODE.commitment), key: CODE.key },
+				event: { ...own, commitment: new Fr(own.commitment), key: CODE.key },
 				metadata: { txHash: { toString: () => HASH.toUpperCase().replace("0X", "0x") } },
 			},
-			{ event: { commitment: CODE.commitment, key: 1n }, metadata: { txHash: at("cd") } },
-			{ event: { commitment: 0xc1n, key: "" }, metadata: { txHash: at("cd") } },
-			{ event: { commitment: 0xc2n, key: 2n }, metadata: {} },
+			{ event: { ...own, key: 1n }, metadata: { txHash: at("cd") } },
+			{ event: { ...own, commitment: 0xc1n, key: "" }, metadata: { txHash: at("cd") } },
+			{ event: { ...own, commitment: 0xc2n, key: 2n }, metadata: {} },
 			null,
 		])
-		await expect(r.requests.requestCodes(ME)).resolves.toEqual([{ ...CODE, txHash: HASH }])
+		await expect(r.requests.requestCodes(ME)).resolves.toEqual([{ commitment: own.commitment, key: CODE.key, txHash: HASH }])
 		expect(r.wallet.getPrivateEvents.mock.calls[0]?.[1]).toMatchObject({ scopes: [SdkAddress.fromStringUnsafe(ME)] })
+	})
+
+	test("a request event that does not open for this account is not listed; this account's own request is", async () => {
+		const r = rig()
+		const [own, elsewhere] = [await openedFor(ME, 0x11n, 0x22n), await openedFor(OTHER, 0x33n, 0x44n)]
+		r.wallet.getPrivateEvents.mockResolvedValue([
+			{ event: { ...elsewhere, key: 0x55n }, metadata: { txHash: at("cd") } },
+			{ event: { ...own, key: 0x66n }, metadata: { txHash: HASH } },
+		])
+		await expect(r.requests.requestCodes(ME)).resolves.toStrictEqual([{ commitment: own.commitment, key: 0x66n, txHash: HASH }])
 	})
 
 	test("a wallet whose answer aztec.js's schema refuses reads EVENTS_UNREADABLE; any other failure stays its own", async () => {
