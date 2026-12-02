@@ -13,7 +13,7 @@ import {
 	type TransactionReceipt,
 } from "viem"
 import { ENTRYPOINT_ABI, ERC20_ABI, POOL_VAULT_EVENTS_ABI } from "./abi.ts"
-import { checkDeposit, depositFee, expectedApprovals } from "./deposit.ts"
+import { checkDeposit, planDeposit } from "./deposit.ts"
 import { PoolClientError } from "./errors.ts"
 import { type RootReader, readRoots, staleRoot } from "./fresh.ts"
 import { deriveKeys, normaliseSignature, verifySigner } from "./keys.ts"
@@ -114,7 +114,7 @@ function buildSpend(args: Transact, request: SpendRequest, change: ChangeOpening
 	}
 }
 
-type DepositContext = {
+export type DepositContext = {
 	pool: PoolConfig
 	owner: Address
 	sdk: Session
@@ -123,28 +123,41 @@ type DepositContext = {
 	keys: SpendKeys
 }
 
-async function prepareDeposit(value: bigint, c: DepositContext): Promise<PreparedDeposit> {
-	const { pool, owner, publicClient } = c
-	if (typeof value !== "bigint" || value <= 0n) throw new PoolClientError("AMOUNT_OUT_OF_RANGE", "value must be a positive bigint")
+/** The entrypoint's config for the pool's asset, refused when it does not take `value`. */
+async function assetConfig(value: bigint, { pool, publicClient }: DepositContext, blockNumber?: bigint) {
 	const config = await publicClient.readContract({
 		address: pool.entrypoint,
 		abi: ENTRYPOINT_ABI,
 		functionName: "assets",
 		args: [pool.asset],
+		...(blockNumber === undefined ? {} : { blockNumber }),
 	})
 	if (!config.enabled) throw new PoolClientError("ASSET_NOT_ENABLED", `the entrypoint does not take ${pool.asset}`)
 	if (value < config.minAmount) throw new PoolClientError("AMOUNT_OUT_OF_RANGE", `value is below the minimum deposit ${config.minAmount}`)
+	return config
+}
+
+/** Exported for its unit test; the package's API is `PoolClient.prepareDeposit`. */
+export async function prepareDeposit(value: bigint, c: DepositContext): Promise<PreparedDeposit> {
+	const { pool, owner, publicClient } = c
+	if (typeof value !== "bigint" || value <= 0n) throw new PoolClientError("AMOUNT_OUT_OF_RANGE", "value must be a positive bigint")
+	await assetConfig(value, c)
+	await c.artifacts.ensure("deposit")
+	const r = await c.sdk.session.prepareDeposit({ tokenId: pool.asset, value: toHex(value) as SdkHex })
+	// Read after proving, which takes long enough for the fee or the allowance to move, and both at one block that a
+	// caller can reread from.
+	const readAt = await freshHead(publicClient)
+	const config = await assetConfig(value, c, readAt)
 	const allowance = await publicClient.readContract({
 		address: pool.asset,
 		abi: ERC20_ABI,
 		functionName: "allowance",
 		args: [owner, pool.entrypoint],
+		blockNumber: readAt,
 	})
-	await c.artifacts.ensure("deposit")
-	const r = await c.sdk.session.prepareDeposit({ tokenId: pool.asset, value: toHex(value) as SdkHex })
-	const fee = depositFee(value, config.vettingFeeBPS)
-	const expected = { owner, asset: pool.asset, entrypoint: pool.entrypoint, value, approvals: expectedApprovals(allowance, value + fee) }
-	const prepared: PreparedDeposit = { value, fee, debit: value + fee, asset: pool.asset, ...checkDeposit(r, expected, c.keys) }
+	const { fee, debit, approvals } = planDeposit(value, config.vettingFeeBPS, allowance)
+	const expected = { owner, asset: pool.asset, entrypoint: pool.entrypoint, value, approvals }
+	const prepared: PreparedDeposit = { value, fee, debit, asset: pool.asset, readAt, ...checkDeposit(r, expected, c.keys) }
 	return deepFreeze(prepared)
 }
 

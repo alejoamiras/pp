@@ -1,4 +1,15 @@
-import { type Abi, type Address, decodeFunctionData, encodeAbiParameters, type Hex, isAddress, isAddressEqual, keccak256, size } from "viem"
+import {
+	type Abi,
+	type Address,
+	decodeFunctionData,
+	encodeAbiParameters,
+	encodeFunctionData,
+	type Hex,
+	isAddress,
+	isAddressEqual,
+	keccak256,
+	size,
+} from "viem"
 import { ENTRYPOINT_ABI, ERC20_ABI } from "./abi.ts"
 import { type DepositCheck, PoolClientError } from "./errors.ts"
 import { BN254_SCALAR_MODULUS } from "./sdk.ts"
@@ -11,13 +22,20 @@ const MAX_FEE_BPS = 10_000n
 export const depositFee = (value: bigint, feeBps: bigint): bigint => (value * feeBps) / MAX_FEE_BPS
 
 /**
- * Nothing when the allowance covers the debit; else a zero reset on a residual allowance, then exactly the debit.
- * An allowance that already covers the debit is reused unchanged, so the entrypoint can pull up to that allowance if
- * its fee rises before the deposit mines.
+ * The approvals that leave the allowance at exactly the debit: none when it already is, else the debit, after a zero
+ * reset when any other allowance stands, so a token that refuses to move one non-zero allowance to another takes it.
+ * An allowance above the debit is never reused: the entrypoint pulls the fee in force when the deposit mines, so a
+ * fee raised before then makes the deposit revert instead of pulling more than the debit.
  */
-export function expectedApprovals(allowance: bigint, debit: bigint): bigint[] {
-	if (allowance >= debit) return []
+export function exactApprovals(allowance: bigint, debit: bigint): bigint[] {
+	if (allowance === debit) return []
 	return allowance === 0n ? [debit] : [0n, debit]
+}
+
+/** What depositing `value` costs at `feeBps`, and the approvals that leave `allowance` at exactly that debit. */
+export function planDeposit(value: bigint, feeBps: bigint, allowance: bigint): { fee: bigint; debit: bigint; approvals: bigint[] } {
+	const fee = depositFee(value, feeBps)
+	return { fee, debit: value + fee, approvals: exactApprovals(allowance, value + fee) }
 }
 
 /** `ProofLibV2.context`'s binding: `uint256(keccak256(abi.encode(noteData))) % SNARK_SCALAR_FIELD`. */
@@ -70,30 +88,28 @@ function decoded<const A extends Abi>(abi: A, data: Hex, check: DepositCheck) {
 	}
 }
 
-function approvals(txs: readonly SdkTx[], e: DepositExpected): DepositCall[] {
-	if (txs.length !== e.approvals.length) throw fail("approvals", `expected ${e.approvals.length} approvals, got ${txs.length}`)
-	return txs.map((tx, i) => {
-		const c = call("approve", tx, e.asset, e.owner, "approvals")
-		const { functionName, args } = decoded(ERC20_ABI, c.data, "approvals")
-		if (functionName !== "approve") throw fail("approvals", `call ${i} is ${functionName}, not approve`)
-		const [spender, amount] = args
-		if (!isAddressEqual(spender, e.entrypoint)) throw fail("approvals", `approval ${i} names spender ${spender}`)
-		if (amount !== e.approvals[i]) throw fail("approvals", `approval ${i} is for ${amount}, expected ${e.approvals[i]}`)
-		return c
-	})
+/** The owner's approvals of the entrypoint on the asset, encoded here, so the SDK's own approval plan is never sent. */
+function approvals(e: DepositExpected): DepositCall[] {
+	return e.approvals.map((amount) => ({
+		kind: "approve",
+		from: e.owner,
+		to: e.asset,
+		data: encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [e.entrypoint, amount] }),
+		value: 0n,
+	}))
 }
 
 /**
  * Proves the SDK's deposit is the one requested and that its note is this owner's, or throws
- * `DEPOSIT_CHECK_FAILED` naming the first failed check. The note check opens `noteData` with the owner's
- * keys and rebuilds the commitment from that opening, so the proof's output is a note the owner can spend.
+ * `DEPOSIT_CHECK_FAILED` naming the first failed check, then puts `e.approvals` before it as calls encoded
+ * here. The note check opens `noteData` with the owner's keys and rebuilds the commitment from that opening,
+ * so the proof's output is a note the owner can spend.
  */
 export function checkDeposit(
-	r: { approvalTxs: readonly SdkTx[]; depositTx: SdkTx },
+	r: { depositTx: SdkTx },
 	e: DepositExpected,
 	k: DepositKeys,
 ): { commitment: bigint; label: bigint; calls: DepositCall[] } {
-	const approves = approvals(r.approvalTxs, e)
 	const deposit = call("deposit", r.depositTx, e.entrypoint, e.owner, "target")
 	const entry = decoded(ENTRYPOINT_ABI, deposit.data, "target")
 	if (entry.functionName !== "deposit") throw fail("target", `the entrypoint call is ${entry.functionName}, not deposit`)
@@ -107,5 +123,5 @@ export function checkDeposit(
 	if (opening.value !== e.value || !isAddressEqual(asset, e.asset)) throw fail("note", "the decrypted note's value or asset differs")
 	if (context !== depositContext(noteData)) throw fail("context", "the proof's context does not bind noteData")
 	if (size(aspCiphertext) === 0) throw fail("ciphertext", "the deposit registers no label for the ASP to review")
-	return { commitment, label: opening.label, calls: [...approves, deposit] }
+	return { commitment, label: opening.label, calls: [...approvals(e), deposit] }
 }
