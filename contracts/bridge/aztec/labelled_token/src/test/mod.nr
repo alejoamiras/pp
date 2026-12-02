@@ -7,6 +7,7 @@ pub mod paths;
 mod public;
 mod request;
 mod shield;
+mod spend;
 mod transfer;
 pub mod utils;
 mod views;
