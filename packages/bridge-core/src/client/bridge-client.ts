@@ -28,6 +28,7 @@ import { prepareBridgeSpend } from "./prepare"
 import { type RecordsContext, type RecoveredBridge, records, recover } from "./records"
 import type { BridgeSession } from "./session"
 import { type SubmitOptions, type SubmitReader, submit } from "./submit"
+import { onceFulfilled } from "./once"
 import { type BatchContext, type BatchItem, type BatchOptions, portalCapacity, submitBatch } from "./submit-batch"
 import { type ClientTiming, clientTiming, LOCAL_TIMING } from "./timing"
 import type { BridgeReceipt, BridgeRecordView, ExitStatus, ExitTicket, PreparedBridgeSpend } from "./types"
@@ -161,15 +162,8 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	const named = namedDeployment(manifest)
 	const { reader, node, store } = io
 	const preflights = new Preflights()
-	let verified: Promise<ClientDeployment> | undefined
 	// Kept once it passes; a failed check, a transient read included, runs again on the next call.
-	const deployment = () => {
-		verified ??= verifyDeployment(reader, node, named).catch((e: unknown) => {
-			verified = undefined
-			throw e
-		})
-		return verified
-	}
+	const deployment = onceFulfilled(() => verifyDeployment(reader, node, named))
 	const { receiptTimeoutMs } = timing
 	const submitContext = async (): Promise<BatchContext> => ({
 		deployment: await deployment(),
