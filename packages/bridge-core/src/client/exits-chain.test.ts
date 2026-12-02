@@ -28,7 +28,7 @@ import { DEPLOYMENT, HUB, payeeOf, PORTAL, SENDER } from "../test/client-fakes"
 import { l1Reader } from "./bridge-client"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
-import { exitStatusOf, exitState } from "./exits"
+import { exitState, exitStatus } from "./exits"
 import { assertExitPayee, type ExitContext, exitReads, exitTickets, ragequitPayload, settle } from "./exits-chain"
 import { sponsoredFpcAddress } from "./payload"
 import type { ExitTicket } from "./types"
@@ -149,6 +149,7 @@ async function world() {
 		getL2ToL1Messages: vi.fn(async () => [epoch]),
 		getBlock: vi.fn(async (n: number) => ({ checkpointNumber: 1, indexWithinCheckpoint: n - 5 })),
 		getCheckpointsData: vi.fn(async () => [{ checkpointNumber: 1 }]),
+		getBlockNumber: vi.fn(async (_tag?: string) => 0),
 	}
 	const zero = toHex(0n, { size: 32 })
 	const header = ([tag]: readonly unknown[]) => {
@@ -216,7 +217,9 @@ async function world() {
 	return { c, state, node, reader, l1: l1 as never, writeContract }
 }
 
-const status = async (c: ExitContext, t: ExitTicket) => exitStatusOf(await exitState(exitReads(c), t))
+const status = (c: ExitContext, t: ExitTicket) => exitStatus(exitReads(c), t)
+/** The settle path's decision, which also finds the settling transaction. */
+const decided = async (c: ExitContext, t: ExitTicket) => (await exitState(exitReads(c), t)).status
 
 const NOT_FOUND = { code: -32001, message: "block not found: 0x12c" }
 
@@ -297,7 +300,7 @@ describe("exit tickets", () => {
 		const w = await witnessOf(c, ragequit!)
 		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
 		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
-		expect(await status(c, ragequit!)).toBe("settled")
+		expect(await decided(c, ragequit!)).toBe("settled")
 		const named = reader.request.mock.calls.filter(([r]) => r.method === "eth_getBlockByNumber").map(([r]) => r.params[0])
 		expect(named).toContain(numberToHex(250n))
 		expect(named.every((n) => typeof n === "string")).toBe(true)
@@ -312,7 +315,7 @@ describe("exit tickets", () => {
 		const w = await witnessOf(c, ragequit!)
 		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
 		state.settled.push({ ...settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n), payee: undefined as never })
-		await expect(status(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		await expect(decided(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
 	it("reads headers without their transactions, and stops the ExitSettled scan at the first window holding it", async () => {
@@ -323,7 +326,7 @@ describe("exit tickets", () => {
 		const w = await witnessOf(c, ragequit!)
 		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
 		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
-		expect(await status(c, ragequit!)).toBe("settled")
+		expect(await decided(c, ragequit!)).toBe("settled")
 		expect(reader.getLogs).toHaveBeenCalledOnce()
 		const headers = reader.request.mock.calls.filter(([r]) => r.method === "eth_getBlockByNumber")
 		expect(headers.length > 0 && headers.every(([r]) => r.params[1] === false)).toBe(true)
@@ -338,11 +341,24 @@ describe("exit tickets", () => {
 		const w = await witnessOf(c, ragequit!)
 		state.settled.push(settledFor(ragequit!, { ...w!, leafId: w!.leafId + 1n }, toHex(0xf1n, { size: 32 }), 250n))
 		expect(await status(c, ragequit!)).toBe("ready")
-		// The exact pair's event, but the pinned header's Outbox has not consumed the leaf: another branch's.
-		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
-		await expect(status(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
 		expect(await status(c, ragequit!)).toBe("settled")
+		// The settle path names the transaction, so it needs the exact pair's event.
+		await expect(decided(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
+		expect(await decided(c, ragequit!)).toBe("settled")
+	})
+
+	it("reads an exit as ready, with no event scan, while the pinned header's Outbox has not consumed its leaf, even with an event for its pair", async () => {
+		const { c, state, reader } = await world()
+		state.posted = true
+		const [ragequit] = await exitTickets(c, {})
+		const w = await witnessOf(c, ragequit!)
+		// An event for the exact pair that the pinned header's own state has not consumed comes from another branch.
+		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
+		expect(await status(c, ragequit!)).toBe("ready")
+		expect(await decided(c, ragequit!)).toBe("ready")
+		expect(reader.getLogs).not.toHaveBeenCalled()
 	})
 
 	it("reads the Outbox at one pinned header's hash, scans no further than it, and refuses the decision once that header moved", async () => {
@@ -353,9 +369,14 @@ describe("exit tickets", () => {
 		expect(state.latest).toEqual([300n])
 		expect(state.calls.length).toBeGreaterThan(1)
 		expect(state.calls).toEqual(state.calls.map(() => ({ blockHash: toHex(300n, { size: 32 }) })))
+		const w = await witnessOf(c, ragequit!)
+		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+		state.settled.push(settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n))
+		expect(await decided(c, ragequit!)).toBe("settled")
 		expect(reader.getLogs.mock.calls.map(([q]) => q.toBlock)).toEqual([300n])
 		state.reorgOnCall = true
 		await expect(status(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		await expect(decided(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
 	it.each([
@@ -371,7 +392,7 @@ describe("exit tickets", () => {
 		const w = await witnessOf(c, ragequit!)
 		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
 		state.settled.push({ ...settledFor(ragequit!, w!, toHex(0xf2n, { size: 32 }), 250n), ...change })
-		await expect(status(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		await expect(decided(c, ragequit!)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
 	it("refuses a ticket whose message index names another message, and one whose transaction the node dropped", async () => {
@@ -379,6 +400,31 @@ describe("exit tickets", () => {
 		const [, out] = await exitTickets(c, {})
 		await expect(status(c, { ...out!, messageIndexInTx: 1 })).rejects.toMatchObject({ code: "TICKET_NOT_FOUND" })
 		await expect(status(c, { ...out!, l2TxHash: toHex(0xccn, { size: 32 }) })).rejects.toMatchObject({ code: "TICKET_NOT_FOUND" })
+	})
+
+	it("reads a ready or a settled ticket's status with as many Ethereum requests a year after the deploy block as just after it", async () => {
+		const YEAR = 100n + 2_640_000n
+		const requests = async (head: bigint, settledIn?: bigint) => {
+			const { c, state, reader } = await world()
+			state.posted = true
+			state.head = head
+			const [t] = await exitTickets(c, {})
+			if (settledIn !== undefined) {
+				const w = await witnessOf(c, t!)
+				state.consumed.add(`${w!.epoch}:${w!.leafId}`)
+				state.settled.push(settledFor(t!, w!, toHex(0xf2n, { size: 32 }), settledIn))
+			}
+			reader.request.mockClear()
+			reader.getLogs.mockClear()
+			const read = await status(c, t!)
+			return { read, requests: reader.request.mock.calls.length + reader.getLogs.mock.calls.length }
+		}
+		const ready = await requests(300n)
+		expect(ready.read).toBe("ready")
+		expect(await requests(YEAR)).toEqual(ready)
+		const settled = await requests(300n, 250n)
+		expect(settled.read).toBe("settled")
+		expect(await requests(YEAR, YEAR - 1n)).toEqual(settled)
 	})
 })
 

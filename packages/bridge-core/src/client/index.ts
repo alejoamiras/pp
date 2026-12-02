@@ -9,6 +9,7 @@ export {
 	type StaleRootCode,
 } from "./errors"
 export type { ExitPrivateRequest } from "./exit-private"
+export { byTransaction, type TicketEvent } from "./exits-chain"
 export type { KeyValueStore } from "./journal"
 export { laggingTolerant } from "./lagging"
 export { sponsoredFpcAddress } from "./payload"

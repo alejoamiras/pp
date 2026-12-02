@@ -246,14 +246,15 @@ export function stackAztec(d: AztecDeps): Pick<AztecPort, "balancesByLabel" | "n
 			const token = await tokenAs(d, owner)
 			const from = sdk(owner)
 			const page = async (start: number) => entries(await token.methods.private_balances_by_label(from, start).simulate({ from }))
-			const rows = await readAllPages(page, BALANCES_PAGE)
-			return rows.map((r) => parseBalanceRow(fields(r))).filter((b): b is LabelBalance => b !== null)
+			const { items, complete } = await readAllPages(page, BALANCES_PAGE)
+			return { rows: items.map((r) => parseBalanceRow(fields(r))).filter((b): b is LabelBalance => b !== null), complete }
 		},
 		async notesByLabel(owner, label) {
 			const token = await tokenAs(d, owner)
 			const from = sdk(owner)
 			const page = async (start: number) => entries(await token.methods.private_notes_by_label(from, label, start).simulate({ from }))
-			return noteValues(await readAllPages(page, NOTES_PAGE))
+			// Notes come largest first and a burn takes at most the first few, so a cut list loses none it uses.
+			return noteValues((await readAllPages(page, NOTES_PAGE)).items)
 		},
 		async publicBalance(owner) {
 			const token = await tokenAs(d, owner)

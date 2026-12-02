@@ -1,5 +1,5 @@
 import { useApp } from "../../app/context"
-import { useAllowList, useAllowListProgress, useBalances, usePublicBalance } from "../../app/queries"
+import { useAllowList, useAllowListProgress, useBalances, useBalancesCut, usePublicBalance } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
 import { messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
@@ -85,6 +85,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	const refused = refusal("balances")
 	const born = pendingDelta(tx.activity, account, "new-label")
 	const balances = useBalances(aztec, account, refused === null)
+	const cut = useBalancesCut(aztec, account, refused === null)
 	const allow = useAllowList(source, true)
 	const checkAgain = () => {
 		if (allow.data) source.allowList.checkAgain(allow.data)
@@ -114,18 +115,25 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	if (balances.data.length === 0 && born === 0n)
 		return <EmptyState title="No private balance on this account yet">Bridge a note from the pool to start.</EmptyState>
 	return (
-		<ul className="grid gap-2">
-			{balances.data.map((b) => (
-				<LabelRow
-					key={b.label.toString()}
-					balance={b}
-					allow={allow.data}
-					onAction={(kind, { label }) => onAction({ kind, label })}
-					onCheckAgain={checkAgain}
-				/>
-			))}
-			{born === 0n ? null : <NewLabelPending delta={born} />}
-		</ul>
+		<>
+			{cut ? (
+				<Callout tone="bad" title="Not every label is listed">
+					This account holds more labels than this page can read, so labels received later may be missing here and from the total.
+				</Callout>
+			) : null}
+			<ul className="grid gap-2">
+				{balances.data.map((b) => (
+					<LabelRow
+						key={b.label.toString()}
+						balance={b}
+						allow={allow.data}
+						onAction={(kind, { label }) => onAction({ kind, label })}
+						onCheckAgain={checkAgain}
+					/>
+				))}
+				{born === 0n ? null : <NewLabelPending delta={born} />}
+			</ul>
+		</>
 	)
 }
 

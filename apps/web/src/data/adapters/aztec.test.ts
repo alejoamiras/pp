@@ -313,8 +313,24 @@ describe("the Aztec adapter", () => {
 			private_notes_by_label: [{ storage: [4n, 1n, 0n], len: 3n }],
 		})
 		const views = stackAztec(rig().d)
-		await expect(views.balancesByLabel(ME)).resolves.toEqual([{ label: 1n, balance: 5n }])
+		await expect(views.balancesByLabel(ME)).resolves.toEqual({ rows: [{ label: 1n, balance: 5n }], complete: true })
 		await expect(views.notesByLabel(ME, 1n)).resolves.toEqual([4n, 1n])
+	})
+
+	test("reads an account's labels up to the view's page bound and says whether any were left unread", async () => {
+		const pagesOf = (n: number) => {
+			const labels = Array.from({ length: n }, (_, i) => ({ label: BigInt(i + 1), balance: 1n }))
+			return Array.from({ length: Math.ceil(n / 16) + 1 }, (_, p) => {
+				const rows = labels.slice(p * 16, p * 16 + 16)
+				return { storage: rows, len: rows.length }
+			})
+		}
+		viewing({ private_balances_by_label: pagesOf(1100) })
+		const cut = await stackAztec(rig().d).balancesByLabel(ME)
+		expect([cut.rows.length, cut.rows.at(-1)?.label, cut.complete]).toEqual([1024, 1024n, false])
+		viewing({ private_balances_by_label: pagesOf(1024) })
+		const fit = await stackAztec(rig().d).balancesByLabel(ME)
+		expect([fit.rows.length, fit.complete]).toEqual([1024, true])
 	})
 
 	test("answers a sent transaction's hash with its outcome, a revert with the block it landed in, and a drop as dropped", async () => {

@@ -48,7 +48,10 @@ export type TicketBody = ExitTicket extends infer T ? (T extends ExitTicket ? Om
 /** A ready ticket's Outbox witness: its identity and the rest of what a settle call takes. */
 export type ExitProof = ExitWitness & { numCheckpointsInEpoch: bigint; leafIndex: bigint; path: Hex[] }
 
-export type ExitNode = Pick<AztecNode, "getPublicLogsByTags" | "getTxReceipt" | "getL2ToL1Messages" | "getBlock" | "getCheckpointsData">
+export type ExitNode = Pick<
+	AztecNode,
+	"getPublicLogsByTags" | "getTxReceipt" | "getL2ToL1Messages" | "getBlock" | "getCheckpointsData" | "getBlockNumber"
+>
 
 export type ExitReader = Pick<PublicClient, "getLogs" | "request" | "simulateContract" | "waitForTransactionReceipt">
 
@@ -127,7 +130,10 @@ function bodyOf(kind: TicketKind, e: Record<string, unknown>): TicketBody {
 	return kind === "ragequit" ? { kind, ...common, label: integer(e.label) } : { kind, ...common }
 }
 
-type Found = { body: TicketBody; tx: string; block: number }
+/** A ticket event as the hub emitted it: what it says, its transaction and its L2 block. */
+export type TicketEvent = { body: TicketBody; tx: Hex; block: number }
+
+type Found = TicketEvent
 
 async function found(c: ExitContext, kind: TicketKind, fromBlock: BlockNumber | undefined): Promise<Found[]> {
 	const def = (await ticketEvents())[kind]
@@ -138,11 +144,20 @@ async function found(c: ExitContext, kind: TicketKind, fromBlock: BlockNumber | 
 		const page = await getPublicEvents<Record<string, unknown>>(node, def, { contractAddress, fromBlock, afterEvent })
 		return { items: page.events, next: page.nextCursor }
 	})
-	return events.map((e) => ({ body: bodyOf(kind, e.event), tx: e.metadata.txHash.toString(), block: Number(e.metadata.l2BlockNumber) }))
+	return events.map((e) => ({
+		body: bodyOf(kind, e.event),
+		tx: e.metadata.txHash.toString() as Hex,
+		block: Number(e.metadata.l2BlockNumber),
+	}))
 }
 
-/** Each ticket of one transaction with its message index, matched against the transaction's own messages. */
-async function indexed(c: ExitContext, tx: string, group: Found[]): Promise<ExitTicket[]> {
+/**
+ * One transaction's tickets, each with its index among the transaction's own messages. `group` is
+ * ticket events of `tx` in emission order, holding every event with each body it holds (one payee's
+ * events qualify): identical bodies take the transaction's matching messages in turn.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the transaction does not carry a ticket's message
+ */
+export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly TicketEvent[]): Promise<ExitTicket[]> {
 	const receipt = await c.node.getTxReceipt(TxHash.fromString(tx), { includeTxEffect: true })
 	if (!receipt.txEffect) throw new BridgeClientError("RPC_INCONSISTENT")
 	const messages = receipt.txEffect.l2ToL1Msgs.map((m) => m.toString() as Hex)
@@ -150,7 +165,33 @@ async function indexed(c: ExitContext, tx: string, group: Found[]): Promise<Exit
 		group.map((f) => exitMessageHash(c.deployment, f.body).toString() as Hex),
 		messages,
 	)
-	return group.map((f, i) => ({ ...f.body, l2TxHash: tx as Hex, messageIndexInTx: indices[i] as number }))
+	return group.map((f, i) => ({ ...f.body, l2TxHash: tx, messageIndexInTx: indices[i] as number }))
+}
+
+/**
+ * The hub's ticket events for the deployment's token from L2 block `fromBlock` (default: the first)
+ * on, optionally only those paying `payee`, ordered by block, with the node's finalized block read
+ * before them: every event at or below `finalized` is in the answer and is final.
+ */
+export async function exitTicketEvents(
+	c: ExitContext,
+	a: { payee?: Address; fromBlock?: bigint },
+): Promise<{ events: TicketEvent[]; finalized: number }> {
+	const finalized = Number(await c.node.getBlockNumber("finalized"))
+	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
+	const all = (await Promise.all([found(c, "ragequit", from), found(c, "public", from)])).flat()
+	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
+	const events = all
+		.filter((f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)))
+		.sort((x, y) => x.block - y.block)
+	return { events, finalized }
+}
+
+/** Ticket events grouped by transaction, in the order each transaction first appears. */
+export function byTransaction(events: readonly TicketEvent[]): [Hex, TicketEvent[]][] {
+	const byTx = new Map<Hex, TicketEvent[]>()
+	for (const e of events) byTx.set(e.tx, [...(byTx.get(e.tx) ?? []), e])
+	return [...byTx]
 }
 
 /**
@@ -160,16 +201,9 @@ async function indexed(c: ExitContext, tx: string, group: Found[]): Promise<Exit
  * @throws BridgeClientError `RPC_INCONSISTENT` when a ticket's transaction does not carry its message
  */
 export async function exitTickets(c: ExitContext, a: { payee?: Address; fromBlock?: bigint }): Promise<ExitTicket[]> {
-	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
-	const all = (await Promise.all([found(c, "ragequit", from), found(c, "public", from)])).flat()
-	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
-	const mine = all
-		.filter((f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)))
-		.sort((x, y) => x.block - y.block)
-	const byTx = new Map<string, Found[]>()
-	for (const f of mine) byTx.set(f.tx, [...(byTx.get(f.tx) ?? []), f])
+	const { events } = await exitTicketEvents(c, a)
 	const out: ExitTicket[] = []
-	for (const [tx, group] of byTx) out.push(...(await indexed(c, tx, group)))
+	for (const [tx, group] of byTransaction(events)) out.push(...(await exitTicketsInTx(c, tx, group)))
 	return out
 }
 

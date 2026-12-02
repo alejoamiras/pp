@@ -2,7 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import { type BridgeClient, BridgeClientError, type ExitTicket as CoreExitTicket } from "@pp/bridge-core"
+import { type BridgeClient, BridgeClientError, type ExitTicket as CoreExitTicket, type ExitStatus, type TicketEvent } from "@pp/bridge-core"
 import type { Address, Hash, Hex, WalletClient } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
@@ -72,8 +72,11 @@ function rig(notes: bigint[] = [40n], over: Partial<ExitDeps> = {}) {
 			await gate.open
 			return RAGEQUIT
 		}),
-		exitTickets: vi.fn(async (_a: unknown): Promise<CoreExitTicket[]> => []),
-		exitStatus: vi.fn(async (_t: CoreExitTicket) => "proving" as const),
+		exitTicketEvents: vi.fn(async (_a: { payee?: Address; fromBlock?: bigint }) => ({ events: [] as TicketEvent[], finalized: 0 })),
+		exitTicketsInTx: vi.fn(async (tx: Hex, group: readonly TicketEvent[]) =>
+			group.map((e, i) => ({ ...e.body, l2TxHash: tx, messageIndexInTx: i }) as CoreExitTicket),
+		),
+		exitStatus: vi.fn(async (_t: CoreExitTicket): Promise<ExitStatus> => "proving"),
 		settle: vi.fn(async (_t: CoreExitTicket, _w: WalletClient): Promise<Hash> => L1_TX),
 	}
 	const readNotes = vi.fn(async (_owner: AztecAddress, _label: bigint) => notes)
@@ -173,29 +176,118 @@ describe("the exits adapter", () => {
 		},
 	)
 
-	test("lists one row per ticket, keyed by deployment, transaction and message index, each with its own status", async () => {
+	const event = (tx: Hex, block: number, amount = 25n): TicketEvent => ({
+		body: { kind: "ragequit", token: TOKEN, payee: PAYEE, amount, label: LABEL },
+		tx,
+		block,
+	})
+	const [TX_A, TX_B, TX_C] = [A32("a1"), A32("b2"), A32("c3")] as Hex[]
+	const txsRead = (r: ReturnType<typeof rig>) => r.client.exitTicketsInTx.mock.calls.map(([tx]) => tx)
+
+	test("lists one row per ticket event, keyed by deployment, transaction and message index, and reads each status on its own", async () => {
 		const r = rig()
-		const ticket = (i: number): CoreExitTicket => ({
-			kind: "ragequit",
-			token: TOKEN,
-			payee: PAYEE,
-			amount: 25n,
-			label: LABEL,
-			l2TxHash: L2_TX,
-			messageIndexInTx: i,
-		})
-		r.client.exitTickets.mockResolvedValue([ticket(0), ticket(1)])
-		r.client.exitStatus.mockImplementation(async (t) => (t.messageIndexInTx === 0 ? "settled" : "ready") as never)
-		await expect(r.exits.tickets(PAYEE)).resolves.toEqual(
-			(["settled", "ready"] as const).map((status, i) => ({
+		r.client.exitTicketEvents.mockResolvedValue({ events: [event(L2_TX, 3), event(L2_TX, 3)], finalized: 2 })
+		const rows = await r.exits.tickets(PAYEE)
+		const body = event(L2_TX, 3).body
+		expect(rows).toEqual(
+			[0, 1].map((i) => ({
 				key: { deployment: DEPLOYMENT, l2TxHash: L2_TX, messageIndexInTx: i },
-				ticket: ticket(i),
-				status,
+				body,
+				ticket: { ...body, l2TxHash: L2_TX, messageIndexInTx: i },
 			})),
 		)
-		expect(r.client.exitTickets).toHaveBeenCalledWith({ payee: PAYEE })
-		r.client.exitTickets.mockResolvedValue([{ ...ticket(0), token: "0x01" }])
-		await expect(r.exits.tickets(PAYEE)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		expect(r.client.exitTicketEvents).toHaveBeenCalledWith({ payee: PAYEE, fromBlock: undefined })
+		r.client.exitStatus.mockImplementation(async (t) => (t.messageIndexInTx === 0 ? "settled" : "ready"))
+		await expect(Promise.all(rows.map((v) => r.exits.status(v.ticket as CoreExitTicket as never)))).resolves.toEqual([
+			"settled",
+			"ready",
+		])
+	})
+
+	test("lists a transaction whose tickets cannot be read as unreadable rows, and every other transaction's rows as read", async () => {
+		const r = rig()
+		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_A, 3), event(TX_A, 3), event(TX_B, 4)], finalized: 9 })
+		r.client.exitTicketEvents.mockResolvedValue({ events: [], finalized: 9 })
+		r.client.exitTicketsInTx.mockImplementation(async (tx, group) => {
+			if (tx === TX_A) throw new BridgeClientError("RPC_FAILED", { source: "HttpRequestError" })
+			// A ticket under another token is no ticket of this deployment's.
+			return group.map((e, i) => ({ ...e.body, token: "0x01", l2TxHash: tx, messageIndexInTx: i }) as CoreExitTicket)
+		})
+		const failed = await r.exits.tickets(PAYEE)
+		expect(failed.map((v) => [v.key.l2TxHash, v.key.unread, v.ticket, v.body.token])).toEqual([
+			[TX_A, true, null, TOKEN],
+			[TX_A, true, null, TOKEN],
+			[TX_B, true, null, TOKEN],
+		])
+		// A finalized transaction whose read failed is read again at the next poll.
+		r.client.exitTicketsInTx.mockImplementation(async (tx, group) => {
+			if (tx === TX_A) throw new BridgeClientError("RPC_FAILED", { source: "HttpRequestError" })
+			return group.map((e, i) => ({ ...e.body, l2TxHash: tx, messageIndexInTx: i }) as CoreExitTicket)
+		})
+		const rows = await r.exits.tickets(PAYEE)
+		expect(rows.map((v) => [v.key.l2TxHash, v.ticket === null])).toEqual([
+			[TX_A, true],
+			[TX_A, true],
+			[TX_B, false],
+		])
+	})
+
+	test("keeps what the node has finalized for the session: a later poll reads only events above it and no finalized transaction again", async () => {
+		const r = rig()
+		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_A, 5), event(TX_B, 9)], finalized: 7 })
+		expect((await r.exits.tickets(PAYEE)).map((v) => v.key.l2TxHash)).toEqual([TX_A, TX_B])
+
+		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_B, 9), event(TX_C, 10)], finalized: 9 })
+		expect((await r.exits.tickets(PAYEE)).map((v) => v.key.l2TxHash)).toEqual([TX_A, TX_B, TX_C])
+		expect(r.client.exitTicketEvents).toHaveBeenLastCalledWith({ payee: PAYEE, fromBlock: 8n })
+
+		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_C, 10)], finalized: 9 })
+		expect((await r.exits.tickets(PAYEE)).map((v) => v.key.l2TxHash)).toEqual([TX_A, TX_B, TX_C])
+		expect(r.client.exitTicketEvents).toHaveBeenLastCalledWith({ payee: PAYEE, fromBlock: 10n })
+		expect(txsRead(r)).toEqual([TX_A, TX_B, TX_B, TX_C, TX_C])
+	})
+
+	test("lists the payee's own exit with its status among a thousand others whose status reads partly fail, with few reads in flight, largest first", async () => {
+		const r = rig()
+		const OWN_TX = A32("0e") as Hex
+		const tx = (i: number) => `0x${i.toString(16).padStart(64, "0")}` as Hex
+		const others = Array.from({ length: 1000 }, (_, i) => event(tx(Math.floor(i / 5) + 1), 3, 1n))
+		r.client.exitTicketEvents.mockResolvedValue({
+			events: [...others.slice(0, 500), event(OWN_TX, 3), ...others.slice(500)],
+			finalized: 9,
+		})
+		let inFlight = 0
+		let most = 0
+		const counted =
+			<A extends unknown[], T>(read: (...a: A) => Promise<T>) =>
+			async (...a: A) => {
+				most = Math.max(most, ++inFlight)
+				await new Promise((ok) => setTimeout(ok, 0))
+				try {
+					return await read(...a)
+				} finally {
+					inFlight--
+				}
+			}
+		r.client.exitTicketsInTx.mockImplementation(
+			counted(async (tx, group) => group.map((e, i) => ({ ...e.body, l2TxHash: tx, messageIndexInTx: i }) as CoreExitTicket)),
+		)
+		const asked: Hex[] = []
+		r.client.exitStatus.mockImplementation(
+			counted(async (t) => {
+				asked.push(t.l2TxHash)
+				if (t.l2TxHash === OWN_TX) return "ready"
+				if (asked.length % 7 === 0) throw new BridgeClientError("RPC_FAILED", { source: "HttpRequestError" })
+				return "proving"
+			}),
+		)
+		const rows = await r.exits.tickets(PAYEE)
+		expect(rows).toHaveLength(1001)
+		const statuses = await Promise.allSettled(rows.map((v) => r.exits.status(v.ticket as never)))
+		expect(statuses[500]).toEqual({ status: "fulfilled", value: "ready" })
+		// The first reads start as they arrive; the own exit, the largest, goes next.
+		expect(asked.indexOf(OWN_TX)).toBeLessThanOrEqual(4)
+		expect(most).toBe(4)
 	})
 
 	test("settles from the sender through the injected wallet pinned to it and the target's chain; a refused handoff sends nothing", async () => {
