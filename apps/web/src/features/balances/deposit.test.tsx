@@ -223,6 +223,7 @@ describe("mint and deposit", () => {
 			[held, "landed", true],
 			[held, "absent", false],
 			[held, "waiting", "DEPOSIT_ACCOUNT_PENDING"],
+			[lost, "landed", true],
 			[lost, "waiting", "DEPOSIT_ACCOUNT_PENDING"],
 			[lost, "absent", false],
 		]

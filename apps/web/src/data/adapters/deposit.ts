@@ -351,20 +351,40 @@ async function landed(d: DepositDeps, intents: Map<string, Intent>, intentId: st
 	return inVault(d, intent.commitment, blockHash)
 }
 
-/**
- * The vault and the owner's mined count are read at one head block, so a node behind it throws instead of answering
- * from before it, and the pending count after them, so a transaction mined in between reads waiting, never absent.
- */
-async function seek(d: DepositDeps, intents: Map<string, Intent>, intentId: string): Promise<DepositSeen> {
-	const intent = prepared(d, intents, intentId)
+async function headHash(d: DepositDeps): Promise<Hash> {
 	const head = await d.reads.request({ method: "eth_getBlockByNumber", params: ["latest", false] })
 	if (!head?.hash) throw fail("RPC_FAILED")
-	if (await inVault(d, intent.commitment, head.hash)) return "landed"
-	const at = { blockHash: head.hash, requireCanonical: true }
-	const mined = hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, at] }))
+	return head.hash
+}
+
+/**
+ * The vault and the owner's mined count are read at block `at`, so a node behind it throws instead of answering from
+ * before it, and the pending count after them, so a transaction mined since reads waiting, never absent.
+ */
+async function seekAt(d: DepositDeps, commitment: bigint, at: Hash): Promise<DepositSeen> {
+	if (await inVault(d, commitment, at)) return "landed"
+	const pinned = { blockHash: at, requireCanonical: true }
+	const mined = hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, pinned] }))
 	const pending = hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, "pending"] }))
 	if (pending < mined) throw fail("RPC_FAILED")
 	return pending > mined ? "waiting" : "absent"
+}
+
+/**
+ * `absent` stands only while the head is still the block it was read at once the pending count is in: a block mined or
+ * replaced during the reads, which may hold the deposit or drop what hid it, is read again at the new head, once.
+ */
+async function seek(d: DepositDeps, intents: Map<string, Intent>, intentId: string): Promise<DepositSeen> {
+	const intent = prepared(d, intents, intentId)
+	let at = await headHash(d)
+	for (let tries = 0; tries < 2; tries++) {
+		const seen = await seekAt(d, intent.commitment, at)
+		if (seen !== "absent") return seen
+		const now = await headHash(d)
+		if (now === at) return "absent"
+		at = now
+	}
+	throw fail("RPC_FAILED")
 }
 
 /** One port per session: its intents are this session's alone. */

@@ -275,11 +275,13 @@ export interface DepositPort {
 	/**
 	 * Intent `intentId`'s deposit where its own transaction cannot be read: `landed` when its note's commitment is in
 	 * the vault, else `waiting` when the read endpoint holds a transaction from the owner that is not mined, else
-	 * `absent`. The vault and the owner's mined count are read at one head block, by hash and only while canonical.
-	 * An endpoint that answers "pending" as "latest" shows no waiting transaction, so there the deposit reads `absent`
-	 * once the vault lacks it. Sends nothing.
+	 * `absent`. The vault and the owner's mined count are read at one head block, by hash and only while canonical,
+	 * and `absent` stands only if that block is still the head after the pending count; else it is read again at the
+	 * new head, once. An endpoint that answers "pending" as "latest", or holds a transaction behind a gap in the
+	 * owner's nonces, shows no waiting transaction, so there the deposit reads `absent` once the vault lacks it.
+	 * Sends nothing.
 	 * @throws as `landed`, a node without that block included, and `RPC_FAILED` for a pending count below the mined
-	 * one, which only a node behind that block answers
+	 * one, which only a node behind that block answers, or a head that moves again during the second read
 	 */
 	seek(intentId: string): Promise<DepositSeen>
 }
