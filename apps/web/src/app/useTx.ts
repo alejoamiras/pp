@@ -216,9 +216,8 @@ function useWaits(source: DataSource) {
 		release,
 		keeps,
 		revertsNow,
-		finalized: tip.data,
-		// Moves at every read of the tip, even one that reads the same block again.
-		finalizedAt: tip.dataUpdatedAt,
+		finalized: tip.data?.block,
+		finalizedRead: tip.data?.read,
 	}
 }
 
@@ -343,7 +342,15 @@ function useCheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Retu
  * taken is tried at the next read.
  */
 function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: ReturnType<typeof useLand>) {
-	const { kept, release, keeps, revertsNow, finalized, finalizedAt } = w
+	const { kept, release, keeps, revertsNow, finalized, finalizedRead } = w
+	// A read that answers after the page let go of this hook lands nothing.
+	const alive = useRef(true)
+	useEffect(() => {
+		alive.current = true
+		return () => {
+			alive.current = false
+		}
+	}, [])
 	const recheck = useCallback(
 		async (e: Revert, tip: number) => {
 			const r = await source.receipts.aztec(e.u.txHash).catch(() => null)
@@ -358,7 +365,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 			const landing = land(
 				e.from,
 				e.u,
-				() => keeps(e),
+				() => alive.current && keeps(e),
 				() => {},
 			)
 			if (landing === undefined) return
@@ -368,7 +375,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 		[source, keeps, release, land],
 	)
 	useEffect(() => {
-		if (finalized === undefined || finalizedAt === 0 || kept.size === 0) return
+		if (finalized === undefined || finalizedRead === undefined || kept.size === 0) return
 		for (const e of revertsNow()) {
 			if (e.busy || !isFinal(e.block, finalized)) continue
 			e.busy = true
@@ -378,7 +385,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 					e.busy = false
 				})
 		}
-	}, [finalized, finalizedAt, kept, revertsNow, recheck])
+	}, [finalized, finalizedRead, kept, revertsNow, recheck])
 }
 
 /**

@@ -94,12 +94,16 @@ describe("the fixture Aztec port", () => {
 		const sent = await fixtureAztec(w).unshield(owner, a, { epoch: 0, handoff: () => {} })
 		if (sent.status !== "reverted") throw new Error(`expected a revert, got ${sent.status}`)
 		const receipt = () => fixtureReceipts(w).aztec(sent.txHash)
+		const after = async (aztecBlocks: number) => {
+			w.update((s) => {
+				s.l1Block += 6 * aztecBlocks
+			})
+			return receipt()
+		}
 		await expect(receipt()).resolves.toEqual({ status: "reverted", block: sent.block, final: false })
-		// Two Aztec blocks of six L1 blocks each: the world's finalized tip reaches the revert's block.
-		w.update((s) => {
-			s.l1Block += 12
-		})
-		await expect(receipt()).resolves.toEqual({ status: "reverted", block: sent.block, final: true })
+		// The world finalizes a block two Aztec blocks after it lands.
+		await expect(after(1)).resolves.toEqual({ status: "reverted", block: sent.block, final: false })
+		await expect(after(1)).resolves.toEqual({ status: "reverted", block: sent.block, final: true })
 	})
 
 	test("a batch pays every label's part in one transaction, and a fault or a revert at inclusion leaves every label as it was", async () => {

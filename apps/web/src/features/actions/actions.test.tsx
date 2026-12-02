@@ -503,6 +503,9 @@ describe("the action dialogs", () => {
 		const REVERT_BLOCK = 40
 		let finalized: number | null = REVERT_BLOCK - 1
 		let reads = 0
+		// Whether the node marks the revert's block finalized in its receipt, read apart from the tip.
+		let marked = false
+		let receiptReads = 0
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
@@ -517,11 +520,10 @@ describe("the action dialogs", () => {
 				aztec: { ...s.aztec, unshield: async () => ({ txHash: "0x01", status: "reverted", block: REVERT_BLOCK }) },
 				receipts: {
 					...s.receipts,
-					aztec: async () => ({
-						status: "reverted",
-						block: REVERT_BLOCK,
-						final: finalized !== null && finalized >= REVERT_BLOCK,
-					}),
+					aztec: async () => {
+						receiptReads++
+						return { status: "reverted", block: REVERT_BLOCK, final: marked }
+					},
 				},
 			}),
 		})
@@ -550,7 +552,13 @@ describe("the action dialogs", () => {
 		finalized = REVERT_BLOCK - 1
 		await readAgain()
 		expect(held()).toBe(true)
+		// The tip reaches the block before the node's receipt marks it final: the hold stays.
 		finalized = REVERT_BLOCK
+		await readAgain()
+		await waitFor(() => expect(receiptReads).toBe(1))
+		await act(async () => {})
+		expect(held()).toBe(true)
+		marked = true
 		await readAgain()
 		await waitFor(() => expect(held()).toBe(false))
 	})

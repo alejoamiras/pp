@@ -32,10 +32,12 @@ describe("an Aztec action's outcome", () => {
 			// A view that has not caught up: at or below the tip, but not marked final by the node.
 			revertVerdict({ status: "reverted", block: 40, final: false }, 40),
 			revertVerdict({ status: "reverted", block: 42, final: false }, 40),
+			// Marked final by the node, in a block the page's last read of the tip has not reached: it waits for the tip.
+			revertVerdict({ status: "reverted", block: 42, final: true }, 40),
 			revertVerdict({ status: "success" }, 40),
 			// Pending and dropped read alike: never included or reverted again, it holds until a reload.
 			revertVerdict({ status: "pending" }, 40),
 			revertVerdict(null, 40),
-		]).toEqual(["release", "release", "keep", { wait: 42 }, "land", "keep", "keep"])
+		]).toEqual(["release", "release", "keep", { wait: 42 }, { wait: 42 }, "land", "keep", "keep"])
 	})
 })
