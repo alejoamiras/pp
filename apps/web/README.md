@@ -63,7 +63,9 @@ unless the user accepts that link for it. Collect all does the same for up to 16
 payee in one Ethereum transaction to Multicall3, offered only where Multicall3's pinned code is. Its
 review lists every exit and the total and shows Multicall3's address in full, since the wallet shows
 a call to it, not to the portal; the user's acceptance of the owner's address covers exactly the
-exits listed. An Aztec send whose outcome the page could not read, or
+exits listed. While the wallet asks, the dialog says which of them the transaction carries, since
+exits found already collected or bound to fail are left out first. An exit whose collect may still pay,
+whether or not the page knows its transaction, joins no further Collect all. An Aztec send whose outcome the page could not read, or
 one the node dropped, holds its account's sends until a Refresh reads that transaction included or
 reverted; one whose wallet call failed after it was handed over holds until the page reloads. A send
 with no public step (a private send, opening a request) cannot revert, so a reverted answer for one

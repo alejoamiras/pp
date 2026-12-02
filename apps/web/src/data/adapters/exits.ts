@@ -91,6 +91,7 @@ function collects(client: BridgeClient, l1: ExitDeps["l1"]): Pick<ExitPort, "set
 				.settleBatch(
 					ts,
 					l1.settleWallet(from, () => on.handoff()),
+					(plan) => on.plan?.(plan),
 				)
 				.catch(page),
 		// An unread pin leaves Collect all out, never the per-ticket collect.

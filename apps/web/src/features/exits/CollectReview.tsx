@@ -35,7 +35,7 @@ export function LinkNote({ sender, payee, label, count = 1 }: { sender: Address;
 		<Callout tone="attn" title="This links two addresses in public">
 			{count > 1 ? (
 				<>
-					The {count} collects are transactions from {sender} that pay {payee}
+					The {count} collects are one transaction from {sender} that pays {payee}
 					{label ? " under the labels listed" : ""}, so anyone can see them together on Ethereum.
 				</>
 			) : (

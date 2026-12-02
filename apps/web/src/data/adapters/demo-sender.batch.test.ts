@@ -75,18 +75,19 @@ describe("the local demo's sender, for a batch", () => {
 	})
 
 	// Encoded with the portal's own ABI, so the sender's copy of the settle signatures cannot drift unseen.
-	const settle = (kind: "settleRagequit" | "settlePublicExit") =>
+	const settle = (kind: "settleRagequit" | "settlePublicExit", payee: Address = ADDRESS) =>
 		kind === "settleRagequit"
 			? encodeFunctionData({
 					abi: PROCESSOR_PORTAL_ABI,
 					functionName: kind,
-					args: [ADDRESS, 5n, 7n, 1n, 1n, 0n, [`0x${"33".repeat(32)}`]],
+					args: [payee, 5n, 7n, 1n, 1n, 0n, [`0x${"33".repeat(32)}`]],
 				})
 			: encodeFunctionData({
 					abi: PROCESSOR_PORTAL_ABI,
 					functionName: kind,
-					args: [ADDRESS, 5n, 1n, 1n, 1n, [`0x${"33".repeat(32)}`]],
+					args: [payee, 5n, 1n, 1n, 1n, [`0x${"33".repeat(32)}`]],
 				})
+	const OTHER_PAYEE: Address = "0x000000000000000000000000000000000000dead"
 	const settles = (calls: Call[]) => ({ data: aggregate(calls), gas: "0x1e8480" })
 	const settleCall = (over: Partial<Call> = {}) => call({ allowFailure: true, callData: settle("settlePublicExit"), ...over })
 
@@ -106,6 +107,9 @@ describe("the local demo's sender, for a batch", () => {
 		["a settle not allowed to fail", settles([settleCall({ allowFailure: false })])],
 		["a settle with bytes past its arguments", settles([settleCall({ callData: `${settle("settlePublicExit")}00` })])],
 		["more settles than one batch carries", settles(Array(MAX_SETTLES + 1).fill(settleCall()))],
+		["settles of two payees", settles([settleCall(), settleCall({ callData: settle("settleRagequit", OTHER_PAYEE) })])],
+		["a zero gas limit", { ...settles([settleCall()]), gas: "0x0" }],
+		["no calls", settles([])],
 	])("refuses a settle batch with %s, sending nothing", async (_name, tx) => {
 		const n = node(PINNED)
 		await n.s.ready()

@@ -16,6 +16,7 @@ import type {
 	RegistrationStep,
 	RootRecord,
 	SettleOutcome,
+	SettlePlan,
 	StaleRootCode,
 } from "./stack-types"
 import type { UiCode } from "./errors"
@@ -493,12 +494,13 @@ export interface ExitPort {
 	/**
 	 * Settles 1 to `settleLimit()` tickets of one payee in one Multicall3 transaction from `from.sender`,
 	 * as `settle` sends; each outcome, in the order given, is read from the portal after the receipt.
-	 * @throws as `settle`; `UNCERTAIN` naming the transaction covers every ticket it carried
+	 * `on.plan` hears which tickets the transaction carries before the wallet is asked to sign it.
+	 * @throws as `settle`; once the plan is heard, a failure covers only the tickets it marked `sending`
 	 */
 	settleBatch(
 		ts: readonly ExitTicket[],
 		from: Pick<Attempt, "sender" | "demo">,
-		on: Pick<SubmitHooks, "handoff">,
+		on: Pick<SubmitHooks, "handoff"> & { plan?(plan: readonly SettlePlan[]): void },
 	): Promise<SettleOutcome[]>
 	/** Most tickets one `settleBatch` takes: 0 where Multicall3's pinned code is missing or unread. */
 	settleLimit(): Promise<number>

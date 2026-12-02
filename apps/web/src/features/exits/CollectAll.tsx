@@ -6,17 +6,22 @@ import { useLive } from "../../app/live"
 import { exitKey, useSettleLimit } from "../../app/queries"
 import { messageOf } from "../../data/errors"
 import type { ExitView } from "../../data/ports"
+import type { SettlePlan } from "../../data/stack-types"
 import { ActionButton, Amount, Callout, Facts, LabelChip, Modal, StateBadge, shortHex, type Tone } from "../../ui"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
-import { COLLECT_MESSAGES, unconfirmed } from "./collect"
+import { COLLECT_MESSAGES, REFRESH_FIRST, unconfirmed } from "./collect"
 import { type BatchEnd, collectable, collectableByPayee, paidOut, runCollectAll, type TicketResult } from "./collect-batch"
 import { type CollectFrom, DEMO_NOTE, LinkNote, OwnerBlock, refusal, sameAddress } from "./CollectReview"
 
-type Phase = { kind: "review" } | { kind: "sending"; from: CollectFrom } | ({ kind: "ended"; from: CollectFrom } & BatchEnd)
+type Phase =
+	| { kind: "review" }
+	| { kind: "sending"; from: CollectFrom; plan?: readonly SettlePlan[] }
+	| ({ kind: "ended"; from: CollectFrom } & BatchEnd)
 
-type TicketState = TicketResult["kind"] | "unconfirmed"
+type TicketState = TicketResult["kind"] | "unconfirmed" | "sending"
 
 const BADGE: Record<TicketState, { text: string; tone: Tone }> = {
+	sending: { text: "In this transaction", tone: "wait" },
 	collected: { text: "Collected", tone: "ok" },
 	already: { text: "Already collected", tone: "ok" },
 	refused: { text: "Left out", tone: "neutral" },
@@ -27,15 +32,16 @@ const BADGE: Record<TicketState, { text: string; tone: Tone }> = {
 
 const totalOf = (views: readonly ExitView[]): bigint => views.reduce((sum, v) => sum + v.ticket.amount, 0n)
 
+const exitsOf = (n: number) => `${n} ${n === 1 ? "exit" : "exits"}`
+
 const stateOf = (r: TicketResult): TicketState => (r.kind === "failed" && unconfirmed(r.failure) ? "unconfirmed" : r.kind)
 
-function TicketList({ views, results }: { views: readonly ExitView[]; results?: readonly TicketResult[] }) {
+function TicketList({ views, states }: { views: readonly ExitView[]; states?: readonly TicketState[] }) {
 	const { source } = useApp()
 	return (
 		<ul className="grid gap-1.5" aria-label="Exits to collect">
 			{views.map((v, i) => {
-				const r = results?.[i]
-				const state = r ? stateOf(r) : undefined
+				const state = states?.[i]
 				return (
 					<li
 						key={exitKey(v)}
@@ -67,7 +73,7 @@ function Summary({ views, sender }: { views: readonly ExitView[]; sender: Addres
 				{ key: "payee", term: "Pays", value: views[0]?.ticket.payee ?? "", mono: true },
 				{
 					key: "total",
-					term: `Total of ${views.length} exits`,
+					term: `Total of ${exitsOf(views.length)}`,
 					value: <Amount exact value={totalOf(views)} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />,
 				},
 			]}
@@ -156,22 +162,49 @@ function Outcome({ end }: { end: BatchEnd }) {
 	}
 	const done = results.filter(paidOut).length
 	const already = count(results, "already")
-	const alreadyNote =
-		already > 0 ? ` ${already} had already been collected, so nothing was sent for ${already === 1 ? "it" : "them"}.` : ""
+	const alreadyNote = already > 0 ? ` ${already} had already been collected by another transaction.` : ""
 	if (done === n) {
 		return (
-			<Callout tone="ok" title={`All ${n} exits are collected`} role="status">
+			<Callout tone="ok" title={n === 1 ? "The exit is collected" : `All ${n} exits are collected`} role="status">
 				{alreadyNote.trim() || null}
 			</Callout>
 		)
 	}
-	const unpaid = results.find((r) => r.kind === "failed")
+	const failed = results.flatMap((r) => (r.kind === "failed" ? [r.failure] : []))
+	const held = failed.some(unconfirmed)
 	return (
 		<Callout tone="attn" title={`${done} of ${n} collected`} role="status">
 			{count(results, "refused") > 0 ? "Exits left out would have failed on Ethereum, so they were not sent. " : null}
-			{unpaid ? "Exits marked Not collected went out but did not pay, and can be collected again." : null}
+			{failed.some((f) => !unconfirmed(f))
+				? "Exits marked Not collected went out but did not pay, and can be collected again. "
+				: null}
+			{held
+				? `Exits marked Not confirmed went out in the transaction below, which this page could not confirm. ${REFRESH_FIRST}`
+				: null}
 			{alreadyNote}
-			<TxLine hash={unpaid?.kind === "failed" ? unpaid.failure.txHash : undefined} />
+			<TxLine hash={failed.find((f) => f.txHash)?.txHash} />
+		</Callout>
+	)
+}
+
+/** What the wallet is about to be asked to sign, once the batch's plan is known. */
+function Signing({ views, plan }: { views: readonly ExitView[]; plan: readonly SettlePlan[] | undefined }) {
+	const { source } = useApp()
+	const carried = views.filter((_, i) => plan?.[i]?.kind === "sending")
+	if (!plan) {
+		return (
+			<Callout tone="wait" busy role="status" title="Collecting on Ethereum">
+				Checking each exit again before your wallet asks you to confirm.
+			</Callout>
+		)
+	}
+	return (
+		<Callout tone="wait" busy role="status" title="Collecting on Ethereum">
+			Confirm the one transaction in your wallet. It collects {exitsOf(carried.length)},{" "}
+			<Amount exact value={totalOf(carried)} decimals={source.deployment.decimals} symbol={source.deployment.symbol} />, through
+			Multicall3 at <span className="break-all font-mono">{MULTICALL3}</span>.
+			{carried.length < views.length ? ` ${views.length - carried.length} of the ${views.length} listed are not in it.` : null} This
+			updates once it is mined.
 		</Callout>
 	)
 }
@@ -193,17 +226,12 @@ function Sent(p: {
 	const remaining = p.current
 		.filter((v) => payee && sameAddress(v.ticket.payee, payee) && !paid.has(exitKey(v)) && collectable(collecting, v))
 		.slice(0, p.limit)
+	const states = phase.kind === "ended" ? phase.results.map(stateOf) : phase.plan?.map((x) => x.kind)
 	return (
 		<>
 			<Summary views={p.views} sender={phase.from.sender} />
-			<TicketList views={p.views} {...(results ? { results } : {})} />
-			{phase.kind === "sending" ? (
-				<Callout tone="wait" busy role="status" title="Collecting on Ethereum">
-					Confirm the one transaction in your wallet. This updates once it is mined.
-				</Callout>
-			) : (
-				<Outcome end={phase} />
-			)}
+			<TicketList views={p.views} {...(states ? { states } : {})} />
+			{phase.kind === "sending" ? <Signing views={p.views} plan={phase.plan} /> : <Outcome end={phase} />}
 			<div className="flex flex-wrap gap-2">
 				<ActionButton onClick={p.onClose}>Close</ActionButton>
 				{phase.kind === "ended" && remaining.length > 0 ? (
@@ -227,7 +255,8 @@ function CollectAllDialog(p: {
 	const [phase, setPhase] = useState<Phase>({ kind: "review" })
 	const start = async (from: CollectFrom) => {
 		setPhase({ kind: "sending", from })
-		const end = await runCollectAll({ source, live, collecting, refresh }, p.views, from)
+		const onPlan = (plan: readonly SettlePlan[]) => setPhase((ph) => (ph.kind === "sending" ? { ...ph, plan } : ph))
+		const end = await runCollectAll({ source, live, collecting, refresh }, p.views, from, onPlan)
 		setPhase({ kind: "ended", from, ...end })
 	}
 	return (

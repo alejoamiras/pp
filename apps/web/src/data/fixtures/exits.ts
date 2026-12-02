@@ -68,6 +68,7 @@ export function fixtureExits(w: World): ExitPort {
 			if (found.some((e) => !e.settledTx && statusOf(w, e) !== "ready")) throw new BridgeFailure("EXIT_NOT_READY")
 			const before = found.map((e): SettleOutcome | undefined => (e.settledTx ? { kind: "already", tx: e.settledTx } : undefined))
 			if (before.every((o) => o !== undefined)) return before as SettleOutcome[]
+			on.plan?.(before.map((o) => (o?.kind === "already" ? o : { kind: "sending" })))
 			on.handoff()
 			if (w.takeHang("settle")) return new Promise<never>(() => {})
 			const tx: Hash = w.nextHex(32)

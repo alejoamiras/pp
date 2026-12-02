@@ -114,9 +114,18 @@ function aggregateCalls(data: Hex): readonly Call3[] | null {
 const bridges = (calls: readonly Call3[]) =>
 	calls.length <= MAX_BATCH && calls.every((c) => !c.allowFailure && decodes(isBridgeCall, c.callData))
 
-/** 1 to `MAX_SETTLES` portal settles, each allowed to fail alone, so one another payer settled first leaves the rest. */
-const settles = (calls: readonly Call3[]) =>
-	calls.length <= MAX_SETTLES && calls.every((c) => c.allowFailure && decodes(isSettleCall, c.callData))
+/** A canonical settle's payee, lower-cased, or `null`. */
+const settlePayee = (data: Hex): string | null =>
+	decodes(isSettleCall, data) ? (decodeFunctionData({ abi: SETTLES, data }).args[0] as Address).toLowerCase() : null
+
+/**
+ * 1 to `MAX_SETTLES` portal settles of one payee, each allowed to fail alone, so one another payer
+ * settled first leaves the rest; one sender paying two payees would link them in public.
+ */
+function settles(calls: readonly Call3[]): boolean {
+	const payees = new Set(calls.map((c) => settlePayee(c.callData)))
+	return calls.length <= MAX_SETTLES && calls.every((c) => c.allowFailure) && payees.size === 1 && !payees.has(null)
+}
 
 /**
  * Why a send to Multicall3 is refused, or `null` for `aggregate3` to this deployment's portal alone, with no
@@ -130,7 +139,8 @@ function batchRefusal(tx: Tx, portal: Address): string | null {
 	const calls = aggregateCalls(tx.data)
 	const toPortal = calls !== null && calls.length >= 1 && calls.every((c) => isAddressEqual(c.target, portal))
 	if (toPortal && bridges(calls)) return null
-	if (!toPortal || !settles(calls)) return "a batch carries only portal bridges that cannot fail alone, or portal settles that can"
+	if (!toPortal || !settles(calls))
+		return "a batch carries only portal bridges that cannot fail alone, or portal settles of one payee that can"
 	// Each settle may fail alone, so a limit the node estimates could starve one while the batch succeeds.
 	return typeof tx.gas === "string" && isHex(tx.gas) && tx.gas !== "0x" && BigInt(tx.gas) > 0n
 		? null
