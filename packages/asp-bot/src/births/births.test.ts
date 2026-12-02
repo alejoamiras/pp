@@ -170,7 +170,8 @@ describe("a birth", () => {
 			aspRoot: async () => buildLeanImt(poolLeaves).root,
 			aspLeaves: async () => poolLeaves,
 			birthLeaves: (tip) => reader.leaves(tip),
-			post: async (a) => {
+			post: async (a, sent) => {
+				sent()
 				record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 				return { inclusionTime: 1_072n }
 			},

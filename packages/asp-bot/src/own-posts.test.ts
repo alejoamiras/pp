@@ -42,7 +42,8 @@ describe("readiness over this process's own posts", () => {
 			aspRoot: async () => ROOT,
 			aspLeaves: async () => LEAVES,
 			birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
-			post: async (a) => {
+			post: async (a, sent) => {
+				sent()
 				record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 				own.posted({ sequence: a.sequence, txHash: "0xab", l2Block: 10 + ++posts })
 				// The first post checkpointed, then its inclusion-block read failed.

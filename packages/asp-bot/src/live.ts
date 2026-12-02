@@ -1,10 +1,16 @@
 import { join } from "node:path"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import { Contract, getContractClassFromArtifact, getContractInstanceFromInstantiationParams } from "@aztec-labs/aztec.js/contracts"
+import {
+	Contract,
+	DefaultWaitOpts,
+	getContractClassFromArtifact,
+	getContractInstanceFromInstantiationParams,
+	NO_WAIT,
+} from "@aztec-labs/aztec.js/contracts"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
-import { TxStatus } from "@aztec-labs/aztec.js/tx"
+import { createAztecNodeClient, waitForTx } from "@aztec-labs/aztec.js/node"
+import { type TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
 import { SPONSORED_FPC_SALT } from "@aztec-labs/constants"
 import { SponsoredFPCContract } from "@aztec-labs/noir-contracts.js/SponsoredFPC"
 import { EmbeddedWallet } from "@aztec-labs/wallets/embedded"
@@ -214,7 +220,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 			aspRoot: s.aspRoot,
 			aspLeaves: s.aspLeaves,
 			birthLeaves: births.birthLeaves,
-			async post(a: PostArgs) {
+			async post(a: PostArgs, sent: () => void) {
 				// A proof already running when the signal aborts can still broadcast: one more correct root.
 				s.signal?.throwIfAborted()
 				const call = registry.methods.post_root(
@@ -226,9 +232,11 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 					a.poolSize,
 					a.birthSize,
 				)
-				const { receipt } = (await call.send(send as never)) as unknown as {
-					receipt: { blockNumber?: number; txHash: { toString(): string } }
-				}
+				// The wallet's send-then-wait, split at the hash: the same wait options, and the first poll one interval
+				// after the send, as the wallet does it.
+				const { txHash } = (await call.send({ ...send, wait: NO_WAIT } as never)) as unknown as { txHash: TxHash }
+				sent()
+				const receipt = await waitForTx(node, txHash, { ...send.wait, initialDelay: DefaultWaitOpts.interval })
 				if (receipt.blockNumber === undefined) throw new Error("post_root: no block in its receipt")
 				const l2Block = Number(receipt.blockNumber)
 				s.onPosted?.({ sequence: a.sequence, txHash: receipt.txHash.toString() as Hex, l2Block })

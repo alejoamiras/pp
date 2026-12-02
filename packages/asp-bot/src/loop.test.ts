@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import type { L1Block, PostArgs } from "./decide"
 import { NO_BIRTHS } from "./births/reader"
 import { type Ports, Poster } from "./loop"
-import { respond, SnapshotBook } from "./server"
+import { MAX_HELD_PER_SEQUENCE, respond, SnapshotBook } from "./server"
 
 const SELF = 0xb07n
 const set1 = [1n, 2n].map(aspLeaf)
@@ -54,8 +54,9 @@ function chain() {
 		},
 		birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
 		// The registry's rule: a post must take the sequence after the record it lands on.
-		post: async (a: PostArgs) => {
+		post: async (a: PostArgs, sent: () => void) => {
 			if (a.sequence !== s.record.sequence + 1n) throw new Error("sequence not next")
+			sent()
 			s.record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 			return { inclusionTime: s.aztecTime + 72n }
 		},
@@ -209,8 +210,8 @@ describe("a tick", () => {
 		const book = new SnapshotBook()
 		const bot = new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n })
 		const post = ports.post
-		ports.post = async (a) => {
-			await post(a)
+		ports.post = async (a, sent) => {
+			await post(a, sent)
 			throw new Error("no inclusion block")
 		}
 		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
@@ -243,9 +244,11 @@ describe("a tick", () => {
 		s.aztecTime += 300n
 		s.l1 = { number: 30n, hash: "0x0b", timestamp: 1_150n }
 		const send = ports.post
-		ports.post = async (a) => {
+		ports.post = async (a, sent) => {
+			// Sent, then fenced by the reset before it lands.
+			sent()
 			reset()
-			return send(a)
+			return send(a, () => {})
 		}
 		t = 300_000
 		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
@@ -383,8 +386,8 @@ describe("a tick", () => {
 		const { promise: landed, resolve: land } = Promise.withResolvers<void>()
 		const { promise: checkpointed, resolve: checkpoint } = Promise.withResolvers<void>()
 		// The post lands at once; its checkpoint waits until the test releases it.
-		ports.post = async (a) => {
-			const done = await send(a)
+		ports.post = async (a, sent) => {
+			const done = await send(a, sent)
 			land()
 			await checkpointed
 			return done
@@ -448,7 +451,8 @@ describe("the 11-28 burst on a fake clock", () => {
 			},
 			birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
 			// The registry's rules, and the Ethereum root at the posted block, which the bot must never misstate.
-			post: async (a: PostArgs) => {
+			post: async (a: PostArgs, sent: () => void) => {
+				sent()
 				const inclusion = BigInt(t) + 72n
 				if (a.poolRoot !== root(setAt(Number(a.rootTime)))) broken.push(`${hms(t)}: root not the block's`)
 				if (a.l1Block < record.l1Block || a.rootTime < record.rootTime) broken.push(`${hms(t)}: regressed`)
@@ -703,8 +707,8 @@ describe("a tick, edges", () => {
 		advance(root(set2), set2)
 		s.aztecTime = 1_600n
 		const post = ports.post
-		ports.post = async (a) => {
-			await post(a)
+		ports.post = async (a, sent) => {
+			await post(a, sent)
 			throw new Error("inclusion block unreadable")
 		}
 		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
@@ -784,6 +788,40 @@ describe("a tick, edges", () => {
 		await poster(ours.ports, kept).tick()
 		expect(kept.has(1n)).toBe(true)
 	})
+
+	it("serves the body of a send that timed out and landed after a re-post at its sequence with other lists", async () => {
+		const { s, ports, advance } = chain()
+		const book = new SnapshotBook()
+		let late: PostArgs | undefined
+		const p: Ports = {
+			...ports,
+			post: async (a, sent) => {
+				if (a.sequence === 2n && !late) {
+					// Sent, but its wait timed out; it lands later.
+					sent()
+					late = a
+					throw new Error("post_root: timed out")
+				}
+				// The late send lands just before this one goes out.
+				if (late && s.record.sequence < late.sequence) s.record = { ...late, root: combineRoots(late.poolRoot, late.birthRoot) }
+				return ports.post(a, sent)
+			},
+		}
+		const bot = new Poster(p, book, { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+		expect((await bot.tick()).post).toBe(true)
+		// Past the cadence, so set2 posts at once.
+		s.aztecTime = 1_570n
+		advance(root(set2), set2)
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		advance(root(set3), set3)
+		// The re-post at 2 carries set3, and loses to set2's send.
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		expect(s.record).toMatchObject({ sequence: 2n, poolRoot: root(set2) })
+		// set3 waits for the cadence, so the record that landed is the one to serve.
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		expect(["latest", "2"].map((n) => respond("GET", `/v1/snapshots/${n}`, book).status)).toEqual([200, 200])
+		expect(parseAspSnapshot(JSON.parse(book.body("latest")!)).poolLeaves).toEqual(set2)
+	})
 })
 
 describe("a tick's own time", () => {
@@ -822,9 +860,9 @@ describe("a tick's own time", () => {
 	it("writes one tick_slow line for a tick that decides past the setting, an early halt or a failed tick included, but not for the wait for inclusion", async () => {
 		const t = timed({ tickWarnSec: 60 })
 		const post = t.ports.post
-		t.ports.post = async (a) => {
+		t.ports.post = async (a, sent) => {
 			t.clock.ms += 600_000
-			return post(a)
+			return post(a, sent)
 		}
 		await t.bot.tick()
 		expect(t.lines.filter((l) => l.event === "tick_slow")).toEqual([])
@@ -874,7 +912,8 @@ describe("a tick's own time", () => {
 		}
 		// A first send times out after its body was held under sequence 1.
 		const post = t.ports.post
-		t.ports.post = async () => {
+		t.ports.post = async (_, sent) => {
+			sent()
 			throw new Error("timeout")
 		}
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
@@ -1205,5 +1244,81 @@ describe("Ethereum answers checked against the API and the record", () => {
 		const bot = new Poster({ ...ports, l1PublishBlock: failing }, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
 		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
 		expect(s.record.sequence).toBe(0n)
+	})
+})
+
+describe("outstanding sends at one sequence", () => {
+	const setOf = (n: number) => Array.from({ length: n }, (_, i) => aspLeaf(BigInt(i + 1)))
+	/** Sends that reach the node and time out, or fail before they have a hash, or land: the test says which. */
+	function outstanding() {
+		const c = chain()
+		const book = new SnapshotBook()
+		const lines: Record<string, unknown>[] = []
+		const timedOut: PostArgs[] = []
+		const mode = { now: "land" as "land" | "timeout" | "unsent" }
+		const ports: Ports = {
+			...c.ports,
+			post: async (a, sent) => {
+				if (mode.now === "unsent") throw new Error("proof failed")
+				if (mode.now === "land") return c.ports.post(a, sent)
+				sent()
+				timedOut.push(a)
+				throw new Error("post_root: timed out")
+			},
+			log: (event, f) => lines.push({ event, ...f }),
+		}
+		const bot = new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n })
+		const land = (a: PostArgs) => {
+			c.s.record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
+		}
+		const status = (n: string) => respond("GET", `/v1/snapshots/${n}`, book).status
+		const leavesAt = (n: bigint) => parseAspSnapshot(JSON.parse(book.body(n) as string)).poolLeaves
+		return { ...c, book, lines, timedOut, mode, bot, land, status, leavesAt }
+	}
+
+	it("serves whichever of two sends at one sequence lands, and neither while both are outstanding", async () => {
+		for (const winner of [0, 1]) {
+			const t = outstanding()
+			expect((await t.bot.tick()).post).toBe(true)
+			t.mode.now = "timeout"
+			t.advance(root(set2), set2)
+			await t.bot.tick()
+			// One send outstanding at 2: its body is served, as the record may name it any moment.
+			expect(t.status("2")).toBe(200)
+			t.advance(root(set3), set3)
+			await t.bot.tick()
+			expect(t.status("2")).toBe(404)
+			t.land(t.timedOut[winner] as PostArgs)
+			t.mode.now = "land"
+			await t.bot.tick()
+			expect(t.leavesAt(2n), `winner ${winner}`).toEqual([set2, set3][winner])
+		}
+	})
+
+	it("holds no body for a send that fails before it has a hash", async () => {
+		const t = outstanding()
+		expect((await t.bot.tick()).post).toBe(true)
+		t.mode.now = "unsent"
+		t.advance(root(set2), set2)
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
+		expect([t.book.has(2n), t.status("2"), t.status("latest")]).toEqual([false, 404, 200])
+	})
+
+	it("holds at most four sends at one sequence: a fifth drops the oldest, whose record then has no body here", async () => {
+		expect(MAX_HELD_PER_SEQUENCE).toBe(4)
+		const t = outstanding()
+		expect((await t.bot.tick()).post).toBe(true)
+		t.mode.now = "timeout"
+		for (const n of [3, 4, 5, 6, 7]) {
+			t.advance(root(setOf(n)), setOf(n))
+			await t.bot.tick()
+		}
+		expect(t.timedOut.map((a) => a.sequence)).toEqual([2n, 2n, 2n, 2n, 2n])
+		expect(t.lines.filter((l) => l.event === "body_dropped")).toMatchObject([{ sequence: 2n, poolRoot: root(setOf(3)) }])
+		// The oldest lands after all: its record serves nothing here until the next post.
+		t.land(t.timedOut[0] as PostArgs)
+		t.mode.now = "land"
+		expect((await t.bot.tick()).post).toBe(true)
+		expect([t.status("2"), t.status("latest"), t.s.record.sequence]).toEqual([404, 200, 3n])
 	})
 })

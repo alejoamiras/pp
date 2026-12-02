@@ -101,7 +101,8 @@ describe("the standalone bot", () => {
 				aspRoot: scopedRoot(config({ aspApiUrl: asp.url }).deployment),
 				aspLeaves: scopedLeaves(config({ aspApiUrl: asp.url }).deployment),
 				birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
-				post: async (a) => {
+				post: async (a, sent) => {
+					sent()
 					record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 					return { inclusionTime: 1_072n }
 				},
@@ -365,7 +366,7 @@ describe("the standalone bot", () => {
 			const args = { sequence: 1n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, root: 0n, poolSize: 0n, birthSize: 0n }
 			for (const passes of [true, false]) {
 				expect(postingSince()).toBeUndefined()
-				const posted = ports.post(args)
+				const posted = ports.post(args, () => {})
 				expect(postingSince()).toBeGreaterThan(0)
 				settle(passes)
 				await (passes ? expect(posted).resolves.toEqual({ inclusionTime: 1n }) : expect(posted).rejects.toThrow("reverted"))

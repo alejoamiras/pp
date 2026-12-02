@@ -2,7 +2,7 @@ import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
 import type { BirthCounts, BirthScan } from "./births/reader"
 import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
-import type { SnapshotBook } from "./server"
+import type { Prepared, SnapshotBook } from "./server"
 
 /**
  * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `checkpoint`, by
@@ -35,8 +35,11 @@ export interface Ports {
 	aspLeaves(): Promise<bigint[]>
 	/** Approved birth leaves as of `tip`, with the scan's counts; `leaves` is null while a judgment is pending. */
 	birthLeaves(tip: AztecTip): Promise<BirthScan>
-	/** Sends `post_root` and resolves once it is checkpointed, with its block's time. */
-	post(args: PostArgs): Promise<{ inclusionTime: bigint }>
+	/**
+	 * Sends `post_root` and resolves once it is checkpointed, with its block's time. Calls `sent` once, when the
+	 * transaction has its hash and has gone to the node, before waiting; never when the send fails before that.
+	 */
+	post(args: PostArgs, sent: () => void): Promise<{ inclusionTime: bigint }>
 	log(event: string, fields?: Record<string, unknown>): void
 }
 
@@ -336,9 +339,9 @@ export class Poster {
 		}
 		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
 		if (changes) this.pending.push({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
-		// Held first: the record names the sequence once the post is proposed, before `post` resolves at the checkpoint.
-		this.book.install(prepared)
-		const { inclusionTime } = await this.ports.post(args)
+		// Held from the transaction hash on: the record names the sequence once the post is proposed, before `post`
+		// resolves at the checkpoint, and a send that fails before it has a hash never reached the network.
+		const { inclusionTime } = await this.ports.post(args, () => this.install(prepared))
 		this.book.setCurrent(args)
 		this.lastReadTime = readTime
 		if (changes) this.lastChangeReadTime = readTime
@@ -347,6 +350,12 @@ export class Poster {
 		this.holding = false
 		this.log("posted", { ...args, readTime, inclusionTime, age: inclusionTime - args.rootTime, ...(held ? { held } : {}) })
 		return d
+	}
+
+	/** Holds a sent post's body; one dropped at the bound is logged, since its record would have no body here. */
+	private install(p: Prepared): void {
+		const dropped = this.book.install(p)
+		if (dropped) this.log("body_dropped", { sequence: p.sequence, poolRoot: dropped.poolRoot, birthRoot: dropped.birthRoot })
 	}
 
 	/**
