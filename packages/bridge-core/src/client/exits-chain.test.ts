@@ -29,7 +29,7 @@ import { l1Reader } from "./bridge-client"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
 import { exitState, exitStatus } from "./exits"
-import { assertExitPayee, type ExitContext, exitReads, exitTickets, ragequitPayload, settle } from "./exits-chain"
+import { assertExitPayee, type ExitContext, exitReads, exitTicketEvents, exitTickets, ragequitPayload, settle } from "./exits-chain"
 import { sponsoredFpcAddress } from "./payload"
 import type { ExitTicket } from "./types"
 
@@ -77,6 +77,7 @@ const settledFor = (t: ExitTicket, w: { epoch: bigint; leafId: bigint }, tx: Has
 	label: t.kind === "ragequit" ? t.label : 0n,
 })
 
+const TIP_HASH = toHex(0x7en, { size: 32 })
 const TX_A = toHex(0xaan, { size: 32 })
 const TX_B = toHex(0xbbn, { size: 32 })
 
@@ -126,11 +127,14 @@ async function world() {
 		calls: [] as unknown[],
 		consumed: new Set<string>(),
 		settled: [] as Settled[],
+		/** The Aztec node's finalized block and its latest, which every ticket event read is anchored at. */
+		finalized: 0,
+		tip: 1_000,
 	}
 	const hashOf = (n: bigint) => toHex(n + (state.fork << 64n), { size: 32 })
 	const node = {
-		getPublicLogsByTags: vi.fn(async (q: { tags: Tag[]; fromBlock?: number }) => [
-			logs.filter((l) => l.tag.equals(q.tags[0]!) && l.blockNumber >= (q.fromBlock ?? 0)),
+		getPublicLogsByTags: vi.fn(async (q: { tags: Tag[]; fromBlock?: number; toBlock?: number }) => [
+			logs.filter((l) => l.tag.equals(q.tags[0]!) && l.blockNumber >= (q.fromBlock ?? 0) && l.blockNumber < (q.toBlock ?? Infinity)),
 		]),
 		// The node leaves the effect out unless asked for it.
 		getTxReceipt: vi.fn(async (h: TxHash, o?: { includeTxEffect?: boolean }) => {
@@ -149,7 +153,8 @@ async function world() {
 		getL2ToL1Messages: vi.fn(async () => [epoch]),
 		getBlock: vi.fn(async (n: number) => ({ checkpointNumber: 1, indexWithinCheckpoint: n - 5 })),
 		getCheckpointsData: vi.fn(async () => [{ checkpointNumber: 1 }]),
-		getBlockNumber: vi.fn(async (_tag?: string) => 0),
+		getBlockNumber: vi.fn(async (_tag?: string) => state.finalized),
+		getBlockData: vi.fn(async (_at: unknown) => ({ header: { getBlockNumber: () => state.tip }, blockHash: TIP_HASH }) as unknown),
 	}
 	const zero = toHex(0n, { size: 32 })
 	const header = ([tag]: readonly unknown[]) => {
@@ -282,6 +287,19 @@ describe("exit tickets", () => {
 		expect((await exitTickets(c, {})).map((t) => t.l2TxHash)).toEqual([TX_B, TX_B, TX_B, TX_A])
 		node.getTxReceipt.mockImplementationOnce(async (h) => ({ status: TxStatus.PROPOSED, txHash: h }) as never)
 		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	it("anchors every event read at the node's tip and counts as final only what that read covers, a finalized block past the tip included", async () => {
+		const { c, node, state } = await world()
+		state.finalized = 6
+		state.tip = 5
+		const { events, finalized } = await exitTicketEvents(c, {})
+		expect([events.map((e) => e.tx), finalized]).toEqual([[TX_A], 5])
+		for (const [q] of node.getPublicLogsByTags.mock.calls as unknown as [{ referenceBlock: unknown; toBlock: number }][]) {
+			expect([q.referenceBlock, q.toBlock]).toEqual([{ number: 5, hash: TIP_HASH }, 6])
+		}
+		state.tip = 6
+		expect((await exitTicketEvents(c, {})).finalized).toBe(6)
 	})
 
 	it("reads a ticket as proving while its transaction comes back without its effect", async () => {

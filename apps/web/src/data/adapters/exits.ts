@@ -13,7 +13,7 @@ import {
 	ragequitChunks,
 	type TicketEvent,
 } from "@pp/bridge-core"
-import type { Hex } from "viem"
+import type { Address, Hex } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { registeredBy } from "../capabilities"
 import { BridgeFailure } from "../errors"
@@ -64,32 +64,39 @@ export function exitClient(json: StackManifestJson): BridgeClient {
 
 /** Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. */
 const READS_IN_FLIGHT = 4
-/** Above every u128 amount: a row must be listed before any status read matters. */
-const LISTING_RANK = 1n << 128n
+/**
+ * Status reads rank by amount, a row's first read above every re-read so rows read and polled again
+ * cannot hold back one never read; listing ranks above both, since a row must be listed to matter.
+ */
+const FIRST_READ = 1n << 128n
+const LISTING_RANK = 1n << 129n
 
 export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort {
 	const client = d.client ?? exitClient(d.manifest)
 	const pool = readLimiter(READS_IN_FLIGHT)
 	// What the node has finalized cannot change, so it is kept for the session and never read again:
 	// each payee's ticket events up to the finalized block, and each transaction's tickets from inside it.
+	// A transaction's tickets are kept per payee: its group, and so its read, holds only that payee's events.
 	const finalEvents = new Map<string, { from?: bigint; events: TicketEvent[] }>()
-	const finalTx = new Map<Hex, CoreExitTicket[]>()
+	const finalTx = new Map<string, CoreExitTicket[]>()
+	const statusRead = new Set<string>()
 	const keyOf = (tx: Hex, i: number) => ({ deployment: d.deployment.id, l2TxHash: tx, messageIndexInTx: i })
 	/** A transaction's rows; one whose read fails lists its events without tickets, and leaves every other row alone. */
-	const rowsOf = async (tx: Hex, group: TicketEvent[], finalized: number): Promise<ExitRow[]> => {
+	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number): Promise<ExitRow[]> => {
+		const kept = `${payee}:${tx}`
 		try {
-			const read = finalTx.get(tx) ?? (await pool(LISTING_RANK, () => client.exitTicketsInTx(tx, group)))
+			const read = finalTx.get(kept) ?? (await pool(LISTING_RANK, () => client.exitTicketsInTx(tx, group)))
 			const rows = read.map((t): ExitRow => {
 				const ticket = appTicket(t)
 				const { l2TxHash: _, messageIndexInTx: __, ...body } = ticket
 				return { key: keyOf(tx, t.messageIndexInTx), body, ticket }
 			})
-			if (group.every((e) => e.block <= finalized)) finalTx.set(tx, read)
+			if (group.every((e) => e.block <= finalized)) finalTx.set(kept, read)
 			return rows
 		} catch {
 			return group.map(
 				(e, i): ExitRow => ({
-					key: { ...keyOf(tx, i), unread: true },
+					key: { ...keyOf(tx, i), unread: payee },
 					body: bodyUnder(d.aztec.deployment.token, e.body),
 					ticket: null,
 				}),
@@ -113,17 +120,27 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 			})
 		},
 		async tickets(payee) {
-			const kept = finalEvents.get(payee.toLowerCase()) ?? { events: [] }
-			const { events, finalized } = await client.exitTicketEvents({ payee, fromBlock: kept.from })
+			const p = payee.toLowerCase() as Address
+			const kept = finalEvents.get(p) ?? { events: [] }
+			const read = await pool(LISTING_RANK, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
+			const { finalized } = read
+			// Hardening: an event below the cursor is one already kept, and listing it twice would break its transaction's indices.
+			const events = kept.from === undefined ? read.events : read.events.filter((e) => BigInt(e.block) >= (kept.from as bigint))
 			const from = BigInt(finalized) + 1n
-			finalEvents.set(payee.toLowerCase(), {
+			// Each write is its own snapshot plus what it read, so a poll that ends late only moves the cursor back.
+			finalEvents.set(p, {
 				from: kept.from !== undefined && kept.from > from ? kept.from : from,
 				events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
 			})
 			const groups = byTransaction([...kept.events, ...events])
-			return (await Promise.all(groups.map(([tx, group]) => rowsOf(tx, group, finalized)))).flat()
+			return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized)))).flat()
 		},
-		status: (t) => pool(t.amount, () => client.exitStatus(t)),
+		async status(t) {
+			const key = `${t.l2TxHash}:${t.messageIndexInTx}`
+			const status = await pool(statusRead.has(key) ? t.amount : FIRST_READ + t.amount, () => client.exitStatus(t))
+			statusRead.add(key)
+			return status
+		},
 		settle: (t, from, on) =>
 			client
 				.settle(

@@ -233,8 +233,9 @@ function ExitRow({ row }: { row: ListedRow }) {
 function ExitWithStatus({ row }: { row: ListedRow & { ticket: ExitView["ticket"] } }) {
 	const { source } = useApp()
 	const status = useExitStatus(source, row)
-	if (status.data !== undefined) return <ReadExit view={{ key: row.key, ticket: row.ticket, status: status.data }} />
+	// A failed read keeps its last data, which must not offer a Collect the chain may no longer allow.
 	if (status.isError) return <UnreadableExit row={row} />
+	if (status.data !== undefined) return <ReadExit view={{ key: row.key, ticket: row.ticket, status: status.data }} />
 	return <ExitItem body={row.body} rowKey={exitKey(row)} status="checking" badge={<StateBadge tone="neutral">Checking</StateBadge>} />
 }
 

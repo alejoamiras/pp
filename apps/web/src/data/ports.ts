@@ -346,10 +346,10 @@ export type ExitBody = ExitTicket extends infer T ? (T extends ExitTicket ? Omit
 /**
  * A listed exit. `ticket` is null when its transaction could not be read: its message index, which a
  * status read and a collect need, is then unknown, and `key.messageIndexInTx` is its place among the
- * transaction's ticket events instead, marked by `key.unread`.
+ * transaction's ticket events paying `key.unread`, the payee it was listed for.
  */
 export interface ExitRow {
-	key: ExitKey & { unread?: true }
+	key: ExitKey & { unread?: Address }
 	body: ExitBody
 	ticket: ExitTicket | null
 }

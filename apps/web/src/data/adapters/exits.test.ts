@@ -5,6 +5,7 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { type BridgeClient, BridgeClientError, type ExitTicket as CoreExitTicket, type ExitStatus, type TicketEvent } from "@pp/bridge-core"
 import type { Address, Hash, Hex, WalletClient } from "viem"
 import { describe, expect, test, vi } from "vitest"
+import { exitKey } from "../../app/queries"
 import type { StackManifestJson } from "../../build/target"
 import { stageManifest } from "../capabilities"
 import { ProviderError } from "../errors"
@@ -215,9 +216,9 @@ describe("the exits adapter", () => {
 		})
 		const failed = await r.exits.tickets(PAYEE)
 		expect(failed.map((v) => [v.key.l2TxHash, v.key.unread, v.ticket, v.body.token])).toEqual([
-			[TX_A, true, null, TOKEN],
-			[TX_A, true, null, TOKEN],
-			[TX_B, true, null, TOKEN],
+			[TX_A, PAYEE, null, TOKEN],
+			[TX_A, PAYEE, null, TOKEN],
+			[TX_B, PAYEE, null, TOKEN],
 		])
 		// A finalized transaction whose read failed is read again at the next poll.
 		r.client.exitTicketsInTx.mockImplementation(async (tx, group) => {
@@ -252,10 +253,6 @@ describe("the exits adapter", () => {
 		const OWN_TX = A32("0e") as Hex
 		const tx = (i: number) => `0x${i.toString(16).padStart(64, "0")}` as Hex
 		const others = Array.from({ length: 1000 }, (_, i) => event(tx(Math.floor(i / 5) + 1), 3, 1n))
-		r.client.exitTicketEvents.mockResolvedValue({
-			events: [...others.slice(0, 500), event(OWN_TX, 3), ...others.slice(500)],
-			finalized: 9,
-		})
 		let inFlight = 0
 		let most = 0
 		const counted =
@@ -269,6 +266,13 @@ describe("the exits adapter", () => {
 					inFlight--
 				}
 			}
+		// A second payee's listing shares the same bound.
+		r.client.exitTicketEvents.mockImplementation(
+			counted(async (a) => ({
+				events: a.payee === PAYEE ? [...others.slice(0, 500), event(OWN_TX, 3), ...others.slice(500)] : [],
+				finalized: 9,
+			})),
+		)
 		r.client.exitTicketsInTx.mockImplementation(
 			counted(async (tx, group) => group.map((e, i) => ({ ...e.body, l2TxHash: tx, messageIndexInTx: i }) as CoreExitTicket)),
 		)
@@ -281,13 +285,56 @@ describe("the exits adapter", () => {
 				return "proving"
 			}),
 		)
-		const rows = await r.exits.tickets(PAYEE)
+		const [rows] = await Promise.all([r.exits.tickets(PAYEE), r.exits.tickets(SENDER)])
 		expect(rows).toHaveLength(1001)
 		const statuses = await Promise.allSettled(rows.map((v) => r.exits.status(v.ticket as never)))
 		expect(statuses[500]).toEqual({ status: "fulfilled", value: "ready" })
 		// The first reads start as they arrive; the own exit, the largest, goes next.
 		expect(asked.indexOf(OWN_TX)).toBeLessThanOrEqual(4)
 		expect(most).toBe(4)
+	})
+
+	test("reads a row's first status before any row's re-read, however large, so rows polled again cannot hold it back", async () => {
+		const r = rig()
+		const ticket = (tx: Hex, amount: bigint) =>
+			({ kind: "public", token: TOKEN, payee: PAYEE, amount, l2TxHash: tx, messageIndexInTx: 0 }) as CoreExitTicket
+		const large = [TX_A, TX_B, TX_C, L2_TX, A32("d4") as Hex].map((tx) => ticket(tx, 100n))
+		for (const t of large) await r.exits.status(t as never)
+		const asked: Hex[] = []
+		const held: (() => void)[] = []
+		r.client.exitStatus.mockImplementation(async (t) => {
+			asked.push(t.l2TxHash)
+			await new Promise<void>((ok) => held.push(ok))
+			return "ready"
+		})
+		const small = ticket(A32("e5") as Hex, 1n)
+		const reads = [...large, small].map((t) => r.exits.status(t as never))
+		await vi.waitFor(() => expect(held).toHaveLength(4))
+		held[0]?.()
+		await vi.waitFor(() => expect(asked).toHaveLength(5))
+		expect(asked[4]).toBe(small.l2TxHash)
+		for (let i = 1; i < 6; i++) {
+			await vi.waitFor(() => expect(held.length).toBeGreaterThan(i))
+			held[i]?.()
+		}
+		await Promise.all(reads)
+	})
+
+	test("lists each payee's own tickets of a finalized transaction that pays two payees, whichever is listed first", async () => {
+		const r = rig()
+		const pays = (payee: Address): TicketEvent => ({ ...event(TX_A, 3), body: { ...event(TX_A, 3).body, payee } })
+		r.client.exitTicketEvents.mockImplementation(async (a) => ({ events: [pays(a.payee as Address)], finalized: 9 }))
+		for (const payee of [PAYEE, SENDER, PAYEE]) {
+			expect((await r.exits.tickets(payee)).map((v) => v.body.payee)).toEqual([payee])
+		}
+		// Unreadable, each payee's rows still keep keys of their own.
+		r.client.exitTicketEvents.mockImplementation(async (a) => ({
+			events: [{ ...pays(a.payee as Address), tx: TX_B, block: 10 }],
+			finalized: 9,
+		}))
+		r.client.exitTicketsInTx.mockRejectedValue(new BridgeClientError("RPC_FAILED", { source: "HttpRequestError" }))
+		const keys = [...(await r.exits.tickets(PAYEE)), ...(await r.exits.tickets(SENDER))].filter((v) => v.ticket === null).map(exitKey)
+		expect(new Set(keys).size).toBe(2)
 	})
 
 	test("settles from the sender through the injected wallet pinned to it and the target's chain; a refused handoff sends nothing", async () => {

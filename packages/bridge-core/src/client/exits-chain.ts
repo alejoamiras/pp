@@ -50,7 +50,7 @@ export type ExitProof = ExitWitness & { numCheckpointsInEpoch: bigint; leafIndex
 
 export type ExitNode = Pick<
 	AztecNode,
-	"getPublicLogsByTags" | "getTxReceipt" | "getL2ToL1Messages" | "getBlock" | "getCheckpointsData" | "getBlockNumber"
+	"getPublicLogsByTags" | "getTxReceipt" | "getL2ToL1Messages" | "getBlock" | "getCheckpointsData" | "getBlockNumber" | "getBlockData"
 >
 
 export type ExitReader = Pick<PublicClient, "getLogs" | "request" | "simulateContract" | "waitForTransactionReceipt">
@@ -135,11 +135,23 @@ export type TicketEvent = { body: TicketBody; tx: Hex; block: number }
 
 type Found = TicketEvent
 
-async function found(c: ExitContext, kind: TicketKind, fromBlock: BlockNumber | undefined): Promise<Found[]> {
+type LogsQuery = Parameters<AztecNode["getPublicLogsByTags"]>[0]
+/** A block the node must hold to answer: a backend that has not reached it fails the query rather than answer short. */
+type LogAnchor = Exclude<LogsQuery["referenceBlock"], undefined>
+
+async function found(
+	c: ExitContext,
+	kind: TicketKind,
+	fromBlock: BlockNumber | undefined,
+	anchor: LogAnchor & { number: BlockNumber },
+): Promise<Found[]> {
 	const def = (await ticketEvents())[kind]
 	const contractAddress = AztecAddress.fromStringUnsafe(c.deployment.hub)
-	// getPublicEvents reads only getPublicLogsByTags from the node.
-	const node = c.node as AztecNode
+	// getPublicEvents reads only getPublicLogsByTags from the node; every page carries the same anchor and bound.
+	const node = {
+		getPublicLogsByTags: (q: LogsQuery) =>
+			c.node.getPublicLogsByTags({ ...q, referenceBlock: anchor, toBlock: BlockNumber(anchor.number + 1) }),
+	} as unknown as AztecNode
 	const events = await allPages(async (afterEvent: EventCursor | undefined) => {
 		const page = await getPublicEvents<Record<string, unknown>>(node, def, { contractAddress, fromBlock, afterEvent })
 		return { items: page.events, next: page.nextCursor }
@@ -170,21 +182,26 @@ export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly T
 
 /**
  * The hub's ticket events for the deployment's token from L2 block `fromBlock` (default: the first)
- * on, optionally only those paying `payee`, ordered by block, with the node's finalized block read
- * before them: every event at or below `finalized` is in the answer and is final.
+ * to the node's tip, optionally only those paying `payee`, ordered by block. Every page is anchored at
+ * the tip's hash, so a backend behind it fails the read; `finalized` is the node's finalized block,
+ * read first, capped at that tip: every event at or below it is in the answer and is final.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the node names no tip
  */
 export async function exitTicketEvents(
 	c: ExitContext,
 	a: { payee?: Address; fromBlock?: bigint },
 ): Promise<{ events: TicketEvent[]; finalized: number }> {
 	const finalized = Number(await c.node.getBlockNumber("finalized"))
+	const tip = await c.node.getBlockData("latest")
+	if (!tip) throw new BridgeClientError("RPC_INCONSISTENT")
+	const anchor = { number: tip.header.getBlockNumber(), hash: tip.blockHash }
 	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
-	const all = (await Promise.all([found(c, "ragequit", from), found(c, "public", from)])).flat()
+	const all = (await Promise.all([found(c, "ragequit", from, anchor), found(c, "public", from, anchor)])).flat()
 	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
 	const events = all
 		.filter((f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)))
 		.sort((x, y) => x.block - y.block)
-	return { events, finalized }
+	return { events, finalized: Math.min(finalized, anchor.number) }
 }
 
 /** Ticket events grouped by transaction, in the order each transaction first appears. */

@@ -210,7 +210,7 @@ export function useAllowListProgress(source: DataSource): AllowListProgress | nu
 
 /** `deployment:l2TxHash:messageIndexInTx`: identical exits differ only by their message index. */
 export const exitKey = (v: Pick<ExitRow, "key">): string =>
-	`${v.key.deployment}:${v.key.l2TxHash}:${v.key.messageIndexInTx}${"unread" in v.key && v.key.unread ? ":unread" : ""}`
+	`${v.key.deployment}:${v.key.l2TxHash}:${v.key.messageIndexInTx}${"unread" in v.key && v.key.unread ? `:unread:${v.key.unread.toLowerCase()}` : ""}`
 
 /** One list per payee, so a payee that cannot be read hides only its own exits. */
 export function useExits(source: DataSource, payees: readonly Address[]) {
@@ -222,7 +222,8 @@ export function useExits(source: DataSource, payees: readonly Address[]) {
 			return {
 				rows: [...rows.values()],
 				failed: lists.flatMap((l, i) => (l.isError ? [{ payee: payees[i] as Address, refetch: l.refetch }] : [])),
-				pending: lists.length > 0 && lists.every((l) => l.isPending),
+				// Until every payee has answered once, "no exits" is not yet known.
+				pending: lists.some((l) => l.isPending),
 				paused: lists.some((l) => l.isPaused),
 			}
 		},

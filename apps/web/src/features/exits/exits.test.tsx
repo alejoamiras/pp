@@ -430,18 +430,21 @@ describe("exits", () => {
 		await waitFor(() => expect(collect().disabled).toBe(false))
 	})
 
-	test("a row whose ticket cannot be read says so and offers nothing; a read row keeps its status and Collect while its next read waits", async () => {
-		const reads: ((s: ExitStatus) => void)[] = []
+	test("a row whose ticket cannot be read says so and offers nothing; a read row keeps its status and Collect while its next read waits, and drops Collect once that read fails", async () => {
+		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
+		onTestFinished(() => void vi.useRealTimers())
+		const reads: { ok(s: ExitStatus): void; fail(e: Error): void }[] = []
 		const app = renderApp({
 			patch: (s) => {
 				const [view] = oneReady(s.deployment) as [ExitView]
 				const { l2TxHash: _, messageIndexInTx: __, ...body } = view.ticket
-				const unread = { key: { ...view.key, messageIndexInTx: 1, unread: true as const }, body, ticket: null }
+				const unread = { key: { ...view.key, messageIndexInTx: 1, unread: ACCOUNTS.owner }, body, ticket: null }
 				return {
 					...s,
 					exits: {
 						tickets: async () => [{ key: view.key, body, ticket: view.ticket }, unread],
-						status: () => new Promise<ExitStatus>((r) => reads.push(r)),
+						status: () => new Promise<ExitStatus>((ok, fail) => reads.push({ ok, fail })),
 						settle: vi.fn(),
 					},
 				}
@@ -451,12 +454,18 @@ describe("exits", () => {
 		const statuses = () => screen.getAllByTestId("exit-row").map((r) => r.dataset.status)
 		await waitFor(() => expect(statuses()).toEqual(["checking", "unreadable"]))
 		within(screen.getAllByTestId("exit-row")[1] as HTMLElement).getByText("Status could not be read")
-		act(() => reads[0]?.("ready"))
+		act(() => reads[0]?.ok("ready"))
 		await waitFor(() => expect(statuses()).toEqual(["ready", "unreadable"]))
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		await waitFor(() => expect(reads).toHaveLength(2))
 		expect(statuses()).toEqual(["ready", "unreadable"])
 		expect(screen.getAllByRole("button", { name: "Collect on Ethereum" })).toHaveLength(1)
+		act(() => reads[1]?.fail(new Error("rpc down")))
+		await act(() => vi.advanceTimersByTimeAsync(1_000))
+		await waitFor(() => expect(reads).toHaveLength(3))
+		act(() => reads[2]?.fail(new Error("rpc down")))
+		await waitFor(() => expect(statuses()).toEqual(["unreadable", "unreadable"]))
+		expect(screen.queryByRole("button", { name: "Collect on Ethereum" })).toBeNull()
 	})
 
 	test("with no Ethereum account and no payee entered, the screen says there is no payee to look up", async () => {
