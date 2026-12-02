@@ -37,7 +37,9 @@ Two rules hold in every build. A collect first shows the account it is sent from
 says when that transaction links the two in public; it refuses the signed-in pool owner's address
 unless the user accepts that link for it. An Aztec send whose outcome the page could not read, or
 one the node dropped, holds its account's sends until a Refresh reads that transaction included or
-reverted; one whose wallet call failed after it was handed over holds until the page reloads.
+reverted; one whose wallet call failed after it was handed over holds until the page reloads. A send
+with no public step (a private send, opening a request) cannot revert, so a reverted answer for one
+holds the same way and only a read of it included releases it.
 
 ### Ethereum for a local demo by hand
 

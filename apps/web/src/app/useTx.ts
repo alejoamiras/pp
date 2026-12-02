@@ -7,14 +7,24 @@ import type { Activity, BalanceRead, Change, Stage } from "../data/pending"
 import type { Sent } from "../data/ports"
 import { busyCode, type SendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
-import { beforeHandoffOutcome, DELIVERS, isFinal, REVERT_WAITS_FINALITY, sentOutcome, type TxAction, type TxOutcome } from "../data/tx"
+import {
+	beforeHandoffOutcome,
+	DELIVERS,
+	isFinal,
+	PUBLIC_STEP,
+	REVERT_WAITS_FINALITY,
+	sentOutcome,
+	type TxAction,
+	type TxOutcome,
+} from "../data/tx"
 import { useAztecFinalized } from "./queries"
 
 /** A send from one account that may still land: `txHash` is what a Refresh reads, absent when the wallet's send threw. */
 type Unsettled = { action: TxAction; txHash?: Hex }
 
-/** Whether `sent` may still land on Aztec, and so must hold its account. */
-const mayLand = (sent: Sent): boolean => sent.status === "unconfirmed" || sent.status === "dropped"
+/** Whether `sent` may still land on Aztec, and so must hold its account: a reverted answer for a send with no public step is none. */
+const mayLand = (action: TxAction, sent: Sent): boolean =>
+	sent.status === "unconfirmed" || sent.status === "dropped" || (sent.status === "reverted" && !PUBLIC_STEP[action])
 
 const heldCode = (u: Unsettled | undefined): UiCode | null => (u ? (u.txHash ? "TX_UNSETTLED" : "TX_UNSETTLED_NO_HASH") : null)
 
@@ -164,13 +174,14 @@ function useWaits(source: DataSource) {
 
 	const heldBy = useCallback((from: AztecAddress) => held.current.get(from), [])
 
-	/** For the user's Refresh only: reads each held send's receipt and releases those included or reverted. */
+	/** For the user's Refresh only: reads each held send's receipt and releases those included, or reverted with a public step. */
 	const check = useCallback(async () => {
 		await Promise.all(
 			[...held.current].map(async ([from, u]) => {
 				if (!u.txHash) return
 				const r = await source.receipts.aztec(u.txHash).catch(() => null)
 				if (r === null || r.status === "pending" || held.current.get(from) !== u) return
+				if (r.status === "reverted" && !PUBLIC_STEP[u.action]) return
 				if (r.status === "reverted") reverted(u.action, r.block)
 				hold(from, null)
 			}),
@@ -186,7 +197,7 @@ function useWaits(source: DataSource) {
  * finalized block reaches the block it reverted in. A failed read of the finalized block keeps the wait.
  *
  * A send that may still land holds its account: no send from it until a Refresh the user makes reads
- * that transaction included or reverted. A pending receipt or a failed read keeps the hold, and one
+ * that transaction included, or reverted when it has a public step. A pending receipt or a failed read keeps the hold, and one
  * with no hash holds until the page reloads. Held in memory only, and never released by a timer.
  *
  * A send that lands keeps the lock until the page has read its account's balances again, and each
@@ -225,7 +236,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 
 	const answered = useCallback(
 		(action: TxAction, from: AztecAddress, sent: Sent, recipient: AztecAddress | undefined): TxOutcome => {
-			if (mayLand(sent)) hold(from, { action, ...(sent.txHash ? { txHash: sent.txHash } : {}) })
+			if (mayLand(action, sent)) hold(from, { action, ...(sent.txHash ? { txHash: sent.txHash } : {}) })
 			const outcome = sentOutcome(action, sent)
 			if (!outcome.ok && sent.status === "reverted") reverted(action, sent.block)
 			if (outcome.ok && recipient) setKnown((k) => new Set(k).add(`${from}:${recipient}`))
