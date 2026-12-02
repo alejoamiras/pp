@@ -55,7 +55,7 @@ export type LiveSpec = {
 	onPosted?(p: LivePost): void
 	/** Refuse, before the poster's account deploys, unless the registry names the derived poster and intake. */
 	checkRoles?: true
-	/** Checked before the account deploy and before each post. */
+	/** Checked before the account deploy and before each post; it also ends a record read, a wait between its attempts included. */
 	signal?: AbortSignal
 	/** Birth receipt reads in flight at once; default 8. */
 	readConcurrency?: number

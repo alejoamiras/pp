@@ -538,6 +538,7 @@ describe("a tick, edges", () => {
 			["selectL1", "l1Block"],
 			["aspRootAt", "aspRootAt"],
 			["aspRoot", "aspApi"],
+			["aspLeaves", "aspApi"],
 			["birthLeaves", "births"],
 			["post", "post"],
 		]
@@ -627,10 +628,11 @@ describe("a tick, edges", () => {
 			// Ethereum moves on to set3 while the API already serves set4: no set matches the selected block.
 			advance(root(set3), set4)
 			let failed = 0
-			ports.aspRootAt = async (e) => {
-				if (e.number !== matched) return s.chainRoot
+			// A failed read throws synchronously, as an adapter can before it returns a promise.
+			ports.aspRootAt = (e) => {
+				if (e.number !== matched) return Promise.resolve(s.chainRoot)
 				if (failed++ < failing) throw new Error("block not canonical")
-				return root(set2)
+				return Promise.resolve(root(set2))
 			}
 			s.aztecTime = 1_600n
 			for (let i = 0; i < Math.min(failing, 2); i++)

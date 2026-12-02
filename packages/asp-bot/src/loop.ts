@@ -245,8 +245,9 @@ export class Poster {
 			else if (d.reason !== "unchanged") this.log(d.reason, { sequence: record.sequence, l1Block: e.number })
 			return d
 		}
-		this.ctx.step = "post"
+		this.ctx.step = "aspRootAt"
 		if (at.earlier && !(await this.stillMatched(at))) return { post: false, reason: "matched_block_unconfirmed" }
+		this.ctx.step = "post"
 		return this.send(d, record, { pool, birthLeaves }, tip.time)
 	}
 
@@ -260,7 +261,12 @@ export class Poster {
 	 * forgets it.
 	 */
 	private async stillMatched(at: ListAt): Promise<boolean> {
-		const root = await this.ports.aspRootAt(at.e).catch(() => undefined)
+		let root: bigint | null | undefined
+		try {
+			root = await this.ports.aspRootAt(at.e)
+		} catch {
+			root = undefined
+		}
 		if (root === at.pool.root) return true
 		if (root !== undefined) this.poolAt = null
 		this.halt("matched_block_unconfirmed", { l1Block: at.e.number, read: root !== undefined })
