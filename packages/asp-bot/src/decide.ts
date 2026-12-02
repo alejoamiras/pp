@@ -17,6 +17,15 @@ export const MAX_LIST_CADENCE_SEC = 900
 
 const U64_LIMIT = 2n ** 64n
 
+/**
+ * How far the posted block may run past the one that carried the pinned Aztec block's checkpoint. An honest
+ * selected block never does: its time is at most the Aztec block's, which is at most that block's. The margin
+ * is for a chain that makes several blocks in one second, as an automining anvil does, where later blocks can
+ * share the publish block's time. 32 Sepolia slots are 384 s, so a head this far ahead holds posting back by
+ * less than the 1,800 s a root stays usable for a spend.
+ */
+export const L1_CEILING_MARGIN = 32n
+
 /** An Ethereum block header, as selected for a post. */
 export type L1Block = { number: bigint; hash: Hex; timestamp: bigint }
 
@@ -26,6 +35,8 @@ export type DecideInput = {
 	/** That Aztec block's timestamp, `A`. */
 	aztecTime: bigint
 	e: L1Block
+	/** The Ethereum block that carried the pinned Aztec block's checkpoint, by the Aztec node's own view. */
+	l1Ceiling: bigint
 	/** `latestASPRoot()` at `e`. */
 	poolRoot: bigint
 	birthRoot: bigint
@@ -67,6 +78,7 @@ export type SkipReason =
 	| "no_newer_block"
 	| "zero_pool_root"
 	| "record_ahead"
+	| "l1_block_ahead"
 	| "root_time_regressed"
 	| "new_time_on_same_block"
 	| "root_time_in_future"
@@ -114,6 +126,7 @@ function refused(i: DecideInput): SkipReason | null {
 	if (r.sequence + 1n >= U64_LIMIT) return "sequence_overflow"
 	if (i.poolRoot === 0n) return "zero_pool_root"
 	if (e.number < r.l1Block) return "record_ahead"
+	if (e.number > i.l1Ceiling + L1_CEILING_MARGIN) return "l1_block_ahead"
 	if (e.timestamp < r.rootTime) return "root_time_regressed"
 	if (e.number === r.l1Block && e.timestamp !== r.rootTime) return "new_time_on_same_block"
 	if (e.timestamp > i.aztecTime) return "root_time_in_future"

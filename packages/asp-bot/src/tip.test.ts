@@ -1,6 +1,6 @@
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import { describe, expect, it } from "vitest"
-import { checkpointedTip } from "./tip"
+import { checkpointedTip, publishBlock } from "./tip"
 
 const hashOf = (n: number) => `0x${n.toString(16).padStart(64, "0")}`
 
@@ -14,7 +14,7 @@ const header = (id: number, number: number, timestamp: bigint) => ({
 describe("the checkpointed tip", () => {
 	// Block 10 as the tips answer names it, and a block 10′ that a prune put at the same height since.
 	const tips = async (proven = 0) => ({
-		checkpointed: { block: { number: 10, hash: hashOf(0xa10) } },
+		checkpointed: { block: { number: 10, hash: hashOf(0xa10) }, checkpoint: { number: 4, hash: hashOf(0xc4) } },
 		proven: { block: { number: proven, hash: hashOf(0xa00 + proven) } },
 	})
 
@@ -27,7 +27,7 @@ describe("the checkpointed tip", () => {
 				return { header: header(0xa10, 10, 1_000n) }
 			},
 		})
-		expect(await checkpointedTip(node(0) as never)).toEqual({ number: 10, hash: hashOf(0xa10), time: 1_000n })
+		expect(await checkpointedTip(node(0) as never)).toEqual({ number: 10, hash: hashOf(0xa10), time: 1_000n, checkpoint: 4 })
 		expect(asked).toEqual([hashOf(0xa10)])
 		expect((await checkpointedTip(node(8) as never)).proven).toEqual({ number: 8, hash: hashOf(0xa08) })
 	})
@@ -37,6 +37,31 @@ describe("the checkpointed tip", () => {
 		// The by-hash lookup resolved the height before the prune and read the replacement after it.
 		for (const answer of [{ header: header(0xb10, 10, 2_000n) }, { header: header(0xa10, 11, 2_000n) }, undefined]) {
 			await expect(checkpointedTip({ getChainTips: tips, getBlockData: async () => answer } as never)).rejects.toThrow(failing)
+		}
+	})
+})
+
+describe("the Ethereum block of the tip's checkpoint", () => {
+	const tip = { number: 10, hash: hashOf(0xa10) as `0x${string}`, time: 1_000n, checkpoint: 4 }
+	const published = { published: true, blockNumber: 91n, timestamp: 1_000n, blockHash: hashOf(0xe91) }
+	const answer = (over: Record<string, unknown> = {}) => ({ startBlock: 9, blockCount: 3, l1: published, ...over })
+
+	it("asks for the tip's own checkpoint with its publish data, and returns that Ethereum block", async () => {
+		const asked: unknown[] = []
+		const node = {
+			getCheckpoint: async (...a: unknown[]) => {
+				asked.push(a)
+				return answer()
+			},
+		}
+		expect(await publishBlock(node as never, tip)).toBe(91n)
+		expect(asked).toEqual([[{ number: 4 }, { includeL1PublishInfo: true }]])
+	})
+
+	it("fails the tick when the checkpoint is missing, does not hold the tip, or names no Ethereum block", async () => {
+		const failing = "node: no Ethereum block for checkpoint 4 holding block 10"
+		for (const a of [undefined, answer({ startBlock: 11 }), answer({ blockCount: 1 }), answer({ l1: { published: false } })]) {
+			await expect(publishBlock({ getCheckpoint: async () => a } as never, tip)).rejects.toThrow(failing)
 		}
 	})
 })

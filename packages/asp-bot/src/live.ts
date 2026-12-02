@@ -22,7 +22,7 @@ import type { BotConfig } from "./handle"
 import { type BlockSource, type L1Tag, selectBlock } from "./l1"
 import type { Ports } from "./loop"
 import { assertQuietAztecLogs } from "./log-level"
-import { checkpointedTip } from "./tip"
+import { checkpointedTip, publishBlock } from "./tip"
 
 const ASP_REGISTRY_ABI = parseAbi(["function latestASPRoot() view returns (uint256)", "error ASPRegistry_EmptyAssociationSet()"])
 
@@ -209,6 +209,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 			record: (at) => readRootRecord({ aztecNode: s.aztecNode, registry: s.registry, at, signal: s.signal }),
 			poster: (at) => role("poster", at),
 			selectL1: (aztecTime) => selectBlock(l1.blocks, s.tag, aztecTime),
+			l1PublishBlock: (tip) => publishBlock(node, tip),
 			aspRootAt: (e) => aspRootAt(l1, s.aspRegistry, e),
 			aspRoot: s.aspRoot,
 			aspLeaves: s.aspLeaves,

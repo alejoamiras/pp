@@ -5,10 +5,10 @@ import { type Decision, decide, type L1Block, lagged, MAX_HELD_ROOT_AGE_SEC, typ
 import type { SnapshotBook } from "./server"
 
 /**
- * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `proven` is the
- * node's proven tip from the same answer, unverified; absent before the first proven block.
+ * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `checkpoint` holds
+ * it. `proven` is the node's proven tip from the same answer, unverified; absent before the first proven block.
  */
-export type AztecTip = { number: number; hash: Hex; time: bigint; proven?: { number: number; hash: string } }
+export type AztecTip = { number: number; hash: Hex; time: bigint; checkpoint: number; proven?: { number: number; hash: string } }
 
 /** What a tick reads and does; the live adapters wrap viem, the Aztec node, the ASP API and the wallet. */
 export interface Ports {
@@ -17,6 +17,8 @@ export interface Ports {
 	/** The registry's poster at `at`, as a field. */
 	poster(at: Hex): Promise<bigint>
 	selectL1(aztecTime: bigint): Promise<L1Block | null>
+	/** The Ethereum block that carried `tip`'s checkpoint, as the Aztec node saw it; throws when the node names none. */
+	l1PublishBlock(tip: AztecTip): Promise<bigint>
 	/** `latestASPRoot()` at `e`; `null` while the association set is empty. */
 	aspRootAt(e: L1Block): Promise<bigint | null>
 	/** The root the ASP API claims for the set it serves now. */
@@ -223,11 +225,13 @@ export class Poster {
 		this.holdCurrent(record, pool, birthLeaves, birthRoot)
 		// Lists the record already holds end a hold, as when a post that timed out lands later.
 		if (pool.root === record.poolRoot && birthRoot === record.birthRoot) this.holding = false
+		const l1Ceiling = await this.ports.l1PublishBlock(tip)
 
 		const d = decide({
 			record,
 			aztecTime: tip.time,
 			e,
+			l1Ceiling,
 			poolRoot: pool.root,
 			birthRoot,
 			poolSize: BigInt(pool.leaves.length),
@@ -242,7 +246,7 @@ export class Poster {
 		this.ctx.decidedMs = this.elapsedMs()
 		if (!d.post) {
 			if (d.reason === "list_held") this.hold(record, e, tip.time)
-			else if (d.reason !== "unchanged") this.log(d.reason, { sequence: record.sequence, l1Block: e.number })
+			else if (d.reason !== "unchanged") this.log(d.reason, { sequence: record.sequence, l1Block: e.number, l1Ceiling })
 			return d
 		}
 		this.ctx.step = "aspRootAt"

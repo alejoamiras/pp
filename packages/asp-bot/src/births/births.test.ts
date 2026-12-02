@@ -161,10 +161,11 @@ describe("a birth", () => {
 		}
 		const poolLeaves = [aspLeaf(1n)]
 		const ports: Ports = {
-			tip: async () => ({ number: PIN, hash: "0x01", time: 1_000n }),
+			tip: async () => ({ number: PIN, hash: "0x01", time: 1_000n, checkpoint: 1 }),
 			record: async () => record,
 			poster: async () => 0xb07n,
 			selectL1: async () => ({ number: 10n, hash: "0x0a", timestamp: 900n }),
+			l1PublishBlock: async () => 10n,
 			aspRootAt: async () => buildLeanImt(poolLeaves).root,
 			aspRoot: async () => buildLeanImt(poolLeaves).root,
 			aspLeaves: async () => poolLeaves,

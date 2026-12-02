@@ -31,15 +31,18 @@ function chain() {
 		poster: SELF,
 		/** What the root endpoint answers when set; otherwise the root of the served leaves. */
 		apiRoot: undefined as bigint | undefined,
+		/** What the node names as the block that carried the tip's checkpoint; otherwise the selected block. */
+		ceiling: undefined as bigint | undefined,
 		roots: 0,
 		fetches: 0,
 		logs: [] as string[],
 	}
 	const ports: Ports = {
-		tip: async () => ({ number: 1, hash: "0x01", time: s.aztecTime }),
+		tip: async () => ({ number: 1, hash: "0x01", time: s.aztecTime, checkpoint: 1 }),
 		record: async () => s.record,
 		poster: async () => s.poster,
 		selectL1: async () => s.l1,
+		l1PublishBlock: async () => s.ceiling ?? s.l1.number,
 		aspRootAt: async () => s.chainRoot,
 		aspRoot: async () => {
 			s.roots++
@@ -429,10 +432,11 @@ describe("the 11-28 burst on a fake clock", () => {
 		const landed: { at: number; rootTime: number }[] = []
 		const broken: string[] = []
 		const ports: Ports = {
-			tip: async () => ({ number: t, hash: "0x01", time: BigInt(t) }),
+			tip: async () => ({ number: t, hash: "0x01", time: BigInt(t), checkpoint: t }),
 			record: async () => record,
 			poster: async () => SELF,
 			selectL1: async () => ({ number: BigInt(t - LAG), hash: `0x${(t - LAG).toString(16)}`, timestamp: BigInt(t - LAG) }),
+			l1PublishBlock: async () => BigInt(t - LAG),
 			aspRootAt: async (e) => root(setAt(Number(e.timestamp))),
 			aspRoot: async () => {
 				requests.push({ kind: "root", at: hms(t), root: root(setAt(t)) })
@@ -870,5 +874,39 @@ describe("a tick's own time", () => {
 		slow = 0
 		expect(await t.bot.tick()).toMatchObject({ post: true, args: { sequence: 1n, poolRoot: root(set2) } })
 		expect(parseAspSnapshot(JSON.parse(t.book.body(1n) as string)).poolLeaves).toEqual(set2)
+	})
+})
+
+describe("Ethereum blocks bounded by the Aztec node's view", () => {
+	it("posts nothing for a head past the node's own Ethereum block, before and after a reset, then posts honest heads", async () => {
+		const { s, ports, reset } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
+		expect((await bot.tick()).post).toBe(true)
+		// The node saw the tip's checkpoint land in block 35; the Ethereum endpoint answers a head far past it.
+		const farHead = () => {
+			s.aztecTime += 300n
+			s.ceiling = 35n
+			s.l1 = { number: 2n ** 64n - 1n, hash: "0xff", timestamp: s.aztecTime - 100n }
+		}
+		farHead()
+		expect(await bot.tick()).toEqual({ post: false, reason: "l1_block_ahead" })
+		expect(s.record.l1Block).toBe(10n)
+		reset()
+		farHead()
+		expect(await bot.tick()).toEqual({ post: false, reason: "l1_block_ahead" })
+		expect(s.record.l1Block).toBe(0n)
+		s.l1 = { number: 35n, hash: "0x23", timestamp: s.aztecTime - 100n }
+		expect((await bot.tick()).post).toBe(true)
+		expect(s.logs.filter((l) => l === "l1_block_ahead")).toHaveLength(2)
+	})
+
+	it("fails the tick, posting nothing, when the node names no Ethereum block for the tip's checkpoint", async () => {
+		const { s, ports } = chain()
+		const failing = async (): Promise<bigint> => {
+			throw new Error("node: no Ethereum block")
+		}
+		const bot = new Poster({ ...ports, l1PublishBlock: failing }, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		expect(s.record.sequence).toBe(0n)
 	})
 })
