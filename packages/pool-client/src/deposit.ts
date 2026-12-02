@@ -70,7 +70,7 @@ function approvals(txs: readonly SdkTx[], e: DepositExpected): DepositCall[] {
 	if (txs.length !== e.approvals.length) throw fail("approvals", `expected ${e.approvals.length} approvals, got ${txs.length}`)
 	return txs.map((tx, i) => {
 		const c = call("approve", tx, e.asset, e.owner, "approvals")
-		const { functionName, args } = decoded(ERC20_ABI, tx.data, "approvals")
+		const { functionName, args } = decoded(ERC20_ABI, c.data, "approvals")
 		if (functionName !== "approve") throw fail("approvals", `call ${i} is ${functionName}, not approve`)
 		const [spender, amount] = args
 		if (!isAddressEqual(spender, e.entrypoint)) throw fail("approvals", `approval ${i} names spender ${spender}`)
@@ -91,7 +91,7 @@ export function checkDeposit(
 ): { commitment: bigint; label: bigint; calls: DepositCall[] } {
 	const approves = approvals(r.approvalTxs, e)
 	const deposit = call("deposit", r.depositTx, e.entrypoint, e.owner, "target")
-	const entry = decoded(ENTRYPOINT_ABI, r.depositTx.data, "target")
+	const entry = decoded(ENTRYPOINT_ABI, deposit.data, "target")
 	if (entry.functionName !== "deposit") throw fail("target", `the entrypoint call is ${entry.functionName}, not deposit`)
 	const [proof, noteData, aspCiphertext] = entry.args
 	const [commitment, tokenId, value, context] = proof.pubSignals

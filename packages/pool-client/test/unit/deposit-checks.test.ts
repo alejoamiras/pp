@@ -215,6 +215,18 @@ describe("checkDeposit", () => {
 		tamper(p)
 		expect(() => checkDeposit(build(p), expected, keys)).toThrow(expect.objectContaining({ code: "DEPOSIT_CHECK_FAILED", check }))
 	})
+
+	it("checks the calldata it hands back, not a second read of the SDK's", () => {
+		const p = parts()
+		const [sent, shown] = [approve(OTHER, VALUE + 1n).data, approve(ENTRYPOINT, VALUE + 1n).data]
+		let reads = 0
+		const shifty = { ...approve(ENTRYPOINT, VALUE + 1n) }
+		Object.defineProperty(shifty, "data", { get: () => (reads++ === 0 ? sent : shown) })
+		p.approvals = [shifty]
+		expect(() => checkDeposit(build(p), expected, keys)).toThrow(
+			expect.objectContaining({ code: "DEPOSIT_CHECK_FAILED", check: "approvals" }),
+		)
+	})
 })
 
 it("plans approvals as the SDK does, from the allowance alone", () => {
