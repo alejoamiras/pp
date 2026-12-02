@@ -84,6 +84,21 @@ describe("dispatch", () => {
 		expect([...SENDS, "publicBalance" as const].map((a) => allowed(noSponsor, a))).toEqual([false, false, false, false, false, true])
 	})
 
+	// The Send dialog reads only `transferLabels` for its button, though a one-label transaction goes through `transferPrivate`.
+	test.each(["transfer_private", "transfer_private_labels"])("a wallet that leaves out the token's %s is granted neither send", (fn) => {
+		const drop = (scope: unknown) => (scope as Cap[]).filter((p) => p.function !== fn)
+		const held = answer((caps) =>
+			caps.map((c) =>
+				c.type === "transaction"
+					? { ...c, scope: drop(c.scope) }
+					: c.type === "simulation"
+						? { ...c, transactions: { scope: drop((c.transactions as Cap).scope) } }
+						: c,
+			),
+		)
+		expect([allowed(held, "transferPrivate"), allowed(held, "transferLabels")]).toEqual([false, false])
+	})
+
 	test("a grant held from before the one-call send refuses the batch before the port is called", async () => {
 		const drop = (scope: unknown) => (scope as Cap[]).filter((p) => p.function !== "transfer_private_labels")
 		const held = answer((caps) =>
