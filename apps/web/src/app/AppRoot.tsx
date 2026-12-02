@@ -1,6 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useState } from "react"
-import { batchStage } from "../data/model"
 import type { DataSource } from "../data/source"
 import { accountName } from "../data/wallet/types"
 import { nextFrame } from "../data/timer"
@@ -55,10 +54,9 @@ function Header() {
 
 function Shell() {
 	const { view, go, bridge } = useApp()
-	// The bridge view exists only while a bridge is open, and a claimed one only until the user leaves it;
+	// The bridge view exists only while a bridge is open (`go` closes a claimed one as the user leaves it);
 	// otherwise Balances is what shows.
-	const finished = bridge.machine.step === "claimed" || batchStage(bridge.machine) === "claimed"
-	const open = bridge.subject !== null && (view === "bridge" || !finished)
+	const open = bridge.subject !== null
 	const shown = view === "bridge" && !open ? "home" : view
 	return (
 		<main className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 sm:py-8">

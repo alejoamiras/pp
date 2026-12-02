@@ -4,6 +4,7 @@ import type { Address, Hash } from "viem"
 import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
 import type { AztecAction } from "../data/capabilities"
 import type { UiCode } from "../data/errors"
+import { bridgeFinished } from "../data/model"
 import { holdsOf } from "../data/reconcile"
 import { createSendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
@@ -105,7 +106,7 @@ export function AppProvider({ source, frame, children }: Props) {
 	const live = useMemo(() => createLiveStore(source.deployment.id, source.l1.demo?.address ?? null), [source])
 	const eth = useEthereum(source, live)
 	const side = useAztecSide(source, live)
-	const [view, go] = useState<View>("home")
+	const [view, setView] = useState<View>("home")
 	const [payees, setPayees] = useState<readonly Address[]>([])
 	const refresh = useCallback(() => void queryClient.invalidateQueries(), [queryClient])
 	const [sendLock] = useState(createSendLock)
@@ -122,6 +123,18 @@ export function AppProvider({ source, frame, children }: Props) {
 		settled: refresh,
 	})
 	const pool = usePool(session, side.connection?.accounts ?? [], bridge.submitting).data
+	const leaving = useRef({ view, finished: false })
+	leaving.current = { view, finished: bridgeFinished(bridge.machine) }
+	const { close } = bridge
+	const go = useCallback(
+		(next: View) => {
+			// A claimed bridge has nothing left to show once the user leaves it; one claimed while they were
+			// elsewhere stays open, so Balances and the navigation still lead to it.
+			if (next !== "bridge" && leaving.current.view === "bridge" && leaving.current.finished) close()
+			setView(next)
+		},
+		[close],
+	)
 	const { hold } = bridge
 
 	useEffect(() => {
@@ -146,7 +159,7 @@ export function AppProvider({ source, frame, children }: Props) {
 		queryClient.clear()
 		setPayees([])
 		go("home")
-	}, [bridge, eth, connect, source, queryClient])
+	}, [bridge, eth, connect, source, queryClient, go])
 
 	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const collecting = useInFlight<CollectFailure>()

@@ -123,6 +123,8 @@ export interface BatchRun {
 	l1TxHash: Hash | null
 	/** From a run's start until it settles; only a settled batch sends its open picks again. */
 	running: boolean
+	/** Rebuilt from records after a reload: each pick's claim readiness is waited on alone, so none holds another. */
+	readBack?: true
 }
 
 export interface BridgeMachine {
@@ -168,6 +170,8 @@ export type BridgeEvent =
 	| { type: "reset" }
 	/** A run of several notes starts; on a settled batch, its picks with these notes go again. */
 	| { type: "batch"; attempts: readonly Attempt[] }
+	/** Bridges read back from records, one recipient's, shown and claimed as one batch; only on a fresh screen. */
+	| { type: "read-back"; recipient: AztecAddress; picks: readonly BridgedPick[] }
 	| { type: "batch-proved" }
 	| { type: "batch-settled"; picks: readonly PickPatch[] }
 	| { type: "picks"; picks: readonly PickPatch[]; notice?: Notice }
@@ -336,6 +340,10 @@ const HANDLERS: Handlers = {
 	failed: (s, e) => (s.step === "claimed" ? s : { ...s, step: { error: e.failure.code }, phase: "failed", failure: e.failure }),
 	reset: () => initialBridge,
 	batch: (s, e) => startBatch(s, e.attempts),
+	"read-back": (s, e) =>
+		s === initialBridge && e.picks.length > 0
+			? { ...s, batch: { picks: e.picks, recipient: e.recipient, proved: 0, of: 0, l1TxHash: null, running: false, readBack: true } }
+			: s,
 	"batch-proved": (s) =>
 		s.batch?.running && at(s, "preparing", "proving") ? { ...s, batch: { ...s.batch, proved: s.batch.proved + 1 } } : s,
 	"batch-settled": (s, e) => settleBatch(s, e.picks),

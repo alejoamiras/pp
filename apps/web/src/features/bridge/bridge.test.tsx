@@ -614,8 +614,8 @@ describe("stops and blocks", () => {
 					const session = await s.sessions.open(a)
 					return {
 						...session,
-						claim: (id, on) => {
-							if (!failing) return session.claim(id, on)
+						claim: (id, on, checked) => {
+							if (!failing) return session.claim(id, on, checked)
 							failing = false
 							return Promise.reject(new Error("no node"))
 						},
@@ -644,9 +644,9 @@ describe("stops and blocks", () => {
 		let settle = () => {}
 		const app = await claimable(
 			sessionWith((session) => ({
-				claim: (id, on) =>
+				claim: (id, on, checked) =>
 					new Promise<Sent>((resolve, reject) => {
-						settle = () => void session.claim(id, on).then(resolve, reject)
+						settle = () => void session.claim(id, on, checked).then(resolve, reject)
 					}),
 			})),
 		)

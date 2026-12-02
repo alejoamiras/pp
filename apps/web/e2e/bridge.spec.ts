@@ -99,10 +99,10 @@ test("bridges a pool note, claims it on Aztec and shows the balance under its la
 })
 
 // Fails if the main form cannot send two notes in one Ethereum transaction from one request to the
-// injected wallet, which signs without asking, if one Aztec transaction does not claim both, or if
-// either label's balance on Aztec is not its whole note. Its own pool user, so the seeded notes other
-// specs pin stay as they are.
-test("bridges two pool notes in one Ethereum transaction from one wallet request and claims both in one Aztec transaction", async ({
+// injected wallet, which signs without asking; if after a reload the two records, read back from the
+// journal and the chain, are not claimed together by one Aztec transaction; or if either label's balance
+// on Aztec is not its whole note. Its own pool user, so the seeded notes other specs pin stay as they are.
+test("bridges two pool notes in one Ethereum transaction from one wallet request and, after a reload, claims both in one Aztec transaction", async ({
 	page,
 	run,
 	actor,
@@ -121,7 +121,7 @@ test("bridges two pool notes in one Ethereum transaction from one wallet request
 	await page.goto("/")
 	await l1.setAccount(anvilKey(own.index))
 	await signInToPool(page)
-	const frame = await connectWallet(page, wallet)
+	await connectWallet(page, wallet)
 	await l1.setAccount(anvilKey(s.stack.accounts.sender.index))
 	const main = page.getByTestId("bridge-main")
 	await expect(main.getByTestId("bridgeable")).toContainText(`Bridge at most ${plainAmount(total, s.decimals)} ${s.symbol} (`, {
@@ -137,6 +137,15 @@ test("bridges two pool notes in one Ethereum transaction from one wallet request
 	await expect(screen).toHaveAttribute("data-batch", "claimable", { timeout: WAIT.batch })
 	step("claimable")
 	expect(l1.calls("eth_sendTransaction") - sends, "one wallet request sent both notes").toBe(1)
+
+	await page.reload()
+	await l1.setAccount(anvilKey(own.index))
+	// Both notes went whole, so no note row is left to wait for.
+	await page.getByTestId("eth-sign-in").click()
+	const frame = await connectWallet(page, wallet)
+	await page.getByRole("button", { name: "Claim 2 together" }).click()
+	await expect(screen).toHaveAttribute("data-batch", "claimable", { timeout: WAIT.claimable })
+	step("claimable after reload")
 	await screen.getByRole("button", { name: "Claim on Aztec" }).click()
 	await expect(screen).toHaveAttribute("data-batch", "claimed", { timeout: WAIT.claimed })
 	step("claimed")

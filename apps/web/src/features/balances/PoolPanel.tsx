@@ -4,10 +4,10 @@ import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
 import { awaitsWallet, type BridgeMachine, claimOut } from "../../data/bridge-machine"
-import { groupBridges } from "../../data/bridge-group"
+import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
 import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
-import { type NoteRow, poolNotesView } from "../../data/model"
+import { bridgeFinished, type NoteRow, poolNotesView } from "../../data/model"
 import type { Session } from "../../data/ports"
 import type { PoolState } from "../../data/reconcile"
 import {
@@ -42,15 +42,26 @@ function useScreenHeld(): string | undefined {
 	return undefined
 }
 
+/**
+ * Why the bridge on screen must not be replaced by another, or `undefined`: a wallet, the prover or the
+ * note picking still has it.
+ */
+function useScreenBusy(): string | undefined {
+	const { bridge } = useApp()
+	const held = useScreenHeld()
+	const m = bridge.machine
+	if (bridge.subject && (bridge.picking || BUSY.has(m.phase) || batchBusy(m))) return "Finish the bridge in progress first."
+	return held
+}
+
 /** Why this note's bridge, or the main one, cannot start, or `undefined`; `unavailable`: the session has no bridge part. */
 function useBridgeBlock(unavailable = false): string | undefined {
-	const { connection, refusal, bridge } = useApp()
-	const held = useScreenHeld()
+	const { connection, refusal } = useApp()
+	const busy = useScreenBusy()
 	if (unavailable) return messageOf("BRIDGE_UNAVAILABLE")
 	if (!connection) return messageOf("AZTEC_NOT_CONNECTED")
 	if (refusal("claim") !== null) return "Your Aztec wallet did not allow claiming. Connect again and allow it."
-	if (bridge.subject && (BUSY.has(bridge.machine.phase) || batchBusy(bridge.machine))) return "Finish the bridge in progress first."
-	return held
+	return busy
 }
 
 /**
@@ -224,13 +235,16 @@ const STEP_TEXT: Record<string, string> = {
 	claimable: "Ready to claim",
 }
 
-/** One record and its own Open: the record on the batch screen goes back to that screen; any other resumes alone. */
+/**
+ * One record and its own Open: the record on the batch screen goes back to that screen; any other
+ * resumes alone, which replaces the screen, so not while a wallet or the prover has it.
+ */
 function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: PoolState }) {
 	const { source, bridge, go } = useApp()
-	const held = useScreenHeld()
+	const busy = useScreenBusy()
 	const m = bridge.machine
+	const onScreen = m.record?.id === r.id || m.batch?.picks.some((p) => p.record?.id === r.id) === true
 	const open = () => {
-		const onScreen = m.record?.id === r.id || m.batch?.picks.some((p) => p.record?.id === r.id)
 		if (!onScreen) bridge.resume(r, pool.noteOf.get(r.id) ?? null)
 		go("bridge")
 	}
@@ -243,7 +257,7 @@ function BridgeRecordRow({ record: r, pool }: { record: BridgeRecordView; pool: 
 				<Amount value={r.amount} decimals={source.deployment.decimals} symbol={source.deployment.symbol} qualifier="to Aztec" />
 				<span className="text-xs text-ink-3">{STEP_TEXT[r.step as string] ?? "In progress"}</span>
 			</span>
-			<ActionButton disabledReason={held} onClick={open}>
+			<ActionButton disabledReason={onScreen ? undefined : busy} onClick={open}>
 				Open
 			</ActionButton>
 		</div>
@@ -271,13 +285,45 @@ function openRecords(pool: PoolState): ReadonlyMap<string, { record: BridgeRecor
 	])
 }
 
+/**
+ * The connected account's bridges, two or more, on the batch screen as one batch whose claim chunks
+ * carry them together; under the same rule as starting a bridge. Back to that screen while it holds them.
+ */
+function ClaimTogether({ pool }: { pool: PoolState }) {
+	const { bridge, go, aztecAccount } = useApp()
+	// `readBack` ignores a click while a claim chunk is out, which a sign-out leaves holding the send.
+	const block = useBridgeBlock(pool.bridgeUnavailable) ?? (bridge.claimHeld ? messageOf("CLAIM_BUSY") : undefined)
+	const set = claimSet(pool.bridges, pool.noteOf, aztecAccount)
+	if (!set) return null
+	// Only as a bridge: a pick still unconfirmed there would hide that it has bridged since.
+	const shown = new Set(
+		bridge.machine.batch?.picks.flatMap((p) => (p.state === "bridged" || p.state === "claimed" ? [p.record?.id] : [])),
+	)
+	const onScreen = set.picks.every((p) => shown.has(p.record.id))
+	return (
+		<ActionButton
+			variant="primary"
+			disabledReason={onScreen ? undefined : block}
+			onClick={() => {
+				if (!onScreen) bridge.readBack(set)
+				go("bridge")
+			}}
+		>
+			Claim {set.picks.length} together
+		</ActionButton>
+	)
+}
+
 function BridgesInProgress({ pool }: { pool: PoolState }) {
+	const { bridge, go } = useApp()
 	const open = openRecords(pool)
 	// An open record alone stays on its note's row only; one sharing its transaction joins that group.
 	const groups = groupBridges([...pool.bridges, ...[...open.values()].map((o) => o.record)]).filter(
 		(g) => g.records.length > 1 || !open.has(g.records[0]?.id ?? ""),
 	)
-	if (groups.length === 0 && pool.consumed.length === 0) return null
+	// Leaving a claimed bridge closes it, so one still open here was claimed while the user was elsewhere.
+	const claimed = bridge.subject !== null && bridgeFinished(bridge.machine)
+	if (groups.length === 0 && pool.consumed.length === 0 && !claimed) return null
 	const row = (r: BridgeRecordView) => {
 		const o = open.get(r.id)
 		return o ? <OpenRecordRow key={r.id} record={r} state={o.state} /> : <BridgeRecordRow key={r.id} record={r} pool={pool} />
@@ -285,6 +331,15 @@ function BridgesInProgress({ pool }: { pool: PoolState }) {
 	return (
 		<div className="grid gap-2">
 			<p className="text-cap font-bold tracking-[0.06em] text-ink-3 uppercase">Bridges in progress</p>
+			{claimed ? (
+				<Callout tone="ok" title="Claimed" role="status">
+					<p>The bridge you left is claimed: the funds are on Aztec.</p>
+					<div className="mt-2">
+						<ActionButton onClick={() => go("bridge")}>Open</ActionButton>
+					</div>
+				</Callout>
+			) : null}
+			<ClaimTogether pool={pool} />
 			{groups.map((g) =>
 				g.records.length === 1 ? (
 					row(g.records[0] as BridgeRecordView)
