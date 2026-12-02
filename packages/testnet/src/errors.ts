@@ -22,7 +22,7 @@ export class GuardError extends Error {
 
 /**
  * The refusals that can come after a run first holds key material, as the README lists them. Every other
- * refusal comes before it; of these, only a live `fund`'s `funds` can follow a send.
+ * refusal comes before it; of these, only `funds`, from a live `fund` or from `fund-sponsor`, can follow a send.
  */
 export const AFTER_KEY_READ = ["account", "balance", "env", "fees", "funds", "gas", "journal", "keys"] as const
 

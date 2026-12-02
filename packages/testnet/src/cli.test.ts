@@ -501,6 +501,29 @@ describe("verify-deployment", () => {
 	}, 30_000)
 })
 
+describe("fund-sponsor", () => {
+	it("refuses a count past its bound, a claim on a fork and a handler from argv off a fork, before it reads the file", async () => {
+		const home = scratchHome()
+		const fork = ["--rehearse-fork", "http://127.0.0.1:9"]
+		const runs: [string[], RegExp][] = [
+			[["--mints", "101"], /refused: argv: --mints 101 is above 100; add --many to mean it/],
+			[["--mints", "1001", "--many"], /refused: argv: --mints 1001 is past the ceiling of 1000/],
+			[fork, /refused: argv: a fork has no Aztec node to claim on: add --deposit-only/],
+			[
+				["--fee-asset-handler", "0x5602c39a6e9c5ace589f64f754927bcda4f4bfc9"],
+				/refused: argv: --fee-asset-handler names an address, on a fork only/,
+			],
+		]
+		const got = await Promise.all(
+			runs.map(async ([args, refusal]) => {
+				const r = await cli("fund-sponsor", ["no-such-file.json", "--to", "sponsor", ...args], home)
+				return [args, r.code, refusal.test(r.out)]
+			}),
+		)
+		expect(got).toEqual(runs.map(([args]) => [args, 2, true]))
+	}, 30_000)
+})
+
 describe("an operator target", () => {
 	// Every address holds other code than the operator block pins, and every getter returns nothing.
 	const MOVED = { eth_getCode: "0x6000", eth_getStorageAt: word(0), eth_call: "0x" }

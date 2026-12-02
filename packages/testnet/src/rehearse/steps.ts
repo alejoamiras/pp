@@ -13,6 +13,7 @@ export const FORK_STEPS = [
 	"seed --demo",
 	"asp stops",
 	"gas within budgets",
+	"fund-sponsor --deposit-only, then a rerun that deposits nothing",
 	"no key left",
 ] as const
 
@@ -42,6 +43,7 @@ export const STACK_STEPS = [
 	"canary on generation 2",
 	"pause generation 1; generation 2 stays open, its shields counted",
 	"both bots stop",
+	"fund-sponsor to the sponsor, then a rerun that sends nothing",
 	"no key left",
 	"ASP requests",
 	"gas within budgets, per generation",

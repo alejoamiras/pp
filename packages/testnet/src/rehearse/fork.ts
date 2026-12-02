@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { sepoliaPoolUser } from "@pp/pp-env/sepolia"
 import { claimPort, releaseNamed, releasePorts } from "@pp/run-isolation/ports"
 import { CleanupStack, killGroup, type OwnedChild } from "@pp/run-isolation/process"
@@ -185,6 +186,44 @@ export function cliEnv(dir: string, from: NodeJS.ProcessEnv = process.env): Node
 	}
 }
 
+/** The fee asset handler the live node names: a fork has no node, so `fund-sponsor` takes it from argv and checks it on chain. */
+async function liveFeeAssetHandler(): Promise<string> {
+	const own = parseDeployment(JSON.parse(readFileSync(OWN, "utf8")))
+	const handler = (await createAztecNodeClient(own.network.aztecNode).getNodeInfo()).l1ContractAddresses.feeAssetHandlerAddress
+	if (!handler) throw new Error(`the node at ${own.network.aztecNode} names no fee asset handler`)
+	return handler.toString()
+}
+
+const SPONSOR_MINTS = 2
+
+/**
+ * `fund-sponsor --deposit-only` to the file's SponsoredFPC, then again: the first mints, approves and
+ * deposits exactly its amount into the portal, the second finds that deposit journaled and sends nothing.
+ */
+async function fundSponsorDeposit(c: Ctx): Promise<void> {
+	const args = [
+		c.file,
+		"--to",
+		"sponsor",
+		"--mints",
+		String(SPONSOR_MINTS),
+		"--deposit-only",
+		"--fee-asset-handler",
+		await liveFeeAssetHandler(),
+	]
+	const first = await must(c, "fund-sponsor", args)
+	const field = (name: string, key: string) => BigInt(String(first.find((e) => e.event === name)?.[key]))
+	const amount = field("sponsor-quote", "amount")
+	const events = first.map((e) => String(e.event))
+	if (events.filter((e) => e === "minted").length !== SPONSOR_MINTS || !events.includes("deposited"))
+		throw new Error(`fund-sponsor did not mint ${SPONSOR_MINTS} times and deposit: ${events.join(", ")}`)
+	if (field("balances-after", "portalFee") - field("balances-before", "portalFee") !== amount)
+		throw new Error(`the portal did not gain exactly the ${amount} deposited`)
+	const again = (await must(c, "fund-sponsor", args)).map((e) => String(e.event))
+	if (!again.includes("claim-pending") || again.some((e) => ["minted", "approved", "deposited"].includes(e)))
+		throw new Error(`the rerun after a landed deposit sent again: ${again.join(", ")}`)
+}
+
 /**
  * Runs `body` on an anvil fork of Sepolia at its last finalized block, with a scratch home for `keys`.
  * On success the run's directory goes; on failure only its scratch home does, and its logs stay.
@@ -246,6 +285,7 @@ export const forkRehearsal = (log: (line: string) => void): Promise<ForkResult> 
 			if (!spent.demoOwner) throw new Error("the demo owner spent no gas, so its keystore was not registered from its own key")
 			return spent
 		})
+		await step("fund-sponsor --deposit-only, then a rerun that deposits nothing", () => fundSponsorDeposit(c))
 		await step("no key left", async () => assertNoKeyLeft(c, join(dir, "home"), [logFile, ...filesUnder(join(dir, "runs"))]))
 		return { block, gas, debit, poolSpentWei, steps: ran() }
 	})
