@@ -118,17 +118,12 @@ function OpenedCode({ account, txHash }: { account: AztecAddress; txHash: Hex })
 export function RequestDialog({ account, onClose }: { account: AztecAddress; onClose(): void }) {
 	const { aztec, live } = useApp()
 	const act = useAction(account)
-	const [opened, setOpened] = useState<Hex | null>(null)
 	const open = () => {
 		const on = bound(live, account, act)
 		if (!on) return
 		const summary = [{ key: "opens", term: "Opens", value: "A payment request to this account" }]
 		const r = { action: "openRequest", summary, amount: 0n, changes: changesOf("openRequest", 0n) } as const
-		void act.send(r, async (guard) => {
-			const sent = await aztec.openRequest(account, guard(on))
-			if (sent.status === "success") setOpened(sent.txHash)
-			return sent
-		})
+		void act.send(r, (guard) => aztec.openRequest(account, guard(on)))
 	}
 	const done = "The request is open."
 	return (
@@ -140,7 +135,7 @@ export function RequestDialog({ account, onClose }: { account: AztecAddress; onC
 			onClose={onClose}
 			done={done}
 			unread={done}
-			after={opened ? <OpenedCode account={account} txHash={opened} /> : null}
+			after={({ txHash }) => (txHash ? <OpenedCode account={account} txHash={txHash} /> : null)}
 		>
 			<p className="text-meta text-ink-2">
 				Your Aztec wallet proves the request, then this page shows its code to send to whoever pays.

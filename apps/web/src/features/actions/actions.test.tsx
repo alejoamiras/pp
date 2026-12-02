@@ -757,6 +757,37 @@ describe("the shield dialog", () => {
 		)
 	})
 
+	test("a shield read included after a refused retry to another account says what it sent: a label for this account", async () => {
+		let included = false
+		const app = renderApp({
+			poll: 50,
+			patch: (s) => ({
+				...s,
+				clock: { ...s.clock, aztecFinalized: async () => 40 },
+				aztec: {
+					...s.aztec,
+					shield: async (_from, _a, on) => {
+						on.handoff()
+						on.sent?.()
+						return { txHash: "0x01", status: "reverted", block: 40 }
+					},
+				},
+				receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+			}),
+		})
+		await connectAztec(app.user)
+		const dialog = await openShield(app)
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+		await dialog.findByText(messageOf("TX_REVERTED"))
+		await app.user.clear(dialog.getByLabelText("To on Aztec"))
+		await app.user.type(dialog.getByLabelText("To on Aztec"), ACCOUNTS.aztec2)
+		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+		await dialog.findByText(messageOf("WAIT_FINALITY"))
+		included = true
+		await dialog.findByText("Shielded. The new label reads Not enabled yet until the allow list includes it, then Enabled.")
+	})
+
 	test("a shield the public balance no longer covers is refused before the wallet is asked", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)

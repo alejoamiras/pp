@@ -132,8 +132,8 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 			action="shield"
 			state={act.state}
 			onClose={onClose}
-			done={
-				other
+			done={({ request }) =>
+				request.recipient && request.recipient !== account
 					? "Shielded. The recipient sees a new label that reads Not enabled yet until the allow list includes it."
 					: "Shielded. The new label reads Not enabled yet until the allow list includes it, then Enabled."
 			}
