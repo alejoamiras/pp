@@ -614,7 +614,7 @@ describe("request status", () => {
 			{ event: { ...elsewhere, key: 0x55n }, metadata: { txHash: at("cd"), l2BlockNumber: 1 } },
 		])
 		await expect(r.requests.requestCodes(ME)).resolves.toStrictEqual([{ commitment: own.commitment, key: 0x66n, txHash: HASH }])
-		await expect(r.requests.requestStatus(own.commitment)).resolves.toBe("waiting")
+		await expect(r.requests.requestStatus(own.commitment)).resolves.toEqual({ status: "waiting" })
 		expect(r.pageReads().every((q) => q.fromBlock === windowOf(9_000))).toBe(true)
 	})
 
