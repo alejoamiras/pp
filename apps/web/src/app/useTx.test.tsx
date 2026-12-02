@@ -8,7 +8,7 @@ import { BridgeFailure, NothingSent, type UiCode } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { ACCOUNTS } from "../data/fixtures/seed"
 import type { Stage } from "../data/pending"
-import type { ReceiptPort, Sent } from "../data/ports"
+import type { ReceiptPort, Sent, Timer } from "../data/ports"
 import { createSendLock } from "../data/send-lock"
 import type { AztecAddress } from "../data/stack-types"
 import { UNCONFIRMED } from "../data/tx"
@@ -25,7 +25,9 @@ const OPTS = { amount: 5n, changes: [] }
  * `reading` is the account's balance read a refresh starts after a send; it lands when that promise settles.
  * `tips` answers the node's proven and finalized blocks, counting each read in `reads`.
  */
-function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint>; tips?: { proven(): number; finalized(): number } } = {}) {
+function tx(
+	o: { receipts?: ReceiptPort; reading?: Promise<bigint>; tips?: { proven(): number; finalized(): number }; timer?: Timer } = {},
+) {
 	const { source, control } = createFixtureSource(null)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -38,7 +40,8 @@ function tx(o: { receipts?: ReceiptPort; reading?: Promise<bigint>; tips?: { pro
 		reads.count++
 		return read()
 	}
-	const withReceipts = o.receipts ? { ...source, receipts: o.receipts } : source
+	const timed = o.timer ? { ...source, timer: o.timer } : source
+	const withReceipts = o.receipts ? { ...timed, receipts: o.receipts } : timed
 	// The proven tip is no clock method: a page that reads it, as one did, lifts a hold the PXE still keeps.
 	const clock = tips && { ...source.clock, aztecProven: tip(tips.proven), aztecFinalized: tip(tips.finalized) }
 	const s = clock ? { ...withReceipts, clock } : withReceipts
@@ -294,6 +297,27 @@ test("a held send's receipt read that never returns holds back no other held sen
 	})
 	await waitFor(() => expect(result.current.blocked("unshield", OTHER)).toBeNull())
 	expect(result.current.blocked("transferPrivate", FROM)).toBe("TX_UNSETTLED")
+})
+
+test("a landing that fails holds back no other held send the same Refresh reads included, and fails that Refresh", async () => {
+	// A timer that breaks its contract and rejects: the one way a landing can fail.
+	const timer: Timer = { now: () => 0, sleep: () => Promise.reject(new Error("the timer failed")) }
+	const { result, lock } = tx({ receipts: included(), reading: new Promise(() => {}), timer })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unanswered(), OPTS)
+		await result.current.run("unshield", OTHER, unanswered(), OPTS)
+	})
+	let failed: unknown
+	await act(async () => {
+		await result.current.check().catch((e: unknown) => (failed = e))
+	})
+	await waitFor(() => expect(result.current.blocked("unshield", OTHER)).toBeNull())
+	expect([failed, result.current.blocked("unshield", FROM), result.current.activity, lock.holder()]).toEqual([
+		new Error("the timer failed"),
+		null,
+		null,
+		null,
+	])
 })
 
 test("a landed send keeps its lock and its pending change through the stages until its account's balances are read again", async () => {

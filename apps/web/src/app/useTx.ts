@@ -270,8 +270,10 @@ function useCheck(source: DataSource, lock: SendLock, w: ReturnType<typeof useWa
 					hold(from, null)
 					return
 				}
-				turn = turn.then(() => land(from, u))
-				await turn
+				// The queue goes on past a landing that failed, which still fails this Refresh.
+				const mine = turn.then(() => land(from, u))
+				turn = mine.catch(() => {})
+				await mine
 			}),
 		)
 	}, [source, heldNow, heldBy, hold, reverted, land])
