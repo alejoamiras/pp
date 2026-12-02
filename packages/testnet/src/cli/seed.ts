@@ -10,6 +10,7 @@
 // ASP approves: the depositor is the canary owner every way. The pool's ASP must already be serving: the
 // deposit encrypts its label to the key the ASP serves.
 import type { SepoliaPoolUser } from "@pp/pp-env/sepolia"
+import { verifiedCheckout } from "@pp/pp-env/verified-checkout"
 import { type Address, erc20Abi, getAddress, type Hex, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
 import { GuardError, type Mode, readKeys } from "../guards"
@@ -93,7 +94,9 @@ await main(async () => {
 	const balance = () => l1.readContract({ address: asset, abi: erc20Abi, functionName: "balanceOf", args: [owner] })
 	const before = await balance()
 	assertBalance(owner, asset, before, d.expected.amounts.debit)
-	// Past the guards: this entry loads the pool checkout, which a refusal must not need.
+	// Past the guards, which a refusal must not need the checkout for. The Sepolia entry evaluates the fetched
+	// SDKs as it loads, in this process that holds the owner's keys, so the checkout is verified first.
+	await verifiedCheckout()
 	const { sepoliaPoolUser } = await import("@pp/pp-env/sepolia")
 	const userOf = (key: Hex) =>
 		sepoliaPoolUser({

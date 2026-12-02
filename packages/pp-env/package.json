@@ -22,10 +22,13 @@
 			"types": "./types/sepolia.d.ts",
 			"default": "./src/sepolia/index.ts"
 		},
+		"./sepolia/deploy": "./src/sepolia/deploy.ts",
 		"./send-path": "./src/send-path.ts",
 		"./send-log": "./src/send-log.ts",
 		"./tools": "./src/env/tools.ts",
-		"./toolchain": "./src/env/toolchain.ts"
+		"./toolchain": "./src/env/toolchain.ts",
+		"./verified-checkout": "./src/env/verified.ts",
+		"./no-fetched-code": "./test/no-fetched-code.ts"
 	},
 	"imports": {
 		"#ppv2/core-sdk": "./.ppv2/packages/core-sdk/dist/index.js",

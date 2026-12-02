@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { checkedTool, FOUNDRY, PLATFORM, pinnedToolBytes } from "./toolchain.ts"
@@ -54,10 +54,18 @@ test("a process's copy is gone when it exits, and a dead process's is removed by
 	const child = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
 	const copy = child.stdout.toString().trim()
 	expect([child.exitCode, copy.length > 0, existsSync(dirname(copy))]).toEqual([0, true, false])
-	// A copy left by a process killed outright: its pid no longer runs.
+	// A copy left by a process killed outright: its pid no longer runs. Another, which cannot be removed,
+	// must not block the check.
 	const dead = Bun.spawnSync(["true"]).pid
-	const left = join(homedir(), ".cache/pp/pp-env/checked", `${dead}-left`)
+	const [left, stuck] = ["left", "stuck"].map((n) => join(homedir(), ".cache/pp/pp-env/checked", `${dead}-${n}`)) as [string, string]
 	mkdirSync(left, { recursive: true })
-	await checkedTool("forge", [bin], sha)
-	expect(existsSync(left)).toBe(false)
+	mkdirSync(join(stuck, "inner"), { recursive: true })
+	chmodSync(stuck, 0o500)
+	try {
+		await checkedTool("forge", [bin], sha)
+		expect([existsSync(left), existsSync(stuck)]).toEqual([false, true])
+	} finally {
+		chmodSync(stuck, 0o700)
+		rmSync(stuck, { recursive: true, force: true })
+	}
 })

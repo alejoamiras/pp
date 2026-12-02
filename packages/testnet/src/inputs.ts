@@ -62,7 +62,11 @@ export function checkLockfile(): CheckResult {
  */
 export function checkForge(forge: string | Error): CheckResult {
 	if (forge instanceof Error) return fail("forge", forge.message)
-	const version = forgeRun(forge, ["--version"]).stdout.split("\n")[0] ?? ""
+	const r = forgeRun(forge, ["--version"])
+	// A copy that cannot start (a noexec cache mount, say) leaves no output to read.
+	if (r.error || r.status !== 0)
+		return fail("forge", `the checked copy of ${forgeBin()} did not run: ${r.error?.message ?? `exit ${r.status}`}`)
+	const version = r.stdout.split("\n")[0] ?? ""
 	const want = `forge Version: ${FOUNDRY.version}`
 	return version === want ? pass("forge", `${forgeBin()}: ${version}`) : fail("forge", `${forgeBin()} reports ${version}`)
 }

@@ -6,6 +6,7 @@
 // with the postman key and serves reads only. --dry-run plans that restart against the ASP running at
 // --previous, posting nothing and claiming no port.
 import type { AnyDepositorPolicy } from "@pp/pp-env/sepolia"
+import { verifiedCheckout } from "@pp/pp-env/verified-checkout"
 import { claimRows, releaseNamed } from "@pp/run-isolation/ports"
 import { type Address, getAddress, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
@@ -84,7 +85,9 @@ await main(async () => {
 	const postman = l1AddressOf(postmanKey)
 	if (d.expected.aspPostman !== undefined && !isAddressEqual(postman, d.expected.aspPostman))
 		throw new GuardError("account", `the postman key is for ${postman}, the file expects ${d.expected.aspPostman}`)
-	// Past the guards: this entry loads the pool checkout, which a refusal must not need.
+	// Past the guards, which a refusal must not need the checkout for. The Sepolia entry evaluates the fetched
+	// SDKs as it loads, in this process that holds the postman key, so the checkout is verified first.
+	await verifiedCheckout()
 	const { planMockAsp, startMockAsp } = await import("@pp/pp-env/sepolia")
 	const inputs = {
 		rpcUrl: d.network.l1Rpc,

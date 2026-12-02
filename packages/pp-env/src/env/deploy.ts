@@ -85,7 +85,7 @@ export async function deployPool(o: {
 	fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }
 	/** The forge binary for the ffi check, the keyless build and the keyed script; default {@link checkedForge}'s. */
 	forge?: string
-	/** With `relay`, applied to the script's log once it exits ({@link runRelayed}). */
+	/** With `relay`, applied to the script's log once its process group is gone ({@link runRelayed}). */
 	scrub?: (text: string) => string
 }): Promise<PoolDeployment> {
 	const forge = o.forge ?? (await checkedForge())

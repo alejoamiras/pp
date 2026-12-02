@@ -38,8 +38,8 @@ export type DeployPoolOnOptions = SendEndpoint & {
 	 */
 	forge: string
 	/**
-	 * Applied to forge's script log, on disk and in any error quoting it, once the script has exited. A run
-	 * killed outright leaves the log as forge wrote it.
+	 * Applied to forge's script log, on disk and in any error quoting it, once the script's process group is
+	 * gone, SIGINT and SIGTERM included. A run killed outright leaves the log as forge wrote it.
 	 */
 	scrub?: (text: string) => string
 	log?: (line: string) => void

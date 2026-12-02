@@ -47,8 +47,8 @@ await main(async () => {
 	const fees = scriptFees(estimate)
 	const dir = runDir(d, "deploy-pool", mode)
 	const pool = await withPinnedForge(forgeBytes, runRoot(mode), async (forge) => {
-		// Past the guards: this entry loads the pool checkout, which a refusal must not need.
-		const { deployPoolOn } = await import("@pp/pp-env/sepolia")
+		// Past the guards: this entry loads no fetched code, and deployPoolOn verifies the checkout before it reads or runs any.
+		const { deployPoolOn } = await import("@pp/pp-env/sepolia/deploy")
 		logLine(`forge's fee caps: max ${fees.maxFeePerGas} wei, tip ${fees.maxPriorityFeePerGas} wei per gas`)
 		return deployPoolOn({
 			rpcUrl: d.network.l1Rpc,

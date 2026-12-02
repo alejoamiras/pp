@@ -27,7 +27,7 @@ type RunRelayedOptions = {
 	env: Record<string, string>
 	logFile: string
 	relay: RelayedScriptOptions
-	/** Applied to the log once the command exits, before it is read back or quoted; a kill outright leaves it raw. */
+	/** Applied to the log once the command's group is gone, before it is read back or quoted, on SIGINT and SIGTERM too; a kill outright leaves it raw. */
 	scrub?: (text: string) => string
 }
 
@@ -98,8 +98,13 @@ async function supervise(o: RunRelayedOptions, relay: SendRelay): Promise<string
 	const [bin, ...args] = o.cmd(relay.url)
 	if (!bin) throw new Error("no command to run")
 	const child = spawnScript(bin, args, o)
-	// The group outlives a signal to this process unless this ends it: the stack runs on SIGINT and SIGTERM.
+	// The group outlives a signal to this process unless this ends it: the stack runs on SIGINT and SIGTERM,
+	// last step first, so the group is gone before its log is scrubbed and the signal raised again.
 	const teardown = new CleanupStack()
+	let out = ""
+	teardown.push(async () => {
+		out = scrubbedLog(o)
+	})
 	let survived = false
 	teardown.push(async () => {
 		survived = !(await killGroup(child))
@@ -117,7 +122,6 @@ async function supervise(o: RunRelayedOptions, relay: SendRelay): Promise<string
 	await child.exited
 	clearInterval(timer)
 	await teardown.run()
-	const out = scrubbedLog(o)
 	const kept = survived ? " (a member of its group survived SIGKILL)" : ""
 	if (stalled) throw failure(`saw no new receipt for ${limit / 1000} s, so its process group was ended${kept}`, relay, o.relay, out)
 	if (child.exitReason() !== "exit code 0") throw failure(`ended with ${child.exitReason()}${kept}`, relay, o.relay, out)

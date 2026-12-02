@@ -77,7 +77,7 @@ export function writePrivateCopy(bytes: Buffer, parent: string, prefix: string, 
 const CHECKED_DIR = join(homedir(), ".cache/pp/pp-env/checked")
 const made: string[] = []
 let exitHooked = false
-const checked = new Map<string, Promise<string>>()
+const checked = new Map<string, string>()
 
 const alive = (pid: number): boolean => {
 	try {
@@ -88,7 +88,10 @@ const alive = (pid: number): boolean => {
 	}
 }
 
-/** Removes the copies of processes that are gone: one killed outright cannot remove its own. */
+/**
+ * Removes the copies of processes that are gone: one killed outright cannot remove its own. A pid past
+ * Linux's 2^22 ceiling is not one of ours, and an entry that cannot be removed is left for a later reap.
+ */
 function reapDead(): void {
 	let entries: string[]
 	try {
@@ -97,8 +100,11 @@ function reapDead(): void {
 		return
 	}
 	for (const entry of entries) {
-		const pid = Number(/^(\d+)-/.exec(entry)?.[1])
-		if (pid && pid !== process.pid && !alive(pid)) rmSync(join(CHECKED_DIR, entry), { recursive: true, force: true })
+		const pid = Number(/^([1-9]\d{0,6})-/.exec(entry)?.[1])
+		if (!pid || pid === process.pid || alive(pid)) continue
+		try {
+			rmSync(join(CHECKED_DIR, entry), { recursive: true, force: true })
+		} catch {}
 	}
 }
 
@@ -119,8 +125,9 @@ function copyOf(tool: FoundryTool, bytes: Buffer): string {
 
 /**
  * A private copy of `tool`'s pinned bytes, taken from the first of `candidates` that holds them; memoised
- * per process, tool and candidates. The copy is removed when this process exits; one killed outright
- * leaves it, and the next process to check a tool removes it.
+ * per process, tool, digest and resolved candidates. The copy exists when this returns, and is removed when
+ * this process exits; one killed outright leaves it, and the next process to check a tool removes it. A
+ * refusal is not memoised.
  * @throws Error from {@link pinnedToolBytes}: for one candidate its own refusal, for several each one's
  */
 export function checkedTool(
@@ -128,14 +135,18 @@ export function checkedTool(
 	candidates: readonly string[],
 	want: string | undefined = foundryDigest(tool),
 ): Promise<string> {
-	const key = [tool, want, ...candidates].join("\0")
-	let copy = checked.get(key)
-	if (!copy) {
-		copy = Promise.resolve().then(() => copyOf(tool, firstPinned(tool, candidates, want)))
-		checked.set(key, copy)
-		copy.catch(() => checked.delete(key))
+	const paths = candidates.map((c) => resolve(c))
+	const key = [tool, want, ...paths].join("\0")
+	try {
+		let copy = checked.get(key)
+		if (copy === undefined) {
+			copy = copyOf(tool, firstPinned(tool, paths, want))
+			checked.set(key, copy)
+		}
+		return Promise.resolve(copy)
+	} catch (e) {
+		return Promise.reject(e)
 	}
-	return copy
 }
 
 function firstPinned(tool: FoundryTool, candidates: readonly string[], want: string | undefined): Buffer {

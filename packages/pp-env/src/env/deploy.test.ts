@@ -32,13 +32,19 @@ case "$1" in
 	build) if [ -e '${dir}/stale' ]; then echo "Compiling 3 files with Solc 0.8.32"; fi ;;
 	script)
 		case " $* " in *" --skip-simulation "*) echo skip-simulation >> '${dir}/forge.log' ;; esac
-		# With \`probe\` present, its parent's pid, then one send to the script's --rpc-url, its answer logged.
+		# With \`hang\` present, the key on both streams, then no exit. With \`probe\`, the key on both streams,
+		# its parent's pid, one send to the script's --rpc-url with its answer logged, then a failed exit.
 		prev=""; for a in "$@"; do [ "$prev" = "--rpc-url" ] && url="$a"; prev="$a"; done
+		if [ -e '${dir}/hang' ]; then
+			echo "pk=$PRIVATE_KEY"; echo "pk=$PRIVATE_KEY" >&2
+			exec sleep 60
+		fi
 		if [ -e '${dir}/probe' ]; then
-			echo "pk=$PRIVATE_KEY"
+			echo "pk=$PRIVATE_KEY"; echo "pk=$PRIVATE_KEY" >&2
 			echo "parent=$PPID" >> '${dir}/forge.log'
 			curl -s -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_sendRawTransaction","params":["${RAW}"]}' "$url" >> '${dir}/forge.log'
 			echo >> '${dir}/forge.log'
+			exit 3
 		fi ;;
 esac
 `,
@@ -141,14 +147,19 @@ test("the keyed script, a direct child that alone holds the key, sends through t
 	try {
 		const journalPath = join(dir, "send-path.jsonl")
 		const relay = { sendUrl: `http://127.0.0.1:${upstream.port}`, chainId: 11155111, senders: [SENDER.address], journalPath }
-		// The fake script prints the key and no deployment, so the deploy fails after its one send.
+		// The fake script prints the key on both streams and fails after its one send, so the failure quotes its log.
 		const scrub = (text: string) => text.replaceAll(KEY, "[scrubbed]")
 		const failed = await deploy(() => {}, true, relay, scrub).then(
 			() => "deployed",
 			(e: Error) => e.message,
 		)
 		const log = await readFile(join(dir, "run/forge-script.log"), "utf8")
-		expect([failed?.includes(KEY.slice(2)), log]).toEqual([false, "pk=[scrubbed]\n"])
+		expect([
+			/ended with exit code 3/.test(failed),
+			failed.includes(KEY.slice(2)),
+			failed.endsWith("pk=[scrubbed]\npk=[scrubbed]"),
+			log,
+		]).toEqual([true, false, true, "pk=[scrubbed]\npk=[scrubbed]\n"])
 		expect(await calls()).toContain(JSON.stringify({ jsonrpc: "2.0", id: 1, result: keccak256(RAW) }))
 		expect(await calls()).toContain(`parent=${process.pid}`)
 		expect(sends).toEqual([RAW])
@@ -163,3 +174,36 @@ test("the keyed script, a direct child that alone holds the key, sends through t
 		upstream.stop(true)
 	}
 })
+
+test("SIGINT to the deploy while its script runs ends the script's group, then scrubs its log", async () => {
+	await writeFile(join(dir, "hang"), "")
+	const workDir = join(dir, "run-signal")
+	const log = join(workDir, "forge-script.log")
+	const relay = { sendUrl: "http://127.0.0.1:1", chainId: 11155111, senders: [SENDER.address], journalPath: join(dir, "signal.jsonl") }
+	const options = JSON.stringify({
+		rpcUrl: "http://127.0.0.1:1",
+		co,
+		deployerKey: KEY,
+		deployer: DEPLOYER,
+		workDir,
+		forge: join(dir, "forge"),
+		relay,
+	})
+	const script = `const { deployPool } = await import(${JSON.stringify(join(import.meta.dir, "deploy.ts"))})
+await deployPool({ ...${options}, client: {}, checkBuild: () => {}, scrub: (t) => t.replaceAll(${JSON.stringify(KEY)}, "[scrubbed]") })`
+	const child = Bun.spawn([process.execPath, "-e", script], {
+		env: { ...process.env, PP_PORTS_REGISTRY: join(dir, "ports.md") },
+		stdout: "ignore",
+		stderr: "ignore",
+	})
+	try {
+		const deadline = Date.now() + 30_000
+		while (!(existsSync(log) && (await readFile(log, "utf8")).includes("pk=")) && Date.now() < deadline) await Bun.sleep(50)
+		child.kill("SIGINT")
+		await child.exited
+		expect([child.signalCode, await readFile(log, "utf8")]).toEqual(["SIGINT", "pk=[scrubbed]\npk=[scrubbed]\n"])
+	} finally {
+		child.kill("SIGKILL")
+		await rm(join(dir, "hang"), { force: true })
+	}
+}, 60_000)

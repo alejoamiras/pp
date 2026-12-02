@@ -1,9 +1,7 @@
-import { afterEach, expect, mock, test } from "bun:test"
-import * as fetched from "../env/fetch/index.ts"
+import { expect, test } from "bun:test"
+import { join } from "node:path"
+import { REFUSED } from "../../test/no-fetched-code.ts"
 import { deployPoolOn } from "./deploy.ts"
-
-const real = { ...fetched }
-afterEach(() => mock.module("../env/fetch/index.ts", () => real))
 
 const o = {
 	rpcUrl: "http://127.0.0.1:1",
@@ -22,12 +20,17 @@ test("refuses a relative forge before any read, build or key use", async () => {
 	await expect(deployPoolOn({ ...o, forge: "./bin/forge" })).rejects.toThrow("forge must be an absolute path, not ./bin/forge")
 })
 
-test("verifies the fetched checkout against its fetch before any read, build or key use", async () => {
-	mock.module("../env/fetch/index.ts", () => ({
-		...real,
-		verifiedCheckout: async () => {
-			throw new Error("the checkout changed since its fetch")
-		},
-	}))
-	await expect(deployPoolOn({ ...o, forge: "/pinned/forge" })).rejects.toThrow("the checkout changed since its fetch")
+/** Loads `entry` under the no-fetched-code preload and runs `call` on it, printing what it threw. */
+function underPreload(entry: string, call: string): string {
+	const script = `try { const m = await import(${JSON.stringify(join(import.meta.dir, entry))}); ${call} } catch (e) { console.log(e.message) }`
+	const preload = join(import.meta.dir, "../../test/no-fetched-code.ts")
+	const r = Bun.spawnSync([process.execPath, "--preload", preload, "-e", script], { stdout: "pipe", stderr: "pipe" })
+	return r.stdout.toString() + r.stderr.toString()
+}
+
+test("the deploy entry loads no fetched code, and verifies the checkout before any read, build or key use", () => {
+	const options = JSON.stringify({ ...o, mint: { ...o.mint, amount: "1" }, checkBuild: undefined, forge: "/pinned/forge" })
+	expect(underPreload("deploy.ts", `await m.deployPoolOn(${options})`)).toContain(REFUSED)
+	// The whole Sepolia entry evaluates the fetched SDKs as it loads: with no checkout, it cannot load at all.
+	expect(underPreload("index.ts", "")).toMatch(/loaded fetched code|Cannot find (module|package)/)
 })

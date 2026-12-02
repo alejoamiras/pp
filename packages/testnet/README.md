@@ -153,6 +153,10 @@ by a quarter, paying at least four times the estimate.
 When `open` exits on a lagging read, or on the two endpoints disagreeing on the guardian's nonce, run it
 again.
 
+`deploy-pool`, `asp`, `seed` and every rehearsal part but `pause` check pp-env's fetched checkout against
+its fetch before they load any of its code, and refuse one that changed since, naming the file. Delete
+the directory the refusal names, run `bun run --cwd packages/pp-env fetch`, then the command again.
+
 Run order for the own target: `keys`, `addresses` (commit `expected`, the demo accounts included), `fund`,
 `verify-inputs`, `deploy-pool`, `verify-deployment --pool-only`, `asp` with an `--owner` for the canary
 owner and one for the demo owner, `seed`, `seed --demo`, `deploy`, `verify-deployment`, `bot`, `open`,

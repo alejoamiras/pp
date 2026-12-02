@@ -22,6 +22,9 @@ describe("the forge binary", () => {
 		}
 		const refusal = "/x/forge has sha256 0, the committed forge 1.7.1 is 1; unpack the archive"
 		expect(checkForge(new Error(refusal))).toEqual({ name: "forge", ok: false, detail: refusal })
+		const unrunnable = join(dir, "forge-noexec")
+		writeFileSync(unrunnable, "#!/bin/sh\n", { mode: 0o600 })
+		expect(checkForge(unrunnable)).toMatchObject({ ok: false, detail: expect.stringMatching(/did not run: .*EACCES/) })
 		expect(checkForge(reporting("1.8.5"))).toMatchObject({
 			ok: false,
 			detail: expect.stringMatching(/ reports forge Version: 1\.8\.5$/),
