@@ -61,20 +61,32 @@ describe("the fixture deposit port", () => {
 		}
 	})
 
-	test("reads the allowance after a held handoff, so a change while the step waits to go out refuses it", async () => {
-		const { w, asked, deposit } = port({ balance: 2n * DEBIT, allowance: DEBIT })
-		const intent = await deposit.prepare(VALUE)
-		const step = intent.steps[0]?.id as string
-		w.update((s) => {
-			s.handoffsHeld = true
-		})
-		const running = refusal(deposit.run(intent.id, step, () => {}))
-		w.update((s) => {
-			s.poolAsset = { balance: 2n * DEBIT, allowance: 0n }
-		})
-		w.update((s) => {
-			s.handoffsHeld = false
-		})
-		expect([await running, asked.sends]).toEqual(["DEPOSIT_ALLOWANCE_CHANGED", 0])
+	test("reads the allowance once, after a held handoff: a change while the step waits refuses it, and one undone by then does not", async () => {
+		const turn = () => new Promise((r) => setTimeout(r, 0))
+		const cases = [
+			{ before: DEBIT, during: 0n, ends: ["DEPOSIT_ALLOWANCE_CHANGED", 0] },
+			{ before: 0n, during: DEBIT, ends: ["done", 1] },
+		] as const
+		for (const { before, during, ends } of cases) {
+			const { w, asked, deposit } = port({ balance: 2n * DEBIT, allowance: DEBIT })
+			const intent = await deposit.prepare(VALUE)
+			const step = intent.steps[0]?.id as string
+			const allow = (allowance: bigint) =>
+				w.update((s) => {
+					s.poolAsset = { balance: 2n * DEBIT, allowance }
+				})
+			w.update((s) => {
+				s.handoffsHeld = true
+			})
+			allow(before)
+			const running = deposit.run(intent.id, step, () => {}).then((o) => o.status, codeOf)
+			await turn()
+			allow(during)
+			await turn()
+			w.update((s) => {
+				s.handoffsHeld = false
+			})
+			expect([await running, asked.sends], `${before} ${during}`).toEqual(ends)
+		}
 	})
 })
