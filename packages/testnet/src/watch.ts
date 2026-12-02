@@ -6,13 +6,14 @@
  */
 import { type AbiType, EventSelector } from "@aztec-labs/aztec.js/abi"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import { type EventCursor, getPublicEvents } from "@aztec-labs/aztec.js/events"
+import type { EventCursor } from "@aztec-labs/aztec.js/events"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import type { EventMetadataDefinition } from "@aztec-labs/stdlib/abi"
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import type { PublicLogsQuery } from "@aztec-labs/stdlib/logs"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
+import { publicEventsPage } from "@pp/bridge-core/public-events"
 import {
 	type AspSnapshot,
 	assertRecordRoot,
@@ -46,15 +47,15 @@ export type ShieldCount = { kind: "counted"; count: bigint } | { kind: "indeterm
 export type ShieldLogIo = {
 	/** Whether the node serves block `n`. */
 	hasBlock(n: number): Promise<boolean>
-	/** The token's `ShieldDebited` logs from block 1 through `through`, one page after `after`. */
+	/** The token's `ShieldDebited` logs from block 1 through `through`, one page after `after`; `next` is absent only on an empty page. */
 	page(through: number, after: EventCursor | undefined): Promise<{ count: number; next: EventCursor | undefined }>
 }
 
 const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0]?.slice(0, 200) ?? ""
 
 /**
- * The token's successful shields from Aztec block 1 through block `through`, following the cursor to its
- * end. A node that does not serve block 1, or fails a read, makes the count indeterminate: a partial count
+ * The token's successful shields from Aztec block 1 through block `through`, following the cursor until a
+ * page comes back empty. A node that does not serve block 1, or fails a read, makes the count indeterminate: a partial count
  * would read as a bound it is not.
  */
 export async function countShields(io: ShieldLogIo, through: number): Promise<ShieldCount> {
@@ -113,14 +114,14 @@ export function liveShieldLogs(
 ): ShieldLogIo {
 	const contractAddress = AztecAddress.fromStringUnsafe(token)
 	const referenceBlock = { number: BlockNumber(at.number), hash: BlockHash.fromString(at.hash) }
-	// `getPublicEvents` takes no anchor, so the node it reads through adds one to every page's query.
+	// The page reader takes no anchor, so the node it reads through adds one to every page's query.
 	const anchored = { getPublicLogsByTags: (q: PublicLogsQuery) => node.getPublicLogsByTags({ ...q, referenceBlock }) }
 	return {
 		hasBlock: async (n) => (await node.getBlockData(BlockNumber(n))) !== undefined,
 		async page(through, after) {
 			const filter = { contractAddress, fromBlock: BlockNumber(1), toBlock: BlockNumber(through + 1), afterEvent: after }
-			const { events, nextCursor } = await getPublicEvents(anchored as unknown as AztecNode, await shieldDebitedEvent(), filter)
-			return { count: events.length, next: nextCursor }
+			const { events, next } = await publicEventsPage(anchored, await shieldDebitedEvent(), filter)
+			return { count: events.length, next }
 		},
 	}
 }

@@ -47,6 +47,8 @@ let liveWallet: (() => unknown) | null = null
 let heldWallet: unknown = null
 /** What the send chunk's `transferBatch` was handed. */
 let batchSeen: unknown = null
+/** What the loaded exits were asked, in order. */
+const exitCalls: string[] = []
 /** The allow list's own progress callback, and its answer to a Check again. */
 let allowProgress: ((p: unknown) => void) | null = null
 
@@ -88,7 +90,11 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 			proverFor: () => ({}),
 			stackSessions: () => ({ forget: async () => "forgotten" }),
 			exitClient: () => ({}),
-			stackExits: () => ({ tickets: async () => [] }),
+			stackExits: () => ({
+				tickets: async () => exitCalls.push("tickets") && [],
+				status: async () => exitCalls.push("status") && "proving",
+				forget: () => exitCalls.push("forget"),
+			}),
 			stackWithdraw: () => ({}),
 		},
 	},
@@ -118,6 +124,7 @@ beforeEach(() => {
 	liveWallet = null
 	heldWallet = null
 	allowProgress = null
+	exitCalls.length = 0
 	vi.resetModules()
 	for (const [name, { path, module }] of Object.entries(CHUNKS))
 		vi.doMock(path, () => {
@@ -225,6 +232,18 @@ test("a stack build will not load without its stack target, or with a hub that i
 	} finally {
 		mocked.target.stack = stack
 	}
+})
+
+test("an exits read asked for before a forget that comes while the exits load is forgotten once it starts", async () => {
+	const source = await (await import("./index")).loadSource()
+	const payee = `0x${"99".repeat(20)}` as const
+	const read = source.exits.tickets(payee)
+	source.exits.forget()
+	await expect(read).resolves.toEqual([])
+	expect(exitCalls).toEqual(["tickets", "forget"])
+	await source.exits.status({} as never)
+	source.exits.forget()
+	expect(exitCalls).toEqual(["tickets", "forget", "status", "forget"])
 })
 
 test("the adapters see the connection's wallet only once the connector holds one", async () => {

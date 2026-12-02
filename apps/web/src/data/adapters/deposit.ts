@@ -128,7 +128,7 @@ function live(d: DepositDeps): void {
 	if (!d.open()) throw fail("SESSION_CLOSED")
 }
 
-/** Pins a read to one block, by hash and only while canonical; none reads the latest. */
+/** Pins a read to one block, by hash and only while canonical; without a hash it reads the latest, as the planning reads do. */
 const inBlock = (blockHash?: Hash) => (blockHash ? { blockHash, requireCanonical: true } : {})
 
 const balanceOf = (d: DepositDeps, at?: Hash) =>

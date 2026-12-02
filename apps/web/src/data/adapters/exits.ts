@@ -82,9 +82,11 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 	const finalEvents = new Map<string, { from?: bigint; events: TicketEvent[] }>()
 	const finalTx = new Map<string, CoreExitTicket[]>()
 	const attempted = new Set<string>()
+	// Bumped by `forget`; a read started under an older one writes nothing back.
+	let generation = 0
 	const keyOf = (tx: Hex, i: number) => ({ deployment: d.deployment.id, l2TxHash: tx, messageIndexInTx: i })
 	/** A transaction's rows; one whose read fails lists its events without tickets, and leaves every other row alone. */
-	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number): Promise<ExitRow[]> => {
+	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number, gen: number): Promise<ExitRow[]> => {
 		const kept = `${payee}:${tx}`
 		try {
 			const read = finalTx.get(kept) ?? (await pool(LISTING_RANK, () => client.exitTicketsInTx(tx, group)))
@@ -93,7 +95,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				const { l2TxHash: _, messageIndexInTx: __, ...body } = ticket
 				return { key: keyOf(tx, t.messageIndexInTx), body, ticket }
 			})
-			if (group.every((e) => e.block <= finalized)) finalTx.set(kept, read)
+			if (gen === generation && group.every((e) => e.block <= finalized)) finalTx.set(kept, read)
 			return rows
 		} catch {
 			return group.map(
@@ -122,9 +124,11 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 			})
 		},
 		tickets: coalesced(
-			(payee: Address) => payee.toLowerCase(),
+			// A call after `forget` never joins a read started before it.
+			(payee: Address) => `${generation}:${payee.toLowerCase()}`,
 			async (payee: Address): Promise<ExitRow[]> => {
 				const p = payee.toLowerCase() as Address
+				const gen = generation
 				const kept = finalEvents.get(p) ?? { events: [] }
 				const read = await pool(LISTING_RANK, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
 				const { finalized } = read
@@ -132,16 +136,17 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				const events = kept.from === undefined ? read.events : read.events.filter((e) => BigInt(e.block) >= (kept.from as bigint))
 				const from = BigInt(finalized) + 1n
 				// Each write is its own snapshot plus what it read, so a poll that ends late only moves the cursor back.
-				finalEvents.set(p, {
-					from: kept.from !== undefined && kept.from > from ? kept.from : from,
-					events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
-				})
+				if (gen === generation)
+					finalEvents.set(p, {
+						from: kept.from !== undefined && kept.from > from ? kept.from : from,
+						events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
+					})
 				const groups = byTransaction([...kept.events, ...events])
-				return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized)))).flat()
+				return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized, gen)))).flat()
 			},
 		),
 		status: coalesced(
-			(t: ExitTicket) => `${t.l2TxHash}:${t.messageIndexInTx}`,
+			(t: ExitTicket) => `${generation}:${t.l2TxHash}:${t.messageIndexInTx}`,
 			(t: ExitTicket) => {
 				const key = `${t.l2TxHash}:${t.messageIndexInTx}`
 				// Its first attempt, answered or not, is the only one that ranks as a first read.
@@ -159,5 +164,11 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				.catch((err: unknown) => {
 					throw asPageError(err)
 				}),
+		forget() {
+			generation++
+			finalEvents.clear()
+			finalTx.clear()
+			attempted.clear()
+		},
 	}
 }
