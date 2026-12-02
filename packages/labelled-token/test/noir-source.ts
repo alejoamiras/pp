@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+
 /**
  * Removes comments (nested block comments included, as Noir nests them) and hex-encodes every string
  * literal, raw strings included, then flattens whitespace: as `check-sole-consumer.sh` cleans a source,
@@ -82,4 +85,33 @@ export function topLevel(code: string): string {
 			return kept
 		})
 		.join("")
+}
+
+/** Every Noir source under `root` outside build output, cleaned, by `/`-separated path relative to `root`. */
+export function sources(root: string): Map<string, string> {
+	const files = readdirSync(root, { recursive: true, encoding: "utf8" })
+		.map((f) => f.replaceAll("\\", "/"))
+		.filter((f) => f.endsWith(".nr") && !f.includes("/target/"))
+	return new Map(files.map((f) => [f, clean(readFileSync(join(root, f), "utf8"))]))
+}
+
+/** `path:fn` for each call of one of `names` outside a `#[test]` function, `fn` being the function it is in; sorted, unique. */
+export function callers(all: Map<string, string>, ...names: string[]): string[] {
+	const call = new RegExp(`(?<!\\bfn )\\b(${names.join("|")}) ?\\(`, "g")
+	const found = [...all].flatMap(([path, code]) =>
+		[...code.matchAll(call)].flatMap((m) => {
+			const before = code.slice(0, m.index)
+			const fn = [...before.matchAll(/\bfn (\w+)/g)].at(-1)
+			const head = before.slice(0, fn?.index).split(/[;}]/).at(-1) ?? ""
+			return /#\[test\b/.test(head) ? [] : [`${path}:${fn?.[1]}`]
+		}),
+	)
+	return [...new Set(found)].sort()
+}
+
+/** How many top-level statements of `fn`'s body call `name`, bare or bound by a `let`; `null` unless `code` defines `fn` once. */
+export function statements(code: string, fn: string, name: string): number | null {
+	if (code.match(new RegExp(`\\bfn ${fn} ?\\(`, "g"))?.length !== 1) return null
+	const body = topLevel(part(code, fn, "{") ?? "")
+	return body.match(new RegExp(`(^|;) *(let \\w+ = )?${name} ?\\(`, "g"))?.length ?? 0
 }
