@@ -153,7 +153,7 @@ pub contract LabelledToken {
         let balance = self.storage.private_balances.at(from);
         let taken = balance.try_sub(label, amount);
         assert(taken >= amount, "Balance too low");
-        balance.add(label, taken - amount);
+        balance.add_change(label, taken - amount);
     }
 
     /// Burns `amount` of `from`'s `label` notes for the bridge's screened exit, under `unshield`'s
@@ -391,7 +391,7 @@ pub contract LabelledToken {
         let taken = balance.try_sub(label, amount);
         assert(taken >= amount, "Balance too low");
         let anchored = check_label(self.context, self.storage.config.read().registry, label, path);
-        balance.add(label, taken - amount);
+        balance.add_change(label, taken - amount);
         anchored.root
     }
 

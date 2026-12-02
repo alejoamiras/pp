@@ -1,7 +1,7 @@
 // The account entrypoint's call bound: a sponsored transaction carries four label sends, and a first send
 // to a recipient batches like any other. Then `transfer_private_labels`, which the web app's sends use, at
-// its nullifier rule: the heaviest admitted shapes land as an account's first transaction, and a shape
-// past it is refused.
+// the nullifier limit: the heaviest shape the app's rule admits lands as an account's first transaction,
+// and on a first contact the widest shape that fits lands and one label more is refused.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Contract } from "@aztec-labs/aztec.js/contracts"
 import { BatchCall } from "@aztec-labs/aztec.js/contracts"
@@ -17,8 +17,8 @@ const L = [0x3abe1n, 0x3abe2n, 0x3abe3n, 0x3abe4n, 0x3abe5n]
 // The rule's heaviest shape: 8 parts, 4 of 4 ten-unit notes and 4 of 3, each returning change.
 const HEAVY = [0x3ac01n, 0x3ac02n, 0x3ac03n, 0x3ac04n, 0x3ac05n, 0x3ac06n, 0x3ac07n, 0x3ac08n]
 const HEAVY_NOTES = [4, 4, 4, 4, 3, 3, 3, 3]
-// Six labels of 8 ten-unit notes: 5 of them, each returning change, are the rule's ceiling.
-const WIDE = [0x3ad01n, 0x3ad02n, 0x3ad03n, 0x3ad04n, 0x3ad05n, 0x3ad06n]
+// Seven labels of 8 ten-unit notes: 6 of them, each returning change, are the most a first contact carries.
+const WIDE = [0x3ad01n, 0x3ad02n, 0x3ad03n, 0x3ad04n, 0x3ad05n, 0x3ad06n, 0x3ad07n]
 const POOL = tree([...L, ...HEAVY, ...WIDE])
 const BIRTH = tree([0xb3abe1n])
 const nodeUrl = inject("nodeUrl")
@@ -111,7 +111,7 @@ function slots(parts: [bigint, bigint][]): [bigint[], bigint[], PathArg[]] {
 	]
 }
 
-describe("transfer_private_labels at the rule's ceiling, as a first transaction", () => {
+describe("transfer_private_labels at the nullifier limit, as a first transaction", () => {
 	let heavy: Awaited<ReturnType<typeof undeployed>>
 	let wide: Awaited<ReturnType<typeof undeployed>>
 
@@ -133,13 +133,14 @@ describe("transfer_private_labels at the rule's ceiling, as a first transaction"
 		)
 		await settled(
 			() => balance(wide.token, wide.from),
-			(v) => v === 480n,
-			"the wide sender's 480",
+			(v) => v === 560n,
+			"the wide sender's 560",
 		)
 	})
 
-	// 1 + 2 (constructor) + 4 × 6 + 4 × 5 + 16 handshakes = 63 before the kernel squashes.
-	test("8 parts, both pairs cold, land, and a fresh recipient device finds every note", async () => {
+	// 1 + 2 (constructor) + 4 × 5 + 4 × 4 + 8 handshakes = 47 before the kernel squashes; change spends no
+	// nullifier.
+	test("8 parts to a cold recipient land, and a fresh recipient device finds every note", async () => {
 		const to = await undeployed()
 		const parts = HEAVY.map((l, i): [bigint, bigint] => [l, (HEAVY_NOTES[i] ?? 0) === 4 ? 35n : 25n])
 		const proven = await proveFirst(heavy, heavy.account, heavy.token.methods.transfer_private_labels(to.from, ...slots(parts)))
@@ -152,19 +153,19 @@ describe("transfer_private_labels at the rule's ceiling, as a first transaction"
 		expect((await labels(to.token, to.from)).sort((a, b) => Number(a[0] - b[0]))).toEqual(parts)
 	})
 
-	// 6 × 8: 1 + 2 + 6 × 10 + 12 = 75, refused; 5 × 8: 1 + 2 + 5 × 10 + 10 = 63, lands.
-	test("6 x 8 on a first contact is refused; 5 x 8 lands", async () => {
+	// 7 × 8: 1 + 2 + 7 × 9 + 7 = 73, refused; 6 × 8: 1 + 2 + 6 × 9 + 6 = 63, lands.
+	test("7 x 8 on a first contact is refused; 6 x 8 lands", async () => {
 		const to = await AztecAddress.random()
 		const parts = (n: number) => WIDE.slice(0, n).map((l): [bigint, bigint] => [l, 75n])
-		await expect(proveFirst(wide, wide.account, wide.token.methods.transfer_private_labels(to, ...slots(parts(6))))).rejects.toThrow(
+		await expect(proveFirst(wide, wide.account, wide.token.methods.transfer_private_labels(to, ...slots(parts(7))))).rejects.toThrow(
 			/Number of nullifiers exceeds the limit/,
 		)
-		const proven = await proveFirst(wide, wide.account, wide.token.methods.transfer_private_labels(to, ...slots(parts(5))))
+		const proven = await proveFirst(wide, wide.account, wide.token.methods.transfer_private_labels(to, ...slots(parts(6))))
 		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		await settled(
 			() => balance(wide.token, wide.from),
-			(v) => v === 105n,
-			"the wide sender's change and sixth label",
+			(v) => v === 110n,
+			"the wide sender's change and seventh label",
 		)
 	})
 })

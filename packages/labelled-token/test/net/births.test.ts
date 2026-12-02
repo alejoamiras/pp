@@ -232,7 +232,6 @@ describe("births: approval", () => {
 		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.REVERTED)
 		expect(await publicBalance(bob.token, bob.from)).toBe(34n)
 		expect(await values(bob.token, bob.from, born.label)).toEqual([10n])
-		// An exact chunk delivers no change, so the dropped sequence nullifier does not block it.
 		await bob.token.methods.unshield(10n, born.label, approved.path(born.label, LIVE_NEXT.root)).send(sendOpts(bob) as never)
 		await settledPublic(bob, 44n)
 	})

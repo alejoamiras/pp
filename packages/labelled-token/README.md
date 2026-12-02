@@ -17,9 +17,9 @@ shields, which create labels born on Aztec.
 | `private_balances_by_label(owner, start)` | utility | `(label, balance)` per distinct label, 16 per page, from the `start`-th. Each page reads every one of the owner's notes. |
 | `private_notes_by_label(owner, label, start)` | utility | One label's note values, largest first, 10 per page: the exact chunks a caller can burn. |
 | `transfer_private(to, amount, label, path)` | any holder | Spends the caller's `label` notes as `burn_for_exit` does, then proves `label` is under the registry's one root at the anchor (`check_label`; the path runs through either subtree, pool or birth, and then joins the other's root), which also sets the expiry to anchor + 1800 s. Writes `(label, amount)` to `to` and the change to the caller. Refuses a zero or off-curve `to` and a zero amount. |
-| `transfer_private_labels(to, amounts, labels, paths)` | any holder | Pays `to` from up to `MAX_LABELS` of the caller's labels, all or nothing. Each argument is an array of exactly `MAX_LABELS` slots; slot `i` pays `amounts[i]` of `labels[i]` with `paths[i]` as `transfer_private` does (the same balance, membership, freshness and expiry checks), in its own nested call to `pay_label` (callable only by the token), and a zero amount leaves the slot unused, its label and path ignored. A label may fill several slots. Refuses a zero or off-curve `to`, and fails with "zero amount" when every slot is unused. The transaction's own limits apply: on a first contact with `to`, six used slots exceed the nullifier limit (`test/net/batch.test.ts`). |
-| `unshield(amount, label, path)` | any holder | As `transfer_private`, crediting the caller's public balance instead. Refused in the setup phase. The public step `finish_unshield` (callable only by the token) reverts unless the registry's root is still the one the spend was checked against, so a post that changes either subtree reverts it; after such a revert the notes stay spendable, and until that tx is final any spend that returns change to the caller fails (the change's delivery must follow the dropped one), so it can leave only in exact chunks. |
-| `shield(to, amount)` | any holder | Moves `amount` of the caller's public balance into one note for `to` under a new label, `label′ = birth_label(token, payer, amount, secret)` (`pp_hash::birth`; the payer is the caller and the prover draws the secret). Pushes the birth nullifier of the payer and the secret and announces `BirthAnnouncement { label, secret, owner: payer, amount }` to the registry's birth intake, read at the anchor. The public step `debit_for_shield` (callable only by the token) debits the payer and emits `ShieldDebited { birth_id, owner, amount }` naming the payer; only the note goes to `to`. Refused in the setup phase, for a zero or off-curve `to`, for a zero amount, and while the intake is zero (shields paused) or off-curve. Sets the expiry to anchor + 1800 s. The note spends once the birth tree admits `label′`; it can be burnt for exit at any time. A first note from the payer to `to` carries a handshake that `to`'s address tags, in the same transaction as the debit that names the payer, so whoever knows `to` can link the payment to the payer; shielding to yourself and then sending privately in a separate transaction avoids that. A shield over the public balance reverts and leaves no note, announcement or birth nullifier, but until that tx is final the payer's next constrained send to `to` or to the intake fails: another shield to `to`, a payment to `to` (with `to` the payer, any spend that returns change), or a payment to the intake (as after a reverted unshield). Once the birth tree admits `label′`, the label can be linked to this `ShieldDebited` (payer and amount): approvals are published as new leaves of the birth tree, so anyone who later learns the label, as every recipient does, can match it to the debits shielded since the previous approval. Batching approvals widens that set but does not close the link, since amounts can still narrow it; the intake reads the link from the announcement itself. |
+| `transfer_private_labels(to, amounts, labels, paths)` | any holder | Pays `to` from up to `MAX_LABELS` of the caller's labels, all or nothing. Each argument is an array of exactly `MAX_LABELS` slots; slot `i` pays `amounts[i]` of `labels[i]` with `paths[i]` as `transfer_private` does (the same balance, membership, freshness and expiry checks), in its own nested call to `pay_label` (callable only by the token), and a zero amount leaves the slot unused, its label and path ignored. A label may fill several slots. Refuses a zero or off-curve `to`, and fails with "zero amount" when every slot is unused. The transaction's own limits apply: on a first contact with `to`, seven slots of eight notes each exceed the nullifier limit (`test/net/batch.test.ts`). |
+| `unshield(amount, label, path)` | any holder | As `transfer_private`, crediting the caller's public balance instead. Refused in the setup phase. The public step `finish_unshield` (callable only by the token) reverts unless the registry's root is still the one the spend was checked against, so a post that changes either subtree reverts it; after such a revert the notes stay spendable. |
+| `shield(to, amount)` | any holder | Moves `amount` of the caller's public balance into one note for `to` under a new label, `label′ = birth_label(token, payer, amount, secret)` (`pp_hash::birth`; the payer is the caller and the prover draws the secret). Pushes the birth nullifier of the payer and the secret and announces `BirthAnnouncement { label, secret, owner: payer, amount }` to the registry's birth intake, read at the anchor. The public step `debit_for_shield` (callable only by the token) debits the payer and emits `ShieldDebited { birth_id, owner, amount }` naming the payer; only the note goes to `to`. Refused in the setup phase, for a zero or off-curve `to`, for a zero amount, and while the intake is zero (shields paused) or off-curve. Sets the expiry to anchor + 1800 s. The note spends once the birth tree admits `label′`; it can be burnt for exit at any time. A first note from the payer to `to` carries a handshake that `to`'s address tags, in the same transaction as the debit that names the payer, so whoever knows `to` can link the payment to the payer; shielding to yourself and then sending privately in a separate transaction avoids that. A shield over the public balance reverts and leaves no note, announcement or birth nullifier, but until that tx is final the payer's next constrained send to `to` or to the intake fails: another shield to `to`, a payment to `to` (with `to` the payer, a send to oneself), or a payment to the intake. Once the birth tree admits `label′`, the label can be linked to this `ShieldDebited` (payer and amount): approvals are published as new leaves of the birth tree, so anyone who later learns the label, as every recipient does, can match it to the debits shielded since the previous approval. Batching approvals widens that set but does not close the link, since amounts can still narrow it; the intake reads the link from the announcement itself. |
 | `open_request()` | any account | Opens a request to pay the caller: a partial note whose owner (the caller) and new birth label are fixed now and whose value its payer sets later. Pushes the request's birth nullifier and a validity nullifier binding the commitment, the payment key's hash and the registry's birth intake at the anchor; delivers `RequestAnnouncement { label, secret, key_hash, commitment }` to that intake and `RequestOpened { commitment, key, label }` to the caller. Returns the commitment; a wallet reads the code a payer needs, the commitment and the key, from `RequestOpened`. The code alone reveals neither the caller nor the label; the intake, which receives the label, can match it to the payment by its commitment. The label spends in checked transfers once the registry's root admits it. Refused in the setup phase, for a zero label, an off-curve caller, an unset registry, and while the intake is zero or off-curve. Sets the expiry to anchor + 1800 s. |
 | `pay_request(commitment, key, amount)` | any holder | Pays `amount` of the caller's public balance into the request `commitment`, given its payment `key`. The private step proves the request's validity nullifier for the commitment, the key's hash and the intake at the anchor, settled before this transaction, and pushes its completion nullifier, so a request is paid at most once; it sets no expiry. The key stays private: the public step `finish_pay_request` (callable only by the token) takes the commitment, the payer, the amount and that intake; it reverts with "intake changed" if the registry's intake differs when it runs, completes the note (writing its completion log), debits the payer ("Balance too low" when short) and emits `RequestPaid { commitment, payer, amount }` and a `Transfer` from the payer to the private-balance sentinel. A reverted payment leaves the request payable. Refused in the setup phase, for a zero amount, for an unset registry and while the intake is zero. |
 | `transfer_public(to, amount)` | any holder | Moves public balance. Refuses a zero or off-curve `to`, the private-side sentinel address and a zero amount. |
@@ -27,9 +27,8 @@ shields, which create labels born on Aztec.
 | `balance_of_public(owner)` | public view | The owner's public balance. |
 | `name()`, `symbol()`, `decimals()` | public view | The metadata the constructor fixed. |
 
-Every balance note and every birth announcement is delivered constrained under a non-interactive
-handshake (`balance_set.nr`, `delivery()`), so a recipient finds it from the chain with no registered
-sender, unless the pair already shares an interactive handshake (see below).
+[Delivery](#delivery) says how each kind of note reaches its owner, what that publishes and the caveats
+that follow.
 
 ## Entries
 
@@ -63,21 +62,66 @@ sender, unless the pair already shares an interactive handshake (see below).
 |---|---|---|
 | Unit | `bun run test` | The ABI surface (no parameter named `offset`, which aztec-nr's call stubs shadow), the gate budgets, the handoff vector. |
 | TXE | `bash contracts/bridge/aztec/scripts/run-txe-tests.sh --crate labelled_token` | The contract's rules, against an artifact the runner rebuilds from source (and those of the test minter and the registry). |
-| Network | `bun run test:net` | Every stage across separate devices on a local network: discovery, recovery, spends proven against one registry record and landing under another, expiry, the setup-phase refusals, four label sends in one sponsored transaction (a fifth refused) read whole by a new recipient, `transfer_private_labels` at the web app's nullifier rule as an account's first transaction (its heaviest shapes land, one past it is refused), and births: an intake device started after the shield finds the announcement, the label, `birth_id` and birth nullifier recompute with `@pp/bridge-spec/birth`, an intake move, a shield paid to an account whose device starts after it, and a birth label's approval; and payment requests: one opened on a device and paid from another's public balance, with the anchor and inclusion heights of both, found under the intake's label, a wrong key refused, a reverted payment retried, two payments proved against one code of which exactly one lands, and a fresh PXE with only the recipient's keys that finds every paid note and spends one. |
+| Network | `bun run test:net` | Every stage across separate devices on a local network: discovery, recovery, spends proven against one registry record and landing under another, expiry, the setup-phase refusals, four label sends in one sponsored transaction (a fifth refused) read whole by a new recipient, `transfer_private_labels` at the nullifier limit as an account's first transaction (the heaviest shape the web app's rule admits lands; on a first contact six labels of eight notes land and seven are refused), and births: an intake device started after the shield finds the announcement, the label, `birth_id` and birth nullifier recompute with `@pp/bridge-spec/birth`, an intake move, a shield paid to an account whose device starts after it, and a birth label's approval; and payment requests: one opened on a device and paid from another's public balance, with the anchor and inclusion heights of both, found under the intake's label, a wrong key refused, a reverted payment retried, two payments proved against one code of which exactly one lands, and a fresh PXE with only the recipient's keys that finds every paid note and spends one. |
 | Proving | `bun run bench:prove` | The cost budget against the stock token, with a real prover. |
 
 `test:net` boots one anvil and one local network for the run under the run id `tok-<pid>-<time>` and
 removes every port row and directory it made.
 
+## Delivery
+
+| Note | Delivery | Published, and who finds it |
+|---|---|---|
+| To a recipient (`transfer_private`, `pay_label`, `shield`), and every announcement to the birth intake | Constrained, under a non-interactive handshake (`balance_set.nr`, `delivery()`). A handshake the pair already has, of either kind, is reused. | A log the recipient finds from the chain with no registered sender. The pair's first one also announces the handshake under a tag computed from the recipient's address alone. |
+| A spend's change (`add_change`) | Unconstrained, under the address-derived secret of the (owner, owner) pair (`note.nr`, `self_delivery`). | A log on the owner's own tag sequence, which any device holding the owner's keys finds. No handshake, and no tag computable from the address. The log is not proved. |
+| A request opening (`open_request`) | `RequestOpened` and the partial note as change; `RequestAnnouncement` to the intake as a note to a recipient. | As change, on the same tag sequence. |
+| The claim's mint (`mint_from_bridge`; the hub mints only to its own caller) | As a note to a recipient, the claimer being the recipient. | As a note to a recipient: an account's first claim can open its own pair (below). |
+| A shield or send to oneself (`to` = the caller) | As a note to a recipient. | As a note to a recipient; a shield's `ShieldDebited` also names the payer and the amount. |
+
+- **First contact.** A handshake opens at a (sender, recipient) pair's first constrained delivery and
+  serves that pair in every app. Its announcement lets anyone who knows the recipient's address find that
+  one transaction; the pair's later deliveries publish nothing computable from either address. Change and
+  an opening's messages to the opener never open one. The claim's mint, a shield to oneself and a send to
+  oneself open the account's own pair if nothing has before: the mint or the send ties the address to
+  that transaction and its time, with no amount, ticket or L2-to-L1 message public in it; the shield adds
+  to `ShieldDebited` that the note went to the payer.
+- **Shared tags.** Change and openings take consecutive indexes of one tag sequence per account. Two of
+  them proven from one state, the second before the node holds the first in its pool or a block (one
+  device proving both before sending either, two devices at once, a restore while a send is pending, or,
+  not reproduced, a sent transaction the node reports as dropped that still lands), take the same index,
+  so their transactions share a tag. An observer learns that one account built both, not which, and
+  whatever either makes public (an unshield's owner and amount, an exit ticket) attaches to the other. A
+  wallet avoids it by proving the next spend or opening only once the node has the previous one; one
+  proven after the previous one landed takes the next index. [`test/net/change.test.ts`](test/net/change.test.ts)
+  pins the shared tag for one device, for two devices and for an opening beside a spend, and the next
+  index after a landing.
+- **Lost change.** A device holding the account's keys (shared keys, delegated proving) can build a spend
+  and leave its change's log out or tag it wrongly. Neither another device nor the keys can then rebuild
+  the note, whose randomness reaches the chain only inside that log, so the change is lost unless that
+  device still has it. The same file proves two spends from one state before sending either: the owner's
+  device and a keys-only restore each find both changes, and the restore leaves with them.
+- **Restore from keys alone.** A restored device finds every note above, handshake ones through their
+  announcements and self-delivered ones by scanning the account as its own sender, except lost change
+  and notes under an interactive handshake ([below](#leaving-from-a-restored-device)).
+- **Why change is self-delivered.** Delivered constrained, change would open the account's own pair at
+  its first spend that leaves change, when nothing has opened that pair before, and announce it beside
+  that spend's exit ticket or unshield credit. Going back would bring that announcement back, with a
+  proved log (no lost change) and change off the shared sequence, at a price: a sequence nullifier per
+  change, so a change-making spend proven from the same state as another, or right after one whose public
+  step reverted, fails until that one is final; about 22,000 more gates in each function that writes
+  change (`bench/gates.json`); one more nullifier and read per change note; and a nested call to the
+  handshake registry while the pair is unopened.
+
 ## Leaving from a restored device
 
-A holder can always leave from a device restored from the account's keys alone, with one exception:
+A holder can always leave from a device restored from the account's keys alone, with two exceptions:
 balance notes tagged under an interactive handshake that the holder's wallet signed for that note's
 (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key
-(`eph_pk.x`). A wallet that signs interactive handshakes must back up each key. A wallet that cannot
-sign one, such as the embedded test wallet, is not affected.
+(`eph_pk.x`); and change lost as [Delivery](#delivery) describes. A wallet that signs interactive
+handshakes must back up each key. A wallet that cannot sign one, such as the embedded test wallet, is
+not affected by the first.
 
-The exception exists because a handshake belongs to the (sender, recipient) pair across every app.
+The first exception exists because a handshake belongs to the (sender, recipient) pair across every app.
 The token asks for a non-interactive handshake, which is announced on chain, but aztec-nr reuses any
 handshake that already exists for the pair. A recipient's sync rediscovers only announced ones, so a
 note tagged under a handshake another app opened interactively is invisible to a device that never
