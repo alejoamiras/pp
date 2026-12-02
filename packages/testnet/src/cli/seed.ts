@@ -13,13 +13,14 @@ import type { SepoliaPoolUser } from "@pp/pp-env/sepolia"
 import { verifiedCheckout } from "@pp/pp-env/verified-checkout"
 import { type Address, erc20Abi, getAddress, type Hex, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
+import { errorName } from "../errors"
 import { GuardError, type Mode, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { SEPOLIA } from "../network"
 import { checkOperator } from "../operator"
 import type { TestnetDeployment } from "../schema"
 import { checkDepositDebit } from "../verify"
-import { cliArgs, guarded, logLine, main, report, sendLogPath } from "./common"
+import { cliArgs, guarded, logLine, main, report, sendLogPath, withSendLog } from "./common"
 import { sendRpcOf } from "./wallet"
 
 type Expected = NonNullable<TestnetDeployment["expected"]>
@@ -98,11 +99,12 @@ await main(async () => {
 	// SDKs as it loads, in this process that holds the owner's keys, so the checkout is verified first.
 	await verifiedCheckout()
 	const { sepoliaPoolUser } = await import("@pp/pp-env/sepolia")
+	const sendLog = sendLogPath(d, "seed", mode)
 	const userOf = (key: Hex) =>
 		sepoliaPoolUser({
 			rpcUrl: d.network.l1Rpc,
 			sendRpcUrl: sendRpcOf(d),
-			journalPath: sendLogPath(d, "seed", mode),
+			journalPath: sendLog,
 			chainId: SEPOLIA,
 			deployment: { pool: poolVault, entrypoint, keystore, aspRegistry, deployBlock },
 			aspUrl: aspApiUrl,
@@ -113,9 +115,16 @@ await main(async () => {
 	const value = d.expected.amounts.note
 	const registrant = keys.demo ? await userOf(keys.demo) : !recipient && !noRegister ? user : undefined
 	// A registration takes blocks, and the SDK sizes its approval from the fee it reads next.
-	if (await prepareKeystore(registrant, user, noRegister)) await checkDepositDebit(l1, entrypoint, asset, d.expected.amounts)
-	const { label, commitment } = recipient ? await user.depositFor({ asset, value, recipient }) : await user.deposit({ asset, value })
-	const debit = before - (await balance())
+	const { label, commitment, debit } = await withSendLog(sendLog, async () => {
+		if (await prepareKeystore(registrant, user, noRegister)) await checkDepositDebit(l1, entrypoint, asset, d.expected.amounts)
+		const { label, commitment } = recipient ? await user.depositFor({ asset, value, recipient }) : await user.deposit({ asset, value })
+		const after = await balance().catch((e: unknown) => {
+			throw new Error(
+				`the deposit landed (label ${label}, commitment ${commitment}); reading the balance after it failed: ${errorName(e)}`,
+			)
+		})
+		return { label, commitment, debit: before - after }
+	})
 	report("seeded", { owner, recipient: recipient ?? owner, label, commitment, debit })
 	if (debit !== d.expected.amounts.debit) {
 		logLine(`the deposit debited ${debit}, the file expects ${d.expected.amounts.debit}`)

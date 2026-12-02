@@ -482,14 +482,20 @@ describe("pauseEntries", () => {
 		})
 	})
 
-	it("names the send as PAUSE_UNCONFIRMED when a read after its receipt fails", async () => {
+	it("names the send as PAUSE_UNCONFIRMED when a read after its receipt fails, with a reason in fixed words", async () => {
 		const { c, l1, guardian } = chainOf()
 		;(l1 as { getBlock: unknown }).getBlock = async () => {
-			throw new Error("block not found: hash 0x01")
+			throw Object.assign(new Error("block not found: hash 0x01"), { name: "TimeoutError" })
 		}
 		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
 		expect(c.sent).toHaveLength(1)
-		expect(e).toMatchObject({ code: "PAUSE_UNCONFIRMED", nonce: 5, message: expect.stringContaining(c.sent[0]!.hash) })
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			nonce: 5,
+			hash: c.sent[0]!.hash,
+			message: expect.stringContaining(c.sent[0]!.hash),
+			reason: "mined; reading its state failed (TimeoutError)",
+		})
 	})
 
 	it("names a nonce gap, a stalled next nonce and an occupied nonce for the owner, and replaces at four times", async () => {

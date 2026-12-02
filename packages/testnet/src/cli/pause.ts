@@ -67,7 +67,13 @@ await main(async () => {
 		return 0
 	} catch (e) {
 		if (!(e instanceof PauseError)) throw e
-		report("pause-failed", { factory, code: e.code, nonce: e.nonce, ...(e.hash ? { hash: e.hash } : {}) })
+		report("pause-failed", {
+			factory,
+			code: e.code,
+			nonce: e.nonce,
+			...(e.hash ? { hash: e.hash } : {}),
+			...(e.reason ? { reason: e.reason } : {}),
+		})
 		return 1
 	}
 })

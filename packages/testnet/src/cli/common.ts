@@ -165,6 +165,16 @@ export function logLine(line: string): void {
 	process.stderr.write(`${redact(line)}\n`)
 }
 
+/** Runs `sends`, which may send: a failure is followed by where every hash it sent is, then rethrown as it was. */
+export async function withSendLog<T>(sendLog: string, sends: () => Promise<T>): Promise<T> {
+	try {
+		return await sends()
+	} catch (e) {
+		logLine(`this run may have sent transactions before it failed; the send log ${sendLog} holds each one's hash`)
+		throw e
+	}
+}
+
 /** Runs a CLI body: a guard refusal exits 2 with its reason, any other failure 1, and `body`'s code otherwise. */
 export async function main(body: () => Promise<number | undefined>): Promise<never> {
 	try {

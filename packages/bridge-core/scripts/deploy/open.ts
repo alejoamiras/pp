@@ -369,11 +369,16 @@ export type PauseCode = "PAUSE_BLOCKED" | "PAUSE_STALLED" | "PAUSE_NONCE_OCCUPIE
  * replacement outbids after PAUSE_STALLED.
  */
 export class PauseError extends Error {
+	/**
+	 * @param reason for a read that failed after a send: what failed and the error's class name, fixed words a caller
+	 *   can print where it must not print an endpoint's own text
+	 */
 	constructor(
 		readonly code: PauseCode,
 		readonly nonce: number,
 		detail: string,
 		readonly hash?: Hash,
+		readonly reason?: string,
 	) {
 		super(`${code} at nonce ${nonce}: ${detail}`)
 		this.name = "PauseError"
@@ -424,7 +429,13 @@ type Sent = Omit<Signed, "serialized"> & { taken?: true }
 
 /** PAUSE_UNCONFIRMED naming `sent`, for a failure after it was signed: never a bare RPC error without its hash. */
 const unconfirmed = (sent: Sent, what: string, e: unknown) =>
-	new PauseError("PAUSE_UNCONFIRMED", sent.nonce, `${sent.hash} ${what}: ${e instanceof Error ? e.message : String(e)}`, sent.hash)
+	new PauseError(
+		"PAUSE_UNCONFIRMED",
+		sent.nonce,
+		`${sent.hash} ${what}: ${e instanceof Error ? e.message : String(e)}`,
+		sent.hash,
+		`${what} (${e instanceof Error ? e.name : "Error"})`,
+	)
 
 async function sendPause(
 	l1: GuardianL1,

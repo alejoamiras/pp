@@ -1,3 +1,6 @@
+/** `e`'s class name: the fixed word a run prints for a failed read, never an endpoint's own text. */
+export const errorName = (e: unknown): string => (e instanceof Error ? e.name : "Error")
+
 /** Refusals carry the guard's name, so a caller and a test can tell which check stopped the run. */
 export class GuardError extends Error {
 	override readonly name = "GuardError"

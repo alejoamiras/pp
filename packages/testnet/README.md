@@ -59,7 +59,8 @@ caps priced from the live estimate costs more than its balance, which `fund` top
 its own estimate; after a `fund` under the floor, that is any estimate above it: wait and run it again. Its four sends after Forge's (the
 postman grant, the test token, its enabling and its mint) carry no caps, so a fee spike cannot strand a
 pool Forge deployed; the pool deployer's balance bounds them. Each keyed run logs every send's hash and
-nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after. `pause`
+nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
+names that file when it fails after it may have sent. `pause`
 sends through the same endpoint, so it needs it up.
 
 ## Keys
@@ -85,7 +86,8 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
   or 1 gwei for the guardian, whose pauses must clear through a fee rise the other roles can wait out;
   `fund --quote` reads no key and prints what the deployer must hold, the top-ups' own gas included.
   Each top-up reports the seconds until the read endpoint showed it and until its receipt; one not shown
-  within 60 s stops the run. The quote says whether the plan fits the owner's limits (`FUNDING_LIMITS`):
+  within 60 s stops the run, and so does a read after it that fails, naming the top-up's hash and the
+  error's class. The quote says whether the plan fits the owner's limits (`FUNDING_LIMITS`):
   at most 0.8 ETH spent and at least 1.0 ETH kept by the deployer. A live run refuses a plan that does
   not before it reads its key, and checks the deployer's live balance against them again before each
   send, counting what it already sent, so a top-up repeated after a wrong "not landed" verdict is
@@ -145,7 +147,8 @@ already sent, each named by its `funded` line.
 | `canary --min-sequence <s> --post <txHash>` | canary owner, canary sender | the end-to-end canary: bridge, claim, checked spends, a shield, a public and a private exit of one base unit each, the ragequit of the rest, and every burn settled; exit 3 when the epoch proof is not seen in time |
 | `canary --settle <l2TxHash>…` | canary sender | settles burns an earlier canary left, ragequits and exits alike: every one with a ticket, then fails naming any without one, which stay listed unsettled |
 
-`pause` prints a `pause-failed` line with a code and the nonce to act on. After PAUSE_BLOCKED, run
+`pause` prints a `pause-failed` line with a code and the nonce to act on, and, when a read after the
+send failed, its hash and a `reason`: what failed and the error's class. After PAUSE_BLOCKED, run
 `pause --nonce <n>`. After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing
 the hash on that line. After PAUSE_NONCE_OCCUPIED, wait for the pending transaction, or replace it the
 same way with its hash (an open's is in `open`'s log). A replacement reads that transaction from every
