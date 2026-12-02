@@ -43,6 +43,13 @@ pub fn check_label(context: &mut PrivateContext, registry: AztecAddress, label: 
     anchored
 }
 
+/// `check_label` for a caller that checks several labels against one `fresh_root` read: the same checks,
+/// with the root, its freshness and the expiry taken once.
+pub fn check_label_at(anchored: TreeRoot, label: Field, path: LabelPath) {
+    assert(path.depth != 0, "path depth zero");
+    assert_lean_imt_member(hash_1([label]), path, anchored.root);
+}
+
 /// For the unshield's `only_self` public step, enqueued with the root its private check returned: it
 /// must still be the registry's current root.
 pub unconstrained fn assert_current(context: PublicContext, registry: AztecAddress, anchored_root: Field) {
@@ -65,7 +72,7 @@ pub fn birth_intake_at_anchor(context: &mut PrivateContext, registry: AztecAddre
 }
 
 /// The root of the record at the anchor, which must be posted and fresh, with that record's time.
-pub(crate) fn fresh_root(context: &mut PrivateContext, registry: AztecAddress) -> TreeRoot {
+pub fn fresh_root(context: &mut PrivateContext, registry: AztecAddress) -> TreeRoot {
     assert(!registry.is_zero(), "registry unset");
     let record = record_at_anchor(context, registry);
     // Zero means nothing posted as of the anchor: before the first post, or since a poster change.

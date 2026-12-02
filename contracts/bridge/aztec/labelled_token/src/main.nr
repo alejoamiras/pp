@@ -1,5 +1,6 @@
 pub mod balance_set;
 pub mod note;
+pub mod parts;
 mod test;
 
 use aztec::macros::aztec;
@@ -10,8 +11,9 @@ use aztec::macros::aztec;
 #[aztec]
 pub contract LabelledToken {
     use crate::{
-        balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
+        balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, MAX_NOTES, VALUES_PER_PAGE},
         note::{PartialLabelledNote, self_delivery},
+        parts::{LabelPart, pay_parts},
     };
     use asp_registry::AspRootRegistry;
     use asp_registry::label_check::{
@@ -216,6 +218,30 @@ pub contract LabelledToken {
     fn pay_label(owner: AztecAddress, to: AztecAddress, amount: u128, label: Field, path: LabelPath) {
         let _ = self.internal._checked_debit(owner, amount, label, path);
         self.storage.private_balances.at(to).add(label, amount);
+    }
+
+    /// Pays `to` from two of the caller's labels in one call: each part as `transfer_private` pays it, at
+    /// most `MAX_NOTES` notes a label, against one root read at the anchor. Both parts must pay; the
+    /// call's 16 nullifiers bound which pairs fit.
+    #[external("private")]
+    fn transfer_private_pair(to: AztecAddress, parts: [LabelPart; 2]) {
+        assert(!to.is_zero(), "zero recipient");
+        // As for a mint: an off-curve recipient's note is encrypted to a random key.
+        assert(to.is_valid(), "invalid recipient");
+        let registry = self.storage.config.read().registry;
+        let from = self.storage.private_balances.at(self.msg_sender());
+        pay_parts::<2, MAX_NOTES>(self.context, registry, from, self.storage.private_balances.at(to), parts);
+    }
+
+    /// As `transfer_private_pair` for four labels of at most 2 notes each, which always fit one call.
+    #[external("private")]
+    fn transfer_private_four(to: AztecAddress, parts: [LabelPart; 4]) {
+        assert(!to.is_zero(), "zero recipient");
+        // As for a mint: an off-curve recipient's note is encrypted to a random key.
+        assert(to.is_valid(), "invalid recipient");
+        let registry = self.storage.config.read().registry;
+        let from = self.storage.private_balances.at(self.msg_sender());
+        pay_parts::<4, 2>(self.context, registry, from, self.storage.private_balances.at(to), parts);
     }
 
     /// Moves `amount` of the caller's `label` notes to its public balance. The public step checks at

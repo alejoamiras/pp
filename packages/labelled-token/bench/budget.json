@@ -7,6 +7,8 @@
 	"pay_request": 15000,
 	"shield": 70000,
 	"transfer_private": 104000,
+	"transfer_private_four": 283000,
 	"transfer_private_labels": 15000,
+	"transfer_private_pair": 195000,
 	"unshield": 77000
 }

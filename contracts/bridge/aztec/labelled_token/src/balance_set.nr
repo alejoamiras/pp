@@ -76,6 +76,24 @@ impl LabelledBalanceSet<&mut PrivateContext> {
     }
 }
 
+impl LabelledBalanceSet<&mut PrivateContext> {
+    /// `try_sub` with at most `N` notes, for a call that spends several labels within one call's limits.
+    pub fn try_sub_up_to<let N: u32>(self, label: Field, amount: u128) -> u128 {
+        let options = NoteGetterOptions::with_preprocessor(preprocess_min_sum, amount)
+            .select(LabelledNote::properties().label, Comparator.EQ, label)
+            .sort(LabelledNote::properties().value, SortOrder.DESC)
+            .set_limit(N);
+        let notes = self.set.pop_notes(options);
+        let mut total = 0 as u128;
+        for i in 0..N {
+            if i < notes.len() {
+                total += notes.get_unchecked(i).value;
+            }
+        }
+        total
+    }
+}
+
 impl LabelledBalanceSet<UtilityContext> {
     pub unconstrained fn balance_of(self) -> u128 {
         let mut total = 0 as u128;
