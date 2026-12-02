@@ -5,7 +5,14 @@ import { type Address, createPublicClient, type Hash, type Hex, type WalletClien
 import type { StackManifest } from "../stack-manifest"
 import { guarded, translate } from "./boundary"
 import { abortable, type ClaimNode, claimCall, claimPayload, type WaitClaimableOptions, waitClaimable } from "./claim"
-import { type ClientDeployment, type DeploymentNode, type DeploymentReader, namedDeployment, verifyDeployment } from "./deployment"
+import {
+	batchCapOf,
+	type ClientDeployment,
+	type DeploymentNode,
+	type DeploymentReader,
+	namedDeployment,
+	verifyDeployment,
+} from "./deployment"
 import { type ExitPrivateNode, type ExitPrivateRequest, exitPrivatePayload } from "./exit-private"
 import { exitPublicPayload } from "./exit-public"
 import { exitStatus } from "./exits"
@@ -170,7 +177,14 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	const { reader, node, store } = io
 	const preflights = new Preflights()
 	// Kept once it passes; a failed check, a transient read included, runs again on the next call.
-	const deployment = onceFulfilled(() => verifyDeployment(reader, node, named))
+	const checked = onceFulfilled(() => verifyDeployment(reader, node, named))
+	// Kept once read. An unread code counts as no Multicall3 for that call only, so a single bridge never
+	// waits on it and a batch is offered again once the code reads.
+	const cap = onceFulfilled(() => batchCapOf(reader))
+	const deployment = async (): Promise<ClientDeployment> => {
+		const [d, maxBatch] = await Promise.all([checked(), cap().catch(() => 1)])
+		return { ...d, maxBatch }
+	}
 	const { receiptTimeoutMs } = timing
 	const submitContext = async (): Promise<BatchContext> => ({
 		deployment: await deployment(),

@@ -24,6 +24,9 @@ export type NamedDeployment = Omit<BridgeDeployment, "rollupVersion"> & { factor
  */
 export type ClientDeployment = BridgeDeployment & { id: string; outbox: Address; maxBatch: number }
 
+/** What `verifyDeployment` checks; `maxBatch` is read on its own (`batchCapOf`), so a failed read is not kept with it. */
+export type CheckedDeployment = Omit<ClientDeployment, "maxBatch">
+
 export type DeploymentReader = BindingsClient & Pick<PublicClient, "getChainId" | "request" | "getLogs">
 
 export type DeploymentNode = Pick<AztecNode, "getNodeInfo" | "getPublicStorageAt">
@@ -46,9 +49,8 @@ export function namedDeployment(m: StackManifest): NamedDeployment {
  * endpoint on another chain, not an RPC that lies consistently.
  * @throws BridgeClientError `CHAIN_MISMATCH`, `DEPLOYMENT_MISMATCH`; `RPC_FAILED` when a read fails
  */
-export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode, d: NamedDeployment): Promise<ClientDeployment> {
+export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode, d: NamedDeployment): Promise<CheckedDeployment> {
 	return guarded(async () => {
-		const cap = batchCapOf(reader)
 		const [chainId, info] = await Promise.all([reader.getChainId(), node.getNodeInfo()])
 		if (chainId !== d.chainId || info.l1ChainId !== d.chainId) throw new BridgeClientError("CHAIN_MISMATCH")
 		const rollup = await rollupEndpointsOf({ getNodeInfo: async () => info })
@@ -74,19 +76,17 @@ export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode,
 		)
 		if (!created.length) throw new BridgeClientError("DEPLOYMENT_MISMATCH")
 		const { factory: _, ...rest } = d
-		return { ...rest, rollupVersion: rollup.rollupVersion, outbox: rollup.outbox, id: deploymentId(d), maxBatch: await cap }
+		return { ...rest, rollupVersion: rollup.rollupVersion, outbox: rollup.outbox, id: deploymentId(d) }
 	})
 }
 
 /**
- * `MAX_BATCH` when the code at `MULTICALL3` hashes to the pinned runtime; 1 when it is absent, other
- * or unreadable. Never throws, so a single bridge never depends on Multicall3.
+ * `MAX_BATCH` when the code at `MULTICALL3` hashes to the pinned runtime; 1 when it is absent or other.
+ * @throws BridgeClientError `RPC_FAILED` when the code cannot be read, which says nothing of it
  */
-async function batchCapOf(reader: Pick<PublicClient, "request">): Promise<number> {
-	try {
+export function batchCapOf(reader: Pick<PublicClient, "request">): Promise<number> {
+	return guarded(async () => {
 		const code = await reader.request({ method: "eth_getCode", params: [MULTICALL3, "latest"] })
 		return typeof code === "string" && code.length > 2 && keccak256(code as Hex) === MULTICALL3_CODEHASH ? MAX_BATCH : 1
-	} catch {
-		return 1
-	}
+	})
 }

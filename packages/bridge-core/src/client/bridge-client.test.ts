@@ -28,6 +28,7 @@ import { type BridgeClient, bridgeClientOver, type ClientIo, clientIo, createBri
 import type { WaitClaimableOptions } from "./claim"
 import { BridgeClientError } from "./errors"
 import type { ExitContext } from "./exits-chain"
+import { MAX_SETTLES } from "./multicall"
 import type { prepareBridgeSpend } from "./prepare"
 import { MAX_BATCH } from "./select"
 import type { BridgeSession } from "./session"
@@ -250,6 +251,16 @@ describe("createBridgeClient", () => {
 			q.functionName === "grossAccepted" ? 10n ** 24n + 1n : BINDINGS[q.functionName],
 		)
 		expect(await t.client.batchLimits()).toEqual({ maxBatch: MAX_BATCH, capacity: 0n })
+	})
+
+	it("offers batches again once Multicall3's code reads, after a read of it failed", async () => {
+		const o: Setup = { code: new Error("socket hang up") }
+		const t = setup(o)
+		expect((await t.client.batchLimits()).maxBatch).toBe(1)
+		expect(await t.client.settleLimit()).toBe(0)
+		o.code = MULTICALL3_RUNTIME
+		expect((await t.client.batchLimits()).maxBatch).toBe(MAX_BATCH)
+		expect(await t.client.settleLimit()).toBe(MAX_SETTLES)
 	})
 
 	it.each<[string, Hex | Error]>([
