@@ -1157,7 +1157,8 @@ async function sendChunk(
 	try {
 		const c = claimContext(st, ctx, from)
 		for (const id of ids) st.claims.set(id, null)
-		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on, from).catch(noteClaimed(claimed)), release)
+		const checked = { from, amounts: chunk.map((p) => p.record.amount) }
+		event = await sendClaim(st, c, signal, (on) => batchPort(st).claim(ids, on, checked).catch(noteClaimed(claimed)), release)
 		// Read while the chunk still counts as out, so no batch send starts before its events land.
 		if (event.type === "failed" && !signal.aborted) reread = await rereadChunk(st, chunk, claimed)
 	} finally {

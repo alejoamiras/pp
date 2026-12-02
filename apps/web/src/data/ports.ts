@@ -167,6 +167,12 @@ export interface BatchLimits {
 	capacity: bigint
 }
 
+/** What a claim's caller showed before the wallet asks: the recipient it sends from and each record's amount. */
+export interface ClaimChecked {
+	readonly from: AztecAddress
+	readonly amounts: readonly bigint[]
+}
+
 /** Several notes in one Ethereum transaction, and their claims in one Aztec transaction. */
 export interface BatchPort {
 	limits(): Promise<BatchLimits>
@@ -178,12 +184,13 @@ export interface BatchPort {
 	 */
 	submit(ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<readonly BatchOutcome[]>
 	/**
-	 * Claims 1 to `SPONSORED_CALLS_PER_TX` records of one recipient, `from`, in one sponsored transaction
-	 * sent from it: `from` is the recipient the caller checked, never one this port read since.
+	 * Claims 1 to `SPONSORED_CALLS_PER_TX` records of one recipient, `checked.from`, in one sponsored
+	 * transaction sent from it. `checked` is what the caller showed: the recipient and each id's amount,
+	 * in order, which no receipt this port read since may replace.
 	 * @throws RangeError for a count outside that or a second recipient, and `NOT_CLAIMABLE` for a record
-	 *   claimed already, not found or to a recipient other than `from`, all before the handoff
+	 *   claimed already, not found, or not to `from` at its checked amount, all before the handoff
 	 */
-	claim(ids: readonly string[], on: ClaimHooks, from: AztecAddress): Promise<Sent>
+	claim(ids: readonly string[], on: ClaimHooks, checked: ClaimChecked): Promise<Sent>
 }
 
 /** Opaque: the bridge session, the signature and every proof stay inside the implementation. */

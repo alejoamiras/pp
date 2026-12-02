@@ -52,6 +52,7 @@ import type {
 	Attempt,
 	BatchOutcome,
 	BatchPort,
+	ClaimChecked,
 	ClaimHooks,
 	L1TxState,
 	Proved,
@@ -393,14 +394,14 @@ async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: Br
 	if (chunk.some((k) => step(k.id) !== "claimable" && !recovered(k))) throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 }
 
-async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, from: AztecAddress): Promise<Sent> {
+async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from, amounts }: ClaimChecked): Promise<Sent> {
 	if (ids.length === 0 || ids.length > SPONSORED_CALLS_PER_TX || new Set(ids).size !== ids.length)
 		throw new RangeError(`a claim batch carries 1 to ${SPONSORED_CALLS_PER_TX} distinct records`)
 	const known = await Promise.all(ids.map((id) => knownOrRead(c, id)))
 	const to = (known[0] as Known).recipient
 	if (known.some((k) => k.recipient !== to)) throw new RangeError("a claim batch claims to one recipient")
-	// A read since the caller's check can have moved an id's cached recipient; the claim goes only from the checked one.
-	if (to !== from) throw new BridgeFailure("NOT_CLAIMABLE")
+	// A read since the caller's check can have replaced an id's cached receipt; the claim goes only as checked.
+	if (to !== from || known.some((k, i) => k.receipt.amount !== amounts[i])) throw new BridgeFailure("NOT_CLAIMABLE")
 	await assertUnclaimed(
 		c,
 		ids.map((id, i) => ({ id, receipt: (known[i] as Known).receipt })),
@@ -422,9 +423,9 @@ function batchPort(c: Ctx, live: () => void): BatchPort {
 			live()
 			return submitBatch(c, ps, attempts, on)
 		},
-		async claim(ids, on, from) {
+		async claim(ids, on, checked) {
 			live()
-			return claimBatch(c, ids, on, from)
+			return claimBatch(c, ids, on, checked)
 		},
 	}
 }

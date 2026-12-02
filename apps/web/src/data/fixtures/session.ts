@@ -310,13 +310,13 @@ function batchPort(c: Ctx, proofs: WeakMap<Proved, Attempt>, live: () => void): 
 			if (ps.length !== attempts.length || !oneRun || bound.some((a, i) => a !== attempts[i])) fail("SPEND_MISMATCH")
 			return submitBatch(c, attempts, on)
 		},
-		async claim(ids, on, from) {
+		async claim(ids, on, { from, amounts }) {
 			live()
 			if (ids.length === 0 || ids.length > SPONSORED_CALLS_PER_TX || new Set(ids).size !== ids.length)
 				throw new RangeError(`a claim batch carries 1 to ${SPONSORED_CALLS_PER_TX} distinct records`)
-			const to = new Set(ids.map((id) => w.s.bridges.find((b) => b.id === id)?.recipient))
-			if (to.size !== 1) throw new RangeError("a claim batch claims to one recipient")
-			if (!to.has(from)) throw new BridgeFailure("NOT_CLAIMABLE")
+			const bridges = ids.map((id) => w.s.bridges.find((b) => b.id === id))
+			if (new Set(bridges.map((b) => b?.recipient)).size !== 1) throw new RangeError("a claim batch claims to one recipient")
+			if (bridges.some((b, i) => b?.recipient !== from || b.amount !== amounts[i])) throw new BridgeFailure("NOT_CLAIMABLE")
 			// As the stack's check before the wallet: one journal read, whose claimed records the refusal names.
 			const views = journal(c)
 			const claimed = ids.filter((id) => views.some((v) => v.id === id && v.step === "claimed"))
