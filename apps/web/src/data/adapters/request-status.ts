@@ -226,39 +226,61 @@ export interface RequestStatusDeps extends StatusChain {
 }
 
 export interface RequestStatuses {
-	/** Replaces `owner`'s rows with those of its wallet's latest listing; a row at a block it was listed at before keeps the lowest finalized tip read for it there. */
-	listed(owner: AztecAddress, rows: Openings): void
+	/**
+	 * Starts a listing of `owner`'s rows; call it before the listing's first read. The function it returns
+	 * replaces `owner`'s rows with the listing's, unless a listing of `owner` that started after it already
+	 * has, since listings can finish out of order. Either way the tips it read join the lowest kept per
+	 * request and block, which a shown row takes for its own block.
+	 */
+	listing(owner: AztecAddress): (rows: Openings) => void
 	/**
 	 * The listed request's status from its owner's next poll, or the running one if that poll holds the
 	 * row. "waiting" only when the poll read to the tip from a bound at or below the row's opening.
 	 * @throws StatusLimitReached when the poll stopped at its page limit, for every row it held;
-	 *   RPC_INCONSISTENT for a row no listing holds, an unusable opening or an unusable or late answer
+	 *   RPC_INCONSISTENT for a row no recorded listing holds, an unusable opening or an unusable or late answer
 	 */
 	status(commitment: bigint): Promise<"paid" | "waiting">
 }
 
+/** Commitment, then the block a listing put its opening at, to the lowest finalized tip kept for it. */
+type KeptTips = Map<bigint, Map<number, number>>
+
 /**
- * `o` under the lowest finalized tip any listing of `commitment` at the same block was read under. `kept`
- * holds it for the session, through listings where the row was unusable or absent; a new block starts
- * from its own tip. A wallet still on a fork the page's node left would otherwise lift the start past
- * where the opening moved.
+ * `o` under its block's lowest tip in `kept`, once `o`'s own tip is taken into it. A wallet still on a
+ * fork the page's node left would otherwise lift the start past where the opening moved.
  */
-function lowestAt(kept: Map<bigint, Opening>, commitment: bigint, o: Opening): Opening {
-	const before = kept.get(commitment)
-	const opening = before?.block === o.block ? { block: o.block, finalized: Math.min(before.finalized, o.finalized) } : o
-	kept.set(commitment, opening)
-	return opening
+function lowestAt(kept: KeptTips, commitment: bigint, o: Opening): Opening {
+	const blocks = kept.get(commitment) ?? new Map<number, number>()
+	kept.set(commitment, blocks)
+	const finalized = Math.min(blocks.get(o.block) ?? o.finalized, o.finalized)
+	blocks.set(o.block, finalized)
+	return { block: o.block, finalized }
+}
+
+/** A superseded listing's tips: taken into `kept`, and lowering a shown row at the same block. */
+function foldTips(kept: KeptTips, shown: Map<bigint, Opening | null> | undefined, rows: Openings): void {
+	for (const [commitment, o] of rows) {
+		if (o === null) continue
+		const lowered = lowestAt(kept, commitment, o)
+		if (shown?.get(commitment)?.block === o.block) shown.set(commitment, lowered)
+	}
 }
 
 type Cadence = { running: { rows: ReadonlySet<bigint>; done: Promise<Read> } | null; queued: Promise<Read> | null; endedAt: number | null }
 
 /** Statuses for the page's accounts: per owner, one poll at a time, spaced by `gapMs` from the last one's end. */
 export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
-	const openings = new Map<AztecAddress, Openings>()
-	/** Per owner, every commitment its listings showed with a usable opening, at its lowest tip for its last block. */
-	const lowest = new Map<AztecAddress, Map<bigint, Opening>>()
+	const openings = new Map<AztecAddress, Map<bigint, Opening | null>>()
+	/**
+	 * Per owner, request and block, the lowest finalized tip any listing reported with it this session,
+	 * recorded or superseded, never reset. A recorded listing shows each row at its own block under that
+	 * block's minimum; a superseded listing lowers a shown row only at the same block and adds no row.
+	 */
+	const lowest = new Map<AztecAddress, KeptTips>()
 	const ownerOf = new Map<bigint, AztecAddress>()
 	const cadences = new Map<AztecAddress, Cadence>()
+	/** Per owner, how many listings have started and the number of the last one whose rows were recorded. */
+	const listings = new Map<AztecAddress, { started: number; recorded: number }>()
 
 	const start = (owner: AztecAddress, c: Cadence): Promise<Read> => {
 		const rows = openings.get(owner) ?? new Map<bigint, Opening | null>()
@@ -301,15 +323,25 @@ export function requestStatuses(d: RequestStatusDeps): RequestStatuses {
 	}
 
 	return {
-		listed(owner, rows) {
-			for (const [commitment, holder] of ownerOf) if (holder === owner && !rows.has(commitment)) ownerOf.delete(commitment)
-			for (const commitment of rows.keys()) ownerOf.set(commitment, owner)
-			const kept = lowest.get(owner) ?? new Map<bigint, Opening>()
-			lowest.set(owner, kept)
-			openings.set(
-				owner,
-				new Map([...rows].map(([commitment, o]) => [commitment, o === null ? null : lowestAt(kept, commitment, o)])),
-			)
+		listing(owner) {
+			const l = listings.get(owner) ?? { started: 0, recorded: 0 }
+			listings.set(owner, l)
+			const n = ++l.started
+			return (rows) => {
+				const kept: KeptTips = lowest.get(owner) ?? new Map()
+				lowest.set(owner, kept)
+				if (n <= l.recorded) {
+					foldTips(kept, openings.get(owner), rows)
+					return
+				}
+				l.recorded = n
+				for (const [commitment, holder] of ownerOf) if (holder === owner && !rows.has(commitment)) ownerOf.delete(commitment)
+				for (const commitment of rows.keys()) ownerOf.set(commitment, owner)
+				openings.set(
+					owner,
+					new Map([...rows].map(([commitment, o]) => [commitment, o === null ? null : lowestAt(kept, commitment, o)])),
+				)
+			}
 		},
 		async status(commitment) {
 			const owner = ownerOf.get(commitment)
