@@ -1,6 +1,8 @@
+import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import * as fc from "fast-check"
 import { describe, expect, it } from "vitest"
 import { propertyParams } from "../../../../vitest.base"
+import type { RequestPaid } from "./check"
 import { BirthReader, type BirthScan } from "./reader"
 import type { BirthPin } from "./source"
 import { Chain, type Mode, ModelSource, pinOf, referenceView } from "./test-utils/chain"
@@ -261,6 +263,40 @@ describe("the incremental birth scan", () => {
 		src.tick(0, 0, new Map([[7, () => reorg(chain, 1, 0)]]))
 		await expect(reader.leaves(second)).rejects.toThrow(`block ${second.number} changed during the birth scan`)
 		expect(reader.position?.frontier).toEqual(first)
+	})
+
+	it("fails a tick whose payment page re-reports a kept payment in a later block, so a rollback keeps the payment", async () => {
+		const chain = new Chain()
+		let again = false
+		/** A node whose page, once `again` is set, adds every earlier payment again, placed in the pinned block. */
+		class Repeating extends ModelSource {
+			async payments(token: AztecAddress, fromBlock: number, pin: BirthPin): Promise<RequestPaid[]> {
+				const found = await super.payments(token, fromBlock, pin)
+				if (!again) return found
+				const earlier = (await super.payments(token, 1, pin)).filter((p) => p.block < fromBlock)
+				return [...found, ...earlier.map((p) => ({ ...p, block: pin.number }))]
+			}
+		}
+		const src = new Repeating(chain, "throwing", () => 1)
+		const reader = new BirthReader(src, TOKENS, INTAKE, () => {})
+		chain.mine([
+			await buildTx({ kind: "open", token: 0, secret: 0, commitment: 0, flaw: "none" }),
+			await buildTx({ kind: "pay", token: 0, commitments: [0], flaw: "none" }),
+		])
+		src.tick(0, 0, new Map())
+		const proven = pinOf(chain.tip)
+		expect((await reader.leaves(proven, proven)).leaves).toHaveLength(1)
+		chain.mine([])
+		chain.mine([])
+		again = true
+		await expect(reader.leaves(pinOf(chain.tip), proven)).rejects.toThrow("payment")
+		again = false
+		// A reorg above the proven block rolls back to it; the payment it holds must survive.
+		reorg(chain, 2, 0)
+		const pin = pinOf(chain.tip)
+		const { leaves } = await reader.leaves(pin, proven)
+		expect(reader.position?.proven).toEqual(proven)
+		expect(sorted(leaves ?? [])).toEqual(sorted(await referenceLeaves(referenceView(chain, chain.tip), TOKENS, INTAKE, pin)))
 	})
 
 	it("keeps no verdict from a tick whose pin is replaced after its receipts are read", async () => {

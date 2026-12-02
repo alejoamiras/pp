@@ -142,7 +142,12 @@ export class BirthReader {
 		const staged = emptyFacts()
 		if (base.from <= pin.number) {
 			for (const p of await this.src.payments(token, base.from, pin)) {
+				// The page for a block is read once, so one that contradicts itself or the kept facts fails the tick.
 				const txs = staged.paidIn.get(p.commitment) ?? new Map<string, number>()
+				const block = txs.get(p.txHash) ?? p.block
+				if (p.block < base.from || p.block > pin.number || block !== p.block || facts.paidIn.get(p.commitment)?.has(p.txHash)) {
+					throw new Error(`payment query for blocks ${base.from} to ${pin.number} placed tx ${p.txHash} in block ${p.block}`)
+				}
 				staged.paidIn.set(p.commitment, txs.set(p.txHash, p.block))
 			}
 		}

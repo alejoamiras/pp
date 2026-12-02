@@ -111,8 +111,9 @@ since the last one, not the whole history.
 - **Reorg.** When the last pin does not link, the tick rolls back to the node's proven tip, kept with the
   pin once its archive proved it: verdicts at or below that block stay, and the tick reads again above
   it. Without such a block it scans in full. A rollback or rescan logs `birth_rescan`.
-- **Failed reads.** A failed read that finds events (the PXE, the payment query, the link check) or a
-  pin that changes during the tick fails the tick, keeping nothing. A failed receipt read leaves its
+- **Failed reads.** A failed read that finds events (the PXE, the payment query, the link check), a
+  payment page that places a payment outside the blocks it was asked for or a kept payment in a new
+  block, or a pin that changes during the tick fails the tick, keeping nothing. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
   once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
 - **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
