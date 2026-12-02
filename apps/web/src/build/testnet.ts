@@ -7,6 +7,7 @@
  */
 import { portalPinsProblem } from "@pp/testnet/portal-pins"
 import { isPinned, parseDeployment, requireSections } from "@pp/testnet/schema"
+import type { tokenPinsProblem } from "@pp/testnet/token-pins"
 import { SAME_ORIGIN } from "./same-origin.ts"
 import { attempt, fail, type PublicTarget, readJson, type TargetEnv } from "./target.ts"
 
@@ -40,23 +41,35 @@ export function readTestnetDeployment(file: string) {
 
 /**
  * The public target for the deployment at `file`. `fpc` is the canonical SponsoredFPC, derived at
- * build time; the file must name the same one. The token's decimals and words reach the page only
- * after they derive the file's `bridge.token` under its `expected.tokenClassId`; the derivation's
- * imports load on demand, so a fixture build never pays for them.
+ * build time; the file must name the same one. The page registers this tree's token and hub classes
+ * with the wallet, so the file's token class and hub must be this tree's; its decimals and words then
+ * reach the page only after they derive its `bridge.token`. The derivations' imports load on demand,
+ * so a fixture build never pays for them.
  *
  * @throws when another mode's input is set (even empty), the file fails `readTestnetDeployment` or
- *   has no `expected` section, its token pins do not derive its token, or its FPC differs.
+ *   has no `expected` section, its token class or hub is not this tree's, its token pins do not derive
+ *   its token, or its FPC differs.
  */
 export async function testnetTarget(file: string | undefined, env: TargetEnv, fpc: string): Promise<PublicTarget> {
 	if (!file) fail("PP_DEPLOYMENT", "is not set; a testnet build reads its deployment file")
 	for (const name of OTHER_INPUTS) if (env[name] !== undefined) fail(name, "is set; a testnet build reads PP_DEPLOYMENT alone")
 	const d = readTestnetDeployment(file)
 	const { expected } = attempt(file, () => requireSections(d, ["expected"]))
-	const problem = await import("@pp/testnet/token-pins")
-		.then((m) => m.tokenPinsProblem({ ...d, expected }))
-		.catch((e: unknown) => `its token pins could not be checked: ${e instanceof Error ? e.message : String(e)}`)
+	const problem = await pinsProblem({ ...d, expected })
 	if (problem) fail(file, problem)
 	return testnetTargetOf(file, d, fpc)
+}
+
+type Pinned = Parameters<typeof tokenPinsProblem>[0]
+
+/** The first problem with the file's classes, then its token pins. */
+async function pinsProblem(d: Pinned): Promise<string | undefined> {
+	const checked = (what: string, check: () => Promise<string | undefined>) =>
+		check().catch((e: unknown) => `its ${what} could not be checked: ${e instanceof Error ? e.message : String(e)}`)
+	return (
+		(await checked("classes", async () => (await import("@pp/testnet/class-pins")).classPinsProblem(d))) ??
+		(await checked("token pins", async () => (await import("@pp/testnet/token-pins")).tokenPinsProblem(d)))
+	)
 }
 
 /** `testnetTarget` over a deployment already read from `file`, built field by field. */

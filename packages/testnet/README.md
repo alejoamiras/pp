@@ -19,6 +19,14 @@ them. `bridge.token` commits to all three: `@pp/testnet/token-pins` derives it f
 build refuses a file whose pins do not derive its token, and `src/token-pins.test.ts` checks every
 committed file.
 
+A target builds only from the tree that deployed it. The page registers the token and hub classes its
+own tree builds, so `@pp/testnet/class-pins` refuses a file whose `expected.tokenClassId` is not that
+token class, or whose `bridge.hub` is not the hub that tree's classes derive for its factory and
+registry. Build or serve a generation from the commit that deployed it; a tree whose classes moved
+builds none of the earlier files, and `src/class-pins.test.ts` lists the committed files this tree
+builds. The web's testnet fixtures carry this tree's values; `bun apps/web/scripts/testnet-fixtures.ts`
+rewrites them after the bridge's Noir artifacts change.
+
 A redeploy on a target is a new file with `generation: <n>` (2 or more; a file without one is the
 first) and its own `botPort`. Its runs go to `~/.cache/pp/testnet/<target>-g<n>/<run>/` and its bot's
 run id carries `<target>-g<n>`, so the earlier generation's journal, bot and pause stay its own.

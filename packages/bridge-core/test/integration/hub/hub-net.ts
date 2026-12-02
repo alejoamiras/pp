@@ -28,7 +28,8 @@ import { deriveHubTokenInstance } from "../../../src/hub-token"
 import { l1ToL2MessageReadiness } from "../../../src/l1-to-l2-readiness"
 import { registerContentHash, registerSecretHash, toWord, utf8 } from "../../../src/register-hash"
 import { createL1Clients, createL2Wallet } from "../../../scripts/script-bootstrap"
-import { deriveInstance, sponsoredFpcFee } from "../../../scripts/script-l2"
+import { sponsoredFpcFee } from "../../../scripts/script-l2"
+import { hubInstance } from "../../../src/hub-address"
 import { anvilKey, FEE_CEILING, sandboxChain } from "../../../scripts/sandbox/constants"
 import { connectL2, createActor, freshActorSecret, type L2Base } from "../../../scripts/sandbox/l2"
 
@@ -156,7 +157,11 @@ export async function bootWorld(net: { anvilUrl: string; nodeUrl: string }): Pro
 	const registry = await deployRegistry(base)
 	const args = [tokenClassId, EthAddress.fromString(factory.account.address), registry]
 	const salt = Fr.random()
-	const hubInstance = await deriveInstance(tokenBridgeHubArtifact, args, "constructor", salt, AztecAddress.ZERO)
+	const hub = await hubInstance(
+		tokenBridgeHubArtifact,
+		{ tokenClassId: tokenClassId.toString(), factory: factory.account.address, registry: registry.toString() },
+		salt,
+	)
 	await Contract.deploy(base.wallet, tokenBridgeHubArtifact, args, "constructor", { salt, universalDeploy: true } as never).send(
 		deployOpts(base) as never,
 	)
@@ -170,7 +175,7 @@ export async function bootWorld(net: { anvilUrl: string; nodeUrl: string }): Pro
 		rollupVersion: BigInt(info.rollupVersion),
 		l1ChainId: info.l1ChainId,
 		registry,
-		hub: hubInstance.address,
+		hub: hub.address,
 		token: AztecAddress.ZERO,
 		registerIndex: 0n,
 	}
@@ -219,10 +224,10 @@ export async function newHolder(world: World): Promise<Holder> {
 	const { fee } = await sponsoredFpcFee(wallet)
 	const paid = { ...fee, gasSettings: FEE_CEILING }
 	const actor = await createActor(wallet, world.base.node, paid, freshActorSecret(), 1n, () => {})
-	const hubInstance = await world.base.node.getContract(world.hub)
+	const servedHub = await world.base.node.getContract(world.hub)
 	const tokenInstance = await world.base.node.getContract(world.token)
-	if (!hubInstance || !tokenInstance) throw new Error("the node does not serve the hub or its token")
-	await teach(wallet as unknown as Wallet, hubInstance as never, tokenBridgeHubArtifact)
+	if (!servedHub || !tokenInstance) throw new Error("the node does not serve the hub or its token")
+	await teach(wallet as unknown as Wallet, servedHub as never, tokenBridgeHubArtifact)
 	await teach(wallet as unknown as Wallet, tokenInstance as never, labelledTokenArtifact)
 	return {
 		wallet: wallet as unknown as Wallet,

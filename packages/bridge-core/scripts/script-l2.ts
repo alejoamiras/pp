@@ -16,10 +16,10 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { PublicKeys } from "@aztec-labs/aztec.js/keys"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { SPONSORED_FPC_SALT } from "@aztec-labs/constants"
-import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { SponsoredFPCContract } from "@aztec-labs/noir-contracts.js/SponsoredFPC"
 import { computeSiloedPrivateInitializationNullifier } from "@aztec-labs/stdlib/hash"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
+import { hubInstance } from "../src/hub-address"
 import { hubAt } from "../src/hub-l2"
 import { deriveHubTokenInstance } from "../src/hub-token"
 import type { ManifestToken, ManifestV2 } from "../src/manifest-v2"
@@ -65,26 +65,16 @@ async function teachWallet(wallet: Wallet, instance: ContractInstanceWithAddress
 	} catch {}
 }
 
-/**
- * Register (never deploy) the manifest's hub, asserting the recorded address is what its salt and
- * constructor args derive. The hub is a universal deploy, so the deployer is zero.
- */
 /** The hub instance the manifest record derives to; its address commits to every constructor arg. */
 export function deriveHubInstance(hub: ManifestHub): Promise<ContractInstanceWithAddress> {
-	const [tokenClassId, factory, aspRegistry] = hub.constructorArgs
-	return deriveInstance(
-		tokenBridgeHubArtifact,
-		[
-			Fr.fromHexString(String(tokenClassId)),
-			EthAddress.fromString(String(factory)),
-			AztecAddress.fromStringUnsafe(String(aspRegistry)),
-		],
-		hub.constructorArtifact,
-		Fr.fromHexString(hub.salt),
-		AztecAddress.ZERO,
-	)
+	const [tokenClassId = "", factory = "", registry = ""] = hub.constructorArgs.map(String)
+	return hubInstance(tokenBridgeHubArtifact, { tokenClassId, factory, registry }, Fr.fromHexString(hub.salt), hub.constructorArtifact)
 }
 
+/**
+ * Register (never deploy) the manifest's hub, asserting the recorded address is what its salt and
+ * constructor args derive.
+ */
 export async function registerHub(wallet: Wallet, hub: ManifestHub): Promise<ContractBase> {
 	const instance = await deriveHubInstance(hub)
 	assertDerived("hub", instance, hub.address)

@@ -24,6 +24,7 @@ import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { type Address, getContractAddress, type Hex } from "viem"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
 import { PORTAL_FACTORY_ABI } from "../src/factory-abi"
+import { hubInstance, hubSalt } from "../src/hub-address"
 import { type Registration, readRegistration } from "../src/factory-registry"
 import type { L1Ctx } from "./l1-ctx"
 import { assertGenerationBindings, type ExpectedBindings, rollupEndpointsOf } from "../src/generation-bindings"
@@ -36,7 +37,7 @@ import type { ManifestToken } from "../src/manifest-v2"
 import { fromWord } from "../src/register-hash"
 import type { DeployJournal, DeployStep, DeployStepKind } from "./deploy-manifest"
 import { evmArtifact } from "./script-artifacts"
-import { deriveInstance, registerHub, registerHubToken } from "./script-l2"
+import { registerHub, registerHubToken } from "./script-l2"
 
 export type AztecNode = ReturnType<typeof createAztecNodeClient>
 
@@ -281,19 +282,8 @@ function validAspRegistry(aspRegistry: string): string {
 	return aspRegistry
 }
 
-/** The salt IS the factory address as a field, so one factory can only ever have one hub. */
-function hubSalt(factory: Address): Fr {
-	return new Fr(BigInt(factory))
-}
-
 export function deriveHub(tokenClassId: string, factory: Address, aspRegistry: string): Promise<ContractInstanceWithAddress> {
-	return deriveInstance(
-		tokenBridgeHubArtifact,
-		[Fr.fromHexString(tokenClassId), EthAddress.fromString(factory), AztecAddress.fromStringUnsafe(aspRegistry)],
-		"constructor",
-		hubSalt(factory),
-		AztecAddress.ZERO,
-	)
+	return hubInstance(tokenBridgeHubArtifact, { tokenClassId, factory, registry: aspRegistry })
 }
 
 /**
@@ -360,11 +350,11 @@ export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationI
 	const { tokenClassId } = await publishClasses(l2, journal)
 	const predicted = await predictFactory(l1, journal)
 	const args = hubConstructorArgs(tokenClassId, predicted.factory, aspRegistry)
-	const hubInstance = await deriveHub(tokenClassId, predicted.factory, aspRegistry)
+	const hub = await deriveHub(tokenClassId, predicted.factory, aspRegistry)
 	// The hub deploys to the rollup this node follows, so the implementation must pin that one.
 	const rollup = await rollupEndpointsOf(l2.node)
-	const { factory, implementation } = await deployFactory(l1, inputs, predicted, hubInstance.address.toString(), rollup, journal)
-	await deployHub(l2, hubInstance, args, factory, journal)
+	const { factory, implementation } = await deployFactory(l1, inputs, predicted, hub.address.toString(), rollup, journal)
+	await deployHub(l2, hub, args, factory, journal)
 
 	const record: GenerationRecord = {
 		l1: {
@@ -375,7 +365,7 @@ export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationI
 		},
 		l2: {
 			hub: {
-				address: hubInstance.address.toString(),
+				address: hub.address.toString(),
 				salt: hubSalt(factory).toString() as Hex,
 				constructorArtifact: "constructor",
 				constructorArgs: args,

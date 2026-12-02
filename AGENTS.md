@@ -87,6 +87,7 @@ with warm package and toolchain caches.
 | Pool client, unit | `bun run --cwd packages/pool-client test` and `test:node` | 10 s |
 | Web server headers (preview and `serve`) | `bun run --cwd apps/web test:headers` (after `build`) | 12 s |
 | Web stack-build guard | `bun run --cwd apps/web check:stack-build` | 1 min |
+| Web testnet fixtures (this tree's token class, hub and token; without `--check` it rewrites them) | `bun apps/web/scripts/testnet-fixtures.ts --check` | < 1 s |
 | Web testnet build (fixture file) | `PP_DEPLOYMENT=$PWD/apps/web/src/build/fixtures/testnet-own.json bun run --cwd apps/web build --mode testnet --outDir dist-testnet` | 21 s |
 | Web testnet server | `PP_CIRCUITS_DIR=<the pool checkout's circuit builds> bun run --cwd apps/web test:headers -- --target src/build/fixtures/testnet-own.json` (after the testnet build and pp-env's `fetch`) | 12 s |
 | Web testnet, pool1 (the operator's ASP, counted at a fake proxy) | the build and server rows with `testnet-pool1.json` and `--outDir dist-testnet-pool1` on both | 21 s · 12 s |

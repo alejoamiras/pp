@@ -21,6 +21,8 @@ type Draft = {
 	expected?: Record<string, unknown>
 }
 const base = (from = FIXTURE): Draft => JSON.parse(readFileSync(from, "utf8"))
+/** The fixture's hub and token, which this tree's classes decide (`scripts/testnet-fixtures.ts`). */
+const { hub: HUB, token: TOKEN } = base().bridge as { hub: string; token: string }
 /** Every string under `v`, hex without its prefix: each is a value the fixture makes distinct. */
 const leaves = (v: unknown): string[] =>
 	typeof v === "string" ? [v.replace(/^0x/, "")] : typeof v === "object" && v !== null ? Object.values(v).flatMap(leaves) : []
@@ -64,8 +66,8 @@ describe("testnetTarget", () => {
 					bridge: {
 						factory: "0x2000000000000000000000000000000000000001",
 						portal: "0xa4c880376575a318301c3e0c4074d50ad85818df",
-						hub: "0x2000000000000000000000000000000000000000000000000000000000000003",
-						token: "0x2c3c9abda19e4319926e0910a4f66c11dae314923644099936b3d6d31a918e40",
+						hub: HUB,
+						token: TOKEN,
 						registry: "0x2000000000000000000000000000000000000000000000000000000000000005",
 						deployBlock: "9700100",
 						decimals: 6,
@@ -107,7 +109,7 @@ describe("testnetTarget", () => {
 		expect(text).not.toContain("4860")
 	})
 
-	test("refuses any other target, chain, endpoint or fee contract, a portal or token pins its other pins do not derive, and an incomplete file", async () => {
+	test("refuses any other target, chain, endpoint or fee contract, a token class or hub this tree did not make, a portal or token pins its other pins do not derive, and an incomplete file", async () => {
 		const refusals: [string, (d: Draft) => void, RegExp][] = [
 			["operator section", (d) => (d.operator = {}), /operator/],
 			["local chain", (d) => (d.network.l1ChainId = 31337), /Sepolia/],
@@ -118,6 +120,11 @@ describe("testnetTarget", () => {
 			["no bridge", (d) => (d.bridge = undefined), /bridge/],
 			["no pool", (d) => (d.pool = undefined), /pool/],
 			["no expected section", (d) => (d.expected = undefined), /no expected section/],
+			[
+				"no token class",
+				(d) => (d.expected = { ...d.expected, tokenClassId: undefined }),
+				/deployment-\d+\.json .*expected\.tokenClassId/,
+			],
 			[
 				"decimals the token was not made with",
 				(d) => (d.bridge = { ...(d.bridge as object), decimals: 18 }),
@@ -133,11 +140,24 @@ describe("testnetTarget", () => {
 				(d) => (d.bridge = { ...(d.bridge as object), nameWord: `0x00${"41".repeat(31)}` }),
 				/is not the hub's token/,
 			],
-			["another token class", (d) => (d.expected = { ...d.expected, tokenClassId: `0x${"1".repeat(64)}` }), /is not the hub's token/],
 			[
-				"a hub outside the field, named with its file",
+				"another token class, named beside this tree's",
+				(d) => (d.expected = { ...d.expected, tokenClassId: `0x${"1".repeat(64)}` }),
+				new RegExp(
+					`expected\\.tokenClassId 0x${"1".repeat(64)} is not this tree's LabelledToken class ${base().expected?.tokenClassId}`,
+				),
+			],
+			[
+				"a hub this tree's classes do not derive, named with its file",
 				(d) => (d.bridge = { ...(d.bridge as object), hub: `0x${"f".repeat(64)}` }),
-				/deployment-\d+\.json the token pins derive no token/,
+				new RegExp(
+					`deployment-\\d+\\.json bridge\\.hub 0x${"f".repeat(64)} is not the hub of this tree's TokenBridgeHub class 0x[0-9a-f]{64} .* which is ${HUB}`,
+				),
+			],
+			[
+				"a registry outside the field",
+				(d) => (d.bridge = { ...(d.bridge as object), registry: `0x${"f".repeat(64)}` }),
+				/the hub pins derive no hub/,
 			],
 			["ASP off loopback", (d) => (d.pool = { ...d.pool, aspApiUrl: "https://asp.example" }), /aspApiUrl/],
 			[

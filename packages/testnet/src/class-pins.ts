@@ -1,0 +1,49 @@
+/**
+ * Whether a deployment file was made by this tree: its `expected.tokenClassId` is the LabelledToken class
+ * this tree builds, and its `bridge.hub` is the hub this tree's TokenBridgeHub derives for the file's
+ * factory and registry under that class. Both come from the artifacts the page bundles, which are the
+ * ones it registers with the wallet: a page built from another tree's classes sends a bridge on L1 and
+ * then cannot simulate its claim. Relative imports carry their extension so Node loads this module as
+ * it is (the web build does).
+ */
+import type { ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
+import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
+import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { hubInstance } from "@pp/bridge-core/hub-address"
+import type { TestnetDeployment } from "./schema.ts"
+
+type Pinned = Pick<Required<TestnetDeployment>, "bridge" | "expected">
+
+const REBUILD = "build the target from the commit that deployed it"
+
+let tokenClass: Promise<string> | undefined
+
+/** The LabelledToken class this tree builds, as 32-byte hex. */
+export function treeTokenClassId(): Promise<string> {
+	tokenClass ??= getContractClassFromArtifact(labelledTokenArtifact).then((c) => c.id.toString())
+	return tokenClass
+}
+
+/** The hub this tree's classes derive for `bridge`'s factory and registry. */
+export async function treeHub(bridge: Pick<Pinned["bridge"], "factory" | "registry">): Promise<ContractInstanceWithAddress> {
+	return hubInstance(tokenBridgeHubArtifact, {
+		tokenClassId: await treeTokenClassId(),
+		factory: bridge.factory,
+		registry: bridge.registry,
+	})
+}
+
+/** What is wrong with the file's classes, or `undefined` when this tree made its token class and hub. */
+export async function classPinsProblem(d: Pinned): Promise<string | undefined> {
+	const tree = await treeTokenClassId()
+	if (BigInt(d.expected.tokenClassId) !== BigInt(tree))
+		return `expected.tokenClassId ${d.expected.tokenClassId} is not this tree's LabelledToken class ${tree}; ${REBUILD}`
+	let hub: ContractInstanceWithAddress
+	try {
+		hub = await treeHub(d.bridge)
+	} catch (e) {
+		return `the hub pins derive no hub: ${e instanceof Error ? e.message : String(e)}`
+	}
+	if (BigInt(hub.address.toString()) === BigInt(d.bridge.hub)) return undefined
+	return `bridge.hub ${d.bridge.hub} is not the hub of this tree's TokenBridgeHub class ${hub.currentContractClassId.toString()} for bridge.factory, bridge.registry and that token class, which is ${hub.address.toString()}; ${REBUILD}`
+}
