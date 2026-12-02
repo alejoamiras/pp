@@ -25,7 +25,8 @@ outer() {
 inner() {
 	local rc=0
 	[ "$(bun --version)" = "1.4.2" ] || fail "bun is $(bun --version), not 1.4.2"
-	[ "$("$PP_FORGE" --version | head -n 1)" = "forge Version: 1.7.1" ] || fail "$PP_FORGE is not forge 1.7.1"
+	# The digest check every pp-env run makes, which runs nothing it has not hashed.
+	bun -e 'await (await import("./packages/pp-env/src/env/toolchain.ts")).checkedForge()' || fail "$PP_FORGE is not the forge packages/pp-env/toolchain.json pins"
 	[ -x "$HOME/.aztec/versions/6.0.0/bin/aztec-anvil" ] || fail "no Aztec 6.0.0 anvil under $HOME/.aztec"
 	curl --max-time 3 -sS -o /dev/null http://1.1.1.1 || rc=$?
 	[ "$rc" -eq 7 ] || fail "curl to 1.1.1.1 exited $rc; expected 7, a connect error"

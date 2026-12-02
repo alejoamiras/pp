@@ -9,12 +9,13 @@ import { computeRootFromSiblingPath } from "@aztec-labs/foundation/trees"
 import { type ContractArtifact, decodeFromAbi, type EventMetadataDefinition } from "@aztec-labs/stdlib/abi"
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeLogTag, computeMerkleHash } from "@aztec-labs/stdlib/hash"
-import { type LogCursor, Tag } from "@aztec-labs/stdlib/logs"
+import { type LogCursor, type LogResult, Tag } from "@aztec-labs/stdlib/logs"
 import { type BlockHeader, type TxEffect, type TxReceipt, verifyTxEffectMembershipWitness } from "@aztec-labs/stdlib/tx"
 import type { Anchoring, BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
 import { eventMeta } from "./events"
 import { allPages } from "./pages"
 import type { BirthPin, BirthSource } from "./source"
+import { fixed } from "../error-text"
 
 type RawDebit = { birth_id: bigint; owner: AztecAddress; amount: bigint }
 type RawRequest = { label: bigint; secret: bigint; key_hash: bigint; commitment: bigint }
@@ -36,7 +37,7 @@ function anchorer(node: AztecNode) {
 	const pinHeader = (pin: BirthPin) => {
 		if (pinned?.pin.hash !== pin.hash || pinned.pin.number !== pin.number) {
 			const header = headerOf(BlockHash.fromString(pin.hash)).then((h) => {
-				if (h?.getBlockNumber() !== pin.number) throw new Error(`node: no header for the pinned block ${pin.number}`)
+				if (h?.getBlockNumber() !== pin.number) throw fixed(new Error(`node: no header for the pinned block ${pin.number}`))
 				return h
 			})
 			// A failed read is not kept: the local network can hold one pin for many scans.
@@ -135,13 +136,20 @@ export async function liveBirthSource(o: {
 		async payments(token, fromBlock, pin): Promise<RequestPaid[]> {
 			// Anchored at the pin's hash: the node answers as of that block, or throws once it no longer holds it.
 			const referenceBlock = { number: BlockNumber(pin.number), hash: BlockHash.fromString(pin.hash) }
-			const query = { contractAddress: token, fromBlock: BlockNumber(fromBlock), toBlock: through(pin.number), referenceBlock }
+			const query = {
+				contractAddress: token,
+				fromBlock: BlockNumber(fromBlock),
+				toBlock: through(pin.number),
+				referenceBlock,
+			}
+			// No `limitPerTag`: a node refuses one above its own cap, and only an empty page ends the scan.
 			const page = async (afterLog: LogCursor | undefined) => {
-				const answer = await o.node.getPublicLogsByTags({ ...query, tags: [{ tag: new Tag(paidTag), afterLog }] })
+				const answer: unknown = await o.node.getPublicLogsByTags({ ...query, tags: [{ tag: new Tag(paidTag), afterLog }] })
 				// One page per tag asked; the node's schema also admits none, which must not read as the end.
-				const [logs] = answer
-				if (answer.length !== 1 || !logs) throw new Error("node: no page of payments in the answer")
-				return logs
+				if (!Array.isArray(answer) || answer.length !== 1 || !Array.isArray(answer[0])) {
+					throw fixed(new Error("node: no page of payments in the answer"))
+				}
+				return answer[0] as LogResult[]
 			}
 			const logs = await allPages(page, fromBlock, pin.number)
 			return logs.map((l) => ({
@@ -174,11 +182,11 @@ export async function liveBirthSource(o: {
 		},
 		async isAncestor(pin, block) {
 			const found = await ancestor(pin, BlockHash.fromString(block.hash))
-			if (found === "headerless") throw new Error(`node: block ${block.number} is in the pin's archive without a header`)
+			if (found === "headerless") throw fixed(new Error(`node: block ${block.number} is in the pin's archive without a header`))
 			if (found !== "absent") return found.getBlockNumber() === block.number
 			// No proof either way: a block the node still reports at that height means the node is inconsistent.
 			if ((await o.blockHash(block.number)).toLowerCase() === block.hash.toLowerCase()) {
-				throw new Error(`node: no archive witness for block ${block.number}, which it still reports`)
+				throw fixed(new Error(`node: no archive witness for block ${block.number}, which it still reports`))
 			}
 			return false
 		},

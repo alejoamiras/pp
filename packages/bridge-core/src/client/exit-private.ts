@@ -12,25 +12,18 @@ import { guarded } from "./boundary"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
 import { assertExitPayee } from "./exits-chain"
+import { onceFulfilled } from "./once"
 import { callPayload, sponsored } from "./payload"
 
 export type ExitPrivateNode = Pick<AztecNode, "getContract" | "getPublicStorageAt">
 
 export type ExitPrivateRequest = { payee: Address; amount: bigint; label: bigint; path: LabelPath }
 
-let committed: Promise<{ hub: string; token: string }> | undefined
-
-/** The committed artifacts' class ids, computed once per process; a failed computation is retried. */
-function committedClasses(): Promise<{ hub: string; token: string }> {
-	committed ??= (async () => ({
-		hub: (await getContractClassFromArtifact(tokenBridgeHubArtifact)).id.toString(),
-		token: (await getContractClassFromArtifact(labelledTokenArtifact)).id.toString(),
-	}))().catch((e: unknown) => {
-		committed = undefined
-		throw e
-	})
-	return committed
-}
+/** The committed artifacts' class ids, computed once per process. */
+const committedClasses = onceFulfilled(async () => ({
+	hub: (await getContractClassFromArtifact(tokenBridgeHubArtifact)).id.toString(),
+	token: (await getContractClassFromArtifact(labelledTokenArtifact)).id.toString(),
+}))
 
 /**
  * A deployment builds the private exit only with this commit's hub and token, neither of which can be

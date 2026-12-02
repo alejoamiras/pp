@@ -11,17 +11,25 @@ import { scratchHome } from "./test-support"
 const own = parseDeployment(JSON.parse(readFileSync(fileURLToPath(new URL("../deployments/testnet-own.json", import.meta.url)), "utf8")))
 
 describe("the forge binary", () => {
-	it("refuses a binary that is not the committed release, and a path with no binary", () => {
+	it("fails with the pin's refusal or a copy reporting another release, and passes the pinned release's copy", () => {
 		const dir = join(scratchHome(), "bin")
 		mkdirSync(dir)
-		const fake = join(dir, "forge")
-		writeFileSync(fake, "#!/bin/sh\necho 'forge Version: 1.7.1'\n")
-		chmodSync(fake, 0o755)
-		expect(checkForge(fake)).toMatchObject({
+		const reporting = (version: string) => {
+			const copy = join(dir, `forge-${version}`)
+			writeFileSync(copy, `#!/bin/sh\necho 'forge Version: ${version}'\n`)
+			chmodSync(copy, 0o755)
+			return copy
+		}
+		const refusal = "/x/forge has sha256 0, the committed forge 1.7.1 is 1; unpack the archive"
+		expect(checkForge(new Error(refusal))).toEqual({ name: "forge", ok: false, detail: refusal })
+		const unrunnable = join(dir, "forge-noexec")
+		writeFileSync(unrunnable, "#!/bin/sh\n", { mode: 0o600 })
+		expect(checkForge(unrunnable)).toMatchObject({ ok: false, detail: expect.stringMatching(/did not run: .*EACCES/) })
+		expect(checkForge(reporting("1.8.5"))).toMatchObject({
 			ok: false,
-			detail: expect.stringMatching(/has sha256 [0-9a-f]{64}, the committed forge Version: 1\.7\.1/),
+			detail: expect.stringMatching(/ reports forge Version: 1\.8\.5$/),
 		})
-		expect(checkForge(join(dir, "absent"))).toMatchObject({ ok: false, detail: expect.stringMatching(/^no forge at /) })
+		expect(checkForge(reporting("1.7.1"))).toMatchObject({ ok: true, detail: expect.stringMatching(/: forge Version: 1\.7\.1$/) })
 	})
 })
 

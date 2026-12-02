@@ -443,6 +443,8 @@ export interface ExitPort {
 	 * page's choice of it, or returns the transaction that already settled `t`.
 	 */
 	settle(t: ExitTicket, from: Pick<Attempt, "sender" | "demo">, on: Pick<SubmitHooks, "handoff">): Promise<Hash>
+	/** Drops what the reads kept for the session; a read still running keeps nothing it read. */
+	forget(): void
 }
 
 /** The registry's record and the time of the Aztec block it was read at: one anchor. */
@@ -497,9 +499,12 @@ export interface ReceiptPort {
 	/** @throws on a failed read, which tells the page nothing */
 	aztec(txHash: Hex): Promise<AztecReceipt>
 	/**
-	 * Whether the token has logged a payment of request `commitment`. The node is asked for every payment
-	 * the token logged, never for this one.
-	 * @throws on a failed read
+	 * Whether the token has logged a payment of request `commitment`, a request the account's listing
+	 * holds. The node is asked for every payment the token logged from the start of the 1,024-block
+	 * window that holds the account's earliest listed opening or, for an opening listed before it was
+	 * final, one block past the lowest finalized tip read before a listing of it at that block, never
+	 * for this one.
+	 * @throws on a failed read, an inconclusive one, or a commitment no listing holds
 	 */
 	requestStatus(commitment: bigint): Promise<"paid" | "waiting">
 }

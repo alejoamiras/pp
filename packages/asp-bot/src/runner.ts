@@ -13,6 +13,8 @@ export type RunnerDeps = {
 	readiness(): Omit<ReadyEvent, "event"> | null
 	emit(event: ReadyEvent | PostNowReply): void
 	now(): number
+	/** True once teardown has begun: a step that sees it starts no tick. */
+	stopped?(): boolean
 }
 
 /** Schedules ticks. `step` must not be called again before its previous call settles. */
@@ -30,6 +32,8 @@ export class Runner {
 
 	async step(): Promise<void> {
 		const block = await this.d.blockNumber().catch(() => this.lastBlock)
+		// The stop can arrive while the block number is read, after the loop last looked.
+		if (this.d.stopped?.()) return
 		const id = this.queue.shift()
 		if (id === undefined && block === this.lastBlock && this.d.now() - this.lastTick < IDLE_TICK_MS) return
 		this.lastBlock = block

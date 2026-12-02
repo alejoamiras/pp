@@ -82,10 +82,12 @@ All keys live in `~/.config/pp/testnet.env`, outside every repository: directory
 - Each command parses the file itself and keeps only the names it needs. It refuses a file or directory
   another user owns or that group or others can read, a link, and a file with a second hard link. Only
   `deploy-pool`'s Forge child gets a key in its environment, and that child is a private copy of the bytes
-  at `PP_FORGE` or `~/.cache/pp/tools/foundry-1.7.1/forge` that hashed to `toolchain.json`'s digest, hashed
-  before any key is read. The copy is made under the run root (a rehearsal's `PP_TESTNET_RUN_ROOT`, else
-  `~/.cache/pp/testnet/`) and removed when the run ends. A run killed outright (SIGKILL, a crash) leaves it
-  in `forge-*/` under that root, which is safe to delete; a passing rehearsal removes its root whole.
+  at `PP_FORGE` or `~/.cache/pp/tools/foundry-1.7.1/forge` that hashed to `packages/pp-env/toolchain.json`'s digest, hashed
+  before any key is read. `deploy-pool` copies them under the run root (a rehearsal's `PP_TESTNET_RUN_ROOT`,
+  else `~/.cache/pp/testnet/`); pp-env checks that copy again and runs its own, under
+  `~/.cache/pp/pp-env/checked/`. Both are removed when the run ends. A run killed outright (SIGKILL, a crash)
+  leaves them: `forge-*/` under the run root, which is safe to delete, and pp-env's, which the next check
+  removes; a passing rehearsal removes its root whole.
 - No value is ever formatted into output; every line a command prints is also scrubbed of the values it
   loaded. Every command refuses to run while `SEED` is set, which makes Aztec's randomness predictable.
 - One address is funded by hand: the L1 deployer. `fund` tops each other L1 address up to the summed
@@ -139,7 +141,7 @@ already sent, each named by its `funded` line.
 | `keys` | writes every missing name | creates the key file; prints addresses |
 | `addresses` | every name | prints every key's address, for `expected`; no network |
 | `fund [--quote]` | L1 deployer | tops the other L1 addresses up to their roles' budgets |
-| `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary (`PP_FORGE`, else `~/.cache/pp/tools/foundry-1.7.1/forge`, where `deploy-pool` takes it) with FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
+| `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary (`PP_FORGE`, else `~/.cache/pp/tools/foundry-1.7.1/forge`, where `deploy-pool` takes it), and from its checked copy FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
 | `deploy-pool` (own) | pool deployer | the pinned pool, built with no key and checked against `pool-creation-codes.json` before its key reaches Forge; the test token minted to the canary owner, the postman role for the ASP key, every contract's runtime code checked against the build |
 | `asp --owner <address>…` (own) | ASP postman | the mock ASP on its loopback port: approves only the deposits of the owners given, each the canary owner or the demo owner, posts roots, serves reads only |
 | `asp --any-depositor [--owner <address>…]` (own) | ASP postman | the same, approving the owners' deposits (zero or more) and anyone else's within the file's `mockAsp` bounds, which no flag overrides; refused before any key without that block; one root post attempt per `postWindowSec`, and a `post_unpaid` line naming the postman when it cannot pay |
@@ -162,6 +164,10 @@ by a quarter, paying at least four times the estimate.
 
 When `open` exits on a lagging read, or on the two endpoints disagreeing on the guardian's nonce, run it
 again.
+
+`deploy-pool`, `asp`, `seed` and every rehearsal part but `pause` check pp-env's fetched checkout against
+its fetch before they load any of its code, and refuse one that changed since, naming the file. Delete
+the directory the refusal names, run `bun run --cwd packages/pp-env fetch`, then the command again.
 
 Run order for the own target: `keys`, `addresses` (commit `expected`, the demo accounts included), `fund`,
 `verify-inputs`, `deploy-pool`, `verify-deployment --pool-only`, `asp` with an `--owner` for the canary
@@ -209,7 +215,7 @@ of that label is made, which removes those whose owner is gone, or the host rebo
 | Flag | Runs a command |
 |---|---|
 | `--rehearse <stack manifest>` | against the local stack, at exactly that manifest's L1 and node URLs, with sandbox keys from `PP_REHEARSE_<name>` (L1 keys must be anvil's); it never opens a key file |
-| `--rehearse-fork <url>` | L1 commands only (a fork has no Aztec node of its own) against a loopback anvil fork of Sepolia, once the URL answers as the pinned anvil; it reads there and sends there. Its key file is the one under `PP_TESTNET_SCRATCH_HOME`, which must be set and must be neither `$HOME`'s, which a live run reads, nor that of this account's home in the password database; a key file that is a link is refused |
+| `--rehearse-fork <url>` | L1 commands only (a fork has no Aztec node of its own) against a loopback anvil fork of Sepolia, once the URL answers as the pinned anvil; it reads there and sends there. Its key file is the one under `PP_TESTNET_SCRATCH_HOME`, which must be set and must be neither `$HOME`'s, which a live run reads, nor that of this account's home in the password database; a key file that is a link is refused. Never put a copy of the live key file in a rehearsal's scratch home: a fork signs with Sepolia's chain id, so a transaction it signs with a live key can be sent to Sepolia until that key's nonce moves past it |
 | `--rehearse-fork-send <url>` | with `--rehearse-fork` only, refused alone: sends go to this loopback endpoint in front of the fork instead, which must be the file's `l1SendRpc` and answer as the pinned anvil too. The command line names it; the file alone cannot move where a fork run sends |
 
 ## Stopping the bot

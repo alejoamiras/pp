@@ -93,14 +93,19 @@ type ExitSide = {
 	exits: Pick<AztecPort, "ragequit"> & ExitPort
 	withdraw: Pick<AztecPort, "exitPublic" | "exitPrivate">
 }
+/** Set once the exits load, so forgetting before then loads nothing. */
+let loadedExits: ExitPort | null = null
+let forgets = 0
 /** The exits and the withdrawals share one bridge client, in the chunk the build lets carry it. */
 const loadExits = loadOnce(
 	(): Promise<ExitSide> =>
 		Promise.all([sessionChunk(), loadAztec()]).then(([m, side]) => {
 			const client = m.exitClient(manifest)
 			const notes: AztecPort["notesByLabel"] = (owner, label) => side.port.notesByLabel(owner, label)
+			const exits = m.stackExits({ manifest, deployment, aztec: side.deps, notes, l1, client })
+			loadedExits = exits
 			return {
-				exits: m.stackExits({ manifest, deployment, aztec: side.deps, notes, l1, client }),
+				exits,
 				withdraw: m.stackWithdraw({
 					aztec: side.deps,
 					allowList,
@@ -165,10 +170,25 @@ const aztec: AztecPort = {
 	payRequest: async (from, a, on) => (await loadRequests()).payRequest(from, a, on),
 	requestCodes: async (owner) => (await loadRequests()).requestCodes(owner),
 }
+/**
+ * `read` on the loaded exits. A read asked for before a `forget` it reaches the exits after is
+ * forgotten once it starts, so it keeps nothing for the next account.
+ */
+async function exitRead<T>(read: (e: ExitSide["exits"]) => Promise<T>): Promise<T> {
+	const at = forgets
+	const { exits } = await loadExits()
+	const started = read(exits)
+	if (at !== forgets) exits.forget()
+	return started
+}
 const exits: ExitPort = {
-	tickets: async (payee) => (await loadExits()).exits.tickets(payee),
-	status: async (t) => (await loadExits()).exits.status(t),
+	tickets: (payee) => exitRead((e) => e.tickets(payee)),
+	status: (t) => exitRead((e) => e.status(t)),
 	settle: async (t, from, on) => (await loadExits()).exits.settle(t, from, on),
+	forget: () => {
+		forgets++
+		loadedExits?.forget()
+	},
 }
 /** The allow list loads on first use; its worker starts at the first check. */
 let allowPort: AllowListPort | null = null

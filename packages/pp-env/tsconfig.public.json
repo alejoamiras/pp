@@ -15,6 +15,8 @@
 		"src/env/pins.ts",
 		"src/env/tools.ts",
 		"src/env/fetch/**/*.ts",
+		"src/env/verified.ts",
+		"src/sepolia/deploy.ts",
 		"src/env/harness/**/*.ts",
 		"scripts/**/*.ts"
 	]

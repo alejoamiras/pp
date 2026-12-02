@@ -1,32 +1,28 @@
-import { spawnSync } from "node:child_process"
-import { existsSync } from "node:fs"
-import { homedir } from "node:os"
 import { join } from "node:path"
+import { checkedTool, FOUNDRY, TOOLS_DIR } from "@pp/pp-env/toolchain"
 import { claimPort, releaseNamed } from "@pp/run-isolation/ports"
 import { type CleanupStack, killGroup, type OwnedChild, spawnOwned } from "@pp/run-isolation/process"
 import { hostOf, httpRpc, type Rpc } from "./rpc.ts"
 
 /** The repository's Foundry pin. Aztec's bundled anvil is newer and is never used for the fork. */
-export const FOUNDRY_VERSION = "1.7.1"
+export const FOUNDRY_VERSION = FOUNDRY.version
 /** What that anvil answers to `web3_clientVersion`; writers refuse a node that answers anything else. */
 export const ANVIL_CLIENT_VERSION = `anvil/v${FOUNDRY_VERSION}`
 
-/** The first `tool` reporting the pinned version: on `PATH` (CI installs it there), then the repository's tool cache. */
+/**
+ * A private copy of the pinned `tool`, from the first candidate whose bytes hash to the pin: `PATH`'s (CI
+ * installs it there), then the repository's tool cache. No candidate runs before it is checked.
+ */
 export function resolveFoundry(
 	tool: "anvil" | "forge",
-	candidates = [Bun.which(tool), join(homedir(), `.cache/pp/tools/foundry-${FOUNDRY_VERSION}/${tool}`)],
-): string {
-	const tried: string[] = []
-	for (const bin of candidates) {
-		if (!bin || !existsSync(bin)) continue
-		const first = spawnSync(bin, ["--version"], { encoding: "utf8" }).stdout?.split("\n")[0] ?? ""
-		if (first === `${tool} Version: ${FOUNDRY_VERSION}`) return bin
-		tried.push(`${bin} (${first || "no version"})`)
-	}
-	throw new Error(`no ${tool} ${FOUNDRY_VERSION} found; tried ${tried.join(", ") || "nothing"}. Install Foundry ${FOUNDRY_VERSION}.`)
+	candidates: readonly (string | null)[] = [Bun.which(tool), join(TOOLS_DIR, tool)],
+	want?: string,
+): Promise<string> {
+	const paths = candidates.filter((c): c is string => !!c)
+	return want === undefined ? checkedTool(tool, paths) : checkedTool(tool, paths, want)
 }
 
-export const resolveAnvil = (candidates?: (string | null)[]) => resolveFoundry("anvil", candidates)
+export const resolveAnvil = (candidates?: readonly (string | null)[], want?: string) => resolveFoundry("anvil", candidates, want)
 
 export interface ForkAnvil {
 	/** The loopback URL of the anvil this run spawned; the only URL a writer binds to. */
@@ -54,7 +50,7 @@ type StartOptions = {
  * acceptable for a keyless endpoint only.
  */
 export async function startForkAnvil(o: StartOptions): Promise<ForkAnvil> {
-	const bin = o.bin ?? resolveAnvil()
+	const bin = o.bin ?? (await resolveAnvil())
 	const port = await claimPort(o.runId, "fork-anvil")
 	// A deadline can land while the claim is in flight, after teardown has released this run's rows.
 	if (o.signal?.aborted) {

@@ -6,10 +6,11 @@
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, NO_WAIT } from "@aztec-labs/aztec.js/contracts"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
-import { type AztecNode, createAztecNodeClient, waitForTx } from "@aztec-labs/aztec.js/node"
+import { type AztecNode, waitForTx } from "@aztec-labs/aztec.js/node"
 import { type ExecutionPayload, mergeExecutionPayloads, TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { bridgeNode } from "@pp/bridge-core/node-transport"
 import type { Hex } from "viem"
 import type { AppContract } from "../capabilities"
 import { SPONSORED_CALLS_PER_TX } from "../chunks"
@@ -28,14 +29,14 @@ const SEND_TIMEOUT_S = 180
 
 export interface AztecDeps {
 	deployment: Pick<Deployment, AppContract | "chainId">
-	node: Pick<AztecNode, "getContract" | "getTxReceipt" | "getNodeInfo" | "getPublicLogsByTags" | "getPublicStorageAt">
+	node: Pick<AztecNode, "getContract" | "getTxReceipt" | "getNodeInfo" | "getPublicLogsByTags" | "getPublicStorageAt" | "getChainTips">
 	/** The live connection's wallet, or `null`. */
 	current(): HeldWallet | null
 }
 
-/** The deps over the target's node; `current` is the page's connector's. */
+/** The deps over the target's node, each request ending at the bridge node's deadline; `current` is the page's connector's. */
 export function aztecDeps(nodeUrl: string, deployment: AztecDeps["deployment"], current: AztecDeps["current"]): AztecDeps {
-	return { deployment, node: createAztecNodeClient(nodeUrl), current }
+	return { deployment, node: bridgeNode(nodeUrl), current }
 }
 
 export interface AztecSend {

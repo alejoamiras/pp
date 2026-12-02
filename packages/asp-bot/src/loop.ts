@@ -2,7 +2,8 @@ import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
 import type { BirthCounts, BirthScan } from "./births/reader"
 import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, MAX_HELD_ROOT_AGE_SEC, type PostArgs } from "./decide"
-import type { Prepared, SnapshotBook } from "./server"
+import { errorText } from "./error-text"
+import { MAX_HELD_PER_SEQUENCE, type Prepared, type SnapshotBook } from "./server"
 
 /**
  * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `checkpoint`, by
@@ -55,24 +56,21 @@ type Halt =
 /** `asp_deferred`: the ASP API is needed but its request floor has not passed; not logged, since it repeats every tick. */
 export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred" | "error" }
 
-/** The part of a tick that was running, as `tick_failed` names it: each read, the API attempt, then the send. */
+/** The part of a tick that was running, as `tick_failed` and `tick_abandoned` name it: each read, the API attempt, then the send. */
 export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "post"
 
 type Pool = { root: bigint; leaves: bigint[] }
+type PendingSend = { sequence: bigint; poolRoot: bigint; birthRoot: bigint; readTime: bigint }
+
+/** Sends held in `pending`, and sequences in `evicted`, in all: sends go at the sequence after the record's. */
+const MAX_PENDING_SENDS = 2 * MAX_HELD_PER_SEQUENCE
+
+const later = (a: bigint | null | undefined, b: bigint): bigint => (a === null || a === undefined || b > a ? b : a)
+
 /** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
 type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
 const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
-
-/** A rejection as text, without throwing for one that cannot be printed, such as a null-prototype object. */
-function errorText(e: unknown): string {
-	if (e instanceof Error) return e.message
-	try {
-		return String(e)
-	} catch {
-		return "an error that cannot be printed"
-	}
-}
 
 const ROOT_MISMATCH = {
 	why: "the ASP's leaves do not hash to the selected Ethereum block's root; around an update either side can lead",
@@ -103,8 +101,10 @@ export class Poster {
 	private held: Pool | null = null
 	private lastReadTime: bigint | null = null
 	private lastChangeReadTime: bigint | null = null
-	/** List-changing posts sent but not known to have landed, with their read times. */
-	private pending: { sequence: bigint; poolRoot: bigint; birthRoot: bigint; readTime: bigint }[] = []
+	/** List-changing posts sent but not known to have landed, with their read times; see `notePending` for the bound. */
+	private pending: PendingSend[] = []
+	/** Per sequence, the latest read of a send dropped from `pending` at its bound, which may still land unseen. */
+	private evicted = new Map<bigint, bigint>()
 	/** The newest selected block at which `pool` was matched, where a bot with a cadence can still post it. */
 	private poolAt: L1Block | null = null
 	/** Whether a list change has been held since the last landed post. */
@@ -119,8 +119,14 @@ export class Poster {
 	private confirmedAt: bigint | null = null
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
 	private resetAt: bigint | null = null
-	/** The running tick: its start, its birth counts once scanned, and its duration when it decided. */
-	private ctx: { started: number; step: Step; counts?: BirthCounts; decidedMs?: number } = { started: 0, step: "tip" }
+	/**
+	 * The running tick: its start, its birth counts once scanned, its duration when it decided, and whether the stop
+	 * had come when a failure first surfaced, before the ask that follows a decision.
+	 */
+	private ctx: { started: number; step: Step; counts?: BirthCounts; decidedMs?: number; stoppedAtFailure?: boolean } = {
+		started: 0,
+		step: "tip",
+	}
 	/** The sorted birth leaves and root last built, rebuilt only when the leaves differ. */
 	private births: { leaves: bigint[]; root: bigint } | null = null
 	/** The lowest pending count since it last dropped, and the ticks since then; `warned` once per stall. */
@@ -134,7 +140,9 @@ export class Poster {
 	 * `now` (default `performance.now()`) must be monotonic. `listCadenceSec`
 	 * (default 0) is the least Aztec chain time between two list-changing posts, read times on both sides.
 	 * A tick that takes longer than `tickWarnSec` (default 300) to decide writes `tick_slow`; pending births
-	 * that stop falling, and unresolved ones, warn after `pendingStallTicks` ticks (default 10).
+	 * that stop falling, and unresolved ones, warn after `pendingStallTicks` ticks (default 10). A tick that fails
+	 * once `stopping` returns true writes `tick_abandoned` instead of `tick_failed`, since teardown stops the
+	 * wallet and the reads under a running tick.
 	 */
 	constructor(
 		private readonly ports: Ports,
@@ -147,6 +155,7 @@ export class Poster {
 			listCadenceSec?: bigint
 			tickWarnSec?: number
 			pendingStallTicks?: number
+			stopping?: () => boolean
 		},
 	) {}
 
@@ -156,7 +165,8 @@ export class Poster {
 		try {
 			return await this.run(postNow)
 		} catch (e) {
-			this.log("tick_failed", { step: this.ctx.step, error: errorText(e) })
+			const abandoned = this.ctx.stoppedAtFailure ?? this.stopping()
+			this.log(abandoned ? "tick_abandoned" : "tick_failed", { step: this.ctx.step, error: errorText(e) })
 			return { post: false, reason: "error" }
 		} finally {
 			const ms = this.ctx.decidedMs ?? this.elapsedMs()
@@ -167,6 +177,10 @@ export class Poster {
 
 	private now(): number {
 		return this.opts.now ? this.opts.now() : performance.now()
+	}
+
+	private stopping(): boolean {
+		return this.opts.stopping?.() ?? false
 	}
 
 	private elapsedMs(): number {
@@ -206,9 +220,13 @@ export class Poster {
 		const record = await p.record(tip.hash)
 		// `set_poster` clears at a sequence of its own, so a cleared sequence names one reset: a list cached
 		// before it is dropped once, and one fetched since is reused while the chain's root stays the same.
-		// A second reset drops that list too.
+		// A second reset drops that list too, and a reset forgets the sends outstanding before it.
 		const resetAt = record.poolRoot === 0n ? record.sequence : null
-		if (resetAt !== null && resetAt !== this.resetAt) this.drop()
+		if (resetAt !== null && resetAt !== this.resetAt) {
+			this.drop()
+			this.pending = []
+			this.evicted.clear()
+		}
 		this.resetAt = resetAt
 		// Before any other read can fail: after `set_poster` clears the roots, `/latest` must stop serving.
 		this.book.setCurrent(record)
@@ -241,10 +259,14 @@ export class Poster {
 		if (!at) return { post: false, reason: "asp_root_mismatch" }
 		try {
 			return await this.decideOn(tip, record, at, postNow, l1Ceiling)
+		} catch (e) {
+			this.ctx.stoppedAtFailure = this.stopping()
+			throw e
 		} finally {
-			// After the decision, a failed send included, so the ask never counts toward a post's lag or `tick_slow`.
+			// After the decision, a failed send included, so the ask never counts toward a post's lag or `tick_slow`;
+			// never once teardown has begun.
 			this.ctx.decidedMs ??= this.elapsedMs()
-			if (matched && this.pool?.root === root) await this.confirm(this.pool, selected, tip.time)
+			if (!this.stopping() && matched && this.pool?.root === root) await this.confirm(this.pool, selected, tip.time)
 		}
 	}
 
@@ -258,7 +280,7 @@ export class Poster {
 		this.watch(scan.counts)
 		// A set missing an unjudged birth would drop it from the next root.
 		if (!scan.leaves) {
-			return this.halt("births_pending", { error: errorText(scan.error) })
+			return this.halt("births_pending", scan.error === undefined ? {} : { error: errorText(scan.error) })
 		}
 		const birthLeaves = [...scan.leaves].sort(ascending)
 		const birthRoot = this.birthRoot(birthLeaves)
@@ -343,7 +365,7 @@ export class Poster {
 			return { post: false, reason: "lag" }
 		}
 		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
-		if (changes) this.pending.push({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
+		if (changes) this.notePending({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
 		// Held once the node acknowledges the transaction: the record names the sequence once the post is proposed,
 		// before `post` resolves at the checkpoint. A send that fails before then holds nothing, so one whose
 		// acknowledgement was lost can land without a body here; `holdCurrent` holds it again while the lists match.
@@ -351,7 +373,7 @@ export class Poster {
 		this.book.setCurrent(args)
 		this.lastReadTime = readTime
 		if (changes) this.lastChangeReadTime = readTime
-		this.pending = this.pending.filter((s) => s.sequence > args.sequence)
+		this.forgetThrough(args.sequence)
 		const held = this.holding
 		this.holding = false
 		this.log("posted", { ...args, readTime, inclusionTime, age: inclusionTime - args.rootTime, ...(held ? { held } : {}) })
@@ -370,17 +392,58 @@ export class Poster {
 	}
 
 	/**
-	 * A change post whose send failed may still have landed: a record at its sequence with its roots says
-	 * so, and it starts the cadence. A pending post at or below the record's sequence can no longer land.
+	 * A change post whose send failed may still have landed: a record at its sequence with its roots says so, and it
+	 * starts the cadence. So may one dropped at the bound, whose roots are gone: a record at its sequence with roots no
+	 * held send has, and not a reset, starts the cadence from the latest read dropped there. A pending post at or below
+	 * the record's sequence can no longer land.
 	 */
 	private noteLanded(record: RootRecord): void {
 		const ours = this.pending.find(
 			(s) => s.sequence === record.sequence && s.poolRoot === record.poolRoot && s.birthRoot === record.birthRoot,
 		)
-		this.pending = this.pending.filter((s) => s.sequence > record.sequence)
-		if (!ours) return
-		if (this.lastChangeReadTime === null || ours.readTime > this.lastChangeReadTime) this.lastChangeReadTime = ours.readTime
+		const evicted = record.poolRoot === 0n ? undefined : this.evicted.get(record.sequence)
+		this.forgetThrough(record.sequence)
+		const landed = ours?.readTime ?? evicted
+		if (landed === undefined) return
+		this.lastChangeReadTime = later(this.lastChangeReadTime, landed)
 		this.holding = false
+	}
+
+	/** Forgets every send, held or dropped, at or below `sequence`. */
+	private forgetThrough(sequence: bigint): void {
+		this.pending = this.pending.filter((s) => s.sequence > sequence)
+		for (const k of [...this.evicted.keys()]) if (k <= sequence) this.evicted.delete(k)
+	}
+
+	/**
+	 * Notes a list-changing send once per pair of lists at its sequence, with the latest read of the pair, since any of
+	 * its sends may be the one that lands. Past {@link MAX_HELD_PER_SEQUENCE} pairs at one sequence, or
+	 * {@link MAX_PENDING_SENDS} in all, the oldest is dropped into `evicted`, which leaves the cadence alone until a
+	 * record at its sequence shows it may have landed.
+	 */
+	private notePending(s: PendingSend): void {
+		const same = this.pending.find((p) => p.sequence === s.sequence && p.poolRoot === s.poolRoot && p.birthRoot === s.birthRoot)
+		if (same) {
+			same.readTime = later(same.readTime, s.readTime)
+			return
+		}
+		this.pending.push(s)
+		for (let oldest = this.overBound(s.sequence); oldest; oldest = this.overBound(s.sequence)) {
+			this.pending = this.pending.filter((p) => p !== oldest)
+			// Re-set last, so the bound on `evicted` drops the sequence dropped into longest ago.
+			const was = this.evicted.get(oldest.sequence)
+			this.evicted.delete(oldest.sequence)
+			this.evicted.set(oldest.sequence, later(was, oldest.readTime))
+			const [first] = this.evicted.keys()
+			if (this.evicted.size > MAX_PENDING_SENDS && first !== undefined) this.evicted.delete(first)
+		}
+	}
+
+	/** The send to drop: the oldest at `sequence` past its bound, else the oldest of all past theirs. */
+	private overBound(sequence: bigint): PendingSend | undefined {
+		const at = this.pending.filter((p) => p.sequence === sequence)
+		if (at.length > MAX_HELD_PER_SEQUENCE) return at[0]
+		return this.pending.length > MAX_PENDING_SENDS ? this.pending[0] : undefined
 	}
 
 	private cadence(): bigint {
@@ -490,13 +553,13 @@ export class Poster {
 		else this.log("asp_root_differs", { ...fields, apiRoot })
 	}
 
+	/** Forgets the feed's sets. Outstanding sends stay: a feed that mismatches says nothing about what can still land. */
 	private drop(): void {
 		this.pool = null
 		this.confirmedAt = null
 		this.poolAt = null
 		this.held = null
 		this.holding = false
-		this.pending = []
 	}
 
 	/** Serves the current record when its roots and lengths are the lists this process holds, as after a restart. */

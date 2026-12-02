@@ -2,6 +2,7 @@ import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from "n
 import { BN254_P } from "@pp/bridge-spec"
 import { type Hex, MAX_LEAVES } from "@pp/label-paths"
 import pkg from "../package.json" with { type: "json" }
+import { fixed } from "./error-text"
 
 const DECIMAL = /^(0|[1-9][0-9]{0,77})$/
 const HEX_WORD = /^0x[0-9a-fA-F]{1,64}$/
@@ -25,8 +26,13 @@ export type AspRequest = { userAgent?: string; timeoutMs?: number }
 const LEAVES = "association-set/leaves"
 const ROOT = "association-set/root"
 
-/** Raised with a fixed message: nothing the API or the URL holds reaches a log through it. */
-class AspError extends Error {}
+/** Raised with a fixed message, a path and a reason: nothing the API or the URL holds reaches a log through it. */
+class AspError extends Error {
+	constructor(message: string) {
+		super(message)
+		fixed(this)
+	}
+}
 
 const tooLarge = (path: string) => new AspError(`${path}: the answer exceeds ${MAX_BODY_BYTES} bytes`)
 

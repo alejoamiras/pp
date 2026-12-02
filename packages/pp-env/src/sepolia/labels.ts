@@ -28,11 +28,13 @@ export type Labels = {
 
 /**
  * The X25519 pair is a pure function of the postman key: a restarted ASP decrypts every deposit its
- * predecessor approved and rebuilds the same set from the chain alone.
+ * predecessor approved and rebuilds the same set from the chain alone. `onSecret` receives its private key
+ * once, for a caller that scrubs what it prints.
  */
-export async function createLabels(postmanKey: Hex): Promise<Labels> {
+export async function createLabels(postmanKey: Hex, onSecret?: (value: Hex) => void): Promise<Labels> {
 	const crypto = new AspCrypto()
 	const keys = crypto.pairFrom(hexToBytes(keccak256(concat([KEY_DOMAIN, postmanKey]))))
+	onSecret?.(keys.privateKey)
 	const hashService = await PoseidonHashService.create()
 	const notes = new NoteComputationService({ hashService, cryptoService: crypto })
 	const merkle = new MerkleService({ hashService })

@@ -1,0 +1,3 @@
+# `bun test` runs no exit listener, so each test process removes its checked tool copies here.
+[test]
+preload = ["./test/checked-copies.ts"]

@@ -144,6 +144,11 @@ describe("requests", () => {
 		const logged = (await paymentsOf(code.commitment)).map((p) => [p.payer.toString(), p.amount, p.txHash.toString(), p.block])
 		expect(logged).toEqual([[payer.from.toString(), 30n, paid.receipt.txHash.toString(), payBlock]])
 		expect(await publicBalance(payer.token, payer.from)).toBe(20n)
+		// The node's words for a second payment, which the page reads as paid only with this completion value.
+		const completion = await siloedRequestCompletion({ token, commitment: code.commitment })
+		await expect(
+			payer.token.methods.pay_request(code.commitment, code.key, 1n).simulate({ from: payer.from } as never),
+		).rejects.toThrow(`duplicate siloed nullifier 0x${completion.toString(16).padStart(64, "0")}`)
 
 		paidNotes.push([code.label, 30n])
 		expect(await recipient.wallet.getAddressBook()).toEqual([])

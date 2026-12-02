@@ -3,9 +3,9 @@
  * for whom, so a sign-out can drop the pool side alone.
  */
 import { type Query, type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useRef, useSyncExternalStore } from "react"
+import { useCallback, useRef, useState, useSyncExternalStore } from "react"
 import type { Address } from "viem"
-import { codeOf } from "../data/errors"
+import { codeOf, StatusLimitReached } from "../data/errors"
 import type { AztecAddress, ExitTicket, LabelCheck } from "../data/stack-types"
 import { listPost, spendFresh } from "../data/list-post"
 import type { AllowListProgress, AllowListView, AztecPort, ExitRow, Session } from "../data/ports"
@@ -84,13 +84,27 @@ export function useRequestCodes(aztec: AztecPort, account: AztecAddress | null, 
 	})
 }
 
-/** A paid request stays paid, so its status stops polling once read. */
+const limited = (q: { state: { error: unknown } }) => q.state.error instanceof StatusLimitReached
+
+/**
+ * Polls while on screen, a paid request too, so a payment the chain drops reads "waiting" again. A
+ * failed poll is not retried. Once the query has answered, a failure stays its error through any
+ * refetch until a poll succeeds; one that never answered is pending ("Checking") while it refetches.
+ * Once a poll in this mount stops at its page limit the query reads nothing more (poll, focus,
+ * reconnect, a refresh after another send); mounting the list reads again.
+ */
 export function useRequestStatus(source: DataSource, commitment: bigint) {
-	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
+	const client = useQueryClient()
+	const poll = client.getDefaultOptions().queries?.refetchInterval
+	const queryKey = ["request-status", commitment.toString()]
+	// Counted, not timed: a clock step or a remount in the same millisecond cannot move the latch.
+	const [errorsAtMount] = useState(() => client.getQueryState(queryKey)?.errorUpdateCount ?? 0)
 	return useQuery({
-		queryKey: ["request-status", commitment.toString()],
+		queryKey,
 		queryFn: () => source.receipts.requestStatus(commitment),
-		refetchInterval: (q) => (q.state.data === "paid" || typeof poll !== "number" ? false : poll),
+		enabled: (q) => !(limited(q) && q.state.errorUpdateCount > errorsAtMount),
+		retry: false,
+		refetchInterval: typeof poll === "number" ? poll : false,
 	})
 }
 

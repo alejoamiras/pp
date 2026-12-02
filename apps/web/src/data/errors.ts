@@ -292,6 +292,17 @@ export function messageMatches(err: unknown, re: RegExp): boolean {
 	return false
 }
 
+/**
+ * The first capture of every match of the global `re` in the messages of `err`'s chain. A wallet
+ * transport's JSON envelope is one message, so a value inside it is found too.
+ */
+export function messageCaptures(err: unknown, re: RegExp): string[] {
+	const out: string[] = []
+	for (const e of chain(err))
+		if (typeof e.message === "string") for (const m of e.message.matchAll(re)) if (m[1] !== undefined) out.push(m[1])
+	return out
+}
+
 /** wallet-sdk 6.0.0's extension transport throws each wallet error as `new Error(JSON.stringify(error))`. */
 function sdkEnvelope(message: unknown): Record<string, unknown> | null {
 	if (typeof message !== "string" || !message.startsWith("{")) return null
@@ -433,6 +444,18 @@ export function claimedOf(err: unknown): ReadonlySet<string> {
 	if (codeOf(err) !== "NOT_CLAIMABLE") return new Set()
 	const ids = (err as { claimed?: unknown }).claimed
 	return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [])
+}
+
+/**
+ * A request-status poll that stopped at its page limit. It reads unknown like any failed status read,
+ * with the same code and copy; the list stops asking until it is mounted again, since the payments in
+ * the window only grow and an automatic retry could only stop at the limit again.
+ */
+export class StatusLimitReached extends BridgeFailure {
+	constructor() {
+		super("RPC_INCONSISTENT")
+		this.name = "StatusLimitReached"
+	}
 }
 
 /** Why a label could not be checked; `retryInMs` is how long a manual Check again must wait. */

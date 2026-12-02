@@ -345,7 +345,9 @@ describe("connect", () => {
 
 describe("the shell", () => {
 	test("the page carries the plain recovery sentence and Details the precise one; Forget this device signs out and deletes this device's records", async () => {
-		const app = renderApp({ patch: (s) => ({ ...s, sessions: { ...s.sessions, forget: vi.fn(s.sessions.forget) } }) })
+		const app = renderApp({
+			patch: (s) => ({ ...s, sessions: { ...s.sessions, forget: vi.fn(s.sessions.forget) }, exits: { ...s.exits, forget: vi.fn() } }),
+		})
 		screen.getByText(RECOVERY_PLAIN)
 		await clickSignIn(app.user)
 		await screen.findByText("Notes by label")
@@ -354,6 +356,7 @@ describe("the shell", () => {
 		await app.user.click(button("Forget this device"))
 		await app.user.click(button("Forget"))
 		await waitFor(() => expect(app.source.sessions.forget).toHaveBeenCalledOnce())
+		await waitFor(() => expect(app.source.exits.forget).toHaveBeenCalledOnce())
 		await app.user.keyboard("{Escape}")
 		await screen.findByRole("button", { name: "Sign in with Ethereum" })
 	})
