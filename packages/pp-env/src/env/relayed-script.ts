@@ -102,8 +102,15 @@ async function supervise(o: RunRelayedOptions, relay: SendRelay): Promise<string
 	// last step first, so the group is gone before its log is scrubbed and the signal raised again.
 	const teardown = new CleanupStack()
 	let out = ""
+	let unscrubbed: Error | undefined
 	teardown.push(async () => {
-		out = scrubbedLog(o)
+		try {
+			out = scrubbedLog(o)
+		} catch (e) {
+			// Named apart from cleanup's own failures, and quoting nothing the script printed.
+			const code = (e as NodeJS.ErrnoException).code ?? "error"
+			unscrubbed = new Error(`forge script's log ${o.logFile} could not be scrubbed (${code}) and may hold what it printed`)
+		}
 	})
 	let survived = false
 	teardown.push(async () => {
@@ -122,6 +129,7 @@ async function supervise(o: RunRelayedOptions, relay: SendRelay): Promise<string
 	await child.exited
 	clearInterval(timer)
 	await teardown.run()
+	if (unscrubbed) throw unscrubbed
 	const kept = survived ? " (a member of its group survived SIGKILL)" : ""
 	if (stalled) throw failure(`saw no new receipt for ${limit / 1000} s, so its process group was ended${kept}`, relay, o.relay, out)
 	if (child.exitReason() !== "exit code 0") throw failure(`ended with ${child.exitReason()}${kept}`, relay, o.relay, out)

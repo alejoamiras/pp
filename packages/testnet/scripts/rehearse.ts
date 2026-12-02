@@ -29,29 +29,22 @@ const LISTED: Record<string, readonly string[]> = {
 	stack: STACK_STEPS,
 	"canary-failures": CANARY_FAILURES_STEPS,
 }
-/** A part that imports pp-env's entries, which evaluate the fetched SDKs as they load: the checkout is verified first. */
-const fetched =
-	(load: () => Promise<Part>): (() => Promise<Part>) =>
-	async () => {
-		await verifiedCheckout()
-		return load()
-	}
 // Loaded on demand, so `--list` and `pause` need no pool checkout.
 const PARTS: Record<string, () => Promise<Part>> = {
-	fork: fetched(async () => (await import("../src/rehearse/fork")).forkRehearsal),
-	"send-faults": fetched(async () => (await import("../src/rehearse/send-faults")).sendFaultsRehearsal),
-	pool1: fetched(async () => {
+	fork: async () => (await import("../src/rehearse/fork")).forkRehearsal,
+	"send-faults": async () => (await import("../src/rehearse/send-faults")).sendFaultsRehearsal,
+	pool1: async () => {
 		const { operatorForkRehearsal } = await import("../src/rehearse/operator-fork")
 		return (log) => operatorForkRehearsal("pool1", log)
-	}),
-	stack: fetched(async () => {
+	},
+	stack: async () => {
 		const { stackRehearsal } = await import("../src/rehearse/stack")
 		return (log) => stackRehearsal(manifest as string, log)
-	}),
-	"canary-failures": fetched(async () => {
+	},
+	"canary-failures": async () => {
 		const { canaryFailuresRehearsal } = await import("../src/rehearse/canary-failures")
 		return (log) => canaryFailuresRehearsal(manifest as string, log)
-	}),
+	},
 	pause: async () => (await import("../src/rehearse/pause")).pauseRehearsal,
 }
 
@@ -81,6 +74,9 @@ if (process.env.SEED !== undefined) {
 	console.error("refused: SEED is set, which makes Aztec's randomness predictable; unset it")
 	process.exit(2)
 }
+// Every part but pause loads pp-env's entries, here or in the stack with-stack boots, and they evaluate the
+// fetched SDKs as they load: the checkout is verified before either.
+if (part !== "pause") await verifiedCheckout()
 const self = fileURLToPath(import.meta.url)
 if (ON_STACK.has(part) && !manifest) {
 	const withStack = join(dirname(fileURLToPath(import.meta.resolve("@pp/bridge-core"))), "..", "scripts", "with-stack.ts")

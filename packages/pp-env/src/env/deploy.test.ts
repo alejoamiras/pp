@@ -32,11 +32,12 @@ case "$1" in
 	build) if [ -e '${dir}/stale' ]; then echo "Compiling 3 files with Solc 0.8.32"; fi ;;
 	script)
 		case " $* " in *" --skip-simulation "*) echo skip-simulation >> '${dir}/forge.log' ;; esac
-		# With \`hang\` present, the key on both streams, then no exit. With \`probe\`, the key on both streams,
+		# With \`hang\` present, the key on both streams, its pid, then no exit. With \`probe\`, the key on both streams,
 		# its parent's pid, one send to the script's --rpc-url with its answer logged, then a failed exit.
 		prev=""; for a in "$@"; do [ "$prev" = "--rpc-url" ] && url="$a"; prev="$a"; done
 		if [ -e '${dir}/hang' ]; then
 			echo "pk=$PRIVATE_KEY"; echo "pk=$PRIVATE_KEY" >&2
+			echo $$ > '${dir}/hang.pid'
 			exec sleep 60
 		fi
 		if [ -e '${dir}/probe' ]; then
@@ -196,14 +197,51 @@ await deployPool({ ...${options}, client: {}, checkBuild: () => {}, scrub: (t) =
 		stdout: "ignore",
 		stderr: "ignore",
 	})
+	const pidFile = join(dir, "hang.pid")
 	try {
+		// The script writes its pid after both key lines, then sleeps as that pid.
 		const deadline = Date.now() + 30_000
-		while (!(existsSync(log) && (await readFile(log, "utf8")).includes("pk=")) && Date.now() < deadline) await Bun.sleep(50)
+		while (!existsSync(pidFile) && Date.now() < deadline) await Bun.sleep(50)
+		const script = Number(await readFile(pidFile, "utf8"))
 		child.kill("SIGINT")
 		await child.exited
-		expect([child.signalCode, await readFile(log, "utf8")]).toEqual(["SIGINT", "pk=[scrubbed]\npk=[scrubbed]\n"])
+		const running = (pid: number) => {
+			try {
+				process.kill(pid, 0)
+				return true
+			} catch {
+				return false
+			}
+		}
+		expect([child.signalCode, running(script), await readFile(log, "utf8")]).toEqual([
+			"SIGINT",
+			false,
+			"pk=[scrubbed]\npk=[scrubbed]\n",
+		])
 	} finally {
 		child.kill("SIGKILL")
 		await rm(join(dir, "hang"), { force: true })
+		await rm(pidFile, { force: true })
 	}
 }, 60_000)
+
+test("a scrub that fails is reported as such, quoting nothing the script printed", async () => {
+	const prevRegistry = process.env.PP_PORTS_REGISTRY
+	process.env.PP_PORTS_REGISTRY = join(dir, "ports.md")
+	try {
+		const relay = { sendUrl: "http://127.0.0.1:1", chainId: 11155111, senders: [SENDER.address], journalPath: join(dir, "scrub.jsonl") }
+		await expect(
+			deploy(
+				() => {},
+				true,
+				relay,
+				() => {
+					throw new Error("pk=0x11")
+				},
+			),
+		).rejects.toThrow(/^forge script's log .*forge-script\.log could not be scrubbed \(error\) and may hold what it printed$/)
+	} finally {
+		if (prevRegistry === undefined) delete process.env.PP_PORTS_REGISTRY
+		else process.env.PP_PORTS_REGISTRY = prevRegistry
+	}
+})

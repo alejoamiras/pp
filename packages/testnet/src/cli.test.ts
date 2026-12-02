@@ -639,8 +639,8 @@ describe("a keyed command loads fetched code only after the checkout verifies", 
 	it("every rehearsal part but the keyless pause", async () => {
 		const home = scratchHome()
 		const rehearse = fileURLToPath(new URL("../scripts/rehearse.ts", import.meta.url))
-		// A manifest path keeps the on-stack parts from booting a stack; nothing reads it before the check.
-		const extra = { PP_STACK_MANIFEST: join(home, "stack.json") }
+		// With no PP_STACK_MANIFEST, an on-stack part would start with-stack, which loads pp-env too.
+		const extra = { PP_STACK_MANIFEST: undefined }
 		const parts = ["fork", "send-faults", "pool1", "stack", "canary-failures"]
 		const results = await Promise.all(
 			parts.map(async (part) => [part, ...verifiedFirst(await script(rehearse, [part], home, extra, PRELOAD))]),
