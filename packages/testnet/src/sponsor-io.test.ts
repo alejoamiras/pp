@@ -1,0 +1,78 @@
+import { type Address, encodeAbiParameters, encodeEventTopics, type Hash, type Hex, type PublicClient } from "viem"
+import { describe, expect, it } from "vitest"
+import { FEE_JUICE_PORTAL_ABI, type TopUpJournal } from "./sponsor"
+import { l1Io } from "./sponsor-io"
+
+const A = (n: number): Address => `0x${n.toString(16).padStart(40, "0")}`
+const W = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
+const [PORTAL, DEPLOYER, OTHER] = [A(0xaa), A(0xbb), A(0xcc)]
+
+const J: TopUpJournal = {
+	chainId: 11155111,
+	portal: PORTAL,
+	deployer: DEPLOYER,
+	to: W(1),
+	mints: 3,
+	amount: "3000",
+	secret: W(2),
+	secretHash: W(3),
+	depositNonce: 9,
+	fromBlock: "100",
+}
+
+/** One DepositToAztecPublic log as a node returns it, for the journal's arguments unless told otherwise. */
+function log(o: { block: bigint; tx: Hash; key: Hex; index: bigint; address?: Address; amount?: bigint }) {
+	return {
+		address: o.address ?? PORTAL,
+		topics: encodeEventTopics({ abi: FEE_JUICE_PORTAL_ABI, eventName: "DepositToAztecPublic", args: { to: J.to } }),
+		data: encodeAbiParameters(
+			[{ type: "uint256" }, { type: "bytes32" }, { type: "bytes32" }, { type: "uint256" }],
+			[o.amount ?? BigInt(J.amount), J.secretHash, o.key, o.index],
+		),
+		blockNumber: o.block,
+		blockHash: W(0xb10c),
+		transactionHash: o.tx,
+		transactionIndex: 0,
+		logIndex: 0,
+		removed: false,
+	}
+}
+
+describe("findDeposit", () => {
+	it("takes only the deployer's transaction at the journal's nonce, searching every window up to the block asked", async () => {
+		const logs = [
+			log({ block: 150n, tx: W(0xc0), key: W(0xc1), index: 1n }),
+			log({ block: 160n, tx: W(0xd0), key: W(0xd1), index: 2n, address: A(0xee) }),
+			log({ block: 170n, tx: W(0xd8), key: W(0xd9), index: 3n, amount: 1n }),
+			log({ block: 180n, tx: W(0xe0), key: W(0xe1), index: 4n }),
+			log({ block: 5_200n, tx: W(0xf0), key: W(0xf1), index: 5n }),
+		]
+		const txs: Record<Hex, { from: Address; nonce: number }> = {
+			[W(0xc0)]: { from: OTHER, nonce: 9 },
+			[W(0xe0)]: { from: DEPLOYER, nonce: 8 },
+			[W(0xf0)]: { from: DEPLOYER, nonce: 9 },
+		}
+		const windows: [bigint, bigint][] = []
+		const l1 = {
+			getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
+				windows.push([fromBlock, toBlock])
+				return logs.filter((l) => l.blockNumber >= fromBlock && l.blockNumber <= toBlock)
+			},
+			getTransaction: async ({ hash }: { hash: Hex }) => txs[hash],
+			getBlockNumber: async () => 5_300n,
+		} as unknown as PublicClient
+		const io = l1Io({
+			l1,
+			send: l1,
+			sender: { wallet: {} } as never,
+			deployer: DEPLOYER,
+			c: { portal: PORTAL, fee: A(1), handler: A(2), inbox: A(3), mintAmount: 1000n },
+		})
+		expect(await io.findDeposit(J, 5_199n)).toBeUndefined()
+		expect(windows).toEqual([
+			[100n, 5_099n],
+			[5_100n, 5_199n],
+		])
+		expect(await io.findDeposit(J, "latest")).toEqual({ txHash: W(0xf0), key: W(0xf1), index: 5n })
+	})
+})

@@ -4,7 +4,7 @@
  * `seed`, `seed --recipient` and `seed --demo`, all through the real CLIs with every guard; then each L1
  * key's gas against its budget.
  */
-import { mkdirSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -19,11 +19,11 @@ import { sepolia } from "viem/chains"
 import type { FundedRole } from "../funding"
 import { generateKey, KEY_NAMES, keyFilePath, loadKeys } from "../keyfile"
 import { SEPOLIA } from "../network"
-import { configuredTarget, parseDeployment, type TestnetDeployment } from "../schema"
+import { configuredTarget, generationName, parseDeployment, type TestnetDeployment } from "../schema"
 import { forkReads } from "./fork-client"
 import { FORK_STEPS, stepsOf } from "./steps"
 import { budgetCheck, gasBySender } from "./gas"
-import { listeningPorts, runCli, startCli, untilEvent } from "./runner"
+import { type Event, listeningPorts, runCli, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, filesUnder, loadScratch, must, promote, type Scratch, writeScratch } from "./scratch"
 
 const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
@@ -197,8 +197,10 @@ async function liveFeeAssetHandler(): Promise<string> {
 const SPONSOR_MINTS = 2
 
 /**
- * `fund-sponsor --deposit-only` to the file's SponsoredFPC, then again: the first mints, approves and
- * deposits exactly its amount into the portal, the second finds that deposit journaled and sends nothing.
+ * `fund-sponsor --deposit-only` to the file's SponsoredFPC, then twice more: the first mints, approves and
+ * deposits exactly its amount into the portal; the second finds the deposit in its journal, and the third,
+ * its journal stripped of the deposit as a lost receipt leaves it, finds it on chain. Neither rerun moves
+ * the deployer's nonce.
  */
 async function fundSponsorDeposit(c: Ctx): Promise<void> {
 	const args = [
@@ -215,13 +217,37 @@ async function fundSponsorDeposit(c: Ctx): Promise<void> {
 	const field = (name: string, key: string) => BigInt(String(first.find((e) => e.event === name)?.[key]))
 	const amount = field("sponsor-quote", "amount")
 	const events = first.map((e) => String(e.event))
-	if (events.filter((e) => e === "minted").length !== SPONSOR_MINTS || !events.includes("deposited"))
+	const deposited = first.find((e) => e.event === "deposited")
+	if (events.filter((e) => e === "minted").length !== SPONSOR_MINTS || !deposited)
 		throw new Error(`fund-sponsor did not mint ${SPONSOR_MINTS} times and deposit: ${events.join(", ")}`)
 	if (field("balances-after", "portalFee") - field("balances-before", "portalFee") !== amount)
 		throw new Error(`the portal did not gain exactly the ${amount} deposited`)
-	const again = (await must(c, "fund-sponsor", args)).map((e) => String(e.event))
-	if (!again.includes("claim-pending") || again.some((e) => ["minted", "approved", "deposited"].includes(e)))
-		throw new Error(`the rerun after a landed deposit sent again: ${again.join(", ")}`)
+	for (const lost of [false, true]) await rerunDepositsNothing(c, args, deposited, lost)
+}
+
+/**
+ * Reruns `fund-sponsor` after a landed deposit, its journal first stripped of the deposit when `lost`: it
+ * must send nothing from the deployer, read through the fork, and record the deposit again only when `lost`.
+ */
+async function rerunDepositsNothing(c: Ctx, args: string[], deposited: Event, lost: boolean): Promise<void> {
+	const d = loadScratch(c)
+	const l1 = createPublicClient({ transport: http(c.forkUrl), ccipRead: false })
+	const deployer = d.expected?.l1Deployer as Address
+	const nonce = await l1.getTransactionCount({ address: deployer })
+	if (lost) {
+		const journal = join(String(c.env.PP_TESTNET_RUN_ROOT), `${generationName(d)}-rehearse-fork`, "fund-sponsor", "journal.json")
+		const { deposit: _, ...stripped } = JSON.parse(readFileSync(journal, "utf8")) as Record<string, unknown>
+		writeFileSync(journal, JSON.stringify(stripped), { mode: 0o600 })
+	}
+	const again = await must(c, "fund-sponsor", args)
+	const names = again.map((e) => String(e.event))
+	const found = again.find((e) => e.event === "deposited")
+	if (!names.includes("claim-pending") || names.some((e) => ["minted", "approved"].includes(e)))
+		throw new Error(`the rerun after a landed deposit sent again: ${names.join(", ")}`)
+	if (lost !== (found?.txHash === deposited.txHash && found?.key === deposited.key))
+		throw new Error(`the rerun ${lost ? "did not find the deposit on chain" : "recorded a deposit again"}: ${names.join(", ")}`)
+	if ((await l1.getTransactionCount({ address: deployer })) !== nonce)
+		throw new Error("a rerun after a landed deposit sent from the deployer")
 }
 
 /**
@@ -285,7 +311,9 @@ export const forkRehearsal = (log: (line: string) => void): Promise<ForkResult> 
 			if (!spent.demoOwner) throw new Error("the demo owner spent no gas, so its keystore was not registered from its own key")
 			return spent
 		})
-		await step("fund-sponsor --deposit-only, then a rerun that deposits nothing", () => fundSponsorDeposit(c))
+		await step("fund-sponsor --deposit-only, then reruns on its journal and on the chain that deposit nothing", () =>
+			fundSponsorDeposit(c),
+		)
 		await step("no key left", async () => assertNoKeyLeft(c, join(dir, "home"), [logFile, ...filesUnder(join(dir, "runs"))]))
 		return { block, gas, debit, poolSpentWei, steps: ran() }
 	})

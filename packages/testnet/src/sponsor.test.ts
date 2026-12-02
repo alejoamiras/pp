@@ -1,10 +1,20 @@
 import { readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
+import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { Address, Hex, PublicClient } from "viem"
 import { describe, expect, it } from "vitest"
 import { GuardError } from "./guards"
 import { scratchHome } from "./test-support"
-import { archiveJournal, feeContracts, mintCount, readJournal, recipientOf, type TopUpJournal, writeJournal } from "./sponsor"
+import {
+	archiveJournal,
+	feeContracts,
+	mintCount,
+	readJournal,
+	recipientOf,
+	type TopUpJournal,
+	withJournalLock,
+	writeJournal,
+} from "./sponsor"
 
 const guardOf = async (f: () => unknown) => {
 	try {
@@ -40,42 +50,82 @@ describe("recipientOf", () => {
 		expect(await recipientOf("sponsor", FPC, async () => FPC)).toBe(FPC)
 		expect(await guardOf(() => recipientOf("sponsor", FPC, async () => W(7)))).toBe("contracts")
 		expect(await recipientOf(W(0xab).toUpperCase().replace("0X", "0x"), FPC, async () => FPC)).toBe(W(0xab))
-		for (const bad of [undefined, A(5), `${W(1)}00`, "sponsors"])
+		for (const bad of [undefined, A(5), `${W(1)}00`, "sponsors", W(0), `0x${Fr.MODULUS.toString(16).padStart(64, "0")}`])
 			expect(await guardOf(() => recipientOf(bad, FPC, async () => FPC)), bad).toBe("argv")
+		const top = `0x${(Fr.MODULUS - 1n).toString(16).padStart(64, "0")}`
+		expect(await recipientOf(top, FPC, async () => FPC)).toBe(top)
 	})
 })
 
 describe("the journal", () => {
-	it("is written whole at mode 600, read back as written, and archived aside", () => {
+	const j: TopUpJournal = {
+		chainId: 11155111,
+		portal: A(1),
+		deployer: A(2),
+		to: W(1),
+		mints: 3,
+		amount: "3000",
+		secret: W(2),
+		secretHash: W(3),
+		depositNonce: 4,
+		fromBlock: "5",
+	}
+
+	it("is written whole at mode 600 with no file left beside it, read back as written, and archived aside", () => {
 		const dir = scratchHome()
 		const path = join(dir, "journal.json")
 		expect(readJournal(path)).toBeUndefined()
-		const j: TopUpJournal = { to: W(1), amount: "3000", secret: W(2), secretHash: W(3), depositNonce: 4, fromBlock: "5" }
 		writeJournal(path, j)
-		expect([readJournal(path), statSync(path).mode & 0o777, readdirSync(dir)]).toEqual([j, 0o600, ["journal.json"]])
+		writeJournal(path, { ...j, depositNonce: 5 })
+		expect([readJournal(path), statSync(path).mode & 0o777, readdirSync(dir)]).toEqual([
+			{ ...j, depositNonce: 5 },
+			0o600,
+			["journal.json"],
+		])
 		expect(archiveJournal(path, "claimed-1")).toBe(join(dir, "journal-claimed-1.json"))
 		expect([readJournal(path), readdirSync(dir)]).toEqual([undefined, ["journal-claimed-1.json"]])
+	})
+
+	it("is held by one run at a time, and free again once that run ends, even by a throw", async () => {
+		const path = join(scratchHome(), "journal.json")
+		let release = () => {}
+		const first = withJournalLock(path, () => new Promise<string>((r) => (release = () => r("first"))))
+		await new Promise((r) => setTimeout(r, 50))
+		expect(await guardOf(() => withJournalLock(path, async () => "second"))).toBe("journal")
+		release()
+		expect(await first).toBe("first")
+		expect(await guardOf(() => withJournalLock(path, async () => Promise.reject(new Error("boom"))))).toBe("error: boom")
+		expect(await withJournalLock(path, async () => "third")).toBe("third")
 	})
 })
 
 describe("feeContracts", () => {
 	const [ROLLUP, INBOX, PORTAL, FEE, HANDLER] = [A(1), A(2), A(3), A(4), A(5)]
 	const FEE_JUICE = W(5)
+	/** Each answer keyed by the contract asked, the function and its arguments, so a read of the wrong one answers nothing. */
 	type Chain = Record<string, unknown>
 	const ok: Chain = {
-		getFeeAssetPortal: PORTAL,
-		getFeeAsset: FEE,
-		UNDERLYING: FEE,
-		INBOX: INBOX,
-		L2_TOKEN_ADDRESS: FEE_JUICE,
-		FEE_ASSET: FEE,
-		minters: true,
-		mintAmount: 1000n,
+		[`${ROLLUP}.getFeeAssetPortal()`]: PORTAL,
+		[`${ROLLUP}.getFeeAsset()`]: FEE,
+		[`${PORTAL}.UNDERLYING()`]: FEE,
+		[`${PORTAL}.INBOX()`]: INBOX,
+		[`${PORTAL}.L2_TOKEN_ADDRESS()`]: FEE_JUICE,
+		[`${PORTAL}.ROLLUP()`]: ROLLUP,
+		[`${PORTAL}.VERSION()`]: 7n,
+		[`${HANDLER}.FEE_ASSET()`]: FEE,
+		[`${FEE}.minters(${HANDLER})`]: true,
+		[`${HANDLER}.mintAmount()`]: 1000n,
 	}
 	const client = (c: Chain) =>
-		({ readContract: async ({ functionName }: { functionName: string }) => c[functionName] }) as unknown as PublicClient
+		({
+			readContract: async ({ address, functionName, args = [] }: { address: Address; functionName: string; args?: unknown[] }) => {
+				const k = `${address}.${functionName}(${args.join(",")})`
+				if (!(k in c)) throw new Error(`no answer for ${k}`)
+				return c[k]
+			},
+		}) as unknown as PublicClient
 	const node = { feeJuicePortal: PORTAL, feeJuice: FEE, feeAssetHandler: HANDLER }
-	const file = { rollup: ROLLUP, inbox: INBOX }
+	const file = { rollup: ROLLUP, inbox: INBOX, rollupVersion: 7 }
 
 	it("reads every contract from a getter and the handler from the node, or from argv where there is no node", async () => {
 		const want = { portal: PORTAL, fee: FEE, handler: HANDLER, inbox: INBOX, mintAmount: 1000n }
@@ -85,15 +135,17 @@ describe("feeContracts", () => {
 
 	it("refuses any source that disagrees, and a handler from nowhere", async () => {
 		const cases: [string, Chain, Partial<typeof node> | undefined, Address | undefined][] = [
-			["rollup's asset", { ...ok, getFeeAsset: A(9) }, node, undefined],
-			["inbox", { ...ok, INBOX: A(9) }, node, undefined],
-			["L2 token", { ...ok, L2_TOKEN_ADDRESS: W(9) }, node, undefined],
+			["rollup's asset", { ...ok, [`${ROLLUP}.getFeeAsset()`]: A(9) }, node, undefined],
+			["inbox", { ...ok, [`${PORTAL}.INBOX()`]: A(9) }, node, undefined],
+			["portal's rollup", { ...ok, [`${PORTAL}.ROLLUP()`]: A(9) }, node, undefined],
+			["portal's version", { ...ok, [`${PORTAL}.VERSION()`]: 8n }, node, undefined],
+			["L2 token", { ...ok, [`${PORTAL}.L2_TOKEN_ADDRESS()`]: W(9) }, node, undefined],
 			["node's portal", ok, { ...node, feeJuicePortal: A(9) }, undefined],
 			["node's asset", ok, { ...node, feeJuice: A(9) }, undefined],
 			["argv's handler beside the node's", ok, node, A(9)],
-			["handler's asset", { ...ok, FEE_ASSET: A(9) }, node, undefined],
-			["not a minter", { ...ok, minters: false }, node, undefined],
-			["mints nothing", { ...ok, mintAmount: 0n }, node, undefined],
+			["handler's asset", { ...ok, [`${HANDLER}.FEE_ASSET()`]: A(9) }, node, undefined],
+			["not a minter", { ...ok, [`${FEE}.minters(${HANDLER})`]: false }, node, undefined],
+			["mints nothing", { ...ok, [`${HANDLER}.mintAmount()`]: 0n }, node, undefined],
 			["no handler", ok, { feeJuicePortal: PORTAL, feeJuice: FEE }, undefined],
 		]
 		for (const [name, chain, n, arg] of cases)

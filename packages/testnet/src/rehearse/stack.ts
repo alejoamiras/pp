@@ -13,11 +13,13 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { SetPublicAuthwitContractInteraction } from "@aztec-labs/aztec.js/authorization"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { TxStatus } from "@aztec-labs/aztec.js/tx"
+import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import { isBotUserAgent } from "@pp/asp-bot/standalone"
 import { parseStackManifest, sponsoredFpcAddress } from "@pp/bridge-core"
 import { account, device } from "@pp/bridge-core/account"
@@ -257,20 +259,32 @@ async function withL2Blocks<T>(s: Scratch, l2Secret: Hex, fn: () => Promise<T>):
 const SPONSOR_MINTS = 2
 
 /**
- * `fund-sponsor` to the stack's SponsoredFPC, then again: the first claims and moves exactly its amount
- * into the portal, the second finds the claim landed and sends nothing.
+ * `fund-sponsor` to the L2 deployer, whose claim the SponsoredFPC pays for, then again: the first moves
+ * exactly its amount into the portal and credits exactly that much Fee Juice to the recipient, read from
+ * the node; the second finds the claim landed and sends nothing from the L1 deployer.
  */
 async function fundSponsor(s: Scratch, l2Secret: Hex): Promise<void> {
-	const args = [s.file, "--to", "sponsor", "--mints", String(SPONSOR_MINTS)]
+	const d = loadScratch(s)
+	const to = AztecAddress.fromStringUnsafe(d.expected?.l2Deployer as string)
+	const node = createAztecNodeClient(d.network.aztecNode)
+	const args = [s.file, "--to", to.toString(), "--mints", String(SPONSOR_MINTS)]
+	const before = await getFeeJuiceBalance(to, node)
 	const first = await withL2Blocks(s, l2Secret, () => must(s, "fund-sponsor", args))
 	const field = (name: string, key: string) => BigInt(String(first.find((e) => e.event === name)?.[key]))
 	const amount = field("sponsor-quote", "amount")
 	if (!first.some((e) => e.event === "claimed")) throw new Error("fund-sponsor exited 0 without a claimed line")
 	if (field("balances-after", "portalFee") - field("balances-before", "portalFee") !== amount)
 		throw new Error(`the portal did not gain exactly the ${amount} deposited`)
+	const credited = (await getFeeJuiceBalance(to, node)) - before
+	if (credited !== amount) throw new Error(`the recipient gained ${credited} Fee Juice, not the ${amount} deposited`)
+	const l1 = createPublicClient({ transport: http(d.network.l1Rpc), ccipRead: false })
+	const deployer = d.expected?.l1Deployer as `0x${string}`
+	const nonce = await l1.getTransactionCount({ address: deployer })
 	const again = (await must(s, "fund-sponsor", args)).map((e) => String(e.event))
 	if (!again.includes("already-claimed") || again.some((e) => ["minted", "approved", "deposited", "claimed"].includes(e)))
 		throw new Error(`the rerun after a landed claim did more than say so: ${again.join(", ")}`)
+	if ((await l1.getTransactionCount({ address: deployer })) !== nonce)
+		throw new Error("the rerun after a landed claim sent from the L1 deployer")
 }
 
 type ReportCheck = { marginSec: string; poolRootParity: boolean; rootTimeParity: boolean }
@@ -384,7 +398,9 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		})
 		// The top-up is the L1 deployer's own spend, outside every role's budget.
 		const sponsorFrom = await l1.getBlockNumber()
-		await step("fund-sponsor to the sponsor, then a rerun that sends nothing", () => fundSponsor(s, keys.L2_DEPLOYER_SECRET as Hex))
+		await step("fund-sponsor to the L2 deployer, credited exactly, then a rerun that sends nothing", () =>
+			fundSponsor(s, keys.L2_DEPLOYER_SECRET as Hex),
+		)
 		await step("no key left", async () => assertNoKeyIn(s.outputs, Object.values(keys)))
 		const own = await step("ASP requests", async () => aspRequests(s, record))
 		const gas = await step("gas within budgets, per generation", async () => {

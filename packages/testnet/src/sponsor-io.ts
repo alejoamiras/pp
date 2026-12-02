@@ -7,6 +7,7 @@ import { FeeJuiceContract, ProtocolContractAddress } from "@aztec-labs/aztec.js/
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { computeFeeJuiceMessageNullifier, lookUpL1ToL2MessageWitness } from "@aztec-labs/stdlib/messaging"
+import { TxHash } from "@aztec-labs/stdlib/tx"
 import { sponsoredFpcAddress } from "@pp/bridge-core"
 import { account, device, sendAndWait } from "@pp/bridge-core/account"
 import { type Address, erc20Abi, type Hash, type Hex, isAddressEqual, parseEventLogs, type PublicClient } from "viem"
@@ -15,17 +16,22 @@ import type { l1Sender } from "./cli/wallet"
 import { GuardError } from "./guards"
 import type { TestnetDeployment } from "./schema"
 import { FEE_ASSET_HANDLER_ABI, FEE_JUICE_PORTAL_ABI, type FeeContracts, type TopUpJournal } from "./sponsor"
-import type { ClaimState, DepositSeen, TopUpIo } from "./sponsor-run"
+import type { DepositSeen, TopUpIo } from "./sponsor-run"
 
 /** A send the send endpoint took must show on the read endpoint by then, or the run stops. */
 const VISIBLE_WITHIN_MS = 60_000
 /** Blocks per log query, under every pinned endpoint's range limit. */
 const LOG_WINDOW = 5_000n
-/** The longest a deposit's message may take to enter the node's tree. */
+/** The longest one run waits for the claim's message to enter the node's tree, or for a claim to settle. */
 const MESSAGE_WAIT_MS = 30 * 60_000
 const MESSAGE_POLL_MS = 5_000
 /** The claim's wait on a public network, where proving and checkpoints take minutes. */
 const L2_WAIT_SEC = 600
+/**
+ * The deposit's gas limit over its estimate, as aztec.js's portal manager sets it: an insert at an Inbox
+ * subtree boundary costs about 40k more than one the estimate saw.
+ */
+const DEPOSIT_GAS_FACTOR = 2n
 
 const sleep = (ms: number) => new Promise<undefined>((r) => setTimeout(() => r(undefined), ms).unref())
 
@@ -57,16 +63,17 @@ async function landedOk(s: L1Side, what: string, call: Parameters<typeof sendLan
 
 const sameWord = (a: Hex, b: Hex) => BigInt(a) === BigInt(b)
 
-/** The deposit's event among `logs`, matched on the portal, recipient, amount and secret hash. */
-function depositIn(c: FeeContracts, j: TopUpJournal, logs: Parameters<typeof parseEventLogs>[0]["logs"]): DepositSeen | undefined {
-	const hit = parseEventLogs({ abi: FEE_JUICE_PORTAL_ABI, eventName: "DepositToAztecPublic", logs }).find(
-		(l) =>
-			isAddressEqual(l.address, c.portal) &&
-			sameWord(l.args.to, j.to) &&
-			l.args.amount === BigInt(j.amount) &&
-			sameWord(l.args.secretHash, j.secretHash),
-	)
-	return hit && { txHash: hit.transactionHash, key: hit.args.key, index: hit.args.index }
+/** The deposit events among `logs` for the journal: the portal's, with its recipient, amount and secret hash. */
+function depositsIn(c: FeeContracts, j: TopUpJournal, logs: Parameters<typeof parseEventLogs>[0]["logs"]): DepositSeen[] {
+	return parseEventLogs({ abi: FEE_JUICE_PORTAL_ABI, eventName: "DepositToAztecPublic", logs })
+		.filter(
+			(l) =>
+				isAddressEqual(l.address, c.portal) &&
+				sameWord(l.args.to, j.to) &&
+				l.args.amount === BigInt(j.amount) &&
+				sameWord(l.args.secretHash, j.secretHash),
+		)
+		.map((l) => ({ txHash: l.transactionHash, key: l.args.key, index: l.args.index }))
 }
 
 /** The deployer's fee asset balance and allowance to the portal; no key. */
@@ -86,36 +93,35 @@ export function l1Io(s: L1Side): Omit<TopUpIo, "journal" | "l2" | "report"> {
 			landedOk(s, "approve", { address: c.fee, abi: erc20Abi, functionName: "approve", args: [c.portal, amount], chain }),
 		async nonces() {
 			const block = await s.l1.getBlockNumber({ cacheTime: 0 })
-			const mined = await s.l1.getTransactionCount({ address: deployer, blockNumber: block })
+			const final = (await s.l1.getBlock({ blockTag: "finalized" })).number
+			const at = (blockNumber: bigint) => s.l1.getTransactionCount({ address: deployer, blockNumber })
+			const [mined, finalMined] = await Promise.all([at(block), at(final)])
 			const pending = await Promise.all([s.l1, s.send].map((p) => p.getTransactionCount({ address: deployer, blockTag: "pending" })))
-			return { block, mined, pending: Math.max(...pending) }
+			return { block, mined, pending: Math.max(...pending), final: { block: final, mined: finalMined } }
 		},
 		async newSecret() {
 			const [secret, secretHash] = await generateClaimSecret()
 			return { secret: secret.toString() as Hex, secretHash: secretHash.toString() as Hex }
 		},
 		async deposit(j) {
+			const base = { address: c.portal, abi: FEE_JUICE_PORTAL_ABI, functionName: "depositToAztecPublic" } as const
 			const args = [j.to, BigInt(j.amount), j.secretHash] as const
-			const call = {
-				address: c.portal,
-				abi: FEE_JUICE_PORTAL_ABI,
-				functionName: "depositToAztecPublic",
-				args,
-				nonce: j.depositNonce,
-				chain,
-			}
-			const { hash, receipt } = await sendLanded(s, "deposit", call as never)
+			const gas = (await s.l1.estimateContractGas({ ...base, args, account: deployer })) * DEPOSIT_GAS_FACTOR
+			const { hash, receipt } = await sendLanded(s, "deposit", { ...base, args, nonce: j.depositNonce, gas, chain } as never)
 			if (receipt.status !== "success") return { txHash: hash }
-			const seen = depositIn(c, j, receipt.logs)
+			const [seen] = depositsIn(c, j, receipt.logs)
 			if (!seen) throw new Error(`the deposit ${hash} landed without its DepositToAztecPublic event`)
 			return { txHash: hash, seen }
 		},
-		async findDeposit(j, toBlock) {
+		async findDeposit(j, upTo) {
+			const toBlock = upTo === "latest" ? await s.l1.getBlockNumber({ cacheTime: 0 }) : upTo
 			for (let from = BigInt(j.fromBlock); from <= toBlock; from += LOG_WINDOW) {
 				const to = from + LOG_WINDOW - 1n < toBlock ? from + LOG_WINDOW - 1n : toBlock
-				const logs = await s.l1.getLogs({ address: c.portal, fromBlock: from, toBlock: to })
-				const seen = depositIn(c, j, logs)
-				if (seen) return seen
+				for (const seen of depositsIn(c, j, await s.l1.getLogs({ address: c.portal, fromBlock: from, toBlock: to }))) {
+					// Anyone can copy a deposit's public arguments; only the deployer's transaction at the journal's nonce is this one.
+					const tx = await s.l1.getTransaction({ hash: seen.txHash })
+					if (isAddressEqual(tx.from, deployer) && tx.nonce === j.depositNonce) return seen
+				}
 			}
 			return undefined
 		},
@@ -131,23 +137,37 @@ export function l2Io(d: TestnetDeployment & Required<Pick<TestnetDeployment, "br
 			const dev = await device({ aztecNode: d.network.aztecNode, bridge: d.bridge }, { proverEnabled: true, sandboxKeysOnly: false })
 			return { dev, from: await account(dev, l2Secret) }
 		})())
-	const claimState = async (j: TopUpJournal): Promise<ClaimState> => {
-		const key = Fr.fromString(deposited(j).key)
-		const nullifier = await computeFeeJuiceMessageNullifier(key, Fr.fromString(j.secret))
-		const r = await lookUpL1ToL2MessageWitness(node, key, { contractAddress: ProtocolContractAddress.FeeJuice, nullifier }, "latest")
-		return r.type
-	}
 	const io: NonNullable<TopUpIo["l2"]> = {
-		claimState,
-		async waitClaimable(j) {
-			const end = Date.now() + MESSAGE_WAIT_MS
-			for (;;) {
-				const state = await claimState(j)
-				if (state !== "missing") return state
-				if (Date.now() >= end)
-					throw new Error(`the message ${deposited(j).key} was not in the node's tree within ${MESSAGE_WAIT_MS / 60_000} min`)
-				await sleep(MESSAGE_POLL_MS)
-			}
+		async preflight() {
+			const fpc = await sponsoredFpcAddress()
+			if ((await getFeeJuiceBalance(fpc, node)) === 0n)
+				throw new GuardError("funds", `the SponsoredFPC ${fpc} holds no Fee Juice, so it cannot pay for the claim`)
+			const { dev, from } = await open()
+			if (!(await node.getContract(from.address))) throw new GuardError("account", `the L2 deployer ${from.address} is not deployed`)
+			const payload = await new SponsoredFeePaymentMethod(fpc).getExecutionPayload()
+			// The simulation's own error is dropped: SDK text can echo inputs.
+			await dev.wallet.simulateTx(payload, { from: from.address }).catch(() => {
+				throw new GuardError(
+					"funds",
+					"a transaction from the L2 deployer paid by the SponsoredFPC fails in simulation, so the claim cannot be paid for",
+				)
+			})
+		},
+		async claimState(j) {
+			const key = Fr.fromString(deposited(j).key)
+			const nullifier = await computeFeeJuiceMessageNullifier(key, Fr.fromString(j.secret))
+			const at = async (tag: "latest" | "checkpointed" | "proven") =>
+				(await lookUpL1ToL2MessageWitness(node, key, { contractAddress: ProtocolContractAddress.FeeJuice, nullifier }, tag)).type
+			const latest = await at("latest")
+			if (latest !== "nullified") return latest
+			if ((await at("checkpointed")) !== "nullified") return "consuming"
+			return (await at("proven")) === "nullified" ? "proven" : "checkpointed"
+		},
+		claimPending: async (txHash) => (await node.getTxReceipt(TxHash.fromString(txHash))).status === "pending",
+		async pause(round) {
+			if ((round + 1) * MESSAGE_POLL_MS > MESSAGE_WAIT_MS) return false
+			await sleep(MESSAGE_POLL_MS)
+			return true
 		},
 		async proveClaim(j) {
 			const { dev, from } = await open()

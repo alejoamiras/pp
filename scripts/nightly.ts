@@ -336,7 +336,7 @@ export const SUITES: Suite[] = [
 	// too, leaving the run's directory under ~/.cache/pp. The workflow has fetched the pool already.
 	// `fork`: the own target's `keys`, `fund`, `deploy-pool`, `verify-deployment --pool-only`, the mock ASP
 	// for both owners and three `seed`s; then each key's gas against its budget, and `fund-sponsor`'s
-	// deposit and its rerun, with the fee asset handler the live Aztec node names.
+	// deposit and its two reruns, with the fee asset handler the live Aztec node names.
 	boundedSuite({
 		name: "testnet-fork-rehearsal",
 		tools: ["foundry", "pool"],
@@ -387,7 +387,7 @@ export const SUITES: Suite[] = [
 		expected: REAL_WALLET_TESTS,
 	},
 	// packages/testnet owns the parts: `stack` (deploy, verify, the bot and its restart, open, a canary
-	// with real proofs, pause, a Fee Juice top-up of the sponsor and its rerun) then `canary-failures` (its four failure paths), on one stack that
+	// with real proofs, pause, a Fee Juice top-up of the L2 deployer and its rerun) then `canary-failures` (its four failure paths), on one stack that
 	// bridge-core's with-stack boots, stops and checks for residue. Sandbox keys only. Not bounded here:
 	// the stack is a set of detached groups. The stack deploys the bridge from its L1 build, which the
 	// workflow does not make.
