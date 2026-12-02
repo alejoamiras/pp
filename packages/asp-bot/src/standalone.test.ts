@@ -92,15 +92,17 @@ describe("the standalone bot", () => {
 				birthSize: 0n,
 			}
 			const ports: Ports = {
-				tip: async () => ({ number: 10, hash: "0x01", time: 1_000n }),
+				tip: async () => ({ number: 10, hash: "0x01", time: 1_000n, checkpoint: { number: 1, hash: "0x01" } }),
 				record: async () => record,
 				poster: async () => 0xb07n,
 				selectL1: async () => ({ number: 10n, hash: "0x0a", timestamp: 900n }),
+				l1PublishBlock: async () => 10n,
 				aspRootAt: async () => buildLeanImt(LEAVES).root,
 				aspRoot: scopedRoot(config({ aspApiUrl: asp.url }).deployment),
 				aspLeaves: scopedLeaves(config({ aspApiUrl: asp.url }).deployment),
 				birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
-				post: async (a) => {
+				post: async (a, sent) => {
+					sent()
 					record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 					return { inclusionTime: 1_072n }
 				},
@@ -358,17 +360,21 @@ describe("the standalone bot", () => {
 	describe("the teardown log", () => {
 		it("knows a post is in flight from its start until it settles, either way", async () => {
 			let settle = (_: boolean) => {}
-			const post: Ports["post"] = () =>
-				new Promise((ok, fail) => (settle = (passes) => (passes ? ok({ inclusionTime: 1n }) : fail(new Error("reverted")))))
+			const post: Ports["post"] = (_, sent) =>
+				new Promise((ok, fail) => {
+					sent()
+					settle = (passes) => (passes ? ok({ inclusionTime: 1n }) : fail(new Error("reverted")))
+				})
 			const { ports, postingSince } = trackPosts({ post } as Ports)
 			const args = { sequence: 1n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, root: 0n, poolSize: 0n, birthSize: 0n }
 			for (const passes of [true, false]) {
 				expect(postingSince()).toBeUndefined()
-				const posted = ports.post(args)
-				expect(postingSince()).toBeGreaterThan(0)
+				let sent = 0
+				const posted = ports.post(args, () => sent++)
+				expect([postingSince() !== undefined && postingSince()! > 0, sent]).toEqual([true, 1])
 				settle(passes)
 				await (passes ? expect(posted).resolves.toEqual({ inclusionTime: 1n }) : expect(posted).rejects.toThrow("reverted"))
-				expect(postingSince()).toBeUndefined()
+				expect([postingSince(), sent]).toEqual([undefined, 1])
 			}
 		})
 

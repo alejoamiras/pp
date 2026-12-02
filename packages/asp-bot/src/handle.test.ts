@@ -69,7 +69,10 @@ afterAll(() => {
 	for (const id of runIds) rmSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${id}.log`), { force: true })
 })
 
-describe("startBot", () => {
+// A spawned child loads the bridge-core sandbox on a cold transpiler cache: about 2 s alone, past 5 s on a loaded host.
+const SPAWNING = { timeout: 20_000 }
+
+describe("startBot", SPAWNING, () => {
 	it("has the child claim its port in the registry the parent releases from, an override included", async () => {
 		const c = config("registry")
 		const scratch = join(homedir(), ".cache", "pp", "asp-bot", "unit", `${c.runId}-registry`)
@@ -231,7 +234,7 @@ const child = (c: BotConfig, rest: string) => [
 ]
 const releaseNone = async () => {}
 
-describe("startBot, edges", () => {
+describe("startBot, edges", SPAWNING, () => {
 	it("refuses a run id equal to the stack's and an inclusion margin outside [0, MAX_OBSERVATION_LAG)", async () => {
 		const c = config("refused")
 		const command = [process.execPath, FAKE, "ok"]

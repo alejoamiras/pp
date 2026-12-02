@@ -14,6 +14,7 @@ import { labelledTokenArtifact } from "@pp/labelled-token"
 import { describe, expect, it } from "vitest"
 import { eventMeta } from "./events"
 import { liveBirthSource } from "./live"
+import { MAX_PAYMENT_PAGES } from "./pages"
 
 const token = AztecAddress.fromBigIntUnsafe(0x7001n)
 const owner = AztecAddress.fromBigIntUnsafe(0x0a11cen)
@@ -148,7 +149,9 @@ describe("liveBirthSource", () => {
 			txIndexWithinBlock: 0,
 			logIndexWithinTx: i,
 		})
-		const pages = [Array.from({ length: 20 }, (_, i) => log(i)), [log(20)]]
+		// Two full pages of one transaction: only the log index moves the cursor.
+		const pages = [0, 20].map((from) => Array.from({ length: 20 }, (_, i) => log(from + i)))
+		pages.push([log(40)])
 		const queries: Record<string, unknown>[] = []
 		const getPublicLogsByTags = async (q: Record<string, unknown>) => {
 			queries.push(q)
@@ -156,14 +159,82 @@ describe("liveBirthSource", () => {
 		}
 		const src = await sourceOver({ node: { getPublicLogsByTags } })
 		const payments = await src.payments(token, 4, PIN)
-		expect(payments).toHaveLength(21)
-		expect(payments[20]).toEqual({ commitment: 20n, payer: owner, amount: 2n, txHash, block: 6 })
+		expect(payments).toHaveLength(41)
+		expect(payments[40]).toEqual({ commitment: 40n, payer: owner, amount: 2n, txHash, block: 6 })
 		for (const q of queries) {
 			const ref = q.referenceBlock as { number: number; hash: BlockHash }
 			expect([Number(ref.number), ref.hash.toString(), Number(q.fromBlock), Number(q.toBlock)]).toEqual([10, PIN.hash, 4, 11])
 			expect((q.contractAddress as AztecAddress).equals(token)).toBe(true)
 		}
-		expect(queries).toHaveLength(2)
+		const cursors = queries.map((q) => (q.tags as { afterLog?: { toString(): string } }[])[0]?.afterLog?.toString())
+		expect(cursors).toEqual([undefined, "6-0-19", "6-0-39"])
+	})
+
+	describe("a scan's pages", () => {
+		const fullPage = async (block: (i: number) => number) => {
+			const tag = await tagOf("RequestPaid")
+			return Array.from({ length: 20 }, (_, i) => ({
+				logData: [tag, new Fr(BigInt(i)), owner.toField(), new Fr(2n)],
+				blockNumber: BlockNumber(block(i)),
+				blockHash: BlockHash.random(),
+				txHash: TxHash.fromString(txHash),
+				txIndexWithinBlock: 0,
+				logIndexWithinTx: i,
+			}))
+		}
+		const scan = (next: (read: number) => Promise<unknown[]>) => {
+			let read = 0
+			return sourceOver({ node: { getPublicLogsByTags: async () => [await next(++read)] } }).then((src) =>
+				src.payments(token, 4, PIN),
+			)
+		}
+
+		it("refuses a full page that ends where the one before ended, or outside the scan", async () => {
+			const same = await fullPage(() => 6)
+			await expect(scan(async () => same)).rejects.toThrow(/^node: a page of payments is out of order$/)
+			const past = await fullPage((i) => (i === 19 ? PIN.number + 1 : 6))
+			await expect(scan(async () => past)).rejects.toThrow(/^node: a page of payments is outside the scan$/)
+			const before = await fullPage(() => 3)
+			await expect(scan(async () => before)).rejects.toThrow(/^node: a page of payments is outside the scan$/)
+		})
+
+		it("refuses an answer without its page, a page longer than asked, and a short page out of order or outside the scan", async () => {
+			const none = await sourceOver({ node: { getPublicLogsByTags: async () => [] } })
+			await expect(none.payments(token, 4, PIN)).rejects.toThrow(/^node: no page of payments in the answer$/)
+			const page = await fullPage(() => 6)
+			const long = [...page, { ...page[19], logIndexWithinTx: 20 }]
+			await expect(scan(async () => long)).rejects.toThrow(/^node: a page of payments is longer than asked$/)
+			const repeated = [page[0], page[0]]
+			await expect(scan(async () => repeated)).rejects.toThrow(/^node: a page of payments is out of order$/)
+			const beyond = [page[0], { ...page[1], blockNumber: BlockNumber(PIN.number + 1) }]
+			await expect(scan(async () => beyond)).rejects.toThrow(/^node: a page of payments is outside the scan$/)
+			// A short page after a full one that repeats the full page's last log.
+			const overlap = async (read: number) => (read === 1 ? page : [page[19]])
+			await expect(scan(overlap)).rejects.toThrow(/^node: a page of payments is out of order$/)
+		})
+
+		it("ends a scan of one block, the pin, at an empty page after a full one", async () => {
+			const atPin = await fullPage(() => PIN.number)
+			const src = await sourceOver({ node: { getPublicLogsByTags: async () => [atPin.splice(0)] } })
+			expect(await src.payments(token, PIN.number, PIN)).toHaveLength(20)
+		})
+
+		it(`stops at ${MAX_PAYMENT_PAGES} full pages, which only a scan of 100,000 payments reaches`, async () => {
+			const page = await fullPage(() => 6)
+			// Each page advances by one transaction, so only the limit ends the scan.
+			const advancing = (read: number) => page.map((l) => ({ ...l, txIndexWithinBlock: read }))
+			let reads = 0
+			const limit = /^births: the payment scan reached its limit of 5000 pages$/
+			const counted = async (read: number) => {
+				reads = read
+				return advancing(read)
+			}
+			await expect(scan(counted)).rejects.toThrow(limit)
+			expect([reads, MAX_PAYMENT_PAGES * 20]).toEqual([5_000, 100_000])
+			// One short page earlier, the same scan ends with every payment.
+			const payments = await scan(async (read) => (read < MAX_PAYMENT_PAGES ? advancing(read) : advancing(read).slice(0, 19)))
+			expect(payments).toHaveLength(100_000 - 1)
+		})
 	})
 
 	it("passes on the node's refusal of a pin it no longer holds", async () => {

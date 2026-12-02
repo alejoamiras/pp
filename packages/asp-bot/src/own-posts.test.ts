@@ -33,15 +33,17 @@ describe("readiness over this process's own posts", () => {
 		let posts = 0
 		let l1 = 10n
 		const ports: Ports = {
-			tip: async () => ({ number: 10, hash: "0x01", time: 2_000n }),
+			tip: async () => ({ number: 10, hash: "0x01", time: 2_000n, checkpoint: { number: 1, hash: "0x01" } }),
 			record: async () => record,
 			poster: async () => 0xb07n,
 			selectL1: async () => ({ number: l1, hash: "0x0a", timestamp: 1_900n }),
+			l1PublishBlock: async () => l1,
 			aspRootAt: async () => ROOT,
 			aspRoot: async () => ROOT,
 			aspLeaves: async () => LEAVES,
 			birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
-			post: async (a) => {
+			post: async (a, sent) => {
+				sent()
 				record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
 				own.posted({ sequence: a.sequence, txHash: "0xab", l2Block: 10 + ++posts })
 				// The first post checkpointed, then its inclusion-block read failed.

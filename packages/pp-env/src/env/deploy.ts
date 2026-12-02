@@ -83,8 +83,11 @@ export async function deployPool(o: {
 	relay?: RelayedScriptOptions
 	/** Caps on every transaction of the script; default forge's own estimate. */
 	fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }
+	/** The forge binary for the ffi check, the keyless build and the keyed script; default {@link forgeBin}. */
+	forge?: string
 }): Promise<PoolDeployment> {
-	await assertFfiDisabled(o.co.contracts)
+	const forge = o.forge ?? forgeBin()
+	await assertFfiDisabled(o.co.contracts, forge)
 	// forge script also writes its sensitive broadcast log under the cache path. A per-run cache dir seeded
 	// with the published file keeps the shared tree read-only and still hits: the file records the
 	// artifacts path, not its own.
@@ -94,14 +97,14 @@ export async function deployPool(o: {
 	const shared = ["--root", o.co.contracts, "--offline", "--cache-path", cachePath, ...forgeLibraryFlags()]
 	// The script compiles whatever the cache misses and then broadcasts, so the build runs keyless first;
 	// `--skip test` is the fetch's own build, which the published cache records.
-	const build = await run([forgeBin(), "build", "--skip", "test", ...shared], { cwd: o.co.contracts, env: forgeEnv() })
+	const build = await run([forge, "build", "--skip", "test", ...shared], { cwd: o.co.contracts, env: forgeEnv() })
 	if (RECOMPILED.test(build.stdout)) throw new Error("forge recompiled the pool before the deploy: the fetched build is stale")
 	await o.checkBuild?.()
 	const fees = o.fees
 		? ["--with-gas-price", String(o.fees.maxFeePerGas), "--priority-gas-price", String(o.fees.maxPriorityFeePerGas)]
 		: []
 	const script = (rpcUrl: string) => [
-		forgeBin(),
+		forge,
 		"script",
 		"script/DeployE2ELocal.s.sol",
 		"--sig",
@@ -262,21 +265,25 @@ export async function withFixtureLock<T>(dir: string, fn: () => Promise<T>): Pro
 	return done.value
 }
 
-/** Builds pp-env's own fixture contracts; `offline` refuses a solc download. */
-export async function buildFixtures(offline: boolean, dir: string = FIXTURES_DIR): Promise<void> {
+/** Builds pp-env's own fixture contracts with `forge`; `offline` refuses a solc download. */
+export async function buildFixtures(offline: boolean, dir: string = FIXTURES_DIR, forge: string = forgeBin()): Promise<void> {
 	await withFixtureLock(dir, () => {
 		const { args, env } = fixtureForge(dir)
-		return run([forgeBin(), "build", ...args, ...(offline ? ["--offline"] : [])], { env })
+		return run([forge, "build", ...args, ...(offline ? ["--offline"] : [])], { env })
 	})
 }
 
-let fixturesReady: Promise<void> | undefined
+const fixturesReady = new Map<string, Promise<void>>()
 
-/** One offline fixture build per process, shared by every env it starts. */
-export function ensureFixtures(): Promise<void> {
-	fixturesReady ??= buildFixtures(true).catch((err) => {
-		fixturesReady = undefined
-		throw err
-	})
-	return fixturesReady
+/** One offline fixture build per process and forge binary, shared by every env it starts. */
+export function ensureFixtures(forge: string = forgeBin()): Promise<void> {
+	let ready = fixturesReady.get(forge)
+	if (!ready) {
+		ready = buildFixtures(true, FIXTURES_DIR, forge).catch((err) => {
+			fixturesReady.delete(forge)
+			throw err
+		})
+		fixturesReady.set(forge, ready)
+	}
+	return ready
 }

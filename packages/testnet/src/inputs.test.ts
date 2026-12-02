@@ -4,27 +4,24 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { encodeAbiParameters, type PublicClient } from "viem"
 import { describe, expect, it } from "vitest"
-import { checkClassIds, checkForge, probeL1, probeNode, resolveForge, treeCheck } from "./inputs"
+import { checkClassIds, checkForge, probeL1, probeNode, treeCheck } from "./inputs"
 import { parseDeployment } from "./schema"
 import { scratchHome } from "./test-support"
 
 const own = parseDeployment(JSON.parse(readFileSync(fileURLToPath(new URL("../deployments/testnet-own.json", import.meta.url)), "utf8")))
 
 describe("the forge binary", () => {
-	it("prefers PP_FORGE, else walks PATH, and refuses a binary that is not the committed release", () => {
+	it("refuses a binary that is not the committed release, and a path with no binary", () => {
 		const dir = join(scratchHome(), "bin")
 		mkdirSync(dir)
 		const fake = join(dir, "forge")
 		writeFileSync(fake, "#!/bin/sh\necho 'forge Version: 1.7.1'\n")
 		chmodSync(fake, 0o755)
-		expect(resolveForge({ PP_FORGE: "/elsewhere/forge", PATH: dir })).toBe("/elsewhere/forge")
-		expect(resolveForge({ PATH: `/nonexistent:${dir}` })).toBe(fake)
-		expect(resolveForge({})).toBeUndefined()
 		expect(checkForge(fake)).toMatchObject({
 			ok: false,
 			detail: expect.stringMatching(/has sha256 [0-9a-f]{64}, the committed forge Version: 1\.7\.1/),
 		})
-		expect(checkForge(undefined)).toMatchObject({ ok: false, detail: "no forge on PATH and PP_FORGE unset" })
+		expect(checkForge(join(dir, "absent"))).toMatchObject({ ok: false, detail: expect.stringMatching(/^no forge at /) })
 	})
 })
 

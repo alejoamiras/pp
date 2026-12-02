@@ -10,7 +10,7 @@
  * nonces after its last though the count reads stale there, with its code checked by `deploy-pool` and
  * again by `verify-deployment --pool-only`.
  */
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { killGroup } from "@pp/run-isolation/process"
 import { endGroup, groupAlive, startTime } from "@pp/run-isolation/process-group"
@@ -156,6 +156,10 @@ async function forgeEndsWithTheCli(c: Ctx, f: OnFork, sender: Address): Promise<
 	const unlogged = landed.filter((h) => !logged.has(h))
 	if (landed.length < KILL_AFTER || unlogged.length)
 		throw new Error(`${landed.length} transactions landed, ${unlogged.length} of them not in the send log: ${unlogged.join(", ")}`)
+	// The killed command could not remove its forge copy, which lies under its run root, never the cache.
+	const copies = readdirSync(join(c.dir, "runs-killed")).filter((n) => n.startsWith("forge-"))
+	if (copies.length !== 1) throw new Error(`the killed deploy-pool left ${copies.length} forge copies under its run root, not 1`)
+	rmSync(join(c.dir, "runs-killed", copies[0] as string), { recursive: true })
 	c.log(
 		`[send-faults] CLI killed mid-deploy: forge ended by itself after ${(forgeExitMs / 1000).toFixed(1)} s; ${landed.length} landed, each in the send log (${logged.size} hashes)`,
 	)
@@ -262,7 +266,7 @@ export const sendFaultsRehearsal = (log: (line: string) => void): Promise<SendFa
 			forkUrl: fronts.read.url,
 			sendUrl: fronts.send.url,
 			log,
-			modeArgs: ["--rehearse-fork", fronts.read.url],
+			modeArgs: ["--rehearse-fork", fronts.read.url, "--rehearse-fork-send", fronts.send.url],
 			tag: "send-faults",
 			outputs: [],
 		}

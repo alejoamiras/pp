@@ -101,6 +101,24 @@ describe("snapshot routes", () => {
 		expect([book.servesLatest(7n), respond("GET", "/v1/snapshots/latest", book).status]).toEqual([false, 404])
 	})
 
+	it("says /latest serves nothing while a second send with other lists is held at the current sequence", () => {
+		const book = new SnapshotBook()
+		book.hold(snapshot(8n), 0n)
+		book.setCurrent(record(8n))
+		const other = [aspLeaf(9n)]
+		book.hold({ ...snapshot(8n), poolRoot: buildLeanImt(other).root, poolLeaves: other }, 0n)
+		expect([book.servesLatest(8n), respond("GET", "/v1/snapshots/latest", book).status]).toEqual([false, 404])
+	})
+
+	it("keeps the later root time when a send repeats the lists of one held at its sequence", () => {
+		const book = new SnapshotBook()
+		book.hold(snapshot(2n), 500n)
+		book.hold(snapshot(2n), 100n)
+		// A record past 2 leaves 2 to its age: 100 s would already have dropped it.
+		book.prune(100n + MAX_ROOT_AGE + 1n, 3n)
+		expect(book.has(2n)).toBe(true)
+	})
+
 	it("keeps a body while a spend can still land on its record, and the record's and a pending send's at any age", () => {
 		const now = 10_000n
 		const book = new SnapshotBook()
@@ -153,9 +171,9 @@ describe("block selection", () => {
 			},
 			at: async (n) => blocks[Number(n)]!,
 		}
-		expect((await selectBlock(src, "finalized", 1_000n + 12n * 390n + 5n))?.number).toBe(390n)
-		expect((await selectBlock(src, "finalized", 1_000n + 12n * 399n))?.number).toBe(399n)
-		expect(await selectBlock(src, "finalized", 1_000n + 12n * 142n)).toBeNull()
+		expect((await selectBlock(src, "finalized", 1_000n + 12n * 390n + 5n, 1_000n))?.number).toBe(390n)
+		expect((await selectBlock(src, "finalized", 1_000n + 12n * 399n, 1_000n))?.number).toBe(399n)
+		expect(await selectBlock(src, "finalized", 1_000n + 12n * 142n, 1_000n)).toBeNull()
 		expect(tags).toEqual(["finalized", "finalized", "finalized"])
 	})
 
@@ -173,8 +191,35 @@ describe("block selection", () => {
 				return blocks[Number(n)]!
 			},
 		}
-		expect((await selectBlock(src, "latest", 1_000n))?.number).toBe(0n)
-		expect(await selectBlock(src, "latest", 999n)).toBeNull()
+		expect((await selectBlock(src, "latest", 1_000n, 10n))?.number).toBe(0n)
+		expect(await selectBlock(src, "latest", 999n, 10n)).toBeNull()
 		expect(read.every((n) => n >= 0n)).toBe(true)
+	})
+
+	it("starts at the block that carried the tip's checkpoint, however many blocks follow it within the tip's time", async () => {
+		// An automining chain: 100 transactions after block 50, all mined in the Aztec tip's second.
+		const blocks = Array.from({ length: 151 }, (_, i) => ({
+			number: BigInt(i),
+			hash: "0x01" as const,
+			timestamp: 1_000n + BigInt(Math.min(i, 50)),
+		}))
+		const src: BlockSource = { head: async () => blocks[150]!, at: async (n) => blocks[Number(n)]! }
+		expect((await selectBlock(src, "latest", 1_050n, 50n))?.number).toBe(50n)
+		expect((await selectBlock(src, "latest", 1_049n, 50n))?.number).toBe(49n)
+		expect((await selectBlock(src, "latest", 1_050n, 150n))?.number).toBe(150n)
+	})
+
+	it("caps a finalized head too, and refuses a block answered at another height than asked, capped or walking back", async () => {
+		const blocks = Array.from({ length: 151 }, (_, i) => ({
+			number: BigInt(i),
+			hash: "0x01" as const,
+			timestamp: 1_000n + 12n * BigInt(i),
+		}))
+		const honest: BlockSource = { head: async () => blocks[150]!, at: async (n) => blocks[Number(n)]! }
+		expect((await selectBlock(honest, "finalized", 1_000n + 12n * 150n, 100n))?.number).toBe(100n)
+		// One height answered with the block above it.
+		const lying = (asked: bigint): BlockSource => ({ ...honest, at: async (n) => blocks[Number(n) + (n === asked ? 1 : 0)]! })
+		await expect(selectBlock(lying(100n), "finalized", 1_000n + 12n * 150n, 100n)).rejects.toThrow("asked for block 100, answered 101")
+		await expect(selectBlock(lying(99n), "latest", 1_000n + 12n * 99n, 100n)).rejects.toThrow("asked for block 99, answered 100")
 	})
 })

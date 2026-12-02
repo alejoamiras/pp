@@ -1,7 +1,9 @@
 // deploy-pool <deployment file> [--rehearse-fork <url>]
 // Deploys the own pool on Sepolia: the pinned pool with the postman role granted to the file's ASP
 // postman, the six-decimal test token minted to the canary owner and enabled, every contract's runtime
-// code checked against the build. Writes the candidate `pool` section to the run directory.
+// code checked against the build. Writes the candidate `pool` section to the run directory. The forge is
+// hashed before any key is read, and the key reaches only a private copy of the bytes that hashed to the
+// committed digest, under the run root.
 import { isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
 import { GuardError, readKeys } from "../guards"
@@ -9,8 +11,9 @@ import { RUN_KEYS } from "../keys"
 import { loopback, SEPOLIA } from "../network"
 import { POOL_FIELDS } from "../schema"
 import { feeAboveBudget, scriptFees } from "../funding"
+import { pinnedForge, withPinnedForge } from "../forge"
 import { assertOwnPool } from "./context"
-import { cliArgs, guarded, logLine, main, report, runDir, writeCandidate } from "./common"
+import { cliArgs, guarded, logLine, main, report, runDir, runRoot, writeCandidate } from "./common"
 import { sendRpcOf } from "./wallet"
 
 /** Canary runs one test-token mint covers; the token's mint is open, so more can be minted later. */
@@ -31,6 +34,7 @@ await main(async () => {
 	const { d, l1 } = await guarded(file, mode, ["expected"], false)
 	assertOwnPool(d)
 	if (d.pool) throw new GuardError("file", "the file already has a pool section; a second deploy would orphan it")
+	const forgeBytes = pinnedForge()
 	const keys = readKeys(RUN_KEYS["deploy-pool"], mode, { env: process.env }, l1AddressOf)
 	const deployerKey = keys.POOL_DEPLOYER_KEY as `0x${string}`
 	const deployer = l1AddressOf(deployerKey)
@@ -41,20 +45,23 @@ await main(async () => {
 	if (pricey) throw new GuardError("fees", pricey)
 	const fees = scriptFees(estimate)
 	const dir = runDir(d, "deploy-pool", mode)
-	// Past the guards: this entry loads the pool checkout, which a refusal must not need.
-	const { deployPoolOn } = await import("@pp/pp-env/sepolia")
-	logLine(`forge's fee caps: max ${fees.maxFeePerGas} wei, tip ${fees.maxPriorityFeePerGas} wei per gas`)
-	const pool = await deployPoolOn({
-		rpcUrl: d.network.l1Rpc,
-		sendRpcUrl: sendRpcOf(d),
-		fees,
-		chainId: SEPOLIA,
-		deployerKey,
-		...(d.expected.aspPostman !== undefined && { postman: d.expected.aspPostman }),
-		mint: { to: d.expected.canaryOwner, amount: d.expected.amounts.debit * MINTED_RUNS },
-		runDir: dir,
-		checkBuild: checkPoolPins,
-		log: logLine,
+	const pool = await withPinnedForge(forgeBytes, runRoot(mode), async (forge) => {
+		// Past the guards: this entry loads the pool checkout, which a refusal must not need.
+		const { deployPoolOn } = await import("@pp/pp-env/sepolia")
+		logLine(`forge's fee caps: max ${fees.maxFeePerGas} wei, tip ${fees.maxPriorityFeePerGas} wei per gas`)
+		return deployPoolOn({
+			rpcUrl: d.network.l1Rpc,
+			sendRpcUrl: sendRpcOf(d),
+			fees,
+			chainId: SEPOLIA,
+			deployerKey,
+			...(d.expected.aspPostman !== undefined && { postman: d.expected.aspPostman }),
+			mint: { to: d.expected.canaryOwner, amount: d.expected.amounts.debit * MINTED_RUNS },
+			runDir: dir,
+			checkBuild: checkPoolPins,
+			forge,
+			log: logLine,
+		})
 	})
 	const p = pool.deployment
 	const candidate = writeCandidate(

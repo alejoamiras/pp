@@ -1,0 +1,72 @@
+import { type Address, createPublicClient, createWalletClient, custom, keccak256, parseTransaction, toHex } from "viem"
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
+import { sepolia } from "viem/chains"
+import { describe, expect, it } from "vitest"
+import { openFunded } from "./open"
+
+const FACTORY = `0x${"fa".repeat(20)}` as Address
+const BLOCK = { number: "0x10", hash: `0x${"ab".repeat(32)}`, baseFeePerGas: "0x3b9aca00", timestamp: "0x1", transactions: [] }
+
+/**
+ * One JSON-RPC endpoint's view of the guardian: its count at block 16, and its pending count on each ask
+ * (the last value repeats), so a count can move between the check and the signature.
+ */
+function endpoint(latest: number, pending: number[]) {
+	const asked: string[] = []
+	const request = async ({ method, params }: { method: string; params?: unknown[] }) => {
+		asked.push(method === "eth_getTransactionCount" ? `count@${(params as string[])[1]}` : method)
+		if (method === "eth_getTransactionCount")
+			return toHex((params as string[])[1] === "pending" ? (pending.length > 1 ? (pending.shift() as number) : pending[0]) : latest)
+		const answers: Record<string, unknown> = {
+			eth_chainId: toHex(sepolia.id),
+			eth_getBlockByNumber: BLOCK,
+			eth_getBalance: toHex(10n ** 19n),
+			eth_estimateGas: toHex(60_000),
+			eth_maxPriorityFeePerGas: toHex(1_000_000),
+		}
+		if (method in answers) return answers[method]
+		throw new Error(`unexpected ${method}`)
+	}
+	return { asked, client: createPublicClient({ transport: custom({ request }) }), transport: custom({ request }) }
+}
+
+/**
+ * The open signed through `openFunded` by a real wallet on the send endpoint, with a stand-in for
+ * bridge-core's open: it prepares and signs as `signEntriesPaused` does, without `checkBeforeOpen`, which
+ * no stub here can pass.
+ */
+async function run(read: ReturnType<typeof endpoint>, send: ReturnType<typeof endpoint>) {
+	const guardian = createWalletClient({ account: privateKeyToAccount(generatePrivateKey()), chain: sepolia, transport: send.transport })
+	const signed: { nonce?: number; gas?: bigint; maxFeePerGas?: bigint }[] = []
+	const hash = await openFunded({} as never, { l1: read.client, send: send.client }, guardian, FACTORY, {}, async (_c, g, o) => {
+		const request = await g.prepareTransactionRequest({
+			account: g.account,
+			chain: g.chain,
+			to: FACTORY,
+			data: "0x",
+			...(o?.nonce === undefined ? {} : { nonce: o.nonce }),
+			...o?.caps,
+			type: "eip1559",
+		} as never)
+		const raw = await g.signTransaction(request as never)
+		signed.push(parseTransaction(raw))
+		return keccak256(raw)
+	}).catch((e: Error) => e)
+	return { hash, signed }
+}
+
+describe("openFunded", () => {
+	it("signs at the nonce read at the checked block, though the wallet's own count moved by then", async () => {
+		const [read, send] = [endpoint(4, [4]), endpoint(4, [4, 5])]
+		const { hash, signed } = await run(read, send)
+		expect(hash).not.toBeInstanceOf(Error)
+		expect(read.asked).toContain("count@0x10")
+		expect(signed.map((t) => [t.nonce, t.gas, t.maxFeePerGas])).toEqual([[4, 60_000n, 2n * (1_200_000_000n + 1_000_000n)]])
+	})
+
+	it("signs nothing when the read endpoint counts the guardian past the send endpoint's pending count", async () => {
+		// Signed there, the open would wait in the send endpoint's queue and could land after a later pause.
+		const { hash, signed } = await run(endpoint(5, [5]), endpoint(4, [4]))
+		expect([String(hash), signed]).toEqual([expect.stringMatching(/gas: .*nonce 5 at block 16.* 4 pending.*run open again/), []])
+	})
+})

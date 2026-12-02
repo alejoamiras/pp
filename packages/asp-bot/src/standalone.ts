@@ -167,10 +167,10 @@ function teardownLog(log: Ports["log"]): Ports["log"] {
  */
 export function trackPosts(ports: Ports): { ports: Ports; postingSince: () => number | undefined } {
 	let since: number | undefined
-	const post: Ports["post"] = async (a) => {
+	const post: Ports["post"] = async (a, sent) => {
 		since = performance.now()
 		try {
-			return await ports.post(a)
+			return await ports.post(a, sent)
 		} finally {
 			since = undefined
 		}

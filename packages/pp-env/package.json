@@ -23,7 +23,8 @@
 			"default": "./src/sepolia/index.ts"
 		},
 		"./send-path": "./src/send-path.ts",
-		"./send-log": "./src/send-log.ts"
+		"./send-log": "./src/send-log.ts",
+		"./tools": "./src/env/tools.ts"
 	},
 	"imports": {
 		"#ppv2/core-sdk": "./.ppv2/packages/core-sdk/dist/index.js",

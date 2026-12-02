@@ -1,20 +1,24 @@
 import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { delimiter, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { encodeAbiParameters, maxUint256, toFunctionSelector } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest"
-import { FEE_FLOOR_WEI, needOf } from "./funding"
+import { FEE_FLOOR_WEI, needOf, pauseHeadroomShort } from "./funding"
 import { isKeyValue, KEY_NAMES, keyFilePath } from "./keyfile"
 import { loopback } from "./network"
+import { forgeBin } from "./forge"
+import { FORGE } from "./pins"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { configuredTarget } from "./schema"
 import { scratchHome, writeKeyFile } from "./test-support"
+import { AFTER_KEY_READ } from "./errors"
 
 const CLI = fileURLToPath(new URL("./cli/", import.meta.url))
 const committed = (name: string) => JSON.parse(readFileSync(fileURLToPath(new URL(`../deployments/${name}.json`, import.meta.url)), "utf8"))
@@ -23,14 +27,50 @@ const POOL1 = committed("testnet-pool1")
 
 type Run = { code: number | null; out: string }
 
-/** Runs a CLI under `home` with stdin closed; async, so this process keeps serving the fake L1. */
-const cli = (name: string, args: string[], home: string, extra: Record<string, string> = {}): Promise<Run> =>
-	script(join(CLI, `${name}.ts`), args, home, extra)
+/**
+ * The pinned forge on this host (`PP_FORGE`, the tools cache, else a `forge` on PATH), which `deploy-pool`
+ * hashes before it reads a key: its refusals past that check are tested only beside it, and skip without it
+ * unless `PP_TESTNET_PINNED_FORGE=required`.
+ */
+const sha256Of = (p: string): string | undefined => {
+	try {
+		return createHash("sha256").update(readFileSync(p)).digest("hex")
+	} catch {
+		// A path that cannot be read as a file, such as a directory named forge, is not the pinned forge.
+		return undefined
+	}
+}
+const PINNED_FORGE = [forgeBin(), ...(process.env.PATH ?? "").split(delimiter).map((d) => join(d, "forge"))].find(
+	(p) => p !== undefined && existsSync(p) && sha256Of(p) === FORGE.sha256[`${process.platform}-${process.arch}`],
+)
+if (!PINNED_FORGE && process.env.PP_TESTNET_PINNED_FORGE === "required") throw new Error("no pinned forge on this host")
 
-function script(path: string, args: string[], home: string, extra: Record<string, string> = {}): Promise<Run> {
+/**
+ * A fork run's scratch key home inside `home`, which is the child's `$HOME`: a fork run refuses `$HOME`'s
+ * key file. Children get a fresh `$HOME` because Bun's `os.homedir()` follows `HOME` only at startup.
+ */
+const forkKeys = (home: string) => join(home, "fork-keys")
+
+/**
+ * Runs a CLI with `home` as `$HOME` and {@link forkKeys} as its scratch key home, stdin closed; async, so
+ * this process keeps serving the fake L1. An `extra` value of `undefined` unsets that variable.
+ */
+/** Every run checks that a refusal it printed after its key read is one {@link AFTER_KEY_READ} lists. */
+const cli = async (name: string, args: string[], home: string, extra: Record<string, string | undefined> = {}): Promise<Run> => {
+	const r = await script(join(CLI, `${name}.ts`), args, home, extra)
+	const after = [...r.out.matchAll(/^refused: ([a-z-]+): .* \(after the key read\)$/gm)].map((m) => m[1])
+	expect(
+		after.filter((g) => !(AFTER_KEY_READ as readonly string[]).includes(g as string)),
+		`${name}: ${r.out}`,
+	).toEqual([])
+	return r
+}
+
+function script(path: string, args: string[], home: string, extra: Record<string, string | undefined> = {}): Promise<Run> {
+	const env = { PATH: process.env.PATH, HOME: home, PP_TESTNET_SCRATCH_HOME: forkKeys(home), ...extra }
 	return new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [path, ...args], {
-			env: { PATH: process.env.PATH, HOME: home, ...extra },
+			env: Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined)),
 			stdio: ["ignore", "pipe", "pipe"],
 		})
 		let out = ""
@@ -237,7 +277,7 @@ describe("keys", () => {
 describe("every key-reading CLI on a fork", () => {
 	const RUNS = (bare: string, full: string, bounded: string): [string, string[]][] => [
 		["fund", [full]],
-		["deploy-pool", [bare]],
+		...(PINNED_FORGE ? [["deploy-pool", [bare]] as [string, string[]]] : []),
 		["asp", [full, "--owner", addr(7)]],
 		["asp", [full, "--owner", addr(7), "--owner", addr(24)]],
 		["asp", [bounded, "--any-depositor"]],
@@ -254,20 +294,24 @@ describe("every key-reading CLI on a fork", () => {
 				deploymentFile(home, { pool: false }),
 				deploymentFile(home, { pool: true }),
 				deploymentFile(home, { pool: true, mockAsp: true }),
-			).map(async ([name, args]) => [name, await cli(name, [...args, "--rehearse-fork", rpc], home)] as const),
+			).map(
+				async ([name, args]) =>
+					[name, await cli(name, [...args, "--rehearse-fork", rpc], home, { PP_FORGE: PINNED_FORGE })] as const,
+			),
 		)
 
 	it("prints no key value when the keys belong to other accounts", async () => {
 		const home = scratchHome()
 		const keys = sentinels()
 		writeKeyFile(
-			home,
+			forkKeys(home),
 			keys.map(([n, v]) => `${n}=${v}`),
 		)
 		const values = keys.map(([, v]) => v)
 		const results = await runAll(home)
 		for (const [name, r] of results) {
-			const refusal = name === "addresses" ? r.code === 0 : r.code === 2 && /refused: account: /.test(r.out)
+			const refusal =
+				name === "addresses" ? r.code === 0 : r.code === 2 && /refused: account: .* \(after the key read\)$/m.test(r.out)
 			expect([name, refusal, leaks(r.out, values)]).toEqual([name, true, []])
 		}
 		// Both file owners, and no owner at all beside --any-depositor, pass the owner check, so the refusal is the postman key's.
@@ -283,16 +327,16 @@ describe("every key-reading CLI on a fork", () => {
 		const home = scratchHome()
 		const garbage = KEY_NAMES.map((k, i) => [k.name, `SENTINEL-${i}-NOT-A-KEY`] as const)
 		writeKeyFile(
-			home,
+			forkKeys(home),
 			garbage.map(([n, v]) => `${n}=${v}`),
 		)
 		for (const [name, r] of await runAll(home))
-			expect([name, r.code, r.out.includes("SENTINEL"), /refused: keys: \S+ in .* is not a valid/.test(r.out)]).toEqual([
+			expect([
 				name,
-				2,
-				false,
-				true,
-			])
+				r.code,
+				r.out.includes("SENTINEL"),
+				/refused: keys: \S+ in .* is not a valid.* \(after the key read\)$/m.test(r.out),
+			]).toEqual([name, 2, false, true])
 	}, 60_000)
 
 	it("refuses an L1 that is not the pinned anvil before opening the key file", async () => {
@@ -314,7 +358,12 @@ describe("every key-reading CLI on a fork", () => {
 			runs.map(async ([name, args]) => [name, await cli(name, [...args, "--rehearse-fork", rpc], home)]),
 		)
 		for (const [name, r] of results as [string, Run][])
-			expect([name, r.code, /refused: fork: .*Geth/.test(r.out)]).toEqual([name, 2, true])
+			expect([name, r.code, /refused: fork: .*Geth/.test(r.out), r.out.includes("(after the key read)")]).toEqual([
+				name,
+				2,
+				true,
+				false,
+			])
 	}, 60_000)
 
 	it("fund refuses a plan whose snapshot block misses a top-up that landed after it, before reading a key", async () => {
@@ -331,26 +380,32 @@ describe("every key-reading CLI on a fork", () => {
 		])
 	}, 60_000)
 
-	it("deploy-pool refuses caps its balance from a fund at the floor does not cover, past its key's checks and before any send", async () => {
-		const home = scratchHome()
-		answers.eth_getBalance = `0x${needOf("poolDeployer", FEE_FLOOR_WEI).toString(16)}`
-		onTestFinished(() => {
-			answers.eth_getBalance = "0x56bc75e2d63100000"
-		})
-		const key = generatePrivateKey()
-		writeKeyFile(
-			home,
-			sentinels().map(([n, v]) => `${n}=${n === "POOL_DEPLOYER_KEY" ? key : v}`),
-		)
-		const file = deploymentFile(home, { pool: false }, { poolDeployer: privateKeyToAccount(key).address })
-		seen.length = 0
-		// The fake L1's base fee and tip are 1 gwei each, so viem estimates 2.2 gwei.
-		const r = await cli("deploy-pool", [file, "--rehearse-fork", rpc], home)
-		expect([r.code, /refused: fees: .* under the .* ETH .* fee estimate of 2.2 gwei; .*wait/.test(r.out), leaks(r.out, [key])]).toEqual(
-			[2, true, []],
-		)
-		expect(seen).not.toContain("eth_sendRawTransaction")
-	}, 60_000)
+	it.skipIf(!PINNED_FORGE)(
+		"deploy-pool refuses caps its balance from a fund at the floor does not cover, past its key's checks and before any send",
+		async () => {
+			const home = scratchHome()
+			answers.eth_getBalance = `0x${needOf("poolDeployer", FEE_FLOOR_WEI).toString(16)}`
+			onTestFinished(() => {
+				answers.eth_getBalance = "0x56bc75e2d63100000"
+			})
+			const key = generatePrivateKey()
+			writeKeyFile(
+				forkKeys(home),
+				sentinels().map(([n, v]) => `${n}=${n === "POOL_DEPLOYER_KEY" ? key : v}`),
+			)
+			const file = deploymentFile(home, { pool: false }, { poolDeployer: privateKeyToAccount(key).address })
+			seen.length = 0
+			// The fake L1's base fee and tip are 1 gwei each, so viem estimates 2.2 gwei.
+			const r = await cli("deploy-pool", [file, "--rehearse-fork", rpc], home, { PP_FORGE: PINNED_FORGE })
+			expect([
+				r.code,
+				/refused: fees: .* under the .* ETH .* fee estimate of 2.2 gwei; .*wait/.test(r.out),
+				leaks(r.out, [key]),
+			]).toEqual([2, true, []])
+			expect(seen).not.toContain("eth_sendRawTransaction")
+		},
+		60_000,
+	)
 
 	it("fund --quote reads no key: it answers with no key file at all", async () => {
 		const home = scratchHome()
@@ -371,7 +426,7 @@ describe("seed", () => {
 		const [key, demoKey] = [generatePrivateKey(), generatePrivateKey()]
 		const own: Record<string, string> = { CANARY_OWNER_KEY: key, DEMO_OWNER_KEY: demoKey }
 		writeKeyFile(
-			home,
+			forkKeys(home),
 			sentinels().map(([n, v]) => `${n}=${own[n] ?? v}`),
 		)
 		const derived = { canaryOwner: privateKeyToAccount(key).address, demoOwner: privateKeyToAccount(demoKey).address }
@@ -395,7 +450,7 @@ describe("seed's balance check", () => {
 		const home = scratchHome()
 		const key = generatePrivateKey()
 		writeKeyFile(
-			home,
+			forkKeys(home),
 			sentinels().map(([n, v]) => `${n}=${n === "CANARY_OWNER_KEY" ? key : v}`),
 		)
 		const owner = privateKeyToAccount(key).address
@@ -497,7 +552,7 @@ describe("the demo accounts", () => {
 		const run = (name: string, args: string[], expected: Record<string, string | undefined>) => {
 			const home = scratchHome()
 			writeKeyFile(
-				home,
+				forkKeys(home),
 				keys.map(([n, v]) => `${n}=${v}`),
 			)
 			return cli(name, [deploymentFile(home, { pool: true }, { canaryOwner, ...expected }), ...args, "--rehearse-fork", rpc], home)
@@ -551,5 +606,126 @@ describe("asp --any-depositor", () => {
 		const runs = await Promise.all(cases.map(([args]) => cli("asp", [...args, "--rehearse-fork", rpc], home)))
 		expect(runs.map((r, i) => [r.code, (cases[i] as [string[], RegExp])[1].test(r.out)])).toEqual(cases.map(() => [2, true]))
 		expect(existsSync(keyFilePath(home))).toBe(false)
+	}, 60_000)
+})
+
+describe("the keyed commands check the binary they run and the key file they refuse", () => {
+	it("a fork run refuses the key file a live run reads, whatever $HOME is, and a linked one, and reads a scratch one", async () => {
+		const home = scratchHome()
+		const scratch = scratchHome()
+		const keys = { [home]: sentinels(), [scratch]: sentinels() }
+		for (const h of [home, scratch])
+			writeKeyFile(
+				h,
+				(keys[h] ?? []).map(([n, v]) => `${n}=${v}`),
+			)
+		const linked = scratchHome()
+		mkdirSync(dirname(keyFilePath(linked)), { recursive: true, mode: 0o700 })
+		symlinkSync(keyFilePath(scratch), keyFilePath(linked))
+		const file = deploymentFile(home, { pool: true })
+		const run = (scratchHome: string | undefined) =>
+			cli("addresses", [file, "--rehearse-fork", rpc], home, { PP_TESTNET_SCRATCH_HOME: scratchHome })
+		const runs = await Promise.all([undefined, "", home, linked, scratch].map(run))
+		expect(
+			runs.map((r) => r.out.match(/refused: keys: .*(under PP_TESTNET_SCRATCH_HOME|never \$HOME|is a link)/)?.[1] ?? r.code),
+		).toEqual(["under PP_TESTNET_SCRATCH_HOME", "under PP_TESTNET_SCRATCH_HOME", "never $HOME", "is a link", 0])
+		// The run that passed read the scratch file's keys, not $HOME's.
+		const deployerOf = (h: string) => privateKeyToAccount(new Map(keys[h]).get("L1_DEPLOYER_KEY") as `0x${string}`).address
+		expect([runs[4]?.out.includes(deployerOf(scratch)), runs[4]?.out.includes(deployerOf(home))]).toEqual([true, false])
+	}, 60_000)
+
+	it("a fork run sends only where argv names: --rehearse-fork-send names an endpoint in front of the fork", async () => {
+		const home = scratchHome()
+		writeKeyFile(
+			forkKeys(home),
+			sentinels().map(([n, v]) => `${n}=${v}`),
+		)
+		const front = rpc.replace("127.0.0.1", "localhost")
+		const path = deploymentFile(home, { pool: true })
+		const d = JSON.parse(readFileSync(path, "utf8"))
+		writeFileSync(path, JSON.stringify({ ...d, network: { ...d.network, l1SendRpc: front } }))
+		const run = (args: string[]) => cli("addresses", [path, ...args], home)
+		const runs = await Promise.all([
+			run(["--rehearse-fork", rpc]),
+			run(["--rehearse-fork", rpc, "--rehearse-fork-send", front]),
+			run(["--rehearse-fork-send", front]),
+		])
+		expect(runs.map((r) => r.out.match(/refused: (\w+): /)?.[1] ?? r.code)).toEqual(["transport", 0, "argv"])
+	}, 60_000)
+
+	it("deploy-pool refuses a forge other than the pinned build, at PP_FORGE or the tools cache, before reading a key", async () => {
+		const keys = scratchHome()
+		const key = generatePrivateKey()
+		writeKeyFile(
+			keys,
+			sentinels().map(([n, v]) => `${n}=${n === "POOL_DEPLOYER_KEY" ? key : v}`),
+		)
+		const log = join(keys, "forge.log")
+		const fake = `#!/bin/sh\necho "$1 key=\${PRIVATE_KEY:+set}" >> '${log}'\n`
+		const [viaEnv, viaCache] = [scratchHome(), scratchHome()]
+		writeFileSync(join(viaEnv, "forge"), fake, { mode: 0o755 })
+		const cached = join(viaCache, ".cache/pp/tools/foundry-1.7.1/forge")
+		mkdirSync(dirname(cached), { recursive: true })
+		writeFileSync(cached, fake, { mode: 0o755 })
+		const deployer = { poolDeployer: privateKeyToAccount(key).address }
+		const runs = await Promise.all([
+			cli("deploy-pool", [deploymentFile(viaEnv, { pool: false }, deployer), "--rehearse-fork", rpc], viaEnv, {
+				PP_TESTNET_SCRATCH_HOME: keys,
+				PP_FORGE: join(viaEnv, "forge"),
+			}),
+			// No key file at all: the forge refusal comes first.
+			cli("deploy-pool", [deploymentFile(viaCache, { pool: false }, deployer), "--rehearse-fork", rpc], viaCache, {
+				PP_TESTNET_SCRATCH_HOME: undefined,
+			}),
+		])
+		for (const r of runs) expect([r.code, /refused: forge: /.test(r.out), leaks(r.out, [key])], r.out).toEqual([2, true, []])
+		expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("key=set")
+	}, 60_000)
+
+	it("open refuses a guardian short of a replacement pause after this open's own cost, or with an unmined send", async () => {
+		const home = scratchHome()
+		// Anvil's first well-known key: the only kind a local-stack rehearsal reads.
+		const guardianKey = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+		const path = deploymentFile(home, { pool: true }, { guardian: privateKeyToAccount(guardianKey).address })
+		const d = JSON.parse(readFileSync(path, "utf8"))
+		d.network = { ...d.network, l1ChainId: 31337, aztecNode: rpc }
+		writeFileSync(path, JSON.stringify(d))
+		const manifest = join(home, "own-stack.json")
+		const { accessRouter: _a, relay: _r, ...pool } = d.pool
+		writeFileSync(manifest, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool }))
+		Object.assign(answers, {
+			eth_chainId: "0x7a69",
+			[NODE_INFO]: nodeInfo({ ...OWN.network, l1ChainId: 31337 }),
+			eth_getBalance: `0x${pauseHeadroomShort(0n).toString(16)}`,
+		})
+		onTestFinished(() => {
+			delete answers[NODE_INFO]
+			Object.assign(answers, { eth_chainId: "0xaa36a7", eth_getBalance: "0x56bc75e2d63100000" })
+		})
+		seen.length = 0
+		const open = () =>
+			cli("open", [path, "--factory", BRIDGE.factory, "--rehearse", manifest], home, { PP_REHEARSE_GUARDIAN_KEY: guardianKey })
+		const short = await open()
+		expect(
+			[short.code, /refused: gas: .*short of a replacement pause .* after this open's most of/.test(short.out)],
+			short.out,
+		).toEqual([2, true])
+		Object.assign(answers, {
+			eth_getBalance: "0x56bc75e2d63100000",
+			eth_getTransactionCount: (p: unknown) => ((p as unknown[])[1] === "pending" ? "0x1" : "0x0"),
+		})
+		onTestFinished(() => {
+			answers.eth_getTransactionCount = "0x0"
+		})
+		// A send endpoint of its own is asked for the pending count too.
+		writeFileSync(path, JSON.stringify({ ...d, network: { ...d.network, l1SendRpc: rpc.replace("127.0.0.1", "localhost") } }))
+		seen.length = 0
+		const pending = await open()
+		expect(
+			[pending.code, /refused: gas: the guardian has 1 unmined transactions from nonce 0 at block 16/.test(pending.out)],
+			pending.out,
+		).toEqual([2, true])
+		expect(seen.filter((m) => m === "eth_getTransactionCount")).toHaveLength(3)
+		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
 })

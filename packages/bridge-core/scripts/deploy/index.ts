@@ -17,6 +17,7 @@ export {
 	type GuardianL1,
 	type GuardianWallet,
 	type OnSigned,
+	type OpenCaps,
 	type OpenContext,
 	openDeployedEntries,
 	type OpenNode,

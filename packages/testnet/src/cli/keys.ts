@@ -5,6 +5,7 @@
 import { constants, lstatSync, mkdirSync, readFileSync } from "node:fs"
 import { dirname } from "node:path"
 import { addressesOf } from "../accounts"
+import { markKeysRead } from "../errors"
 import { GuardError } from "../guards"
 import { appendKeyLines, assertKeyDir, generateKey, isKeyValue, KEY_NAMES, keyFilePath, openKeyFile, parseKeyLines } from "../keyfile"
 import { remember } from "../redact"
@@ -29,6 +30,7 @@ await main(async () => {
 	const flags = constants.O_RDWR | constants.O_APPEND | (exists(path) ? 0 : constants.O_CREAT | constants.O_EXCL)
 	const fd = openKeyFile(path, flags, uid)
 	const text = readFileSync(fd, "utf8")
+	markKeysRead()
 	const { names, values } = parseKeyLines(text, path, new Set(KEY_NAMES.map((k) => k.name)))
 	for (const { name, kind } of KEY_NAMES) {
 		const v = values.get(name)

@@ -37,9 +37,9 @@ export async function use(): Promise<bigint> {
 	const [proof] = spend.args
 	// @ts-expect-error pubSignals rows are bigint arrays
 	const wrong: string = proof.pubSignals[0]
-	const pool: SepoliaPool = await deployPoolOn({ rpcUrl: "", sendRpcUrl: "", chainId: 11155111, deployerKey: "0x", mint: { to: env.asset, amount: 1n }, runDir: "", checkBuild: () => {} })
+	const pool: SepoliaPool = await deployPoolOn({ rpcUrl: "", sendRpcUrl: "", chainId: 11155111, deployerKey: "0x", mint: { to: env.asset, amount: 1n }, runDir: "", checkBuild: () => {}, forge: "" })
 	// @ts-expect-error only Sepolia is accepted
-	await deployPoolOn({ rpcUrl: "", sendRpcUrl: "", chainId: 1, deployerKey: "0x", mint: { to: env.asset, amount: 1n }, runDir: "", checkBuild: () => {} })
+	await deployPoolOn({ rpcUrl: "", sendRpcUrl: "", chainId: 1, deployerKey: "0x", mint: { to: env.asset, amount: 1n }, runDir: "", checkBuild: () => {}, forge: "" })
 	const asp: MockAsp = await startMockAsp({ rpcUrl: "", sendRpcUrl: "", chainId: 11155111, postmanKey: "0x", deployment: pool.deployment, port: 1, owners: [env.asset] })
 	const checked = await verifyPoolCode({ rpcUrl: "", chainId: 11155111, deployment: { ...pool.deployment, asset: pool.asset } })
 	const transport: ReturnType<typeof http> = sendThrough(http(""), new SendPath({ readUrl: "", sendUrl: "", chainId: 11155111, senders: [] }))

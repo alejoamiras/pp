@@ -17,7 +17,7 @@ import { installPoseidon, mintTestToken } from "../../src/env/deploy.ts"
 import { ANVIL_ACCOUNTS, anvilKey, DEPLOYER_INDEX, LOG_DIR, USER_INDEX } from "../../src/env/harness/anvil.ts"
 import { rpc, waitFor } from "../../src/env/harness/rpc.ts"
 import { RUNS_DIR } from "../../src/env/index.ts"
-import { anvilBin, cleanEnv } from "../../src/env/tools.ts"
+import { anvilBin, cleanEnv, forgeBin } from "../../src/env/tools.ts"
 import {
 	deployPoolOn,
 	type MockAsp,
@@ -116,6 +116,7 @@ describe.skipIf(!process.env.PP_ENV_INTEGRATION)("@pp/pp-env/sepolia on a chain-
 			checkBuild: async () => {
 				sentBeforeCheck = await client.getTransactionCount({ address: deployer })
 			},
+			forge: forgeBin(),
 		})
 		expect(sentBeforeCheck).toBe(0)
 		const config: ClientConfig = {
@@ -151,6 +152,7 @@ describe.skipIf(!process.env.PP_ENV_INTEGRATION)("@pp/pp-env/sepolia on a chain-
 			mint: { to: owner.address, amount: 1n },
 			runDir: "",
 			checkBuild: () => {},
+			forge: forgeBin(),
 		}
 		await expect(deployPoolOn(wrong)).rejects.toThrow("chain 1 refused")
 		await expect(

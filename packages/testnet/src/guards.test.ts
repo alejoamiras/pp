@@ -172,6 +172,21 @@ describe("the guards", () => {
 		expect(() => assertTransport(own, fork, false)).toThrow(refusedBy("transport"))
 	})
 
+	it("keeps a fork's sends on the URL argv names: the fork's own, or the one argv names in front of it", () => {
+		const [url, front, remote] = ["http://127.0.0.1:9545", "http://127.0.0.1:9546", "https://sepolia.example"]
+		const fork: Mode = { kind: "rehearse-fork", url }
+		const fronted: Mode = { kind: "rehearse-fork", url, sendUrl: front }
+		const file = (l1SendRpc?: string) => offline({ l1Rpc: url, l1SendRpc })
+		expect(() => assertTransport(file(front), fronted, false)).not.toThrow()
+		for (const [d, mode] of [
+			[file(front), fork],
+			[file(undefined), fronted],
+			[file(url), fronted],
+			[file(remote), { kind: "rehearse-fork", url, sendUrl: remote }],
+		] as const)
+			expect(() => assertTransport(d, mode, false)).toThrow(refusedBy("transport"))
+	})
+
 	it("names what each transport refusal is about: the chain, the fork's own L1, a rehearsal endpoint off loopback, the send URL", () => {
 		const local = offline({ l1ChainId: 31337, l1Rpc: "http://127.0.0.1:8545", aztecNode: "http://127.0.0.1:8080" })
 		expect(() => assertTransport(local, LIVE, true)).toThrow("the file names chain 31337, this mode signs on 11155111")
@@ -292,10 +307,9 @@ describe("the guards", () => {
 		// Only a fork rehearsal is held to a scratch key file.
 		expect(readKeys(spec, LIVE, { env: {}, file, accountHome: home }, addressOf)).toEqual({ GUARDIAN_KEY: key })
 		expect(readKeys(spec, FORK, { env: {}, file, accountHome: scratchHome() }, addressOf)).toEqual({ GUARDIAN_KEY: key })
-		const scratch = { PP_TESTNET_SCRATCH_HOME: home }
-		expect(readKeys(spec, FORK, { env: scratch, accountHome: scratchHome() }, addressOf)).toEqual({ GUARDIAN_KEY: key })
 		expect(() => readKeys(spec, FORK, { env: {}, file, accountHome: home }, addressOf)).toThrow(/scratch key file/)
-		expect(() => assertScratchKeyFile(keyFilePath(accountHome()))).toThrow(refusedBy("keys"))
+		const passwdHome = scratchHome()
+		expect(() => assertScratchKeyFile(keyFilePath(passwdHome), passwdHome)).toThrow(refusedBy("keys"))
 		const refused = (() => {
 			try {
 				readKeys(spec, REHEARSE, { env: { PP_REHEARSE_GUARDIAN_KEY: key }, file }, addressOf)
