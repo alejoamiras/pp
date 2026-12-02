@@ -5,7 +5,7 @@ use crate::test::utils::{
 };
 use pp_hash::{hash_2, MAX_SUBTREE_DEPTH};
 
-// 2^18, the most leaves one subtree holds.
+// The most leaves one subtree, and so one list, can hold.
 global MAX_SIZE: u32 = 1 << MAX_SUBTREE_DEPTH;
 
 #[test]

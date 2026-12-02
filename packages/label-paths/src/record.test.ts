@@ -28,6 +28,74 @@ const SLOTS = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([
 
 type Call = { method: string; params: unknown[] }
 
+// The index just past the block comment opening at `i`; block comments nest.
+function blockCommentEnd(s: string, i: number): number {
+	let depth = 0
+	let j = i
+	do {
+		const two = s.slice(j, j + 2)
+		const step = two === "/*" ? 1 : two === "*/" ? -1 : 0
+		depth += step
+		j += step === 0 ? 1 : 2
+	} while (depth > 0 && j < s.length)
+	return j
+}
+
+// The index just past the string literal opening at `i`: a raw one ends only at its own `"` and hashes.
+function stringEnd(s: string, i: number, hashes: string | undefined): number {
+	if (hashes !== undefined) {
+		const close = `"${hashes}`
+		const end = s.indexOf(close, i + hashes.length + 2)
+		return end < 0 ? s.length : end + close.length
+	}
+	let j = i + 1
+	while (j < s.length && s[j] !== '"') j += s[j] === "\\" ? 2 : 1
+	return j + 1
+}
+
+// The index just past the comment or string literal that starts at `i` in Noir source `s`, or `i` if none
+// starts there.
+function skipNoir(s: string, i: number): number {
+	if (s.startsWith("//", i)) {
+		const end = s.indexOf("\n", i)
+		return end < 0 ? s.length : end
+	}
+	if (s.startsWith("/*", i)) return blockCommentEnd(s, i)
+	const raw = /\w/.test(s[i - 1] ?? "") ? null : /^r(#*)"/.exec(s.slice(i, i + 256))
+	if (raw) return stringEnd(s, i, raw[1])
+	return s[i] === '"' ? stringEnd(s, i, undefined) : i
+}
+
+// Noir source as the compiler reads it, so no pin below can be met by a comment or a string: each comment
+// becomes a space, each string literal `""`.
+function stripNoir(s: string): string {
+	let out = ""
+	for (let i = 0; i < s.length; ) {
+		const end = skipNoir(s, i)
+		out += end === i ? s[i] : s[i] === "/" ? " " : '""'
+		i = Math.max(end, i + 1)
+	}
+	return out
+}
+
+const noirFile = (path: string) => stripNoir(readFileSync(path, "utf8"))
+
+// The brace-matched body of the one `fn name(` in stripped source `code`.
+function fnBody(code: string, name: string): string {
+	const heads = [...code.matchAll(new RegExp(`\\bfn ${name}\\(`, "g"))]
+	expect(heads, name).toHaveLength(1)
+	const open = code.indexOf("{", heads[0]!.index)
+	let depth = 0
+	for (let i = open; i < code.length; i++) {
+		depth += code[i] === "{" ? 1 : code[i] === "}" ? -1 : 0
+		if (depth === 0) return code.slice(open, i + 1)
+	}
+	throw new Error(`${name}'s body does not close`)
+}
+
+// How often the pattern `re` matches in `code`.
+const occurrences = (code: string, re: RegExp) => code.match(new RegExp(re.source, "g"))?.length ?? 0
+
 function fakeNode(reply: (c: Call) => unknown): Call[] {
 	const calls: Call[] = []
 	vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
@@ -404,6 +472,10 @@ describe("readRootRecord", () => {
 		}
 	})
 
+	it("pins Noir source without its comments or string contents", () => {
+		expect(stripNoir('a /* b /* c */ d */ e // f\ng "h // i" r#"j"/*"# k')).toBe('a   e  \ng "" "" k')
+	})
+
 	it("is pinned to the registry's artifact slots, its sizes slot and label_check constants", () => {
 		const artifact = JSON.parse(readFileSync(join(REGISTRY_DIR, "target/asp_registry-AspRootRegistry.json"), "utf8"))
 		const layout = artifact.outputs.globals.storage[0].value.fields[1].value.fields as {
@@ -412,17 +484,22 @@ describe("readRootRecord", () => {
 		}[]
 		const slot = (name: string) => BigInt(`0x${layout.find((f) => f.name === name)!.value.fields[0]!.value.value}`)
 		expect([slot("current"), slot("birth_intake")]).toEqual([ROOT_RECORD_SLOT, BIRTH_INTAKE_SLOT])
-		const main = readFileSync(join(REGISTRY_DIR, "src/main.nr"), "utf8")
+		const main = noirFile(join(REGISTRY_DIR, "src/main.nr"))
 		expect(BigInt(main.match(/pub global SIZES_SLOT: Field = (0x[0-9a-f]+);/)![1]!)).toBe(SIZES_SLOT)
 
-		const nr = readFileSync(join(REGISTRY_DIR, "src/label_check.nr"), "utf8")
+		const nr = noirFile(join(REGISTRY_DIR, "src/label_check.nr"))
 		const global = (name: string) => BigInt(nr.match(new RegExp(`pub global ${name}: u64 = (\\d+);`))![1]!)
 		expect([MAX_OBSERVATION_LAG, MAX_ROOT_AGE, SPEND_WINDOW]).toEqual(
 			["MAX_OBSERVATION_LAG", "MAX_ROOT_AGE", "SPEND_WINDOW"].map(global),
 		)
-		expect(main).toContain("\n    global MAX_LIST_SIZE: u32 = 1 << MAX_SUBTREE_DEPTH;\n")
-		const ppHash = readFileSync(join(REGISTRY_DIR, "../pp_hash/src/lib.nr"), "utf8")
-		expect(Number(ppHash.match(/\npub global MAX_SUBTREE_DEPTH: u32 = (\d+);\n/)![1])).toBe(MAX_SUBTREE_DEPTH)
+		// The list limit is pp_hash's subtree depth, imported and named nowhere else, and that depth is ours.
+		expect(main).toMatch(/\buse pp_hash::\{[^{}]*\bMAX_SUBTREE_DEPTH\b[^{}]*\};/)
+		expect(occurrences(main, /\bglobal MAX_LIST_SIZE: u32 = 1 << MAX_SUBTREE_DEPTH;/)).toBe(1)
+		expect(occurrences(main, /\bMAX_SUBTREE_DEPTH\b/)).toBe(2)
+		const ppHash = noirFile(join(REGISTRY_DIR, "../pp_hash/src/lib.nr"))
+		const depth = [...ppHash.matchAll(/\bpub global MAX_SUBTREE_DEPTH: u32 = (\d+);/g)]
+		expect(depth).toHaveLength(1)
+		expect(Number(depth[0]![1])).toBe(MAX_SUBTREE_DEPTH)
 		expect(MAX_LEAVES).toBe(2 ** MAX_SUBTREE_DEPTH)
 	})
 
@@ -439,13 +516,15 @@ describe("readRootRecord", () => {
 		// The ABI lists a struct's fields in declared order, the order a derived `Packable` stores them in; a
 		// hand-written one could store them in another order behind the same ABI.
 		const sources = readdirSync(join(REGISTRY_DIR, "src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".nr"))
-		const crate = sources.map((f) => readFileSync(join(REGISTRY_DIR, "src", f), "utf8")).join("\n")
+		const code = (f: string) => noirFile(join(REGISTRY_DIR, "src", f))
+		const crate = sources.map(code).join("\n")
 		const production = sources
 			.filter((f) => !f.startsWith("test"))
-			.map((f) => readFileSync(join(REGISTRY_DIR, "src", f), "utf8"))
+			.map(code)
 			.join("\n")
+		const main = code("main.nr")
 		for (const name of ["RootRecord", "ListSizes"]) {
-			expect(crate, name).toMatch(new RegExp(`#\\[derive\\([^)]*\\bPackable\\b[^)]*\\)\\]\\s*pub struct ${name} \\{`))
+			expect(occurrences(main, new RegExp(`#\\[derive\\([^)]*\\bPackable\\b[^)]*\\)\\]\\s*pub struct ${name} \\{`)), name).toBe(1)
 			expect(crate, name).not.toMatch(new RegExp(`\\bimpl\\b[^{]*\\bPackable\\b[^{]*\\bfor\\s+${name}\\b`))
 		}
 		const expected = (fn: string, path: string, base: bigint) => {
@@ -458,14 +537,24 @@ describe("readRootRecord", () => {
 		expect(RECORD_LAYOUT.map(({ noir, type, slot }) => ({ noir, type, slot }))).toEqual([...record, ...sizes])
 		// The getters must read what the reader reads: `current` as `WithHash` over the whole record, the sizes at
 		// SIZES_SLOT. The TXE suite pins the raw sizes words themselves (`raw_sizes`).
-		expect(crate).toMatch(new RegExp(`\\bpub global RECORD_FIELDS: u32 = ${record.length};`))
-		expect(crate).toMatch(/\bcurrent: PublicMutable<WithHash<RootRecord, RECORD_FIELDS>, Context>,/)
-		expect(crate).toMatch(/\bfn get_sizes\(\) -> ListSizes \{\s*self\.context\.storage_read\(SIZES_SLOT\)\s*\}/)
-		expect(crate).toMatch(
-			/\bfn write_sizes\(context: PublicContext, sizes: ListSizes\) \{\s*context\.storage_write\(SIZES_SLOT, sizes\);\s*\}/,
-		)
-		expect(production.match(/\bwrite_sizes\(self\.context, ListSizes \{/g)).toHaveLength(2)
-		expect(production.match(/\bstorage_(read|write)\(SIZES_SLOT\b/g)).toHaveLength(2)
+		expect(occurrences(main, new RegExp(`\\bpub global RECORD_FIELDS: u32 = ${record.length};`))).toBe(1)
+		expect(occurrences(main, /\bcurrent: PublicMutable<WithHash<RootRecord, RECORD_FIELDS>, Context>,/)).toBe(1)
+		expect(occurrences(main, /\bfn get_sizes\(\) -> ListSizes \{\s*self\.context\.storage_read\(SIZES_SLOT\)\s*\}/)).toBe(1)
+		expect(
+			occurrences(
+				main,
+				/\bfn write_sizes\(context: PublicContext, sizes: ListSizes\) \{\s*context\.storage_write\(SIZES_SLOT, sizes\);\s*\}/,
+			),
+		).toBe(1)
+		// The sizes slot is named only where it is declared, read and written, and its value only where declared,
+		// so no other access (a raw one, an alias) reaches it; `write_sizes` is defined once and called once by
+		// each function that stores a record.
+		expect(occurrences(production, /\bSIZES_SLOT\b/)).toBe(3)
+		expect(occurrences(production, new RegExp(`\\b0x0*${SIZES_SLOT.toString(16)}\\b`, "i"))).toBe(1)
+		expect(occurrences(production, /\bwrite_sizes\(/)).toBe(3)
+		for (const fn of ["post_root", "set_poster"]) {
+			expect(occurrences(fnBody(main, fn), /\bwrite_sizes\(self\.context, ListSizes \{/), fn).toBe(1)
+		}
 
 		// `WithHash<RootRecord, RECORD_FIELDS>` takes one slot per field and one for the hash, up to the next declared slot.
 		const layout = artifact.outputs.globals.storage[0].value.fields[1].value.fields as {
