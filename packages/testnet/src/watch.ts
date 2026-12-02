@@ -98,7 +98,11 @@ function shieldDebitedEvent(): Promise<EventMetadataDefinition> {
 		if (!abiType) throw new Error("the token artifact declares no ShieldDebited event")
 		const eventSelector = await EventSelector.fromSignature("ShieldDebited(Field,(Field),u128)")
 		return { eventSelector, abiType: abiType as AbiType, fieldNames: ["birth_id", "owner", "amount"] }
-	})()
+	})().catch((err: unknown) => {
+		// A failure may not recur (a hashing backend that failed to start), so it is not kept.
+		shieldDebited = undefined
+		throw err
+	})
 	return shieldDebited
 }
 
