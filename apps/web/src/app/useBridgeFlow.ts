@@ -1,5 +1,5 @@
 import type { BridgePick } from "@pp/bridge-core/batch"
-import { type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "../data/stack-types"
 import type { Refusal } from "../data/actions"
 import {
@@ -356,8 +356,9 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const driver = useDriver(deps)
 	const { preflight, checkedFor } = usePreflight(driver, dispatch, run)
 	// The driver's `context` is this same `live.context` (`useDriver`).
-	const { live } = deps
+	const { live, sendLock } = deps
 	const shownNow = useCallback(() => shownOf(live.context()), [live])
+	const holder = useSyncExternalStore(sendLock.subscribe, sendLock.holder)
 	const fresh = useCallback(() => {
 		run.current.abort()
 		run.current = new AbortController()
@@ -424,6 +425,8 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 		screen: useMemo(() => screenMode(machine, subject, picking), [machine, subject, picking]),
 		/** The main form's Submit is reading the notes to pick, while the machine still reads idle. */
 		picking,
+		/** A claim of this page holds its Aztec send, even one whose screen a sign-out closed. */
+		claimHeld: holder === "claim",
 		open,
 		resume,
 		readBack,

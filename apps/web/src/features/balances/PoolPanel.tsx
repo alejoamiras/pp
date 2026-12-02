@@ -44,13 +44,14 @@ function useScreenHeld(): string | undefined {
 
 /**
  * Why the bridge on screen must not be replaced by another, or `undefined`: a wallet, the prover or the
- * note picking still has it.
+ * note picking still has it, or a claim still holds the page's Aztec send, whose answer a new screen drops.
  */
 function useScreenBusy(): string | undefined {
 	const { bridge } = useApp()
 	const held = useScreenHeld()
 	const m = bridge.machine
 	if (bridge.subject && (bridge.picking || BUSY.has(m.phase) || batchBusy(m))) return "Finish the bridge in progress first."
+	if (bridge.claimHeld) return messageOf("CLAIM_BUSY")
 	return held
 }
 
