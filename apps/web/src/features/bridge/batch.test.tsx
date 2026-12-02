@@ -113,6 +113,26 @@ const spends = () =>
 		])
 
 describe("the main entry", () => {
+	test("with every note awaiting approval, says so in place of a zero, and under the button only while nothing else blocks it", async () => {
+		const store = memoryStore()
+		createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
+			for (const n of s.notes) n.status = "pending"
+		})
+		const app = renderApp({ store })
+		act(() => app.control.selectL1Account("owner"))
+		await signIn(app.user)
+		const why = "Nothing to bridge yet: a note can be bridged once the pool approves it."
+		await mainEntry().findByText(why)
+		mainEntry().getByText(messageOf("AZTEC_NOT_CONNECTED"))
+		expect(mainEntry().queryByTestId("bridgeable")).toBeNull()
+		await connectAztec(app.user)
+		await waitFor(() => expect(mainEntry().queryByText(messageOf("AZTEC_NOT_CONNECTED"))).toBeNull())
+		const button = mainEntry().getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" })
+		expect(button.disabled).toBe(true)
+		expect(mainEntry().getAllByText(why)).toHaveLength(1)
+		expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe(why)
+	})
+
 	test("shows the most one bridge carries, and no row calls a usable note out of it, since an amount can pick any", async () => {
 		await home(storeWith(...FIVE))
 		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 230 USDC (up to 4 notes)"))

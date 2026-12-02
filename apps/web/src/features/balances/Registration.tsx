@@ -73,13 +73,21 @@ function useRegisterBlock(session: Session, busy: boolean): string | undefined {
 	return undefined
 }
 
+const runKey = (session: Session) => [REGISTRATION_KEY, "run", session.owner]
+
+/** Whether this page registered the owner since it loaded: the run's outcome stays in the mutation cache until a reload. */
+export function useRegisteredHere(session: Session): boolean {
+	const latest = useMutationState({ filters: { mutationKey: runKey(session) }, select: (m) => m.state }).at(-1)
+	return latest?.status === "success" && (latest.data as RegisterResult).ok
+}
+
 /**
  * The run lives in the page's mutation cache, not in this step: leaving Balances while the wallet holds
  * a call keeps Register blocked when it shows again, and keeps the run's outcome.
  */
 function useRegisterRun(session: Session) {
 	const { source, live, refresh } = useApp()
-	const mutationKey = [REGISTRATION_KEY, "run", session.owner]
+	const mutationKey = runKey(session)
 	const run = useMutation({
 		mutationKey,
 		mutationFn: () => registerOwner({ session, live: live.walletContext, chainId: source.deployment.chainId }),

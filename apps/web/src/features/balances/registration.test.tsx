@@ -3,7 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { messageOf } from "../../data/errors"
 import type { DataSource } from "../../data/source"
-import { clickSignIn, renderApp, signIn } from "../../test-utils/app"
+import { clickSignIn, renderApp, seededStore, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
 
@@ -31,6 +31,29 @@ describe("the pool registration step", () => {
 		await user.click(registerButton())
 		await screen.findByText("Notes by label")
 		expect(control.state().sent.l1).toBe(2)
+	})
+
+	test("an owner this page registered, with no note yet, is told it is registered and how its first note is made", async () => {
+		for (const operator of [false, true]) {
+			const app = renderApp({
+				store: seededStore((s) => {
+					s.notes = []
+					s.bridges = []
+					if (operator) s.operator = true
+				}),
+			})
+			app.control.unregisterOwner()
+			await clickSignIn(app.user)
+			await screen.findByTestId("register-step")
+			await app.user.click(registerButton())
+			await screen.findByText("No notes yet")
+			screen.getByText(
+				operator
+					? "Your account is registered. Deposit through the pool app to create your first note."
+					: "Your account is registered. Use Mint and deposit to create your first note.",
+			)
+			cleanup()
+		}
 	})
 
 	test("says before any send that an owner with no ETH cannot pay for it, and sends nothing", async () => {
@@ -109,7 +132,7 @@ describe("the pool registration step", () => {
 		const { user, control } = unregistered()
 		act(() => control.selectL1Account("sender"))
 		await clickSignIn(user)
-		await screen.findByText(/This account is registered with the pool/)
+		await screen.findByText("No notes yet")
 		expect(screen.queryByTestId("register-step")).toBeNull()
 	})
 

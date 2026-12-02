@@ -1,4 +1,5 @@
 import type { Left } from "@pp/bridge-core/batch"
+import { useId } from "react"
 import { useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
@@ -29,7 +30,7 @@ import { TITLES } from "../bridge/Failure"
 import { EthereumSignIn } from "../connect/EthereumSignIn"
 import { OwnerTag } from "../connect/OwnerTag"
 import { DepositEntry, useDepositDialog } from "./DepositDialog"
-import { RegistrationGate } from "./Registration"
+import { RegistrationGate, useRegisteredHere } from "./Registration"
 
 const BUSY = new Set(["starting", "proving", "sending", "preflight"])
 
@@ -80,6 +81,8 @@ function MainBridge({ pool }: { pool: PoolState }) {
 	const { bridge, go } = useApp()
 	const block = useBridgeBlock(pool.bridgeUnavailable)
 	const figure = useBridgeable()
+	// With nothing to bridge, the figure's line says why in place of a zero, and the button points at it.
+	const emptyId = useId()
 	if (figure.isPending)
 		return (
 			<div data-testid="bridge-main" className="grid gap-1.5">
@@ -88,13 +91,15 @@ function MainBridge({ pool }: { pool: PoolState }) {
 			</div>
 		)
 	const data = figure.data
-	const empty = data?.max === 0n ? messageOf("NOTE_NOT_BRIDGEABLE") : undefined
+	const empty = data?.max === 0n ? nothingBridgeable(data.left) : undefined
 	const failed = figure.isError ? messageOf(codeOf(figure.error) ?? "RPC_FAILED") : undefined
+	const reason = block ?? failed ?? empty
 	return (
 		<div data-testid="bridge-main" className="grid gap-1.5">
 			<ActionButton
 				variant="primary"
-				disabledReason={block ?? failed ?? empty}
+				disabledReason={reason}
+				sharedReasonId={empty !== undefined && reason === empty ? emptyId : undefined}
 				onClick={() => {
 					bridge.openMain()
 					go("bridge")
@@ -103,12 +108,19 @@ function MainBridge({ pool }: { pool: PoolState }) {
 				Bridge to Aztec
 			</ActionButton>
 			{data ? (
-				<p className="text-meta text-ink-2">
-					<BridgeableFigure figure={data} />
+				<p id={emptyId} className="text-meta text-ink-2">
+					{empty ?? <BridgeableFigure figure={data} />}
 				</p>
 			) : null}
 		</div>
 	)
+}
+
+/** Why no amount bridges now: most often a note still waiting for the pool's approval. */
+function nothingBridgeable(left: readonly Left[]): string {
+	return left.some((l) => l.why === "not-approved")
+		? "Nothing to bridge yet: a note can be bridged once the pool approves it."
+		: messageOf("NOTE_NOT_BRIDGEABLE")
 }
 
 /** A record whose transaction the RPC holds unmined: its hash, and no send until it lands or drops. */
@@ -377,17 +389,18 @@ function NoteList({ rows, pool }: { rows: readonly NoteRow[]; pool: PoolState })
 	)
 }
 
+/** What an empty list says: plainly the newcomer case when this page registered the owner, which can then hold no note. */
+function noNotesText(registered: boolean, deposits: boolean): string {
+	const how = deposits ? "Use Mint and deposit" : "Deposit through the pool app"
+	if (registered) return `Your account is registered. ${how} to create your first note.`
+	return `This app finds no notes for this account in this pool. ${how} to create one. Notes from an earlier version of this app, or from another account, don't show here.`
+}
+
 function NoNotes({ session, onDeposit }: { session: Session; onDeposit(): void }) {
-	const where = session.deposit
-		? "Mint the pool's test token and deposit it here with Mint and deposit, or sign in with the account you used before."
-		: "Deposit through the pool app, or sign in with the account you used there."
+	const registered = useRegisteredHere(session)
 	return (
-		<EmptyState
-			title="No pool notes found for this account"
-			action={<DepositEntry session={session} onOpen={onDeposit} variant="primary" />}
-		>
-			This account is registered with the pool, but either it has made no deposit yet, or it deposited under another app version,
-			whose notes this app cannot read. {where}
+		<EmptyState title="No notes yet" action={<DepositEntry session={session} onOpen={onDeposit} variant="primary" />}>
+			{noNotesText(registered, session.deposit !== undefined)}
 		</EmptyState>
 	)
 }
