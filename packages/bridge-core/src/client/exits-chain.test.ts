@@ -8,7 +8,11 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeL2ToL1MessageHash, computeLogTag } from "@aztec-labs/stdlib/hash"
 import { MAX_LOGS_PER_TAG } from "@aztec-labs/stdlib/interfaces/api-limit"
 import { Tag } from "@aztec-labs/stdlib/logs"
-import { computeCheckpointOutHash, computeL2ToL1MembershipWitnessFromMessagesInEpoch } from "@aztec-labs/stdlib/messaging"
+import {
+	computeCheckpointOutHash,
+	computeEpochOutHash,
+	computeL2ToL1MembershipWitnessFromMessagesInEpoch,
+} from "@aztec-labs/stdlib/messaging"
 import { TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { OutboxAbi } from "@aztec-foundation/l1-artifacts/OutboxAbi"
 import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
@@ -83,34 +87,41 @@ const zeroHash = toHex(0n, { size: 32 })
 const TX_A = toHex(0xaan, { size: 32 })
 const TX_B = toHex(0xbbn, { size: 32 })
 const TX_C = toHex(0xc7n, { size: 32 })
+const TX_D = toHex(0xd8n, { size: 32 })
 
 /**
  * One epoch, one checkpoint, two blocks. Block 5's transaction A ragequits under the deployment's
  * token and another token; block 6's transaction B holds two identical public exits around a third
  * to another payee. With `twin`, block 7's transaction C holds one more exit identical to B's first.
  */
-/** `split` puts each block in a checkpoint of its own, all in one epoch. */
-async function world(o: { twin?: boolean; split?: boolean } = {}) {
+/**
+ * `split` puts each block in a checkpoint of its own, all in one epoch. With `alone`, A holds only an exit
+ * identical to C's, so their checkpoints have equal out hashes; with `emptyAfter`, block 8's transaction D
+ * sends no message.
+ */
+async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; emptyAfter?: boolean } = {}) {
 	const messages: Record<Hex, Fr[]> = {
-		[TX_A]: [toPortal(RQ.content), Fr.random()],
+		[TX_A]: o.alone ? [toPortal(OUT.content)] : [toPortal(RQ.content), Fr.random()],
 		[TX_B]: [toPortal(OUT.content), toPortal(OUT_ELSEWHERE.content), toPortal(OUT.content)],
 		...(o.twin ? { [TX_C]: [toPortal(OUT.content)] } : {}),
+		...(o.emptyAfter ? { [TX_D]: [] } : {}),
 	}
-	const blocks: Record<Hex, number> = { [TX_A]: 5, [TX_B]: 6, ...(o.twin ? { [TX_C]: 7 } : {}) }
+	const blocks: Record<Hex, number> = { [TX_A]: 5, [TX_B]: 6, ...(o.twin ? { [TX_C]: 7 } : {}), ...(o.emptyAfter ? { [TX_D]: 8 } : {}) }
 	const perBlock = Object.keys(blocks).map((tx) => [messages[tx as Hex]!])
 	const inEpoch = o.split ? perBlock.map((b) => [b]) : [perBlock]
 	// The Outbox's root for each count of the epoch's first checkpoints.
 	const roots = inEpoch.map(
 		(_, n) => computeL2ToL1MembershipWitnessFromMessagesInEpoch(inEpoch.slice(0, n + 1), messages[TX_A][0]!, 0, 0, 0, 0).root,
 	)
-	const checkpoints = o.split
-		? perBlock.map((_, i) => ({
-				checkpointNumber: i + 1,
-				startBlock: 5 + i,
-				blockCount: 1,
-				checkpointOutHash: computeCheckpointOutHash(inEpoch[i]!),
-			}))
-		: [{ checkpointNumber: 1, startBlock: 5, blockCount: perBlock.length, checkpointOutHash: computeCheckpointOutHash(inEpoch[0]!) }]
+	// Each header's epoch out hash accumulates the epoch's checkpoints through its own, as a node's does.
+	const checkpoint = (i: number, startBlock: number, blockCount: number) => ({
+		checkpointNumber: i + 1,
+		startBlock,
+		blockCount,
+		checkpointOutHash: computeCheckpointOutHash(inEpoch[i]!),
+		header: { epochOutHash: computeEpochOutHash(inEpoch.slice(0, i + 1)) },
+	})
+	const checkpoints = o.split ? perBlock.map((_, i) => checkpoint(i, 5 + i, 1)) : [checkpoint(0, 5, perBlock.length)]
 	const tag = async (kind: keyof typeof SIGNATURES) =>
 		new Tag(await computeLogTag((await EventSelector.fromSignature(SIGNATURES[kind])).toField(), DomainSeparator.EVENT_LOG_TAG))
 	const field = (v: string | bigint) => new Fr(BigInt(v))
@@ -147,6 +158,8 @@ async function world(o: { twin?: boolean; split?: boolean } = {}) {
 		posted: false,
 		/** Once posted, how many of the epoch's first checkpoints the Outbox's highest root covers. */
 		provenCheckpoints: Number.POSITIVE_INFINITY,
+		/** The Outbox holds roots for another epoch's messages than the node serves. */
+		foreignRoots: false,
 		head: 300n,
 		cachedHead: undefined as bigint | undefined,
 		/** How far the reader's backend trails the one that serves receipts, at each next latest-header read; then 0. */
@@ -230,7 +243,11 @@ async function world(o: { twin?: boolean; split?: boolean } = {}) {
 		const { functionName, args } = decodeFunctionData({ abi: OutboxAbi, data })
 		if (functionName === "getRoots") {
 			const held = Array.from({ length: 32 }, (_, i) =>
-				state.posted && roots[i] && i < state.provenCheckpoints ? roots[i].toString() : zero,
+				state.posted && roots[i] && i < state.provenCheckpoints
+					? state.foreignRoots
+						? toHex(0xf0f0n, { size: 32 })
+						: roots[i].toString()
+					: zero,
 			) as Hex[]
 			return encodeFunctionResult({ abi: OutboxAbi, functionName, result: held as never })
 		}
@@ -496,25 +513,21 @@ describe("exit tickets", () => {
 		expect((await witnessOf(c, twin))?.leafId).toBe(honest?.leafId)
 	})
 
-	it("refuses a witness built from a checkpoint list out of order, with a gap or missing its first, or a block outside its checkpoint, reads proving while no root covers it, and keeps an honest one", async () => {
+	it("refuses a witness built from a checkpoint list out of order, with a gap, a repeat or missing its first, or a block outside its checkpoint, reads proving while no root covers it, and keeps an honest one", async () => {
 		const { c, state, node } = await world({ twin: true, split: true })
 		state.posted = true
 		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
 		const twin: ExitTicket = { ...out, l2TxHash: TX_C, messageIndexInTx: 0 }
 		const [honest, first] = await Promise.all([witnessOf(c, twin), witnessOf(c, { ...out, l2TxHash: TX_B, messageIndexInTx: 0 })])
 		expect([honest?.leafId, first?.leafId].every((id) => id !== undefined) && honest?.leafId !== first?.leafId).toBe(true)
-		const hashes = (await node.getCheckpointsData({})).map((x) => x.checkpointOutHash)
-		const cp = (n: number, startBlock = 4 + n, blockCount = 1) => ({
-			checkpointNumber: n,
-			startBlock,
-			blockCount,
-			checkpointOutHash: hashes[n - 1],
-		})
+		const served = await node.getCheckpointsData({})
+		const cp = (n: number, startBlock = 4 + n, blockCount = 1) => ({ ...served[n - 1]!, startBlock, blockCount })
 		// Each list would put C's checkpoint where B's identical exit sits, or its block where it is not: C's
 		// block 7 below its checkpoint's first block, at index 1 where the node says 0, or past its blocks.
 		for (const list of [
 			[cp(1), cp(3), cp(2)],
 			[cp(1), cp(3)],
+			[cp(1), cp(3), cp(3)],
 			[cp(2), cp(3)],
 			[cp(1), cp(2), cp(3, 8)],
 			[cp(1), cp(2), cp(3, 6, 2)],
@@ -543,6 +556,84 @@ describe("exit tickets", () => {
 		await expect(witnessOf(c, inC)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		node.getL2ToL1Messages.mockResolvedValueOnce(altered as never)
 		await expect(status(c, inC)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	// Each case is a node's list that would point the SDK at a leaf other than the ticket's; with a root to
+	// build against, either the reads disagree or the SDK finds no such message there, and without one the
+	// ticket reads proving. Never a witness.
+	it("refuses a witness at an earlier identical lone exit when the checkpoint list misses the epoch's first ones", async () => {
+		const { c, state, node } = await world({ twin: true, split: true, alone: true })
+		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
+		const inC: ExitTicket = { ...out, l2TxHash: TX_C, messageIndexInTx: 0 }
+		const served = await node.getCheckpointsData({})
+		// Only C's checkpoint: the SDK builds at index 0, A's checkpoint, whose out hash equals C's.
+		for (const posted of [true, false]) {
+			state.posted = posted
+			node.getCheckpointsData.mockResolvedValueOnce(served.slice(2) as never)
+			const read = posted ? expect(witnessOf(c, inC)).rejects : expect(status(c, inC)).resolves
+			await (posted ? read.toMatchObject({ code: "RPC_INCONSISTENT" }) : read.toBe("proving"))
+		}
+	})
+
+	it("refuses a witness at the next checkpoint's identical exit when the checkpoint list starts one early", async () => {
+		const { c, state, node } = await world({ twin: true, split: true, alone: true })
+		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
+		const inA: ExitTicket = { ...out, l2TxHash: TX_A, messageIndexInTx: 0 }
+		const served = await node.getCheckpointsData({})
+		// A's checkpoint at index 1, where B's checkpoint holds the same exit at the same place.
+		const early = [{ ...served[0]!, checkpointNumber: 0, startBlock: 4 }, ...served]
+		for (const posted of [true, false]) {
+			state.posted = posted
+			node.getCheckpointsData.mockResolvedValueOnce(early as never)
+			const read = posted ? expect(witnessOf(c, inA)).rejects : expect(status(c, inA)).resolves
+			await (posted ? read.toMatchObject({ code: "RPC_INCONSISTENT" }) : read.toBe("proving"))
+		}
+	})
+
+	// The shift lands the ticket's checkpoint on an empty one, whose zero out hash leaves the epoch's
+	// accumulated hash unchanged, so the reads agree; the SDK then finds no message at that place.
+	it("keeps the SDK's failure when the checkpoint list starts one early and the next checkpoint is empty, since the reads then agree", async () => {
+		const { c, state, node } = await world({ twin: true, split: true, emptyAfter: true })
+		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
+		const inC: ExitTicket = { ...out, l2TxHash: TX_C, messageIndexInTx: 0 }
+		const served = await node.getCheckpointsData({})
+		const early = [{ ...served[0]!, checkpointNumber: 0, startBlock: 4 }, ...served]
+		for (const posted of [true, false]) {
+			state.posted = posted
+			node.getCheckpointsData.mockResolvedValueOnce(early as never)
+			const read = posted ? expect(status(c, inC)).rejects : expect(status(c, inC)).resolves
+			await (posted ? read.toThrow(/^Message at index 0 in tx does not match/) : read.toBe("proving"))
+		}
+	})
+
+	it("refuses a witness from messages that end before the ticket's checkpoint, and keeps an Outbox root mismatch or read failure as it is while the lists differ only past it", async () => {
+		const { c, state, node, reader } = await world({ twin: true, split: true })
+		const out = { kind: "public", token: TOKEN, payee: getAddress(OUT.payee), amount: BigInt(OUT.amount) } as const
+		const [inB, inC]: ExitTicket[] = [
+			{ ...out, l2TxHash: TX_B, messageIndexInTx: 0 },
+			{ ...out, l2TxHash: TX_C, messageIndexInTx: 0 },
+		]
+		const messages = (await node.getL2ToL1Messages()) as Fr[][][][]
+		for (const posted of [true, false]) {
+			state.posted = posted
+			node.getL2ToL1Messages.mockResolvedValueOnce(messages.slice(0, 2) as never)
+			const read = posted ? expect(witnessOf(c, inC)).rejects : expect(status(c, inC)).resolves
+			await (posted ? read.toMatchObject({ code: "RPC_INCONSISTENT" }) : read.toBe("proving"))
+		}
+		// C's checkpoint unlike its header, past B's: B's reads agree, so the Outbox's own failure stands.
+		const tail = [...messages.slice(0, 2), [[[...messages[2]![0]![0]!, Fr.random()]]]]
+		state.posted = true
+		state.foreignRoots = true
+		node.getL2ToL1Messages.mockResolvedValueOnce(tail as never)
+		await expect(status(c, inB)).rejects.toThrow(/^Local epoch out-hash does not match Outbox/)
+		state.foreignRoots = false
+		const request = reader.request.getMockImplementation()!
+		reader.request.mockImplementation(async (q) => {
+			if (q.method === "eth_call") throw new Error("outbox unreachable")
+			return request(q)
+		})
+		node.getL2ToL1Messages.mockResolvedValueOnce(messages.slice(0, 2) as never)
+		await expect(status(c, inC)).rejects.toThrow("outbox unreachable")
 	})
 
 	// Near the tip, a checkpoint can land between the epoch's two list reads, or each read can reach a replica
