@@ -120,6 +120,26 @@ describe("a birth", () => {
 		await expect(behind.leaves(AT)).rejects.toThrow("behind the pinned block 10")
 	})
 
+	it("logs refusals up to its limit, then one line saying it logs no more, and refuses those births all the same", async () => {
+		const a = await birth(token, "0xa1", 0x5ec0n)
+		const forged = await Promise.all(
+			[1, 2, 3, 4, 5].map(async (i) => ({ ...(await birth(token, `0xf${i}`, 0x5ec0n + BigInt(i))), tx: { ...a.tx, debits: [] } })),
+		)
+		const lines: Record<string, unknown>[] = []
+		const reader = new BirthReader(source([a, ...forged]).src, [token], intake, (event, f) => lines.push({ event, ...f }), {
+			refusalLogLimit: 3,
+		})
+		for (let tick = 0; tick < 3; tick++) expect(await leavesOf(reader)).toEqual([aspLeaf(a.event.label)])
+		// Every tick's counts still say how many it refused, logged or not.
+		expect((await reader.leaves(AT)).counts.refused).toBe(5)
+		expect(lines.map((l) => [l.event, l.txHash ?? l.limit])).toEqual([
+			["birth_refused", "0xf1"],
+			["birth_refused", "0xf2"],
+			["birth_refused", "0xf3"],
+			["refusals_unlogged", 3],
+		])
+	})
+
 	it("reads a transaction once however many announcements it carries, and once per token", async () => {
 		const a = await birth(token, "0xa1", 0x5ec0n)
 		const sameTx = await birth(token, "0xa1", 0x5ec3n)

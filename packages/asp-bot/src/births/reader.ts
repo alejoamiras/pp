@@ -5,6 +5,7 @@ import { judgeToken, type TokenTick } from "./judge"
 import { absorb, emptyFacts, factCount, factsThrough, type Generation, paymentKey, type TokenFacts } from "./kept"
 import { Limiter } from "./limit"
 import { type BirthPin, type BirthSource, sameBlock } from "./source"
+import { fixed } from "../error-text"
 
 export type { BirthPin, BirthSource, FoundBirth, FoundRequest } from "./source"
 
@@ -13,7 +14,8 @@ export type Rescan = "none" | "rollback" | "full"
 
 /**
  * `births` and `requests` count the events judged, kept ones the PXE no longer returned included; `fresh` the
- * receipts read; `paidEvents` the candidate payments known after the tick; `syncMs` the PXE sync.
+ * receipts read; `refused` the refusals judged, logged or not; `paidEvents` the candidate payments known after the
+ * tick; `syncMs` the PXE sync.
  */
 export type BirthCounts = {
 	births: number
@@ -21,6 +23,7 @@ export type BirthCounts = {
 	fresh: number
 	pending: number
 	unresolved: number
+	refused: number
 	contested: number
 	paidEvents: number
 	rescan: Rescan
@@ -34,6 +37,7 @@ export const NO_BIRTHS: BirthCounts = {
 	fresh: 0,
 	pending: 0,
 	unresolved: 0,
+	refused: 0,
 	contested: 0,
 	paidEvents: 0,
 	rescan: "none",
@@ -43,7 +47,14 @@ export const NO_BIRTHS: BirthCounts = {
 /** `leaves` is null while any judgment is pending: posting then would drop a birth the rules admit. */
 export type BirthScan = { leaves: bigint[] | null; counts: BirthCounts; error?: unknown }
 
-export type BirthReaderOptions = { readConcurrency?: number; now?: () => number }
+/**
+ * Distinct refusals logged before the reader stops logging them. Every tick presents every refusal it holds again,
+ * so a set that forgot old ones would log them again on each tick.
+ */
+export const REFUSAL_LOG_LIMIT = 10_000
+
+/** `refusalLogLimit` defaults to {@link REFUSAL_LOG_LIMIT}. */
+export type BirthReaderOptions = { readConcurrency?: number; now?: () => number; refusalLogLimit?: number }
 
 /** `prior`: a frontier existed and this tick does not build on it whole; `kept` counts the facts it keeps. */
 type Base = { rescan: Rescan; prior: boolean; kept: number; from: number; proven: BirthPin | null; tokens: Map<string, TokenFacts> }
@@ -58,9 +69,11 @@ const tokenId = (token: AztecAddress) => token.toString().toLowerCase()
  */
 export class BirthReader {
 	private readonly refusedSeen = new Set<string>()
+	private refusalsUnlogged = false
 	private gen: Generation | null = null
 	private readonly readConcurrency: number
 	private readonly now: () => number
+	private readonly refusalLogLimit: number
 
 	/** `intake` is the registry's birth intake this reader serves, whose keys the source's PXE holds. */
 	constructor(
@@ -72,6 +85,7 @@ export class BirthReader {
 	) {
 		this.readConcurrency = opts.readConcurrency ?? 8
 		this.now = opts.now ?? (() => performance.now())
+		this.refusalLogLimit = opts.refusalLogLimit ?? REFUSAL_LOG_LIMIT
 	}
 
 	/** The last committed pin and the rollback point kept with it; null before the first commit. */
@@ -89,14 +103,14 @@ export class BirthReader {
 		const started = this.now()
 		const synced = await this.src.syncedBlock()
 		const syncMs = Math.round(this.now() - started)
-		if (synced < pin.number) throw new Error(`intake PXE at block ${synced}, behind the pinned block ${pin.number}`)
+		if (synced < pin.number) throw fixed(new Error(`intake PXE at block ${synced}, behind the pinned block ${pin.number}`))
 		const base = await this.base(pin)
 		const ticks: TokenTick[] = []
 		for (const token of this.tokens) ticks.push(await this.discover(token, base, pin))
 		const judged = await this.judge(ticks, pin)
 		const nextProven = await this.provenFor(pin, proven, base.proven)
 		const now = await this.src.blockHash(pin.number)
-		if (now.toLowerCase() !== pin.hash.toLowerCase()) throw new Error(`block ${pin.number} changed during the birth scan`)
+		if (now.toLowerCase() !== pin.hash.toLowerCase()) throw fixed(new Error(`block ${pin.number} changed during the birth scan`))
 		this.commit(pin, nextProven, base, ticks)
 		const { tally } = judged
 		for (const r of tally.refused) this.refuse(r)
@@ -106,6 +120,7 @@ export class BirthReader {
 			fresh: judged.fresh,
 			pending: tally.pending,
 			unresolved: tally.unresolved,
+			refused: tally.refused.length,
 			contested: tally.contested,
 			paidEvents: this.paidEvents(),
 			rescan: base.rescan,
@@ -149,7 +164,9 @@ export class BirthReader {
 				const block = txs.get(p.txHash) ?? p.block
 				const proven = facts.payments.has(paymentKey(p.commitment, p.txHash))
 				if (p.block < base.from || p.block > pin.number || block !== p.block || proven) {
-					throw new Error(`payment query for blocks ${base.from} to ${pin.number} placed tx ${p.txHash} in block ${p.block}`)
+					throw fixed(
+						new Error(`payment query for blocks ${base.from} to ${pin.number} placed tx ${p.txHash} in block ${p.block}`),
+					)
 				}
 				staged.paidIn.set(p.commitment, txs.set(p.txHash, p.block))
 			}
@@ -217,9 +234,15 @@ export class BirthReader {
 		return n
 	}
 
+	/** Logs each refusal once, up to the limit; past it, one `refusals_unlogged` line, and the births stay refused. */
 	private refuse(r: Refused): void {
 		const key = `${r.event}:${r.txHash}:${r.reason}`
 		if (this.refusedSeen.has(key)) return
+		if (this.refusedSeen.size >= this.refusalLogLimit) {
+			if (!this.refusalsUnlogged) this.log("refusals_unlogged", { limit: this.refusalLogLimit })
+			this.refusalsUnlogged = true
+			return
+		}
 		this.refusedSeen.add(key)
 		this.log(r.event, { txHash: r.txHash, reason: r.reason })
 	}
