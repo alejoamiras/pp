@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { ProviderError } from "./errors"
-import { beforeHandoffOutcome, PUBLIC_STEP, REVERT_WAITS_FINALITY, sentOutcome } from "./tx"
+import { beforeHandoffOutcome, PUBLIC_STEP, REVERT_WAITS_FINALITY, revertVerdict, sentOutcome } from "./tx"
 
 const HASH = `0x${"dd".repeat(32)}` as const
 
@@ -23,5 +23,19 @@ describe("an Aztec action's outcome", () => {
 			txHash: HASH,
 		})
 		expect([...REVERT_WAITS_FINALITY].filter((a) => !PUBLIC_STEP[a])).toEqual([])
+	})
+
+	test("a reverted send's receipt read again at finalized tip 40 releases it only from a block the node marks final, lands it read included, and keeps it otherwise", () => {
+		expect([
+			revertVerdict({ status: "reverted", block: 40, final: true }, 40),
+			revertVerdict({ status: "reverted", block: 39, final: true }, 40),
+			// A view that has not caught up: at or below the tip, but not marked final by the node.
+			revertVerdict({ status: "reverted", block: 40, final: false }, 40),
+			revertVerdict({ status: "reverted", block: 42, final: false }, 40),
+			revertVerdict({ status: "success" }, 40),
+			// Pending and dropped read alike: never included or reverted again, it holds until a reload.
+			revertVerdict({ status: "pending" }, 40),
+			revertVerdict(null, 40),
+		]).toEqual(["release", "release", "keep", { wait: 42 }, "land", "keep", "keep"])
 	})
 })

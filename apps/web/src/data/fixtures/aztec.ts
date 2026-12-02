@@ -43,11 +43,13 @@ function notesView(w: World, owner: AztecAddress, label: bigint, start: number):
 		.slice(start, start + NOTES_PAGE)
 }
 
+type Included = { status: "success" } | { status: "reverted"; block: number }
+
 /** Each world's included sends by hash, as its node would answer for them; a dropped one is never included. */
-const included = new WeakMap<World, Map<string, AztecReceipt>>()
+const included = new WeakMap<World, Map<string, Included>>()
 
 function record(w: World, sent: Sent): Sent {
-	const m = included.get(w) ?? new Map<string, AztecReceipt>()
+	const m = included.get(w) ?? new Map<string, Included>()
 	included.set(w, m)
 	if (sent.txHash && sent.status === "success") m.set(sent.txHash, { status: "success" })
 	if (sent.txHash && sent.status === "reverted") m.set(sent.txHash, { status: "reverted", block: sent.block })
@@ -74,7 +76,11 @@ function send(w: World, op: FixtureOp, on: AztecSendHooks, effect: (txHash: `0x$
 /** The node's read of a send this world made; any other hash is not included. */
 export function fixtureReceipts(w: World): ReceiptPort {
 	return {
-		aztec: async (txHash) => included.get(w)?.get(txHash) ?? { status: "pending" },
+		async aztec(txHash): Promise<AztecReceipt> {
+			const r = included.get(w)?.get(txHash)
+			if (r?.status !== "reverted") return r ?? { status: "pending" }
+			return { ...r, final: r.block <= (await w.clock.aztecFinalized()) }
+		},
 		async requestStatus(commitment) {
 			await readGate(w, "requestStatus")
 			const paid = w.s.requests?.find((r) => r.commitment === commitment && r.paid)?.paid

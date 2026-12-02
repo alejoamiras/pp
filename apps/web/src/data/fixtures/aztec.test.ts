@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "../stack-types"
 import { approveBirths } from "./allow-list"
-import { fixtureAztec } from "./aztec"
+import { fixtureAztec, fixtureReceipts } from "./aztec"
 import { ACCOUNTS, LABELS } from "./seed"
 import { createWorld } from "./world"
 
@@ -83,6 +83,23 @@ describe("the fixture Aztec port", () => {
 		await expect(batch([...changed(6), { label: 0x3a7n, amount: 81n }])).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
 		expect(handoff).not.toHaveBeenCalled()
 		await expect(batch(changed(5))).resolves.toMatchObject({ status: "success" })
+	})
+
+	test("a reverted send's receipt is marked final only once the world's finalized tip reaches its block, as the node marks it", async () => {
+		const w = createWorld({ chainId: 31337, storage: null })
+		approveBirths(w)
+		const owner = ACCOUNTS.aztec
+		w.update((s) => void s.faults.fail.push({ op: "unshield", code: "REVERTED" }))
+		const a = { to: owner, payee: owner, amount: 1n, label: LABELS.active }
+		const sent = await fixtureAztec(w).unshield(owner, a, { epoch: 0, handoff: () => {} })
+		if (sent.status !== "reverted") throw new Error(`expected a revert, got ${sent.status}`)
+		const receipt = () => fixtureReceipts(w).aztec(sent.txHash)
+		await expect(receipt()).resolves.toEqual({ status: "reverted", block: sent.block, final: false })
+		// Two Aztec blocks of six L1 blocks each: the world's finalized tip reaches the revert's block.
+		w.update((s) => {
+			s.l1Block += 12
+		})
+		await expect(receipt()).resolves.toEqual({ status: "reverted", block: sent.block, final: true })
 	})
 
 	test("a batch pays every label's part in one transaction, and a fault or a revert at inclusion leaves every label as it was", async () => {

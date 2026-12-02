@@ -522,8 +522,11 @@ export interface ChainClock {
 	aztecFinalized(): Promise<number>
 }
 
-/** An Aztec transaction as the page's node reads it now: `pending` covers pending, dropped and unknown, none of them final. */
-export type AztecReceipt = { status: "success" } | { status: "reverted"; block: number } | { status: "pending" }
+/**
+ * An Aztec transaction as the page's node reads it now: `pending` covers pending, dropped and unknown, none of them
+ * final. A revert's `final` is the node's own word that its block is finalized.
+ */
+export type AztecReceipt = { status: "success" } | { status: "reverted"; block: number; final: boolean } | { status: "pending" }
 
 /** A request's payment as the token logged it, with the amount it paid, or none yet. */
 export type RequestStatus = { status: "paid"; amount: bigint } | { status: "waiting" }

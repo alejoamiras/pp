@@ -499,7 +499,7 @@ describe("the action dialogs", () => {
 		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false))
 	})
 
-	test("the finality hold lasts until the node's finalized block reaches the revert's block, and through a failed read of it", async () => {
+	test("the finality hold lasts until the node's finalized block reaches the revert's block and the node reads it reverted there, and through a failed read of it", async () => {
 		const REVERT_BLOCK = 40
 		let finalized: number | null = REVERT_BLOCK - 1
 		let reads = 0
@@ -515,6 +515,14 @@ describe("the action dialogs", () => {
 					},
 				},
 				aztec: { ...s.aztec, unshield: async () => ({ txHash: "0x01", status: "reverted", block: REVERT_BLOCK }) },
+				receipts: {
+					...s.receipts,
+					aztec: async () => ({
+						status: "reverted",
+						block: REVERT_BLOCK,
+						final: finalized !== null && finalized >= REVERT_BLOCK,
+					}),
+				},
 			}),
 		})
 		await connectAztec(app.user)
