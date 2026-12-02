@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -7,6 +8,7 @@ import { SENDER, signed } from "../send-path.fixtures.ts"
 import type { Checkout } from "./checkout.ts"
 import { deployPool, ensureFixtures } from "./deploy.ts"
 import type { RelayedScriptOptions } from "./relayed-script.ts"
+import { assertFfiDisabled, installConfiguredSolc } from "./tools.ts"
 
 const KEY = `0x${"11".repeat(32)}` as const
 const RAW = await signed(0)
@@ -33,6 +35,7 @@ case "$1" in
 		# With \`probe\` present, its parent's pid, then one send to the script's --rpc-url, its answer logged.
 		prev=""; for a in "$@"; do [ "$prev" = "--rpc-url" ] && url="$a"; prev="$a"; done
 		if [ -e '${dir}/probe' ]; then
+			echo "pk=$PRIVATE_KEY"
 			echo "parent=$PPID" >> '${dir}/forge.log'
 			curl -s -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_sendRawTransaction","params":["${RAW}"]}' "$url" >> '${dir}/forge.log'
 			echo >> '${dir}/forge.log'
@@ -55,7 +58,7 @@ afterAll(async () => {
 	await rm(dir, { recursive: true, force: true })
 })
 
-const deploy = (checkBuild: () => void, skipSimulation?: boolean, relay?: RelayedScriptOptions) =>
+const deploy = (checkBuild: () => void, skipSimulation?: boolean, relay?: RelayedScriptOptions, scrub?: (text: string) => string) =>
 	deployPool({
 		rpcUrl: "http://127.0.0.1:1",
 		co,
@@ -63,9 +66,11 @@ const deploy = (checkBuild: () => void, skipSimulation?: boolean, relay?: Relaye
 		deployer: DEPLOYER,
 		workDir: join(dir, "run"),
 		client: {} as PublicClient,
+		forge: join(dir, "forge"),
 		checkBuild,
 		skipSimulation,
 		relay,
+		...(scrub && { scrub }),
 	})
 const calls = async () => (await readFile(join(dir, "forge.log"), "utf8")).trim().split("\n")
 
@@ -102,20 +107,17 @@ test.each([
 	expect(await calls()).toEqual(want)
 })
 
-test("a named forge runs the ffi check, the keyless build and the keyed script, and forgeBin's never runs", async () => {
-	const named = join(dir, "named-forge")
-	await writeFile(
-		named,
-		`#!/usr/bin/env bash\necho "named $1 key=\${PRIVATE_KEY:+set}" >> '${dir}/forge.log'\n[ "$1" = config ] && echo '{"ffi":false}'\nexit 0\n`,
-		{ mode: 0o755 },
-	)
+test("with no forge named, the deploy, the fetch's forge steps and the fixture build refuse an unpinned PP_FORGE before it runs", async () => {
 	const o = { rpcUrl: "http://127.0.0.1:1", co, deployerKey: KEY, deployer: DEPLOYER, workDir: join(dir, "run") }
-	// The fake script prints no deployment, so the deploy fails after it ran.
-	await expect(deployPool({ ...o, client: {} as PublicClient, forge: named })).rejects.toThrow()
-	expect(await calls()).toEqual(["named config key=", "named build key=", "named script key=set"])
+	const refused = `${join(dir, "forge")} has sha256`
+	await expect(deployPool({ ...o, client: {} as PublicClient })).rejects.toThrow(refused)
+	await expect(ensureFixtures()).rejects.toThrow(refused)
+	await expect(installConfiguredSolc(co.contracts)).rejects.toThrow(refused)
+	await expect(assertFfiDisabled(co.contracts)).rejects.toThrow(refused)
+	expect(existsSync(join(dir, "forge.log"))).toBe(false)
 })
 
-test("the fixture build runs the forge it is given, once per binary, and forgeBin's never", async () => {
+test("the fixture build runs the forge it is given, once per binary", async () => {
 	const named = join(dir, "fixtures-forge")
 	await writeFile(named, `#!/usr/bin/env bash\necho "fixtures $1" >> '${dir}/forge.log'\n`, { mode: 0o755 })
 	await Promise.all([ensureFixtures(named), ensureFixtures(named)])
@@ -139,8 +141,14 @@ test("the keyed script, a direct child that alone holds the key, sends through t
 	try {
 		const journalPath = join(dir, "send-path.jsonl")
 		const relay = { sendUrl: `http://127.0.0.1:${upstream.port}`, chainId: 11155111, senders: [SENDER.address], journalPath }
-		// The fake script prints no deployment, so the deploy fails after its one send.
-		await expect(deploy(() => {}, true, relay)).rejects.toThrow()
+		// The fake script prints the key and no deployment, so the deploy fails after its one send.
+		const scrub = (text: string) => text.replaceAll(KEY, "[scrubbed]")
+		const failed = await deploy(() => {}, true, relay, scrub).then(
+			() => "deployed",
+			(e: Error) => e.message,
+		)
+		const log = await readFile(join(dir, "run/forge-script.log"), "utf8")
+		expect([failed?.includes(KEY.slice(2)), log]).toEqual([false, "pk=[scrubbed]\n"])
 		expect(await calls()).toContain(JSON.stringify({ jsonrpc: "2.0", id: 1, result: keccak256(RAW) }))
 		expect(await calls()).toContain(`parent=${process.pid}`)
 		expect(sends).toEqual([RAW])

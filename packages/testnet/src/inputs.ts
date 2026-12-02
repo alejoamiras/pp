@@ -3,14 +3,15 @@
  * settings, the creation code and class ids every run deploys, and the endpoints' read support.
  */
 import { spawnSync } from "node:child_process"
-import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { type Address, decodeFunctionResult, encodeFunctionData, type Hex, isAddressEqual, parseAbi, type PublicClient } from "viem"
 import { buildMismatch } from "./creation"
-import { classIds, committedClassIds, committedPoolCodes, FORGE, pinMismatches, poolCreationCodes, sha256File } from "./pins"
+import { forgeEnv } from "@pp/pp-env/tools"
+import { FOUNDRY, forgeBin } from "@pp/pp-env/toolchain"
+import { classIds, committedClassIds, committedPoolCodes, pinMismatches, poolCreationCodes, sha256File } from "./pins"
 import type { TestnetDeployment } from "./schema"
 
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url))
@@ -22,8 +23,10 @@ export type CheckResult = { name: string; ok: boolean; detail: string }
 const pass = (name: string, detail: string): CheckResult => ({ name, ok: true, detail })
 const fail = (name: string, detail: string): CheckResult => ({ name, ok: false, detail })
 
-const run = (cmd: string, args: string[], cwd: string) =>
-	spawnSync(cmd, args, { cwd, encoding: "utf8", env: { ...process.env, FOUNDRY_PROFILE: "default" }, maxBuffer: 64 * 1024 * 1024 })
+const run = (cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = { ...process.env, FOUNDRY_PROFILE: "default" }) =>
+	spawnSync(cmd, args, { cwd, encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 })
+/** Forge runs with pp-env's clean environment, as every other forge run does. */
+const forgeRun = (forge: string, args: string[]) => run(forge, args, ROOT, forgeEnv())
 
 /**
  * A keyed run starts from a clean tree at a named commit: `porcelain`, the output of `git status
@@ -54,23 +57,19 @@ export function checkLockfile(): CheckResult {
 }
 
 /**
- * The binary's digest is the committed release's for this platform, and it reports that version. `forge`
- * is the path a keyed run resolves too, `forgeBin()`; that run hashes its own copy again before use.
+ * The forge every later check runs: pp-env's `checkedForge` copy, or its refusal. The copy is of the bytes
+ * that hashed to the pin; it must also report that release's version.
  */
-export function checkForge(forge: string): CheckResult {
-	if (!existsSync(forge)) return fail("forge", `no forge at ${forge}; set PP_FORGE to the pinned binary`)
-	const platform = `${process.platform}-${process.arch}`
-	const want = FORGE.sha256[platform]
-	if (!want) return fail("forge", `no committed digest for ${platform}`)
-	const got = sha256File(forge)
-	if (got !== want) return fail("forge", `${forge} has sha256 ${got}, the committed ${FORGE.version} is ${want}`)
-	const version = run(forge, ["--version"], ROOT).stdout.split("\n")[0] ?? ""
-	return version.startsWith(FORGE.version) ? pass("forge", `${forge}: ${version}`) : fail("forge", `${forge} reports ${version}`)
+export function checkForge(forge: string | Error): CheckResult {
+	if (forge instanceof Error) return fail("forge", forge.message)
+	const version = forgeRun(forge, ["--version"]).stdout.split("\n")[0] ?? ""
+	const want = `forge Version: ${FOUNDRY.version}`
+	return version === want ? pass("forge", `${forgeBin()}: ${version}`) : fail("forge", `${forgeBin()} reports ${version}`)
 }
 
 /** FFI off in the bridge's Foundry config: a build or script must not run host commands. */
 export function checkFfi(forge: string): CheckResult {
-	const r = run(forge, ["config", "--json", "--root", EVM], ROOT)
+	const r = forgeRun(forge, ["config", "--json", "--root", EVM])
 	if (r.status !== 0) return fail("ffi", `forge config exited ${r.status}`)
 	const ffi = (JSON.parse(r.stdout) as { ffi?: unknown }).ffi
 	return ffi === false ? pass("ffi", "off") : fail("ffi", `ffi is ${String(ffi)}`)
@@ -78,7 +77,7 @@ export function checkFfi(forge: string): CheckResult {
 
 /** A forced rebuild in place, then every bridge contract a run deploys hashes to its pin. */
 export function checkBuild(forge: string): CheckResult {
-	const r = run(forge, ["build", "--force", "--root", EVM], ROOT)
+	const r = forgeRun(forge, ["build", "--force", "--root", EVM])
 	if (r.status !== 0) return fail("build", `forge build --force exited ${r.status}`)
 	const bad = buildMismatch()
 	return bad ? fail("build", bad) : pass("build", "PortalFactory matches its pin")

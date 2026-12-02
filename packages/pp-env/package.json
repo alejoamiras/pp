@@ -24,7 +24,8 @@
 		},
 		"./send-path": "./src/send-path.ts",
 		"./send-log": "./src/send-log.ts",
-		"./tools": "./src/env/tools.ts"
+		"./tools": "./src/env/tools.ts",
+		"./toolchain": "./src/env/toolchain.ts"
 	},
 	"imports": {
 		"#ppv2/core-sdk": "./.ppv2/packages/core-sdk/dist/index.js",

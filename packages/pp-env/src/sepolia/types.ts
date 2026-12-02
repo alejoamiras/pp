@@ -37,6 +37,11 @@ export type DeployPoolOnOptions = SendEndpoint & {
 	 * script, as an absolute path. The caller checks it against its pin first: nothing here hashes it.
 	 */
 	forge: string
+	/**
+	 * Applied to forge's script log, on disk and in any error quoting it, once the script has exited. A run
+	 * killed outright leaves the log as forge wrote it.
+	 */
+	scrub?: (text: string) => string
 	log?: (line: string) => void
 }
 
@@ -97,6 +102,8 @@ type MockAspInputs = SendEndpoint &
 		 * so a restarted ASP decrypts every deposit the last one approved and needs no stored state.
 		 */
 		postmanKey: Hex
+		/** Receives that X25519 private key once, before anything is logged, for a caller that scrubs what it prints. */
+		onSecret?: (value: Hex) => void
 		deployment: Pick<PoolDeployment, "accessRouter" | "aspRegistry" | "pool" | "entrypoint" | "deployBlock">
 		log?: (line: string) => void
 	}

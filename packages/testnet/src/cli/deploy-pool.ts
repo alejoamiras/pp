@@ -12,6 +12,7 @@ import { loopback, SEPOLIA } from "../network"
 import { POOL_FIELDS } from "../schema"
 import { feeAboveBudget, scriptFees } from "../funding"
 import { pinnedForge, withPinnedForge } from "../forge"
+import { redact } from "../redact"
 import { assertOwnPool } from "./context"
 import { cliArgs, guarded, logLine, main, report, runDir, runRoot, writeCandidate } from "./common"
 import { sendRpcOf } from "./wallet"
@@ -60,6 +61,7 @@ await main(async () => {
 			runDir: dir,
 			checkBuild: checkPoolPins,
 			forge,
+			scrub: redact,
 			log: logLine,
 		})
 	})

@@ -14,7 +14,7 @@ import { FEE_FLOOR_WEI, needOf, pauseHeadroomShort } from "./funding"
 import { isKeyValue, KEY_NAMES, keyFilePath } from "./keyfile"
 import { loopback } from "./network"
 import { forgeBin } from "./forge"
-import { FORGE } from "./pins"
+import { foundryDigest } from "@pp/pp-env/toolchain"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { configuredTarget } from "./schema"
 import { scratchHome, writeKeyFile } from "./test-support"
@@ -41,7 +41,7 @@ const sha256Of = (p: string): string | undefined => {
 	}
 }
 const PINNED_FORGE = [forgeBin(), ...(process.env.PATH ?? "").split(delimiter).map((d) => join(d, "forge"))].find(
-	(p) => p !== undefined && existsSync(p) && sha256Of(p) === FORGE.sha256[`${process.platform}-${process.arch}`],
+	(p) => p !== undefined && existsSync(p) && sha256Of(p) === foundryDigest("forge"),
 )
 if (!PINNED_FORGE && process.env.PP_TESTNET_PINNED_FORGE === "required") throw new Error("no pinned forge on this host")
 

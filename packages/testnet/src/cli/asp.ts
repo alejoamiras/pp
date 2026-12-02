@@ -10,6 +10,7 @@ import { claimRows, releaseNamed } from "@pp/run-isolation/ports"
 import { type Address, getAddress, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
 import { GuardError, readKeys } from "../guards"
+import { remember } from "../redact"
 import { RUN_KEYS } from "../keys"
 import { isLoopbackUrl, SEPOLIA } from "../network"
 import type { TestnetDeployment } from "../schema"
@@ -90,6 +91,7 @@ await main(async () => {
 		sendRpcUrl: sendRpcOf(d),
 		chainId: SEPOLIA as typeof SEPOLIA,
 		postmanKey,
+		onSecret: (value: `0x${string}`) => remember([value]),
 		deployment: { accessRouter, aspRegistry, pool: poolVault, entrypoint, deployBlock },
 		log: logLine,
 		...depositors,

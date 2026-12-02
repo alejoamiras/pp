@@ -2,8 +2,8 @@ import { mkdir } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import type { PublicClient } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
-import { checkout } from "../env/checkout.ts"
 import { deployFixture, deployPool, enableAsset, ensureFixtures, mintTestToken } from "../env/deploy.ts"
+import { verifiedCheckout } from "../env/fetch/index.ts"
 import type { PoolDeployment } from "../env/types.ts"
 import { ACCESS_ABI, assertCanonicalPoseidon, hasPostman, POSTMAN_ROLE } from "./chain.ts"
 import { verifyPoolCode } from "./code.ts"
@@ -16,7 +16,7 @@ import { journalTo, sepoliaClients, sepoliaWallet } from "./wallet.ts"
  * The pool and the fixtures are built keyless and passed to `checkBuild` before the key is used. Then
  * grants `postman` the postman role, deploys the six-decimal test token, enables it and mints `mint`,
  * and checks every deployed contract's runtime code against the build.
- * @throws Error when `forge` is not an absolute path, either chain id is not 11155111, Poseidon's code is not canonical, forge would
+ * @throws Error when `forge` is not an absolute path, the fetched checkout changed since its fetch, either chain id is not 11155111, Poseidon's code is not canonical, forge would
  * recompile, `checkBuild` throws, any transaction fails, or a contract's code is not the build's; what
  * already landed stays
  */
@@ -24,9 +24,10 @@ export async function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool>
 	// A relative path names one binary for the fixture build, run from here, and another for the pool's,
 	// run from the checkout.
 	if (!isAbsolute(o.forge)) throw new Error(`forge must be an absolute path, not ${o.forge}`)
+	// Before any read: the deploy script forge runs with the key is the fetched build's, not a pinned contract.
+	const co = await verifiedCheckout()
 	const log = o.log ?? (() => {})
 	const client = await sepoliaClients(o)
-	const co = checkout()
 	await assertCanonicalPoseidon(client, co)
 	await ensureFixtures(o.forge)
 	await mkdir(o.runDir, { recursive: true })
@@ -51,6 +52,7 @@ export async function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool>
 			// forge 1.7.1 under `--skip-simulation` re-sends a failed send without its gas limit and waits forever
 			// on a sent transaction the read endpoint never shows, so the relay owns every re-send and read.
 			relay: { path, journalPath },
+			...(o.scrub && { scrub: o.scrub }),
 			...(o.fees && { fees: o.fees }),
 		})
 		log(`pool deployed: entrypoint ${deployment.entrypoint}, vault ${deployment.pool}, from block ${deployment.deployBlock}`)

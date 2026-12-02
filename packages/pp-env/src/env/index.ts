@@ -12,9 +12,8 @@ import { createPoolUser } from "../client/pool.ts"
 import type { ClientConfig, LocalWallet } from "../client/types.ts"
 import { createLabels } from "../sepolia/labels.ts"
 import { readyAutoPostman, startAutoApprover } from "./auto-approve.ts"
-import { checkout } from "./checkout.ts"
 import { deployFixture, deployPool, enableAsset, ensureFixtures, installPoseidon, mintTestToken } from "./deploy.ts"
-import { verifyFetched } from "./fetch/index.ts"
+import { verifiedCheckout } from "./fetch/index.ts"
 import { anvilKey, attachAnvil, CHAIN_ID, DEPLOYER_INDEX, startAnvil } from "./harness/anvil.ts"
 import { claimPort, releasePorts } from "@pp/run-isolation/ports"
 import { CleanupStack } from "@pp/run-isolation/process"
@@ -135,8 +134,7 @@ export async function startPoolEnv(o: StartPoolEnvOptions = {}): Promise<PoolEnv
 	})
 	cleanup.push(() => releasePorts(runId))
 	try {
-		const co = checkout()
-		await verifyFetched(co.target)
+		const co = await verifiedCheckout()
 		await mkdir(forgeDir)
 		await ensureFixtures()
 		const rpcUrl = o.rpcUrl ? await attachAnvil(o.rpcUrl) : await startAnvil(runId, cleanup)

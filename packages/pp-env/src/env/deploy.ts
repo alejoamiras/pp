@@ -8,7 +8,7 @@ import { withFileLock } from "@pp/run-isolation/lock"
 import { type RelayedScriptOptions, runRelayed } from "./relayed-script.ts"
 import { rpc } from "./harness/rpc.ts"
 import { CANONICAL_CODE_FIXTURE, forgeLibraryFlags, POSEIDON_LIBRARIES } from "./pins.ts"
-import { assertFfiDisabled, forgeBin, forgeEnv, run } from "./tools.ts"
+import { assertFfiDisabled, checkedForge, forgeEnv, run } from "./tools.ts"
 
 const FORGE_CACHE_FILE = "solidity-files-cache.json"
 export const FIXTURES_DIR = join(PACKAGE_DIR, "contracts")
@@ -83,10 +83,12 @@ export async function deployPool(o: {
 	relay?: RelayedScriptOptions
 	/** Caps on every transaction of the script; default forge's own estimate. */
 	fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }
-	/** The forge binary for the ffi check, the keyless build and the keyed script; default {@link forgeBin}. */
+	/** The forge binary for the ffi check, the keyless build and the keyed script; default {@link checkedForge}'s. */
 	forge?: string
+	/** With `relay`, applied to the script's log once it exits ({@link runRelayed}). */
+	scrub?: (text: string) => string
 }): Promise<PoolDeployment> {
-	const forge = o.forge ?? forgeBin()
+	const forge = o.forge ?? (await checkedForge())
 	await assertFfiDisabled(o.co.contracts, forge)
 	// forge script also writes its sensitive broadcast log under the cache path. A per-run cache dir seeded
 	// with the published file keeps the shared tree read-only and still hits: the file records the
@@ -126,6 +128,7 @@ export async function deployPool(o: {
 				env,
 				logFile: join(o.workDir, "forge-script.log"),
 				relay: o.relay,
+				...(o.scrub && { scrub: o.scrub }),
 			})
 		: (await run(script(o.rpcUrl), { cwd: o.co.contracts, env })).stdout
 	if (RECOMPILED.test(stdout)) throw new Error("forge recompiled the pool at deploy time: the fetched build is stale")
@@ -266,24 +269,26 @@ export async function withFixtureLock<T>(dir: string, fn: () => Promise<T>): Pro
 }
 
 /** Builds pp-env's own fixture contracts with `forge`; `offline` refuses a solc download. */
-export async function buildFixtures(offline: boolean, dir: string = FIXTURES_DIR, forge: string = forgeBin()): Promise<void> {
+export async function buildFixtures(offline: boolean, dir: string = FIXTURES_DIR, forge?: string): Promise<void> {
+	const bin = forge ?? (await checkedForge())
 	await withFixtureLock(dir, () => {
 		const { args, env } = fixtureForge(dir)
-		return run([forge, "build", ...args, ...(offline ? ["--offline"] : [])], { env })
+		return run([bin, "build", ...args, ...(offline ? ["--offline"] : [])], { env })
 	})
 }
 
 const fixturesReady = new Map<string, Promise<void>>()
 
-/** One offline fixture build per process and forge binary, shared by every env it starts. */
-export function ensureFixtures(forge: string = forgeBin()): Promise<void> {
-	let ready = fixturesReady.get(forge)
+/** One offline fixture build per process and forge binary (`checkedForge`'s by default), shared by every env it starts. */
+export function ensureFixtures(forge?: string): Promise<void> {
+	const key = forge ?? ""
+	let ready = fixturesReady.get(key)
 	if (!ready) {
 		ready = buildFixtures(true, FIXTURES_DIR, forge).catch((err) => {
-			fixturesReady.delete(forge)
+			fixturesReady.delete(key)
 			throw err
 		})
-		fixturesReady.set(forge, ready)
+		fixturesReady.set(key, ready)
 	}
 	return ready
 }

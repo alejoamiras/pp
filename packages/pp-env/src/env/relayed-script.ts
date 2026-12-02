@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { closeSync, openSync, readFileSync } from "node:fs"
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs"
 import { CleanupStack, killGroup, type OwnedChild, own } from "@pp/run-isolation/process"
 import { journalTo } from "../send-log.ts"
 import type { SendPath, SendPathOptions } from "../send-path.ts"
@@ -27,6 +27,8 @@ type RunRelayedOptions = {
 	env: Record<string, string>
 	logFile: string
 	relay: RelayedScriptOptions
+	/** Applied to the log once the command exits, before it is read back or quoted; a kill outright leaves it raw. */
+	scrub?: (text: string) => string
 }
 
 function failure(why: string, relay: SendRelay, o: RelayedScriptOptions, out: string): Error {
@@ -83,6 +85,14 @@ function spawnScript(bin: string, args: string[], o: RunRelayedOptions): OwnedCh
 	}
 }
 
+/** The command's log, rewritten through `o.scrub` when it changes anything. */
+function scrubbedLog(o: RunRelayedOptions): string {
+	const raw = readFileSync(o.logFile, "utf8")
+	const out = o.scrub ? o.scrub(raw) : raw
+	if (out !== raw) writeFileSync(o.logFile, out)
+	return out
+}
+
 /** Runs the command to its end under the no-receipt deadline; the group is gone when this settles. */
 async function supervise(o: RunRelayedOptions, relay: SendRelay): Promise<string> {
 	const [bin, ...args] = o.cmd(relay.url)
@@ -107,7 +117,7 @@ async function supervise(o: RunRelayedOptions, relay: SendRelay): Promise<string
 	await child.exited
 	clearInterval(timer)
 	await teardown.run()
-	const out = readFileSync(o.logFile, "utf8")
+	const out = scrubbedLog(o)
 	const kept = survived ? " (a member of its group survived SIGKILL)" : ""
 	if (stalled) throw failure(`saw no new receipt for ${limit / 1000} s, so its process group was ended${kept}`, relay, o.relay, out)
 	if (child.exitReason() !== "exit code 0") throw failure(`ended with ${child.exitReason()}${kept}`, relay, o.relay, out)

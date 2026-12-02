@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { resolveAnvil } from "./anvil.ts"
@@ -55,20 +56,28 @@ test("a refused endpoint fails, named by its host alone, at the selected target'
 	expect([unparseable.code, unparseable.err.trim()]).toEqual([1, "sepolia-fork: SEPOLIA_RPC_URL is not an http(s) URL"])
 })
 
-test("only an anvil reporting the pinned Foundry version is used", () => {
+test("only an anvil whose bytes are the pinned build runs, and only as a private copy", async () => {
 	const dir = join(homedir(), ".cache/pp/fork", `resolve-test-${process.pid}`)
 	mkdirSync(dir, { recursive: true })
 	try {
-		const fake = (name: string, version: string) => {
+		const ran = join(dir, "ran")
+		const fake = (name: string) => {
 			const bin = join(dir, name)
-			writeFileSync(bin, `#!/bin/sh\necho "anvil Version: ${version}"\n`)
+			writeFileSync(bin, `#!/bin/sh\necho ${name} >> '${ran}'\n`)
 			chmodSync(bin, 0o755)
-			return bin
+			return { bin, sha: createHash("sha256").update(readFileSync(bin)).digest("hex") }
 		}
-		const newer = fake("newer", "1.8.5")
-		const pinned = fake("pinned", "1.7.1")
-		expect(resolveAnvil([newer, join(dir, "absent"), pinned])).toBe(pinned)
-		expect(() => resolveAnvil([newer])).toThrow(`no anvil 1.7.1 found; tried ${newer} (anvil Version: 1.8.5)`)
+		const [newer, pinned] = [fake("newer"), fake("pinned")]
+		const copy = await resolveAnvil([newer.bin, join(dir, "absent"), pinned.bin], pinned.sha)
+		expect([copy === pinned.bin, readFileSync(copy, "utf8"), statSync(copy).mode & 0o777]).toEqual([
+			false,
+			readFileSync(pinned.bin, "utf8"),
+			0o500,
+		])
+		await expect(resolveAnvil([newer.bin], pinned.sha)).rejects.toThrow(
+			`${newer.bin} has sha256 ${newer.sha}, the committed anvil 1.7.1 is ${pinned.sha}`,
+		)
+		expect(existsSync(ran)).toBe(false)
 	} finally {
 		rmSync(dir, { recursive: true, force: true })
 	}

@@ -1122,12 +1122,13 @@ test("the unit-test workflow runs this suite", () => {
 	expect(steps.map((step) => step.run)).toContain("bun run test:ci-gating")
 })
 
-// testnet's keyed runs refuse any forge but the one packages/testnet/toolchain.json pins, and the unit
-// job tests deploy-pool beside the forge setup-foundry installs, so both must name one version.
-test("the unit job installs the forge version testnet pins, and requires it", () => {
-	const installed = readFileSync(join(ROOT, ".github/actions/setup-foundry/install.sh"), "utf8").match(/^version=(\S+)$/m)?.[1]
-	const pinned: string = JSON.parse(readFileSync(join(ROOT, "packages/testnet/toolchain.json"), "utf8")).version
-	expect(pinned).toBe(`forge Version: ${installed}`)
+// Every forge and Foundry anvil a run executes must hash to packages/pp-env/toolchain.json's pin, and CI
+// runs the ones setup-foundry unpacks from its checked archive, so both must name one release and archive.
+test("the unit job installs the Foundry release pp-env pins, from the archive it pins, and requires it", () => {
+	const script = readFileSync(join(ROOT, ".github/actions/setup-foundry/install.sh"), "utf8")
+	const pin = JSON.parse(readFileSync(join(ROOT, "packages/pp-env/toolchain.json"), "utf8"))
+	const installed = [script.match(/^version=(\S+)$/m)?.[1], script.match(/^sha256=(\S+)$/m)?.[1]]
+	expect(installed).toEqual([pin.version, pin.platforms["linux-x64"].archiveSha256])
 	const steps: Step[] = workflow("_unit-tests.yml").jobs["unit-tests"].steps
 	const foundry = steps.findIndex((s) => s.uses === "./.github/actions/setup-foundry")
 	const tests = steps.findIndex((s) => s.run === "bun run test:all")
