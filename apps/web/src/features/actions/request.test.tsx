@@ -102,10 +102,10 @@ describe("payment requests", () => {
 		["Waiting for payment", "waiting"],
 		["Paid", "paid"],
 	] as const)(
-		"a row that read %s reads Status unknown as soon as a later poll fails, while its retry still runs",
+		"a row that read %s reads Status unknown once a later poll fails, and keeps it while the next poll runs",
 		async (shown, first) => {
 			let reads = 0
-			// The retry never answers, so only the failed attempt itself can turn the row.
+			// The poll after the failure never answers, so the row must hold the failure through it.
 			const requestStatus = async () => {
 				reads++
 				if (reads === 1) return first
@@ -118,6 +118,8 @@ describe("payment requests", () => {
 			const row = within(await screen.findByTestId("request-row"))
 			await row.findByText(shown)
 			await row.findByText("Status unknown", undefined, { timeout: 4_000 })
+			await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3))
+			row.getByText("Status unknown")
 		},
 	)
 

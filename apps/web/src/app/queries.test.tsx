@@ -16,6 +16,7 @@ import { useLabelCheck, useRequestStatus } from "./queries"
 afterEach(() => {
 	cleanup()
 	focusManager.setFocused(undefined)
+	vi.restoreAllMocks()
 })
 
 test.each(["poolSize", "birthSize"] as const)(
@@ -154,7 +155,7 @@ test("a registry never posted that is then reset at the same time is checked aga
 })
 
 describe("a request's status", () => {
-	/** The hook over `requestStatus`, on a client that polls every 20 ms and retries once, as the page's does. */
+	/** The hook over `requestStatus`, on a client that polls every 20 ms and retries once by default, as the page's does. */
 	function mount(requestStatus: () => Promise<"paid" | "waiting">) {
 		const source = { receipts: { requestStatus } } as unknown as DataSource
 		const client = new QueryClient({
@@ -175,7 +176,28 @@ describe("a request's status", () => {
 		expect(requestStatus).toHaveBeenCalledTimes(reads)
 	})
 
-	test("a poll stopped at its page limit is not retried, polled, read on focus or refreshed by a send; a new mount reads again", async () => {
+	test("a failed poll is not retried and stays the error through a refresh, until a later poll answers", async () => {
+		let reads = 0
+		let answer = (_: "waiting") => {}
+		const requestStatus = vi.fn(async (): Promise<"paid" | "waiting"> => {
+			reads++
+			if (reads === 1) return "waiting"
+			if (reads === 2) throw new Error("node down")
+			return new Promise<"waiting">((resolve) => (answer = resolve))
+		})
+		const { client, render } = mount(requestStatus)
+		const view = render()
+		await waitFor(() => expect(view.result.current.isError).toBe(true))
+		// What every transaction does to the page's reads, while the next poll is still out; its refetch never answers, so it is not awaited.
+		act(() => void client.invalidateQueries())
+		await pause(60)
+		expect([view.result.current.isError, view.result.current.data]).toEqual([true, "waiting"])
+		act(() => answer("waiting"))
+		await waitFor(() => expect(view.result.current.isError).toBe(false))
+	})
+
+	test("a poll stopped at its page limit is not polled, read on focus or refreshed by a send; a new mount reads again, even in the same millisecond", async () => {
+		vi.spyOn(Date, "now").mockReturnValue(1_000_000)
 		const requestStatus = vi.fn(async (): Promise<"paid" | "waiting"> => {
 			throw new StatusLimitReached()
 		})
@@ -184,7 +206,6 @@ describe("a request's status", () => {
 		await waitFor(() => expect(first.result.current.isError).toBe(true))
 		act(() => focusManager.setFocused(false))
 		act(() => focusManager.setFocused(true))
-		// What every transaction does to the page's reads.
 		await act(() => client.invalidateQueries())
 		await pause(100)
 		expect(requestStatus).toHaveBeenCalledOnce()
