@@ -21,10 +21,10 @@ import { useAztecFinalized } from "./queries"
 
 /**
  * A send from one account that may still land: `txHash` is what a Refresh reads, absent when the wallet's send
- * threw. It keeps what the send moves, and to whom, so a Refresh that reads it included lands it as `run` would.
+ * threw. It keeps its amount and recipient, so a Refresh that reads it included shows and lands it as `run` would.
  * In memory only.
  */
-type Unsettled = { action: TxAction; txHash?: Hex; amount: bigint; changes: readonly Change[]; recipient?: AztecAddress }
+type Unsettled = { action: TxAction; txHash?: Hex; amount: bigint; recipient?: AztecAddress }
 
 /** Whether `sent` may still land on Aztec, and so must hold its account: a reverted answer for a send with no public step is none. */
 const mayLand = (action: TxAction, sent: Sent): boolean =>
@@ -33,7 +33,6 @@ const mayLand = (action: TxAction, sent: Sent): boolean =>
 const unsettled = (action: TxAction, o: RunOptions, txHash?: Hex): Unsettled => ({
 	action,
 	amount: o.amount,
-	changes: o.changes,
 	...(txHash ? { txHash } : {}),
 	...(o.recipient ? { recipient: o.recipient } : {}),
 })
@@ -239,32 +238,43 @@ function refreshVerdict(u: Unsettled, r: AztecReceipt | null): "keep" | "release
 }
 
 /**
- * For the user's Refresh only: reads each held send's receipt, then acts on them one at a time, as the page
- * shows one send at a time. One read included lands as a send that answered so at once, once the lock is
- * free, and otherwise stays for the next Refresh; one reverted with a public step is released.
+ * For the user's Refresh only: reads each held send's receipt and acts on it as it returns, so a read that
+ * never returns holds back no other. One reverted with a public step is released. One read included lands
+ * as a send that answered so, in turn with the others this Refresh reads included, as the page shows one
+ * send at a time; one whose turn finds the lock taken stays for the next Refresh.
  */
 function useCheck(source: DataSource, lock: SendLock, w: ReturnType<typeof useWaits>, l: ReturnType<typeof useLanding>) {
 	const { heldNow, heldBy, hold, reverted } = w
 	const { shown, landed } = l
-	return useCallback(async () => {
-		const reads = await Promise.all(
-			heldNow().map(async ([from, u]) => ({ from, u, r: u.txHash ? await source.receipts.aztec(u.txHash).catch(() => null) : null })),
-		)
-		for (const { from, u, r } of reads) {
+	const land = useCallback(
+		(from: AztecAddress, u: Unsettled): Promise<boolean> | undefined => {
 			// No await from here to the hold's deletion: another Refresh or a send cannot act on this hold meanwhile.
-			if (refreshVerdict(u, r) === "keep" || heldBy(from) !== u) continue
-			if (r?.status === "reverted") {
-				reverted(u.action, r.block)
-				hold(from, null)
-				continue
-			}
+			if (heldBy(from) !== u) return
 			const release = lock.take("send")
-			if (release === null) continue
+			if (release === null) return
 			hold(from, null)
-			const a: Activity = { action: u.action, from, amount: u.amount, changes: u.changes, stage: "included" }
-			await shown(a, release, undefined, (watch) => landed(from, u.recipient, watch))
-		}
-	}, [source, lock, heldNow, heldBy, hold, reverted, shown, landed])
+			// No pending change: the balances on screen may already carry the send, read since it was held.
+			const a: Activity = { action: u.action, from, amount: u.amount, changes: [], stage: "included" }
+			return shown(a, release, undefined, (watch) => landed(from, u.recipient, watch))
+		},
+		[lock, heldBy, hold, shown, landed],
+	)
+	return useCallback(async () => {
+		let turn: Promise<unknown> = Promise.resolve()
+		await Promise.all(
+			heldNow().map(async ([from, u]) => {
+				const r = u.txHash ? await source.receipts.aztec(u.txHash).catch(() => null) : null
+				if (refreshVerdict(u, r) === "keep" || heldBy(from) !== u) return
+				if (r?.status === "reverted") {
+					reverted(u.action, r.block)
+					hold(from, null)
+					return
+				}
+				turn = turn.then(() => land(from, u))
+				await turn
+			}),
+		)
+	}, [source, heldNow, heldBy, hold, reverted, land])
 }
 
 /**

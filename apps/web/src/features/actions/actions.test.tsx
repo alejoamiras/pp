@@ -314,9 +314,9 @@ describe("the action dialogs", () => {
 		await act(async () => {})
 		const status = screen.queryByTestId("tx-status")
 		expect(
-			[status?.getAttribute("data-stage") ?? null, disabled(send())],
-			"while the read Refresh started is out, the send shows as included and the account stays closed",
-		).toEqual(["included", true])
+			[status?.getAttribute("data-stage") ?? null, disabled(send()), row().queryByText("−5 pending")],
+			"while the read Refresh started is out, the send shows as included, the account stays closed, and the balances already read are not moved again",
+		).toEqual(["included", true, null])
 		hang = false
 		await act(async () => {
 			for (const r of reads.splice(0)) r()
