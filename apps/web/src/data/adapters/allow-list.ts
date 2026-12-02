@@ -228,7 +228,7 @@ class StackAllowList implements AllowListPort {
 		if (text !== null) return text
 		// After a restart the bot serves only what it posts next; a heartbeat keeps the lists. A clear
 		// answers 404 too, until the next post.
-		const read = readRootRecord({ aztecNode: this.d.nodeUrl, registry: this.d.registry }).catch(() => null)
+		const read = readRootRecord({ aztecNode: this.d.nodeUrl, registry: this.d.registry, signal }).catch(() => null)
 		const latest = await unlessCancelled(read, signal)
 		const none = latest && noListCode(latest)
 		if (none) throw new AllowListError(none)

@@ -206,7 +206,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 		const send = { from: actor.address, fee, wait: { waitForStatus: TxStatus.CHECKPOINTED, timeout: s.postTimeoutSec } }
 		const ports: Ports = {
 			tip: () => checkpointedTip(node),
-			record: (at) => readRootRecord({ aztecNode: s.aztecNode, registry: s.registry, at }),
+			record: (at) => readRootRecord({ aztecNode: s.aztecNode, registry: s.registry, at, signal: s.signal }),
 			poster: (at) => role("poster", at),
 			selectL1: (aztecTime) => selectBlock(l1.blocks, s.tag, aztecTime),
 			aspRootAt: (e) => aspRootAt(l1, s.aspRegistry, e),

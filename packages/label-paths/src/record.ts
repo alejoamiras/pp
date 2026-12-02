@@ -29,18 +29,82 @@ const U32_LIMIT = 2n ** 32n
 type Reply<T> = { result?: T; error?: { message: string } }
 
 const RPC_TIMEOUT_MS = 10_000
+/** The wait before each further attempt after a transport failure. */
+const RETRY_BACKOFF_MS = [250, 1_000]
 
-async function rpc<T>(url: string, method: string, params: unknown[]): Promise<T> {
-	const res = await fetch(url, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-		signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+type Answer = { ok: boolean; status: number; text: string }
+
+/** One POST: the answer, or what `fetch` or the body read rejected with. `fresh` keeps it off pooled connections. */
+async function post(url: string, body: string, signal: AbortSignal | undefined, fresh: boolean): Promise<Answer | { failed: unknown }> {
+	const deadline = AbortSignal.timeout(RPC_TIMEOUT_MS)
+	try {
+		const res = await fetch(url, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body,
+			signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+			...(fresh ? { keepalive: false } : {}),
+		})
+		return { ok: res.ok, status: res.status, text: await res.text() }
+	} catch (e) {
+		return { failed: e }
+	}
+}
+
+const isStop = (e: unknown) => {
+	const name = (e as { name?: unknown } | null)?.name
+	return name === "TimeoutError" || name === "AbortError"
+}
+
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(signal.reason)
+		const stop = () => {
+			clearTimeout(timer)
+			reject(signal?.reason)
+		}
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", stop)
+			resolve()
+		}, ms)
+		signal?.addEventListener("abort", stop, { once: true })
 	})
-	if (!res.ok) throw new Error(`${method}: HTTP ${res.status}`)
-	const reply = (await res.json()) as Reply<T>
-	if (reply.error) throw new Error(`${method}: ${reply.error.message}`)
-	return reply.result as T
+}
+
+function replyOf<T>(method: string, a: Answer): T {
+	if (!a.ok) throw new Error(`${method}: HTTP ${a.status}`)
+	let reply: Reply<T> | null
+	try {
+		reply = JSON.parse(a.text) as Reply<T> | null
+	} catch {
+		throw new Error(`${method}: the answer is not JSON`)
+	}
+	if (reply?.error) throw new Error(`${method}: ${reply.error.message}`)
+	return reply?.result as T
+}
+
+/**
+ * One JSON-RPC call. A transport failure, `fetch` or the body read rejecting, is tried twice more, after
+ * 250 ms and then 1 s: a pooled keep-alive connection the far side closed as the request went out fails that
+ * way, and no runtime resends a POST by itself. A further attempt asks for a fresh connection, since after a
+ * long idle every pooled one can be closed; Bun honours `keepalive: false` so, and a browser, which pools on
+ * its own terms, ignores it. A timeout, an abort, an HTTP status or a JSON-RPC error is never retried, and
+ * `signal` ends a wait at once. The worst added wait is 1.25 s plus two more attempts of up to
+ * {@link RPC_TIMEOUT_MS} each. Errors name the method and the attempts, never `url`.
+ */
+async function rpc<T>(url: string, method: string, params: unknown[], signal?: AbortSignal): Promise<T> {
+	const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
+	for (let attempt = 1; ; attempt++) {
+		const sent = await post(url, body, signal, attempt > 1)
+		if (!("failed" in sent)) return replyOf<T>(method, sent)
+		if (signal?.aborted) throw signal.reason
+		const backoff = RETRY_BACKOFF_MS[attempt - 1]
+		if (backoff === undefined || isStop(sent.failed)) {
+			const why = sent.failed instanceof Error ? sent.failed.message : String(sent.failed)
+			throw new Error(`${method}: ${why.split(url).join("<node>")} (${attempt} ${attempt === 1 ? "attempt" : "attempts"})`)
+		}
+		await pause(backoff, signal)
+	}
 }
 
 type Anchor = { number: number; hash: Hex }
@@ -66,8 +130,8 @@ function anchorOf(data: BlockData | null): Anchor | undefined {
 }
 
 /** The block `at` names (default the latest) by height and hash, refused when the node answers for another block. */
-async function blockAnchor(url: string, at: number | Hex | undefined): Promise<Anchor> {
-	const anchor = anchorOf(await rpc<BlockData | null>(url, "node_getBlockData", [blockParam(at)]))
+async function blockAnchor(url: string, at: number | Hex | undefined, signal?: AbortSignal): Promise<Anchor> {
+	const anchor = anchorOf(await rpc<BlockData | null>(url, "node_getBlockData", [blockParam(at)], signal))
 	if (!anchor) throw new Error(`node_getBlockData: no block for ${String(at ?? "latest")}`)
 	// A bare-hash lookup resolves hash, then height, then block in separate reads, so a reorg between them answers for another block.
 	if (typeof at === "string" && anchor.hash.toLowerCase() !== at.toLowerCase())
@@ -109,20 +173,28 @@ export function checkRootRecord(r: RootRecord): void {
  * restored within the call (A, then B, then A) is not caught. A bare hash the node does not check. Throws
  * `RegistryAddressError` before any request for a malformed `registry`, an `Error` naming the JSON-RPC
  * method on a node error, an out-of-range value or a block other than the one asked for, and what
- * `checkRootRecord` throws for a record the registry cannot hold.
+ * `checkRootRecord` throws for a record the registry cannot hold. Each request tries a transport failure
+ * twice more with the same parameters, after 250 ms and then 1 s, so it adds at most 1.25 s plus two attempts
+ * of up to 10 s each; a timeout, an HTTP status or a node error is not retried. `signal` aborts the read, a
+ * wait between attempts included, with its reason.
  */
-export async function readRootRecord(a: { aztecNode: string; registry: Hex; at?: number | Hex }): Promise<RootRecord> {
+export async function readRootRecord(a: {
+	aztecNode: string
+	registry: Hex
+	at?: number | Hex
+	signal?: AbortSignal
+}): Promise<RootRecord> {
 	if (typeof a.registry !== "string" || !ADDRESS.test(a.registry) || BigInt(a.registry) >= BN254_P)
 		throw new RegistryAddressError(a.registry)
-	const anchor = await blockAnchor(a.aztecNode, a.at)
+	const anchor = await blockAnchor(a.aztecNode, a.at, a.signal)
 	const slots = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
 	const raw = await Promise.all(
 		slots.map((s) =>
-			rpc<unknown>(a.aztecNode, "node_getPublicStorageAt", [anchor, a.registry, `0x${s.toString(16).padStart(64, "0")}`]),
+			rpc<unknown>(a.aztecNode, "node_getPublicStorageAt", [anchor, a.registry, `0x${s.toString(16).padStart(64, "0")}`], a.signal),
 		),
 	)
 	// The node checks the hash, then reads by height, so a block that replaced the anchor between the two is read unseen.
-	const after = await blockAnchor(a.aztecNode, anchor.number)
+	const after = await blockAnchor(a.aztecNode, anchor.number, a.signal)
 	if (after.hash.toLowerCase() !== anchor.hash.toLowerCase())
 		throw new Error(`node_getBlockData: block ${anchor.number} became ${after.hash} while ${anchor.hash} was read`)
 	const record = {

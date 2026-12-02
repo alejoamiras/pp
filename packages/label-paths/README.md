@@ -11,7 +11,10 @@ Browser-safe helpers for checking a label against the ASP registry on Aztec. The
    roots, the root over them that spends prove against (`combineRoots(poolRoot, birthRoot)`) and the
    length of each list, all read at one block's height and hash, so a reorg during the read throws
    rather than mixing two blocks. A record whose fields the registry could not have written together
-   throws `SnapshotError("RootMismatch")`.
+   throws `SnapshotError("RootMismatch")`. A request that fails in transport, as on a kept-alive
+   connection the node closed, is tried twice more, after 250 ms and then 1 s, at the same block and
+   asking for a fresh connection; a timeout or a node error is not. Pass `signal` to abort the read,
+   waits included.
 2. Fetch `GET <bot>/v1/snapshots/<record.sequence>`. A 404 means the server does not hold that
    sequence: read the latest record and retry. A cleared record (`poolRoot` 0, after the admin's
    `set_poster`) names no posted list: wait for the next post instead of fetching.
