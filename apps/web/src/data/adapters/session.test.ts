@@ -41,6 +41,7 @@ const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
 const SIGNATURE: Hex = `0x${"5a".repeat(65)}`
 const TX: Hash = `0x${"ab".repeat(32)}`
+const MINED_IN: Hash = `0x${"b1".repeat(32)}`
 const RECIPIENT = A32("1c") as AztecAddress
 const HUB = A32("08") as AztecAddress
 const TOKEN = A32("09") as AztecAddress
@@ -184,7 +185,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 			await gate.open
 			return CLAIM
 		}),
-		recover: vi.fn(async () => [{ ...RECEIPT, id: "r1" }]),
+		recover: vi.fn(async () => [{ ...RECEIPT, id: "r1", step: "claimable" }]),
 		records: vi.fn(async () => [
 			{ id: "r1", nullifier: 9n, recipient: { toString: () => RECIPIENT }, amount: 70n, step: "mined", receipt: RECEIPT },
 		]),
@@ -204,6 +205,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 	const storage = memoryStorage({ other: "kept" })
 	const deps: SessionDeps = {
 		manifest: MANIFEST,
+		deposit: null,
 		reads: { getTransaction: missingTx, getTransactionReceipt: missingReceipt } as unknown as SessionDeps["reads"],
 		prover: { cancel: vi.fn() } as unknown as DelegatingProver,
 		artifacts: { kind: "gateway", urls: ["http://127.0.0.1:5173"] },
@@ -253,6 +255,7 @@ describe("the stack session", () => {
 		const r = rig()
 		const sessions = stackSessions({
 			manifest: MANIFEST,
+			deposit: null,
 			reads: {} as SessionDeps["reads"],
 			prover,
 			artifacts,
@@ -384,11 +387,14 @@ describe("the stack session", () => {
 		expect(r.aztecWallet.calls).toHaveLength(3)
 	})
 
-	test("records and recover carry the recipient as the app's hex, and a claim waits on and sends the record they named", async () => {
+	test("records and recover carry the recipient as the app's hex, recover keeps the step core read, and a claim waits on and sends the record they named", async () => {
 		const r = rig()
 		const session = await r.open()
 		const [recovered] = await session.recover(RECIPIENT)
-		expect(recovered).toMatchObject({ id: "r1", recipient: RECIPIENT, step: "mined", l1TxHash: TX })
+		expect(recovered).toMatchObject({ id: "r1", recipient: RECIPIENT, step: "claimable", l1TxHash: TX })
+		expect(recovered?.receipt, "the receipt a claim sends carries no id or step").toEqual(RECEIPT)
+		r.client.recover.mockResolvedValueOnce([{ ...RECEIPT, id: "r1", step: "mined" }])
+		expect((await session.recover(RECIPIENT))[0]?.step).toBe("mined")
 		const [listed] = await session.records()
 		expect(listed?.recipient).toBe(RECIPIENT)
 		const signal = new AbortController().signal
@@ -501,6 +507,7 @@ describe("the stack session", () => {
 			assertRecoverable: vi.fn(),
 			assertFresh: vi.fn(),
 			registrationStep: vi.fn(),
+			prepareDeposit: vi.fn(),
 		}
 		const pool = { notes: async () => [], prepareSpend, ...unused }
 		vi.mocked(openPoolClient).mockResolvedValue(pool as never)
@@ -605,7 +612,7 @@ describe("a claim's handoff", () => {
 		)
 		c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: grantOf(RECIPIENT, OTHER) })
 		// The pool's poll reads `recover`, which caches what it lists under each id.
-		c.client.recover.mockResolvedValueOnce([{ ...RECEIPT, amount, id: "r1" }] as never)
+		c.client.recover.mockResolvedValueOnce([{ ...RECEIPT, amount, id: "r1", step: "claimable" }] as never)
 		await c.session.recover(to)
 		await c.claim()
 		expect(c.aztecWallet.wallet.sendTx).not.toHaveBeenCalled()
@@ -673,7 +680,12 @@ describe("registration through the stack session", () => {
 		const step = o.step ?? (async () => ({ status: "send", call: call(OWNER) }))
 		const open = (async () => ({ l1Address: OWNER, pool: { registrationStep: step } })) as unknown as typeof openBridgeSession
 		const reads = {
-			waitForTransactionReceipt: async () => ({ status: "success", blockNumber: 7n, transactionHash: "mined" in o ? o.mined : TX }),
+			waitForTransactionReceipt: async () => ({
+				status: "success",
+				blockNumber: 7n,
+				blockHash: MINED_IN,
+				transactionHash: "mined" in o ? o.mined : TX,
+			}),
 		} as unknown as SessionDeps["reads"]
 		return { r: rig({ open, reads, l1: stackL1({ l1ChainId: 31337, l1RpcUrl: MANIFEST.l1Rpc }, wallet) }), sends }
 	}
@@ -744,7 +756,12 @@ describe("registration through the stack session", () => {
 	test("reads the hash of the transaction that mined, which is another when the wallet replaced the call", async () => {
 		const REPLACEMENT: Hash = `0x${"ee".repeat(32)}`
 		const { r } = registering({ mined: REPLACEMENT })
-		expect(await (await r.open()).registrationReceipt(TX)).toEqual({ status: "success", blockNumber: 7n, hash: REPLACEMENT })
+		expect(await (await r.open()).registrationReceipt(TX)).toEqual({
+			status: "success",
+			blockNumber: 7n,
+			blockHash: MINED_IN,
+			hash: REPLACEMENT,
+		})
 		const nameless = registering({ mined: undefined })
 		expect(await (await nameless.r.open()).registrationReceipt(TX)).toBeNull()
 	})

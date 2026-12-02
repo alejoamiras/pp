@@ -52,24 +52,76 @@ export type PoolCodeTargets = Pick<PoolDeployment, "accessRouter" | "keystore" |
 /** One address whose code matched the build: a contract, a proxy, its implementation, a verifier or a linked library. */
 export type CodeMatch = { name: string; address: Address }
 
-export type StartMockAspOptions = SendEndpoint & {
-	rpcUrl: string
+/**
+ * Approves the deposits of `asset` from any depositor, within bounds that only non-owner deposits count
+ * toward. Each decision depends on earlier deposits alone, so the set is a pure function of the chain
+ * and these settings, in chain order, and a later set extends an earlier one.
+ */
+export type AnyDepositorPolicy = {
+	/** The pool's asset: only its deposits are read, and the bounds are in its base units. */
+	asset: Address
+	/** A non-owner deposit of a larger note value is left out. */
+	maxValue: bigint
+	/** The approved non-owner notes' values never sum past this. */
+	valueCap: bigint
+	/** At most this many non-owner labels; once reached, only the owners' deposits are read. */
+	labelCap: number
+	/** The least time between two root post attempts; the first after a quiet window goes at once. */
+	postWindowMs: number
+}
+
+/** Whose deposits the mock ASP approves. An owner's is approved whatever its value. */
+export type Depositors =
+	| {
+			/** The only depositors approved; at least one, since an empty topic filter matches every depositor. */
+			owners: readonly [Address, ...Address[]]
+			anyDepositor?: undefined
+	  }
+	| {
+			/** May be empty; their deposits count toward no bound. */
+			owners: readonly Address[]
+			anyDepositor: AnyDepositorPolicy
+	  }
+
+type MockAspInputs = SendEndpoint &
+	Depositors & {
+		rpcUrl: string
+		chainId: SepoliaChainId
+		/**
+		 * Holds the registry's postman role. It also seeds the X25519 key deposits encrypt their labels to,
+		 * so a restarted ASP decrypts every deposit the last one approved and needs no stored state.
+		 */
+		postmanKey: Hex
+		deployment: Pick<PoolDeployment, "accessRouter" | "aspRegistry" | "pool" | "entrypoint" | "deployBlock">
+		log?: (line: string) => void
+	}
+
+export type StartMockAspOptions = MockAspInputs & {
 	/** A file each root post's send log is appended to; default none. */
 	journalPath?: string
-	chainId: SepoliaChainId
-	/**
-	 * Holds the registry's postman role. It also seeds the X25519 key deposits encrypt their labels to,
-	 * so a restarted ASP decrypts every deposit the last one approved and needs no stored state.
-	 */
-	postmanKey: Hex
-	deployment: Pick<PoolDeployment, "accessRouter" | "aspRegistry" | "pool" | "entrypoint" | "deployBlock">
 	/** A loopback port the caller already claimed. */
 	port: number
-	/** Only these depositors' deposits are approved; at least one. */
-	owners: readonly [Address, ...Address[]]
 	/** Default 12 000 ms, one Sepolia slot. */
 	pollMs?: number
-	log?: (line: string) => void
+}
+
+export type PlanMockAspOptions = MockAspInputs & {
+	/** The running mock ASP's base URL, on loopback: every leaf it serves must stay in the planned set. */
+	previous: string
+}
+
+/** What a mock ASP started with the same options would post first, checked against the running one. */
+export type MockAspPlan = {
+	previousLeaves: number
+	candidateLeaves: number
+	ownerLabels: number
+	nonOwnerLabels: number
+	/** Deposits read and left out: past a bound, not an owner's, or not one verifiable deposit. */
+	skipped: number
+	/** The candidate set's root. */
+	root: bigint
+	/** The registry's latest root, which the previous ASP's leaves rebuild: unchanged after its stop, or the plan is stale. */
+	previousRoot: bigint
 }
 
 export interface MockAsp {
@@ -78,7 +130,7 @@ export interface MockAsp {
 	publicKey: Hex
 	/** Labels whose leaves the registry's latest root commits to, in tree order. */
 	approved(): readonly bigint[]
-	/** The last block every deposit through which has been read and, if an owner's, approved. */
+	/** The last block through which every deposit has been read and, if approved, posted. */
 	scanned(): bigint
 	/** Stops polling, lets a root post in flight finish, then closes the server. Idempotent. */
 	stop(): Promise<void>

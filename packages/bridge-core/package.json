@@ -11,6 +11,8 @@
 		"./batch": "./src/batch.ts",
 		"./asp-registry-artifact": "./src/asp-registry-artifact.ts",
 		"./stack-manifest": "./src/stack-manifest.ts",
+		"./lagging": "./src/client/lagging.ts",
+		"./timing": "./src/client/timing.ts",
 		"./sandbox": "./scripts/sandbox/index.ts",
 		"./deploy": {
 			"browser": null,

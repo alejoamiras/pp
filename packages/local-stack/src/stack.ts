@@ -50,6 +50,11 @@ export type StartStackOptions = {
 	/** Tick spacing; defaults to `HEARTBEAT_MS`. */
 	heartbeatMs?: number
 	/**
+	 * Default false. On, the pool's mock ASP approves every deposit it can bind to its commitment, so a
+	 * deposit made from the page needs no approval step. Off wherever a suite drives approvals itself.
+	 */
+	autoApprove?: boolean
+	/**
 	 * Checked between steps and by the bot while it starts; any other step already starting runs to its
 	 * end first, since neither harness can be cancelled mid-start.
 	 */
@@ -256,7 +261,14 @@ async function bootChains(o: StartStackOptions, runId: string, teardown: Teardow
 	const pool = await runStep(
 		o,
 		"pool",
-		() => startPoolEnv({ rpcUrl: net.anvilUrl, deployerIndex: POOL_DEPLOYER_INDEX, runId: `${runId}-pool`, signals: false }),
+		() =>
+			startPoolEnv({
+				rpcUrl: net.anvilUrl,
+				deployerIndex: POOL_DEPLOYER_INDEX,
+				runId: `${runId}-pool`,
+				signals: false,
+				autoApprove: o.autoApprove === true,
+			}),
 		(p) => teardown.push("pool", () => p.stop()),
 	)
 	return { runId, runDir, net, pool }

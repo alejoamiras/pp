@@ -24,6 +24,13 @@ test("the wallet's own account sends unless the demo sender is both built in and
 	expect([built.context().account, absent.context().account]).toEqual([SENDER, SENDER])
 })
 
+test("a send from the owner's own wallet sees the wallet's account, with the demo sender chosen or not", () => {
+	const live = createLiveStore(DEPLOYMENT, DEV)
+	live.set({ owner: OWNER, account: OWNER, demo: true })
+	expect(live.context().account).toBe(DEV)
+	expect(live.walletContext()).toMatchObject({ account: OWNER, selected: OWNER, demo: false, deployment: DEPLOYMENT })
+})
+
 test("with the demo sender chosen, a claim still pins the wallet's own Ethereum selection", async () => {
 	const live = createLiveStore(DEPLOYMENT, DEV)
 	live.set({ owner: OWNER, account: SENDER, chainId: 31337, epoch: 1, aztecAccounts: [RECIPIENT], demo: true })

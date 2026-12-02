@@ -153,4 +153,17 @@ describe("recover", () => {
 		t.setClaim("nullified")
 		expect(await recover(t.ctx, t.session, t.recipient)).toEqual([])
 	})
+
+	it.each<[ClaimState, string]>([
+		["missing", "mined"],
+		["found", "claimable"],
+	])("gives a bridge whose message is %s the step records() gives its journal record", async (claim, step) => {
+		const t = await setup()
+		await t.keep([{ l1TxHash: hash(1) }])
+		await t.chain.land(t.spend.secretHash, hash(1), t.spend.proof.pubSignals)
+		t.setClaim(claim)
+		const [view] = await records(t.ctx, t.session)
+		const [found] = await recover(t.ctx, t.session, t.recipient)
+		expect([view?.step, found?.step]).toEqual([step, step])
+	})
 })

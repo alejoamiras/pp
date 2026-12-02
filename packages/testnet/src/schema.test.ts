@@ -101,3 +101,25 @@ it("takes the bot's list cadence up to the bot's own bound, and pool1's generati
 	expect(parseDeployment(at(MAX_LIST_CADENCE_SEC)).network.botListCadenceSec).toBe(MAX_LIST_CADENCE_SEC)
 	for (const v of [MAX_LIST_CADENCE_SEC + 1, -1, 1.5]) expect(() => parseDeployment(at(v)), String(v)).toThrow(/botListCadenceSec/)
 })
+
+it("takes own g2's mockAsp block, and refuses a non-positive bound, maxValue past valueCap, and the block on an operator target", () => {
+	const file = (name: string) => JSON.parse(readFileSync(resolve(import.meta.dirname, `../deployments/${name}.json`), "utf8"))
+	const g2 = file("testnet-own-g2")
+	expect(parseDeployment(g2).mockAsp).toEqual({
+		maxValue: 1_000_000_000n,
+		valueCap: 100_000_000_000n,
+		labelCap: 2000,
+		postWindowSec: 120,
+	})
+	const refusals: [Record<string, unknown>, string][] = [
+		[{ maxValue: "0" }, "mockAsp.maxValue: expected a positive amount"],
+		[{ valueCap: "0" }, "mockAsp.valueCap: expected a positive amount"],
+		[{ labelCap: 0 }, "mockAsp.labelCap: "],
+		[{ postWindowSec: 1.5 }, "mockAsp.postWindowSec: "],
+		[{ maxValue: "100000000001" }, "mockAsp.maxValue: maxValue exceeds valueCap"],
+	]
+	for (const [bad, message] of refusals) expect(() => parseDeployment({ ...g2, mockAsp: { ...g2.mockAsp, ...bad } })).toThrow(message)
+	expect(() => parseDeployment({ ...file("testnet-pool1"), mockAsp: g2.mockAsp })).toThrow(
+		"mockAsp: an operator's pool runs no mock ASP of ours",
+	)
+})

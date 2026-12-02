@@ -39,7 +39,7 @@ export const spendArgs = (s: PreparedSpend) => [s.proof, { processor: s.processo
 
 export type Simulation = { ok: true } | { ok: false; errorName: string | undefined; raw: Hex | undefined }
 
-type Sender = (index: number, call: RegistrationCall) => Promise<TransactionReceipt>
+type Sender = (index: number, call: Pick<RegistrationCall, "from" | "to" | "data" | "value">) => Promise<TransactionReceipt>
 
 /** Registration as an app does it: the next step, sent from its owner, asked for again after its receipt. */
 function registrar(client: PublicClient, pool: PoolConfig, send: Sender) {
@@ -85,7 +85,7 @@ export function seeder(env: UpEnv) {
 	}
 	const artifacts = createArtifacts({ kind: "dir", path: circuitsDir() })
 	const pool = poolConfig(env)
-	/** Sends a registration call from anvil account `index`, which must be the call's `from`. */
+	/** Sends a registration or deposit call from anvil account `index`, which must be the call's `from`. */
 	const send: Sender = async (index, call) => {
 		const wallet = walletOf(index)
 		if (!isAddressEqual(wallet.account.address, call.from)) throw new Error(`account ${index} is not ${call.from}`)

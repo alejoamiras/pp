@@ -143,6 +143,7 @@ async function rig() {
 	}
 	const deps: SessionDeps = {
 		manifest: MANIFEST,
+		deposit: null,
 		reads: {} as SessionDeps["reads"],
 		prover: { cancel: vi.fn() } as unknown as DelegatingProver,
 		artifacts: { kind: "gateway", urls: ["http://127.0.0.1:5173"] },
@@ -234,11 +235,11 @@ describe("the stack session's batches", () => {
 		const stale = { ...view("r1", 91n, { error: "CONSUMED_ELSEWHERE" }), amount: 50n, l1TxHash: TX, receipt: undefined }
 		r.client.records.mockResolvedValue([stale] as never)
 		await r.batch.submit([p7, p8], [a7, a8], hooks)
-		r.client.recover.mockResolvedValue([{ id: "r1", ...copied }] as never)
+		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, step: "claimable" }] as never)
 		await expect(r.batch.claim(["r1"], on, checked(copied.amount))).resolves.toEqual({ txHash: A32("dd"), status: "success" })
 		expect(r.client.claimCall).toHaveBeenCalledWith(expect.anything(), copied)
 
-		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, l1TxHash: TX }] as never)
+		r.client.recover.mockResolvedValue([{ id: "r1", ...copied, l1TxHash: TX, step: "claimable" }] as never)
 		await expect(r.batch.claim(["r1"], on, checked(copied.amount)), "another receipt under the id").rejects.toMatchObject({
 			code: "NOT_CLAIMABLE",
 		})

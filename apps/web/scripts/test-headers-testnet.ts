@@ -16,7 +16,7 @@ import { TARGET_FILE } from "../src/build/plugins.ts"
 import { sponsoredFpcAddress } from "../src/build/sponsored-fpc.ts"
 import { PINNED_URLS } from "@pp/testnet/schema"
 import { readTestnetDeployment, testnetTarget } from "../src/build/testnet.ts"
-import { PROVED_CIRCUIT } from "../src/data/adapters/circuit.ts"
+import { DEPOSIT_CIRCUIT, PROVED_CIRCUIT } from "../src/data/adapters/circuit.ts"
 import { claimPort } from "./ports"
 import { bunRun, envWithout, type Group, scratchDir } from "./proc"
 import { USER_AGENT, UPSTREAM_DOWN } from "./proxy"
@@ -281,15 +281,28 @@ async function assertUpstreamDown(port: number, bot: Fake): Promise<void> {
 	console.log(`ok   ${NAME}: a dead bot is HTTP 502 with its fixed text`)
 }
 
-async function assertCircuitFiles(port: number, bundle: keyof typeof CIRCUIT_BUNDLES): Promise<void> {
-	const pin = CIRCUIT_BUNDLES[bundle].circuits[PROVED_CIRCUIT]
-	for (const file of ["wasm", "provingKey", "verificationKey"] as const) {
-		const res = await fetch(`http://127.0.0.1:${port}/${pin[file]}`)
-		const bytes = new Uint8Array(await res.arrayBuffer())
-		const digest = createHash("sha256").update(bytes).digest("hex")
-		if (res.status !== 200 || bytes.length !== pin.sizes[file] || digest !== pin[`${file}Sha256`])
-			throw new Error(`${NAME} /${pin[file]}: HTTP ${res.status}, ${bytes.length} bytes, sha256 ${digest}`)
-		console.log(`ok   ${NAME} serves ${PROVED_CIRCUIT} ${file}: ${bytes.length} bytes, sha256 as pinned`)
+const PROVING_FILES = ["wasm", "provingKey", "verificationKey"] as const
+
+/** The spend's files, and the deposit's unless the pool is an operator's, as pinned; an operator's deposit files are unknown routes. */
+async function assertCircuitFiles(port: number, bundle: keyof typeof CIRCUIT_BUNDLES, operator: boolean): Promise<void> {
+	const pins = CIRCUIT_BUNDLES[bundle].circuits
+	for (const circuit of operator ? ([PROVED_CIRCUIT] as const) : ([PROVED_CIRCUIT, DEPOSIT_CIRCUIT] as const)) {
+		const pin = pins[circuit]
+		for (const file of PROVING_FILES) {
+			const res = await fetch(`http://127.0.0.1:${port}/${pin[file]}`)
+			const bytes = new Uint8Array(await res.arrayBuffer())
+			const digest = createHash("sha256").update(bytes).digest("hex")
+			if (res.status !== 200 || bytes.length !== pin.sizes[file] || digest !== pin[`${file}Sha256`])
+				throw new Error(`${NAME} /${pin[file]}: HTTP ${res.status}, ${bytes.length} bytes, sha256 ${digest}`)
+			console.log(`ok   ${NAME} serves ${circuit} ${file}: ${bytes.length} bytes, sha256 as pinned`)
+		}
+	}
+	if (!operator) return
+	for (const file of PROVING_FILES) {
+		const res = await fetch(`http://127.0.0.1:${port}/${pins[DEPOSIT_CIRCUIT][file]}`)
+		await res.arrayBuffer()
+		if (res.status !== 404) throw new Error(`${NAME}: an operator's pool served ${DEPOSIT_CIRCUIT} ${file} (HTTP ${res.status})`)
+		console.log(`ok   ${NAME} does not serve ${DEPOSIT_CIRCUIT} ${file} for an operator's pool (HTTP 404)`)
 	}
 }
 
@@ -349,7 +362,7 @@ async function assertServing(outDir: string, port: number, deployment: string, u
 		if (up.asp) await assertIsolated(port, up.asp, "/asp/public-key", "/public-key")
 		else await assertIsolated(port, up.bot, "/bot/v1/snapshots/latest", "/v1/snapshots/latest")
 		if (!up.asp) await assertOperator(port, proxy, chain, e)
-		await assertCircuitFiles(port, d.bundle)
+		await assertCircuitFiles(port, d.bundle, d.target !== "own")
 		await assertUpstreamDown(port, up.bot)
 		if (proxy.seen.length > 0 || (up.asp && proxy.connects.length > 0))
 			throw new Error(

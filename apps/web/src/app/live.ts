@@ -23,6 +23,8 @@ export interface LiveStore {
 	subscribe(f: () => void): () => void
 	/** The driver's view: the store plus the build's deployment, with the account a bridge sends from. */
 	context(): LiveContext
+	/** The view for a send the owner's wallet makes itself (registration, deposit): the demo's dev account never stands in. */
+	walletContext(): LiveContext
 }
 
 /** `demoSender`: the local demo's dev account, which `demo` puts in the wallet's place as the sender. */
@@ -43,6 +45,7 @@ export function createLiveStore(deployment: string, demoSender: Address | null =
 			const { account, ...rest } = live
 			return { ...rest, account: live.demo && demoSender ? demoSender : account, selected: account, deployment }
 		},
+		walletContext: () => ({ ...live, selected: live.account, demo: false, deployment }),
 	}
 }
 

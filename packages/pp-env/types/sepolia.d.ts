@@ -4,6 +4,8 @@ import type {
 	CodeMatch,
 	DeployPoolOnOptions,
 	MockAsp,
+	MockAspPlan,
+	PlanMockAspOptions,
 	PoolCodeTargets,
 	SepoliaChainId,
 	SepoliaPool,
@@ -15,9 +17,12 @@ import type {
 } from "../src/sepolia/types.js"
 
 export type {
+	AnyDepositorPolicy,
 	CodeMatch,
 	DeployPoolOnOptions,
 	MockAsp,
+	MockAspPlan,
+	PlanMockAspOptions,
 	PoolCodeTargets,
 	SepoliaChainId,
 	SepoliaPool,
@@ -45,11 +50,20 @@ export declare function sepoliaPoolUser(o: SepoliaUserOptions): Promise<SepoliaP
 export declare function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool>
 
 /**
- * Starts a mock ASP that approves only the deposits of `owners`, posts roots with `postmanKey` and serves
- * the set through `GET` read routes alone on the claimed `port`. Refuses any other chain, an empty
- * `owners` and a key without the postman role.
+ * Starts a mock ASP that approves the deposits of `owners` alone, or under `anyDepositor` everyone's within
+ * its bounds, posts roots with `postmanKey` and serves the set through `GET` read routes alone on the
+ * claimed `port`. Refuses any other chain, an empty `owners` without `anyDepositor` and a key without the
+ * postman role.
  */
 export declare function startMockAsp(o: StartMockAspOptions): Promise<MockAsp>
+
+/**
+ * Plans a restart of the mock ASP with these options, posting nothing and binding no port: the set it
+ * would post first, checked against the ASP running at the loopback `previous`, which must serve this
+ * postman key's public key and leaves that rebuild the registry's latest root, each in the new set.
+ * Refuses any other chain, a key without the postman role, and a failed check, naming it.
+ */
+export declare function planMockAsp(o: PlanMockAspOptions): Promise<MockAspPlan>
 
 /**
  * Serves an operator pool's ASP read routes on the claimed `port` with nothing behind them: `root`, no

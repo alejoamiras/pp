@@ -17,7 +17,8 @@ if (command.length === 0) {
 }
 const [cmd, ...args] = command as [string, ...string[]]
 // Its own group, so the stop can reach every member; a terminal's Ctrl+C then reaches it only through `finish`.
-const demo = spawn("bun", ["run", "demo", "--keep", ...demoArgs], {
+// No auto-approval: these suites approve labels themselves and count the roots they cause.
+const demo = spawn("bun", ["run", "demo", "--keep", "--no-auto-approve", ...demoArgs], {
 	cwd: ROOT,
 	stdio: ["ignore", "pipe", "pipe"],
 	detached: true,

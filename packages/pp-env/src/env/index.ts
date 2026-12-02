@@ -3,19 +3,22 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { mkdir, rm, rmdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { EvmDeploymentSnapshotSource, startEvmMockAsp } from "#ppv2/mock-asp/evm"
-import { createPublicClient, createWalletClient, type Hex, http, type PublicClient, toHex } from "viem"
+import { MockAspHttpServer } from "#ppv2/mock-asp"
+import { EvmAspRootPublisher, EvmDeploymentSnapshotSource } from "#ppv2/mock-asp/evm"
+import { type Address, createPublicClient, createWalletClient, type Hex, http, type PublicClient, toHex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { foundry } from "viem/chains"
 import { createPoolUser } from "../client/pool.ts"
 import type { ClientConfig, LocalWallet } from "../client/types.ts"
+import { createLabels } from "../sepolia/labels.ts"
+import { readyAutoPostman, startAutoApprover } from "./auto-approve.ts"
 import { checkout } from "./checkout.ts"
 import { deployFixture, deployPool, enableAsset, ensureFixtures, installPoseidon, mintTestToken } from "./deploy.ts"
 import { verifyFetched } from "./fetch/index.ts"
 import { anvilKey, attachAnvil, CHAIN_ID, DEPLOYER_INDEX, startAnvil } from "./harness/anvil.ts"
 import { claimPort, releasePorts } from "@pp/run-isolation/ports"
 import { CleanupStack } from "@pp/run-isolation/process"
-import type { PoolEnv, StartPoolEnvOptions } from "./types.ts"
+import type { PoolDeployment, PoolEnv, StartPoolEnvOptions } from "./types.ts"
 import { submitViaStub } from "./stub.ts"
 import { stopAsp } from "./asp.ts"
 import { RUN_ID } from "./run-id.ts"
@@ -59,6 +62,63 @@ function reserveRunDir(runId: string, runDir: string): void {
 	writeFileSync(join(runDir, "owner"), String(process.pid))
 }
 
+type LocalAspInputs = {
+	autoApprove: boolean
+	runId: string
+	rpcUrl: string
+	client: PublicClient
+	deployer: LocalWallet
+	deployerKey: Hex
+	deployerIndex: number
+	deployment: PoolDeployment
+	asset: Address
+	cleanup: CleanupStack
+}
+
+/**
+ * The mock ASP, posting as the deployer; with `autoApprove`, posting as its own postman, serving a labels
+ * key this env holds, and with a scanner that `cleanup` stops before the ASP.
+ */
+async function startLocalAsp(o: LocalAspInputs): Promise<MockAspHttpServer> {
+	const { rpcUrl, client, deployment } = o
+	const postmanKey = o.autoApprove
+		? await readyAutoPostman({
+				deployerIndex: o.deployerIndex,
+				rpcUrl,
+				client,
+				deployer: o.deployer,
+				accessRouter: deployment.accessRouter,
+			})
+		: o.deployerKey
+	const labels = o.autoApprove ? await createLabels(postmanKey) : undefined
+	const asp = await MockAspHttpServer.start({
+		scope: { chainId: CHAIN_ID, entrypoint: deployment.entrypoint },
+		publisher: new EvmAspRootPublisher({
+			rpcUrl,
+			chainId: CHAIN_ID,
+			aspRegistryAddress: deployment.aspRegistry,
+			signer: { kind: "privateKey", privateKey: postmanKey },
+		}),
+		eventSource: new EvmDeploymentSnapshotSource({ chainId: CHAIN_ID, deploymentBlock: deployment.deployBlock }),
+		host: "127.0.0.1",
+		port: await claimPort(o.runId, "pp-env-asp"),
+		...(labels && { publicKey: labels.publicKey }),
+	})
+	o.cleanup.push(() => stopAsp(asp))
+	if (labels) {
+		const approver = startAutoApprover({
+			client,
+			labels,
+			deployment,
+			asset: o.asset,
+			approveLabel: (label) => asp.approveLabel(toHex(label)),
+			log: (line) => console.log(`[pp-env] ${o.runId}: ${line}`),
+		})
+		o.cleanup.push(() => approver.stop())
+	}
+	return asp
+}
+
 /** Brings up the pool on a local anvil; anything started is torn down again if a later step fails. */
 export async function startPoolEnv(o: StartPoolEnvOptions = {}): Promise<PoolEnv> {
 	const runId = o.runId ?? `pp-env-${process.pid}-${randomBytes(3).toString("hex")}`
@@ -88,17 +148,19 @@ export async function startPoolEnv(o: StartPoolEnvOptions = {}): Promise<PoolEnv
 		const deployment = await deployPool({ rpcUrl, co, deployerKey, deployer, workDir: forgeDir, client })
 		const asset = await deployFixture(wallet, client, "TestToken")
 		await enableAsset(wallet, client, deployment.entrypoint, asset)
-		const asp = await startEvmMockAsp({
+		const autoApprove = o.autoApprove === true
+		const asp = await startLocalAsp({
+			autoApprove,
+			runId,
 			rpcUrl,
-			chainId: CHAIN_ID,
-			aspRegistryAddress: deployment.aspRegistry,
-			entrypointAddress: deployment.entrypoint,
-			signer: { kind: "privateKey", privateKey: deployerKey },
-			eventSource: new EvmDeploymentSnapshotSource({ chainId: CHAIN_ID, deploymentBlock: deployment.deployBlock }),
-			host: "127.0.0.1",
-			port: await claimPort(runId, "pp-env-asp"),
+			client,
+			deployer: wallet,
+			deployerKey,
+			deployerIndex,
+			deployment,
+			asset,
+			cleanup,
 		})
-		cleanup.push(() => stopAsp(asp))
 		const { pool, entrypoint, keystore, aspRegistry, deployBlock } = deployment
 		const clientConfig: ClientConfig = {
 			rpcUrl,

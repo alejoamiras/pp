@@ -1,5 +1,5 @@
-import { type Address, getAddress, type Hash } from "viem"
-import { describe, expect, test } from "vitest"
+import { type Address, getAddress, type Hash, type Hex, parseAbi, toHex } from "viem"
+import { afterEach, describe, expect, test, vi } from "vitest"
 import type { Attempt } from "../ports"
 import { type InjectedWallet, reportSends, type StackL1, stackL1 } from "./l1"
 
@@ -118,6 +118,54 @@ describe("the stack's Ethereum port", () => {
 
 	test("reads with CCIP-read off, so an OffchainLookup revert sends the page nowhere", () => {
 		expect(stackL1(TARGET, undefined).reads.ccipRead).toBe(false)
+	})
+
+	describe("a read pinned to a receipt's block", () => {
+		const BLOCK: Hash = `0x${"c4".repeat(32)}`
+		const TOKEN: Address = "0x00000000000000000000000000000000000000e5"
+		const ERC20 = parseAbi(["function balanceOf(address) view returns (uint256)"])
+		type Answer = { result: Hex } | { error: { code: number; message: string } }
+
+		/** An RPC endpoint that answers each request with the next of `answers` and logs each `eth_call`'s block parameter. */
+		function endpoint(answers: Answer[]): unknown[] {
+			const blocks: unknown[] = []
+			vi.stubGlobal("fetch", async (_url: unknown, init: { body: string }) => {
+				const body = JSON.parse(init.body) as { id: number; method: string; params: unknown[] }
+				if (body.method === "eth_call") blocks.push(body.params[1])
+				const answer = answers.shift() ?? { error: { code: -32602, message: "no answer left" } }
+				return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, ...answer }), {
+					headers: { "content-type": "application/json" },
+				})
+			})
+			return blocks
+		}
+		afterEach(() => void vi.unstubAllGlobals())
+
+		const read = () =>
+			stackL1(TARGET, undefined).reads.readContract({
+				address: TOKEN,
+				abi: ERC20,
+				functionName: "balanceOf",
+				args: [SENDER],
+				blockHash: BLOCK,
+				requireCanonical: true,
+			})
+
+		test("names the block by hash, canonical only, and outlasts a backend that has not reached it yet", async () => {
+			const lagging = { error: { code: -32001, message: `block not found: hash ${BLOCK}` } }
+			const blocks = endpoint([lagging, { result: toHex(7n, { size: 32 }) }])
+			await expect(read()).resolves.toBe(7n)
+			expect(blocks).toEqual([
+				{ blockHash: BLOCK, requireCanonical: true },
+				{ blockHash: BLOCK, requireCanonical: true },
+			])
+		})
+
+		test("rejects at once a block the node holds off its canonical chain", async () => {
+			const blocks = endpoint([{ error: { code: -32000, message: "hash is not currently canonical" } }])
+			await expect(read()).rejects.toThrow(/not currently canonical/)
+			expect(blocks).toHaveLength(1)
+		})
 	})
 
 	test("without an injected wallet the page lists no account and refuses anything that needs one", async () => {

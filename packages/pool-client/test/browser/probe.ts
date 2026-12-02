@@ -5,6 +5,7 @@ export type Probe = {
 	prove(path: string, on?: ProveOn): Promise<ProveResult>
 	ensure(path: string): Promise<EnsureResult>
 	spend(input: string): Promise<string>
+	deposit(input: string): Promise<string>
 }
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"])
@@ -38,4 +39,5 @@ export const probe = (page: Page) => ({
 		page.evaluate(([p, o]) => (globalThis as unknown as { probe: Probe }).probe.prove(p, o), [path, on] as const),
 	ensure: (path: string) => page.evaluate((p) => (globalThis as unknown as { probe: Probe }).probe.ensure(p), path),
 	spend: (input: string) => page.evaluate((i) => (globalThis as unknown as { probe: Probe }).probe.spend(i), input),
+	deposit: (input: string) => page.evaluate((i) => (globalThis as unknown as { probe: Probe }).probe.deposit(i), input),
 })

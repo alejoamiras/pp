@@ -31,21 +31,17 @@ import { type ArtifactSource, PoolClientError, type PoolClientErrorCode, secretD
 import { createArtifacts } from "@pp/pool-client/circuits"
 import {
 	type Address,
-	BaseError,
-	ChainMismatchError,
 	getAddress,
 	type Hash,
 	isAddressEqual,
-	isHash,
 	type PublicClient,
 	TransactionNotFoundError,
 	TransactionReceiptNotFoundError,
-	UserRejectedRequestError,
 } from "viem"
-import type { StackManifestJson } from "../../build/target"
+import type { DepositTarget, StackManifestJson } from "../../build/target"
 import { registeredBy } from "../capabilities"
 import { SPONSORED_CALLS_PER_TX } from "../chunks"
-import { BridgeFailure, ProviderError, type UiCode } from "../errors"
+import { BridgeFailure, type UiCode } from "../errors"
 import { loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
 import type {
@@ -62,11 +58,13 @@ import type {
 	SubmitHooks,
 	Timer,
 } from "../ports"
-import type { AztecAddress, BridgeRecordView } from "../stack-types"
+import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, boundTo, grantedPayload, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { PROVED_CIRCUIT } from "./circuit"
+import { type DepositDeps, depositPort, depositTerms } from "./deposit"
 import type { StackL1 } from "./l1"
+import { receiptWithin, sendFromOwner } from "./owner-send"
 import { asPageError } from "./page-error"
 import { bridgeTiming } from "./timing"
 import { type DelegatingProver, delegatingProver, spawnWorker } from "./prover"
@@ -83,7 +81,9 @@ export type PageStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "
 export interface SessionDeps {
 	/** As the build inlined it; parsed again here with the schema the build parsed it with. */
 	manifest: StackManifestJson
-	reads: Pick<PublicClient, "getTransaction" | "getTransactionReceipt" | "waitForTransactionReceipt">
+	/** As the build inlined it; `null` gives sessions no deposit. */
+	deposit: DepositTarget | null
+	reads: Pick<PublicClient, "getTransaction" | "getTransactionReceipt" | "waitForTransactionReceipt" | "readContract">
 	prover: DelegatingProver
 	/** Where pool-client fetches the pinned proving files: the page's own server. */
 	artifacts: ArtifactSource
@@ -166,6 +166,8 @@ interface Ctx {
 	portal: `0x${string}`
 	/** The pool asset the manifest's bridge carries. */
 	asset: Address
+	/** What a session's deposit is bound to; `null` where the build offers none. */
+	deposit: Pick<DepositDeps, "manifest" | "terms"> | null
 	known: Map<string, Known>
 	proofs: WeakMap<Proved, { spend: PreparedBridgeSpend; attempt: Attempt }>
 	timing: ClientTiming
@@ -176,17 +178,6 @@ interface Ctx {
 const REGISTRATION_CODES: Partial<Record<PoolClientErrorCode, UiCode>> = {
 	KEYSTORE_MISMATCH: "KEYSTORE_MISMATCH",
 	REGISTERED_TO_OTHER_KEYS: "KEYS_REGISTERED_ELSEWHERE",
-}
-
-/**
- * viem wraps the wallet's no, and its own chain check before the send, in its errors; the page reads
- * them as a top-level 4001 and `CHAIN_MISMATCH`.
- */
-function walletError(err: unknown): unknown {
-	if (!(err instanceof BaseError)) return err
-	if (err.walk((e) => e instanceof UserRejectedRequestError)) return new ProviderError(4001, "The wallet declined the request.")
-	if (err.walk((e) => e instanceof ChainMismatchError)) return new BridgeFailure("CHAIN_MISMATCH")
-	return err
 }
 
 /** Registration's calls go out from the owner through the injected wallet, never the demo sender. */
@@ -207,28 +198,9 @@ function registration(
 		async sendRegistration(call, handoff) {
 			live()
 			if (!isAddressEqual(call.from, s.l1Address)) throw new BridgeFailure("REGISTER_FROM_OWNER")
-			// viem reads the chain before it asks the wallet, so this session can close, and the same owner
-			// sign in again, after the check above; only this session's own state tells the two apart.
-			let closed = false
-			const wallet = deps.l1.settleWallet({ sender: s.l1Address, demo: false }, () => {
-				closed = !open()
-				if (closed) throw new BridgeFailure("SESSION_CLOSED")
-				handoff()
-			})
-			return wallet
-				.sendTransaction({ to: call.to, data: call.data, value: call.value, chain: wallet.chain })
-				.catch((err: unknown) => {
-					throw closed ? new BridgeFailure("SESSION_CLOSED") : walletError(err)
-				})
+			return sendFromOwner(deps.l1, s.l1Address, call, handoff, open)
 		},
-		// viem answers a replaced transaction with its replacement's receipt; one naming no transaction is none.
-		registrationReceipt: (hash) =>
-			deps.reads
-				.waitForTransactionReceipt({ hash, timeout: timing.receiptTimeoutMs, pollingInterval: timing.pollingIntervalMs })
-				.then(
-					(r) => (isHash(r.transactionHash) ? { status: r.status, blockNumber: r.blockNumber, hash: r.transactionHash } : null),
-					() => null,
-				),
+		registrationReceipt: (hash) => receiptWithin(deps.reads, timing, hash),
 	}
 }
 
@@ -238,11 +210,11 @@ async function records(c: Ctx): Promise<BridgeRecordView[]> {
 	return views
 }
 
-async function recover(c: Ctx, recipient: AztecAddress): Promise<BridgeRecordView[]> {
-	return (await c.client.recover(c.s, sdk(recipient))).map(({ id, ...receipt }) => {
+async function recover(c: Ctx, recipient: AztecAddress): Promise<RecoveredView[]> {
+	return (await c.client.recover(c.s, sdk(recipient))).map(({ id, step, ...receipt }) => {
 		c.known.set(id, { receipt, recipient })
 		const { nullifier, amount, l1TxHash } = receipt
-		return { id, nullifier, recipient, amount, l1TxHash, step: "mined", receipt }
+		return { id, nullifier, recipient, amount, l1TxHash, step, receipt }
 	})
 }
 
@@ -434,6 +406,14 @@ function batchPort(c: Ctx, live: () => void): BatchPort {
 	}
 }
 
+const sendDeps = (c: Ctx): Pick<DepositDeps, "owner" | "pool" | "reads" | "l1" | "timing"> => ({
+	owner: c.s.l1Address,
+	pool: c.s.pool,
+	reads: c.deps.reads,
+	l1: c.deps.l1,
+	timing: c.timing,
+})
+
 function stackSession(c: Ctx): Session {
 	const { s, deps } = c
 	let open = true
@@ -480,6 +460,7 @@ function stackSession(c: Ctx): Session {
 		recover: (recipient) => recover(c, recipient),
 		l1TxState: (hash) => l1TxState(deps.reads, hash),
 		batch: batchPort(c, live),
+		...(c.deposit ? { deposit: depositPort({ ...c.deposit, ...sendDeps(c), open: () => open }) } : {}),
 		close() {
 			open = false
 			c.proofs = new WeakMap()
@@ -507,6 +488,9 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 	if (!bridge) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
 	const timing = bridgeTiming(manifest)
 	const client = deps.client ?? createBridgeClient({ manifest, journal: journalStore(deps.storage), timing })
+	const terms = depositTerms(deps.deposit)
+	const { asset, entrypoint, poolVault } = manifest.pool
+	const deposit = terms && { terms, manifest: { asset: getAddress(asset), entrypoint, poolVault, portal: bridge.portal } }
 	// Once per port, which the page makes once: every sign-in shares the files' first check.
 	const warm = loadOnce(() => warmUp(deps.artifacts))
 	return {
@@ -518,7 +502,8 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 				deps,
 				client,
 				portal: bridge.portal,
-				asset: getAddress(manifest.pool.asset),
+				asset: getAddress(asset),
+				deposit,
 				known: new Map(),
 				proofs: new WeakMap(),
 				timing,

@@ -117,10 +117,14 @@ const BRIDGE = {
 	factoryTx: word(23),
 }
 
-/** The own target on the fake L1, with every section a key-reading CLI requires and addresses no sentinel key owns. */
-function deploymentFile(home: string, sections: { pool: boolean }, expected: Record<string, unknown> = {}): string {
+/**
+ * The own target on the fake L1, with every section a key-reading CLI requires and addresses no sentinel
+ * key owns; `mockAsp` adds the any-depositor bounds.
+ */
+function deploymentFile(home: string, sections: { pool: boolean; mockAsp?: boolean }, expected: Record<string, unknown> = {}): string {
 	const d = {
 		...configuredTarget(OWN),
+		...(sections.mockAsp && { mockAsp: { maxValue: "1000", valueCap: "100000", labelCap: 2000, postWindowSec: 120 } }),
 		network: { ...OWN.network, l1Rpc: rpc, l1SendRpc: rpc },
 		expected: {
 			guardian: addr(1),
@@ -154,7 +158,7 @@ function deploymentFile(home: string, sections: { pool: boolean }, expected: Rec
 			bridge: BRIDGE,
 		}),
 	}
-	const path = join(home, sections.pool ? "full.json" : "bare.json")
+	const path = join(home, sections.mockAsp ? "bounded.json" : sections.pool ? "full.json" : "bare.json")
 	writeFileSync(path, JSON.stringify(d))
 	return path
 }
@@ -231,11 +235,13 @@ describe("keys", () => {
 })
 
 describe("every key-reading CLI on a fork", () => {
-	const RUNS = (bare: string, full: string): [string, string[]][] => [
+	const RUNS = (bare: string, full: string, bounded: string): [string, string[]][] => [
 		["fund", [full]],
 		["deploy-pool", [bare]],
 		["asp", [full, "--owner", addr(7)]],
 		["asp", [full, "--owner", addr(7), "--owner", addr(24)]],
+		["asp", [bounded, "--any-depositor"]],
+		["asp", [bounded, "--any-depositor", "--owner", addr(24), "--dry-run", "--previous", "http://127.0.0.1:9"]],
 		["seed", [full]],
 		["seed", [full, "--demo"]],
 		["pause", [full, "--factory", addr(18)]],
@@ -244,9 +250,11 @@ describe("every key-reading CLI on a fork", () => {
 
 	const runAll = (home: string) =>
 		Promise.all(
-			RUNS(deploymentFile(home, { pool: false }), deploymentFile(home, { pool: true })).map(
-				async ([name, args]) => [name, await cli(name, [...args, "--rehearse-fork", rpc], home)] as const,
-			),
+			RUNS(
+				deploymentFile(home, { pool: false }),
+				deploymentFile(home, { pool: true }),
+				deploymentFile(home, { pool: true, mockAsp: true }),
+			).map(async ([name, args]) => [name, await cli(name, [...args, "--rehearse-fork", rpc], home)] as const),
 		)
 
 	it("prints no key value when the keys belong to other accounts", async () => {
@@ -262,8 +270,13 @@ describe("every key-reading CLI on a fork", () => {
 			const refusal = name === "addresses" ? r.code === 0 : r.code === 2 && /refused: account: /.test(r.out)
 			expect([name, refusal, leaks(r.out, values)]).toEqual([name, true, []])
 		}
-		// Both file owners pass the owner check, so the refusal is the postman key's.
-		expect(results.filter(([name]) => name === "asp").map(([, r]) => /the postman key is for/.test(r.out))).toEqual([true, true])
+		// Both file owners, and no owner at all beside --any-depositor, pass the owner check, so the refusal is the postman key's.
+		expect(results.filter(([name]) => name === "asp").map(([, r]) => /the postman key is for/.test(r.out))).toEqual([
+			true,
+			true,
+			true,
+			true,
+		])
 	}, 60_000)
 
 	it("prints no value of a malformed key file, refusing each run by the variable's name", async () => {
@@ -512,5 +525,31 @@ describe("the demo accounts", () => {
 					keys.map(([, v]) => v),
 				),
 			]).toEqual([2, true, []])
+	}, 60_000)
+})
+
+describe("asp --any-depositor", () => {
+	it("refuses before any key file is read: no mockAsp block, an owner not the file's, and --dry-run without its URL or off loopback", async () => {
+		const home = scratchHome()
+		const [full, bounded] = [deploymentFile(home, { pool: true }), deploymentFile(home, { pool: true, mockAsp: true })]
+		const local = ["--previous", "http://127.0.0.1:9"]
+		const cases: [string[], RegExp][] = [
+			[[full, "--any-depositor"], /refused: file: --any-depositor needs the file's mockAsp block/],
+			[[bounded, "--any-depositor", "--owner", addr(31)], /refused: account: --owner 0x0+1f is neither/],
+			[[bounded, "--dry-run", ...local], /refused: argv: --dry-run plans an --any-depositor run/],
+			[[bounded, "--any-depositor", "--dry-run"], /refused: argv: --dry-run needs --previous/],
+			[[bounded, "--any-depositor", ...local], /refused: argv: --previous is read by --dry-run alone/],
+			[
+				[bounded, "--any-depositor", "--dry-run", "--previous", "http://10.0.0.1:48602"],
+				/refused: argv: --previous must be an http URL on loopback/,
+			],
+			[
+				[bounded, "--any-depositor", "--dry-run", "--previous", "https://127.0.0.1:48602"],
+				/refused: argv: --previous must be an http URL on loopback/,
+			],
+		]
+		const runs = await Promise.all(cases.map(([args]) => cli("asp", [...args, "--rehearse-fork", rpc], home)))
+		expect(runs.map((r, i) => [r.code, (cases[i] as [string[], RegExp])[1].test(r.out)])).toEqual(cases.map(() => [2, true]))
+		expect(existsSync(keyFilePath(home))).toBe(false)
 	}, 60_000)
 })

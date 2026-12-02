@@ -60,3 +60,28 @@ export function bindL1Send(
 		refused: () => refused,
 	}
 }
+
+/**
+ * As `bindL1Send` from the signed-in `owner`, refusing too once that owner's session closed: a send the
+ * owner confirmed must not go out under a later sign-in.
+ */
+export function bindOwnerSend(
+	live: () => SendContext & { readonly owner: Address | null },
+	owner: Address,
+	chainId: number,
+	demo = false,
+): Pick<SubmitHooks, "handoff"> & { refused(): boolean } {
+	const bound = bindL1Send(live, owner, chainId, demo)
+	let closed = false
+	return {
+		handoff() {
+			const now = live().owner
+			if (now === null || !isAddressEqual(now, owner)) {
+				closed = true
+				throw changed()
+			}
+			bound.handoff()
+		},
+		refused: () => closed || bound.refused(),
+	}
+}

@@ -73,7 +73,7 @@ function useRegisterRun(session: Session) {
 	const mutationKey = [REGISTRATION_KEY, "run", session.owner]
 	const run = useMutation({
 		mutationKey,
-		mutationFn: () => registerOwner({ session, live: live.context, chainId: source.deployment.chainId }),
+		mutationFn: () => registerOwner({ session, live: live.walletContext, chainId: source.deployment.chainId }),
 		onSettled: () => refresh(),
 	})
 	const busy = useIsMutating({ mutationKey }) > 0

@@ -1,0 +1,311 @@
+/**
+ * The test-token deposit for a stack build. Nothing it sends comes from outside: the mint is built here
+ * from the build's token and the owner alone, the approvals and the deposit are pool-client's checked
+ * `PreparedDeposit`, and each goes out from the owner through the guarded wallet only as the next
+ * unfinished step of an intent this port holds. A step is done once the chain shows what it is for.
+ *
+ * The asset binding only catches a deployment file that disagrees with the chain; that the token is the
+ * test token is the release gate's check of its code.
+ */
+import { ERC20_ABI, PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
+import { type DepositCall, type PoolClient, PoolClientError, type PoolClientErrorCode, type PreparedDeposit } from "@pp/pool-client"
+import {
+	type Address,
+	decodeFunctionData,
+	encodeFunctionData,
+	getAddress,
+	type Hash,
+	type Hex,
+	isAddress,
+	isAddressEqual,
+	type PublicClient,
+} from "viem"
+import type { DepositTarget } from "../../build/target"
+import { BridgeFailure, isWalletRefusal, type UiCode } from "../errors"
+import type { DepositIntent, DepositPort, DepositQuote, DepositStep, DepositStepOutcome } from "../ports"
+import type { StackL1 } from "./l1"
+import { type MinedReceipt, receiptWithin, sendFromOwner } from "./owner-send"
+
+const ENTRYPOINT_VIEWS = [
+	{ type: "function", name: "poolVault", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "address" }] },
+	{
+		type: "function",
+		name: "assets",
+		stateMutability: "view",
+		inputs: [{ name: "_asset", type: "address" }],
+		outputs: [
+			{
+				name: "_config",
+				type: "tuple",
+				components: [
+					{ name: "enabled", type: "bool" },
+					{ name: "minAmount", type: "uint256" },
+					{ name: "vettingFeeBPS", type: "uint256" },
+					{ name: "maxRelayFee", type: "uint256" },
+				],
+			},
+		],
+	},
+] as const
+
+const VAULT_VIEWS = [
+	{
+		type: "function",
+		name: "commitments",
+		stateMutability: "view",
+		inputs: [{ name: "_commitmentHash", type: "uint256" }],
+		outputs: [{ name: "_createdAt", type: "uint256" }],
+	},
+] as const
+
+/** The test token's open mint. */
+const MINT_ABI = [
+	{
+		type: "function",
+		name: "mint",
+		stateMutability: "nonpayable",
+		inputs: [
+			{ name: "to", type: "address" },
+			{ name: "amount", type: "uint256" },
+		],
+		outputs: [],
+	},
+] as const
+
+/** `FeeCalculator.MAX_FEE_BPS`; the entrypoint rounds the fee down. */
+const MAX_FEE_BPS = 10_000n
+
+export interface DepositTerms {
+	readonly token: Address
+	readonly maxValue: bigint | null
+}
+
+/**
+ * The build's deposit, parsed as strictly as the manifest is.
+ * @throws `DEPLOYMENT_MISMATCH` for a token that is no address or a bound that is no positive decimal
+ */
+export function depositTerms(t: DepositTarget | null): DepositTerms | null {
+	if (t === null) return null
+	if (!isAddress(t.token, { strict: false }) || (t.maxValue !== null && !/^[1-9][0-9]*$/.test(t.maxValue)))
+		throw new BridgeFailure("DEPLOYMENT_MISMATCH")
+	return { token: getAddress(t.token), maxValue: t.maxValue === null ? null : BigInt(t.maxValue) }
+}
+
+export interface DepositDeps {
+	owner: Address
+	pool: Pick<PoolClient, "prepareDeposit">
+	reads: Pick<PublicClient, "readContract" | "waitForTransactionReceipt">
+	l1: Pick<StackL1, "settleWallet">
+	timing: Parameters<typeof receiptWithin>[1]
+	/** The manifest's pool and bridge. */
+	manifest: { asset: Address; entrypoint: Address; poolVault: Address; portal: Address }
+	terms: DepositTerms
+	/** Whether the owner's session is still open; nothing is read or sent once it is not. */
+	open: () => boolean
+}
+
+type Call = { readonly to: Address; readonly data: Hex }
+
+interface Planned {
+	readonly step: DepositStep
+	readonly call: Call
+	/**
+	 * Whether the chain shows what the step is for in block `at`, its receipt's, read by hash as canonical:
+	 * a node that lacks that block, or holds it off the canonical chain, throws.
+	 */
+	effect(at: Hash): Promise<boolean>
+}
+
+interface Intent {
+	readonly plan: readonly Planned[]
+	next: number
+	state: "open" | "running" | "ended"
+}
+
+const fail = (code: UiCode) => new BridgeFailure(code)
+
+function live(d: DepositDeps): void {
+	if (!d.open()) throw fail("SESSION_CLOSED")
+}
+
+/** Pins a read to one block, by hash and only while canonical; none reads the latest. */
+const inBlock = (blockHash?: Hash) => (blockHash ? { blockHash, requireCanonical: true } : {})
+
+const balanceOf = (d: DepositDeps, at?: Hash) =>
+	d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "balanceOf", args: [d.owner], ...inBlock(at) })
+
+const allowance = (d: DepositDeps, at: Hash) =>
+	d.reads.readContract({
+		address: d.terms.token,
+		abi: ERC20_ABI,
+		functionName: "allowance",
+		args: [d.owner, d.manifest.entrypoint],
+		...inBlock(at),
+	})
+
+/** The session's pool asset is the build's token, and the entrypoint's vault, its asset config and the portal's underlying all agree. */
+async function assetConfig(d: DepositDeps) {
+	const { token } = d.terms
+	const { entrypoint, poolVault, asset, portal } = d.manifest
+	if (!isAddressEqual(asset, token)) throw fail("DEPOSIT_ASSET_MISMATCH")
+	const [vault, config, underlying] = await Promise.all([
+		d.reads.readContract({ address: entrypoint, abi: ENTRYPOINT_VIEWS, functionName: "poolVault" }),
+		d.reads.readContract({ address: entrypoint, abi: ENTRYPOINT_VIEWS, functionName: "assets", args: [token] }),
+		d.reads.readContract({ address: portal, abi: PROCESSOR_PORTAL_ABI, functionName: "underlying" }),
+	])
+	if (!isAddressEqual(vault, poolVault) || !config.enabled || !isAddressEqual(underlying, token)) throw fail("DEPOSIT_ASSET_MISMATCH")
+	return config
+}
+
+async function checked(d: DepositDeps, value: bigint) {
+	live(d)
+	if (typeof value !== "bigint" || value <= 0n) throw fail("DEPOSIT_AMOUNT_INVALID")
+	if (d.terms.maxValue !== null && value > d.terms.maxValue) throw fail("DEPOSIT_ABOVE_MAXIMUM")
+	const config = await assetConfig(d)
+	if (value < config.minAmount) throw fail("DEPOSIT_BELOW_MINIMUM")
+	return config
+}
+
+async function quote(d: DepositDeps, value: bigint): Promise<DepositQuote> {
+	const config = await checked(d, value)
+	const fee = (value * config.vettingFeeBPS) / MAX_FEE_BPS
+	const debit = value + fee
+	const balance = await balanceOf(d)
+	return { value, fee, debit, balance, shortfall: debit > balance ? debit - balance : 0n }
+}
+
+const PREPARE_CODES: Partial<Record<PoolClientErrorCode, UiCode>> = {
+	ARTIFACT_MISMATCH: "PROVING_FILES_FAILED",
+	ASSET_NOT_ENABLED: "DEPOSIT_ASSET_MISMATCH",
+	AMOUNT_OUT_OF_RANGE: "DEPOSIT_BELOW_MINIMUM",
+	DEPOSIT_CHECK_FAILED: "DEPOSIT_CHECK_FAILED",
+}
+
+function prepareError(err: unknown): unknown {
+	const code = err instanceof PoolClientError ? PREPARE_CODES[err.code] : undefined
+	return code ? fail(code) : err
+}
+
+type Draft = Omit<Planned, "step"> & Omit<DepositStep, "id">
+
+function mintDraft(d: DepositDeps, debit: bigint, shortfall: bigint): Draft {
+	const data = encodeFunctionData({ abi: MINT_ABI, functionName: "mint", args: [d.owner, shortfall] })
+	return { kind: "mint", amount: shortfall, call: { to: d.terms.token, data }, effect: async (at) => (await balanceOf(d, at)) >= debit }
+}
+
+const sameAddress = (a: string, b: Address) => isAddress(a, { strict: false }) && isAddressEqual(a, b)
+
+function approveArgs(data: Hex): readonly [Address, bigint] {
+	try {
+		const decoded = decodeFunctionData({ abi: ERC20_ABI, data })
+		if (decoded.functionName === "approve") return decoded.args
+	} catch {}
+	throw fail("DEPOSIT_CHECK_FAILED")
+}
+
+/** A prepared call, refused unless it is the owner's approval of the entrypoint on the token, or its deposit at the entrypoint. */
+function preparedDraft(d: DepositDeps, p: PreparedDeposit, c: DepositCall): Draft {
+	if (!sameAddress(c.from, d.owner)) throw fail("DEPOSIT_CHECK_FAILED")
+	if (c.kind === "deposit") {
+		if (!sameAddress(c.to, d.manifest.entrypoint)) throw fail("DEPOSIT_CHECK_FAILED")
+		const effect = async (at: Hash) =>
+			(await d.reads.readContract({
+				address: d.manifest.poolVault,
+				abi: VAULT_VIEWS,
+				functionName: "commitments",
+				args: [p.commitment],
+				...inBlock(at),
+			})) !== 0n
+		return { kind: "deposit", amount: p.value, call: c, effect }
+	}
+	if (!sameAddress(c.to, d.terms.token)) throw fail("DEPOSIT_CHECK_FAILED")
+	const [spender, amount] = approveArgs(c.data)
+	if (!isAddressEqual(spender, d.manifest.entrypoint)) throw fail("DEPOSIT_CHECK_FAILED")
+	return { kind: "approve", amount, call: c, effect: async (at) => (await allowance(d, at)) === amount }
+}
+
+/** 128 random bits: an intent id no page script can guess. */
+function randomId(): string {
+	return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")
+}
+
+async function prepare(d: DepositDeps, intents: Map<string, Intent>, value: bigint): Promise<DepositIntent> {
+	await checked(d, value)
+	const p = await d.pool.prepareDeposit(value).catch((err: unknown) => {
+		throw prepareError(err)
+	})
+	const deposits = p.calls.filter((c) => c.kind === "deposit")
+	if (p.value !== value || !isAddressEqual(p.asset, d.terms.token) || deposits.length !== 1 || p.calls.at(-1) !== deposits[0])
+		throw fail("DEPOSIT_CHECK_FAILED")
+	const balance = await balanceOf(d)
+	const drafts = [...(balance < p.debit ? [mintDraft(d, p.debit, p.debit - balance)] : []), ...p.calls.map((c) => preparedDraft(d, p, c))]
+	const id = randomId()
+	const plan = drafts.map(({ kind, amount, call, effect }, i): Planned => ({ step: { id: `${id}.${i}`, kind, amount }, call, effect }))
+	intents.set(id, { plan, next: 0, state: "open" })
+	return { id, value: p.value, fee: p.fee, debit: p.debit, steps: plan.map((s) => ({ ...s.step })) }
+}
+
+/** What a mined step came to: done only once its effect shows, which also accepts a replacement that did the same. */
+async function settled(sent: Hash, receipt: MinedReceipt, p: Planned): Promise<DepositStepOutcome> {
+	const txHash = receipt.hash
+	if (receipt.status !== "success") return { status: "failed", code: "DEPOSIT_STEP_REVERTED", txHash }
+	const shows = await p.effect(receipt.blockHash).catch(() => null)
+	if (shows === null) return { status: "uncertain", txHash }
+	if (shows) return { status: "done", txHash }
+	const replaced = txHash.toLowerCase() !== sent.toLowerCase()
+	return { status: "failed", code: replaced ? "DEPOSIT_STEP_REPLACED" : "DEPOSIT_EFFECT_FAILED", txHash }
+}
+
+/** One step's send, receipt and effect. Throws only while nothing can be out: before the handoff, at its refusal, or on the wallet's no. */
+async function sendStep(d: DepositDeps, p: Planned, handoff: () => void): Promise<DepositStepOutcome> {
+	const at = { handedOff: false, refused: false, refusal: undefined as unknown }
+	let hash: Hash
+	try {
+		const guard = () => {
+			try {
+				handoff()
+			} catch (err) {
+				at.refused = true
+				at.refusal = err
+				throw err
+			}
+			at.handedOff = true
+		}
+		hash = await sendFromOwner(d.l1, d.owner, p.call, guard, d.open)
+	} catch (err) {
+		if (at.refused) throw at.refusal
+		if (!at.handedOff || isWalletRefusal(err)) throw err
+		return { status: "uncertain" }
+	}
+	const receipt = await receiptWithin(d.reads, d.timing, hash)
+	return receipt === null ? { status: "uncertain", txHash: hash } : settled(hash, receipt, p)
+}
+
+async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: string, stepId: string, handoff: () => void) {
+	live(d)
+	const intent = intents.get(intentId)
+	const p = intent?.state === "open" ? intent.plan[intent.next] : undefined
+	if (intent === undefined || p === undefined || p.step.id !== stepId) throw fail("DEPOSIT_STEP_REFUSED")
+	intent.state = "running"
+	// Whatever the step ends in, a throw included, ends the intent for good; only a done step reopens it for the next.
+	let outcome: DepositStepOutcome
+	try {
+		outcome = await sendStep(d, p, handoff)
+	} finally {
+		intent.state = "ended"
+	}
+	if (outcome.status === "done" && ++intent.next < intent.plan.length) intent.state = "open"
+	return outcome
+}
+
+/** One port per session: its intents are this session's alone. */
+export function depositPort(d: DepositDeps): DepositPort {
+	const intents = new Map<string, Intent>()
+	return {
+		token: d.terms.token,
+		maxValue: d.terms.maxValue,
+		quote: (value) => quote(d, value),
+		prepare: (value) => prepare(d, intents, value),
+		run: (intentId, stepId, handoff) => run(d, intents, intentId, stepId, handoff),
+	}
+}

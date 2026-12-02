@@ -4,6 +4,7 @@ export { openPoolClient } from "./client.ts"
 export { type HttpErrorClasses, pinnedOriginHttpClient } from "./http.ts"
 export {
 	type ArtifactFile,
+	type DepositCheck,
 	PoolClientError,
 	type PoolClientErrorCode,
 	type PoolClientErrorDetail,
@@ -26,11 +27,13 @@ export { type ProverPort, type WorkerProver, workerProver } from "./runtime/work
 export type { IGroth16Prover } from "./sdk.ts"
 export type {
 	ChangeOpening,
+	DepositCall,
 	NoteData,
 	NoteStatus,
 	PoolClient,
 	PoolConfig,
 	PoolNoteView,
+	PreparedDeposit,
 	PreparedSpend,
 	RegistrationCall,
 	RegistrationStep,

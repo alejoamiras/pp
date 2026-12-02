@@ -12,7 +12,8 @@ import {
 	toHex,
 	type TransactionReceipt,
 } from "viem"
-import { POOL_VAULT_EVENTS_ABI } from "./abi.ts"
+import { ENTRYPOINT_ABI, ERC20_ABI, POOL_VAULT_EVENTS_ABI } from "./abi.ts"
+import { checkDeposit, depositFee, expectedApprovals } from "./deposit.ts"
 import { PoolClientError } from "./errors.ts"
 import { type RootReader, readRoots, staleRoot } from "./fresh.ts"
 import { deriveKeys, normaliseSignature, verifySigner } from "./keys.ts"
@@ -38,6 +39,7 @@ import type {
 	PoolClient,
 	PoolConfig,
 	PoolNoteView,
+	PreparedDeposit,
 	PreparedSpend,
 	SpendRequest,
 	TransactProof,
@@ -110,6 +112,40 @@ function buildSpend(args: Transact, request: SpendRequest, change: ChangeOpening
 		asset: getAddress(toHex(signal(6), { size: 20 })),
 		aspRoot: signal(4),
 	}
+}
+
+type DepositContext = {
+	pool: PoolConfig
+	owner: Address
+	sdk: Session
+	publicClient: PublicClient
+	artifacts: ReturnType<typeof createArtifacts>
+	keys: SpendKeys
+}
+
+async function prepareDeposit(value: bigint, c: DepositContext): Promise<PreparedDeposit> {
+	const { pool, owner, publicClient } = c
+	if (typeof value !== "bigint" || value <= 0n) throw new PoolClientError("AMOUNT_OUT_OF_RANGE", "value must be a positive bigint")
+	const config = await publicClient.readContract({
+		address: pool.entrypoint,
+		abi: ENTRYPOINT_ABI,
+		functionName: "assets",
+		args: [pool.asset],
+	})
+	if (!config.enabled) throw new PoolClientError("ASSET_NOT_ENABLED", `the entrypoint does not take ${pool.asset}`)
+	if (value < config.minAmount) throw new PoolClientError("AMOUNT_OUT_OF_RANGE", `value is below the minimum deposit ${config.minAmount}`)
+	const allowance = await publicClient.readContract({
+		address: pool.asset,
+		abi: ERC20_ABI,
+		functionName: "allowance",
+		args: [owner, pool.entrypoint],
+	})
+	await c.artifacts.ensure("deposit")
+	const r = await c.sdk.session.prepareDeposit({ tokenId: pool.asset, value: toHex(value) as SdkHex })
+	const fee = depositFee(value, config.vettingFeeBPS)
+	const expected = { owner, asset: pool.asset, entrypoint: pool.entrypoint, value, approvals: expectedApprovals(allowance, value + fee) }
+	const prepared: PreparedDeposit = { value, fee, debit: value + fee, asset: pool.asset, ...checkDeposit(r, expected, c.keys) }
+	return deepFreeze(prepared)
 }
 
 function client(
@@ -214,6 +250,8 @@ function client(
 			const stale = staleRoot(roots, await readRoots(publicClient as unknown as RootReader, pool, roots))
 			if (stale !== null) throw new PoolClientError(stale, "re-prove: the vault would refuse this proof's root")
 		},
+
+		prepareDeposit: (value) => prepareDeposit(value, { pool, owner, sdk, publicClient, artifacts, keys: keys() }),
 
 		async registrationStep(after) {
 			if (after !== undefined && (typeof after !== "bigint" || after < 0n)) throw new TypeError("after must be a block number")

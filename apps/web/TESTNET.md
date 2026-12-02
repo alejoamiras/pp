@@ -23,9 +23,22 @@ need").
   `open`. Once it is open, `verify-deployment --opened --bot` runs the same checks with the entries
   required open; without `--opened` it refuses an opened deployment.
 - **The testnet services:** the deployment's operator runs `bot` on the host, and for the own pool
-  also `asp --owner <canary owner> --owner <demo owner>`: the mock ASP approves only the deposits of
-  the owners it is given, each the file's canary owner (`expected.canaryOwner`, the canary's account)
-  or demo owner (`expected.demoOwner`, the hand test's owner). These and the other commands
+  also `asp --any-depositor --owner <canary owner> --owner <demo owner>`. The mock ASP always approves
+  the deposits of the owners it is given, each the file's canary owner (`expected.canaryOwner`, the
+  canary's account) or demo owner (`expected.demoOwner`, the hand test's owner), and anyone else's
+  within the file's `mockAsp` bounds (`testnet-own-g2.json`: 1,000 tUSD per deposit, 100,000 tUSD and
+  2,000 labels in total, one root post per 120 s). A change to the owners or to `mockAsp` restarts the
+  ASP only once the same command with `--dry-run --previous <the running ASP's loopback URL>` has passed;
+  if it refuses, keep the running ASP. The running ASP can still post between the dry run and its stop,
+  and a post whose receipt it stopped waiting for can mine later. So right after stopping it, check two
+  keyless reads (`cast`): the postman's pending nonce equals its latest nonce, so nothing it sent is still
+  in flight, and the registry's `latestASPRoot()` still equals the dry run's `previousRoot`. Start the new
+  ASP only if both hold; otherwise start the old one again, wait, and repeat the dry run. A refusal naming
+  leaves that would drop out need not come from your change. To tell, run the dry run again with the
+  running ASP's own owners and file. If that refuses too, your change is not the cause: the chain no
+  longer yields those leaves, a reorg being the likely reason, and the refusal does not say which deposit.
+  No command clears that case: restart the ASP with its current settings, which rebuilds the set from
+  the chain without those leaves, then dry-run your change again. These and the other commands
   named here (`verify-deployment`, `open`, `seed`) are `@pp/testnet`'s:
   `bun packages/testnet/src/cli/<command>.ts <deployment file>`; see `packages/testnet/README.md`.
   On pool1 a bridge also needs the entries open, which the operator does ("Entries", under "The
@@ -136,19 +149,23 @@ A balance needs two things:
   Sepolia transactions from the owner, paid in its ETH, one MetaMask prompt each: the key that
   authorises its spends, then the key senders encrypt its notes to. The notes show once both have
   mined.
-- **A pool note deposited for the owner.** For the demo owner, the deployment's operator runs
-  `seed --demo`, which registers the demo owner (paid by its own key) and deposits for it. For any
-  other owner, once it is registered, the operator runs `seed --recipient <owner address>`;
-  `--recipient` refuses the canary owner. The mock ASP then approves the note. Do not sign in as the
+- **A pool note deposited for the owner.** On the own pool, a registered owner presses **Mint and
+  deposit** on Balances and enters at most 1,000 tUSD. The page proves the deposit, then sends from
+  the owner, one MetaMask prompt each: a mint of the test token it lacks, the entrypoint's approval
+  (a reset to 0 first when an old allowance is left) and the deposit. The mock ASP approves the note
+  within about 3 minutes (a 12 s scan, one post per 120 s, then a Sepolia block), until others' approved deposits reach the file's totals; the owners' are
+  always approved. pool1 has no such button: the operator's ASP decides its approvals.
+  The operator can also deposit: for the demo owner, `seed --demo` registers it (paid by its own key)
+  and deposits for it; for any other registered owner, `seed --recipient <owner address>`;
+  `--recipient` refuses the canary owner. Do not sign in as the
   canary owner: its notes (`seed` without a flag) are the canary's. Each canary run takes the first
   approved note of at least the file's `amounts.bridge` whose label is active, and bridges that amount
   of it, which in both committed deployment files is the whole note.
 
-A note the page has already shown as "Not approved yet" (one deposited while the page was open, or
-approved only after you signed in) can keep showing that after its approval, with no **Bridge to
-Aztec**. On the own pool this lasts until you reload: reload the page and sign in again, and the note
-reads "Approved". A note approved before you sign in needs no reload, unless the page failed to read
-its deposit's time from Sepolia, which is rare; a reload clears that too.
+A note deposited while the page is open reads "Not approved yet" until the ASP approves it, then
+"Approved", with **Bridge to Aztec**, without a reload: the page reads its notes again every few
+seconds. If the page failed to read the deposit's time from Sepolia, which is rare, the note can stay
+missing or unapproved; reload the page and sign in again.
 
 ## The operator's pool (pool1)
 
@@ -173,8 +190,6 @@ entries differ:
 - So a deposit shows as approved only once `serve` has fetched a new root and then the leaves under it:
   up to about 10 minutes after the operator approves it. A `502` on an `/asp/` route lasts until that
   route's next request, up to 5 minutes.
-- A note the page showed as "Not approved yet" before its approval can lag longer than that. Reload the
-  page and sign in again.
 - The bot posts the root the operator's API serves as soon as a recent Sepolia block holds it, without
   waiting for finality, and asks the API at most once every 5 minutes. A root the API serves before
   that block holds it waits for the next ask, so expect a post within about 10 minutes of the
@@ -395,8 +410,8 @@ its heartbeats, so in steady operation the posted root ages up to about 12 minut
 | "Switch your Ethereum wallet to a separate account: …" | The owner is selected to pay for a bridge | Select the sender account in MetaMask |
 | "Select your signed-in account in your Ethereum wallet: the keystore registers …" | Another account is selected while registering | Select the owner account in MetaMask, then press **Register** |
 | "The pool's keystore holds other keys for this account, …" | The owner registered with another app's keys | Sign in with an owner this app registered, or a fresh one |
-| A note still shows "Not approved yet" after its approval | The page showed the note before the approval; on the own pool it keeps that status until reloaded, and on pool1 it can lag | Reload the page and sign in again |
-| On pool1, a deposit the operator approved still shows as unapproved | `serve` asks the operator's ASP for the root and the leaves at most once every 5 minutes each | Wait up to 10 minutes, then press Refresh; if the page showed the note before the approval, reload it and sign in again |
+| A note still shows "Not approved yet" well after its approval | On pool1 the page can lag (next row); rarely, the page failed to read the deposit's time from Sepolia | Reload the page and sign in again |
+| On pool1, a deposit the operator approved still shows as unapproved | `serve` asks the operator's ASP for the root and the leaves at most once every 5 minutes each | Wait up to 10 minutes, then press Refresh |
 | "Allow list #… being reset: wait for its next post" | The registry's poster was replaced, which clears the list until the new poster posts | Wait for the next post, then press Refresh; leaving to Ethereum still works |
 | A ragequit after a private exit never opens | The pinned Nulo release does not open it ("Leave the pool") | Reload the page |
 | "The Aztec node does not answer. …" | The public testnet node is unreachable | Wait, then try again |

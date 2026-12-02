@@ -13,17 +13,21 @@ export type PoolClientErrorCode =
 	| "NULLIFIER_NOT_FOUND"
 	| "KEYSTORE_MISMATCH"
 	| "REGISTERED_TO_OTHER_KEYS"
+	| "ASSET_NOT_ENABLED"
+	| "DEPOSIT_CHECK_FAILED"
 
 export type SpendCheck = "shape" | "request" | "params" | "public" | "nullifier" | "change" | "context"
 
+export type DepositCheck = "approvals" | "target" | "public" | "note" | "context" | "ciphertext"
+
 export type ArtifactFile = "wasm" | "provingKey" | "verificationKey"
 
-export type PoolClientErrorDetail = { check?: SpendCheck; circuit?: string; file?: ArtifactFile }
+export type PoolClientErrorDetail = { check?: SpendCheck | DepositCheck; circuit?: string; file?: ArtifactFile }
 
 /** Messages never carry the signature or key material, so callers may log them. */
 export class PoolClientError extends Error {
 	readonly code: PoolClientErrorCode
-	readonly check?: SpendCheck
+	readonly check?: SpendCheck | DepositCheck
 	readonly circuit?: string
 	readonly file?: ArtifactFile
 
