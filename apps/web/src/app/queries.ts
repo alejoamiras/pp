@@ -5,7 +5,7 @@
 import { type Query, type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useRef, useSyncExternalStore } from "react"
 import type { Address } from "viem"
-import { codeOf } from "../data/errors"
+import { codeOf, StatusLimitReached } from "../data/errors"
 import type { AztecAddress, ExitTicket, LabelCheck } from "../data/stack-types"
 import { listPost, spendFresh } from "../data/list-post"
 import type { AllowListProgress, AllowListView, AztecPort, ExitRow, Session } from "../data/ports"
@@ -84,13 +84,21 @@ export function useRequestCodes(aztec: AztecPort, account: AztecAddress | null, 
 	})
 }
 
-/** A paid request stays paid, so its status stops polling once read. */
+const limited = (q: { state: { error: unknown } }) => q.state.error instanceof StatusLimitReached
+
+/**
+ * Polls while on screen, a paid request too, so a payment the chain drops reads "waiting" again. A poll
+ * stopped at its page limit is not retried and stops every automatic read; mounting the list reads again.
+ */
 export function useRequestStatus(source: DataSource, commitment: bigint) {
 	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
 	return useQuery({
 		queryKey: ["request-status", commitment.toString()],
 		queryFn: () => source.receipts.requestStatus(commitment),
-		refetchInterval: (q) => (q.state.data === "paid" || typeof poll !== "number" ? false : poll),
+		retry: (failures: number, err: unknown) => failures < 1 && !(err instanceof StatusLimitReached),
+		refetchInterval: (q) => (limited(q) || typeof poll !== "number" ? false : poll),
+		refetchOnWindowFocus: (q) => !limited(q),
+		refetchOnReconnect: (q) => !limited(q),
 	})
 }
 

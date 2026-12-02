@@ -98,6 +98,23 @@ describe("payment requests", () => {
 		expect(balances.filter((b) => b.value === "5000000")).toHaveLength(1)
 	})
 
+	test.each([
+		["Waiting for payment", "waiting"],
+		["Paid", "paid"],
+	] as const)("a row that read %s reads Status unknown once a later poll fails", async (shown, first) => {
+		let reads = 0
+		const requestStatus = async () => {
+			if (reads++ === 0) return first
+			throw new Error("node down")
+		}
+		const app = renderApp({ poll: 50, patch: (s) => ({ ...s, receipts: { ...s.receipts, requestStatus } }) })
+		await connectAztec(app.user)
+		await act(() => app.source.aztec.openRequest(ME, direct))
+		const row = within(await screen.findByTestId("request-row"))
+		await row.findByText(shown)
+		await row.findByText("Status unknown", undefined, { timeout: 4_000 })
+	})
+
 	test("the opening shows its own code when the wallet lists an older request first", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
