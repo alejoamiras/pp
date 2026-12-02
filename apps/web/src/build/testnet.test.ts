@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseStackManifest } from "@pp/bridge-core/stack-manifest"
-import { parseDeployment } from "@pp/testnet/schema"
+import { parseDeployment, requireSections } from "@pp/testnet/schema"
+import { pinnedToken } from "@pp/testnet/token-pins"
 import { afterAll, describe, expect, test, vi } from "vitest"
 import { scratchDir } from "../../scripts/proc"
 import { resolveSameOrigin } from "./same-origin"
@@ -23,6 +24,9 @@ type Draft = {
 const base = (from = FIXTURE): Draft => JSON.parse(readFileSync(from, "utf8"))
 /** The fixture's hub and token, which this tree's classes decide (`scripts/testnet-fixtures.ts`). */
 const { hub: HUB, token: TOKEN } = base().bridge as { hub: string; token: string }
+const TREE_CLASS = base().expected?.tokenClassId
+const COMMITTED = join(import.meta.dirname, "../../../../packages/testnet/deployments")
+const G2 = join(COMMITTED, "testnet-own-g2.json")
 /** Every string under `v`, hex without its prefix: each is a value the fixture makes distinct. */
 const leaves = (v: unknown): string[] =>
 	typeof v === "string" ? [v.replace(/^0x/, "")] : typeof v === "object" && v !== null ? Object.values(v).flatMap(leaves) : []
@@ -141,20 +145,6 @@ describe("testnetTarget", () => {
 				/is not the hub's token/,
 			],
 			[
-				"another token class, named beside this tree's",
-				(d) => (d.expected = { ...d.expected, tokenClassId: `0x${"1".repeat(64)}` }),
-				new RegExp(
-					`expected\\.tokenClassId 0x${"1".repeat(64)} is not this tree's LabelledToken class ${base().expected?.tokenClassId}`,
-				),
-			],
-			[
-				"a hub this tree's classes do not derive, named with its file",
-				(d) => (d.bridge = { ...(d.bridge as object), hub: `0x${"f".repeat(64)}` }),
-				new RegExp(
-					`deployment-\\d+\\.json bridge\\.hub 0x${"f".repeat(64)} is not the hub of this tree's TokenBridgeHub class 0x[0-9a-f]{64} .* which is ${HUB}`,
-				),
-			],
-			[
 				"a registry outside the field",
 				(d) => (d.bridge = { ...(d.bridge as object), registry: `0x${"f".repeat(64)}` }),
 				/the hub pins derive no hub/,
@@ -178,6 +168,28 @@ describe("testnetTarget", () => {
 		).rejects.toThrow(/target: Invalid option/)
 	})
 
+	test("refuses a file whose other pins all hold when this tree's classes did not make its token class or hub", async () => {
+		// Deployed from another tree: its endpoints, portal and token pins hold, so only the class check refuses it.
+		await expect(testnetTarget(G2, {}, FPC)).rejects.toThrow(
+			new RegExp(`testnet-own-g2\\.json expected\\.tokenClassId 0x[0-9a-f]{64} is not this tree's LabelledToken class ${TREE_CLASS}`),
+		)
+		// This tree's token class with a hub it did not derive, and that hub's own token.
+		const hub = `0x${"1".repeat(64)}` as const
+		const d = requireSections(parseDeployment(base()), ["pool", "bridge", "expected"])
+		const token = await pinnedToken({ ...d, bridge: { ...d.bridge, hub } })
+		await expect(
+			testnetTarget(
+				file((f) => (f.bridge = { ...(f.bridge as object), hub, token })),
+				{},
+				FPC,
+			),
+		).rejects.toThrow(
+			new RegExp(
+				`deployment-\\d+\\.json bridge\\.hub ${hub} is not the hub of this tree's TokenBridgeHub class 0x[0-9a-f]{64} .* which is ${HUB}`,
+			),
+		)
+	})
+
 	test("takes pool1 with its ASP behind the page's origin, and only with the ceremony bundle", async () => {
 		const entrypoint = base(POOL1).pool?.entrypoint
 		const ownAsPool1 = file((d) => {
@@ -199,28 +211,33 @@ describe("testnetTarget", () => {
 				await expect(testnetTarget(FIXTURE, { [name]: value }, FPC), name).rejects.toThrow(new RegExp(`${name} is set`))
 	})
 
-	test("names the file, with the cause, when its token check cannot load or throws", async () => {
-		const cases: [() => object, RegExp][] = [
+	test("names the file, with the cause, when its class or token check cannot load or throws", async () => {
+		const loadFails = () => {
+			throw new Error("module load failed")
+		}
+		const cases: [string, () => object, RegExp][] = [
 			// vitest rewords a factory's own error, so only the presence of a cause is checked here.
+			["@pp/testnet/class-pins", loadFails, /testnet-own\.json its classes could not be checked: \S/],
 			[
-				() => {
-					throw new Error("module load failed")
-				},
-				/testnet-own\.json its token pins could not be checked: \S/,
+				"@pp/testnet/class-pins",
+				() => ({ classPinsProblem: () => Promise.reject(new Error("check failed")) }),
+				/testnet-own\.json its classes could not be checked: check failed/,
 			],
+			["@pp/testnet/token-pins", loadFails, /testnet-own\.json its token pins could not be checked: \S/],
 			[
+				"@pp/testnet/token-pins",
 				() => ({ tokenPinsProblem: () => Promise.reject(new Error("check failed")) }),
 				/testnet-own\.json its token pins could not be checked: check failed/,
 			],
 		]
-		for (const [factory, message] of cases) {
+		for (const [module, factory, message] of cases) {
 			vi.resetModules()
-			vi.doMock("@pp/testnet/token-pins", factory)
+			vi.doMock(module, factory)
 			try {
 				const { testnetTarget: fresh } = await import("./testnet")
-				await expect(fresh(FIXTURE, {}, FPC)).rejects.toThrow(message)
+				await expect(fresh(FIXTURE, {}, FPC), module).rejects.toThrow(message)
 			} finally {
-				vi.doUnmock("@pp/testnet/token-pins")
+				vi.doUnmock(module)
 				vi.resetModules()
 			}
 		}
@@ -228,7 +245,7 @@ describe("testnetTarget", () => {
 })
 
 test("every committed deployment file parses under the schema the build reads them with", () => {
-	const committed = join(import.meta.dirname, "../../../../packages/testnet/deployments")
+	const committed = COMMITTED
 	const files = readdirSync(committed).filter((f) => f.endsWith(".json"))
 	expect(files.length).toBeGreaterThan(0)
 	for (const f of [...files.map((f) => join(committed, f)), FIXTURE])

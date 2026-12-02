@@ -53,7 +53,14 @@ export function readTestnetDeployment(file: string) {
 export async function testnetTarget(file: string | undefined, env: TargetEnv, fpc: string): Promise<PublicTarget> {
 	if (!file) fail("PP_DEPLOYMENT", "is not set; a testnet build reads its deployment file")
 	for (const name of OTHER_INPUTS) if (env[name] !== undefined) fail(name, "is set; a testnet build reads PP_DEPLOYMENT alone")
-	const d = readTestnetDeployment(file)
+	return checkedTestnetTarget(file, readTestnetDeployment(file), fpc)
+}
+
+/**
+ * `testnetTargetOf` once the file's token class, hub and token pins pass, as `testnetTarget` checks
+ * them; `serve --deployment` checks a deployment it already read with it.
+ */
+export async function checkedTestnetTarget(file: string, d: ReturnType<typeof readTestnetDeployment>, fpc: string): Promise<PublicTarget> {
 	const { expected } = attempt(file, () => requireSections(d, ["expected"]))
 	const problem = await pinsProblem({ ...d, expected })
 	if (problem) fail(file, problem)

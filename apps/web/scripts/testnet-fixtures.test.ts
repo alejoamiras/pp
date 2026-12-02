@@ -24,4 +24,17 @@ describe("the testnet fixtures", () => {
 		await rewriteFixture(file)
 		expect(readFileSync(file, "utf8")).toBe(committed)
 	})
+
+	test("a rewrite that would leave a value the parser reads stale refuses and leaves the file as it was", async () => {
+		const staleHub = `0x${"2".repeat(64)}`
+		// A second `hub` spelled with another space: JSON reads the last key, the rewrite matches only the first.
+		const twice = readFileSync(FIXTURES[0] as string, "utf8").replace(
+			/"hub": "0x[0-9a-f]{64}",/,
+			`"hub": "${staleHub}",\n\t\t"hub" : "${staleHub}",`,
+		)
+		const file = join(dir, "twice.json")
+		writeFileSync(file, twice)
+		await expect(rewriteFixture(file)).rejects.toThrow(/twice\.json: still drifts after the rewrite/)
+		expect(readFileSync(file, "utf8")).toBe(twice)
+	})
 })

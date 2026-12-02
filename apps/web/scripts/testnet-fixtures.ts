@@ -39,16 +39,25 @@ export async function fixtureDrift(file: string): Promise<string[]> {
 		.map((k) => `${k} ${committed[k]}, this tree ${tree[k]}`)
 }
 
-/** Writes this tree's values over the committed ones in place, so the file's layout stays as it is. */
+/**
+ * Writes this tree's values over the committed ones in place, so the file's layout stays as it is.
+ * @throws when a value is not written exactly once as `"key": "value"`, or the written file still drifts
+ *   (a duplicate key the parser reads instead); the file is then left as it was.
+ */
 export async function rewriteFixture(file: string): Promise<void> {
 	const { committed, tree } = await decided(file)
-	let text = readFileSync(file, "utf8")
+	const before = readFileSync(file, "utf8")
+	let text = before
 	for (const k of Object.keys(tree) as (keyof Decided)[]) {
 		const from = `"${k}": "${committed[k]}"`
 		if (text.split(from).length !== 2) throw new Error(`${basename(file)}: ${from} is not there exactly once`)
 		text = text.replace(from, `"${k}": "${tree[k]}"`)
 	}
 	writeFileSync(file, text)
+	const left = await fixtureDrift(file)
+	if (left.length === 0) return
+	writeFileSync(file, before)
+	throw new Error(`${basename(file)}: still drifts after the rewrite (${left.join("; ")}); fix it by hand`)
 }
 
 async function main(check: boolean): Promise<void> {
@@ -66,4 +75,11 @@ async function main(check: boolean): Promise<void> {
 	console.log(check ? "fixtures hold" : "fixtures written")
 }
 
-if (import.meta.main) await main(process.argv.includes("--check"))
+if (import.meta.main) {
+	const args = process.argv.slice(2)
+	if (args.some((a) => a !== "--check")) {
+		console.error(`testnet-fixtures: unknown argument ${args.find((a) => a !== "--check")}; it takes only --check`)
+		process.exit(2)
+	}
+	await main(args.includes("--check"))
+}

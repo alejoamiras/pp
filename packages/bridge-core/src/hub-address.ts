@@ -20,15 +20,22 @@ export interface HubParams {
 	registry: string
 }
 
+/** `factory` as lower-case 0x hex, in any letter case; bare digits would otherwise read as decimal. */
+function factoryHex(factory: string): string {
+	if (!/^0x[0-9a-fA-F]{40}$/.test(factory)) throw new Error("factory must be a 20-byte 0x hex address")
+	return factory.toLowerCase()
+}
+
 /** One factory has one hub: its salt is the factory address as a field. */
 export function hubSalt(factory: string): Fr {
-	return new Fr(BigInt(factory))
+	return new Fr(BigInt(factoryHex(factory)))
 }
 
 /**
  * @param salt the deploy's salt; a manifest records it, and a deploy uses `hubSalt(factory)`.
  * @param constructorName the initializer a manifest records.
- * @throws when `tokenClassId` is not 32-byte hex, `factory` not 20-byte hex, or the artifact has no such initializer.
+ * @throws when `tokenClassId` is not 32-byte hex, `factory` not 20-byte 0x hex (checksum not required),
+ *   or the artifact has no such initializer.
  */
 export function hubInstance(
 	artifact: ContractArtifact,
@@ -37,8 +44,9 @@ export function hubInstance(
 	constructorName = "constructor",
 ): Promise<ContractInstanceWithAddress> {
 	if (!/^0x[0-9a-fA-F]{64}$/.test(p.tokenClassId)) throw new Error("tokenClassId must be 32-byte hex")
+	const factory = EthAddress.fromString(factoryHex(p.factory))
 	return getContractInstanceFromInstantiationParams(artifact, {
-		constructorArgs: [Fr.fromHexString(p.tokenClassId), EthAddress.fromString(p.factory), AztecAddress.fromStringUnsafe(p.registry)],
+		constructorArgs: [Fr.fromHexString(p.tokenClassId), factory, AztecAddress.fromStringUnsafe(p.registry)],
 		constructorArtifact: constructorName,
 		salt,
 		publicKeys: PublicKeys.default(),

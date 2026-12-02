@@ -19,31 +19,24 @@ async function madeHere(name: string) {
 
 describe("class pins", () => {
 	test("this tree builds none of the committed deployment files", async () => {
-		// A target builds only from the tree that deployed it; a deploy from this tree adds its file here.
+		// Only a tree whose bridge contracts made a file builds it; a deploy from this tree adds its file here.
 		const built: string[] = []
 		for (const name of FILES) if ((await classPinsProblem(read(name))) === undefined) built.push(name)
 		expect(built).toEqual([])
 	})
 
-	test.each(FILES)("%s: the refusal names its token class beside this tree's", async (name) => {
-		const d = read(name)
-		const problem = await classPinsProblem(d)
-		expect(problem).toContain(
-			`expected.tokenClassId ${d.expected.tokenClassId} is not this tree's LabelledToken class ${await treeTokenClassId()}`,
-		)
-	})
-
-	test("a file this tree made passes; another hub is refused naming this tree's hub class, the derived hub and the file's", async () => {
+	test("a file this tree made passes; another hub, factory or registry is refused naming this tree's hub class, the derived hub and the file's", async () => {
 		const d = await madeHere("testnet-own-g2.json")
 		expect(await classPinsProblem(d)).toBeUndefined()
 		const hub = await treeHub(d.bridge)
 		const other = `0x${"1".repeat(64)}` as const
 		expect(await classPinsProblem({ ...d, bridge: { ...d.bridge, hub: other } })).toBe(
-			`bridge.hub ${other} is not the hub of this tree's TokenBridgeHub class ${hub.currentContractClassId.toString()} for bridge.factory, bridge.registry and that token class, which is ${hub.address.toString()}; build the target from the commit that deployed it`,
+			`bridge.hub ${other} is not the hub of this tree's TokenBridgeHub class ${hub.currentContractClassId.toString()} for bridge.factory, bridge.registry and that token class, which is ${hub.address.toString()}; build it from a commit whose bridge contracts made it`,
 		)
-		expect(await classPinsProblem({ ...d, bridge: { ...d.bridge, factory: "0x2000000000000000000000000000000000000001" } })).toMatch(
-			/^bridge\.hub .* is not the hub of this tree's/,
-		)
+		for (const edit of [{ factory: "0x2000000000000000000000000000000000000001" as const }, { registry: other }])
+			expect(await classPinsProblem({ ...d, bridge: { ...d.bridge, ...edit } }), Object.keys(edit)[0]).toMatch(
+				/^bridge\.hub .* is not the hub of this tree's/,
+			)
 		const outside = `0x${"f".repeat(64)}` as const
 		expect(await classPinsProblem({ ...d, bridge: { ...d.bridge, registry: outside } })).toMatch(
 			/^the hub pins derive no hub: .*field modulus/,

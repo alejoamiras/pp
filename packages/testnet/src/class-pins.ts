@@ -14,7 +14,7 @@ import type { TestnetDeployment } from "./schema.ts"
 
 type Pinned = Pick<Required<TestnetDeployment>, "bridge" | "expected">
 
-const REBUILD = "build the target from the commit that deployed it"
+const REBUILD = "build it from a commit whose bridge contracts made it"
 
 let tokenClass: Promise<string> | undefined
 
