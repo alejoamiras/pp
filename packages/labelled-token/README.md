@@ -77,7 +77,8 @@ A holder can always leave from a device restored from the account's keys alone, 
 balance notes tagged under an interactive handshake that the holder's wallet signed for that note's
 (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key
 (`eph_pk.x`); and change whose log was withheld by the device that built the spend, which only a
-device holding the account's keys can do (shared keys, delegated proving). A wallet that signs
+device holding the account's keys can do (shared keys, delegated proving); such change is lost unless
+that device still has it. A wallet that signs
 interactive handshakes must back up each key. A wallet that cannot sign one, such as the embedded
 test wallet, is not affected by the first.
 
@@ -94,6 +95,13 @@ registry's signature request ([`test/net/handshake.ts`](test/net/handshake.ts)) 
 a keys-only restore sees no balance and cannot burn until it imports the key, and then it can.
 
 The second is the price of `add_change`: the change's log is not proved, so the device that builds a
-spend can leave it out. [`test/net/change.test.ts`](test/net/change.test.ts) proves two spends from one
+spend can leave it out, and then neither another device nor the keys can rebuild the note: its
+randomness reaches the chain only inside that log. [`test/net/change.test.ts`](test/net/change.test.ts) proves two spends from one
 state before sending either; the owner's device and a keys-only restore each find both changes, and
 the restore leaves with them.
+
+Change and request openings go out on one tag sequence per owner. Two of them proven from the same
+state, the second before the first is in the node's pool or mined (two devices, or a restore while a
+send is pending), take the same index, so their transactions carry one tag in common: anyone can see
+that the two share a sender's sequence, though not whose. One proven after the other has landed takes
+the next index. `test/net/change.test.ts` pins both cases.

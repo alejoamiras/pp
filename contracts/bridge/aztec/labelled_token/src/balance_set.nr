@@ -61,7 +61,8 @@ impl LabelledBalanceSet<&mut PrivateContext> {
     pub fn add_change(self, label: Field, amount: u128) {
         if amount != 0 {
             // Constrained self-delivery would open the owner's own pair, whose announcement is tagged from
-            // its address alone; the price is that the change's log is not proved.
+            // its address alone. The price: the change's log is not proved, and it shares the owner's one
+            // tag sequence with request openings, so two of them proven from the same state carry the same tag.
             self.set.insert(LabelledNote { label, value: amount }).deliver(self_delivery(self.owner));
         }
     }
