@@ -1,8 +1,17 @@
 import { createServer, type RequestListener, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo, Socket } from "node:net"
 
-/** A request as {@link serve} hands it to `answer`: the JSON-RPC id and the path it was posted to. */
+/** A request as {@link serve} hands it to `answer`: the JSON-RPC id (0 for a body that is not JSON-RPC) and its path. */
 export type RpcRequest = { id: number; path: string }
+
+const idOf = (raw: string): number => {
+	try {
+		return (JSON.parse(raw) as { id: number }).id
+	} catch {
+		// A redirect followed as GET carries no body; the request still reaches `answer`, to be counted.
+		return 0
+	}
+}
 
 /** Local JSON-RPC servers on port 0; `close` destroys their sockets, a stalled answer's included, then stops them. */
 export function rpcServers() {
@@ -16,7 +25,7 @@ export function rpcServers() {
 				req.on("data", (c) => {
 					raw += c
 				})
-				req.on("end", () => answer({ id: (JSON.parse(raw) as { id: number }).id, path: req.url ?? "/" }, res))
+				req.on("end", () => answer({ id: idOf(raw), path: req.url ?? "/" }, res))
 			}
 			const server = createServer(handler)
 			server.on("connection", (s) => {
