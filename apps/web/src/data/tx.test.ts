@@ -5,13 +5,13 @@ import { beforeHandoffOutcome, PUBLIC_STEP, REVERT_WAITS_FINALITY, revertVerdict
 const HASH = `0x${"dd".repeat(32)}` as const
 
 describe("an Aztec action's outcome", () => {
-	test("a dropped send, a revert of an action with no code of its own (with its hash, which a later read may find included), and the wallet's no each read as what they are", () => {
+	test("a dropped send and a revert of an action with no code of its own, each with its hash (a later read may find it included), and the wallet's no each read as what they are", () => {
 		expect([
 			sentOutcome("shield", { txHash: HASH, status: "dropped" }),
 			sentOutcome("shield", { txHash: HASH, status: "reverted", block: 9 }),
 			sentOutcome("unshield", { txHash: HASH, status: "reverted", block: 9, reason: "x" }),
 		]).toEqual([
-			{ ok: false, code: "TX_DROPPED" },
+			{ ok: false, code: "TX_DROPPED", txHash: HASH },
 			{ ok: false, code: "TX_REVERTED", txHash: HASH },
 			{ ok: false, code: "UNSHIELD_REVERTED", txHash: HASH, reason: "x" },
 		])

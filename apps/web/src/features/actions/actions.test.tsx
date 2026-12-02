@@ -11,6 +11,7 @@ import type { DataSource } from "../../data/source"
 import { target } from "../../target"
 import { connectAztec, labelRow, memoryStore, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
+import { UNREAD } from "./shared"
 
 afterEach(cleanup)
 
@@ -590,6 +591,60 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
 		expect([dialog.queryByRole("button", { name: "Unshield" }), unshields]).toEqual([null, 1])
+		dialog.getByText("Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.")
+
+		// A wallet that answers a new send with the landed hash: that attempt is not the one the page landed.
+		await app.user.click(dialog.getByRole("button", { name: "Close" }))
+		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))).toBe(false))
+		const again = await openDialog(app, LABELS.active, "Unshield")
+		await app.user.type(again.getByLabelText(/Amount/), "5")
+		await app.user.click(again.getByRole("button", { name: "Unshield" }))
+		await again.findByText(messageOf("UNSHIELD_REVERTED"))
+		// The page reads that hash included again and lands it once more, which ends the wait it started.
+		const sendFromRow = () => labelRow(LABELS.active).getByRole("button", { name: "Send from this label", hidden: true })
+		await waitFor(() => expect(disabled(sendFromRow())).toBe(false))
+		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
+	})
+
+	test("an unshield retried while its revert waits, refused, still ends as sent when the first is read included, unread when its balances fail to read", async () => {
+		let unshields = 0
+		let included = false
+		let unreadable = false
+		const app = renderApp({
+			poll: 50,
+			patch: (s) => ({
+				...s,
+				clock: { ...s.clock, aztecFinalized: async () => 40 },
+				aztec: {
+					...s.aztec,
+					balancesByLabel: async (owner) => {
+						if (unreadable) throw new Error("the wallet did not answer")
+						return s.aztec.balancesByLabel(owner)
+					},
+					unshield: async (_from, _a, on) => {
+						unshields++
+						on.handoff()
+						on.sent?.()
+						return { txHash: "0x01", status: "reverted", block: 40 }
+					},
+				},
+				receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await dialog.findByText(messageOf("WAIT_FINALITY"))
+		unreadable = true
+		included = true
+		// The failed balance read is retried once, about a second later, before the landing ends unread.
+		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"), { timeout: 5_000 })
+		expect([dialog.queryByRole("button", { name: "Unshield" }), unshields]).toEqual([null, 1])
+		dialog.getByText(UNREAD)
 	})
 
 	test.each([

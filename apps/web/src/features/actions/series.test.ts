@@ -41,8 +41,8 @@ describe("how a send ends", () => {
 		["the first refused", [failed("WALLET_REJECTED")], { kind: "failed" }],
 		["the first may have landed", [failed("UNKNOWN")], { kind: "held", landed: 0, sent: 0n }],
 		["landed unread with more to go", [landed(false)], { kind: "paused", landed: 1, sent: 50n, rest: 5n }],
-		["landed, then refused", [landed(), failed("WALLET_REJECTED")], { kind: "partial", sent: 50n, rest: 5n }],
-		["landed, then reverted", [landed(), failed("TX_REVERTED")], { kind: "partial", sent: 50n, rest: 5n }],
+		["landed, then refused", [landed(), failed("WALLET_REJECTED")], { kind: "partial", sent: 50n, rest: 5n, stopped: false }],
+		["landed, then reverted", [landed(), failed("TX_REVERTED")], { kind: "partial", sent: 50n, rest: 5n, stopped: false }],
 		["landed, then stopped", [landed(), { kind: "stopped" }], { kind: "partial", rest: 5n, failure: null, stopped: true }],
 		// Only a later read can end a series on a landed, read step with more to go: a reverted step read included.
 		[

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { onlineManager } from "@tanstack/react-query"
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
-import type { Address } from "viem"
+import type { Address, Hex } from "viem"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { AllowListError, messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
@@ -14,7 +14,7 @@ afterEach(() => {
 	onlineManager.setOnline(true)
 })
 
-const EXTRA = [0x1001n, 0x1002n, 0x1003n, 0x1004n] as const
+const EXTRA = [0x1001n, 0x1002n, 0x1003n, 0x1004n, 0x1005n, 0x1006n, 0x1007n, 0x1008n] as const
 const PAYEE = ACCOUNTS.sender
 const usdc = (n: number) => BigInt(Math.round(n * 1e6))
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
@@ -272,5 +272,78 @@ describe("one amount from as many labels as it takes", () => {
 		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("done")
 		expect(dialog.queryByRole("button", { name: /Withdraw the remaining/ })).toBeNull()
+	})
+
+	/**
+	 * A withdrawal whose steps `reverts`, counted across series, revert, each receipt read pending until
+	 * `later.included`, then included; with `txHash`, every reverted step reports that hash.
+	 */
+	function revertsThenLands(reverts: readonly number[], store: ReturnType<typeof withLabels>, txHash?: Hex) {
+		const later = { included: false }
+		let app: ReturnType<typeof renderApp> | undefined
+		const b = batches(async (i, send, on) => {
+			if (reverts.includes(i)) app?.control.failNext("exitPrivate", "REVERTED")
+			const sent = await send(on)
+			return txHash && sent.status === "reverted" ? { ...sent, txHash } : sent
+		})
+		const patch = (s: DataSource): DataSource => ({
+			...b.patch(s),
+			clock: { ...s.clock, aztecFinalized: async () => Number.MAX_SAFE_INTEGER },
+			receipts: { ...s.receipts, aztec: async () => (later.included ? { status: "success" } : { status: "pending" }) },
+		})
+		app = renderApp({ store, patch, poll: 50 })
+		return { app, later }
+	}
+
+	const remaining = (dialog: ReturnType<typeof within>) =>
+		Number(/remaining ([\d.]+) USDC/.exec(dialog.getByRole("button", { name: /remaining/ }).textContent ?? "")?.[1])
+
+	test("the remaining amount taken into the form while a reverted step waits gives way to the series ended as sent once that step is read included", async () => {
+		const { app, later } = revertsThenLands([2], withLabels([10, 10, 10, 10]))
+		const dialog = await open(app, "Withdraw to Ethereum")
+		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
+		await ended("partial")
+		const sent = app.control.state().sent.aztec
+		await app.user.click(dialog.getByRole("button", { name: "Withdraw the remaining 10 USDC" }))
+		await dialog.findByText(messageOf("WAIT_FINALITY"))
+		later.included = true
+		await ended("done")
+		expect([dialog.queryByRole("button", { name: /remaining/ }), app.control.state().sent.aztec]).toEqual([null, sent])
+	})
+
+	test("a middle step that reverts and is then read included leaves only the steps never sent to offer, with no failure and no stop", async () => {
+		const { app, later } = revertsThenLands([2], withLabels([10, 10, 10, 10, 10, 10, 10, 10]))
+		const dialog = await open(app, "Withdraw to Ethereum")
+		await app.user.click((await review(app, dialog, "120")).getByRole("button", { name: "Withdraw to Ethereum" }))
+		await ended("partial")
+		const before = remaining(dialog)
+		later.included = true
+		await waitFor(() => expect(remaining(dialog)).toBeLessThan(before))
+		expect([
+			remaining(dialog) > 0,
+			dialog.queryByText(/^Transaction 2:/),
+			dialog.queryByText("You stopped it before your wallet was asked."),
+		]).toEqual([true, null, null])
+		dialog.getByText(/went out in 2 of 3 transactions/)
+	})
+
+	test("a later withdrawal whose revert reports a hash the page already landed stays failed when the page lands that hash again", async () => {
+		const { app, later } = revertsThenLands([2, 3], withLabels([10, 10, 10, 10]), "0x01")
+		const dialog = await open(app, "Withdraw to Ethereum")
+		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
+		await ended("partial")
+		later.included = true
+		await ended("done")
+		await app.user.click(dialog.getByRole("button", { name: "Close" }))
+		const withdraw = within(screen.getByTestId("labels-actions")).getByRole("button", { name: "Withdraw to Ethereum" })
+		await waitFor(() => expect(disabled(withdraw)).toBe(false))
+		await app.user.click(withdraw)
+		const again = within(await screen.findByTestId("action-dialog"))
+		await app.user.click((await review(app, again, "10")).getByRole("button", { name: "Withdraw to Ethereum" }))
+		await ended("failed")
+		// The page reads that hash included again and lands it once more, which ends the wait it started.
+		const unshield = () => within(screen.getByTestId("labels-actions")).getByRole("button", { name: "Unshield", hidden: true })
+		await waitFor(() => expect(disabled(unshield())).toBe(false))
+		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
 	})
 })

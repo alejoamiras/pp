@@ -241,7 +241,7 @@ test("a reverted unshield read again in a newer block waits for that block; one 
 	expect(aztec.mock.calls.length).toBe(5)
 })
 
-test("a landing that fails keeps the wait, and the next read of the finalized tip lands the send again", async () => {
+test("a landing that fails keeps the wait but records the send landed, unread, and the next read of the finalized tip lands it again, read", async () => {
 	let finalized = 40
 	let fail = true
 	// A timer that breaks its contract and rejects: the one way a landing can fail.
@@ -255,7 +255,7 @@ test("a landing that fails keeps the wait, and the next read of the finalized ti
 	})
 	await waitFor(() => expect(aztec).toHaveBeenCalledTimes(1))
 	await waitFor(() => expect(result.current.activity).toBeNull())
-	expect([result.current.blocked("shield", OTHER), result.current.landedLater.has(TX_HASH)]).toEqual(["WAIT_FINALITY", false])
+	expect([result.current.blocked("shield", OTHER), result.current.landedLater.get(TX_HASH)]).toEqual(["WAIT_FINALITY", false])
 	fail = false
 	finalized = 41
 	await act(() => client.refetchQueries({ queryKey: ["clock", "aztec"] }))
@@ -308,20 +308,30 @@ test("a reverted unshield read included joins the sends landed later, with its r
 	expect([since >= 0, open.length > 0, open.every(([, read]) => read === true)]).toEqual([true, true, true])
 })
 
-test("a held send a Refresh reads included joins the sends landed later, with its read; one it reads pending does not", async () => {
+test("held sends a Refresh reads included each join the sends landed later, with their reads, no later than the render that frees their account; one read pending does not", async () => {
 	let land: (v: bigint) => void = () => {}
 	const LATER: Hex = `0x${"ef".repeat(32)}`
-	const aztec = vi.fn<ReceiptPort["aztec"]>(async (h) => (h === TX_HASH ? { status: "success" } : { status: "pending" }))
-	const { result } = tx({ receipts: receiptsOf(aztec), reading: new Promise((r) => (land = r)) })
+	const WAITING: Hex = `0x${"9a".repeat(32)}`
+	const THIRD = `0x${"3e".repeat(32)}` as AztecAddress
+	const renders: [UiCode | null, boolean | undefined][] = []
+	const record = (t: Tx) => void renders.push([t.blocked("unshield", FROM), t.landedLater.get(TX_HASH)])
+	const aztec = vi.fn<ReceiptPort["aztec"]>(async (h) => (h === WAITING ? { status: "pending" } : { status: "success" }))
+	// Only FROM's balances are read again, so OTHER's landing ends unread.
+	const { result } = tx({ receipts: receiptsOf(aztec), reading: new Promise((r) => (land = r)), record })
 	await act(async () => {
 		await result.current.run("unshield", FROM, unanswered(), OPTS)
 		await result.current.run("unshield", OTHER, unanswered(LATER), OPTS)
+		await result.current.run("unshield", THIRD, unanswered(WAITING), OPTS)
 	})
 	const checking = act(() => result.current.check())
 	await waitFor(() => expect(result.current.activity).toMatchObject({ action: "unshield", from: FROM, stage: "included" }))
 	await act(async () => land(1n))
 	await checking
-	expect([result.current.landedLater.get(TX_HASH), result.current.landedLater.has(LATER)]).toEqual([true, false])
+	const landed = result.current.landedLater
+	expect([landed.get(TX_HASH), landed.get(LATER), landed.has(WAITING)]).toEqual([true, false, false])
+	const since = renders.findIndex(([b]) => b === "TX_UNSETTLED")
+	const open = renders.slice(since).filter(([b]) => b === null)
+	expect([since >= 0, open.length > 0, open.every(([, read]) => read === true)]).toEqual([true, true, true])
 })
 
 test("a receipt read that answers included after the page let go of the hook lands nothing and takes no lock", async () => {
