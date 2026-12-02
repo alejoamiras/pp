@@ -286,9 +286,9 @@ const rootsOf = (c: ExitContext, at: ExitPin): OutboxRootsReader => ({
  * the node dropped, or whose message index names another message, is not this deployment's exit.
  * The witness's leaf follows the positions the node reports, and an identical exit (same payee, amount
  * and label) elsewhere would pass the Outbox's root check, so a witness is returned only from reads that
- * agree (`agreeing`). This catches inconsistent answers, such as a receipt left from before a reorg. A node
- * that answers falsely but consistently (a forged body, or checkpoints reordered and renumbered with headers
- * to match) still passes: only the Outbox's root is anchored on Ethereum.
+ * agree (`agreeing`). This catches inconsistent answers, such as a receipt left from before a reorg once the
+ * node serves the new block. A node that answers falsely but consistently (a forged body, or checkpoints
+ * reordered and renumbered with headers to match) still passes: only the Outbox's root is anchored on Ethereum.
  * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt names another transaction, or a witness is
  * built, or its build fails, from reads that disagree
  */
@@ -314,7 +314,8 @@ async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<Exit
 	try {
 		w = await computeL2ToL1MembershipWitness(node, outbox, hash, receipt, t.messageIndexInTx)
 	} catch (err) {
-		// Past the roots, the SDK throws only while building; reads that disagree are then why it failed.
+		// Past the roots, the SDK throws only while building; reads that disagree are reported as such, whatever
+		// failed the build.
 		if (rootsRead && !agree()) throw new BridgeClientError("RPC_INCONSISTENT")
 		throw err
 	}
@@ -354,10 +355,11 @@ type Seen = { block: FullBlock | undefined; checkpoints: Checkpoints; messages: 
 
 /**
  * Whether the witness's reads agree with the receipt and each other: the block carries the receipt's hash
- * and holds `tx` at the receipt's index; the checkpoint list is numbered consecutively; the block lies in its
- * checkpoint at its index; and that checkpoint's epoch out hash, which the node's header accumulates over the
- * epoch's checkpoints through it, is the message list's through the same index. That last check binds the list
- * index the SDK takes for the block's checkpoint to the message list's prefix; lists that differ only past it agree.
+ * and holds `tx` at the receipt's index; the checkpoint list, its tail included, is numbered consecutively;
+ * the block lies in its checkpoint at its index; and that checkpoint's epoch out hash, which the node's header
+ * accumulates over the epoch's checkpoints through it, is the message list's through the same index. That last
+ * check binds the list index the SDK takes for the block's checkpoint to the message list's prefix; lists that
+ * differ only in length past it agree.
  */
 function agreeing(seen: Partial<Seen>, tx: Hex, receipt: Placement): boolean {
 	const { block, checkpoints = [], messages = [] } = seen

@@ -523,11 +523,13 @@ describe("exit tickets", () => {
 		const served = await node.getCheckpointsData({})
 		const cp = (n: number, startBlock = 4 + n, blockCount = 1) => ({ ...served[n - 1]!, startBlock, blockCount })
 		// Each list would put C's checkpoint where B's identical exit sits, or its block where it is not: C's
-		// block 7 below its checkpoint's first block, at index 1 where the node says 0, or past its blocks.
+		// block 7 below its checkpoint's first block, at index 1 where the node says 0, or past its blocks. The
+		// fourth repeats a checkpoint past C's, which only the numbering check refuses.
 		for (const list of [
 			[cp(1), cp(3), cp(2)],
 			[cp(1), cp(3)],
 			[cp(1), cp(3), cp(3)],
+			[cp(1), cp(2), cp(3), cp(3)],
 			[cp(2), cp(3)],
 			[cp(1), cp(2), cp(3, 8)],
 			[cp(1), cp(2), cp(3, 6, 2)],
