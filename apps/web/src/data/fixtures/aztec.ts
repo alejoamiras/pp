@@ -4,7 +4,7 @@
  * needs an ACTIVE label, a spend takes at most 8 notes, a ragequit only an exact chunk, a request is
  * paid once and only with its key.
  */
-import type { Address } from "viem"
+import { type Address, keccak256 } from "viem"
 import type { AztecAddress } from "../stack-types"
 import { assertOneTx, assertSpendable, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
@@ -85,10 +85,17 @@ export function fixtureReceipts(w: World): ReceiptPort {
 /** A distinct field that spans the field's width, as a real one does, so a test can search for it by value. */
 const freshField = (w: World) => (BigInt(w.nextHex(31)) * 0x2b7d9e3c51f0a7c2d4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4dn) % BN254_P
 
+/** The fixture world's stand-in for the token's note commitment: deterministic, field-wide, and computed without Barretenberg. */
+export function fixtureCommitment(a: { owner: bigint; label: bigint; randomness: bigint }): bigint {
+	const words = [a.owner, a.label, a.randomness].map((n) => n.toString(16).padStart(64, "0")).join("")
+	return BigInt(keccak256(`0x${words}`)) % BN254_P
+}
+
 function openRequest(w: World, owner: AztecAddress, txHash: `0x${string}`): null {
-	const [commitment, key, label] = [freshField(w), freshField(w), freshField(w)]
+	const [key, label, randomness] = [freshField(w), freshField(w), freshField(w)]
+	const commitment = fixtureCommitment({ owner: BigInt(owner), label, randomness })
 	w.update((s) => {
-		s.requests = [...(s.requests ?? []), { owner, commitment, key, label, txHash }]
+		s.requests = [...(s.requests ?? []), { owner, commitment, key, label, randomness, txHash }]
 	})
 	return null
 }
@@ -224,7 +231,10 @@ async function transferBatch(w: World, from: AztecAddress, { to, sends }: Parame
 	return send(w, "transferPrivate", on, batchSpend(w, from, to, rows))
 }
 
-/** The opener's wallet lists its codes as a wallet answers `getPrivateEvents`, through the same parser. */
+/**
+ * A wallet lists the events delivered to its account as it answers `getPrivateEvents`, through the same
+ * parser, with `fixtureCommitment` in place of the token's note commitment.
+ */
 function requestSends(w: World): Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> {
 	return {
 		async openRequest(from, on) {
@@ -239,8 +249,13 @@ function requestSends(w: World): Pick<AztecPort, "openRequest" | "payRequest" | 
 		},
 		async requestCodes(owner) {
 			await readGate(w, "requestCodes")
-			const held = (w.s.requests ?? []).filter((r) => r.owner === owner)
-			return parseOpenedRequests(held.map(({ commitment, key, txHash }) => ({ event: { commitment, key }, metadata: { txHash } })))
+			const found = (w.s.requests ?? [])
+				.filter((r) => (r.deliveredTo ?? r.owner) === owner)
+				.map(({ commitment, key, label, randomness, txHash }) => ({
+					event: { commitment, key, label, randomness },
+					metadata: { txHash },
+				}))
+			return parseOpenedRequests(found, async (r) => fixtureCommitment({ owner: BigInt(owner), ...r }) === r.commitment)
 		},
 	}
 }

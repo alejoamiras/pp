@@ -62,19 +62,49 @@ function txHashOf(value: unknown): Hex | null {
 	}
 }
 
+/** A `RequestOpened` event's commitment and the opening it carries: the note's label and randomness. */
+export interface RequestOpening {
+	readonly commitment: bigint
+	readonly label: bigint
+	readonly randomness: bigint
+}
+
 /**
- * `RequestOpened` events as a wallet lists them, read as untrusted: an entry without a field commitment
- * and key, or without its transaction's hash, is dropped, and each commitment keeps its first entry.
+ * Whether `opening` recomputes to its commitment for the account being read. A rejection is a failed
+ * computation, not a `false`.
  */
-export function parseOpenedRequests(found: unknown): OpenedRequest[] {
+export type OpensForReader = (opening: RequestOpening) => Promise<boolean>
+
+type Listed = OpenedRequest & { readonly opening: RequestOpening }
+
+function listedOf(entry: unknown): Listed | null {
+	const { event, metadata } = (entry ?? {}) as { event?: Record<string, unknown>; metadata?: { txHash?: unknown } }
+	const commitment = parseField(event?.commitment)
+	const key = parseField(event?.key)
+	const label = parseField(event?.label)
+	const randomness = parseField(event?.randomness)
+	const txHash = txHashOf(metadata?.txHash)
+	if (commitment === null || key === null || label === null || randomness === null || txHash === null) return null
+	return { commitment, key, txHash, opening: { commitment, label, randomness } }
+}
+
+/**
+ * `RequestOpened` events as a wallet lists them, read as untrusted. An entry is dropped when its
+ * commitment, key, label or randomness is not a field, when it has no transaction hash, or when `opens`
+ * answers anything but `true` for it. Each commitment then keeps its first remaining entry. The label
+ * and randomness go to `opens` alone and never into the result.
+ *
+ * @param found the wallet's answer; anything but an array lists nothing
+ * @param opens asked once per well-formed entry, before any entry is dropped as a repeat
+ * @throws what `opens` rejects with: a failed check rejects the whole read rather than drop its entry
+ */
+export async function parseOpenedRequests(found: unknown, opens: OpensForReader): Promise<OpenedRequest[]> {
 	if (!Array.isArray(found)) return []
+	const listed = found.map(listedOf).filter((r): r is Listed => r !== null)
+	const verdicts = await Promise.all(listed.map((r) => opens(r.opening)))
 	const out: OpenedRequest[] = []
-	for (const entry of found) {
-		const { event, metadata } = (entry ?? {}) as { event?: { commitment?: unknown; key?: unknown }; metadata?: { txHash?: unknown } }
-		const commitment = parseField(event?.commitment)
-		const key = parseField(event?.key)
-		const txHash = txHashOf(metadata?.txHash)
-		if (commitment === null || key === null || txHash === null || out.some((r) => r.commitment === commitment)) continue
+	for (const [i, { commitment, key, txHash }] of listed.entries()) {
+		if (verdicts[i] !== true || out.some((r) => r.commitment === commitment)) continue
 		out.push({ commitment, key, txHash })
 	}
 	return out
