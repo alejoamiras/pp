@@ -55,6 +55,9 @@ jobs:
         with:
           # The branch, not the commit: on a push, paths-filter compares the push's `before` with it.
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          # The pushed branch too, so every push compares with its own `before`; unset, it is main,
+          # and a harden push would compare with its merge-base with main. Pull requests ignore it.
+          base: ${{ github.ref }}
           # Positive-only. The stack boots bridge-core's harness and pp-env's pool, so both packages
           # move it whole; its bridge step deploys the contracts and imports bridge-core's libraries,
           # and what their workspace dependencies export (among them @pp/pool-client, which pp-env's

@@ -44,6 +44,9 @@ jobs:
         with:
           # The branch, not the commit: on a push, paths-filter compares the push's `before` with it.
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          # The pushed branch too, so every push compares with its own `before`; unset, it is main,
+          # and a harden push would compare with its merge-base with main. Pull requests ignore it.
+          base: ${{ github.ref }}
           # Positive-only, no `!` negations — the dorny `some`-quantifier footgun. Whole-package for
           # the contracts and for bridge-core (its scripts ARE the sandbox harness); vitest.base.ts
           # and scripts/shard-plan.ts, which its vitest configs import. The npm packages bridge-core imports move with

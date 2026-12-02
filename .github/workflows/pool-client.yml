@@ -44,6 +44,9 @@ jobs:
         with:
           # The branch, not the commit: on a push, paths-filter compares the push's `before` with it.
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          # The pushed branch too, so every push compares with its own `before`; unset, it is main,
+          # and a harden push would compare with its merge-base with main. Pull requests ignore it.
+          base: ${{ github.ref }}
           # Positive-only, no `!` negations. pp-env whole: the suites run its CLI and import its
           # sources and fixtures by path. The actions the jobs call, and bridge-core's manifest, from
           # which setup-aztec reads the Aztec version; root install and test config.

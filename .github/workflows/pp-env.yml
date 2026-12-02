@@ -45,6 +45,9 @@ jobs:
         with:
           # The branch, not the commit: on a push, paths-filter compares the push's `before` with it.
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          # The pushed branch too, so every push compares with its own `before`; unset, it is main,
+          # and a harden push would compare with its merge-base with main. Pull requests ignore it.
+          base: ${{ github.ref }}
           # Positive-only, no `!` negations. Whole-package for pp-env; src and manifest of
           # @pp/pool-client, whose spends PoolUser runs; the actions the suites job calls; root
           # install config; the shared vitest config; testnet's creation-code pins, which the smoke

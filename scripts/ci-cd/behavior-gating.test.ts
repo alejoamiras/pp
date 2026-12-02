@@ -541,11 +541,17 @@ describe("CI behavior-gating guard", () => {
 
 	// A push run keyed like a pull request's would cancel it or be cancelled by it, and a checkout of the
 	// branch could test a commit newer than the run's; paths-filter alone needs the branch on a push.
+	// Its base defaults to main, which diffs a push to harden against the merge-base instead of `before`.
 	test("the PR workflows also run on a push to main or harden, keyed by commit and checking out that commit", () => {
 		const commitKey = "-${{ github.event.pull_request.number || github.sha }}"
 		for (const file of FILTER_WORKFLOWS) {
 			const wf = workflow(file)
 			expect(wf.on.push, file).toEqual({ branches: ["main", "harden"] })
+			const filterSteps = Object.values(wf.jobs as Record<string, { steps?: Step[] }>).flatMap((job) =>
+				(job.steps ?? []).filter((step) => step.uses?.startsWith("dorny/paths-filter@")),
+			)
+			expect(filterSteps.length, file).toBeGreaterThan(0)
+			for (const step of filterSteps) expect(step.with?.base, `${file}: paths-filter base`).toBe("${{ github.ref }}")
 			expect(wf.concurrency.group, file).toEndWith(commitKey)
 			expect(wf.concurrency["cancel-in-progress"], file).toBe(true)
 			for (const [where, uses, ref] of refsOf(file, wf.jobs)) {
