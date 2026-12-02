@@ -78,11 +78,15 @@ export function useAction(from: AztecAddress) {
 			stopper.current?.abort()
 		}
 	}, [])
+	// The last attempt that failed with a transaction the page may still land, on a Refresh or after its revert:
+	// kept through a refused retry and a stop, so that landing still ends this dialog as sent.
+	const unsettled = useRef<Hex | null>(null)
 	const setFor = (n: number, s: ActionState) => {
 		if (mounted.current && attempt.current === n) setState(s)
 	}
+	const later = state.kind !== "sending" && unsettled.current ? tx.landedLater.get(unsettled.current) : undefined
 	return {
-		state,
+		state: later === undefined ? state : ({ kind: "done", read: later } as const),
 		async send(r: SendRequest, call: (guard: Guard) => Promise<Sent>): Promise<boolean> {
 			const { action, summary, amount, changes, recipient } = r
 			const n = ++attempt.current
@@ -97,6 +101,9 @@ export function useAction(from: AztecAddress) {
 				signal,
 				...(recipient ? { recipient } : {}),
 			})
+			// A hash the page already landed is no later landing of this attempt.
+			if (!outcome.ok && outcome.txHash && mounted.current && tx.landedNow(outcome.txHash) === undefined)
+				unsettled.current = outcome.txHash
 			setFor(n, outcome.ok ? { kind: "done", read: outcome.read } : { kind: "failed", code: outcome.code, ...detailOf(outcome) })
 			return outcome.ok && attempt.current === n
 		},

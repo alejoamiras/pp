@@ -28,6 +28,22 @@ export type SeriesState =
 
 type Call = (step: SeriesStep, guard: Guard) => Promise<Sent>
 
+/** A series that ended on a step whose transaction the page may still land: `txHash` is that step's. */
+type Unsettled = { series: Series; results: readonly StepResult[]; txHash: Hex }
+
+/**
+ * `s`, unless `u`'s step has landed since, on a Refresh or after its revert: then `u`'s series, ended with that step
+ * landed, whatever start, stop or earlier reset came after it, as none of those could send while that step might land.
+ */
+function shown(s: SeriesState, u: Unsettled | null, landedLater: ReadonlyMap<Hex, boolean>): SeriesState {
+	const read = s.kind === "sending" || u === null ? undefined : landedLater.get(u.txHash)
+	if (u === null || read === undefined) return s
+	const results = u.results.map(
+		(r): StepResult => (r.kind === "failed" && r.txHash === u.txHash ? { kind: "landed", read, txHash: u.txHash } : r),
+	)
+	return { kind: "ended", series: u.series, results }
+}
+
 /**
  * Runs a series' transactions one at a time through the page's send lock, each as its own `run` of `action`,
  * and starts the next only after the last landed and its balances were read. Stop, before the wallet holds
@@ -45,6 +61,7 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 	const stepNo = useRef(0)
 	const held = useRef(0)
 	const stopper = useRef<AbortController | null>(null)
+	const unsettled = useRef<Unsettled | null>(null)
 	const mounted = useRef(true)
 	useEffect(() => {
 		mounted.current = true
@@ -90,7 +107,7 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 	}
 
 	return {
-		state,
+		state: shown(state, unsettled.current, tx.landedLater),
 		async start(series: Series, call: Call): Promise<void> {
 			const n = ++attempt.current
 			stopper.current = new AbortController()
@@ -103,6 +120,10 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 				results.push(r)
 				if (r.kind !== "landed" || !r.read) break
 			}
+			const last = results.at(-1)
+			// A hash the page already landed is no later landing of this series.
+			if (last?.kind === "failed" && last.txHash && latest.current.landedNow(last.txHash) === undefined)
+				unsettled.current = { series, results: [...results], txHash: last.txHash }
 			setState({ kind: "ended", series, results })
 		},
 		/** The click could not bind the send to the connection: nothing was asked. */
@@ -115,6 +136,11 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 			const { series, results } = state
 			setState(results.length === 0 ? { kind: "idle" } : { kind: "ended", series, results: [...results, { kind: "stopped" }] })
 		},
-		reset: () => setState({ kind: "idle" }),
+		reset() {
+			// From the render the click saw: a reset over the landing it showed acts on that end, while one made
+			// before it keeps the step, whose landing then replaces the amount taken into the form.
+			if (unsettled.current && tx.landedLater.has(unsettled.current.txHash)) unsettled.current = null
+			setState({ kind: "idle" })
+		},
 	}
 }
