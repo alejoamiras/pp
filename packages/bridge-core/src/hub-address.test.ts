@@ -12,9 +12,11 @@ describe("hubInstance", () => {
 		const [tokenClassId, factory, registry] = hub.constructorArgs
 		expect(hubSalt(factory).toString()).toBe(hub.salt)
 		expect((await hubInstance(tokenBridgeHubArtifact, { tokenClassId, factory, registry })).address.toString()).toBe(hub.address)
-		// Any letter case is the same factory, checksum or not; bare digits are refused, not read as decimal.
-		const upper = `0x${factory.slice(2).toUpperCase()}`
-		expect((await hubInstance(tokenBridgeHubArtifact, { tokenClassId, factory: upper, registry })).address.toString()).toBe(hub.address)
+		// Any letter case is the same factory, even one whose checksum fails; bare digits are refused, not read as decimal.
+		const badChecksum = factory.replace(/[a-f]/, (c: string) => c.toUpperCase())
+		expect((await hubInstance(tokenBridgeHubArtifact, { tokenClassId, factory: badChecksum, registry })).address.toString()).toBe(
+			hub.address,
+		)
 		expect(() => hubSalt(factory.slice(2))).toThrow(/20-byte 0x hex/)
 	})
 })

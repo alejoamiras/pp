@@ -34,7 +34,7 @@ describe("the testnet fixtures", () => {
 		)
 		const file = join(dir, "twice.json")
 		writeFileSync(file, twice)
-		await expect(rewriteFixture(file)).rejects.toThrow(/twice\.json: still drifts after the rewrite/)
+		await expect(rewriteFixture(file)).rejects.toThrow(/twice\.json: the rewrite would still drift/)
 		expect(readFileSync(file, "utf8")).toBe(twice)
 	})
 })

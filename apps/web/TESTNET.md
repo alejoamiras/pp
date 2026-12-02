@@ -110,8 +110,8 @@ file path it is given is absolute.
      --deployment "$DEPLOYMENT" --host 127.0.0.1 --port 28600 --claim
    ```
 
-   It claims port 28600 in `~/.agents/ports.md` and prints the run id it claimed it under. It refuses
-   to start when:
+   `--deployment` takes the whole file the build read, its `expected` section included. It claims port
+   28600 in `~/.agents/ports.md` and prints the run id it claimed it under. It refuses to start when:
    - the file fails the build's own checks, its token class and hub among them (serve from the
      checkout that built it);
    - the build is not the one for this file (rebuild);

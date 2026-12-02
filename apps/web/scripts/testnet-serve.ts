@@ -2,8 +2,9 @@
  * What `serve --deployment` needs from a testnet deployment file: the proxy's fixed upstreams, once
  * the build in `outDir` is shown to be the one for that file. The file must pass the build's own
  * checks, its token class and hub this checkout's among them, and the build's receipt (`target.json`)
- * and header set must both equal what the file yields now, so a stale or foreign build never starts.
- * The receipt does not name the classes a build bundled, so serve from the checkout that built it.
+ * and header set must both equal what the file yields now. The receipt does not name the classes a
+ * build bundled, so a build from another checkout whose receipt matches still starts: serve from the
+ * checkout that built it.
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
