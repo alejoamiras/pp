@@ -156,6 +156,7 @@ describe("the real connector", () => {
 		}
 		const w = sendsTracked(inner as unknown as Wallet, waits) as unknown as typeof inner
 		expect([w.getChainInfo(), w.label, waits.oldest()]).toEqual(["bound", "w", null])
+		expect((w as unknown as { asWallet(): unknown }).asWallet()).toBe(w)
 		const sending = w.sendTx()
 		expect(waits.oldest()?.wallet).toBe("aztec")
 		answer({ txHash: "0x01" })

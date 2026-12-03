@@ -60,13 +60,16 @@ export interface RealConnector extends WalletPort {
  * agree on it.
  */
 export function sendsTracked(wallet: Wallet, waits: WalletWaits): Wallet {
-	return new Proxy(wallet, {
+	const tracked: Wallet = new Proxy(wallet, {
 		get(target, key) {
 			if (key === "sendTx") return (...args: Parameters<Wallet["sendTx"]>) => waits.track("aztec", () => target.sendTx(...args))
+			// The SDK's own proxy answers `asWallet` with itself, which would hand out the untracked wallet.
+			if (key === "asWallet") return () => tracked
 			const value: unknown = Reflect.get(target, key, target)
 			return typeof value === "function" ? value.bind(target) : value
 		},
 	})
+	return tracked
 }
 
 /** The SDK's discovery, narrowed to what the connector uses; tests pass their own. */
