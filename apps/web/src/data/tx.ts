@@ -93,8 +93,12 @@ export const pastDeadline = (start: bigint, slotSeconds: number, checkpointed: b
 	checkpointed > start + SPEND_WINDOW_S + BigInt(slotSeconds)
 
 /**
- * Actions with a constrained delivery from the account: change, a shield's note and announcement, or an
- * opening's announcement. An exact-chunk ragequit has none, and a payment's note is completed in public.
+ * What a reverted shield holds page-wide, with claims, until its block is final. A send, a shield and a request
+ * opening make constrained deliveries from the account (the recipient's note, the shield's note and announcement,
+ * the opening's announcement); until the revert is final, one to the shield's recipient or to the intake can fail on
+ * the device that proved the shield. Unshield and private exit deliver only change, and a claim its mint, each to its
+ * owner unconstrained (`self_delivery`), so none of them can fail that way: they are held so that one wait closes every
+ * action `WAIT_FINALITY` names. An exact-chunk ragequit makes no delivery, and a payment's note is completed in public.
  */
 export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unshield", "exitPrivate", "shield", "openRequest"])
 

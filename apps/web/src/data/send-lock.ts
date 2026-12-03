@@ -6,7 +6,9 @@ export type SendHolder = "send" | "claim"
 /**
  * The page's one Aztec send at a time. Each constrained delivery from an account proves the one before
  * it, so a second send proved while one is out fails in the wallet, or reuses its delivery index and is
- * refused by the node. Memory only, one per page.
+ * refused by the node. Change, claims and openings are self-delivered on one tag sequence per account, so
+ * a second one proved while the first is out can take the same index and land, both under one tag that
+ * links them. Memory only, one per page.
  */
 export interface SendLock {
 	holder(): SendHolder | null

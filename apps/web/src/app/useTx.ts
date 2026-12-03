@@ -532,8 +532,8 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	)
 
 	/**
-	 * Why a claim into `recipient` waits, read now: a claim is a delivering send from that account, so it
-	 * waits for the lock, for a send from it that may still land, and for the finality wait.
+	 * Why a claim into `recipient` waits, read now: for the lock, for a send from that account that may still
+	 * land, and for a reverted shield's wait, which holds claims beside `DELIVERS`.
 	 */
 	const claimBlocked = useCallback(
 		(recipient: AztecAddress): UiCode | null => {
