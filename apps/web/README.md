@@ -129,7 +129,8 @@ transaction alone, as after a shield. When a withdrawal from the public balance 
 holds withdrawals from that account's public balance until the node marks that revert final: the
 transaction sets no deadline of its own short of the network's 24-hour limit. Withdrawals from a
 label stay open meanwhile, and their dialog says that the earlier withdrawal may still land and that
-paying the same address again could pay it twice. The page reads the transaction again before it
+paying the same address again could pay it twice. A ragequit is never held, and its dialog says the
+same after a withdrawal from that account's public balance or from any label reverts. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the reverted block's timestamp, which the page reads only by that block's

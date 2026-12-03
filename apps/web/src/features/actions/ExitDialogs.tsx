@@ -13,6 +13,7 @@ import {
 	AmountField,
 	bound,
 	type Guard,
+	LabelWithdrawWarning,
 	OwnerWarning,
 	PayeeField,
 	PublicWithdrawWarning,
@@ -171,6 +172,8 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 			<Callout tone="attn" title="This exit is public">
 				{PUBLIC_LABEL}
 			</Callout>
+			<PublicWithdrawWarning account={account} />
+			<LabelWithdrawWarning />
 			{review ? (
 				<ExitReview
 					payee={review.payee}

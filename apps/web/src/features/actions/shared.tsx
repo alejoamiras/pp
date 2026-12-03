@@ -322,6 +322,19 @@ export function PublicWithdrawWarning({ account }: { account: AztecAddress }) {
 	)
 }
 
+/** Warns, never refuses: a withdrawal from a label that reverted on this page, from any account, can still land. */
+export function LabelWithdrawWarning() {
+	const { tx } = useApp()
+	// No account, so only the page-wide hold that a private exit's revert puts on a public exit answers.
+	if (tx.reverting("exitPublic", null) !== "WAIT_LABEL_WITHDRAW") return null
+	return (
+		<Callout tone="attn" title="A withdrawal from a label may still land">
+			It read as reverted, but another block can carry it until its block is finalized or its deadline has passed. Leaving to the same
+			address now could pay it twice.
+		</Callout>
+	)
+}
+
 /** The page's sentence for a listed revert reason; an unlisted one shows nothing. */
 export function RevertLine({ reason }: { reason: string | undefined }) {
 	const copy = revertCopy(reason)

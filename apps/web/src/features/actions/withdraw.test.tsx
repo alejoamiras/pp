@@ -10,6 +10,8 @@ import { connectAztec, labelRow, receiptsReading, renderApp, signIn } from "../.
 afterEach(cleanup)
 
 const WITHDRAW = "Withdraw to Ethereum"
+const PUBLIC_WARNING = "Your last withdrawal from your public balance may still land"
+const LABEL_WARNING = "A withdrawal from a label may still land"
 const usdc = (n: number) => BigInt(Math.round(n * 1e6))
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 /** The visible reason a disabled button is tied to. */
@@ -234,7 +236,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		await waitFor(() => expect(reasonOf(publicRow().getByRole("button", { name: WITHDRAW }))).toBe(messageOf("WAIT_PUBLIC_WITHDRAW")))
 		const row = labelRow(LABELS.active)
 		expect(["Unshield", WITHDRAW].map((name) => disabled(row.getByRole("button", { name })))).toEqual([false, false])
-		const warning = "Your last withdrawal from your public balance may still land"
+		const warning = PUBLIC_WARNING
 		const label = await openWithdraw(app)
 		label.getByText(warning)
 		await review(app, label, "1")
@@ -247,6 +249,35 @@ describe("the label's withdrawal to Ethereum", () => {
 		await review(app, labels, "1")
 		labels.getByText(warning)
 	})
+
+	test.each([
+		["exitPublic", "PUBLIC_WITHDRAW_REVERTED", PUBLIC_WARNING, LABEL_WARNING],
+		["exitPrivate", "WITHDRAW_REVERTED", LABEL_WARNING, PUBLIC_WARNING],
+	] as const)(
+		"after %s reverts, a ragequit stays open and warns on its form and its review that it may still land",
+		async (action, reverted, warning, other) => {
+			const app = renderApp()
+			await connectAztec(app.user)
+			await screen.findAllByTestId("label-row")
+			app.control.failNext(action, "REVERTED")
+			const from = action === "exitPublic" ? within(screen.getByTestId("public-row")) : labelRow(LABELS.active)
+			await app.user.click(from.getByRole("button", { name: WITHDRAW }))
+			const dialog = within(await screen.findByTestId("action-dialog"))
+			await app.user.click((await review(app, dialog, "5")).getByRole("button", { name: WITHDRAW }))
+			await dialog.findByText(messageOf(reverted))
+			await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+			await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
+			await app.user.click(labelRow(LABELS.active).getByRole("button", { name: /Leave to Ethereum/ }))
+			const quit = within(await screen.findByTestId("action-dialog"))
+			quit.getByText(warning)
+			expect(quit.queryByText(other)).toBeNull()
+			await app.user.click(await quit.findByLabelText(/^40 USDC/))
+			await payTo(app, quit)
+			await app.user.click(quit.getByRole("button", { name: "Review" }))
+			quit.getByText(warning)
+			expect(disabled(within(quit.getByTestId("exit-review")).getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+		},
+	)
 
 	test("the button is closed with Unshield's reason on a label that cannot unshield", async () => {
 		const app = renderApp()
