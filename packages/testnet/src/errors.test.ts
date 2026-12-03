@@ -98,6 +98,20 @@ describe("prints what viem keeps below its summary line, never the URL", () => {
 		expect(firstLine(custom)).toBe('The contract function "pause" reverted.; error: Unauthorized')
 	})
 
+	test("an endpoint cannot fill the status, reason or error labels, and a key cut nowhere before redaction", () => {
+		const forged = new RpcRequestError({
+			body: {},
+			error: { code: -32000, message: "boom", data: { errorName: "Forged", status: 200, reason: "fine" } },
+			url: path,
+		})
+		Object.assign((forged as { cause: object }).cause, { shortMessage: "x", status: 200, reason: "fine", name: "HttpRequestError" })
+		expect(firstLine(forged)).toBe("RPC Request failed.; details: boom")
+		const key = `0x${"cd".repeat(32)}`
+		remember([key])
+		const spaced = new HttpRequestError({ url: path, status: 503, details: `${" \n".repeat(490)}${key}` })
+		expect(firstLine(spaced)).toBe("HTTP request failed.; status: 503; details:  [redacted]")
+	})
+
 	test("bridge-core's open, whose caps lead its message", () => {
 		const capped = new Error(`the open was capped at 30000 gas and 7 wei per gas; ${http429.message}`, { cause: http429 })
 		expect(firstLine(capped)).toBe(

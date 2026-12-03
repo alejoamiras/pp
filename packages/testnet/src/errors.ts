@@ -14,40 +14,43 @@ export function errorName(e: unknown): string {
 /** The longest line a run prints of an error's own words. */
 const MAX_LINE = 500
 
-/** Links of a cause chain read, and characters kept of each piece before the cut. */
+/** Links of a cause chain read. */
 const CHAIN = 8
-const PIECE = 2 * MAX_LINE
 
 /** viem's errors, matched by shape: another copy of viem builds the same fields on its own classes. */
-type ViemShaped = { shortMessage: string; details?: unknown; status?: unknown; reason?: unknown; data?: unknown }
-const viemShaped = (x: unknown): x is ViemShaped =>
-	typeof x === "object" && x !== null && typeof (x as { shortMessage?: unknown }).shortMessage === "string"
+type ViemShaped = Error & { shortMessage: string; details?: unknown; status?: unknown; reason?: unknown; data?: unknown }
+const viemShaped = (x: Error): x is ViemShaped => typeof (x as { shortMessage?: unknown }).shortMessage === "string"
 
-const text = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v.slice(0, PIECE).replace(/\s+/g, " ") : undefined)
+const text = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v.replace(/\s+/g, " ") : undefined)
 
-function chainOf(e: unknown): unknown[] {
-	const links: unknown[] = []
-	for (let x = e; typeof x === "object" && x !== null && links.length < CHAIN; x = (x as { cause?: unknown }).cause) links.push(x)
+/** `e` and its causes while each is an Error: an endpoint's answer under `cause` is a plain object, never read here. */
+function chainOf(e: unknown): Error[] {
+	const links: Error[] = []
+	for (let x = e; x instanceof Error && links.length < CHAIN; x = x.cause) links.push(x)
 	return links
 }
 
 /**
  * What viem keeps below its fixed summary line, from the first viem error along `e`'s cause chain that has
- * each: the HTTP status, a revert's reason, a custom error's name and the endpoint's own words. Never the
- * URL or the request.
+ * each: the HTTP status, a ContractFunctionRevertedError's reason or ABI-decoded error name (an RPC error's
+ * `data` is the endpoint's), and the endpoint's own words. Never viem's URL or request lines.
  */
 function viemFacts(e: unknown): [string, string][] {
 	const links = chainOf(e).filter(viemShaped)
-	const first = (f: (x: ViemShaped) => string | undefined) => links.map(f).find((v) => v !== undefined)
+	const first = (of: ViemShaped[], f: (x: ViemShaped) => string | undefined) => of.map(f).find((v) => v !== undefined)
+	const revert = links.filter((x) => x.name === "ContractFunctionRevertedError")
+	const reason = first(revert, (x) => text(x.reason))
 	const facts: [string, string | undefined][] = [
-		["status", first((x) => (typeof x.status === "number" ? String(x.status) : undefined))],
-		["reason", first((x) => text(x.reason))],
-		["error", first((x) => text((x.data as { errorName?: unknown } | undefined)?.errorName))],
-		["details", first((x) => text(x.details))],
+		["status", first(links, (x) => (typeof x.status === "number" ? String(x.status) : undefined))],
+		["reason", reason],
+		// A reason means a standard Error(string) or Panic revert, whose error name adds nothing.
+		[
+			"error",
+			reason === undefined ? first(revert, (x) => text((x.data as { errorName?: unknown } | undefined)?.errorName)) : undefined,
+		],
+		["details", first(links, (x) => text(x.details))],
 	]
-	// A reason means a standard Error(string) or Panic revert, whose error name adds nothing.
-	const named = facts.filter((f): f is [string, string] => f[1] !== undefined)
-	return named.some(([k]) => k === "reason") ? named.filter(([k]) => k !== "error") : named
+	return facts.filter((f): f is [string, string] => f[1] !== undefined)
 }
 
 /** `e`'s own first line, or viem's summary when `e` is viem's, then each viem fact the line does not already hold. */
@@ -55,7 +58,7 @@ function rawLine(e: unknown): string {
 	const own: unknown = e instanceof Error ? e.message : e
 	const message = typeof own === "string" ? own : String(own)
 	const end = message.search(/[\r\n]/)
-	const head = viemShaped(e) ? (text(e.shortMessage) ?? "") : (end < 0 ? message : message.slice(0, end)).slice(0, PIECE)
+	const head = e instanceof Error && viemShaped(e) ? (text(e.shortMessage) ?? "") : end < 0 ? message : message.slice(0, end)
 	const facts = viemFacts(e).filter(([, v]) => !head.includes(v))
 	return [head, ...facts.map(([k, v]) => `${k}: ${v}`)].join("; ")
 }

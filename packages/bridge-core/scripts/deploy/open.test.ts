@@ -475,6 +475,17 @@ describe("pauseEntries", () => {
 		})
 	})
 
+	it("reads a receipt that carries a `failed` field as a receipt", async () => {
+		const { c, l1, guardian } = chainOf()
+		const read = l1.getTransactionReceipt
+		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async (q: Parameters<typeof read>[0]) => ({
+			...(await read(q)),
+			failed: "an endpoint's field",
+		})
+		await expect(pauseEntries(target(l1), guardian, FAST)).resolves.toMatchObject({ nonce: 5 })
+		expect(c.sent).toHaveLength(1)
+	})
+
 	it("waits through viem's not-found wrapped deeper in the cause chain", async () => {
 		const { c, l1, guardian } = chainOf({ receiptMisses: 2 })
 		const read = l1.getTransactionReceipt

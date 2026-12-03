@@ -493,15 +493,19 @@ async function sendPause(
 	}
 }
 
-/** A receipt read that failed: a gateway's 404 or a lagging backend's "header not found" says nothing about the receipt. */
-type ReadFailed = { failed: unknown }
-const failedRead = (r: TransactionReceipt | ReadFailed | undefined): r is ReadFailed => r !== undefined && "failed" in r
+/**
+ * A receipt read that failed: a gateway's 404 or a lagging backend's "header not found" says nothing about the
+ * receipt. A class, so no receipt an endpoint answers can read as one.
+ */
+class ReadFailed {
+	constructor(readonly error: unknown) {}
+}
 
 async function receiptOf(l1: GuardianL1, hash: Hash): Promise<TransactionReceipt | ReadFailed | undefined> {
 	try {
 		return await l1.getTransactionReceipt({ hash })
 	} catch (e) {
-		return isNotFound(e) ? undefined : { failed: e }
+		return isNotFound(e) ? undefined : new ReadFailed(e)
 	}
 }
 
@@ -517,9 +521,10 @@ const OWN_RECEIPT_READS = 4
 async function ownReceipt(l1: GuardianL1, hash: Hash, timing: ClientTiming, deadline: number): Promise<TransactionReceipt | "taken"> {
 	for (let absent = 0; ; ) {
 		const receipt = await receiptOf(l1, hash)
-		if (receipt && !failedRead(receipt)) return receipt
-		if (receipt && Date.now() >= deadline) throw receipt.failed
-		if (!receipt && ++absent === OWN_RECEIPT_READS) return "taken"
+		if (receipt instanceof ReadFailed) {
+			if (Date.now() >= deadline) throw receipt.error
+		} else if (receipt) return receipt
+		else if (++absent === OWN_RECEIPT_READS) return "taken"
 		await sleep(timing.pollingIntervalMs)
 	}
 }
@@ -535,13 +540,13 @@ async function awaitPause(
 	const deadline = Date.now() + waits.stallMs
 	for (;;) {
 		const receipt = await receiptOf(l1, sent.hash)
-		if (receipt && !failedRead(receipt)) return receipt
+		if (receipt && !(receipt instanceof ReadFailed)) return receipt
 		const mined = await l1.getTransactionCount({ address, blockTag: "latest" })
 		if (mined > sent.nonce) return ownReceipt(l1, sent.hash, timing, deadline)
 		if (Date.now() >= deadline) {
 			if (mined < sent.nonce)
 				throw new PauseError("PAUSE_BLOCKED", mined, `nonce ${mined} has not mined, and this pause waits behind it`)
-			if (receipt) throw receipt.failed
+			if (receipt) throw receipt.error
 			throw new PauseError("PAUSE_STALLED", sent.nonce, "the next nonce has not mined at its fee", sent.hash)
 		}
 		await sleep(timing.pollingIntervalMs)
