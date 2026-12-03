@@ -34,13 +34,13 @@ first) and its own `botPort`. Its runs go to `~/.cache/pp/testnet/<target>-g<n>/
 run id carries `<target>-g<n>`, so the earlier generation's journal, bot and pause stay its own.
 
 `network.botListCadenceSec`, at most 900, is the least Aztec chain time between two of the bot's
-list-changing posts; absent, each change posts at once (see `@pp/asp-bot`). pool1's generation 2 sets
-600 and own generation 2 sets 120.
+list-changing posts; absent, each change posts at once (see `@pp/asp-bot`). pool1's generation 4 sets
+600 and own generation 4 sets 120.
 
 An own file's optional `mockAsp` block bounds what its mock ASP approves of non-owner deposits under
 `asp --any-depositor`, in the asset's base units: `maxValue` per deposit and `valueCap` in total (positive
 decimal strings, `maxValue` at most `valueCap`), `labelCap` labels, and `postWindowSec` between two root
-post attempts (positive integers). An operator target refuses the block. Own generation 2 sets 1,000 tUSD,
+post attempts (positive integers). An operator target refuses the block. Own generation 4 sets 1,000 tUSD,
 100,000 tUSD, 2,000 labels and 120 s.
 
 An operator target's `operator` block records the pool as it was reviewed, at the block it names: each
