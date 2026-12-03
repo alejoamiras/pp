@@ -5,17 +5,7 @@
  * by default); and the labels of one send never repeat across its transactions, so no transaction depends on the
  * wallet having seen an earlier one's nullifiers.
  */
-import {
-	ACCOUNT_INIT_NULLIFIERS,
-	exitFits,
-	MAX_LABELS_PER_TX,
-	type PartShape,
-	partShape,
-	spendCap,
-	TX_NULLIFIER_BUDGET,
-	txNullifiers,
-	worstHandshakes,
-} from "./chunks"
+import { exitFits, fitsOneTx, MAX_LABELS_PER_TX, type PartShape, partShape, spendCap } from "./chunks"
 
 /** One label's part of a send. */
 export interface LabelSend {
@@ -82,20 +72,10 @@ function payerOf<R>(f: LabelFunds<R>): Payer | null {
 }
 
 /**
- * Only a send's last part pays less than its label's cap, so only it can return change it would not at its cap.
- * Each transaction keeps room for that: the change note's nullifier and its handshake's. Its notes are no more
- * than at the cap.
- */
-const CHANGE_RESERVE = 2
-
-/** A send's packing rule: one `transfer_private_labels` call, under the nullifier rule with room for the last part's change. */
-export const sendFits = (parts: readonly PartShape[]): boolean =>
-	parts.length <= MAX_LABELS_PER_TX &&
-	txNullifiers(parts, worstHandshakes(parts), ACCOUNT_INIT_NULLIFIERS) + CHANGE_RESERVE <= TX_NULLIFIER_BUDGET
-
-/**
  * `able` in pay order, each with the transaction it rides in, packed next-fit until `maxTxs` transactions are full.
- * One part alone fits either rule (a send's at most 3 + 12 + 2), so a new transaction never starts over budget. A
+ * One part alone fits either rule (a send's at most 3 + 10), so a new transaction never starts over budget. A
+ * send's last part may pay less than its label's cap: it takes no more notes than at the cap, and change is free, so
+ * it fits where its cap's part was packed. A
  * `maxTxs` that is not a whole number rounds down; `NaN` admits none.
  */
 function packed(able: readonly Payer[], { maxTxs, rule = "send" }: SendLimits): { payer: Payer; tx: number }[] {
@@ -171,13 +151,12 @@ export function payEvenShares(caps: readonly bigint[], amount: bigint): bigint[]
 }
 
 /**
- * Each rule's packing and split, bound so they never mix: even shares make change on every part, which only the
- * exit rule's budget holds. One-amount exits and unshields share evenly because a ticket or credit that equals a
- * label's whole balance can be matched to the bridge that funded it, and a tiny last ticket costs more to collect
+ * Each rule's packing and split. One-amount exits and unshields share evenly because a ticket or credit that equals
+ * a label's whole balance can be matched to the bridge that funded it, and a tiny last ticket costs more to collect
  * than it pays.
  */
 const RULES: Record<PlanRule, { fits(parts: readonly PartShape[]): boolean; split(caps: readonly bigint[], amount: bigint): bigint[] }> = {
-	send: { fits: sendFits, split: payLargestFirst },
+	send: { fits: fitsOneTx, split: payLargestFirst },
 	exit: { fits: exitFits, split: payEvenShares },
 }
 

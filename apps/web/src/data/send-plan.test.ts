@@ -123,13 +123,16 @@ describe("a send's plan", () => {
 		expect(sendMax([funded(1n, [10n], 0n)], LIMITS)).toMatchObject({ max: 0n, capped: false, skipped: [] })
 	})
 
-	test("packs whole labels by the nullifier rule: six of eight 10-unit notes carry 400 in one transaction and 480 in two", () => {
-		const six = Array.from({ length: 6 }, (_, i) => funded(BigInt(i + 1), notesOf(8, 10n)))
-		expect(sendMax(six, { maxTxs: 1 })).toMatchObject({ max: 400n, capped: true })
-		expect(sendMax(six, { maxTxs: 2 })).toMatchObject({ max: 480n, capped: false })
-		expect(planSend(six, 401n, { maxTxs: 1 })).toMatchObject({ refuse: "OVER_MAX", max: 400n })
-		const whole = planSend(six, 480n, { maxTxs: 2 })
-		expect("txs" in whole && whole.txs.map((tx) => tx.length)).toEqual([5, 1])
+	test("packs whole labels by the nullifier rule: seven of eight 10-unit notes carry 480 in one transaction and 560 in two", () => {
+		const seven = Array.from({ length: 7 }, (_, i) => funded(BigInt(i + 1), notesOf(8, 10n)))
+		expect(sendMax(seven, { maxTxs: 1 })).toMatchObject({ max: 480n, capped: true })
+		expect(sendMax(seven, { maxTxs: 2 })).toMatchObject({ max: 560n, capped: false })
+		expect(planSend(seven, 481n, { maxTxs: 1 })).toMatchObject({ refuse: "OVER_MAX", max: 480n })
+		const whole = planSend(seven, 560n, { maxTxs: 2 })
+		expect("txs" in whole && whole.txs.map((tx) => tx.length)).toEqual([6, 1])
+		// The last part returns change and still rides with the five whole labels before it.
+		const changed = planSend(seven, 475n, { maxTxs: 1 })
+		expect("txs" in changed && changed.txs.map((tx) => tx.map((p) => p.amount))).toEqual([[80n, 80n, 80n, 80n, 80n, 75n]])
 	})
 
 	test("the max counts only what maxTxs transactions carry, and capped says a label that could pay was left out", () => {
