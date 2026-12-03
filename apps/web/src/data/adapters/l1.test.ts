@@ -10,6 +10,8 @@ const TARGET = { l1ChainId: 31337, l1RpcUrl: "http://127.0.0.1:8545" }
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
 const PORTAL: Address = "0x00000000000000000000000000000000000000d4"
 const TX: Hash = `0x${"ab".repeat(32)}`
+/** A selector and one argument word, so the differential sees a send's calldata forwarded too. */
+const CALLDATA: Hex = `0x5e7713e0${"00".repeat(31)}2a`
 
 /** A wallet on `chainId` that logs every request and each send's `from`, and answers a send with `TX`. */
 function wallet(chainId: number) {
@@ -47,7 +49,7 @@ describe("the stack's Ethereum port", () => {
 			via === "settle"
 				? l1.settleWallet({ sender: SENDER, demo: false }, () => {})
 				: l1.spendWallet({ sender: SENDER, demo: false } as Attempt, () => {}, { sent: (h) => calls.push(`sent ${h}`) })
-		const outcome = await client.sendTransaction({ to: PORTAL, value: 0n }).then(
+		const outcome = await client.sendTransaction({ to: PORTAL, value: 0n, data: CALLDATA }).then(
 			(hash) => ({ hash }),
 			(e: unknown) => {
 				const chain: unknown[] = []
@@ -85,6 +87,10 @@ describe("the stack's Ethereum port", () => {
 		async (_, answer) => {
 			for (const via of ["settle", "spend"] as const) {
 				const plain = await collectThrough(answer, false, via)
+				expect(
+					plain.calls.some((c) => c.includes(CALLDATA)),
+					via,
+				).toBe(true)
 				expect(await collectThrough(answer, true, via), via).toEqual(plain)
 			}
 		},
