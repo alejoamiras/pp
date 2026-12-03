@@ -136,7 +136,7 @@ balance notes tagged under an interactive handshake that the holder's wallet sig
 (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key (`eph_pk.x`);
 and a self-delivered note lost as [Delivery](#delivery) describes. A wallet that signs interactive
 handshakes must back up each key. A wallet that cannot sign one, such as the embedded test wallet, is
-not affected by the first.
+not affected by the first unless the account signed one in another wallet.
 
 The first exception exists because a handshake belongs to the (sender, recipient) pair across every app.
 The token asks for a non-interactive handshake, which is announced on chain, but aztec-nr reuses any
