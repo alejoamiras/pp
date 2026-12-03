@@ -13,7 +13,7 @@ import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { registeredBy } from "../capabilities"
-import { assertOneTx, assertSpendable, MAX_EXIT_LABELS_PER_TX, MAX_LABELS_PER_TX } from "../chunks"
+import { assertOneTx, assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX, MAX_LABELS_PER_TX, sendsAsPair } from "../chunks"
 import { AllowListError, BridgeFailure, codeOf, NothingSent } from "../errors"
 import { NO_LIST_CODES, noListCode, spendFresh } from "../list-post"
 import { isAztecPoint } from "../parse"
@@ -177,6 +177,13 @@ async function unmovedSince(allowList: TokenSendDeps["allowList"], record: Allow
 /** A label path as the token's methods take it. */
 export const pathArg = (p: LabelPath) => ({ index: p.index, depth: p.depth, siblings: [...p.siblings] })
 
+/** One part of a pair entry (`LabelPart`): `a` of its label on `path`. */
+export const labelPart = (a: { amount: bigint; label: bigint }, path: LabelPath) => ({
+	amount: a.amount,
+	label: new Fr(a.label),
+	path: pathArg(path),
+})
+
 /**
  * The token's sends as payloads paid by the SponsoredFPC; the label spends carry a path `checkedPath`
  * read. Building one asks nothing of `wallet`; it only carries the contract handle.
@@ -206,21 +213,34 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 			const args = slot((i) => (paths[i] ? pathArg(paths[i]) : undefined), unused)
 			return token(wallet).methods.transfer_private_labels(sdk(to), amounts, labels, args).request({ fee })
 		},
+		/** Both parts in one `transfer_private_pair`, part `i` on `paths[i]`. */
+		transferPair: (
+			wallet: Wallet,
+			to: AztecAddress,
+			parts: readonly { amount: bigint; label: bigint }[],
+			paths: readonly LabelPath[],
+		): Promise<ExecutionPayload> =>
+			token(wallet)
+				.methods.transfer_private_pair(
+					sdk(to),
+					parts.map((a, i) => labelPart(a, paths[i] as LabelPath)),
+				)
+				.request({ fee }),
 		unshield: (wallet: Wallet, a: { amount: bigint; label: bigint }, path: LabelPath): Promise<ExecutionPayload> =>
 			token(wallet).methods.unshield(a.amount, new Fr(a.label), pathArg(path)).request({ fee }),
-		/** One `unshield` per part, part `i` on `paths[i]`, behind one sponsored payment. */
+		/**
+		 * Part `i` on `paths[i]`, behind one sponsored payment, in the calls `inPairs` groups: two parts to an
+		 * `unshield_pair`, any other to `unshield`. Each call credits its parts' total.
+		 */
 		unshieldLabels: async (
 			wallet: Wallet,
 			parts: readonly { amount: bigint; label: bigint }[],
 			paths: readonly LabelPath[],
 		): Promise<ExecutionPayload> => {
+			const { methods } = token(wallet)
 			const calls: ExecutionPayload[] = []
-			for (const [i, a] of parts.entries())
-				calls.push(
-					await token(wallet)
-						.methods.unshield(a.amount, new Fr(a.label), pathArg(paths[i] as LabelPath))
-						.request(),
-				)
+			for (const [one, two] of inPairs(parts.map((a, i) => labelPart(a, paths[i] as LabelPath))))
+				calls.push(await (two ? methods.unshield_pair([one, two]) : methods.unshield(one.amount, one.label, one.path)).request())
 			return sponsoredBatch(d.sponsoredFpc, calls)
 		},
 		shield: (wallet: Wallet, a: { to: AztecAddress; amount: bigint }): Promise<ExecutionPayload> =>
@@ -228,7 +248,7 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 	}
 }
 
-type TokenSend = "transferPrivate" | "transferLabels" | "unshield" | "shield"
+type TokenSend = "transferPrivate" | "transferLabels" | "transferPair" | "unshield" | "shield"
 
 /**
  * Each part's label notes, read after the checks' wait, so notes spent or arrived meanwhile (from another tab)
@@ -289,7 +309,10 @@ export function stackTokenSends(
 			assertRecipient(to)
 			const labels = rows.map((s) => s.label)
 			return checkedSend(d.allowList, labels, on, async (paths, hooks) => {
-				assertOneTx(await partsNow(d, from, rows))
+				const parts = await partsNow(d, from, rows)
+				assertOneTx(parts)
+				if (sendsAsPair(parts.map((p) => p.notes)))
+					return send("transferPair", from, hooks, (wallet) => payloads.transferPair(wallet, to, rows, paths))
 				return send("transferLabels", from, hooks, (wallet) => payloads.transferLabels(wallet, to, rows, paths))
 			})
 		},

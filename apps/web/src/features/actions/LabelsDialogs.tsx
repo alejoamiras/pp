@@ -4,6 +4,7 @@ import type { Address } from "viem"
 import { type AnswersAt, rereadFrom } from "../../app/answers"
 import { useApp } from "../../app/context"
 import { ALLOW_LIST_KEY } from "../../app/queries"
+import { inPairs } from "../../data/chunks"
 import { changesOf } from "../../data/pending"
 import type { LabelSend } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
@@ -25,13 +26,14 @@ const WORDS: Record<LabelsAction, SpendWords> = {
 
 const END: Record<LabelsAction, EndCopy> = {
 	exitPrivate: {
-		done: "The exit is on Aztec, one ticket per label. Collect each on Ethereum from Exits once its epoch is proven.",
+		done: "The exit is on Aztec, one ticket for each label or pair of labels. Collect each on Ethereum from Exits once its epoch is proven.",
 		verb: "Withdraw",
 	},
 	unshield: { done: "Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.", verb: "Unshield" },
 }
 
-const UNSHIELD_PUBLIC = "Public: your Aztec account and each label's amount, credited to your public balance."
+const UNSHIELD_PUBLIC =
+	"Public: your Aztec account and each credit to your public balance, one for every two labels in a transaction (their total) and one for a label left over."
 
 const TICKETS_PAYER =
 	"Each ticket is collected in its own Ethereum transaction, paid in gas by a funded Ethereum account. Not your pool owner's: collecting from it links the owner to this payee in public."
@@ -40,12 +42,21 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
 
 const labelsIn = (steps: readonly { sends: readonly unknown[] }[]) => steps.reduce((n, s) => n + s.sends.length, 0)
 
-/** What an exit across labels makes public once each transaction lands on Aztec: one ticket per label, all to the one payee. */
+/** An exit's tickets: one per call, as `inPairs` groups each transaction's labels. */
+const ticketsIn = (steps: readonly { sends: readonly LabelSend[] }[]) => steps.reduce((n, s) => n + inPairs(s.sends).length, 0)
+
+/** What each of an exit's tickets carries. */
+function ticketAmounts(tickets: number, labels: number): string {
+	if (tickets === labels) return "each with its label's amount"
+	return labels === 2 * tickets ? "each with two labels' total" : "each with one label's amount or two labels' total"
+}
+
+/** What an exit across labels makes public once each transaction lands on Aztec: one ticket per call, all to the one payee. */
 function exitPublic(steps: readonly SeriesStep[]): string {
-	const tickets = labelsIn(steps)
+	const tickets = ticketsIn(steps)
 	if (tickets === 1) return PRIVATE_PUBLIC
-	const shared = steps.some((s) => s.sends.length > 1) ? " Tickets in one Aztec transaction also show they share a sender." : ""
-	return `Public: ${tickets} tickets to this payee, each with its label's amount. No ticket names your Aztec account or a label, but the payee links them, and the amounts and timing can still link them to you.${shared}`
+	const shared = steps.some((s) => inPairs(s.sends).length > 1) ? " Tickets in one Aztec transaction also show they share a sender." : ""
+	return `Public: ${tickets} tickets to this payee, ${ticketAmounts(tickets, labelsIn(steps))}. No ticket names your Aztec account or a label, but the payee links them, and the amounts and timing can still link them to you.${shared}`
 }
 
 /** Before the review or the click: the approvals, then which labels pay what in each transaction. No time: none is measured for these calls. */
@@ -207,14 +218,19 @@ interface ExitReviewed {
 function ExitLabelsReview(p: { r: ExitReviewed; closed: string | undefined; onBack(): void; onConfirm(): void }) {
 	const { r, onBack, onConfirm } = p
 	const facts = useFactsOf()
-	const tickets = labelsIn(r.steps)
+	const tickets = ticketsIn(r.steps)
+	const labels = labelsIn(r.steps)
 	return (
 		<div className="grid gap-3" data-testid="exit-review">
 			<Facts
 				facts={[
 					{ key: "payee", term: "Payee on Ethereum", value: r.payee, mono: true },
 					facts.amount(r.amount),
-					{ key: "tickets", term: "Tickets", value: `${tickets}, one per label` },
+					{
+						key: "tickets",
+						term: "Tickets",
+						value: tickets === labels ? `${tickets}, one per label` : `${tickets}, for ${labels} labels`,
+					},
 				]}
 			/>
 			<PlanPreview txs={r.steps.map((s) => s.sends)} />
@@ -252,7 +268,7 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 		const summary = [
 			{ key: "payee", term: "Payee on Ethereum", value: r.payee, mono: true },
 			facts.amount(r.amount),
-			{ key: "tickets", term: "Tickets", value: String(labelsIn(r.steps)) },
+			{ key: "tickets", term: "Tickets", value: String(ticketsIn(r.steps)) },
 		]
 		const series: Series = { steps: r.steps, summary }
 		const on = bound(live, account, { fail: (code) => s.series.fail(series, code) })

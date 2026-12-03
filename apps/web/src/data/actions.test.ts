@@ -22,7 +22,7 @@ function answer(edit: (caps: Cap[]) => Cap[] = (c) => c): unknown {
 }
 const without = (type: string) => (caps: Cap[]) => caps.filter((c) => c.type !== type)
 const allowed = (ans: unknown, action: AztecAction) => canDispatch(parseGrant(request, ans), action, "2b", T)
-const SENDS: AztecAction[] = ["claim", "ragequit", "transferPrivate", "transferLabels", "unshield"]
+const SENDS: AztecAction[] = ["claim", "ragequit", "transferPrivate", "transferLabels", "transferPair", "unshield", "unshieldPair"]
 
 describe("dispatch", () => {
 	test("allows what was requested and granted in full", () => {
@@ -81,23 +81,30 @@ describe("dispatch", () => {
 		expect(parseGrant({ capabilities: [...request.capabilities, { type: "transaction", scope: "*" }] }, answer())).toMatchObject(none)
 		// Every send rides the sponsor's call: without its send scope no send goes out, while a view still may.
 		const noSponsor = scoped((s) => s.filter((p) => p.contract !== T.sponsoredFpc))
-		expect([...SENDS, "publicBalance" as const].map((a) => allowed(noSponsor, a))).toEqual([false, false, false, false, false, true])
+		expect([...SENDS, "publicBalance" as const].map((a) => allowed(noSponsor, a))).toEqual([...SENDS.map(() => false), true])
 	})
 
 	// The Send dialog reads only `transferLabels` for its button, though a one-label transaction goes through `transferPrivate`.
-	test.each(["transfer_private", "transfer_private_labels"])("a wallet that leaves out the token's %s is granted neither send", (fn) => {
-		const drop = (scope: unknown) => (scope as Cap[]).filter((p) => p.function !== fn)
-		const held = answer((caps) =>
-			caps.map((c) =>
-				c.type === "transaction"
-					? { ...c, scope: drop(c.scope) }
-					: c.type === "simulation"
-						? { ...c, transactions: { scope: drop((c.transactions as Cap).scope) } }
-						: c,
-			),
-		)
-		expect([allowed(held, "transferPrivate"), allowed(held, "transferLabels")]).toEqual([false, false])
-	})
+	test.each(["transfer_private", "transfer_private_labels", "transfer_private_pair"])(
+		"a wallet that leaves out the token's %s is granted no send",
+		(fn) => {
+			const drop = (scope: unknown) => (scope as Cap[]).filter((p) => p.function !== fn)
+			const held = answer((caps) =>
+				caps.map((c) =>
+					c.type === "transaction"
+						? { ...c, scope: drop(c.scope) }
+						: c.type === "simulation"
+							? { ...c, transactions: { scope: drop((c.transactions as Cap).scope) } }
+							: c,
+				),
+			)
+			expect([allowed(held, "transferPrivate"), allowed(held, "transferLabels"), allowed(held, "transferPair")]).toEqual([
+				false,
+				false,
+				false,
+			])
+		},
+	)
 
 	test("a grant held from before the one-call send refuses the batch before the port is called", async () => {
 		const drop = (scope: unknown) => (scope as Cap[]).filter((p) => p.function !== "transfer_private_labels")
@@ -144,14 +151,14 @@ describe("dispatch", () => {
 	test("a send that reads before its handoff, or sends several functions, needs every one of them granted", async () => {
 		const needs: [keyof AztecPort, AztecAction[]][] = [
 			["transferPrivate", ["transferPrivate", "notes"]],
-			["transferBatch", ["transferLabels", "notes"]],
+			["transferBatch", ["transferLabels", "transferPair", "notes"]],
 			["unshield", ["unshield", "notes"]],
-			["unshieldBatch", ["unshield", "notes"]],
+			["unshieldBatch", ["unshield", "unshieldPair", "notes"]],
 			["ragequit", ["ragequit", "notes"]],
 			["shield", ["shield", "publicBalance"]],
 			["exitPublic", ["exitPublic", "publicBalance"]],
 			["exitPrivate", ["exitPrivate", "notes"]],
-			["exitPrivateBatch", ["exitPrivate", "notes"]],
+			["exitPrivateBatch", ["exitPrivate", "exitPrivatePair", "notes"]],
 			["openRequest", ["openRequest", "requestCodes"]],
 			["payRequest", ["payRequest", "publicBalance"]],
 		]
@@ -192,10 +199,10 @@ describe("the contracts an action's call registers", () => {
 		return parseGrant(req, { granted })
 	}
 
-	test("a grant that keeps the hub and drops the token refuses the four hub actions, whose calls run the token", () => {
+	test("a grant that keeps the hub and drops the token refuses the five hub actions, whose calls run the token", () => {
 		const hubOnly = grantAt("2e", [T.hub])
 		expect(hubOnly.contracts).toEqual([T.hub])
-		const hubActions = ["claim", "ragequit", "exitPublic", "exitPrivate"] as const
+		const hubActions = ["claim", "ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"] as const
 		expect(hubActions.map((a) => dispatchRefusal(hubOnly, a, "2e", T))).toEqual(hubActions.map(() => "NOT_GRANTED"))
 	})
 
@@ -208,10 +215,13 @@ describe("the contracts an action's call registers", () => {
 		["publicBalance", "2b"],
 		["transferPrivate", "2b"],
 		["transferLabels", "2b"],
+		["transferPair", "2b"],
 		["unshield", "2b"],
+		["unshieldPair", "2b"],
 		["shield", "2c"],
 		["exitPublic", "2d"],
 		["exitPrivate", "2e"],
+		["exitPrivatePair", "2e"],
 		["openRequest", "2c"],
 		["payRequest", "2c"],
 		["requestCodes", "2c"],

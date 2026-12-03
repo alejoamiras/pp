@@ -48,16 +48,17 @@ export function assertSpendable(noteValues: readonly bigint[], amount: bigint): 
 /** Labels one `transfer_private_labels` call pays: the token's `MAX_LABELS`. */
 export const MAX_LABELS_PER_TX = 8
 
-/** Labels one `exit_private` or `unshield` call spends. */
-export const EXIT_LABELS_PER_CALL = 1
-
-/** Labels one transaction of exits or unshields spends: one call per `EXIT_LABELS_PER_CALL` labels, behind one sponsored payment. */
-export const MAX_EXIT_LABELS_PER_TX = SPONSORED_CALLS_PER_TX * EXIT_LABELS_PER_CALL
+/**
+ * Labels one transaction of exits or unshields spends, behind one sponsored payment: two to each pair call
+ * (`exit_private_pair`, `unshield_pair`) and the rest to single calls (`inPairs`), at most one call each.
+ */
+export const MAX_EXIT_LABELS_PER_TX = SPONSORED_CALLS_PER_TX
 
 /**
- * Whether one transaction of exits or unshields carries `parts`. Only the entrypoint's calls bind: four calls of 8
- * notes with change, in an account's first transaction, stay well inside the nullifier budget, and on the local
- * network they used 4 of 8 messages and 8 public calls.
+ * Whether one transaction of exits or unshields carries `parts`. Only the entrypoint's calls bind: four single calls
+ * of 8 notes with change, in an account's first transaction, stay well inside the nullifier budget, and on the local
+ * network they used 4 of 8 messages and 8 public calls. As two pair calls the same labels nullify the same notes
+ * and use fewer messages and calls.
  */
 export const exitFits = (parts: readonly PartShape[]): boolean => parts.length <= MAX_EXIT_LABELS_PER_TX
 
@@ -145,4 +146,39 @@ export function singleCallAmounts(noteValues: readonly bigint[]): bigint[] {
 		out.push(sum)
 	}
 	return out
+}
+
+/**
+ * The calls of one exit or unshield transaction: `rows` in order, two to a pair call while their amounts total less
+ * than 2^128, else one alone. A pair call sums its parts as a u128 before any write, so a total past it would fail in
+ * the wallet, after the handoff.
+ */
+export function inPairs<T extends { amount: bigint }>(rows: readonly T[]): ([T] | [T, T])[] {
+	const out: ([T] | [T, T])[] = []
+	for (let i = 0; i < rows.length; ) {
+		const [one, two] = [rows[i] as T, rows[i + 1]]
+		const paired = two !== undefined && one.amount + two.amount < 1n << 128n
+		out.push(paired ? [one, two] : [one])
+		i += paired ? 2 : 1
+	}
+	return out
+}
+
+/** Notes `transfer_private_pair` spends across its two parts: the call's 16 nullifiers less its two deliveries'. */
+export const SEND_PAIR_MAX_NOTES = 14
+
+/** Notes two labels may hold for their send to go as a pair: one spare in each, for a note a send to self or a claim made elsewhere adds before the wallet's simulation. */
+export const SEND_PAIR_HELD = SEND_PAIR_MAX_NOTES - 2
+
+/**
+ * Whether a two-label send goes through `transfer_private_pair` rather than `transfer_private_labels`: when the notes
+ * each label holds, `held` as read right before the send, counted to at most 8, sum to at most `SEND_PAIR_HELD`.
+ * A part takes a prefix of its label's notes, largest first, so it can need more than its label held only once a
+ * note of that label arrives while others are spent before the wallet's simulation: a payment under the label, from
+ * someone else or from this account's own send or claim elsewhere. The spare absorbs one such note in each label;
+ * past it, the wallet refuses the pair after the handoff.
+ */
+export function sendsAsPair(held: readonly (readonly bigint[])[]): boolean {
+	const most = (notes: readonly bigint[]) => Math.min(notes.filter((v) => v > 0n).length, MAX_NOTES_PER_BURN)
+	return held.length === 2 && held.reduce((n, notes) => n + most(notes), 0) <= SEND_PAIR_HELD
 }

@@ -230,7 +230,7 @@ describe("withdrawals to Ethereum", () => {
 		for (const r of [absent, refused, spent, moved]) expect(r.wallet.sendTx).not.toHaveBeenCalled()
 	})
 
-	test("an exit across labels is the sponsor then one exit_private per label to the one payee, each on its path from one record, notes read after the checks", async () => {
+	test("an exit across labels is the sponsor, then two labels to each exit_private_pair and a lone last one to exit_private, to the one payee, each on its path from one record, notes read after the checks", async () => {
 		const r = rig()
 		r.allowList.check.mockImplementation(async (_v, label) => ({
 			state: "ACTIVE",
@@ -239,6 +239,7 @@ describe("withdrawals to Ethereum", () => {
 		const sends = [
 			{ label: 77n, amount: 5n },
 			{ label: 78n, amount: 4n },
+			{ label: 79n, amount: 3n },
 		]
 		const hooks = on()
 		await expect(r.port.exitPrivateBatch(ME, { payee: PAYEE, sends }, hooks)).resolves.toMatchObject({ status: "success" })
@@ -246,17 +247,39 @@ describe("withdrawals to Ethereum", () => {
 		expect(p.feePayer?.toString()).toBe(FPC)
 		expect(p.calls.map((c) => [c.to.toString(), c.name])).toEqual([
 			[FPC, "sponsor_unconditionally"],
-			[HUB, "exit_private"],
+			[HUB, "exit_private_pair"],
 			[HUB, "exit_private"],
 		])
-		expect(p.calls.slice(1).map((c) => c.args.slice(0, 7).map((a) => a.toBigInt()))).toEqual(
-			sends.map((s) => [BigInt(TOKEN), BigInt(PAYEE), s.amount, s.label, 1n, 1n, s.label]),
-		)
-		const [first, second] = r.allowList.check.mock.calls.map(([v]) => v)
-		expect(first, "both labels are checked against one record").toBe(second)
-		expect(r.notes.mock.calls.map(([, l]) => l)).toEqual([77n, 78n])
-		expect(r.notes.mock.invocationCallOrder[0]).toBeGreaterThan(r.allowList.check.mock.invocationCallOrder[1] ?? 0)
+		// (token, payee, then each part as amount, label and its path: index, depth, siblings), a part as wide as the
+		// lone call's arguments past its token and payee.
+		const [pair, lone] = p.calls.slice(1).map((c) => c.args.map((a) => a.toBigInt())) as [bigint[], bigint[]]
+		const part = lone.length - 2
+		const [a, b, c] = sends.map((s) => [s.amount, s.label, 1n, 1n, s.label])
+		expect([pair.slice(0, 7), pair.slice(2 + part, 7 + part), lone.slice(0, 7), pair.length]).toEqual([
+			[BigInt(TOKEN), BigInt(PAYEE), ...(a ?? [])],
+			b,
+			[BigInt(TOKEN), BigInt(PAYEE), ...(c ?? [])],
+			2 + 2 * part,
+		])
+		expect(r.client.exitPrivatePayload, "each part is refused alone first").toHaveBeenCalledTimes(3)
+		const checked = r.allowList.check.mock.calls.map(([v]) => v)
+		expect(new Set(checked).size, "every label is checked against one record").toBe(1)
+		expect(r.notes.mock.calls.map(([, l]) => l)).toEqual([77n, 78n, 79n])
+		expect(r.notes.mock.invocationCallOrder[0]).toBeGreaterThan(r.allowList.check.mock.invocationCallOrder[2] ?? 0)
 		expect(hooks.handoff).toHaveBeenCalledOnce()
+	})
+
+	test("an exit pair whose total would pass a u128 goes as an exit_private, and the next part pairs with the one after it", async () => {
+		const half = 1n << 127n
+		const r = rig()
+		r.notes.mockImplementation(async () => [half])
+		const sends = [
+			{ label: 77n, amount: half },
+			{ label: 78n, amount: half },
+			{ label: 79n, amount: 1n },
+		]
+		await expect(r.port.exitPrivateBatch(ME, { payee: PAYEE, sends }, on())).resolves.toMatchObject({ status: "success" })
+		expect(sentPayload(r).calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "exit_private", "exit_private_pair"])
 	})
 
 	test("an exit across labels sends nothing when one label is absent or one label's notes no longer cover it", async () => {

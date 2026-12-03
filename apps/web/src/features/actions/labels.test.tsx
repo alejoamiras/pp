@@ -9,6 +9,7 @@ import type { AztecSendHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { connectAztec, labelRow, receiptsReading, renderApp, seededStore } from "../../test-utils/app"
 import { shortHex } from "../../ui"
+import { PRIVATE_PUBLIC } from "./ExitDialogs"
 
 afterEach(() => {
 	cleanup()
@@ -125,7 +126,7 @@ describe("one amount from as many labels as it takes", () => {
 		},
 	)
 
-	test("Withdraw to Ethereum reviews one ticket per label, four labels to an approval, and sends each transaction to the payee", async () => {
+	test("Withdraw to Ethereum reviews one ticket for each pair of labels, four labels to an approval, and sends each transaction to the payee", async () => {
 		const b = batches()
 		const app = renderApp({ store: withLabels([10, 10, 10, 10]), patch: b.patch })
 		const dialog = await open(app, "Withdraw to Ethereum")
@@ -133,26 +134,24 @@ describe("one amount from as many labels as it takes", () => {
 		const r = await review(app, dialog, "75")
 		expect(within(r.getByTestId("send-preview")).getByText(/approvals? in your wallet/).textContent).toBe("2 approvals in your wallet")
 		expect(previewLabels(r)).toEqual([[LABELS.active, ...EXTRA.slice(0, 3)], [EXTRA[3]]])
-		r.getByText("5, one per label")
+		r.getByText("3, for 5 labels")
 		expect(r.getByTestId("exit-public").textContent).toMatch(
-			/^Public: 5 tickets to this payee, each with its label's amount\..* share a sender\.$/,
+			/^Public: 3 tickets to this payee, each with one label's amount or two labels' total\..* share a sender\.$/,
 		)
 		await app.user.click(r.getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("done")
 		expect(b.calls).toEqual([[LABELS.active, ...EXTRA.slice(0, 3)], [EXTRA[3]]])
 		expect(b.payees).toEqual([PAYEE, PAYEE])
 		// Even shares across the series, not per transaction: the 10s hold less than 15 and pay all; the 40 pays 35.
-		// The first transaction's four tickets share its hash, one message each.
-		const exits = app.control.state().exits.slice(-5)
+		// The first transaction's two tickets, one for each pair's total, share its hash, one message each.
+		const exits = app.control.state().exits.slice(-3)
 		expect(exits.map((e) => [e.amount, e.messageIndexInTx])).toEqual([
-			[String(usdc(35)), 0],
-			[String(usdc(10)), 1],
-			[String(usdc(10)), 2],
-			[String(usdc(10)), 3],
+			[String(usdc(35 + 10)), 0],
+			[String(usdc(10 + 10)), 1],
 			[String(usdc(10)), 0],
 		])
 		expect(new Set(exits.map((e) => e.l2TxHash)).size).toBe(2)
-		expect(new Set(exits.slice(0, 4).map((e) => e.l2TxHash)).size).toBe(1)
+		expect(new Set(exits.slice(0, 2).map((e) => e.l2TxHash)).size).toBe(1)
 	})
 
 	test("Unshield moves two labels to the public balance in one approval, an even share from each", async () => {
@@ -195,7 +194,8 @@ describe("one amount from as many labels as it takes", () => {
 			.state()
 			.exits.slice(before)
 			.map((e) => BigInt(e.amount))
-		expect([amounts.length, amounts.reduce((a, v) => a + v, 0n)]).toEqual([5, usdc(80)])
+		// Two pairs' tickets from the first transaction, then the rest's.
+		expect([amounts.length, amounts.reduce((a, v) => a + v, 0n)]).toEqual([3, usdc(80)])
 	})
 
 	test("a withdrawal confirms what its review showed: a refetch under Review changes neither, and the send refuses the moved list before the wallet", async () => {
@@ -226,6 +226,9 @@ describe("one amount from as many labels as it takes", () => {
 		await waitFor(() => labelRow(EXTRA[0]).getByText("1"))
 		expect(previewLabels(r)).toEqual([[LABELS.active, EXTRA[0]]])
 		r.getByText("45 USDC")
+		// Two labels in one transaction make one ticket of their total, as public as one label's.
+		r.getByText("1, for 2 labels")
+		expect(r.getByTestId("exit-public").textContent).toBe(PRIVATE_PUBLIC)
 		await app.user.click(r.getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("failed")
 		// Even shares of 45: the 10 holds less than its share and pays all of it.

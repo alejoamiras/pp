@@ -80,13 +80,19 @@ export function walletCalls(frame: Frame, method: string): Promise<number> {
 	}, method)
 }
 
-/** Arms `frame`'s wallet: its next `method` call parks unanswered until `releaseHeld`. */
-export function holdNext(frame: Frame, method: string): Promise<void> {
-	return frame.evaluate((m) => {
-		const control = window.__ppTestWallet
-		if (!control) throw new Error("the wallet frame exposes no __ppTestWallet")
-		control.holdNext(m)
-	}, method)
+/**
+ * Arms `frame`'s wallet: its next `method` call parks unanswered until `releaseHeld`, or with `pattern` its next one
+ * whose serialized arguments contain it; a call that does not match runs as usual.
+ */
+export function holdNext(frame: Frame, method: string, pattern?: string): Promise<void> {
+	return frame.evaluate(
+		([m, p]) => {
+			const control = window.__ppTestWallet
+			if (!control) throw new Error("the wallet frame exposes no __ppTestWallet")
+			control.holdNext(m, p)
+		},
+		[method, pattern] as const,
+	)
 }
 
 /** Runs every call `frame`'s wallet holds as if it had never been held; how many there were. */

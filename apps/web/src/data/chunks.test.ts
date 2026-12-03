@@ -4,11 +4,13 @@ import {
 	assertSpendable,
 	exitFits,
 	fitsOneTx,
+	inPairs,
 	MAX_EXIT_LABELS_PER_TX,
 	MAX_NOTES_PER_BURN,
 	type PartShape,
 	partShape,
 	ragequitChunks,
+	sendsAsPair,
 	singleCallAmounts,
 	TX_NULLIFIER_BUDGET,
 	txNullifiers,
@@ -101,5 +103,26 @@ describe("the nullifier rule", () => {
 			true,
 			false,
 		])
+	})
+})
+
+describe("pair calls", () => {
+	test("take a transaction's parts two to a call in order, and alone where a pair's total would pass a u128", () => {
+		const of = (...amounts: bigint[]) => inPairs(amounts.map((amount) => ({ amount }))).map((call) => call.map((p) => p.amount))
+		expect([of(1n, 2n, 3n), of(1n, 2n, 3n, 4n)]).toEqual([
+			[[1n, 2n], [3n]],
+			[
+				[1n, 2n],
+				[3n, 4n],
+			],
+		])
+		const half = 1n << 127n
+		expect(of(half, half, 1n, half - 1n)).toEqual([[half], [half, 1n], [half - 1n]])
+	})
+
+	test("a send pairs only two labels, and a note of zero takes no slot", () => {
+		const tens = (n: number) => Array.from({ length: n }, () => 10n)
+		expect(sendsAsPair([[...tens(6), 0n, 0n], tens(6)])).toBe(true)
+		expect([sendsAsPair([tens(1)]), sendsAsPair([tens(1), tens(1), tens(1)])]).toEqual([false, false])
 	})
 })

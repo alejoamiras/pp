@@ -23,10 +23,16 @@ const manifest = (simulated: object[], sent: object[], data: object[] = [events]
 })
 
 const A = [fn(T.hub, "claim_from_pool"), fn(T.hub, "ragequit")]
-const B = [fn(T.token, "transfer_private"), fn(T.token, "transfer_private_labels"), fn(T.token, "unshield")]
+const B = [
+	fn(T.token, "transfer_private"),
+	fn(T.token, "transfer_private_labels"),
+	fn(T.token, "transfer_private_pair"),
+	fn(T.token, "unshield"),
+	fn(T.token, "unshield_pair"),
+]
 const C = [fn(T.token, "shield"), fn(T.token, "open_request"), fn(T.token, "pay_request")]
 const D = [fn(T.hub, "exit_public")]
-const E = [fn(T.hub, "exit_private")]
+const E = [fn(T.hub, "exit_private"), fn(T.hub, "exit_private_pair")]
 const PUBLIC = fn(T.token, "balance_of_public")
 
 describe("the stage manifests", () => {

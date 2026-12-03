@@ -192,7 +192,7 @@ describe("a send's plan", () => {
 	})
 
 	test("under the exit rule, four labels to a transaction whatever their notes, so 3 transactions carry 12 labels, each an even share", () => {
-		// Thirteen labels of eight notes each: a send's rule would fit six to a transaction.
+		// Thirteen labels of eight notes each: a send's rule would fit five to a transaction.
 		const funds = Array.from({ length: 13 }, (_, i) => funded(BigInt(i + 1), notesOf(8, 10n)))
 		expect(sendMax(funds, EXIT)).toMatchObject({ max: 960n, capped: true })
 		const plan = planSend(funds, 900n, EXIT)

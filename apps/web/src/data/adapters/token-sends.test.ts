@@ -572,6 +572,31 @@ describe("a batch of label sends", () => {
 	})
 
 	const part = (label: bigint, amount = 1n) => ({ label, amount })
+
+	test("sends two parts in one transfer_private_pair while their labels hold at most 12 notes, each counted to 8, and through transfer_private_labels past that", async () => {
+		const tens = (n: number) => Array.from({ length: n }, () => 10n)
+		const sentAs = async (held: Record<string, bigint[]>) => {
+			const r = batchRig(async (_, label) => held[String(label)] ?? [])
+			await expect(r.sends.transferBatch(ME, { to: YOU, sends: [part(5n, 3n), part(6n, 4n)] }, on())).resolves.toMatchObject({
+				status: "success",
+			})
+			const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
+			return { name: payload.calls[1]?.name, args: (payload.calls[1]?.args ?? []).map((a) => a.toBigInt()) }
+		}
+		// Each part takes one note, but a label's other notes are what a spend elsewhere can push it onto.
+		const pair = await sentAs({ 5: tens(6), 6: tens(6) })
+		// (to, parts[2]), a part as amount, label and its path: index, depth and 19 siblings.
+		expect([pair.name, pair.args[0], pair.args.slice(1, 6), pair.args.slice(24, 29), pair.args.length]).toEqual([
+			"transfer_private_pair",
+			BigInt(YOU),
+			[3n, 5n, 5n, 1n, 1n],
+			[4n, 6n, 6n, 1n, 1n],
+			47,
+		])
+		expect((await sentAs({ 5: tens(20), 6: tens(4) })).name).toBe("transfer_private_pair")
+		expect((await sentAs({ 5: tens(7), 6: tens(6) })).name).toBe("transfer_private_labels")
+	})
+
 	test.each([
 		["no label", []],
 		["a label twice", [part(5n), part(5n)]],
@@ -632,10 +657,10 @@ describe("a batch of label sends", () => {
 		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
 
-	test("an unshield across labels is the sponsor then one unshield per label on its own path, every check and read before the handoff", async () => {
+	test("an unshield across labels is the sponsor, then two labels to each unshield_pair and a lone last one to unshield, each on its own path, every check and read before the handoff", async () => {
 		const order: string[] = []
 		const r = batchRig(ENOUGH, order)
-		const parts = [part(5n, 3n), part(6n, 4n), part(7n, 5n), part(8n, 6n)]
+		const parts = [part(5n, 3n), part(6n, 4n), part(7n, 5n)]
 		await expect(
 			r.sends.unshieldBatch(
 				ME,
@@ -645,17 +670,31 @@ describe("a batch of label sends", () => {
 		).resolves.toMatchObject({
 			status: "success",
 		})
-		expect(order).toEqual(["check 5", "check 6", "check 7", "check 8", "notes 5", "notes 6", "notes 7", "notes 8", "handoff"])
+		expect(order).toEqual(["check 5", "check 6", "check 7", "notes 5", "notes 6", "notes 7", "handoff"])
 		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
 		expect(payload.feePayer?.toString()).toBe(FPC)
 		expect(payload.calls.map((c) => [c.to.toString(), c.name])).toEqual([
 			[FPC, "sponsor_unconditionally"],
-			...parts.map(() => [TOKEN, "unshield"]),
+			[TOKEN, "unshield_pair"],
+			[TOKEN, "unshield"],
 		])
-		// (amount, label, path), the path as index (pathIn: the label), depth and the record's sequence first.
-		expect(payload.calls.slice(1).map((c) => c.args.slice(0, 5).map((a) => a.toBigInt()))).toEqual(
-			parts.map((p) => [p.amount, p.label, p.label, 1n, 1n]),
-		)
+		// A part as (amount, label, path), the path as index (pathIn: the label), depth and the record's sequence first;
+		// the pair's two parts each as wide as the lone call's arguments.
+		const [pair, lone] = payload.calls.slice(1).map((c) => c.args.map((a) => a.toBigInt())) as [bigint[], bigint[]]
+		expect([pair.slice(0, 5), pair.slice(lone.length, lone.length + 5), lone.slice(0, 5), pair.length]).toEqual([
+			...parts.map((p) => [p.amount, p.label, p.label, 1n, 1n]),
+			2 * lone.length,
+		])
+	})
+
+	test("an unshield pair whose total would pass a u128 goes as two single calls", async () => {
+		const half = 1n << 127n
+		const r = batchRig(async () => [half])
+		await expect(r.sends.unshieldBatch(ME, { sends: [part(5n, half), part(6n, half)] }, on())).resolves.toMatchObject({
+			status: "success",
+		})
+		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
+		expect(payload.calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "unshield", "unshield"])
 	})
 
 	test.each([
@@ -693,25 +732,12 @@ describe("a checked spend the allow list moves under", () => {
 		return { wallet: r.wallet, sends, check, current, move, reconnect: r.reconnect }
 	}
 	type Sends = ReturnType<typeof moving>["sends"]
+	const SENDS = [3n, 4n, 5n].map((amount, i) => ({ label: BigInt(5 + i), amount }))
 	/** Each flow, and where its sent call carries the first sibling of its (first) path. */
 	const FLOWS: [string, (s: Sends, hooks: AztecSendHooks) => Promise<unknown>, number][] = [
 		["a private send", (s, hooks) => s.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, hooks), 5],
-		[
-			"a two-label send",
-			(s, hooks) =>
-				s.transferBatch(
-					ME,
-					{
-						to: YOU,
-						sends: [
-							{ label: 5n, amount: 3n },
-							{ label: 6n, amount: 4n },
-						],
-					},
-					hooks,
-				),
-			19,
-		],
+		["a two-label send", (s, hooks) => s.transferBatch(ME, { to: YOU, sends: SENDS.slice(0, 2) }, hooks), 5],
+		["a three-label send", (s, hooks) => s.transferBatch(ME, { to: YOU, sends: SENDS }, hooks), 19],
 		["an unshield", (s, hooks) => s.unshield(ME, { amount: 5n, label: 77n }, hooks), 4],
 	]
 	const siblings = (m: ReturnType<typeof moving>, at: number) =>
