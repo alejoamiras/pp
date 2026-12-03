@@ -85,25 +85,41 @@ describe("the fixture Aztec port", () => {
 		await expect(batch(changed(5))).resolves.toMatchObject({ status: "success" })
 	})
 
-	test("a reverted send's receipt is marked final only once the world's finalized tip reaches its block, as the node marks it", async () => {
+	test("a reverted send's receipt is marked final only once the world's finalized tip reaches its block, as the node marks it; its block carries a timestamp, and a dropped send reads dropped", async () => {
 		const w = createWorld({ chainId: 31337, storage: null })
 		approveBirths(w)
 		const owner = ACCOUNTS.aztec
-		w.update((s) => void s.faults.fail.push({ op: "unshield", code: "REVERTED" }))
+		w.update((s) => void s.faults.fail.push({ op: "unshield", code: "REVERTED" }, { op: "unshield", code: "DROPPED" }))
 		const a = { to: owner, payee: owner, amount: 1n, label: LABELS.active }
+		w.update((s) => {
+			s.l1Block += 6 * 3
+		})
 		const sent = await fixtureAztec(w).unshield(owner, a, { epoch: 0, handoff: () => {} })
-		if (sent.status !== "reverted") throw new Error(`expected a revert, got ${sent.status}`)
-		const receipt = () => fixtureReceipts(w).aztec(sent.txHash)
+		if (sent.status !== "reverted" || !sent.blockHash) throw new Error(`expected a revert with its block, got ${sent.status}`)
+		expect([sent.block, sent.blockTime]).toEqual([3, w.aztecTimeAt(3)])
+		const receipts = fixtureReceipts(w)
+		const receipt = () => receipts.aztec(sent.txHash)
 		const after = async (aztecBlocks: number) => {
 			w.update((s) => {
 				s.l1Block += 6 * aztecBlocks
 			})
 			return receipt()
 		}
-		await expect(receipt()).resolves.toEqual({ status: "reverted", block: sent.block, final: false })
+		const reverted = { status: "reverted", block: 3, blockHash: sent.blockHash }
+		await expect(receipt()).resolves.toEqual({ ...reverted, final: false })
 		// The world finalizes a block two Aztec blocks after it lands.
-		await expect(after(1)).resolves.toEqual({ status: "reverted", block: sent.block, final: false })
-		await expect(after(1)).resolves.toEqual({ status: "reverted", block: sent.block, final: true })
+		await expect(after(1)).resolves.toEqual({ ...reverted, final: false })
+		await expect(after(1)).resolves.toEqual({ ...reverted, final: true })
+		await expect(receipts.aztecRevertView(sent.txHash, sent.blockHash)).resolves.toEqual({
+			receipt: { ...reverted, final: true },
+			blockTime: w.aztecTimeAt(3),
+			checkpointed: w.aztecTime(),
+			slotSeconds: 72,
+		})
+		const above = `0x${(6).toString(16).padStart(64, "0")}` as const
+		await expect(receipts.aztecRevertView(sent.txHash, above), "a block above the tip").resolves.toMatchObject({ blockTime: null })
+		const dropped = await fixtureAztec(w).unshield(owner, a, { epoch: 0, handoff: () => {} })
+		await expect(receipts.aztec(dropped.txHash ?? "0x")).resolves.toEqual({ status: "dropped" })
 	})
 
 	test("a batch pays every label's part in one transaction, and a fault or a revert at inclusion leaves every label as it was", async () => {

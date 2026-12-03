@@ -70,6 +70,8 @@ export interface World {
 	aztecBlock(): number
 	l1Time(): bigint
 	aztecTime(): bigint
+	/** The timestamp of Aztec block `block`. */
+	aztecTimeAt(block: number): bigint
 	/** A fresh, distinct hex value of `bytes` bytes (hashes, ids). */
 	nextHex(bytes: number): `0x${string}`
 	readonly clock: ChainClock
@@ -106,7 +108,8 @@ export function createWorld(o: { chainId: number; storage: KeyValue | null }): W
 	}
 	const aztecBlock = () => Math.floor(s.l1Block / L1_BLOCKS_PER_AZTEC_BLOCK)
 	const l1Time = () => GENESIS + BigInt(s.l1Block) * L1_BLOCK_SECONDS
-	const aztecTime = () => GENESIS + BigInt(aztecBlock() * L1_BLOCKS_PER_AZTEC_BLOCK) * L1_BLOCK_SECONDS
+	const aztecTimeAt = (block: number) => GENESIS + BigInt(block * L1_BLOCKS_PER_AZTEC_BLOCK) * L1_BLOCK_SECONDS
+	const aztecTime = () => aztecTimeAt(aztecBlock())
 	return {
 		deployment: fixtureDeployment(o.chainId),
 		get s() {
@@ -130,6 +133,7 @@ export function createWorld(o: { chainId: number; storage: KeyValue | null }): W
 		aztecBlock,
 		l1Time,
 		aztecTime,
+		aztecTimeAt,
 		nextHex: (bytes) =>
 			`0x${update((st) => ++st.counter)
 				.toString(16)

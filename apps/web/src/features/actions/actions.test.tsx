@@ -10,7 +10,7 @@ import { STAGE_COPY } from "../../data/pending"
 import type { AztecReceipt } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { target } from "../../target"
-import { connectAztec, labelRow, memoryStore, renderApp, signIn } from "../../test-utils/app"
+import { connectAztec, labelRow, memoryStore, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
 import { UNREAD } from "./shared"
 
@@ -477,7 +477,7 @@ describe("the action dialogs", () => {
 		expect(unlisted).not.toContain("Assertion failed")
 	})
 
-	test("an unshield revert says the fee was paid; change-making spends wait for finality while ragequit stays open", async () => {
+	test("an unshield revert says the fee was paid; Unshield waits for its block to be final while Send and ragequit stay open", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
@@ -488,20 +488,50 @@ describe("the action dialogs", () => {
 		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 
-		await waitFor(() => labelRow(LABELS.active).getByText(messageOf("WAIT_FINALITY")))
+		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(messageOf("WAIT_REVERTED")).length).toBeGreaterThan(0))
 		const row = labelRow(LABELS.active)
 		expect([
-			disabled(row.getByRole("button", { name: "Send from this label" })),
 			disabled(row.getByRole("button", { name: "Unshield" })),
-		]).toEqual([true, true])
-		expect(disabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+			disabled(row.getByRole("button", { name: "Send from this label" })),
+			disabled(row.getByRole("button", { name: /Leave to Ethereum/ })),
+		]).toEqual([true, false, false])
 
 		act(() => app.control.advance(12))
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
-		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false))
+		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))).toBe(false))
 	})
 
-	test("the finality hold lasts until the node's finalized block reaches the revert's block and the node reads it reverted there, and through a failed read of it", async () => {
+	test("the narrow hold ends by the chain's clock with the dialog open when the reverted block is never read final", async () => {
+		const app = renderApp({
+			poll: 50, // The world's first block holds the revert; a tip below it reaches none.
+			patch: (s) => ({ ...s, clock: { ...s.clock, aztecFinalized: async () => -1 } }),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		app.control.failNext("unshield", "REVERTED")
+		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield", hidden: true }))
+		await waitFor(() => expect(held()).toBe(true))
+		// The spend window: 25 Aztec slots of chain time, the deadline at most, and the margin's slot not yet past. Each
+		// fresh post keeps the label's list current, so only the hold can keep Unshield closed.
+		act(() => {
+			app.control.advance(150)
+			app.control.approveBirths()
+		})
+		await act(() => new Promise((r) => setTimeout(r, 300)))
+		expect([held(), labelRow(LABELS.active).getAllByText(messageOf("WAIT_REVERTED")).length > 0]).toEqual([true, true])
+		act(() => {
+			app.control.advance(12)
+			app.control.approveBirths()
+		})
+		await waitFor(() => expect(held()).toBe(false))
+		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
+	})
+
+	test("a revert with no block hash is held until the node's finalized block reaches the revert's block and the node reads it reverted there, and through a failed read of it", async () => {
 		const REVERT_BLOCK = 40
 		let finalized: number | null = REVERT_BLOCK - 1
 		let reads = 0
@@ -536,7 +566,7 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
-		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))
+		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))
 		/** Reads the finalized block again, and waits until that read has settled on screen. */
 		const readAgain = async () => {
 			const before = reads
@@ -544,7 +574,7 @@ describe("the action dialogs", () => {
 			await waitFor(() => expect(reads).toBeGreaterThan(before))
 			await act(async () => {})
 		}
-		await waitFor(() => labelRow(LABELS.active).getByText(messageOf("WAIT_FINALITY")))
+		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(messageOf("WAIT_REVERTED")).length).toBeGreaterThan(0))
 
 		// Three Aztec slots of chain time pass while the node cannot say what is finalized: the hold stays.
 		finalized = null
@@ -582,7 +612,7 @@ describe("the action dialogs", () => {
 					},
 				},
 				// Its block is replaced before it is final, and another block carries the same transaction.
-				receipts: { ...s.receipts, aztec: async () => ({ status: "success" }) },
+				receipts: receiptsReading(s, async () => ({ status: "success" })),
 			}),
 		})
 		await connectAztec(app.user)
@@ -617,7 +647,7 @@ describe("the action dialogs", () => {
 						return { txHash: "0x01", status: "reverted", block: 40 }
 					},
 				},
-				receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+				receipts: receiptsReading(s, async () => (included ? { status: "success" } : { status: "pending" })),
 			}),
 		})
 		await connectAztec(app.user)
@@ -627,7 +657,7 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(messageOf("WAIT_FINALITY"))
+		await dialog.findByText(messageOf("WAIT_REVERTED"))
 		unreadable = true
 		included = true
 		// The failed balance read is retried once, about a second later, before the landing ends unread.
@@ -644,8 +674,8 @@ describe("the action dialogs", () => {
 		await app.user.click(again.getByRole("button", { name: "Unshield" }))
 		await again.findByText(messageOf("UNSHIELD_REVERTED"))
 		// The page reads that hash included again and lands it once more, which ends the wait it started.
-		const sendFromRow = () => labelRow(LABELS.active).getByRole("button", { name: "Send from this label", hidden: true })
-		await waitFor(() => expect(disabled(sendFromRow())).toBe(false))
+		const unshieldRow = () => labelRow(LABELS.active).getByRole("button", { name: "Unshield", hidden: true })
+		await waitFor(() => expect(disabled(unshieldRow())).toBe(false))
 		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
 	})
 
@@ -830,7 +860,7 @@ describe("the shield dialog", () => {
 							return { txHash: "0x01", status: "reverted", block: 40 }
 						},
 					},
-					receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+					receipts: receiptsReading(s, async () => (included ? { status: "success" } : { status: "pending" })),
 				}),
 			})
 			await connectAztec(app.user)

@@ -7,17 +7,19 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, NO_WAIT } from "@aztec-labs/aztec.js/contracts"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { type AztecNode, waitForTx } from "@aztec-labs/aztec.js/node"
-import { type ExecutionPayload, mergeExecutionPayloads, TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
+import { type ExecutionPayload, mergeExecutionPayloads, TxHash, type TxReceipt, TxReceiptSchema, TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
 import type { Hex } from "viem"
+import { z } from "zod"
 import type { AppContract } from "../capabilities"
 import { SPONSORED_CALLS_PER_TX } from "../chunks"
 import { BridgeFailure, isNotMember, isWalletRefusal, NothingSent } from "../errors"
+import { nodeTimestamp } from "./clock"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { parseAztecAddress, parseBalanceRow, parseU128 } from "../parse"
-import type { AztecPort, AztecReceipt, Deployment, LabelBalance, Sent } from "../ports"
+import type { AztecPort, AztecReceipt, Deployment, LabelBalance, RevertView, Sent } from "../ports"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type ScopeBucket, scopeKey } from "../wallet/grant"
@@ -29,7 +31,10 @@ const SEND_TIMEOUT_S = 180
 
 export interface AztecDeps {
 	deployment: Pick<Deployment, AppContract | "chainId">
-	node: Pick<AztecNode, "getContract" | "getTxReceipt" | "getNodeInfo" | "getPublicLogsByTags" | "getPublicStorageAt" | "getChainTips">
+	node: Pick<
+		AztecNode,
+		"getContract" | "getTxReceipt" | "getBlockData" | "getNodeInfo" | "getPublicLogsByTags" | "getPublicStorageAt" | "getChainTips"
+	>
 	/** The live connection's wallet, or `null`. */
 	current(): HeldWallet | null
 }
@@ -133,11 +138,18 @@ async function settle(node: AztecDeps["node"], txHash: TxHash): Promise<Sent> {
 		const receipt = await waitForTx(node as AztecNode, txHash, opts)
 		if (receipt.hasExecutionSucceeded()) return { txHash: hash, status: "success" }
 		if (!receipt.isMined()) throw new BridgeFailure("RPC_INCONSISTENT")
-		return { txHash: hash, status: "reverted", block: Number(receipt.blockNumber) }
+		return { txHash: hash, status: "reverted", block: Number(receipt.blockNumber), ...(await revertBlock(node, receipt.blockHash)) }
 	} catch {
 		const receipt = await node.getTxReceipt(txHash).catch(() => null)
 		return { txHash: hash, status: receipt?.isDropped() ? "dropped" : "unconfirmed" }
 	}
+}
+
+/** The revert's block by its hash, read at once from the node that reported it, before a prune can take it. */
+async function revertBlock(node: AztecDeps["node"], blockHash: BlockHash): Promise<{ blockHash: Hex; blockTime?: bigint }> {
+	const hash = blockHash.toString() as Hex
+	const data = await node.getBlockData(blockHash).catch(() => undefined)
+	return data ? { blockHash: hash, blockTime: data.header.globalVariables.timestamp } : { blockHash: hash }
 }
 
 type Accounts = Awaited<ReturnType<Wallet["getAccounts"]>>
@@ -202,15 +214,70 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 	return settle(d.node, txHash)
 }
 
-/** How the node reads `txHash` now. A receipt for another hash, or a mined one without a block, is no answer. */
+/** How the node reads `txHash` now. */
 export async function readReceipt(node: Pick<AztecNode, "getTxReceipt">, txHash: Hex): Promise<AztecReceipt> {
-	const r = await node.getTxReceipt(TxHash.fromString(txHash))
+	return receiptOf(await node.getTxReceipt(TxHash.fromString(txHash)), txHash)
+}
+
+/** `r` as the page reads it. A receipt for another hash, or a mined one without a block, is no answer. */
+function receiptOf(r: TxReceipt, txHash: Hex): AztecReceipt {
 	if (String(r.txHash).toLowerCase() !== txHash.toLowerCase()) throw new BridgeFailure("RPC_INCONSISTENT")
+	if (r.isDropped()) return { status: "dropped" }
 	if (!r.isMined()) return { status: "pending" }
 	if (r.hasExecutionSucceeded()) return { status: "success" }
 	const block = Number(r.blockNumber)
-	if (!Number.isSafeInteger(block)) throw new BridgeFailure("RPC_INCONSISTENT")
-	return { status: "reverted", block, final: r.status === TxStatus.FINALIZED }
+	if (!Number.isSafeInteger(block) || !r.blockHash) throw new BridgeFailure("RPC_INCONSISTENT")
+	return { status: "reverted", block, blockHash: r.blockHash.toString() as Hex, final: r.status === TxStatus.FINALIZED }
+}
+
+type BlockHash = NonNullable<TxReceipt["blockHash"]>
+
+const VIEW_TIMEOUT_MS = 10_000
+const blockTimestamp = z.object({ header: z.object({ globalVariables: z.object({ timestamp: nodeTimestamp }) }) })
+const batchAnswer = z.array(z.object({ id: z.number(), result: z.unknown().optional(), error: z.unknown().optional() }))
+
+/**
+ * The calls of one {@link RevertView}, answered by `id`. The node runs a batch's calls together, so their order
+ * here carries no guarantee.
+ */
+const viewCalls = (txHash: Hex, blockHash: Hex) =>
+	[
+		["node_getBlockData", ["checkpointed"]],
+		["node_getL1Constants", []],
+		["node_getBlockData", [blockHash]],
+		["node_getTxReceipt", [txHash]],
+	] as const
+
+/**
+ * `txHash`'s {@link RevertView} over plain JSON-RPC, as one batch request to `nodeUrl`. A block the server lacks
+ * answers no result.
+ * @throws on a failed request, an error or a missing answer for any call, or an answer that does not parse
+ */
+export async function readRevertView(nodeUrl: string, txHash: Hex, blockHash: Hex, fetchFn: typeof fetch = fetch): Promise<RevertView> {
+	const calls = viewCalls(txHash, blockHash)
+	const res = await fetchFn(nodeUrl, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(calls.map(([method, params], id) => ({ jsonrpc: "2.0", id, method, params }))),
+		cache: "no-store",
+		redirect: "error",
+		signal: AbortSignal.timeout(VIEW_TIMEOUT_MS),
+	})
+	if (!res.ok) throw new BridgeFailure("RPC_FAILED")
+	const answers = batchAnswer.parse(await res.json())
+	const results = calls.map((_, id) => {
+		const found = answers.filter((a) => a.id === id)
+		if (found.length !== 1 || found[0]?.error !== undefined) throw new BridgeFailure("RPC_INCONSISTENT")
+		return found[0]?.result ?? null
+	})
+	const [tip, constants, block, receipt] = results
+	const slotSeconds = z.object({ slotDuration: z.number().int().positive() }).parse(constants).slotDuration
+	return {
+		checkpointed: BigInt(blockTimestamp.parse(tip).header.globalVariables.timestamp),
+		slotSeconds,
+		blockTime: block === null ? null : BigInt(blockTimestamp.parse(block).header.globalVariables.timestamp),
+		receipt: receiptOf(TxReceiptSchema.parse(receipt), txHash),
+	}
 }
 
 /** A simulation's return value, whether aztec.js hands it back bare or under `result`. */

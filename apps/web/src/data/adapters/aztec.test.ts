@@ -20,6 +20,7 @@ import {
 	grantedPayload,
 	noteValues,
 	readReceipt,
+	readRevertView,
 	registerScoped,
 	sendThroughWallet,
 	sponsoredBatch,
@@ -38,6 +39,7 @@ function grant(contracts = [HUB, TOKEN]) {
 	})
 }
 
+const BLOCK_HASH = at("0e") as Hex
 const receipt = (ok: boolean) => ({
 	status: "proposed",
 	isPending: () => false,
@@ -45,6 +47,7 @@ const receipt = (ok: boolean) => ({
 	isMined: () => true,
 	hasExecutionSucceeded: () => ok,
 	blockNumber: 17,
+	blockHash: { toString: () => BLOCK_HASH },
 })
 
 function rig(o: { contracts?: AztecAddress[]; served?: (a: { toString(): string }) => unknown; ok?: boolean } = {}) {
@@ -59,6 +62,7 @@ function rig(o: { contracts?: AztecAddress[]; served?: (a: { toString(): string 
 	const node = {
 		getContract: vi.fn(async (a: { toString(): string }) => (o.served ? o.served(a) : { address: a })),
 		getTxReceipt: vi.fn(async () => receipt(o.ok ?? true)),
+		getBlockData: vi.fn(async (_hash: unknown) => ({ header: { globalVariables: { timestamp: 1_234n } } }) as unknown),
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
 	}
 	const d: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => live }
@@ -163,22 +167,25 @@ describe("the Aztec adapter", () => {
 		expect([unmoved.mock.calls.length, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([1, 0, 0])
 	})
 
-	test("reads its own transaction's receipt as included, reverted at its block and final only on the node's word, or pending while not mined; another's is no answer", async () => {
+	test("reads its own transaction's receipt as included, reverted at its block and final only on the node's word, pending while its pool lists it, or dropped; another's is no answer", async () => {
 		const r = rig()
 		const hash = at("1d") as Hex
 		const of = (ok: boolean, h: string = hash) => ({ ...receipt(ok), txHash: { toString: () => h } })
+		const reverted = { status: "reverted", block: 17, blockHash: BLOCK_HASH }
 		r.node.getTxReceipt.mockResolvedValueOnce(of(true))
 		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "success" })
 		r.node.getTxReceipt.mockResolvedValueOnce(of(false))
-		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "reverted", block: 17, final: false })
+		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ ...reverted, final: false })
 		for (const status of ["checkpointed", "proven"]) {
 			r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), status })
-			await expect(readReceipt(r.d.node, hash), status).resolves.toEqual({ status: "reverted", block: 17, final: false })
+			await expect(readReceipt(r.d.node, hash), status).resolves.toEqual({ ...reverted, final: false })
 		}
 		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), status: "finalized" })
-		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "reverted", block: 17, final: true })
+		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ ...reverted, final: true })
 		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(true), isMined: () => false, isPending: () => true })
 		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "pending" })
+		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(true), isMined: () => false, isDropped: () => true })
+		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "dropped" })
 		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), blockNumber: undefined } as never)
 		await expect(readReceipt(r.d.node, hash)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		r.node.getTxReceipt.mockResolvedValueOnce(of(true, at("1e")))
@@ -364,15 +371,87 @@ describe("the Aztec adapter", () => {
 		expect([fit.rows.length, fit.complete]).toEqual([1024, true])
 	})
 
-	test("answers a sent transaction's hash with its outcome, a revert with the block it landed in, and a drop as dropped", async () => {
+	test("answers a sent transaction's hash with its outcome, a revert with the block it landed in, read by its hash, and a drop as dropped", async () => {
 		const send = (r: ReturnType<typeof rig>) =>
 			sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
 		await expect(send(rig())).resolves.toEqual({ txHash: at("dd"), status: "success" })
-		await expect(send(rig({ ok: false }))).resolves.toEqual({ txHash: at("dd"), status: "reverted", block: 17 })
+		const reverting = rig({ ok: false })
+		const revert = { txHash: at("dd"), status: "reverted", block: 17, blockHash: BLOCK_HASH }
+		await expect(send(reverting)).resolves.toEqual({ ...revert, blockTime: 1_234n })
+		expect(reverting.node.getBlockData.mock.calls.map(([h]) => String(h))).toEqual([BLOCK_HASH])
+		reverting.node.getBlockData.mockRejectedValueOnce(new Error("node down"))
+		await expect(send(reverting), "a failed read of the block keeps its hash").resolves.toEqual(revert)
 		const dropped = rig()
 		const gone = { ...receipt(false), isMined: () => false, isDropped: () => true }
 		dropped.node.getTxReceipt.mockRejectedValueOnce(new Error("node down")).mockResolvedValueOnce(gone)
 		await expect(send(dropped)).resolves.toEqual({ txHash: at("dd"), status: "dropped" })
+	})
+})
+
+describe("a revert view", () => {
+	const TX = at("1d") as Hex
+	const header = (timestamp: string) => ({ header: { globalVariables: { timestamp } } })
+	const mined = {
+		txHash: TX,
+		status: "checkpointed",
+		executionResult: "reverted",
+		transactionFee: "0",
+		blockHash: BLOCK_HASH,
+		blockNumber: 17,
+		slotNumber: 3,
+		txIndexInBlock: 0,
+		epochNumber: 1,
+	}
+	/** A node answering each call of a batch by method and first parameter; `omit` leaves one id unanswered. */
+	function node(answers: Record<string, unknown>, o: { omit?: number; status?: number } = {}) {
+		const bodies: unknown[] = []
+		const fetchFn = vi.fn(async (_url: unknown, init?: RequestInit) => {
+			const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params: unknown[] }[]
+			bodies.push(calls)
+			const out = calls
+				.filter((c) => c.id !== o.omit)
+				.map((c) => ({ jsonrpc: "2.0", id: c.id, ...(answers[`${c.method}:${c.params[0] ?? ""}`] as object) }))
+			return new Response(JSON.stringify(out.reverse()), { status: o.status ?? 200 })
+		})
+		return { fetchFn: fetchFn as unknown as typeof fetch, bodies, calls: fetchFn.mock.calls }
+	}
+	const answers = (o: { block?: object; receipt?: unknown } = {}) => ({
+		"node_getBlockData:checkpointed": { result: header("4000") },
+		"node_getL1Constants:": { result: { slotDuration: 72, epochDuration: 32 } },
+		[`node_getBlockData:${BLOCK_HASH}`]: o.block ?? { result: header("0x3e8") },
+		[`node_getTxReceipt:${TX}`]: { result: o.receipt ?? mined },
+	})
+
+	test("asks one request for the checkpointed tip, the slot, the block by its hash and the receipt, and reads them by id", async () => {
+		const n = node(answers())
+		await expect(readRevertView("http://node", TX, BLOCK_HASH, n.fetchFn)).resolves.toEqual({
+			receipt: { status: "reverted", block: 17, blockHash: BLOCK_HASH, final: false },
+			blockTime: 1000n,
+			checkpointed: 4000n,
+			slotSeconds: 72,
+		})
+		expect([n.calls.length, n.bodies[0]]).toEqual([
+			1,
+			[
+				{ jsonrpc: "2.0", id: 0, method: "node_getBlockData", params: ["checkpointed"] },
+				{ jsonrpc: "2.0", id: 1, method: "node_getL1Constants", params: [] },
+				{ jsonrpc: "2.0", id: 2, method: "node_getBlockData", params: [BLOCK_HASH] },
+				{ jsonrpc: "2.0", id: 3, method: "node_getTxReceipt", params: [TX] },
+			],
+		])
+		const view = (o: Parameters<typeof answers>[0]) => readRevertView("http://node", TX, BLOCK_HASH, node(answers(o)).fetchFn)
+		await expect(view({ block: {} }), "a block the server lacks").resolves.toMatchObject({ blockTime: null })
+		await expect(view({ block: { result: null } })).resolves.toMatchObject({ blockTime: null })
+		await expect(view({ receipt: { txHash: TX, status: "dropped" } })).resolves.toMatchObject({ receipt: { status: "dropped" } })
+	})
+
+	test("refuses an answer missing a call, one with an error, a failed request, and another transaction's receipt", async () => {
+		const view = (n: ReturnType<typeof node>) => readRevertView("http://node", TX, BLOCK_HASH, n.fetchFn)
+		// The block call is the one whose missing or failed answer would otherwise read as a block the server lacks.
+		await expect(view(node(answers(), { omit: 2 }))).rejects.toThrow()
+		await expect(view(node(answers({ block: { error: { code: -32603, message: "x" } } })))).rejects.toThrow()
+		await expect(view(node(answers(), { status: 500 }))).rejects.toThrow()
+		await expect(view(node(answers({ receipt: { ...mined, txHash: at("1e") } })))).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 })
 

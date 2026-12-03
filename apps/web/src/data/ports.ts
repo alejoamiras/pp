@@ -26,14 +26,15 @@ import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types
 
 /**
  * An Aztec send as the chain reports it. `reason` is untrusted text; `block` is the block a reverted
- * send landed in, which the finality wait compares with the node's finalized block.
+ * send landed in, which the finality wait compares with the node's finalized block, and `blockHash` and
+ * `blockTime` name that block and its timestamp when the node gave them.
  */
 /** `unconfirmed`: the wallet returned the hash, but its outcome could not be read. */
 export type Sent =
 	| { txHash: Hex; status: "success" | "dropped"; reason?: string }
 	/** The wallet may have sent it and the page could not read whether it landed; no `txHash` when the wallet's send threw. */
 	| { txHash?: Hex; status: "unconfirmed" }
-	| { txHash: Hex; status: "reverted"; block: number; reason?: string }
+	| { txHash: Hex; status: "reverted"; block: number; blockHash?: Hex; blockTime?: bigint; reason?: string }
 
 /**
  * What one bridge spend is bound to, frozen at Submit. `assertCurrent` compares it with the live
@@ -554,10 +555,27 @@ export interface ChainClock {
 }
 
 /**
- * An Aztec transaction as the page's node reads it now: `pending` covers pending, dropped and unknown, none of them
- * final. A revert's `final` is the node's own word that its block is finalized.
+ * An Aztec transaction as the page's node reads it now: `pending` while its pool still lists it, `dropped` once
+ * the node knows it neither from a block nor from its pool. A revert's `final` is the node's own word that its
+ * block is finalized.
  */
-export type AztecReceipt = { status: "success" } | { status: "reverted"; block: number; final: boolean } | { status: "pending" }
+export type AztecReceipt =
+	| { status: "success" }
+	| { status: "reverted"; block: number; blockHash?: Hex; final: boolean }
+	| { status: "pending" }
+	| { status: "dropped" }
+
+/**
+ * One node server's view of a reverted send, read in one request: its receipt, the timestamp of the block the
+ * page saw it revert in (`null` when this server has no block with that hash), the checkpointed tip's timestamp,
+ * and the rollup's slot duration in seconds.
+ */
+export interface RevertView {
+	receipt: AztecReceipt
+	blockTime: bigint | null
+	checkpointed: bigint
+	slotSeconds: number
+}
 
 /** A request's payment as the token logged it, with the amount it paid, or none yet. */
 export type RequestStatus = { status: "paid"; amount: bigint } | { status: "waiting" }
@@ -565,6 +583,12 @@ export type RequestStatus = { status: "paid"; amount: bigint } | { status: "wait
 export interface ReceiptPort {
 	/** @throws on a failed read, which tells the page nothing */
 	aztec(txHash: Hex): Promise<AztecReceipt>
+	/**
+	 * `txHash`'s {@link RevertView}, with `blockHash` the block it reverted in, as one request to the node: one
+	 * HTTP request reaches one server, so every part describes that server.
+	 * @throws on a failed read or an answer missing any part
+	 */
+	aztecRevertView(txHash: Hex, blockHash: Hex): Promise<RevertView>
 	/**
 	 * Whether the token has logged a payment of request `commitment`, a request the account's listing
 	 * holds, and the amount that payment logged. The node is asked for every payment the token logged from the start of the 1,024-block
