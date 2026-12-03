@@ -122,7 +122,7 @@ describe("pair calls", () => {
 
 	test("a send pairs only two labels, and a note of zero takes no slot", () => {
 		const tens = (n: number) => Array.from({ length: n }, () => 10n)
-		expect(sendsAsPair([[...tens(7), 0n, 0n], tens(7)])).toBe(true)
+		expect(sendsAsPair([[...tens(6), 0n, 0n], tens(6)])).toBe(true)
 		expect([sendsAsPair([tens(1)]), sendsAsPair([tens(1), tens(1), tens(1)])]).toEqual([false, false])
 	})
 })

@@ -167,15 +167,18 @@ export function inPairs<T extends { amount: bigint }>(rows: readonly T[]): ([T] 
 /** Notes `transfer_private_pair` spends across its two parts: the call's 16 nullifiers less its two deliveries'. */
 export const SEND_PAIR_MAX_NOTES = 14
 
+/** Notes two labels may hold for their send to go as a pair: one spare in each, for a note a send to self or a claim made elsewhere adds before the wallet's simulation. */
+export const SEND_PAIR_HELD = SEND_PAIR_MAX_NOTES - 2
+
 /**
  * Whether a two-label send goes through `transfer_private_pair` rather than `transfer_private_labels`: when the notes
- * each label holds, `held` as read right before the send, counted to at most 8, sum to at most `SEND_PAIR_MAX_NOTES`.
+ * each label holds, `held` as read right before the send, counted to at most 8, sum to at most `SEND_PAIR_HELD`.
  * A part takes a prefix of its label's notes, largest first, so it can need more than its label held only once a
  * note of that label arrives while others are spent before the wallet's simulation: a payment under the label, from
- * someone else or from this account's own send or claim elsewhere. The wallet refuses the pair then, after the
- * handoff.
+ * someone else or from this account's own send or claim elsewhere. The spare absorbs one such note in each label;
+ * past it, the wallet refuses the pair after the handoff.
  */
 export function sendsAsPair(held: readonly (readonly bigint[])[]): boolean {
 	const most = (notes: readonly bigint[]) => Math.min(notes.filter((v) => v > 0n).length, MAX_NOTES_PER_BURN)
-	return held.length === 2 && held.reduce((n, notes) => n + most(notes), 0) <= SEND_PAIR_MAX_NOTES
+	return held.length === 2 && held.reduce((n, notes) => n + most(notes), 0) <= SEND_PAIR_HELD
 }

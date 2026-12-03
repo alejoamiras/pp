@@ -229,8 +229,8 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 		unshield: (wallet: Wallet, a: { amount: bigint; label: bigint }, path: LabelPath): Promise<ExecutionPayload> =>
 			token(wallet).methods.unshield(a.amount, new Fr(a.label), pathArg(path)).request({ fee }),
 		/**
-		 * Part `i` on `paths[i]`, two parts to each `unshield_pair` and a lone last one to `unshield`, behind one
-		 * sponsored payment: each call credits its parts' total.
+		 * Part `i` on `paths[i]`, behind one sponsored payment, in the calls `inPairs` groups: two parts to an
+		 * `unshield_pair`, any other to `unshield`. Each call credits its parts' total.
 		 */
 		unshieldLabels: async (
 			wallet: Wallet,

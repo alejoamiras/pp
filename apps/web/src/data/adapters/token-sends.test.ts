@@ -573,7 +573,7 @@ describe("a batch of label sends", () => {
 
 	const part = (label: bigint, amount = 1n) => ({ label, amount })
 
-	test("sends two parts in one transfer_private_pair while their labels hold at most 14 notes, each counted to 8, and through transfer_private_labels past that", async () => {
+	test("sends two parts in one transfer_private_pair while their labels hold at most 12 notes, each counted to 8, and through transfer_private_labels past that", async () => {
 		const tens = (n: number) => Array.from({ length: n }, () => 10n)
 		const sentAs = async (held: Record<string, bigint[]>) => {
 			const r = batchRig(async (_, label) => held[String(label)] ?? [])
@@ -584,7 +584,7 @@ describe("a batch of label sends", () => {
 			return { name: payload.calls[1]?.name, args: (payload.calls[1]?.args ?? []).map((a) => a.toBigInt()) }
 		}
 		// Each part takes one note, but a label's other notes are what a spend elsewhere can push it onto.
-		const pair = await sentAs({ 5: tens(7), 6: tens(7) })
+		const pair = await sentAs({ 5: tens(6), 6: tens(6) })
 		// (to, parts[2]), a part as amount, label and its path: index, depth and 19 siblings.
 		expect([pair.name, pair.args[0], pair.args.slice(1, 6), pair.args.slice(24, 29), pair.args.length]).toEqual([
 			"transfer_private_pair",
@@ -593,8 +593,8 @@ describe("a batch of label sends", () => {
 			[4n, 6n, 6n, 1n, 1n],
 			47,
 		])
-		expect((await sentAs({ 5: tens(20), 6: tens(6) })).name).toBe("transfer_private_pair")
-		expect((await sentAs({ 5: tens(8), 6: tens(7) })).name).toBe("transfer_private_labels")
+		expect((await sentAs({ 5: tens(20), 6: tens(4) })).name).toBe("transfer_private_pair")
+		expect((await sentAs({ 5: tens(7), 6: tens(6) })).name).toBe("transfer_private_labels")
 	})
 
 	test.each([
@@ -687,7 +687,7 @@ describe("a batch of label sends", () => {
 		])
 	})
 
-	test("an unshield pair whose total would pass a u128 goes as two single calls, which the wallet can prove", async () => {
+	test("an unshield pair whose total would pass a u128 goes as two single calls", async () => {
 		const half = 1n << 127n
 		const r = batchRig(async () => [half])
 		await expect(r.sends.unshieldBatch(ME, { sends: [part(5n, half), part(6n, half)] }, on())).resolves.toMatchObject({
