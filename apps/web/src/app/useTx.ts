@@ -411,9 +411,10 @@ function expiredBy(e: Revert, v: RevertView): boolean {
  * send's receipt again, as its block may have been replaced and the send carried by another, and
  * `revertVerdict` decides. A narrow revert whose block hash is known is read on every tip read instead, through
  * one view of the node that also gives the deadline; past it, a revert or a drop releases. The node runs a view's
- * calls together, so its receipt can predate its tip: only a view read after another came back past the deadline,
- * reverted or dropped, counts. A view that fails reads the receipt alone, as the finality wait does. A landing
- * keeps the revert until it ends, so one that fails or finds the lock taken is tried at the next read.
+ * calls together, so its receipt can predate its tip: only a view read right after another came back past the
+ * deadline, reverted or dropped, counts. A view that fails breaks that run and reads the receipt alone, as the
+ * finality wait does. A landing keeps the revert until it ends, so one that fails or finds the lock taken is
+ * tried at the next read.
  */
 function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: ReturnType<typeof useLand>) {
 	const { kept, release, keeps, revertsNow, finalized, finalizedRead } = w
@@ -450,7 +451,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 		async (e: Revert, tip: number) => {
 			const r = await source.receipts.aztec(e.u.txHash).catch(() => null)
 			if (!keeps(e)) return
-			if (e.narrow && e.blockHash === undefined && r?.status === "reverted") e.blockHash = r.blockHash
+			if (e.narrow && e.start === null && r?.status === "reverted" && r.blockHash) e.blockHash = r.blockHash
 			await act(e, revertVerdict(r, tip))
 		},
 		[source, keeps, act],
@@ -459,7 +460,10 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 		async (e: Revert, blockHash: Hex, tip: number) => {
 			const view = await source.receipts.aztecRevertView(e.u.txHash, blockHash).catch(() => null)
 			if (!keeps(e)) return
-			if (view === null) return isFinal(e.block, tip) ? recheck(e, tip) : undefined
+			if (view === null) {
+				e.pastSeen = false
+				return isFinal(e.block, tip) ? recheck(e, tip) : undefined
+			}
 			await act(e, revertVerdict(view.receipt, tip, expiredBy(e, view)))
 		},
 		[source, keeps, act, recheck],

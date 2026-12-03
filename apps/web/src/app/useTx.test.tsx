@@ -519,12 +519,13 @@ test("a reverted unshield holds unshield and private exit for every account, fro
 	]).toEqual([null, null, null, null, null])
 })
 
-test("the narrow hold ends only on a second view past the deadline, reverted or dropped, read right after another; one at the deadline or pending starts the count again, and a failed read keeps it", async () => {
+test("the narrow hold ends only on a second view past the deadline, reverted or dropped, read right after another; a failed read, one at the deadline or a pending one starts the count again", async () => {
 	const { result, read, next } = await narrow([
 		view(revertedAt40, BOUND),
 		view(revertedAt40, BOUND + 1n),
-		view({ status: "pending" }, BOUND + 1n),
 		new Error("the node's socket closed"),
+		view({ status: "dropped" }, BOUND + 1n),
+		view({ status: "pending" }, BOUND + 1n),
 		view({ status: "dropped" }, BOUND + 1n),
 		view({ status: "dropped" }, BOUND),
 		view({ status: "dropped" }, BOUND + 1n),
@@ -532,14 +533,30 @@ test("the narrow hold ends only on a second view past the deadline, reverted or 
 	])
 	const held = () => result.current.blocked("unshield", OTHER)
 	const seen = [held()]
-	for (let k = 0; k < 6; k++) {
+	for (let k = 0; k < 7; k++) {
 		await next()
 		seen.push(held())
 	}
-	expect(seen).toEqual(Array(7).fill("WAIT_REVERTED"))
+	expect(seen).toEqual(Array(8).fill("WAIT_REVERTED"))
 	await next()
 	await waitFor(() => expect(held()).toBeNull())
 	expect(read.mock.calls.every(([tx, block]) => tx === TX_HASH && block === BLOCK_HASH)).toBe(true)
+})
+
+test("an included view past the deadline whose landing finds the lock taken starts no count: the next view past it keeps the hold", async () => {
+	const { lock, read, next } = await narrow([
+		view(revertedAt40, START),
+		view({ status: "success" }, BOUND + 1n),
+		view({ status: "dropped" }, BOUND + 1n),
+		view({ status: "dropped" }, BOUND + 1n),
+	])
+	const free = lock.take("send")
+	onTestFinished(() => free?.())
+	await next()
+	await next()
+	// Still kept, so the next tip read reads it again.
+	await next()
+	expect(read).toHaveBeenCalledTimes(4)
 })
 
 test("the narrow hold's clock keeps the first time read for its block, whatever a later view of that hash says", async () => {
@@ -594,8 +611,25 @@ test("a narrow hold whose view fails reads the receipt alone once the finalized 
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ ...revertedAt40, final: true })
 	const early = await narrow([new Error("batch refused")], { aztec })
 	expect([aztec.mock.calls.length, early.result.current.blocked("unshield", OTHER)]).toEqual([0, "WAIT_REVERTED"])
-	const final = await narrow([new Error("batch refused")], { aztec, finalized: 40 })
-	await waitFor(() => expect(final.result.current.blocked("unshield", OTHER)).toBeNull())
+	for (const finalized of [40, 41]) {
+		const final = await narrow([new Error("batch refused")], { aztec, finalized })
+		await waitFor(() => expect(final.result.current.blocked("unshield", OTHER), `finalized ${finalized}`).toBeNull())
+	}
+	// A replacement it reverted in again, read while the clock has no start, is what the next view reads by.
+	const AGAIN: Hex = `0x${"0f".repeat(32)}`
+	const moved = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "reverted", block: 41, blockHash: AGAIN, final: false })
+	const replaced = await narrow([new Error("batch refused")], { aztec: moved, finalized: 40 })
+	await waitFor(() => expect(moved).toHaveBeenCalledTimes(1))
+	await act(async () => {})
+	await replaced.next()
+	expect(replaced.read.mock.calls.map(([, block]) => block)).toEqual([BLOCK_HASH, AGAIN])
+	// One that names no block leaves the hash it has.
+	const nameless = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "reverted", block: 40, final: false })
+	const kept = await narrow([new Error("batch refused")], { aztec: nameless, finalized: 40 })
+	await waitFor(() => expect(nameless).toHaveBeenCalledTimes(1))
+	await act(async () => {})
+	await kept.next()
+	expect(kept.read.mock.calls.map(([, block]) => block)).toEqual([BLOCK_HASH, BLOCK_HASH])
 })
 
 test("a narrow hold answered without its block's hash takes the hash a later receipt's revert names, and reads views by it", async () => {

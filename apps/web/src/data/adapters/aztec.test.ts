@@ -185,7 +185,7 @@ describe("the Aztec adapter", () => {
 		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "pending" })
 		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(true), isMined: () => false, isDropped: () => true })
 		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "dropped" })
-		for (const missing of [{ blockNumber: undefined }, { blockHash: undefined }]) {
+		for (const missing of [{ blockNumber: undefined }, { blockNumber: 2 ** 53 }, { blockHash: undefined }]) {
 			r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), ...missing } as never)
 			await expect(readReceipt(r.d.node, hash)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		}
@@ -379,21 +379,27 @@ describe("the Aztec adapter", () => {
 		const revert = { txHash: at("dd"), status: "reverted", block: 17, blockHash: BLOCK_HASH }
 		await expect(send(rig())).resolves.toEqual(success)
 		await expect(send(rig({ ok: false }))).resolves.toEqual(revert)
-		const afterFailedWait = (answer: object) => {
+		const afterFailedWait = (answer: object | undefined) => {
 			const r = rig()
 			r.node.getTxReceipt.mockRejectedValueOnce(new Error("node down")).mockResolvedValueOnce(answer as never)
 			return send(r)
 		}
-		await expect(afterFailedWait({ ...receipt(false), isMined: () => false, isDropped: () => true })).resolves.toEqual({
+		const ours = (r: object, h: string = at("dd")) => ({ ...r, txHash: { toString: () => h } })
+		const unconfirmed = { txHash: at("dd"), status: "unconfirmed" }
+		await expect(afterFailedWait(ours({ ...receipt(false), isMined: () => false, isDropped: () => true }))).resolves.toEqual({
 			txHash: at("dd"),
 			status: "dropped",
 		})
-		await expect(afterFailedWait(receipt(false)), "a revert").resolves.toEqual(revert)
-		await expect(afterFailedWait(receipt(true)), "an inclusion").resolves.toEqual(success)
-		await expect(afterFailedWait({ ...receipt(true), isMined: () => false, isPending: () => true }), "still pending").resolves.toEqual({
-			txHash: at("dd"),
-			status: "unconfirmed",
-		})
+		await expect(afterFailedWait(ours(receipt(false))), "a revert").resolves.toEqual(revert)
+		await expect(afterFailedWait(ours(receipt(true))), "an inclusion").resolves.toEqual(success)
+		await expect(afterFailedWait(ours({ ...receipt(true), isMined: () => false, isPending: () => true })), "pending").resolves.toEqual(
+			unconfirmed,
+		)
+		await expect(afterFailedWait(undefined), "no receipt").resolves.toEqual(unconfirmed)
+		await expect(afterFailedWait(ours(receipt(true), at("1e"))), "another transaction's").resolves.toEqual(unconfirmed)
+		await expect(afterFailedWait(ours({ ...receipt(false), blockHash: undefined })), "a revert with no block").resolves.toEqual(
+			unconfirmed,
+		)
 	})
 })
 
@@ -456,6 +462,8 @@ describe("a revert view", () => {
 		await expect(view({ block: { result: null } })).resolves.toMatchObject({ blockTime: null })
 		const replaced = { result: { ...header("0x3e8"), blockHash: at("0f") } }
 		await expect(view({ block: replaced }), "another block at that height").resolves.toMatchObject({ blockTime: null })
+		const upper = { result: { ...header("0x3e8"), blockHash: `0x${BLOCK_HASH.slice(2).toUpperCase()}` } }
+		await expect(view({ block: upper }), "the same hash in upper case").resolves.toMatchObject({ blockTime: 1000n })
 		await expect(view({ receipt: { txHash: TX, status: "dropped" } })).resolves.toMatchObject({ receipt: { status: "dropped" } })
 	})
 
@@ -468,7 +476,8 @@ describe("a revert view", () => {
 		await expect(view(node(answers(), { status: 500 }))).rejects.toThrow()
 		await expect(view(node(answers({ receipt: { ...mined, txHash: at("1e") } })))).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 		await expect(view(node(answers({ tip: "-1" })))).rejects.toThrow()
-		await expect(view(node(answers({ slot: 0 })))).rejects.toThrow()
+		await expect(view(node(answers({ block: { result: header("0x3e8") } }))), "a block with no hash").rejects.toThrow()
+		for (const slot of [0, 1.5]) await expect(view(node(answers({ slot }))), `slot ${slot}`).rejects.toThrow()
 	})
 })
 

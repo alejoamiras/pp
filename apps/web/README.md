@@ -108,17 +108,18 @@ label, for every account, until the node marks that revert final or the transact
 passed. A checked spend's proof expires at most 30 minutes after its anchor block, which is no later
 than the block it reverted in, so the deadline is that block's timestamp plus 30 minutes and one
 slot. It has passed once the node, asked in a single request, puts a checkpointed block past it and
-still reads the transaction reverted or unknown, and its next answer, asked after that one returned,
-does the same. When the node cannot answer that request, the page reads the transaction alone, as
-after a shield. The page reads the transaction again before it ends either hold. If it reads
-included, the page shows it as done by the same rule, in the dialog that sent it too, and ends the
-hold. A transaction the node still lists as pending keeps the hold, past the deadline too. Without
-the reverted block's timestamp, which the page reads only by that block's hash, there is no
-deadline, and a transaction never read again as included or final keeps the hold until the page
-reloads. An Ethereum reorganisation deep enough to replace checkpoints from before that slot is a
-stated limit, and so is an endpoint that spreads those two requests over servers that are each
-catching up as they answer. For a ragequit, a public withdrawal and a request payment the page does
-not read a reverted transaction again, so one included after its block was replaced is not shown.
+still reads the transaction reverted or unknown, and the node answers the next such request, asked
+after that one returned, the same way. When the node cannot answer that request, the page reads the
+transaction alone, as after a shield. The page reads the transaction again before it ends either
+hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
+too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
+deadline too. Without the reverted block's timestamp, which the page reads only by that block's
+hash, there is no deadline, and a transaction never read again as included or final keeps the hold
+until the page reloads. An Ethereum reorganisation deep enough to replace checkpoints from before
+that slot is a stated limit, and so is an endpoint that spreads those two requests over servers that
+are each catching up as they answer. For a ragequit, a public withdrawal and a request payment the
+page does not read a reverted transaction again, so one included after its block was replaced is not
+shown.
 
 ## The allow-list check
 
