@@ -1017,6 +1017,28 @@ describe("the bridge driver", () => {
 		expect(h.machine().failure?.code).toBe("IN_FLIGHT")
 	})
 
+	test("an older Check again answering after a later one leaves the later answer", async () => {
+		const h = harness()
+		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
+		let answer = (_r: BridgeRecordView[]) => {}
+		let asked = false
+		h.session.records = () =>
+			new Promise((r) => {
+				answer = r
+				asked = true
+			})
+		const first = h.check()
+		await vi.waitFor(() => expect(asked).toBe(true))
+		const late = answer
+		h.session.l1TxState = async () => "pending"
+		h.session.records = async () => [{ ...open, l1TxHash: `0x${"ef".repeat(32)}` as Hex }]
+		await h.check()
+		expect(h.machine().failure?.code).toBe("IN_FLIGHT")
+		late([open])
+		expect(await first).toBeNull()
+		expect(h.machine().failure?.code).toBe("IN_FLIGHT")
+	})
+
 	test("a replaced screen's Send again reaching its handoff late spends its own preflight, never the newer screen's", async () => {
 		const h = harness()
 		await h.preflight()

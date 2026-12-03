@@ -1020,16 +1020,23 @@ describe("a Send again that stops before the wallet is asked, after an uncertain
 	})
 
 	test.each([
-		["the wrong network", "CHAIN_MISMATCH", (c: FixtureControl) => c.setL1Chain(1), (c: FixtureControl) => c.setL1Chain(31337)],
+		[
+			"the wrong network",
+			"CHAIN_MISMATCH",
+			(c: FixtureControl) => c.setL1Chain(1),
+			(c: FixtureControl) => c.setL1Chain(31337),
+			ACCOUNTS.sender,
+		],
 		[
 			"the owner's account",
 			"SENDER_IS_OWNER",
 			(c: FixtureControl) => c.selectL1Account("owner"),
 			(c: FixtureControl) => c.selectL1Account("sender"),
+			ACCOUNTS.owner,
 		],
 	] as const)(
 		"a balances-page Send again refused for %s goes on from the stop once the wallet is fixed, and the stop then binds the fixed wallet",
-		async (_name, code, wrong, fixed) => {
+		async (_name, code, wrong, fixed, refusedFrom) => {
 			const app = await openBridge()
 			app.control.failNext("send", "LOST")
 			await submit(app)
@@ -1040,7 +1047,11 @@ describe("a Send again that stops before the wallet is asked, after an uncertain
 			await app.user.click(noteRow(NOTE).getByRole("button", { name: "Send again" }))
 			await screen.findByText(messageOf(code))
 			const sendAgain = () => app.user.click(within(screen.getByRole("alert")).getByRole("button", { name: "Send again" }))
+			const from = () => within(screen.getByTestId("bridge-form")).getByText("Sent from (Ethereum)").nextElementSibling?.textContent
+			expect(from()).toBe(shortHex(refusedFrom))
 			act(() => fixed(app.control))
+			// The stop binds nothing yet, so it shows the wallet its press sends from.
+			await waitFor(() => expect(from()).toBe(shortHex(ACCOUNTS.sender)))
 			app.control.failNext("prove", "PROVE_FAILED")
 			await sendAgain()
 			await screen.findByText(messageOf("PROVE_FAILED"))
