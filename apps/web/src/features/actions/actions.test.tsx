@@ -684,6 +684,41 @@ describe("the action dialogs", () => {
 		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
 	})
 
+	test("while an unshield's revert waits, its button says why it is closed, and the landing names the amount that landed, not the one typed since", async () => {
+		let included = false
+		const app = renderApp({
+			poll: 50,
+			patch: (s) => ({
+				...s,
+				clock: { ...s.clock, aztecFinalized: async () => 40 },
+				aztec: {
+					...s.aztec,
+					unshield: async (_from, _a, on) => {
+						on.handoff()
+						on.sent?.()
+						return { txHash: "0x01", status: "reverted", block: 40 }
+					},
+				},
+				receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await waitFor(() => expect(disabled(dialog.getByRole("button", { name: "Unshield" }))).toBe(true))
+		dialog.getByText(messageOf("WAIT_FINALITY"))
+		await app.user.clear(dialog.getByLabelText(/Amount/))
+		await app.user.type(dialog.getByLabelText(/Amount/), "8")
+		included = true
+		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
+		dialog.getByText("5 USDC")
+		expect(dialog.queryByText("8 USDC")).toBeNull()
+		dialog.getByText("Your public balance")
+	})
+
 	test("an unshield retried after its revert is final, reverting again, ends as sent once the retry is read included", async () => {
 		const hashes: Hex[] = ["0x01", "0x02"]
 		let included = false

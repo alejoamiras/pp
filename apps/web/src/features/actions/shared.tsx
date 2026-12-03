@@ -9,6 +9,7 @@ import { accountName } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, LabelBalance, Sent } from "../../data/ports"
+import type { AztecAction } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
@@ -137,6 +138,18 @@ export function useAction(from: AztecAddress) {
 			stopper.current?.abort()
 			setState({ kind: "idle" })
 		},
+	}
+}
+
+/**
+ * Why a dialog's send from `account` is closed now, as the panel's own buttons say it: its grant, a send in
+ * flight, one from `account` that may still land, or the finality wait. `undefined` when it is open.
+ */
+export function useSendClosed(account: AztecAddress) {
+	const { refusal, tx } = useApp()
+	return (action: AztecAction & TxAction): string | undefined => {
+		const code = refusal(action) ?? tx.blocked(action, account)
+		return code === null ? undefined : messageOf(code)
 	}
 }
 
@@ -396,7 +409,10 @@ function SendingView({ summary, stage }: { summary: readonly Fact[]; stage: Stag
 	)
 }
 
-/** The dialog frame every action shares: its form, then the outcome with what to do next. */
+/**
+ * The dialog frame every action shares: its form, then the outcome with what to do next. A success names what
+ * landed from the attempt that landed, which a later landing makes an earlier attempt than the form shows.
+ */
 export function ActionShell({ title, description, action, state, onClose, done, unread = UNREAD, after, children }: ShellProps) {
 	return (
 		<Modal
@@ -413,6 +429,7 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 					<Callout tone="ok" title="Sent" role="status">
 						{state.read ? (typeof done === "string" ? done : done(state.landed)) : unread}
 					</Callout>
+					<Facts facts={state.landed.request.summary} />
 					{after?.(state.landed)}
 				</>
 			) : state.kind === "sending" ? (

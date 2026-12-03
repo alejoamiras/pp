@@ -20,3 +20,20 @@ export function asPageError(err: unknown): unknown {
 	if (err.code === "RPC_FAILED" && err.source === "InsufficientFundsError") return new BridgeFailure("SENDER_NO_ETH")
 	return err
 }
+
+/** viem's names for a wallet that lacks the send method, which bridge-core's collect reads as nothing sent. */
+const NO_SEND_METHOD: ReadonlySet<unknown> = new Set([
+	"MethodNotFoundRpcError",
+	"MethodNotSupportedRpcError",
+	"UnsupportedProviderMethodError",
+])
+
+/**
+ * A collect's error as the page reads it: `asPageError`, and `WALLET_CANNOT_SEND` for a wallet without the
+ * send method, since a retry from the same account and wallet fails the same way.
+ */
+export function asCollectError(err: unknown): unknown {
+	if (isBridgeClientError(err) && err.code === "RPC_FAILED" && NO_SEND_METHOD.has(err.source))
+		return new BridgeFailure("WALLET_CANNOT_SEND")
+	return asPageError(err)
+}

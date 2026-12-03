@@ -23,7 +23,7 @@ import { coalesced, readLimiter } from "../read-limiter"
 import type { AztecAddress, ExitTicket } from "../stack-types"
 import { type AztecDeps, sendThroughWallet } from "./aztec"
 import type { StackL1 } from "./l1"
-import { asPageError } from "./page-error"
+import { asCollectError } from "./page-error"
 import { bridgeTiming } from "./timing"
 
 export interface ExitDeps {
@@ -76,7 +76,7 @@ const LISTING_RANK = 1n << 129n
 /** Collects send as a bridge spend does, pinned to their sender, behind the guard. */
 function collects(client: BridgeClient, l1: ExitDeps["l1"]): Pick<ExitPort, "settle" | "settleBatch" | "settleLimit"> {
 	const page = (err: unknown): never => {
-		throw asPageError(err)
+		throw asCollectError(err)
 	}
 	return {
 		settle: (t, from, on) =>

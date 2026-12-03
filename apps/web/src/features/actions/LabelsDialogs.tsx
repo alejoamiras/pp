@@ -137,6 +137,7 @@ function LabelsShell(p: {
 			{state.kind === "ended" && shown ? (
 				<SendEnd
 					end={shown}
+					summary={state.series.summary}
 					account={p.account}
 					steps={state.series.steps}
 					results={state.results}
