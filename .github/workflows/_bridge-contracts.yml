@@ -1,7 +1,7 @@
 name: _Bridge contracts (reusable)
 
 # Runs the L1 (Foundry) and L2 (Noir) contract suites for contracts/bridge/** (every Noir gate
-# from contracts/crates.json), the labelled token's gate budgets, and packages/bridge-core's
+# from contracts/crates.json), the token's and the hub's gate budgets, and packages/bridge-core's
 # integration suite: one anvil + `aztec start --local-network` per job, a generation deployed onto
 # it, every round trip driven through the same seams the tools app calls.
 #
@@ -231,9 +231,9 @@ jobs:
           bun scripts/ci-cd/crates.ts check-pins "${crates[@]}"
 
   token-gates:
-    name: labelled token gates
-    # Parity fixes every private function's circuit, so profiling the committed artifact measures
-    # the source; a hand-edited bench/gates.json fails here.
+    name: token and hub gates
+    # Parity fixes every private function's circuit, so profiling the committed artifacts measures
+    # the source; a hand-edited or stale bench/gates.json or bench/hub-gates.json fails here.
     needs: [crates, parity]
     runs-on: ubuntu-latest
     timeout-minutes: 30

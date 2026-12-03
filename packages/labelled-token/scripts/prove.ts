@@ -85,15 +85,15 @@ async function bench(nodeUrl: string) {
 	const peer = await connectPeer(nodeUrl, undefined, true)
 	const actor = await createActor(peer.wallet, base.node, peer.fee, freshActorSecret())
 	const sender: Device = { wallet: peer.wallet, from: actor.address, fee: peer.fee }
-	const ours = (await attach(sender, deployed)).token
+	const { token: ours, stub } = await attach(sender, deployed)
 	await sender.wallet.registerContract(stockDeploy.instance, TokenContractArtifact)
 	const stock = Contract.at(stockDeploy.instance.address, TokenContractArtifact, sender.wallet)
 	// Whatever tags the stock mint uses, a registered sender lets this PXE find it.
 	await sender.wallet.registerSender(base.relayer, "minter")
 
-	const bridge = (await attach(minter, deployed)).stub
-	await bridge.methods.mint(deployed.token.address, sender.from, 1_000n, L).send(sendOpts(minter) as never)
-	for (let i = 0; i < 8; i++) await bridge.methods.mint(deployed.token.address, sender.from, 10n, K).send(sendOpts(minter) as never)
+	// The token delivers a mint under its recipient's own secret, so the sender mints to itself.
+	await stub.methods.mint(deployed.token.address, sender.from, 1_000n, L).send(sendOpts(sender) as never)
+	for (let i = 0; i < 8; i++) await stub.methods.mint(deployed.token.address, sender.from, 10n, K).send(sendOpts(sender) as never)
 	await Contract.at(stockDeploy.instance.address, TokenContractArtifact, base.wallet)
 		.methods.mint_to_private(sender.from, 1_000n)
 		.send(sendOpts(minter) as never)
@@ -108,7 +108,7 @@ async function bench(nodeUrl: string) {
 		"the sender's stock balance",
 	)
 
-	// One landed send per token opens the sender's handshakes with its recipient and with itself.
+	// One landed send per token opens the sender's handshake with its recipient, so the measured sends reuse it.
 	const known = { ours: await AztecAddress.random(), stock: await AztecAddress.random() }
 	const fresh = await Promise.all(Array.from({ length: SAMPLES + 1 }, () => AztecAddress.random()))
 	await registry.post(POOL.root, BIRTH.root)

@@ -87,12 +87,13 @@ lockfile and in the TXE server's. The hub's class ids depend on these inputs.
   L2 token derives from it (`src/hub-token.ts`, class id pinned by `noir-artifact-classids.test.ts`,
   address vector by `hub-token.test.ts`). An aztec-nr bump moves both class ids, and with them the
   hub keystone's `TOKEN_CLASS_ID` and `derive` vectors, the manifest tests' class ids, the token's
-  `bench/handoff.json`, and the sandbox fixture's hub address, token class, `tokenArtifactSha256` and
-  every `l2Token`.
+  `bench/handoff.json`, the sandbox fixture's hub address, token class, `tokenArtifactSha256` and
+  every `l2Token`, and the web's testnet fixtures (`bun apps/web/scripts/testnet-fixtures.ts`).
 - **One commit, one generation.** The bridge client's `exitPrivatePayload` builds only for a hub and
-  token of exactly the committed classes (`STAGE_UNSUPPORTED` otherwise), and the web app and the ASP
-  bot load the committed artifacts, so a bump that moves a class id serves only the generation deployed
-  from it: redeploy every network the app points at.
+  token of exactly the committed classes (`STAGE_UNSUPPORTED` otherwise), the web app and the ASP
+  bot load the committed artifacts, and a testnet build refuses a deployment file whose token class or
+  hub is not this tree's (`@pp/testnet/class-pins`), so a bump that moves a class id serves only the
+  generation deployed from it: redeploy every network the app points at.
 - **Hub → the protocol's `ContractInstanceRegistry`.** `register_*` calls aztec-nr's
   `publish_contract_instance_for_public_execution`, which the running network must still route. The
   TXE cannot exercise it; the hub network suite (`test:hub`) and the sandbox's first-time

@@ -37,6 +37,7 @@ const TARGET: Record<string, string> = {
 	claimSecretHash: "secretHash",
 	birth: "label",
 	request: "validity",
+	noteCommitment: "commitment",
 }
 
 type Lang = "ts" | "sol" | "nr"
@@ -180,6 +181,7 @@ const NR_SECTION_OF: Record<string, string> = {
 	v1_claim_secret_hash: "claimSecretHash",
 	v1_birth: "birth",
 	v1_request: "request",
+	v1_note_commitment: "noteCommitment",
 }
 
 /** Copies keystone and its path dependencies (no target/) so the generated module can be swapped. */

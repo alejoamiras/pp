@@ -2,10 +2,14 @@
  * The hub on a local network: the registration a relayer sends and the depositor's claim (N1), the
  * register leaf refused a second time (N8), the ragequit and its message consumed from the real Outbox
  * (N2), each refusal reaching a wallet by name before anything is sent (N3), the same two for the
- * public exit after an unshield (N4, N5), and the private exit's phase guard and its public currency
- * check (N7, N6). The cases share one chain and one holder, in order.
+ * public exit after an unshield (N4, N5), the private exit's phase guard and its public currency
+ * check (N7, N6), a transfer and a claim proven before a reverted private exit is final (N11), and
+ * claims reaching their claimer: alone, two in one transaction, and found again from the keys alone (N9),
+ * and beside a ragequit proven from the same state (N10). The cases share one chain and, up to N11, one
+ * holder, in order.
  */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { BatchCall } from "@aztec-labs/aztec.js/contracts"
 import { getPublicEvents } from "@aztec-labs/aztec.js/events"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
@@ -18,9 +22,11 @@ import type { Address } from "viem"
 import { beforeAll, describe, expect, inject, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../src/artifacts"
 import { settled } from "../../../scripts/sandbox/context"
+import { freshActorSecret } from "../../../scripts/sandbox/l2"
 import {
 	bootWorld,
 	claim,
+	claimCall,
 	consumeAsPortal,
 	type Deposit,
 	exitPrivate,
@@ -36,10 +42,11 @@ import {
 	unshield,
 	untilConsumable,
 	untilOutboxAccepts,
+	transferPrivate,
 	type World,
 } from "./hub-net"
 import { publicCallsOf, selectorOf } from "../public-calls"
-import { land, prove, runInSetup } from "../wallet-internals"
+import { land, type Proven, prove, runInSetup } from "../wallet-internals"
 
 const PAYEE = "0x000000000000000000000000000000000000bEEF" as Address
 const BRIDGED = 100n
@@ -50,6 +57,13 @@ const EXITED_PRIVATELY = 15n
 const SPEND_WINDOW = 1800n
 
 const randomField = () => Fr.random().toBigInt()
+const newDeposit = (amount: bigint): Deposit => ({
+	amount,
+	nullifier: randomField(),
+	precommitment: randomField(),
+	label: randomField(),
+	claimSalt: randomField(),
+})
 
 type TxHash = { toString(): string }
 
@@ -303,5 +317,112 @@ describe("the hub on a local network", () => {
 		)
 		expect(await labelBalance(holder, d.label)).toBe(before)
 		console.log(`N6: prove to reverted landing ${((Date.now() - started) / 1000).toFixed(1)} s`)
+	})
+
+	it("N11: a transfer that makes change and a claim, proven before a reverted private exit's block is final, land, and the exit lands after them", async () => {
+		const extra = newDeposit(30n)
+		const { leaf, index } = await sendDeposit(world, holder.address, extra)
+		await untilConsumable(world, leaf)
+		const before = await labelBalance(holder, d.label)
+		const birthSide = () => buildLeanImt([aspLeaf(randomField())]).root
+		const under = (birth: bigint) => combinedPath(roots.pool.path(0), POOL_SIDE, birth)
+		const payee = EthAddress.fromString(PAYEE)
+		// An exit proven under one record, then a record that changes only the birth side: it reverts.
+		const was = birthSide()
+		await postRoots(world, { sequence: 4n, l1Block: 4n }, roots.pool.root, was)
+		const exit = await prove(proverOf(holder), exitPrivate(holder, world, payee, EXITED_PRIVATELY, d.label, under(was)))
+		const now = birthSide()
+		await postRoots(world, { sequence: 5n, l1Block: 5n }, roots.pool.root, now)
+		const receipt = await land(world.base.node, exit)
+		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
+		const reverted = Number(receipt.blockNumber)
+
+		// Each proven from the state the revert left, before a later block makes it final: once final, the
+		// wallet would have dropped whatever the revert left behind.
+		const finalized = async (name: string) => {
+			const at = await world.base.node.getBlockNumber("finalized")
+			console.log(`N11: ${name} proven at finalized ${at}, revert in ${reverted}`)
+			return at
+		}
+		const early = [
+			["transfer", transferPrivate(holder, holder.address, 10n, d.label, under(now))],
+			["claim", claimCall(holder, world, extra, index)],
+		] as const
+		const proofs = []
+		for (const [name, call] of early) {
+			proofs.push({ name, proven: await prove(proverOf(holder), call) })
+			expect(await finalized(name), `${name} proven before the revert is final`).toBeLessThan(reverted)
+		}
+		for (const { name, proven } of proofs)
+			expect((await land(world.base.node, proven)).executionResult, name).toBe(TxExecutionResult.SUCCESS)
+
+		const again = await prove(proverOf(holder), exitPrivate(holder, world, payee, EXITED_PRIVATELY, d.label, under(now)))
+		await finalized("exit")
+		expect((await land(world.base.node, again)).executionResult).toBe(TxExecutionResult.SUCCESS)
+		await settled(
+			() => Promise.all([labelBalance(holder, d.label), labelBalance(holder, extra.label)]),
+			([label, claimed]) => label === before - EXITED_PRIVATELY && claimed === extra.amount,
+			"the exited label and the claimed one",
+		)
+	})
+
+	describe("claims", () => {
+		const secret = freshActorSecret()
+		const ds = [newDeposit(100n), newDeposit(30n), newDeposit(20n)]
+		let claimer: Holder
+
+		it("N9: one claim, then two in one transaction, reach the claimer's wallet and a device restored from its keys alone", async () => {
+			const started = Date.now()
+			claimer = await newHolder(world, secret)
+			const sent: Awaited<ReturnType<typeof sendDeposit>>[] = []
+			for (const x of ds) sent.push(await sendDeposit(world, claimer.address, x))
+			for (const { leaf } of sent) await untilConsumable(world, leaf)
+			const [a, b, c] = ds.map((x, i) => claimCall(claimer, world, x, sent[i]?.index ?? -1n))
+			await a?.send(claimer.opts as never)
+			await new BatchCall(claimer.wallet, [b, c] as never).send(claimer.opts as never)
+			const restored = await newHolder(world, secret, false)
+			expect(restored.address.equals(claimer.address)).toBe(true)
+			for (const h of [claimer, restored])
+				for (const x of ds)
+					await settled(
+						() => labelBalance(h, x.label),
+						(v) => v === x.amount,
+						"a claimed label",
+					)
+			console.log(`N9: ${((Date.now() - started) / 1000).toFixed(1)} s`)
+		})
+
+		it("N10: a claim and a ragequit proven from one state, before either is sent, carry one tag in common and both reach the claimer", async () => {
+			const started = Date.now()
+			const [first] = ds as [Deposit]
+			const x = newDeposit(25n)
+			const { leaf, index } = await sendDeposit(world, claimer.address, x)
+			await untilConsumable(world, leaf)
+			const claimed = await prove(proverOf(claimer), claimCall(claimer, world, x, index))
+			const exited = await prove(
+				proverOf(claimer),
+				claimer.hub.methods.ragequit(world.token, EthAddress.fromString(PAYEE), 10n, new Fr(first.label)),
+			)
+			for (const p of [claimed, exited]) expect((await land(world.base.node, p)).executionResult).toBe(TxExecutionResult.SUCCESS)
+			const tags = async (p: Proven) =>
+				((await world.base.node.getTxEffect(p.tx.getTxHash()))?.data.privateLogs ?? []).map((l) => l.fields[0]?.toString())
+			// Each transaction's one private log is its note's: the claim's mint and the ragequit's change.
+			const [ofClaim, ofExit] = [await tags(claimed), await tags(exited)]
+			expect(ofClaim).toHaveLength(1)
+			expect(ofExit).toHaveLength(1)
+			expect(ofClaim[0]).toBeDefined()
+			expect(ofClaim[0]).toBe(ofExit[0])
+			await settled(
+				() => labelBalance(claimer, x.label),
+				(v) => v === x.amount,
+				"the claim",
+			)
+			await settled(
+				() => labelBalance(claimer, first.label),
+				(v) => v === first.amount - 10n,
+				"the ragequit's change",
+			)
+			console.log(`N10: ${((Date.now() - started) / 1000).toFixed(1)} s`)
+		})
 	})
 })

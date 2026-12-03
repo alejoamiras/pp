@@ -32,7 +32,7 @@ use pp_hash::{
     birth::{
         DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL, DOM_SEP__PP_BIRTH_NULLIFIER, DOM_SEP__PP_REQUEST_COMPLETION,
         DOM_SEP__PP_REQUEST_KEY, DOM_SEP__PP_REQUEST_LABEL, DOM_SEP__PP_REQUEST_NULLIFIER,
-        DOM_SEP__PP_REQUEST_VALIDITY, request_key_hash, request_label, request_nullifier,
+        DOM_SEP__PP_REQUEST_VALIDITY, note_commitment, request_key_hash, request_label, request_nullifier,
     },
     hash_1,
     MAX_DEPTH,
@@ -55,11 +55,12 @@ pub struct Announcement {
     pub commitment: Field,
 }
 
-/// What the recipient hands a payer, and the label it keeps to itself.
+/// What the recipient hands a payer, and the label and randomness it keeps to itself.
 pub struct Code {
     pub commitment: Field,
     pub key: Field,
     pub label: Field,
+    pub randomness: Field,
 }
 
 /// `s.user` holds 50 publicly; `recipient` is a fresh account with nothing.
@@ -87,12 +88,12 @@ unconstrained fn pay(s: Setup, payer: AztecAddress, code: Code, amount: u128) {
 
 unconstrained fn codes_of(s: Setup, owner: AztecAddress) -> BoundedVec<Code, 5> {
     let _ = balance(s, owner);
-    let raw = private_events(EventSelector::from_signature("RequestOpened(Field,Field,Field)"), s.token, owner);
+    let raw = private_events(EventSelector::from_signature("RequestOpened(Field,Field,Field,Field)"), s.token, owner);
     let mut out = BoundedVec::new();
     for i in 0..raw.len() {
         let f = raw.get(i);
-        assert_eq(f.len(), 3);
-        out.push(Code { commitment: f.get(0), key: f.get(1), label: f.get(2) });
+        assert_eq(f.len(), 4);
+        out.push(Code { commitment: f.get(0), key: f.get(1), label: f.get(2), randomness: f.get(3) });
     }
     out
 }
@@ -196,6 +197,15 @@ unconstrained fn open_request_first_opening_tags_no_owner_handshake() {
 }
 
 // The payer sets only the amount; the note lands under the label committed in private.
+/// The opening the recipient reads back recomputes its commitment for the recipient, and for no other address.
+#[test]
+unconstrained fn open_request_event_opens_its_commitment_for_its_recipient() {
+    let (s, recipient) = funded();
+    let code = open(s, recipient);
+    assert_eq(note_commitment(recipient, code.label, code.randomness), code.commitment);
+    assert(note_commitment(AztecAddress::from_field(51), code.label, code.randomness) != code.commitment);
+}
+
 #[test]
 unconstrained fn pay_request_lands_under_the_committed_label() {
     let (s, recipient, r) = paid();
@@ -255,7 +265,7 @@ unconstrained fn pay_request_failure_second_payment() {
 unconstrained fn pay_request_failure_wrong_key() {
     let (s, recipient) = funded();
     let code = open(s, recipient);
-    pay(s, s.user, Code { commitment: code.commitment, key: code.key + 1, label: code.label }, 30);
+    pay(s, s.user, Code { commitment: code.commitment, key: code.key + 1, label: code.label, randomness: code.randomness }, 30);
 }
 
 // The payer cannot steer the note to another label or owner: any other commitment is unknown.
@@ -263,7 +273,7 @@ unconstrained fn pay_request_failure_wrong_key() {
 unconstrained fn pay_request_failure_forged_commitment() {
     let (s, recipient) = funded();
     let code = open(s, recipient);
-    pay(s, s.user, Code { commitment: code.commitment + 1, key: code.key, label: code.label }, 30);
+    pay(s, s.user, Code { commitment: code.commitment + 1, key: code.key, label: code.label, randomness: code.randomness }, 30);
 }
 
 // A payment after the intake rotates would land a label the new intake never heard of: it is refused.

@@ -13,8 +13,10 @@ import {
 	AmountField,
 	bound,
 	type Guard,
+	LabelWithdrawWarning,
 	OwnerWarning,
 	PayeeField,
+	PublicWithdrawWarning,
 	SpendCapNote,
 	useAction,
 	useAmount,
@@ -41,6 +43,8 @@ interface ReviewProps {
 	/** What the exit makes public, when the dialog does not already say it. */
 	exposes?: string
 	confirm: string
+	/** Why the confirm is closed, when a wait holds it. */
+	closed?: string
 	onBack(): void
 	onConfirm(): void
 }
@@ -56,7 +60,7 @@ function useExitFacts() {
 }
 
 /** The confirm step. While the send is out the shell shows its facts in place of this step. */
-function ExitReview({ payee, amount, label, labelPublic, exposes, confirm, onBack, onConfirm }: ReviewProps) {
+function ExitReview({ payee, amount, label, labelPublic, exposes, confirm, closed, onBack, onConfirm }: ReviewProps) {
 	const exitFacts = useExitFacts()
 	return (
 		<div className="grid gap-3" data-testid="exit-review">
@@ -72,7 +76,7 @@ function ExitReview({ payee, amount, label, labelPublic, exposes, confirm, onBac
 			</p>
 			<div className="flex flex-wrap gap-2">
 				<ActionButton onClick={onBack}>Back</ActionButton>
-				<ActionButton variant="primary" tag={labelPublic ? "public" : undefined} onClick={onConfirm}>
+				<ActionButton variant="primary" tag={labelPublic ? "public" : undefined} disabledReason={closed} onClick={onConfirm}>
 					{confirm}
 				</ActionButton>
 			</div>
@@ -168,6 +172,8 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 			<Callout tone="attn" title="This exit is public">
 				{PUBLIC_LABEL}
 			</Callout>
+			<PublicWithdrawWarning account={account} />
+			<LabelWithdrawWarning />
 			{review ? (
 				<ExitReview
 					payee={review.payee}
@@ -210,7 +216,8 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 
 /** Leaves the public balance to Ethereum; no label is shown there. The send stays bound to the Aztec connection the confirm was made in. */
 export function WithdrawDialog({ account, amount: available, onClose }: { account: AztecAddress; amount: bigint; onClose(): void }) {
-	const { aztec, live, addPayee } = useApp()
+	const { aztec, live, addPayee, tx } = useApp()
+	const waiting = tx.reverting("exitPublic", account)
 	const amount = useAmount(available)
 	const payee = usePayee()
 	const [review, setReview] = useState<Reviewed | null>(null)
@@ -250,6 +257,7 @@ export function WithdrawDialog({ account, amount: available, onClose }: { accoun
 					labelPublic={false}
 					exposes={BALANCE_PUBLIC}
 					confirm="Withdraw to Ethereum"
+					closed={waiting === null ? undefined : messageOf(waiting)}
 					onBack={() => {
 						act.stop()
 						setReview(null)
@@ -308,6 +316,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 			onClose={onClose}
 			done={COLLECT}
 		>
+			<PublicWithdrawWarning account={account} />
 			{review ? (
 				<ExitReview
 					payee={review.payee}

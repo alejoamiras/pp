@@ -64,9 +64,21 @@ describe("root entry import guard", () => {
 		expect([...graph.bare].filter((m) => m.startsWith("@aztec-labs/") || m === NON_LITERAL)).toEqual([])
 	})
 
-	it("reaches the claim-secret mirror only through a deferred import(), and never the birth module", () => {
+	it("reaches the claim-secret mirror only through a deferred import(), and never the birth or note-commitment module", () => {
 		expect(graph.files.has(resolve(src, "claim-secret.ts"))).toBe(false)
 		expect(graph.files.has(resolve(src, "birth.ts"))).toBe(false)
+		expect(graph.files.has(resolve(src, "note-commitment.ts"))).toBe(false)
 		expect([...graph.lazy].sort()).toEqual(["./claim-secret", "@aztec-labs/foundation/curves/bn254"])
+	})
+})
+
+// `@aztec-labs/foundation/crypto/sync` starts Barretenberg in a top-level await and keeps a failed start
+// until reload, so the subpath a page loads reaches only the lazy, async Poseidon.
+describe("note-commitment subpath import guard", () => {
+	it("imports the async Poseidon and the field type, nothing else from @aztec-labs", () => {
+		const graph: Graph = { files: new Set(), bare: new Set(), lazy: new Set() }
+		visit(resolve(__dirname, "note-commitment.ts"), graph)
+		expect([...graph.bare].sort()).toEqual(["@aztec-labs/foundation/crypto/poseidon", "@aztec-labs/foundation/curves/bn254"])
+		expect(graph.lazy.size).toBe(0)
 	})
 })

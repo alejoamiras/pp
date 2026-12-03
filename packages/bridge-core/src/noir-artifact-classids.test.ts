@@ -20,13 +20,13 @@ const PINS = [
 		// `contracts/bridge/aztec/scripts/compile.sh --check` (a rebuild must derive this id).
 		name: "TokenBridgeHub",
 		path: join(CONTRACTS, "token_bridge_hub", "target", "token_bridge_hub_contract-TokenBridgeHub.json"),
-		classId: "0x2c9664ad7f10d44809d537866710e95c48dea232b95d9496f47896ba79b5089c",
+		classId: "0x0e104addf935ca715e483d18c114b808af791a42d7f3c91df5a838fd5bf7ebdd",
 	},
 	{
 		// The token class every hub derives; the hub's keystone vectors and the manifest pin it too.
 		name: "LabelledToken",
 		path: join(CONTRACTS, "labelled_token", "target", "labelled_token-LabelledToken.json"),
-		classId: "0x05748f19b63af99f0ba01d61a466df205cd89dcf87370464ca75bfd4dcfd3023",
+		classId: "0x03f690e57fa0892e32c4b27acfea1243287bd42b680688001523a283d45623b6",
 	},
 	{
 		name: "AspRootRegistry",
@@ -37,7 +37,7 @@ const PINS = [
 		// Test-only consumer of the registry's library; committed for the network suite, never exported.
 		name: "AspRegistryProbe",
 		path: join(CONTRACTS, "asp_registry_probe", "target", "asp_registry_probe-AspRegistryProbe.json"),
-		classId: "0x0e6e23f82e4b7d21121fbea45c35631c4941362e04d2a2e064f08771d9d6b739",
+		classId: "0x2b54f6c996d970786e7c7ca6f343a45877783c48612e693731d784094da66d2d",
 	},
 ] as const
 

@@ -21,7 +21,11 @@ export const PUBLIC_STEP: Readonly<Record<TxAction, boolean>> = {
 }
 
 /** What a reverted send of each action says; any other action reads `TX_REVERTED`. */
-const REVERTED: Partial<Record<TxAction, UiCode>> = { unshield: "UNSHIELD_REVERTED", exitPrivate: "WITHDRAW_REVERTED" }
+const REVERTED: Partial<Record<TxAction, UiCode>> = {
+	unshield: "UNSHIELD_REVERTED",
+	exitPrivate: "WITHDRAW_REVERTED",
+	exitPublic: "PUBLIC_WITHDRAW_REVERTED",
+}
 
 /** `reason` is untrusted chain text: it reaches the screen only through `revertCopy`. */
 export type TxOutcome = { ok: true } | { ok: false; code: UiCode; reason?: string; txHash?: Hex }
@@ -52,39 +56,85 @@ export function beforeHandoffOutcome(err: unknown): TxOutcome {
 	return { ok: false, code: code === null || code === "PAGE_LOAD_FAILED" ? "NOT_SENT" : code }
 }
 
-/**
- * Each constrained delivery from an account proves the one before it, so a revert that dropped one makes the
- * account's next delivery fail in the wallet until that block is final. Final means the node's finalized block
- * has reached it, as the wallet's PXE frees a reverted tx's delivery only then; an unread one is not final.
- */
+/** Whether a revert's block is final: the node's finalized block has reached it. An unread tip reaches none. */
 export const isFinal = (revertBlock: number, finalized: number | undefined): boolean => finalized !== undefined && finalized >= revertBlock
 
 /** `wait`: the receipt now names a newer block, which must be final in turn. */
 export type RevertVerdict = "keep" | "release" | "land" | { wait: number }
 
 /**
- * What the finality wait does with a reverted send once the finalized tip `finalized` reached its block, given its
- * receipt read after that tip (`null`: the read failed). A replaced block can carry the same transaction again, so
- * only a revert the node marks final, in a block the tip has reached, releases; one read included lands. A view
- * that has not caught up reads a revert at that height unmarked, and keeps the wait. A transaction never read again
- * as included or reverted, pending or dropped alike, keeps the wait until a reload.
+ * What a wait after a revert does with the reverted send, given its receipt read after the finalized tip
+ * `finalized` (`null`: the read failed). A replaced block can carry the same transaction again, so only a revert
+ * the node marks final, in a block the tip has reached, releases; one read included lands. A view that has not
+ * caught up reads a revert at that height unmarked, and keeps the wait. `expired`: two views running read the
+ * checkpointed tip past the send's deadline (`pastDeadline`), each answered by one server as the page assumes, so
+ * no block to come can carry it, and a revert or a drop releases. Otherwise a transaction never read again as
+ * included or reverted keeps the wait.
  */
-export function revertVerdict(r: AztecReceipt | null, finalized: number): RevertVerdict {
+export function revertVerdict(r: AztecReceipt | null, finalized: number, expired = false): RevertVerdict {
 	if (r === null || r.status === "pending") return "keep"
 	if (r.status === "success") return "land"
+	if (expired) return "release"
+	if (r.status === "dropped") return "keep"
 	if (!isFinal(r.block, finalized)) return { wait: r.block }
 	return r.final ? "release" : "keep"
 }
 
+/** A checked spend's proof expires at most this long after its anchor block (`SPEND_WINDOW` in `label_check.nr`). */
+export const SPEND_WINDOW_S = 1800n
+
 /**
- * Actions with a constrained delivery from the account: change, a shield's note and announcement, or an
- * opening's announcement. An exact-chunk ragequit has none, and a payment's note is completed in public.
+ * Whether a checkpointed tip stamped `checkpointed` is past the deadline of a checked spend that reverted in a block
+ * stamped `start`. That block holds the spend's anchor in its archive, so the anchor is no later, and the expiry is
+ * at most `start` plus the spend window; checkpoint timestamps only rise, so no later checkpoint can carry the spend.
+ * One slot more puts a shallow Ethereum reorganisation's replaced checkpoints behind the tip too.
+ */
+export const pastDeadline = (start: bigint, slotSeconds: number, checkpointed: bigint): boolean =>
+	checkpointed > start + SPEND_WINDOW_S + BigInt(slotSeconds)
+
+/**
+ * What a reverted shield holds page-wide, with claims, until its block is final. A send, a shield and a request
+ * opening make constrained deliveries from the account (the recipient's note, the shield's note and announcement,
+ * the opening's announcement); until the revert is final, one to the shield's recipient or to the intake can fail on
+ * the device that proved the shield. Unshield and private exit deliver only change, and a claim its mint, each to its
+ * owner unconstrained (`self_delivery`), so none of them can fail that way: they are held so that one wait closes every
+ * action `WAIT_FINALITY` names. An exact-chunk ragequit makes no delivery, and a payment's note is completed in public.
  */
 export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unshield", "exitPrivate", "shield", "openRequest"])
 
 /**
- * Delivering actions whose public step can revert after the wallet proved them: unshield and exit re-check
- * the label's roots, and a shield's debit fails over the public balance. Such a revert holds `DELIVERS`
- * until its block is final and `revertVerdict` releases it.
+ * What a kept revert closes until it can no longer land, each closed action with the code it shows. It ends once
+ * `revertVerdict` releases it or the send lands. `timed`: its deadline passing ends it too (`pastDeadline`), sound
+ * only for a label-checked spend, whose proof expires `SPEND_WINDOW_S` after an anchor no later than its revert
+ * block; a public exit sets no expiry of its own and stays valid for the protocol's lifetime cap. `own`: it closes
+ * sends from its own account only. `claims`: claims wait too.
  */
-export const REVERT_WAITS_FINALITY: ReadonlySet<TxAction> = new Set(["unshield", "exitPrivate", "shield"])
+export type RevertHold = {
+	readonly closes: Readonly<Partial<Record<TxAction, UiCode>>>
+	readonly timed: boolean
+	readonly own: boolean
+	readonly claims: boolean
+}
+
+const closing = (actions: Iterable<TxAction>, code: UiCode) => Object.fromEntries([...actions].map((a) => [a, code]))
+
+/**
+ * Each action whose public step can fail after the wallet proved it, and that a block replacing the one it reverted
+ * in can still carry, holds what a retry could double:
+ * - a shield's debit fails over the public balance: delivering sends and claims, page-wide;
+ * - unshield and private exit re-check the label's roots: both, page-wide, and a private exit also the public one,
+ *   which would pay the same payee again;
+ * - a public exit's burn fails over the public balance: a public exit from that account, whose retry shares nothing
+ *   with it, so both could pay the payee.
+ */
+export const REVERT_HOLDS: Readonly<Partial<Record<TxAction, RevertHold>>> = {
+	shield: { closes: closing(DELIVERS, "WAIT_FINALITY"), timed: false, own: false, claims: true },
+	unshield: { closes: closing(["unshield", "exitPrivate"], "WAIT_REVERTED"), timed: true, own: false, claims: false },
+	exitPrivate: {
+		closes: { ...closing(["unshield", "exitPrivate"], "WAIT_REVERTED"), exitPublic: "WAIT_LABEL_WITHDRAW" },
+		timed: true,
+		own: false,
+		claims: false,
+	},
+	exitPublic: { closes: { exitPublic: "WAIT_PUBLIC_WITHDRAW" }, timed: false, own: true, claims: false },
+}

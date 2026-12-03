@@ -10,18 +10,21 @@ pub contract BridgeStub {
         macros::{events::event, functions::external},
         messages::delivery::MessageDelivery,
         protocol::{
-            abis::function_selector::FunctionSelector, address::AztecAddress, traits::ToField,
+            abis::function_selector::FunctionSelector,
+            address::AztecAddress,
+            traits::{Serialize, ToField},
         },
     };
+    use pp_hash::{LabelPath, MAX_DEPTH};
 
-    // Raw selectors: the token's tests import this contract, so it cannot import the token.
+    // Raw selectors: the token's tests import this contract, so it cannot import the token. A test in
+    // `@pp/labelled-token` pins each signature to the token's ABI.
     global MINT_FROM_BRIDGE: FunctionSelector =
         comptime { FunctionSelector::from_signature("mint_from_bridge((Field),u128,Field)") };
     global BURN_FOR_EXIT: FunctionSelector =
         comptime { FunctionSelector::from_signature("burn_for_exit((Field),u128,Field)") };
     global BURN_PUBLIC_FOR_EXIT: FunctionSelector =
         comptime { FunctionSelector::from_signature("burn_public_for_exit((Field),u128)") };
-    // `LabelPath` is `{ index: u32, depth: u8, siblings: [Field; 19] }`.
     global BURN_CHECKED_FOR_EXIT: FunctionSelector = comptime {
         FunctionSelector::from_signature("burn_checked_for_exit((Field),u128,Field,(u32,u8,[Field;19]))")
     };
@@ -51,16 +54,15 @@ pub contract BridgeStub {
     }
 
     #[external("private")]
-    fn exit_checked(token: AztecAddress, amount: u128, label: Field, index: u32, depth: u8, siblings: [Field; 19]) {
+    fn exit_checked(token: AztecAddress, amount: u128, label: Field, path: LabelPath) {
         let from = self.msg_sender();
-        let mut args = [0; 24];
+        let fields = path.serialize();
+        let mut args = [0; 5 + MAX_DEPTH];
         args[0] = from.to_field();
         args[1] = amount as Field;
         args[2] = label;
-        args[3] = index as Field;
-        args[4] = depth as Field;
-        for i in 0..19 {
-            args[5 + i] = siblings[i];
+        for i in 0..fields.len() {
+            args[3 + i] = fields[i];
         }
         let _ = self.context.call_private_function(token, BURN_CHECKED_FOR_EXIT, args);
     }
@@ -78,7 +80,7 @@ pub contract BridgeStub {
 
     /// Another app's message to the caller that opens the caller's self-pair handshake as an
     /// interactive one. Handshakes are per (sender, recipient) and shared across apps, so the token's
-    /// later self-deliveries reuse it.
+    /// later constrained deliveries to the caller (a send or a shield to itself) reuse it.
     #[external("private")]
     fn probe_interactive_handshake() {
         let me = self.msg_sender();

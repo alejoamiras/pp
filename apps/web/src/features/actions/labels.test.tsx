@@ -7,7 +7,7 @@ import { AllowListError, messageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { AztecSendHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
-import { connectAztec, labelRow, renderApp, seededStore } from "../../test-utils/app"
+import { connectAztec, labelRow, receiptsReading, renderApp, seededStore } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 
 afterEach(() => {
@@ -251,7 +251,7 @@ describe("one amount from as many labels as it takes", () => {
 		await ended("partial")
 		const sent = app.control.state().sent.aztec
 		await app.user.click(dialog.getByRole("button", { name: "Withdraw the remaining 10 USDC" }))
-		await dialog.findByText(messageOf("WAIT_FINALITY"))
+		await dialog.findByText(messageOf("WAIT_REVERTED"))
 		expect(disabled(dialog.getByRole("button", { name: "Review" }))).toBe(true)
 		expect(app.control.state().sent.aztec).toBe(sent)
 	})
@@ -266,7 +266,7 @@ describe("one amount from as many labels as it takes", () => {
 		const included = (s: DataSource): DataSource => ({
 			...b.patch(s),
 			clock: { ...s.clock, aztecFinalized: async () => Number.MAX_SAFE_INTEGER },
-			receipts: { ...s.receipts, aztec: async () => ({ status: "success" }) },
+			receipts: receiptsReading(s, async () => ({ status: "success" })),
 		})
 		app = renderApp({ store: withLabels([10, 10, 10, 10]), patch: included, poll: 50 })
 		const dialog = await open(app, "Withdraw to Ethereum")
@@ -300,7 +300,7 @@ describe("one amount from as many labels as it takes", () => {
 					},
 				},
 				clock: { ...s.clock, aztecFinalized: async () => Number.MAX_SAFE_INTEGER },
-				receipts: { ...s.receipts, aztec: async () => (later.included ? { status: "success" } : { status: "pending" }) },
+				receipts: receiptsReading(s, async () => (later.included ? { status: "success" } : { status: "pending" })),
 			}
 		}
 		app = renderApp({ store, patch, poll: 50 })
@@ -328,7 +328,7 @@ describe("one amount from as many labels as it takes", () => {
 		await ended("partial")
 		const sent = app.control.state().sent.aztec
 		await app.user.click(dialog.getByRole("button", { name: "Withdraw the remaining 10 USDC" }))
-		await dialog.findByText(messageOf("WAIT_FINALITY"))
+		await dialog.findByText(messageOf("WAIT_REVERTED"))
 		later.included = true
 		await ended("done")
 		expect([dialog.queryByRole("button", { name: /remaining/ }), app.control.state().sent.aztec]).toEqual([null, sent])

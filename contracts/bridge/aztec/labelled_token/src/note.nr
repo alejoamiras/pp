@@ -8,17 +8,16 @@ use aztec::{
     },
     note::{
         note_interface::{NoteHash, NoteType},
-        partial_note::{DOM_SEP__NOTE_COMPLETION_LOG_TAG, DOM_SEP__PARTIAL_NOTE_COMMITMENT},
+        partial_note::DOM_SEP__NOTE_COMPLETION_LOG_TAG,
         utils::{compute_note_hash, compute_note_nullifier},
     },
-    oracle::random::random,
     protocol::{
         address::AztecAddress,
-        hash::{compute_log_tag, compute_siloed_nullifier, poseidon2_hash_with_separator},
+        hash::{compute_log_tag, compute_siloed_nullifier},
         traits::{Deserialize, Packable, Serialize, ToField},
     },
 };
-use pp_hash::birth::{request_completion, request_validity};
+use pp_hash::birth::{note_commitment, request_completion, request_validity};
 
 /// `value` under a deposit `label`. Only the bridge's mint (a pool label), a shield and a request (each a
 /// new birth label) choose a label; every other output copies it from the notes it spends.
@@ -36,7 +35,7 @@ pub struct LabelledNote {
 
 impl NoteHash for LabelledNote {
     fn compute_note_hash(self, owner: AztecAddress, storage_slot: Field, randomness: Field) -> Field {
-        let partial = PartialLabelledNote { commitment: commit(owner, self.label, randomness) };
+        let partial = PartialLabelledNote { commitment: note_commitment(owner, self.label, randomness) };
         partial.complete_note_hash(storage_slot, self.value)
     }
 
@@ -61,19 +60,13 @@ impl NoteHash for LabelledNote {
     }
 }
 
-/// How a request reaches its own owner. Unconstrained, since the owner gains nothing by hiding a message
-/// from itself. An address-derived secret, as the handshake registry stores its own notes: a non-interactive
-/// handshake would announce itself under a tag derived from the recipient's address alone, so whoever finds
-/// the opening could test it against candidate owners.
+/// How a request opening, a spend's change or a bridge mint reaches its own owner. Unconstrained, so the prover picks the
+/// ciphertext and tag: a modified prover can tag a message for any account, not only itself, since anyone
+/// can make any account a handshake partner, and can leave the message out. An address-derived secret, as
+/// the handshake registry stores its own notes: a non-interactive handshake for the owner's own pair would
+/// announce itself under a tag derived from the owner's address alone.
 pub(crate) fn self_delivery(owner: AztecAddress) -> OnchainUnconstrainedDelivery {
     MessageDelivery::onchain_unconstrained().with_sender(owner).via_address_derived_secret()
-}
-
-fn commit(owner: AztecAddress, label: Field, randomness: Field) -> Field {
-    poseidon2_hash_with_separator(
-        [owner.to_field(), label, randomness],
-        DOM_SEP__PARTIAL_NOTE_COMMITMENT,
-    )
 }
 
 /// The private fields a request's delivery carries; packs as `LabelledNote`'s leading fields.
@@ -96,13 +89,11 @@ pub struct PartialLabelledNote {
 }
 
 impl PartialLabelledNote {
-    /// Commits to `owner` and `label` and delivers them to `owner`. The randomness hides the
-    /// label and owner from anyone given the commitment, the payer included. The caller must push
+    /// Commits to `owner` and `label` and delivers them to `owner`. `randomness`, fresh for each note, hides
+    /// the label and owner from anyone given the commitment, the payer included. The caller must push
     /// `validity(key_hash, intake)` from its own entrypoint, or nothing can complete the note.
-    pub(crate) fn new(context: &mut PrivateContext, owner: AztecAddress, label: Field) -> Self {
-        // Safety: the owner proves this, and a guessable value only exposes its own label and address.
-        let randomness = unsafe { random() };
-        let commitment = commit(owner, label, randomness);
+    pub(crate) fn new(context: &mut PrivateContext, owner: AztecAddress, label: Field, randomness: Field) -> Self {
+        let commitment = note_commitment(owner, label, randomness);
         let content = LabelledPartialContent { label };
         do_private_message_delivery(
             context,
@@ -133,8 +124,8 @@ impl PartialLabelledNote {
 
     /// Binds the payment key's hash and the intake that received the announcement, so only a key holder can
     /// pay. A payment anchored after a rotation finds no validity nullifier, and one anchored during a pause
-    /// fails reading the intake ("birth intake unset"); one proven before either reverts in public on
-    /// "intake changed".
+    /// fails reading the intake ("birth intake unset"); one anchored before either reverts in public on
+    /// "intake changed", unless the intake is the same one again by then.
     pub(crate) fn validity(self, key_hash: Field, intake: AztecAddress) -> Field {
         request_validity(self.commitment, key_hash, intake)
     }
@@ -149,22 +140,33 @@ impl PartialLabelledNote {
 }
 
 mod test {
-    use super::{commit, LabelledNote, PartialLabelledNote};
+    use super::{LabelledNote, PartialLabelledNote};
+    use pp_hash::birth::note_commitment;
     use aztec::{note::note_interface::NoteHash, protocol::{address::AztecAddress, traits::FromField}};
 
     #[test]
     fn written_and_completed_hashes_agree() {
         let owner = AztecAddress::from_field(50);
         let note = LabelledNote { label: 7, value: 17 };
-        let partial = PartialLabelledNote { commitment: commit(owner, 7, 42) };
+        let partial = PartialLabelledNote { commitment: note_commitment(owner, 7, 42) };
         assert_eq(note.compute_note_hash(owner, 13, 42), partial.complete_note_hash(13, 17));
+    }
+
+    /// A value computed before the commitment moved to `pp_hash`: every note already written keeps its hash.
+    #[test]
+    fn note_hash_is_unchanged() {
+        let note = LabelledNote { label: 7, value: 17 };
+        assert_eq(
+            note.compute_note_hash(AztecAddress::from_field(50), 13, 42),
+            0x0b7d6c6d0fe1156046658f69555c26b40549b356ed149db53ff38945a6c97f14,
+        );
     }
 
     #[test]
     fn commitment_binds_label_and_owner() {
         let owner = AztecAddress::from_field(50);
-        let c = commit(owner, 7, 42);
-        assert(c != commit(owner, 8, 42));
-        assert(c != commit(AztecAddress::from_field(51), 7, 42));
+        let c = note_commitment(owner, 7, 42);
+        assert(c != note_commitment(owner, 8, 42));
+        assert(c != note_commitment(AztecAddress::from_field(51), 7, 42));
     }
 }

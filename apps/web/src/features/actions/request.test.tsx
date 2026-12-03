@@ -2,12 +2,13 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { BridgeFailure, messageOf, REQUEST_CODE_MESSAGES } from "../../data/errors"
+import { fixtureCommitment } from "../../data/fixtures/aztec"
 import { ACCOUNTS } from "../../data/fixtures/seed"
 import { BN254_P } from "../../data/parse"
 import { formatRequestCode } from "../../data/request-code"
 import type { AztecPort } from "../../data/ports"
 import type { AztecAddress } from "../../data/stack-types"
-import { connectAztec, renderApp } from "../../test-utils/app"
+import { connectAztec, renderApp, seededStore } from "../../test-utils/app"
 import { CODE_PRIVACY, FIND_CODE_MS, PAYMENT_PUBLIC } from "./RequestDialogs"
 
 /** Every pending record the page held, as each render saw it, and what each send was run with. */
@@ -100,6 +101,37 @@ describe("payment requests", () => {
 		const { publicBalances, balances, requests } = app.control.state()
 		expect([publicBalances, requests.map((r) => r.paid)]).toEqual([[{ owner: ME, amount: "13765433" }], [true]])
 		expect(balances.filter((b) => b.value === "1234567")).toHaveLength(1)
+	})
+
+	test("an entry delivered to this account that does not open for it gets no row and no Copy code; this account's own request still shows", async () => {
+		const other = ACCOUNTS.aztec2
+		const opening = { label: 0x11n, randomness: 0x22n }
+		const ownCommitment = fixtureCommitment({ owner: BigInt(ME), ...opening })
+		const txHash = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as const
+		const store = seededStore((s) => {
+			s.requests = [
+				{
+					owner: other,
+					deliveredTo: ME,
+					commitment: fixtureCommitment({ owner: BigInt(other), ...opening }),
+					key: 0x33n,
+					...opening,
+					txHash: txHash(1),
+				},
+				{ owner: ME, commitment: ownCommitment, key: 0x44n, ...opening, txHash: txHash(2) },
+			]
+		})
+		const app = renderApp({ store })
+		await connectAztec(app.user)
+		const rows = await screen.findAllByTestId("request-row")
+		expect(rows.map((r) => r.dataset.commitment)).toEqual([ownCommitment.toString()])
+		const row = within(rows[0] as HTMLElement)
+		await row.findByText("Waiting for payment")
+		expect(screen.getAllByRole("button", { name: "Copy code" })).toHaveLength(1)
+		await app.user.click(row.getByRole("button", { name: "Copy code" }))
+		expect(await navigator.clipboard.readText()).toBe(
+			formatRequestCode(app.source.deployment.token, { commitment: ownCommitment, key: 0x44n }),
+		)
 	})
 
 	test.each([

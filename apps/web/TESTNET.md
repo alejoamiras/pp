@@ -71,7 +71,11 @@ file path it is given is absolute.
    export PP_CIRCUITS_DIR=$(bun -e 'import { checkout } from "./packages/pp-env/src/env/checkout.ts"; console.log(checkout().circuits)')
    ```
 
-2. Build the app. If a `serve` you started runs, stop it first: it holds the headers it loaded at start.
+2. Build the app. A build refuses a deployment file whose token class or hub this checkout's bridge
+   contracts did not make ([Targets](../../packages/testnet/README.md#targets)); then use a checkout
+   whose contracts made it. So if a `serve` you started runs, first build into another directory while
+   it keeps running (the command below with `--outDir dist-testnet-check`, deleted afterwards), and
+   stop the `serve` only once that build passed: it holds the headers it loaded at start.
 
    ```sh
    PP_DEPLOYMENT="$DEPLOYMENT" \
@@ -106,8 +110,10 @@ file path it is given is absolute.
      --deployment "$DEPLOYMENT" --host 127.0.0.1 --port 28600 --claim
    ```
 
-   It claims port 28600 in `~/.agents/ports.md` and prints the run id it claimed it under. It refuses
-   to start when:
+   `--deployment` takes the whole file the build read, its `expected` section included. It claims port
+   28600 in `~/.agents/ports.md` and prints the run id it claimed it under. It refuses to start when:
+   - the file fails the build's own checks, its token class and hub among them (serve from the
+     checkout that built it);
    - the build is not the one for this file (rebuild);
    - the port is bound, or claimed by anything but a `serve` whose process is gone (see "Stopping";
      pick another number, the same at both ends of the forward);

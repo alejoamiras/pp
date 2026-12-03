@@ -49,13 +49,16 @@ const handedOff = (s: ActionState) => s.kind === "sending" && s.stage !== "prepa
 
 /**
  * `on` for one attempt of `run`: its handoff refuses once `current()` is false, so nothing reaches the wallet
- * after a stop. `held` runs the moment the wallet has it, before any render can show that.
+ * after a stop, and with the page's reason once `hooks` refuses the send. `held` runs the moment the wallet has
+ * it, before any render can show that.
  */
 export function guarded<H extends AztecSendHooks>(on: H, current: () => boolean, hooks: SendHooks, held?: () => void): H {
 	return {
 		...on,
 		handoff() {
 			if (!current()) throw new BridgeFailure("CONTEXT_CHANGED")
+			const refused = hooks.refused()
+			if (refused !== null) throw new BridgeFailure(refused)
 			on.handoff()
 			held?.()
 			hooks.handedOff()
@@ -303,6 +306,31 @@ export function OwnerWarning({ payee }: { payee: Address }) {
 	return (
 		<Callout tone="attn" title="This payee is your pool owner's address">
 			The exit will be linked to that account on Ethereum. Use another address you control to keep them apart.
+		</Callout>
+	)
+}
+
+/** Warns, never refuses: a public withdrawal from `account` that reverted can still land, to the payee it named. */
+export function PublicWithdrawWarning({ account }: { account: AztecAddress }) {
+	const { tx } = useApp()
+	if (tx.reverting("exitPublic", account) !== "WAIT_PUBLIC_WITHDRAW") return null
+	return (
+		<Callout tone="attn" title="Your last withdrawal from your public balance may still land">
+			It read as reverted, but another block can carry it until its block is finalized. Withdrawing to the same address from a label
+			now could pay it twice.
+		</Callout>
+	)
+}
+
+/** Warns, never refuses: a withdrawal from a label that reverted on this page, from any account, can still land. */
+export function LabelWithdrawWarning() {
+	const { tx } = useApp()
+	// No account, so only the page-wide hold that a private exit's revert puts on a public exit answers.
+	if (tx.reverting("exitPublic", null) !== "WAIT_LABEL_WITHDRAW") return null
+	return (
+		<Callout tone="attn" title="A withdrawal from a label may still land">
+			It read as reverted, but another block can carry it until its block is finalized or its deadline has passed. Leaving to the same
+			address now could pay it twice.
 		</Callout>
 	)
 }

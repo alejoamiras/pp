@@ -16,25 +16,25 @@ global TWO_POW_160: Field = 0x10000000000000000000000000000000000000000;
 
 /// `H(IN_V1, nullifier, change_commitment, amount)`: the content of the bridge's Inbox message.
 pub fn bridge_content_v1(nullifier: Field, change_commitment: Field, amount: u128) -> Field {
-    assert(amount != 0, "AmountOutOfRange");
-    sha256_to_field(words::<4, 128>([PP_BRIDGE_IN_V1, nullifier, change_commitment, amount as Field]))
+    let amount = amount_word(amount);
+    sha256_to_field(words::<4, 128>([PP_BRIDGE_IN_V1, nullifier, change_commitment, amount]))
 }
 
 /// `H(OUT_V1, payee, amount)`: the content of a screened exit's Outbox message (`exit_public` or
 /// `exit_private`).
 pub fn exit_content_v1(payee: EthAddress, amount: u128) -> Field {
     let payee = payee_word(payee);
-    assert(amount != 0, "AmountOutOfRange");
-    sha256_to_field(words::<3, 96>([PP_BRIDGE_OUT_V1, payee, amount as Field]))
+    let amount = amount_word(amount);
+    sha256_to_field(words::<3, 96>([PP_BRIDGE_OUT_V1, payee, amount]))
 }
 
 /// `H(RAGEQUIT_V1, payee, amount, label)`: the content of a ragequit's Outbox message. Label 0 is
 /// refused, so `ExitSettled`'s label 0 always means an `OUT_V1` exit.
 pub fn ragequit_content_v1(payee: EthAddress, amount: u128, label: Field) -> Field {
     let payee = payee_word(payee);
-    assert(amount != 0, "AmountOutOfRange");
+    let amount = amount_word(amount);
     assert(label != 0, "LabelOutOfRange");
-    sha256_to_field(words::<4, 128>([PP_BRIDGE_RAGEQUIT_V1, payee, amount as Field, label]))
+    sha256_to_field(words::<4, 128>([PP_BRIDGE_RAGEQUIT_V1, payee, amount, label]))
 }
 
 // EthAddress defers its 160-bit check to the kernel tail, which never sees a payee inside content:
@@ -44,6 +44,12 @@ fn payee_word(payee: EthAddress) -> Field {
     assert(word != 0, "ZeroPayee");
     assert(word.lt(TWO_POW_160), "PayeeOutOfRange");
     word
+}
+
+// A u128 always fits its word; zero is the one amount no message may carry.
+fn amount_word(amount: u128) -> Field {
+    assert(amount != 0, "AmountOutOfRange");
+    amount as Field
 }
 
 fn words<let N: u32, let M: u32>(values: [Field; N]) -> [u8; M] {

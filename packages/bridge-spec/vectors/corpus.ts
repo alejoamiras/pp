@@ -38,6 +38,7 @@ import {
 	POOL_SIDE,
 	type Side,
 } from "../src/lean-imt"
+import { noteCommitment as commit } from "../src/note-commitment"
 import { TAG_STRINGS, TAGS } from "../src/tags"
 import { REJECTIONS, type Rejection } from "./rejections"
 import { SPIKE } from "./spike"
@@ -357,6 +358,25 @@ async function request(fresh: string) {
 	return Promise.all([...edges, ...more].map(requestRow))
 }
 
+type NoteInputs = { owner: bigint; label: bigint; randomness: bigint }
+
+async function noteCommitment(fresh: string) {
+	const draw = (s: ReturnType<typeof seeded>): NoteInputs => ({ owner: s.field(), label: s.field(), randomness: s.field() })
+	const base = draw(seeded("noteCommitment.base", 0, fresh))
+	const edges = (["owner", "label", "randomness"] as const).flatMap((k) => [0n, 1n, P - 1n].map((v) => ({ ...base, [k]: v })))
+	const more = range(8).map((i) => draw(seeded("noteCommitment", i, fresh)))
+	// Small fixed inputs, which the unit test pins as a known answer.
+	const anchor = { owner: 50n, label: 7n, randomness: 42n }
+	return Promise.all(
+		[anchor, ...edges, ...more].map(async (c) => ({
+			owner: h32(c.owner),
+			label: h32(c.label),
+			randomness: h32(c.randomness),
+			commitment: h32(await commit(c)),
+		})),
+	)
+}
+
 export type Corpus = Awaited<ReturnType<typeof buildSections>> & { counts: Record<string, number>; noirTests: string[] }
 
 async function buildSections(fresh: string) {
@@ -375,6 +395,7 @@ async function buildSections(fresh: string) {
 		claimSecretHash: await claimSecretHash(fresh),
 		birth: await birth(fresh),
 		request: await request(fresh),
+		noteCommitment: await noteCommitment(fresh),
 	}
 }
 

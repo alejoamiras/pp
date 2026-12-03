@@ -5,7 +5,7 @@ export const MAX_NOTES_PER_BURN = 8
 
 /**
  * The amounts to burn, one `ragequit` call each, so that every call consumes whole notes and makes
- * no change note (a change note is a constrained self-send that a reverted send can block).
+ * no change note.
  *
  * Assumes the standard note selection, which sorts the label's notes by value, largest first, and
  * takes them until their sum reaches the amount: an amount then burns exactly when it equals the

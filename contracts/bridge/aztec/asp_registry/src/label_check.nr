@@ -6,7 +6,7 @@
 //!   `anchor + SPEND_WINDOW`.
 //! So a record serves anchors up to `root_time + 1800`, and their spends land by `root_time + 3600`.
 
-use crate::AspRootRegistry::{self, RootRecord};
+use crate::AspRootRegistry::{self, RECORD_FIELDS, RootRecord};
 use aztec::{
     context::{PrivateContext, PublicContext},
     history::storage::public_storage_historical_read,
@@ -19,8 +19,8 @@ pub use pp_hash::LabelPath;
 
 pub global MAX_OBSERVATION_LAG: u64 = 1800;
 pub global MAX_ROOT_AGE: u64 = 3600;
-// One of the PXE's expiry rounding steps (3600, 1800, 1 s), so the deadline survives exactly and
-// these spends share their expiry offset with other transactions.
+// One of the PXE's expiry rounding steps (3600, 1800, 1 s), so the deadline survives exactly; these
+// spends share their expiry offset only with transactions whose expiry is 30 to under 60 minutes away.
 pub global SPEND_WINDOW: u64 = 1800;
 
 #[derive(Deserialize, Eq, Serialize)]
@@ -64,24 +64,31 @@ pub fn birth_intake_at_anchor(context: &mut PrivateContext, registry: AztecAddre
     intake
 }
 
+/// The one expiry rule for a transaction that read the registry at its anchor: it lands by
+/// `anchor + SPEND_WINDOW`, or by an earlier expiry the caller already set. Returns the anchor's time.
+pub fn expire_at_anchor(context: &mut PrivateContext) -> u64 {
+    let anchor = context.get_anchor_block_header().timestamp();
+    context.set_expiration_timestamp(anchor + SPEND_WINDOW);
+    anchor
+}
+
 /// The root of the record at the anchor, which must be posted and fresh, with that record's time.
 pub(crate) fn fresh_root(context: &mut PrivateContext, registry: AztecAddress) -> TreeRoot {
     assert(!registry.is_zero(), "registry unset");
     let record = record_at_anchor(context, registry);
     // Zero means nothing posted as of the anchor: before the first post, or since a poster change.
     assert(record.root != 0, "root unset");
-    let anchor = context.get_anchor_block_header().timestamp();
+    let anchor = expire_at_anchor(context);
     // Holds only through `post_root`'s `root_time <= now`; a record dated after its anchor would
     // stretch the freshness window.
     assert(record.root_time <= anchor, "root after anchor");
     assert(record.root_time + MAX_ROOT_AGE >= anchor + SPEND_WINDOW, "root too old");
-    context.set_expiration_timestamp(anchor + SPEND_WINDOW);
     TreeRoot { root: record.root, time: record.root_time }
 }
 
 /// The whole record, read through its stored hash: one slot proven instead of one per field.
 pub(crate) fn record_at_anchor(context: &mut PrivateContext, registry: AztecAddress) -> RootRecord {
-    WithHash::<RootRecord, 6>::historical_public_storage_read(
+    WithHash::<RootRecord, RECORD_FIELDS>::historical_public_storage_read(
         context.get_anchor_block_header(),
         registry,
         AspRootRegistry::storage_layout().current.slot,

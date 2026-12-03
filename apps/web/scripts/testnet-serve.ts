@@ -1,7 +1,10 @@
 /**
  * What `serve --deployment` needs from a testnet deployment file: the proxy's fixed upstreams, once
- * the build in `outDir` is shown to be the one for that file. The build's receipt (`target.json`) and
- * its header set must both equal what the file yields now, so a stale or foreign build never starts.
+ * the build in `outDir` is shown to be the one for that file. The file must pass the build's own
+ * checks, its token class and hub this checkout's among them, and the build's receipt (`target.json`)
+ * and header set must both equal what the file yields now. The receipt does not name the classes a
+ * build bundled, so a build from another checkout whose receipt matches still starts: serve from the
+ * checkout that built it.
  */
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -10,7 +13,7 @@ import { HEADER_FILE, type SecurityHeaders, securityHeaders } from "../src/build
 import { TARGET_FILE } from "../src/build/plugins.ts"
 import { sponsoredFpcAddress } from "../src/build/sponsored-fpc.ts"
 import { isPinned } from "@pp/testnet/schema"
-import { readTestnetDeployment, testnetTargetOf } from "../src/build/testnet.ts"
+import { checkedTestnetTarget, readTestnetDeployment } from "../src/build/testnet.ts"
 import type { ProxyConfig } from "./proxy"
 
 function readBuilt(outDir: string, file: string): unknown {
@@ -40,12 +43,12 @@ function operatorOrigin(url: string): string {
 /**
  * Each input is read once, so the proxy and the headers come from the same reads as the checks.
  *
- * @throws when the build in `outDir` is not the one `file` yields, or an upstream is neither on
- * loopback nor, for pool1, the operator's pinned API.
+ * @throws when `file` fails the build's checks, the build in `outDir` is not the one `file` yields, or an
+ * upstream is neither on loopback nor, for pool1, the operator's pinned API.
  */
 export async function loadTestnetServing(file: string, outDir: string): Promise<{ proxy: ProxyConfig; headers: SecurityHeaders }> {
 	const d = readTestnetDeployment(file)
-	const target = testnetTargetOf(file, d, await sponsoredFpcAddress())
+	const target = await checkedTestnetTarget(file, d, await sponsoredFpcAddress())
 	if (!isDeepStrictEqual(readBuilt(outDir, TARGET_FILE), JSON.parse(JSON.stringify(target))))
 		throw new Error(`serve: ${outDir} is not the testnet build for ${file}; rebuild it`)
 	const headers = securityHeaders(target)

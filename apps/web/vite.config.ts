@@ -74,6 +74,9 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 					replacement: join(root, "src", "data", target.dataMode === "stack" ? "adapters" : "fixtures", "index.ts"),
 				},
 				{ find: /^#demo-sender$/, replacement: join(root, "src", "data", "adapters", demoSenderModule(target)) },
+				// Every module's "zod", dependencies included, is the setup, which runs before its importer in
+				// whatever chunk either lands; the setup itself reaches zod through "zod/v4".
+				{ find: /^zod$/, replacement: join(root, "src", "zod-setup.ts") },
 				// nodePolyfills injects this shim into every transformed module, dependencies included, and
 				// the isolated linker lets a dependency resolve only what it declares: pin this app's copy.
 				{ find: "vite-plugin-node-polyfills/shims/buffer", replacement: bufferShim },

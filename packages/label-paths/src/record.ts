@@ -3,7 +3,7 @@ import { assertRecordRoot, type RootRecord, SnapshotError } from "./snapshot"
 
 export type Hex = `0x${string}`
 
-/** The registry's `current` slot: `WithHash<RootRecord, 6>` keeps the six fields here, in order, then their hash. A test pins it to the artifact. */
+/** The registry's `current` slot: `WithHash<RootRecord, RECORD_FIELDS>` keeps the six fields here, in order, then their hash. A test pins it to the artifact. */
 export const ROOT_RECORD_SLOT = 4n
 
 /** The registry's `birth_intake` slot: zero there pauses shields, payment requests and payments. A test pins it to the artifact. */
