@@ -169,7 +169,7 @@ function sameChain(chain: Chain, node: { l1ChainId: number; rollupVersion: numbe
 	}
 }
 
-/** How long a send waits for its fee payer's balance before going on without it, so the read never holds the handoff. */
+/** How long a send waits for its fee payer's balance before going on without it: the read holds the handoff no longer. */
 export const SPONSOR_READ_MS = 5_000
 
 /**
@@ -216,8 +216,8 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 	const accounts = await first.wallet.getAccounts()
 	// Nothing awaits between the last read, these checks, the handoff and the wallet call.
 	assertWalletStill(accounts, chain, node, d, s.from)
-	if (empty) throw new BridgeFailure("SPONSOR_EMPTY")
 	const held = boundTo(d, s.epoch)
+	if (empty) throw new BridgeFailure("SPONSOR_EMPTY")
 	s.handoff()
 	let txHash: TxHash
 	try {

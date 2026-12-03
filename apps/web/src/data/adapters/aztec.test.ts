@@ -315,6 +315,7 @@ describe("the Aztec adapter", () => {
 				name,
 			).resolves.toMatchObject({ status: "success" })
 			expect(r.wallet.sendTx, name).toHaveBeenCalledOnce()
+			if (p === CLAIM) expect(r.node.getPublicStorageAt, name).not.toHaveBeenCalled()
 		}
 		// A read that never answers holds the handoff only until its deadline.
 		vi.useFakeTimers()
