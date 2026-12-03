@@ -294,16 +294,21 @@ export async function postRoots(world: World, post: { sequence: bigint; l1Block:
 	return time
 }
 
+const pathArg = (path: LabelPath) => ({ index: path.index, depth: path.depth, siblings: [...path.siblings] })
+
 /** Moves `amount` of one label's notes to the holder's public balance, checked against `path`. */
 export function unshield(h: Holder, amount: bigint, label: bigint, path: LabelPath) {
-	const arg = { index: path.index, depth: path.depth, siblings: [...path.siblings] }
-	return h.token.methods.unshield(amount, new Fr(label), arg).send(h.opts as never)
+	return h.token.methods.unshield(amount, new Fr(label), pathArg(path)).send(h.opts as never)
+}
+
+/** The token's private transfer of `amount` of one label's notes to `to`, checked against `path`. */
+export function transferPrivate(h: Holder, to: AztecAddress, amount: bigint, label: bigint, path: LabelPath) {
+	return h.token.methods.transfer_private(to, amount, new Fr(label), pathArg(path))
 }
 
 /** The hub's private exit of `amount` of one label's notes to `payee`, checked against `path`. */
 export function exitPrivate(h: Holder, world: World, payee: unknown, amount: bigint, label: bigint, path: LabelPath) {
-	const arg = { index: path.index, depth: path.depth, siblings: [...path.siblings] }
-	return h.hub.methods.exit_private(world.token, payee, amount, new Fr(label), arg)
+	return h.hub.methods.exit_private(world.token, payee, amount, new Fr(label), pathArg(path))
 }
 
 /** The holder as a prover: its wallet, account and the fee its sends pay. */

@@ -3,9 +3,10 @@
  * register leaf refused a second time (N8), the ragequit and its message consumed from the real Outbox
  * (N2), each refusal reaching a wallet by name before anything is sent (N3), the same two for the
  * public exit after an unshield (N4, N5), the private exit's phase guard and its public currency
- * check (N7, N6), and claims reaching their claimer: alone, two in one transaction, and found again from
- * the keys alone (N9), and beside a ragequit proven from the same state (N10). The cases share one chain
- * and, up to N6, one holder, in order.
+ * check (N7, N6), a transfer and a claim proven before a reverted private exit is final (N11), and
+ * claims reaching their claimer: alone, two in one transaction, and found again from the keys alone (N9),
+ * and beside a ragequit proven from the same state (N10). The cases share one chain and, up to N11, one
+ * holder, in order.
  */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { BatchCall } from "@aztec-labs/aztec.js/contracts"
@@ -41,6 +42,7 @@ import {
 	unshield,
 	untilConsumable,
 	untilOutboxAccepts,
+	transferPrivate,
 	type World,
 } from "./hub-net"
 import { publicCallsOf, selectorOf } from "../public-calls"
@@ -315,6 +317,53 @@ describe("the hub on a local network", () => {
 		)
 		expect(await labelBalance(holder, d.label)).toBe(before)
 		console.log(`N6: prove to reverted landing ${((Date.now() - started) / 1000).toFixed(1)} s`)
+	})
+
+	it("N11: a transfer that makes change and a claim, proven before a reverted private exit's block is final, land, and the exit lands after them", async () => {
+		const extra = newDeposit(30n)
+		const { leaf, index } = await sendDeposit(world, holder.address, extra)
+		await untilConsumable(world, leaf)
+		const before = await labelBalance(holder, d.label)
+		const birthSide = () => buildLeanImt([aspLeaf(randomField())]).root
+		const under = (birth: bigint) => combinedPath(roots.pool.path(0), POOL_SIDE, birth)
+		const payee = EthAddress.fromString(PAYEE)
+		// An exit proven under one record, then a record that changes only the birth side: it reverts.
+		const was = birthSide()
+		await postRoots(world, { sequence: 4n, l1Block: 4n }, roots.pool.root, was)
+		const exit = await prove(proverOf(holder), exitPrivate(holder, world, payee, EXITED_PRIVATELY, d.label, under(was)))
+		const now = birthSide()
+		await postRoots(world, { sequence: 5n, l1Block: 5n }, roots.pool.root, now)
+		const receipt = await land(world.base.node, exit)
+		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
+		const reverted = Number(receipt.blockNumber)
+
+		// Each proven from the state the revert left, before a later block makes it final: once final, the
+		// wallet would have dropped whatever the revert left behind.
+		const finalized = async (name: string) => {
+			const at = await world.base.node.getBlockNumber("finalized")
+			console.log(`N11: ${name} proven at finalized ${at}, revert in ${reverted}`)
+			return at
+		}
+		const early = [
+			["transfer", transferPrivate(holder, holder.address, 10n, d.label, under(now))],
+			["claim", claimCall(holder, world, extra, index)],
+		] as const
+		const proofs = []
+		for (const [name, call] of early) {
+			proofs.push({ name, proven: await prove(proverOf(holder), call) })
+			expect(await finalized(name), `${name} proven before the revert is final`).toBeLessThan(reverted)
+		}
+		for (const { name, proven } of proofs)
+			expect((await land(world.base.node, proven)).executionResult, name).toBe(TxExecutionResult.SUCCESS)
+
+		const again = await prove(proverOf(holder), exitPrivate(holder, world, payee, EXITED_PRIVATELY, d.label, under(now)))
+		await finalized("exit")
+		expect((await land(world.base.node, again)).executionResult).toBe(TxExecutionResult.SUCCESS)
+		await settled(
+			() => Promise.all([labelBalance(holder, d.label), labelBalance(holder, extra.label)]),
+			([label, claimed]) => label === before - EXITED_PRIVATELY && claimed === extra.amount,
+			"the exited label and the claimed one",
+		)
 	})
 
 	describe("claims", () => {
