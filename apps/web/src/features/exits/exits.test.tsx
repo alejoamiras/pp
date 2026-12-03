@@ -169,12 +169,59 @@ describe("exits", () => {
 		await app.user.click(screen.getByRole("button", { name: "Collect on Ethereum" }))
 		review().getByTitle(L1_TX)
 		review().getByTitle(L1_TX_2)
+		// Every earlier collect is known by its transaction, so none is unread.
+		expect(review().queryByText(/could not read whether an earlier collect went out/)).toBeNull()
 		await app.user.click(review().getByRole("button", { name: "Collect" }))
 		const alert = within(await screen.findByRole("alert"))
 		await alert.findByText(messageOf("WALLET_REJECTED"))
 		alert.getByText("Not confirmed")
 		alert.getByTitle(L1_TX)
 		alert.getByTitle(L1_TX_2)
+	})
+
+	test("the review warns of an earlier collect that may still pay though the page knows no transaction for it", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				exits: withViews({
+					tickets: async () => oneReady(s.deployment),
+					settle: async () => {
+						throw new BridgeFailure("UNCERTAIN")
+					},
+				}),
+			}),
+		})
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await confirmCollect(app.user)
+		await within(await screen.findByRole("alert")).findByText("Not confirmed")
+		await app.user.click(screen.getByRole("button", { name: "Collect on Ethereum" }))
+		review().getByText("An earlier collect may still pay this out")
+		review().getByText(/could not read whether an earlier collect went out/)
+	})
+
+	test("a retry that reverts keeps an earlier collect the page has no transaction for on the row and in the review", async () => {
+		const outcomes = [new BridgeFailure("UNCERTAIN"), new BridgeFailure("REVERTED", { l1TxHash: L1_TX })]
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				exits: withViews({
+					tickets: async () => oneReady(s.deployment),
+					settle: async () => {
+						throw outcomes.shift()
+					},
+				}),
+			}),
+		})
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await confirmCollect(app.user)
+		await within(await screen.findByRole("alert")).findByText("Not confirmed")
+		await confirmCollect(app.user)
+		const alert = within(await screen.findByRole("alert"))
+		await alert.findByTitle(L1_TX)
+		alert.getByText("Not confirmed")
+		alert.getByText(/An earlier collect this page has no transaction for may still pay this exit out/)
+		await app.user.click(screen.getByRole("button", { name: "Collect on Ethereum" }))
+		review().getByText(/could not read whether an earlier collect went out/)
 	})
 
 	test("a retry naming the same transaction in other letter case lists it once", async () => {
@@ -665,6 +712,31 @@ describe("collect all", () => {
 		expect(screen.queryByTestId("collect-all")).toBeNull()
 	})
 
+	test("a batch the node refused for want of funds sent nothing: no exit is held, and both collects stay offered", async () => {
+		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (ts, _from, on) => {
+			on.plan?.(ts.map(() => ({ kind: "sending" })))
+			on.handoff()
+			throw new BridgeFailure("SENDER_NO_ETH")
+		})
+		const settle = vi.fn<ExitPort["settle"]>(async (_t, _from, on) => {
+			on.handoff()
+			throw new BridgeFailure("SENDER_NO_ETH")
+		})
+		const app = collectAllApp(owned(2), ["ready", "ready"], settleBatch, undefined, settle)
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 2" }))
+		await allReview().findByText(messageOf("SENDER_NO_ETH"))
+		expect(ticketStates()).not.toContain("unconfirmed")
+		await app.user.click(allReview().getByRole("button", { name: "Close" }))
+		const row = within(screen.getAllByTestId("exit-row")[0] as HTMLElement)
+		await confirmCollect(app.user, row.getByRole("button", { name: "Collect on Ethereum" }))
+		await within(await row.findByRole("alert")).findByText(messageOf("SENDER_NO_ETH"))
+		await screen.findByRole("button", { name: /^Collect all 2 paying/ })
+		expect(screen.queryByText("Not confirmed")).toBeNull()
+		for (const r of screen.getAllByTestId("exit-row")) within(r).getByRole("button", { name: "Collect on Ethereum" })
+	})
+
 	test("a send that may have gone out holds only the exits its plan carried, named or not, and none is offered in a Collect all again", async () => {
 		const status: ExitStatus[] = ["ready", "ready", "ready"]
 		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (_ts, _from, on) => {
@@ -708,6 +780,21 @@ describe("collect all", () => {
 		expect(allReview().queryAllByRole("button", { name: "Collect the remaining 1" })).toHaveLength(offered)
 	})
 
+	test("an exit whose part of a mined batch paid nothing says so on its row, never that its transaction reverted", async () => {
+		const status: ExitStatus[] = ["ready", "ready"]
+		const app = collectAllApp(owned(2), status, batchOver(status, { unpaid: [1] }))
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await app.user.click(await screen.findByRole("button", { name: /^Collect all 2 paying/ }))
+		await app.user.click(allReview().getByRole("button", { name: "Collect all 2" }))
+		await allReview().findByText("1 of 2 collected")
+		await app.user.click(allReview().getByRole("button", { name: "Close" }))
+		const alert = within(await screen.findByRole("alert"))
+		alert.getByText("Not collected")
+		alert.getByText(/The batch transaction did not pay this exit/)
+		expect(alert.queryByText(/reverted/)).toBeNull()
+		alert.getByTitle(L1_TX)
+	})
+
 	test.each([
 		["account", (c: Control) => c.selectL1Account("sender")],
 		["chain", (c: Control) => c.setL1Chain(1)],
@@ -740,6 +827,7 @@ describe("collect all", () => {
 		expect(collectable(after({ code: "REVERTED", txHash: L1_TX }), v)).toBe(true)
 		expect(collectable(after({ code: "REVERTED", txHash: L1_TX, earlier: [L1_TX_2] }), v)).toBe(false)
 		expect(collectable(after({ code: "UNKNOWN" }), v)).toBe(false)
+		expect(collectable(after({ code: "REVERTED", txHash: L1_TX, unreadEarlier: true }), v)).toBe(false)
 	})
 
 	test.each([

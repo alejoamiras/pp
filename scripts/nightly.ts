@@ -335,14 +335,15 @@ export const SUITES: Suite[] = [
 	// and every send to the fork. The fork anvil's group ends with the part, so the kill at the bound ends it
 	// too, leaving the run's directory under ~/.cache/pp. The workflow has fetched the pool already.
 	// `fork`: the own target's `keys`, `fund`, `deploy-pool`, `verify-deployment --pool-only`, the mock ASP
-	// for both owners and three `seed`s; then each key's gas against its budget.
+	// for both owners and three `seed`s; then each key's gas against its budget, and `fund-sponsor`'s
+	// deposit and its two reruns, with the fee asset handler the live Aztec node names.
 	boundedSuite({
 		name: "testnet-fork-rehearsal",
 		tools: ["foundry", "pool"],
 		cwd: "packages/testnet",
 		argv: ["bun", "run", "rehearse", "fork"],
 		minutes: 5,
-		expected: 10,
+		expected: 11,
 		count: rehearsedSteps("fork", "steps"),
 		list: { argv: ["bun", "scripts/rehearse.ts", "fork", "--list"], count: rehearseListed("fork") },
 	}),
@@ -386,7 +387,7 @@ export const SUITES: Suite[] = [
 		expected: REAL_WALLET_TESTS,
 	},
 	// packages/testnet owns the parts: `stack` (deploy, verify, the bot and its restart, open, a canary
-	// with real proofs, pause) then `canary-failures` (its four failure paths), on one stack that
+	// with real proofs, pause, sender-pays from an L2 deployer at 0, a Fee Juice top-up of the L2 deployer and its rerun) then `canary-failures` (its four failure paths), on one stack that
 	// bridge-core's with-stack boots, stops and checks for residue. Sandbox keys only. Not bounded here:
 	// the stack is a set of detached groups. The stack deploys the bridge from its L1 build, which the
 	// workflow does not make.
@@ -397,7 +398,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/testnet",
 		command: ["bun", "run", "rehearse", ...ON_STACK_PARTS],
 		passed: rehearsedSequence(ON_STACK_PARTS.map((part) => [part, "steps"] as const)),
-		expected: 26,
+		expected: 28,
 		list: {
 			argv: ["bash", "-c", ON_STACK_PARTS.map((part) => `bun scripts/rehearse.ts ${part} --list`).join(" && ")],
 			count: rehearseListedAll(ON_STACK_PARTS),

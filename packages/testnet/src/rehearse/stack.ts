@@ -13,9 +13,17 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { SetPublicAuthwitContractInteraction } from "@aztec-labs/aztec.js/authorization"
+import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
+import { Fr } from "@aztec-labs/aztec.js/fields"
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
+import { TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
+import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import { isBotUserAgent } from "@pp/asp-bot/standalone"
-import { parseStackManifest } from "@pp/bridge-core"
+import { parseStackManifest, sponsoredFpcAddress } from "@pp/bridge-core"
+import { account, device } from "@pp/bridge-core/account"
+import { withBlockHeartbeat } from "@pp/bridge-core/sandbox"
 import { claimPort, releaseNamed } from "@pp/run-isolation/ports"
 import { CleanupStack, killGroup, type OwnedChild } from "@pp/run-isolation/process"
 import { createPublicClient, type Hex, http, parseAbi, toHex } from "viem"
@@ -227,6 +235,152 @@ export async function deployBridge(s: Scratch): Promise<`0x${string}`> {
 	return loadScratch(s).bridge?.factory as `0x${string}`
 }
 
+/**
+ * Runs `fn` while the L2 deployer sends a no-op every two seconds: this network builds a block only when a
+ * transaction arrives, and an L1→L2 message enters the tree only with a block.
+ */
+async function withL2Blocks<T>(s: Scratch, l2Secret: Hex, fn: () => Promise<T>): Promise<T> {
+	const d = loadScratch(s)
+	if (!d.bridge) throw new Error("the scratch file has no bridge to open a device on")
+	const dev = await device({ aztecNode: d.network.aztecNode, bridge: d.bridge }, { sandboxKeysOnly: false })
+	try {
+		const from = (await account(dev, l2Secret)).address
+		const fee = { paymentMethod: new SponsoredFeePaymentMethod(await sponsoredFpcAddress()) }
+		const forceBlock = async () => {
+			const revoke = await SetPublicAuthwitContractInteraction.create(dev.wallet as never, from, Fr.random(), false)
+			return revoke.send({ from, fee, wait: { waitForStatus: TxStatus.PROPOSED } } as never)
+		}
+		return await withBlockHeartbeat({ forceBlock } as never, fn)
+	} finally {
+		await dev.stop()
+	}
+}
+
+const SPONSOR_MINTS = 2
+/**
+ * What a CLI's L2 wallet logs for each transaction it simulates, the step before any proof or send. The
+ * node's block count cannot stand in: the stack's own bot posts on a timer, and empty blocks follow.
+ */
+const L2_WALLET_RAN = /pxe:service Simulating transaction/
+
+/** How long a landed claim may take to show finalized on the local network, read by reruns that send nothing. */
+const FINALIZED_WITHIN_MS = 15 * 60_000
+
+/** Reads the L1 deployer's nonce counting pending transactions, so a send still unmined when a run exits shows. */
+function l1DeployerNonce(s: Scratch): () => Promise<number> {
+	const d = loadScratch(s)
+	const l1 = createPublicClient({ transport: http(d.network.l1Rpc), ccipRead: false })
+	const address = d.expected?.l1Deployer as `0x${string}`
+	return () => l1.getTransactionCount({ address, blockTag: "pending" })
+}
+
+/** Reruns `args`, a top-up whose claim landed, until its `already-claimed` line says finalized, as `--new` needs. */
+async function untilFinalized(s: Scratch, l2Secret: Hex, args: string[]): Promise<void> {
+	const until = Date.now() + FINALIZED_WITHIN_MS
+	const nonce = l1DeployerNonce(s)
+	const sent = await nonce()
+	await withL2Blocks(s, l2Secret, async () => {
+		for (;;) {
+			const out = await must(s, "fund-sponsor", args)
+			const said = out.map((e) => String(e.event))
+			if (!said.includes("already-claimed") || said.some((e) => SENT.includes(e)) || L2_WALLET_RAN.test(String(s.outputs.at(-1))))
+				throw new Error(`a rerun on a landed claim did more than say so: ${said.join(", ")}`)
+			if ((await nonce()) !== sent) throw new Error("a rerun on a landed claim sent from the L1 deployer")
+			if (out.some((e) => e.event === "already-claimed" && e.state === "finalized")) return
+			if (Date.now() > until) throw new Error(`the claim did not show finalized within ${FINALIZED_WITHIN_MS / 60_000} min`)
+			await new Promise((r) => setTimeout(r, 10_000))
+		}
+	})
+}
+
+/** The report lines of a run that sent something. */
+const SENT = ["minted", "approved", "deposited", "claimed"]
+
+const eventField = (events: Event[], name: string, key: string) => BigInt(String(events.find((e) => e.event === name)?.[key]))
+
+/** @throws Error unless the run's deposit moved exactly the amount it quoted into the portal */
+function portalGained(events: Event[]): bigint {
+	const amount = eventField(events, "sponsor-quote", "amount")
+	const gained = eventField(events, "balances-after", "portalFee") - eventField(events, "balances-before", "portalFee")
+	if (gained !== amount) throw new Error(`the portal gained ${gained}, not the ${amount} deposited`)
+	return amount
+}
+
+/** The fee the node charged the claim a run's `claimed` line names. */
+async function claimFee(node: ReturnType<typeof createAztecNodeClient>, events: Event[]): Promise<bigint> {
+	const hash = events.find((e) => e.event === "claimed")?.claimTx
+	if (typeof hash !== "string") throw new Error("fund-sponsor exited 0 without a claimed line naming its claim")
+	const fee = (await node.getTxReceipt(TxHash.fromString(hash))).transactionFee
+	if (fee === undefined || fee <= 0n) throw new Error(`the node reports no fee for the claim ${hash}, so who paid cannot be read`)
+	return fee
+}
+
+/**
+ * Sender-pays from an L2 deployer holding no Fee Juice, as the README's two steps run it: `--pay sender` to
+ * the deployer pays for its own claim and leaves it exactly the amount less that claim's fee; once a rerun
+ * shows that claim finalized, `--pay sender --new` to a fresh address is paid from that balance, crediting
+ * exactly the amount and costing the deployer exactly the second claim's fee. The second recipient is fresh
+ * rather than the SponsoredFPC because the block heartbeat is the SponsoredFPC's to pay, so its balance
+ * cannot be read exactly. @returns the second top-up's arguments, without `--new`
+ */
+async function senderPays(s: Scratch, l2Secret: Hex): Promise<string[]> {
+	const d = loadScratch(s)
+	const deployer = AztecAddress.fromStringUnsafe(d.expected?.l2Deployer as string)
+	const node = createAztecNodeClient(d.network.aztecNode)
+	const balance = (a: AztecAddress) => getFeeJuiceBalance(a, node)
+	if ((await balance(deployer)) !== 0n) throw new Error("the L2 deployer holds Fee Juice before sender-pays; the step needs a payer at 0")
+	const to = await AztecAddress.random()
+	const other = [s.file, "--to", to.toString(), "--pay", "sender", "--mints", "1"]
+	const nonce = l1DeployerNonce(s)
+	const sent = await nonce()
+	await refuses(s, "fund-sponsor", other, /refused: funds: the L2 deployer holds 0 Fee Juice, under one claim's fee limit/)
+	if ((await nonce()) !== sent) throw new Error("the refused balance-paid run sent from the L1 deployer")
+	const self = [s.file, "--to", deployer.toString(), "--pay", "sender", "--mints", "1"]
+	const first = await withL2Blocks(s, l2Secret, () => must(s, "fund-sponsor", self))
+	const kept = portalGained(first) - (await claimFee(node, first))
+	if ((await balance(deployer)) !== kept) throw new Error(`the self-paid claim did not leave the deployer exactly ${kept}`)
+	await untilFinalized(s, l2Secret, self)
+	const second = await withL2Blocks(s, l2Secret, () => must(s, "fund-sponsor", [...other, "--new"]))
+	const amount = portalGained(second)
+	if ((await balance(to)) !== amount) throw new Error(`the balance-paid claim did not credit exactly ${amount}`)
+	if (kept - (await balance(deployer)) !== (await claimFee(node, second)))
+		throw new Error("the balance-paid claim cost the deployer other than its fee")
+	return other
+}
+
+/**
+ * `fund-sponsor` to the L2 deployer, whose claim the SponsoredFPC pays for, then again: the first moves
+ * exactly its amount into the portal and credits exactly that much Fee Juice to the recipient, read from
+ * the node; the second finds the claim landed and sends nothing from either deployer. The first run's own
+ * wallet lines show the rerun's absence of them means something. It starts with `--new` once the journal's
+ * last top-up, `previous`, shows finalized.
+ */
+async function fundSponsor(s: Scratch, l2Secret: Hex, previous: string[]): Promise<void> {
+	const d = loadScratch(s)
+	const to = AztecAddress.fromStringUnsafe(d.expected?.l2Deployer as string)
+	const node = createAztecNodeClient(d.network.aztecNode)
+	const args = [s.file, "--to", to.toString(), "--mints", String(SPONSOR_MINTS)]
+	await untilFinalized(s, l2Secret, previous)
+	const before = await getFeeJuiceBalance(to, node)
+	const first = await withL2Blocks(s, l2Secret, () => must(s, "fund-sponsor", [...args, "--new"]))
+	if (!L2_WALLET_RAN.test(String(s.outputs.at(-1))))
+		throw new Error("the first run's claim left no L2 wallet line, so the rerun's check could not see one")
+	const field = (name: string, key: string) => eventField(first, name, key)
+	const amount = field("sponsor-quote", "amount")
+	if (!first.some((e) => e.event === "claimed")) throw new Error("fund-sponsor exited 0 without a claimed line")
+	if (field("balances-after", "portalFee") - field("balances-before", "portalFee") !== amount)
+		throw new Error(`the portal did not gain exactly the ${amount} deposited`)
+	const credited = (await getFeeJuiceBalance(to, node)) - before
+	if (credited !== amount) throw new Error(`the recipient gained ${credited} Fee Juice, not the ${amount} deposited`)
+	const nonce = l1DeployerNonce(s)
+	const sent = await nonce()
+	const again = (await must(s, "fund-sponsor", args)).map((e) => String(e.event))
+	if (L2_WALLET_RAN.test(String(s.outputs.at(-1)))) throw new Error("the rerun after a landed claim ran its L2 wallet")
+	if (!again.includes("already-claimed") || again.some((e) => SENT.includes(e)))
+		throw new Error(`the rerun after a landed claim did more than say so: ${again.join(", ")}`)
+	if ((await nonce()) !== sent) throw new Error("the rerun after a landed claim sent from the L1 deployer")
+}
+
 type ReportCheck = { marginSec: string; poolRootParity: boolean; rootTimeParity: boolean }
 
 /**
@@ -336,6 +490,14 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 			await stopBot(s, second)
 			await stopBot(g2.s, g2Bot)
 		})
+		// The top-up is the L1 deployer's own spend, outside every role's budget.
+		const sponsorFrom = await l1.getBlockNumber()
+		const paid = await step("fund-sponsor --pay sender from a deployer at 0: to itself, then to another address", () =>
+			senderPays(s, keys.L2_DEPLOYER_SECRET as Hex),
+		)
+		await step("fund-sponsor to the L2 deployer, credited exactly, then a rerun that sends nothing", () =>
+			fundSponsor(s, keys.L2_DEPLOYER_SECRET as Hex, paid),
+		)
 		await step("no key left", async () => assertNoKeyIn(s.outputs, Object.values(keys)))
 		const own = await step("ASP requests", async () => aspRequests(s, record))
 		const gas = await step("gas within budgets, per generation", async () => {
@@ -343,7 +505,7 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 			const url = loadScratch(s).network.l1Rpc
 			// Each generation is funded for its own deploy, opening, canary and pause. g1's pause lands after
 			// g2's canary, so the blocks from it on are g1's again.
-			const g1 = addGas(await gasBySender(url, from, g2From), await gasBySender(url, pauseFrom))
+			const g1 = addGas(await gasBySender(url, from, g2From), await gasBySender(url, pauseFrom, sponsorFrom))
 			return { g1: budgetCheck(g1, addresses), g2: budgetCheck(await gasBySender(url, g2From, pauseFrom), addresses) }
 		})
 		rmSync(dir, { recursive: true, force: true })

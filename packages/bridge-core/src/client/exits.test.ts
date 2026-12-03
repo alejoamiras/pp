@@ -141,7 +141,7 @@ describe("settleWith", () => {
 		).rejects.toThrow("reverted")
 		// Only this client's own error proves a broadcast; any other error is re-read for a race.
 		for (const failure of [
-			new BridgeClientError("UNCERTAIN", { source: "InsufficientFundsError" }),
+			new BridgeClientError("UNCERTAIN", { source: "TimeoutError" }),
 			Object.assign(new Error("relay failed"), { l1TxHash: TX }),
 		])
 			expect(

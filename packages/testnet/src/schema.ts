@@ -267,7 +267,7 @@ export function parseDeployment(json: unknown): TestnetDeployment {
 	const r = deploymentSchema.safeParse(json)
 	if (!r.success) {
 		const issues = r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")
-		throw new Error(`deployment file failed strict validation — ${issues}`)
+		throw new Error(`deployment file failed strict validation: ${issues}`)
 	}
 	return r.data
 }

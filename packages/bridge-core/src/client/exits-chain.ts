@@ -36,7 +36,7 @@ import {
 } from "viem"
 import { tokenBridgeHubArtifact } from "../artifacts"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
-import { guarded, innermostSource, walletRefusal } from "./boundary"
+import { guarded, innermostSource, neverSent, walletRefusal } from "./boundary"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
 import { allPages, type ExitPin, type ExitReads, type ExitWitness, messageIndices, settledAt, settleWith } from "./exits"
@@ -428,14 +428,16 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 }
 
 /**
- * A wallet's send. Awaited inside the try: a wallet client can throw before it returns a promise.
- * Anything but the user's no may follow a broadcast, as in `submit`, so it is never reported as a failed read.
+ * A collect's send. Awaited inside the try: a wallet client can throw before it returns a promise.
+ * Anything but the user's no and a send that went nowhere (`neverSent`) may follow a broadcast, so it is
+ * `UNCERTAIN`. A send read as never made can be repeated: the portal pays each ticket once, so a wrong
+ * reading costs a reverted transaction's gas.
  */
 export async function walletSend(write: () => Promise<Hash>): Promise<Hash> {
 	try {
 		return await write()
 	} catch (e) {
-		throw walletRefusal(e) ?? new BridgeClientError("UNCERTAIN", innermostSource(e))
+		throw walletRefusal(e) ?? neverSent(e) ?? new BridgeClientError("UNCERTAIN", innermostSource(e))
 	}
 }
 
@@ -475,12 +477,15 @@ async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t:
 
 /**
  * Settles a ready ticket from `l1`, or returns the transaction that already settled it. The result is
- * always the transaction of the portal's `ExitSettled` for the ticket's exact `(epoch, leafId)`.
+ * always the transaction of the portal's `ExitSettled` for the ticket's exact `(epoch, leafId)`. The
+ * reading of a send that went nowhere assumes `l1` sends to one endpoint; a transport that tries several
+ * in turn voids it.
  * @throws BridgeClientError `CHAIN_MISMATCH` when the wallet is on another chain at the call;
  * `RPC_FAILED` with source `UserRejectedRequestError` when the user refuses the send (`walletRefusal`
- * states what that is taken to prove); `EXIT_NOT_READY` while no Outbox root covers it; `TICKET_NOT_FOUND`; `UNCERTAIN` with `l1TxHash`
- * when the send has no receipt in time or the event read after it fails, and without one when the
- * wallet's send fails any other way than the user's refusal; `REVERTED`
+ * states what that is taken to prove), and with viem's class as source, or `CHAIN_MISMATCH`, for a send
+ * that went nowhere (`neverSent`); `EXIT_NOT_READY` while no Outbox root covers it; `TICKET_NOT_FOUND`;
+ * `UNCERTAIN` with `l1TxHash` when the send has no receipt in time or the event read after it fails, and
+ * without one when the wallet's send fails any other way; `REVERTED`
  */
 export async function settle(c: ExitContext, t: ExitTicket, l1: WalletClient): Promise<Hash> {
 	const account = await settlingAccount(c, l1)

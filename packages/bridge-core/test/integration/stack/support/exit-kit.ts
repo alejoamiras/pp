@@ -114,7 +114,7 @@ export function exitKit(name: string) {
 	/** The ticket's Outbox witness, read the way `exitStatus` reads it. */
 	async function witness(t: ExitTicket) {
 		const io = clientIo(m, memoryStore().store)
-		const deployment = await verifyDeployment(io.reader, io.node, namedDeployment(m))
+		const deployment = { ...(await verifyDeployment(io.reader, io.node, namedDeployment(m))), maxBatch: 1 }
 		const reads = exitReads({ deployment, reader: io.reader, node: io.node, timing: LOCAL_TIMING })
 		return reads.witness(t, await reads.pin())
 	}

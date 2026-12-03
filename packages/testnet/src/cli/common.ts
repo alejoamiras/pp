@@ -10,7 +10,7 @@ import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { createPublicClient, type PublicClient } from "viem"
 import { assertForkNode, assertL1Chain, assertNode, assertNoSeed, assertTransport, GuardError, type Mode } from "../guards"
-import { refusalLine } from "../errors"
+import { firstLine, refusalLine } from "../errors"
 import { redact } from "../redact"
 import { generationName, parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
 import { l1Read, sendRpcOf } from "./wallet"
@@ -165,6 +165,34 @@ export function logLine(line: string): void {
 	process.stderr.write(`${redact(line)}\n`)
 }
 
+/** Runs `sends`, which may send: a failure is followed by where every hash it sent is, then rethrown as it was. */
+export async function withSendLog<T>(sendLog: string, sends: () => Promise<T>): Promise<T> {
+	try {
+		return await sends()
+	} catch (e) {
+		logLine(`if this run sent any transaction before it failed, the send log ${sendLog} holds its hash`)
+		throw e
+	}
+}
+
+/** The most lines of a failure's own detail {@link logDetail} logs. */
+const DETAIL_LINES = 40
+
+/**
+ * Logs the lines after the first of `e`'s message, each as {@link firstLine} prints it: a tool's output tail or
+ * a second failure, which `main`'s one `failed:` line leaves out.
+ */
+export function logDetail(e: unknown): void {
+	let text: unknown
+	try {
+		text = e instanceof Error ? e.message : undefined
+	} catch {
+		return
+	}
+	if (typeof text !== "string") return
+	for (const line of text.split(/\r\n|\r|\n/, DETAIL_LINES + 1).slice(1)) logLine(`  ${firstLine(line)}`)
+}
+
 /** Runs a CLI body: a guard refusal exits 2 with its reason, any other failure 1, and `body`'s code otherwise. */
 export async function main(body: () => Promise<number | undefined>): Promise<never> {
 	try {
@@ -172,7 +200,7 @@ export async function main(body: () => Promise<number | undefined>): Promise<nev
 		process.exit((await body()) ?? 0)
 	} catch (e) {
 		const refused = e instanceof GuardError
-		logLine(refused ? refusalLine(e) : `failed: ${e instanceof Error ? e.message : String(e)}`)
+		logLine(refused ? refusalLine(e) : `failed: ${firstLine(e)}`)
 		process.exit(refused ? 2 : 1)
 	}
 }

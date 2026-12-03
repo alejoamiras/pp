@@ -30,6 +30,7 @@ import { CanaryError } from "../report"
 import { tokenView } from "../token"
 import { liveShieldLogs, shieldShortfall, watchFields, watchLists } from "../watch"
 import type { CanaryContext } from "./context"
+import { errorName } from "../errors"
 import { EXIT_AMOUNT, shieldOf } from "./amounts"
 import type { Burn } from "./exits"
 import { type Holder, landed, PROVING_BUDGET_SEC, proveAndLand, sendProven, spendLabel, until } from "./l2"
@@ -43,7 +44,6 @@ const FINALITY_BUDGET_MS = 40 * 60_000
 const FINALITY_POLL_MS = 12_000
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-const nameOf = (e: unknown) => (e instanceof Error ? e.name : "Error")
 
 /** The bot's first post, which must be checkpointed and successful, as the block that holds it. */
 export async function resolvePost(c: Pick<CanaryContext, "node" | "postHash">): Promise<BlockRef> {
@@ -146,7 +146,7 @@ function trackFinality(c: CanaryContext, block: bigint, blockTime: bigint): () =
 			if (finalized.number >= block) return c.report.wait("bridgeFinality", Date.now() - Number(blockTime) * 1000)
 			await sleep(FINALITY_POLL_MS)
 		}
-	})().catch((e: unknown) => c.log(`bridge finality not observed: ${nameOf(e)}`))
+	})().catch((e: unknown) => c.log(`bridge finality not observed: ${errorName(e)}`))
 	return () => stop.abort()
 }
 
@@ -204,8 +204,8 @@ async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSession, r: 
 		proven = await h.account.proveDeployAndClaim(payload)
 	} catch (e) {
 		c.report.set("oneTx", false)
-		c.report.set("oneTxError", `PROVE_${nameOf(e)}`)
-		c.log(`deploy and claim failed before its broadcast (${nameOf(e)}); deploying, then claiming`)
+		c.report.set("oneTxError", `PROVE_${errorName(e)}`)
+		c.log(`deploy and claim failed before its broadcast (${errorName(e)}); deploying, then claiming`)
 		return claimApart(c, h, payload)
 	}
 	const out = await sendProven(c, "deployClaim", proven, performance.now() - t0)

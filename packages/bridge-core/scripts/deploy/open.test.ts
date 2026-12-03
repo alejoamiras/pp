@@ -2,7 +2,18 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
-import { type Address, getContractAddress, type Hex, keccak256, pad, toHex } from "viem"
+import {
+	type Address,
+	BaseError,
+	getContractAddress,
+	type Hex,
+	HttpRequestError,
+	keccak256,
+	pad,
+	RpcRequestError,
+	TransactionReceiptNotFoundError,
+	toHex,
+} from "viem"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
@@ -290,7 +301,7 @@ function chainOf(init: Partial<Chain> = {}): {
 			const r = c.receipts.get(hash)
 			if (r && c.receiptMisses > 0) c.receiptMisses -= 1
 			else if (r) return r
-			throw new Error(`Transaction receipt with hash "${hash}" could not be found.`)
+			throw new TransactionReceiptNotFoundError({ hash })
 		},
 		waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => {
 			const r = c.receipts.get(hash)
@@ -396,8 +407,144 @@ describe("pauseEntries", () => {
 			lost.c.latest = tx.nonce + 1
 			lost.c.pending = lost.c.latest
 		}
-		await expect(pauseEntries(target(lost.l1), lost.guardian, FAST)).rejects.toMatchObject({ code: "PAUSE_UNCONFIRMED", nonce: 7 })
+		const lostErr = await pauseEntries(target(lost.l1), lost.guardian, FAST).catch((x: unknown) => x)
+		expect(lostErr).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			nonce: 7,
+			hash: lost.c.sent[2]?.hash,
+			reason: "another transaction took the last send's nonce, after 3 sends",
+		})
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
+	})
+
+	it("reads a gateway's 404 or a backend's header-not-found on the receipt as a failed read: PAUSE_UNCONFIRMED, no resend", async () => {
+		const failures = [
+			new HttpRequestError({ url: "https://rpc.example", status: 404, details: "Not Found" }),
+			new RpcRequestError({ body: {}, error: { code: -32000, message: "header not found" }, url: "https://rpc.example" }),
+		]
+		for (const failure of failures) {
+			const { c, l1, guardian } = chainOf()
+			c.onSend = (tx) => {
+				c.latest = tx.nonce + 1
+				c.pending = c.latest
+			}
+			;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async () => {
+				throw failure
+			}
+			const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+			expect(c.sent).toHaveLength(1)
+			expect(e).toMatchObject({
+				code: "PAUSE_UNCONFIRMED",
+				hash: c.sent[0]?.hash,
+				reason: `was sent; reading its receipt failed (${failure.name})`,
+			})
+		}
+	})
+
+	it("reads again after a failed receipt read, within the stall budget, and never counts it toward taken", async () => {
+		const { c, l1, guardian } = chainOf()
+		const read = l1.getTransactionReceipt
+		let fails = 2
+		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async (q: Parameters<typeof read>[0]) => {
+			if (fails-- > 0) throw new HttpRequestError({ url: "https://rpc.example", status: 429, details: "Too Many Requests" })
+			return read(q)
+		}
+		await expect(pauseEntries(target(l1), guardian, FAST)).resolves.toMatchObject({ nonce: 5 })
+		expect(c.sent).toHaveLength(1)
+		// The nonce taken by another transaction: four failed reads are no "taken", so nothing is resent.
+		const taken = chainOf()
+		taken.c.onSend = (tx) => {
+			taken.c.latest = tx.nonce + 1
+			taken.c.pending = taken.c.latest
+			taken.c.sendError = "nonce too low"
+		}
+		const send = taken.guardian.sendRawTransaction
+		taken.guardian.sendRawTransaction = (async (q: never) => {
+			await send(q)
+			throw new Error(taken.c.sendError)
+		}) as never
+		;(taken.l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async () => {
+			throw new HttpRequestError({ url: "https://rpc.example", status: 404, details: "Not Found" })
+		}
+		const e = await pauseEntries(target(taken.l1), taken.guardian, FAST).catch((x: unknown) => x)
+		expect(taken.c.sent).toHaveLength(1)
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			hash: taken.c.sent[0]?.hash,
+			reason: "was signed, its broadcast found the nonce used, and reading its receipt failed (HttpRequestError)",
+		})
+	})
+
+	it("reads a receipt that carries a `failed` field as a receipt", async () => {
+		const { c, l1, guardian } = chainOf()
+		const read = l1.getTransactionReceipt
+		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async (q: Parameters<typeof read>[0]) => ({
+			...(await read(q)),
+			failed: "an endpoint's field",
+		})
+		await expect(pauseEntries(target(l1), guardian, FAST)).resolves.toMatchObject({ nonce: 5 })
+		expect(c.sent).toHaveLength(1)
+	})
+
+	it("waits through viem's not-found wrapped deeper in the cause chain", async () => {
+		const { c, l1, guardian } = chainOf({ receiptMisses: 2 })
+		const read = l1.getTransactionReceipt
+		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = (q: Parameters<typeof read>[0]) =>
+			read(q).catch((cause: unknown) => {
+				throw new BaseError("the read failed", { cause: cause as BaseError })
+			})
+		await expect(pauseEntries(target(l1), guardian, FAST)).resolves.toMatchObject({ nonce: 5 })
+		expect(c.sent).toHaveLength(1)
+	})
+
+	it("names the pause's hash and a fixed reason when its block is reorged out", async () => {
+		const { c, l1, guardian } = chainOf()
+		const getBlock = l1.getBlock
+		;(l1 as { getBlock: unknown }).getBlock = async (q: { blockTag?: string; blockNumber?: bigint }) =>
+			q.blockNumber === undefined ? getBlock(q as Parameters<typeof getBlock>[0]) : { number: q.blockNumber, hash: w(0x999) }
+		// The endpoint's receipt names another hash; the error names the one this pause signed.
+		const read = l1.getTransactionReceipt
+		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async (q: Parameters<typeof read>[0]) => ({
+			...(await read(q)),
+			transactionHash: w(0xbad),
+		})
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect(c.sent).toHaveLength(1)
+		expect(e).toMatchObject({ code: "PAUSE_UNCONFIRMED", hash: c.sent[0]?.hash, reason: "mined; its block was reorged out" })
+	})
+
+	it("names the last send and a fixed reason when a pause reverts, or the next send cannot be prepared", async () => {
+		const reverted = chainOf()
+		reverted.c.onSend = (tx) => {
+			reverted.mine(tx)
+			const r = reverted.c.receipts.get(tx.hash)
+			if (r) reverted.c.receipts.set(tx.hash, { ...r, status: "reverted" })
+		}
+		const revertedErr = await pauseEntries(target(reverted.l1), reverted.guardian, FAST).catch((x: unknown) => x)
+		expect(revertedErr).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			hash: reverted.c.sent[0]?.hash,
+			reason: "mined; it reverted",
+		})
+		const unprepared = chainOf()
+		unprepared.c.onSend = (tx) => {
+			unprepared.c.latest = tx.nonce + 1
+			unprepared.c.pending = unprepared.c.latest
+		}
+		let fees = 0
+		const estimate = unprepared.l1.estimateFeesPerGas
+		;(unprepared.l1 as { estimateFeesPerGas: unknown }).estimateFeesPerGas = async (...a: Parameters<typeof estimate>) => {
+			if (fees++ > 0) throw Object.assign(new Error("upstream said: node text"), { name: "TimeoutError" })
+			return estimate(...a)
+		}
+		const e = await pauseEntries(target(unprepared.l1), unprepared.guardian, FAST).catch((x: unknown) => x)
+		expect(unprepared.c.sent).toHaveLength(1)
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			nonce: 5,
+			hash: unprepared.c.sent[0]?.hash,
+			reason: "another transaction took the last send's nonce, preparing the next send failed (TimeoutError)",
+		})
 	})
 
 	it("takes its own receipt for a rejected duplicate before buying another pause, though the receipt shows late", async () => {
@@ -482,14 +629,20 @@ describe("pauseEntries", () => {
 		})
 	})
 
-	it("names the send as PAUSE_UNCONFIRMED when a read after its receipt fails", async () => {
+	it("names the send as PAUSE_UNCONFIRMED when a read after its receipt fails, with a reason in fixed words", async () => {
 		const { c, l1, guardian } = chainOf()
 		;(l1 as { getBlock: unknown }).getBlock = async () => {
-			throw new Error("block not found: hash 0x01")
+			throw Object.assign(new Error("block not found: hash 0x01"), { name: "TimeoutError" })
 		}
 		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
 		expect(c.sent).toHaveLength(1)
-		expect(e).toMatchObject({ code: "PAUSE_UNCONFIRMED", nonce: 5, message: expect.stringContaining(c.sent[0]!.hash) })
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			nonce: 5,
+			hash: c.sent[0]!.hash,
+			message: expect.stringContaining(c.sent[0]!.hash),
+			reason: "mined; reading its state failed (TimeoutError)",
+		})
 	})
 
 	it("names a nonce gap, a stalled next nonce and an occupied nonce for the owner, and replaces at four times", async () => {
@@ -713,7 +866,7 @@ describe("openDeployedEntries", () => {
 			const [capped, uncapped] = [await run(caps), await run()]
 			expect(capped.prepared).toEqual([expect.objectContaining(caps)])
 			expect(capped.error).toMatch(why)
-			expect(capped.error).toMatch(/; the open was capped at 30000 gas and 7 wei per gas$/)
+			expect(capped.error).toMatch(/^the open was capped at 30000 gas and 7 wei per gas; /)
 			expect(uncapped.error).toMatch(why)
 			expect(uncapped.error).not.toMatch(/capped/)
 			expect([capped.state, capped.state.paused]).toEqual([uncapped.state, true])

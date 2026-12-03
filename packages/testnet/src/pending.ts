@@ -12,7 +12,7 @@ import {
 	serializeTransaction,
 	TransactionNotFoundError,
 } from "viem"
-import { GuardError } from "./errors"
+import { firstLine, GuardError } from "./errors"
 
 export type TxReader = Pick<PublicClient, "getTransaction" | "getTransactionCount">
 
@@ -44,10 +44,7 @@ export async function pendingToReplace(q: PendingQuery): Promise<PendingTx> {
 			if (!(e instanceof TransactionNotFoundError)) failure ??= e
 		}
 	}
-	if (failure !== undefined)
-		throw new Error(
-			`no endpoint knew ${q.hash}, and reading one failed: ${failure instanceof Error ? failure.message : String(failure)}`,
-		)
+	if (failure !== undefined) throw new Error(`no endpoint knew ${q.hash}, and reading one failed: ${firstLine(failure)}`)
 	throw await unknown(q)
 }
 
