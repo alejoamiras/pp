@@ -83,7 +83,7 @@ runs:
     - name: Collect the system packages' archives
       if: >-
         steps.version.outputs.image != '' && steps.restore-debs.outputs.cache-hit != 'true' &&
-        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/worktree-playwright-apt-cache') && github.event_name != 'pull_request' && inputs.cache-save != 'false'
+        github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.cache-save != 'false'
       shell: bash
       run: |
         mkdir -p "$HOME/.cache/pp-apt-debs"
@@ -91,7 +91,6 @@ runs:
         debs=(/var/cache/apt/archives/*.deb)
         if (( ${#debs[@]} )); then cp -- "${debs[@]}" "$HOME/.cache/pp-apt-debs/"; fi
         echo "setup-playwright: ${#debs[@]} archives collected"
-        apt-config dump | grep -iE 'keep-downloaded|post-invoke|clean' || true
     # Never from a pull request: each saved its own copy of the browsers, readable only by that pull
     # request, and those copies pushed main's caches out under the repository's cache limit. Pull
     # requests restore what a run in main's scope saved, or download.
@@ -106,7 +105,7 @@ runs:
     - name: Save the system packages' archives
       if: >-
         steps.version.outputs.image != '' && steps.restore-debs.outputs.cache-hit != 'true' &&
-        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/worktree-playwright-apt-cache') && github.event_name != 'pull_request' && inputs.cache-save != 'false'
+        github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.cache-save != 'false'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/pp-apt-debs
