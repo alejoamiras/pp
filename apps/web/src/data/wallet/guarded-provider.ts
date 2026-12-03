@@ -63,9 +63,10 @@ const mayHaveSent = (message: string, reason: string) => new ProviderError(4100,
  * A refusal at the handoff is a definitive no before broadcast (4001), so a caller that keeps a journal
  * restores its record; a method off the list is unsupported (4200). One send or sign request reaches
  * the wallet, and one more only after the wallet answered the first that it lacks the method (viem's
- * retry, which runs the handoff again). viem also falls back after `eth_sendTransaction`'s -32000 or
- * -32602, which may follow a broadcast: that next `wallet_sendTransaction` is answered here as a missing
- * method (-32601), so viem throws the wallet's first error, which names what the wallet saw. Any other
+ * retry, which runs the handoff again); a wallet that throws at the call gets neither a retry nor a fallback
+ * answer, so viem's next request reads as one that may have sent. viem also falls back after `eth_sendTransaction`'s -32000 or -32602, which may follow a
+ * broadcast: that next `wallet_sendTransaction` is answered here as a missing method (-32601), so viem
+ * throws the wallet's first error, which names what the wallet saw. Any other
  * second request is refused without reaching it, and like a send answered with anything but a
  * transaction hash, reads as one that may have gone out (4100). `noSendMethod` hears each time the wallet
  * itself answers a transaction send without the method; the guard's own answers never call it.
@@ -88,16 +89,40 @@ export function guardedProvider(inner: Eip1193Provider, assertCurrent: () => voi
 			throw new ProviderError(4001, "The wallet context changed; nothing was sent.", { reason: "context-changed" })
 		}
 	}
-	const codeOf = (err: unknown) => (err as { code?: unknown } | null)?.code
-	const heard = (method: string, err: unknown) => {
-		if (TX_SENDS.has(method) && NO_SEND_METHOD.has(codeOf(err))) noSendMethod?.()
+	/** Read once per error, since a getter could answer each read differently; one that throws reads as none, so the wallet's error still reaches the caller. */
+	const codeOf = (err: unknown): unknown => {
+		try {
+			return (err as { code?: unknown } | null)?.code
+		} catch {
+			return undefined
+		}
+	}
+	const heard = (method: string, code: unknown) => {
+		if (TX_SENDS.has(method) && NO_SEND_METHOD.has(code)) noSendMethod?.()
 	}
 	/** What the wallet's failure of `method` allows next: viem's retry after a missing method, or an answer to its fallback. */
-	const failed = (method: string, err: unknown) => {
-		heard(method, err)
-		const code = codeOf(err)
+	const failed = (method: string, code: unknown) => {
+		heard(method, code)
 		if (!retried && UNSUPPORTED.has(code)) [left, retried] = [1, true]
 		else fallback = method === "eth_sendTransaction" && FALLS_BACK.has(code)
+	}
+	/** The wallet's answer to a send or sign request, each failure heard as it comes. */
+	const ask = (forward: { method: string; params: unknown }): Promise<unknown> => {
+		const { method } = forward
+		let pending: Promise<unknown>
+		try {
+			pending = inner.request(forward)
+		} catch (err) {
+			// viem falls back after a thrown -32601 or -32004, and that reads as a send that may have gone out, so
+			// only a thrown 4200, after which viem asks nothing more, is heard as the wallet lacking the method.
+			const code = codeOf(err)
+			if (!UNSUPPORTED.has(code)) heard(method, code)
+			throw err
+		}
+		return pending.catch((err: unknown) => {
+			failed(method, codeOf(err))
+			throw err
+		})
 	}
 	return {
 		async request(args) {
@@ -106,19 +131,7 @@ export function guardedProvider(inner: Eip1193Provider, assertCurrent: () => voi
 			const forward = { method, params: args.params }
 			if (isSendOrSign(method)) {
 				admit(method)
-				// A wallet that throws at the call rather than rejecting gets no retry and no fallback answer, though a
-				// missing method is still its own word that it lacks one.
-				let pending: Promise<unknown>
-				try {
-					pending = inner.request(forward)
-				} catch (err) {
-					heard(method, err)
-					throw err
-				}
-				const answer = await pending.catch((err: unknown) => {
-					failed(method, err)
-					throw err
-				})
+				const answer = await ask(forward)
 				if (TX_SENDS.has(method) && !(typeof answer === "string" && isHash(answer)))
 					throw mayHaveSent("The wallet answered the send without a transaction hash; it may have gone out.", "no-hash")
 				return answer

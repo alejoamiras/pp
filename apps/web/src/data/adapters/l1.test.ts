@@ -10,7 +10,7 @@ const TARGET = { l1ChainId: 31337, l1RpcUrl: "http://127.0.0.1:8545" }
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
 const PORTAL: Address = "0x00000000000000000000000000000000000000d4"
 const TX: Hash = `0x${"ab".repeat(32)}`
-/** A selector and one argument word, so the differential sees a send's calldata forwarded too. */
+/** A selector and one argument word, so the differential checks each forwarded send's calldata too. */
 const CALLDATA: Hex = `0x5e7713e0${"00".repeat(31)}2a`
 
 /** A wallet on `chainId` that logs every request and each send's `from`, and answers a send with `TX`. */
@@ -87,10 +87,9 @@ describe("the stack's Ethereum port", () => {
 		async (_, answer) => {
 			for (const via of ["settle", "spend"] as const) {
 				const plain = await collectThrough(answer, false, via)
-				expect(
-					plain.calls.some((c) => c.includes(CALLDATA)),
-					via,
-				).toBe(true)
+				const sends = plain.calls.filter((c) => /^(eth|wallet)_sendTransaction /.test(c))
+				expect(sends.length, via).toBeGreaterThan(0)
+				for (const c of sends) expect(JSON.parse(c.slice(c.indexOf(" ") + 1))[0].data, via).toBe(CALLDATA)
 				expect(await collectThrough(answer, true, via), via).toEqual(plain)
 			}
 		},
