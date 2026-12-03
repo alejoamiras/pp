@@ -115,11 +115,12 @@ hold. If it reads included, the page shows it as done by the same rule, in the d
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the reverted block's timestamp, which the page reads only by that block's
 hash, there is no deadline, and a transaction never read again as included or final keeps the hold
-until the page reloads. An Ethereum reorganisation deep enough to replace checkpoints from before
-that slot is a stated limit, and so is an endpoint that spreads those two requests over servers that
-are each catching up as they answer. For a ragequit, a public withdrawal and a request payment the
-page does not read a reverted transaction again, so one included after its block was replaced is not
-shown.
+until the page reloads. The page assumes one server answers each such request: an endpoint whose
+servers answer one request's calls separately, or two requests from servers that are each catching
+up, can end the hold early. That, and an Ethereum reorganisation deep enough to replace checkpoints
+from before that slot, are stated limits. For a ragequit, a public withdrawal and a request payment
+the page does not read a reverted transaction again, so one included after its block was replaced is
+not shown.
 
 ## The allow-list check
 

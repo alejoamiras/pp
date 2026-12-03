@@ -138,9 +138,9 @@ const MESSAGES: Record<UiCode, string> = {
 	NO_SENDER: "Connect your Ethereum wallet first.",
 	TX_REVERTED: "The transaction reverted on Aztec. Refresh your balances, then try again.",
 	UNSHIELD_REVERTED:
-		"The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield and Withdraw from a label wait until then; try again after that if it still reads reverted.",
+		"The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield and Withdraw from a label wait until then; try again after that if your balances do not show it.",
 	WITHDRAW_REVERTED:
-		"The withdrawal reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield and Withdraw from a label wait until then; try again after that if it still reads reverted.",
+		"The withdrawal reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield and Withdraw from a label wait until then; try again after that if your balances do not show it.",
 	TX_DROPPED:
 		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNCONFIRMED:
@@ -152,7 +152,7 @@ const MESSAGES: Record<UiCode, string> = {
 	WAIT_FINALITY:
 		"Send, Shield, Unshield, Withdraw from a label, Request a payment and Claim wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.",
 	WAIT_REVERTED:
-		"Unshield and Withdraw from a label wait until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 30 minutes after it was sent, has passed and the network no longer lists it as pending. They open by themselves. If they stay closed, check your wallet's activity first, then reload.",
+		"Unshield and Withdraw from a label wait until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 30 minutes after it reverted, has passed and the network no longer lists it as pending. They open by themselves. If they stay closed, check your wallet's activity first, then reload.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
 	CLAIM_BUSY: "Wait for your claim on Aztec to finish: the page sends one Aztec transaction at a time.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",

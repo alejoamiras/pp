@@ -62,9 +62,10 @@ export type RevertVerdict = "keep" | "release" | "land" | { wait: number }
  * What a wait after a revert does with the reverted send, given its receipt read after the finalized tip
  * `finalized` (`null`: the read failed). A replaced block can carry the same transaction again, so only a revert
  * the node marks final, in a block the tip has reached, releases; one read included lands. A view that has not
- * caught up reads a revert at that height unmarked, and keeps the wait. `expired`: the same server read its
- * checkpointed tip past the send's deadline (`pastDeadline`), so no block to come can carry it, and a revert or a
- * drop releases. Otherwise a transaction never read again as included or reverted keeps the wait.
+ * caught up reads a revert at that height unmarked, and keeps the wait. `expired`: two views running read the
+ * checkpointed tip past the send's deadline (`pastDeadline`), each answered by one server as the page assumes, so
+ * no block to come can carry it, and a revert or a drop releases. Otherwise a transaction never read again as
+ * included or reverted keeps the wait.
  */
 export function revertVerdict(r: AztecReceipt | null, finalized: number, expired = false): RevertVerdict {
 	if (r === null || r.status === "pending") return "keep"

@@ -519,6 +519,18 @@ test("a reverted unshield holds unshield and private exit for every account, fro
 	]).toEqual([null, null, null, null, null])
 })
 
+test("a reverted shield's hold has no deadline, block hash or not: it reads no view, and views past the deadline would not end it", async () => {
+	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockResolvedValue(view({ status: "dropped" }, BOUND + 1n))
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockRejectedValue(new Error("unread"))
+	const t = tx({ receipts: receiptsOf(aztec, read), tips: { proven: () => 39, finalized: () => 39 }, reading: Promise.resolve(1n) })
+	await act(async () => {
+		await t.result.current.run("shield", FROM, revertedIn40, OPTS)
+	})
+	for (let k = 0; k < 3; k++) await readTip(t.client)
+	expect(t.reads.count).toBeGreaterThanOrEqual(3)
+	expect([read.mock.calls.length, t.result.current.blocked("shield", OTHER)]).toEqual([0, "WAIT_FINALITY"])
+})
+
 test("the narrow hold ends only on a second view past the deadline, reverted or dropped, read right after another; a failed read, one at the deadline or a pending one starts the count again", async () => {
 	const { result, read, next } = await narrow([
 		view(revertedAt40, BOUND),

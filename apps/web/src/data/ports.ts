@@ -584,8 +584,10 @@ export interface ReceiptPort {
 	/** @throws on a failed read, which tells the page nothing */
 	aztec(txHash: Hex): Promise<AztecReceipt>
 	/**
-	 * `txHash`'s {@link RevertView}, with `blockHash` the block it reverted in, as one request to the node: one
-	 * HTTP request reaches one server, so every part describes that server.
+	 * `txHash`'s {@link RevertView}, with `blockHash` the block it reverted in, as one request to the node. The page
+	 * assumes one server answers each such request, so every part describes that server; an endpoint whose servers
+	 * answer one request's calls separately, or two requests from servers that are each catching up, can end the
+	 * hold early.
 	 * @throws on a failed read or an answer missing any part
 	 */
 	aztecRevertView(txHash: Hex, blockHash: Hex): Promise<RevertView>
