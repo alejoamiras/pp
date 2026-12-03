@@ -336,6 +336,35 @@ describe("submit: preflight at handoff", () => {
 		expect(t.values.size).toBe(0)
 	})
 
+	it("reads the chain after the sponsor check, so a wallet with no chain set that moves during it gets CHAIN_MISMATCH", async () => {
+		const t = await setup()
+		const writes = vi.spyOn(t.store, "setItem")
+		let chainId = 31337
+		const wallet = createWalletClient({
+			account: SENDER,
+			transport: custom({
+				request: async ({ method }: { method: string }) => {
+					if (method !== "eth_chainId") throw new Error(`unexpected ${method}`)
+					return toHex(chainId)
+				},
+			}),
+		})
+		vi.mocked(t.ctx.sponsorCovers).mockImplementationOnce(async () => {
+			chainId = 1
+		})
+		expect(await code(submit(t.ctx, t.spend, wallet, t.session))).toBe("CHAIN_MISMATCH")
+		expect(writes).not.toHaveBeenCalled()
+	})
+
+	it("refuses with zero sends, nothing journaled and the preflight kept when the sponsor no longer covers a send", async () => {
+		const t = await setup()
+		vi.mocked(t.ctx.sponsorCovers).mockRejectedValueOnce(new BridgeClientError("SPONSOR_SHORT"))
+		expect(await code(submit(t.ctx, t.spend, t.chain.wallet(), t.session))).toBe("SPONSOR_SHORT")
+		expect(t.chain.writeContract).not.toHaveBeenCalled()
+		expect(t.values.size).toBe(0)
+		expect(() => t.preflights.require(DEPLOYMENT.id, t.recipient)).not.toThrow()
+	})
+
 	it("refuses with zero sends when the preflighted wallet no longer lists the recipient", async () => {
 		const t = await setup()
 		t.preflights.record(DEPLOYMENT.id, t.recipient, aztecWallet([]), NETWORK)

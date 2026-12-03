@@ -9,7 +9,7 @@ import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { type AztecNode, waitForTx } from "@aztec-labs/aztec.js/node"
 import { type ExecutionPayload, mergeExecutionPayloads, TxHash, type TxReceipt, TxReceiptSchema, TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
 import type { Hex } from "viem"
 import { z } from "zod"
@@ -20,11 +20,10 @@ import { nodeTimestamp } from "./clock"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { parseAztecAddress, parseBalanceRow, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, Deployment, LabelBalance, RevertView, Sent } from "../ports"
+import { REGISTERED } from "../registered-artifacts"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type ScopeBucket, scopeKey } from "../wallet/grant"
-
-const ARTIFACTS = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact } as const
 
 /** A claim on the local network lands in a proposed block within seconds; past this the outcome is unknown, not dropped. */
 const SEND_TIMEOUT_S = 180
@@ -100,11 +99,11 @@ export function boundTo(d: Pick<AztecDeps, "current">, epoch: number): HeldWalle
 
 const registrations = new WeakMap<Wallet, Map<string, Promise<void>>>()
 
-async function register(d: AztecDeps, wallet: Wallet, c: AppContract): Promise<void> {
+async function register(d: AztecDeps, held: HeldWallet, c: AppContract): Promise<void> {
 	const address = d.deployment[c]
 	const instance = await d.node.getContract(sdk(address))
 	if (!instance || parseAztecAddress(instance.address) !== address) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
-	await wallet.registerContract(instance, ARTIFACTS[c])
+	await held.wallet.registerContract(instance, REGISTERED[held.kind][c])
 }
 
 /** Teaches `held`'s wallet each of `which` once, and only a contract the grant lets the app register. */
@@ -116,7 +115,7 @@ export async function registerScoped(d: AztecDeps, held: HeldWallet, which: read
 		if (!held.grant.contracts.includes(address)) throw new BridgeFailure("NOT_GRANTED")
 		let done = known.get(address)
 		if (done === undefined) {
-			done = register(d, held.wallet, c)
+			done = register(d, held, c)
 			known.set(address, done)
 			done.catch(() => known.delete(address))
 		}
@@ -187,6 +186,7 @@ function sameChain(chain: Chain, node: { l1ChainId: number; rollupVersion: numbe
  * its own answers are read again, its accounts last. The scopes it granted cannot be read back without
  * asking the user again; they stay the connect's.
  * @throws `NothingSent` over `LIST_MOVED` past the handoff when the wallet's execution failed the label check
+ *   in a shape measured on the held wallet's kind (`NOT_MEMBER_SHAPES`); any other failure there is unconfirmed
  */
 export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sent> {
 	const first = boundTo(d, s.epoch)
@@ -206,7 +206,7 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 		// The wallet's no, and a checked spend's failed label check, sent nothing; any other failure past the
 		// handoff may follow a broadcast. Only a checked spend reads its record again, and only it checks a label.
 		if (isWalletRefusal(err)) throw err
-		if (s.unmoved && isNotMember(err)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
+		if (s.unmoved && isNotMember(err, held.kind)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
 		return { status: "unconfirmed" }
 	}
 	s.sent?.()

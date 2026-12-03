@@ -12,6 +12,7 @@ import type { AllowListPort, AllowListView, AztecSendHooks, Stage } from "../por
 import type { AztecAddress, LabelCheck } from "../stack-types"
 import { beforeHandoffOutcome } from "../tx"
 import type { HeldWallet } from "../wallet/connector"
+import type { WalletKind } from "../wallet/types"
 import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
 import { checkedPaths, stackTokenSends, type TokenSendDeps } from "./token-sends"
@@ -35,14 +36,14 @@ const PUBLIC = async () => 1000n
 const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n, ...Array(18).fill(0n)] } }
 
 /** A connected wallet whose answers a test can change while the send waits on the allow list. */
-function rig(stage: Stage = "2b") {
+function rig(stage: Stage = "2b", kind: WalletKind = "web") {
 	const wallet = {
 		getAccounts: vi.fn(async () => [{ alias: "me", item: SdkAddress.fromStringUnsafe(ME) }]),
 		getChainInfo: vi.fn(async () => ({ chainId: new Fr(31337n), version: new Fr(5n) })),
 		registerContract: vi.fn(async () => {}),
 		sendTx: vi.fn(async (_p: ExecutionPayload) => ({ txHash: { toString: () => at("dd") } })),
 	}
-	let live: HeldWallet | null = { epoch: 3, wallet: wallet as unknown as Wallet, grant: grantAt(stage) }
+	let live: HeldWallet | null = { epoch: 3, wallet: wallet as unknown as Wallet, grant: grantAt(stage), kind }
 	const node = {
 		getContract: vi.fn(async (a: { toString(): string }) => ({ address: a })),
 		getTxReceipt: vi.fn(async () => ({
@@ -672,8 +673,8 @@ describe("a checked spend the allow list moves under", () => {
 		nowSec: 2n,
 	})
 	/** A record that moves to the next on `move`; each path names the record it was checked against in its first sibling. */
-	function moving(notes: TokenSendDeps["notes"] = ENOUGH) {
-		const r = rig()
+	function moving(notes: TokenSendDeps["notes"] = ENOUGH, kind: WalletKind = "web") {
+		const r = rig("2b", kind)
 		let sequence = 1n
 		const check = vi.fn(
 			async (v: AllowListView, label: bigint): Promise<LabelCheck> => ({
@@ -771,6 +772,12 @@ describe("a checked spend the allow list moves under", () => {
 		failsOnce(lost).mockRejectedValueOnce(new Error("the wallet's socket closed"))
 		await expect(unshieldOn(lost)).resolves.toEqual({ status: "unconfirmed" })
 		expect(lost.wallet.sendTx).toHaveBeenCalledTimes(2)
+
+		// The shape is measured on the in-page wallet: from an extension wallet the same text proves nothing.
+		const extension = moving(ENOUGH, "extension")
+		failsOnce(extension)
+		await expect(unshieldOn(extension)).resolves.toEqual({ status: "unconfirmed" })
+		expect(extension.wallet.sendTx).toHaveBeenCalledTimes(1)
 
 		// The check's words bare, as no tested wallet throws them, prove nothing: no second try.
 		const bare = moving()
