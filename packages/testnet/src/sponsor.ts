@@ -4,8 +4,8 @@
  * sent, so a run that dies between the two can always claim: the portal has no cancel.
  */
 import { randomBytes } from "node:crypto"
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs"
-import { dirname } from "node:path"
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { withFileLock } from "@pp/run-isolation/lock"
 import { type Address, type Hash, type Hex, isAddressEqual, parseAbi, type PublicClient } from "viem"
@@ -158,8 +158,19 @@ export type TopUpJournal = JournalBinding & {
 	/** A block before the deposit, where the search for its event starts. */
 	fromBlock: string
 	deposit?: { txHash: Hash; key: Hex; index: string }
-	/** `landed` once the node showed the message consumed at a checkpointed block. */
-	claim?: { txHash: Hex; landed: boolean }
+	/** `landed` once the node showed the message consumed at a checkpointed block; no hash when another sender claimed it. */
+	claim?: { txHash?: Hex; landed: boolean }
+}
+
+/**
+ * The journal's path under `root`: one per chain, portal and deployer, whatever deployment file names them, so
+ * switching between generation files never starts a second top-up. Creates its directory, mode 700.
+ */
+export function journalPath(root: string, run: string, b: JournalBinding): string {
+	const dir = join(root, run, `${b.chainId}-${b.portal}-${b.deployer}`.toLowerCase())
+	mkdirSync(dir, { recursive: true, mode: 0o700 })
+	chmodSync(dir, 0o700)
+	return join(dir, "journal.json")
 }
 
 /** @returns the journal at `path`, or `undefined` when there is none */
@@ -175,12 +186,12 @@ export function writeJournal(path: string, j: TopUpJournal): void {
 	const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
 	const fd = openSync(tmp, "wx", 0o600)
 	try {
-		writeSync(fd, `${JSON.stringify(j, null, "\t")}\n`)
-		fsyncSync(fd)
-	} finally {
-		closeSync(fd)
-	}
-	try {
+		try {
+			writeFileSync(fd, `${JSON.stringify(j, null, "\t")}\n`)
+			fsyncSync(fd)
+		} finally {
+			closeSync(fd)
+		}
 		renameSync(tmp, path)
 	} catch (e) {
 		rmSync(tmp, { force: true })
@@ -196,13 +207,15 @@ export function writeJournal(path: string, j: TopUpJournal): void {
 
 /** How long a holder's lock may go unrenewed before another host's run takes it; a run on this host takes a dead holder's at once. */
 const JOURNAL_LOCK_STALE_MS = 120_000
+/** Long enough to retry once a dead holder's lock is reclaimed: the reclaim itself returns without the lock. */
+const JOURNAL_LOCK_WAIT_MS = 1_000
 
 /**
  * Runs `fn` holding the journal's lock, so two runs never read the same journal and both send.
  * @throws GuardError `journal` while another run holds it
  */
 export async function withJournalLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
-	const held = await withFileLock(`${path}.lock`, { staleMs: JOURNAL_LOCK_STALE_MS, waitMs: 0 }, fn)
+	const held = await withFileLock(`${path}.lock`, { staleMs: JOURNAL_LOCK_STALE_MS, waitMs: JOURNAL_LOCK_WAIT_MS }, fn)
 	if (!held) throw new GuardError("journal", `another fund-sponsor run holds ${path}.lock; rerun once it ends`)
 	return held.value
 }

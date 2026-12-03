@@ -20,6 +20,7 @@ import type { FundedRole } from "../funding"
 import { generateKey, KEY_NAMES, keyFilePath, loadKeys } from "../keyfile"
 import { SEPOLIA } from "../network"
 import { configuredTarget, generationName, parseDeployment, type TestnetDeployment } from "../schema"
+import { journalPath } from "../sponsor"
 import { forkReads } from "./fork-client"
 import { FORK_STEPS, stepsOf } from "./steps"
 import { budgetCheck, gasBySender } from "./gas"
@@ -222,20 +223,23 @@ async function fundSponsorDeposit(c: Ctx): Promise<void> {
 		throw new Error(`fund-sponsor did not mint ${SPONSOR_MINTS} times and deposit: ${events.join(", ")}`)
 	if (field("balances-after", "portalFee") - field("balances-before", "portalFee") !== amount)
 		throw new Error(`the portal did not gain exactly the ${amount} deposited`)
-	for (const lost of [false, true]) await rerunDepositsNothing(c, args, deposited, lost)
+	const portal = String(first.find((e) => e.event === "sponsor-quote")?.portal) as Address
+	for (const lost of [false, true]) await rerunDepositsNothing(c, args, { deposited, portal }, lost)
 }
 
 /**
  * Reruns `fund-sponsor` after a landed deposit, its journal first stripped of the deposit when `lost`: it
  * must send nothing from the deployer, read through the fork, and record the deposit again only when `lost`.
  */
-async function rerunDepositsNothing(c: Ctx, args: string[], deposited: Event, lost: boolean): Promise<void> {
+async function rerunDepositsNothing(c: Ctx, args: string[], first: { deposited: Event; portal: Address }, lost: boolean): Promise<void> {
+	const { deposited, portal } = first
 	const d = loadScratch(c)
 	const l1 = createPublicClient({ transport: http(c.forkUrl), ccipRead: false })
 	const deployer = d.expected?.l1Deployer as Address
 	const nonce = await l1.getTransactionCount({ address: deployer })
 	if (lost) {
-		const journal = join(String(c.env.PP_TESTNET_RUN_ROOT), `${generationName(d)}-rehearse-fork`, "fund-sponsor", "journal.json")
+		const bind = { chainId: await l1.getChainId(), portal, deployer }
+		const journal = journalPath(String(c.env.PP_TESTNET_RUN_ROOT), "fund-sponsor-rehearse-fork", bind)
 		const { deposit: _, ...stripped } = JSON.parse(readFileSync(journal, "utf8")) as Record<string, unknown>
 		writeFileSync(journal, JSON.stringify(stripped), { mode: 0o600 })
 	}

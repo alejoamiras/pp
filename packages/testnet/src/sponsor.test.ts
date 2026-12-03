@@ -1,4 +1,5 @@
-import { readdirSync, statSync } from "node:fs"
+import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs"
+import { hostname } from "node:os"
 import { join } from "node:path"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { Address, Hex, PublicClient } from "viem"
@@ -8,6 +9,7 @@ import { scratchHome } from "./test-support"
 import {
 	archiveJournal,
 	feeContracts,
+	journalPath,
 	mintCount,
 	readJournal,
 	recipientOf,
@@ -84,6 +86,23 @@ describe("the journal", () => {
 		])
 		expect(archiveJournal(path, "claimed-1")).toBe(join(dir, "journal-claimed-1.json"))
 		expect([readJournal(path), readdirSync(dir)]).toEqual([undefined, ["journal-claimed-1.json"]])
+		mkdirSync(join(path, "busy"), { recursive: true })
+		expect(() => writeJournal(path, j)).toThrow()
+		expect(readdirSync(dir).sort()).toEqual(["journal-claimed-1.json", "journal.json"])
+	})
+
+	it("lives at one path per chain, portal and deployer, in a directory of mode 700", () => {
+		const root = scratchHome()
+		const path = journalPath(root, "fund-sponsor", j)
+		expect(journalPath(root, "fund-sponsor", { ...j, portal: j.portal.toUpperCase() as Address })).toBe(path)
+		expect(
+			new Set(
+				[j, { ...j, chainId: 1 }, { ...j, portal: A(9) }, { ...j, deployer: A(9) }].map((b) =>
+					journalPath(root, "fund-sponsor", b),
+				),
+			).size,
+		).toBe(4)
+		expect(statSync(join(path, "..")).mode & 0o777).toBe(0o700)
 	})
 
 	it("is held by one run at a time, and free again once that run ends, even by a throw", async () => {
@@ -96,6 +115,9 @@ describe("the journal", () => {
 		expect(await first).toBe("first")
 		expect(await guardOf(() => withJournalLock(path, async () => Promise.reject(new Error("boom"))))).toBe("error: boom")
 		expect(await withJournalLock(path, async () => "third")).toBe("third")
+		// A run killed while it held the lock leaves its file behind; the next takes it rather than refusing.
+		writeFileSync(`${path}.lock`, `k1:${encodeURIComponent(hostname())}:2147483646:00`)
+		expect(await withJournalLock(path, async () => "after a crash")).toBe("after a crash")
 	})
 })
 

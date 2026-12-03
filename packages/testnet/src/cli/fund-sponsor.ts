@@ -7,10 +7,10 @@
 // against the others. The claim secret is journaled, with the nonce the deposit takes, before the deposit is
 // sent, and one run at a time holds the journal: a rerun finishes the journal's top-up, never deposits for one
 // already on chain, and sends nothing once the node shows its claim consumed at a checkpoint; `--new` starts
-// another only then. Before the first deposit the L2 deployer must be able to send a transaction the
-// SponsoredFPC pays for. `--quote` loads no key and sends nothing. A fork has no node: it runs
-// `--deposit-only`, naming the handler with `--fee-asset-handler`.
-import { join } from "node:path"
+// another only once the node shows it proven. The journal is one per chain, portal and deployer. Before the first deposit the L2 deployer must be able to send a transaction the
+// SponsoredFPC pays for, and a deposit-only run off a fork refuses a sponsor with no Fee Juice. `--quote`
+// loads no key and sends nothing. A fork has no node: it runs `--deposit-only`, naming the handler with
+// `--fee-asset-handler`.
 import { ProtocolContractAddress } from "@aztec-labs/aztec.js/protocol"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { sponsoredFpcAddress } from "@pp/bridge-core"
@@ -24,6 +24,8 @@ import {
 	archiveJournal,
 	type FeeContracts,
 	feeContracts,
+	type JournalBinding,
+	journalPath,
 	mintCount,
 	nodeFeeAddresses,
 	readJournal,
@@ -31,9 +33,9 @@ import {
 	withJournalLock,
 	writeJournal,
 } from "../sponsor"
-import { assertL2Deployer, balancesOf, feeReads, l1Io, l2Io } from "../sponsor-io"
+import { assertL2Deployer, assertSponsorFunded, balancesOf, feeReads, l1Io, l2Io } from "../sponsor-io"
 import { mintsFor, type TopUpIo, topUp } from "../sponsor-run"
-import { cliArgs, type Guarded, guarded, main, report, runDir, sendLogPath } from "./common"
+import { cliArgs, type Guarded, guarded, main, report, runRoot, sendLogPath } from "./common"
 import { l1Read, l1Sender, sendRpcOf } from "./wallet"
 
 const OPTIONS = {
@@ -67,9 +69,9 @@ async function contractsOf(g: Guarded<"expected">, handler: `0x${string}` | unde
 	return feeContracts(g.l1, g.d.network, ProtocolContractAddress.FeeJuice.toString() as Hex, nodeFee, handler)
 }
 
-/** The journal under the run directory; every secret it reads or writes is scrubbed from this process's output. */
-function journalIo(d: Guarded<"expected">["d"], mode: Mode): TopUpIo["journal"] & { path: string } {
-	const path = join(runDir(d, "fund-sponsor", mode), "journal.json")
+/** The binding's journal under the run root; every secret it reads or writes is scrubbed from this process's output. */
+function journalIo(mode: Mode, bind: JournalBinding): TopUpIo["journal"] & { path: string } {
+	const path = journalPath(runRoot(mode), mode.kind === "live" ? "fund-sponsor" : `fund-sponsor-${mode.kind}`, bind)
 	return {
 		path,
 		read: () => {
@@ -119,11 +121,13 @@ await main(async () => {
 	const deployer = d.expected.l1Deployer
 	const node = g.node as unknown as AztecNode | undefined
 	const balances = () => balancesOf(l1, c, deployer, to, node)
-	const journal = journalIo(d, mode)
+	const bind = { chainId: await l1.getChainId(), portal: c.portal, deployer }
+	const journal = journalIo(mode, bind)
 	report("balances-before", await balances())
 	await quote(l1, c, journal, deployer, to, req.mints)
 	if (values.quote) return 0
-	const bind = { chainId: await l1.getChainId(), portal: c.portal, deployer }
+	// The claim this run leaves to a later one is the sponsor's to pay.
+	if (req.depositOnly && node) await assertSponsorFunded(node)
 	return withJournalLock(journal.path, async () => {
 		const keys = readKeys(
 			req.depositOnly ? RUN_KEYS["fund-sponsor-deposit"] : RUN_KEYS["fund-sponsor"],

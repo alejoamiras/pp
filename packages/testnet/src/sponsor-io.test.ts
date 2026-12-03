@@ -1,7 +1,9 @@
+import { Fr } from "@aztec-labs/aztec.js/fields"
+import { sponsoredFpcAddress } from "@pp/bridge-core"
 import { type Address, encodeAbiParameters, encodeEventTopics, type Hash, type Hex, type PublicClient } from "viem"
 import { describe, expect, it } from "vitest"
 import { FEE_JUICE_PORTAL_ABI, type TopUpJournal } from "./sponsor"
-import { l1Io } from "./sponsor-io"
+import { assertSponsorFunded, l1Io, l2Io } from "./sponsor-io"
 
 const A = (n: number): Address => `0x${n.toString(16).padStart(40, "0")}`
 const W = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
@@ -74,5 +76,24 @@ describe("findDeposit", () => {
 			[5_100n, 5_199n],
 		])
 		expect(await io.findDeposit(J, "latest")).toEqual({ txHash: W(0xf0), key: W(0xf1), index: 5n })
+	})
+})
+
+describe("claimPending", () => {
+	it("counts a claim the node holds pending or only in a proposed block as live, and a mined or dropped one as not", async () => {
+		const live = async (status: string) => {
+			const node = { getTxReceipt: async () => ({ status }) }
+			return l2Io({} as never, node as never, W(1)).io.claimPending(W(2))
+		}
+		const statuses = ["pending", "proposed", "checkpointed", "proven", "finalized", "dropped"]
+		expect(await Promise.all(statuses.map(live))).toEqual([true, true, false, false, false, false])
+	})
+})
+
+describe("assertSponsorFunded", () => {
+	it("refuses a SponsoredFPC that holds no Fee Juice, and names it otherwise", async () => {
+		const node = (balance: bigint) => ({ getPublicStorageAt: async () => new Fr(balance) }) as never
+		await expect(assertSponsorFunded(node(0n))).rejects.toThrow(/^funds: the SponsoredFPC .* holds no Fee Juice/)
+		expect((await assertSponsorFunded(node(1n))).toString()).toBe((await sponsoredFpcAddress()).toString())
 	})
 })

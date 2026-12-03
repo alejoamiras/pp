@@ -257,11 +257,17 @@ async function withL2Blocks<T>(s: Scratch, l2Secret: Hex, fn: () => Promise<T>):
 }
 
 const SPONSOR_MINTS = 2
+/**
+ * What a CLI's L2 wallet logs for each transaction it simulates, the step before any proof or send. The
+ * node's block count cannot stand in: the stack's own bot posts on a timer, and empty blocks follow.
+ */
+const L2_WALLET_RAN = /pxe:service Simulating transaction/
 
 /**
  * `fund-sponsor` to the L2 deployer, whose claim the SponsoredFPC pays for, then again: the first moves
  * exactly its amount into the portal and credits exactly that much Fee Juice to the recipient, read from
- * the node; the second finds the claim landed and sends nothing from the L1 deployer.
+ * the node; the second finds the claim landed and sends nothing from either deployer. The first run's own
+ * wallet lines show the rerun's absence of them means something.
  */
 async function fundSponsor(s: Scratch, l2Secret: Hex): Promise<void> {
 	const d = loadScratch(s)
@@ -270,6 +276,8 @@ async function fundSponsor(s: Scratch, l2Secret: Hex): Promise<void> {
 	const args = [s.file, "--to", to.toString(), "--mints", String(SPONSOR_MINTS)]
 	const before = await getFeeJuiceBalance(to, node)
 	const first = await withL2Blocks(s, l2Secret, () => must(s, "fund-sponsor", args))
+	if (!L2_WALLET_RAN.test(String(s.outputs.at(-1))))
+		throw new Error("the first run's claim left no L2 wallet line, so the rerun's check could not see one")
 	const field = (name: string, key: string) => BigInt(String(first.find((e) => e.event === name)?.[key]))
 	const amount = field("sponsor-quote", "amount")
 	if (!first.some((e) => e.event === "claimed")) throw new Error("fund-sponsor exited 0 without a claimed line")
@@ -281,6 +289,7 @@ async function fundSponsor(s: Scratch, l2Secret: Hex): Promise<void> {
 	const deployer = d.expected?.l1Deployer as `0x${string}`
 	const nonce = await l1.getTransactionCount({ address: deployer })
 	const again = (await must(s, "fund-sponsor", args)).map((e) => String(e.event))
+	if (L2_WALLET_RAN.test(String(s.outputs.at(-1)))) throw new Error("the rerun after a landed claim ran its L2 wallet")
 	if (!again.includes("already-claimed") || again.some((e) => ["minted", "approved", "deposited", "claimed"].includes(e)))
 		throw new Error(`the rerun after a landed claim did more than say so: ${again.join(", ")}`)
 	if ((await l1.getTransactionCount({ address: deployer })) !== nonce)

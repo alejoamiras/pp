@@ -7,7 +7,7 @@ import { FeeJuiceContract, ProtocolContractAddress } from "@aztec-labs/aztec.js/
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { computeFeeJuiceMessageNullifier, lookUpL1ToL2MessageWitness } from "@aztec-labs/stdlib/messaging"
-import { TxHash } from "@aztec-labs/stdlib/tx"
+import { TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { sponsoredFpcAddress } from "@pp/bridge-core"
 import { account, device, sendAndWait } from "@pp/bridge-core/account"
 import { type Address, erc20Abi, type Hash, type Hex, isAddressEqual, parseEventLogs, type PublicClient } from "viem"
@@ -128,6 +128,20 @@ export function l1Io(s: L1Side): Omit<TopUpIo, "journal" | "l2" | "report"> {
 	}
 }
 
+/** A claim the node holds in these states can still consume the message; a proposed block is not final. */
+const LIVE: readonly string[] = [TxStatus.PENDING, TxStatus.PROPOSED]
+
+/**
+ * @returns the SponsoredFPC's address
+ * @throws GuardError `funds` while it holds no Fee Juice, so it cannot pay for a claim
+ */
+export async function assertSponsorFunded(node: AztecNode): Promise<AztecAddress> {
+	const fpc = await sponsoredFpcAddress()
+	if ((await getFeeJuiceBalance(fpc, node)) === 0n)
+		throw new GuardError("funds", `the SponsoredFPC ${fpc} holds no Fee Juice, so it cannot pay for the claim`)
+	return fpc
+}
+
 /** The L2 deployer's claim side, its device opened on first use; `stop` closes it. */
 export function l2Io(d: TestnetDeployment & Required<Pick<TestnetDeployment, "bridge">>, node: AztecNode, l2Secret: Hex) {
 	type Opened = { dev: Awaited<ReturnType<typeof device>>; from: Awaited<ReturnType<typeof account>> }
@@ -139,14 +153,12 @@ export function l2Io(d: TestnetDeployment & Required<Pick<TestnetDeployment, "br
 		})())
 	const io: NonNullable<TopUpIo["l2"]> = {
 		async preflight() {
-			const fpc = await sponsoredFpcAddress()
-			if ((await getFeeJuiceBalance(fpc, node)) === 0n)
-				throw new GuardError("funds", `the SponsoredFPC ${fpc} holds no Fee Juice, so it cannot pay for the claim`)
+			const fpc = await assertSponsorFunded(node)
 			const { dev, from } = await open()
-			if (!(await node.getContract(from.address))) throw new GuardError("account", `the L2 deployer ${from.address} is not deployed`)
+			if (!(await from.deployed())) throw new GuardError("account", `the L2 deployer ${from.address} is not deployed`)
 			const payload = await new SponsoredFeePaymentMethod(fpc).getExecutionPayload()
-			// The simulation's own error is dropped: SDK text can echo inputs.
-			await dev.wallet.simulateTx(payload, { from: from.address }).catch(() => {
+			// The wallet skips the fee payer's balance check unless told not to. The simulation's own error is dropped: SDK text can echo inputs.
+			await dev.wallet.simulateTx(payload, { from: from.address, skipFeeEnforcement: false }).catch(() => {
 				throw new GuardError(
 					"funds",
 					"a transaction from the L2 deployer paid by the SponsoredFPC fails in simulation, so the claim cannot be paid for",
@@ -163,7 +175,7 @@ export function l2Io(d: TestnetDeployment & Required<Pick<TestnetDeployment, "br
 			if ((await at("checkpointed")) !== "nullified") return "consuming"
 			return (await at("proven")) === "nullified" ? "proven" : "checkpointed"
 		},
-		claimPending: async (txHash) => (await node.getTxReceipt(TxHash.fromString(txHash))).status === "pending",
+		claimPending: async (txHash) => LIVE.includes((await node.getTxReceipt(TxHash.fromString(txHash))).status),
 		async pause(round) {
 			if ((round + 1) * MESSAGE_POLL_MS > MESSAGE_WAIT_MS) return false
 			await sleep(MESSAGE_POLL_MS)

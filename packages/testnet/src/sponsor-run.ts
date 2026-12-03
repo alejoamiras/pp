@@ -44,7 +44,7 @@ export type TopUpIo = {
 		/** @throws GuardError unless the L2 deployer can send a transaction the SponsoredFPC pays for */
 		preflight(): Promise<void>
 		claimState(j: TopUpJournal): Promise<ClaimState>
-		/** Whether the node still holds `txHash` unmined. */
+		/** Whether the node still holds `txHash` unmined or only in a proposed block. */
 		claimPending(txHash: Hex): Promise<boolean>
 		/** Sleeps one poll; `false` once poll `round` would pass the longest wait. */
 		pause(round: number): Promise<boolean>
@@ -88,7 +88,8 @@ export async function topUp(io: TopUpIo, req: TopUpRequest): Promise<number> {
 	if (kept === "claimed") return 0
 	const j = kept?.deposit ? kept : await depositStep(io, req, kept)
 	if (!io.l2) {
-		io.report("claim-pending", { to: j.to, amount: j.amount, key: j.deposit?.key ?? "" })
+		const now = j === kept ? await refind(io, j) : j
+		io.report("claim-pending", { to: now.to, amount: now.amount, key: now.deposit?.key ?? "" })
 		return 0
 	}
 	await claimStep(io, io.l2, j)
@@ -110,22 +111,35 @@ async function openJournal(io: TopUpIo, req: TopUpRequest): Promise<TopUpJournal
 	return j
 }
 
+/** The claim's hash as a report field, when this journal's run sent it. */
+const claimTx = (j: TopUpJournal): Record<string, Hex> => (j.claim?.txHash ? { claimTx: j.claim.txHash } : {})
+
 /**
  * A journal whose claim landed: done while the node, where there is one, still shows the message consumed at a
- * checkpoint, and archived under `--new`; reopened when a pruned block took the claim away.
+ * checkpoint, and archived under `--new` once it shows it proven; reopened, and written so, when a pruned block
+ * took the claim away.
  */
 async function landedJournal(io: TopUpIo, req: TopUpRequest, j: TopUpJournal): Promise<TopUpJournal | undefined | "claimed"> {
-	const claim = j.claim as NonNullable<TopUpJournal["claim"]>
 	const state = await io.l2?.claimState(j)
 	if (state !== undefined && !LANDED.includes(state)) {
-		io.report("claim-reopened", { claimTx: claim.txHash, state })
-		return { ...j, claim: { txHash: claim.txHash, landed: false } }
+		io.report("claim-reopened", { ...claimTx(j), state })
+		const reopened = { ...j, claim: { ...j.claim, landed: false } }
+		io.journal.write(reopened)
+		return reopened
 	}
 	if (req.fresh) {
+		// Only a proven block can no longer be pruned: a checkpointed claim archived here could vanish and leave its deposit unclaimed.
+		if (state !== "proven")
+			throw new GuardError(
+				"journal",
+				state === undefined
+					? "--new needs the node to show the claim proven, and a deposit-only run reads no claim"
+					: "the claim is checkpointed and not proven yet; rerun --new once it is",
+			)
 		io.report("journal-archived", { path: io.journal.archive("claimed") })
 		return undefined
 	}
-	const fields = { to: j.to, amount: j.amount, claimTx: claim.txHash }
+	const fields = { to: j.to, amount: j.amount, ...claimTx(j) }
 	io.report("already-claimed", state === undefined ? fields : { ...fields, proven: state === "proven" })
 	return "claimed"
 }
@@ -146,10 +160,11 @@ async function depositStep(io: TopUpIo, req: TopUpRequest, prepared: TopUpJourna
 	const j = prepared ?? (await prepare(io, req))
 	await assertCanDeposit(io, BigInt(j.amount))
 	const sent = await io.deposit(j)
-	if (!sent.seen) {
-		const to = io.journal.archive("reverted")
-		throw new Error(`the deposit ${sent.txHash} reverted: nothing moved; ${to} holds its journal, and a rerun starts afresh`)
-	}
+	// A reorganization can still bring back a deposit at this nonce, so the journal stays for the rerun's finality check.
+	if (!sent.seen)
+		throw new Error(
+			`the deposit ${sent.txHash} reverted; the journal stays, and a rerun voids it once its nonce is spent at a finalized block`,
+		)
 	return record(io, j, sent.seen, "deposited")
 }
 
@@ -215,19 +230,30 @@ function record(io: TopUpIo, j: TopUpJournal, seen: DepositSeen, event: string):
 	return next
 }
 
-/** The journal with its deposit as the chain shows it now; a reorganization can move the event to another index and key. */
+/**
+ * The journal with its deposit as the chain shows it now; a reorganization can move the event to another index
+ * and key, or drop it and free its nonce.
+ * @throws GuardError `journal` once the deposit is gone and its nonce free, with the deposit dropped from the journal
+ */
 async function refind(io: TopUpIo, j: TopUpJournal): Promise<TopUpJournal> {
 	const seen = await io.findDeposit(j, "latest")
 	const was = j.deposit
-	if (!seen || (was && BigInt(was.key) === BigInt(seen.key) && BigInt(was.index) === seen.index)) return j
-	return record(io, j, seen, "deposit-moved")
+	if (seen)
+		return was && BigInt(was.key) === BigInt(seen.key) && BigInt(was.index) === seen.index ? j : record(io, j, seen, "deposit-moved")
+	if ((await io.nonces()).mined > j.depositNonce) return j
+	const { deposit: _, ...unsent } = j
+	io.journal.write(unsent)
+	throw new GuardError(
+		"journal",
+		`the deposit ${was?.txHash} left the chain and nonce ${j.depositNonce} is free; a rerun sends it again at that nonce with the same secret`,
+	)
 }
 
 /** What the claim still waits on, or `undefined` once its message is consumed at a checkpoint or free to claim. */
 async function waitingOn(l2: NonNullable<TopUpIo["l2"]>, j: TopUpJournal, state: ClaimState): Promise<string | undefined> {
 	if (LANDED.includes(state)) return undefined
 	if (state !== "found") return state
-	return j.claim && (await l2.claimPending(j.claim.txHash)) ? "claimed by a pending transaction" : undefined
+	return j.claim?.txHash && (await l2.claimPending(j.claim.txHash)) ? "claimed by a pending transaction" : undefined
 }
 
 /**
@@ -252,16 +278,17 @@ async function settle(io: TopUpIo, l2: NonNullable<TopUpIo["l2"]>, start: TopUpJ
  */
 async function claimStep(io: TopUpIo, l2: NonNullable<TopUpIo["l2"]>, start: TopUpJournal): Promise<void> {
 	const { j, state } = await settle(io, l2, start)
-	if (state !== "found") return landed(io, j, j.claim?.txHash ?? "", "already-claimed")
+	if (state !== "found") return landed(io, j, "already-claimed")
 	const proven = await l2.proveClaim(j)
 	const sending = { ...j, claim: { txHash: proven.txHash, landed: false } }
 	io.journal.write(sending)
 	const out = await proven.send()
-	if (out === "checkpointed") return landed(io, sending, proven.txHash, "claimed")
+	if (out === "checkpointed") return landed(io, sending, "claimed")
 	throw new Error(`the claim ${proven.txHash} ended ${out}; a rerun reads the message's state and this claim's before it sends another`)
 }
 
-function landed(io: TopUpIo, j: TopUpJournal, txHash: Hex | string, event: string): void {
-	io.journal.write({ ...j, claim: { txHash: txHash as Hex, landed: true } })
-	io.report(event, { to: j.to, amount: j.amount, claimTx: txHash })
+function landed(io: TopUpIo, j: TopUpJournal, event: string): void {
+	const done = { ...j, claim: { ...j.claim, landed: true } }
+	io.journal.write(done)
+	io.report(event, { to: j.to, amount: j.amount, ...claimTx(done) })
 }
