@@ -8,7 +8,10 @@ const DIR = resolve(import.meta.dirname, "../deployments")
 const FILES = readdirSync(DIR)
 	.filter((f) => f.endsWith(".json"))
 	.sort()
-const read = (name: string) => requireSections(parseDeployment(JSON.parse(readFileSync(join(DIR, name), "utf8"))), ["bridge", "expected"])
+const parse = (name: string) => parseDeployment(JSON.parse(readFileSync(join(DIR, name), "utf8")))
+const read = (name: string) => requireSections(parse(name), ["bridge", "expected"])
+// A file without a bridge awaits its deploy, whose candidate becomes that section.
+const AWAITING = FILES.filter((f) => parse(f).bridge === undefined)
 
 /** `name` as if this tree had deployed it: its token class and hub are this tree's. */
 async function madeHere(name: string) {
@@ -18,11 +21,17 @@ async function madeHere(name: string) {
 }
 
 describe("class pins", () => {
-	test("this tree builds none of the committed deployment files", async () => {
+	test("this tree builds none of the deployed files", async () => {
 		// Only a tree whose bridge contracts made a file builds it; a deploy from this tree adds its file here.
 		const built: string[] = []
-		for (const name of FILES) if ((await classPinsProblem(read(name))) === undefined) built.push(name)
+		for (const name of FILES.filter((f) => !AWAITING.includes(f)))
+			if ((await classPinsProblem(read(name))) === undefined) built.push(name)
 		expect(built).toEqual([])
+	})
+
+	test("a file awaiting its deploy pins the token class this tree builds", async () => {
+		expect(AWAITING).toEqual(["testnet-own-g3.json", "testnet-pool1-g3.json"])
+		for (const name of AWAITING) expect(BigInt(parse(name).expected?.tokenClassId ?? 0), name).toBe(BigInt(await treeTokenClassId()))
 	})
 
 	test("a file this tree made passes; another hub, factory or registry is refused naming this tree's hub class, the derived hub and the file's", async () => {
