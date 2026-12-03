@@ -16,6 +16,7 @@ export type AppCode =
 	| "CLAIM_REVERTED"
 	| "CLAIM_FAILED"
 	| "NOT_GRANTED"
+	| "SPONSOR_EMPTY"
 	| "AZTEC_NOT_CONNECTED"
 	| "AMOUNT_INVALID"
 	| "NOTE_NOT_BRIDGEABLE"
@@ -131,6 +132,7 @@ const MESSAGES: Record<UiCode, string> = {
 	CLAIM_REVERTED: "The claim reverted on Aztec.",
 	CLAIM_FAILED: "The claim did not go through. Try again.",
 	NOT_GRANTED: "Your Aztec wallet did not allow this action. Connect again and allow it.",
+	SPONSOR_EMPTY: "The fee sponsor is out of funds right now, so this was not sent. Try again later.",
 	AZTEC_NOT_CONNECTED: "Connect your Aztec wallet first.",
 	AMOUNT_INVALID: "Enter an amount above zero and at most the note's value.",
 	NOTE_NOT_BRIDGEABLE: "Only approved notes with a value can be bridged.",
