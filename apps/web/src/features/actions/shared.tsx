@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react"
+import { type ReactNode, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp } from "../../app/context"
 import { useLive } from "../../app/live"
@@ -9,11 +9,13 @@ import { accountName } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, LabelBalance, Sent } from "../../data/ports"
+import type { AztecAction } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
 import type { SendHooks } from "../../app/useTx"
 import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
+import { useDialogLife } from "./useDialogLife"
 
 /**
  * Past `preparing` the wallet holds the request, so closing the dialog no longer stops the send.
@@ -78,17 +80,7 @@ export function guarded<H extends AztecSendHooks>(on: H, current: () => boolean,
 export function useAction(from: AztecAddress) {
 	const { tx } = useApp()
 	const [state, setState] = useState<ActionState>({ kind: "idle" })
-	const attempt = useRef(0)
-	const stopper = useRef<AbortController | null>(null)
-	const mounted = useRef(true)
-	useEffect(() => {
-		mounted.current = true
-		return () => {
-			mounted.current = false
-			attempt.current++
-			stopper.current?.abort()
-		}
-	}, [])
+	const { mounted, attempt, stopper, unwatch } = useDialogLife()
 	// The last attempt that failed with a transaction the page may still land, on a Refresh or after its revert:
 	// kept through a refused retry and a stop, so that landing still ends this dialog as sent, with what it sent.
 	const unsettled = useRef<(Landed & { txHash: Hex }) | null>(null)
@@ -120,8 +112,11 @@ export function useAction(from: AztecAddress) {
 				...(recipient ? { recipient } : {}),
 			})
 			// A hash the page already landed is no later landing of this attempt.
-			if (!outcome.ok && outcome.txHash && mounted.current && tx.landedNow(outcome.txHash) === undefined)
+			if (!outcome.ok && outcome.txHash && mounted.current && tx.landedNow(outcome.txHash) === undefined) {
 				unsettled.current = { request: r, txHash: outcome.txHash }
+				unwatch.current?.()
+				unwatch.current = tx.watchLanding(outcome.txHash)
+			}
 			const landed: Landed = { request: r, ...(txHash ? { txHash } : {}) }
 			setFor(
 				n,
@@ -137,6 +132,18 @@ export function useAction(from: AztecAddress) {
 			stopper.current?.abort()
 			setState({ kind: "idle" })
 		},
+	}
+}
+
+/**
+ * Why a dialog's send from `account` is closed now, as the panel's own buttons say it: its grant, a send in
+ * flight, one from `account` that may still land, or the finality wait. `undefined` when it is open.
+ */
+export function useSendClosed(account: AztecAddress) {
+	const { refusal, tx } = useApp()
+	return (action: AztecAction & TxAction): string | undefined => {
+		const code = refusal(action) ?? tx.blocked(action, account)
+		return code === null ? undefined : messageOf(code)
 	}
 }
 
@@ -396,7 +403,10 @@ function SendingView({ summary, stage }: { summary: readonly Fact[]; stage: Stag
 	)
 }
 
-/** The dialog frame every action shares: its form, then the outcome with what to do next. */
+/**
+ * The dialog frame every action shares: its form, then the outcome with what to do next. A success names what
+ * landed from the attempt that landed, which a later landing makes an earlier attempt than the form shows.
+ */
 export function ActionShell({ title, description, action, state, onClose, done, unread = UNREAD, after, children }: ShellProps) {
 	return (
 		<Modal
@@ -413,6 +423,7 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 					<Callout tone="ok" title="Sent" role="status">
 						{state.read ? (typeof done === "string" ? done : done(state.landed)) : unread}
 					</Callout>
+					<Facts facts={state.landed.request.summary} />
 					{after?.(state.landed)}
 				</>
 			) : state.kind === "sending" ? (

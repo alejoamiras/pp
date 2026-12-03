@@ -9,9 +9,9 @@ import { pendingDelta, pendingPrivate } from "../../data/pending"
 import { ActionButton, Amount, Callout, Disclosure, EmptyState, Loading, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
-import { busyReasonId, NewLabelPending, TxStatus } from "./Pending"
+import { busyReasonId, LandedNotices, NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
-import { useLabelsReason, useRequestReason, useSendReason } from "./reasons"
+import { useLabelsReason, useRequestReason, useSendReason, WALLET_READ_FAILED } from "./reasons"
 import { Requests } from "./Requests"
 
 /**
@@ -113,7 +113,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	if (balances.isError)
 		return (
 			<Callout tone="bad" title="We could not read your private balances" role="alert">
-				<p>Check that your Aztec wallet is open, then try again.</p>
+				<p>{WALLET_READ_FAILED}</p>
 				<div className="mt-2">
 					<ActionButton onClick={() => void balances.refetch()}>Try again</ActionButton>
 				</div>
@@ -233,13 +233,18 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			</div>
 			<AllowListProgressLine />
 			<TxStatus account={account} />
+			<LandedNotices account={account} />
 			<p className={CAP}>Private</p>
 			<LabelsButtons account={account} onAction={onAction} />
 			<Disclosure title="Notes" data-testid="notes">
 				<PrivateBalances account={account} onAction={onAction} />
 			</Disclosure>
 			<p className={CAP}>Public</p>
-			<PublicRow amount={pubRefused ? undefined : pub.data} onAction={(kind) => onAction({ kind })} />
+			<PublicRow
+				amount={pubRefused ? undefined : pub.data}
+				unreadable={!pubRefused && pub.isError && pub.data === undefined}
+				onAction={(kind) => onAction({ kind })}
+			/>
 			<RequestSection account={account} onAction={onAction} />
 		</div>
 	)

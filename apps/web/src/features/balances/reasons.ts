@@ -5,6 +5,13 @@ import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
 
 /**
+ * What to do when the Aztec wallet does not answer a read: a locked wallet refuses every call, and one still syncing a
+ * large account can give up on a first read and answer later, so the page's own poll is the way back.
+ */
+export const WALLET_READ_FAILED =
+	"Check that your Aztec wallet is open and unlocked. The page reads again by itself and shows them once your wallet answers, or try again now."
+
+/**
  * Why an Aztec action is closed, first reason first: the grant or stage, a send already in flight, one
  * from this account that may still land, or the finality wait, then the label's state. `undefined`
  * when it is open. `label` is `null` while the allow list is still being read, which closes the

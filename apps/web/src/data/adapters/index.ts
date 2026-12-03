@@ -21,6 +21,7 @@ import { checkedBatch } from "../send-plan"
 import type { DataSource } from "../source"
 import type { AztecAddress } from "../stack-types"
 import { browserTimer } from "../timer"
+import { walletWaits } from "../wallet-waits"
 import type { HeldWallet, RealConnector } from "../wallet/connector"
 import { loadRealConnector } from "../wallet/load"
 import type { AztecDeps } from "./aztec"
@@ -55,11 +56,12 @@ const registry = aztecAddress(manifest.bridge.registry, "bridge.registry")
 const demo = stack.demoSender
 	? demoSender({ l1RpcUrl: manifest.l1Rpc, chainId: manifest.chainId, portal: deployment.portal, address: getAddress(stack.demoSender) })
 	: null
-const l1 = stackL1(target, (globalThis as { ethereum?: InjectedWallet }).ethereum, demo)
+const waits = walletWaits(browserTimer)
+const l1 = stackL1(target, (globalThis as { ethereum?: InjectedWallet }).ethereum, demo, waits)
 
 /** One connector per page: the adapters send only through the wallet it holds for the live connection. */
 let connector: RealConnector | null = null
-const loadConnector = loadOnce(() => loadRealConnector(stageManifest(deployment.stage, deployment)).then((c) => (connector = c)))
+const loadConnector = loadOnce(() => loadRealConnector(stageManifest(deployment.stage, deployment), waits).then((c) => (connector = c)))
 const current = (): HeldWallet | null => connector?.current() ?? null
 
 type AztecSide = { deps: AztecDeps; port: Pick<AztecPort, "balancesByLabel" | "notesByLabel" | "publicBalance"> }
@@ -243,6 +245,7 @@ const ports: Omit<DataSource, "deployment"> = {
 		requestStatus: async (commitment) => (await loadRequests()).requestStatus(commitment),
 	},
 	timer: browserTimer,
+	walletWaits: waits,
 	l1,
 	sessions,
 	aztec,

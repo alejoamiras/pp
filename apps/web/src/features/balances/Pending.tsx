@@ -1,10 +1,11 @@
 import { useApp } from "../../app/context"
+import type { LandedNotice } from "../../app/useTx"
 import { messageOf } from "../../data/errors"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecAddress } from "../../data/stack-types"
 import type { TxAction } from "../../data/tx"
 import { accountName } from "../../data/wallet/types"
-import { Amount, Callout, formatAmount, StateBadge } from "../../ui"
+import { ActionButton, Amount, Callout, formatAmount, plainAmount, StateBadge } from "../../ui"
 
 /** The status line's id: an action closed only by the send in flight points here rather than repeat why. */
 export const TX_STATUS_ID = "aztec-tx-status"
@@ -53,6 +54,48 @@ export function TxStatus({ account }: { account: AztecAddress }) {
 			)}
 		</div>
 	)
+}
+
+/** What each action that waits for finality after a revert is called in a notice. */
+const NOTICE_NOUN: Partial<Record<TxAction, string>> = { unshield: "unshield", exitPrivate: "withdrawal", shield: "shield" }
+
+/** What the person does next once a send they took for failed has landed: never the same send again. */
+function noticeNext(n: LandedNotice): string {
+	if (n.action === "exitPrivate") return "Nothing needs sending again: collect it on Ethereum from Exits once its epoch is proven."
+	if (n.action === "shield")
+		return n.recipient !== undefined && n.recipient !== n.from
+			? "Nothing needs sending again: the recipient sees a new label that reads Not enabled yet until the allow list includes it."
+			: "Nothing needs sending again: the new label reads Not enabled yet until the allow list includes it."
+	return "Nothing needs sending again: the amount went to your public balance."
+}
+
+/** The notice's text for `n`, whose amount is shown in `units`. */
+export function noticeText(n: LandedNotice, units: string): string {
+	const balances = n.read
+		? "The balances here include it."
+		: "Your balances here update once your wallet's read catches up; Refresh reads them again."
+	return `Your ${NOTICE_NOUN[n.action] ?? "transaction"} of ${units} read as reverted, but a later block carried it: it landed. ${balances} ${noticeNext(n)}`
+}
+
+/**
+ * Each send from `account` that read reverted and landed later while no dialog showed it, until dismissed or
+ * the page reloads: someone who closed the dialog believing it failed would otherwise send it twice.
+ */
+export function LandedNotices({ account }: { account: AztecAddress }) {
+	const { source, tx } = useApp()
+	const { decimals, symbol } = source.deployment
+	return tx.notices
+		.filter((n) => n.from === account)
+		.map((n) => (
+			<div key={n.txHash} data-testid="landed-notice">
+				<Callout tone="ok" title="It landed after all" role="status">
+					<p>{noticeText(n, `${plainAmount(n.amount, decimals)} ${symbol}`)}</p>
+					<div className="mt-2">
+						<ActionButton onClick={() => tx.dismiss(n.txHash)}>Dismiss</ActionButton>
+					</div>
+				</Callout>
+			</div>
+		))
 }
 
 /** A balance with its pending change applied and marked; plain when nothing is pending. */

@@ -3,12 +3,15 @@ import { BOUNDED_HTTP_KEY } from "@pp/l1-http"
 import { type Address, getAddress, type Hash, type Hex, parseAbi, toHex } from "viem"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import type { Attempt } from "../ports"
-import { type InjectedWallet, reportSends, type StackL1, stackL1 } from "./l1"
+import { walletWaits } from "../wallet-waits"
+import { type InjectedWallet, reportSends, type StackL1, stackL1, trackPerson } from "./l1"
 
 const TARGET = { l1ChainId: 31337, l1RpcUrl: "http://127.0.0.1:8545" }
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
 const PORTAL: Address = "0x00000000000000000000000000000000000000d4"
 const TX: Hash = `0x${"ab".repeat(32)}`
+/** A selector and one argument word, so the differential checks each forwarded send's calldata too. */
+const CALLDATA: Hex = `0x5e7713e0${"00".repeat(31)}2a`
 
 /** A wallet on `chainId` that logs every request and each send's `from`, and answers a send with `TX`. */
 function wallet(chainId: number) {
@@ -31,6 +34,129 @@ function wallet(chainId: number) {
 const attempt = { sender: SENDER } as Attempt
 
 describe("the stack's Ethereum port", () => {
+	/** A collect's send through the guard, from a wallet that answers each send as `answer` says; the calls it got and the outcome. */
+	async function collectThrough(answer: (method: string, n: number) => unknown, tracked: boolean, via: "settle" | "spend") {
+		const calls: string[] = []
+		const inner: InjectedWallet = {
+			request({ method, params }) {
+				calls.push(`${method} ${JSON.stringify(params, (_, v) => (typeof v === "bigint" ? v.toString() : v))}`)
+				if (method === "eth_chainId") return Promise.resolve(`0x${TARGET.l1ChainId.toString(16)}`)
+				return answer(method, calls.length) as Promise<unknown>
+			},
+		}
+		const l1 = stackL1(TARGET, inner, null, tracked ? walletWaits({ now: () => 0 }) : undefined)
+		const client =
+			via === "settle"
+				? l1.settleWallet({ sender: SENDER, demo: false }, () => {})
+				: l1.spendWallet({ sender: SENDER, demo: false } as Attempt, () => {}, { sent: (h) => calls.push(`sent ${h}`) })
+		const outcome = await client.sendTransaction({ to: PORTAL, value: 0n, data: CALLDATA }).then(
+			(hash) => ({ hash }),
+			(e: unknown) => {
+				const chain: unknown[] = []
+				for (let x = e as { name?: unknown; code?: unknown; cause?: unknown } | undefined; x; x = x.cause as typeof x)
+					chain.push([x.name, x.code])
+				return { chain }
+			},
+		)
+		return { calls, outcome }
+	}
+
+	const rpc = (code: number) => Object.assign(new Error(`rpc ${code}`), { code, data: { why: code } })
+
+	test.each([
+		["a wallet without the send method (-32601), asked again by viem", () => Promise.reject(rpc(-32601))],
+		["a wallet that does not support the send method (-32004), asked again by viem", () => Promise.reject(rpc(-32004))],
+		["the user's no (4001)", () => Promise.reject(rpc(4001))],
+		[
+			"a node error viem falls back after (-32000)",
+			(m: string) => (m === "eth_sendTransaction" ? Promise.reject(rpc(-32000)) : Promise.resolve(TX)),
+		],
+		[
+			"invalid params viem falls back after (-32602)",
+			(m: string) => (m === "eth_sendTransaction" ? Promise.reject(rpc(-32602)) : Promise.resolve(TX)),
+		],
+		[
+			"a wallet that throws at the call",
+			() => {
+				throw rpc(-32601)
+			},
+		],
+		["a send that answers its hash", () => Promise.resolve(TX)],
+	] as const)(
+		"counting the person's wait changes neither the wallet's calls nor the outcome, for a settle and a spend: %s",
+		async (_, answer) => {
+			for (const via of ["settle", "spend"] as const) {
+				const plain = await collectThrough(answer, false, via)
+				const sends = plain.calls.filter((c) => /^(eth|wallet)_sendTransaction /.test(c))
+				expect(sends.length, via).toBeGreaterThan(0)
+				for (const c of sends) expect(JSON.parse(c.slice(c.indexOf(" ") + 1))[0].data, via).toBe(CALLDATA)
+				expect(await collectThrough(answer, true, via), via).toEqual(plain)
+			}
+		},
+	)
+
+	test("the counting wrapper forwards each request once with the caller's error object, and the same listener to the wallet's events", async () => {
+		const waits = walletWaits({ now: () => 0 })
+		const refused = rpc(4001)
+		const listened: [string, unknown][] = []
+		const asked: unknown[] = []
+		let calls = 0
+		const inner: InjectedWallet = {
+			request: (args) => {
+				calls++
+				asked.push(args)
+				return Promise.reject(refused)
+			},
+			on: (event, f) => listened.push([`on:${event}`, f]),
+			removeListener: (event, f) => listened.push([`off:${event}`, f]),
+		}
+		const w = trackPerson(inner, waits)
+		await expect(w.request({ method: "eth_sendTransaction", params: [] })).rejects.toBe(refused)
+		const bare = { method: "eth_requestAccounts" }
+		await w.request(bare).catch(() => {})
+		expect(asked.at(-1)).toBe(bare)
+		const f = () => {}
+		w.on?.("accountsChanged", f)
+		w.removeListener?.("accountsChanged", f)
+		expect([calls, listened, waits.oldest()]).toEqual([
+			2,
+			[
+				["on:accountsChanged", f],
+				["off:accountsChanged", f],
+			],
+			null,
+		])
+	})
+
+	test("counts the injected wallet's asks of a person while they wait, never its reads or the demo sender's sends", async () => {
+		const waits = walletWaits({ now: () => 0 })
+		const seen: string[] = []
+		const hang: InjectedWallet = {
+			request: ({ method }) => {
+				seen.push(`${method}:${waits.oldest()?.wallet ?? "none"}`)
+				return method === "eth_chainId" ? Promise.resolve("0x7a69") : Promise.resolve([])
+			},
+		}
+		const own = wallet(TARGET.l1ChainId)
+		const l1 = stackL1(TARGET, hang, { address: SENDER, ready: async () => {}, provider: own.w }, waits)
+		await l1.accounts()
+		await l1.chainId()
+		await l1.requestAccounts()
+		await l1.switchChain()
+		await l1.signTypedData(SENDER, { domain: {}, types: { M: [] }, primaryType: "M", message: {} } as never).catch(() => {})
+		await l1
+			.spendWallet({ sender: SENDER, demo: true } as Attempt, () => {}, { sent: () => {} })
+			.sendTransaction({ to: PORTAL, value: 0n })
+		expect(seen).toEqual([
+			"eth_accounts:none",
+			"eth_chainId:none",
+			"eth_requestAccounts:ethereum",
+			"wallet_switchEthereumChain:ethereum",
+			"eth_signTypedData_v4:ethereum",
+		])
+		expect(waits.oldest()).toBeNull()
+	})
+
 	test("a spend sends from the attempt's sender on the target chain only, and the hook hears the wallet's hash", async () => {
 		const sent: Hash[] = []
 		const on = wallet(TARGET.l1ChainId)
@@ -79,6 +205,32 @@ describe("the stack's Ethereum port", () => {
 		).resolves.toBe(TX)
 		expect([injected.from, own.from]).toEqual([[DEV, SENDER, DEV], [DEV]])
 		expect(stackL1(TARGET, injected.w).demo).toBeUndefined()
+	})
+
+	test("a settle hears a missing send method from the injected wallet only, never from the demo sender", async () => {
+		const DEV: Address = "0x00000000000000000000000000000000000000Aa"
+		const lacking = (): InjectedWallet => ({
+			request: ({ method }) =>
+				method === "eth_chainId"
+					? Promise.resolve("0x7a69")
+					: method.endsWith("_sendTransaction")
+						? Promise.reject(Object.assign(new Error("no such method"), { code: -32601 }))
+						: Promise.resolve([]),
+		})
+		const l1 = stackL1(TARGET, lacking(), { address: DEV, ready: async () => {}, provider: lacking() })
+		const heard: boolean[] = []
+		for (const demo of [true, false])
+			await expect(
+				l1
+					.settleWallet(
+						{ sender: DEV, demo },
+						() => {},
+						() => heard.push(demo),
+					)
+					.sendTransaction({ to: PORTAL, value: 0n }),
+			).rejects.toThrow()
+		// viem asks again after the injected wallet's -32601, so it is heard twice.
+		expect(heard).toEqual([false, false])
 	})
 
 	test("hears a hash only from a send method's answer, and passes every answer through as it came", async () => {

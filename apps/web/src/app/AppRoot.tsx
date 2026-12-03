@@ -7,10 +7,11 @@ import { BridgeScreen } from "../features/bridge/BridgeScreen"
 import { DetailsButton } from "../features/details/Details"
 import { ExitsScreen } from "../features/exits/ExitsScreen"
 import { Home } from "../features/balances/Home"
-import { ConnectionPill, shortHex, Tabs } from "../ui"
+import { ConnectionPill, ModalFoot, shortHex, Tabs } from "../ui"
 import { AppProvider, useApp, type View } from "./context"
 import { RECOVERY_PLAIN } from "./copy"
 import { useLive } from "./live"
+import { StillWaiting } from "./StillWaiting"
 
 interface Props {
 	source: DataSource
@@ -61,6 +62,8 @@ function Shell() {
 	return (
 		<main className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 sm:py-8">
 			<Header />
+			{/* Under an open dialog's overlay; the dialog shows its own at its foot. */}
+			<StillWaiting className="sticky top-2 z-40 rounded-card border border-rim bg-surface px-3.5 py-2" />
 			<div className="flex">
 				<Tabs tabs={open ? SECTIONS : SECTIONS.filter((s) => s.key !== "bridge")} current={shown} onSelect={go} label="Sections" />
 			</div>
@@ -77,7 +80,9 @@ export function AppRoot({ source, frame = nextFrame, poll = POLL_MS }: Props) {
 	return (
 		<QueryClientProvider client={client}>
 			<AppProvider source={source} frame={frame}>
-				<Shell />
+				<ModalFoot.Provider value={<StillWaiting />}>
+					<Shell />
+				</ModalFoot.Provider>
 			</AppProvider>
 		</QueryClientProvider>
 	)

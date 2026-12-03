@@ -6,6 +6,7 @@ import { target } from "../../target"
 import { stageManifest } from "../capabilities"
 import type { DataSource } from "../source"
 import { loadRealConnector } from "../wallet/load"
+import { walletWaits } from "../wallet-waits"
 import { fixtureAllowList } from "./allow-list"
 import { fixtureAztec, fixtureReceipts } from "./aztec"
 import { fixtureConnector } from "./connector"
@@ -33,18 +34,20 @@ export function createFixtureSource(storage: KeyValue | null): { source: DataSou
 	const l1 = fixtureL1(world)
 	const manifest = stageManifest(world.deployment.stage, world.deployment)
 	const wallet = fixtureConnector(world, manifest)
+	const waits = walletWaits(world.timer)
 	const source: DataSource = {
 		mode: "fixtures",
 		deployment: world.deployment,
 		clock: world.clock,
 		receipts: fixtureReceipts(world),
 		timer: world.timer,
+		walletWaits: waits,
 		l1,
 		sessions: fixtureSessions(world, l1.provider),
 		aztec: fixtureAztec(world),
 		exits: fixtureExits(world),
 		allowList: fixtureAllowList(world),
-		wallet: () => (__PP_CONNECTOR__ === "real" ? loadRealConnector(manifest) : Promise.resolve(wallet)),
+		wallet: () => (__PP_CONNECTOR__ === "real" ? loadRealConnector(manifest, waits) : Promise.resolve(wallet)),
 	}
 	return { source, control: createControl(world, wallet) }
 }

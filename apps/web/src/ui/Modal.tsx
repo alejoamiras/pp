@@ -1,5 +1,5 @@
 import { Dialog } from "radix-ui"
-import type { ComponentPropsWithoutRef, ReactNode } from "react"
+import { type ComponentPropsWithoutRef, createContext, type ReactNode, useContext } from "react"
 import { DESCRIPTION, OVERLAY, TITLE } from "./dialog"
 
 type Props = Omit<ComponentPropsWithoutRef<"div">, "title" | "className" | "children"> & {
@@ -10,8 +10,12 @@ type Props = Omit<ComponentPropsWithoutRef<"div">, "title" | "className" | "chil
 	children: ReactNode
 }
 
+/** What every open dialog shows at its foot, under its own content; the app provides it. */
+export const ModalFoot = createContext<ReactNode>(null)
+
 /** A centred modal dialog; other attributes (test ids, data-*) land on the dialog element. */
 export function Modal({ open, onOpenChange, title, description, children, ...rest }: Props) {
+	const foot = useContext(ModalFoot)
 	return (
 		<Dialog.Root open={open} onOpenChange={onOpenChange}>
 			<Dialog.Portal>
@@ -25,6 +29,7 @@ export function Modal({ open, onOpenChange, title, description, children, ...res
 						<Dialog.Description className={DESCRIPTION}>{description}</Dialog.Description>
 					</div>
 					{children}
+					{foot}
 				</Dialog.Content>
 			</Dialog.Portal>
 		</Dialog.Root>

@@ -4,6 +4,7 @@ import { act, cleanup, screen, within } from "@testing-library/react"
 import { afterEach, expect, test } from "vitest"
 import { clickSignIn, connectAztec, renderApp, signIn } from "../test-utils/app"
 import { OFFLINE } from "../ui"
+import { WALLET_READ_FAILED } from "./balances/reasons"
 
 afterEach(() => {
 	cleanup()
@@ -53,3 +54,25 @@ test("once each list's read settles its placeholder is gone, and a read armed to
 	await screen.findByText("No exits yet")
 	expect(screen.queryByTestId("loading")).toBeNull()
 })
+
+test("a wallet that refuses every read, as a locked one answers 4900, says to open and unlock it, and the page's next read shows the balances once it answers", async () => {
+	let locked = true
+	const refuse = () => Promise.reject(Object.assign(new Error("The wallet is locked."), { code: 4900 }))
+	const app = renderApp({
+		poll: 2_000,
+		patch: (s) => ({
+			...s,
+			aztec: {
+				...s.aztec,
+				balancesByLabel: (owner) => (locked ? refuse() : s.aztec.balancesByLabel(owner)),
+				publicBalance: (owner) => (locked ? refuse() : s.aztec.publicBalance(owner)),
+			},
+		}),
+	})
+	await connectAztec(app.user)
+	await screen.findByText(WALLET_READ_FAILED, undefined, { timeout: 5_000 })
+	const shield = within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
+	expect(document.getElementById(shield.getAttribute("aria-describedby") ?? "")?.textContent).toMatch(/could not be read.*unlocked/)
+	locked = false
+	await screen.findAllByTestId("label-row", undefined, { timeout: 5_000 })
+}, 15_000)

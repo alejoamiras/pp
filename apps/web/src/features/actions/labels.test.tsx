@@ -334,6 +334,21 @@ describe("one amount from as many labels as it takes", () => {
 		expect([dialog.queryByRole("button", { name: /remaining/ }), app.control.state().sent.aztec]).toEqual([null, sent])
 	})
 
+	test("a series that lands later names the payee its review confirmed, not the one typed into the form while it waited", async () => {
+		const { app, later } = revertsThenLands([2], withLabels([10, 10, 10, 10]))
+		const dialog = await open(app, "Withdraw to Ethereum")
+		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
+		await ended("partial")
+		dialog.getByText(PAYEE)
+		await app.user.click(dialog.getByRole("button", { name: "Withdraw the remaining 10 USDC" }))
+		await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+		await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.owner)
+		later.included = true
+		await ended("done")
+		dialog.getByText(PAYEE)
+		expect(dialog.queryByText(ACCOUNTS.owner)).toBeNull()
+	})
+
 	test("a middle step that reverts and is then read included leaves only the steps never sent to offer, with no failure and no stop", async () => {
 		const txHash: Hex = `0x${"ab".repeat(32)}`
 		const { app, later } = revertsThenLands([2], withLabels([10, 10, 10, 10, 10, 10, 10, 10]), txHash)

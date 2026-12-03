@@ -411,7 +411,7 @@ describe("the Send dialog", () => {
 			await app.user.click(dialog.getByRole("button", { name: "Send" }))
 			const alert = within(await dialog.findByRole("alert"))
 			alert.getByText("Not confirmed")
-			alert.getByText(`Transaction 2 of 2: ${messageOf("TX_UNCONFIRMED")}`)
+			alert.getByText(`Transaction 2 of 2, 5 USDC: ${messageOf("TX_UNCONFIRMED")}`)
 			alert.getByText(`Transaction ${shortHex(unsure)}`)
 			dialog.getByText("90 USDC of 95 USDC went out in 1 of 2 transactions.")
 			within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
