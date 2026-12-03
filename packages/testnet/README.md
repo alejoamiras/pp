@@ -118,21 +118,34 @@ read has signed and sent nothing. These refusals can also come after it, and the
 `(after the key read)`: `account`, `balance`, `env`, `fees`, `funds`, `gas`, `journal` and `keys`.
 
 - `keys`: a line, name or value of the key file, or a rehearsal's key variable, is not right.
-- `account`: a key is for another account than the file's.
+- `account`: a key is for another account than the file's; for `fund-sponsor`, also an L2 deployer that is
+  not deployed.
 - `balance` (`seed`), `fees` (`deploy-pool`) and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce.
-- `journal`: `deploy`'s journal is already there.
+- `journal`: `deploy`'s journal is already there; `fund-sponsor`'s is held by another run, belongs to
+  another chain, portal or deployer, holds another top-up than argv names (landed or not; a landed one
+  needs `--new`), gets `--new` before the node shows its claim finalized (or in a `--deposit-only` run),
+  holds a deposit whose nonce another send took or that reverted (moved aside as void once that is final,
+  kept until then), or held a deposit that left the chain with its nonce free again (dropped from the
+  journal, so the rerun sends it again).
 - `env`: a canary rehearsal's `PP_TESTNET_EPOCH_PROOF_BUDGET_MS` is not a whole number of milliseconds.
-- `funds`: a live `fund` checks its limits again before each top-up.
+- `funds`: a live `fund` checks its limits again before each top-up; `fund-sponsor` refuses while the L1
+  deployer has transactions waiting, or holds or has approved less than it deposits, and before a deposit
+  whose claim the SponsoredFPC cannot pay for (it holds no Fee Juice, which a `--deposit-only` run off a fork
+  checks before its key read, or a transaction it pays for from the L2 deployer fails in simulation with fee
+  enforcement on).
 
-Each comes before the run signs anything, except `funds`: a live `fund`'s exit 2 can follow top-ups it
-already sent, each named by its `funded` line.
+Each comes before the run signs anything, except `funds` and `fund-sponsor`'s `journal`: a live `fund`'s
+`funds` can follow top-ups it already sent, each named by its `funded` line; `fund-sponsor`'s `funds` can
+follow its mints and approval, named by its `minted` and `approved` lines, and its `journal` can follow its
+own deposit, named by its `deposited` line, when that deposit then leaves the chain.
 
 | Command | Keys | Does |
 |---|---|---|
 | `keys` | writes every missing name | creates the key file; prints addresses |
 | `addresses` | every name | prints every key's address, for `expected`; no network |
 | `fund [--quote]` | L1 deployer | tops the other L1 addresses up to their roles' budgets |
+| `fund-sponsor --to <sponsor \| L2 address> [--mints <n> [--many]] [--quote] [--deposit-only] [--new]` | L1 deployer; L2 deployer unless `--deposit-only` | credits an L2 address (`sponsor` is the file's SponsoredFPC, checked against the canonical one) with Fee Juice: mints the fee asset the deployer lacks from the rollup's handler (20 mints by default, 20,000 at today's 1,000 per mint; past 100 only with `--many`, never past 1,000), approves the Fee Juice portal, deposits, waits for the message and claims it from the L2 deployer, paid by the SponsoredFPC. The portal comes from the rollup, the asset from the portal and the handler from the node, each checked against the others. Prints the balances before and after; `--quote` loads no key and sends nothing |
 | `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary (`PP_FORGE`, else `~/.cache/pp/tools/foundry-1.7.1/forge`, where `deploy-pool` takes it), and from its checked copy FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
 | `deploy-pool` (own) | pool deployer | the pinned pool, built with no key and checked against `pool-creation-codes.json` before its key reaches Forge; the test token minted to the canary owner, the postman role for the ASP key, every contract's runtime code checked against the build |
 | `asp --owner <address>…` (own) | ASP postman | the mock ASP on its loopback port: approves only the deposits of the owners given, each the canary owner or the demo owner, posts roots, serves reads only |
@@ -146,6 +159,25 @@ already sent, each named by its `funded` line.
 | `pause --factory <address> [--nonce <n> [--replace --pending <hash>]]` | guardian | pauses entries; done only when finalized |
 | `canary --min-sequence <s> --post <txHash>` | canary owner, canary sender | the end-to-end canary: bridge, claim, checked spends, a shield, a public and a private exit of one base unit each, the ragequit of the rest, and every burn settled; exit 3 when the epoch proof is not seen in time |
 | `canary --settle <l2TxHash>…` | canary sender | settles burns an earlier canary left, ragequits and exits alike: every one with a ticket, then fails naming any without one, which stay listed unsettled |
+
+`fund-sponsor` journals each top-up in
+`~/.cache/pp/testnet/fund-sponsor/<chain id>-<portal>-<L1 deployer>/journal.json`, one per chain, portal and
+deployer whatever generation file names them, mode 600, synced to disk before each send: the claim secret
+and the nonce its deposit takes, written before the deposit is sent, then the deposit's message and the
+claim; never a key. One run at a time holds it, through `journal.json.lock`. The secret lets anyone claim
+that deposit for its recipient and nothing else, so the file is sensitive until the claim lands and may be
+deleted once a run reports it `already-claimed` with `state: finalized`. Deleting it earlier loses the claim,
+and a run after that starts a new top-up. A rerun finishes the journal's top-up: it never deposits again
+once that deposit is on chain (it looks for the deployer's own transaction at the journal's nonce, and
+again while the message is missing, in case a reorganization moved or dropped it), re-sends one that never
+went out at the same nonce with the same secret, waits on a claim the node still holds or has only in a
+proposed block instead of proving another, and once the node shows the claim consumed at a checkpointed
+block sends nothing and says so. A claim the node no longer shows consumed, as after a pruned block, is
+claimed again. `--new` moves a journal aside and starts the next only once the node shows its claim
+finalized; without it, a run naming another recipient or mint count than a landed journal is refused. On a
+fork it runs `--deposit-only`, with the handler named by `--fee-asset-handler` and checked on chain;
+elsewhere `--deposit-only` still reads the handler from the node, and checks only that the SponsoredFPC
+holds some Fee Juice, not that it holds enough for the claim a later run makes.
 
 `pause` prints a `pause-failed` line with a code and the nonce to act on. PAUSE_UNCONFIRMED also
 carries the last send's hash and a `reason` in fixed words; PAUSE_STALLED and PAUSE_UNFINALIZED carry
@@ -259,10 +291,10 @@ reused pid's files belong to its new owner, and another pid namespace can hold t
 |---|---|
 | `test` | unit tests, including the key-reading commands spawned with sentinel keys, those that reach L1 against a fake loopback one |
 | `pins`, `pins:check` | rewrite or compare the pool creation codes and class ids (needs pp-env's fetch and the L2 artifacts) |
-| `rehearse fork` | the own target on an anvil fork of Sepolia, with keys generated into a scratch home: `keys`, `fund`, `deploy-pool`, `verify-deployment --pool-only`, the mock ASP for both owners (one port, its admin route answering 404), `seed` and `seed --recipient` approved while a stranger's own deposit stays pending, `seed --demo` approved, the ASP stopping clean, then each L1 key's gas against its budget and no key value in any output or run file. About 50 s (needs pp-env's fetch) |
+| `rehearse fork` | the own target on an anvil fork of Sepolia, with keys generated into a scratch home: `keys`, `fund`, `deploy-pool`, `verify-deployment --pool-only`, the mock ASP for both owners (one port, its admin route answering 404), `seed` and `seed --recipient` approved while a stranger's own deposit stays pending, `seed --demo` approved, the ASP stopping clean, then each L1 key's gas against its budget, `fund-sponsor --deposit-only` to the sponsor with the handler the live Aztec node names, then two reruns, one from its journal and one with the deposit taken out of the journal so it finds it on chain, neither moving the deployer's nonce, and no key value in any output or run file. About 70 s (needs pp-env's fetch) |
 | `rehearse send-faults` | `fund` and `deploy-pool` on an anvil fork of Sepolia, reading and sending through fronts that inject faults: 429s in a row, a lost answer whose re-send anvil answers "transaction already imported", a stale nonce and null receipt after each of two writes, a reverted estimate, one read error, and a stale count at forge's last nonce, past which the wallet's sends must go on at the next nonces; each must fire, each stale entry on its own, and every transaction lands once (one hash per nonce in the send log) before `verify-deployment --pool-only`. First, each from its own snapshot after `fund`, two negative cases: a send refused past the budget must stop `deploy-pool` naming its hash, nonce and the transactions landed, its refusals spanning at least 33 s; and `deploy-pool` killed outright mid-deploy must leave forge to end by itself (about 10 s), with every transaction the pool deployer landed in the dead command's send log and its forge copy under the rehearsal's run root. About 100 s (needs pp-env's fetch) |
 | `rehearse pool1` | the operator target on an anvil fork of Sepolia, depositing a 101 note whose 1% fee rounds differently down than up (the committed amounts are checked by read): `fund`, `verify-deployment --pool-only`, `seed` refused with none of the asset, `seed --no-register` failing for an owner with no registration, `seed`, `seed --no-register`, and `seed` refused on a file whose vault implementation hash moved, none of the stopped runs sending or moving the asset; every request to the operator's ASP passes a loopback recording front to a stand-in, the bot's leaves request included, and is printed. About 30 s (needs pp-env's fetch) |
-| `rehearse stack` | on a local stack (the one at `PP_STACK_MANIFEST`, else one bridge-core's with-stack boots, stops and checks for residue), with `--rehearse` and anvil's well-known keys: `addresses`, `deploy`, `verify-deployment` with `--opened` refused while paused, the bot stopped and restarted, `verify-deployment --bot`, `open`, `verify-deployment` refused and `--opened --bot` passing on the open entries; then a second generation on the same target while the first bot runs (`deploy`, `verify-deployment`, its own bot beside the first, `verify-deployment --bot`, `open`, `--opened --bot`), the canary on it with real proofs, its shield and both exits, `pause` of the first generation while the second stays open, and `verify-deployment --opened --bot` on the second counting at least one shield per birth; every request the bots and the canary make to the ASP passes a recording front and must carry no named account; then each generation's gas against the budgets. About 5 min on a kept stack (needs `bun run demo:prepare`) |
+| `rehearse stack` | on a local stack (the one at `PP_STACK_MANIFEST`, else one bridge-core's with-stack boots, stops and checks for residue), with `--rehearse` and anvil's well-known keys: `addresses`, `deploy`, `verify-deployment` with `--opened` refused while paused, the bot stopped and restarted, `verify-deployment --bot`, `open`, `verify-deployment` refused and `--opened --bot` passing on the open entries; then a second generation on the same target while the first bot runs (`deploy`, `verify-deployment`, its own bot beside the first, `verify-deployment --bot`, `open`, `--opened --bot`), the canary on it with real proofs, its shield and both exits, `pause` of the first generation while the second stays open, and `verify-deployment --opened --bot` on the second counting at least one shield per birth, then `fund-sponsor` to the L2 deployer, its claim paid by the SponsoredFPC while the L2 deployer keeps blocks coming and its Fee Juice gaining exactly the amount, and its rerun sending nothing from the L1 deployer and running no L2 wallet (the first run's output shows one); every request the bots and the canary make to the ASP passes a recording front and must carry no named account; then each generation's gas against the budgets. About 5 min on a kept stack (needs `bun run demo:prepare`) |
 | `rehearse canary-failures` | on such a stack, each case staged behind a loopback proxy: an approval the bot posts while its `finalized` is held below it, a self-transfer the node refuses (red before any burn), an Outbox with no root (exit 3, then `canary --settle` over every burn), a canary interrupted once its public exit landed (then `canary --settle` over its burns), and an interrupted canary followed by `pause`. About 19 min. `rehearse stack canary-failures` runs both in turn on one stack: about 27 min with its boot and stop |
 | `rehearse pause` | the guardian's failure and recovery cases (a pending open with a lost send, a nonce gap, an occupied nonce and both manual branches, a finality time-out, a stalled pause) and `deploy`'s stale-build refusal, through the real CLIs with real sends, each on a bare local anvil; about 33 min, since the CLI's own 10- and 30-minute budgets run in full (needs `contracts/bridge/evm/out` at the committed build) |
 
