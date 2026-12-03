@@ -1,54 +1,54 @@
 {
 	"test/integration/stack/batch.stack.test.ts": {
 		"tests": 4,
-		"seconds": 250
+		"seconds": 154
 	},
 	"test/integration/stack/births.stack.test.ts": {
 		"tests": 1,
-		"seconds": 41
+		"seconds": 35
 	},
 	"test/integration/stack/bridge.stack.test.ts": {
 		"tests": 3,
-		"seconds": 64
+		"seconds": 45
 	},
 	"test/integration/stack/cli.stack.test.ts": {
 		"tests": 1,
-		"seconds": 48
+		"seconds": 41
 	},
 	"test/integration/stack/deploy.stack.test.ts": {
 		"tests": 3,
-		"seconds": 44
+		"seconds": 39
 	},
 	"test/integration/stack/exit.stack.test.ts": {
-		"tests": 2,
-		"seconds": 72
+		"tests": 3,
+		"seconds": 105
 	},
 	"test/integration/stack/journal.stack.test.ts": {
 		"tests": 3,
-		"seconds": 81
+		"seconds": 61
 	},
 	"test/integration/stack/open-later.stack.test.ts": {
 		"tests": 2,
-		"seconds": 50
+		"seconds": 43
 	},
 	"test/integration/stack/path.stack.test.ts": {
 		"tests": 1,
-		"seconds": 26
+		"seconds": 23
 	},
 	"test/integration/stack/private-exit.stack.test.ts": {
 		"tests": 1,
-		"seconds": 32
+		"seconds": 25
 	},
 	"test/integration/stack/public-exit.stack.test.ts": {
 		"tests": 1,
-		"seconds": 32
+		"seconds": 29
 	},
 	"test/integration/stack/reprove.stack.test.ts": {
 		"tests": 3,
-		"seconds": 75
+		"seconds": 65
 	},
 	"test/integration/stack/submit.stack.test.ts": {
 		"tests": 4,
-		"seconds": 106
+		"seconds": 74
 	}
 }

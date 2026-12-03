@@ -77,7 +77,7 @@ unconstrained fn labels_known_recipient_one_two_four() {
         mint(s, s.user, 50, POOL_LABELS[i]);
     }
     post_now(s, POOL_ROOT, BIRTH_ROOT);
-    // Lands the user's handshakes with the admin and with itself.
+    // Lands the user's handshake with the admin.
     transfer(s, s.user, s.admin, 1, POOL_LABELS[4], POOL_PATHS[4]);
     pay(s, s.admin, [(20, POOL_LABELS[0], POOL_PATHS[0])]);
     pay(s, s.admin, [(20, POOL_LABELS[0], POOL_PATHS[0]), (20, POOL_LABELS[1], POOL_PATHS[1])]);
@@ -119,12 +119,12 @@ unconstrained fn labels_first_contact_four_labels() {
     );
 }
 
-/// `N` slots of 8 notes each with change, to a recipient and a self pair both warm.
+/// `N` slots of 8 notes each with change, to a warm recipient.
 unconstrained fn eight_note_slots_warm<let N: u32>() {
     let s = setup();
     let fill = mint_slots(s, [8; N]);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
-    // Warms the user's pairs with the admin and with itself (a send with change).
+    // Warms the user's pair with the admin.
     mint(s, s.user, 10, POOL_LABELS[4]);
     transfer(s, s.user, s.admin, 1, POOL_LABELS[4], POOL_PATHS[4]);
     pay(s, s.admin, fill);
@@ -133,14 +133,21 @@ unconstrained fn eight_note_slots_warm<let N: u32>() {
 #[test]
 unconstrained fn labels_six_slots_of_eight_notes_warm() {
     eight_note_slots_warm::<6>();
-    // 1 + 6 × (8 notes + recipient + change).
-    assert_eq(landed_nullifiers(), 61);
+    // 1 + 6 × (8 notes + recipient); change spends no nullifier.
+    assert_eq(landed_nullifiers(), 55);
 }
 
-// 1 + 7 × (8 + 1 + 1) = 71, past the transaction's 64.
-#[test(should_fail_with = "Array size exceeds target length")]
+#[test]
 unconstrained fn labels_seven_slots_of_eight_notes_warm() {
     eight_note_slots_warm::<7>();
+    // 1 + 7 × 9: exactly the transaction's 64.
+    assert_eq(landed_nullifiers(), 64);
+}
+
+// 1 + 8 × 9 = 73, past the transaction's 64.
+#[test(should_fail_with = "Array size exceeds target length")]
+unconstrained fn labels_eight_slots_of_eight_notes_warm() {
+    eight_note_slots_warm::<8>();
 }
 
 #[test]
@@ -156,10 +163,9 @@ unconstrained fn labels_eight_slots_of_one_note() {
         fill[i] = (5, POOL_LABELS[i % 5], POOL_PATHS[i % 5]);
     }
     pay(s, s.admin, fill);
-    // 1 + 8 × (1 note + recipient + change) = 25 before squashing, both pairs warm. Slots 5 to 7 share
-    // labels 0 to 2 and spend the change slots 0 to 2 just made, so those 3 notes squash with their
-    // nullifiers.
-    assert_eq(landed_nullifiers(), 22);
+    // 1 + 8 × (1 note + recipient) = 17 before squashing, the recipient warm. Slots 5 to 7 share labels
+    // 0 to 2 and spend the change slots 0 to 2 just made, so those 3 notes squash with their nullifiers.
+    assert_eq(landed_nullifiers(), 14);
 }
 
 #[test(should_fail_with = "NotMember")]
@@ -197,7 +203,7 @@ unconstrained fn labels_failure_invalid_recipient() {
     pay(s, AztecAddress::from_field(3), [(20, L, POOL_PATHS[0])]);
 }
 
-// The self pair cold: each slot's payment and change open their own handshakes, and both stay in the label.
+// The self pair cold: each slot's payment to the user opens its own handshake, and payment and change stay in the label.
 #[test]
 unconstrained fn labels_to_self_keeps_each_label() {
     let s = setup();
@@ -232,62 +238,57 @@ unconstrained fn pay_label_failure_external_caller() {
     );
 }
 
-// 1 + 6 × 10 + 6 handshakes = 67 before squashing, past 64 although five of the six would squash.
+// 1 + 7 × 9 + 7 handshakes = 71 before squashing, past 64 although six of the seven would squash and
+// the same shape to a warm recipient fits.
 #[test(should_fail_with = "Array size exceeds target length")]
-unconstrained fn six_by_eight_first_contact() {
+unconstrained fn seven_by_eight_first_contact() {
     let s = setup();
-    let fill = mint_slots(s, [8; 6]);
+    let fill = mint_slots(s, [8; 7]);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
-    // Warms the self pair only: a send with change to the user itself.
-    mint(s, s.user, 10, POOL_LABELS[4]);
-    transfer(s, s.user, s.user, 1, POOL_LABELS[4], POOL_PATHS[4]);
     pay(s, s.poster, fill);
 }
 
 // The heaviest shape the app's rule admits: 8 parts, 4 of 4 notes and 4 of 3, every part with change,
-// both pairs cold. 1 + 4 × 6 + 4 × 5 + 16 handshakes = 61 before squashing on an initialized account
-// (the rule's 63 reserves 2 for a first transaction's constructor); each pair's 7 later handshakes
-// squash, so 47 land.
+// the recipient cold. 1 + 4 × 5 + 4 × 4 + 8 handshakes = 45 before squashing on an initialized account;
+// the 7 later handshakes squash, so 38 land. The rule still charges each change a nullifier and a
+// handshake, which change no longer spends.
 #[test]
 unconstrained fn labels_heaviest_admitted_both_cold() {
     let s = setup();
     let fill = mint_slots(s, [4, 4, 4, 4, 3, 3, 3, 3]);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     pay(s, s.admin, fill);
-    assert_eq(landed_nullifiers(), 47);
+    assert_eq(landed_nullifiers(), 38);
 }
 
-// 5 × 8 with change, both pairs cold: 1 + 5 × 10 + 10 = 61 before squashing; 53 land.
+// 5 × 8 with change, the recipient cold: 1 + 5 × 9 + 5 = 51 before squashing; 47 land.
 #[test]
 unconstrained fn labels_five_by_eight_both_cold() {
     let s = setup();
     let fill = mint_slots(s, [8; 5]);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     pay(s, s.admin, fill);
-    assert_eq(landed_nullifiers(), 53);
+    assert_eq(landed_nullifiers(), 47);
 }
 
 // 6 × 8 with change to a recipient whose handshake with the user another app opened: the token's first
-// delivery validates it at index 0 (+1 once for the pair, not per part); the self pair is warm.
-// 1 + 6 × 10 + 1 = 62.
+// delivery validates it at index 0 (+1 once for the pair, not per part). 1 + 6 × 9 + 1 = 56.
 #[test]
 unconstrained fn six_by_eight_index_zero_pair() {
     let mut s = setup();
     let fill = mint_slots(s, [8; 6]);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
-    mint(s, s.user, 10, POOL_LABELS[4]);
-    transfer(s, s.user, s.user, 1, POOL_LABELS[4], POOL_PATHS[4]);
     let other = s.env.deploy("LabelledToken").with_public_initializer(
         s.admin,
         LabelledToken::interface().constructor(NAME, SYMBOL, DECIMALS, s.stub, s.registry),
     );
-    s.env.call_private(s.admin, BridgeStub::at(s.stub).mint(other, s.user, 10, L));
+    s.env.call_private(s.user, BridgeStub::at(s.stub).mint(other, s.user, 10, L));
     s.env.call_private(
         s.user,
         LabelledToken::at(other).transfer_private(s.poster, 10, L, POOL_PATHS[0]),
     );
     pay(s, s.poster, fill);
-    assert_eq(landed_nullifiers(), 62);
+    assert_eq(landed_nullifiers(), 56);
 }
 
 #[test]

@@ -17,6 +17,7 @@ import {
 	combinedPath,
 	combineRoots,
 	type LabelPath,
+	MAX_SUBTREE_DEPTH,
 	POOL_SIDE,
 	type Side,
 } from "@pp/bridge-spec"
@@ -38,7 +39,8 @@ const L = 0x1abe1n
 const K = 0x2abe1n
 const POOL = [L, K, 0x3abe1n, 0x4abe1n, 0x5abe1n]
 // Past 2^17 leaves the first leaf needs 18 siblings, a subtree's maximum; the join makes 19.
-const DEEP_SIZE = 2 ** 17 + 1
+// One leaf past a full tree a level short, so the first leaf sits at the full subtree depth.
+const DEEP_SIZE = 2 ** (MAX_SUBTREE_DEPTH - 1) + 1
 
 const TREES: Tree[] = [
 	{
@@ -64,7 +66,7 @@ const TREES: Tree[] = [
 	},
 	{
 		name: "DEEP",
-		doc: `Pool labels 1 to ${DEEP_SIZE}: the first at subtree depth 18, the last promoted to depth 1.`,
+		doc: `Pool labels 1 to ${DEEP_SIZE}: the first at subtree depth ${MAX_SUBTREE_DEPTH}, the last promoted to depth 1.`,
 		labels: Array.from({ length: DEEP_SIZE }, (_, i) => BigInt(i + 1)),
 		picks: [0, DEEP_SIZE - 1],
 		side: POOL_SIDE,

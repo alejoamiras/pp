@@ -11,6 +11,7 @@ import { createFixtureSource, type KeyValue } from "../data/fixtures"
 import { encode } from "../data/fixtures/codec"
 import { seedWorld, type WorldState } from "../data/fixtures/seed"
 import { STORAGE_KEY } from "../data/fixtures/world"
+import type { ReceiptPort } from "../data/ports"
 import type { DataSource } from "../data/source"
 import { target } from "../target"
 
@@ -26,6 +27,18 @@ export function seededStore(edit: (s: WorldState) => void): KeyValue {
 	const store = memoryStore()
 	store.setItem(STORAGE_KEY, encode(s))
 	return store
+}
+
+/** `s`'s receipts with every read of a transaction answered by `aztec`, the revert view's included, beside its clock. */
+export function receiptsReading(s: DataSource, aztec: ReceiptPort["aztec"]): ReceiptPort {
+	return {
+		...s.receipts,
+		aztec,
+		aztecRevertView: async (txHash, blockHash) => ({
+			...(await s.receipts.aztecRevertView(txHash, blockHash)),
+			receipt: await aztec(txHash),
+		}),
+	}
 }
 
 export function renderApp(o: { store?: KeyValue; patch?: (s: DataSource) => DataSource; poll?: number } = {}) {

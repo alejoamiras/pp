@@ -7,6 +7,7 @@
 		".": "./src/index.ts",
 		"./claim-secret": "./src/claim-secret.ts",
 		"./birth": "./src/birth.ts",
+		"./note-commitment": "./src/note-commitment.ts",
 		"./vectors/v1.json": "./vectors/v1.json"
 	},
 	"scripts": {

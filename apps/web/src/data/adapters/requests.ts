@@ -12,11 +12,12 @@ import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
+import { noteCommitment } from "@pp/bridge-spec/note-commitment"
 import { registeredBy } from "../capabilities"
 import { BridgeFailure, codeOf, messageCaptures, messageMatches } from "../errors"
 import { loadOnce } from "../lazy"
 import type { AztecPort, AztecSendHooks, ReceiptPort, Sent, Timer } from "../ports"
-import { assertPayment, type OpenedRequest, parseOpenedRequests } from "../request-code"
+import { assertPayment, type OpenedRequest, type OpensForReader, parseOpenedRequests } from "../request-code"
 import type { AztecAddress } from "../stack-types"
 import { browserTimer, POLL_MS } from "../timer"
 import type { HeldWallet } from "../wallet/connector"
@@ -48,8 +49,15 @@ async function tokenEvent(name: string, signature: string, fieldNames: string[])
 	return { eventSelector: await EventSelector.fromSignature(signature), abiType: abiType as AbiType, fieldNames }
 }
 
-const requestOpened = () => tokenEvent("RequestOpened", "RequestOpened(Field,Field,Field)", ["commitment", "key", "label"])
+const requestOpened = () =>
+	tokenEvent("RequestOpened", "RequestOpened(Field,Field,Field,Field)", ["commitment", "key", "label", "randomness"])
 export const requestPaid = () => tokenEvent("RequestPaid", "RequestPaid(Field,(Field),u128)", ["commitment", "payer", "amount"])
+
+/** Whether an opening recomputes, under the token's note commitment, to its commitment for `owner`. */
+const opensFor =
+	(owner: AztecAddress): OpensForReader =>
+	async (r) =>
+		(await noteCommitment({ owner: sdk(owner).toBigInt(), ...r })) === r.commitment
 
 /** aztec.js checks a wallet's answer against its schema and throws zod's error, possibly wrapped, when the shape differs. */
 function isSchemaRefusal(err: unknown): boolean {
@@ -111,14 +119,19 @@ async function dryRun(
 }
 
 /**
- * Each listed request's opening block, from the wallet's raw entries that the parser reads as that
- * same request and transaction, with the finalized tip read before the wallet answered. Entries that
- * disagree make it `null`, as does an unusable block or an unread tip.
+ * Each listed request's opening block, from the wallet's raw entries that the parser, under the same
+ * `opens`, reads as that same request and transaction, with the finalized tip read before the wallet
+ * answered. Entries that disagree make it `null`, as does an unusable block or an unread tip.
  */
-function openingsOf(found: unknown, rows: readonly OpenedRequest[], finalized: number | null): Map<bigint, Opening | null> {
+async function openingsOf(
+	found: unknown,
+	rows: readonly OpenedRequest[],
+	finalized: number | null,
+	opens: OpensForReader,
+): Promise<Map<bigint, Opening | null>> {
 	const blocks = new Map<bigint, number | null>()
 	for (const entry of Array.isArray(found) ? found : []) {
-		const [one] = parseOpenedRequests([entry])
+		const [one] = await parseOpenedRequests([entry], opens)
 		if (!one || !rows.some((r) => r.commitment === one.commitment && r.txHash === one.txHash)) continue
 		const block = (entry as { metadata?: { l2BlockNumber?: unknown } }).metadata?.l2BlockNumber
 		const usable = typeof block === "number" && Number.isSafeInteger(block) && block >= 1 ? block : null
@@ -199,8 +212,9 @@ export function stackRequests(
 			const finalized = await finalizedNow(chain)
 			try {
 				const found = await held.wallet.getPrivateEvents(await requestOpened(), filter)
-				const rows = parseOpenedRequests(found)
-				record(openingsOf(found, rows, finalized))
+				const opens = opensFor(owner)
+				const rows = await parseOpenedRequests(found, opens)
+				record(await openingsOf(found, rows, finalized, opens))
 				return rows
 			} catch (err) {
 				throw isSchemaRefusal(err) ? new BridgeFailure("EVENTS_UNREADABLE") : err

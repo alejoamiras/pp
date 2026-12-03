@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { ProviderError } from "./errors"
-import { beforeHandoffOutcome, PUBLIC_STEP, REVERT_WAITS_FINALITY, revertVerdict, sentOutcome } from "./tx"
+import { beforeHandoffOutcome, PUBLIC_STEP, pastDeadline, REVERT_HOLDS, revertVerdict, SPEND_WINDOW_S, sentOutcome } from "./tx"
 
 const HASH = `0x${"dd".repeat(32)}` as const
 
@@ -10,10 +10,12 @@ describe("an Aztec action's outcome", () => {
 			sentOutcome("shield", { txHash: HASH, status: "dropped" }),
 			sentOutcome("shield", { txHash: HASH, status: "reverted", block: 9 }),
 			sentOutcome("unshield", { txHash: HASH, status: "reverted", block: 9, reason: "x" }),
+			sentOutcome("exitPublic", { txHash: HASH, status: "reverted", block: 9 }),
 		]).toEqual([
 			{ ok: false, code: "TX_DROPPED", txHash: HASH },
 			{ ok: false, code: "TX_REVERTED", txHash: HASH },
 			{ ok: false, code: "UNSHIELD_REVERTED", txHash: HASH, reason: "x" },
+			{ ok: false, code: "PUBLIC_WITHDRAW_REVERTED", txHash: HASH },
 		])
 		expect(beforeHandoffOutcome(new ProviderError(4001, "User rejected the request."))).toEqual({ ok: false, code: "WALLET_REJECTED" })
 	})
@@ -24,22 +26,55 @@ describe("an Aztec action's outcome", () => {
 			code: "TX_UNCONFIRMED",
 			txHash: HASH,
 		})
-		expect([...REVERT_WAITS_FINALITY].filter((a) => !PUBLIC_STEP[a])).toEqual([])
+		expect(Object.keys(REVERT_HOLDS).filter((a) => !PUBLIC_STEP[a as keyof typeof PUBLIC_STEP])).toEqual([])
 	})
 
-	test("a reverted send's receipt read again at finalized tip 40 releases it only from a block the node marks final, lands it read included, and keeps it otherwise", () => {
-		expect([
-			revertVerdict({ status: "reverted", block: 40, final: true }, 40),
-			revertVerdict({ status: "reverted", block: 39, final: true }, 40),
+	test("a reverted send's receipt read again at finalized tip 40 releases it only from a block the node marks final, lands it read included, and keeps it otherwise; past its deadline, a revert or a drop releases", () => {
+		const rows = [
+			{ status: "reverted", block: 40, final: true },
+			{ status: "reverted", block: 39, final: true },
 			// A view that has not caught up: at or below the tip, but not marked final by the node.
-			revertVerdict({ status: "reverted", block: 40, final: false }, 40),
-			revertVerdict({ status: "reverted", block: 42, final: false }, 40),
+			{ status: "reverted", block: 40, final: false },
+			{ status: "reverted", block: 42, final: false },
 			// Marked final by the node, in a block the page's last read of the tip has not reached: it waits for the tip.
-			revertVerdict({ status: "reverted", block: 42, final: true }, 40),
-			revertVerdict({ status: "success" }, 40),
-			// Pending and dropped read alike: never included or reverted again, it holds until a reload.
-			revertVerdict({ status: "pending" }, 40),
-			revertVerdict(null, 40),
-		]).toEqual(["release", "release", "keep", { wait: 42 }, { wait: 42 }, "land", "keep", "keep"])
+			{ status: "reverted", block: 42, final: true },
+			{ status: "success" },
+			// Still listed by the node's pool: it can come back, past the deadline too.
+			{ status: "pending" },
+			{ status: "dropped" },
+			null,
+		] as const
+		expect(rows.map((r) => revertVerdict(r, 40))).toEqual([
+			"release",
+			"release",
+			"keep",
+			{ wait: 42 },
+			{ wait: 42 },
+			"land",
+			"keep",
+			"keep",
+			"keep",
+		])
+		expect(rows.map((r) => revertVerdict(r, 40, true))).toEqual([
+			"release",
+			"release",
+			"release",
+			"release",
+			"release",
+			"land",
+			"keep",
+			"release",
+			"keep",
+		])
+	})
+
+	test("a checked spend's deadline passes once the checkpointed tip is stamped more than its revert block's time, the spend window and one slot later", () => {
+		const start = 1_000n
+		const bound = start + SPEND_WINDOW_S + 72n
+		expect([
+			pastDeadline(start, 72, bound),
+			pastDeadline(start, 72, bound + 1n),
+			pastDeadline(start, 0, start + SPEND_WINDOW_S + 1n),
+		]).toEqual([false, true, true])
 	})
 })

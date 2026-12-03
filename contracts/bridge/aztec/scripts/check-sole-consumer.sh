@@ -4,7 +4,9 @@
 # path dependency consumes at all. `claim_from_pool` must take the recipient from its caller and
 # rebuild both the content and the secret from its own arguments, so a claim is never a bearer
 # instrument: a stray consume, a raw secret, a recipient or portal from a parameter, or a content or
-# commitment built any other way would let a party holding a deposit's data redirect or forge it.
+# commitment built any other way would let a party holding a deposit's data redirect or forge it. The
+# token also relies on the recipient being the caller: it delivers the mint under the recipient's own
+# secret, which a prover without the recipient's keys cannot write.
 #
 # A static tripwire: the TXE cases prove the semantics; this pins the dataflow they rely on. Sources
 # are scanned with comments removed and each string literal (raw ones included) hex-encoded, so no

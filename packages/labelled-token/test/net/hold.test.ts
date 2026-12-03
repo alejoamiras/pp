@@ -14,8 +14,7 @@ const anvilUrl = inject("anvilUrl")
 let node: L2Base["node"]
 let minter: Device
 let deployed: Deployed
-let bridge: { stub: Contract; token: Contract }
-let minterSends: Tx[]
+let holderSends: Tx[]
 let holder: Device
 let mine: { stub: Contract; token: Contract }
 let secret: `0x${string}`
@@ -25,13 +24,12 @@ beforeAll(async () => {
 	node = base.node
 	minter = { wallet: base.wallet, from: base.relayer, fee: base.fee }
 	deployed = await deployStage(minter)
-	bridge = await attach(minter, deployed)
-	minterSends = captureSentTxs(minter.wallet)
 	const peer = await connectPeer(nodeUrl)
 	secret = freshActorSecret()
 	const actor = await createActor(peer.wallet, base.node, peer.fee, secret)
 	holder = { wallet: peer.wallet, from: actor.address, fee: peer.fee }
 	mine = await attach(holder, deployed)
+	holderSends = captureSentTxs(holder.wallet)
 })
 
 const settledBalance = (token: Contract, owner: AztecAddress, want: bigint) =>
@@ -57,12 +55,12 @@ async function expectNoPublicTrace(tx: Tx | undefined) {
 
 describe("stage A on a local network", () => {
 	test("a private bridge mint found with no registered sender, a partial and an exact burn, the change found by a restored device", async () => {
-		await bridge.stub.methods.mint(deployed.token.address, holder.from, 100n, L).send(sendOpts(minter) as never)
+		await mine.stub.methods.mint(deployed.token.address, holder.from, 100n, L).send(sendOpts(holder) as never)
 		expect(await holder.wallet.getAddressBook()).toEqual([])
 		await settledBalance(mine.token, holder.from, 100n)
 		expect(await labels(mine.token, holder.from)).toEqual([[L, 100n]])
 		expect(await values(mine.token, holder.from, L)).toEqual([100n])
-		await expectNoPublicTrace(minterSends.at(-1))
+		await expectNoPublicTrace(holderSends.at(-1))
 
 		await mine.stub.methods.mint(deployed.token.address, holder.from, 50n, L).send(sendOpts(holder) as never)
 		await settledBalance(mine.token, holder.from, 150n)
@@ -101,7 +99,7 @@ describe("stage A on a local network", () => {
 		await new Promise((r) => setTimeout(r, 20_000))
 		const idle = { l1: await l1Block(), l2: await l2Block() }
 		expect(idle.l2).toEqual(before.l2)
-		await bridge.stub.methods.mint(deployed.token.address, holder.from, 1n, L).send(sendOpts(minter) as never)
+		await mine.stub.methods.mint(deployed.token.address, holder.from, 1n, L).send(sendOpts(holder) as never)
 		const after = { l1: await l1Block(), l2: await l2Block() }
 		console.log(
 			`[time] idle 20 s: l1 ${before.l1.number}→${idle.l1.number} (+${idle.l1.timestamp - before.l1.timestamp}s), l2 ${before.l2.number}→${idle.l2.number}; one tx: l1 +${after.l1.number - idle.l1.number} blocks (+${after.l1.timestamp - idle.l1.timestamp}s), l2 +${after.l2.number - idle.l2.number} blocks (+${after.l2.timestamp - idle.l2.timestamp}s)`,

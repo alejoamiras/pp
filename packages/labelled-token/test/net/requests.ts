@@ -13,8 +13,9 @@ import type { Device } from "./token"
 
 type Node = L2Base["node"]
 
-/** `RequestOpened(Field,Field,Field)`, private, back to the recipient who opened the request. */
-export const requestOpenedEvent = () => eventMetadata("RequestOpened", "RequestOpened(Field,Field,Field)", ["commitment", "key", "label"])
+/** `RequestOpened(Field,Field,Field,Field)`, private, back to the recipient who opened the request. */
+export const requestOpenedEvent = () =>
+	eventMetadata("RequestOpened", "RequestOpened(Field,Field,Field,Field)", ["commitment", "key", "label", "randomness"])
 
 /** `RequestAnnouncement(Field,Field,Field,Field)`, private, to the registry's birth intake. */
 export const requestAnnouncementEvent = () =>
@@ -29,9 +30,13 @@ export interface RequestCode {
 	key: bigint
 }
 
-/** A request as its recipient's wallet holds it: the code, the label the paid note will carry, and the opening tx. */
+/**
+ * A request as its recipient's wallet holds it: the code, the label the paid note will carry, the randomness
+ * that opens its commitment, and the opening tx.
+ */
 export interface OpenedRequest extends RequestCode {
 	label: bigint
+	randomness: bigint
 	txHash: TxHash
 }
 
@@ -58,12 +63,13 @@ export interface Sent {
 
 /** Every request `owner`'s wallet has opened and found, oldest first. */
 export async function requestCodes(wallet: Wallet, token: AztecAddress, owner: AztecAddress): Promise<OpenedRequest[]> {
-	type Raw = { commitment: bigint; key: bigint; label: bigint }
+	type Raw = { commitment: bigint; key: bigint; label: bigint; randomness: bigint }
 	const found = await wallet.getPrivateEvents<Raw>(await requestOpenedEvent(), { contractAddress: token, scopes: [owner] })
 	return found.map(({ event, metadata }) => ({
 		commitment: BigInt(event.commitment),
 		key: BigInt(event.key),
 		label: BigInt(event.label),
+		randomness: BigInt(event.randomness),
 		txHash: metadata.txHash,
 	}))
 }

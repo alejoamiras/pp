@@ -1,5 +1,5 @@
 {
-	"description": "A test fixture: the testnet network section with made-up pool1 pool, bridge and expected values. Never deploy from it.",
+	"description": "A test fixture: the testnet network section with made-up pool1 pool, bridge and expected values, except the token class, hub and token, which apps/web/scripts/testnet-fixtures.ts derives from this tree. Never deploy from it.",
 	"network": {
 		"l1ChainId": 11155111,
 		"rollup": "0x1f435a7f2da358caf887a470faeee7d5d5f4efba",
@@ -23,7 +23,7 @@
 		"canaryOwner": "0x5e0e000000000000000000000000000000000007",
 		"canarySender": "0x5e0e000000000000000000000000000000000008",
 		"birthIntake": "0x5e0e000000000000000000000000000000000000000000000000000000000009",
-		"tokenClassId": "0x0e0e00000000000000000000000000000000000000000000000000000000000a",
+		"tokenClassId": "0x03f690e57fa0892e32c4b27acfea1243287bd42b680688001523a283d45623b6",
 		"amounts": { "debit": "7319052864171", "note": "7319052864172", "bridge": "7319052864173" }
 	},
 	"pool": {
@@ -38,8 +38,8 @@
 	"bridge": {
 		"factory": "0x2000000000000000000000000000000000000001",
 		"portal": "0xa4c880376575a318301c3e0c4074d50ad85818df",
-		"hub": "0x2000000000000000000000000000000000000000000000000000000000000003",
-		"token": "0x2c3c9abda19e4319926e0910a4f66c11dae314923644099936b3d6d31a918e40",
+		"hub": "0x0a22e3daba6b3e241ac7044b60934e82b3e840a2156d0ef71487bcd6907a5bcb",
+		"token": "0x0f67261c7ad76ba3da5dd8a41a02d5fe9e07877a92e04ad7db9ba2d412f043f9",
 		"registry": "0x2000000000000000000000000000000000000000000000000000000000000005",
 		"deployBlock": "9700100",
 		"decimals": 6,

@@ -15,7 +15,7 @@ How to work in this repository, for people and agents. [`README.md`](README.md) 
 | [`packages/e2e-kit`](packages/e2e-kit/README.md) | `@pp/e2e-kit`: the Playwright kit `apps/web` runs on (test wallet, injected Ethereum wallet, egress fence, runner). |
 | [`packages/l1-http`](packages/l1-http/README.md) | `@pp/l1-http`: viem's `http` with every wait on an Ethereum answer bounded, its body included; every L1 reader of pool-client, bridge-core, the web app, the ASP bot and the testnet operator CLIs is built on it. |
 | [`packages/label-paths`](packages/label-paths/README.md) | `@pp/label-paths`: browser-safe ASP snapshots, label paths, `labelState`, and a keyless reader of the registry's record. |
-| [`packages/labelled-token`](packages/labelled-token/README.md) | `@pp/labelled-token`: the labelled token's artifact (browser-safe root), its gate budgets, the hub's derivation vector and its two-device network suite. |
+| [`packages/labelled-token`](packages/labelled-token/README.md) | `@pp/labelled-token`: the labelled token's artifact (browser-safe root), the token's and the hub's gate budgets, the hub's derivation vector and its two-device network suite. |
 | [`packages/local-stack`](packages/local-stack/README.md) | `@pp/local-stack`: `bun run demo`, one anvil carrying the Aztec local network and the pool, with its manifest and heartbeat. |
 | [`packages/asp-bot`](packages/asp-bot/README.md) | `@pp/asp-bot`: posts the ASP root to the Aztec registry and serves the snapshots, as a child process group. |
 | [`packages/pool-client`](packages/pool-client/README.md) | `@pp/pool-client`: Privacy Pools v2 notes and a checked one-input spend to a processor, in Node, Bun and the browser; never submits. `@pp/pool-client/testing` seeds a running `pp-env up`. |
@@ -71,7 +71,7 @@ with warm package and toolchain caches.
 | ASP registry TXE | `bash contracts/bridge/aztec/scripts/run-txe-tests.sh --crate asp_registry`, then `--crate asp_registry_probe` | 1 min 45 s · 1.5 min |
 | L2 nargo tests + pinned commits | `bun scripts/ci-cd/crates.ts nargo-test && bun scripts/ci-cd/crates.ts check-pins` (keystone requires every v1 test by name) | 52 s |
 | Labelled token TXE | `bash contracts/bridge/aztec/scripts/run-txe-tests.sh --crate labelled_token` | 3 min |
-| Labelled token gates | `bun run --cwd packages/labelled-token gates:check` | 4 s |
+| Labelled token and hub gates | `bun run --cwd packages/labelled-token gates:check` | 6 s |
 | Labelled token fixtures | `bun run --cwd packages/labelled-token fixtures:check` | 27 s |
 | Wire-format vectors | `bun run --cwd packages/bridge-spec vectors:check`, then `vectors:mutate -- --suite ts\|sol\|nr` | < 1 s, then 3 s · 5 s · 45 s |
 | Sole consumer | `bash contracts/bridge/aztec/scripts/check-sole-consumer.sh` | < 1 s |
@@ -90,6 +90,7 @@ with warm package and toolchain caches.
 | Pool client, unit | `bun run --cwd packages/pool-client test` and `test:node` | 10 s |
 | Web server headers (preview and `serve`) | `bun run --cwd apps/web test:headers` (after `build`) | 12 s |
 | Web stack-build guard | `bun run --cwd apps/web check:stack-build` | 1 min |
+| Web testnet fixtures (this tree's token class, hub and token; without `--check` it rewrites them) | `bun apps/web/scripts/testnet-fixtures.ts --check` | < 1 s |
 | Web testnet build (fixture file) | `PP_DEPLOYMENT=$PWD/apps/web/src/build/fixtures/testnet-own.json bun run --cwd apps/web build --mode testnet --outDir dist-testnet` | 21 s |
 | Web testnet server | `PP_CIRCUITS_DIR=<the pool checkout's circuit builds> bun run --cwd apps/web test:headers -- --target src/build/fixtures/testnet-own.json` (after the testnet build and pp-env's `fetch`) | 12 s |
 | Web testnet, pool1 (the operator's ASP, counted at a fake proxy) | the build and server rows with `testnet-pool1.json` and `--outDir dist-testnet-pool1` on both | 21 s · 12 s |

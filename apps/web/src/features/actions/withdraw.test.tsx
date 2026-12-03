@@ -5,11 +5,13 @@ import { messageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecPort } from "../../data/ports"
-import { connectAztec, labelRow, renderApp, signIn } from "../../test-utils/app"
+import { connectAztec, labelRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
 
 const WITHDRAW = "Withdraw to Ethereum"
+const PUBLIC_WARNING = "Your last withdrawal from your public balance may still land"
+const LABEL_WARNING = "A withdrawal from a label may still land"
 const usdc = (n: number) => BigInt(Math.round(n * 1e6))
 const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
 /** The visible reason a disabled button is tied to. */
@@ -167,7 +169,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		expect(app.control.state().exits).toEqual([])
 	})
 
-	test("a revert says the fee was paid and holds change-making spends, the withdrawal included, until its block is final", async () => {
+	test("a revert says the fee was paid and holds Unshield, the label's withdrawal and the public withdraw, the last with its own reason, leaving Send and ragequit open", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		app.control.failNext("exitPrivate", "REVERTED")
@@ -178,19 +180,20 @@ describe("the label's withdrawal to Ethereum", () => {
 		// The failed dialog shows its review again, whose confirm goes through the send gate itself, not the row's reason.
 		const sent = app.control.state().sent.aztec
 		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: WITHDRAW }))
-		await dialog.findByText(messageOf("WAIT_FINALITY"))
+		await dialog.findByText(messageOf("WAIT_REVERTED"))
 		expect(app.control.state().sent.aztec).toBe(sent)
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
-		await waitFor(() => labelRow(LABELS.active).getByText(messageOf("WAIT_FINALITY")))
+		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(messageOf("WAIT_REVERTED")).length).toBeGreaterThan(0))
 		const row = labelRow(LABELS.active)
-		expect(["Send from this label", "Unshield", WITHDRAW].map((name) => disabled(row.getByRole("button", { name })))).toEqual([
+		expect(["Unshield", WITHDRAW, "Send from this label"].map((name) => disabled(row.getByRole("button", { name })))).toEqual([
 			true,
 			true,
-			true,
+			false,
 		])
 		expect(disabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
-		// The public withdraw makes no change, so the wait leaves it open.
-		expect(disabled(within(screen.getByTestId("public-row")).getByRole("button", { name: WITHDRAW }))).toBe(false)
+		expect(reasonOf(within(screen.getByTestId("public-row")).getByRole("button", { name: WITHDRAW }))).toBe(
+			messageOf("WAIT_LABEL_WITHDRAW"),
+		)
 		expect(app.control.state().exits).toEqual([])
 	})
 
@@ -201,7 +204,7 @@ describe("the label's withdrawal to Ethereum", () => {
 			patch: (s) => ({
 				...s,
 				clock: { ...s.clock, aztecFinalized: async () => Number.MAX_SAFE_INTEGER },
-				receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+				receipts: receiptsReading(s, async () => (included ? { status: "success" } : { status: "pending" })),
 			}),
 		})
 		await connectAztec(app.user)
@@ -215,6 +218,66 @@ describe("the label's withdrawal to Ethereum", () => {
 		included = true
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
 	})
+
+	test("a public withdrawal that reverts says what waits and why, closes only the public withdraw with that reason, and both label withdrawals warn that it may still land", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		app.control.failNext("exitPublic", "REVERTED")
+		const publicRow = () => within(screen.getByTestId("public-row"))
+		await app.user.click(await publicRow().findByRole("button", { name: WITHDRAW }))
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		const confirm = await review(app, dialog, "5")
+		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
+		await dialog.findByText(messageOf("PUBLIC_WITHDRAW_REVERTED"))
+		// The review shown again under the outcome offers no retry: its confirm is closed with the wait's reason.
+		const again = within(dialog.getByTestId("exit-review")).getByRole("button", { name: WITHDRAW })
+		expect(reasonOf(again)).toBe(messageOf("WAIT_PUBLIC_WITHDRAW"))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		await waitFor(() => expect(reasonOf(publicRow().getByRole("button", { name: WITHDRAW }))).toBe(messageOf("WAIT_PUBLIC_WITHDRAW")))
+		const row = labelRow(LABELS.active)
+		expect(["Unshield", WITHDRAW].map((name) => disabled(row.getByRole("button", { name })))).toEqual([false, false])
+		const warning = PUBLIC_WARNING
+		const label = await openWithdraw(app)
+		label.getByText(warning)
+		await review(app, label, "1")
+		label.getByText(warning)
+		await app.user.click(label.getByRole("button", { name: "Cancel" }))
+		await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
+		await app.user.click(within(screen.getByTestId("labels-actions")).getByRole("button", { name: WITHDRAW }))
+		const labels = within(await screen.findByTestId("action-dialog"))
+		await labels.findByText(warning)
+		await review(app, labels, "1")
+		labels.getByText(warning)
+	})
+
+	test.each([
+		["exitPublic", "PUBLIC_WITHDRAW_REVERTED", PUBLIC_WARNING, LABEL_WARNING],
+		["exitPrivate", "WITHDRAW_REVERTED", LABEL_WARNING, PUBLIC_WARNING],
+	] as const)(
+		"after %s reverts, a ragequit stays open and warns on its form and its review that it may still land",
+		async (action, reverted, warning, other) => {
+			const app = renderApp()
+			await connectAztec(app.user)
+			await screen.findAllByTestId("label-row")
+			app.control.failNext(action, "REVERTED")
+			const from = action === "exitPublic" ? within(screen.getByTestId("public-row")) : labelRow(LABELS.active)
+			await app.user.click(from.getByRole("button", { name: WITHDRAW }))
+			const dialog = within(await screen.findByTestId("action-dialog"))
+			await app.user.click((await review(app, dialog, "5")).getByRole("button", { name: WITHDRAW }))
+			await dialog.findByText(messageOf(reverted))
+			await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+			await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
+			await app.user.click(labelRow(LABELS.active).getByRole("button", { name: /Leave to Ethereum/ }))
+			const quit = within(await screen.findByTestId("action-dialog"))
+			quit.getByText(warning)
+			expect(quit.queryByText(other)).toBeNull()
+			await app.user.click(await quit.findByLabelText(/^40 USDC/))
+			await payTo(app, quit)
+			await app.user.click(quit.getByRole("button", { name: "Review" }))
+			quit.getByText(warning)
+			expect(disabled(within(quit.getByTestId("exit-review")).getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+		},
+	)
 
 	test("the button is closed with Unshield's reason on a label that cannot unshield", async () => {
 		const app = renderApp()

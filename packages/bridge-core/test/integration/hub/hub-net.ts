@@ -28,9 +28,10 @@ import { deriveHubTokenInstance } from "../../../src/hub-token"
 import { l1ToL2MessageReadiness } from "../../../src/l1-to-l2-readiness"
 import { registerContentHash, registerSecretHash, toWord, utf8 } from "../../../src/register-hash"
 import { createL1Clients, createL2Wallet } from "../../../scripts/script-bootstrap"
-import { deriveInstance, sponsoredFpcFee } from "../../../scripts/script-l2"
+import { sponsoredFpcFee } from "../../../scripts/script-l2"
+import { hubInstance } from "../../../src/hub-address"
 import { anvilKey, FEE_CEILING, sandboxChain } from "../../../scripts/sandbox/constants"
-import { connectL2, createActor, freshActorSecret, type L2Base } from "../../../scripts/sandbox/l2"
+import { actorAccount, connectL2, createActor, freshActorSecret, type L2Base } from "../../../scripts/sandbox/l2"
 
 /** Below the harness's own index and away from index 0, which the node's publisher signs from. */
 const FACTORY_INDEX = 13
@@ -156,7 +157,11 @@ export async function bootWorld(net: { anvilUrl: string; nodeUrl: string }): Pro
 	const registry = await deployRegistry(base)
 	const args = [tokenClassId, EthAddress.fromString(factory.account.address), registry]
 	const salt = Fr.random()
-	const hubInstance = await deriveInstance(tokenBridgeHubArtifact, args, "constructor", salt, AztecAddress.ZERO)
+	const hub = await hubInstance(
+		tokenBridgeHubArtifact,
+		{ tokenClassId: tokenClassId.toString(), factory: factory.account.address, registry: registry.toString() },
+		salt,
+	)
 	await Contract.deploy(base.wallet, tokenBridgeHubArtifact, args, "constructor", { salt, universalDeploy: true } as never).send(
 		deployOpts(base) as never,
 	)
@@ -170,7 +175,7 @@ export async function bootWorld(net: { anvilUrl: string; nodeUrl: string }): Pro
 		rollupVersion: BigInt(info.rollupVersion),
 		l1ChainId: info.l1ChainId,
 		registry,
-		hub: hubInstance.address,
+		hub: hub.address,
 		token: AztecAddress.ZERO,
 		registerIndex: 0n,
 	}
@@ -213,16 +218,19 @@ export async function hubMappings(world: World, token: AztecAddress): Promise<{ 
 	return { token: value(tokenOf), portal: value(portalOf) }
 }
 
-/** A fresh account in a wallet of its own, which knows the hub and the token. */
-export async function newHolder(world: World): Promise<Holder> {
+/**
+ * The account `secret` derives, in a wallet of its own that knows the hub and the token: deployed first by
+ * default, or, with `deploy` false, only registered, as a device restored from the keys alone.
+ */
+export async function newHolder(world: World, secret = freshActorSecret(), deploy = true): Promise<Holder> {
 	const wallet = await createL2Wallet({ nodeUrl: world.nodeUrl, proverEnabled: false, sandboxKeysOnly: true })
 	const { fee } = await sponsoredFpcFee(wallet)
 	const paid = { ...fee, gasSettings: FEE_CEILING }
-	const actor = await createActor(wallet, world.base.node, paid, freshActorSecret(), 1n, () => {})
-	const hubInstance = await world.base.node.getContract(world.hub)
+	const actor = deploy ? await createActor(wallet, world.base.node, paid, secret, 1n, () => {}) : await actorAccount(wallet, secret, 1n)
+	const servedHub = await world.base.node.getContract(world.hub)
 	const tokenInstance = await world.base.node.getContract(world.token)
-	if (!hubInstance || !tokenInstance) throw new Error("the node does not serve the hub or its token")
-	await teach(wallet as unknown as Wallet, hubInstance as never, tokenBridgeHubArtifact)
+	if (!servedHub || !tokenInstance) throw new Error("the node does not serve the hub or its token")
+	await teach(wallet as unknown as Wallet, servedHub as never, tokenBridgeHubArtifact)
 	await teach(wallet as unknown as Wallet, tokenInstance as never, labelledTokenArtifact)
 	return {
 		wallet: wallet as unknown as Wallet,
@@ -243,18 +251,21 @@ export async function sendDeposit(world: World, recipient: AztecAddress, d: Depo
 	return sendToHub(world, world.portal, content, await claimSecretHash(d.claimSalt, recipient))
 }
 
+/** `claim_from_pool` for `d` at leaf `index`, as `h`, unsent. */
+export function claimCall(h: Holder, world: World, d: Deposit, index: bigint) {
+	return h.hub.methods.claim_from_pool(
+		world.token,
+		d.amount,
+		new Fr(d.nullifier),
+		new Fr(d.precommitment),
+		new Fr(d.label),
+		new Fr(d.claimSalt),
+		new Fr(index),
+	)
+}
+
 export function claim(h: Holder, world: World, d: Deposit, index: bigint) {
-	return h.hub.methods
-		.claim_from_pool(
-			world.token,
-			d.amount,
-			new Fr(d.nullifier),
-			new Fr(d.precommitment),
-			new Fr(d.label),
-			new Fr(d.claimSalt),
-			new Fr(index),
-		)
-		.send(h.opts as never) as Promise<{ receipt: { txHash: { toString(): string } } }>
+	return claimCall(h, world, d, index).send(h.opts as never) as Promise<{ receipt: { txHash: { toString(): string } } }>
 }
 
 /** `owner`'s private balance of one label, read through the holder's own wallet. */
@@ -283,16 +294,21 @@ export async function postRoots(world: World, post: { sequence: bigint; l1Block:
 	return time
 }
 
+const pathArg = (path: LabelPath) => ({ index: path.index, depth: path.depth, siblings: [...path.siblings] })
+
 /** Moves `amount` of one label's notes to the holder's public balance, checked against `path`. */
 export function unshield(h: Holder, amount: bigint, label: bigint, path: LabelPath) {
-	const arg = { index: path.index, depth: path.depth, siblings: [...path.siblings] }
-	return h.token.methods.unshield(amount, new Fr(label), arg).send(h.opts as never)
+	return h.token.methods.unshield(amount, new Fr(label), pathArg(path)).send(h.opts as never)
+}
+
+/** The token's private transfer of `amount` of one label's notes to `to`, checked against `path`. */
+export function transferPrivate(h: Holder, to: AztecAddress, amount: bigint, label: bigint, path: LabelPath) {
+	return h.token.methods.transfer_private(to, amount, new Fr(label), pathArg(path))
 }
 
 /** The hub's private exit of `amount` of one label's notes to `payee`, checked against `path`. */
 export function exitPrivate(h: Holder, world: World, payee: unknown, amount: bigint, label: bigint, path: LabelPath) {
-	const arg = { index: path.index, depth: path.depth, siblings: [...path.siblings] }
-	return h.hub.methods.exit_private(world.token, payee, amount, new Fr(label), arg)
+	return h.hub.methods.exit_private(world.token, payee, amount, new Fr(label), pathArg(path))
 }
 
 /** The holder as a prover: its wallet, account and the fee its sends pay. */

@@ -7,6 +7,7 @@ import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { BIRTH_SIDE } from "@pp/bridge-spec"
 import { requestKeyHash, requestLabel, siloedRequestCompletion, siloedRequestNullifier, siloedRequestValidity } from "@pp/bridge-spec/birth"
+import { noteCommitment } from "@pp/bridge-spec/note-commitment"
 import {
 	actorAccount,
 	actorAddress,
@@ -96,6 +97,11 @@ describe("requests", () => {
 	test("a request opened on one device and paid from another's public balance lands on the recipient's device under the intake's label", async () => {
 		const opened = await openRequest(recipient, base.node)
 		const code = opened.request
+		// The opening read back on the recipient's own device recomputes the commitment for the recipient alone.
+		const commitmentFor = (owner: AztecAddress) =>
+			noteCommitment({ owner: owner.toBigInt(), label: code.label, randomness: code.randomness })
+		expect(await commitmentFor(recipient.from)).toBe(code.commitment)
+		expect(await commitmentFor(payer.from)).not.toBe(code.commitment)
 		const openBlock = Number(opened.receipt.blockNumber)
 		expect(opened.proven.anchorBlock).toBeLessThan(openBlock)
 		expect(opened.proven.expirationTimestamp).toBe(opened.proven.anchorTimestamp + SPEND_WINDOW)

@@ -239,6 +239,7 @@ const ports: Omit<DataSource, "deployment"> = {
 	clock: stackClock(l1.reads, target.nodeUrl),
 	receipts: {
 		aztec: async (txHash) => (await aztecChunk()).readReceipt((await loadAztec()).deps.node, txHash),
+		aztecRevertView: async (txHash, blockHash) => (await aztecChunk()).readRevertView(target.nodeUrl, txHash, blockHash),
 		requestStatus: async (commitment) => (await loadRequests()).requestStatus(commitment),
 	},
 	timer: browserTimer,

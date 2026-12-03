@@ -7,18 +7,20 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, NO_WAIT } from "@aztec-labs/aztec.js/contracts"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { type AztecNode, waitForTx } from "@aztec-labs/aztec.js/node"
-import { type ExecutionPayload, mergeExecutionPayloads, TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
+import { type ExecutionPayload, mergeExecutionPayloads, TxHash, type TxReceipt, TxReceiptSchema, TxStatus } from "@aztec-labs/aztec.js/tx"
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
 import type { Hex } from "viem"
+import { z } from "zod"
 import type { AppContract } from "../capabilities"
 import { SPONSORED_CALLS_PER_TX } from "../chunks"
 import { BridgeFailure, isNotMember, isWalletRefusal, NothingSent } from "../errors"
+import { nodeTimestamp } from "./clock"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { parseAztecAddress, parseBalanceRow, parseU128 } from "../parse"
-import type { AztecPort, AztecReceipt, Deployment, LabelBalance, Sent } from "../ports"
+import type { AztecPort, AztecReceipt, Deployment, LabelBalance, RevertView, Sent } from "../ports"
 import { REGISTERED } from "../registered-artifacts"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
@@ -123,21 +125,30 @@ export async function registerScoped(d: AztecDeps, held: HeldWallet, which: read
 }
 
 /**
- * Waits for a proposed block. A dropped transaction is an answer; a timeout or a failed read is not,
- * and keeps the hash the wallet returned as `unconfirmed`.
+ * Waits for a proposed block. When the wait fails, one more read of the receipt still answers: included,
+ * reverted or dropped. A timeout or a failed read keeps the hash the wallet returned as `unconfirmed`.
  */
 async function settle(node: AztecDeps["node"], txHash: TxHash): Promise<Sent> {
 	const hash = txHash.toString() as Hex
 	const opts = { waitForStatus: TxStatus.PROPOSED, dontThrowOnRevert: true, timeout: SEND_TIMEOUT_S }
 	try {
-		const receipt = await waitForTx(node as AztecNode, txHash, opts)
-		if (receipt.hasExecutionSucceeded()) return { txHash: hash, status: "success" }
-		if (!receipt.isMined()) throw new BridgeFailure("RPC_INCONSISTENT")
-		return { txHash: hash, status: "reverted", block: Number(receipt.blockNumber) }
+		const sent = outcome(hash, statusOf(await waitForTx(node as AztecNode, txHash, opts)))
+		if (sent?.status !== "success" && sent?.status !== "reverted") throw new BridgeFailure("RPC_INCONSISTENT")
+		return sent
 	} catch {
-		const receipt = await node.getTxReceipt(txHash).catch(() => null)
-		return { txHash: hash, status: receipt?.isDropped() ? "dropped" : "unconfirmed" }
+		const r = await node
+			.getTxReceipt(txHash)
+			.then((receipt) => receiptOf(receipt, hash))
+			.catch(() => null)
+		return (r && outcome(hash, r)) ?? { txHash: hash, status: "unconfirmed" }
 	}
+}
+
+/** The send's outcome as receipt `r` reads it; `null` while the node lists it as pending. */
+function outcome(txHash: Hex, r: AztecReceipt): Sent | null {
+	if (r.status === "pending") return null
+	if (r.status === "reverted") return { txHash, status: "reverted", block: r.block, blockHash: r.blockHash }
+	return { txHash, status: r.status }
 }
 
 type Accounts = Awaited<ReturnType<Wallet["getAccounts"]>>
@@ -231,16 +242,79 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 	return settle(d.node, txHash)
 }
 
-/** How the node reads `txHash` now. A receipt for another hash, or a mined one without a block, is no answer. */
+/** How the node reads `txHash` now. */
 export async function readReceipt(node: Pick<AztecNode, "getTxReceipt">, txHash: Hex): Promise<AztecReceipt> {
-	const r = await node.getTxReceipt(TxHash.fromString(txHash))
+	return receiptOf(await node.getTxReceipt(TxHash.fromString(txHash)), txHash)
+}
+
+/** `r` as the page reads it. A receipt for another hash is no answer. */
+function receiptOf(r: TxReceipt, txHash: Hex): AztecReceipt {
 	if (String(r.txHash).toLowerCase() !== txHash.toLowerCase()) throw new BridgeFailure("RPC_INCONSISTENT")
+	return statusOf(r)
+}
+
+/** A receipt the node gave for the hash asked, as the page reads it. A mined one without a block is no answer. */
+function statusOf(r: TxReceipt): AztecReceipt {
+	if (r.isDropped()) return { status: "dropped" }
 	if (!r.isMined()) return { status: "pending" }
 	if (r.hasExecutionSucceeded()) return { status: "success" }
 	const block = Number(r.blockNumber)
-	if (!Number.isSafeInteger(block)) throw new BridgeFailure("RPC_INCONSISTENT")
-	return { status: "reverted", block, final: r.status === TxStatus.FINALIZED }
+	if (!Number.isSafeInteger(block) || !r.blockHash) throw new BridgeFailure("RPC_INCONSISTENT")
+	return { status: "reverted", block, blockHash: r.blockHash.toString() as Hex, final: r.status === TxStatus.FINALIZED }
 }
+
+const VIEW_TIMEOUT_MS = 10_000
+const blockTimestamp = z.object({ header: z.object({ globalVariables: z.object({ timestamp: nodeTimestamp }) }) })
+const blockByHash = blockTimestamp.extend({ blockHash: z.string().regex(/^0x[0-9a-fA-F]{1,64}$/) })
+const batchAnswer = z.array(z.object({ id: z.number(), result: z.unknown().optional(), error: z.unknown().optional() }))
+
+/**
+ * The calls of one {@link RevertView}, answered by `id`. The node runs a batch's calls together, so their order
+ * here carries no guarantee.
+ */
+const viewCalls = (txHash: Hex, blockHash: Hex) =>
+	[
+		["node_getBlockData", ["checkpointed"]],
+		["node_getL1Constants", []],
+		["node_getBlockData", [blockHash]],
+		["node_getTxReceipt", [txHash]],
+	] as const
+
+/**
+ * `txHash`'s {@link RevertView} over plain JSON-RPC, as one batch request to `nodeUrl`. A block the server lacks
+ * answers no result. The server finds a block by hash through its height, so one replaced in between comes back
+ * under another hash and reads as lacking.
+ * @throws on a failed request, an error or a missing answer for any call, or an answer that does not parse
+ */
+export async function readRevertView(nodeUrl: string, txHash: Hex, blockHash: Hex, fetchFn: typeof fetch = fetch): Promise<RevertView> {
+	const calls = viewCalls(txHash, blockHash)
+	const res = await fetchFn(nodeUrl, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(calls.map(([method, params], id) => ({ jsonrpc: "2.0", id, method, params }))),
+		cache: "no-store",
+		redirect: "error",
+		signal: AbortSignal.timeout(VIEW_TIMEOUT_MS),
+	})
+	if (!res.ok) throw new BridgeFailure("RPC_FAILED")
+	const answers = batchAnswer.parse(await res.json())
+	const results = calls.map((_, id) => {
+		const found = answers.filter((a) => a.id === id)
+		if (found.length !== 1 || found[0]?.error !== undefined) throw new BridgeFailure("RPC_INCONSISTENT")
+		return found[0]?.result ?? null
+	})
+	const [tip, constants, block, receipt] = results
+	const slotSeconds = z.object({ slotDuration: z.number().int().positive() }).parse(constants).slotDuration
+	return {
+		checkpointed: BigInt(blockTimestamp.parse(tip).header.globalVariables.timestamp),
+		slotSeconds,
+		blockTime: block === null ? null : timeIfHash(blockByHash.parse(block), blockHash),
+		receipt: receiptOf(TxReceiptSchema.parse(receipt), txHash),
+	}
+}
+
+const timeIfHash = (block: z.infer<typeof blockByHash>, blockHash: Hex): bigint | null =>
+	BigInt(block.blockHash) === BigInt(blockHash) ? BigInt(block.header.globalVariables.timestamp) : null
 
 /** A simulation's return value, whether aztec.js hands it back bare or under `result`. */
 const resultOf = (v: unknown): unknown => (v && typeof v === "object" && "result" in v ? v.result : v)

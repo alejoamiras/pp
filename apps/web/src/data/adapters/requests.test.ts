@@ -3,6 +3,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { siloedRequestCompletion } from "@pp/bridge-spec/birth"
+import { noteCommitment } from "@pp/bridge-spec/note-commitment"
 import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { z } from "zod"
@@ -57,6 +58,19 @@ vi.mock("@pp/bridge-spec/birth", async (actual) => {
 	}
 })
 
+// The rig's listings stand for openings that recompute for their owner without hashing: under the
+// label they carry, the commitment is their randomness XOR their owner, so they open for that owner
+// alone. Every other opening takes the real hash.
+const LISTED = vi.hoisted(() => ({ label: 7n }))
+vi.mock("@pp/bridge-spec/note-commitment", async (actual) => {
+	const real = await actual<typeof import("@pp/bridge-spec/note-commitment")>()
+	return {
+		...real,
+		noteCommitment: async (a: Parameters<typeof real.noteCommitment>[0]) =>
+			a.label === LISTED.label ? a.randomness ^ a.owner : real.noteCommitment(a),
+	}
+})
+
 afterEach(() => {
 	chain.log = []
 	chain.cap = 20
@@ -97,6 +111,13 @@ const HASH = at("ab")
 const CODE = { commitment: 0xc0n, key: 0x4e7n }
 const hex = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`
 const GAP_MS = 6_000
+
+/** A `RequestOpened` event's commitment and opening for a note that pays `owner`. */
+const openedFor = async (owner: AztecAddress, label: bigint, randomness: bigint) => ({
+	commitment: await noteCommitment({ owner: BigInt(owner), label, randomness }),
+	label,
+	randomness,
+})
 
 function grantAt(stage: Stage, edit: (caps: Record<string, unknown>[]) => Record<string, unknown>[] = (c) => c, accounts = [ME]) {
 	const manifest = stageManifest(stage, T)
@@ -179,15 +200,15 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		statusGapMs: GAP_MS,
 	})
 	const handoff = vi.fn()
-	/** The wallet's events for `rows`: each opened in its block, in a transaction of its own. */
-	const events = (rows: { commitment: bigint; block: unknown }[]) =>
+	/** The wallet's events for `rows`, opened for `owner`: each in its block, in a transaction of its own. */
+	const events = (rows: { commitment: bigint; block: unknown }[], owner = ME) =>
 		rows.map((r, i) => ({
-			event: { commitment: r.commitment, key: 1n, label: 7n },
+			event: { commitment: r.commitment, key: 1n, label: LISTED.label, randomness: r.commitment ^ BigInt(owner) },
 			metadata: { txHash: hex(BigInt(i + 1)), l2BlockNumber: r.block },
 		}))
 	/** Lists `rows` as `owner`'s wallet answers. The listing reads the tips once. */
 	const list = async (rows: { commitment: bigint; block: unknown }[], owner = ME) => {
-		wallet.getPrivateEvents.mockResolvedValueOnce(events(rows))
+		wallet.getPrivateEvents.mockResolvedValueOnce(events(rows, owner))
 		return requests.requestCodes(owner)
 	}
 	/** Starts a listing whose wallet answer waits for the returned function. */
@@ -199,7 +220,7 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		wallet.getPrivateEvents.mockImplementationOnce(() => answered)
 		const listing = requests.requestCodes(owner)
 		return (rows: { commitment: bigint; block: unknown }[]) => {
-			answer(events(rows))
+			answer(events(rows, owner))
 			return listing
 		}
 	}
@@ -238,18 +259,29 @@ describe("payment requests through the wallet", () => {
 		expect(refused.wallet.getPrivateEvents).not.toHaveBeenCalled()
 
 		const r = rig()
+		const own = await openedFor(ME, 0x7an, 0x2an)
 		r.wallet.getPrivateEvents.mockResolvedValue([
 			{
-				event: { commitment: new Fr(CODE.commitment), key: CODE.key },
+				event: { ...own, commitment: new Fr(own.commitment), key: CODE.key },
 				metadata: { txHash: { toString: () => HASH.toUpperCase().replace("0X", "0x") } },
 			},
-			{ event: { commitment: CODE.commitment, key: 1n }, metadata: { txHash: at("cd") } },
-			{ event: { commitment: 0xc1n, key: "" }, metadata: { txHash: at("cd") } },
-			{ event: { commitment: 0xc2n, key: 2n }, metadata: {} },
+			{ event: { ...own, key: 1n }, metadata: { txHash: at("cd") } },
+			{ event: { ...own, commitment: 0xc1n, key: "" }, metadata: { txHash: at("cd") } },
+			{ event: { ...own, commitment: 0xc2n, key: 2n }, metadata: {} },
 			null,
 		])
-		await expect(r.requests.requestCodes(ME)).resolves.toEqual([{ ...CODE, txHash: HASH }])
+		await expect(r.requests.requestCodes(ME)).resolves.toEqual([{ commitment: own.commitment, key: CODE.key, txHash: HASH }])
 		expect(r.wallet.getPrivateEvents.mock.calls[0]?.[1]).toMatchObject({ scopes: [SdkAddress.fromStringUnsafe(ME)] })
+	})
+
+	test("a request event that does not open for this account is not listed; this account's own request is", async () => {
+		const r = rig()
+		const [own, elsewhere] = [await openedFor(ME, 0x11n, 0x22n), await openedFor(OTHER, 0x33n, 0x44n)]
+		r.wallet.getPrivateEvents.mockResolvedValue([
+			{ event: { ...elsewhere, key: 0x55n }, metadata: { txHash: at("cd") } },
+			{ event: { ...own, key: 0x66n }, metadata: { txHash: HASH } },
+		])
+		await expect(r.requests.requestCodes(ME)).resolves.toStrictEqual([{ commitment: own.commitment, key: 0x66n, txHash: HASH }])
 	})
 
 	test("a wallet whose answer aztec.js's schema refuses reads EVENTS_UNREADABLE; any other failure stays its own", async () => {
@@ -593,6 +625,19 @@ describe("request status", () => {
 				.sort(),
 		).toEqual([windowOf(30_000), windowOf(9_000)].sort())
 		await expect(rig({ grant }).requests.requestStatus(CODE.commitment)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
+	test("a row's block comes only from an entry that opens for the account, never from a refused twin or another account's opening", async () => {
+		const r = rig()
+		const [own, elsewhere] = [await openedFor(ME, 0x11n, 0x22n), await openedFor(OTHER, 0x33n, 0x44n)]
+		r.wallet.getPrivateEvents.mockResolvedValueOnce([
+			{ event: { ...own, randomness: 0x23n, key: 0x66n }, metadata: { txHash: HASH, l2BlockNumber: 5 } },
+			{ event: { ...own, key: 0x66n }, metadata: { txHash: HASH, l2BlockNumber: 9_000 } },
+			{ event: { ...elsewhere, key: 0x55n }, metadata: { txHash: at("cd"), l2BlockNumber: 1 } },
+		])
+		await expect(r.requests.requestCodes(ME)).resolves.toStrictEqual([{ commitment: own.commitment, key: 0x66n, txHash: HASH }])
+		await expect(r.requests.requestStatus(own.commitment)).resolves.toEqual({ status: "waiting" })
+		expect(r.pageReads().every((q) => q.fromBlock === windowOf(9_000))).toBe(true)
 	})
 
 	test("a listing answered after one that started later does not take back the later one's rows", async () => {

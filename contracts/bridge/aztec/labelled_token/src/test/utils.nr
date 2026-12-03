@@ -111,7 +111,7 @@ pub unconstrained fn public_balance(s: Setup, owner: AztecAddress) -> u128 {
 }
 
 pub unconstrained fn mint(s: Setup, to: AztecAddress, amount: u128, label: Field) {
-    s.env.call_private(s.admin, BridgeStub::at(s.stub).mint(s.token, to, amount, label));
+    s.env.call_private(to, BridgeStub::at(s.stub).mint(s.token, to, amount, label));
 }
 
 pub unconstrained fn ragequit(s: Setup, from: AztecAddress, amount: u128, label: Field) {
@@ -122,7 +122,7 @@ pub unconstrained fn ragequit(s: Setup, from: AztecAddress, amount: u128, label:
 pub unconstrained fn exit_checked(s: Setup, from: AztecAddress, amount: u128, label: Field, path: LabelPath) {
     s.env.call_private(
         from,
-        BridgeStub::at(s.stub).exit_checked(s.token, amount, label, path.index, path.depth, path.siblings),
+        BridgeStub::at(s.stub).exit_checked(s.token, amount, label, path),
     );
 }
 

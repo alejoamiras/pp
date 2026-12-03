@@ -8,7 +8,8 @@
 	"exports": {
 		"./schema": "./src/schema.ts",
 		"./portal-pins": "./src/portal-pins.ts",
-		"./token-pins": "./src/token-pins.ts"
+		"./token-pins": "./src/token-pins.ts",
+		"./class-pins": "./src/class-pins.ts"
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit -p tsconfig.json",
