@@ -121,6 +121,15 @@ function matches(all: Map<string, string>, re: RegExp, prepare = (code: string) 
 	})
 }
 
+/** Every function outside a test, by path and name, with its body. */
+export function bodies(all: Map<string, string>): { path: string; name: string; body: string }[] {
+	return [...all].flatMap(([path, code]) =>
+		functions(code)
+			.filter((f) => !isTest(path, f))
+			.map((f) => ({ path, name: f.name, body: code.slice(f.open + 1, f.close) })),
+	)
+}
+
 /** `path:fn` for each call of one of `names` outside a test; sorted, unique. */
 export function callers(all: Map<string, string>, ...names: string[]): string[] {
 	return [...new Set(matches(all, new RegExp(`(?<!\\bfn )\\b(${names.join("|")}) ?\\(`, "g")))].sort()
