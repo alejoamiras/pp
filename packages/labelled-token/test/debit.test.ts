@@ -3,9 +3,10 @@ import { describe, expect, test } from "vitest"
 import { clean, compact, functions, sources, uses } from "./noir-source"
 
 // A private debit nullifies notes and must give the excess back to their owner under the same label.
-// One method does all of it, nothing else that runs in a proof can reach a note set or nullify a note,
-// and every step of that method is pinned here, so no caller can pair a spend with the wrong credit or
-// skip the balance check.
+// `LabelledBalanceSet::sub` does both, and every step of it is pinned here. Only `balance_set.nr` builds or
+// empties a note set, production code names none of the aztec-nr note calls listed below, and the token
+// pushes no raw nullifier but its four, so no debit skips the balance check or sends the change elsewhere.
+// Credits, who is paid and how much, are not pinned here.
 
 const SET = "labelled_token/src/balance_set.nr"
 const TOKEN = "labelled_token/src/main.nr"
