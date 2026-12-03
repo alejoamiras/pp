@@ -1,8 +1,17 @@
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { expect, test } from "vitest"
+import { describe, expect, test } from "vitest"
 import { AFTER_KEY_READ, errorName, firstLine, GuardError, markKeysRead, refusalLine } from "./errors"
+import {
+	encodeErrorResult,
+	getContractError,
+	HttpRequestError,
+	InvalidInputRpcError,
+	parseAbi,
+	RawContractError,
+	RpcRequestError,
+} from "viem"
 import { remember } from "./redact"
 
 test("the README lists exactly the refusals that can come after the key read", () => {
@@ -61,4 +70,39 @@ test("redacts a loaded key before the cut, so no prefix of it is printed", () =>
 	const key = `0x${"ab".repeat(32)}`
 	remember([key])
 	expect(firstLine(new Error(`${"z".repeat(480)}${key}`))).toBe(`${"z".repeat(480)}[redacted]`)
+})
+
+describe("prints what viem keeps below its summary line, never the URL", () => {
+	const abi = parseAbi(["function pause()", "error Unauthorized(address caller)"])
+	const call = { abi, functionName: "pause", args: [], address: "0x0000000000000000000000000000000000000001" } as const
+	const path = `https://eth.example/v2/${"ab".repeat(16)}`
+	const http429 = new HttpRequestError({ url: path, status: 429, details: '{"message":"rate limited"}', body: { method: "eth_call" } })
+
+	test("an HTTP 429 whose URL carries a key-like path", () => {
+		expect(firstLine(http429)).toBe('HTTP request failed.; status: 429; details: {"message":"rate limited"}')
+		expect(
+			firstLine(
+				new InvalidInputRpcError(
+					new RpcRequestError({ body: {}, error: { code: -32000, message: "header not found" }, url: path }),
+				),
+			),
+		).toBe("Missing or invalid parameters. Double check you have provided the correct parameters.; details: header not found")
+	})
+
+	test("a revert with a reason, and a custom error", () => {
+		const data = (a: readonly unknown[], name: string, args: readonly unknown[]) =>
+			new RawContractError({ data: encodeErrorResult({ abi: a, errorName: name, args } as never) })
+		const reason = getContractError(data(parseAbi(["error Error(string)"]), "Error", ["Paused"]), call)
+		expect(firstLine(reason)).toBe('The contract function "pause" reverted with the following reason: Paused')
+		const custom = getContractError(data(abi, "Unauthorized", ["0x0000000000000000000000000000000000000002"]), call)
+		expect(firstLine(custom)).toBe('The contract function "pause" reverted.; error: Unauthorized')
+	})
+
+	test("bridge-core's open, whose caps lead its message", () => {
+		const capped = new Error(`the open was capped at 30000 gas and 7 wei per gas; ${http429.message}`, { cause: http429 })
+		expect(firstLine(capped)).toBe(
+			'the open was capped at 30000 gas and 7 wei per gas; HTTP request failed.; status: 429; details: {"message":"rate limited"}',
+		)
+		for (const e of [http429, capped]) expect(firstLine(e)).not.toMatch(/eth\.example|abab|eth_call/)
+	})
 })

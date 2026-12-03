@@ -341,7 +341,8 @@ export async function openDeployedEntries(
 	} catch (e) {
 		if (!o.caps) throw e
 		const caps = `the open was capped at ${o.caps.gas} gas and ${o.caps.maxFeePerGas} wei per gas`
-		throw new Error(`${e instanceof Error ? e.message : String(e)}; ${caps}`, { cause: e })
+		// First, so a printer that shows one line still shows the caps.
+		throw new Error(`${caps}; ${e instanceof Error ? e.message : String(e)}`, { cause: e })
 	}
 	return signed.hash
 }
@@ -492,13 +493,15 @@ async function sendPause(
 	}
 }
 
-async function receiptOf(l1: GuardianL1, hash: Hash): Promise<TransactionReceipt | undefined> {
+/** A receipt read that failed: a gateway's 404 or a lagging backend's "header not found" says nothing about the receipt. */
+type ReadFailed = { failed: unknown }
+const failedRead = (r: TransactionReceipt | ReadFailed | undefined): r is ReadFailed => r !== undefined && "failed" in r
+
+async function receiptOf(l1: GuardianL1, hash: Hash): Promise<TransactionReceipt | ReadFailed | undefined> {
 	try {
 		return await l1.getTransactionReceipt({ hash })
 	} catch (e) {
-		// A gateway's 404 or a lagging backend's "header not found" says nothing about the receipt.
-		if (isNotFound(e)) return undefined
-		throw e
+		return isNotFound(e) ? undefined : { failed: e }
 	}
 }
 
@@ -507,12 +510,16 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** Receipt reads before a passed nonce counts as taken: the backend counting nonces can lead the one serving receipts. */
 const OWN_RECEIPT_READS = 4
 
-/** `hash`'s receipt, read up to {@link OWN_RECEIPT_READS} times, or "taken". */
-async function ownReceipt(l1: GuardianL1, hash: Hash, timing: ClientTiming): Promise<TransactionReceipt | "taken"> {
-	for (let read = 1; ; read++) {
+/**
+ * `hash`'s receipt, or "taken" after {@link OWN_RECEIPT_READS} answers that it is absent; a failed read counts
+ * for neither and is read again until `deadline`, then thrown.
+ */
+async function ownReceipt(l1: GuardianL1, hash: Hash, timing: ClientTiming, deadline: number): Promise<TransactionReceipt | "taken"> {
+	for (let absent = 0; ; ) {
 		const receipt = await receiptOf(l1, hash)
-		if (receipt) return receipt
-		if (read === OWN_RECEIPT_READS) return "taken"
+		if (receipt && !failedRead(receipt)) return receipt
+		if (receipt && Date.now() >= deadline) throw receipt.failed
+		if (!receipt && ++absent === OWN_RECEIPT_READS) return "taken"
 		await sleep(timing.pollingIntervalMs)
 	}
 }
@@ -528,12 +535,13 @@ async function awaitPause(
 	const deadline = Date.now() + waits.stallMs
 	for (;;) {
 		const receipt = await receiptOf(l1, sent.hash)
-		if (receipt) return receipt
+		if (receipt && !failedRead(receipt)) return receipt
 		const mined = await l1.getTransactionCount({ address, blockTag: "latest" })
-		if (mined > sent.nonce) return ownReceipt(l1, sent.hash, timing)
+		if (mined > sent.nonce) return ownReceipt(l1, sent.hash, timing, deadline)
 		if (Date.now() >= deadline) {
 			if (mined < sent.nonce)
 				throw new PauseError("PAUSE_BLOCKED", mined, `nonce ${mined} has not mined, and this pause waits behind it`)
+			if (receipt) throw receipt.failed
 			throw new PauseError("PAUSE_STALLED", sent.nonce, "the next nonce has not mined at its fee", sent.hash)
 		}
 		await sleep(timing.pollingIntervalMs)
@@ -615,10 +623,18 @@ async function landing(
 	waits: PauseWaits,
 ): Promise<TransactionReceipt | "taken"> {
 	try {
-		return sent.taken ? await ownReceipt(l1, sent.hash, timing) : await awaitPause(l1, address, sent, timing, waits)
+		return sent.taken
+			? await ownReceipt(l1, sent.hash, timing, Date.now() + waits.stallMs)
+			: await awaitPause(l1, address, sent, timing, waits)
 	} catch (e) {
 		if (e instanceof PauseError) throw e
-		throw unconfirmed(sent, "was sent; reading its receipt failed", e)
+		throw unconfirmed(
+			sent,
+			sent.taken
+				? "was signed, its broadcast found the nonce used, and reading its receipt failed"
+				: "was sent; reading its receipt failed",
+			e,
+		)
 	}
 }
 

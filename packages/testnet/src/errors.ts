@@ -14,26 +14,71 @@ export function errorName(e: unknown): string {
 /** The longest line a run prints of an error's own words. */
 const MAX_LINE = 500
 
+/** Links of a cause chain read, and characters kept of each piece before the cut. */
+const CHAIN = 8
+const PIECE = 2 * MAX_LINE
+
+/** viem's errors, matched by shape: another copy of viem builds the same fields on its own classes. */
+type ViemShaped = { shortMessage: string; details?: unknown; status?: unknown; reason?: unknown; data?: unknown }
+const viemShaped = (x: unknown): x is ViemShaped =>
+	typeof x === "object" && x !== null && typeof (x as { shortMessage?: unknown }).shortMessage === "string"
+
+const text = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v.slice(0, PIECE).replace(/\s+/g, " ") : undefined)
+
+function chainOf(e: unknown): unknown[] {
+	const links: unknown[] = []
+	for (let x = e; typeof x === "object" && x !== null && links.length < CHAIN; x = (x as { cause?: unknown }).cause) links.push(x)
+	return links
+}
+
 /**
- * The first line of `e`'s message (or of `e` as text) as a run may print it: loaded key values redacted, every
- * character outside printable ASCII replaced by "?", and cut to {@link MAX_LINE}. An endpoint keeps its words,
- * never a control sequence or a second line.
+ * What viem keeps below its fixed summary line, from the first viem error along `e`'s cause chain that has
+ * each: the HTTP status, a revert's reason, a custom error's name and the endpoint's own words. Never the
+ * URL or the request.
+ */
+function viemFacts(e: unknown): [string, string][] {
+	const links = chainOf(e).filter(viemShaped)
+	const first = (f: (x: ViemShaped) => string | undefined) => links.map(f).find((v) => v !== undefined)
+	const facts: [string, string | undefined][] = [
+		["status", first((x) => (typeof x.status === "number" ? String(x.status) : undefined))],
+		["reason", first((x) => text(x.reason))],
+		["error", first((x) => text((x.data as { errorName?: unknown } | undefined)?.errorName))],
+		["details", first((x) => text(x.details))],
+	]
+	// A reason means a standard Error(string) or Panic revert, whose error name adds nothing.
+	const named = facts.filter((f): f is [string, string] => f[1] !== undefined)
+	return named.some(([k]) => k === "reason") ? named.filter(([k]) => k !== "error") : named
+}
+
+/** `e`'s own first line, or viem's summary when `e` is viem's, then each viem fact the line does not already hold. */
+function rawLine(e: unknown): string {
+	const own: unknown = e instanceof Error ? e.message : e
+	const message = typeof own === "string" ? own : String(own)
+	const end = message.search(/[\r\n]/)
+	const head = viemShaped(e) ? (text(e.shortMessage) ?? "") : (end < 0 ? message : message.slice(0, end)).slice(0, PIECE)
+	const facts = viemFacts(e).filter(([, v]) => !head.includes(v))
+	return [head, ...facts.map(([k, v]) => `${k}: ${v}`)].join("; ")
+}
+
+/**
+ * The one line a run prints of `e`: its message's first line, or for a viem error viem's summary plus the
+ * status, revert reason, custom error and details viem keeps below it. Loaded key values are redacted, every
+ * character outside printable ASCII becomes "?", and the line is cut to {@link MAX_LINE}. An endpoint keeps
+ * its words, never a control sequence or a second line.
  */
 export function firstLine(e: unknown): string {
-	let text: string
+	let line: string
 	try {
-		const raw: unknown = e instanceof Error ? e.message : e
-		text = typeof raw === "string" ? raw : String(raw)
+		line = rawLine(e)
 	} catch {
 		// A throwing getter or `toString` prints nothing of its own.
 		return "?"
 	}
-	const end = text.search(/[\r\n]/)
 	// Redacted before the cut, so a key that straddles it leaves no prefix.
-	const line = redact(end < 0 ? text : text.slice(0, end))
+	const cut = redact(line)
 		.slice(0, MAX_LINE + 1)
 		.replace(/[^\x20-\x7E]/g, "?")
-	return line.length > MAX_LINE ? `${line.slice(0, MAX_LINE - 3)}...` : line
+	return cut.length > MAX_LINE ? `${cut.slice(0, MAX_LINE - 3)}...` : cut
 }
 
 /** Refusals carry the guard's name, so a caller and a test can tell which check stopped the run. */

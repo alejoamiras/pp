@@ -49,7 +49,7 @@ await main(async () => {
 	if (pricey) throw new GuardError("fees", pricey)
 	const fees = scriptFees(estimate)
 	const dir = runDir(d, "deploy-pool", mode)
-	// A tool's output tail follows its failure's first line, which is all `main` prints.
+	// A failed tool's later lines (its output tail) are logged here, before `main` prints the first one.
 	const pool = await withPinnedForge(forgeBytes, runRoot(mode), async (forge) => {
 		// Past the guards: this entry loads no fetched code, and deployPoolOn verifies the checkout before it reads or runs any.
 		const { deployPoolOn } = await import("@pp/pp-env/sepolia/deploy")

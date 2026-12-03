@@ -441,6 +441,40 @@ describe("pauseEntries", () => {
 		}
 	})
 
+	it("reads again after a failed receipt read, within the stall budget, and never counts it toward taken", async () => {
+		const { c, l1, guardian } = chainOf()
+		const read = l1.getTransactionReceipt
+		let fails = 2
+		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async (q: Parameters<typeof read>[0]) => {
+			if (fails-- > 0) throw new HttpRequestError({ url: "https://rpc.example", status: 429, details: "Too Many Requests" })
+			return read(q)
+		}
+		await expect(pauseEntries(target(l1), guardian, FAST)).resolves.toMatchObject({ nonce: 5 })
+		expect(c.sent).toHaveLength(1)
+		// The nonce taken by another transaction: four failed reads are no "taken", so nothing is resent.
+		const taken = chainOf()
+		taken.c.onSend = (tx) => {
+			taken.c.latest = tx.nonce + 1
+			taken.c.pending = taken.c.latest
+			taken.c.sendError = "nonce too low"
+		}
+		const send = taken.guardian.sendRawTransaction
+		taken.guardian.sendRawTransaction = (async (q: never) => {
+			await send(q)
+			throw new Error(taken.c.sendError)
+		}) as never
+		;(taken.l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async () => {
+			throw new HttpRequestError({ url: "https://rpc.example", status: 404, details: "Not Found" })
+		}
+		const e = await pauseEntries(target(taken.l1), taken.guardian, FAST).catch((x: unknown) => x)
+		expect(taken.c.sent).toHaveLength(1)
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			hash: taken.c.sent[0]?.hash,
+			reason: "was signed, its broadcast found the nonce used, and reading its receipt failed (HttpRequestError)",
+		})
+	})
+
 	it("waits through viem's not-found wrapped deeper in the cause chain", async () => {
 		const { c, l1, guardian } = chainOf({ receiptMisses: 2 })
 		const read = l1.getTransactionReceipt
@@ -821,7 +855,7 @@ describe("openDeployedEntries", () => {
 			const [capped, uncapped] = [await run(caps), await run()]
 			expect(capped.prepared).toEqual([expect.objectContaining(caps)])
 			expect(capped.error).toMatch(why)
-			expect(capped.error).toMatch(/; the open was capped at 30000 gas and 7 wei per gas$/)
+			expect(capped.error).toMatch(/^the open was capped at 30000 gas and 7 wei per gas; /)
 			expect(uncapped.error).toMatch(why)
 			expect(uncapped.error).not.toMatch(/capped/)
 			expect([capped.state, capped.state.paused]).toEqual([uncapped.state, true])
