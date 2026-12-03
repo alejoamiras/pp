@@ -82,7 +82,7 @@ content hash; `bridge_message` therefore asserts the payee width itself.
 
 | Check | Owner |
 |---|---|
-| `payee ≠ portal` | the portal's `settleRagequit` and `settlePublicExit`; the hub's `ragequit`, `exit_public` and `exit_private` |
+| `payee ≠ portal` | the portal's `settleRagequit` and `settlePublicExit`; the hub's `ragequit`, `exit_public`, `exit_private` and `exit_private_pair` |
 | the claim's recipient | the portal builds `TransactParams`; the hub derives the claim secret from its caller |
 | root freshness and the label under the one root | the registry's `check_label`, the token |
 | signer and payload of the claim-key signature | `@pp/pool-client` (§ Claim key and salt) |
@@ -116,9 +116,16 @@ Aztec Poseidon2 with frozen `u32` separators, in TS (`@pp/bridge-spec/birth`) an
 | `label′` | `[token, owner, amount, birth_secret]` | `0x70626c31` (`pbl1`) |
 | inner birth nullifier | `[owner, birth_secret]` | `0x70626e31` (`pbn1`) |
 | birth id | `[label′, birth_secret]` | `0x70626931` (`pbi1`) |
+| request label | `[token, birth_secret]` | `0x70726c31` (`prl1`) |
+| inner request nullifier | `[birth_secret]` | `0x70726e31` (`prn1`) |
+| request key hash | `[key]` | `0x70726b31` (`prk1`) |
+| inner request validity nullifier | `[commitment, key_hash, intake]` | `0x70727631` (`prv1`) |
+| inner request completion nullifier | `[commitment]` | `0x70726331` (`prc1`) |
 
-The protocol silos the inner nullifier by the token's address; `siloedBirthNullifier` returns the
-value that appears on chain.
+The first three are a shield's birth; the other five are a payment request's, in their own domains so a
+request's label is never a shield's. The protocol silos each inner nullifier by the token's address;
+`siloedBirthNullifier`, `siloedRequestNullifier`, `siloedRequestValidity` and `siloedRequestCompletion`
+return the values that appear on chain.
 
 Every labelled note's first hash round is its commitment,
 `poseidon2_hash_with_separator([owner, label, randomness], 568912195)` under aztec-nr's

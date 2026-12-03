@@ -116,9 +116,10 @@ The sandbox has no Privacy Pools vault yet: the generation binds a placeholder a
 - **A claim is recipient-committed.** A bridged deposit's stored value is a per-deposit
   `claim_salt`; the hub re-derives the consumption secret from `(claim_salt, claiming account)`
   in-circuit (`deriveTokenClaimSecret` ↔ the Noir `claim_secret` lib, keystone-pinned), so a leaked
-  salt lets no other account claim. The salt must be full-entropy random (`Fr.random()`): the secret
-  hash is public on L1 and the amount is public, so a weak salt lets an observer brute-force the
-  recipient.
+  salt lets no other account claim. The salt derives from the claim key and the spent note's
+  commitment (`deriveClaimSalt`, `@pp/bridge-spec` § Claim key and salt), so a reload or a fresh device
+  derives it again; it must stay unguessable without the key: the secret hash is public on L1 and the
+  amount is public, so a weak salt lets an observer brute-force the recipient.
 - **Tests run under vitest, not `bun:test`.** `@aztec-labs/foundation` calls `expect.addEqualityTesters`
   at import, which `bun:test`'s `expect` lacks. A warm Bun transpiler cache hides the failure and every
   CI runner starts cold, so the root gate scripts set `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`.

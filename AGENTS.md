@@ -6,7 +6,7 @@ How to work in this repository, for people and agents. [`README.md`](README.md) 
 
 | Path | What it is |
 |---|---|
-| [`apps/web`](apps/web/README.md) | `@pp/web`: the label bridge's React app, on a fixture world until the real adapters land; `e2e/` holds its browser specs. |
+| [`apps/web`](apps/web/README.md) | `@pp/web`: the label bridge's React app; fixture builds for the UI alone, local-stack and testnet builds through the adapters in `src/data/adapters/`; `e2e/` holds its browser specs. |
 | [`contracts/bridge/evm`](contracts/bridge/evm/README.md) | L1 contracts (Foundry): `PortalFactory` and the per-token `ProcessorPortalImpl` clones, each a Privacy Pools processor that holds bridged funds. |
 | [`contracts/bridge/aztec`](contracts/bridge/aztec/README.md) | L2 contracts (Noir): `TokenBridgeHub`, the labelled token and its test minter, the hashing libraries and the TXE runner. |
 | [`contracts/crates.json`](contracts/crates.json) | Every Noir crate, the gates it runs (parity, nargo tests, TXE) and the commit each git dependency tag must resolve to; `scripts/ci-cd/crates.ts` reads it. |
