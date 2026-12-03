@@ -202,6 +202,32 @@ describe("the stack's Ethereum port", () => {
 		expect(stackL1(TARGET, injected.w).demo).toBeUndefined()
 	})
 
+	test("a settle hears a missing send method from the injected wallet only, never from the demo sender", async () => {
+		const DEV: Address = "0x00000000000000000000000000000000000000Aa"
+		const lacking = (): InjectedWallet => ({
+			request: ({ method }) =>
+				method === "eth_chainId"
+					? Promise.resolve("0x7a69")
+					: method.endsWith("_sendTransaction")
+						? Promise.reject(Object.assign(new Error("no such method"), { code: -32601 }))
+						: Promise.resolve([]),
+		})
+		const l1 = stackL1(TARGET, lacking(), { address: DEV, ready: async () => {}, provider: lacking() })
+		const heard: boolean[] = []
+		for (const demo of [true, false])
+			await expect(
+				l1
+					.settleWallet(
+						{ sender: DEV, demo },
+						() => {},
+						() => heard.push(demo),
+					)
+					.sendTransaction({ to: PORTAL, value: 0n }),
+			).rejects.toThrow()
+		// viem asks again after the injected wallet's -32601, so it is heard twice.
+		expect(heard).toEqual([false, false])
+	})
+
 	test("hears a hash only from a send method's answer, and passes every answer through as it came", async () => {
 		const sent: Hash[] = []
 		const answers: Record<string, unknown> = { eth_call: TX, eth_sendTransaction: "0x12", wallet_sendTransaction: TX }

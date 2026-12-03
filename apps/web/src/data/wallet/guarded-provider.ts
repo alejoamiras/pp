@@ -88,10 +88,14 @@ export function guardedProvider(inner: Eip1193Provider, assertCurrent: () => voi
 			throw new ProviderError(4001, "The wallet context changed; nothing was sent.", { reason: "context-changed" })
 		}
 	}
+	const codeOf = (err: unknown) => (err as { code?: unknown } | null)?.code
+	const heard = (method: string, err: unknown) => {
+		if (TX_SENDS.has(method) && NO_SEND_METHOD.has(codeOf(err))) noSendMethod?.()
+	}
 	/** What the wallet's failure of `method` allows next: viem's retry after a missing method, or an answer to its fallback. */
 	const failed = (method: string, err: unknown) => {
-		const code = (err as { code?: unknown } | null)?.code
-		if (TX_SENDS.has(method) && NO_SEND_METHOD.has(code)) noSendMethod?.()
+		heard(method, err)
+		const code = codeOf(err)
 		if (!retried && UNSUPPORTED.has(code)) [left, retried] = [1, true]
 		else fallback = method === "eth_sendTransaction" && FALLS_BACK.has(code)
 	}
@@ -102,8 +106,16 @@ export function guardedProvider(inner: Eip1193Provider, assertCurrent: () => voi
 			const forward = { method, params: args.params }
 			if (isSendOrSign(method)) {
 				admit(method)
-				// A wallet that throws at the call rather than rejecting is not heard: no retry, no fallback answer.
-				const answer = await inner.request(forward).catch((err: unknown) => {
+				// A wallet that throws at the call rather than rejecting gets no retry and no fallback answer, though a
+				// missing method is still its own word that it lacks one.
+				let pending: Promise<unknown>
+				try {
+					pending = inner.request(forward)
+				} catch (err) {
+					heard(method, err)
+					throw err
+				}
+				const answer = await pending.catch((err: unknown) => {
 					failed(method, err)
 					throw err
 				})

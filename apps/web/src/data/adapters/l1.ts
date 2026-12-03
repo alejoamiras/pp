@@ -126,7 +126,8 @@ export interface StackL1 extends L1Port {
 	spendWallet(a: Attempt, assertCurrent: () => void, hooks: Pick<SubmitHooks, "sent">): WalletClient<Transport, Chain, Account>
 	/**
 	 * The client a settle sends through, chosen as for a spend, pinned to `from.sender` and the target's chain, behind
-	 * the same guard; `noSendMethod` hears the wallet answer a send without the method.
+	 * the same guard; `noSendMethod` hears the injected wallet answer a send without the method, never the demo
+	 * sender, which no person can switch away from.
 	 */
 	settleWallet(
 		from: Pick<Attempt, "sender" | "demo">,
@@ -155,8 +156,8 @@ export function stackL1(
 		return wallet
 	}
 	// A wallet may hold the dev account too; only the page's own choice routes a send to the demo sender.
-	const senderOf = (from: Pick<Attempt, "sender" | "demo">): Eip1193Provider =>
-		from.demo && demo && isAddressEqual(from.sender, demo.address) ? demo.provider : need()
+	const viaDemo = (from: Pick<Attempt, "sender" | "demo">): boolean => !!(from.demo && demo && isAddressEqual(from.sender, demo.address))
+	const senderOf = (from: Pick<Attempt, "sender" | "demo">): Eip1193Provider => (viaDemo(from) && demo ? demo.provider : need())
 	const follow = (event: string, f: (value: unknown) => void) => {
 		wallet?.on?.(event, f)
 		return () => void wallet?.removeListener?.(event, f)
@@ -205,7 +206,7 @@ export function stackL1(
 			createWalletClient({
 				account: from.sender,
 				chain,
-				transport: custom(guardedProvider(senderOf(from), assertCurrent, noSendMethod)),
+				transport: custom(guardedProvider(senderOf(from), assertCurrent, viaDemo(from) ? undefined : noSendMethod)),
 				ccipRead: false,
 			}),
 	}

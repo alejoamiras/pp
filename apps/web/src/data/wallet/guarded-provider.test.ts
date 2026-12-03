@@ -94,6 +94,23 @@ describe("the guarded EIP-1193 wrapper", () => {
 		)
 		await read.request({ method: "eth_call", params: [] }).catch(() => {})
 		expect(heard).not.toContain(0)
+		// Thrown at the call: heard once, the same error reaches the caller, and the wallet is asked nothing more.
+		const thrown = Object.assign(new Error("unsupported"), { code: 4200 })
+		let sends = 0
+		const atCall = guardedProvider(
+			{
+				request: (args) => {
+					if (args.method !== "eth_sendTransaction") return Promise.resolve(null)
+					sends++
+					throw thrown
+				},
+			},
+			() => {},
+			() => heard.push(1),
+		)
+		await expect(atCall.request({ method: "eth_sendTransaction", params: [] })).rejects.toBe(thrown)
+		await expect(atCall.request({ method: "eth_sendTransaction", params: [] })).rejects.toMatchObject({ code: 4100 })
+		expect([heard.filter((h) => h === 1).length, sends]).toEqual([1, 1])
 	})
 
 	test.each([-32000, -32602])(
