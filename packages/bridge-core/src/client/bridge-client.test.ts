@@ -174,11 +174,15 @@ describe("createBridgeClient", () => {
 		expect(pool.notes).not.toHaveBeenCalled()
 	})
 
-	it("checks the fee path against a send's fee limit: FEE_PATH_FAILED when the sponsor holds less", async () => {
+	it("checks the sponsor against the fee limit it is given, once the deployment checks: SPONSOR_SHORT below it or at zero", async () => {
 		const t = setup()
-		await expect(t.client.checkFeePath()).resolves.toBeUndefined()
-		t.node.getCurrentMinFees.mockResolvedValue(new GasFees(10n ** 18n, 10n ** 18n))
-		await expect(t.client.checkFeePath()).rejects.toMatchObject({ code: "FEE_PATH_FAILED" })
+		// The fake sponsor holds 10^18.
+		await expect(t.client.checkSponsor(10n ** 18n)).resolves.toBeUndefined()
+		await expect(t.client.checkSponsor(10n ** 18n + 1n)).rejects.toMatchObject({ code: "SPONSOR_SHORT" })
+		t.node.getPublicStorageAt.mockImplementation(async () => new Fr(0n))
+		await expect(t.client.checkSponsor(0n)).rejects.toMatchObject({ code: "SPONSOR_SHORT" })
+		const other = setup({ rollupVersion: 2 })
+		await expect(other.client.checkSponsor(0n)).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
 	})
 
 	it("reports a binding read that fails as RPC_FAILED, and a hub with no binding for the asset as DEPLOYMENT_MISMATCH", async () => {
@@ -255,6 +259,23 @@ describe("createBridgeClient", () => {
 		mutable.proof.pubSignals[5] = [1n]
 		expect(await sent).toMatchObject({ amount: 70n })
 		expect(t.chain.writeContract.mock.calls[0]?.[0].args[2]).not.toBe(mutable.secretHash)
+	})
+
+	it("refuses the Ethereum send with SPONSOR_SHORT when the sponsor fell below the floor after the preflight", async () => {
+		const t = setup()
+		const session = await openSession()
+		const recipient = await randomRecipient()
+		const wallet = {
+			...aztecWallet([recipient]),
+			getChainInfo: vi.fn(async () => ({ chainId: new Fr(31337), version: new Fr(1) })),
+			simulateTx: vi.fn(async () => ({})),
+		}
+		await t.client.preflight({ recipient, wallet: wallet as never })
+		t.node.getCurrentMinFees.mockResolvedValue(new GasFees(10n ** 18n, 10n ** 18n))
+		await expect(t.client.submit(await bridgeSpend(recipient), t.chain.wallet(), session)).rejects.toMatchObject({
+			code: "SPONSOR_SHORT",
+		})
+		expect(t.chain.writeContract).not.toHaveBeenCalled()
 	})
 
 	it("batches up to MAX_BATCH where Multicall3's pinned code is, and reads the portal's capacity live", async () => {

@@ -260,6 +260,7 @@ describe("each refusal sends nothing", () => {
 		["CHAIN_MISMATCH", "prepare-again"],
 		["SENDER_IS_OWNER", "prepare-again"],
 		["FEE_PATH_FAILED", "prepare-again"],
+		["SPONSOR_SHORT", "prepare-again"],
 		["NOT_GRANTED", "none"],
 		["UNKNOWN", "none"],
 	] as const)("a preflight that fails with %s offers %s", async (code, offer) => {
@@ -1054,7 +1055,7 @@ describe("the bridge driver", () => {
 			return shown
 		}
 		expect(await failure(new ProviderError(4001, "User rejected the request."))).toBeNull()
-		expect(await failure(new BridgeFailure("FEE_PATH_FAILED"))).toMatchObject({ code: "FEE_PATH_FAILED", offer: "claim" })
+		expect(await failure(new BridgeFailure("SPONSOR_SHORT"))).toMatchObject({ code: "SPONSOR_SHORT", offer: "claim" })
 		expect(await failure(new Error("simulation failed"))).toMatchObject({ code: "CLAIM_FAILED", offer: "claim" })
 		for (const reason of ["assertion failed", undefined]) {
 			const h = harness({ claim: async () => ({ txHash: "0xcc", status: "reverted", block: 9, ...(reason ? { reason } : {}) }) })

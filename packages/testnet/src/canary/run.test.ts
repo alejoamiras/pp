@@ -1,4 +1,5 @@
 import { Fr } from "@aztec-labs/aztec.js/fields"
+import { Gas, GasFees, GasSettings } from "@aztec-labs/stdlib/gas"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
 import { secretDerivationTypedData } from "@pp/pool-client"
 import type { Address, Hex } from "viem"
@@ -119,12 +120,28 @@ describe("the canary's attach and account steps", () => {
 })
 
 describe("the canary's deploy-and-claim step", () => {
-	it("stops before building or proving the claim when the SponsoredFPC holds less than its fee limit", async () => {
+	it("holds the sponsor to each claim's own fee limit and sends nothing it does not cover, in one transaction or apart", async () => {
 		const { BridgeClientError } = await import("@pp/bridge-core")
-		const client = { checkFeePath: vi.fn(async () => Promise.reject(new BridgeClientError("FEE_PATH_FAILED"))), claimPayload: vi.fn() }
-		const account = { proveDeployAndClaim: vi.fn(), deploy: vi.fn() }
-		const c = { client } as never
-		await expect(deployAndClaim(c, { account } as never, {} as never, {} as never)).rejects.toMatchObject({ code: "FEE_PATH_FAILED" })
-		expect([client.claimPayload, account.proveDeployAndClaim, account.deploy].map((f) => f.mock.calls.length)).toEqual([0, 0, 0])
+		// 10 DA and 20 L2 gas at (1, 2) per unit: a fee limit of 50.
+		const gasSettings = GasSettings.fallback({ gasLimits: new Gas(10, 20), maxFeesPerGas: new GasFees(1, 2) })
+		const proven = { tx: { getGasSettings: () => gasSettings }, txHash: h(5) }
+		for (const apart of [false, true]) {
+			const client = {
+				checkSponsor: vi.fn(async (_limit: bigint) => Promise.reject(new BridgeClientError("SPONSOR_SHORT"))),
+				claimPayload: vi.fn(async () => ({})),
+			}
+			const account = {
+				proveDeployAndClaim: vi.fn(async () => (apart ? Promise.reject(new Error("no proof")) : proven)),
+				deploy: vi.fn(async () => {}),
+				prove: vi.fn(async () => proven),
+			}
+			const report = { set: vi.fn(), push: vi.fn(), flush: vi.fn() }
+			const c = { client, report, log: () => {} } as never
+			await expect(deployAndClaim(c, { account } as never, {} as never, {} as never), `apart: ${apart}`).rejects.toMatchObject({
+				code: "SPONSOR_SHORT",
+			})
+			expect([client.checkSponsor.mock.calls, report.push.mock.calls.length], `apart: ${apart}`).toEqual([[[50n]], 0])
+			expect([account.deploy.mock.calls.length, account.prove.mock.calls.length]).toEqual(apart ? [1, 1] : [0, 0])
+		}
 	})
 })

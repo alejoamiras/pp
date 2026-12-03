@@ -178,7 +178,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 	}
 	const client = {
 		preflight: vi.fn(async () => {}),
-		checkFeePath: vi.fn(async () => {}),
+		checkSponsor: vi.fn(async (_limit: bigint) => {}),
 		submit: vi.fn(async () => RECEIPT),
 		waitClaimable: vi.fn(async () => {}),
 		claimPayload: vi.fn(async () => {
@@ -649,13 +649,14 @@ describe("a claim's handoff", () => {
 		expect(c.events.at(-1)).toBe("claimed")
 	})
 
-	test("a sponsor that cannot pay ends the claim before the wallet sees it, offering the claim again", async () => {
+	test("an empty sponsor ends the claim before the wallet sees it, offering the claim again; only emptiness is checked", async () => {
 		const c = await claimRig()
 		const { BridgeClientError } = await import("@pp/bridge-core")
-		c.client.checkFeePath.mockRejectedValueOnce(new BridgeClientError("FEE_PATH_FAILED"))
+		c.client.checkSponsor.mockRejectedValueOnce(new BridgeClientError("SPONSOR_SHORT"))
 		await c.claim()
+		expect(c.client.checkSponsor.mock.calls).toEqual([[0n]])
 		expect([c.aztecWallet.wallet.sendTx.mock.calls.length, c.client.claimPayload.mock.calls.length]).toEqual([0, 0])
-		expect(c.seen.at(-1)).toMatchObject({ type: "failed", failure: { code: "FEE_PATH_FAILED", during: "claiming", offer: "claim" } })
+		expect(c.seen.at(-1)).toMatchObject({ type: "failed", failure: { code: "SPONSOR_SHORT", during: "claiming", offer: "claim" } })
 	})
 
 	const OTHER = A32("2d") as AztecAddress

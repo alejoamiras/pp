@@ -565,6 +565,7 @@ describe("stops and blocks", () => {
 	test.each([
 		["RECIPIENT_NOT_IN_WALLET", "Start again"],
 		["FEE_PATH_FAILED", "Start again"],
+		["SPONSOR_SHORT", "Start again"],
 	] as const)("a preflight that ends %s offers %s and sends nothing", async (code, button) => {
 		const app = renderApp()
 		await signIn(app.user)

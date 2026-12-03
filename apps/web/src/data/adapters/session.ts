@@ -400,8 +400,9 @@ async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from
 		ids.map((id, i) => ({ id, receipt: (known[i] as Known).receipt })),
 		from,
 	)
-	// Before the wallet sees it: a claim the SponsoredFPC cannot pay for fails here, not as a send that may be out.
-	await c.client.checkFeePath()
+	// Before the wallet sees it, an empty SponsoredFPC fails here rather than as a send that may be out. The fee
+	// limit the wallet will declare is unknown until it builds the transaction, so only an empty sponsor is refused.
+	await c.client.checkSponsor(0n)
 	const parts = await Promise.all(known.map((k) => c.client.claimCall(c.s, k.receipt)))
 	// The SponsoredFPC a single claim pays through, from bridge-core's own derivation.
 	const payload = await sponsoredBatch(appAddress((await sponsoredFpcAddress()).toString()), parts)
@@ -466,7 +467,8 @@ function stackSession(c: Ctx): Session {
 			const { receipt, recipient } = await knownOrRead(c, id)
 			// A `recover` read since the record was shown (the pool's own poll) can replace the cached receipt.
 			if (recipient !== from || receipt.amount !== amounts[0]) throw new BridgeFailure("NOT_CLAIMABLE")
-			await c.client.checkFeePath()
+			// As in a batch: only an empty sponsor is sure to refuse the fee limit the wallet will declare.
+			await c.client.checkSponsor(0n)
 			const payload = await c.client.claimPayload(s, receipt)
 			return sendThroughWallet(deps.aztec, {
 				epoch: on.epoch,

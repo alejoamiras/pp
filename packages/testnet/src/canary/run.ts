@@ -185,20 +185,27 @@ async function claimable(c: CanaryContext, r: BridgeReceipt): Promise<void> {
 	c.report.wait("claimable", performance.now() - t0)
 }
 
+/**
+ * Refuses, before the send, a claim whose own fee limit the SponsoredFPC does not hold: the node would not admit it.
+ * @throws BridgeClientError `SPONSOR_SHORT`
+ */
+const sponsorHolds = (c: CanaryContext, proven: ProvenTx) => c.client.checkSponsor(proven.tx.getGasSettings().getFeeLimit().toBigInt())
+
 /** The fallback once the one transaction failed definitively: the deploy, then the claim from the deployed account. */
 async function claimApart(c: CanaryContext, h: Holder, payload: Awaited<ReturnType<CanaryContext["client"]["claimPayload"]>>) {
 	await h.account.deploy()
-	await proveAndLand(c, h, "claim", payload)
+	const t0 = performance.now()
+	const proven = await h.account.prove(payload)
+	await sponsorHolds(c, proven)
+	landed(await sendProven(c, "claim", proven, performance.now() - t0), "claim")
 }
 
 /**
- * Step 5. Deploy and claim in one sponsored transaction. Only a failure before the broadcast or a
- * checkpointed revert splits it; any other open outcome sends nothing more.
- * @throws CanaryError `I10_UNRESOLVED`
+ * Step 5. Deploy and claim in one sponsored transaction. Only a failure of its proof or a checkpointed
+ * revert splits it; any other open outcome sends nothing more.
+ * @throws CanaryError `I10_UNRESOLVED`; BridgeClientError `SPONSOR_SHORT` before a claim's send
  */
 export async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSession, r: BridgeReceipt): Promise<void> {
-	// A SponsoredFPC holding less than the claim's fee limit fails here, before anything is sent on L2.
-	await c.client.checkFeePath()
 	const payload = await c.client.claimPayload(s, r)
 	const t0 = performance.now()
 	let proven: ProvenTx
@@ -210,6 +217,7 @@ export async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSessi
 		c.log(`deploy and claim failed before its broadcast (${errorName(e)}); deploying, then claiming`)
 		return claimApart(c, h, payload)
 	}
+	await sponsorHolds(c, proven)
 	const out = await sendProven(c, "deployClaim", proven, performance.now() - t0)
 	c.report.set("oneTx", out.status === "checkpointed")
 	if (out.status === "checkpointed") return

@@ -27,6 +27,8 @@ export type SubmitContext = {
 	reader: SubmitReader
 	store: KeyValueStore
 	preflights: Preflights
+	/** Refuses with `SPONSOR_SHORT` when the SponsoredFPC no longer holds a sponsored send's fee floor. */
+	sponsorCovers: () => Promise<void>
 	/** Proves the same note, amount and recipient again after a fresh sync (`prepareBridgeSpend`). */
 	reprove: (s: BridgeSession, spend: PreparedBridgeSpend) => Promise<PreparedBridgeSpend>
 	receiptTimeoutMs: number
@@ -309,6 +311,8 @@ export async function broadcast(run: Run, planned: readonly Planned[], out: Outb
 	// preflight's Aztec reads stay the last ones before the send. viem's own check at the send stays,
 	// but past the handoff its error may follow a broadcast.
 	if ((await run.l1.getChainId()) !== run.ctx.deployment.chainId) throw new BridgeClientError("CHAIN_MISMATCH")
+	// The preflight's sponsor read can be ten minutes old; a deposit whose claim no one would pay waits here instead.
+	await run.ctx.sponsorCovers()
 	await run.ctx.preflights.consume(run.ctx.deployment.id, (planned[0] as Planned).spend.recipient)
 	const written = await writeAttempts(run, planned)
 	let hash: unknown
