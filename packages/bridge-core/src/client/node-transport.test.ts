@@ -123,6 +123,40 @@ describe("the node the sponsor checks before a send read", () => {
 		expect(calls.map((c) => c.signal?.aborted)).toEqual([false, true])
 	})
 
+	it("fails a read at the 30 s deadline of an attempt whose body stalls after its headers, with no attempt after it", async () => {
+		const stall = (init: Init) =>
+			Promise.resolve(
+				new Response(
+					new ReadableStream({ start: (c) => init.signal?.addEventListener("abort", () => c.error(init.signal?.reason)) }),
+				),
+			)
+		const calls = stubFetch(stall)
+		const { sponsorNode } = clientIo(manifest(), memoryStore().store)
+		let read = "pending"
+		;(sponsorNode as unknown as AztecNode).getBlockNumber().then(
+			() => (read = "answered"),
+			() => (read = "failed"),
+		)
+		await vi.advanceTimersByTimeAsync(30_000 - 1)
+		expect(read).toBe("pending")
+		await vi.advanceTimersByTimeAsync(1)
+		expect(read).toBe("failed")
+		await vi.advanceTimersByTimeAsync(10_000)
+		expect(calls.map((c) => c.signal?.aborted)).toEqual([true])
+	})
+
+	it("retries a closed socket on aztec.js's schedule and answers as the node then answers", async () => {
+		const calls = stubFetch(async (init) => {
+			if (calls.length === 1) throw new TypeError("The socket connection was closed unexpectedly")
+			return rpc(init, 7)
+		})
+		const { sponsorNode } = clientIo(manifest(), memoryStore().store)
+		const read = (sponsorNode as unknown as AztecNode).getBlockNumber()
+		await vi.advanceTimersByTimeAsync(1_000)
+		expect(await read).toBe(7)
+		expect(calls).toHaveLength(2)
+	})
+
 	it("fails the sponsor's fee floor check with a bare RPC_FAILED at one deadline, as preflight and broadcast run it", async () => {
 		const calls = stubFetch(hang)
 		const { sponsorNode } = clientIo(manifest(), memoryStore().store)
