@@ -5,6 +5,8 @@ const spec = (...names: KeyName[]): KeySpec[] => names.map((n) => KEY_NAMES.find
 /** The names each command loads from the key file, and no other. */
 export const RUN_KEYS = {
 	fund: spec("L1_DEPLOYER_KEY"),
+	"fund-sponsor": spec("L1_DEPLOYER_KEY", "L2_DEPLOYER_SECRET"),
+	"fund-sponsor-deposit": spec("L1_DEPLOYER_KEY"),
 	"deploy-pool": spec("POOL_DEPLOYER_KEY"),
 	asp: spec("ASP_POSTMAN_KEY"),
 	deploy: spec("L1_DEPLOYER_KEY", "L2_DEPLOYER_SECRET"),

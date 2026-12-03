@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, 
 import { delimiter, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Fr } from "@aztec-labs/aztec.js/fields"
+import { ProtocolContractAddress } from "@aztec-labs/aztec.js/protocol"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { encodeAbiParameters, maxUint256, toFunctionSelector } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
@@ -113,12 +114,13 @@ type Call = { id: number; method: string; params?: [{ data?: string }] }
 function answerCall({ id, method, params }: Call) {
 	seen.push(method)
 	const answer = answers[method]
+	const call = params?.[0] as { to?: string; data?: string } | undefined
 	const result =
-		method === "eth_call" && params?.[0].data?.startsWith(ASSETS)
+		method === "eth_call" && call?.data?.startsWith(ASSETS)
 			? ASSET_CONFIG
 			: typeof answer === "function"
 				? (answer as (p: unknown) => unknown)(params)
-				: answer
+				: (answer ?? (method === "eth_call" ? feeRead(call) : undefined))
 	return result === undefined ? { jsonrpc: "2.0", id, error: { code: -32601, message: "no" } } : { jsonrpc: "2.0", id, result }
 }
 beforeAll(async () => {
@@ -156,6 +158,31 @@ afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())))
 
 const addr = (n: number) => `0x${n.toString(16).padStart(40, "0")}`
 const word = (n: number) => `0x${n.toString(16).padStart(64, "0")}`
+
+/** The fee contracts fund-sponsor reads before a key is used, answering only at their own addresses so no other CLI sees them. */
+const [FEE_PORTAL, FEE_ASSET, FEE_HANDLER] = [addr(40), addr(41), addr(42)]
+const asWord = (h: string) => `0x${h.slice(2).toLowerCase().padStart(64, "0")}`
+const FEE_READS: Record<string, string> = Object.fromEntries(
+	(
+		[
+			[OWN.network.rollup, "getFeeAssetPortal()", asWord(FEE_PORTAL)],
+			[OWN.network.rollup, "getFeeAsset()", asWord(FEE_ASSET)],
+			[FEE_PORTAL, "UNDERLYING()", asWord(FEE_ASSET)],
+			[FEE_PORTAL, "INBOX()", asWord(OWN.network.inbox)],
+			[FEE_PORTAL, "L2_TOKEN_ADDRESS()", asWord(ProtocolContractAddress.FeeJuice.toString())],
+			[FEE_PORTAL, "ROLLUP()", asWord(OWN.network.rollup)],
+			[FEE_PORTAL, "VERSION()", word(OWN.network.rollupVersion)],
+			[FEE_HANDLER, "FEE_ASSET()", asWord(FEE_ASSET)],
+			[FEE_HANDLER, "mintAmount()", word(1000)],
+			[FEE_ASSET, "minters(address)", word(1)],
+			[FEE_ASSET, "balanceOf(address)", word(0)],
+			[FEE_ASSET, "allowance(address,address)", word(0)],
+		] as const
+	).map(([to, fn, out]) => [`${to.toLowerCase()}:${toFunctionSelector(fn)}`, out]),
+)
+function feeRead(call: { to?: string; data?: string } | undefined): string | undefined {
+	return call?.to && call.data ? FEE_READS[`${call.to.toLowerCase()}:${call.data.slice(0, 10)}`] : undefined
+}
 const BRIDGE = {
 	factory: addr(18),
 	portal: addr(19),
@@ -298,6 +325,7 @@ describe("every key-reading CLI on a fork", () => {
 		["seed", [full, "--demo"]],
 		["pause", [full, "--factory", addr(18)]],
 		["addresses", [full]],
+		["fund-sponsor", [bare, "--to", "sponsor", "--deposit-only", "--fee-asset-handler", FEE_HANDLER]],
 	]
 
 	const runAll = (home: string) =>
@@ -365,6 +393,7 @@ describe("every key-reading CLI on a fork", () => {
 			["seed", [full]],
 			["verify-deployment", [full, "--pool-only"]],
 			["pause", [full, "--factory", addr(18)]],
+			["fund-sponsor", [bare, "--to", "sponsor", "--deposit-only", "--fee-asset-handler", FEE_HANDLER]],
 		]
 		const results = await Promise.all(
 			runs.map(async ([name, args]) => [name, await cli(name, [...args, "--rehearse-fork", rpc], home)]),
@@ -429,6 +458,21 @@ describe("every key-reading CLI on a fork", () => {
 			.map((l) => JSON.parse(l) as Record<string, unknown>)
 		expect(events.at(-1)).toMatchObject({ event: "funding-quote", deployer: addr(2), short: "0" })
 		expect(events.filter((e) => e.event === "funding-need").map((e) => e.roles)).toContain("guardian")
+	}, 60_000)
+
+	it("fund-sponsor --quote reads no key: it answers with no key file at all", async () => {
+		const home = scratchHome()
+		const args = [deploymentFile(home, { pool: false }), "--to", "sponsor", "--deposit-only", "--fee-asset-handler", FEE_HANDLER]
+		seen.length = 0
+		const r = await cli("fund-sponsor", [...args, "--quote", "--rehearse-fork", rpc], home)
+		expect(r.code, r.out).toBe(0)
+		const quote = r.out
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l) as Record<string, unknown>)
+			.find((e) => e.event === "sponsor-quote")
+		expect(quote).toMatchObject({ to: OWN.network.fpc.toLowerCase(), mints: 20, amount: "20000", mintsToSend: 20, journal: "fresh" })
+		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
 })
 
@@ -498,6 +542,30 @@ describe("verify-deployment", () => {
 			}),
 		)
 		expect(got).toEqual(runs.map(([args, refusal]) => [args, 2, refusal]))
+	}, 30_000)
+})
+
+describe("fund-sponsor", () => {
+	it("refuses a count past its bound, a claim on a fork and a handler from argv off a fork, before it reads the file", async () => {
+		const home = scratchHome()
+		const fork = ["--rehearse-fork", "http://127.0.0.1:9"]
+		const runs: [string[], RegExp][] = [
+			[["--mints", "101"], /refused: argv: --mints 101 is above 100; add --many to mean it/],
+			[["--mints", "1001", "--many"], /refused: argv: --mints 1001 is past the ceiling of 1000/],
+			[fork, /refused: argv: a fork has no Aztec node to claim on: add --deposit-only/],
+			[
+				["--fee-asset-handler", "0x5602c39a6e9c5ace589f64f754927bcda4f4bfc9"],
+				/refused: argv: --fee-asset-handler names an address, on a fork only/,
+			],
+			[["second.json"], /refused: argv: fund-sponsor takes the deployment file as its only positional argument/],
+		]
+		const got = await Promise.all(
+			runs.map(async ([args, refusal]) => {
+				const r = await cli("fund-sponsor", ["no-such-file.json", "--to", "sponsor", ...args], home)
+				return [args, r.code, refusal.test(r.out)]
+			}),
+		)
+		expect(got).toEqual(runs.map(([args]) => [args, 2, true]))
 	}, 30_000)
 })
 
