@@ -168,8 +168,8 @@ describe("the real connector", () => {
 		expect([connector.current()?.epoch, slow.disconnects, next.disconnects]).toEqual([second.epoch, 1, 0])
 	})
 
-	// Fails if the held wallet's kind, which picks the artifacts the page registers, follows anything but the
-	// type the SDK gave the provider.
+	// Fails if the held wallet's kind, which picks the artifacts the page registers and the failure shapes it
+	// trusts, follows anything but the type the SDK gave the provider.
 	test("holds each wallet with the kind of the provider it connected", async () => {
 		const { connector, options } = await discovered([fakeProvider({ type: "extension" }), fakeProvider({})])
 		await connector.connect({ ...(options[0] as WalletOption), kind: "web" }, async () => true)

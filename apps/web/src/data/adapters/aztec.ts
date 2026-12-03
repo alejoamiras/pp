@@ -175,6 +175,7 @@ function sameChain(chain: Chain, node: { l1ChainId: number; rollupVersion: numbe
  * its own answers are read again, its accounts last. The scopes it granted cannot be read back without
  * asking the user again; they stay the connect's.
  * @throws `NothingSent` over `LIST_MOVED` past the handoff when the wallet's execution failed the label check
+ *   in a shape measured on the held wallet's kind (`NOT_MEMBER_SHAPES`); any other failure there is unconfirmed
  */
 export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sent> {
 	const first = boundTo(d, s.epoch)
