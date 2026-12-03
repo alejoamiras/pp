@@ -29,6 +29,10 @@ runs:
           exit 1
         fi
         echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+        # The runner image fixes which archives apt wants; outside a hosted image there is no deb cache.
+        if [[ ${ImageOS:-} =~ ^[a-z0-9]+$ && ${ImageVersion:-} =~ ^[0-9.]+$ ]]; then
+          echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+        fi
     - name: Restore the browser cache
       id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -37,6 +41,32 @@ runs:
         key: ${{ runner.os }}-playwright-${{ steps.version.outputs.version }}
         restore-keys: |
           ${{ runner.os }}-playwright-
+    # A slow mirror once took 12 minutes over the 35 MB of fonts and mesa that the deps step downloads.
+    - name: Restore the system packages' archives
+      id: restore-debs
+      if: steps.version.outputs.image != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/pp-apt-debs
+        key: ${{ runner.os }}-${{ steps.version.outputs.image }}-playwright-${{ steps.version.outputs.version }}-debs
+    # apt installs any archive already in its cache whose size matches, without checking its hash, so
+    # each restored one goes there only once its SHA256 matches the signed index's entry for its name.
+    - name: Check the restored archives against the index
+      if: steps.restore-debs.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        shopt -s nullglob
+        kept=0
+        for f in "$HOME"/.cache/pp-apt-debs/*.deb; do
+          IFS=_ read -r name version arch <<< "$(basename "$f" .deb)"
+          sum=$(sha256sum "$f" | cut -d' ' -f1)
+          if [[ -n $arch ]] && apt-cache show "$name=${version//%3a/:}" 2>/dev/null | grep -qx "SHA256: $sum"; then
+            sudo cp -- "$f" /var/cache/apt/archives/
+            kept=$((kept + 1))
+          fi
+        done
+        echo "setup-playwright: $kept restored archives match the index"
     # The browser download is skipped on a cache hit; the OS deps are installed either way (they
     # live outside the cache).
     - name: Install Chromium
@@ -50,6 +80,17 @@ runs:
         else
           "$PLAYWRIGHT" install --with-deps chromium
         fi
+    - name: Collect the system packages' archives
+      if: >-
+        steps.version.outputs.image != '' && steps.restore-debs.outputs.cache-hit != 'true' &&
+        github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.cache-save != 'false'
+      shell: bash
+      run: |
+        mkdir -p "$HOME/.cache/pp-apt-debs"
+        shopt -s nullglob
+        debs=(/var/cache/apt/archives/*.deb)
+        if (( ${#debs[@]} )); then cp -- "${debs[@]}" "$HOME/.cache/pp-apt-debs/"; fi
+        echo "setup-playwright: ${#debs[@]} archives collected"
     # Never from a pull request: each saved its own copy of the browsers, readable only by that pull
     # request, and those copies pushed main's caches out under the repository's cache limit. Pull
     # requests restore what a run in main's scope saved, or download.
@@ -61,3 +102,11 @@ runs:
       with:
         path: ~/.cache/ms-playwright
         key: ${{ steps.restore.outputs.cache-primary-key }}
+    - name: Save the system packages' archives
+      if: >-
+        steps.version.outputs.image != '' && steps.restore-debs.outputs.cache-hit != 'true' &&
+        github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.cache-save != 'false'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/pp-apt-debs
+        key: ${{ steps.restore-debs.outputs.cache-primary-key }}
