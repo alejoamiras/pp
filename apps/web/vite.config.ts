@@ -16,10 +16,18 @@ import react from "@vitejs/plugin-react"
 import { defineConfig, type UserConfig } from "vite"
 import { nodePolyfills } from "vite-plugin-node-polyfills"
 import { ISOLATION_HEADERS } from "./src/build/headers.ts"
-import { bufferSubpathAlias, emitSecurityHeaders, emitTarget, previewSecurityHeaders, stackBuildGuard } from "./src/build/plugins.ts"
+import {
+	bufferSubpathAlias,
+	emitSecurityHeaders,
+	emitTarget,
+	previewSecurityHeaders,
+	registrationSizeGuard,
+	stackBuildGuard,
+} from "./src/build/plugins.ts"
 import { sponsoredFpcAddress } from "./src/build/sponsored-fpc.ts"
 import { demoSenderModule, parseDataMode, resolveTarget } from "./src/build/target.ts"
 import { testnetTarget } from "./src/build/testnet.ts"
+import { REGISTERED } from "./src/data/registered-artifacts.ts"
 
 const root = dirname(fileURLToPath(import.meta.url))
 
@@ -83,6 +91,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 			nodePolyfills({ exclude: ["fs"], globals: { Buffer: true, global: true, process: true } }),
 			bufferSubpathAlias(bufferShim),
 			emitSecurityHeaders(target),
+			registrationSizeGuard(REGISTERED.extension),
 			...(testnet ? [emitTarget(target)] : []),
 			...(target.dataMode === "stack" ? [stackBuildGuard(root)] : []),
 		],

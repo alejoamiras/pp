@@ -1,9 +1,11 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, sep } from "node:path"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { resolveExportedAsset } from "@nulo-sh/resolve-asset"
 import { build } from "vite"
 import { expect, test, vi } from "vitest"
 import { scratchDir } from "../../scripts/proc"
+import { REGISTERED } from "../data/registered-artifacts"
 import { HEADER_FILE, securityHeaders } from "./headers"
 import {
 	bufferSubpathAlias,
@@ -13,7 +15,9 @@ import {
 	emitTarget,
 	fixtureLeaks,
 	GUARD_PASSED,
+	oversizedRegistrations,
 	previewSecurityHeaders,
+	registrationSizeGuard,
 	stackBuildGuard,
 	TARGET_FILE,
 } from "./plugins"
@@ -233,4 +237,21 @@ test("a clean stack build passes the guard, which logs it, reads the directory t
 		rmSync(dir, { recursive: true, force: true })
 		rmSync(other, { recursive: true, force: true })
 	}
+})
+
+// Fails if a build would let through an extension wallet's registration past the largest size measured to
+// register, or would stop the page's own registrations today.
+test("the registration size guard fails a build over the measured size and passes the page's registrations", () => {
+	const sent = REGISTERED.extension
+	expect(oversizedRegistrations(sent)).toEqual([])
+	const bytes = Buffer.byteLength(jsonStringify(sent.token))
+	expect(oversizedRegistrations(sent, bytes - 1)).toEqual([`token: ${bytes} bytes`])
+	const start = registrationSizeGuard(sent, bytes - 1).buildStart as (this: unknown) => void
+	const ctx = {
+		error(message: string): never {
+			throw new Error(message)
+		},
+	}
+	expect(() => start.call(ctx)).toThrow(/exceeds the largest size measured to register/)
+	expect(() => (registrationSizeGuard(sent).buildStart as (this: unknown) => void).call(ctx)).not.toThrow()
 })

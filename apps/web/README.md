@@ -35,6 +35,13 @@ circuit builds that the stack's CLI prints; they are never part of a build. Thos
 the spend, and `deposit`, which `serve` leaves out for an operator's pool. `serve` refuses to start
 unless that is an absolute directory.
 
+A stack build registers the hub and the token with the connected wallet. An extension wallet gets the
+token without its source-line data, which keeps the registration message small, and the build fails
+if those artifacts, serialized as the wallet SDK sends them, exceed the largest size measured to
+register. A web wallet, the e2e kit's test wallet among them, gets both as built, so the kit wallet's
+failed label check keeps the quoted source line and context by which the page reads a moved label as
+nothing sent.
+
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
 deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that
 proves the deposit, mints the test token the owner lacks, approves the entrypoint and deposits, one

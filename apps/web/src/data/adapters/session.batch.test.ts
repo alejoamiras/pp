@@ -109,7 +109,7 @@ async function rig() {
 			return { txHash: { toString: () => A32("dd") } }
 		}),
 	}
-	const held: HeldWallet = { epoch: 1, wallet: wallet as unknown as Wallet, grant }
+	const held: HeldWallet = { epoch: 1, wallet: wallet as unknown as Wallet, grant, kind: "extension" }
 	const mined = {
 		status: "proposed",
 		isPending: () => false,

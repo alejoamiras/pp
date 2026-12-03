@@ -170,7 +170,7 @@ function memoryStorage(seed: Record<string, string> = {}): PageStorage & { data:
 /** A stack session over fakes at the bridge client, the Ethereum client and the Aztec wallet. */
 function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | "manifest">> = {}) {
 	const aztecWallet = freshWallet()
-	let held: HeldWallet | null = { epoch: 1, wallet: aztecWallet.asWallet, grant: GRANT }
+	let held: HeldWallet | null = { epoch: 1, wallet: aztecWallet.asWallet, grant: GRANT, kind: "extension" }
 	const gate: { reached: () => void; open: Promise<void>; release: () => void } = {
 		reached: () => {},
 		open: Promise.resolve(),
@@ -421,7 +421,7 @@ describe("the stack session", () => {
 		})
 		expect(r.aztecWallet.calls).toEqual(["getChainInfo", "getAccounts", "simulateTx"])
 
-		r.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT })
+		r.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT, kind: "extension" })
 		await expect(wallet.getAccounts?.()).rejects.toMatchObject({ code: "CONTEXT_CHANGED" })
 		expect(r.aztecWallet.calls).toHaveLength(3)
 	})
@@ -649,7 +649,7 @@ describe("a claim's handoff", () => {
 		c.aztecWallet.wallet.getAccounts.mockResolvedValue(
 			[RECIPIENT, OTHER].map((a) => ({ alias: a, item: SdkAddress.fromStringUnsafe(a) })),
 		)
-		c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: grantOf(RECIPIENT, OTHER) })
+		c.replaceConnection({ epoch: 1, wallet: c.aztecWallet.asWallet, grant: grantOf(RECIPIENT, OTHER), kind: "extension" })
 		// The pool's poll reads `recover`, which caches what it lists under each id.
 		c.client.recover.mockResolvedValueOnce([{ ...RECEIPT, amount, id: "r1", step: "claimable" }] as never)
 		await c.session.recover(to)
@@ -667,11 +667,11 @@ describe("a claim's handoff", () => {
 		chain: (c: Awaited<ReturnType<typeof claimRig>>) => Object.assign(c.ctx, { chainId: 1 }),
 		epoch: (c: Awaited<ReturnType<typeof claimRig>>) => {
 			c.ctx.epoch = 2
-			c.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT })
+			c.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT, kind: "extension" })
 		},
 		grant: (c: Awaited<ReturnType<typeof claimRig>>) => c.revoke(),
 		"connection replaced before the page hears of it": (c: Awaited<ReturnType<typeof claimRig>>) =>
-			c.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT }),
+			c.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT, kind: "extension" }),
 		// The same channel, no disconnect: only the wallet's own answers show these.
 		"recipient dropped by the wallet": (c: Awaited<ReturnType<typeof claimRig>>) =>
 			c.aztecWallet.wallet.getAccounts.mockResolvedValue([]),

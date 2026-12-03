@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
+import type { ContractArtifact } from "@aztec-labs/aztec.js/abi"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import type { Logger, Plugin, Rolldown } from "vite"
 import { HEADER_FILE, parseHeaderFile, type SecurityHeaders, securityHeaders } from "./headers.ts"
 import type { PublicTarget } from "./target.ts"
@@ -186,6 +188,33 @@ export function stackBuildGuard(appRoot: string): Plugin {
 			logger?.info(
 				`${GUARD_PASSED}: ${ids.length} modules, ${chunks.length} chunks, ${files.length} files, no fixture module, no ${FIXTURE_MARKER}, no build-only code outside the session chunk`,
 			)
+		},
+	}
+}
+
+/**
+ * The largest size measured to register, in Nulo 1.3.0: the token artifact as the wallet SDK serializes
+ * it into a registration (`jsonStringify`), in bytes.
+ */
+export const LARGEST_REGISTERED_BYTES = 12_580_520
+
+/** Each of `artifacts` whose registration would carry more than `limit` bytes of artifact, as `name: bytes`. */
+export function oversizedRegistrations(artifacts: Readonly<Record<string, ContractArtifact>>, limit = LARGEST_REGISTERED_BYTES): string[] {
+	return Object.entries(artifacts).flatMap(([name, a]) => {
+		const bytes = Buffer.byteLength(jsonStringify(a))
+		return bytes > limit ? [`${name}: ${bytes} bytes`] : []
+	})
+}
+
+/** Fails any build in which an artifact the page registers is larger than the largest size measured to register. */
+export function registrationSizeGuard(artifacts: Readonly<Record<string, ContractArtifact>>, limit = LARGEST_REGISTERED_BYTES): Plugin {
+	return {
+		name: "pp:registration-size",
+		apply: "build",
+		buildStart() {
+			const over = oversizedRegistrations(artifacts, limit)
+			if (over.length > 0)
+				this.error(`a registered artifact exceeds the largest size measured to register (${limit} bytes):\n  ${over.join("\n  ")}`)
 		},
 	}
 }

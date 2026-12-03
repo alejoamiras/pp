@@ -63,7 +63,7 @@ function aztecWallet() {
 /** The exits adapter over fakes at the bridge client and the Aztec wallet, with the page's live context. */
 function rig(notes: bigint[] = [40n], over: Partial<ExitDeps> = {}) {
 	const wallet = aztecWallet()
-	let held: HeldWallet | null = { epoch: 3, wallet: wallet as unknown as Wallet, grant: GRANT }
+	let held: HeldWallet | null = { epoch: 3, wallet: wallet as unknown as Wallet, grant: GRANT, kind: "extension" }
 	const ctx: { -readonly [K in keyof SendContext]: SendContext[K] } = { account: SENDER, chainId: 31337, epoch: 3, aztecAccounts: [ME] }
 	const aztec: AztecDeps = {
 		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
@@ -114,7 +114,7 @@ function rig(notes: bigint[] = [40n], over: Partial<ExitDeps> = {}) {
 		/** Replaces the live connection with a fresh wallet's, which must see no send either. */
 		replace: () => {
 			const next = aztecWallet()
-			held = { epoch: 4, wallet: next as unknown as Wallet, grant: GRANT }
+			held = { epoch: 4, wallet: next as unknown as Wallet, grant: GRANT, kind: "extension" }
 			return next
 		},
 		holdPayload: () => {
