@@ -179,7 +179,8 @@ const NEVER_SENT: ReadonlySet<unknown> = new Set([
  *
  * Only for a send whose repeat cannot move value twice. viem names insufficient funds from any error's
  * text, so it counts only over a node's refusal (-32000); a wallet that broadcast through one node and
- * reports another's refusal still breaks it.
+ * reports another's refusal still breaks it. The reading assumes a transport that sends to one endpoint:
+ * one that tries several in turn, such as viem's `fallback`, voids it.
  */
 export function neverSent(e: unknown): BridgeClientError | null {
 	const chain = causeChain(e)

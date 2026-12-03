@@ -147,7 +147,7 @@ function batchRefusal(tx: Tx, portal: Address): string | null {
 		: "a settle batch names its gas limit"
 }
 
-/** Whether Multicall3's address holds the pinned runtime; a failed read is a no, which only turns batches off. */
+/** Whether Multicall3's address holds the pinned runtime; a failed read is a no until the next batch reads it again. */
 async function pinnedMulticall(rpc: ReturnType<typeof rpcOver>): Promise<boolean> {
 	try {
 		const code = await rpc("eth_getCode", [MULTICALL3, "latest"])
@@ -201,6 +201,7 @@ export function demoSender(o: DemoSenderOptions): DemoSender {
 		if (!sameAddress(tx?.from, address)) throw refused("it sends only from its own address")
 		if (sameAddress(tx?.to, o.portal)) return rpc("eth_sendTransaction", [tx])
 		if (!sameAddress(tx?.to, MULTICALL3)) throw refused("it sends only to the portal or to Multicall3")
+		batches ||= await pinnedMulticall(rpc)
 		if (!batches) throw refused("Multicall3 does not hold its pinned code here")
 		const why = batchRefusal(tx as Tx, o.portal)
 		if (why !== null) throw refused(why)

@@ -477,7 +477,9 @@ async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t:
 
 /**
  * Settles a ready ticket from `l1`, or returns the transaction that already settled it. The result is
- * always the transaction of the portal's `ExitSettled` for the ticket's exact `(epoch, leafId)`.
+ * always the transaction of the portal's `ExitSettled` for the ticket's exact `(epoch, leafId)`. The
+ * reading of a send that went nowhere assumes `l1` sends to one endpoint; a transport that tries several
+ * in turn voids it.
  * @throws BridgeClientError `CHAIN_MISMATCH` when the wallet is on another chain at the call;
  * `RPC_FAILED` with source `UserRejectedRequestError` when the user refuses the send (`walletRefusal`
  * states what that is taken to prove), and with viem's class as source, or `CHAIN_MISMATCH`, for a send
