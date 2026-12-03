@@ -191,13 +191,17 @@ async function claimable(c: CanaryContext, r: BridgeReceipt): Promise<void> {
  */
 const sponsorHolds = (c: CanaryContext, proven: ProvenTx) => c.client.checkSponsor(proven.tx.getGasSettings().getFeeLimit().toBigInt())
 
-/** The fallback once the one transaction failed definitively: the deploy, then the claim from the deployed account. */
+/**
+ * The fallback once the one transaction failed definitively: the deploy, then the claim from the deployed account.
+ * The deploy goes out through the wallet, which proves and sends in one call, so only the claim is checked first.
+ */
 async function claimApart(c: CanaryContext, h: Holder, payload: Awaited<ReturnType<CanaryContext["client"]["claimPayload"]>>) {
 	await h.account.deploy()
 	const t0 = performance.now()
 	const proven = await h.account.prove(payload)
+	const provingMs = performance.now() - t0
 	await sponsorHolds(c, proven)
-	landed(await sendProven(c, "claim", proven, performance.now() - t0), "claim")
+	landed(await sendProven(c, "claim", proven, provingMs), "claim")
 }
 
 /**
@@ -217,8 +221,9 @@ export async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSessi
 		c.log(`deploy and claim failed before its broadcast (${errorName(e)}); deploying, then claiming`)
 		return claimApart(c, h, payload)
 	}
+	const provingMs = performance.now() - t0
 	await sponsorHolds(c, proven)
-	const out = await sendProven(c, "deployClaim", proven, performance.now() - t0)
+	const out = await sendProven(c, "deployClaim", proven, provingMs)
 	c.report.set("oneTx", out.status === "checkpointed")
 	if (out.status === "checkpointed") return
 	if (out.status === "unresolved") {

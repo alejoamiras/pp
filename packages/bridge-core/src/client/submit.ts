@@ -306,13 +306,14 @@ async function placeAll(run: Run, planned: readonly Planned[], out: Outbound, ha
  * that no longer holds, a failed write or the user's refusal, after which every record written is restored.
  */
 export async function broadcast(run: Run, planned: readonly Planned[], out: Outbound): Promise<Settled[]> {
+	// The preflight's sponsor read can be ten minutes old; a deposit whose claim no one would pay waits here
+	// instead. First, so no node read sits between the wallet checks below and the send.
+	await run.ctx.sponsorCovers()
 	// Read again through the client that signs: proving and simulation leave time for the wallet to
 	// move. Before the preflight is consumed, so a mismatch spends nothing and writes nothing; the
 	// preflight's Aztec reads stay the last ones before the send. viem's own check at the send stays,
 	// but past the handoff its error may follow a broadcast.
 	if ((await run.l1.getChainId()) !== run.ctx.deployment.chainId) throw new BridgeClientError("CHAIN_MISMATCH")
-	// The preflight's sponsor read can be ten minutes old; a deposit whose claim no one would pay waits here instead.
-	await run.ctx.sponsorCovers()
 	await run.ctx.preflights.consume(run.ctx.deployment.id, (planned[0] as Planned).spend.recipient)
 	const written = await writeAttempts(run, planned)
 	let hash: unknown

@@ -114,9 +114,18 @@ describe("the sponsor's fee floor", () => {
 
 	it("refuses an empty sponsor where fees read zero, and a node advertising no per-transaction gas", async () => {
 		expect(await code(feeNode(0n, [new GasFees(0, 0)]))).toBe("SPONSOR_SHORT")
-		const node = feeNode(10n ** 18n)
-		node.getNodeInfo.mockResolvedValue({ txsLimits: { gas: { daGas: 0, l2Gas: 2_000 } } } as never)
-		await expect(assertSponsorCovers(node)).rejects.toThrow("no per-transaction gas")
+		for (const gas of [
+			{ daGas: 0, l2Gas: 2_000 },
+			{ daGas: 1_000, l2Gas: 0 },
+		]) {
+			const node = feeNode(10n ** 18n)
+			node.getNodeInfo.mockResolvedValue({ txsLimits: { gas } } as never)
+			await expect(assertSponsorCovers(node)).rejects.toThrow("no per-transaction gas")
+			// Through the client's boundary, a node misreporting its limits is a failed read.
+			const t = await setup()
+			t.node.getNodeInfo.mockResolvedValue({ txsLimits: { gas } } as never)
+			expect(await t.code()).toBe("RPC_FAILED")
+		}
 	})
 })
 

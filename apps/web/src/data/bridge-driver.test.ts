@@ -704,7 +704,7 @@ describe("the bridge driver", () => {
 		},
 	)
 
-	test("a note consumed elsewhere never sends again; an expired pre-check is run again and any other failure keeps it", async () => {
+	test("a note consumed elsewhere never sends again; an expired pre-check or a short sponsor runs the pre-check again, any other failure keeps it", async () => {
 		const h = harness({ submitThrows: new BridgeFailure("CONSUMED_ELSEWHERE") })
 		await h.submit()
 		await h.submit()
@@ -712,6 +712,7 @@ describe("the bridge driver", () => {
 		expect(h.session.submit).toHaveBeenCalledTimes(1)
 		for (const [code, preflights] of [
 			["PREFLIGHT_REQUIRED", 2],
+			["SPONSOR_SHORT", 2],
 			["STALE", 1],
 		] as const) {
 			const p = harness({ submitThrows: new BridgeFailure(code) })

@@ -120,7 +120,7 @@ describe("the canary's attach and account steps", () => {
 })
 
 describe("the canary's deploy-and-claim step", () => {
-	it("holds the sponsor to each claim's own fee limit and sends nothing it does not cover, in one transaction or apart", async () => {
+	it("holds the sponsor to each claim's own fee limit and sends no claim it does not cover, alone or after the split's deploy", async () => {
 		const { BridgeClientError } = await import("@pp/bridge-core")
 		// 10 DA and 20 L2 gas at (1, 2) per unit: a fee limit of 50.
 		const gasSettings = GasSettings.fallback({ gasLimits: new Gas(10, 20), maxFeesPerGas: new GasFees(1, 2) })

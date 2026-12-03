@@ -369,7 +369,8 @@ const CLOSES: ReadonlySet<UiCode> = new Set(["CONSUMED_ELSEWHERE"])
 function remember(st: State, code: UiCode, note: bigint | null): void {
 	if (code === "IN_FLIGHT" && note !== null) st.inFlight = new Set([...st.inFlight, note])
 	if (CLOSES.has(code) && note !== null) st.closed.set(note, code)
-	if (code === "PREFLIGHT_REQUIRED") st.binding = null
+	// The sponsor's balance is read again by the next preflight, not proved against again on a binding that predates it.
+	if (code === "PREFLIGHT_REQUIRED" || code === "SPONSOR_SHORT") st.binding = null
 }
 
 /** Where a run is: the step a failure stops, and whether the wallet has been asked to send. */
