@@ -19,8 +19,8 @@ token and the hub, so a transaction paid through a fee-paying contract names no 
 `exit_private_pair` does the same for two of the caller's labels: the token's `burn_checked_pair`
 checks both against one root read, and one message and one ticket carry their sum, so no public call
 names either part. The transaction's landed note hashes and nullifiers are public, as for any
-transaction: for a pair alone in its transaction their counts can, with outside knowledge of the
-notes, narrow the split.
+transaction: for a pair alone in its transaction their counts can show it is a pair (more than 8
+notes spent, or two changes) and, with outside knowledge of the notes, narrow the split.
 `register_token` is the hub's only registration entrypoint; its consume and publish run on the
 local network (`test:hub`), since the TXE cannot publish. `claim_secret` and `register_hash` are the shared derivation libraries; `keystone` pins
 them against their TypeScript and Solidity mirrors. `bridge_message` (the v1 bridge contents)
