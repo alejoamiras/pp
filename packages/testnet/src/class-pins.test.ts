@@ -21,16 +21,16 @@ async function madeHere(name: string) {
 }
 
 describe("class pins", () => {
-	test("this tree builds none of the deployed files", async () => {
+	test("this tree builds exactly the deployed files its bridge contracts made", async () => {
 		// Only a tree whose bridge contracts made a file builds it; a deploy from this tree adds its file here.
 		const built: string[] = []
 		for (const name of FILES.filter((f) => !AWAITING.includes(f)))
 			if ((await classPinsProblem(read(name))) === undefined) built.push(name)
-		expect(built).toEqual([])
+		expect(built).toEqual(["testnet-own-g3.json", "testnet-pool1-g3.json"])
 	})
 
 	test("a file awaiting its deploy pins the token class this tree builds", async () => {
-		expect(AWAITING).toEqual(["testnet-own-g3.json", "testnet-pool1-g3.json"])
+		expect(AWAITING).toEqual([])
 		for (const name of AWAITING) expect(BigInt(parse(name).expected?.tokenClassId ?? 0), name).toBe(BigInt(await treeTokenClassId()))
 	})
 
