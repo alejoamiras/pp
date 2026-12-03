@@ -1,5 +1,6 @@
 {
 	"burn_checked_for_exit": 48906,
+	"burn_checked_pair": 89383,
 	"burn_for_exit": 36907,
 	"mint_from_bridge": 7921,
 	"open_request": 31629,
@@ -8,5 +9,7 @@
 	"shield": 53132,
 	"transfer_private": 71253,
 	"transfer_private_labels": 10820,
-	"unshield": 47228
+	"transfer_private_pair": 131339,
+	"unshield": 47228,
+	"unshield_pair": 87731
 }

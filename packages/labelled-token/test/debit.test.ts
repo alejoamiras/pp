@@ -3,9 +3,10 @@ import { describe, expect, test } from "vitest"
 import { clean, compact, functions, literal, sources, uses } from "./noir-source"
 
 // A private debit nullifies notes and must give the excess back to their owner under the same label.
-// `LabelledBalanceSet::sub` does both, and every step of it is pinned here. Only `balance_set.nr` builds or
-// empties a note set, production code names none of the aztec-nr note calls listed below, and the token
-// pushes no raw nullifier but its four, so no debit skips the balance check or sends the change elsewhere.
+// `LabelledBalanceSet::sub`, and `sub_pair` for two parts, do both, and every step of each is pinned here.
+// Only `balance_set.nr` builds or empties a note set, production code names none of the aztec-nr note calls
+// listed below, and the token pushes no raw nullifier but its four, so no debit skips the balance check or
+// sends the change elsewhere.
 // Credits, who is paid and how much, are not pinned here.
 
 const SET = "labelled_token/src/balance_set.nr"
@@ -70,9 +71,9 @@ describe("private debit", () => {
 		return { signature: compact(`${f.head} ${signature}`.trim()), body: compact(set.slice(f.open + 1, f.close)) }
 	}
 
-	test("only balance_set.nr reaches a note set, and only sub takes notes out of one", () => {
+	test("only balance_set.nr reaches a note set, and only sub and sub_pair take notes out of one", () => {
 		expect(uses(all, "pop_notes")).toEqual([`${SET}:try_sub`])
-		expect(uses(all, "try_sub").sort()).toEqual([`${SET}:`, `${SET}:sub`])
+		expect(uses(all, "try_sub").sort()).toEqual([`${SET}:`, `${SET}:sub`, `${SET}:sub_pair`, `${SET}:sub_pair`])
 		// The one test helper that writes notes straight into a set, private to its test module.
 		expect(uses(all, "PrivateSet").sort()).toEqual([`${SET}:`, `${SET}:new`, `${VIEWS}:credit_labels`])
 		expect(
@@ -107,6 +108,17 @@ describe("private debit", () => {
 		expect(sub.body).toMatch(new RegExp(steps))
 		for (const [name, pinned] of Object.entries(PINNED))
 			expect(one(name), name).toEqual({ signature: compact(pinned.signature), body: compact(pinned.body) })
+	})
+
+	test("and sub_pair is sub for two parts: both covered and checked before either change", () => {
+		const pair = one("sub_pair")
+		expect(pair.signature).toBe("pub fn sub_pair(self,labels:[Field;2],amounts:[u128;2])")
+		const take = (i: number, name: string) => `let ${name}=self\\.try_sub\\(labels\\[${i}\\],amounts\\[${i}\\]\\);`
+		const check = (i: number, ref: string) => `assert\\(${ref}>=amounts\\[${i}\\],${literal("Balance too low")}\\);`
+		const change = (i: number, ref: string) => `self\\.add_own\\(labels\\[${i}\\],${ref}-amounts\\[${i}\\]\\);`
+		// The second name must differ from the first, or both checks would read the second part's notes.
+		const steps = `^${take(0, "(\\w+)")}${take(1, "(?!\\1\\b)(\\w+)")}${check(0, "\\1")}${check(1, "\\2")}${change(0, "\\1")}${change(1, "\\2")}$`
+		expect(pair.body).toMatch(new RegExp(steps))
 	})
 
 	test("the reader finds a body past an array type in the signature, and only a body", () => {

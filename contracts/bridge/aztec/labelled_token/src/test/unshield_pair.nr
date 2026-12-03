@@ -57,15 +57,26 @@ unconstrained fn unshield_pair_credits_the_sum_once() {
     assert_eq(held(s, K), 25);
 }
 
-// One note: the second part can only spend the first part's change, written earlier in the same call.
+// Each part takes its own notes: 30 covers the first, 20 the second, and both changes return under `L`.
 #[test]
 unconstrained fn unshield_pair_same_label_conserves_value() {
     let s = setup();
-    mint(s, s.user, 50, L);
+    mint(s, s.user, 30, L);
+    mint(s, s.user, 20, L);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     unshield_pair(s, [part(20, 0), part(15, 0)]);
     assert_eq(public_balance(s, s.user), 35);
     assert_eq(held(s, L), 15);
+}
+
+// One note covers the sum but not two parts: the first part takes it, and its change is written only after
+// both parts are covered.
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn unshield_pair_same_label_one_note_refused() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    unshield_pair(s, [part(20, 0), part(15, 0)]);
 }
 
 // Each part's 8-note cap, both full and both making change: 16 note nullifiers, the call's limit, since

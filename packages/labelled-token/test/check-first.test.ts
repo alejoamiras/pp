@@ -3,20 +3,25 @@ import { describe, expect, test } from "vitest"
 import { bodies, compact, literal, sources } from "./noir-source"
 
 // A contract function makes every check that can fail (an assert, a registry read, a label's proof, an
-// address's validity, or a call to a function that makes one) before it writes a note or delivers a
-// message: simulating a delivery asks the node for the sender's tags, and a check that fails afterwards
-// has made that request for a transaction that will never exist. The rule is read from source, statement
-// by statement; a check in a branch, loop or closure of a function that writes is refused, since it may
-// run after a write or not at all. Public functions are left out: they run after every private write, and
-// a private function's call of one is an enqueue. The rule does not see a call through a selector
-// (`pay-label.test.ts` bans those in the token), a function passed by value, or a writer named `new`
-// other than `PartialLabelledNote::new`. Macros, renaming imports and production code that reaches into a
-// `test` module are refused outright.
+// address's validity, a consumed L1-to-L2 message, or a call to a function that makes one) before it
+// writes a note or delivers a message: simulating a delivery asks the node for the sender's tags, and a
+// check that fails afterwards has made that request for a transaction that will never exist. The rule is
+// read from source, statement by statement; a check in a branch, loop or closure of a function that
+// writes is refused, since it may run after a write or not at all. Public functions are left out: they run
+// after every private write, and a private function's call of one is an enqueue. The rule does not see a
+// call through a selector (`pay-label.test.ts` bans those in the token), a function passed by value, or a
+// writer named `new` other than `PartialLabelledNote::new`. aztec-nr's own checks inside a delivery (a
+// reused handshake, the tag sequence's predecessor) run after its tag lookup, out of the contract's reach.
+// Macros, renaming imports and production code that reaches into a `test` module are refused outright.
 
 const TOKEN = "labelled_token/src/main.nr"
 /** Calls of `names`, turbofish included; group 1 is the name. */
 const call = (names: string) => new RegExp(`\\b(${names})(::<[^;{}]*?>)?\\(`, "g")
-const CHECKS = [call("assert|check_label|birth_intake_at_anchor|is_valid|to_address_point")]
+const CHECKS = [
+	call(
+		"assert|assert_eq|check_label|birth_intake_at_anchor|is_valid|to_address_point|consume_l1_to_l2_message|public_storage_historical_read",
+	),
+]
 const WRITES = [
 	call(
 		"add|add_own|sub|insert|deliver|deliver_to|deliver_offchain_message|do_private_message_delivery|create_note|push_note_hash|emit_private_log_unsafe|emit_raw_note_log_unsafe|emit_event_in_private|emit_contract_class_log",
@@ -129,7 +134,9 @@ describe("every check comes before the first write", () => {
 				.sort(),
 		).toEqual([
 			"_checked_debit",
+			"_checked_debit_pair",
 			"burn_checked_for_exit",
+			"burn_checked_pair",
 			"burn_for_exit",
 			"mint_from_bridge",
 			"open_request",
@@ -137,7 +144,9 @@ describe("every check comes before the first write", () => {
 			"shield",
 			"transfer_private",
 			"transfer_private_labels",
+			"transfer_private_pair",
 			"unshield",
+			"unshield_pair",
 		])
 	})
 

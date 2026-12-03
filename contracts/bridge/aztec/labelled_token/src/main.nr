@@ -13,11 +13,11 @@ pub contract LabelledToken {
     use crate::{
         balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
         note::{PartialLabelledNote, self_delivery},
-        parts::{debit_parts, LabelPart},
+        parts::LabelPart,
     };
     use asp_registry::AspRootRegistry;
     use asp_registry::label_check::{
-        assert_current, birth_intake_at_anchor, check_label, expire_at_anchor, LabelPath,
+        assert_current, birth_intake_at_anchor, check_label, check_labels, expire_at_anchor, LabelPath,
     };
     use aztec::{
         context::PrivateContext,
@@ -176,11 +176,10 @@ pub contract LabelledToken {
     /// zero part.
     #[external("private")]
     fn burn_checked_pair(from: AztecAddress, parts: [LabelPart; 2]) {
-        assert(self.msg_sender() == self.storage.config.read().minter, "caller is not minter");
+        assert_minter(self.msg_sender(), self.storage.config.read().minter);
         // As for one label: the burns, their change and the caller's message revert with the public step.
-        assert(self.context.in_revertible_phase(), "setup phase");
-        let registry = self.storage.config.read().registry;
-        let (anchored_root, _) = debit_parts(self.context, registry, self.storage.private_balances.at(from), parts);
+        assert_revertible(self.context);
+        let (anchored_root, _) = self.internal._checked_debit_pair(from, parts);
         self.enqueue_self.finish_checked_burn(anchored_root);
     }
 
@@ -206,14 +205,11 @@ pub contract LabelledToken {
     #[external("private")]
     fn transfer_private_pair(to: AztecAddress, parts: [LabelPart; 2]) {
         assert(!to.is_zero(), "zero recipient");
-        // As for a mint: an off-curve recipient's note is encrypted to a random key.
-        assert(to.is_valid(), "invalid recipient");
-        let registry = self.storage.config.read().registry;
-        let _ = debit_parts(self.context, registry, self.storage.private_balances.at(self.msg_sender()), parts);
+        assert_deliverable(to);
+        let _ = self.internal._checked_debit_pair(self.msg_sender(), parts);
         let recipient = self.storage.private_balances.at(to);
-        for i in 0..2 {
-            recipient.add(parts[i].label, parts[i].amount);
-        }
+        recipient.add(parts[0].label, parts[0].amount);
+        recipient.add(parts[1].label, parts[1].amount);
     }
 
     /// Pays `to` from up to `MAX_LABELS` of the caller's labels, all or nothing. Slot `i` pays
@@ -267,10 +263,9 @@ pub contract LabelledToken {
     #[external("private")]
     fn unshield_pair(parts: [LabelPart; 2]) {
         // As for one label: the spends, their change and the queued credit must all be revertible.
-        assert(self.context.in_revertible_phase(), "setup phase");
+        assert_revertible(self.context);
         let owner = self.msg_sender();
-        let registry = self.storage.config.read().registry;
-        let (anchored_root, sum) = debit_parts(self.context, registry, self.storage.private_balances.at(owner), parts);
+        let (anchored_root, sum) = self.internal._checked_debit_pair(owner, parts);
         self.enqueue_self.finish_unshield(owner, sum, anchored_root);
     }
 
@@ -438,6 +433,21 @@ pub contract LabelledToken {
         let root = check_label(self.context, self.storage.config.read().registry, label, path).root;
         self.storage.private_balances.at(owner).sub(label, amount);
         root
+    }
+
+    /// `_checked_debit` for two parts, both labels proved against one root read at the anchor: returns that
+    /// root and the parts' sum.
+    #[internal("private")]
+    fn _checked_debit_pair(owner: AztecAddress, parts: [LabelPart; 2]) -> (Field, u128) {
+        assert(parts[0].amount != 0, "zero amount");
+        assert(parts[1].amount != 0, "zero amount");
+        // Summed before any write: an overflow fails like a check.
+        let sum = parts[0].amount + parts[1].amount;
+        let labels = [parts[0].label, parts[1].label];
+        let registry = self.storage.config.read().registry;
+        let root = check_labels(self.context, registry, labels, [parts[0].path, parts[1].path]).root;
+        self.storage.private_balances.at(owner).sub_pair(labels, [parts[0].amount, parts[1].amount]);
+        (root, sum)
     }
 
     /// The unshield check's public half: the root the private step proved against is still the

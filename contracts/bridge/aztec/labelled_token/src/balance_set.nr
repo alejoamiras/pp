@@ -69,12 +69,25 @@ impl LabelledBalanceSet<&mut PrivateContext> {
         }
     }
 
-    /// Spends `amount` of `label`: the only debit of the set, so a spend's change always returns to its
-    /// owner under the same label. Fails with "Balance too low" unless at most `MAX_NOTES` notes cover it.
+    /// Spends `amount` of `label`: with `sub_pair`, the set's only debit, so a spend's change always
+    /// returns to its owner under the same label. Fails with "Balance too low" unless at most `MAX_NOTES`
+    /// notes cover it.
     pub fn sub(self, label: Field, amount: u128) {
         let taken = self.try_sub(label, amount);
         assert(taken >= amount, "Balance too low");
         self.add_own(label, taken - amount);
+    }
+
+    /// `sub` for two parts, both covered before either change is written, so a pair checks everything
+    /// before its first write. The second part therefore cannot spend the first's change, even under the
+    /// same label.
+    pub fn sub_pair(self, labels: [Field; 2], amounts: [u128; 2]) {
+        let taken0 = self.try_sub(labels[0], amounts[0]);
+        let taken1 = self.try_sub(labels[1], amounts[1]);
+        assert(taken0 >= amounts[0], "Balance too low");
+        assert(taken1 >= amounts[1], "Balance too low");
+        self.add_own(labels[0], taken0 - amounts[0]);
+        self.add_own(labels[1], taken1 - amounts[1]);
     }
 
     /// Nullifies up to `MAX_NOTES` notes of `label`, largest first, stopping once `amount` is covered.
