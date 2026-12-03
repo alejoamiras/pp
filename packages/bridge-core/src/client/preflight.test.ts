@@ -1,13 +1,26 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { ProtocolContractAddress } from "@aztec-labs/protocol-contracts"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
+import { GasFees } from "@aztec-labs/stdlib/gas"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { describe, expect, it, vi } from "vitest"
 import { DEPLOYMENT, offCurveAddress, randomRecipient } from "../test/client-fakes"
 import { sponsoredFpcAddress } from "./payload"
-import { PREFLIGHT_TTL_MS, Preflights, preflight } from "./preflight"
+import { assertSponsorCovers, PREFLIGHT_TTL_MS, Preflights, preflight } from "./preflight"
 
-async function setup(o: { listed?: boolean; fpc?: boolean; simulates?: boolean; network?: readonly [number, bigint] } = {}) {
+/**
+ * A node whose sponsor holds `balance`. A send's fee limit there is 18,000: the per-transaction limits (1,000 DA,
+ * 2,000 L2 gas) at the predicted fee with the higher L2 price, (1, 5), times 1.5 rounded up per dimension, (2, 8).
+ */
+const feeNode = (balance: bigint, predicted = [new GasFees(2, 3), new GasFees(1, 5)], current = new GasFees(4, 6)) => ({
+	getPublicStorageAt: vi.fn(async () => new Fr(balance)),
+	getNodeInfo: vi.fn(async () => ({ txsLimits: { gas: { daGas: 1_000, l2Gas: 2_000 } } }) as never),
+	getPredictedMinFees: vi.fn(async () => predicted),
+	getCurrentMinFees: vi.fn(async () => current),
+})
+const LIMIT = 18_000n
+
+async function setup(o: { listed?: boolean; fpc?: bigint; simulates?: boolean; network?: readonly [number, bigint] } = {}) {
 	const recipient = await randomRecipient()
 	const [chainId, version] = o.network ?? [DEPLOYMENT.chainId, DEPLOYMENT.rollupVersion]
 	const wallet = {
@@ -19,7 +32,7 @@ async function setup(o: { listed?: boolean; fpc?: boolean; simulates?: boolean; 
 		}),
 	}
 	// The Fee Juice balance slot the node is asked for; an FPC that is absent holds nothing.
-	const node = { getPublicStorageAt: vi.fn(async () => new Fr(o.fpc === false ? 0n : 10n ** 18n)) }
+	const node = feeNode(o.fpc ?? 10n ** 18n)
 	const preflights = new Preflights()
 	const ctx = { deployment: DEPLOYMENT, node, preflights }
 	const code = (r = recipient) =>
@@ -48,13 +61,31 @@ describe("preflight", () => {
 		["a wallet on another L1 chain", { network: [1, DEPLOYMENT.rollupVersion] }, "CHAIN_MISMATCH"],
 		["a wallet on another rollup version", { network: [DEPLOYMENT.chainId, 2n] }, "CHAIN_MISMATCH"],
 		["an address the wallet lacks", { listed: false }, "RECIPIENT_NOT_IN_WALLET"],
-		["a network whose SponsoredFPC holds no Fee Juice", { fpc: false }, "FEE_PATH_FAILED"],
+		["a network whose SponsoredFPC holds no Fee Juice", { fpc: 0n }, "FEE_PATH_FAILED"],
+		["a SponsoredFPC holding one unit less than a send's fee limit", { fpc: LIMIT - 1n }, "FEE_PATH_FAILED"],
 		["an account whose sponsored transaction cannot simulate", { simulates: false }, "FEE_PATH_FAILED"],
 	] as const)("refuses %s and records nothing", async (name, o, expected) => {
 		const t = await setup(o)
 		const r = name === "an invalid point" ? await offCurveAddress() : t.recipient
 		expect(await t.code(r)).toBe(expected)
 		expect(() => t.preflights.require(DEPLOYMENT.id, r)).toThrow(expect.objectContaining({ code: "PREFLIGHT_REQUIRED" }))
+	})
+})
+
+describe("the sponsor's fee floor", () => {
+	const code = (node: ReturnType<typeof feeNode>) =>
+		assertSponsorCovers(node).then(
+			() => "ok",
+			(e: { code: string }) => e.code,
+		)
+
+	it("passes a sponsor holding exactly the fee limit a send declares, and refuses one unit less", async () => {
+		expect([await code(feeNode(LIMIT)), await code(feeNode(LIMIT - 1n))]).toEqual(["ok", "FEE_PATH_FAILED"])
+	})
+
+	it("takes the current minimum fee when the node predicts none", async () => {
+		// (4, 6) times 1.5 is (6, 9): 6 × 1,000 + 9 × 2,000.
+		expect([await code(feeNode(23_999n, [])), await code(feeNode(24_000n, []))]).toEqual(["FEE_PATH_FAILED", "ok"])
 	})
 })
 

@@ -32,7 +32,7 @@ vi.mock("../keyfile", async (actual) => ({ ...(await actual<typeof import("../ke
 vi.mock("../manifest", async (actual) => ({ ...(await actual<typeof import("../manifest")>()), toStackManifest: () => ({}) }))
 vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: () => "/no-circuits" }))
 
-const { runCanary } = await import("./run")
+const { deployAndClaim, runCanary } = await import("./run")
 
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
 const OWNER_KEY = `0x${"11".repeat(32)}` as Hex
@@ -115,5 +115,16 @@ describe("the canary's attach and account steps", () => {
 			// A refusal at the watch opens no session.
 			expect(m.openBridgeSession.mock.calls.length, name).toBe(0)
 		}
+	})
+})
+
+describe("the canary's deploy-and-claim step", () => {
+	it("stops before building or proving the claim when the SponsoredFPC holds less than its fee limit", async () => {
+		const { BridgeClientError } = await import("@pp/bridge-core")
+		const client = { checkFeePath: vi.fn(async () => Promise.reject(new BridgeClientError("FEE_PATH_FAILED"))), claimPayload: vi.fn() }
+		const account = { proveDeployAndClaim: vi.fn(), deploy: vi.fn() }
+		const c = { client } as never
+		await expect(deployAndClaim(c, { account } as never, {} as never, {} as never)).rejects.toMatchObject({ code: "FEE_PATH_FAILED" })
+		expect([client.claimPayload, account.proveDeployAndClaim, account.deploy].map((f) => f.mock.calls.length)).toEqual([0, 0, 0])
 	})
 })

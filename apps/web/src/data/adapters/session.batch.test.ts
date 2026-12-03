@@ -137,6 +137,7 @@ async function rig() {
 	const client = {
 		records: vi.fn(async () => [view("r1", 91n, "claimable"), view("r2", 92n, "claimable")]),
 		recover: vi.fn(async () => []),
+		checkFeePath: vi.fn(async () => {}),
 		claimCall: vi.fn(async (_s: unknown, r: BridgeReceipt) => claimPart(r.nullifier)),
 		submitBatch: vi.fn(async (): Promise<readonly BatchItem[]> => []),
 		waitClaimable: vi.fn(async () => {}),
@@ -269,6 +270,14 @@ describe("the stack session's batches", () => {
 			[HUB, "claim_from_pool"],
 		])
 		expect(r.sends).toHaveLength(1)
+	})
+
+	test("a chunk the sponsor cannot pay for fails before the wallet sees it", async () => {
+		const r = await rig()
+		const { BridgeClientError } = await import("@pp/bridge-core")
+		r.client.checkFeePath.mockRejectedValueOnce(new BridgeClientError("FEE_PATH_FAILED"))
+		await expect(r.batch.claim(["r1", "r2"], on, checked(70n, 70n))).rejects.toMatchObject({ code: "FEE_PATH_FAILED" })
+		expect([r.wallet.sendTx.mock.calls.length, r.client.claimCall.mock.calls.length]).toEqual([0, 0])
 	})
 
 	test("a chunk whose recover read fails still names the record the journal read claimed, and the driver places that pick claimed", async () => {

@@ -33,7 +33,7 @@ import { laggingTolerant } from "./lagging"
 import { MAX_SETTLES } from "./multicall"
 import { type SettleOutcome, type SettlePlan, settleBatch } from "./settle-batch"
 import { bridgeNode } from "./node-transport"
-import { type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
+import { assertSponsorCovers, type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
 import { prepareBridgeSpend } from "./prepare"
 import { type RecordsContext, type RecoveredBridge, records, recover } from "./records"
 import type { BridgeSession } from "./session"
@@ -54,6 +54,11 @@ export interface BridgeClient {
 	 * @throws BridgeClientError `RECIPIENT_INVALID`, `CHAIN_MISMATCH`, `RECIPIENT_NOT_IN_WALLET`, `FEE_PATH_FAILED`
 	 */
 	preflight(a: { recipient: AztecAddress; wallet: PreflightWallet }): Promise<void>
+	/**
+	 * Checks, right before a sponsored claim, that the SponsoredFPC still holds the fee limit the claim declares.
+	 * @throws BridgeClientError `FEE_PATH_FAILED` when it holds less
+	 */
+	checkFeePath(): Promise<void>
 	/** Sends a checked bridge spend; see `submit` for the checks, the journal and the outcome codes. */
 	submit(spend: PreparedBridgeSpend, l1: WalletClient, s: BridgeSession, o?: SubmitOptions): Promise<BridgeReceipt>
 	/**
@@ -216,6 +221,11 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		atCall(read, (a) => guarded(async () => build((await exitContext()).deployment, a)))
 	return Object.freeze({
 		preflight: async (a) => preflight({ deployment: await deployment(), node, preflights }, a),
+		checkFeePath: () =>
+			guarded(async () => {
+				await deployment()
+				await assertSponsorCovers(node)
+			}),
 		submit: (spend, l1, s, o) => submit(submitContext, spend, l1, s, o),
 		submitBatch: (spends, l1, s, o) => submitBatch(() => submitContext(true), spends, l1, s, o),
 		batchLimits: () =>

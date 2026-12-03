@@ -1,5 +1,6 @@
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { Gas, GasSettings, ManaUsageEstimate } from "@aztec-labs/stdlib/gas"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { ExecutionPayload } from "@aztec-labs/stdlib/tx"
@@ -82,15 +83,49 @@ export class Preflights {
 /** The wallet surface preflight uses: its network, its accounts, and a simulation from one of them. */
 export type PreflightWallet = Pick<Wallet, "getChainInfo" | "getAccounts" | "simulateTx">
 
-/** The node surface preflight uses: public storage, where the FPC's Fee Juice balance lives. */
-export type PreflightNode = Pick<AztecNode, "getPublicStorageAt">
+/**
+ * The node surface preflight uses: public storage, where the FPC's Fee Juice balance lives, and the per-transaction
+ * gas limits and predicted minimum fees a send's fee limit comes from.
+ */
+export type PreflightNode = Pick<AztecNode, "getPublicStorageAt" | "getNodeInfo" | "getPredictedMinFees" | "getCurrentMinFees">
+
+/** The factor aztec.js 6.0.0's BaseWallet puts on the minimum fee of a send that names no fees of its own. */
+const MIN_FEE_PADDING = 1.5
+
+/**
+ * The fee limit a wallet declares for a send that names no gas settings, as aztec.js 6.0.0's BaseWallet builds it:
+ * the node's per-transaction gas limits at the worst predicted minimum fee times {@link MIN_FEE_PADDING}. The node
+ * admits a transaction only when its fee payer holds this much, whatever the transaction then uses, and its pool
+ * also deducts the fee limit of each pending transaction the payer sponsors ahead of it.
+ */
+async function sendFeeLimit(node: PreflightNode): Promise<bigint> {
+	const [{ txsLimits }, predicted] = await Promise.all([node.getNodeInfo(), node.getPredictedMinFees(ManaUsageEstimate.Limit)])
+	const worst =
+		predicted.length === 0 ? await node.getCurrentMinFees() : predicted.reduce((w, f) => (f.feePerL2Gas > w.feePerL2Gas ? f : w))
+	const gasLimits = new Gas(txsLimits.gas.daGas, txsLimits.gas.l2Gas)
+	return GasSettings.fallback({ gasLimits, maxFeesPerGas: worst.mul(MIN_FEE_PADDING) })
+		.getFeeLimit()
+		.toBigInt()
+}
+
+/**
+ * Checks that the SponsoredFPC holds the fee limit a sponsored send declares. Necessary, not sufficient: other
+ * sponsored sends can spend from it, or hold part of it in the node's pool, between this read and the node
+ * admitting the next one.
+ * @throws BridgeClientError `FEE_PATH_FAILED` when it holds less
+ */
+export async function assertSponsorCovers(node: PreflightNode): Promise<void> {
+	const [balance, limit] = await Promise.all([getFeeJuiceBalance(await sponsoredFpcAddress(), node as AztecNode), sendFeeLimit(node)])
+	if (balance < limit) throw new BridgeClientError("FEE_PATH_FAILED")
+}
 
 /**
  * Checks that `recipient` can claim: a valid address, a wallet on the deployment's network, one of
- * that wallet's own accounts (only the recipient's account can claim), a SponsoredFPC holding Fee
- * Juice, and an empty transaction from it, paid by that FPC, simulating. EmbeddedWallet simulates with
- * a stub account, so there this tests the fee path, not the account's deployment. The FPC is probed by
- * its balance: a network's genesis FPC is never published as an instance, so the node serves none for it.
+ * that wallet's own accounts (only the recipient's account can claim), a SponsoredFPC holding the fee limit
+ * a sponsored send declares ({@link assertSponsorCovers}), and an empty transaction from it, paid by that FPC,
+ * simulating. EmbeddedWallet simulates with a stub account, so there this tests the fee path, not the
+ * account's deployment. The FPC is probed by its balance: a network's genesis FPC is never published as an
+ * instance, so the node serves none for it.
  * On success `preflights` keeps the wallet for this deployment and recipient for ten minutes.
  * @throws BridgeClientError `RECIPIENT_INVALID`, `CHAIN_MISMATCH`, `RECIPIENT_NOT_IN_WALLET`, `FEE_PATH_FAILED`
  */
@@ -108,8 +143,7 @@ export function preflight(
 		const wanted = recipient.toString().toLowerCase()
 		if (!(await wallet.getAccounts()).some((x) => x.item.toString().toLowerCase() === wanted))
 			throw new BridgeClientError("RECIPIENT_NOT_IN_WALLET")
-		if ((await getFeeJuiceBalance(await sponsoredFpcAddress(), ctx.node as AztecNode)) === 0n)
-			throw new BridgeClientError("FEE_PATH_FAILED")
+		await assertSponsorCovers(ctx.node)
 		const empty = await sponsored(new ExecutionPayload([], [], []))
 		await wallet.simulateTx(empty, { from: recipient }).catch(() => {
 			throw new BridgeClientError("FEE_PATH_FAILED")

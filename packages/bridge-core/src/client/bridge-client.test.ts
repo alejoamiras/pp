@@ -1,6 +1,7 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
+import { GasFees } from "@aztec-labs/stdlib/gas"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import type { LabelPath } from "@pp/bridge-spec"
 import { BOUNDED_HTTP_KEY } from "@pp/l1-http"
@@ -120,7 +121,11 @@ function setup(o: Setup = {}) {
 			l1ChainId: o.l1ChainId ?? 31337,
 			rollupVersion: o.rollupVersion ?? 1,
 			l1ContractAddresses: { inboxAddress: INBOX, outboxAddress: OUTBOX },
+			txsLimits: { gas: { daGas: 1_000, l2Gas: 1_000 } },
 		})),
+		// Free gas: a send's fee limit is zero, so the sponsor's balance always covers it.
+		getPredictedMinFees: vi.fn(async () => []),
+		getCurrentMinFees: vi.fn(async () => GasFees.empty()),
 		getPublicStorageAt: vi.fn(storageWith(BigInt(PORTAL))),
 		// This commit's hub at HUB, its token everywhere else (the registry included, which need only exist).
 		getContract: vi.fn(async (address: { toString(): string }) => {
@@ -167,6 +172,13 @@ describe("createBridgeClient", () => {
 		const pool = fakePool()
 		await expect(t.client.records(await openSession(pool))).rejects.toMatchObject({ code })
 		expect(pool.notes).not.toHaveBeenCalled()
+	})
+
+	it("checks the fee path against a send's fee limit: FEE_PATH_FAILED when the sponsor holds less", async () => {
+		const t = setup()
+		await expect(t.client.checkFeePath()).resolves.toBeUndefined()
+		t.node.getCurrentMinFees.mockResolvedValue(new GasFees(10n ** 18n, 10n ** 18n))
+		await expect(t.client.checkFeePath()).rejects.toMatchObject({ code: "FEE_PATH_FAILED" })
 	})
 
 	it("reports a binding read that fails as RPC_FAILED, and a hub with no binding for the asset as DEPLOYMENT_MISMATCH", async () => {

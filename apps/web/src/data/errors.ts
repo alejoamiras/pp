@@ -102,7 +102,7 @@ const MESSAGES: Record<UiCode, string> = {
 	CHAIN_MISMATCH: "Your Ethereum wallet is on another network. Switch it to this app's network, then try again.",
 	RECIPIENT_INVALID: "That Aztec address cannot receive funds.",
 	RECIPIENT_NOT_IN_WALLET: "That Aztec account is not in the connected wallet. Connect the wallet that holds it.",
-	FEE_PATH_FAILED: "Your Aztec account cannot pay for the claim yet. Try again in a moment.",
+	FEE_PATH_FAILED: "The bridge's fee sponsor cannot pay for the claim right now. Nothing is lost; try again later.",
 	PREFLIGHT_REQUIRED: "The pre-check expired; nothing was sent. Run it again.",
 	SPEND_MISMATCH: "The prepared spend failed its checks, so nothing was sent.",
 	SENDER_IS_OWNER: "Switch your Ethereum wallet to a separate account: sending from the pool owner's address links it to this bridge.",

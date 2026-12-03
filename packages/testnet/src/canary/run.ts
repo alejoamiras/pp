@@ -196,7 +196,9 @@ async function claimApart(c: CanaryContext, h: Holder, payload: Awaited<ReturnTy
  * checkpointed revert splits it; any other open outcome sends nothing more.
  * @throws CanaryError `I10_UNRESOLVED`
  */
-async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSession, r: BridgeReceipt): Promise<void> {
+export async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSession, r: BridgeReceipt): Promise<void> {
+	// A SponsoredFPC holding less than the claim's fee limit fails here, before anything is sent on L2.
+	await c.client.checkFeePath()
 	const payload = await c.client.claimPayload(s, r)
 	const t0 = performance.now()
 	let proven: ProvenTx
