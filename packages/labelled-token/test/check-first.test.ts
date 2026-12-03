@@ -17,6 +17,7 @@ import { bodies, compact, literal, sources } from "./noir-source"
 // Macros, renaming imports and production code that reaches into a `test` module are refused outright.
 
 const TOKEN = "labelled_token/src/main.nr"
+const HUB = "token_bridge_hub/src/main.nr"
 /** Calls of `names`, turbofish included; group 1 is the name. */
 const call = (names: string) => new RegExp(`\\b(${names})(::<[^{}]*?>)?\\(`, "g")
 const CHECKS = [
@@ -152,17 +153,28 @@ describe("every check comes before the first write", () => {
 		])
 	})
 
-	// Checked arithmetic is no call, so the rule cannot see it: the token's one sum that can overflow is pinned here.
-	test("and the unshield pair sums its parts before its debit", () => {
-		const body = contract.find((f) => f.path === TOKEN && f.name === "unshield_pair")?.body ?? ""
-		const binding = "let sum=parts[0].amount+parts[1].amount;"
-		const sum = body.indexOf(binding)
-		// Bound once, unconditionally, before the debit, and the binding is what the credit gets.
-		expect(body.split("let sum").length).toBe(2)
+	// Checked arithmetic is no call, so the rule cannot see it: the two pair sums that can overflow are pinned
+	// here, each bound once, unconditionally, before the debit, and passed on as that binding.
+	test.each([
+		[TOKEN, "unshield_pair", "sum", "_checked_debit_pair(", "finish_unshield(owner,sum,anchored_root)"],
+		[HUB, "exit_private_pair", "amount", "burn_checked_pair(", "_exit_ticket(token,payee,amount)"],
+	])("and %s's %s sums its parts before its debit", (path, name, binding, debit, use) => {
+		const body = contract.find((f) => f.path === path && f.name === name)?.body ?? ""
+		const sum = body.indexOf(`let ${binding}=parts[0].amount+parts[1].amount;`)
+		expect(body.split(`let ${binding}`).length).toBe(2)
 		expect(sum).toBeGreaterThan(-1)
 		expect(topLevel(body, sum)).toBe(true)
-		expect(sum).toBeLessThan(body.indexOf("_checked_debit_pair("))
-		expect(body).toContain("finish_unshield(owner,sum,anchored_root)")
+		expect(sum).toBeLessThan(body.indexOf(debit))
+		expect(body).toContain(use)
+	})
+
+	// The send pair's two deliveries each push one nullifier in its call after the debit; the others push none.
+	test("and each pair reserves the nullifiers it pushes after its debit", () => {
+		const debit = (name: string) =>
+			contract.find((f) => f.path === TOKEN && f.name === name)?.body.match(/_checked_debit_pair\([^;]*\)/g)
+		expect(debit("transfer_private_pair")).toEqual(["_checked_debit_pair(self.msg_sender(),parts,2)"])
+		expect(debit("unshield_pair")).toEqual(["_checked_debit_pair(owner,parts,0)"])
+		expect(debit("burn_checked_pair")).toEqual(["_checked_debit_pair(from,parts,0)"])
 	})
 
 	test("with no macro, renaming import or reach into a test module that could hide a check or a write", () => {

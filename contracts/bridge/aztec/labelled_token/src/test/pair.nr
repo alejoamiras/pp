@@ -172,6 +172,38 @@ unconstrained fn pair_failure_unused_part() {
     pair(s, s.admin, [LabelPart { amount: 20, label: L, path: POOL_PATHS[0] }, LabelPart { amount: 0, label: K, path: POOL_PATHS[1] }]);
 }
 
+#[test(should_fail_with = "zero amount")]
+unconstrained fn pair_failure_first_part_zero() {
+    let s = setup();
+    mint(s, s.user, 40, K);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    pair(s, s.admin, [LabelPart { amount: 0, label: L, path: POOL_PATHS[0] }, part(20, 1)]);
+}
+
+// The second label's proof refuses a zero-depth path as the first label's does.
+#[test(should_fail_with = "path depth zero")]
+unconstrained fn pair_failure_second_part_depth_zero() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    mint(s, s.user, 40, K);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    let mut path = POOL_PATHS[1];
+    path.depth = 0;
+    pair(s, s.admin, [part(20, 0), LabelPart { amount: 20, label: K, path }]);
+}
+
+// Under one label each part takes its own notes: 30 covers the first, 20 the second.
+#[test]
+unconstrained fn pair_same_label_takes_its_own_notes() {
+    let s = setup();
+    mint(s, s.user, 30, L);
+    mint(s, s.user, 20, L);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    pair(s, s.admin, [part(20, 0), part(15, 0)]);
+    assert_eq(balance(s, s.admin), 35);
+    assert_eq(balance(s, s.user), 15);
+}
+
 #[test(should_fail_with = "zero recipient")]
 unconstrained fn pair_failure_zero_recipient() {
     let s = setup();
