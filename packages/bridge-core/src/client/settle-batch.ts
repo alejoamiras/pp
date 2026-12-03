@@ -121,8 +121,9 @@ async function readOutcomes(c: ExitContext, sent: readonly Live[], hash: Hash, o
  * not change during the call; `BridgeClient.settleBatch` copies it at its call.
  * @throws RangeError for anything but 1 to `MAX_SETTLES` distinct tickets of one payee, before any read
  * @throws BridgeClientError `STAGE_UNSUPPORTED` where Multicall3's pinned code is missing; `RPC_FAILED`
- * and `CHAIN_MISMATCH` as `settle`, and a refusal as the user's no; `EXIT_NOT_READY` while one has no
- * Outbox root; `UNCERTAIN`, without `l1TxHash`, when the wallet's send fails any other way
+ * and `CHAIN_MISMATCH` as `settle`, for the user's no and a send that went nowhere among others;
+ * `EXIT_NOT_READY` while one has no Outbox root; `UNCERTAIN`, without `l1TxHash`, when the wallet's
+ * send fails any other way
  */
 export async function settleBatch(
 	c: ExitContext,

@@ -28,13 +28,20 @@ const SPEND: BatchSpend = {
 	secretHash: `0x${"22".repeat(32)}`,
 }
 
-/** A node on 31337 whose portal has code and whose Multicall3 address holds `multicall`; it keeps what it was asked to send. */
-function node(multicall: Hex) {
+/**
+ * A node on 31337 whose portal has code and whose Multicall3 address holds `multicall`, failing the first
+ * `failedReads` reads of it; it keeps what it was asked to send.
+ */
+function node(multicall: Hex, failedReads = 0) {
 	const sent: unknown[] = []
+	let failing = failedReads
 	const doFetch = (async (_url: string, init: RequestInit) => {
 		const { id, method, params } = JSON.parse(String(init.body)) as { id: number; method: string; params: [{ toString(): string }] }
 		if (method === "eth_sendTransaction") sent.push(params[0])
-		const code = String(params[0]).toLowerCase() === MULTICALL3.toLowerCase() ? multicall : "0x6001"
+		const atMulticall = String(params[0]).toLowerCase() === MULTICALL3.toLowerCase()
+		if (method === "eth_getCode" && atMulticall && failing-- > 0)
+			return new Response(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: "down" } }))
+		const code = atMulticall ? multicall : "0x6001"
 		const result = { eth_chainId: "0x7a69", eth_getCode: code, eth_sendTransaction: TX }[method] ?? "0x1"
 		return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }))
 	}) as unknown as typeof fetch
@@ -55,6 +62,13 @@ describe("the local demo's sender, for a batch", () => {
 		await expect(n.send({ data: aggregate([call(), call()]), value: "0x0" })).resolves.toBe(TX)
 		await expect(n.send({ data: aggregate([call()]) })).resolves.toBe(TX)
 		expect(n.sent).toHaveLength(2)
+	})
+
+	test("reads Multicall3's code again at a batch when the read at the deployment check failed", async () => {
+		const n = node(PINNED, 1)
+		await n.s.ready()
+		await expect(n.send({ data: aggregate([call()]) })).resolves.toBe(TX)
+		expect(n.sent).toHaveLength(1)
 	})
 
 	test.each([

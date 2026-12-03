@@ -50,6 +50,9 @@ const TX_SENDS: ReadonlySet<string> = new Set(["eth_sendTransaction", "wallet_se
 /** The wallet does not have the method, so it did nothing; trusted as its own 4001 is. */
 const UNSUPPORTED: ReadonlySet<unknown> = new Set([-32601, -32004])
 
+/** The codes after which viem asks again with `wallet_sendTransaction`, though the first send may have gone out. */
+const FALLS_BACK: ReadonlySet<unknown> = new Set([-32000, -32602])
+
 /** Past the handoff, so never a 4001: every caller reads a 4001 as proof that nothing went out. */
 const mayHaveSent = (message: string, reason: string) => new ProviderError(4100, message, { reason })
 
@@ -57,28 +60,46 @@ const mayHaveSent = (message: string, reason: string) => new ProviderError(4100,
  * A refusal at the handoff is a definitive no before broadcast (4001), so a caller that keeps a journal
  * restores its record; a method off the list is unsupported (4200). One send or sign request reaches
  * the wallet, and one more only after the wallet answered the first that it lacks the method (viem's
- * retry, which runs the handoff again). Any other second request (viem also retries after -32000 and
- * -32602, which may follow a broadcast) is refused without reaching it, and like a send answered with
- * anything but a transaction hash, reads as one that may have gone out (4100).
+ * retry, which runs the handoff again). viem also falls back after `eth_sendTransaction`'s -32000 or
+ * -32602, which may follow a broadcast: that next `wallet_sendTransaction` is answered here as a missing
+ * method (-32601), so viem throws the wallet's first error, which names what the wallet saw. Any other
+ * second request is refused without reaching it, and like a send answered with anything but a
+ * transaction hash, reads as one that may have gone out (4100).
  */
 export function guardedProvider(inner: Eip1193Provider, assertCurrent: () => void): Eip1193Provider {
 	let left = 1
 	let retried = false
+	let fallback = false
+	/** Throws unless `method` may reach the wallet now, and counts it when it may. */
+	const admit = (method: string) => {
+		const answersFallback = fallback && method === "wallet_sendTransaction"
+		fallback = false
+		if (answersFallback)
+			throw new ProviderError(-32601, "Not forwarded: the wallet was already asked for this send.", { reason: "fallback" })
+		if (left === 0) throw mayHaveSent("This send was already asked of the wallet; it may have gone out.", "second-send")
+		left--
+		try {
+			assertCurrent()
+		} catch {
+			throw new ProviderError(4001, "The wallet context changed; nothing was sent.", { reason: "context-changed" })
+		}
+	}
+	/** What the wallet's failure of `method` allows next: viem's retry after a missing method, or an answer to its fallback. */
+	const failed = (method: string, err: unknown) => {
+		const code = (err as { code?: unknown } | null)?.code
+		if (!retried && UNSUPPORTED.has(code)) [left, retried] = [1, true]
+		else fallback = method === "eth_sendTransaction" && FALLS_BACK.has(code)
+	}
 	return {
 		async request(args) {
 			// Read once: a getter could answer the check with one method and the forward with another.
 			const method = String(args.method)
 			const forward = { method, params: args.params }
 			if (isSendOrSign(method)) {
-				if (left === 0) throw mayHaveSent("This send was already asked of the wallet; it may have gone out.", "second-send")
-				left--
-				try {
-					assertCurrent()
-				} catch {
-					throw new ProviderError(4001, "The wallet context changed; nothing was sent.", { reason: "context-changed" })
-				}
+				admit(method)
+				// A wallet that throws at the call rather than rejecting is not heard: no retry, no fallback answer.
 				const answer = await inner.request(forward).catch((err: unknown) => {
-					if (!retried && UNSUPPORTED.has((err as { code?: unknown } | null)?.code)) [left, retried] = [1, true]
+					failed(method, err)
 					throw err
 				})
 				if (TX_SENDS.has(method) && !(typeof answer === "string" && isHash(answer)))

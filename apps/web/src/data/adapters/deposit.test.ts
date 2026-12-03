@@ -10,12 +10,14 @@ import {
 	parseAbi,
 	TransactionReceiptNotFoundError,
 	toHex,
+	UserRejectedRequestError,
 } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
 import { codeOf, ProviderError } from "../errors"
 import type { DepositIntent, DepositPort } from "../ports"
 import { type DepositDeps, depositPort, depositTerms } from "./deposit"
+import { stackL1 } from "./l1"
 import { depositPlans } from "../../test-utils/deposit-plans"
 import { type SessionDeps, stackSessions } from "./session"
 
@@ -300,6 +302,53 @@ describe("the deposit port", () => {
 		expect(await port.run(intent.id, mint.id, () => {})).toMatchObject(outcome)
 		for (const id of [mint.id, next.id]) expect(await refusal(port.run(intent.id, id, () => {}))).toBe("DEPOSIT_STEP_REFUSED")
 		expect(c.sendTransaction).toHaveBeenCalledTimes(1)
+	})
+
+	test.each([
+		[-32000, "insufficient funds for gas * price + value"],
+		[-32000, "nonce too low"],
+		[-32000, "already known"],
+		[-32000, "replacement transaction underpriced"],
+		[-32000, "the node is unhappy"],
+		[-32602, "invalid params"],
+	])(
+		"a mint or deposit the wallet fails with %i %j, through the guard and viem, ends uncertain after one send",
+		async (code, message) => {
+			for (const [o, kind] of [
+				[{}, "mint"],
+				[{ balance: 1_010n, allowance: 1_010n }, "deposit"],
+			] as const) {
+				const asked: string[] = []
+				const injected = {
+					async request({ method }: { method: string }) {
+						if (method === "eth_chainId") return "0x7a69"
+						asked.push(method)
+						throw Object.assign(new Error(message), { code })
+					},
+				}
+				const c = chain(o)
+				const port = c.port({ l1: stackL1({ l1ChainId: 31337, l1RpcUrl: "http://127.0.0.1:8545" }, injected) })
+				const intent = await port.prepare(1_000n)
+				const first = intent.steps[0] as DepositIntent["steps"][0]
+				expect(first.kind).toBe(kind)
+				expect(await port.run(intent.id, first.id, () => {}), kind).toMatchObject({ status: "uncertain" })
+				expect(asked, kind).toEqual(["eth_sendTransaction"])
+			}
+		},
+	)
+
+	test("a wallet's no nested under another failure past the handoff, as a relay may report it, ends uncertain", async () => {
+		const injected = {
+			async request({ method }: { method: string }) {
+				if (method === "eth_chainId") return "0x7a69"
+				throw Object.assign(new Error("relay failed"), { code: -32000, cause: new UserRejectedRequestError(new Error("no")) })
+			},
+		}
+		const c = chain()
+		const port = c.port({ l1: stackL1({ l1ChainId: 31337, l1RpcUrl: "http://127.0.0.1:8545" }, injected) })
+		const intent = await port.prepare(1_000n)
+		const mint = intent.steps[0] as DepositIntent["steps"][0]
+		expect(await port.run(intent.id, mint.id, () => {})).toMatchObject({ status: "uncertain" })
 	})
 
 	test("accepts a replacement only when the chain shows the step's effect, as registration does", async () => {

@@ -3,18 +3,59 @@
  * never the demo sender, pinned to the owner and the deployment's chain behind the deny-by-default guard.
  */
 import type { ClientTiming } from "@pp/bridge-core"
-import { type Address, BaseError, ChainMismatchError, type Hash, type Hex, isHash, type PublicClient, UserRejectedRequestError } from "viem"
+import {
+	type Address,
+	BaseError,
+	ChainMismatchError,
+	ExecutionRevertedError,
+	FeeCapTooHighError,
+	FeeCapTooLowError,
+	type Hash,
+	type Hex,
+	InsufficientFundsError,
+	IntrinsicGasTooHighError,
+	IntrinsicGasTooLowError,
+	isHash,
+	NonceMaxValueError,
+	NonceTooHighError,
+	NonceTooLowError,
+	type PublicClient,
+	TipAboveFeeCapError,
+	TransactionExecutionError,
+	TransactionTypeNotSupportedError,
+	UserRejectedRequestError,
+} from "viem"
 import { BridgeFailure, ProviderError } from "../errors"
 import type { StackL1 } from "./l1"
 
+/** The classes viem 2.57.1's `getNodeError` relabels a send's error as, from its text alone, keeping it as `cause`. */
+const RELABELS = [
+	ExecutionRevertedError,
+	FeeCapTooHighError,
+	FeeCapTooLowError,
+	InsufficientFundsError,
+	IntrinsicGasTooHighError,
+	IntrinsicGasTooLowError,
+	NonceMaxValueError,
+	NonceTooHighError,
+	NonceTooLowError,
+	TipAboveFeeCapError,
+	TransactionTypeNotSupportedError,
+]
+
 /**
  * viem wraps the wallet's no, and its own chain check before the send, in its errors; the page reads
- * them as a top-level 4001 and `CHAIN_MISMATCH`.
+ * them as a top-level 4001 and `CHAIN_MISMATCH`. Only as the wallet's own answer, under viem's wrapper
+ * and at most one relabel of its text: one nested in another failure, such as a relay's, may follow a
+ * broadcast.
  */
 export function walletError(err: unknown): unknown {
 	if (!(err instanceof BaseError)) return err
-	if (err.walk((e) => e instanceof UserRejectedRequestError)) return new ProviderError(4001, "The wallet declined the request.")
-	if (err.walk((e) => e instanceof ChainMismatchError)) return new BridgeFailure("CHAIN_MISMATCH")
+	let e: unknown = err
+	while (e instanceof TransactionExecutionError) e = e.cause
+	if (RELABELS.some((C) => e instanceof C)) e = (e as BaseError).cause
+	if (e instanceof UserRejectedRequestError) return new ProviderError(4001, "The wallet declined the request.")
+	if (e instanceof ChainMismatchError) return new BridgeFailure("CHAIN_MISMATCH")
 	return err
 }
 

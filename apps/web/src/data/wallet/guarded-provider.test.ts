@@ -1,6 +1,6 @@
-import { createWalletClient, custom, defineChain } from "viem"
+import { type BaseError, createWalletClient, custom, defineChain, InsufficientFundsError } from "viem"
 import { describe, expect, test, vi } from "vitest"
-import { isWalletRefusal, providerCode } from "../errors"
+import { hasWalletCode, isWalletRefusal, providerCode } from "../errors"
 import { type Eip1193Provider, guardedProvider } from "./guarded-provider"
 
 const SENDER = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
@@ -74,7 +74,7 @@ describe("the guarded EIP-1193 wrapper", () => {
 	}
 
 	test.each([-32000, -32602])(
-		"asks the wallet once: viem's wallet_sendTransaction retry after eth_sendTransaction's %i reaches neither the wallet nor the handoff, and reads as possibly sent",
+		"asks the wallet once: viem's wallet_sendTransaction fallback after eth_sendTransaction's %i reaches neither the wallet nor the handoff, and viem throws the wallet's own error",
 		async (code) => {
 			const assertCurrent = vi.fn()
 			const { wallet, sends } = failing(code)
@@ -82,9 +82,74 @@ describe("the guarded EIP-1193 wrapper", () => {
 			expect(sends()).toEqual(["eth_sendTransaction"])
 			expect(assertCurrent).toHaveBeenCalledTimes(1)
 			expect(isWalletRefusal(err)).toBe(false)
+			expect(hasWalletCode(err, code)).toBe(true)
+			expect(providerCode(err)).toBe(null)
+			expect(hasWalletCode(err, -32601)).toBe(false)
+		},
+	)
+
+	test.each([
+		["insufficient funds for gas * price + value", true],
+		["nonce too low", false],
+		["already known", false],
+		["replacement transaction underpriced", false],
+		["the node is unhappy", false],
+	])("hands viem a -32000 wallet error reading %j as it came, so viem's own reading of it decides the class", async (message, funds) => {
+		const wallet: Eip1193Provider = {
+			async request({ method }) {
+				if (method === "eth_chainId") return "0x7a69"
+				throw Object.assign(new Error(message), { code: -32000 })
+			},
+		}
+		const err = (await send(guardedProvider(wallet, () => {}))) as BaseError
+		expect(err.walk((e) => e instanceof InsufficientFundsError) !== null).toBe(funds)
+	})
+
+	test.each([-32000, -32601])(
+		"keeps its reading of a wallet that throws %i at the call rather than rejecting: one request, which may have sent",
+		async (code) => {
+			const seen: string[] = []
+			const wallet: Eip1193Provider = {
+				request({ method }) {
+					if (method === "eth_chainId") return Promise.resolve("0x7a69")
+					seen.push(method)
+					throw Object.assign(new Error("failed"), { code })
+				},
+			}
+			const err = await send(guardedProvider(wallet, () => {}))
+			expect(seen).toEqual(["eth_sendTransaction"])
 			expect(providerCode(err)).toBe(4100)
 		},
 	)
+
+	test("answers only viem's fallback, the wallet_sendTransaction right after a send's -32000 or -32602, as a missing method, and only once", async () => {
+		const answers = async (firstCode: number, next: string[], first = "eth_sendTransaction") => {
+			const { wallet, sends } = failing(firstCode)
+			const guarded = guardedProvider(wallet, () => {})
+			await guarded.request({ method: first }).catch(() => {})
+			const codes = []
+			for (const method of next)
+				codes.push(
+					await guarded.request({ method }).then(
+						() => null,
+						(e: { code?: unknown }) => e.code,
+					),
+				)
+			return { codes, sends: sends() }
+		}
+		expect(await answers(-32000, ["wallet_sendTransaction", "wallet_sendTransaction"])).toEqual({
+			codes: [-32601, 4100],
+			sends: ["eth_sendTransaction"],
+		})
+		expect((await answers(-32602, ["wallet_sendTransaction"])).codes).toEqual([-32601])
+		for (const other of ["eth_sendTransaction", "personal_sign", "eth_sendRawTransaction"])
+			expect((await answers(-32000, [other, "wallet_sendTransaction"])).codes, other).toEqual([4100, 4100])
+		for (const code of [-32603, -32005, 4100, 4900, 4901])
+			expect((await answers(code, ["wallet_sendTransaction"])).codes, String(code)).toEqual([4100])
+		// viem falls back only from eth_sendTransaction.
+		for (const first of ["wallet_sendTransaction", "personal_sign"])
+			expect((await answers(-32000, ["wallet_sendTransaction"], first)).codes, first).toEqual([4100])
+	})
 
 	test.each([-32601, -32004])(
 		"lets viem's retry through once after a wallet that lacks eth_sendTransaction (%i), running the handoff again",
