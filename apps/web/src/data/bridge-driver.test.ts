@@ -893,33 +893,62 @@ describe("the bridge driver", () => {
 	})
 
 	test.each([
-		["open with nothing on chain", "open", { code: "UNCERTAIN", offer: "send-again" }],
+		["open, nothing on chain", "open", { code: "UNCERTAIN", offer: "send-again" }],
 		["unreadable", "unread", { code: "UNCERTAIN", offer: "send-again" }],
-		["open with the bridge's event on chain", "seen", null],
-		["closed", "none", { code: "SPONSOR_SHORT", offer: "prepare-again", during: "prepared" }],
+		["cleared elsewhere, the note unspent", "cleared", { code: "UNCERTAIN", offer: "send-again" }],
+		["closed by a revert", "reverted", { code: "REVERTED", offer: "prove-again" }],
+		["open, the bridge's event on chain", "seen", "mined"],
+		["closed, the bridge claimed", "claimed", "claimed"],
 	] as const)(
-		"a Send again stopped before its handoff, its note's journal %s: the stop is the journal's, the failure its notice",
+		"a Send again stopped before its handoff, its note's journal %s: the failure is a notice, and Check again's reading the stop",
 		async (_name, journal, stop) => {
 			const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
-			const open: BridgeRecordView = {
-				id: "r0",
-				nullifier: NOTE.commitment + 1n,
-				recipient: RECIPIENT,
-				amount: 70n,
-				step: "submitted",
+			const base = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n }
+			const hash = `0x${"ef".repeat(32)}` as Hex
+			const records: Record<typeof journal, BridgeRecordView[]> = {
+				open: [{ ...base, step: "submitted" }],
+				unread: [],
+				cleared: [],
+				reverted: [{ ...base, l1TxHash: hash, step: { error: "REVERTED" } }],
+				seen: [{ ...base, step: "submitted" }],
+				claimed: [{ ...base, l1TxHash: hash, step: "claimed" }],
 			}
 			h.session.records = async () => {
 				if (journal === "unread") throw new Error("socket closed")
-				return journal === "none" ? [] : [open]
+				return records[journal]
 			}
-			if (journal === "seen") h.session.recover = async () => [{ ...open, step: "mined" }]
+			if (journal === "seen") h.session.recover = async () => [{ ...base, step: "mined" }]
 			const record = await h.submit(INPUT, { acceptUncertain: true })
-			const notices = stop?.code === "SPONSOR_SHORT" ? [] : [{ kind: "refused", code: "SPONSOR_SHORT" }]
-			expect(h.machine().notices).toEqual(notices)
-			if (stop === null) expect([record?.step, h.machine().step]).toEqual(["mined", "mined"])
-			else expect([h.machine().failure, record]).toEqual([{ during: "preparing", ...stop }, null])
+			expect(h.machine().notices).toEqual([{ kind: "refused", code: "SPONSOR_SHORT" }])
+			if (typeof stop === "string") expect([record?.step, h.machine().step]).toEqual([stop, stop])
+			else expect(h.machine().failure).toMatchObject(stop)
 		},
 	)
+
+	test.each(["IN_FLIGHT", "CONSUMED_ELSEWHERE", "UNCERTAIN"] as const)(
+		"a Send again bridge-core answers %s before its handoff keeps that answer about the earlier send as the stop",
+		async (code) => {
+			const h = harness({ submitThrows: new BridgeFailure(code) })
+			h.session.records = vi.fn(async () => [])
+			await h.submit(INPUT, { acceptUncertain: true })
+			expect([h.machine().failure?.code, h.machine().notices]).toEqual([code, []])
+			expect(h.session.records).not.toHaveBeenCalled()
+		},
+	)
+
+	test("a Send again stopped before its handoff shows the open send at once, and frees the note while the reading is out", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
+		let reads = 0
+		h.session.records = async () => (reads++ === 0 ? new Promise<never>(() => {}) : [open])
+		void h.submit(INPUT, { acceptUncertain: true })
+		await vi.waitFor(() => expect(h.machine().failure).toMatchObject({ code: "UNCERTAIN", offer: "send-again" }))
+		expect(h.machine().notices).toEqual([{ kind: "refused", code: "SPONSOR_SHORT" }])
+		h.session.l1TxState = async () => "pending"
+		h.session.records = async () => [{ ...open, l1TxHash: `0x${"ef".repeat(32)}` as Hex }]
+		await h.check()
+		expect(h.machine().failure?.code).toBe("IN_FLIGHT")
+	})
 
 	test("a Send again stopped by a wallet change during its run brings the open send back; a plain Submit, a send past the handoff or a replaced screen does not", async () => {
 		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
@@ -951,6 +980,40 @@ describe("the bridge driver", () => {
 		await run
 		expect(r.session.records).not.toHaveBeenCalled()
 		expect(r.events.at(-1)).toEqual({ type: "reset" })
+	})
+
+	test("the reading after a stopped Send again is dropped once another Submit of the note has started", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
+		let answer = (_r: BridgeRecordView[]) => {}
+		h.session.records = () => new Promise((r) => (answer = r))
+		const first = h.submit(INPUT, { acceptUncertain: true })
+		await vi.waitFor(() => expect(h.machine().failure?.code).toBe("UNCERTAIN"))
+		h.hold("prove")
+		const second = h.submit(INPUT, { acceptUncertain: true })
+		await h.reached("prove")
+		answer([{ ...open, step: "mined" }])
+		await first
+		expect(h.machine().phase).toBe("proving")
+		h.session.records = async () => []
+		h.open("prove")
+		await second
+	})
+
+	test("a Send again refused at its handoff spends the preflight, so the next one renews it before proving", async () => {
+		const h = harness()
+		await h.preflight()
+		h.session.submit = vi.fn(async (_p, a, on) => {
+			Object.assign(h.ctx, { chainId: 1 })
+			on.handoff()
+			throw new Error("unreachable")
+		})
+		await h.submit(INPUT, { acceptUncertain: true })
+		Object.assign(h.ctx, { chainId: 31337 })
+		h.order.length = 0
+		h.session.submit = vi.fn(async () => MINED)
+		await h.submit(INPUT, { acceptUncertain: true })
+		expect(h.order.slice(0, 2)).toEqual(["preflight", "prove"])
 	})
 
 	test.each([

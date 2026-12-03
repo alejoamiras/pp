@@ -975,8 +975,7 @@ describe("a Send again that stops before the wallet is asked, after an uncertain
 		["submit", "CHAIN_MISMATCH"],
 	] as const)("stopped at %s with %s: the uncertain stop comes back whole, with the failure's sentence below it", async (op, code) => {
 		const store = memoryStore()
-		const seen = submitsOf()
-		const app = await openBridge(store, seen.patch)
+		const app = await openBridge(store)
 		app.control.failNext("send", "LOST")
 		await submit(app)
 		await screen.findByText(UNSEEN)
@@ -1001,6 +1000,22 @@ describe("a Send again that stops before the wallet is asked, after an uncertain
 		app.unmount()
 		await reload(store)
 		await waitFor(() => noteRow(NOTE).getByText(UNSEEN))
+	})
+
+	test("a Send again from the balances page refused before it starts opens the uncertain stop with the refusal below, not a live form", async () => {
+		const app = await openBridge()
+		app.control.failNext("send", "LOST")
+		await submit(app)
+		await screen.findByText(UNSEEN)
+		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+		await waitFor(() => noteRow(NOTE).getByText(UNSEEN))
+		act(() => app.control.setL1Chain(1))
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Send again" }))
+		const line = await screen.findByText(messageOf("CHAIN_MISMATCH"))
+		expect(screen.getByTestId("bridge-failure").dataset.code).toBe("UNCERTAIN")
+		expect(alertButtons()).toEqual(["Check again", "Send again"])
+		expect(screen.getByRole("alert").compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+		expect(app.control.state().sent.l1).toBe(0)
 	})
 
 	test("a context change caught before the attempt starts is a notice: the uncertain stop stays whole", async () => {

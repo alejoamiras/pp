@@ -12,7 +12,7 @@ import {
 	shownOf,
 } from "../data/bridge-driver"
 import type { ClaimSet } from "../data/bridge-group"
-import { type BatchPick, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
+import { type BatchPick, type BridgeEvent, type BridgeMachine, bridgeReducer, initialBridge, offerFor } from "../data/bridge-machine"
 import { BridgeFailure, type UiCode } from "../data/errors"
 import type { Session } from "../data/ports"
 import type { SendLock } from "../data/send-lock"
@@ -126,6 +126,12 @@ interface CheckDeps {
 	shownNow(): ShownContext
 }
 
+/**
+ * The stop of a note the pool shows unconfirmed, put on a fresh screen before its Check again or Send again runs,
+ * so a refusal before that run starts lands as a notice beside it.
+ */
+const UNSEEN_STOP: BridgeEvent = { type: "failed", failure: { code: "UNCERTAIN", during: "preparing", offer: offerFor("UNCERTAIN") } }
+
 /** Check again, which reads the journal and the chain and never proves or sends. */
 function useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, shownNow }: CheckDeps) {
 	const look = useCallback(
@@ -147,7 +153,7 @@ function useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, 
 			async (note: PoolNoteView, record: BridgeRecordView) => {
 				const signal = fresh()
 				setSubject({ note, amount: record.amount, recipient: record.recipient, shown: shownNow() })
-				dispatch({ type: "failed", failure: { code: "UNCERTAIN", during: "preparing", offer: offerFor("UNCERTAIN") } })
+				dispatch(UNSEEN_STOP)
 				await look(note, record.recipient, signal)
 			},
 			[fresh, setSubject, dispatch, look, shownNow],
@@ -289,14 +295,16 @@ function useBatch(deps: BatchDeps) {
 				if (!driver || !batch || !note || driver.claiming()) return
 				const signal = fresh()
 				setSubject({ note, amount: pick.amount, recipient: batch.recipient, ...(shown ? { shown } : {}) })
+				dispatch(UNSEEN_STOP)
 				await send(note, pick.amount, batch.recipient, true, signal, shown)
 			},
-			[driver, batch, subject, fresh, setSubject, send, shown],
+			[driver, batch, subject, fresh, setSubject, dispatch, send, shown],
 		),
 	}
 }
 
 interface SingleDeps {
+	dispatch: Dispatch
 	subject: BridgeSubject | null
 	setSubject(s: BridgeSubject): void
 	run: RefObject<AbortController>
@@ -306,7 +314,7 @@ interface SingleDeps {
 }
 
 /** One note's sends: a live Submit and a pool Send again take the context at the click; a frozen resend binds the subject's. */
-function useSingle({ subject, setSubject, run, fresh, send, shownNow }: SingleDeps) {
+function useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow }: SingleDeps) {
 	return {
 		/** The live per-note form's Submit: the context is taken at the click, as the driver freezes it. */
 		submit: useCallback(
@@ -335,9 +343,10 @@ function useSingle({ subject, setSubject, run, fresh, send, shownNow }: SingleDe
 			async (note: PoolNoteView, record: BridgeRecordView) => {
 				const signal = fresh()
 				setSubject({ note, amount: record.amount, recipient: record.recipient, shown: shownNow() })
+				dispatch(UNSEEN_STOP)
 				await send(note, record.amount, record.recipient, true, signal)
 			},
-			[fresh, setSubject, send, shownNow],
+			[fresh, setSubject, dispatch, send, shownNow],
 		),
 	}
 }
@@ -408,7 +417,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	)
 
 	const send = useSend(driver, dispatch, settled)
-	const { submit, resend, retry } = useSingle({ subject, setSubject, run, fresh, send, shownNow })
+	const { submit, resend, retry } = useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow })
 	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, shownNow })
 	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking, shownNow })
 

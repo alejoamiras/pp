@@ -414,11 +414,12 @@ function sendHooks(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal, r
 		// Aborting stops a wallet request only before it starts; one already issued still needs its
 		// outcome remembered, so the caller's catch runs `outcome` for an aborted run too.
 		handoff: () => {
+			// bridge-core consumed the preflight before asking, so a refused handoff spends it too.
+			if (st.binding) st.binding.consumed = true
 			// viem can call this twice for one send (a -32601 retried as wallet_sendTransaction): a refused second call hands nothing off.
 			run.handedOff = false
 			assertLive(st, a, signal)
 			run.handedOff = true
-			if (st.binding) st.binding.consumed = true
 			run.during = "submitted"
 			emit({ type: "handoff" })
 		},
@@ -474,52 +475,41 @@ function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
 	return failure(code, "preparing")
 }
 
-const unreadPrior = (err: unknown): BridgeEvent => failure(codeOf(err) ?? "RPC_FAILED", "preparing")
-
-/**
- * Without the override, the note's open attempt answers a Submit first. `null`: none is open, so prove
- * and send. `unread` is the answer when the journal or the chain cannot be read.
- */
-async function priorOutcome(st: State, a: Attempt, unread = unreadPrior): Promise<BridgeEvent | null> {
+/** Without the override, the note's open attempt answers a Submit first. `null`: none is open, so prove and send. */
+async function priorOutcome(st: State, a: Attempt): Promise<BridgeEvent | null> {
 	try {
 		const prior = await priorAttempt(st.deps.session, a.note)
 		return prior === null ? null : foundEvent(st, prior, a.note)
 	} catch (err) {
-		return unread(err)
+		return failure(codeOf(err) ?? "RPC_FAILED", "preparing")
 	}
 }
 
-/**
- * A Send again that stopped before its handoff sent nothing, so the stop it was pressed from comes back
- * as the note's journal and the chain now show it, and the failure becomes its latest notice. A failed
- * read keeps that stop `UNCERTAIN`; with no attempt left open, the failure is the stop.
- */
-async function resendStopped(
-	st: State,
-	a: Attempt,
-	stopped: Extract<BridgeEvent, { type: "failed" }>,
-	emit: Dispatch,
-): Promise<BridgeRecordView | null> {
-	const back = (await priorOutcome(st, a, () => failure("UNCERTAIN", "preparing"))) ?? stopped
-	if (back.type !== "failed" || back.failure.code !== stopped.failure.code) emit({ type: "refused", code: stopped.failure.code })
-	emit(back)
-	return back.type === "record" ? back.record : null
-}
+/** bridge-core's answers about the note's earlier attempt rather than this run: they stay the stop. */
+const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "CONSUMED_ELSEWHERE"])
 
-/** What a failed Submit shows; a Send again stopped before its handoff hands the screen back to the stop it was pressed from. */
-async function afterFailure(
-	st: State,
-	err: unknown,
-	a: Attempt,
-	run: RunState,
-	flags: Flags,
-	emit: Dispatch,
-	signal: AbortSignal,
-): Promise<BridgeRecordView | null> {
-	const stopped = outcome(st, err, a, run)
-	if (flags.acceptUncertain && !run.handedOff && !signal.aborted && stopped.type === "failed") return resendStopped(st, a, stopped, emit)
-	emit(stopped)
-	return null
+type Failed = Extract<BridgeEvent, { type: "failed" }>
+
+/** A Send again that stopped before its handoff, on a screen it still owns, for a reason of its own run. */
+const resendStopped = (flags: Flags, run: RunState, signal: AbortSignal, e: BridgeEvent): e is Failed =>
+	flags.acceptUncertain === true && !run.handedOff && !signal.aborted && e.type === "failed" && !ABOUT_EARLIER.has(e.failure.code)
+
+/**
+ * After a Send again stopped before its handoff, which sent nothing: Check again's reading of the note,
+ * taken once the note is free and dropped as Check again's is once a Submit has started or the screen
+ * was replaced. A failed read leaves the stop as it was put back.
+ */
+async function reread(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal): Promise<BridgeRecordView | null> {
+	const seq = st.seq
+	try {
+		const found = await checkAttempt(st.deps.session, a.note, a.recipient)
+		if (signal.aborted || st.seq !== seq) return null
+		const event = foundEvent(st, found, a.note)
+		emit(event)
+		return event.type === "record" ? event.record : null
+	} catch {
+		return null
+	}
 }
 
 /**
@@ -598,10 +588,18 @@ async function submit(
 		emit({ type: "record", record })
 		return record
 	} catch (err) {
-		return await afterFailure(st, err, a, run, flags, emit, signal)
+		const stopped = outcome(st, err, a, run)
+		if (!resendStopped(flags, run, signal, stopped)) {
+			emit(stopped)
+			return null
+		}
+		// The stop it was pressed from comes back at once, the failure as its latest notice; the reading follows.
+		emit({ type: "refused", code: stopped.failure.code })
+		emit(failure("UNCERTAIN", "preparing"))
 	} finally {
 		st.active.delete(n)
 	}
+	return reread(st, a, emit, signal)
 }
 
 async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal): Promise<void> {
