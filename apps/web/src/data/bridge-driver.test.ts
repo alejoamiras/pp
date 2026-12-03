@@ -1000,6 +1000,49 @@ describe("the bridge driver", () => {
 		await second
 	})
 
+	test("the reading after a stopped Send again is dropped once Check again has started, so it never replaces a newer answer", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
+		let answer = (_r: BridgeRecordView[]) => {}
+		h.session.records = () => new Promise((r) => (answer = r))
+		const run = h.submit(INPUT, { acceptUncertain: true })
+		await vi.waitFor(() => expect(h.machine().failure?.code).toBe("UNCERTAIN"))
+		const late = answer
+		h.session.l1TxState = async () => "pending"
+		h.session.records = async () => [{ ...open, l1TxHash: `0x${"ef".repeat(32)}` as Hex }]
+		await h.check()
+		expect(h.machine().failure?.code).toBe("IN_FLIGHT")
+		late([open])
+		expect(await run).toBeNull()
+		expect(h.machine().failure?.code).toBe("IN_FLIGHT")
+	})
+
+	test("a replaced screen's Send again reaching its handoff late spends its own preflight, never the newer screen's", async () => {
+		const h = harness()
+		await h.preflight()
+		let atSend = () => {}
+		const reachedSend = new Promise<void>((r) => (atSend = r))
+		let release = () => {}
+		h.session.submit = vi.fn(async (_p, _a, on) => {
+			await new Promise<void>((r) => {
+				release = r
+				atSend()
+			})
+			on.handoff()
+			throw new Error("unreachable")
+		})
+		const stale = h.submit(INPUT, { acceptUncertain: true })
+		await reachedSend
+		h.supersede()
+		await h.preflight()
+		release()
+		await stale
+		h.order.length = 0
+		h.session.submit = vi.fn(async () => MINED)
+		await h.submit(INPUT, { acceptUncertain: true })
+		expect(h.order[0]).toBe("prove")
+	})
+
 	test("a Send again refused at its handoff spends the preflight, so the next one renews it before proving", async () => {
 		const h = harness()
 		await h.preflight()

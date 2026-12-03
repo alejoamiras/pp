@@ -9,6 +9,7 @@ import {
 	createOutstanding,
 	type Dispatch,
 	type ShownContext,
+	sendsFrom,
 	shownOf,
 } from "../data/bridge-driver"
 import type { ClaimSet } from "../data/bridge-group"
@@ -311,10 +312,12 @@ interface SingleDeps {
 	fresh(): AbortSignal
 	send: Send
 	shownNow(): ShownContext
+	/** Whether the page sends from a context its screen showed. */
+	bound(shown: ShownContext): boolean
 }
 
 /** One note's sends: a live Submit and a pool Send again take the context at the click; a frozen resend binds the subject's. */
-function useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow }: SingleDeps) {
+function useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow, bound }: SingleDeps) {
 	return {
 		/** The live per-note form's Submit: the context is taken at the click, as the driver freezes it. */
 		submit: useCallback(
@@ -328,15 +331,19 @@ function useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow }
 		),
 		/**
 		 * A frozen stop's Send again, Prove again or Try again: the subject's note, amount and recipient,
-		 * bound to the context its screen shows, which stays as it was.
+		 * bound to the context its screen shows, which stays as it was. A screen opened from a context the
+		 * page refused (the wrong network, the owner's account, none) binds nothing: following its notice
+		 * is not a wallet change, so the press takes the wallet as it stands.
 		 */
 		resend: useCallback(
 			async (acceptUncertain: boolean) => {
 				const s = subject
 				if (!s?.note || s.amount === null || s.recipient === null) return
-				await send(s.note, s.amount, s.recipient, acceptUncertain, run.current.signal, s.shown)
+				const shown = s.shown && !bound(s.shown) ? shownNow() : s.shown
+				if (shown !== s.shown) setSubject({ ...s, shown })
+				await send(s.note, s.amount, s.recipient, acceptUncertain, run.current.signal, shown)
 			},
-			[subject, send, run],
+			[subject, setSubject, send, run, shownNow, bound],
 		),
 		/** Sends a bridge the page could not confirm again, with `acceptUncertain`. */
 		retry: useCallback(
@@ -365,8 +372,9 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const driver = useDriver(deps)
 	const { preflight, checkedFor } = usePreflight(driver, dispatch, run)
 	// The driver's `context` is this same `live.context` (`useDriver`).
-	const { live, sendLock } = deps
+	const { live, sendLock, source } = deps
 	const shownNow = useCallback(() => shownOf(live.context()), [live])
+	const bound = useCallback((shown: ShownContext) => sendsFrom(shown, source.deployment.chainId), [source])
 	const holder = useSyncExternalStore(sendLock.subscribe, sendLock.holder)
 	const fresh = useCallback(() => {
 		run.current.abort()
@@ -417,7 +425,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	)
 
 	const send = useSend(driver, dispatch, settled)
-	const { submit, resend, retry } = useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow })
+	const { submit, resend, retry } = useSingle({ dispatch, subject, setSubject, run, fresh, send, shownNow, bound })
 	const { check, recheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, setSubject, shownNow })
 	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking, shownNow })
 

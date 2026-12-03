@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from "vitest"
 import { BridgeFailure, messageOf, revertCopy, UNCERTAIN_WORST_CASE, type UiCode } from "../../data/errors"
 import type { Attempt, Sent, Session } from "../../data/ports"
 import type { DataSource } from "../../data/source"
+import type { FixtureControl } from "../../data/fixtures/control"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { connectAztec, labelRow, memoryStore, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
@@ -1017,6 +1018,41 @@ describe("a Send again that stops before the wallet is asked, after an uncertain
 		expect(screen.getByRole("alert").compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 		expect(app.control.state().sent.l1).toBe(0)
 	})
+
+	test.each([
+		["the wrong network", "CHAIN_MISMATCH", (c: FixtureControl) => c.setL1Chain(1), (c: FixtureControl) => c.setL1Chain(31337)],
+		[
+			"the owner's account",
+			"SENDER_IS_OWNER",
+			(c: FixtureControl) => c.selectL1Account("owner"),
+			(c: FixtureControl) => c.selectL1Account("sender"),
+		],
+	] as const)(
+		"a balances-page Send again refused for %s goes on from the stop once the wallet is fixed, and the stop then binds the fixed wallet",
+		async (_name, code, wrong, fixed) => {
+			const app = await openBridge()
+			app.control.failNext("send", "LOST")
+			await submit(app)
+			await screen.findByText(UNSEEN)
+			await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
+			await waitFor(() => noteRow(NOTE).getByText(UNSEEN))
+			act(() => wrong(app.control))
+			await app.user.click(noteRow(NOTE).getByRole("button", { name: "Send again" }))
+			await screen.findByText(messageOf(code))
+			const sendAgain = () => app.user.click(within(screen.getByRole("alert")).getByRole("button", { name: "Send again" }))
+			act(() => fixed(app.control))
+			app.control.failNext("prove", "PROVE_FAILED")
+			await sendAgain()
+			await screen.findByText(messageOf("PROVE_FAILED"))
+			expect(screen.queryByText(messageOf("CONTEXT_CHANGED"), { exact: false })).toBeNull()
+			act(() => app.control.setL1Chain(1))
+			await sendAgain()
+			await screen.findByText(messageOf("CONTEXT_CHANGED"), { exact: false })
+			act(() => app.control.setL1Chain(31337))
+			await sendAgain()
+			await waitFor(() => expect(app.control.state().sent.l1).toBe(1))
+		},
+	)
 
 	test("a context change caught before the attempt starts is a notice: the uncertain stop stays whole", async () => {
 		const app = await openBridge()
