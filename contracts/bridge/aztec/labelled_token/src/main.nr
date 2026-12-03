@@ -322,8 +322,10 @@ pub contract LabelledToken {
     /// own tag sequence for this token, so an opening that takes the tag index of another self-delivery of
     /// this token in a transaction that names the caller in public (an unshield that leaves change, a spend
     /// whose fee the caller pays from its own balance) shares a tag with it, and the payer, who can find the
-    /// opening from the code, can then infer the caller. The label is announced to the registry's birth intake
-    /// now and spends once the registry's root admits it, which the intake does after the payment.
+    /// opening from the code, can then infer the caller. When the other transaction is an exit that leaves
+    /// change (a ragequit or a private exit), the payer learns the Ethereum payee its ticket names. The label
+    /// is announced to the registry's birth intake now and spends once the registry's root admits it, which
+    /// the intake does after the payment.
     #[external("private")]
     fn open_request() -> Field {
         // A reverted app phase would keep a setup-phase opening payable while the intake refuses it.
