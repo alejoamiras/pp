@@ -55,17 +55,20 @@ export const EXIT_LABELS_PER_CALL = 1
 export const MAX_EXIT_LABELS_PER_TX = SPONSORED_CALLS_PER_TX * EXIT_LABELS_PER_CALL
 
 /**
- * Whether one transaction of exits or unshields carries `parts`. Only the entrypoint's calls bind: on the local
- * network, four calls of 8 notes with change, in an account's first transaction, pushed 40 nullifiers, 4 of 8
- * messages and 8 public calls.
+ * Whether one transaction of exits or unshields carries `parts`. Only the entrypoint's calls bind: four calls of 8
+ * notes with change, in an account's first transaction, stay well inside the nullifier budget, and on the local
+ * network they used 4 of 8 messages and 8 public calls.
  */
 export const exitFits = (parts: readonly PartShape[]): boolean => parts.length <= MAX_EXIT_LABELS_PER_TX
 
 /**
  * Nullifiers one transaction may push before the kernels squash any: the PXE refuses past 64, the protocol's own
- * included. One is kept for an account entrypoint that pushes its own (a cancellable one).
+ * included. Two are kept for what the page cannot count: a cancellable entrypoint's own, an account instance
+ * published in the same transaction, or one more note when a label's notes change between the page's last read and
+ * the wallet's proof. Past the PXE's limit the wallet fails after the handoff, where the page cannot tell that
+ * nothing was sent.
  */
-export const TX_NULLIFIER_BUDGET = 63
+export const TX_NULLIFIER_BUDGET = 62
 
 /**
  * A wallet that deploys the account in its first send (Nulo) runs the constructor in it: the initialization
@@ -73,7 +76,7 @@ export const TX_NULLIFIER_BUDGET = 63
  */
 export const ACCOUNT_INIT_NULLIFIERS = 2
 
-/** What one label's part of a send spends: `notes` nullified, and whether it returns change. */
+/** What one label's part of a send spends: `notes` nullified, and whether it returns change, which costs no nullifier. */
 export interface PartShape {
 	notes: number
 	change: 0 | 1
@@ -93,22 +96,23 @@ export function partShape(noteValues: readonly bigint[], amount: bigint): PartSh
 
 /**
  * Nullifiers a transaction pushes before squashing: the protocol's, the account's initialization (`init`), each
- * part's notes, its recipient note's and its change's, and the handshake registry's (`handshakes`).
+ * part's notes and its recipient note's, and the handshake registry's (`handshakes`). Change goes to its owner under
+ * an address-derived secret, so it spends neither a nullifier nor a handshake.
  */
 export const txNullifiers = (parts: readonly PartShape[], handshakes: number, init: number): number =>
-	parts.reduce((sum, p) => sum + p.notes + 1 + p.change, 1 + init + handshakes)
+	parts.reduce((sum, p) => sum + p.notes + 1, 1 + init + handshakes)
 
 /**
- * At most one handshake nullifier per delivery: a cold pair opens one each time, a pair whose handshake has
- * carried no send rotates once, a warm pair none. No granted call reads which, so each delivery counts one.
+ * At most one handshake nullifier per recipient delivery: a cold pair opens one each time, a pair whose handshake
+ * has carried no send rotates once, a warm pair none. No granted call reads which, so each part counts one.
  */
-export const worstHandshakes = (parts: readonly PartShape[]): number => parts.reduce((sum, p) => sum + 1 + p.change, 0)
+export const worstHandshakes = (parts: readonly PartShape[]): number => parts.length
 
 /**
  * Whether one transaction carries `parts` at the worst handshakes and with the account's initialization. Nulo 1.3.0
- * builds a first send with its constructor, a non-cancellable entrypoint and no instance publication, so the
- * budget's spare is for a cancellable wallet: the local network lands the ceiling shapes as a first transaction built
- * that way, and refuses one past them.
+ * builds a first send with its constructor, a non-cancellable entrypoint and no instance publication: the local
+ * network lands the rule's ceiling shapes as a first transaction built that way, lands one nullifier more, and
+ * refuses past the PXE's 64.
  */
 export const fitsOneTx = (parts: readonly PartShape[]): boolean =>
 	parts.length <= MAX_LABELS_PER_TX && txNullifiers(parts, worstHandshakes(parts), ACCOUNT_INIT_NULLIFIERS) <= TX_NULLIFIER_BUDGET
@@ -116,7 +120,7 @@ export const fitsOneTx = (parts: readonly PartShape[]): boolean =>
 /**
  * One transaction's parts, each with its label's notes as read right before the send.
  * @throws `OVER_NOTE_CAP` when a label's notes cannot pay its part, then `OVER_TX_LIMIT` when the parts break the
- *   rule: a note that arrived since the plan can turn an exact part into one with change, which counts 2 more
+ *   rule: a note spent since the plan can make a part take more notes
  */
 export function assertOneTx(parts: readonly { notes: readonly bigint[]; amount: bigint }[]): void {
 	const shapes = parts.map((p) => {

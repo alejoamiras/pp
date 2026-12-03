@@ -69,25 +69,24 @@ describe("the nullifier rule", () => {
 		expect(partShape([max - 2n, 5n, 2n], max)).toBeNull()
 	})
 
-	// A cold pair's later handshakes squash, so a cold pair lands one.
+	// A cold pair's later handshakes squash, so a cold recipient lands one.
 	test.each([
-		["6 labels of 8, warm", parts([6, 8, 1]), 0, 61],
-		["6 labels of 8, a pair another app opened", parts([6, 8, 1]), 1, 62],
-		["4 of 4 notes and 4 of 3, both pairs cold", parts([4, 4, 1], [4, 3, 1]), 2, 47],
-		["5 labels of 8, both pairs cold", parts([5, 8, 1]), 2, 53],
+		["6 labels of 8, warm", parts([6, 8, 1]), 0, 55],
+		["6 labels of 8, a pair another app opened", parts([6, 8, 1]), 1, 56],
+		["3 of 6 notes and 5 of 5, the recipient cold", parts([3, 6, 1], [5, 5, 1]), 1, 53],
+		["5 labels of 8, the recipient cold", parts([5, 8, 1]), 1, 47],
 	] as const)("matches a count the TXE lands: %s", (_, shape, landedHandshakes, want) => {
 		expect(txNullifiers(shape, landedHandshakes, 0)).toBe(want)
 	})
 
 	test.each([
-		["5 of 8 notes with change", parts([5, 8, 1]), 63, true],
-		["6 of 8 notes with change", parts([6, 8, 1]), 75, false],
-		["6 of 8 notes, exact", parts([6, 8, 0]), 63, true],
-		["5 exact parts of 8 notes and a 6-note one with change", parts([5, 8, 0], [1, 6, 1]), 63, true],
-		["5 exact parts of 8 notes and a 7-note one with change", parts([5, 8, 0], [1, 7, 1]), 64, false],
-		["4 of 4 notes and 4 of 3, all with change", parts([4, 4, 1], [4, 3, 1]), 63, true],
-		["5 of 4 notes and 3 of 3, all with change", parts([5, 4, 1], [3, 3, 1]), 64, false],
-		["6 of 4 notes and 2 of 3, all with change", parts([6, 4, 1], [2, 3, 1]), 65, false],
+		["5 of 8 notes and a 7-note one, all with change", parts([5, 8, 1], [1, 7, 1]), 62, true],
+		["6 of 8 notes with change", parts([6, 8, 1]), 63, false],
+		["6 of 8 notes, exact", parts([6, 8, 0]), 63, false],
+		["6 parts of 7 notes and a 3-note one", parts([6, 7, 1], [1, 3, 1]), 62, true],
+		["6 parts of 7 notes and a 4-note one", parts([6, 7, 1], [1, 4, 1]), 63, false],
+		["3 of 6 notes and 5 of 5, all with change", parts([3, 6, 1], [5, 5, 1]), 62, true],
+		["4 of 6 notes and 4 of 5, all with change", parts([4, 6, 1], [4, 5, 1]), 63, false],
 		["9 parts of 1 note", parts([9, 1, 0]), 30, false],
 	] as const)("at the worst case: %s", (_, shape, count, fits) => {
 		expect(txNullifiers(shape, worstHandshakes(shape), ACCOUNT_INIT_NULLIFIERS)).toBe(count)
@@ -95,7 +94,7 @@ describe("the nullifier rule", () => {
 	})
 
 	test("only the entrypoint's calls bind a transaction of exits or unshields: its widest, every label 8 notes with change, stays in budget", () => {
-		// Each label's notes, then its change's delivery and that delivery's handshake, in the account's first transaction.
+		// Each label's notes and two more, in the account's first transaction: room to spare, as change spends no nullifier.
 		const widest = MAX_EXIT_LABELS_PER_TX * (MAX_NOTES_PER_BURN + 2) + 1 + ACCOUNT_INIT_NULLIFIERS
 		expect(widest).toBeLessThanOrEqual(TX_NULLIFIER_BUDGET)
 		expect([exitFits(parts([MAX_EXIT_LABELS_PER_TX, 8, 1])), exitFits(parts([MAX_EXIT_LABELS_PER_TX + 1, 1, 0]))]).toEqual([

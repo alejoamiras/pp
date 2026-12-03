@@ -123,13 +123,16 @@ describe("a send's plan", () => {
 		expect(sendMax([funded(1n, [10n], 0n)], LIMITS)).toMatchObject({ max: 0n, capped: false, skipped: [] })
 	})
 
-	test("packs whole labels by the nullifier rule: six of eight 10-unit notes carry 400 in one transaction and 480 in two", () => {
-		const six = Array.from({ length: 6 }, (_, i) => funded(BigInt(i + 1), notesOf(8, 10n)))
-		expect(sendMax(six, { maxTxs: 1 })).toMatchObject({ max: 400n, capped: true })
-		expect(sendMax(six, { maxTxs: 2 })).toMatchObject({ max: 480n, capped: false })
-		expect(planSend(six, 401n, { maxTxs: 1 })).toMatchObject({ refuse: "OVER_MAX", max: 400n })
-		const whole = planSend(six, 480n, { maxTxs: 2 })
+	test("packs whole labels by the nullifier rule, change free: six labels whose 75 leaves change on 8 notes carry 375 in one transaction and 450 in two", () => {
+		const six = Array.from({ length: 6 }, (_, i) => funded(BigInt(i + 1), notesOf(8, 10n), 75n))
+		expect(sendMax(six, { maxTxs: 1 })).toMatchObject({ max: 375n, capped: true })
+		expect(sendMax(six, { maxTxs: 2 })).toMatchObject({ max: 450n, capped: false })
+		expect(planSend(six, 376n, { maxTxs: 1 })).toMatchObject({ refuse: "OVER_MAX", max: 375n })
+		const whole = planSend(six, 450n, { maxTxs: 2 })
 		expect("txs" in whole && whole.txs.map((tx) => tx.length)).toEqual([5, 1])
+		// A last part paying less takes no more notes, so it rides with the four whole labels before it.
+		const less = planSend(six, 370n, { maxTxs: 1 })
+		expect("txs" in less && less.txs.map((tx) => tx.map((p) => p.amount))).toEqual([[75n, 75n, 75n, 75n, 70n]])
 	})
 
 	test("the max counts only what maxTxs transactions carry, and capped says a label that could pay was left out", () => {
@@ -189,7 +192,7 @@ describe("a send's plan", () => {
 	})
 
 	test("under the exit rule, four labels to a transaction whatever their notes, so 3 transactions carry 12 labels, each an even share", () => {
-		// Thirteen labels of eight notes each: a send's rule would fit five to a transaction.
+		// Thirteen labels of eight notes each: a send's rule would fit six to a transaction.
 		const funds = Array.from({ length: 13 }, (_, i) => funded(BigInt(i + 1), notesOf(8, 10n)))
 		expect(sendMax(funds, EXIT)).toMatchObject({ max: 960n, capped: true })
 		const plan = planSend(funds, 900n, EXIT)

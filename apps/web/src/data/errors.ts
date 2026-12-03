@@ -180,7 +180,8 @@ const MESSAGES: Record<UiCode, string> = {
 	LABEL_ABSENT: "This label is not in the latest allow list, so nothing was sent.",
 	OVER_NOTE_CAP:
 		"This label's notes changed, and one transaction can no longer spend that amount, so nothing was sent. Check the amount and try again.",
-	OVER_TX_LIMIT: "These labels don't fit in one transaction, so nothing was sent. Review the send again.",
+	OVER_TX_LIMIT:
+		"The notes in these labels changed since your review, so this transaction could go over what one transaction can carry. Nothing was sent. Review the send again.",
 	LIST_STALE: "The allow list is out of date, so nothing was sent. Wait for its next post.",
 	LIST_MOVED: "The allow list changed while your send was being proved, so nothing was sent. Try again.",
 	OVER_PUBLIC_BALANCE: "Your public balance no longer covers that amount, so nothing was sent. Refresh, check the amount and try again.",
