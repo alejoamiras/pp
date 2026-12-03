@@ -127,9 +127,10 @@ type CheckedHooks = AztecSendHooks & { unmoved(): Promise<void> }
 /**
  * A checked spend of `labels`, tried once more inside the same send when the allow list moved under the
  * first try before anything went out: the record read again before the handoff commits to other lists,
- * or the wallet's execution failed the label check. Each try checks its paths and builds afresh. A second
- * move is the user's to try again. Once the first try reached the wallet, a failure of the second before
- * its own handoff sent nothing either, and is thrown as `NothingSent`; otherwise it is thrown as it was.
+ * or the wallet's execution failed the label check in a shape measured on its kind. Each try checks its
+ * paths and builds afresh. A second move is the user's to try again. Once the first try reached the
+ * wallet, a failure of the second before its own handoff sent nothing either, and is thrown as
+ * `NothingSent`; otherwise it is thrown as it was.
  */
 export async function checkedSend(
 	allowList: TokenSendDeps["allowList"],

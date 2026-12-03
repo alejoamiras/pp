@@ -42,6 +42,7 @@ interface Fake {
 
 function fakeProvider(o: {
 	name?: string
+	type?: "web" | "extension"
 	icon?: unknown
 	requestCapabilities?: (m: unknown) => Promise<unknown>
 	hold?: Promise<void>
@@ -62,7 +63,7 @@ function fakeProvider(o: {
 	}
 	fake.provider = {
 		id: "w",
-		type: "web",
+		type: o.type ?? "web",
 		name: o.name ?? "Wallet",
 		icon: o.icon as string | undefined,
 		establishSecureChannel: async () => {
@@ -165,6 +166,16 @@ describe("the real connector", () => {
 		release()
 		expect(await codeOf(first)).toBe("superseded")
 		expect([connector.current()?.epoch, slow.disconnects, next.disconnects]).toEqual([second.epoch, 1, 0])
+	})
+
+	// Fails if the held wallet's kind, which picks the artifacts the page registers and the failure shapes it
+	// trusts, follows anything but the type the SDK gave the provider.
+	test("holds each wallet with the kind of the provider it connected", async () => {
+		const { connector, options } = await discovered([fakeProvider({ type: "extension" }), fakeProvider({})])
+		await connector.connect({ ...(options[0] as WalletOption), kind: "web" }, async () => true)
+		expect(connector.current()?.kind).toBe("extension")
+		await connector.connect(options[1] as WalletOption, async () => true)
+		expect(connector.current()?.kind).toBe("web")
 	})
 
 	test("maps a denied grant to words of its own, never the wallet's", async () => {

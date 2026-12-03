@@ -1,6 +1,7 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
+import { GasFees } from "@aztec-labs/stdlib/gas"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import type { LabelPath } from "@pp/bridge-spec"
 import { BOUNDED_HTTP_KEY } from "@pp/l1-http"
@@ -120,7 +121,11 @@ function setup(o: Setup = {}) {
 			l1ChainId: o.l1ChainId ?? 31337,
 			rollupVersion: o.rollupVersion ?? 1,
 			l1ContractAddresses: { inboxAddress: INBOX, outboxAddress: OUTBOX },
+			txsLimits: { gas: { daGas: 1_000, l2Gas: 1_000 } },
 		})),
+		// Free gas: a send's fee limit is zero, so the sponsor's balance always covers it.
+		getPredictedMinFees: vi.fn(async () => []),
+		getCurrentMinFees: vi.fn(async () => GasFees.empty()),
 		getPublicStorageAt: vi.fn(storageWith(BigInt(PORTAL))),
 		// This commit's hub at HUB, its token everywhere else (the registry included, which need only exist).
 		getContract: vi.fn(async (address: { toString(): string }) => {
@@ -167,6 +172,17 @@ describe("createBridgeClient", () => {
 		const pool = fakePool()
 		await expect(t.client.records(await openSession(pool))).rejects.toMatchObject({ code })
 		expect(pool.notes).not.toHaveBeenCalled()
+	})
+
+	it("checks the sponsor against the fee limit it is given, once the deployment checks: SPONSOR_SHORT below it or at zero", async () => {
+		const t = setup()
+		// The fake sponsor holds 10^18.
+		await expect(t.client.checkSponsor(10n ** 18n)).resolves.toBeUndefined()
+		await expect(t.client.checkSponsor(10n ** 18n + 1n)).rejects.toMatchObject({ code: "SPONSOR_SHORT" })
+		t.node.getPublicStorageAt.mockImplementation(async () => new Fr(0n))
+		await expect(t.client.checkSponsor(0n)).rejects.toMatchObject({ code: "SPONSOR_SHORT" })
+		const other = setup({ rollupVersion: 2 })
+		await expect(other.client.checkSponsor(0n)).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
 	})
 
 	it("reports a binding read that fails as RPC_FAILED, and a hub with no binding for the asset as DEPLOYMENT_MISMATCH", async () => {
@@ -243,6 +259,23 @@ describe("createBridgeClient", () => {
 		mutable.proof.pubSignals[5] = [1n]
 		expect(await sent).toMatchObject({ amount: 70n })
 		expect(t.chain.writeContract.mock.calls[0]?.[0].args[2]).not.toBe(mutable.secretHash)
+	})
+
+	it("refuses the Ethereum send with SPONSOR_SHORT when the sponsor fell below the floor after the preflight", async () => {
+		const t = setup()
+		const session = await openSession()
+		const recipient = await randomRecipient()
+		const wallet = {
+			...aztecWallet([recipient]),
+			getChainInfo: vi.fn(async () => ({ chainId: new Fr(31337), version: new Fr(1) })),
+			simulateTx: vi.fn(async () => ({})),
+		}
+		await t.client.preflight({ recipient, wallet: wallet as never })
+		t.node.getCurrentMinFees.mockResolvedValue(new GasFees(10n ** 18n, 10n ** 18n))
+		await expect(t.client.submit(await bridgeSpend(recipient), t.chain.wallet(), session)).rejects.toMatchObject({
+			code: "SPONSOR_SHORT",
+		})
+		expect(t.chain.writeContract).not.toHaveBeenCalled()
 	})
 
 	it("batches up to MAX_BATCH where Multicall3's pinned code is, and reads the portal's capacity live", async () => {

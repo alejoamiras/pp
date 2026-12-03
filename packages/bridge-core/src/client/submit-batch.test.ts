@@ -393,6 +393,14 @@ describe("submitBatch: freshness and the outcome", () => {
 		expect(u.chain.writeContract).not.toHaveBeenCalled()
 	})
 
+	it("refuses a batch with SPONSOR_SHORT, nothing journaled and nothing sent, when the sponsor no longer covers a send", async () => {
+		const t = await setup()
+		vi.mocked(t.ctx.sponsorCovers).mockRejectedValueOnce(new BridgeClientError("SPONSOR_SHORT"))
+		expect(await t.send().catch((e: unknown) => e)).toMatchObject({ code: "SPONSOR_SHORT" })
+		expect(t.store.values.size).toBe(0)
+		expect(t.chain.writeContract).not.toHaveBeenCalled()
+	})
+
 	it("refuses a send whose amounts exceed the portal's live capacity, judged on the spends actually sent", async () => {
 		const t = await setup()
 		t.capacity = 70n + 71n + 72n - 1n

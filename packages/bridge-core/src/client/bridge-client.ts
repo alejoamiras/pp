@@ -33,7 +33,7 @@ import { laggingTolerant } from "./lagging"
 import { MAX_SETTLES } from "./multicall"
 import { type SettleOutcome, type SettlePlan, settleBatch } from "./settle-batch"
 import { bridgeNode } from "./node-transport"
-import { type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
+import { assertSponsorCovers, assertSponsorHolds, type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
 import { prepareBridgeSpend } from "./prepare"
 import { type RecordsContext, type RecoveredBridge, records, recover } from "./records"
 import type { BridgeSession } from "./session"
@@ -51,9 +51,18 @@ import type { BridgeReceipt, BridgeRecordView, ExitStatus, ExitTicket, PreparedB
 export interface BridgeClient {
 	/**
 	 * Checks that `recipient` can claim and binds it to `wallet` on this client for ten minutes.
-	 * @throws BridgeClientError `RECIPIENT_INVALID`, `CHAIN_MISMATCH`, `RECIPIENT_NOT_IN_WALLET`, `FEE_PATH_FAILED`
+	 * @throws BridgeClientError `RECIPIENT_INVALID`, `CHAIN_MISMATCH`, `RECIPIENT_NOT_IN_WALLET`, `SPONSOR_SHORT`,
+	 *   `FEE_PATH_FAILED`
 	 */
 	preflight(a: { recipient: AztecAddress; wallet: PreflightWallet }): Promise<void>
+	/**
+	 * Checks, right before a sponsored send, that the SponsoredFPC holds `feeLimit`: the fee limit the send's
+	 * proven transaction declares, or 0n where the caller cannot see it, which refuses only an empty sponsor.
+	 * Necessary, not sufficient: other sponsored sends can spend from it, or hold part of it in the node's pool,
+	 * before the node admits this one.
+	 * @throws BridgeClientError `SPONSOR_SHORT` when it holds nothing or less than `feeLimit`
+	 */
+	checkSponsor(feeLimit: bigint): Promise<void>
 	/** Sends a checked bridge spend; see `submit` for the checks, the journal and the outcome codes. */
 	submit(spend: PreparedBridgeSpend, l1: WalletClient, s: BridgeSession, o?: SubmitOptions): Promise<BridgeReceipt>
 	/**
@@ -192,6 +201,7 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		reader,
 		store,
 		preflights,
+		sponsorCovers: () => assertSponsorCovers(node),
 		reprove: (s, spend) =>
 			prepareBridgeSpend(s, { note: spend.spentCommitment, amount: spend.amount, portal: named.portal, recipient: spend.recipient }),
 		receiptTimeoutMs,
@@ -216,6 +226,11 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		atCall(read, (a) => guarded(async () => build((await exitContext()).deployment, a)))
 	return Object.freeze({
 		preflight: async (a) => preflight({ deployment: await deployment(), node, preflights }, a),
+		checkSponsor: (feeLimit) =>
+			guarded(async () => {
+				await deployment()
+				await assertSponsorHolds(node, feeLimit)
+			}),
 		submit: (spend, l1, s, o) => submit(submitContext, spend, l1, s, o),
 		submitBatch: (spends, l1, s, o) => submitBatch(() => submitContext(true), spends, l1, s, o),
 		batchLimits: () =>

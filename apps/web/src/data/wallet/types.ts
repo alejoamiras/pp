@@ -9,8 +9,14 @@ export interface WalletOption {
 	readonly name: string
 	/** A `data:image/png` or `data:image/webp` URI, or absent. */
 	readonly icon?: string
-	readonly kind: "extension" | "web"
+	readonly kind: WalletKind
 }
+
+/**
+ * How the wallet SDK reached the wallet. It decides which artifacts the page registers (`REGISTERED`) and
+ * which failure shapes prove a send went nowhere (`NOT_MEMBER_SHAPES`).
+ */
+export type WalletKind = "extension" | "web"
 
 /**
  * What the app may do with the wallet: the request intersected with the answer. A contract counts only

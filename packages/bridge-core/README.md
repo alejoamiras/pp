@@ -65,7 +65,17 @@ the recipient's account deployment, which the wallet sends in the same transacti
 only simulates the sponsored path), each ragequit burn and each public or private exit. No option takes a fee
 or a payment method, so the holder's own Fee Juice never pays: the fee payer is public, and paying
 from the account would link it to its bridge or to its exit ticket. This holds only where a
-sponsored FPC exists, which today means the local network and the testnet.
+sponsored FPC exists, which today means the local network and the testnet. The node admits a
+transaction only when its fee payer holds the fee limit the transaction declares. Before a deposit,
+`preflight` and `submit` (right before the Ethereum send) refuse with `SPONSOR_SHORT` while the
+SponsoredFPC holds less than a floor: the node's per-transaction gas limits at 1.5 times the worst
+predicted minimum fee, the most a wallet declares by default. Wallets that size gas from a simulation
+declare less, so after a deposit the floor would refuse claims the node admits: `checkSponsor(feeLimit)`
+then checks the claim's own fee limit where the caller has its proven transaction, and only for an
+empty sponsor (`0n`) where it does not. A wallet that pads more, or fees that rose since the check,
+can make a claim declare more than the floor, and other sponsored sends can spend the sponsor, or hold
+it in the node's pool, between any check and the claim's admission: no check closes any of these.
+`FEE_PATH_FAILED` is `preflight`'s refusal of a wallet that cannot simulate the sponsored path.
 
 Exits: `exitTickets` reads the hub's `RagequitTicket` and `PublicExitTicket` events for the
 manifest's token and matches each to its own Outbox message, so identical exits in one transaction

@@ -182,7 +182,9 @@ count still fails:
 
 `vectors:mutate -- --suite ts|sol|nr` runs a suite against a control copy, which must pass, then
 against a copy with one expected value flipped per section (one rejection name swapped), where every
-section's test must fail naming that vector. The unit tests also hold frozen known answers computed
+section's test must fail naming that vector. The TS run reads each failure by its error's message
+(`vectors/vitest-messages.ts`), never by its stack: Bun can write an unread error's stack during a
+garbage collection without the message, and `vectors/mutate.test.ts` reproduces that. The unit tests also hold frozen known answers computed
 by independent code (RFC 5869, WebCrypto HKDF, viem `encodeAbiParameters`); those never regenerate.
 
 | Command (`bun run --cwd packages/bridge-spec …`) | CI job |
