@@ -4,7 +4,7 @@
  * needs an ACTIVE label, a spend takes at most 8 notes, a ragequit only an exact chunk, a request is
  * paid once and only with its key.
  */
-import { type Address, keccak256 } from "viem"
+import { type Address, type Hex, keccak256 } from "viem"
 import type { AztecAddress } from "../stack-types"
 import { assertOneTx, assertSpendable, MAX_EXIT_LABELS_PER_TX, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
@@ -15,7 +15,7 @@ import { assertPayment, parseOpenedRequests } from "../request-code"
 import { assertIntakeOpen, fixtureLabelState } from "./allow-list"
 import { checkedBatch, type LabelSend } from "../send-plan"
 import { type FixtureOp, readGate } from "./faults"
-import type { AztecNote, WorldState } from "./seed"
+import { type AztecNote, L1_BLOCK_SECONDS, L1_BLOCKS_PER_AZTEC_BLOCK, type WorldState } from "./seed"
 import type { World } from "./world"
 
 const desc = (a: AztecNote, b: AztecNote) => (a.value > b.value ? -1 : a.value < b.value ? 1 : 0)
@@ -43,17 +43,30 @@ function notesView(w: World, owner: AztecAddress, label: bigint, start: number):
 		.slice(start, start + NOTES_PAGE)
 }
 
-type Included = { status: "success" } | { status: "reverted"; block: number }
+type Included = { status: "success" } | { status: "reverted"; block: number; blockHash: Hex } | { status: "dropped" }
 
-/** Each world's included sends by hash, as its node would answer for them; a dropped one is never included. */
+/** Each world's sends by hash, as its node would answer for them; a dropped one is never included. */
 const included = new WeakMap<World, Map<string, Included>>()
+
+/** The fixture's stand-in for a block's hash: its number, so the world can answer for the block by hash. */
+const blockHashOf = (block: number): Hex => `0x${block.toString(16).padStart(64, "0")}`
+
+/** The fixture's rollup slot: one Aztec block. */
+const FIXTURE_SLOT_SECONDS = L1_BLOCKS_PER_AZTEC_BLOCK * Number(L1_BLOCK_SECONDS)
 
 function record(w: World, sent: Sent): Sent {
 	const m = included.get(w) ?? new Map<string, Included>()
 	included.set(w, m)
-	if (sent.txHash && sent.status === "success") m.set(sent.txHash, { status: "success" })
-	if (sent.txHash && sent.status === "reverted") m.set(sent.txHash, { status: "reverted", block: sent.block })
+	if (sent.status === "success" || sent.status === "dropped") m.set(sent.txHash, { status: sent.status })
+	if (sent.status === "reverted" && sent.blockHash)
+		m.set(sent.txHash, { status: "reverted", block: sent.block, blockHash: sent.blockHash })
 	return sent
+}
+
+/** A send reverted in the world's current block, with that block's hash. */
+function reverted(w: World, txHash: Hex, reason: string): Sent {
+	const block = w.aztecBlock()
+	return record(w, { txHash, status: "reverted", block, blockHash: blockHashOf(block), reason })
 }
 
 /** One wallet send: an armed fault answers like the wallet or the chain would; `effect` returns a revert reason or applies. */
@@ -66,20 +79,30 @@ function send(w: World, op: FixtureOp, on: AztecSendHooks, effect: (txHash: `0x$
 	w.update((s) => void s.sent.aztec++)
 	on.sent?.()
 	if (fault === "PENDING") return never()
-	if (fault === "DROPPED") return { txHash, status: "dropped" }
+	if (fault === "DROPPED") return record(w, { txHash, status: "dropped" })
 	if (fault === "UNCONFIRMED") return { txHash, status: "unconfirmed" }
-	if (fault === "REVERTED") return record(w, { txHash, status: "reverted", block: w.aztecBlock(), reason: `${op}: reverted` })
+	if (fault === "REVERTED") return reverted(w, txHash, `${op}: reverted`)
 	const reason = effect(txHash)
-	return record(w, reason === null ? { txHash, status: "success" } : { txHash, status: "reverted", block: w.aztecBlock(), reason })
+	return reason === null ? record(w, { txHash, status: "success" }) : reverted(w, txHash, reason)
 }
 
 /** The node's read of a send this world made; any other hash is not included. */
 export function fixtureReceipts(w: World): ReceiptPort {
+	const aztec = async (txHash: Hex): Promise<AztecReceipt> => {
+		const r = included.get(w)?.get(txHash)
+		if (r?.status !== "reverted") return r ?? { status: "pending" }
+		return { ...r, final: r.block <= (await w.clock.aztecFinalized()) }
+	}
 	return {
-		async aztec(txHash): Promise<AztecReceipt> {
-			const r = included.get(w)?.get(txHash)
-			if (r?.status !== "reverted") return r ?? { status: "pending" }
-			return { ...r, final: r.block <= (await w.clock.aztecFinalized()) }
+		aztec,
+		async aztecRevertView(txHash, blockHash) {
+			const block = Number(BigInt(blockHash))
+			return {
+				receipt: await aztec(txHash),
+				blockTime: block <= w.aztecBlock() ? w.aztecTimeAt(block) : null,
+				checkpointed: w.aztecTime(),
+				slotSeconds: FIXTURE_SLOT_SECONDS,
+			}
 		},
 		async requestStatus(commitment) {
 			await readGate(w, "requestStatus")

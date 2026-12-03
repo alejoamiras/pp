@@ -9,6 +9,7 @@ import { combineRoots } from "@pp/bridge-spec"
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, type Tree, tree } from "./registry"
+import { requestCodes } from "./requests"
 import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
@@ -90,11 +91,13 @@ describe("move: anchor vs inclusion", () => {
 		await expect(transfer(alice, bob, 1n).simulate({ from: alice.from } as never)).rejects.toThrow(/NotMember/)
 	})
 
-	test("an unshield reverts when only birth_root changes; its notes stay spendable, and a spend that makes change lands right after", async () => {
+	test("an unshield reverts when only birth_root changes; its notes stay spendable, and a transfer, a shield and a request opening proven before a revert is final land", async () => {
 		await mint(racer, 40n)
 		await mint(racer, 20n)
 		await settledBalance(racer, 60n)
 		await heartbeat()
+		// A public balance for the shield below.
+		expect((await land(base.node, await prove(racer, unshield(racer, 6n)))).executionResult).toBe(TxExecutionResult.SUCCESS)
 		const proven = await prove(racer, unshield(racer, 15n))
 		const calls = proven.tx.getPublicCallRequestsWithCalldata().filter((c) => c.request.contractAddress.equals(deployed.token.address))
 		// `finish_unshield(owner, amount, anchored_root)` after the selector: the anchored record's one
@@ -110,16 +113,70 @@ describe("move: anchor vs inclusion", () => {
 		const receipt = await land(base.node, proven)
 		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
 		const reverted = Number(receipt.blockNumber)
-		expect(await publicBalance(racer.token, racer.from)).toBe(0n)
-		expect(await values(racer.token, racer.from, L)).toEqual([40n, 20n])
+		expect(await publicBalance(racer.token, racer.from)).toBe(6n)
+		expect(await values(racer.token, racer.from, L)).toEqual([34n, 20n])
 
-		// Proven right after the revert lands, with no wait for it to be final. The local network finalizes on
-		// its prover's schedule, so the finalized height is logged, not asserted.
-		const partial = await prove(racer, ragequit(racer, 10n))
-		console.log(`[move] partial ragequit proven at finalized ${await base.node.getBlockNumber("finalized")}, revert in ${reverted}`)
-		expect((await land(base.node, partial)).executionResult).toBe(TxExecutionResult.SUCCESS)
-		await settledBalance(racer, 50n)
-		expect(await values(racer.token, racer.from, L)).toEqual([30n, 20n])
+		// Each open action proven alone right after a revert of its own lands, before a later block makes that
+		// revert final, which is when the wallet drops whatever it left behind. The label's leaf stays on the
+		// pool side, so a path under the record that reverted the unshield still checks.
+		const finalized = async (name: string) => {
+			const at = await base.node.getBlockNumber("finalized")
+			console.log(`[move] ${name} proven at finalized ${at}`)
+			return at
+		}
+		/** Proves an unshield under the record with birth root `from`, posts `to`, and lands it reverted; returns its block. */
+		const revertUnder = async (from: Tree, to: Tree) => {
+			const p = await prove(racer, racer.token.methods.unshield(15n, L, LIVE.path(L, from.root)))
+			await registry.post(LIVE.root, to.root)
+			const r = await land(base.node, p)
+			expect(r.executionResult).toBe(TxExecutionResult.REVERTED)
+			return Number(r.blockNumber)
+		}
+		const rounds = [
+			{
+				name: "transfer",
+				revert: async () => reverted,
+				call: () => racer.token.methods.transfer_private(bob.from, 5n, L, LIVE.path(L, BIRTH_NEXT.root)),
+			},
+			{ name: "shield", revert: () => revertUnder(BIRTH_NEXT, BIRTH), call: () => racer.token.methods.shield(racer.from, 4n) },
+			{ name: "request opening", revert: () => revertUnder(BIRTH, BIRTH_NEXT), call: () => racer.token.methods.open_request() },
+		]
+		const bobBefore = await balance(bob.token, bob.from)
+		const landed = new Map<string, string>()
+		for (const { name, revert, call } of rounds) {
+			const block = await revert()
+			const p = await prove(racer, call())
+			expect(await finalized(`${name}, revert in ${block},`), `${name} proven before its revert is final`).toBeLessThan(block)
+			const r = await land(base.node, p)
+			expect(r.executionResult, name).toBe(TxExecutionResult.SUCCESS)
+			landed.set(name, String(r.txHash))
+		}
+		const next = LIVE.path(L, BIRTH_NEXT.root)
+
+		// Then two more spends that make change, each proven once the one before lands.
+		for (const [name, call] of [
+			["unshield", racer.token.methods.unshield(10n, L, next)],
+			["partial ragequit", ragequit(racer, 10n)],
+		] as const) {
+			const p = await prove(racer, call)
+			await finalized(name)
+			expect((await land(base.node, p)).executionResult, name).toBe(TxExecutionResult.SUCCESS)
+		}
+		expect(await publicBalance(racer.token, racer.from)).toBe(12n)
+		await settled(
+			() => values(racer.token, racer.from, L),
+			(v) => v.join() === [19n, 10n].join(),
+			"label L after the transfer, the unshield and the ragequit",
+		)
+		// What each early action delivered: the shield's note beside L's 29, the transfer's note to bob, and the
+		// opened request.
+		await settledBalance(racer, 33n)
+		await settledBalance(bob, bobBefore + 5n)
+		await settled(
+			() => requestCodes(racer.wallet, deployed.token.address, racer.from),
+			(codes) => codes.some((c) => String(c.txHash) === landed.get("request opening")),
+			"the request opened",
+		)
 	})
 
 	test("an unshield lands after a heartbeat re-post of the same roots, and after A→B→A", async () => {

@@ -5,7 +5,7 @@ import { messageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecPort } from "../../data/ports"
-import { connectAztec, labelRow, renderApp, signIn } from "../../test-utils/app"
+import { connectAztec, labelRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 
 afterEach(cleanup)
 
@@ -167,7 +167,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		expect(app.control.state().exits).toEqual([])
 	})
 
-	test("a revert says the fee was paid and holds change-making spends, the withdrawal included, until its block is final", async () => {
+	test("a revert says the fee was paid and holds Unshield and the label's withdrawal until its block is final, leaving Send, ragequit and the public withdraw open", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		app.control.failNext("exitPrivate", "REVERTED")
@@ -178,18 +178,17 @@ describe("the label's withdrawal to Ethereum", () => {
 		// The failed dialog shows its review again, whose confirm goes through the send gate itself, not the row's reason.
 		const sent = app.control.state().sent.aztec
 		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: WITHDRAW }))
-		await dialog.findByText(messageOf("WAIT_FINALITY"))
+		await dialog.findByText(messageOf("WAIT_REVERTED"))
 		expect(app.control.state().sent.aztec).toBe(sent)
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
-		await waitFor(() => labelRow(LABELS.active).getByText(messageOf("WAIT_FINALITY")))
+		await waitFor(() => expect(labelRow(LABELS.active).getAllByText(messageOf("WAIT_REVERTED")).length).toBeGreaterThan(0))
 		const row = labelRow(LABELS.active)
-		expect(["Send from this label", "Unshield", WITHDRAW].map((name) => disabled(row.getByRole("button", { name })))).toEqual([
+		expect(["Unshield", WITHDRAW, "Send from this label"].map((name) => disabled(row.getByRole("button", { name })))).toEqual([
 			true,
 			true,
-			true,
+			false,
 		])
 		expect(disabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
-		// The public withdraw makes no change, so the wait leaves it open.
 		expect(disabled(within(screen.getByTestId("public-row")).getByRole("button", { name: WITHDRAW }))).toBe(false)
 		expect(app.control.state().exits).toEqual([])
 	})
@@ -201,7 +200,7 @@ describe("the label's withdrawal to Ethereum", () => {
 			patch: (s) => ({
 				...s,
 				clock: { ...s.clock, aztecFinalized: async () => Number.MAX_SAFE_INTEGER },
-				receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+				receipts: receiptsReading(s, async () => (included ? { status: "success" } : { status: "pending" })),
 			}),
 		})
 		await connectAztec(app.user)

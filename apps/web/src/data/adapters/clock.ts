@@ -9,11 +9,11 @@ import type { ChainClock } from "../ports"
 const NODE_TIMEOUT_MS = 10_000
 
 /** The node writes a bigint as a decimal or 0x string; a number is accepted while it is exact. */
-const timestamp = z.union([
+export const nodeTimestamp = z.union([
 	z.string().regex(/^(0|[1-9][0-9]*|0x[0-9a-fA-F]+)$/),
 	z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
 ])
-const latestBlock = z.object({ result: z.object({ header: z.object({ globalVariables: z.object({ timestamp }) }) }) })
+const latestBlock = z.object({ result: z.object({ header: z.object({ globalVariables: z.object({ timestamp: nodeTimestamp }) }) }) })
 const blockNumber = z.object({
 	result: z.union([z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), z.string().regex(/^(0|[1-9][0-9]{0,15})$/)]),
 })

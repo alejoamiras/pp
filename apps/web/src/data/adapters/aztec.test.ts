@@ -20,6 +20,7 @@ import {
 	grantedPayload,
 	noteValues,
 	readReceipt,
+	readRevertView,
 	registerScoped,
 	sendThroughWallet,
 	sponsoredBatch,
@@ -38,6 +39,7 @@ function grant(contracts = [HUB, TOKEN]) {
 	})
 }
 
+const BLOCK_HASH = at("0e") as Hex
 const receipt = (ok: boolean) => ({
 	status: "proposed",
 	isPending: () => false,
@@ -45,6 +47,7 @@ const receipt = (ok: boolean) => ({
 	isMined: () => true,
 	hasExecutionSucceeded: () => ok,
 	blockNumber: 17,
+	blockHash: { toString: () => BLOCK_HASH },
 })
 
 function rig(o: { contracts?: AztecAddress[]; served?: (a: { toString(): string }) => unknown; ok?: boolean } = {}) {
@@ -163,24 +166,29 @@ describe("the Aztec adapter", () => {
 		expect([unmoved.mock.calls.length, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([1, 0, 0])
 	})
 
-	test("reads its own transaction's receipt as included, reverted at its block and final only on the node's word, or pending while not mined; another's is no answer", async () => {
+	test("reads its own transaction's receipt as included, reverted at its block and final only on the node's word, pending while its pool lists it, or dropped; another's is no answer", async () => {
 		const r = rig()
 		const hash = at("1d") as Hex
 		const of = (ok: boolean, h: string = hash) => ({ ...receipt(ok), txHash: { toString: () => h } })
+		const reverted = { status: "reverted", block: 17, blockHash: BLOCK_HASH }
 		r.node.getTxReceipt.mockResolvedValueOnce(of(true))
 		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "success" })
 		r.node.getTxReceipt.mockResolvedValueOnce(of(false))
-		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "reverted", block: 17, final: false })
+		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ ...reverted, final: false })
 		for (const status of ["checkpointed", "proven"]) {
 			r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), status })
-			await expect(readReceipt(r.d.node, hash), status).resolves.toEqual({ status: "reverted", block: 17, final: false })
+			await expect(readReceipt(r.d.node, hash), status).resolves.toEqual({ ...reverted, final: false })
 		}
 		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), status: "finalized" })
-		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "reverted", block: 17, final: true })
+		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ ...reverted, final: true })
 		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(true), isMined: () => false, isPending: () => true })
 		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "pending" })
-		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), blockNumber: undefined } as never)
-		await expect(readReceipt(r.d.node, hash)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		r.node.getTxReceipt.mockResolvedValueOnce({ ...of(true), isMined: () => false, isDropped: () => true })
+		await expect(readReceipt(r.d.node, hash)).resolves.toEqual({ status: "dropped" })
+		for (const missing of [{ blockNumber: undefined }, { blockNumber: 2 ** 53 }, { blockHash: undefined }]) {
+			r.node.getTxReceipt.mockResolvedValueOnce({ ...of(false), ...missing } as never)
+			await expect(readReceipt(r.d.node, hash)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		}
 		r.node.getTxReceipt.mockResolvedValueOnce(of(true, at("1e")))
 		await expect(readReceipt(r.d.node, hash)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
@@ -364,15 +372,112 @@ describe("the Aztec adapter", () => {
 		expect([fit.rows.length, fit.complete]).toEqual([1024, true])
 	})
 
-	test("answers a sent transaction's hash with its outcome, a revert with the block it landed in, and a drop as dropped", async () => {
+	test("answers a sent transaction's hash with its outcome, a revert with its block and that block's hash, and after a failed wait what one more read of the receipt says", async () => {
 		const send = (r: ReturnType<typeof rig>) =>
 			sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
-		await expect(send(rig())).resolves.toEqual({ txHash: at("dd"), status: "success" })
-		await expect(send(rig({ ok: false }))).resolves.toEqual({ txHash: at("dd"), status: "reverted", block: 17 })
-		const dropped = rig()
-		const gone = { ...receipt(false), isMined: () => false, isDropped: () => true }
-		dropped.node.getTxReceipt.mockRejectedValueOnce(new Error("node down")).mockResolvedValueOnce(gone)
-		await expect(send(dropped)).resolves.toEqual({ txHash: at("dd"), status: "dropped" })
+		const success = { txHash: at("dd"), status: "success" }
+		const revert = { txHash: at("dd"), status: "reverted", block: 17, blockHash: BLOCK_HASH }
+		await expect(send(rig())).resolves.toEqual(success)
+		await expect(send(rig({ ok: false }))).resolves.toEqual(revert)
+		const afterFailedWait = (answer: object | undefined) => {
+			const r = rig()
+			r.node.getTxReceipt.mockRejectedValueOnce(new Error("node down")).mockResolvedValueOnce(answer as never)
+			return send(r)
+		}
+		const ours = (r: object, h: string = at("dd")) => ({ ...r, txHash: { toString: () => h } })
+		const unconfirmed = { txHash: at("dd"), status: "unconfirmed" }
+		await expect(afterFailedWait(ours({ ...receipt(false), isMined: () => false, isDropped: () => true }))).resolves.toEqual({
+			txHash: at("dd"),
+			status: "dropped",
+		})
+		await expect(afterFailedWait(ours(receipt(false))), "a revert").resolves.toEqual(revert)
+		await expect(afterFailedWait(ours(receipt(true))), "an inclusion").resolves.toEqual(success)
+		await expect(afterFailedWait(ours({ ...receipt(true), isMined: () => false, isPending: () => true })), "pending").resolves.toEqual(
+			unconfirmed,
+		)
+		await expect(afterFailedWait(undefined), "no receipt").resolves.toEqual(unconfirmed)
+		await expect(afterFailedWait(ours(receipt(true), at("1e"))), "another transaction's").resolves.toEqual(unconfirmed)
+		await expect(afterFailedWait(ours({ ...receipt(false), blockHash: undefined })), "a revert with no block").resolves.toEqual(
+			unconfirmed,
+		)
+	})
+})
+
+describe("a revert view", () => {
+	const TX = at("1d") as Hex
+	const header = (timestamp: string) => ({ header: { globalVariables: { timestamp } } })
+	const mined = {
+		txHash: TX,
+		status: "checkpointed",
+		executionResult: "reverted",
+		transactionFee: "0",
+		blockHash: BLOCK_HASH,
+		blockNumber: 17,
+		slotNumber: 3,
+		txIndexInBlock: 0,
+		epochNumber: 1,
+	}
+	/** A node answering each call of a batch by method and first parameter; `omit` leaves one id unanswered, `twice` answers one twice. */
+	function node(answers: Record<string, unknown>, o: { omit?: number; twice?: number; status?: number } = {}) {
+		const bodies: unknown[] = []
+		const fetchFn = vi.fn(async (_url: unknown, init?: RequestInit) => {
+			const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params: unknown[] }[]
+			bodies.push(calls)
+			const out = calls
+				.filter((c) => c.id !== o.omit)
+				.flatMap((c) => (c.id === o.twice ? [c, c] : [c]))
+				.map((c) => ({ jsonrpc: "2.0", id: c.id, ...(answers[`${c.method}:${c.params[0] ?? ""}`] as object) }))
+			return new Response(JSON.stringify(out.reverse()), { status: o.status ?? 200 })
+		})
+		return { fetchFn: fetchFn as unknown as typeof fetch, bodies, calls: fetchFn.mock.calls }
+	}
+	const answers = (o: { tip?: string; slot?: number; block?: object; receipt?: unknown } = {}) => ({
+		"node_getBlockData:checkpointed": { result: header(o.tip ?? "4000") },
+		"node_getL1Constants:": { result: { slotDuration: o.slot ?? 72, epochDuration: 32 } },
+		[`node_getBlockData:${BLOCK_HASH}`]: o.block ?? { result: { ...header("0x3e8"), blockHash: BLOCK_HASH } },
+		[`node_getTxReceipt:${TX}`]: { result: o.receipt ?? mined },
+	})
+
+	test("asks one request for the checkpointed tip, the slot, the block by its hash and the receipt, and reads them by id", async () => {
+		const n = node(answers())
+		await expect(readRevertView("http://node", TX, BLOCK_HASH, n.fetchFn)).resolves.toEqual({
+			receipt: { status: "reverted", block: 17, blockHash: BLOCK_HASH, final: false },
+			blockTime: 1000n,
+			checkpointed: 4000n,
+			slotSeconds: 72,
+		})
+		expect([n.calls.length, n.bodies[0]]).toEqual([
+			1,
+			[
+				{ jsonrpc: "2.0", id: 0, method: "node_getBlockData", params: ["checkpointed"] },
+				{ jsonrpc: "2.0", id: 1, method: "node_getL1Constants", params: [] },
+				{ jsonrpc: "2.0", id: 2, method: "node_getBlockData", params: [BLOCK_HASH] },
+				{ jsonrpc: "2.0", id: 3, method: "node_getTxReceipt", params: [TX] },
+			],
+		])
+		const init = n.calls[0]?.[1]
+		expect([init?.cache, init?.redirect, init?.signal instanceof AbortSignal]).toEqual(["no-store", "error", true])
+		const view = (o: Parameters<typeof answers>[0]) => readRevertView("http://node", TX, BLOCK_HASH, node(answers(o)).fetchFn)
+		await expect(view({ block: {} }), "a block the server lacks").resolves.toMatchObject({ blockTime: null })
+		await expect(view({ block: { result: null } })).resolves.toMatchObject({ blockTime: null })
+		const replaced = { result: { ...header("0x3e8"), blockHash: at("0f") } }
+		await expect(view({ block: replaced }), "another block at that height").resolves.toMatchObject({ blockTime: null })
+		const upper = { result: { ...header("0x3e8"), blockHash: `0x${BLOCK_HASH.slice(2).toUpperCase()}` } }
+		await expect(view({ block: upper }), "the same hash in upper case").resolves.toMatchObject({ blockTime: 1000n })
+		await expect(view({ receipt: { txHash: TX, status: "dropped" } })).resolves.toMatchObject({ receipt: { status: "dropped" } })
+	})
+
+	test("refuses an answer missing a call or giving one twice, one with an error, a failed request, another transaction's receipt, and a malformed time or slot", async () => {
+		const view = (n: ReturnType<typeof node>) => readRevertView("http://node", TX, BLOCK_HASH, n.fetchFn)
+		// The block call is the one whose missing or failed answer would otherwise read as a block the server lacks.
+		await expect(view(node(answers(), { omit: 2 }))).rejects.toThrow()
+		await expect(view(node(answers(), { twice: 3 }))).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		await expect(view(node(answers({ block: { error: { code: -32603, message: "x" } } })))).rejects.toThrow()
+		await expect(view(node(answers(), { status: 500 }))).rejects.toThrow()
+		await expect(view(node(answers({ receipt: { ...mined, txHash: at("1e") } })))).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		await expect(view(node(answers({ tip: "-1" })))).rejects.toThrow()
+		await expect(view(node(answers({ block: { result: header("0x3e8") } }))), "a block with no hash").rejects.toThrow()
+		for (const slot of [0, 1.5]) await expect(view(node(answers({ slot }))), `slot ${slot}`).rejects.toThrow()
 	})
 })
 
