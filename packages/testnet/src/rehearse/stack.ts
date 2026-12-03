@@ -266,15 +266,26 @@ const L2_WALLET_RAN = /pxe:service Simulating transaction/
 /** How long a landed claim may take to show finalized on the local network, read by reruns that send nothing. */
 const FINALIZED_WITHIN_MS = 15 * 60_000
 
+/** Reads the L1 deployer's nonce counting pending transactions, so a send still unmined when a run exits shows. */
+function l1DeployerNonce(s: Scratch): () => Promise<number> {
+	const d = loadScratch(s)
+	const l1 = createPublicClient({ transport: http(d.network.l1Rpc), ccipRead: false })
+	const address = d.expected?.l1Deployer as `0x${string}`
+	return () => l1.getTransactionCount({ address, blockTag: "pending" })
+}
+
 /** Reruns `args`, a top-up whose claim landed, until its `already-claimed` line says finalized, as `--new` needs. */
 async function untilFinalized(s: Scratch, l2Secret: Hex, args: string[]): Promise<void> {
 	const until = Date.now() + FINALIZED_WITHIN_MS
+	const nonce = l1DeployerNonce(s)
+	const sent = await nonce()
 	await withL2Blocks(s, l2Secret, async () => {
 		for (;;) {
 			const out = await must(s, "fund-sponsor", args)
 			const said = out.map((e) => String(e.event))
 			if (!said.includes("already-claimed") || said.some((e) => SENT.includes(e)) || L2_WALLET_RAN.test(String(s.outputs.at(-1))))
 				throw new Error(`a rerun on a landed claim did more than say so: ${said.join(", ")}`)
+			if ((await nonce()) !== sent) throw new Error("a rerun on a landed claim sent from the L1 deployer")
 			if (out.some((e) => e.event === "already-claimed" && e.state === "finalized")) return
 			if (Date.now() > until) throw new Error(`the claim did not show finalized within ${FINALIZED_WITHIN_MS / 60_000} min`)
 			await new Promise((r) => setTimeout(r, 10_000))
@@ -320,11 +331,10 @@ async function senderPays(s: Scratch, l2Secret: Hex): Promise<string[]> {
 	if ((await balance(deployer)) !== 0n) throw new Error("the L2 deployer holds Fee Juice before sender-pays; the step needs a payer at 0")
 	const to = await AztecAddress.random()
 	const other = [s.file, "--to", to.toString(), "--pay", "sender", "--mints", "1"]
-	const l1 = createPublicClient({ transport: http(d.network.l1Rpc), ccipRead: false })
-	const nonce = await l1.getTransactionCount({ address: d.expected?.l1Deployer as `0x${string}` })
+	const nonce = l1DeployerNonce(s)
+	const sent = await nonce()
 	await refuses(s, "fund-sponsor", other, /refused: funds: the L2 deployer holds 0 Fee Juice, under one claim's fee limit/)
-	if ((await l1.getTransactionCount({ address: d.expected?.l1Deployer as `0x${string}` })) !== nonce)
-		throw new Error("the refused balance-paid run sent from the L1 deployer")
+	if ((await nonce()) !== sent) throw new Error("the refused balance-paid run sent from the L1 deployer")
 	const self = [s.file, "--to", deployer.toString(), "--pay", "sender", "--mints", "1"]
 	const first = await withL2Blocks(s, l2Secret, () => must(s, "fund-sponsor", self))
 	const kept = portalGained(first) - (await claimFee(node, first))
@@ -362,15 +372,13 @@ async function fundSponsor(s: Scratch, l2Secret: Hex, previous: string[]): Promi
 		throw new Error(`the portal did not gain exactly the ${amount} deposited`)
 	const credited = (await getFeeJuiceBalance(to, node)) - before
 	if (credited !== amount) throw new Error(`the recipient gained ${credited} Fee Juice, not the ${amount} deposited`)
-	const l1 = createPublicClient({ transport: http(d.network.l1Rpc), ccipRead: false })
-	const deployer = d.expected?.l1Deployer as `0x${string}`
-	const nonce = await l1.getTransactionCount({ address: deployer })
+	const nonce = l1DeployerNonce(s)
+	const sent = await nonce()
 	const again = (await must(s, "fund-sponsor", args)).map((e) => String(e.event))
 	if (L2_WALLET_RAN.test(String(s.outputs.at(-1)))) throw new Error("the rerun after a landed claim ran its L2 wallet")
 	if (!again.includes("already-claimed") || again.some((e) => SENT.includes(e)))
 		throw new Error(`the rerun after a landed claim did more than say so: ${again.join(", ")}`)
-	if ((await l1.getTransactionCount({ address: deployer })) !== nonce)
-		throw new Error("the rerun after a landed claim sent from the L1 deployer")
+	if ((await nonce()) !== sent) throw new Error("the rerun after a landed claim sent from the L1 deployer")
 }
 
 type ReportCheck = { marginSec: string; poolRootParity: boolean; rootTimeParity: boolean }
