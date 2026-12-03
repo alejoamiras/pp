@@ -302,6 +302,14 @@ describe("the Aztec adapter", () => {
 		const handoff = vi.fn()
 		await expect(send(empty, handoff)).rejects.toMatchObject({ code: "SPONSOR_EMPTY" })
 		expect([handoff.mock.calls.length, empty.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+		// A wallet that changed meanwhile outranks the empty sponsor.
+		const moved = rig()
+		moved.node.getPublicStorageAt.mockResolvedValue(new Fr(0n))
+		moved.wallet.getAccounts.mockImplementationOnce(async () => {
+			moved.drop()
+			return [{ alias: "me", item: SdkAddress.fromStringUnsafe(ME) }]
+		})
+		await expect(send(moved, () => {})).rejects.toMatchObject({ code: "CONTEXT_CHANGED" })
 		const cases: [string, (r: ReturnType<typeof rig>) => void, ExecutionPayload][] = [
 			["funded", (r) => r.node.getPublicStorageAt.mockResolvedValue(new Fr(1n)), paid],
 			["unread", (r) => r.node.getPublicStorageAt.mockRejectedValue(new Error("socket closed")), paid],
@@ -322,10 +330,19 @@ describe("the Aztec adapter", () => {
 		onTestFinished(() => void vi.useRealTimers())
 		const slow = rig()
 		slow.node.getPublicStorageAt.mockReturnValue(new Promise<Fr>(() => {}))
-		const sending = send(slow, () => {})
+		const unmoved = vi.fn(async () => {})
+		const sending = sendThroughWallet(slow.d, {
+			epoch: 3,
+			from: ME,
+			payload: paid,
+			contracts: ["hub", "token"],
+			unmoved,
+			handoff: () => {},
+		})
 		await vi.advanceTimersByTimeAsync(SPONSOR_READ_MS - 1)
-		// The wallet's and the node's reads, the last before the handoff, wait for it.
-		expect([slow.wallet.getChainInfo, slow.node.getNodeInfo, slow.wallet.sendTx].map((f) => f.mock.calls.length)).toEqual([0, 0, 0])
+		// The wallet's, the node's and a checked spend's reads, the last before the handoff, wait for it.
+		const last = [slow.wallet.getChainInfo, slow.node.getNodeInfo, unmoved, slow.wallet.sendTx]
+		expect(last.map((f) => f.mock.calls.length)).toEqual([0, 0, 0, 0])
 		await vi.advanceTimersByTimeAsync(1)
 		await expect(sending).resolves.toMatchObject({ status: "success" })
 	})
