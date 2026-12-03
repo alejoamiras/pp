@@ -119,22 +119,27 @@ is not included again, nothing was sent, though the page said done. What the use
 When a shield reverts, the page holds private sends, unshields, withdrawals from a label, shields,
 request openings and claims, for every account, until the node marks that revert final. When an
 unshield or a withdrawal from a label reverts, the page holds only unshields and withdrawals from a
-label, for every account, until the node marks that revert final or the transaction's deadline has
-passed. A checked spend's proof expires at most 30 minutes after its anchor block, which is no later
+label, and after a withdrawal from a label also withdrawals from the public balance, for every
+account, until the node marks that revert final or the transaction's deadline has passed. A checked spend's proof expires at most 30 minutes after its anchor block, which is no later
 than the block it reverted in, so the deadline is that block's timestamp plus 30 minutes and one
 slot. It has passed once the node, asked in a single request, puts a checkpointed block past it and
 still reads the transaction reverted or unknown, and the node answers the next such request, asked
 after that one returned, the same way. When the node cannot answer that request, the page reads the
-transaction alone, as after a shield. The page reads the transaction again before it ends either
-hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
+transaction alone, as after a shield. When a withdrawal from the public balance reverts, the page
+holds withdrawals from that account's public balance until the node marks that revert final: the
+transaction sets no deadline of its own short of the network's 24-hour limit. Withdrawals from a
+label stay open meanwhile, and their dialog says that the earlier withdrawal may still land and that
+paying the same address again could pay it twice. A ragequit is never held, and its dialog says the
+same after a withdrawal from that account's public balance or from any label reverts. The page reads the transaction again before it
+ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the reverted block's timestamp, which the page reads only by that block's
 hash, there is no deadline, and a transaction never read again as included or final keeps the hold
 until the page reloads. The page assumes one server answers each such request: an endpoint whose
 servers answer one request's calls separately, or two requests from servers that are each catching
 up, can end the hold early. That, and an Ethereum reorganisation deep enough to replace checkpoints
-from before that slot, are stated limits. For a ragequit, a public withdrawal and a request payment
-the page does not read a reverted transaction again, so one included after its block was replaced is
+from before that slot, are stated limits. For a ragequit and a request payment the page does not
+read a reverted transaction again, so one included after its block was replaced is
 not shown.
 
 ## The allow-list check

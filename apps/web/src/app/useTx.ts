@@ -9,12 +9,11 @@ import { busyCode, type SendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
 import {
 	beforeHandoffOutcome,
-	DELIVERS,
-	HELD_AFTER_REVERT,
 	isFinal,
 	PUBLIC_STEP,
 	pastDeadline,
-	REVERT_WAITS_FINALITY,
+	REVERT_HOLDS,
+	type RevertHold,
 	type RevertVerdict,
 	revertVerdict,
 	sentOutcome,
@@ -149,6 +148,11 @@ export interface RunOptions {
 }
 
 export interface SendHooks {
+	/**
+	 * Why the page would now refuse this send, asked right before the handoff: a Refresh can install a wait while
+	 * it is prepared, after the click passed the same check. A code here must stop the handoff.
+	 */
+	refused(): UiCode | null
 	/** The wallet holds the request. */
 	handedOff(): void
 	/** The wallet returned a hash: the transaction is proved and sent. */
@@ -160,15 +164,14 @@ type RevertedAt = { block: number; blockHash?: Hex }
 
 /**
  * A reverted send a wait keeps: `block` is where its receipt last read it reverted, and `u` what landing it takes
- * should a later read find it included. `busy` while its receipt is read or it lands. A `narrow` one holds
- * `HELD_AFTER_REVERT` rather than the finality wait, and ends by time too once `start`, the timestamp of the
- * block `blockHash` names, is read; `pastSeen`: the last view of it read the deadline past and the send
- * reverted or dropped.
+ * should a later read find it included. `busy` while its receipt is read or it lands. `rule` says what it closes;
+ * a timed one ends by time too once `start`, the timestamp of the block `blockHash` names, is read; `pastSeen`:
+ * the last view of it read the deadline past and the send reverted or dropped.
  */
 type Revert = {
 	readonly from: AztecAddress
 	readonly u: Unsettled & { txHash: Hex }
-	readonly narrow: boolean
+	readonly rule: RevertHold
 	block: number
 	blockHash?: Hex
 	start: bigint | null
@@ -196,10 +199,10 @@ function useWaits(source: DataSource) {
 	}, [])
 
 	const reverted = useCallback((from: AztecAddress, u: Unsettled & { txHash: Hex }, at: RevertedAt) => {
-		const narrow = HELD_AFTER_REVERT.has(u.action)
-		if (!narrow && !REVERT_WAITS_FINALITY.has(u.action)) return
+		const rule = REVERT_HOLDS[u.action]
+		if (rule === undefined) return
 		const { block, blockHash } = at
-		reverts.current.set(u.txHash, { from, u, narrow, block, blockHash, start: null, pastSeen: false, busy: false })
+		reverts.current.set(u.txHash, { from, u, rule, block, blockHash, start: null, pastSeen: false, busy: false })
 		setKept(new Map(reverts.current))
 	}, [])
 
@@ -214,19 +217,22 @@ function useWaits(source: DataSource) {
 	const revertsNow = useCallback(() => [...reverts.current.values()], [])
 
 	// A revert the ref has dropped still waits until the render that drops it, so the page never opens early.
-	const waiting = useCallback(
-		(narrow: boolean) => [...reverts.current.values(), ...kept.values()].some((e) => e.narrow === narrow),
-		[kept],
+	const keptNow = useCallback(() => [...reverts.current.values(), ...kept.values()], [kept])
+
+	/** The code of a kept revert that closes `action` from `from`; an untimed one's first, as no clock ends it. */
+	const reverting = useCallback(
+		(action: TxAction, from: AztecAddress | null): UiCode | null => {
+			const by = keptNow().filter((e) => e.rule.closes[action] !== undefined && (!e.rule.own || e.from === from))
+			return (by.find((e) => !e.rule.timed) ?? by[0])?.rule.closes[action] ?? null
+		},
+		[keptNow],
 	)
 
+	const claimsWait = useCallback(() => keptNow().some((e) => e.rule.claims), [keptNow])
+
 	const closed = useCallback(
-		(action: TxAction, u: Unsettled | undefined): UiCode | null => {
-			const held = heldCode(u)
-			if (held !== null) return held
-			if (DELIVERS.has(action) && waiting(false)) return "WAIT_FINALITY"
-			return HELD_AFTER_REVERT.has(action) && waiting(true) ? "WAIT_REVERTED" : null
-		},
-		[waiting],
+		(action: TxAction, from: AztecAddress | null, u: Unsettled | undefined): UiCode | null => heldCode(u) ?? reverting(action, from),
+		[reverting],
 	)
 
 	const heldBy = useCallback((from: AztecAddress) => held.current.get(from), [])
@@ -238,7 +244,8 @@ function useWaits(source: DataSource) {
 		closed,
 		heldBy,
 		heldNow,
-		waiting,
+		claimsWait,
+		reverting,
 		kept,
 		release,
 		keeps,
@@ -392,7 +399,7 @@ function useCheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Retu
 	}, [source, heldNow, heldBy, hold, reverted, land])
 }
 
-/** Reads view `v` into narrow revert `e`'s clock; whether the deadline has passed in two views running. */
+/** Reads view `v` into timed revert `e`'s clock; whether the deadline has passed in two views running. */
 function expiredBy(e: Revert, v: RevertView): boolean {
 	const { receipt } = v
 	if (e.start === null) {
@@ -409,7 +416,7 @@ function expiredBy(e: Revert, v: RevertView): boolean {
 /**
  * The end of a wait after a revert. Each read of the finalized tip at or past a kept revert's block reads that
  * send's receipt again, as its block may have been replaced and the send carried by another, and
- * `revertVerdict` decides. A narrow revert whose block hash is known is read on every tip read instead, through
+ * `revertVerdict` decides. A timed revert whose block hash is known is read on every tip read instead, through
  * one view of the node that also gives the deadline; past it, a revert or a drop releases. The node runs a view's
  * calls together, so its receipt can predate its tip: only a view read right after another came back past the
  * deadline, reverted or dropped, counts. A view that fails breaks that run and reads the receipt alone, as the
@@ -451,7 +458,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 		async (e: Revert, tip: number) => {
 			const r = await source.receipts.aztec(e.u.txHash).catch(() => null)
 			if (!keeps(e)) return
-			if (e.narrow && e.start === null && r?.status === "reverted" && r.blockHash) e.blockHash = r.blockHash
+			if (e.rule.timed && e.start === null && r?.status === "reverted" && r.blockHash) e.blockHash = r.blockHash
 			await act(e, revertVerdict(r, tip))
 		},
 		[source, keeps, act],
@@ -472,7 +479,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 		if (finalized === undefined || finalizedRead === undefined || kept.size === 0) return
 		for (const e of revertsNow()) {
 			const { blockHash } = e
-			const timed = e.narrow && blockHash !== undefined
+			const timed = e.rule.timed && blockHash !== undefined
 			if (e.busy || (!timed && !isFinal(e.block, finalized))) continue
 			e.busy = true
 			void (timed ? recheckTimed(e, blockHash, finalized) : recheck(e, finalized))
@@ -489,9 +496,11 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
  * a first send to a new recipient always goes alone and no send is proved while another is out. After
  * a shield reverts, no delivering send, claims included, until the node's finalized block reaches the block
  * it reverted in and its receipt, read again then, still reads it reverted in a final block. After an unshield
- * or a private exit reverts, no unshield or private exit, from any account, until the same holds or the node's
- * checkpointed tip has passed its deadline with the transaction still reverted or dropped. Read included
- * instead, it lands as a held send read included does. A failed read keeps either wait.
+ * or a private exit reverts, no unshield or private exit, from any account, and after a private exit no public
+ * exit either, until the same holds or the node's checkpointed tip has passed its deadline with the transaction
+ * still reverted or dropped. After a public exit reverts, no public exit from its account until the same holds
+ * as for a shield. Read included instead, a revert lands as a held send read included does. A failed read keeps
+ * every wait (`REVERT_HOLDS`).
  *
  * A send that may still land holds its account: no send from it until a Refresh the user makes reads
  * that transaction included, or reverted when it has a public step. A pending receipt or a failed read keeps the hold, and one
@@ -505,7 +514,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	const holder = useSyncExternalStore(lock.subscribe, lock.holder)
 	const [activity, setActivity, update] = useActivity()
 	const waits = useWaits(source)
-	const { holds, hold, reverted, closed, heldBy, waiting } = waits
+	const { holds, hold, reverted, closed, heldBy, claimsWait, reverting } = waits
 	const landing = useLanding(source, refresh, setActivity, update)
 	const { shown, landed, isNewRecipient, forgetRecipients, eraNow, landedLater, landedNow } = landing
 	const land = useLand(lock, landing)
@@ -518,21 +527,21 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 				? "TX_BUSY"
 				: holder !== null
 					? busyCode(holder)
-					: closed(action, from === null ? undefined : holds.get(from)),
+					: closed(action, from, from === null ? undefined : holds.get(from)),
 		[activity, holder, holds, closed],
 	)
 
 	/**
-	 * Why a claim into `recipient` waits, read now: a claim is a delivering send from that account, so it
-	 * waits for the lock, for a send from it that may still land, and for the finality wait.
+	 * Why a claim into `recipient` waits, read now: for the lock, for a send from that account that may still
+	 * land, and for a reverted shield's wait, which holds claims beside `DELIVERS`.
 	 */
 	const claimBlocked = useCallback(
 		(recipient: AztecAddress): UiCode | null => {
 			const out = lock.holder()
 			if (out !== null) return busyCode(out)
-			return heldCode(heldBy(recipient)) ?? (waiting(false) ? "WAIT_FINALITY" : null)
+			return heldCode(heldBy(recipient)) ?? (claimsWait() ? "WAIT_FINALITY" : null)
 		},
-		[lock, heldBy, waiting],
+		[lock, heldBy, claimsWait],
 	)
 
 	const answered = useCallback(
@@ -557,6 +566,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 			let handed = false
 			try {
 				const sent = await send({
+					refused: () => closed(action, from, heldBy(from)),
 					handedOff() {
 						handed = true
 						stage("wallet")
@@ -575,14 +585,14 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 				return { ok: false, code: "UNKNOWN" }
 			}
 		},
-		[answered, hold, update],
+		[answered, hold, update, closed, heldBy],
 	)
 
 	/** Resolves once the outcome is known and, for a send that landed, once its account's balances were read again. */
 	const run = useCallback(
 		async (action: TxAction, from: AztecAddress, send: (on: SendHooks) => Promise<Sent>, o: RunOptions): Promise<RunOutcome> => {
 			const out = lock.holder()
-			const refused = out !== null ? busyCode(out) : closed(action, heldBy(from))
+			const refused = out !== null ? busyCode(out) : closed(action, from, heldBy(from))
 			const release = refused === null ? lock.take("send") : null
 			if (release === null) return { ok: false, code: refused ?? "TX_BUSY" }
 			const a: Activity = { action, from, amount: o.amount, changes: o.changes, stage: "preparing" }
@@ -597,7 +607,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 		[refresh, closed, heldBy, attempt, shown, landed, lock, eraNow],
 	)
 
-	return { run, blocked, claimBlocked, check, activity, isNewRecipient, forgetRecipients, landedLater, landedNow }
+	return { run, blocked, claimBlocked, reverting, check, activity, isNewRecipient, forgetRecipients, landedLater, landedNow }
 }
 
 export type Tx = ReturnType<typeof useTx>

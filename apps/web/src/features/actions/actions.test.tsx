@@ -477,7 +477,7 @@ describe("the action dialogs", () => {
 		expect(unlisted).not.toContain("Assertion failed")
 	})
 
-	test("an unshield revert says the fee was paid; Unshield waits for its block to be final while Send and ragequit stay open", async () => {
+	test("an unshield revert says the fee was paid; Unshield waits for its block to be final while Send and ragequit stay open, the ragequit unwarned", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
@@ -495,6 +495,11 @@ describe("the action dialogs", () => {
 			disabled(row.getByRole("button", { name: "Send from this label" })),
 			disabled(row.getByRole("button", { name: /Leave to Ethereum/ })),
 		]).toEqual([true, false, false])
+		// An unshield names no payee, so nothing it could still pay warns the ragequit.
+		const quit = await openDialog(app, LABELS.active, /Leave to Ethereum/)
+		expect(quit.queryByText(/may still land/)).toBeNull()
+		await app.user.click(quit.getByRole("button", { name: "Cancel" }))
+		await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
 
 		act(() => app.control.advance(12))
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))

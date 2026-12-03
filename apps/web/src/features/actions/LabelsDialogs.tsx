@@ -13,7 +13,7 @@ import { listedAt, PRIVATE_PUBLIC } from "./ExitDialogs"
 import { type PlanForm, usePlanForm } from "./SendDialog"
 import { type EndCopy, FundsSkeleton, Parts, ReadFailed, RoomNote, SendEnd, SendProgress, type SpendWords } from "./SendViews"
 import { type SeriesStep, seriesEnd, stepsOf } from "./series"
-import { AmountField, bound, FailedCallout, OwnerWarning, PayeeField, useFactsOf, usePayee } from "./shared"
+import { AmountField, bound, FailedCallout, OwnerWarning, PayeeField, PublicWithdrawWarning, useFactsOf, usePayee } from "./shared"
 import { type Series, type SeriesAction, useSendSeries } from "./useSendSeries"
 
 type LabelsAction = Exclude<SeriesAction, "transferPrivate">
@@ -288,7 +288,12 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 			s={s}
 			title="Withdraw to Ethereum"
 			description="Withdraws an amount to Ethereum from as many of your labels as it takes, without naming your Aztec account."
-			body={body}
+			body={
+				<>
+					<PublicWithdrawWarning account={account} />
+					{body}
+				</>
+			}
 			onClose={onClose}
 		/>
 	)

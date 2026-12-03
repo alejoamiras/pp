@@ -1,15 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { ProviderError } from "./errors"
-import {
-	beforeHandoffOutcome,
-	HELD_AFTER_REVERT,
-	PUBLIC_STEP,
-	pastDeadline,
-	REVERT_WAITS_FINALITY,
-	revertVerdict,
-	SPEND_WINDOW_S,
-	sentOutcome,
-} from "./tx"
+import { beforeHandoffOutcome, PUBLIC_STEP, pastDeadline, REVERT_HOLDS, revertVerdict, SPEND_WINDOW_S, sentOutcome } from "./tx"
 
 const HASH = `0x${"dd".repeat(32)}` as const
 
@@ -19,10 +10,12 @@ describe("an Aztec action's outcome", () => {
 			sentOutcome("shield", { txHash: HASH, status: "dropped" }),
 			sentOutcome("shield", { txHash: HASH, status: "reverted", block: 9 }),
 			sentOutcome("unshield", { txHash: HASH, status: "reverted", block: 9, reason: "x" }),
+			sentOutcome("exitPublic", { txHash: HASH, status: "reverted", block: 9 }),
 		]).toEqual([
 			{ ok: false, code: "TX_DROPPED", txHash: HASH },
 			{ ok: false, code: "TX_REVERTED", txHash: HASH },
 			{ ok: false, code: "UNSHIELD_REVERTED", txHash: HASH, reason: "x" },
+			{ ok: false, code: "PUBLIC_WITHDRAW_REVERTED", txHash: HASH },
 		])
 		expect(beforeHandoffOutcome(new ProviderError(4001, "User rejected the request."))).toEqual({ ok: false, code: "WALLET_REJECTED" })
 	})
@@ -33,7 +26,7 @@ describe("an Aztec action's outcome", () => {
 			code: "TX_UNCONFIRMED",
 			txHash: HASH,
 		})
-		expect([...REVERT_WAITS_FINALITY, ...HELD_AFTER_REVERT].filter((a) => !PUBLIC_STEP[a])).toEqual([])
+		expect(Object.keys(REVERT_HOLDS).filter((a) => !PUBLIC_STEP[a as keyof typeof PUBLIC_STEP])).toEqual([])
 	})
 
 	test("a reverted send's receipt read again at finalized tip 40 releases it only from a block the node marks final, lands it read included, and keeps it otherwise; past its deadline, a revert or a drop releases", () => {
