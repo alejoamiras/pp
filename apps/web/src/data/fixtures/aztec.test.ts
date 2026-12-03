@@ -66,7 +66,7 @@ describe("the fixture Aztec port", () => {
 	test("a batch refuses before the handoff parts past the nullifier rule, and a part its notes cannot pay before that", async () => {
 		const w = createWorld({ chainId: 31337, storage: null })
 		const aztec = fixtureAztec(w)
-		const labels = [0x3a1n, 0x3a2n, 0x3a3n, 0x3a4n, 0x3a5n, 0x3a6n, 0x3a7n, 0x3a8n]
+		const labels = [0x3a1n, 0x3a2n, 0x3a3n, 0x3a4n, 0x3a5n, 0x3a6n, 0x3a7n]
 		w.update((s) => {
 			for (const label of labels) {
 				for (let i = 0; i < 8; i++) s.aztecNotes.push({ owner: ACCOUNTS.aztec, label, value: 10n })
@@ -76,13 +76,13 @@ describe("the fixture Aztec port", () => {
 		const handoff = vi.fn()
 		const batch = (sends: { label: bigint; amount: bigint }[]) =>
 			aztec.transferBatch(ACCOUNTS.aztec, { to: ACCOUNTS.aztec2, sends }, { epoch: 0, handoff })
-		// Each part spends 8 notes and returns change: 7 count 73, 6 count 63.
+		// A 75 spends 8 notes and a 65 spends 7, each returning change: six 75s count 63, five and a 65 count 62.
 		const changed = (n: number) => labels.slice(0, n).map((label) => ({ label, amount: 75n }))
-		await expect(batch(changed(7))).rejects.toMatchObject({ code: "OVER_TX_LIMIT" })
-		// Seven count 73 on their own; an eighth part its notes cannot pay is refused first.
-		await expect(batch([...changed(7), { label: 0x3a8n, amount: 81n }])).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
+		await expect(batch(changed(6))).rejects.toMatchObject({ code: "OVER_TX_LIMIT" })
+		// Six count 63 on their own; a seventh part its notes cannot pay is refused first.
+		await expect(batch([...changed(6), { label: 0x3a7n, amount: 81n }])).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
 		expect(handoff).not.toHaveBeenCalled()
-		await expect(batch(changed(6))).resolves.toMatchObject({ status: "success" })
+		await expect(batch([...changed(5), { label: 0x3a6n, amount: 65n }])).resolves.toMatchObject({ status: "success" })
 	})
 
 	test("a reverted send's receipt is marked final only once the world's finalized tip reaches its block, as the node marks it; its view carries the block's timestamp, and a dropped send reads dropped", async () => {

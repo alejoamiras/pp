@@ -55,17 +55,20 @@ export const EXIT_LABELS_PER_CALL = 1
 export const MAX_EXIT_LABELS_PER_TX = SPONSORED_CALLS_PER_TX * EXIT_LABELS_PER_CALL
 
 /**
- * Whether one transaction of exits or unshields carries `parts`. Only the entrypoint's calls bind: on the local
- * network, four calls of 8 notes with change, in an account's first transaction, pushed 40 nullifiers, 4 of 8
- * messages and 8 public calls.
+ * Whether one transaction of exits or unshields carries `parts`. Only the entrypoint's calls bind: four calls of 8
+ * notes with change, in an account's first transaction, stay well inside the nullifier budget, and on the local
+ * network they used 4 of 8 messages and 8 public calls.
  */
 export const exitFits = (parts: readonly PartShape[]): boolean => parts.length <= MAX_EXIT_LABELS_PER_TX
 
 /**
  * Nullifiers one transaction may push before the kernels squash any: the PXE refuses past 64, the protocol's own
- * included. One is kept for an account entrypoint that pushes its own (a cancellable one).
+ * included. Two are kept for what the page cannot count: a cancellable entrypoint's own, an account instance
+ * published in the same transaction, or one more note when a label's notes change between the page's last read and
+ * the wallet's proof. Past the PXE's limit the wallet fails after the handoff, where the page cannot tell that
+ * nothing was sent.
  */
-export const TX_NULLIFIER_BUDGET = 63
+export const TX_NULLIFIER_BUDGET = 62
 
 /**
  * A wallet that deploys the account in its first send (Nulo) runs the constructor in it: the initialization
@@ -107,9 +110,9 @@ export const worstHandshakes = (parts: readonly PartShape[]): number => parts.le
 
 /**
  * Whether one transaction carries `parts` at the worst handshakes and with the account's initialization. Nulo 1.3.0
- * builds a first send with its constructor, a non-cancellable entrypoint and no instance publication, so the
- * budget's spare is for a cancellable wallet: the local network lands the ceiling shapes as a first transaction built
- * that way, and refuses one past them.
+ * builds a first send with its constructor, a non-cancellable entrypoint and no instance publication: the local
+ * network lands the rule's ceiling shapes as a first transaction built that way, lands one nullifier more, and
+ * refuses past the PXE's 64.
  */
 export const fitsOneTx = (parts: readonly PartShape[]): boolean =>
 	parts.length <= MAX_LABELS_PER_TX && txNullifiers(parts, worstHandshakes(parts), ACCOUNT_INIT_NULLIFIERS) <= TX_NULLIFIER_BUDGET

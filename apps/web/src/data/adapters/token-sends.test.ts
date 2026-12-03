@@ -602,11 +602,11 @@ describe("a batch of label sends", () => {
 
 	test("refuses before the handoff a part whose notes, read after the checks, take one more note past the nullifier rule, and an unpayable part first", async () => {
 		const eight = Array.from({ length: 8 }, () => 10n)
-		const seven = [...[5n, 6n, 7n, 8n, 9n, 10n].map((l) => part(l, 65n)), part(11n, 38n)]
+		const seven = [...[5n, 6n, 7n, 8n, 9n, 10n].map((l) => part(l, 65n)), part(11n, 28n)]
 		const handoff = vi.fn()
-		// Six parts of 7 notes and one of 4, each with change, count 63; with a 10 of the last label spent elsewhere
-		// it takes 5, 64.
-		const spent = batchRig(async (_, label) => (label === 11n ? [10n, 10n, 10n, 5n, 5n] : eight))
+		// Six parts of 7 notes and one of 3, each with change, count 62; with a 10 of the last label spent elsewhere
+		// it takes 4, 63.
+		const spent = batchRig(async (_, label) => (label === 11n ? [10n, 10n, 5n, 5n, 5n] : eight))
 		await expect(spent.sends.transferBatch(ME, { to: YOU, sends: seven }, on(handoff))).rejects.toMatchObject({ code: "OVER_TX_LIMIT" })
 		// Seven parts of 8 notes count 73 on their own; an eighth its notes cannot pay is refused first.
 		const short = batchRig(async (_, label) => (label === 12n ? [79n] : eight))

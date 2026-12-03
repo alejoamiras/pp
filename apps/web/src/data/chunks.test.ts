@@ -73,20 +73,20 @@ describe("the nullifier rule", () => {
 	test.each([
 		["6 labels of 8, warm", parts([6, 8, 1]), 0, 55],
 		["6 labels of 8, a pair another app opened", parts([6, 8, 1]), 1, 56],
-		["4 of 6 notes and 4 of 5, the recipient cold", parts([4, 6, 1], [4, 5, 1]), 1, 54],
+		["3 of 6 notes and 5 of 5, the recipient cold", parts([3, 6, 1], [5, 5, 1]), 1, 53],
 		["5 labels of 8, the recipient cold", parts([5, 8, 1]), 1, 47],
 	] as const)("matches a count the TXE lands: %s", (_, shape, landedHandshakes, want) => {
 		expect(txNullifiers(shape, landedHandshakes, 0)).toBe(want)
 	})
 
 	test.each([
-		["6 of 8 notes with change", parts([6, 8, 1]), 63, true],
-		["6 of 8 notes, exact", parts([6, 8, 0]), 63, true],
-		["7 of 8 notes with change", parts([7, 8, 1]), 73, false],
-		["6 parts of 7 notes and a 4-note one", parts([6, 7, 1], [1, 4, 1]), 63, true],
-		["6 parts of 7 notes and a 5-note one", parts([6, 7, 1], [1, 5, 1]), 64, false],
-		["4 of 6 notes and 4 of 5, all with change", parts([4, 6, 1], [4, 5, 1]), 63, true],
-		["5 of 6 notes and 3 of 5, all with change", parts([5, 6, 1], [3, 5, 1]), 64, false],
+		["5 of 8 notes and a 7-note one, all with change", parts([5, 8, 1], [1, 7, 1]), 62, true],
+		["6 of 8 notes with change", parts([6, 8, 1]), 63, false],
+		["6 of 8 notes, exact", parts([6, 8, 0]), 63, false],
+		["6 parts of 7 notes and a 3-note one", parts([6, 7, 1], [1, 3, 1]), 62, true],
+		["6 parts of 7 notes and a 4-note one", parts([6, 7, 1], [1, 4, 1]), 63, false],
+		["3 of 6 notes and 5 of 5, all with change", parts([3, 6, 1], [5, 5, 1]), 62, true],
+		["4 of 6 notes and 4 of 5, all with change", parts([4, 6, 1], [4, 5, 1]), 63, false],
 		["9 parts of 1 note", parts([9, 1, 0]), 30, false],
 	] as const)("at the worst case: %s", (_, shape, count, fits) => {
 		expect(txNullifiers(shape, worstHandshakes(shape), ACCOUNT_INIT_NULLIFIERS)).toBe(count)
