@@ -62,6 +62,8 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 	const held = useRef(0)
 	const stopper = useRef<AbortController | null>(null)
 	const unsettled = useRef<Unsettled | null>(null)
+	// Ends the page's watch on `unsettled`'s hash: once this dialog closes, its landing is the panel's to tell.
+	const unwatch = useRef<(() => void) | null>(null)
 	const mounted = useRef(true)
 	useEffect(() => {
 		mounted.current = true
@@ -69,6 +71,7 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 			mounted.current = false
 			attempt.current++
 			stopper.current?.abort()
+			unwatch.current?.()
 		}
 	}, [])
 	const live = (n: number) => mounted.current && attempt.current === n
@@ -122,8 +125,11 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 			}
 			const last = results.at(-1)
 			// A hash the page already landed is no later landing of this series.
-			if (last?.kind === "failed" && last.txHash && latest.current.landedNow(last.txHash) === undefined)
+			if (last?.kind === "failed" && last.txHash && latest.current.landedNow(last.txHash) === undefined) {
 				unsettled.current = { series, results: [...results], txHash: last.txHash }
+				unwatch.current?.()
+				unwatch.current = latest.current.watchLanding(last.txHash)
+			}
 			setState({ kind: "ended", series, results })
 		},
 		/** The click could not bind the send to the connection: nothing was asked. */

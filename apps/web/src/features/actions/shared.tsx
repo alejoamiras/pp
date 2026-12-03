@@ -82,12 +82,15 @@ export function useAction(from: AztecAddress) {
 	const attempt = useRef(0)
 	const stopper = useRef<AbortController | null>(null)
 	const mounted = useRef(true)
+	// Ends the page's watch on `unsettled`'s hash: once this dialog closes, its landing is the panel's to tell.
+	const unwatch = useRef<(() => void) | null>(null)
 	useEffect(() => {
 		mounted.current = true
 		return () => {
 			mounted.current = false
 			attempt.current++
 			stopper.current?.abort()
+			unwatch.current?.()
 		}
 	}, [])
 	// The last attempt that failed with a transaction the page may still land, on a Refresh or after its revert:
@@ -121,8 +124,11 @@ export function useAction(from: AztecAddress) {
 				...(recipient ? { recipient } : {}),
 			})
 			// A hash the page already landed is no later landing of this attempt.
-			if (!outcome.ok && outcome.txHash && mounted.current && tx.landedNow(outcome.txHash) === undefined)
+			if (!outcome.ok && outcome.txHash && mounted.current && tx.landedNow(outcome.txHash) === undefined) {
 				unsettled.current = { request: r, txHash: outcome.txHash }
+				unwatch.current?.()
+				unwatch.current = tx.watchLanding(outcome.txHash)
+			}
 			const landed: Landed = { request: r, ...(txHash ? { txHash } : {}) }
 			setFor(
 				n,

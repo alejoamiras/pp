@@ -269,7 +269,7 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 	// Bumped by `forgetRecipients`: a send begun before it lands without making its pair known again.
 	const era = useRef(0)
 	const eraNow = useCallback(() => era.current, [])
-	const { landedLater, landedNow, markLanded } = useLandedLater()
+	const { markLanded, ...later } = useLandedLater()
 
 	/** Shows `a` and runs `body` with a watch over its account's reads, under the lock `release` frees; then frees both. */
 	const shown = useCallback(
@@ -303,26 +303,57 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 		era.current++
 		setKnown(new Set())
 	}, [])
-	return { shown, landed, isNewRecipient, forgetRecipients, eraNow, landedLater, landedNow, markLanded }
+	// `page`: what the page reads of landings, beside the sends' own state.
+	return { shown, landed, eraNow, markLanded, page: { isNewRecipient, forgetRecipients, ...later } }
+}
+
+/** A send that read reverted and landed later while no open dialog would show it: the page says so until dismissed. */
+export interface LandedNotice {
+	txHash: Hex
+	from: AztecAddress
+	action: TxAction
+	amount: bigint
+	recipient?: AztecAddress
+	/** Whether its account's balances were read since it landed. */
+	read: boolean
 }
 
 /**
  * Sends landed after another answer, by hash, with whether their balances were read since. A store rather than
  * state: a mark made before the send lock frees reaches the screen no later than the lock's own release does.
+ * A dialog that would show a hash's landing watches it, so a revert landed with no watcher becomes a notice.
  */
 function useLandedLater() {
 	const store = useRef({ map: new Map<Hex, boolean>() as ReadonlyMap<Hex, boolean>, subs: new Set<() => void>() })
+	const watched = useRef(new Map<Hex, number>())
+	const [notices, setNotices] = useState<readonly LandedNotice[]>([])
 	const subscribe = useCallback((f: () => void) => {
 		store.current.subs.add(f)
 		return () => void store.current.subs.delete(f)
 	}, [])
 	const landedLater = useSyncExternalStore(subscribe, () => store.current.map)
 	const landedNow = useCallback((txHash: Hex) => store.current.map.get(txHash), [])
-	const markLanded = useCallback((txHash: Hex, read: boolean) => {
+	const markLanded = useCallback((txHash: Hex, read: boolean, revert?: Omit<LandedNotice, "txHash" | "read">) => {
 		store.current.map = new Map(store.current.map).set(txHash, read)
 		for (const f of store.current.subs) f()
+		if (revert && !watched.current.has(txHash))
+			setNotices((n) => [...n.filter((x) => x.txHash !== txHash), { ...revert, txHash, read }])
 	}, [])
-	return { landedLater, landedNow, markLanded }
+	/** Marks `txHash` as one an open dialog would show landed, until the returned call. */
+	const watchLanding = useCallback((txHash: Hex) => {
+		const w = watched.current
+		w.set(txHash, (w.get(txHash) ?? 0) + 1)
+		let on = true
+		return () => {
+			if (!on) return
+			on = false
+			const n = (w.get(txHash) ?? 1) - 1
+			if (n > 0) w.set(txHash, n)
+			else w.delete(txHash)
+		}
+	}, [])
+	const dismiss = useCallback((txHash: Hex) => setNotices((n) => n.filter((x) => x.txHash !== txHash)), [])
+	return { landedLater, landedNow, markLanded, watchLanding, notices, dismiss }
 }
 
 /** What a Refresh does with a held send, given its receipt read: keep it, release it after a revert, or land it. */
@@ -337,12 +368,13 @@ function refreshVerdict(u: Unsettled, r: AztecReceipt | null): "keep" | "release
  * included while its account's balances are read again under the lock. Does nothing, and returns `undefined`,
  * when `owns` says the send is no longer the caller's or the lock is taken; `took` runs once the lock is held.
  * Its hash joins `landedLater` before the lock frees, a balance read that failed or threw included, so no render
- * opens a send while the dialog that sent it still shows its first answer.
+ * opens a send while the dialog that sent it still shows its first answer. With `revert`, for a send that read
+ * reverted, it becomes a notice unless an open dialog watches its hash.
  */
 function useLand(lock: SendLock, l: ReturnType<typeof useLanding>) {
 	const { shown, landed, markLanded } = l
 	return useCallback(
-		(from: AztecAddress, u: Unsettled, owns: () => boolean, took: () => void): Promise<boolean> | undefined => {
+		(from: AztecAddress, u: Unsettled, owns: () => boolean, took: () => void, revert = false): Promise<boolean> | undefined => {
 			// No await from here to `took`: another Refresh, recheck or send cannot act on this send meanwhile.
 			if (!owns()) return
 			const release = lock.take("send")
@@ -356,7 +388,9 @@ function useLand(lock: SendLock, l: ReturnType<typeof useLanding>) {
 					read = await landed(from, u.recipient, u.era, watch)
 					return read
 				} finally {
-					if (u.txHash) markLanded(u.txHash, read)
+					const { action, amount, recipient } = u
+					const notice = revert ? { from, action, amount, ...(recipient ? { recipient } : {}) } : undefined
+					if (u.txHash) markLanded(u.txHash, read, notice)
 				}
 			})
 		},
@@ -447,6 +481,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 				e.u,
 				() => alive.current && keeps(e),
 				() => {},
+				true,
 			)
 			if (landing === undefined) return
 			await landing
@@ -516,7 +551,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	const waits = useWaits(source)
 	const { holds, hold, reverted, closed, heldBy, claimsWait, reverting } = waits
 	const landing = useLanding(source, refresh, setActivity, update)
-	const { shown, landed, isNewRecipient, forgetRecipients, eraNow, landedLater, landedNow } = landing
+	const { shown, landed, eraNow, page } = landing
 	const land = useLand(lock, landing)
 	const check = useCheck(source, waits, land)
 	useRecheck(source, waits, land)
@@ -607,7 +642,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 		[refresh, closed, heldBy, attempt, shown, landed, lock, eraNow],
 	)
 
-	return { run, blocked, claimBlocked, reverting, check, activity, isNewRecipient, forgetRecipients, landedLater, landedNow }
+	return { run, blocked, claimBlocked, reverting, check, activity, ...page }
 }
 
 export type Tx = ReturnType<typeof useTx>

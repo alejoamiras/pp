@@ -717,6 +717,42 @@ describe("the action dialogs", () => {
 		dialog.getByText("5 USDC")
 		expect(dialog.queryByText("8 USDC")).toBeNull()
 		dialog.getByText("Your public balance")
+		// The dialog that sent it says so; the panel adds nothing.
+		expect(screen.queryByTestId("landed-notice")).toBeNull()
+	})
+
+	test("an unshield that read reverted and lands after its dialog closed leaves a notice on the panel until dismissed", async () => {
+		let included = false
+		const app = renderApp({
+			poll: 50,
+			patch: (s) => ({
+				...s,
+				clock: { ...s.clock, aztecFinalized: async () => 40 },
+				aztec: {
+					...s.aztec,
+					unshield: async (_from, _a, on) => {
+						on.handoff()
+						on.sent?.()
+						return { txHash: "0x01", status: "reverted", block: 40 }
+					},
+				},
+				receipts: { ...s.receipts, aztec: async () => (included ? { status: "success" } : { status: "pending" }) },
+			}),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		included = true
+		const notice = within(await screen.findByTestId("landed-notice", undefined, { timeout: 5_000 }))
+		notice.getByText(
+			/^Your unshield of 5 USDC read as reverted, but a later block carried it: it landed\. The balances here include it\. Nothing needs sending again: the amount is in your public balance\.$/,
+		)
+		await app.user.click(notice.getByRole("button", { name: "Dismiss" }))
+		expect(screen.queryByTestId("landed-notice")).toBeNull()
 	})
 
 	test("an unshield retried after its revert is final, reverting again, ends as sent once the retry is read included", async () => {

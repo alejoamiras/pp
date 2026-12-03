@@ -9,7 +9,7 @@ import { pendingDelta, pendingPrivate } from "../../data/pending"
 import { ActionButton, Amount, Callout, Disclosure, EmptyState, Loading, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
-import { busyReasonId, NewLabelPending, TxStatus } from "./Pending"
+import { busyReasonId, LandedNotices, NewLabelPending, TxStatus } from "./Pending"
 import { type PublicAction, PublicRow } from "./PublicRow"
 import { useLabelsReason, useRequestReason, useSendReason } from "./reasons"
 import { Requests } from "./Requests"
@@ -233,6 +233,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			</div>
 			<AllowListProgressLine />
 			<TxStatus account={account} />
+			<LandedNotices account={account} />
 			<p className={CAP}>Private</p>
 			<LabelsButtons account={account} onAction={onAction} />
 			<Disclosure title="Notes" data-testid="notes">
