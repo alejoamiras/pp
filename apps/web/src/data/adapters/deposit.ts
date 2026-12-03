@@ -135,7 +135,8 @@ interface Intent {
 	state: "open" | "running" | "ended"
 	/**
 	 * The highest block the page read for this deposit (its plan, a step's receipt, the allowance check, a nonce read, a
-	 * look for it), or an earlier deposit of the page did: no read of the deposit or a later one goes below it.
+	 * look for it), or an earlier deposit of the page did. The allowance and nonce reads, this deposit's and a later
+	 * one's, never go below it; `seek` and `landed` read at the head or receipt they are given.
 	 */
 	after: bigint
 	/** The highest count of the owner's transactions the page saw around the deposit's handoff ({@link nonceBefore}, {@link nonceAfter}). */
@@ -304,7 +305,7 @@ async function allowanceHolds(d: DepositDeps, intent: Intent): Promise<void> {
 	if (now !== intent.debit) throw fail("DEPOSIT_ALLOWANCE_CHANGED")
 }
 
-const txCount = async (d: DepositDeps, at: Hex | "pending") =>
+const txCount = async (d: DepositDeps, at: Hex | "pending" | "latest") =>
 	hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, at] }))
 
 /**
@@ -334,12 +335,10 @@ async function minedFromFloor(d: DepositDeps, intent: Intent): Promise<number> {
  * since the deposit may be out: a failed read keeps the earlier nonce.
  */
 async function nonceAfter(d: DepositDeps, intent: Intent): Promise<void> {
-	try {
-		const mined = await minedFromFloor(d, intent)
-		if (intent.nonce !== undefined && mined > intent.nonce) intent.nonce = mined
-	} catch {
-		// The nonce read before the handoff stands.
-	}
+	// The latest count misses nothing its backend holds, even behind a lagging head; the floored one raises the floor.
+	const counts = await Promise.all([txCount(d, "latest"), minedFromFloor(d, intent)].map((read) => read.catch(() => 0)))
+	const mined = Math.max(...counts)
+	if (intent.nonce !== undefined && mined > intent.nonce) intent.nonce = mined
 }
 
 type Sent = { outcome: DepositStepOutcome; block?: bigint }

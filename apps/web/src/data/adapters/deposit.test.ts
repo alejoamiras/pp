@@ -92,9 +92,10 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 		const later = state.later !== undefined && (blockNumber === undefined || blockNumber >= state.later.from)
 		return later ? (state.later?.allowance as bigint) : state.allowance
 	}
-	/** The owner's count at "pending", at a block number (the deposit's nonce reads), or pinned to the head named last. */
+	/** The owner's count at "pending", "latest", a block number (the deposit's nonce reads), or pinned to the head named last. */
 	const txCount = (at: unknown): number => {
 		if (at === "pending") return state.pending
+		if (at === "latest") return state.mined
 		if (typeof at === "string") {
 			if (state.servesTo !== undefined && BigInt(at) > state.servesTo) throw new Error("header not found")
 			return state.mined
@@ -449,6 +450,7 @@ describe("the deposit port", () => {
 		expect(c.reads.request.mock.calls.map(([q]) => q).filter((q) => q.method === "eth_getTransactionCount")).toEqual([
 			{ method: "eth_getTransactionCount", params: [OWNER, "pending"] },
 			{ method: "eth_getTransactionCount", params: [OWNER, toHex(9n)] },
+			{ method: "eth_getTransactionCount", params: [OWNER, "latest"] },
 			{ method: "eth_getTransactionCount", params: [OWNER, toHex(9n)] },
 		])
 		// Read from the pending count alone, the mined approval would now pass for a transaction at the deposit's nonce.
@@ -499,6 +501,26 @@ describe("the deposit port", () => {
 		expect(await runAll(withHash, sent, () => void Object.assign(hashed.state, { mined: 2, pending: 2 }))).toEqual(["uncertain"])
 		expect(await withHash.seek(sent.id)).toBe("unmined")
 
+		// The same when the head read at the answer lags the block that mined it: the latest count still has it.
+		const lagging = chain({ balance: 2_000n, allowance: 1_010n })
+		Object.assign(lagging.state, { mined: 1, pending: 1 })
+		let prompted = false
+		const current = lagging.reads.request.getMockImplementation() as typeof lagging.reads.request
+		lagging.reads.request.mockImplementation(async (q) => {
+			const at = q.params?.[1]
+			const atBlock = q.method === "eth_getTransactionCount" && typeof at === "string" && at.startsWith("0x")
+			return prompted && atBlock ? toHex(1) : current(q)
+		})
+		const behindHead = lagging.port()
+		const queued = await behindHead.prepare(1_000n)
+		lagging.wallets.push("lose")
+		const mid = () => {
+			prompted = true
+			Object.assign(lagging.state, { mined: 2, pending: 2 })
+		}
+		expect(await runAll(behindHead, queued, mid)).toEqual(["uncertain"])
+		expect(await behindHead.seek(queued.id)).toBe("unmined")
+
 		const failing = chain({ balance: 2_000n, allowance: 1_010n })
 		const real = failing.reads.request.getMockImplementation() as typeof failing.reads.request
 		let counted = 0
@@ -515,7 +537,9 @@ describe("the deposit port", () => {
 
 	test("reads the deposit's nonce never below a block an earlier read of the run, or an earlier run of the page, reached", async () => {
 		const counts = (c: ReturnType<typeof chain>) =>
-			c.reads.request.mock.calls.flatMap(([q]) => (q.method === "eth_getTransactionCount" ? [q.params?.[1]] : []))
+			c.reads.request.mock.calls.flatMap(([q]) =>
+				q.method === "eth_getTransactionCount" && q.params?.[1] !== "latest" ? [q.params?.[1]] : [],
+			)
 		// The allowance check meets a backend at block 10, the nonce read one still at 9.
 		const split = chain({ balance: 2_000n, allowance: 1_010n })
 		const heads = [10n, 9n]
@@ -584,7 +608,9 @@ describe("the deposit port", () => {
 		const next = await port.prepare(1_000n)
 		c.wallets.push("lose")
 		expect(await runAll(port, next)).toEqual(["uncertain"])
-		const counts = c.reads.request.mock.calls.flatMap(([q]) => (q.method === "eth_getTransactionCount" ? [q.params?.[1]] : []))
+		const counts = c.reads.request.mock.calls.flatMap(([q]) =>
+			q.method === "eth_getTransactionCount" && q.params?.[1] !== "latest" ? [q.params?.[1]] : [],
+		)
 		expect(counts).toEqual(["pending", toHex(9n), toHex(9n)])
 	})
 
