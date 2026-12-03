@@ -454,6 +454,22 @@ describe("submit: earlier attempts (journal guard)", () => {
 		await expect(submit(t.ctx, t.spend, t.chain.wallet(), t.session)).resolves.toMatchObject({ amount: 70n })
 	})
 
+	it("characterisation: a resend refused before its send leaves the open attempt as it was, and a plain send stays UNCERTAIN", async () => {
+		const t = await setup()
+		await held(t, [{}])
+		const before = [...t.values.values()]
+		for (const refusal of ["SPONSOR_SHORT", "CHAIN_MISMATCH"] as const) {
+			if (refusal === "SPONSOR_SHORT") vi.mocked(t.ctx.sponsorCovers).mockRejectedValueOnce(new BridgeClientError(refusal))
+			else t.wallet.version = 2n
+			expect(await code(submit(t.ctx, t.spend, t.chain.wallet(), t.session, { acceptUncertain: true })), refusal).toBe(refusal)
+			t.wallet.version = 1n
+			expect([...t.values.values()], refusal).toEqual(before)
+		}
+		expect(await code(submit(t.ctx, t.spend, t.chain.wallet(), t.session))).toBe("UNCERTAIN")
+		expect(t.chain.writeContract).not.toHaveBeenCalled()
+		expect([...t.values.values()]).toEqual(before)
+	})
+
 	it("is UNCERTAIN for an unknown or hashless attempt until acceptUncertain, and a 4001 restores the record", async () => {
 		const t = await setup()
 		await held(t, [{ l1TxHash: hash(1) }, {}])
