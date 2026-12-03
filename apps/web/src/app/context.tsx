@@ -35,9 +35,10 @@ export type View = "home" | "bridge" | "exits"
 /**
  * Why a collect did not end collected, and the Ethereum transaction it names, if any. `earlier` holds
  * every earlier collect's transaction that may still pay the exit out, oldest first, kept through later
- * attempts.
+ * attempts. `inBatch`: `txHash` is a batch transaction that did not pay this exit. `unreadEarlier`: an
+ * earlier collect with no transaction the page knows of may still pay it.
  */
-export type CollectFailure = { code: UiCode; txHash?: Hash; earlier?: readonly Hash[] }
+export type CollectFailure = { code: UiCode; txHash?: Hash; earlier?: readonly Hash[]; inBatch?: true; unreadEarlier?: true }
 
 export interface App {
 	source: DataSource

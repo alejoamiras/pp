@@ -18,7 +18,10 @@ import { OutboxAbi } from "@aztec-foundation/l1-artifacts/OutboxAbi"
 import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
 import {
 	type Address,
+	createWalletClient,
+	custom,
 	decodeFunctionData,
+	defineChain,
 	encodeFunctionResult,
 	getAddress,
 	type Hash,
@@ -34,7 +37,16 @@ import { l1Reader } from "./bridge-client"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
 import { exitState, exitStatus } from "./exits"
-import { assertExitPayee, type ExitContext, exitReads, exitTicketEvents, exitTickets, ragequitPayload, settle } from "./exits-chain"
+import {
+	assertExitPayee,
+	type ExitContext,
+	exitReads,
+	exitTicketEvents,
+	exitTickets,
+	ragequitPayload,
+	settle,
+	walletSend,
+} from "./exits-chain"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { MAX_SETTLES, MULTICALL3 } from "./multicall"
 import { sponsoredFpcAddress } from "./payload"
@@ -911,12 +923,12 @@ describe("settle", () => {
 		state.posted = true
 		const [t] = await exitTickets(c, {})
 		const named = (name: string, message: string, cause?: Error) => Object.assign(new Error(message, { cause }), { name })
-		const funds = named("InsufficientFundsError", "0xabc has 1 wei", new Error("raw node text"))
-		writeContract.mockRejectedValueOnce(named("ContractFunctionExecutionError", "settle(0x…) failed", funds))
+		const nonce = named("NonceTooLowError", "0xabc nonce 7 is below 9", new Error("raw node text"))
+		writeContract.mockRejectedValueOnce(named("ContractFunctionExecutionError", "settle(0x…) failed", nonce))
 		const e = await settle(c, t!, l1).catch((x: unknown) => x)
 		expect(e).toBeInstanceOf(BridgeClientError)
-		expect(e).toMatchObject({ code: "UNCERTAIN", source: "InsufficientFundsError", l1TxHash: undefined })
-		expect(String((e as Error).message)).not.toMatch(/wei|0x/)
+		expect(e).toMatchObject({ code: "UNCERTAIN", source: "NonceTooLowError", l1TxHash: undefined })
+		expect(String((e as Error).message)).not.toMatch(/nonce|0x/)
 		class RelayTimeout extends Error {}
 		writeContract.mockRejectedValueOnce(named("ContractFunctionExecutionError", "settle failed", new RelayTimeout("late")))
 		await expect(settle(c, t!, l1)).rejects.toMatchObject({ code: "UNCERTAIN", source: "RelayTimeout" })
@@ -1194,6 +1206,86 @@ describe("settleBatch", () => {
 		const outcomes = await settleBatch(w.c, w.tickets, w.l1)
 		const tx = (await w.writeContract.mock.results[0]!.value) as Hash
 		expect(outcomes).toEqual([{ kind: "refused" }, { kind: "uncertain", tx }, { kind: paid, tx }])
+	})
+})
+
+describe("walletSend", () => {
+	const chain = defineChain({
+		id: 31337,
+		name: "local",
+		nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+		rpcUrls: { default: { http: ["http://127.0.0.1:8545"] } },
+	})
+	const ABI = [{ type: "function", name: "f", inputs: [], outputs: [], stateMutability: "nonpayable" }] as const
+	const rpc = (code: number, message = "failed") => Object.assign(new Error(message), { code })
+
+	/**
+	 * viem's own contract write from a wallet on `chainId` that fails `eth_sendTransaction` with `failure`,
+	 * and answers viem's `wallet_sendTransaction` fallback as a missing method, as the web's guard does.
+	 */
+	async function sendFailing(failure: unknown, chainId = 31337) {
+		const sends: string[] = []
+		const w = createWalletClient({
+			account: SENDER,
+			chain,
+			transport: custom({
+				async request({ method }) {
+					if (method === "eth_chainId") return numberToHex(chainId)
+					sends.push(method)
+					throw method === "eth_sendTransaction" ? failure : rpc(-32601)
+				},
+			}),
+		})
+		const e = await walletSend(() => w.writeContract({ address: PORTAL, abi: ABI, functionName: "f", chain })).catch((x: unknown) => x)
+		return { e, sends }
+	}
+
+	it.each([
+		["a node's insufficient funds (-32000)", rpc(-32000, "insufficient funds for gas * price + value"), "InsufficientFundsError"],
+		["a wallet without the send method (-32601)", rpc(-32601), "MethodNotFoundRpcError"],
+		["a wallet that does not support the send method (-32004)", rpc(-32004), "MethodNotSupportedRpcError"],
+		["a provider without the send method (4200)", rpc(4200), "UnsupportedProviderMethodError"],
+	])("reads %s as a send never made", async (_, failure, source) => {
+		const { e } = await sendFailing(failure)
+		expect(e).toBeInstanceOf(BridgeClientError)
+		expect(e).toMatchObject({ code: "RPC_FAILED", source })
+	})
+
+	it("reads viem's chain check before the request as CHAIN_MISMATCH, with nothing asked of the wallet", async () => {
+		const { e, sends } = await sendFailing(rpc(-32000, "insufficient funds"), 1)
+		expect(e).toBeInstanceOf(BridgeClientError)
+		expect(e).toMatchObject({ code: "CHAIN_MISMATCH" })
+		expect(sends).toEqual([])
+	})
+
+	it.each([
+		["a nonce the node refused", rpc(-32000, "nonce too low")],
+		["a transaction the node already holds", rpc(-32000, "already known")],
+		["an underpriced replacement", rpc(-32000, "replacement transaction underpriced")],
+		["any other -32000 text", rpc(-32000, "the node is unhappy")],
+		["invalid parameters (-32602)", rpc(-32602)],
+		["the guard's may-have-sent (4100)", rpc(4100)],
+		["a disconnected provider (4900)", rpc(4900)],
+		["a provider off the chain (4901)", rpc(4901)],
+		["an internal error (-32603)", rpc(-32603)],
+		["an uncoded failure", new Error("socket hang up")],
+		["insufficient funds under invalid parameters (-32602)", rpc(-32602, "insufficient funds for gas * price + value")],
+		["insufficient funds inside an internal error (-32603)", rpc(-32603, "relay: insufficient funds for gas * price + value")],
+		["insufficient funds inside an uncoded failure", new Error("relay timed out; one node said insufficient funds")],
+	])("keeps %s as UNCERTAIN", async (_, failure) => {
+		const { e } = await sendFailing(failure)
+		expect(e).toBeInstanceOf(BridgeClientError)
+		expect(e).toMatchObject({ code: "UNCERTAIN", l1TxHash: undefined })
+	})
+
+	it("keeps a never-made class as UNCERTAIN when anything but viem's send wrappers sits above it", async () => {
+		const named = (name: string, cause?: unknown) => Object.assign(new Error("x", { cause }), { name })
+		for (const inner of ["InsufficientFundsError", "ChainMismatchError", "MethodNotFoundRpcError"]) {
+			const e = await walletSend(() =>
+				Promise.reject(named("ContractFunctionExecutionError", named("RelayTimeout", named(inner)))),
+			).catch((x: unknown) => x)
+			expect(e, inner).toMatchObject({ code: "UNCERTAIN" })
+		}
 	})
 })
 

@@ -11,6 +11,7 @@ import { claimRows, releaseNamed } from "@pp/run-isolation/ports"
 import { type Address, getAddress, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
 import { GuardError, readKeys } from "../guards"
+import { firstLine } from "../errors"
 import { remember } from "../redact"
 import { RUN_KEYS } from "../keys"
 import { isLoopbackUrl, SEPOLIA } from "../network"
@@ -96,7 +97,7 @@ await main(async () => {
 		postmanKey,
 		onSecret: (value: `0x${string}`) => remember([value]),
 		deployment: { accessRouter, aspRegistry, pool: poolVault, entrypoint, deployBlock },
-		log: logLine,
+		log: (line: string) => logLine(firstLine(line)),
 		...depositors,
 	}
 	if (previous !== undefined) {

@@ -28,6 +28,7 @@ import { type BridgeClient, bridgeClientOver, type ClientIo, clientIo, createBri
 import type { WaitClaimableOptions } from "./claim"
 import { BridgeClientError } from "./errors"
 import type { ExitContext } from "./exits-chain"
+import { MAX_SETTLES, MULTICALL3 } from "./multicall"
 import type { prepareBridgeSpend } from "./prepare"
 import { MAX_BATCH } from "./select"
 import type { BridgeSession } from "./session"
@@ -79,8 +80,8 @@ type Setup = {
 	/** The head viem's `getBlockNumber` serves at any `cacheTime`: its cache, or another caller's request in flight. */
 	viemHead?: bigint
 	timing?: ClientTiming
-	/** What `eth_getCode` answers at Multicall3's address; an Error makes the read fail. Unset, the read fails. */
-	code?: Hex | Error
+	/** What `eth_getCode` answers at Multicall3's address; an Error makes the read fail, a promise holds it. Unset, the read fails. */
+	code?: Hex | Error | Promise<never>
 }
 
 function setup(o: Setup = {}) {
@@ -101,6 +102,7 @@ function setup(o: Setup = {}) {
 	const waitForTransactionReceipt = vi.fn(chain.reader.waitForTransactionReceipt)
 	const request = async (q: { method: string }) => {
 		if (q.method !== "eth_getCode") return (chain.reader.request as (q: unknown) => Promise<unknown>)(q)
+		if (o.code instanceof Promise) return o.code
 		if (o.code === undefined || o.code instanceof Error) throw o.code ?? new Error("unexpected eth_getCode")
 		return o.code
 	}
@@ -250,6 +252,61 @@ describe("createBridgeClient", () => {
 			q.functionName === "grossAccepted" ? 10n ** 24n + 1n : BINDINGS[q.functionName],
 		)
 		expect(await t.client.batchLimits()).toEqual({ maxBatch: MAX_BATCH, capacity: 0n })
+	})
+
+	it("never holds an operation but a batch's on Multicall3's code read", async () => {
+		const t = setup({ code: new Promise<never>(() => {}) })
+		const hung = new Promise((resolve) => setTimeout(() => resolve("hung"), 300))
+		expect(await Promise.race([t.client.records(await openSession()), hung])).toEqual([])
+		expect(await Promise.race([t.client.settleLimit(), hung])).toBe("hung")
+	})
+
+	it("keeps no reading of Multicall3's code from an endpoint whose deployment check failed", async () => {
+		const o: Setup = { chainId: 1, code: "0x" }
+		const t = setup(o)
+		await expect(t.client.batchLimits()).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
+		o.chainId = 31337
+		o.code = MULTICALL3_RUNTIME
+		expect((await t.client.batchLimits()).maxBatch).toBe(MAX_BATCH)
+	})
+
+	it("offers batches again once Multicall3's code reads, after a read of it failed", async () => {
+		const o: Setup = { code: new Error("socket hang up") }
+		const t = setup(o)
+		expect((await t.client.batchLimits()).maxBatch).toBe(1)
+		expect(await t.client.settleLimit()).toBe(0)
+		o.code = MULTICALL3_RUNTIME
+		expect((await t.client.batchLimits()).maxBatch).toBe(MAX_BATCH)
+		expect(await t.client.settleLimit()).toBe(MAX_SETTLES)
+	})
+
+	it("reads Multicall3's pinned code for a batch of spends and of tickets, which then pass the batch check", async () => {
+		const t = setup({ code: MULTICALL3_RUNTIME })
+		const session = await openSession()
+		const recipient = await randomRecipient()
+		const wallet = {
+			...aztecWallet([recipient]),
+			getChainInfo: vi.fn(async () => ({ chainId: new Fr(31337), version: new Fr(1) })),
+			simulateTx: vi.fn(async () => ({})),
+		}
+		await t.client.preflight({ recipient, wallet: wallet as never })
+		const pair = [await bridgeSpend(recipient), await bridgeSpend(recipient, { note: 1 })]
+		// Past the batch check, the batch is simulated as one call to Multicall3.
+		await t.client.submitBatch(pair, t.chain.wallet(), session).catch(() => {})
+		expect(t.chain.simulate).toHaveBeenCalledWith(expect.objectContaining({ address: MULTICALL3, functionName: "aggregate3" }))
+		const ticket = (messageIndexInTx: number): ExitTicket => ({
+			kind: "public",
+			token: HUB,
+			payee: "0x000000000000000000000000000000000000bEEF",
+			amount: 1n,
+			l2TxHash: toHex(1n, { size: 32 }),
+			messageIndexInTx,
+		})
+		// A wallet client with no account fails right after the batch check.
+		await expect(t.client.settleBatch([ticket(0), ticket(1)], {} as never)).rejects.toMatchObject({
+			code: "RPC_FAILED",
+			source: "AccountNotFoundError",
+		})
 	})
 
 	it.each<[string, Hex | Error]>([

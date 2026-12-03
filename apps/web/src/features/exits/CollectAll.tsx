@@ -5,12 +5,11 @@ import type { Address } from "viem"
 import { useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { exitKey, useSettleLimit } from "../../app/queries"
-import { messageOf } from "../../data/errors"
 import type { ExitView } from "../../data/ports"
 import type { SettlePlan } from "../../data/stack-types"
 import { ActionButton, Amount, Callout, Facts, LabelChip, Modal, StateBadge, shortHex, type Tone } from "../../ui"
 import { SwitchNetwork } from "../connect/SwitchNetwork"
-import { COLLECT_MESSAGES, REFRESH_FIRST, unconfirmed } from "./collect"
+import { collectMessage, REFRESH_FIRST, unconfirmed } from "./collect"
 import { type BatchEnd, collectable, collectableByPayee, paidOut, runCollectAll, type TicketResult } from "./collect-batch"
 import { type CollectFrom, DEMO_NOTE, LinkNote, OwnerBlock, refusal, sameAddress } from "./CollectReview"
 
@@ -149,7 +148,7 @@ function Outcome({ end }: { end: BatchEnd }) {
 	if (failure) {
 		return (
 			<Callout tone="bad" title={unconfirmed(failure) ? "Not confirmed" : "Not collected"} role="alert">
-				{COLLECT_MESSAGES[failure.code] ?? messageOf(failure.code)}
+				{collectMessage(failure)}
 				<TxLine hash={failure.txHash} />
 			</Callout>
 		)

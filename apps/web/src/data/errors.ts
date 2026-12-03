@@ -45,6 +45,7 @@ export type AppCode =
 	| "KEYS_REGISTERED_ELSEWHERE"
 	| "REGISTER_FROM_OWNER"
 	| "REGISTER_NO_ETH"
+	| "SENDER_NO_ETH"
 	| "REGISTRATION_REPLACED"
 	| "NOT_SENT"
 	| "PAGE_LOAD_FAILED"
@@ -174,6 +175,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"Select your signed-in account in your Ethereum wallet: the keystore registers whichever account sends, so only that one can register.",
 	REGISTER_NO_ETH:
 		"This account holds no ETH on this network, so it cannot pay for registering, and the page sends nothing until it does. Add ETH to it, then register.",
+	SENDER_NO_ETH:
+		"The sending account holds too little ETH to pay for this transaction, so your wallet or its network refused it and nothing was sent. Add ETH to it, then try again.",
 	REGISTRATION_REPLACED:
 		"Your wallet replaced the registration with another transaction, so the key this step sets is still unset. Register again when you are ready.",
 	NOT_SENT:

@@ -23,6 +23,7 @@ import {
 	SnapshotError,
 	verifySnapshot,
 } from "@pp/label-paths"
+import { firstLine } from "./errors"
 
 /**
  * The leaves in both lists of `s`, once `s` is verified as the snapshot of `record`: its sequence, both
@@ -50,8 +51,6 @@ export type ShieldLogIo = {
 	/** The token's `ShieldDebited` logs from block 1 through `through`, one page after `after`; `next` is absent only on an empty page. */
 	page(through: number, after: EventCursor | undefined): Promise<{ count: number; next: EventCursor | undefined }>
 }
-
-const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0]?.slice(0, 200) ?? ""
 
 /**
  * The token's successful shields from Aztec block 1 through block `through`, following the cursor until a

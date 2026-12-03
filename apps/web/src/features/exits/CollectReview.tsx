@@ -92,6 +92,24 @@ export function TxHashes({ hashes }: { hashes: readonly Hash[] }) {
 	))
 }
 
+/** The earlier collects that may still pay the exit out, by transaction and, without one, as unread. */
+function EarlierCollects({ earlier, unread }: { earlier: readonly Hash[]; unread: boolean }) {
+	if (earlier.length === 0 && !unread) return null
+	const one = earlier.length === 1
+	return (
+		<Callout tone="attn" title="An earlier collect may still pay this out">
+			{earlier.length > 0 ? (
+				<>
+					{one ? "Transaction" : "Transactions"} <TxHashes hashes={earlier} /> {one ? "has" : "have"} not been read as paid or
+					failed.{" "}
+				</>
+			) : null}
+			{unread ? "This page could not read whether an earlier collect went out. " : null}
+			Refresh first: if one lands, this collect fails but still costs gas.
+		</Callout>
+	)
+}
+
 /**
  * The collect's sender and payee, read live, before anything is sent. A sender other than the payee
  * is said to be linked to it; the signed-in pool owner's address is refused unless the user accepts
@@ -100,12 +118,15 @@ export function TxHashes({ hashes }: { hashes: readonly Hash[] }) {
 export function CollectReview({
 	view,
 	earlier,
+	unread,
 	onClose,
 	onConfirm,
 }: {
 	view: ExitView
 	/** The earlier collects' transactions that may still pay this exit out. */
 	earlier: readonly Hash[]
+	/** Whether an earlier collect with no transaction the page knows of may still pay it out. */
+	unread: boolean
 	onClose(): void
 	onConfirm(from: CollectFrom): void
 }) {
@@ -141,13 +162,7 @@ export function CollectReview({
 				]}
 			/>
 			{ctx.demo && source.l1.demo ? <p className="text-xs text-ink-3">{DEMO_NOTE}</p> : null}
-			{earlier.length > 0 ? (
-				<Callout tone="attn" title="An earlier collect may still pay this out">
-					{earlier.length === 1 ? "Transaction" : "Transactions"} <TxHashes hashes={earlier} />{" "}
-					{earlier.length === 1 ? "has" : "have"} not been read as paid or failed. Refresh first: if one lands, this collect fails
-					but still costs gas.
-				</Callout>
-			) : null}
+			<EarlierCollects earlier={earlier} unread={unread} />
 			{sender === null ? null : isOwner ? (
 				<OwnerBlock
 					sender={sender}

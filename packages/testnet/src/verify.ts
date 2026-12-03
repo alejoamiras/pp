@@ -17,6 +17,7 @@ import {
 	toBytes,
 } from "viem"
 import { CREATION_CODES, creationCodeHash } from "./creation"
+import { firstLine } from "./errors"
 
 export class VerifyError extends Error {
 	override readonly name = "VerifyError"
@@ -118,8 +119,6 @@ export async function checkDepositDebit(
 const INITIALIZED = parseAbiItem("event Initialized(uint64 version)")
 /** The widest `eth_getLogs` range both pinned L1 endpoints accept. */
 const LOG_WINDOW = 10_000n
-
-const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0]
 
 /**
  * Discovery starts at `deployBlock`, so no pool event may precede it and the endpoint must serve logs

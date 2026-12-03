@@ -253,14 +253,39 @@ describe("submit: preflight at handoff", () => {
 		expect(t.chain.writeContract).not.toHaveBeenCalled()
 	})
 
-	// Past the handoff a chain error may follow a broadcast: a wallet can throw viem's own class.
+	// Past the handoff a chain error may follow a broadcast: a wallet can throw viem's own class. A collect
+	// reads the classes below as never sent, since its repeat costs gas alone; a spend's moves money twice.
 	it.each<[string, Parameters<typeof foreignError>]>([
-		["viem's send wrappers", [["ContractFunctionExecutionError"], ["TransactionExecutionError"], ["ChainMismatchError"]]],
 		[
-			"a wallet's own error, which viem wraps as UnknownRpcError",
+			"a ChainMismatchError under viem's send wrappers",
+			[["ContractFunctionExecutionError"], ["TransactionExecutionError"], ["ChainMismatchError"]],
+		],
+		[
+			"a ChainMismatchError under a wallet's own error, which viem wraps as UnknownRpcError",
 			[["ContractFunctionExecutionError"], ["TransactionExecutionError"], ["UnknownRpcError"], ["ChainMismatchError"]],
 		],
-	])("keeps the attempt as UNCERTAIN when the send fails with a ChainMismatchError under %s", async (_, links) => {
+		[
+			"the node's InsufficientFundsError",
+			[
+				["ContractFunctionExecutionError"],
+				["TransactionExecutionError"],
+				["InsufficientFundsError"],
+				["InvalidInputRpcError", { code: -32000 }],
+			],
+		],
+		[
+			"a wallet without the send method (-32601)",
+			[["ContractFunctionExecutionError"], ["TransactionExecutionError"], ["MethodNotFoundRpcError", { code: -32601 }]],
+		],
+		[
+			"a wallet that does not support it (-32004)",
+			[["ContractFunctionExecutionError"], ["TransactionExecutionError"], ["MethodNotSupportedRpcError", { code: -32004 }]],
+		],
+		[
+			"a provider without it (4200)",
+			[["ContractFunctionExecutionError"], ["TransactionExecutionError"], ["UnsupportedProviderMethodError", { code: 4200 }]],
+		],
+	])("keeps the attempt as UNCERTAIN when the send fails with %s", async (_, links) => {
 		const t = await setup()
 		t.chain.writeContract.mockRejectedValueOnce(foreignError(...links))
 		expect(await code(submit(t.ctx, t.spend, t.chain.wallet(), t.session))).toBe("UNCERTAIN")

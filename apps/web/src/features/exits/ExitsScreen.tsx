@@ -5,7 +5,7 @@ import { type CollectFailure, useApp } from "../../app/context"
 import { useLive } from "../../app/live"
 import { exitKey, useExitStatus, useExits, useExitViews } from "../../app/queries"
 import type { ExitStatus } from "../../data/stack-types"
-import { messageOf, PAYEE_MESSAGES } from "../../data/errors"
+import { PAYEE_MESSAGES } from "../../data/errors"
 import { inputPrompt, parsePayee } from "../../data/parse"
 import type { ExitBody, ExitRow as ListedRow, ExitView } from "../../data/ports"
 import {
@@ -24,7 +24,7 @@ import {
 	type Tone,
 } from "../../ui"
 import { CollectAll } from "./CollectAll"
-import { afterRetry, COLLECT_MESSAGES, collectHandoff, failureOf, pendingOf, REFRESH_FIRST, unconfirmed } from "./collect"
+import { afterRetry, collectHandoff, collectMessage, failureOf, pendingOf, REFRESH_FIRST, unconfirmed, unread } from "./collect"
 import { type CollectFrom, CollectReview, TxHashes } from "./CollectReview"
 
 const STATUS: Record<ExitStatus, { text: string; tone: Tone; note: string }> = {
@@ -60,33 +60,46 @@ function useCollect(view: ExitView) {
 	}
 	const failed = collecting.failure(key)
 	const state: Collect = collecting.has(key) ? { kind: "collecting" } : failed ? { kind: "failed", ...failed } : { kind: "idle" }
-	return { state, collect, earlier: pendingOf(failed) }
+	return { state, collect, earlier: pendingOf(failed), unread: unread(failed) }
 }
 
 const DEMO_COLLECT_NOTE = "Collecting sends one Ethereum transaction from the local demo's dev account, no wallet."
 
-function CollectFailed({ failed }: { failed: Failed }) {
+/** The earlier collects that may still pay a failed retry's exit out, by transaction or as unread. */
+function EarlierNote({ failed }: { failed: Failed }) {
+	if (!failed.earlier && !failed.unreadEarlier) return null
 	return (
-		<Callout tone="bad" title={unconfirmed(failed) || failed.earlier ? "Not confirmed" : "Not collected"} role="alert">
-			{COLLECT_MESSAGES[failed.code] ?? messageOf(failed.code)}
+		<span className="mt-1 block">
+			{failed.earlier ? (
+				<>
+					{failed.earlier.length === 1 ? "An earlier collect, transaction" : "Earlier collects, transactions"}{" "}
+					<TxHashes hashes={failed.earlier} />, may still pay this exit out.{" "}
+				</>
+			) : null}
+			{failed.unreadEarlier ? "An earlier collect this page has no transaction for may still pay this exit out. " : null}
+			{REFRESH_FIRST}
+		</span>
+	)
+}
+
+function CollectFailed({ failed }: { failed: Failed }) {
+	const held = unconfirmed(failed) || failed.earlier || failed.unreadEarlier
+	return (
+		<Callout tone="bad" title={held ? "Not confirmed" : "Not collected"} role="alert">
+			{collectMessage(failed)}
 			{failed.txHash ? (
 				<span className="mt-1 block font-mono" title={failed.txHash}>
 					Transaction {shortHex(failed.txHash)}
 				</span>
 			) : null}
-			{failed.earlier ? (
-				<span className="mt-1 block">
-					{failed.earlier.length === 1 ? "An earlier collect, transaction" : "Earlier collects, transactions"}{" "}
-					<TxHashes hashes={failed.earlier} />, may still pay this exit out. {REFRESH_FIRST}
-				</span>
-			) : null}
+			<EarlierNote failed={failed} />
 		</Callout>
 	)
 }
 
 function ReadExit({ view }: { view: ExitView }) {
 	const { source, live } = useApp()
-	const { state, collect, earlier } = useCollect(view)
+	const { state, collect, earlier, unread: unreadEarlier } = useCollect(view)
 	const [reviewing, setReviewing] = useState(false)
 	const s = STATUS[view.status]
 	const fromDemo = useLive(live).demo && source.l1.demo !== undefined
@@ -112,6 +125,7 @@ function ReadExit({ view }: { view: ExitView }) {
 				<CollectReview
 					view={view}
 					earlier={earlier}
+					unread={unreadEarlier}
 					onClose={() => setReviewing(false)}
 					onConfirm={(from) => {
 						setReviewing(false)

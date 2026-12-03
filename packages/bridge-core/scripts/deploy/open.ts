@@ -24,6 +24,7 @@ import {
 } from "viem"
 import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
+import { isNotFound } from "../../src/client/attempts"
 import { type ClientTiming, clientTiming, LOCAL_TIMING } from "../../src/client/timing"
 import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import { assertGenerationBindings, rollupEndpointsOf } from "../../src/generation-bindings"
@@ -340,7 +341,8 @@ export async function openDeployedEntries(
 	} catch (e) {
 		if (!o.caps) throw e
 		const caps = `the open was capped at ${o.caps.gas} gas and ${o.caps.maxFeePerGas} wei per gas`
-		throw new Error(`${e instanceof Error ? e.message : String(e)}; ${caps}`, { cause: e })
+		// First, so a printer that shows one line still shows the caps.
+		throw new Error(`${caps}; ${e instanceof Error ? e.message : String(e)}`, { cause: e })
 	}
 	return signed.hash
 }
@@ -369,11 +371,16 @@ export type PauseCode = "PAUSE_BLOCKED" | "PAUSE_STALLED" | "PAUSE_NONCE_OCCUPIE
  * replacement outbids after PAUSE_STALLED.
  */
 export class PauseError extends Error {
+	/**
+	 * @param reason for a read that failed after a send: what failed and the error's class name, fixed words a caller
+	 *   can print where it must not print an endpoint's own text
+	 */
 	constructor(
 		readonly code: PauseCode,
 		readonly nonce: number,
 		detail: string,
 		readonly hash?: Hash,
+		readonly reason?: string,
 	) {
 		super(`${code} at nonce ${nonce}: ${detail}`)
 		this.name = "PauseError"
@@ -422,9 +429,25 @@ function conflictWords(e: unknown): string | undefined {
 
 type Sent = Omit<Signed, "serialized"> & { taken?: true }
 
+/** `e`'s class name when it is a plain identifier, else "Error": never text an endpoint could have put there. */
+function nameOf(e: unknown): string {
+	try {
+		const name: unknown = e instanceof Error ? e.name : undefined
+		return typeof name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name) ? name : "Error"
+	} catch {
+		return "Error"
+	}
+}
+
 /** PAUSE_UNCONFIRMED naming `sent`, for a failure after it was signed: never a bare RPC error without its hash. */
 const unconfirmed = (sent: Sent, what: string, e: unknown) =>
-	new PauseError("PAUSE_UNCONFIRMED", sent.nonce, `${sent.hash} ${what}: ${e instanceof Error ? e.message : String(e)}`, sent.hash)
+	new PauseError(
+		"PAUSE_UNCONFIRMED",
+		sent.nonce,
+		`${sent.hash} ${what}: ${e instanceof Error ? e.message : String(e)}`,
+		sent.hash,
+		`${what} (${nameOf(e)})`,
+	)
 
 async function sendPause(
 	l1: GuardianL1,
@@ -470,12 +493,19 @@ async function sendPause(
 	}
 }
 
-async function receiptOf(l1: GuardianL1, hash: Hash): Promise<TransactionReceipt | undefined> {
+/**
+ * A receipt read that failed: a gateway's 404 or a lagging backend's "header not found" says nothing about the
+ * receipt. A class, so no receipt an endpoint answers can read as one.
+ */
+class ReadFailed {
+	constructor(readonly error: unknown) {}
+}
+
+async function receiptOf(l1: GuardianL1, hash: Hash): Promise<TransactionReceipt | ReadFailed | undefined> {
 	try {
 		return await l1.getTransactionReceipt({ hash })
 	} catch (e) {
-		if (/could not be found|not found/i.test(errorText(e))) return undefined
-		throw e
+		return isNotFound(e) ? undefined : new ReadFailed(e)
 	}
 }
 
@@ -484,12 +514,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** Receipt reads before a passed nonce counts as taken: the backend counting nonces can lead the one serving receipts. */
 const OWN_RECEIPT_READS = 4
 
-/** `hash`'s receipt, read up to {@link OWN_RECEIPT_READS} times, or "taken". */
-async function ownReceipt(l1: GuardianL1, hash: Hash, timing: ClientTiming): Promise<TransactionReceipt | "taken"> {
-	for (let read = 1; ; read++) {
+/**
+ * `hash`'s receipt, or "taken" after {@link OWN_RECEIPT_READS} answers that it is absent; a failed read counts
+ * for neither and is read again until `deadline`, then thrown.
+ */
+async function ownReceipt(l1: GuardianL1, hash: Hash, timing: ClientTiming, deadline: number): Promise<TransactionReceipt | "taken"> {
+	for (let absent = 0; ; ) {
 		const receipt = await receiptOf(l1, hash)
-		if (receipt) return receipt
-		if (read === OWN_RECEIPT_READS) return "taken"
+		if (receipt instanceof ReadFailed) {
+			if (Date.now() >= deadline) throw receipt.error
+		} else if (receipt) return receipt
+		else if (++absent === OWN_RECEIPT_READS) return "taken"
 		await sleep(timing.pollingIntervalMs)
 	}
 }
@@ -505,12 +540,13 @@ async function awaitPause(
 	const deadline = Date.now() + waits.stallMs
 	for (;;) {
 		const receipt = await receiptOf(l1, sent.hash)
-		if (receipt) return receipt
+		if (receipt && !(receipt instanceof ReadFailed)) return receipt
 		const mined = await l1.getTransactionCount({ address, blockTag: "latest" })
-		if (mined > sent.nonce) return ownReceipt(l1, sent.hash, timing)
+		if (mined > sent.nonce) return ownReceipt(l1, sent.hash, timing, deadline)
 		if (Date.now() >= deadline) {
 			if (mined < sent.nonce)
 				throw new PauseError("PAUSE_BLOCKED", mined, `nonce ${mined} has not mined, and this pause waits behind it`)
+			if (receipt) throw receipt.error
 			throw new PauseError("PAUSE_STALLED", sent.nonce, "the next nonce has not mined at its fee", sent.hash)
 		}
 		await sleep(timing.pollingIntervalMs)
@@ -526,11 +562,10 @@ async function confirmFinal(
 	l1: GuardianL1,
 	factory: Address,
 	receipt: TransactionReceipt,
-	nonce: number,
+	sent: Sent,
 	timing: ClientTiming,
 	waits: PauseWaits,
 ): Promise<"paused" | "reopened"> {
-	if (receipt.status !== "success") throw new Error(`setEntriesPaused(true) reverted (${receipt.transactionHash})`)
 	// An open queued right behind the pause can run after it in the same block.
 	if (!(await pausedAt(l1, factory, receipt.blockHash))) return "reopened"
 	const deadline = Date.now() + waits.finalityMs
@@ -539,15 +574,21 @@ async function confirmFinal(
 		if (Date.now() >= deadline)
 			throw new PauseError(
 				"PAUSE_UNFINALIZED",
-				nonce,
+				sent.nonce,
 				`block ${receipt.blockNumber} is past finalized ${finalized.number}`,
-				receipt.transactionHash,
+				sent.hash,
 			)
 		await sleep(timing.pollingIntervalMs)
 		finalized = await l1.getBlock({ blockTag: "finalized" })
 	}
 	if ((await l1.getBlock({ blockNumber: receipt.blockNumber })).hash !== receipt.blockHash)
-		throw new PauseError("PAUSE_UNCONFIRMED", nonce, `the pause's block ${receipt.blockNumber} was reorged out`)
+		throw new PauseError(
+			"PAUSE_UNCONFIRMED",
+			sent.nonce,
+			`the pause's block ${receipt.blockNumber} was reorged out`,
+			sent.hash,
+			"mined; its block was reorged out",
+		)
 	if (!(await pausedAt(l1, factory, finalized.hash))) return "reopened"
 	const head = await headAtLeast(
 		l1,
@@ -555,7 +596,14 @@ async function confirmFinal(
 		Math.max(deadline, Date.now() + OWN_RECEIPT_READS * timing.pollingIntervalMs),
 		timing,
 	)
-	if (!head) throw new PauseError("PAUSE_UNCONFIRMED", nonce, `the endpoint's head stayed below finalized block ${finalized.number}`)
+	if (!head)
+		throw new PauseError(
+			"PAUSE_UNCONFIRMED",
+			sent.nonce,
+			`the endpoint's head stayed below finalized block ${finalized.number}`,
+			sent.hash,
+			"final; the endpoint's head stayed below its finalized block",
+		)
 	return (await pausedAt(l1, factory, head.hash)) ? "paused" : "reopened"
 }
 
@@ -580,10 +628,18 @@ async function landing(
 	waits: PauseWaits,
 ): Promise<TransactionReceipt | "taken"> {
 	try {
-		return sent.taken ? await ownReceipt(l1, sent.hash, timing) : await awaitPause(l1, address, sent, timing, waits)
+		return sent.taken
+			? await ownReceipt(l1, sent.hash, timing, Date.now() + waits.stallMs)
+			: await awaitPause(l1, address, sent, timing, waits)
 	} catch (e) {
 		if (e instanceof PauseError) throw e
-		throw unconfirmed(sent, "was sent; reading its receipt failed", e)
+		throw unconfirmed(
+			sent,
+			sent.taken
+				? "was signed, its broadcast found the nonce used, and reading its receipt failed"
+				: "was sent; reading its receipt failed",
+			e,
+		)
 	}
 }
 
@@ -596,8 +652,16 @@ async function confirmed(
 	timing: ClientTiming,
 	waits: PauseWaits,
 ): Promise<"paused" | "reopened"> {
+	if (receipt.status !== "success")
+		throw new PauseError(
+			"PAUSE_UNCONFIRMED",
+			sent.nonce,
+			`setEntriesPaused(true) reverted (${sent.hash})`,
+			sent.hash,
+			"mined; it reverted",
+		)
 	try {
-		return await confirmFinal(l1, factory, receipt, sent.nonce, timing, waits)
+		return await confirmFinal(l1, factory, receipt, sent, timing, waits)
 	} catch (e) {
 		if (e instanceof PauseError) throw e
 		throw unconfirmed(sent, "mined; reading its state failed", e)
@@ -626,17 +690,26 @@ export async function pauseEntries(
 	const waits = o.waits ?? PAUSE_WAITS
 	const wasPaused = await pausedAt(f.l1, f.factory)
 	let nonce = o.nonce
-	let last = { nonce: -1, outcome: "taken" }
+	let last: Last | undefined
 	for (let send = 0; send < PAUSE_SENDS; send++) {
 		if (send > 0) await sleep(timing.pollingIntervalMs)
 		// Only the first send replaces: a resend goes to a fresh nonce, where nothing of ours is pending.
-		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined)
+		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined).catch((e: unknown) => {
+			throw last && !(e instanceof PauseError) ? afterLast(last, `preparing the next send failed (${nameOf(e)})`) : e
+		})
 		const landed = await landing(f.l1, guardian.account.address, sent, timing, waits)
 		const outcome = landed === "taken" ? landed : await confirmed(f.l1, f.factory, landed, sent, timing, waits)
 		if (outcome === "paused") return { hash: sent.hash, nonce: sent.nonce, wasPaused }
-		last = { nonce: sent.nonce, outcome }
+		last = { ...sent, outcome }
 		nonce = undefined
 	}
+	throw afterLast(last as Last, `after ${PAUSE_SENDS} sends`)
+}
+
+type Last = Sent & { outcome: "taken" | "reopened" }
+
+/** PAUSE_UNCONFIRMED naming the last send and why it did not hold, then `then`. */
+function afterLast(last: Last, then: string): PauseError {
 	const why = last.outcome === "taken" ? "another transaction took the last send's nonce" : "entries reopened after the last pause"
-	throw new PauseError("PAUSE_UNCONFIRMED", last.nonce, `${why}, after ${PAUSE_SENDS} sends`)
+	return new PauseError("PAUSE_UNCONFIRMED", last.nonce, `${why}, ${then}`, last.hash, `${why}, ${then}`)
 }

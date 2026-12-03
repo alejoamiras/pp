@@ -1,4 +1,5 @@
-import type { Address, PublicClient } from "viem"
+import type { Address, Hash, PublicClient } from "viem"
+import { errorName } from "../errors"
 import { assertTopUp, assertWithinLimits, type Plan } from "../funding"
 import { report } from "./common"
 import type { l1Sender } from "./wallet"
@@ -6,6 +7,12 @@ import type { l1Sender } from "./wallet"
 /** A top-up the send endpoint took must show on the read endpoint by then, or the run stops. */
 const VISIBLE_WITHIN_MS = 60_000
 const sleep = (ms: number) => new Promise<undefined>((r) => setTimeout(() => r(undefined), ms).unref())
+
+/** `read`, made after the top-up `hash` to `to` was sent: its failure names that send and the error's class, not the endpoint's text. */
+const afterSend = <T>(hash: Hash, to: Address, read: Promise<T>): Promise<T> =>
+	read.catch((e: unknown) => {
+		throw new Error(`the top-up ${hash} to ${to} was sent; a read after it failed: ${errorName(e)}`)
+	})
 
 export type TopUpRun = {
 	l1: PublicClient
@@ -49,10 +56,10 @@ export async function sendTopUps(plan: Plan, r: TopUpRun): Promise<void> {
 		nonce++
 		sent += s.amount
 		const accepted = Date.now()
-		const visibleMs = await Promise.race([path.visible(hash), sleep(VISIBLE_WITHIN_MS)])
+		const visibleMs = await afterSend(hash, s.address, Promise.race([path.visible(hash), sleep(VISIBLE_WITHIN_MS)]))
 		if (visibleMs === undefined)
 			throw new Error(`the top-up ${hash} to ${s.address} did not show on the read endpoint within ${VISIBLE_WITHIN_MS / 1000} s`)
-		assertTopUp(await r.l1.waitForTransactionReceipt({ hash, timeout: 600_000 }), hash, r.deployer)
+		assertTopUp(await afterSend(hash, s.address, r.l1.waitForTransactionReceipt({ hash, timeout: 600_000 })), hash, r.deployer)
 		report("funded", {
 			roles,
 			address: s.address,

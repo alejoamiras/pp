@@ -264,8 +264,8 @@ export function useExitStatus(source: DataSource, row: ReadRow) {
 }
 
 /**
- * Most tickets one batched collect carries here. The client reads Multicall3's code once, in its
- * deployment check, so a Refresh gets the same answer; only a deployment check that failed runs again.
+ * Most tickets one batched collect carries here. The client keeps Multicall3's code once it reads it;
+ * a read that failed answers 0 and runs again on the next read, such as a Refresh's.
  */
 export function useSettleLimit(source: DataSource) {
 	return useQuery({ queryKey: ["exits", "settle-limit"], queryFn: () => source.exits.settleLimit() })
