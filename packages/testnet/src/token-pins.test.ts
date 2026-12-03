@@ -15,7 +15,14 @@ const DEPLOYED = FILES.filter((f) => parse(f).bridge !== undefined)
 
 describe("token pins", () => {
 	test("every deployed file is checked", () => {
-		expect(DEPLOYED).toEqual(["testnet-own-g2.json", "testnet-own.json", "testnet-pool1-g2.json", "testnet-pool1.json"])
+		expect(DEPLOYED).toEqual([
+			"testnet-own-g2.json",
+			"testnet-own-g3.json",
+			"testnet-own.json",
+			"testnet-pool1-g2.json",
+			"testnet-pool1-g3.json",
+			"testnet-pool1.json",
+		])
 	})
 
 	test.each(DEPLOYED)("%s: its decimals, words and token class derive its bridge.token", async (name) => {
