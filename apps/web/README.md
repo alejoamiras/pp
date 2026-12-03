@@ -4,8 +4,9 @@ The web app for the label bridge. It shows a pool balance by label, bridges part
 Aztec under the same label, connects an Aztec wallet through the wallet SDK, waits for the bridge and
 claims it, lists private balances by label with their allow-list state, sends privately, unshields
 and withdraws to Ethereum from one label or from as many as an amount takes (one wallet approval per
-transaction; a send packs labels by their notes, an unshield or a withdrawal takes up to four, and a
-withdrawal leaves one ticket per label), shields to this account or another (saying first what a
+transaction; a send packs labels by their notes, and two of them whose notes allow it go in one pair
+call; an unshield or a withdrawal takes up to four, two to each pair call, so a withdrawal leaves one
+ticket for each pair of labels and one for a lone last label), shields to this account or another (saying first what a
 payment to another address links), leaves to Ethereum by label (ragequit), withdraws the public
 balance to Ethereum, and collects exits on Ethereum.
 

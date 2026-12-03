@@ -278,7 +278,10 @@ async function transferBatch(w: World, from: AztecAddress, { to, sends }: Parame
 	)
 }
 
-/** As `transferBatch`, one call per label: each part's ticket or credit lands with the rest or none does. */
+/**
+ * As `transferBatch`, two labels to a call and a lone last one to its own, as the stack port sends them: each call's
+ * ticket or credit, for its parts' total, lands with the rest or none does.
+ */
 function exitBatches(w: World): Pick<AztecPort, "exitPrivateBatch" | "unshieldBatch"> {
 	const assertParts = (from: AztecAddress, rows: readonly LabelSend[]) => {
 		for (const s of rows) assertListed(w, s.label)
@@ -291,7 +294,11 @@ function exitBatches(w: World): Pick<AztecPort, "exitPrivateBatch" | "unshieldBa
 			assertParts(from, rows)
 			on.handoff()
 			return send(w, "exitPrivate", on, (txHash) =>
-				batchSpend(w, from, rows, (s, { amount }, i) => pushExit(w, s, { kind: "public", payee, amount, label: 0n }, txHash, i))(),
+				batchSpend(w, from, rows, (s, { amount }, i) => {
+					if (i % 2 === 1) return
+					const total = amount + (rows[i + 1]?.amount ?? 0n)
+					pushExit(w, s, { kind: "public", payee, amount: total, label: 0n }, txHash, i / 2)
+				})(),
 			)
 		},
 		async unshieldBatch(from, { sends }, on) {

@@ -51,9 +51,12 @@ export type AztecAction =
 	| "publicBalance"
 	| "transferPrivate"
 	| "transferLabels"
+	| "transferPair"
 	| "unshield"
+	| "unshieldPair"
 	| "exitPublic"
 	| "exitPrivate"
+	| "exitPrivatePair"
 	| "shield"
 	| "openRequest"
 	| "payRequest"
@@ -84,13 +87,16 @@ const ACTIONS: Record<AztecAction, ActionSpec> = {
 	publicBalance: { stage: "2b", contract: "token", fn: "balance_of_public", kind: "view", registers: TOKEN },
 	transferPrivate: { stage: "2b", contract: "token", fn: "transfer_private", kind: "send", registers: TOKEN },
 	transferLabels: { stage: "2b", contract: "token", fn: "transfer_private_labels", kind: "send", registers: TOKEN },
+	transferPair: { stage: "2b", contract: "token", fn: "transfer_private_pair", kind: "send", registers: TOKEN },
 	unshield: { stage: "2b", contract: "token", fn: "unshield", kind: "send", registers: TOKEN },
+	unshieldPair: { stage: "2b", contract: "token", fn: "unshield_pair", kind: "send", registers: TOKEN },
 	shield: { stage: "2c", contract: "token", fn: "shield", kind: "send", registers: TOKEN },
 	openRequest: { stage: "2c", contract: "token", fn: "open_request", kind: "send", registers: TOKEN },
 	payRequest: { stage: "2c", contract: "token", fn: "pay_request", kind: "send", registers: TOKEN },
 	requestCodes: { stage: "2c", contract: "token", fn: "RequestOpened", kind: "events", registers: TOKEN },
 	exitPublic: { stage: "2d", contract: "hub", fn: "exit_public", kind: "send", registers: BOTH },
 	exitPrivate: { stage: "2e", contract: "hub", fn: "exit_private", kind: "send", registers: BOTH },
+	exitPrivatePair: { stage: "2e", contract: "hub", fn: "exit_private_pair", kind: "send", registers: BOTH },
 }
 
 const STAGE_ORDER: Record<Stage, number> = { "2a": 0, "2b": 1, "2c": 2, "2d": 3, "2e": 4 }

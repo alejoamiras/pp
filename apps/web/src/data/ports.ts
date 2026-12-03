@@ -391,7 +391,8 @@ export interface AztecPort {
 	transferPrivate(from: AztecAddress, a: { to: AztecAddress; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * Checked spends from up to `MAX_LABELS_PER_TX` labels to one recipient, in one transaction and one call: every
-	 * label's path comes from one record, and each label pays once.
+	 * label's path comes from one record, and each label pays once. The call is `transfer_private_pair` when
+	 * `sendsAsPair` holds for the labels' notes read after the check, else `transfer_private_labels`.
 	 * @throws before anything is read, RangeError when `sends` holds none or more than `MAX_LABELS_PER_TX`, a label
 	 *   twice, or an amount outside 1 to 2^128 - 1, and `RECIPIENT_INVALID` for a recipient off the curve; before the
 	 *   handoff, from each label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part, then
@@ -401,9 +402,9 @@ export interface AztecPort {
 	/** A checked spend, as `transferPrivate`. */
 	unshield(from: AztecAddress, a: { amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
-	 * `unshield` from up to `MAX_EXIT_LABELS_PER_TX` labels in one transaction, one call each behind one sponsored
-	 * payment: every label's path comes from one record, and each label pays once. Each call credits its own amount
-	 * to the public balance, under `from`.
+	 * `unshield` from up to `MAX_EXIT_LABELS_PER_TX` labels in one transaction, behind one sponsored payment: two
+	 * labels to each `unshield_pair` call and a lone last one to `unshield`, every label's path from one record, and
+	 * each label paying once. Each call credits its parts' total to the public balance, under `from`.
 	 * @throws before anything is read, RangeError as `checkedBatch` with that bound; before the handoff, from each
 	 *   label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part; otherwise as `unshield`
 	 */
@@ -433,9 +434,10 @@ export interface AztecPort {
 	 */
 	exitPrivate(from: AztecAddress, a: { payee: Address; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
-	 * `exitPrivate` from up to `MAX_EXIT_LABELS_PER_TX` labels to one payee in one transaction, one call each behind
-	 * one sponsored payment: every label's path comes from one record, each label pays once, and each call publishes
-	 * its own ticket. The whole transaction reverts if the registry's root changed before its public steps.
+	 * `exitPrivate` from up to `MAX_EXIT_LABELS_PER_TX` labels to one payee in one transaction, behind one sponsored
+	 * payment: two labels to each `exit_private_pair` call and a lone last one to `exit_private`, every label's path
+	 * from one record, and each label paying once. Each call publishes one ticket, for its parts' total. The whole
+	 * transaction reverts if the registry's root changed before its public steps.
 	 * @throws before anything is read, RangeError as `checkedBatch` with that bound; before the handoff, from each
 	 *   label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part; otherwise as `exitPrivate`
 	 */

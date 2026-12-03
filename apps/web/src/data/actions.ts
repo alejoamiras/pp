@@ -44,14 +44,15 @@ const PORT_ACTIONS: Record<keyof AztecPort, readonly AztecAction[]> = {
 	notesByLabel: ["notes"],
 	publicBalance: ["publicBalance"],
 	transferPrivate: ["transferPrivate", "notes"],
-	transferBatch: ["transferLabels", "notes"],
+	// A batch sends through its single or its pair function, by the parts and their notes at the send.
+	transferBatch: ["transferLabels", "transferPair", "notes"],
 	unshield: ["unshield", "notes"],
-	unshieldBatch: ["unshield", "notes"],
+	unshieldBatch: ["unshield", "unshieldPair", "notes"],
 	shield: ["shield", "publicBalance"],
 	ragequit: ["ragequit", "notes"],
 	exitPublic: ["exitPublic", "publicBalance"],
 	exitPrivate: ["exitPrivate", "notes"],
-	exitPrivateBatch: ["exitPrivate", "notes"],
+	exitPrivateBatch: ["exitPrivate", "exitPrivatePair", "notes"],
 	// Its code comes back only as a private event, so without that read the page could never show it.
 	openRequest: ["openRequest", "requestCodes"],
 	payRequest: ["payRequest", "publicBalance"],

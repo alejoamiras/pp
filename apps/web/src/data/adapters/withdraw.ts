@@ -7,20 +7,21 @@ import {
 	FunctionType,
 	getAllFunctionAbis,
 } from "@aztec-labs/aztec.js/abi"
+import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { BridgeClient } from "@pp/bridge-core"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import type { Address } from "viem"
 import { registeredBy } from "../capabilities"
-import { assertSpendable, MAX_EXIT_LABELS_PER_TX } from "../chunks"
+import { assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX } from "../chunks"
 import { BridgeFailure } from "../errors"
 import { parseAztecAddress } from "../parse"
 import type { AztecPort, AztecSendHooks, Sent } from "../ports"
 import { checkedBatch } from "../send-plan"
 import type { AztecAddress, LabelPath } from "../stack-types"
-import { type AztecDeps, sendThroughWallet, sponsoredBatch } from "./aztec"
-import { checkedSend, pathArg, type TokenSendDeps } from "./token-sends"
+import { type AztecDeps, boundTo, sendThroughWallet, sponsoredBatch } from "./aztec"
+import { checkedSend, labelPart, pathArg, type TokenSendDeps } from "./token-sends"
 
 export interface WithdrawDeps extends Omit<TokenSendDeps, "registry"> {
 	/** Builds `exit_public` and `exit_private` with bridge-core's refusals; nothing on it writes. */
@@ -68,16 +69,68 @@ async function expectPayload(p: ExecutionPayload, fpc: AztecAddress, calls: read
 	for (const [i, call] of calls.entries()) await expectCall(p.calls[i + 1], call)
 }
 
-export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "exitPrivate" | "exitPrivateBatch"> {
-	const { hub, token } = d.aztec.deployment
-	const hubCall = (name: "exit_public" | "exit_private", args: unknown[]): Expected => ({
+type HubExit = "exit_public" | "exit_private" | "exit_private_pair"
+type ExitPart = { amount: bigint; label: bigint; path: LabelPath }
+
+/** The hub's exit calls on `deployment`'s token, as `expectCall` compares them. */
+function hubCalls({ hub, token }: AztecDeps["deployment"]) {
+	const hubCall = (name: HubExit, args: unknown[]): Expected => ({
 		to: hub,
 		artifact: tokenBridgeHubArtifact,
 		name,
 		args: [SdkAddress.fromStringUnsafe(token), ...args],
 	})
-	const exitCall = (payee: Address, a: { amount: bigint; label: bigint }, path: LabelPath): Expected =>
-		hubCall("exit_private", [EthAddress.fromString(payee), a.amount, new Fr(a.label), pathArg(path)])
+	const exitCall = (payee: Address, a: ExitPart): Expected =>
+		hubCall("exit_private", [EthAddress.fromString(payee), a.amount, new Fr(a.label), pathArg(a.path)])
+	const pairCall = (payee: Address, parts: readonly [ExitPart, ExitPart]): Expected =>
+		hubCall("exit_private_pair", [EthAddress.fromString(payee), parts.map((p) => labelPart(p, p.path))])
+	return { hubCall, exitCall, pairCall }
+}
+
+/**
+ * One transaction's exit calls behind one payment: two parts to each `exit_private_pair`, which publishes one ticket for
+ * their total, and a lone last one to `exit_private`. Each part is first refused alone as `exitPrivate` refuses it
+ * (no extra call or input, which the batch would drop), so a pair builds only from parts bridge-core would build.
+ * @throws as `exitPrivatePayload`, and `SPEND_MISMATCH` as `expectPayload`
+ */
+async function exitBatchPayload(
+	d: WithdrawDeps,
+	epoch: AztecSendHooks["epoch"],
+	payee: Address,
+	parts: readonly ExitPart[],
+): Promise<ExecutionPayload> {
+	const { exitCall, pairCall } = hubCalls(d.aztec.deployment)
+	const alone: ExecutionPayload[] = []
+	for (const p of parts) {
+		const payload = await d.client.exitPrivatePayload({ payee, ...p })
+		await expectPayload(payload, d.sponsoredFpc, [exitCall(payee, p)])
+		alone.push(new ExecutionPayload(payload.calls.slice(1), [], []))
+	}
+	const { hub, token } = d.aztec.deployment
+	const { methods } = Contract.at(SdkAddress.fromStringUnsafe(hub), tokenBridgeHubArtifact, boundTo(d.aztec, epoch).wallet)
+	const calls: Expected[] = []
+	const built: ExecutionPayload[] = []
+	for (const [i, [one, two]] of inPairs(parts).entries()) {
+		calls.push(two ? pairCall(payee, [one, two]) : exitCall(payee, one))
+		built.push(
+			two
+				? await methods
+						.exit_private_pair(
+							SdkAddress.fromStringUnsafe(token),
+							EthAddress.fromString(payee),
+							[one, two].map((p) => labelPart(p, p.path)),
+						)
+						.request()
+				: (alone[2 * i] as ExecutionPayload),
+		)
+	}
+	const payload = await sponsoredBatch(d.sponsoredFpc, built)
+	await expectPayload(payload, d.sponsoredFpc, calls)
+	return payload
+}
+
+export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "exitPrivate" | "exitPrivateBatch"> {
+	const { hubCall, exitCall } = hubCalls(d.aztec.deployment)
 	const send = (
 		aztec: AztecDeps,
 		action: "exitPublic" | "exitPrivate",
@@ -108,7 +161,7 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 			return checkedSend(d.allowList, [label], on, async ([path], hooks) => {
 				const checked = path as LabelPath
 				const payload = await d.client.exitPrivatePayload({ payee, amount, label, path: checked })
-				await expectPayload(payload, d.sponsoredFpc, [exitCall(payee, { amount, label }, checked)])
+				await expectPayload(payload, d.sponsoredFpc, [exitCall(payee, { amount, label, path: checked })])
 				// The notes as they are now: one spend takes at most the label's 8 largest.
 				assertSpendable(await d.notes(from, label), amount)
 				return send(d.aztec, "exitPrivate", from, payload, hooks)
@@ -121,20 +174,8 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 				rows.map((r) => r.label),
 				on,
 				async (paths, hooks) => {
-					// Each part refused alone as `exitPrivate` refuses it (no extra call or input, which the batch would drop),
-					// then its hub call behind one payment.
-					const calls: Expected[] = []
-					const parts: ExecutionPayload[] = []
-					for (const [i, r] of rows.entries()) {
-						const path = paths[i] as LabelPath
-						const part = await d.client.exitPrivatePayload({ payee, ...r, path })
-						const call = exitCall(payee, r, path)
-						await expectPayload(part, d.sponsoredFpc, [call])
-						calls.push(call)
-						parts.push(new ExecutionPayload(part.calls.slice(1), [], []))
-					}
-					const payload = await sponsoredBatch(d.sponsoredFpc, parts)
-					await expectPayload(payload, d.sponsoredFpc, calls)
+					const parts = rows.map((r, i) => ({ ...r, path: paths[i] as LabelPath }))
+					const payload = await exitBatchPayload(d, hooks.epoch, payee, parts)
 					// As `exitPrivate`, each label's notes as they are now.
 					for (const r of rows) assertSpendable(await d.notes(from, r.label), r.amount)
 					return send(d.aztec, "exitPrivate", from, payload, hooks)

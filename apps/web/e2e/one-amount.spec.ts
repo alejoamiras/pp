@@ -1,9 +1,10 @@
 /**
  * One amount across labels on a stack build, against the local stack: an own pool user's three notes,
  * bridged in one Ethereum transaction and claimed in one Aztec transaction, put three Enabled labels on
- * a fresh Aztec account; the panel's Unshield takes one amount from two of them in one approval, then
- * its Withdraw to Ethereum takes another from two in one approval, as two tickets to a fresh payee
- * that Exits lists and Collect all pays in one Multicall3 transaction. Payer: anvil's dev accounts and
+ * a fresh Aztec account; the panel's Unshield takes one amount from two of them in one approval, as one
+ * `unshield_pair`, then its Withdraw to Ethereum takes the rest from all three in one approval, as one
+ * `exit_private_pair` and one `exit_private`: two tickets to a fresh payee that Exits lists and Collect
+ * all pays in one Multicall3 transaction. Payer: anvil's dev accounts and
  * the SponsoredFPC. Estimated 2 to 3 min; measured 2.1 min alone and 2.3 min inside the suite on a
  * 192-core host under a load of about 200, the actor's setup not counted. The collect added 1.2 s
  * (1.9 min alone), since both tickets were ready by the time Exits listed them.
@@ -44,14 +45,15 @@ const WAIT = {
 }
 const step = stepLog("one-amount-spec")
 
-// Fails if the wallet refuses one transaction of two unshield calls, or of two exit_private calls,
-// behind the sponsored payment and through the grant; if the token refuses either label's checked path
-// in one transaction; if the exit's transaction publishes any public log but the hub's two tickets or
+// Fails if the wallet refuses one transaction of an unshield_pair call, or of an exit_private_pair and
+// an exit_private call, behind the sponsored payment and through the grant; if the token refuses any
+// label's checked path in one transaction; if the exit's transaction publishes any public log but the
+// hub's two tickets, a pair's total and a lone label's, or
 // names the account in one; if Exits does not list both tickets from the chain; or if Collect all through
 // the browser wallet does not leave both read back as collected and the payee holding exactly the
 // withdrawal. The unit suite fakes the wallet, the token and the chain; the bridge stack suite's batch,
 // which checks the gas limit sent, skips the page and the wallet.
-test("unshields one amount from two labels in one approval, then withdraws another from two labels in one approval as two tickets that Exits lists and collects in one transaction", async ({
+test("unshields one amount from two labels in one approval, then withdraws the rest from three labels in one approval as two tickets that Exits lists and collects in one transaction", async ({
 	page,
 	run,
 	actor,
@@ -95,7 +97,8 @@ test("unshields one amount from two labels in one approval, then withdraws anoth
 	step("labels active")
 
 	// The labels largest first takes (the smaller label first between equals), each an even share up to what it holds:
-	// 2.5 from the 4 and 2.5 from one 3; then the other 3 pays 2.5 and the 1.5 left of the 4 pays all of it.
+	// 2.5 from the 4 and 2.5 from one 3; then all that is left, the other 3, the 4's 1.5 and the 3's 0.5, in that order,
+	// the first two as one pair.
 	const four = own.notes.find((n) => n.value === 4n * unit)
 	const [first, second] = own.notes.filter((n) => n.value === 3n * unit).sort((a, b) => (a.label < b.label ? -1 : 1))
 	if (!four || !first || !second) throw new Error("the own pool user holds fewer than three notes")
@@ -119,11 +122,11 @@ test("unshields one amount from two labels in one approval, then withdraws anoth
 
 	const payee = privateKeyToAccount(generatePrivateKey()).address
 	await actions.getByRole("button", { name: "Withdraw to Ethereum" }).click()
-	await dialog.getByLabel(/Amount/).fill(plainAmount(4n * unit, s.decimals))
+	await dialog.getByLabel(/Amount/).fill(plainAmount(5n * unit, s.decimals))
 	await dialog.getByLabel("Payee on Ethereum").fill(payee)
 	await dialog.getByRole("button", { name: "Review" }).click()
 	const review = dialog.getByTestId("exit-review")
-	await expect(review).toContainText("2, one per label")
+	await expect(review).toContainText("2, for 3 labels")
 	await expect(review.getByTestId("send-preview")).toContainText("1 approval in your wallet")
 	step("start")
 	await review.getByRole("button", { name: "Withdraw to Ethereum" }).click()
@@ -140,16 +143,14 @@ test("unshields one amount from two labels in one approval, then withdraws anoth
 	const tickets = await stackClient(s).exitTickets({ payee })
 	expect(
 		tickets.map((t) => [t.l2TxHash.toLowerCase(), t.messageIndexInTx, t.amount]).sort((a, b) => Number(a[1]) - Number(b[1])),
-		"one ticket per label, both from the withdrawal",
+		"the pair's total, then the lone label's, both from the withdrawal",
 	).toEqual([
-		[hash.toLowerCase(), 0, (5n * unit) / 2n],
-		[hash.toLowerCase(), 1, (3n * unit) / 2n],
+		[hash.toLowerCase(), 0, (9n * unit) / 2n],
+		[hash.toLowerCase(), 1, unit / 2n],
 	])
 
 	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(rowOf(four.label)).toHaveCount(0, { timeout: WAIT.read })
-	await expect(amountOf(rowOf(second.label))).toHaveText(shown(unit / 2n), { timeout: WAIT.read })
-	await expect(amountOf(rowOf(first.label))).toHaveText(shown(unit / 2n), { timeout: WAIT.read })
+	for (const n of [four, first, second]) await expect(rowOf(n.label)).toHaveCount(0, { timeout: WAIT.read })
 	await page.getByRole("button", { name: "Exits" }).click()
 	for (const t of tickets) await expect(exitRow(page, s, t)).toBeVisible({ timeout: WAIT.read })
 	step("both tickets listed")
@@ -164,6 +165,6 @@ test("unshields one amount from two labels in one approval, then withdraws anoth
 	await expect(all.locator('[data-testid="collect-all-ticket"][data-state="collected"]')).toHaveCount(2)
 	for (const t of tickets) await expect(exitRow(page, s, t)).toHaveAttribute("data-status", "settled", { timeout: WAIT.read })
 	step("collected together")
-	expect(await assetBalance(s, payee), "the payee holds exactly the withdrawal").toBe(4n * unit)
+	expect(await assetBalance(s, payee), "the payee holds exactly the withdrawal").toBe(5n * unit)
 	await watch.clean()
 })
