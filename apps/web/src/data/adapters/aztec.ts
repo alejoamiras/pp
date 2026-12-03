@@ -9,7 +9,7 @@ import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { type AztecNode, waitForTx } from "@aztec-labs/aztec.js/node"
 import { type ExecutionPayload, mergeExecutionPayloads, TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
 import type { Hex } from "viem"
 import type { AppContract } from "../capabilities"
@@ -18,11 +18,10 @@ import { BridgeFailure, isNotMember, isWalletRefusal, NothingSent } from "../err
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { parseAztecAddress, parseBalanceRow, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, Deployment, LabelBalance, Sent } from "../ports"
+import { REGISTERED } from "../registered-artifacts"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { type ScopeBucket, scopeKey } from "../wallet/grant"
-
-const ARTIFACTS = { hub: tokenBridgeHubArtifact, token: labelledTokenArtifact } as const
 
 /** A claim on the local network lands in a proposed block within seconds; past this the outcome is unknown, not dropped. */
 const SEND_TIMEOUT_S = 180
@@ -102,7 +101,7 @@ async function register(d: AztecDeps, wallet: Wallet, c: AppContract): Promise<v
 	const address = d.deployment[c]
 	const instance = await d.node.getContract(sdk(address))
 	if (!instance || parseAztecAddress(instance.address) !== address) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
-	await wallet.registerContract(instance, ARTIFACTS[c])
+	await wallet.registerContract(instance, REGISTERED[c])
 }
 
 /** Teaches `held`'s wallet each of `which` once, and only a contract the grant lets the app register. */

@@ -8,5 +8,23 @@ export const NOT_MEMBER_MESSAGE = [
 	`scopes=0x${"1c".repeat(32)}`,
 ].join("\n")
 
-/** That failure as the kit's test wallet throws it to the page, through wallet-sdk's iframe transport. */
-export const kitNotMember = (message = NOT_MEMBER_MESSAGE): Error => new Error(JSON.stringify(message))
+/**
+ * The PXE's messages for the token's refusals when the wallet holds the token as the page registers it,
+ * captured on a local network: the bare assertion, or the simulator's own words, never a source line.
+ */
+export const REGISTERED_TOKEN_MESSAGES = {
+	notMember: "Assertion failed: NotMember",
+	siblingOutOfRange: "Assertion failed: SiblingOutOfRange",
+	birthIntakeUnset: "Assertion failed: birth intake unset",
+	intakeChanged: "Assertion failed: intake changed",
+	unknownNullifier:
+		"Nullifier read request at index 2 is reading an unknown nullifier: 0x259df18c704f5bf7db17e4a975d42d6fc699def24b9b37a81e3cc3fa1d2c3e54",
+	duplicateNullifier: (siloed: string) =>
+		`AVM simulation failed: [R_NULLIFIER_INSERTION] UNRECOVERABLE ERROR! Nullifier collision: Attempted to emit duplicate siloed nullifier ${siloed}.`,
+} as const
+
+/** A failure as the kit's test wallet throws it to the page, through wallet-sdk's iframe transport. */
+export const kitFailure = (message: string): Error => new Error(JSON.stringify(message))
+
+/** The label check's failure, as the kit's test wallet throws it. */
+export const kitNotMember = (message = NOT_MEMBER_MESSAGE): Error => kitFailure(message)

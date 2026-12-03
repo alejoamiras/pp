@@ -362,7 +362,9 @@ export const REFUSAL_SHAPES: readonly { readonly wallet: string; matches(e: Reco
 export const NOT_MEMBER_SHAPES: readonly { readonly wallet: string; matches(e: Record<string, unknown>): boolean }[] = [
 	{
 		// The iframe handler answers with the failure's message, and the provider throws `new Error(JSON.stringify(it))`.
-		// Measured: the PXE's assertion, then the context its operation queue appends, led by the transaction request.
+		// Measured: the PXE's assertion, its quoted source line, then the context its operation queue appends, led
+		// by the transaction request. The token as the page registers it has no source lines, so the PXE reports
+		// the bare assertion, which a node can also answer after a broadcast: that form holds.
 		wallet: "wallet-sdk 6.0.0 iframe transport (the kit's test wallet)",
 		matches: (e) => {
 			const message = jsonString(e.message)

@@ -8,8 +8,9 @@ import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { stageManifest } from "../capabilities"
 import type { Hex } from "viem"
 import { BridgeFailure, codeOf, NothingSent, ProviderError } from "../errors"
-import { kitNotMember, NOT_MEMBER_MESSAGE } from "../../test-utils/wallet-errors"
+import { kitFailure, kitNotMember, NOT_MEMBER_MESSAGE, REGISTERED_TOKEN_MESSAGES } from "../../test-utils/wallet-errors"
 import { parseAztecAddress } from "../parse"
+import { REGISTERED } from "../registered-artifacts"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
@@ -137,8 +138,9 @@ describe("the Aztec adapter", () => {
 		r.wallet.sendTx.mockRejectedValueOnce(kitNotMember())
 		const unchecked = sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
 		await expect(unchecked).resolves.toEqual({ status: "unconfirmed" })
-		// The words bare, without the PXE's context, with more on the assertion's line, or in the released
-		// wallet's envelope, whose shape is not measured, may follow a broadcast.
+		// The words outside the transport's JSON, with the source line but not the PXE's context, with more on
+		// the assertion's line, or in the released wallet's envelope, whose shape is not measured, may follow a
+		// broadcast.
 		const [assertion, ...context] = NOT_MEMBER_MESSAGE.split("\n")
 		const envelope = { code: -32000, message: NOT_MEMBER_MESSAGE, data: { walletErrorCode: "SIMULATION_FAILED", walletTraceId: "1" } }
 		for (const other of [
@@ -150,6 +152,22 @@ describe("the Aztec adapter", () => {
 			r.wallet.sendTx.mockRejectedValueOnce(other)
 			await expect(send(), other.message).resolves.toEqual({ status: "unconfirmed" })
 		}
+	})
+
+	// Fails if the bare assertion the token as registered fails with reads as nothing sent: a node can answer a
+	// broadcast transaction with the same words, and a retry would then pay twice.
+	test("holds the failed label check of the token as registered, which names no stage, like any other failure", async () => {
+		const r = rig()
+		r.wallet.sendTx.mockRejectedValueOnce(kitFailure(REGISTERED_TOKEN_MESSAGES.notMember))
+		const sent = sendThroughWallet(r.d, {
+			epoch: 3,
+			from: ME,
+			payload: CLAIM,
+			contracts: ["hub", "token"],
+			unmoved: async () => {},
+			handoff: () => {},
+		})
+		await expect(sent).resolves.toEqual({ status: "unconfirmed" })
 	})
 
 	test("reads what the payload proves against beside its last reads, and refuses before the handoff when it moved", async () => {
@@ -196,8 +214,9 @@ describe("the Aztec adapter", () => {
 		const taught = r.wallet.registerContract.mock.calls as unknown as [{ address: { toString(): string } }, unknown][]
 		expect(taught.map(([i, artifact]) => [i.address.toString(), artifact])).toEqual([
 			[HUB, tokenBridgeHubArtifact],
-			[TOKEN, labelledTokenArtifact],
+			[TOKEN, REGISTERED.token],
 		])
+		expect(taught[1]?.[1]).not.toBe(labelledTokenArtifact)
 
 		const narrow = rig({ contracts: [HUB] })
 		await expect(registerScoped(narrow.d, narrow.held, ["token"])).rejects.toMatchObject({ code: "NOT_GRANTED" })
