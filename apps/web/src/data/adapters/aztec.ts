@@ -206,13 +206,11 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 	const first = boundTo(d, s.epoch)
 	if (!first.grant.accounts.includes(s.from)) throw new BridgeFailure("RECIPIENT_NOT_IN_WALLET")
 	if (!grantedPayload(first, "transaction", s.payload)) throw new BridgeFailure("NOT_GRANTED")
+	// Awaited before the wallet's, the node's and a checked spend's reads, so its wait never ages them.
+	const sponsor = sponsorEmpty(d.node, s.payload)
 	await registerScoped(d, first, s.contracts)
-	const [chain, node, empty] = await Promise.all([
-		first.wallet.getChainInfo(),
-		d.node.getNodeInfo(),
-		sponsorEmpty(d.node, s.payload),
-		s.unmoved?.(),
-	])
+	const empty = await sponsor
+	const [chain, node] = await Promise.all([first.wallet.getChainInfo(), d.node.getNodeInfo(), s.unmoved?.()])
 	const accounts = await first.wallet.getAccounts()
 	// Nothing awaits between the last read, these checks, the handoff and the wallet call.
 	assertWalletStill(accounts, chain, node, d, s.from)

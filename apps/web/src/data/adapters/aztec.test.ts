@@ -324,7 +324,8 @@ describe("the Aztec adapter", () => {
 		slow.node.getPublicStorageAt.mockReturnValue(new Promise<Fr>(() => {}))
 		const sending = send(slow, () => {})
 		await vi.advanceTimersByTimeAsync(SPONSOR_READ_MS - 1)
-		expect(slow.wallet.sendTx).not.toHaveBeenCalled()
+		// The wallet's and the node's reads, the last before the handoff, wait for it.
+		expect([slow.wallet.getChainInfo, slow.node.getNodeInfo, slow.wallet.sendTx].map((f) => f.mock.calls.length)).toEqual([0, 0, 0])
 		await vi.advanceTimersByTimeAsync(1)
 		await expect(sending).resolves.toMatchObject({ status: "success" })
 	})
