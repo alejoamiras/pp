@@ -13,7 +13,7 @@ import { listedAt, PRIVATE_PUBLIC } from "./ExitDialogs"
 import { type PlanForm, usePlanForm } from "./SendDialog"
 import { type EndCopy, FundsSkeleton, Parts, ReadFailed, RoomNote, SendEnd, SendProgress, type SpendWords } from "./SendViews"
 import { type SeriesStep, seriesEnd, stepsOf } from "./series"
-import { AmountField, bound, FailedCallout, OwnerWarning, PayeeField, useFactsOf, usePayee } from "./shared"
+import { AmountField, bound, FailedCallout, OwnerWarning, PayeeField, PublicWithdrawWarning, useFactsOf, usePayee } from "./shared"
 import { type Series, type SeriesAction, useSendSeries } from "./useSendSeries"
 
 type LabelsAction = Exclude<SeriesAction, "transferPrivate">
@@ -270,6 +270,7 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 		<>
 			<PlanAmount form={s.form} account={account} words={WORDS.exitPrivate} note={exitPublic(s.steps() ?? [])} />
 			<PayeeField field={payee} />
+			<PublicWithdrawWarning account={account} />
 			<ActionButton
 				variant="primary"
 				disabledReason={s.blocked}

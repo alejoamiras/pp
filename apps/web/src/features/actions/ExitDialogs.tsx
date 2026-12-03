@@ -15,6 +15,7 @@ import {
 	type Guard,
 	OwnerWarning,
 	PayeeField,
+	PublicWithdrawWarning,
 	SpendCapNote,
 	useAction,
 	useAmount,
@@ -328,6 +329,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 					<AmountField field={amount} />
 					<SpendCapNote spend={spend} />
 					<PayeeField field={payee} />
+					<PublicWithdrawWarning account={account} />
 					<ActionButton
 						variant="primary"
 						disabledReason={spend.blocked ?? undefined}

@@ -307,6 +307,18 @@ export function OwnerWarning({ payee }: { payee: Address }) {
 	)
 }
 
+/** Warns, never refuses: a public withdrawal from `account` that reverted can still land, to the payee it named. */
+export function PublicWithdrawWarning({ account }: { account: AztecAddress }) {
+	const { tx } = useApp()
+	if (tx.reverting("exitPublic", account) !== "WAIT_PUBLIC_WITHDRAW") return null
+	return (
+		<Callout tone="attn" title="Your last withdrawal from your public balance may still land">
+			It read as reverted, but another block can carry it until its block is finalized. Withdrawing to the same address from a label
+			now could pay it twice.
+		</Callout>
+	)
+}
+
 /** The page's sentence for a listed revert reason; an unlisted one shows nothing. */
 export function RevertLine({ reason }: { reason: string | undefined }) {
 	const copy = revertCopy(reason)

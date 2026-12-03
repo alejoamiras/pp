@@ -468,8 +468,11 @@ const revertedIn40 = async (on: SendHooks): Promise<Sent> => {
 	return { status: "reverted", txHash: TX_HASH, block: 40, blockHash: BLOCK_HASH }
 }
 
-/** An unshield from FROM reverted in block 40; each read of the tip at `finalized` reads the next of `views`. */
-async function narrow(views: (RevertView | Error)[], o: { finalized?: number; aztec?: ReceiptPort["aztec"] } = {}) {
+/** An unshield (or `action`) from FROM reverted in block 40; each read of the tip at `finalized` reads the next of `views`. */
+async function narrow(
+	views: (RevertView | Error)[],
+	o: { finalized?: number; aztec?: ReceiptPort["aztec"]; action?: "unshield" | "exitPrivate" } = {},
+) {
 	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockRejectedValue(new Error("the node's socket closed"))
 	for (const v of views) {
 		if (v instanceof Error) read.mockRejectedValueOnce(v)
@@ -483,7 +486,7 @@ async function narrow(views: (RevertView | Error)[], o: { finalized?: number; az
 		reading: Promise.resolve(1n),
 	})
 	await act(async () => {
-		await t.result.current.run("unshield", FROM, revertedIn40, OPTS)
+		await t.result.current.run(o.action ?? "unshield", FROM, revertedIn40, OPTS)
 	})
 	await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
 	await act(async () => {})
@@ -518,6 +521,72 @@ test("a reverted unshield holds unshield and private exit for every account, fro
 		result.current.claimBlocked(FROM),
 	]).toEqual([null, null, null, null, null])
 })
+
+test("a reverted private exit also holds the public exit for every account, with its own reason, and opens it with the rest at its deadline", async () => {
+	const { result, next } = await narrow(
+		[view(revertedAt40, START), view({ status: "dropped" }, BOUND + 1n), view({ status: "dropped" }, BOUND + 1n)],
+		{ action: "exitPrivate" },
+	)
+	let early: unknown
+	await act(async () => {
+		early = await result.current.run("exitPublic", OTHER, landing, OPTS)
+	})
+	const b = () => [
+		result.current.blocked("exitPublic", FROM),
+		result.current.blocked("unshield", OTHER),
+		result.current.claimBlocked(FROM),
+	]
+	expect([early, ...b()]).toEqual([{ ok: false, code: "WAIT_LABEL_WITHDRAW" }, "WAIT_LABEL_WITHDRAW", "WAIT_REVERTED", null])
+	await next()
+	await next()
+	await waitFor(() => expect(b()).toEqual([null, null, null]))
+})
+
+test("an action two kept reverts close shows the reason of the one no clock ends, whichever reverted first", async () => {
+	const { result } = tx({ receipts: receiptsOf(vi.fn<ReceiptPort["aztec"]>(), () => new Promise(() => {})) })
+	await act(async () => {
+		await result.current.run("unshield", FROM, revertedIn40, OPTS)
+		await result.current.run("shield", FROM, revertingAt(41, `0x${"cd".repeat(32)}`), OPTS)
+	})
+	expect(result.current.blocked("unshield", OTHER)).toBe("WAIT_FINALITY")
+})
+
+test.each([
+	{
+		end: "its block is final and its receipt still reverted there",
+		receipt: { status: "reverted", block: 40, final: true },
+		landed: undefined,
+	},
+	{ end: "its receipt reads it included", receipt: { status: "success" }, landed: false },
+] as const)(
+	"a reverted public exit holds a public exit from its own account only, reads no deadline view, and opens once $end",
+	async ({ receipt, landed }) => {
+		let finalized = 39
+		const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(receipt)
+		const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockReturnValue(new Promise(() => {}))
+		const { result, client } = tx({ receipts: receiptsOf(aztec, read), tips: { proven: () => 40, finalized: () => finalized } })
+		let outcome: unknown
+		await act(async () => {
+			outcome = await result.current.run("exitPublic", FROM, revertedIn40, OPTS)
+		})
+		const r = () => result.current
+		expect(outcome).toEqual({ ok: false, code: "PUBLIC_WITHDRAW_REVERTED", txHash: TX_HASH })
+		expect([
+			r().blocked("exitPublic", FROM),
+			r().reverting("exitPublic", FROM),
+			r().blocked("exitPublic", OTHER),
+			r().blocked("exitPrivate", FROM),
+			r().blocked("shield", FROM),
+			r().claimBlocked(FROM),
+		]).toEqual(["WAIT_PUBLIC_WITHDRAW", "WAIT_PUBLIC_WITHDRAW", null, null, null, null])
+		await readTip(client)
+		expect([aztec.mock.calls.length, r().blocked("exitPublic", FROM)]).toEqual([0, "WAIT_PUBLIC_WITHDRAW"])
+		finalized = 40
+		await readTip(client)
+		await waitFor(() => expect(r().blocked("exitPublic", FROM)).toBeNull())
+		expect([read.mock.calls.length, r().landedLater.get(TX_HASH)]).toEqual([0, landed])
+	},
+)
 
 test("a reverted shield's hold has no deadline, block hash or not: it reads no view, and views past the deadline would not end it", async () => {
 	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockResolvedValue(view({ status: "dropped" }, BOUND + 1n))

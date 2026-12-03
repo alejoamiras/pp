@@ -167,7 +167,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		expect(app.control.state().exits).toEqual([])
 	})
 
-	test("a revert says the fee was paid and holds Unshield and the label's withdrawal until its block is final, leaving Send, ragequit and the public withdraw open", async () => {
+	test("a revert says the fee was paid and holds Unshield, the label's withdrawal and the public withdraw, the last with its own reason, leaving Send and ragequit open", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		app.control.failNext("exitPrivate", "REVERTED")
@@ -189,7 +189,9 @@ describe("the label's withdrawal to Ethereum", () => {
 			false,
 		])
 		expect(disabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
-		expect(disabled(within(screen.getByTestId("public-row")).getByRole("button", { name: WITHDRAW }))).toBe(false)
+		expect(reasonOf(within(screen.getByTestId("public-row")).getByRole("button", { name: WITHDRAW }))).toBe(
+			messageOf("WAIT_LABEL_WITHDRAW"),
+		)
 		expect(app.control.state().exits).toEqual([])
 	})
 
@@ -213,6 +215,24 @@ describe("the label's withdrawal to Ethereum", () => {
 		await waitFor(() => expect(dialog.queryByTestId("exit-review")).toBeNull())
 		included = true
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
+	})
+
+	test("a public withdrawal that reverts says what waits and why, closes only the public withdraw with that reason, and the label's withdrawal warns that it may still land", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		app.control.failNext("exitPublic", "REVERTED")
+		const publicRow = () => within(screen.getByTestId("public-row"))
+		await app.user.click(await publicRow().findByRole("button", { name: WITHDRAW }))
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		const confirm = await review(app, dialog, "5")
+		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
+		await dialog.findByText(messageOf("PUBLIC_WITHDRAW_REVERTED"))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		await waitFor(() => expect(reasonOf(publicRow().getByRole("button", { name: WITHDRAW }))).toBe(messageOf("WAIT_PUBLIC_WITHDRAW")))
+		const row = labelRow(LABELS.active)
+		expect(["Unshield", WITHDRAW].map((name) => disabled(row.getByRole("button", { name })))).toEqual([false, false])
+		const label = await openWithdraw(app)
+		label.getByText("Your last withdrawal from your public balance may still land")
 	})
 
 	test("the button is closed with Unshield's reason on a label that cannot unshield", async () => {
