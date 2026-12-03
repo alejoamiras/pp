@@ -9,6 +9,25 @@ export function errorName(e: unknown): string {
 	}
 }
 
+/** The longest line a run prints of an error's own words. */
+const MAX_LINE = 500
+
+/**
+ * The first line of `e`'s message (or of `e` as text) as a run may print it: every character outside printable ASCII
+ * replaced by "?", and cut to {@link MAX_LINE}. An endpoint keeps its words, never a control sequence or a second line.
+ */
+export function firstLine(e: unknown): string {
+	let text: string
+	try {
+		text = e instanceof Error ? e.message : String(e)
+	} catch {
+		// A throwing getter or `toString` prints nothing of its own.
+		return "?"
+	}
+	const line = (text.split(/\r\n|\r|\n/)[0] ?? "").replace(/[^\x20-\x7E]/g, "?")
+	return line.length > MAX_LINE ? `${line.slice(0, MAX_LINE - 3)}...` : line
+}
+
 /** Refusals carry the guard's name, so a caller and a test can tell which check stopped the run. */
 export class GuardError extends Error {
 	override readonly name = "GuardError"

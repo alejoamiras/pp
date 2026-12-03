@@ -2,7 +2,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
-import { type Address, getContractAddress, type Hex, keccak256, pad, toHex } from "viem"
+import { type Address, getContractAddress, type Hex, HttpRequestError, keccak256, pad, TransactionReceiptNotFoundError, toHex } from "viem"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
@@ -290,7 +290,7 @@ function chainOf(init: Partial<Chain> = {}): {
 			const r = c.receipts.get(hash)
 			if (r && c.receiptMisses > 0) c.receiptMisses -= 1
 			else if (r) return r
-			throw new Error(`Transaction receipt with hash "${hash}" could not be found.`)
+			throw new TransactionReceiptNotFoundError({ hash })
 		},
 		waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => {
 			const r = c.receipts.get(hash)
@@ -404,6 +404,24 @@ describe("pauseEntries", () => {
 			reason: "another transaction took the last send's nonce, after 3 sends",
 		})
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
+	})
+
+	it("reads a gateway's 404 on the receipt as a failed read, not an absent receipt: PAUSE_UNCONFIRMED and no resend", async () => {
+		const { c, l1, guardian } = chainOf()
+		c.onSend = (tx) => {
+			c.latest = tx.nonce + 1
+			c.pending = c.latest
+		}
+		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async () => {
+			throw new HttpRequestError({ url: "https://rpc.example", status: 404, details: "Not Found" })
+		}
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect(c.sent).toHaveLength(1)
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			hash: c.sent[0]?.hash,
+			reason: "was sent; reading its receipt failed (HttpRequestError)",
+		})
 	})
 
 	it("names the pause's hash and a fixed reason when its block is reorged out", async () => {

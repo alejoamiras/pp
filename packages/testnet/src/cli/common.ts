@@ -10,7 +10,7 @@ import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { createPublicClient, type PublicClient } from "viem"
 import { assertForkNode, assertL1Chain, assertNode, assertNoSeed, assertTransport, GuardError, type Mode } from "../guards"
-import { refusalLine } from "../errors"
+import { firstLine, refusalLine } from "../errors"
 import { redact } from "../redact"
 import { generationName, parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
 import { l1Read, sendRpcOf } from "./wallet"
@@ -182,7 +182,7 @@ export async function main(body: () => Promise<number | undefined>): Promise<nev
 		process.exit((await body()) ?? 0)
 	} catch (e) {
 		const refused = e instanceof GuardError
-		logLine(refused ? refusalLine(e) : `failed: ${e instanceof Error ? e.message : String(e)}`)
+		logLine(refused ? refusalLine(e) : `failed: ${firstLine(e)}`)
 		process.exit(refused ? 2 : 1)
 	}
 }

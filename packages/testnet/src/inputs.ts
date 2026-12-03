@@ -13,6 +13,7 @@ import { forgeEnv } from "@pp/pp-env/tools"
 import { FOUNDRY, forgeBin } from "@pp/pp-env/toolchain"
 import { classIds, committedClassIds, committedPoolCodes, pinMismatches, poolCreationCodes, sha256File } from "./pins"
 import type { TestnetDeployment } from "./schema"
+import { firstLine } from "./errors"
 
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url))
 export const EVM = join(ROOT, "contracts/bridge/evm")
@@ -128,7 +129,7 @@ export async function probeL1(l1: PublicClient, d: TestnetDeployment): Promise<C
 		if (finalized.number > head) return fail("l1-probe", `finalized ${finalized.number} is past head ${head}`)
 		return pass("l1-probe", `head ${head}, ${logs.length} inbox logs over ${LOG_SPAN} blocks, finalized ${finalized.number}`)
 	} catch (e) {
-		return fail("l1-probe", e instanceof Error ? (e.message.split("\n")[0] ?? "") : String(e))
+		return fail("l1-probe", firstLine(e))
 	}
 }
 
@@ -150,6 +151,6 @@ export async function probeNode(node: ProbeNode, d: TestnetDeployment): Promise<
 		await node.getPublicStorageAt(latest.blockHash, AztecAddress.fromStringUnsafe(d.network.fpc), new Fr(1))
 		return pass("node-probe", `block ${latest.header.globalVariables.blockNumber} by hash, public storage at it`)
 	} catch (e) {
-		return fail("node-probe", e instanceof Error ? (e.message.split("\n")[0] ?? "") : String(e))
+		return fail("node-probe", firstLine(e))
 	}
 }

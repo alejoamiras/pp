@@ -24,7 +24,10 @@ const MINTED_RUNS = 5n
 async function checkPoolPins(): Promise<void> {
 	const { committedPoolCodes, pinMismatches, poolCreationCodes } = await import("../pins")
 	const bad = pinMismatches(poolCreationCodes(), committedPoolCodes())
-	if (bad.length) throw new Error(`the pool build is not the pinned one:\n  ${bad.join("\n  ")}`)
+	if (bad.length) {
+		for (const b of bad) logLine(`pin mismatch: ${b}`)
+		throw new Error(`the pool build is not the pinned one: ${bad.length} pins differ, listed above`)
+	}
 	logLine("the pool build matches its pins")
 }
 

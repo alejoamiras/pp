@@ -24,6 +24,7 @@ import {
 } from "viem"
 import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
+import { isNotFound } from "../../src/client/attempts"
 import { type ClientTiming, clientTiming, LOCAL_TIMING } from "../../src/client/timing"
 import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import { assertGenerationBindings, rollupEndpointsOf } from "../../src/generation-bindings"
@@ -495,7 +496,8 @@ async function receiptOf(l1: GuardianL1, hash: Hash): Promise<TransactionReceipt
 	try {
 		return await l1.getTransactionReceipt({ hash })
 	} catch (e) {
-		if (/could not be found|not found/i.test(errorText(e))) return undefined
+		// A gateway's 404 or a lagging backend's "header not found" says nothing about the receipt.
+		if (isNotFound(e)) return undefined
 		throw e
 	}
 }

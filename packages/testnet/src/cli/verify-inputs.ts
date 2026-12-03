@@ -20,6 +20,7 @@ import { checkedForge } from "@pp/pp-env/toolchain"
 import { checkOperator } from "../operator"
 import type { TestnetDeployment } from "../schema"
 import { clientsOf, cliArgs, loadDeployment, main, report } from "./common"
+import { firstLine } from "../errors"
 
 /** An operator's pool against the file's `operator` block, as every signing command will re-read it. */
 async function operatorPins(l1: Parameters<typeof checkOperator>[0], d: TestnetDeployment): Promise<CheckResult> {
@@ -27,7 +28,7 @@ async function operatorPins(l1: Parameters<typeof checkOperator>[0], d: TestnetD
 		if (!d.pool) return { name: "operator", ok: false, detail: "the file has no pool section" }
 		return { name: "operator", ok: true, detail: `matches at block ${await checkOperator(l1, { ...d, pool: d.pool })}` }
 	} catch (e) {
-		return { name: "operator", ok: false, detail: e instanceof Error ? e.message : String(e) }
+		return { name: "operator", ok: false, detail: firstLine(e) }
 	}
 }
 

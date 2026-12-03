@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, test } from "vitest"
-import { AFTER_KEY_READ, errorName, GuardError, markKeysRead, refusalLine } from "./errors"
+import { AFTER_KEY_READ, errorName, firstLine, GuardError, markKeysRead, refusalLine } from "./errors"
 
 test("the README lists exactly the refusals that can come after the key read", () => {
 	const readme = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "README.md"), "utf8")
@@ -31,4 +31,19 @@ test("prints an error's class name only when it is a plain identifier, else Erro
 		},
 	})
 	expect(errorName(throwing)).toBe("Error")
+})
+
+test("prints an error's first line in printable ASCII only, capped, whatever the endpoint wrote", () => {
+	expect(firstLine(new Error("header not found\nURL: https://rpc.example\nDetails: x"))).toBe("header not found")
+	expect(firstLine(new Error("bad\u001b[2J‮word\tend\r\nsecond"))).toBe("bad?[2J?word?end")
+	expect(firstLine(`plain text line`)).toBe("plain text?line")
+	const long = firstLine(new Error("x".repeat(600)))
+	expect([long.length, long.endsWith("...")]).toEqual([500, true])
+	const throwing = new Error("x")
+	Object.defineProperty(throwing, "message", {
+		get() {
+			throw new Error("no")
+		},
+	})
+	expect(firstLine(throwing)).toBe("?")
 })
