@@ -53,19 +53,22 @@ sends nothing it did not build or check itself, and it never sends a step again 
 After a step whose outcome it could not read, Start again first checks whether the deposit landed. When
 the page cannot read the deposit's own transaction (the wallet returned no hash, or a speed-up or
 cancel replaced it), it starts again only once the pool lacks the deposit, no transaction from the
-account is pending at the page's Ethereum endpoint, and a mined transaction from the account has used
-the deposit's nonce, so the deposit can no longer land. Right before the deposit goes to the wallet,
-the page reads that nonce as the larger of the account's mined count at a block no lower than the last
-step's and its pending count; a read that fails sends nothing. Start again reads the pool and the mined
-count at one head block and the pending count after them, and opens the form only if the head has not
-moved meanwhile. While the deposit is neither in the pool nor pending and nothing has been mined in its
-place, the page says it could not confirm what happened and tells the person to reload once the wallet
-shows no pending or open request for it. The hold lasts one page load and one sign-in: a reload or a
-sign-out ends it, and the form can then open while the first deposit can still land, so a second one
-lands beside it. Two cases still open the form early: a transaction from the account in flight at the
-deposit's handoff that the endpoint had not seen gives the deposit the next nonce, so a transaction
-mined at the nonce the page read does not rule it out; and a reorganization after the check can still bring
-in a deposit read as missing.
+account is pending at the page's Ethereum endpoint, and the deposit's nonce has been used (by a mined
+transaction from the account, or an authorization from it), so the deposit can no longer land. Right
+before the deposit goes to the wallet, the page reads that nonce as the larger of the account's mined
+count, at a block no lower than any its earlier reads reached, and its pending count; once the wallet
+answers, it raises it to the mined count, should a transaction from the account have been mined while
+the prompt was open. A read that fails before the handoff sends nothing. Start again reads the pool
+and the mined count at one head block and the pending count after them, and opens the form only if
+the head has not moved meanwhile. While the deposit is neither in the pool nor pending and the page
+has seen nothing mined in its place, the page says it could not confirm what happened. It tells the
+person to reload when the wallet shows no pending or open request for it, or else to wait for it or
+cancel it in the wallet. The hold lasts one page load and one sign-in: a reload or a sign-out ends it,
+and the form can then open while the first deposit can still land, so a second one lands beside it.
+Two cases still open the form early. A transaction from the account that the endpoint had not seen at
+those reads gives the deposit the next nonce, so a transaction mined at the nonce the page read does
+not rule it out. And a reorganization, after the check or before it on a backend still serving the
+replaced blocks, can still bring in a deposit read as missing.
 
 Two rules hold in every build. A collect first shows the account it is sent from and the payee, and
 says when that transaction links the two in public; it refuses the signed-in pool owner's address

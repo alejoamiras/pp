@@ -135,7 +135,7 @@ interface Intent {
 	state: "open" | "running" | "ended"
 	/** The block the plan was read at, then the last done step's receipt block: the allowance is never reread below it. */
 	after: bigint
-	/** The deposit's nonce at the latest it can be, read right before its handoff ({@link nonceBefore}). */
+	/** The highest count of the owner's transactions the page saw around the deposit's handoff ({@link nonceBefore}). */
 	nonce?: number
 }
 
@@ -266,7 +266,9 @@ async function prepare(d: DepositDeps, intents: Map<string, Intent>, value: bigi
 	if (!exactShape(drafts, p.debit)) throw fail("DEPOSIT_CHECK_FAILED")
 	const id = randomId()
 	const plan = drafts.map(({ kind, amount, call, effect }, i): Planned => ({ step: { id: `${id}.${i}`, kind, amount }, call, effect }))
-	intents.set(id, { plan, debit: p.debit, commitment: p.commitment, next: 0, state: "open", after: p.readAt })
+	// Never below a block an earlier intent of this page reached, so a backend behind its steps cannot answer for this one.
+	const after = [...intents.values()].reduce((floor, i) => (i.after > floor ? i.after : floor), p.readAt)
+	intents.set(id, { plan, debit: p.debit, commitment: p.commitment, next: 0, state: "open", after })
 	return { id, value: p.value, fee: p.fee, debit: p.debit, steps: plan.map((s) => ({ ...s.step })) }
 }
 
@@ -284,7 +286,7 @@ async function settled(sent: Hash, receipt: MinedReceipt, p: Planned): Promise<D
 /**
  * Hardening before the deposit step: the allowance must still be exactly the debit. It is read at the head, from a
  * request of its own, and never below `intent.after`, so a backend still behind the plan's or an approval's block
- * cannot answer from before it.
+ * cannot answer from before it; the block it reads at becomes the floor of the reads after it.
  */
 async function allowanceHolds(d: DepositDeps, intent: Intent): Promise<void> {
 	const head = await freshHead(d.reads)
@@ -292,13 +294,14 @@ async function allowanceHolds(d: DepositDeps, intent: Intent): Promise<void> {
 	const args = [d.owner, d.manifest.entrypoint] as const
 	const now = await d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "allowance", args, blockNumber })
 	if (now !== intent.debit) throw fail("DEPOSIT_ALLOWANCE_CHANGED")
+	intent.after = blockNumber
 }
 
-const txCount = async (d: DepositDeps, at: Hex | "pending") =>
+const txCount = async (d: DepositDeps, at: Hex | "pending" | "latest") =>
 	hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, at] }))
 
 /**
- * The nonce the deposit takes, at the latest it can be: the larger of the owner's mined count, read at the head and
+ * The nonce the deposit takes, as high as the endpoint shows it: the larger of the owner's mined count, read at the head and
  * never below `intent.after` so a backend behind the last approval cannot answer from before it, and the pending count.
  * A count too high only keeps Start again closed longer; one too low, from a transaction of the account the endpoint
  * has not seen, is the rule's stated limit.
@@ -310,10 +313,24 @@ async function nonceBefore(d: DepositDeps, intent: Intent): Promise<number> {
 	return Math.max(mined, pending)
 }
 
+/**
+ * Once the wallet has answered for the deposit: a transaction of the owner mined while its prompt was open (another
+ * send, an EIP-7702 authorization) moved the nonce the deposit took up. A cancel of the deposit comes only after its
+ * broadcast, so it is not counted here. Best effort, since the deposit may be out: a failed read keeps the earlier nonce.
+ */
+async function nonceAfter(d: DepositDeps, intent: Intent): Promise<void> {
+	try {
+		const mined = await txCount(d, "latest")
+		if (intent.nonce !== undefined && mined > intent.nonce) intent.nonce = mined
+	} catch {
+		// The nonce read before the handoff stands.
+	}
+}
+
 type Sent = { outcome: DepositStepOutcome; block?: bigint }
 
 /** One step's send, receipt and effect. Throws only while nothing can be out: before the handoff, at its refusal, or on the wallet's no. */
-async function sendStep(d: DepositDeps, p: Planned, handoff: () => void): Promise<Sent> {
+async function sendStep(d: DepositDeps, p: Planned, handoff: () => void, answered: () => Promise<void>): Promise<Sent> {
 	const at = { handedOff: false, refused: false, refusal: undefined as unknown }
 	let hash: Hash
 	try {
@@ -331,8 +348,10 @@ async function sendStep(d: DepositDeps, p: Planned, handoff: () => void): Promis
 	} catch (err) {
 		if (at.refused) throw at.refusal
 		if (!at.handedOff || isWalletRefusal(err)) throw err
+		await answered()
 		return { outcome: { status: "uncertain" } }
 	}
+	await answered()
 	const receipt = await receiptWithin(d.reads, d.timing, hash)
 	if (receipt === null) return { outcome: { status: "uncertain", txHash: hash } }
 	return { outcome: await settled(hash, receipt, p), block: receipt.blockNumber }
@@ -351,7 +370,7 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 			await allowanceHolds(d, intent)
 			intent.nonce = await nonceBefore(d, intent)
 		}
-		sent = await sendStep(d, p, handoff)
+		sent = await sendStep(d, p, handoff, p.step.kind === "deposit" ? () => nonceAfter(d, intent) : async () => {})
 	} finally {
 		intent.state = "ended"
 	}

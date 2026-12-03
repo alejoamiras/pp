@@ -239,7 +239,8 @@ export type DepositStepOutcome =
 
 /**
  * What Start again reads of a deposit whose own transaction it cannot read; see {@link DepositPort.seek}. `unmined`:
- * not in the pool and nothing from the owner waiting, but no mined transaction has used the deposit's nonce yet.
+ * not in the pool and nothing from the owner waiting, but the owner's mined count has not passed the nonce the
+ * page read for the deposit.
  */
 export type DepositSeen = "landed" | "waiting" | "absent" | "unmined"
 
@@ -287,11 +288,12 @@ export interface DepositPort {
 	 * else it is read again at the new head, once. "Waiting" is what the read endpoint holds: one that has not received
 	 * the transaction, answers "pending" as "latest", holds it behind a gap in the owner's nonces, or answers from a node
 	 * that has not seen a block that changed the answer shows none. The nonce is the larger of the endpoint's mined and
-	 * pending counts; a transaction from the owner in flight that the endpoint had not seen makes the deposit take a
-	 * later one, and then a mined transaction can read `absent` while the deposit can still land. Sends nothing.
+	 * pending counts before the handoff, raised to the mined count once the wallet answers; a transaction from the owner
+	 * that the endpoint had not seen at those reads makes the deposit take a later one, and then a mined transaction can
+	 * read `absent` while the deposit can still land. Sends nothing.
 	 * @throws as `landed`, a node without that block included, and `RPC_FAILED` for a pending count below the mined
-	 * one, which only a node behind that block answers, or, where the vault still lacks the deposit and no transaction
-	 * waits, a head that moved to a lower block, or moved again after the second read
+	 * one, which only a node behind that block answers, or, where the vault still lacks the deposit, no transaction
+	 * waits and the deposit's nonce is used, a head that moved to a lower block, or moved again after the second read
 	 */
 	seek(intentId: string): Promise<DepositSeen>
 }

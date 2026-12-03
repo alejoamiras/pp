@@ -226,6 +226,8 @@ describe("mint and deposit", () => {
 			[lost, "landed", true],
 			[lost, "waiting", "DEPOSIT_ACCOUNT_PENDING"],
 			[lost, "absent", false],
+			[held, "unmined", "DEPOSIT_NOT_MINED"],
+			[lost, "unmined", "DEPOSIT_NOT_MINED"],
 		]
 		for (const [run, seen, want] of cases) {
 			const p = port(seen)
@@ -341,14 +343,11 @@ describe("mint and deposit", () => {
 		await user.click(button("Start again"))
 		expect((await dialog().findByTestId("deposit-recheck")).dataset.code).toBe("DEPOSIT_ACCOUNT_PENDING")
 		dialog().getByText(
-			"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute.",
+			"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute; if it stays waiting, speed it up or cancel it in your wallet, then check again.",
 		)
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
-		// The replacement is mined, using the deposit's nonce.
-		act(() => {
-			control.dropPendingTxs()
-			control.mineOwnerTx()
-		})
+		// A cancel of the waiting replacement is mined at the deposit's nonce: nothing waits, and the nonce is used.
+		act(() => control.mineOwnerTx())
 		await user.click(button("Start again"))
 		await dialog().findByLabelText("Amount (USDC)")
 		expect(control.state().sent.l1).toBe(1)

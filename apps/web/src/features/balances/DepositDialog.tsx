@@ -179,9 +179,8 @@ function useDepositFlow(session: Session, port: DepositPort) {
 			setView({ kind: "form" })
 		},
 		/**
-		 * Back to the form, unless the run's deposit may have gone out: then only once the pool shows it did not land
-		 * and its transaction is not waiting to be mined. A check the dialog closes on leaves the run kept, so reopening
-		 * checks again.
+		 * Back to the form, unless the run's deposit may have gone out: then only once `checkLanded` finds it cannot
+		 * land. A check the dialog closes on leaves the run kept, so reopening checks again.
 		 */
 		async again() {
 			const n = ++attempt.current
