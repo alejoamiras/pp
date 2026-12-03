@@ -121,11 +121,7 @@ function setup(o: Setup = {}) {
 			l1ChainId: o.l1ChainId ?? 31337,
 			rollupVersion: o.rollupVersion ?? 1,
 			l1ContractAddresses: { inboxAddress: INBOX, outboxAddress: OUTBOX },
-			txsLimits: { gas: { daGas: 1_000, l2Gas: 1_000 } },
 		})),
-		// Free gas: a send's fee limit is zero, so the sponsor's balance always covers it.
-		getPredictedMinFees: vi.fn(async () => []),
-		getCurrentMinFees: vi.fn(async () => GasFees.empty()),
 		getPublicStorageAt: vi.fn(storageWith(BigInt(PORTAL))),
 		// This commit's hub at HUB, its token everywhere else (the registry included, which need only exist).
 		getContract: vi.fn(async (address: { toString(): string }) => {
@@ -137,10 +133,19 @@ function setup(o: Setup = {}) {
 		getL1ToL2MessageMembershipWitness: vi.fn(async () => undefined),
 		findLeavesIndexes: vi.fn(async () => []),
 	}
+	// The deposit's sponsor checks' own node, apart from `node`, so a check read through the wrong one is seen.
+	const sponsorNode = {
+		getNodeInfo: vi.fn(async () => ({ txsLimits: { gas: { daGas: 1_000, l2Gas: 1_000 } } })),
+		// Free gas: a send's fee limit is zero, so the sponsor's balance always covers it.
+		getPredictedMinFees: vi.fn(async () => []),
+		getCurrentMinFees: vi.fn(async () => GasFees.empty()),
+		getPublicStorageAt: vi.fn(async () => new Fr(10n ** 18n)),
+	}
 	const { store } = memoryStore()
-	const client = bridgeClientOver(m, { reader, node, store } as unknown as ClientIo, o.timing ? { timing: o.timing } : {})
+	const io = { reader, node, sponsorNode, store } as unknown as ClientIo
+	const client = bridgeClientOver(m, io, o.timing ? { timing: o.timing } : {})
 	const bindingReads = () => readContract.mock.calls.filter(([q]) => q.functionName in BINDINGS).length
-	return { chain, client, reader, node, readContract, bindingReads }
+	return { chain, client, reader, node, sponsorNode, readContract, bindingReads }
 }
 
 describe("createBridgeClient", () => {
@@ -261,7 +266,7 @@ describe("createBridgeClient", () => {
 		expect(t.chain.writeContract.mock.calls[0]?.[0].args[2]).not.toBe(mutable.secretHash)
 	})
 
-	it("refuses the Ethereum send with SPONSOR_SHORT when the sponsor fell below the floor after the preflight", async () => {
+	it("reads the sponsor through its own node: SPONSOR_SHORT at a preflight, and at the Ethereum send once it fell below the floor", async () => {
 		const t = setup()
 		const session = await openSession()
 		const recipient = await randomRecipient()
@@ -270,8 +275,10 @@ describe("createBridgeClient", () => {
 			getChainInfo: vi.fn(async () => ({ chainId: new Fr(31337), version: new Fr(1) })),
 			simulateTx: vi.fn(async () => ({})),
 		}
+		t.sponsorNode.getPublicStorageAt.mockResolvedValueOnce(new Fr(0n))
+		await expect(t.client.preflight({ recipient, wallet: wallet as never })).rejects.toMatchObject({ code: "SPONSOR_SHORT" })
 		await t.client.preflight({ recipient, wallet: wallet as never })
-		t.node.getCurrentMinFees.mockResolvedValue(new GasFees(10n ** 18n, 10n ** 18n))
+		t.sponsorNode.getCurrentMinFees.mockResolvedValue(new GasFees(10n ** 18n, 10n ** 18n))
 		await expect(t.client.submit(await bridgeSpend(recipient), t.chain.wallet(), session)).rejects.toMatchObject({
 			code: "SPONSOR_SHORT",
 		})
