@@ -2,10 +2,10 @@ import { LeanIMT } from "@zk-kit/lean-imt"
 import { assertField, assertRange, BN254_P, SpecRangeError } from "./fields"
 import { circomPoseidon2 } from "./hash"
 
-/** The deepest path the circuit takes: a subtree path plus the level that joins the two subtrees. */
-export const MAX_DEPTH = 19
 /** The deepest path inside one subtree; each list holds at most `2^MAX_SUBTREE_DEPTH` leaves. */
 export const MAX_SUBTREE_DEPTH = 18
+/** The deepest path the circuit takes: a subtree path plus the level that joins the two subtrees. */
+export const MAX_DEPTH = MAX_SUBTREE_DEPTH + 1
 
 /** The registry's root hashes the pool subtree on the left and the birth subtree on the right. */
 export const POOL_SIDE = 0

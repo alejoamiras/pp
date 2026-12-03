@@ -69,11 +69,18 @@ impl LabelledBalanceSet<&mut PrivateContext> {
         }
     }
 
+    /// Spends `amount` of `label`: the only debit of the set, so a spend's change always returns to its
+    /// owner under the same label. Fails with "Balance too low" unless at most `MAX_NOTES` notes cover it.
+    pub fn sub(self, label: Field, amount: u128) {
+        let taken = self.try_sub(label, amount);
+        assert(taken >= amount, "Balance too low");
+        self.add_own(label, taken - amount);
+    }
+
     /// Nullifies up to `MAX_NOTES` notes of `label`, largest first, stopping once `amount` is covered.
     /// The PXE picks the notes; the circuit enforces their label and descending value, not that they
-    /// are the owner's largest. Returns their total, which may fall short of `amount`; the caller
-    /// decides.
-    pub fn try_sub(self, label: Field, amount: u128) -> u128 {
+    /// are the owner's largest. Returns their total, which may fall short of `amount`.
+    fn try_sub(self, label: Field, amount: u128) -> u128 {
         let options = NoteGetterOptions::with_preprocessor(preprocess_min_sum, amount)
             .select(LabelledNote::properties().label, Comparator.EQ, label)
             .sort(LabelledNote::properties().value, SortOrder.DESC)
@@ -91,31 +98,17 @@ impl LabelledBalanceSet<&mut PrivateContext> {
 
 impl LabelledBalanceSet<UtilityContext> {
     pub unconstrained fn balance_of(self) -> u128 {
-        let mut total = 0 as u128;
-        let mut offset = 0;
-        let mut more = true;
-        while more {
-            let notes = self.set.view_notes(NoteViewerOptions::new().set_offset(offset));
-            for i in 0..notes.len() {
-                total += notes.get(i).value;
-            }
-            offset += notes.len();
-            more = notes.len() == notes.max_len();
-        }
-        total
+        self.fold_notes(0 as u128, |total: u128, note: LabelledNote| total + note.value)
     }
 
     /// `(label, balance)` per distinct label, in first-seen order, from the `start`-th label.
     /// Reads every note page, so its work grows with the owner's notes and labels.
     pub unconstrained fn labels(self, start: u32) -> BoundedVec<(Field, u128), LABELS_PER_PAGE> {
         // A vector, not a BoundedVec: every shield mints a new label, so no cap on an owner's labels holds.
-        let mut seen: [(Field, u128)] = @[];
-        let mut note_offset = 0;
-        let mut more = true;
-        while more {
-            let notes = self.set.view_notes(NoteViewerOptions::new().set_offset(note_offset));
-            for i in 0..notes.len() {
-                let note = notes.get(i);
+        let seen = self.fold_notes(
+            @[],
+            |seen: [(Field, u128)], note: LabelledNote| {
+                let mut seen = seen;
                 let mut found = false;
                 for j in 0..seen.len() {
                     let (label, sum) = seen[j];
@@ -127,10 +120,9 @@ impl LabelledBalanceSet<UtilityContext> {
                 if !found {
                     seen = seen.push_back((note.label, note.value));
                 }
-            }
-            note_offset += notes.len();
-            more = notes.len() == notes.max_len();
-        }
+                seen
+            },
+        );
         let mut page = BoundedVec::new();
         for j in start..seen.len() {
             if page.len() < LABELS_PER_PAGE {
@@ -157,6 +149,23 @@ impl LabelledBalanceSet<UtilityContext> {
             values.push(notes.get(i).value);
         }
         values
+    }
+
+    /// Folds `f` over every note of the set, one note-viewer page at a time, holding only the
+    /// accumulator between pages.
+    unconstrained fn fold_notes<T, Env>(self, init: T, f: fn[Env](T, LabelledNote) -> T) -> T {
+        let mut acc = init;
+        let mut offset = 0;
+        let mut more = true;
+        while more {
+            let notes = self.set.view_notes(NoteViewerOptions::new().set_offset(offset));
+            for i in 0..notes.len() {
+                acc = f(acc, notes.get(i));
+            }
+            offset += notes.len();
+            more = notes.len() == notes.max_len();
+        }
+        acc
     }
 }
 

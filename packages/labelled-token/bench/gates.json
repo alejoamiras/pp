@@ -1,12 +1,12 @@
 {
-	"burn_checked_for_exit": 48907,
+	"burn_checked_for_exit": 48906,
 	"burn_for_exit": 36907,
 	"mint_from_bridge": 7921,
 	"open_request": 31629,
-	"pay_label": 70342,
+	"pay_label": 70343,
 	"pay_request": 9604,
 	"shield": 53722,
-	"transfer_private": 71254,
+	"transfer_private": 71255,
 	"transfer_private_labels": 10820,
-	"unshield": 47229
+	"unshield": 47228
 }

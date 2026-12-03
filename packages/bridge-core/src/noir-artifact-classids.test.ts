@@ -26,7 +26,7 @@ const PINS = [
 		// The token class every hub derives; the hub's keystone vectors and the manifest pin it too.
 		name: "LabelledToken",
 		path: join(CONTRACTS, "labelled_token", "target", "labelled_token-LabelledToken.json"),
-		classId: "0x231134a175aae114bd807c15eba54fa161d2fd44fc47737a095b7437494b795e",
+		classId: "0x1979620bb258a79af77a8a0da9db6aa1a124a1028fe79704408364d5607820e0",
 	},
 	{
 		name: "AspRootRegistry",
@@ -37,7 +37,7 @@ const PINS = [
 		// Test-only consumer of the registry's library; committed for the network suite, never exported.
 		name: "AspRegistryProbe",
 		path: join(CONTRACTS, "asp_registry_probe", "target", "asp_registry_probe-AspRegistryProbe.json"),
-		classId: "0x1e0b23dae36a4100ca70545e1a6ab8b88074781f4e23389759083612338eaa6c",
+		classId: "0x2b54f6c996d970786e7c7ca6f343a45877783c48612e693731d784094da66d2d",
 	},
 ] as const
 
