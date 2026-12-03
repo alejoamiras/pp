@@ -95,18 +95,35 @@ export function sources(root: string): Map<string, string> {
 	return new Map(files.map((f) => [f, clean(readFileSync(join(root, f), "utf8"))]))
 }
 
-/** `path:fn` for each call of one of `names` outside a `#[test]` function, `fn` being the function it is in; sorted, unique. */
-export function callers(all: Map<string, string>, ...names: string[]): string[] {
-	const call = new RegExp(`(?<!\\bfn )\\b(${names.join("|")}) ?\\(`, "g")
-	const found = [...all].flatMap(([path, code]) =>
-		[...code.matchAll(call)].flatMap((m) => {
-			const before = code.slice(0, m.index)
-			const fn = [...before.matchAll(/\bfn (\w+)/g)].at(-1)
-			const head = before.slice(0, fn?.index).split(/[;}]/).at(-1) ?? ""
-			return /#\[test\b/.test(head) ? [] : [`${path}:${fn?.[1]}`]
-		}),
+/**
+ * Whether `fn`, in the source at `path`, is a test: a `#[test]` function in a crate's `test` module (file
+ * or directory) with no contract-function attribute. Neither half alone will do: a `#[test]` entry point
+ * still deploys, and a test module's other functions can be called from production code.
+ */
+function isTest(path: string, fn: NoirFn | undefined): boolean {
+	return (
+		fn !== undefined &&
+		/(^|\/)src\/test(\.nr$|\/)/.test(path) &&
+		/#\[test\b/.test(fn.head) &&
+		!/#\[(external|internal|contract_library_method)\b/.test(fn.head)
 	)
-	return [...new Set(found)].sort()
+}
+
+/** `path:fn` for each match of `re` outside a test, `fn` being the innermost function it is in, empty at module level. */
+function matches(all: Map<string, string>, re: RegExp, prepare = (code: string) => code): string[] {
+	return [...all].flatMap(([path, raw]) => {
+		const code = prepare(raw)
+		const fns = functions(code)
+		return [...code.matchAll(re)].flatMap((m) => {
+			const inside = fns.filter((f) => f.open < m.index && m.index < f.close).sort((x, y) => y.open - x.open)[0]
+			return isTest(path, inside) ? [] : [`${path}:${inside?.name ?? ""}`]
+		})
+	})
+}
+
+/** `path:fn` for each call of one of `names` outside a test; sorted, unique. */
+export function callers(all: Map<string, string>, ...names: string[]): string[] {
+	return [...new Set(matches(all, new RegExp(`(?<!\\bfn )\\b(${names.join("|")}) ?\\(`, "g")))].sort()
 }
 
 /** How many top-level statements of `fn`'s body call `name`, bare or bound by a `let`; `null` unless `code` defines `fn` once. */
@@ -135,13 +152,19 @@ export function functions(code: string): NoirFn[] {
 	})
 }
 
-/** The `{` that opens the body of the `fn` at `at`, or -1 when a `;` ends it first (a declaration). */
+/**
+ * The `{` that opens the body of the `fn` at `at`, or -1 when a `;` ends it first (a declaration). Only
+ * a `{` or `;` outside brackets counts: an array type such as `[Field; 2]` can sit in the signature.
+ */
 function bodyOpen(code: string, at: number): number {
-	const params = code.indexOf("(", at)
-	const after = matching(code, params, "(", ")")
-	const brace = code.indexOf("{", after)
-	const semi = code.indexOf(";", after)
-	return brace >= 0 && (semi < 0 || brace < semi) ? brace : -1
+	let depth = 0
+	for (let j = matching(code, code.indexOf("(", at), "(", ")") + 1; j < code.length; j++) {
+		const c = code[j]
+		if (c === "[" || c === "(") depth++
+		else if (c === "]" || c === ")") depth--
+		else if (depth === 0 && (c === "{" || c === ";")) return c === "{" ? j : -1
+	}
+	return -1
 }
 
 function matching(code: string, from: number, open = "{", close = "}"): number {
@@ -154,18 +177,18 @@ function matching(code: string, from: number, open = "{", close = "}"): number {
 }
 
 /**
- * `path:fn` for each occurrence of the word `name` that can run in a proof: outside `use` statements and
- * outside `#[test]` and `unconstrained` functions (constrained code cannot hand those a mutable context).
- * `fn` is empty for module-level items. Not deduplicated.
+ * `path:fn` for each occurrence of the word `name` outside a test and outside `use` statements, except a
+ * `use` that renames something, which is kept so that an alias still counts. Not deduplicated.
  */
 export function uses(all: Map<string, string>, name: string): string[] {
-	return [...all].flatMap(([path, raw]) => {
-		const code = raw.replace(/\b(pub(\(\w+\))? )?use [^;]*;/g, (u) => " ".repeat(u.length))
-		const fns = functions(code)
-		return [...code.matchAll(new RegExp(`\\b${name}\\b`, "g"))].flatMap((m) => {
-			const inside = fns.filter((f) => f.open < m.index && m.index < f.close).sort((a, b) => b.open - a.open)[0]
-			if (inside && /#\[test\b|\bunconstrained\b/.test(inside.head)) return []
-			return [`${path}:${inside?.name ?? ""}`]
-		})
-	})
+	const imports = (code: string) => code.replace(/\b(pub(\(\w+\))? )?use (?:(?!\bas\b)[^;])*;/g, (u) => `${" ".repeat(u.length - 1)};`)
+	return matches(all, new RegExp(`\\b${name}\\b`, "g"), imports)
 }
+
+/** Cleaned `code` without the whitespace beside punctuation or trailing commas, so formatting cannot change what is compared. */
+export const compact = (code: string) =>
+	code
+		.trim()
+		.replace(/\s+/g, " ")
+		.replace(/\s*([^\w\s])\s*/g, "$1")
+		.replace(/,([)}\]>])/g, "$1")
