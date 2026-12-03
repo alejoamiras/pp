@@ -15,7 +15,7 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
 import type { KeyValueStore } from "../src/client/journal"
 import { actorAccount } from "./sandbox/l2"
 import { createL2Wallet, createNode } from "./script-bootstrap"
-import { deployAccountIfAbsent, sponsoredFpcFee } from "./script-l2"
+import { accountDeployed, deployAccountIfAbsent, sponsoredFpcFee } from "./script-l2"
 
 /** What a device reads from a manifest: the node and the bridge's two L2 contracts. */
 export type DeviceTarget = { aztecNode: string; bridge: { hub: string; token: string } }
@@ -82,6 +82,8 @@ export type Account = {
 	secret: Hex
 	completeAddress: CompleteAddress
 	deploy(): Promise<void>
+	/** Whether the account is deployed at the node's latest block. */
+	deployed(): Promise<boolean>
 	/** Deploys the account and runs `payload` through its own entrypoint in the same transaction, paid as `payload` says. */
 	deployWith(payload: ExecutionPayload): Promise<{ transactionFee?: bigint; blockNumber?: unknown }>
 	/** `deployWith`'s transaction, proven and not sent: its hash is known before anything reaches the node. */
@@ -119,6 +121,7 @@ export async function account(d: Device, secret: Hex): Promise<Account> {
 			const { fee } = await sponsoredFpcFee(d.wallet)
 			await deployAccountIfAbsent({ node: d.node as never, manager: manager as never, from: address, fee, log: () => {} })
 		},
+		deployed: () => accountDeployed({ node: d.node as never, manager: manager as never, from: address }),
 		async deployWith(payload) {
 			const options = selfPaid(payload)
 			const method = await deployMethod()

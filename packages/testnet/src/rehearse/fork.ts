@@ -4,10 +4,11 @@
  * `seed`, `seed --recipient` and `seed --demo`, all through the real CLIs with every guard; then each L1
  * key's gas against its budget.
  */
-import { mkdirSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { sepoliaPoolUser } from "@pp/pp-env/sepolia"
 import { claimPort, releaseNamed, releasePorts } from "@pp/run-isolation/ports"
 import { CleanupStack, killGroup, type OwnedChild } from "@pp/run-isolation/process"
@@ -19,10 +20,11 @@ import type { FundedRole } from "../funding"
 import { generateKey, KEY_NAMES, keyFilePath, loadKeys } from "../keyfile"
 import { SEPOLIA } from "../network"
 import { configuredTarget, parseDeployment, type TestnetDeployment } from "../schema"
+import { journalPath } from "../sponsor"
 import { forkReads } from "./fork-client"
 import { FORK_STEPS, stepsOf } from "./steps"
 import { budgetCheck, gasBySender } from "./gas"
-import { listeningPorts, runCli, startCli, untilEvent } from "./runner"
+import { type Event, listeningPorts, runCli, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, filesUnder, loadScratch, must, promote, type Scratch, writeScratch } from "./scratch"
 
 const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
@@ -185,6 +187,73 @@ export function cliEnv(dir: string, from: NodeJS.ProcessEnv = process.env): Node
 	}
 }
 
+/** The fee asset handler the live node names: a fork has no node, so `fund-sponsor` takes it from argv and checks it on chain. */
+async function liveFeeAssetHandler(): Promise<string> {
+	const own = parseDeployment(JSON.parse(readFileSync(OWN, "utf8")))
+	const handler = (await createAztecNodeClient(own.network.aztecNode).getNodeInfo()).l1ContractAddresses.feeAssetHandlerAddress
+	if (!handler) throw new Error(`the node at ${own.network.aztecNode} names no fee asset handler`)
+	return handler.toString()
+}
+
+const SPONSOR_MINTS = 2
+
+/**
+ * `fund-sponsor --deposit-only` to the file's SponsoredFPC, then twice more: the first mints, approves and
+ * deposits exactly its amount into the portal; the second finds the deposit in its journal, and the third,
+ * its journal stripped of the deposit as a lost receipt leaves it, finds it on chain. Neither rerun moves
+ * the deployer's nonce.
+ */
+async function fundSponsorDeposit(c: Ctx): Promise<void> {
+	const args = [
+		c.file,
+		"--to",
+		"sponsor",
+		"--mints",
+		String(SPONSOR_MINTS),
+		"--deposit-only",
+		"--fee-asset-handler",
+		await liveFeeAssetHandler(),
+	]
+	const first = await must(c, "fund-sponsor", args)
+	const field = (name: string, key: string) => BigInt(String(first.find((e) => e.event === name)?.[key]))
+	const amount = field("sponsor-quote", "amount")
+	const events = first.map((e) => String(e.event))
+	const deposited = first.find((e) => e.event === "deposited")
+	if (events.filter((e) => e === "minted").length !== SPONSOR_MINTS || !deposited)
+		throw new Error(`fund-sponsor did not mint ${SPONSOR_MINTS} times and deposit: ${events.join(", ")}`)
+	if (field("balances-after", "portalFee") - field("balances-before", "portalFee") !== amount)
+		throw new Error(`the portal did not gain exactly the ${amount} deposited`)
+	const portal = String(first.find((e) => e.event === "sponsor-quote")?.portal) as Address
+	for (const lost of [false, true]) await rerunDepositsNothing(c, args, { deposited, portal }, lost)
+}
+
+/**
+ * Reruns `fund-sponsor` after a landed deposit, its journal first stripped of the deposit when `lost`: it
+ * must send nothing from the deployer, read through the fork, and record the deposit again only when `lost`.
+ */
+async function rerunDepositsNothing(c: Ctx, args: string[], first: { deposited: Event; portal: Address }, lost: boolean): Promise<void> {
+	const { deposited, portal } = first
+	const d = loadScratch(c)
+	const l1 = createPublicClient({ transport: http(c.forkUrl), ccipRead: false })
+	const deployer = d.expected?.l1Deployer as Address
+	const nonce = await l1.getTransactionCount({ address: deployer })
+	if (lost) {
+		const bind = { chainId: await l1.getChainId(), portal, deployer }
+		const journal = journalPath(String(c.env.PP_TESTNET_RUN_ROOT), "fund-sponsor-rehearse-fork", bind)
+		const { deposit: _, ...stripped } = JSON.parse(readFileSync(journal, "utf8")) as Record<string, unknown>
+		writeFileSync(journal, JSON.stringify(stripped), { mode: 0o600 })
+	}
+	const again = await must(c, "fund-sponsor", args)
+	const names = again.map((e) => String(e.event))
+	const found = again.find((e) => e.event === "deposited")
+	if (!names.includes("claim-pending") || names.some((e) => ["minted", "approved"].includes(e)))
+		throw new Error(`the rerun after a landed deposit sent again: ${names.join(", ")}`)
+	if (lost !== (found?.txHash === deposited.txHash && found?.key === deposited.key))
+		throw new Error(`the rerun ${lost ? "did not find the deposit on chain" : "recorded a deposit again"}: ${names.join(", ")}`)
+	if ((await l1.getTransactionCount({ address: deployer })) !== nonce)
+		throw new Error("a rerun after a landed deposit sent from the deployer")
+}
+
 /**
  * Runs `body` on an anvil fork of Sepolia at its last finalized block, with a scratch home for `keys`.
  * On success the run's directory goes; on failure only its scratch home does, and its logs stay.
@@ -246,6 +315,9 @@ export const forkRehearsal = (log: (line: string) => void): Promise<ForkResult> 
 			if (!spent.demoOwner) throw new Error("the demo owner spent no gas, so its keystore was not registered from its own key")
 			return spent
 		})
+		await step("fund-sponsor --deposit-only, then reruns on its journal and on the chain that deposit nothing", () =>
+			fundSponsorDeposit(c),
+		)
 		await step("no key left", async () => assertNoKeyLeft(c, join(dir, "home"), [logFile, ...filesUnder(join(dir, "runs"))]))
 		return { block, gas, debit, poolSpentWei, steps: ran() }
 	})

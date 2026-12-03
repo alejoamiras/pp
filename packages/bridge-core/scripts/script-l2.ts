@@ -123,30 +123,38 @@ export async function sponsoredFpcFee(ewallet: unknown) {
 	return { fpc, fee: { paymentMethod: new SponsoredFeePaymentMethod(fpc.address) } }
 }
 
-/** First-account bootstrap: deploy the Schnorr account when the node doesn't serve it yet.
- *  NO_FROM — the first deploy can't route through its own (not-yet-deployed) entrypoint.
- *  `log` fires with "deploying" before the (minutes-long real proof) send and "deployed"
- *  after; a caller that never logged one of the stages passes a filter. */
-export async function deployAccountIfAbsent(p: {
+type DeployedReads = {
 	node: {
 		getContract: (a: AztecAddress) => Promise<unknown>
 		getNullifierMembershipWitness: (block: "latest", nullifier: Fr) => Promise<unknown>
 	}
-	manager: {
-		getDeployMethod: () => Promise<{ send: (o: never) => Promise<unknown> }>
-		getInstance: () => { initializationHash: Fr }
-	}
+	manager: { getInstance: () => { initializationHash: Fr } }
 	from: AztecAddress
-	fee: unknown
-	log: (stage: "deploying" | "deployed") => void
-	/** Checked right before the send, the deploy's one write. */
-	signal?: AbortSignal
-}): Promise<void> {
-	if (await p.node.getContract(p.from)) return
+}
+
+/** Whether `from`, the account `manager` holds, is deployed at the node's latest block. */
+export async function accountDeployed(p: DeployedReads): Promise<boolean> {
+	if (await p.node.getContract(p.from)) return true
 	// An account deploy publishes no instance, so the node never "serves" it: its initialization
 	// nullifier is the one on-chain trace, and a re-deploy over it is rejected as an existing nullifier.
 	const initNullifier = await computeSiloedPrivateInitializationNullifier(p.from, p.manager.getInstance().initializationHash)
-	if (await p.node.getNullifierMembershipWitness("latest", initNullifier)) return
+	return Boolean(await p.node.getNullifierMembershipWitness("latest", initNullifier))
+}
+
+/** First-account bootstrap: deploy the Schnorr account when the node doesn't serve it yet.
+ *  NO_FROM — the first deploy can't route through its own (not-yet-deployed) entrypoint.
+ *  `log` fires with "deploying" before the (minutes-long real proof) send and "deployed"
+ *  after; a caller that never logged one of the stages passes a filter. */
+export async function deployAccountIfAbsent(
+	p: DeployedReads & {
+		manager: { getDeployMethod: () => Promise<{ send: (o: never) => Promise<unknown> }> }
+		fee: unknown
+		log: (stage: "deploying" | "deployed") => void
+		/** Checked right before the send, the deploy's one write. */
+		signal?: AbortSignal
+	},
+): Promise<void> {
+	if (await accountDeployed(p)) return
 	p.log("deploying")
 	const deployMethod = await p.manager.getDeployMethod()
 	p.signal?.throwIfAborted()
