@@ -24,6 +24,7 @@ import {
 	noteValues,
 	readReceipt,
 	registerScoped,
+	SPONSOR_READ_MS,
 	sendThroughWallet,
 	sponsoredBatch,
 	stackAztec,
@@ -315,6 +316,16 @@ describe("the Aztec adapter", () => {
 			).resolves.toMatchObject({ status: "success" })
 			expect(r.wallet.sendTx, name).toHaveBeenCalledOnce()
 		}
+		// A read that never answers holds the handoff only until its deadline.
+		vi.useFakeTimers()
+		onTestFinished(() => void vi.useRealTimers())
+		const slow = rig()
+		slow.node.getPublicStorageAt.mockReturnValue(new Promise<Fr>(() => {}))
+		const sending = send(slow, () => {})
+		await vi.advanceTimersByTimeAsync(SPONSOR_READ_MS - 1)
+		expect(slow.wallet.sendTx).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		await expect(sending).resolves.toMatchObject({ status: "success" })
 	})
 
 	test("reads the wallet's accounts last, so a recipient it drops while the node answers reaches no sendTx", async () => {

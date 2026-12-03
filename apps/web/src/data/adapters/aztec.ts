@@ -169,17 +169,26 @@ function sameChain(chain: Chain, node: { l1ChainId: number; rollupVersion: numbe
 	}
 }
 
+/** How long a send waits for its fee payer's balance before going on without it, so the read never holds the handoff. */
+export const SPONSOR_READ_MS = 5_000
+
 /**
  * Whether the payload's fee payer, the SponsoredFPC, reads empty. A send it cannot pay is refused inside the
  * wallet, past the handoff, where it reads as one that may have gone out. Only an empty read refuses: the fee
- * limit the wallet will declare is unknown here, and a failed read leaves the wallet's own checks to decide.
+ * limit the wallet will declare is unknown here, and a failed or late read leaves the wallet's own checks to decide.
  */
 async function sponsorEmpty(node: AztecDeps["node"], payload: ExecutionPayload): Promise<boolean> {
 	if (payload.feePayer === undefined) return false
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const late = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), SPONSOR_READ_MS)
+	})
 	try {
-		return (await getFeeJuiceBalance(payload.feePayer, node as AztecNode)) === 0n
+		return await Promise.race([getFeeJuiceBalance(payload.feePayer, node as AztecNode).then((b) => b === 0n), late])
 	} catch {
 		return false
+	} finally {
+		clearTimeout(timer)
 	}
 }
 
