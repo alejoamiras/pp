@@ -12,6 +12,7 @@ import type { AztecReceipt, ReceiptPort, RevertView, Sent, Timer } from "../data
 import { createSendLock } from "../data/send-lock"
 import type { AztecAddress } from "../data/stack-types"
 import { UNCONFIRMED } from "../data/tx"
+import { guarded } from "../features/actions/shared"
 import { READ_WAIT_MS, type SendHooks, type Tx, useTx } from "./useTx"
 
 afterEach(cleanup)
@@ -542,14 +543,20 @@ test("a reverted private exit also holds the public exit for every account, with
 	await waitFor(() => expect(b()).toEqual([null, null, null]))
 })
 
-test("an action two kept reverts close shows the reason of the one no clock ends, whichever reverted first", async () => {
-	const { result } = tx({ receipts: receiptsOf(vi.fn<ReceiptPort["aztec"]>(), () => new Promise(() => {})) })
-	await act(async () => {
-		await result.current.run("unshield", FROM, revertedIn40, OPTS)
-		await result.current.run("shield", FROM, revertingAt(41, `0x${"cd".repeat(32)}`), OPTS)
-	})
-	expect(result.current.blocked("unshield", OTHER)).toBe("WAIT_FINALITY")
-})
+test.each([
+	{ first: "unshield", second: "shield", closed: "unshield", code: "WAIT_FINALITY" },
+	{ first: "exitPublic", second: "exitPrivate", closed: "exitPublic", code: "WAIT_PUBLIC_WITHDRAW" },
+] as const)(
+	"an action two kept reverts close shows the reason of the one no clock ends: $first then $second",
+	async ({ first, second, closed, code }) => {
+		const { result } = tx({ receipts: receiptsOf(vi.fn<ReceiptPort["aztec"]>(), () => new Promise(() => {})) })
+		await act(async () => {
+			await result.current.run(first, FROM, revertedIn40, OPTS)
+			await result.current.run(second, FROM, revertingAt(41, `0x${"cd".repeat(32)}`), OPTS)
+		})
+		expect([result.current.blocked(closed, FROM), result.current.reverting(closed, FROM)]).toEqual([code, code])
+	},
+)
 
 test.each([
 	{
@@ -570,15 +577,23 @@ test.each([
 			outcome = await result.current.run("exitPublic", FROM, revertedIn40, OPTS)
 		})
 		const r = () => result.current
-		expect(outcome).toEqual({ ok: false, code: "PUBLIC_WITHDRAW_REVERTED", txHash: TX_HASH })
+		let again: unknown
+		await act(async () => {
+			again = await r().run("exitPublic", FROM, landing, OPTS)
+		})
+		expect([outcome, again]).toEqual([
+			{ ok: false, code: "PUBLIC_WITHDRAW_REVERTED", txHash: TX_HASH },
+			{ ok: false, code: "WAIT_PUBLIC_WITHDRAW" },
+		])
+		const others = ["transferPrivate", "unshield", "shield", "ragequit", "exitPrivate", "openRequest", "payRequest"] as const
 		expect([
 			r().blocked("exitPublic", FROM),
 			r().reverting("exitPublic", FROM),
 			r().blocked("exitPublic", OTHER),
-			r().blocked("exitPrivate", FROM),
-			r().blocked("shield", FROM),
+			r().blocked("exitPublic", null),
 			r().claimBlocked(FROM),
-		]).toEqual(["WAIT_PUBLIC_WITHDRAW", "WAIT_PUBLIC_WITHDRAW", null, null, null, null])
+			...others.map((a) => r().blocked(a, FROM)),
+		]).toEqual(["WAIT_PUBLIC_WITHDRAW", "WAIT_PUBLIC_WITHDRAW", null, null, null, ...others.map(() => null)])
 		await readTip(client)
 		expect([aztec.mock.calls.length, r().blocked("exitPublic", FROM)]).toEqual([0, "WAIT_PUBLIC_WITHDRAW"])
 		finalized = 40
@@ -762,6 +777,53 @@ test.each(["transferPrivate", "openRequest"] as const)(
 		expect([result.current.blocked(action, FROM), result.current.claimBlocked(FROM)]).toEqual(["TX_UNSETTLED", "TX_UNSETTLED"])
 	},
 )
+
+test.each([
+	{ action: "exitPublic", closes: ["WAIT_PUBLIC_WITHDRAW", null] },
+	{ action: "exitPrivate", closes: ["WAIT_LABEL_WITHDRAW", "WAIT_LABEL_WITHDRAW"] },
+] as const)(
+	"a held $action that Refresh reads reverted holds the public exit as one answered reverted does",
+	async ({ action, closes }) => {
+		const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(revertedAt40)
+		const { result } = tx({ receipts: receiptsOf(aztec, () => new Promise(() => {})) })
+		await act(async () => {
+			await result.current.run(action, FROM, unanswered(), OPTS)
+		})
+		await act(async () => {
+			await result.current.check()
+		})
+		expect([result.current.blocked("exitPublic", FROM), result.current.blocked("exitPublic", OTHER)]).toEqual(closes)
+	},
+)
+
+test("a wait a Refresh installs while another send is being prepared refuses that send at its handoff, before the wallet is asked", async () => {
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(revertedAt40)
+	const { result } = tx({ receipts: receiptsOf(aztec, () => new Promise(() => {})) })
+	await act(async () => {
+		await result.current.run("exitPrivate", FROM, unanswered(), OPTS)
+	})
+	let prepared = () => {}
+	const ready = new Promise<void>((r) => (prepared = r))
+	const handoff = vi.fn()
+	const preparing = async (on: SendHooks): Promise<Sent> => {
+		await ready
+		guarded({ epoch: 0, handoff }, () => true, on).handoff()
+		return { status: "success", txHash: TX_HASH }
+	}
+	let pending: Promise<unknown> = Promise.resolve()
+	await act(async () => {
+		pending = result.current.run("exitPublic", OTHER, preparing, OPTS)
+	})
+	await act(async () => {
+		await result.current.check()
+	})
+	let outcome: unknown
+	await act(async () => {
+		prepared()
+		outcome = await pending
+	})
+	expect([outcome, handoff.mock.calls.length]).toEqual([{ ok: false, code: "WAIT_LABEL_WITHDRAW" }, 0])
+})
 
 test("Refresh keeps a held send with no public step held on a reverted receipt, and releases a held unshield on one into the narrow hold, read by that block's hash", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(revertedAt40)

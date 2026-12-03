@@ -217,7 +217,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
 	})
 
-	test("a public withdrawal that reverts says what waits and why, closes only the public withdraw with that reason, and the label's withdrawal warns that it may still land", async () => {
+	test("a public withdrawal that reverts says what waits and why, closes only the public withdraw with that reason, and both label withdrawals warn that it may still land", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		app.control.failNext("exitPublic", "REVERTED")
@@ -227,12 +227,22 @@ describe("the label's withdrawal to Ethereum", () => {
 		const confirm = await review(app, dialog, "5")
 		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
 		await dialog.findByText(messageOf("PUBLIC_WITHDRAW_REVERTED"))
+		// The review shown again under the outcome offers no retry: its confirm is closed with the wait's reason.
+		const again = within(dialog.getByTestId("exit-review")).getByRole("button", { name: WITHDRAW })
+		expect(reasonOf(again)).toBe(messageOf("WAIT_PUBLIC_WITHDRAW"))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		await waitFor(() => expect(reasonOf(publicRow().getByRole("button", { name: WITHDRAW }))).toBe(messageOf("WAIT_PUBLIC_WITHDRAW")))
 		const row = labelRow(LABELS.active)
 		expect(["Unshield", WITHDRAW].map((name) => disabled(row.getByRole("button", { name })))).toEqual([false, false])
+		const warning = "Your last withdrawal from your public balance may still land"
 		const label = await openWithdraw(app)
-		label.getByText("Your last withdrawal from your public balance may still land")
+		label.getByText(warning)
+		await review(app, label, "1")
+		label.getByText(warning)
+		await app.user.click(label.getByRole("button", { name: "Cancel" }))
+		await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
+		await app.user.click(within(screen.getByTestId("labels-actions")).getByRole("button", { name: WITHDRAW }))
+		await within(await screen.findByTestId("action-dialog")).findByText(warning)
 	})
 
 	test("the button is closed with Unshield's reason on a label that cannot unshield", async () => {

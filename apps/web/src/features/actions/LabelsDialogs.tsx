@@ -270,7 +270,6 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 		<>
 			<PlanAmount form={s.form} account={account} words={WORDS.exitPrivate} note={exitPublic(s.steps() ?? [])} />
 			<PayeeField field={payee} />
-			<PublicWithdrawWarning account={account} />
 			<ActionButton
 				variant="primary"
 				disabledReason={s.blocked}
@@ -289,7 +288,12 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 			s={s}
 			title="Withdraw to Ethereum"
 			description="Withdraws an amount to Ethereum from as many of your labels as it takes, without naming your Aztec account."
-			body={body}
+			body={
+				<>
+					<PublicWithdrawWarning account={account} />
+					{body}
+				</>
+			}
 			onClose={onClose}
 		/>
 	)

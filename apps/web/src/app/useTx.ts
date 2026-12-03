@@ -148,6 +148,11 @@ export interface RunOptions {
 }
 
 export interface SendHooks {
+	/**
+	 * Why the page would now refuse this send, asked right before the handoff: a Refresh can install a wait while
+	 * it is prepared, after the click passed the same check. A code here must stop the handoff.
+	 */
+	refused(): UiCode | null
 	/** The wallet holds the request. */
 	handedOff(): void
 	/** The wallet returned a hash: the transaction is proved and sent. */
@@ -561,6 +566,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 			let handed = false
 			try {
 				const sent = await send({
+					refused: () => closed(action, from, heldBy(from)),
 					handedOff() {
 						handed = true
 						stage("wallet")
@@ -579,7 +585,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 				return { ok: false, code: "UNKNOWN" }
 			}
 		},
-		[answered, hold, update],
+		[answered, hold, update, closed, heldBy],
 	)
 
 	/** Resolves once the outcome is known and, for a send that landed, once its account's balances were read again. */
