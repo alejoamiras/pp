@@ -6,12 +6,25 @@ import { useActionReason } from "./reasons"
 
 export type PublicAction = "shield" | "withdraw" | "pay-request"
 
-/** The public balance carries no label; `amount` is `undefined` while unread or not granted. */
-export function PublicRow({ amount, onAction }: { amount: bigint | undefined; onAction(kind: PublicAction, amount: bigint): void }) {
+/** The public balance carries no label; `amount` is `undefined` while unread or not granted, and `unreadable` once its first read failed. */
+export function PublicRow({
+	amount,
+	unreadable = false,
+	onAction,
+}: {
+	amount: bigint | undefined
+	unreadable?: boolean
+	onAction(kind: PublicAction, amount: bigint): void
+}) {
 	const { tx, aztecAccount } = useApp()
 	const reasonOf = useActionReason()
 	const delta = pendingDelta(tx.activity, aztecAccount, "public")
-	const unread = amount === undefined ? "Your public balance has not been read yet." : undefined
+	const unread =
+		amount !== undefined
+			? undefined
+			: unreadable
+				? "Your public balance could not be read. Check that your Aztec wallet is open and unlocked; the page reads again by itself."
+				: "Your public balance has not been read yet."
 	const empty = amount === 0n ? "Your public balance is empty." : undefined
 	const shieldReason = reasonOf("shield") ?? unread ?? empty
 	const withdrawReason = reasonOf("exitPublic") ?? unread ?? empty
