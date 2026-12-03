@@ -2,24 +2,26 @@ import { join } from "node:path"
 import { describe, expect, test } from "vitest"
 import { bodies, compact, literal, sources } from "./noir-source"
 
-// A contract function makes every check that can fail (an assert, a registry read, a label's proof, an
-// address's validity, a consumed L1-to-L2 message, or a call to a function that makes one) before it
-// writes a note or delivers a message: simulating a delivery asks the node for the sender's tags, and a
-// check that fails afterwards has made that request for a transaction that will never exist. The rule is
-// read from source, statement by statement; a check in a branch, loop or closure of a function that
-// writes is refused, since it may run after a write or not at all. Public functions are left out: they run
-// after every private write, and a private function's call of one is an enqueue. The rule does not see a
-// call through a selector (`pay-label.test.ts` bans those in the token), a function passed by value, or a
-// writer named `new` other than `PartialLabelledNote::new`. aztec-nr's own checks inside a delivery (a
-// reused handshake, the tag sequence's predecessor) run after its tag lookup, out of the contract's reach.
+// A contract function makes every check that can fail (an assert, a storage or registry read, a label's
+// proof, an address's validity, a nullifier's existence, a consumed L1-to-L2 message, or a call to a
+// function that makes one) before it writes a note or delivers a message: simulating a delivery asks the
+// node for the sender's tags, and a check that fails afterwards has made that request for a transaction
+// that will never exist. The rule is read from source, statement by statement; a check in a branch, loop
+// or closure of a function that writes is refused, since it may run after a write or not at all. Public
+// functions are left out: they run after every private write, and a private function's call of one is an
+// enqueue. The rule does not see a call through a selector (`pay-label.test.ts` bans those in the token),
+// a function passed by value, a writer named `new` other than `PartialLabelledNote::new`, or checked
+// arithmetic, whose one site that can overflow is pinned below. aztec-nr's own checks inside a delivery (a
+// reused handshake, the tag sequence's predecessor, the call's nullifier limit) run after its tag lookup,
+// out of the contract's reach; the pair's note count is checked before its first write for that limit.
 // Macros, renaming imports and production code that reaches into a `test` module are refused outright.
 
 const TOKEN = "labelled_token/src/main.nr"
 /** Calls of `names`, turbofish included; group 1 is the name. */
-const call = (names: string) => new RegExp(`\\b(${names})(::<[^;{}]*?>)?\\(`, "g")
+const call = (names: string) => new RegExp(`\\b(${names})(::<[^{}]*?>)?\\(`, "g")
 const CHECKS = [
 	call(
-		"assert|assert_eq|check_label|birth_intake_at_anchor|is_valid|to_address_point|consume_l1_to_l2_message|public_storage_historical_read",
+		"assert|assert_eq|check_label|birth_intake_at_anchor|is_valid|to_address_point|consume_l1_to_l2_message|public_storage_historical_read|historical_public_storage_read|assert_nullifier_exists|read",
 	),
 ]
 const WRITES = [
@@ -90,7 +92,7 @@ function statementStart(body: string, i: number): number {
 function topLevel(body: string, i: number): boolean {
 	let depth = 0
 	for (let j = 0; j < i; j++) depth += body[j] === "{" ? 1 : body[j] === "}" ? -1 : 0
-	return depth === 0 && !/(^|[=(,])\|[^|]*\|/.test(body.slice(statementStart(body, i), i))
+	return depth === 0 && !/(^|[=(,[:]|=>|\breturn)\|[^|]*\|/.test(body.slice(statementStart(body, i), i))
 }
 
 describe("every check comes before the first write", () => {
@@ -148,6 +150,14 @@ describe("every check comes before the first write", () => {
 			"unshield",
 			"unshield_pair",
 		])
+	})
+
+	// Checked arithmetic is no call, so the rule cannot see it: the token's one sum that can overflow is pinned here.
+	test("and the unshield pair sums its parts before its debit", () => {
+		const body = contract.find((f) => f.path === TOKEN && f.name === "unshield_pair")?.body ?? ""
+		const sum = body.indexOf("let sum=parts[0].amount+parts[1].amount;")
+		expect(sum).toBeGreaterThan(-1)
+		expect(sum).toBeLessThan(body.indexOf("_checked_debit_pair("))
 	})
 
 	test("with no macro, renaming import or reach into a test module that could hide a check or a write", () => {

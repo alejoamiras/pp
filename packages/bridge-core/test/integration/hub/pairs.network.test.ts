@@ -199,10 +199,10 @@ describe("the exit and unshield pairs on a local network", () => {
 		expect(await balances()).toEqual(before)
 	})
 
-	it("P4: an unshield pair makes one public credit of the sum, and proven under one record it reverts whole once the root changes, both labels kept", async () => {
+	it("P4: an unshield pair queues one public credit of the sum, and proven under one record it reverts whole once the root changes, both labels kept", async () => {
 		const before = await balances()
 		const proven = await prove(proverOf(holder), unshieldPair([4n, 3n]))
-		// One credit of the sum: the split between the labels is in no public call.
+		// One credit of the sum: neither part is in a public call.
 		expect(publicCallsOf(proven.tx)).toEqual([
 			{
 				to: world.token.toString(),

@@ -211,7 +211,8 @@ pub contract TokenBridgeHub {
     }
 
     /// `exit_private` for two of the caller's labels: the token burns both under one root read, and one
-    /// message and one ticket carry their sum, so the split between the labels stays private.
+    /// message and one ticket carry their sum, so no public call names either part (the transaction's note
+    /// counts remain public).
     #[external("private")]
     fn exit_private_pair(token: AztecAddress, payee: EthAddress, parts: [LabelPart; 2]) {
         let from = self.msg_sender();

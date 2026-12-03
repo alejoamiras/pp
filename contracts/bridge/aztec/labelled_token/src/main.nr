@@ -179,7 +179,7 @@ pub contract LabelledToken {
         assert_minter(self.msg_sender(), self.storage.config.read().minter);
         // As for one label: the burns, their change and the caller's message revert with the public step.
         assert_revertible(self.context);
-        let (anchored_root, _) = self.internal._checked_debit_pair(from, parts);
+        let anchored_root = self.internal._checked_debit_pair(from, parts, 0);
         self.enqueue_self.finish_checked_burn(anchored_root);
     }
 
@@ -200,13 +200,16 @@ pub contract LabelledToken {
     }
 
     /// Pays `to` from two of the caller's labels in one call: each part as `transfer_private` pays it, both
-    /// labels checked against one root read. Both parts must pay; the call's 16 nullifiers bound which
-    /// pairs fit.
+    /// labels checked against one root read. Both parts must pay. The notes spent and the two deliveries
+    /// share the call's 16 nullifiers, so at most 14 notes fit; more fail with "too many notes" before any
+    /// write.
     #[external("private")]
     fn transfer_private_pair(to: AztecAddress, parts: [LabelPart; 2]) {
         assert(!to.is_zero(), "zero recipient");
         assert_deliverable(to);
-        let _ = self.internal._checked_debit_pair(self.msg_sender(), parts);
+        // Each delivery to `to` pushes one sequence nullifier in this call; a first contact's handshake
+        // runs in a nested call.
+        let _ = self.internal._checked_debit_pair(self.msg_sender(), parts, 2);
         let recipient = self.storage.private_balances.at(to);
         recipient.add(parts[0].label, parts[0].amount);
         recipient.add(parts[1].label, parts[1].amount);
@@ -258,14 +261,16 @@ pub contract LabelledToken {
     }
 
     /// `unshield` for two of the caller's labels, both checked against one root read: one public credit of
-    /// their sum, so the split between the labels stays private. Refused in the setup phase and for a zero
-    /// part.
+    /// their sum, so no public call names either part (the transaction's note counts remain public).
+    /// Refused in the setup phase, for a zero part and for a sum past the u128 limit.
     #[external("private")]
     fn unshield_pair(parts: [LabelPart; 2]) {
         // As for one label: the spends, their change and the queued credit must all be revertible.
         assert_revertible(self.context);
+        // Summed before any write: an overflow fails like a check.
+        let sum = parts[0].amount + parts[1].amount;
         let owner = self.msg_sender();
-        let (anchored_root, sum) = self.internal._checked_debit_pair(owner, parts);
+        let anchored_root = self.internal._checked_debit_pair(owner, parts, 0);
         self.enqueue_self.finish_unshield(owner, sum, anchored_root);
     }
 
@@ -435,19 +440,17 @@ pub contract LabelledToken {
         root
     }
 
-    /// `_checked_debit` for two parts, both labels proved against one root read at the anchor: returns that
-    /// root and the parts' sum.
+    /// `_checked_debit` for two parts, both labels proved against one root read at the anchor; returns that
+    /// root. `spare` is as `sub_pair`'s.
     #[internal("private")]
-    fn _checked_debit_pair(owner: AztecAddress, parts: [LabelPart; 2]) -> (Field, u128) {
+    fn _checked_debit_pair(owner: AztecAddress, parts: [LabelPart; 2], spare: u32) -> Field {
         assert(parts[0].amount != 0, "zero amount");
         assert(parts[1].amount != 0, "zero amount");
-        // Summed before any write: an overflow fails like a check.
-        let sum = parts[0].amount + parts[1].amount;
         let labels = [parts[0].label, parts[1].label];
         let registry = self.storage.config.read().registry;
         let root = check_labels(self.context, registry, labels, [parts[0].path, parts[1].path]).root;
-        self.storage.private_balances.at(owner).sub_pair(labels, [parts[0].amount, parts[1].amount]);
-        (root, sum)
+        self.storage.private_balances.at(owner).sub_pair(labels, [parts[0].amount, parts[1].amount], spare);
+        root
     }
 
     /// The unshield check's public half: the root the private step proved against is still the

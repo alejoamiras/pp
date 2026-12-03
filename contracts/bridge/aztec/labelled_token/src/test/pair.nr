@@ -114,8 +114,21 @@ unconstrained fn pair_eight_and_six_notes_fits() {
     assert_eq(balance(s, s.admin), 1 + 140);
 }
 
-// 8 + 7 notes, exact: 17 nullifiers, one past the call's limit.
-#[test(should_fail_with = "push out of bounds")]
+// The same 14 notes to a first contact: its handshake runs in a nested call, so the limit is the same.
+#[test]
+unconstrained fn pair_eight_and_six_notes_fits_first_contact() {
+    let mut s = setup();
+    notes(s, 0, 8);
+    notes(s, 1, 6);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    let fresh = s.env.create_light_account();
+    pair(s, fresh, [part(80, 0), part(60, 1)]);
+    assert_eq(balance(s, fresh), 140);
+}
+
+// 8 + 7 notes, exact: with the 2 recipient deliveries, 17 nullifiers, one past the call's limit, refused
+// before any change or delivery is written.
+#[test(should_fail_with = "too many notes")]
 unconstrained fn pair_eight_and_seven_notes_refused() {
     let s = setup();
     notes(s, 0, 8);
@@ -178,8 +191,7 @@ unconstrained fn two_notes_each<let W: u32>(s: Setup) -> [LabelPart; W] {
     parts
 }
 
-// 4 × (2 notes + recipient + change) = 16 nullifiers in the token's call, its limit; 1 + 16 land.
-// Both pairs cold: each of the 8 deliveries opens its own handshake through a nested registry call.
+// A first contact, change in both labels: 4 notes spent, both payments delivered, both changes returned.
 #[test]
 unconstrained fn pair_with_change_both_cold() {
     let mut s = setup();
@@ -190,7 +202,7 @@ unconstrained fn pair_with_change_both_cold() {
     assert_eq(balance(s, fresh), 30);
 }
 
-// (6 notes + recipient + change) × 2 = 16 nullifiers, 12 note reads.
+// To oneself before the account's own pair is open, change in both labels.
 #[test]
 unconstrained fn pair_to_self_cold() {
     let s = setup();
