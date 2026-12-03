@@ -248,17 +248,16 @@ unconstrained fn seven_by_eight_first_contact() {
     pay(s, s.poster, fill);
 }
 
-// The heaviest shape the app's rule admits: 8 parts, 4 of 4 notes and 4 of 3, every part with change,
-// the recipient cold. 1 + 4 × 5 + 4 × 4 + 8 handshakes = 45 before squashing on an initialized account;
-// the 7 later handshakes squash, so 38 land. The rule still charges each change a nullifier and a
-// handshake, which change no longer spends.
+// The heaviest shape the app's rule admits: 8 parts, 4 of 6 notes and 4 of 5, every part with change,
+// the recipient cold. 1 + 4 × 7 + 4 × 6 + 8 handshakes = 61 before squashing on an initialized account;
+// the 7 later handshakes squash, so 54 land.
 #[test]
 unconstrained fn labels_heaviest_admitted_both_cold() {
     let s = setup();
-    let fill = mint_slots(s, [4, 4, 4, 4, 3, 3, 3, 3]);
+    let fill = mint_slots(s, [6, 6, 6, 6, 5, 5, 5, 5]);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     pay(s, s.admin, fill);
-    assert_eq(landed_nullifiers(), 38);
+    assert_eq(landed_nullifiers(), 54);
 }
 
 // 5 × 8 with change, the recipient cold: 1 + 5 × 9 + 5 = 51 before squashing; 47 land.

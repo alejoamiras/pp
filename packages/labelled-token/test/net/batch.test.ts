@@ -14,9 +14,9 @@ import { deployRegistry, type PathArg, type Registry, tree } from "./registry"
 import { attach, balance, type Deployed, type Device, deployStage, labels, sendOpts } from "./token"
 
 const L = [0x3abe1n, 0x3abe2n, 0x3abe3n, 0x3abe4n, 0x3abe5n]
-// The rule's heaviest shape: 8 parts, 4 of 4 ten-unit notes and 4 of 3, each returning change.
+// The rule's heaviest shape: 8 parts, 4 of 6 ten-unit notes and 4 of 5, each returning change.
 const HEAVY = [0x3ac01n, 0x3ac02n, 0x3ac03n, 0x3ac04n, 0x3ac05n, 0x3ac06n, 0x3ac07n, 0x3ac08n]
-const HEAVY_NOTES = [4, 4, 4, 4, 3, 3, 3, 3]
+const HEAVY_NOTES = [6, 6, 6, 6, 5, 5, 5, 5]
 // Seven labels of 8 ten-unit notes: 6 of them, each returning change, are the most a first contact carries.
 const WIDE = [0x3ad01n, 0x3ad02n, 0x3ad03n, 0x3ad04n, 0x3ad05n, 0x3ad06n, 0x3ad07n]
 const POOL = tree([...L, ...HEAVY, ...WIDE])
@@ -148,8 +148,8 @@ describe("transfer_private_labels at the nullifier limit, as a first transaction
 		await registry.post(POOL.root, BIRTH.root)
 		await settled(
 			() => balance(heavy.token, heavy.from),
-			(v) => v === 280n,
-			"the heavy sender's 280",
+			(v) => v === 440n,
+			"the heavy sender's 440",
 		)
 		await settled(
 			() => balance(wide.token, wide.from),
@@ -158,17 +158,17 @@ describe("transfer_private_labels at the nullifier limit, as a first transaction
 		)
 	})
 
-	// 1 + 2 (constructor) + 4 × 5 + 4 × 4 + 8 handshakes = 47 before the kernel squashes; change spends no
-	// nullifier.
+	// 1 + 2 (constructor) + 4 × 7 + 4 × 6 + 8 handshakes = 63 before the kernel squashes, the rule's ceiling;
+	// change spends no nullifier.
 	test("8 parts to a cold recipient land, and a fresh recipient device finds every note", async () => {
 		const to = await undeployed()
-		const parts = HEAVY.map((l, i): [bigint, bigint] => [l, (HEAVY_NOTES[i] ?? 0) === 4 ? 35n : 25n])
+		const parts = HEAVY.map((l, i): [bigint, bigint] => [l, (HEAVY_NOTES[i] ?? 0) === 6 ? 55n : 45n])
 		const proven = await proveFirst(heavy, heavy.account, heavy.token.methods.transfer_private_labels(to.from, ...slots(parts)))
 		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		await settled(
 			() => balance(to.token, to.from),
-			(v) => v === 240n,
-			"the recipient's 240",
+			(v) => v === 400n,
+			"the recipient's 400",
 		)
 		expect((await labels(to.token, to.from)).sort((a, b) => Number(a[0] - b[0]))).toEqual(parts)
 	})
