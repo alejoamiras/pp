@@ -603,6 +603,18 @@ test.each([
 	},
 )
 
+test("a reverted public exit read dropped once its block is final keeps its hold, as a block to come may still carry it", async () => {
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
+	const { result, client } = tx({ receipts: receiptsOf(aztec), tips: { proven: () => 40, finalized: () => 40 } })
+	await act(async () => {
+		await result.current.run("exitPublic", FROM, revertedIn40, OPTS)
+	})
+	await readTip(client)
+	await waitFor(() => expect(aztec).toHaveBeenCalled())
+	await act(async () => {})
+	expect(result.current.blocked("exitPublic", FROM)).toBe("WAIT_PUBLIC_WITHDRAW")
+})
+
 test("a reverted shield's hold has no deadline, block hash or not: it reads no view, and views past the deadline would not end it", async () => {
 	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockResolvedValue(view({ status: "dropped" }, BOUND + 1n))
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockRejectedValue(new Error("unread"))
@@ -796,34 +808,40 @@ test.each([
 	},
 )
 
-test("a wait a Refresh installs while another send is being prepared refuses that send at its handoff, before the wallet is asked", async () => {
-	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(revertedAt40)
-	const { result } = tx({ receipts: receiptsOf(aztec, () => new Promise(() => {})) })
-	await act(async () => {
-		await result.current.run("exitPrivate", FROM, unanswered(), OPTS)
-	})
-	let prepared = () => {}
-	const ready = new Promise<void>((r) => (prepared = r))
-	const handoff = vi.fn()
-	const preparing = async (on: SendHooks): Promise<Sent> => {
-		await ready
-		guarded({ epoch: 0, handoff }, () => true, on).handoff()
-		return { status: "success", txHash: TX_HASH }
-	}
-	let pending: Promise<unknown> = Promise.resolve()
-	await act(async () => {
-		pending = result.current.run("exitPublic", OTHER, preparing, OPTS)
-	})
-	await act(async () => {
-		await result.current.check()
-	})
-	let outcome: unknown
-	await act(async () => {
-		prepared()
-		outcome = await pending
-	})
-	expect([outcome, handoff.mock.calls.length]).toEqual([{ ok: false, code: "WAIT_LABEL_WITHDRAW" }, 0])
-})
+test.each([
+	{ action: "exitPublic", code: "WAIT_LABEL_WITHDRAW" },
+	{ action: "unshield", code: "WAIT_REVERTED" },
+] as const)(
+	"a wait a Refresh installs while a $action is being prepared refuses it at its handoff, before the wallet is asked",
+	async ({ action, code }) => {
+		const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(revertedAt40)
+		const { result } = tx({ receipts: receiptsOf(aztec, () => new Promise(() => {})) })
+		await act(async () => {
+			await result.current.run("exitPrivate", FROM, unanswered(), OPTS)
+		})
+		let prepared = () => {}
+		const ready = new Promise<void>((r) => (prepared = r))
+		const handoff = vi.fn()
+		const preparing = async (on: SendHooks): Promise<Sent> => {
+			await ready
+			guarded({ epoch: 0, handoff }, () => true, on).handoff()
+			return { status: "success", txHash: TX_HASH }
+		}
+		let pending: Promise<unknown> = Promise.resolve()
+		await act(async () => {
+			pending = result.current.run(action, OTHER, preparing, OPTS)
+		})
+		await act(async () => {
+			await result.current.check()
+		})
+		let outcome: unknown
+		await act(async () => {
+			prepared()
+			outcome = await pending
+		})
+		expect([outcome, handoff.mock.calls.length]).toEqual([{ ok: false, code }, 0])
+	},
+)
 
 test("Refresh keeps a held send with no public step held on a reverted receipt, and releases a held unshield on one into the narrow hold, read by that block's hash", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(revertedAt40)

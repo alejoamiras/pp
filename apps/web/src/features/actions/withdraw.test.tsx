@@ -242,7 +242,10 @@ describe("the label's withdrawal to Ethereum", () => {
 		await app.user.click(label.getByRole("button", { name: "Cancel" }))
 		await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
 		await app.user.click(within(screen.getByTestId("labels-actions")).getByRole("button", { name: WITHDRAW }))
-		await within(await screen.findByTestId("action-dialog")).findByText(warning)
+		const labels = within(await screen.findByTestId("action-dialog"))
+		await labels.findByText(warning)
+		await review(app, labels, "1")
+		labels.getByText(warning)
 	})
 
 	test("the button is closed with Unshield's reason on a label that cannot unshield", async () => {
