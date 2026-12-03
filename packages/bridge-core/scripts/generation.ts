@@ -20,9 +20,9 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
-import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { type Address, getContractAddress, type Hex } from "viem"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
+import { committedClassIds } from "../src/committed-classes"
 import { PORTAL_FACTORY_ABI } from "../src/factory-abi"
 import { hubInstance, hubSalt } from "../src/hub-address"
 import { type Registration, readRegistration } from "../src/factory-registry"
@@ -96,19 +96,23 @@ function assertSame(actual: string, expected: string, label: string): void {
 
 // ─── L2 classes ──────────────────────────────────────────────────────────────
 
-/** The class ids of the two artifacts a generation instantiates, recomputed on every run so a
- *  toolchain that moved either one is caught before it can be journalled as this generation's. */
+/** The class ids of the two artifacts a generation instantiates, computed from the artifacts once per
+ *  run so a toolchain that moved either one is caught before it can be journalled as this generation's. */
 export async function artifactClassIds(): Promise<{ tokenClassId: string; hubClassId: string }> {
-	const token = await getContractClassFromArtifact(labelledTokenArtifact)
-	const hub = await getContractClassFromArtifact(tokenBridgeHubArtifact)
-	return { tokenClassId: token.id.toString(), hubClassId: hub.id.toString() }
+	const { token, hub } = await committedClassIds()
+	return { tokenClassId: token, hubClassId: hub }
 }
 
 /** A class someone else already published (the token class on a shared network) is a no-op, not a
  *  failure: the node is asked first, and a publication that still loses the race is recognised by the
  *  registry's nullifier rejection, whose wording differs across node versions. */
-async function publishIfAbsent(l2: L2Ctx, artifact: Parameters<typeof publishContractClass>[1], label: string): Promise<void> {
-	const { id } = await getContractClassFromArtifact(artifact)
+async function publishIfAbsent(
+	l2: L2Ctx,
+	artifact: Parameters<typeof publishContractClass>[1],
+	label: string,
+	classId: string,
+): Promise<void> {
+	const id = Fr.fromHexString(classId)
 	if (await l2.node.getContractClass(id)) {
 		console.log(`  ${label} class already published`)
 		return
@@ -135,8 +139,8 @@ async function publishClasses(l2: L2Ctx, journal: DeployJournal): Promise<{ toke
 		assertSame(ids.hubClassId, recorded.hubClassId, "journalled hub class id")
 		return ids
 	}
-	await publishIfAbsent(l2, labelledTokenArtifact, "LabelledToken")
-	await publishIfAbsent(l2, tokenBridgeHubArtifact, "TokenBridgeHub")
+	await publishIfAbsent(l2, labelledTokenArtifact, "LabelledToken", ids.tokenClassId)
+	await publishIfAbsent(l2, tokenBridgeHubArtifact, "TokenBridgeHub", ids.hubClassId)
 	journal.append({ kind: "classes-published", ...ids })
 	return ids
 }

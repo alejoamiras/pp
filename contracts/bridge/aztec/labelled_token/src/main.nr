@@ -1,5 +1,6 @@
 pub mod balance_set;
 pub mod note;
+pub mod parts;
 mod test;
 
 use aztec::macros::aztec;
@@ -12,10 +13,11 @@ pub contract LabelledToken {
     use crate::{
         balance_set::{delivery, LabelledBalanceSet, LABELS_PER_PAGE, MAX_LABELS, VALUES_PER_PAGE},
         note::{PartialLabelledNote, self_delivery},
+        parts::LabelPart,
     };
     use asp_registry::AspRootRegistry;
     use asp_registry::label_check::{
-        assert_current, birth_intake_at_anchor, check_label, expire_at_anchor, LabelPath,
+        assert_current, birth_intake_at_anchor, check_label, check_labels, expire_at_anchor, LabelPath,
     };
     use aztec::{
         context::PrivateContext,
@@ -133,9 +135,10 @@ pub contract LabelledToken {
         self.storage.config.initialize(Config { minter, registry });
     }
 
-    /// Mints a note under the pool label `label` to `to`. No public effect: the amount stays private. The note
-    /// is delivered unproved under `to`'s own secret (`add_own`), which only a wallet holding `to`'s keys can
-    /// write: a stock PXE refuses to prove the call otherwise. The token cannot check who proves it; its minter
+    /// Mints a note under the pool label `label` to `to`. No public state: the amount stays private. The note
+    /// is delivered unproved under `to`'s own secret (`add_own`), which a stock wallet writes only for an
+    /// account whose keys it holds (a stock PXE refuses to prove the call otherwise) and a prover given the
+    /// transaction's witness can write unusably. The token cannot check who proves it; its minter
     /// mints only to its caller (the hub's `claim_from_pool`), so a claimer must be an account whose wallet
     /// holds its keys, as spending the note requires anyway.
     #[external("private")]
@@ -168,6 +171,18 @@ pub contract LabelledToken {
         self.enqueue_self.finish_checked_burn(anchored_root);
     }
 
+    /// `burn_checked_for_exit` for two of `from`'s labels, both checked against one root read: the hub's
+    /// exit pair burns their sum under one message and one ticket. Refused in the setup phase and for a
+    /// zero part.
+    #[external("private")]
+    fn burn_checked_pair(from: AztecAddress, parts: [LabelPart; 2]) {
+        assert_minter(self.msg_sender(), self.storage.config.read().minter);
+        // As for one label: the burns, their change and the caller's message revert with the public step.
+        assert_revertible(self.context);
+        let anchored_root = self.internal._checked_debit_pair(from, parts, 0);
+        self.enqueue_self.finish_checked_burn(anchored_root);
+    }
+
     #[external("public")]
     #[only_self]
     fn finish_checked_burn(anchored_root: Field) {
@@ -182,6 +197,22 @@ pub contract LabelledToken {
         assert_deliverable(to);
         let _ = self.internal._checked_debit(self.msg_sender(), amount, label, path);
         self.storage.private_balances.at(to).add(label, amount);
+    }
+
+    /// Pays `to` from two of the caller's labels in one call: each part as `transfer_private` pays it, both
+    /// labels checked against one root read. Both parts must pay. The notes spent and the two deliveries
+    /// share the call's 16 nullifiers, so at most 14 notes fit; more fail with "too many notes" before any
+    /// write.
+    #[external("private")]
+    fn transfer_private_pair(to: AztecAddress, parts: [LabelPart; 2]) {
+        assert(!to.is_zero(), "zero recipient");
+        assert_deliverable(to);
+        // Each delivery to `to` pushes one sequence nullifier in this call; a first contact's handshake
+        // runs in a nested call.
+        let _ = self.internal._checked_debit_pair(self.msg_sender(), parts, 2);
+        let recipient = self.storage.private_balances.at(to);
+        recipient.add(parts[0].label, parts[0].amount);
+        recipient.add(parts[1].label, parts[1].amount);
     }
 
     /// Pays `to` from up to `MAX_LABELS` of the caller's labels, all or nothing. Slot `i` pays
@@ -229,6 +260,20 @@ pub contract LabelledToken {
         self.enqueue_self.finish_unshield(owner, amount, anchored_root);
     }
 
+    /// `unshield` for two of the caller's labels, both checked against one root read: one public credit of
+    /// their sum, so no public call names either part (the transaction's note counts remain public).
+    /// Refused in the setup phase, for a zero part and for a sum past the u128 limit.
+    #[external("private")]
+    fn unshield_pair(parts: [LabelPart; 2]) {
+        // As for one label: the spends, their change and the queued credit must all be revertible.
+        assert_revertible(self.context);
+        // Summed before any write: an overflow fails like a check.
+        let sum = parts[0].amount + parts[1].amount;
+        let owner = self.msg_sender();
+        let anchored_root = self.internal._checked_debit_pair(owner, parts, 0);
+        self.enqueue_self.finish_unshield(owner, sum, anchored_root);
+    }
+
     #[external("public")]
     #[only_self]
     fn finish_unshield(owner: AztecAddress, amount: u128, anchored_root: Field) {
@@ -274,11 +319,13 @@ pub contract LabelledToken {
     /// Returns the commitment; the code a payer needs is the commitment and the payment key, delivered back
     /// in `RequestOpened`. Neither reveals the caller or the label, though a root post that adds only the
     /// label's leaf can tie it to the payment. The opening's two messages to the caller go out on the caller's
-    /// own tag sequence for this token, so an opening proven from the same state as another self-delivery of
+    /// own tag sequence for this token, so an opening that takes the tag index of another self-delivery of
     /// this token in a transaction that names the caller in public (an unshield that leaves change, a spend
     /// whose fee the caller pays from its own balance) shares a tag with it, and the payer, who can find the
-    /// opening from the code, can then infer the caller. The label is announced to the registry's birth intake
-    /// now and spends once the registry's root admits it, which the intake does after the payment.
+    /// opening from the code, can then infer the caller. When the other transaction is an exit that leaves
+    /// change (a ragequit or a private exit), the payer learns the Ethereum payee its ticket names. The label
+    /// is announced to the registry's birth intake now and spends once the registry's root admits it, which
+    /// the intake does after the payment.
     #[external("private")]
     fn open_request() -> Field {
         // A reverted app phase would keep a setup-phase opening payable while the intake refuses it.
@@ -390,6 +437,19 @@ pub contract LabelledToken {
         // First, so a failing check stops before the change's delivery asks the node for the owner's tags.
         let root = check_label(self.context, self.storage.config.read().registry, label, path).root;
         self.storage.private_balances.at(owner).sub(label, amount);
+        root
+    }
+
+    /// `_checked_debit` for two parts, both labels proved against one root read at the anchor; returns that
+    /// root. `spare` is as `sub_pair`'s.
+    #[internal("private")]
+    fn _checked_debit_pair(owner: AztecAddress, parts: [LabelPart; 2], spare: u32) -> Field {
+        assert(parts[0].amount != 0, "zero amount");
+        assert(parts[1].amount != 0, "zero amount");
+        let labels = [parts[0].label, parts[1].label];
+        let registry = self.storage.config.read().registry;
+        let root = check_labels(self.context, registry, labels, [parts[0].path, parts[1].path]).root;
+        self.storage.private_balances.at(owner).sub_pair(labels, [parts[0].amount, parts[1].amount], spare);
         root
     }
 

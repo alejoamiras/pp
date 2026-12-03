@@ -1,5 +1,6 @@
 {
 	"burn_checked_for_exit": 54000,
+	"burn_checked_pair": 99000,
 	"burn_for_exit": 41000,
 	"mint_from_bridge": 9000,
 	"open_request": 40000,
@@ -8,5 +9,7 @@
 	"shield": 70000,
 	"transfer_private": 79000,
 	"transfer_private_labels": 15000,
-	"unshield": 52000
+	"transfer_private_pair": 145000,
+	"unshield": 52000,
+	"unshield_pair": 97000
 }

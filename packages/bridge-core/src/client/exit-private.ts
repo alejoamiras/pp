@@ -1,29 +1,22 @@
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { aspLeaf, BN254_P, exitContentV1, type LabelPath, leanImtRoot, SpecRangeError } from "@pp/bridge-spec"
 import type { Address } from "viem"
-import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
+import { tokenBridgeHubArtifact } from "../artifacts"
+import { committedClassIds } from "../committed-classes"
 import { hubRegistryAt } from "../hub-l2"
 import { guarded } from "./boundary"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
 import { assertExitPayee } from "./exits-chain"
-import { onceFulfilled } from "./once"
 import { callPayload, sponsored } from "./payload"
 
 export type ExitPrivateNode = Pick<AztecNode, "getContract" | "getPublicStorageAt">
 
 export type ExitPrivateRequest = { payee: Address; amount: bigint; label: bigint; path: LabelPath }
-
-/** The committed artifacts' class ids, computed once per process. */
-const committedClasses = onceFulfilled(async () => ({
-	hub: (await getContractClassFromArtifact(tokenBridgeHubArtifact)).id.toString(),
-	token: (await getContractClassFromArtifact(labelledTokenArtifact)).id.toString(),
-}))
 
 /**
  * A deployment builds the private exit only with this commit's hub and token, neither of which can be
@@ -36,7 +29,7 @@ async function assertPrivateExitStage(d: ClientDeployment, node: ExitPrivateNode
 		node.getContract(AztecAddress.fromStringUnsafe(d.token)),
 	])
 	if (!hub || !token) throw new BridgeClientError("DEPLOYMENT_MISMATCH")
-	const want = await committedClasses()
+	const want = await committedClassIds()
 	if (hub.currentContractClassId.toString() !== want.hub) throw new BridgeClientError("STAGE_UNSUPPORTED", { source: "HubClass" })
 	if (token.currentContractClassId.toString() !== want.token) throw new BridgeClientError("STAGE_UNSUPPORTED", { source: "TokenClass" })
 	// The hub's class fixes its layout, so only now does the slot name its registry.

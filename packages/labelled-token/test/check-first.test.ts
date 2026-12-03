@@ -2,21 +2,29 @@ import { join } from "node:path"
 import { describe, expect, test } from "vitest"
 import { bodies, compact, literal, sources } from "./noir-source"
 
-// A contract function makes every check that can fail (an assert, a registry read, a label's proof, an
-// address's validity, or a call to a function that makes one) before it writes a note or delivers a
-// message: simulating a delivery asks the node for the sender's tags, and a check that fails afterwards
-// has made that request for a transaction that will never exist. The rule is read from source, statement
-// by statement; a check in a branch, loop or closure of a function that writes is refused, since it may
-// run after a write or not at all. Public functions are left out: they run after every private write, and
-// a private function's call of one is an enqueue. The rule does not see a call through a selector
-// (`pay-label.test.ts` bans those in the token), a function passed by value, or a writer named `new`
-// other than `PartialLabelledNote::new`. Macros, renaming imports and production code that reaches into a
-// `test` module are refused outright.
+// A contract function makes every check that can fail (an assert, a storage or registry read, a label's
+// proof, an address's validity, a nullifier's existence, a consumed L1-to-L2 message, or a call to a
+// function that makes one) before it writes a note or delivers a message: simulating a delivery asks the
+// node for the sender's tags, and a check that fails afterwards has made that request for a transaction
+// that will never exist. The rule is read from source, statement by statement; a check in a branch, loop
+// or closure of a function that writes is refused, since it may run after a write or not at all. Public
+// functions are left out: they run after every private write, and a private function's call of one is an
+// enqueue. The rule does not see a call through a selector (`pay-label.test.ts` bans those in the token),
+// a function passed by value, a writer named `new` other than `PartialLabelledNote::new`, or checked
+// arithmetic, whose one site that can overflow is pinned below. aztec-nr's own checks inside a delivery (a
+// reused handshake, the tag sequence's predecessor, the call's nullifier limit) run after its tag lookup,
+// out of the contract's reach; the pair's note count is checked before its first write for that limit.
+// Macros, renaming imports and production code that reaches into a `test` module are refused outright.
 
 const TOKEN = "labelled_token/src/main.nr"
+const HUB = "token_bridge_hub/src/main.nr"
 /** Calls of `names`, turbofish included; group 1 is the name. */
-const call = (names: string) => new RegExp(`\\b(${names})(::<[^;{}]*?>)?\\(`, "g")
-const CHECKS = [call("assert|check_label|birth_intake_at_anchor|is_valid|to_address_point")]
+const call = (names: string) => new RegExp(`\\b(${names})(::<[^{}]*?>)?\\(`, "g")
+const CHECKS = [
+	call(
+		"assert|assert_eq|check_label|birth_intake_at_anchor|is_valid|to_address_point|consume_l1_to_l2_message|public_storage_historical_read|historical_public_storage_read|assert_nullifier_exists|read",
+	),
+]
 const WRITES = [
 	call(
 		"add|add_own|sub|insert|deliver|deliver_to|deliver_offchain_message|do_private_message_delivery|create_note|push_note_hash|emit_private_log_unsafe|emit_raw_note_log_unsafe|emit_event_in_private|emit_contract_class_log",
@@ -85,7 +93,7 @@ function statementStart(body: string, i: number): number {
 function topLevel(body: string, i: number): boolean {
 	let depth = 0
 	for (let j = 0; j < i; j++) depth += body[j] === "{" ? 1 : body[j] === "}" ? -1 : 0
-	return depth === 0 && !/(^|[=(,])\|[^|]*\|/.test(body.slice(statementStart(body, i), i))
+	return depth === 0 && !/(^|[=(,[:]|=>|\breturn)\|[^|]*\|/.test(body.slice(statementStart(body, i), i))
 }
 
 describe("every check comes before the first write", () => {
@@ -129,7 +137,9 @@ describe("every check comes before the first write", () => {
 				.sort(),
 		).toEqual([
 			"_checked_debit",
+			"_checked_debit_pair",
 			"burn_checked_for_exit",
+			"burn_checked_pair",
 			"burn_for_exit",
 			"mint_from_bridge",
 			"open_request",
@@ -137,8 +147,34 @@ describe("every check comes before the first write", () => {
 			"shield",
 			"transfer_private",
 			"transfer_private_labels",
+			"transfer_private_pair",
 			"unshield",
+			"unshield_pair",
 		])
+	})
+
+	// Checked arithmetic is no call, so the rule cannot see it: the two pair sums that can overflow are pinned
+	// here, each bound once, unconditionally, before the debit, and passed on as that binding.
+	test.each([
+		[TOKEN, "unshield_pair", "sum", "_checked_debit_pair(", "finish_unshield(owner,sum,anchored_root)"],
+		[HUB, "exit_private_pair", "amount", "burn_checked_pair(", "_exit_ticket(token,payee,amount)"],
+	])("and %s's %s sums its parts before its debit", (path, name, binding, debit, use) => {
+		const body = contract.find((f) => f.path === path && f.name === name)?.body ?? ""
+		const sum = body.indexOf(`let ${binding}=parts[0].amount+parts[1].amount;`)
+		expect(body.split(`let ${binding}`).length).toBe(2)
+		expect(sum).toBeGreaterThan(-1)
+		expect(topLevel(body, sum)).toBe(true)
+		expect(sum).toBeLessThan(body.indexOf(debit))
+		expect(body).toContain(use)
+	})
+
+	// The send pair's two deliveries each push one nullifier in its call after the debit; the others push none.
+	test("and each pair reserves the nullifiers it pushes after its debit", () => {
+		const debit = (name: string) =>
+			contract.find((f) => f.path === TOKEN && f.name === name)?.body.match(/_checked_debit_pair\([^;]*\)/g)
+		expect(debit("transfer_private_pair")).toEqual(["_checked_debit_pair(self.msg_sender(),parts,2)"])
+		expect(debit("unshield_pair")).toEqual(["_checked_debit_pair(owner,parts,0)"])
+		expect(debit("burn_checked_pair")).toEqual(["_checked_debit_pair(from,parts,0)"])
 	})
 
 	test("with no macro, renaming import or reach into a test module that could hide a check or a write", () => {

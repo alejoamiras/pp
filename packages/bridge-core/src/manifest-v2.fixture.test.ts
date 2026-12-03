@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -11,11 +12,21 @@ import { parseManifestV2Strict } from "./manifest-v2"
  * schema or derivation change that no synthetic fixture would notice reds here.
  */
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "sandbox-manifest.json")
+const TOKEN_ARTIFACT = join(
+	dirname(fileURLToPath(import.meta.url)),
+	"../../../contracts/bridge/aztec/labelled_token/target/labelled_token-LabelledToken.json",
+)
 
 describe("the sandbox generation manifest", () => {
 	it("parses strictly and re-derives every token", async () => {
 		const manifest = await parseManifestV2Strict(JSON.parse(readFileSync(FIXTURE, "utf8")))
 		expect(manifest.network).toBe("sandbox")
 		expect(manifest.bridge?.tokens.length).toBeGreaterThan(0)
+	})
+
+	// The schema checks only the field's shape, and nothing else reads it.
+	it("pins the committed LabelledToken artifact's bytes", () => {
+		const sha = createHash("sha256").update(readFileSync(TOKEN_ARTIFACT)).digest("hex")
+		expect(JSON.parse(readFileSync(FIXTURE, "utf8")).bridge.l2.tokenArtifactSha256).toBe(sha)
 	})
 })

@@ -3,9 +3,10 @@ import { describe, expect, test } from "vitest"
 import { clean, compact, functions, literal, sources, uses } from "./noir-source"
 
 // A private debit nullifies notes and must give the excess back to their owner under the same label.
-// `LabelledBalanceSet::sub` does both, and every step of it is pinned here. Only `balance_set.nr` builds or
-// empties a note set, production code names none of the aztec-nr note calls listed below, and the token
-// pushes no raw nullifier but its four, so no debit skips the balance check or sends the change elsewhere.
+// `LabelledBalanceSet::sub`, and `sub_pair` for two parts, do both, and every step of each is pinned here.
+// Only `balance_set.nr` builds or empties a note set, production code names none of the aztec-nr note calls
+// listed below, and the token pushes no raw nullifier but its four, so no debit skips the balance check or
+// sends the change elsewhere.
 // Credits, who is paid and how much, are not pinned here.
 
 const SET = "labelled_token/src/balance_set.nr"
@@ -52,8 +53,8 @@ const PINNED: Record<string, { signature: string; body: string }> = {
 		body: "if amount != 0 { self.set.insert(LabelledNote { label, value: amount }).deliver(self_delivery(self.owner)); }",
 	},
 	try_sub: {
-		signature: "fn try_sub(self, label: Field, amount: u128) -> u128",
-		body: "let options = NoteGetterOptions::with_preprocessor(preprocess_min_sum, amount) .select(LabelledNote::properties().label, Comparator.EQ, label) .sort(LabelledNote::properties().value, SortOrder.DESC) .set_limit(MAX_NOTES); let notes = self.set.pop_notes(options); let mut total = 0 as u128; for i in 0..options.limit { if i < notes.len() { total += notes.get_unchecked(i).value; } } total",
+		signature: "fn try_sub(self, label: Field, amount: u128) -> (u128, u32)",
+		body: "let options = NoteGetterOptions::with_preprocessor(preprocess_min_sum, amount) .select(LabelledNote::properties().label, Comparator.EQ, label) .sort(LabelledNote::properties().value, SortOrder.DESC) .set_limit(MAX_NOTES); let notes = self.set.pop_notes(options); let mut total = 0 as u128; for i in 0..options.limit { if i < notes.len() { total += notes.get_unchecked(i).value; } } (total, notes.len())",
 	},
 }
 
@@ -70,9 +71,9 @@ describe("private debit", () => {
 		return { signature: compact(`${f.head} ${signature}`.trim()), body: compact(set.slice(f.open + 1, f.close)) }
 	}
 
-	test("only balance_set.nr reaches a note set, and only sub takes notes out of one", () => {
+	test("only balance_set.nr reaches a note set, and only sub and sub_pair take notes out of one", () => {
 		expect(uses(all, "pop_notes")).toEqual([`${SET}:try_sub`])
-		expect(uses(all, "try_sub").sort()).toEqual([`${SET}:`, `${SET}:sub`])
+		expect(uses(all, "try_sub").sort()).toEqual([`${SET}:`, `${SET}:sub`, `${SET}:sub_pair`, `${SET}:sub_pair`])
 		// The one test helper that writes notes straight into a set, private to its test module.
 		expect(uses(all, "PrivateSet").sort()).toEqual([`${SET}:`, `${SET}:new`, `${VIEWS}:credit_labels`])
 		expect(
@@ -103,10 +104,30 @@ describe("private debit", () => {
 	test("is LabelledBalanceSet::sub: try_sub, the balance check, then the excess to the owner under the label", () => {
 		const sub = one("sub")
 		expect(sub.signature).toBe("pub fn sub(self,label:Field,amount:u128)")
-		const steps = `^let (\\w+)=self\\.try_sub\\(label,amount\\);assert\\(\\1>=amount,${literal("Balance too low")}\\);self\\.add_own\\(label,\\1-amount\\);$`
-		expect(sub.body).toMatch(new RegExp(steps))
+		// The total may take any name but a parameter's, which it would shadow.
+		const steps = new RegExp(
+			`^let\\(((?!(?:self|label|amount)\\b)\\w+),_\\)=self\\.try_sub\\(label,amount\\);assert\\(\\1>=amount,${literal("Balance too low")}\\);self\\.add_own\\(label,\\1-amount\\);$`,
+		)
+		expect(sub.body).toMatch(steps)
+		expect(sub.body.replaceAll("taken", "amount")).not.toMatch(steps)
 		for (const [name, pinned] of Object.entries(PINNED))
 			expect(one(name), name).toEqual({ signature: compact(pinned.signature), body: compact(pinned.body) })
+	})
+
+	test("and sub_pair is sub for two parts: both covered and checked before either change", () => {
+		const pair = one("sub_pair")
+		expect(pair.signature).toBe("pub fn sub_pair(self,labels:[Field;2],amounts:[u128;2],spare:u32)")
+		// Fixed names: a free name could shadow `spare` or another part's binding and still match.
+		const steps = [
+			"let(taken0,notes0)=self.try_sub(labels[0],amounts[0]);",
+			"let(taken1,notes1)=self.try_sub(labels[1],amounts[1]);",
+			`assert(taken0>=amounts[0],${literal("Balance too low")});`,
+			`assert(taken1>=amounts[1],${literal("Balance too low")});`,
+			`assert(notes0+notes1+spare<=MAX_NULLIFIERS_PER_CALL,${literal("too many notes")});`,
+			"self.add_own(labels[0],taken0-amounts[0]);",
+			"self.add_own(labels[1],taken1-amounts[1]);",
+		]
+		expect(pair.body).toBe(steps.join(""))
 	})
 
 	test("the reader finds a body past an array type in the signature, and only a body", () => {

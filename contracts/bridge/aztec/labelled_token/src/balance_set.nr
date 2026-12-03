@@ -12,7 +12,9 @@ use aztec::{
     },
     protocol::{
         address::AztecAddress,
-        constants::{MAX_NOTE_HASH_READ_REQUESTS_PER_CALL, MAX_PRIVATE_CALL_STACK_LENGTH_PER_CALL},
+        constants::{
+            MAX_NOTE_HASH_READ_REQUESTS_PER_CALL, MAX_NULLIFIERS_PER_CALL, MAX_PRIVATE_CALL_STACK_LENGTH_PER_CALL,
+        },
     },
     state_vars::{OwnedStateVariable, PrivateSet},
     utils::comparison::Comparator,
@@ -69,18 +71,34 @@ impl LabelledBalanceSet<&mut PrivateContext> {
         }
     }
 
-    /// Spends `amount` of `label`: the only debit of the set, so a spend's change always returns to its
-    /// owner under the same label. Fails with "Balance too low" unless at most `MAX_NOTES` notes cover it.
+    /// Spends `amount` of `label`: with `sub_pair`, the set's only debit, so a spend's change always
+    /// returns to its owner under the same label. Fails with "Balance too low" unless at most `MAX_NOTES`
+    /// notes cover it.
     pub fn sub(self, label: Field, amount: u128) {
-        let taken = self.try_sub(label, amount);
+        let (taken, _) = self.try_sub(label, amount);
         assert(taken >= amount, "Balance too low");
         self.add_own(label, taken - amount);
     }
 
+    /// `sub` for two parts, both covered before either change is written, so a pair checks everything
+    /// before its first write. The second part therefore cannot spend the first's change, even under the
+    /// same label. `spare` is the nullifiers the caller pushes after this in the same call: the notes'
+    /// nullifiers and those must fit the call's limit, which would otherwise fail a later push after a
+    /// delivery. Fails with "too many notes" when they do not.
+    pub fn sub_pair(self, labels: [Field; 2], amounts: [u128; 2], spare: u32) {
+        let (taken0, notes0) = self.try_sub(labels[0], amounts[0]);
+        let (taken1, notes1) = self.try_sub(labels[1], amounts[1]);
+        assert(taken0 >= amounts[0], "Balance too low");
+        assert(taken1 >= amounts[1], "Balance too low");
+        assert(notes0 + notes1 + spare <= MAX_NULLIFIERS_PER_CALL, "too many notes");
+        self.add_own(labels[0], taken0 - amounts[0]);
+        self.add_own(labels[1], taken1 - amounts[1]);
+    }
+
     /// Nullifies up to `MAX_NOTES` notes of `label`, largest first, stopping once `amount` is covered.
     /// The PXE picks the notes; the circuit enforces their label and descending value, not that they
-    /// are the owner's largest. Returns their total, which may fall short of `amount`.
-    fn try_sub(self, label: Field, amount: u128) -> u128 {
+    /// are the owner's largest. Returns their total, which may fall short of `amount`, and their count.
+    fn try_sub(self, label: Field, amount: u128) -> (u128, u32) {
         let options = NoteGetterOptions::with_preprocessor(preprocess_min_sum, amount)
             .select(LabelledNote::properties().label, Comparator.EQ, label)
             .sort(LabelledNote::properties().value, SortOrder.DESC)
@@ -92,7 +110,7 @@ impl LabelledBalanceSet<&mut PrivateContext> {
                 total += notes.get_unchecked(i).value;
             }
         }
-        total
+        (total, notes.len())
     }
 }
 
