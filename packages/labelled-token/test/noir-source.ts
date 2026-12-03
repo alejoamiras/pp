@@ -115,3 +115,57 @@ export function statements(code: string, fn: string, name: string): number | nul
 	const body = topLevel(part(code, fn, "{") ?? "")
 	return body.match(new RegExp(`(^|;) *(let \\w+ = )?${name} ?\\(`, "g"))?.length ?? 0
 }
+
+/** A function in cleaned code: its name, what precedes `fn` back to the last `;`, `{` or `}` (attributes and qualifiers), and its body's span. */
+export interface NoirFn {
+	name: string
+	head: string
+	open: number
+	close: number
+}
+
+/** Every function with a body in cleaned `code`. */
+export function functions(code: string): NoirFn[] {
+	return [...code.matchAll(/\bfn (\w+)/g)].flatMap((m) => {
+		const open = bodyOpen(code, m.index)
+		if (open < 0) return []
+		const before = code.slice(0, m.index)
+		const boundary = Math.max(before.lastIndexOf(";"), before.lastIndexOf("{"), before.lastIndexOf("}"))
+		return [{ name: m[1] as string, head: before.slice(boundary + 1), open, close: matching(code, open) }]
+	})
+}
+
+/** The `{` that opens the body of the `fn` at `at`, or -1 when a `;` ends it first (a declaration). */
+function bodyOpen(code: string, at: number): number {
+	const params = code.indexOf("(", at)
+	const after = matching(code, params, "(", ")")
+	const brace = code.indexOf("{", after)
+	const semi = code.indexOf(";", after)
+	return brace >= 0 && (semi < 0 || brace < semi) ? brace : -1
+}
+
+function matching(code: string, from: number, open = "{", close = "}"): number {
+	let depth = 0
+	for (let j = from; j < code.length; j++) {
+		if (code[j] === open) depth++
+		else if (code[j] === close && --depth === 0) return j
+	}
+	return code.length
+}
+
+/**
+ * `path:fn` for each occurrence of the word `name` that can run in a proof: outside `use` statements and
+ * outside `#[test]` and `unconstrained` functions (constrained code cannot hand those a mutable context).
+ * `fn` is empty for module-level items. Not deduplicated.
+ */
+export function uses(all: Map<string, string>, name: string): string[] {
+	return [...all].flatMap(([path, raw]) => {
+		const code = raw.replace(/\b(pub(\(\w+\))? )?use [^;]*;/g, (u) => " ".repeat(u.length))
+		const fns = functions(code)
+		return [...code.matchAll(new RegExp(`\\b${name}\\b`, "g"))].flatMap((m) => {
+			const inside = fns.filter((f) => f.open < m.index && m.index < f.close).sort((a, b) => b.open - a.open)[0]
+			if (inside && /#\[test\b|\bunconstrained\b/.test(inside.head)) return []
+			return [`${path}:${inside?.name ?? ""}`]
+		})
+	})
+}
