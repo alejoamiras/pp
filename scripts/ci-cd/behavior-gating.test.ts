@@ -1151,11 +1151,32 @@ test("setup-playwright saves the browser cache only outside pull requests", () =
 		"actions/cache saves after every run",
 	).toBe(false)
 	const saves = steps.filter((s) => /^actions\/cache\/save@/.test(s.uses ?? ""))
-	expect(saves).toHaveLength(1)
+	expect(saves).toHaveLength(2)
 	// The whole expression: an added `||` clause would let a pull request save again.
 	expect(saves[0]?.if).toBe(
 		"steps.restore.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && inputs.cache-save != 'false'",
 	)
+})
+
+// apt installs an archive already in its cache by size alone, so a restored archive is trusted only
+// once its hash matches the signed index, and only main writes the cache it comes from.
+test("setup-playwright checks each cached system archive against the index, and only main saves them", () => {
+	const action = readFileSync(join(ROOT, ".github/actions/setup-playwright/action.yml"), "utf8")
+	const steps: { id?: string; if?: string; uses?: string; run?: string; with?: { "restore-keys"?: string } }[] =
+		Bun.YAML.parse(action).runs.steps
+	const restore = steps.findIndex((s) => s.id === "restore-debs")
+	const check = steps.findIndex((s) => s.run?.includes("apt-cache show") === true)
+	const install = steps.findIndex((s) => s.run?.includes("install-deps chromium") === true)
+	expect([restore >= 0, restore < check, check < install, steps[restore]?.with?.["restore-keys"]]).toEqual([true, true, true, undefined])
+	expect(steps[check]?.run).toMatch(
+		/sudo apt-get update[\s\S]*grep -qx "SHA256: \$sum"[\s\S]*sudo cp -- "\$f" \/var\/cache\/apt\/archives\//,
+	)
+	expect(action).not.toMatch(/allow-unauthenticated|AllowUnauthenticated|allow-insecure|--force-yes|AllowInsecureRepositories/)
+	const mainOnly =
+		"steps.version.outputs.image != '' && steps.restore-debs.outputs.cache-hit != 'true' && " +
+		"github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.cache-save != 'false'"
+	const saves = steps.filter((s) => /^actions\/cache\/save@/.test(s.uses ?? ""))
+	expect(saves[1]?.if?.replace(/\s+/g, " ").trim()).toBe(mainOnly)
 })
 
 // A manifest naming Playwright `catalog:` does not change when the catalog moves it to a release with
