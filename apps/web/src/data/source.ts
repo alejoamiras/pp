@@ -15,6 +15,7 @@ import type {
 	Timer,
 	WalletPort,
 } from "./ports"
+import type { WalletWaits } from "./wallet-waits"
 
 export interface DataSource {
 	readonly mode: "fixtures" | "stack"
@@ -23,6 +24,8 @@ export interface DataSource {
 	/** Node reads of a send's outcome; no wallet call, so no grant covers them. */
 	readonly receipts: ReceiptPort
 	readonly timer: Timer
+	/** The wallet calls a person must act on, while they wait. */
+	readonly walletWaits: WalletWaits
 	readonly l1: L1Port
 	readonly sessions: SessionPort
 	/** Raw: the screens wrap it with `guardAztec` over the connection's grant. */

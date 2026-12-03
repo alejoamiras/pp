@@ -3,6 +3,7 @@ import { BOUNDED_HTTP_KEY } from "@pp/l1-http"
 import { type Address, getAddress, type Hash, type Hex, parseAbi, toHex } from "viem"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import type { Attempt } from "../ports"
+import { walletWaits } from "../wallet-waits"
 import { type InjectedWallet, reportSends, type StackL1, stackL1 } from "./l1"
 
 const TARGET = { l1ChainId: 31337, l1RpcUrl: "http://127.0.0.1:8545" }
@@ -31,6 +32,35 @@ function wallet(chainId: number) {
 const attempt = { sender: SENDER } as Attempt
 
 describe("the stack's Ethereum port", () => {
+	test("counts the injected wallet's asks of a person while they wait, never its reads or the demo sender's sends", async () => {
+		const waits = walletWaits({ now: () => 0 })
+		const seen: string[] = []
+		const hang: InjectedWallet = {
+			request: ({ method }) => {
+				seen.push(`${method}:${waits.oldest()?.wallet ?? "none"}`)
+				return method === "eth_chainId" ? Promise.resolve("0x7a69") : Promise.resolve([])
+			},
+		}
+		const own = wallet(TARGET.l1ChainId)
+		const l1 = stackL1(TARGET, hang, { address: SENDER, ready: async () => {}, provider: own.w }, waits)
+		await l1.accounts()
+		await l1.chainId()
+		await l1.requestAccounts()
+		await l1.switchChain()
+		await l1.signTypedData(SENDER, { domain: {}, types: { M: [] }, primaryType: "M", message: {} } as never).catch(() => {})
+		await l1
+			.spendWallet({ sender: SENDER, demo: true } as Attempt, () => {}, { sent: () => {} })
+			.sendTransaction({ to: PORTAL, value: 0n })
+		expect(seen).toEqual([
+			"eth_accounts:none",
+			"eth_chainId:none",
+			"eth_requestAccounts:ethereum",
+			"wallet_switchEthereumChain:ethereum",
+			"eth_signTypedData_v4:ethereum",
+		])
+		expect(waits.oldest()).toBeNull()
+	})
+
 	test("a spend sends from the attempt's sender on the target chain only, and the hook hears the wallet's hash", async () => {
 		const sent: Hash[] = []
 		const on = wallet(TARGET.l1ChainId)

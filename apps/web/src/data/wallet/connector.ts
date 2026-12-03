@@ -14,6 +14,7 @@ import type { PublicTarget } from "../../build/target"
 import type { FunctionScope, Manifest } from "../capabilities"
 import { isUserRejection, providerCode } from "../errors"
 import type { WalletPort } from "../ports"
+import type { WalletWaits } from "../wallet-waits"
 import { sanitizeWalletIcon, sanitizeWalletName } from "./display"
 import { grantedAliases, parseGrant } from "./grant"
 import { assertNodeServesTarget } from "./node-check"
@@ -51,6 +52,21 @@ export interface HeldWallet {
 export interface RealConnector extends WalletPort {
 	/** The live connection's wallet; `null` from the moment a newer connect, a disconnect or a remote disconnect starts. */
 	current(): HeldWallet | null
+}
+
+/**
+ * `wallet`, with each `sendTx` counted in `waits` while the person confirms it and the wallet proves it. Every
+ * consumer, bridge-core's claims included, holds this one object for the connection, so identity-keyed caches
+ * agree on it.
+ */
+export function sendsTracked(wallet: Wallet, waits: WalletWaits): Wallet {
+	return new Proxy(wallet, {
+		get(target, key) {
+			if (key === "sendTx") return (...args: Parameters<Wallet["sendTx"]>) => waits.track("aztec", () => target.sendTx(...args))
+			const value: unknown = Reflect.get(target, key, target)
+			return typeof value === "function" ? value.bind(target) : value
+		},
+	})
 }
 
 /** The SDK's discovery, narrowed to what the connector uses; tests pass their own. */
@@ -176,7 +192,13 @@ function connectorState(t: PublicTarget, discover: Discover) {
 	return s
 }
 
-export function createRealConnector(t: PublicTarget, manifest: Manifest, discover: Discover = sdkDiscover): RealConnector {
+export function createRealConnector(
+	t: PublicTarget,
+	manifest: Manifest,
+	discover: Discover = sdkDiscover,
+	waits?: WalletWaits,
+): RealConnector {
+	const asks = <T>(call: () => Promise<T>): Promise<T> => (waits ? waits.track("aztec", call) : call())
 	const s = connectorState(t, discover)
 	/** A run replaced while it waited rejects as superseded whatever failed: the page has let it go. */
 	const failureOf = (mine: number, err: unknown) => (mine === s.run ? asConnectError(err) : supersededError())
@@ -214,7 +236,7 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 		try {
 			const pending = await provider.establishSecureChannel(APP_ID)
 			await verify(mine, pending, confirm)
-			const wallet = await pending.confirm()
+			const wallet = await asks(() => pending.confirm())
 			s.assertCurrent(mine)
 			watchDisconnect(mine, provider)
 			return wallet
@@ -227,12 +249,12 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 	async function grant(mine: number, provider: WalletProvider, wallet: Wallet, option: WalletOption): Promise<AztecConnection> {
 		try {
 			s.assertCurrent(mine)
-			const answer: unknown = await wallet.requestCapabilities(toSdkManifest(manifest))
+			const answer: unknown = await asks(() => wallet.requestCapabilities(toSdkManifest(manifest)))
 			s.assertCurrent(mine)
 			const granted = parseGrant(manifest, answer)
 			if (granted.accounts.length === 0) throw noAccountsError()
 			s.live = provider
-			s.held = { epoch: mine, wallet, grant: granted, kind: kindOf(provider.type) }
+			s.held = { epoch: mine, wallet: waits ? sendsTracked(wallet, waits) : wallet, grant: granted, kind: kindOf(provider.type) }
 			const aliases = grantedAliases(answer, granted.accounts)
 			return { epoch: mine, walletName: option.name, accounts: granted.accounts, aliases, grant: granted }
 		} catch (err) {

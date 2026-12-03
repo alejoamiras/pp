@@ -29,7 +29,8 @@ import type { PublicTarget } from "../../build/target"
 import { chainName } from "../chain"
 import { BridgeFailure, hasWalletCode, isUserRejection } from "../errors"
 import type { Attempt, L1Port, SubmitHooks } from "../ports"
-import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
+import { type Eip1193Provider, guardedProvider, isSendOrSign } from "../wallet/guarded-provider"
+import type { WalletWaits } from "../wallet-waits"
 import { bridgeTiming } from "./timing"
 
 /** A browser wallet: requests plus the two events the page follows. */
@@ -58,6 +59,31 @@ export function reportSends(inner: Eip1193Provider, sent: (txHash: Hash) => void
 			if (SENDS.has(method) && typeof result === "string" && isHash(result)) sent(result)
 			return result
 		},
+	}
+}
+
+/** Methods besides sends and signatures where the wallet may wait for a person: sharing accounts, changing networks. */
+const ASKS_PERSON: ReadonlySet<string> = new Set([
+	"eth_requestAccounts",
+	"wallet_requestPermissions",
+	"wallet_switchEthereumChain",
+	"wallet_addEthereumChain",
+])
+
+/** `inner`, with each request a person may have to act on counted in `waits` while it waits. */
+export function trackPerson(inner: InjectedWallet, waits: WalletWaits): InjectedWallet {
+	return {
+		request(args) {
+			const method = String(args.method)
+			const forward = { method, params: args.params }
+			return isSendOrSign(method) || ASKS_PERSON.has(method)
+				? waits.track("ethereum", () => inner.request(forward))
+				: inner.request(forward)
+		},
+		...(inner.on ? { on: (event: string, f: (value: unknown) => void) => inner.on?.(event, f) } : {}),
+		...(inner.removeListener
+			? { removeListener: (event: string, f: (value: unknown) => void) => inner.removeListener?.(event, f) }
+			: {}),
 	}
 }
 
@@ -104,9 +130,12 @@ export interface StackL1 extends L1Port {
 
 export function stackL1(
 	t: Pick<PublicTarget, "l1ChainId" | "l1RpcUrl">,
-	wallet: InjectedWallet | undefined,
+	injected: InjectedWallet | undefined,
 	demo: DemoSender | null = null,
+	waits?: WalletWaits,
 ): StackL1 {
+	// The demo sender asks nobody, so only the injected wallet's calls are counted.
+	const wallet = injected && waits ? trackPerson(injected, waits) : injected
 	const chain = targetChain(t)
 	// It reads the operator's live contracts, whose `OffchainLookup` revert must not send the page elsewhere
 	// whatever the CSP allows. A read naming a block a load-balanced backend has not reached yet is retried
