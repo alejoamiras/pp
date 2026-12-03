@@ -175,6 +175,7 @@ function sameChain(chain: Chain, node: { l1ChainId: number; rollupVersion: numbe
  * its own answers are read again, its accounts last. The scopes it granted cannot be read back without
  * asking the user again; they stay the connect's.
  * @throws `NothingSent` over `LIST_MOVED` past the handoff when the wallet's execution failed the label check
+ *   in a shape measured on the held wallet's kind (`NOT_MEMBER_SHAPES`); any other failure there is unconfirmed
  */
 export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sent> {
 	const first = boundTo(d, s.epoch)
@@ -194,7 +195,7 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 		// The wallet's no, and a checked spend's failed label check, sent nothing; any other failure past the
 		// handoff may follow a broadcast. Only a checked spend reads its record again, and only it checks a label.
 		if (isWalletRefusal(err)) throw err
-		if (s.unmoved && isNotMember(err)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
+		if (s.unmoved && isNotMember(err, held.kind)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
 		return { status: "unconfirmed" }
 	}
 	s.sent?.()

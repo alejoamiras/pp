@@ -12,7 +12,10 @@ export interface WalletOption {
 	readonly kind: WalletKind
 }
 
-/** How the wallet SDK reached the wallet: it decides which artifacts the page registers (`REGISTERED`). */
+/**
+ * How the wallet SDK reached the wallet. It decides which artifacts the page registers (`REGISTERED`) and
+ * which failure shapes prove a send went nowhere (`NOT_MEMBER_SHAPES`).
+ */
 export type WalletKind = "extension" | "web"
 
 /**

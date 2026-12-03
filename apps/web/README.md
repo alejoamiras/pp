@@ -40,7 +40,8 @@ token without its source-line data, which keeps the registration message small, 
 if those artifacts, serialized as the wallet SDK sends them, exceed the largest size measured to
 register. A web wallet, the e2e kit's test wallet among them, gets both as built, so the kit wallet's
 failed label check keeps the quoted source line and context by which the page reads a moved label as
-nothing sent.
+nothing sent and tries once more. The page reads that failure so only from a web wallet; the same text
+from an extension wallet holds the send as unconfirmed.
 
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
 deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that

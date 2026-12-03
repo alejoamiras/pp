@@ -128,7 +128,7 @@ describe("the Aztec adapter", () => {
 	})
 
 	test("reads a checked spend's failed label check past the handoff as nothing sent only in a tested wallet's measured shape", async () => {
-		const r = rig()
+		const r = rig({ kind: "web" })
 		const unmoved = async () => {}
 		const send = () =>
 			sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], unmoved, handoff: () => {} })
@@ -139,6 +139,18 @@ describe("the Aztec adapter", () => {
 		r.wallet.sendTx.mockRejectedValueOnce(kitNotMember())
 		const unchecked = sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
 		await expect(unchecked).resolves.toEqual({ status: "unconfirmed" })
+		// The shape is measured on the in-page wallet only: an extension wallet's same text holds.
+		const extension = rig({ kind: "extension" })
+		extension.wallet.sendTx.mockRejectedValueOnce(kitNotMember())
+		const fromExtension = sendThroughWallet(extension.d, {
+			epoch: 3,
+			from: ME,
+			payload: CLAIM,
+			contracts: ["hub", "token"],
+			unmoved,
+			handoff: () => {},
+		})
+		await expect(fromExtension).resolves.toEqual({ status: "unconfirmed" })
 		// The words outside the transport's JSON, with the source line but not the PXE's context, with more on
 		// the assertion's line, or in the released wallet's envelope, whose shape is not measured, may follow a
 		// broadcast.
@@ -158,7 +170,7 @@ describe("the Aztec adapter", () => {
 	// Fails if the bare assertion a wallet holding the token without source lines fails with reads as nothing
 	// sent: a node can answer a broadcast transaction with the same words, and a retry would then pay twice.
 	test("holds the bare failed label check, which names no stage, like any other failure", async () => {
-		const r = rig()
+		const r = rig({ kind: "web" })
 		r.wallet.sendTx.mockRejectedValueOnce(sdkFailure(LEAN_TOKEN_MESSAGES.notMember))
 		const sent = sendThroughWallet(r.d, {
 			epoch: 3,

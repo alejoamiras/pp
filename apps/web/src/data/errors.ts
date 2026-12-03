@@ -5,6 +5,7 @@
 import type { BridgeClientErrorCode, StaleRootCode } from "./stack-types"
 import type { PayeeRefusal } from "./parse"
 import type { RequestCodeRefusal } from "./request-code"
+import type { WalletKind } from "./wallet/types"
 
 /** Outcomes the app names itself, beside bridge-core's closed set. */
 export type AppCode =
@@ -357,13 +358,19 @@ export const REFUSAL_SHAPES: readonly { readonly wallet: string; matches(e: Reco
  * on the thrown error itself. The check runs only in the spend's private execution, and a transaction
  * exists only once that execution is proved, so this failure sent nothing. The released wallet (1.3.0)
  * answers it with the opaque -32603 every internal failure of its send shares, so it has no entry: its
- * failure holds like any other.
+ * failure holds like any other. A shape counts only from the kind of wallet it was measured on; the same
+ * text from another kind holds too.
  */
-export const NOT_MEMBER_SHAPES: readonly { readonly wallet: string; matches(e: Record<string, unknown>): boolean }[] = [
+export const NOT_MEMBER_SHAPES: readonly {
+	readonly wallet: string
+	readonly kind: WalletKind
+	matches(e: Record<string, unknown>): boolean
+}[] = [
 	{
 		// The iframe handler answers with the failure's message, and the provider throws `new Error(JSON.stringify(it))`.
 		// Measured: the PXE's assertion, then the context its operation queue appends, led by the transaction request.
 		wallet: "wallet-sdk 6.0.0 iframe transport (the kit's test wallet)",
+		kind: "web",
 		matches: (e) => {
 			const message = jsonString(e.message)
 			return message !== null && PXE_NOT_MEMBER.test(message)
@@ -385,11 +392,14 @@ function jsonString(text: unknown): string | null {
 	}
 }
 
-/** Whether `err` is one of `NOT_MEMBER_SHAPES`: past the handoff, the only failure besides a refusal that proves nothing was sent. */
-export function isNotMember(err: unknown): boolean {
+/**
+ * Whether `err`, from a wallet of `kind`, is one of `NOT_MEMBER_SHAPES` measured on that kind: past the
+ * handoff, the only failure besides a refusal that proves nothing was sent.
+ */
+export function isNotMember(err: unknown, kind: WalletKind): boolean {
 	if (typeof err !== "object" || err === null) return false
 	const e = err as Record<string, unknown>
-	return NOT_MEMBER_SHAPES.some((s) => s.matches(e))
+	return NOT_MEMBER_SHAPES.some((s) => s.kind === kind && s.matches(e))
 }
 
 /**
