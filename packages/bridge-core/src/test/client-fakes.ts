@@ -298,6 +298,7 @@ export function context(chain: FakeChain, store: KeyValueStore, preflights = new
 		reader: chain.reader,
 		store,
 		preflights,
+		sponsorCovers: vi.fn(async () => {}),
 		reprove: vi.fn(async (_s, spend) => spend),
 		receiptTimeoutMs: 1_000,
 	}

@@ -205,6 +205,7 @@ const OFFERS: Partial<Record<UiCode, Offer>> = {
 	RECIPIENT_INVALID: "prepare-again",
 	RECIPIENT_NOT_IN_WALLET: "prepare-again",
 	FEE_PATH_FAILED: "prepare-again",
+	SPONSOR_SHORT: "prepare-again",
 	CLAIM_REVERTED: "claim",
 	CLAIM_FAILED: "claim",
 }

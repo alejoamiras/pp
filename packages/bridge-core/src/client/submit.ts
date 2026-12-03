@@ -27,6 +27,8 @@ export type SubmitContext = {
 	reader: SubmitReader
 	store: KeyValueStore
 	preflights: Preflights
+	/** Refuses with `SPONSOR_SHORT` when the SponsoredFPC no longer holds a sponsored send's fee floor. */
+	sponsorCovers: () => Promise<void>
 	/** Proves the same note, amount and recipient again after a fresh sync (`prepareBridgeSpend`). */
 	reprove: (s: BridgeSession, spend: PreparedBridgeSpend) => Promise<PreparedBridgeSpend>
 	receiptTimeoutMs: number
@@ -300,10 +302,14 @@ async function placeAll(run: Run, planned: readonly Planned[], out: Outbound, ha
 
 /**
  * Writes every planned record, hands `out` to the wallet once, writes its hash into every record and
- * places each spend from the receipt. Throws only while nothing can be out: another chain, a preflight
+ * places each spend from the receipt. Throws only while nothing can be out: a sponsor short of the floor
+ * (`SPONSOR_SHORT`) or a failed sponsor read, both before anything is written, another chain, a preflight
  * that no longer holds, a failed write or the user's refusal, after which every record written is restored.
  */
 export async function broadcast(run: Run, planned: readonly Planned[], out: Outbound): Promise<Settled[]> {
+	// The preflight's sponsor read can be ten minutes old; a deposit whose claim no one would pay waits here
+	// instead. First, so no node read sits between the wallet checks below and the send.
+	await run.ctx.sponsorCovers()
 	// Read again through the client that signs: proving and simulation leave time for the wallet to
 	// move. Before the preflight is consumed, so a mismatch spends nothing and writes nothing; the
 	// preflight's Aztec reads stay the last ones before the send. viem's own check at the send stays,
@@ -342,9 +348,10 @@ function onlyReceipt(settled: readonly Settled[]): BridgeReceipt {
 /**
  * Sends a checked bridge spend and returns the receipt of the verified `BridgedFromPool` event for
  * its nullifier, whichever transaction carried it. Never resubmits by itself: a send whose outcome
- * is unknown ends `UNCERTAIN` and needs `acceptUncertain` to try again. The wallet's chain is read
- * again just before anything is written: another chain is `CHAIN_MISMATCH`, and a failed read is
- * `RPC_FAILED` with its source. The user's refusal restores the journal and is `RPC_FAILED`
+ * is unknown ends `UNCERTAIN` and needs `acceptUncertain` to try again. Before anything is written, the
+ * SponsoredFPC must still hold a sponsored send's fee floor (`SPONSOR_SHORT`; a failed node read is
+ * `RPC_FAILED`), and the wallet's chain is read again: another chain is `CHAIN_MISMATCH`, and a failed
+ * read is `RPC_FAILED` with its source. The user's refusal restores the journal and is `RPC_FAILED`
  * (`UserRejectedRequestError`); `walletRefusal` states what a refusal is taken to prove. A second call
  * for the same nullifier while one runs in this process is `IN_FLIGHT`, whatever deployment, vault or
  * store it names.
