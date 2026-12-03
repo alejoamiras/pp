@@ -14,9 +14,9 @@ import { deployRegistry, type PathArg, type Registry, tree } from "./registry"
 import { attach, balance, type Deployed, type Device, deployStage, labels, sendOpts } from "./token"
 
 const L = [0x3abe1n, 0x3abe2n, 0x3abe3n, 0x3abe4n, 0x3abe5n]
-// The rule's heaviest shape: 8 parts, 4 of 6 ten-unit notes and 4 of 5, each returning change.
+// The rule's heaviest shape: 8 parts, 3 of 6 ten-unit notes and 5 of 5, each returning change.
 const HEAVY = [0x3ac01n, 0x3ac02n, 0x3ac03n, 0x3ac04n, 0x3ac05n, 0x3ac06n, 0x3ac07n, 0x3ac08n]
-const HEAVY_NOTES = [6, 6, 6, 6, 5, 5, 5, 5]
+const HEAVY_NOTES = [6, 6, 6, 5, 5, 5, 5, 5]
 // Seven labels of 8 ten-unit notes: 6 of them, each returning change, are the most a first contact carries.
 const WIDE = [0x3ad01n, 0x3ad02n, 0x3ad03n, 0x3ad04n, 0x3ad05n, 0x3ad06n, 0x3ad07n]
 const POOL = tree([...L, ...HEAVY, ...WIDE])
@@ -148,8 +148,8 @@ describe("transfer_private_labels at the nullifier limit, as a first transaction
 		await registry.post(POOL.root, BIRTH.root)
 		await settled(
 			() => balance(heavy.token, heavy.from),
-			(v) => v === 440n,
-			"the heavy sender's 440",
+			(v) => v === 430n,
+			"the heavy sender's 430",
 		)
 		await settled(
 			() => balance(wide.token, wide.from),
@@ -158,7 +158,7 @@ describe("transfer_private_labels at the nullifier limit, as a first transaction
 		)
 	})
 
-	// 1 + 2 (constructor) + 4 × 7 + 4 × 6 + 8 handshakes = 63 before the kernel squashes, the rule's ceiling;
+	// 1 + 2 (constructor) + 3 × 7 + 5 × 6 + 8 handshakes = 62 before the kernel squashes, the rule's ceiling;
 	// change spends no nullifier.
 	test("8 parts to a cold recipient land, and a fresh recipient device finds every note", async () => {
 		const to = await undeployed()
@@ -167,13 +167,13 @@ describe("transfer_private_labels at the nullifier limit, as a first transaction
 		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		await settled(
 			() => balance(to.token, to.from),
-			(v) => v === 400n,
-			"the recipient's 400",
+			(v) => v === 390n,
+			"the recipient's 390",
 		)
 		expect((await labels(to.token, to.from)).sort((a, b) => Number(a[0] - b[0]))).toEqual(parts)
 	})
 
-	// 7 × 8: 1 + 2 + 7 × 9 + 7 = 73, refused; 6 × 8: 1 + 2 + 6 × 9 + 6 = 63, lands.
+	// 7 × 8: 1 + 2 + 7 × 9 + 7 = 73, refused; 6 × 8: 1 + 2 + 6 × 9 + 6 = 63, one past the app's rule, lands.
 	test("7 x 8 on a first contact is refused; 6 x 8 lands", async () => {
 		const to = await AztecAddress.random()
 		const parts = (n: number) => WIDE.slice(0, n).map((l): [bigint, bigint] => [l, 75n])
