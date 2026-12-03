@@ -92,6 +92,29 @@ describe("the journal", () => {
 		expect(readdirSync(dir).sort()).toEqual(["journal-claimed-1.json", "journal.json"])
 	})
 
+	it("is refused when its secret or secret hash is not lower-case 0x-prefixed 32-byte hex, naming neither", () => {
+		const path = join(scratchHome(), "journal.json")
+		const edits = [
+			{ secret: undefined },
+			{ secret: 7 },
+			{ secret: `${j.secret.slice(0, 40)}(${j.secret.slice(41)}` },
+			{ secretHash: `0X${j.secretHash.slice(2)}` },
+			{ secretHash: j.secretHash.slice(0, 64) },
+		]
+		for (const file of [...edits.map((edit) => JSON.stringify({ ...j, ...edit })), "null"]) {
+			writeFileSync(path, file)
+			let caught: unknown
+			try {
+				readJournal(path)
+			} catch (e) {
+				caught = e
+			}
+			const why = file.slice(0, 120)
+			expect(caught instanceof GuardError && caught.guard, why).toBe("journal")
+			for (const v of [j.secret, j.secretHash]) expect((caught as Error).message, why).not.toContain(v.slice(2, 40))
+		}
+	})
+
 	it("lives at one path per chain, portal and deployer, in a directory of mode 700", () => {
 		const root = scratchHome()
 		const path = journalPath(root, "fund-sponsor", j)

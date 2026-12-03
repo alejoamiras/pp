@@ -123,10 +123,12 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `balance` (`seed`), `fees` (`deploy-pool`) and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce.
 - `journal`: `deploy`'s journal is already there; `fund-sponsor`'s is held by another run, belongs to
-  another chain, portal or deployer, holds another top-up than argv names (landed or not; a landed one
-  needs `--new`), gets `--new` before the node shows its claim finalized (or in a `--deposit-only` run),
-  holds a deposit whose nonce another send took or that reverted (moved aside as void once that is final,
-  kept until then), or held a deposit that left the chain with its nonce free again (dropped from the
+  another chain, portal or deployer, holds a claim secret or secret hash that is not lower-case
+  0x-prefixed 32-byte hex, or a secret that does not hash to its secret hash (the file changed after a run
+  wrote it, and nothing is sent from it), holds another top-up than argv names (landed or not; a landed
+  one needs `--new`), gets `--new` before the node shows its claim finalized (or in a `--deposit-only`
+  run), holds a deposit whose nonce another send took or that reverted (moved aside as void once that is
+  final, kept until then), or held a deposit that left the chain with its nonce free again (dropped from the
   journal, so the rerun sends it again).
 - `env`: a canary rehearsal's `PP_TESTNET_EPOCH_PROOF_BUDGET_MS` is not a whole number of milliseconds.
 - `funds`: a live `fund` checks its limits again before each top-up; `fund-sponsor` refuses while the L1
