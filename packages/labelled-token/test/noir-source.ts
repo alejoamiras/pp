@@ -17,7 +17,8 @@ export function clean(s: string): string {
 	return out.replace(/\s+/g, " ")
 }
 
-const hex = (t: string) => `"x${Buffer.from(t, "utf8").toString("hex")}"`
+/** A string literal as `clean` writes it. */
+export const literal = (t: string) => `"x${Buffer.from(t, "utf8").toString("hex")}"`
 
 function lexeme(s: string, i: number): [string, number] {
 	const two = s.slice(i, i + 2)
@@ -38,13 +39,13 @@ function rawString(s: string, i: number): [string, number] | null {
 	const from = i + hashes.length + 2
 	const j = s.indexOf(end, from)
 	const close = j < 0 ? s.length : j
-	return [hex(s.slice(from, close)), close + end.length]
+	return [literal(s.slice(from, close)), close + end.length]
 }
 
 function quoted(s: string, i: number): [string, number] {
 	let j = i + 1
 	while (j < s.length && s[j] !== '"') j += s[j] === "\\" ? 2 : 1
-	return [hex(s.slice(i + 1, j)), j + 1]
+	return [literal(s.slice(i + 1, j)), j + 1]
 }
 
 function afterBlockComment(s: string, i: number): number {
@@ -119,6 +120,15 @@ function matches(all: Map<string, string>, re: RegExp, prepare = (code: string) 
 			return isTest(path, inside) ? [] : [`${path}:${inside?.name ?? ""}`]
 		})
 	})
+}
+
+/** Every function outside a test, by path and name, with its attributes and body. */
+export function bodies(all: Map<string, string>): { path: string; name: string; head: string; body: string }[] {
+	return [...all].flatMap(([path, code]) =>
+		functions(code)
+			.filter((f) => !isTest(path, f))
+			.map((f) => ({ path, name: f.name, head: f.head, body: code.slice(f.open + 1, f.close) })),
+	)
 }
 
 /** `path:fn` for each call of one of `names` outside a test; sorted, unique. */

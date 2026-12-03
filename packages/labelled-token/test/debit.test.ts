@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
-import { clean, compact, functions, sources, uses } from "./noir-source"
+import { clean, compact, functions, literal, sources, uses } from "./noir-source"
 
 // A private debit nullifies notes and must give the excess back to their owner under the same label.
 // `LabelledBalanceSet::sub` does both, and every step of it is pinned here. Only `balance_set.nr` builds or
@@ -11,7 +11,6 @@ import { clean, compact, functions, sources, uses } from "./noir-source"
 const SET = "labelled_token/src/balance_set.nr"
 const TOKEN = "labelled_token/src/main.nr"
 const VIEWS = "labelled_token/src/test/views.nr"
-const literal = (s: string) => `"x${Buffer.from(s, "utf8").toString("hex")}"`
 
 // Every aztec-nr name that reads a note for spending, proves one exists, nullifies one or a raw value, or
 // builds another state variable over the balances' slot.

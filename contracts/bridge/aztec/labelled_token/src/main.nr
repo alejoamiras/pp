@@ -258,14 +258,14 @@ pub contract LabelledToken {
         self.enqueue_self.debit_for_shield(payer, amount, birth_id(label, secret));
         // The hub's sole-consumer guard pins this statement and `shield`'s header; change them with its exemption.
         self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));
-        // A first note from the caller to `to` carries a handshake that `to`'s address tags, in the same
-        // transaction as the debit that names the caller: whoever knows `to` can link the two.
-        self.storage.private_balances.at(to).add(label, amount);
         // Read at the anchor, so an intake rotation reaches proofs anchored after it; the expiry bounds
         // how long an older proof still announces to the old intake.
         let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
         // As for a note: an announcement to an off-curve address is encrypted to a random key.
         assert(intake.is_valid(), "invalid intake");
+        // A first note from the caller to `to` carries a handshake that `to`'s address tags, in the same
+        // transaction as the debit that names the caller: whoever knows `to` can link the two.
+        self.storage.private_balances.at(to).add(label, amount);
         let _ = expire_at_anchor(self.context);
         self.emit(BirthAnnouncement { label, secret, owner: payer, amount }).deliver_to(intake, delivery());
     }
@@ -294,9 +294,9 @@ pub contract LabelledToken {
         assert_deliverable(owner);
         // Safety: the owner proves this, and a guessable value only exposes its own label and address.
         let randomness = unsafe { random() };
-        let partial = PartialLabelledNote::new(self.context, owner, label, randomness);
         let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
         assert(intake.is_valid(), "invalid intake");
+        let partial = PartialLabelledNote::new(self.context, owner, label, randomness);
         let key_hash = request_key_hash(key);
         self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));
         let _ = expire_at_anchor(self.context);
@@ -382,13 +382,15 @@ pub contract LabelledToken {
         self.storage.public_balances.at(owner).read()
     }
 
-    /// Spends `amount` of `owner`'s `label` notes, returning the change, then proves `label` against the
-    /// registry's root at the anchor; returns that root.
+    /// Proves `label` against the registry's root at the anchor, then spends `amount` of `owner`'s
+    /// `label` notes, returning the change; returns that root.
     #[internal("private")]
     fn _checked_debit(owner: AztecAddress, amount: u128, label: Field, path: LabelPath) -> Field {
         assert(amount != 0, "zero amount");
+        // First, so a failing check stops before the change's delivery asks the node for the owner's tags.
+        let root = check_label(self.context, self.storage.config.read().registry, label, path).root;
         self.storage.private_balances.at(owner).sub(label, amount);
-        check_label(self.context, self.storage.config.read().registry, label, path).root
+        root
     }
 
     /// The unshield check's public half: the root the private step proved against is still the

@@ -8,14 +8,17 @@ const DIR = resolve(import.meta.dirname, "../deployments")
 const FILES = readdirSync(DIR)
 	.filter((f) => f.endsWith(".json"))
 	.sort()
-const read = (name: string) => requireSections(parseDeployment(JSON.parse(readFileSync(join(DIR, name), "utf8"))), ["pool", "bridge"])
+const parse = (name: string) => parseDeployment(JSON.parse(readFileSync(join(DIR, name), "utf8")))
+const read = (name: string) => requireSections(parse(name), ["pool", "bridge"])
+// A file without a bridge awaits its deploy; class-pins.test.ts pins its token class.
+const DEPLOYED = FILES.filter((f) => parse(f).bridge !== undefined)
 
 describe("portal pins", () => {
-	test("every committed deployment file is checked", () => {
-		expect(FILES).toEqual(["testnet-own-g2.json", "testnet-own.json", "testnet-pool1-g2.json", "testnet-pool1.json"])
+	test("every deployed file is checked", () => {
+		expect(DEPLOYED).toEqual(["testnet-own-g2.json", "testnet-own.json", "testnet-pool1-g2.json", "testnet-pool1.json"])
 	})
 
-	test.each(FILES)("%s: its portal is its factory's clone for its asset", (name) => {
+	test.each(DEPLOYED)("%s: its portal is its factory's clone for its asset", (name) => {
 		expect(portalPinsProblem(read(name))).toBeUndefined()
 	})
 
