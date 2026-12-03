@@ -1,4 +1,5 @@
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { generateClaimSecret } from "@aztec-labs/aztec.js/ethereum"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { sponsoredFpcAddress } from "@pp/bridge-core"
 import {
@@ -12,7 +13,7 @@ import {
 } from "viem"
 import { describe, expect, it } from "vitest"
 import { FEE_JUICE_PORTAL_ABI, type TopUpJournal } from "./sponsor"
-import { assertSponsorFunded, claimPayment, feeShortfall, l1Io, l2Io } from "./sponsor-io"
+import { assertSponsorFunded, claimPayment, feeShortfall, l1Io, l2Io, secretHashOf } from "./sponsor-io"
 
 const A = (n: number): Address => `0x${n.toString(16).padStart(40, "0")}`
 const W = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
@@ -187,6 +188,14 @@ describe("a sender-paid preflight", () => {
 		expect(await refusal(preflight(DEPLOYER_L2, 2n * LIMIT, false))).toMatch(/^account: the L2 deployer .* is not deployed/)
 		// The same deployer with the SponsoredFPC paying is refused for the sponsor's empty balance.
 		expect(await refusal(preflight(DEPLOYER_L2, 2n * LIMIT, true, "sponsor"))).toMatch(/^funds: the SponsoredFPC .* holds no Fee Juice/)
+	})
+})
+
+describe("secretHashOf", () => {
+	it("gives the hash generateClaimSecret pairs with its secret, and none for a secret that is no field element", async () => {
+		const [secret, hash] = await generateClaimSecret()
+		expect(await secretHashOf(secret.toString() as Hex)).toBe(hash.toString())
+		for (const bad of ["0x2g", `0x${"f".repeat(64)}`, "secret"]) expect(await secretHashOf(bad as Hex), bad).toBeUndefined()
 	})
 })
 
