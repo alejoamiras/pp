@@ -8,14 +8,14 @@ import type { Hash, Hex } from "viem"
 import { GuardError } from "./guards"
 import type { JournalBinding, TopUpJournal } from "./sponsor"
 
-/** The portal's event for one deposit: the L1→L2 message hash and its leaf index. */
-export type DepositSeen = { txHash: Hash; key: Hex; index: bigint }
+/** The portal's event for one deposit: the L1→L2 message hash, its leaf index and the L1 block it landed in. */
+export type DepositSeen = { txHash: Hash; key: Hex; index: bigint; block: bigint }
 
 /**
  * What the node says of the claim's message: not in the tree yet, claimable, consumed only in a proposed
- * block, or consumed at a checkpointed or proven block.
+ * block, or consumed at a checkpointed, proven or finalized block.
  */
-export type ClaimState = "missing" | "found" | "consuming" | "checkpointed" | "proven"
+export type ClaimState = "missing" | "found" | "consuming" | "checkpointed" | "proven" | "finalized"
 
 export type ClaimSend = "checkpointed" | "reverted" | "unresolved"
 
@@ -39,6 +39,8 @@ export type TopUpIo = {
 	deposit(j: TopUpJournal): Promise<{ txHash: Hash; seen?: DepositSeen }>
 	/** The portal's event for the journal's recipient, amount and secret hash, in the deployer's transaction at its nonce. */
 	findDeposit(j: TopUpJournal, toBlock: bigint | "latest"): Promise<DepositSeen | undefined>
+	/** Whether the read endpoint serves a receipt for `txHash`. */
+	hasReceipt(txHash: Hash): Promise<boolean>
 	/** Absent in a deposit-only run. */
 	l2?: {
 		/** @throws GuardError unless the L2 deployer can send a transaction the SponsoredFPC pays for */
@@ -71,7 +73,7 @@ const REFIND_EVERY = 12
 /** FeeJuice keeps balances as u128. */
 const AMOUNT_CEILING = 2n ** 128n
 
-const LANDED: readonly ClaimState[] = ["checkpointed", "proven"]
+const LANDED: readonly ClaimState[] = ["checkpointed", "proven", "finalized"]
 
 /** Whole mints that bring `balance` to at least `amount`. */
 export const mintsFor = (amount: bigint, balance: bigint, mintAmount: bigint): number =>
@@ -106,18 +108,21 @@ async function openJournal(io: TopUpIo, req: TopUpRequest): Promise<TopUpJournal
 	const j = read.claim?.landed ? await landedJournal(io, req, read) : read
 	if (j === undefined || j === "claimed") return j
 	if (req.fresh) throw new GuardError("journal", "the journal's top-up has not claimed yet; run without --new to finish it")
-	if (BigInt(j.to) !== BigInt(req.to) || j.mints !== req.mints)
+	if (!sameTopUp(j, req))
 		throw new GuardError("journal", `the journal's top-up is ${j.mints} mints to ${j.to}; finish it with those before another`)
 	return j
 }
+
+const sameTopUp = (j: TopUpJournal, req: TopUpRequest) => BigInt(j.to) === BigInt(req.to) && j.mints === req.mints
 
 /** The claim's hash as a report field, when this journal's run sent it. */
 const claimTx = (j: TopUpJournal): Record<string, Hex> => (j.claim?.txHash ? { claimTx: j.claim.txHash } : {})
 
 /**
  * A journal whose claim landed: done while the node, where there is one, still shows the message consumed at a
- * checkpoint, and archived under `--new` once it shows it proven; reopened, and written so, when a pruned block
- * took the claim away.
+ * checkpoint, and archived under `--new` once it shows it finalized; reopened, and written so, when a pruned
+ * block took the claim away.
+ * @throws GuardError `journal` for argv naming another top-up without `--new`, or `--new` before finality
  */
 async function landedJournal(io: TopUpIo, req: TopUpRequest, j: TopUpJournal): Promise<TopUpJournal | undefined | "claimed"> {
 	const state = await io.l2?.claimState(j)
@@ -128,19 +133,25 @@ async function landedJournal(io: TopUpIo, req: TopUpRequest, j: TopUpJournal): P
 		return reopened
 	}
 	if (req.fresh) {
-		// Only a proven block can no longer be pruned: a checkpointed claim archived here could vanish and leave its deposit unclaimed.
-		if (state !== "proven")
+		// Below finality an Ethereum reorganization can still take the claim's block away, and with it archived nothing would claim the deposit.
+		if (state !== "finalized")
 			throw new GuardError(
 				"journal",
 				state === undefined
-					? "--new needs the node to show the claim proven, and a deposit-only run reads no claim"
-					: "the claim is checkpointed and not proven yet; rerun --new once it is",
+					? "--new needs the node to show the claim finalized, and a deposit-only run reads no claim"
+					: `the claim is ${state} and not finalized yet; rerun --new once it is`,
 			)
 		io.report("journal-archived", { path: io.journal.archive("claimed") })
 		return undefined
 	}
+	// Another top-up typed without --new would otherwise end here as if it were done.
+	if (!sameTopUp(j, req))
+		throw new GuardError(
+			"journal",
+			`the journal's top-up of ${j.mints} mints to ${j.to} landed; start another with --new once the node shows it finalized`,
+		)
 	const fields = { to: j.to, amount: j.amount, ...claimTx(j) }
-	io.report("already-claimed", state === undefined ? fields : { ...fields, proven: state === "proven" })
+	io.report("already-claimed", state === undefined ? fields : { ...fields, state })
 	return "claimed"
 }
 
@@ -224,7 +235,7 @@ async function assertCanDeposit(io: TopUpIo, amount: bigint): Promise<void> {
 }
 
 function record(io: TopUpIo, j: TopUpJournal, seen: DepositSeen, event: string): TopUpJournal {
-	const next = { ...j, deposit: { txHash: seen.txHash, key: seen.key, index: seen.index.toString() } }
+	const next = { ...j, deposit: { txHash: seen.txHash, key: seen.key, index: seen.index.toString(), block: seen.block.toString() } }
 	io.journal.write(next)
 	io.report(event, { to: j.to, amount: j.amount, txHash: seen.txHash, key: seen.key, index: seen.index })
 	return next
@@ -238,9 +249,14 @@ function record(io: TopUpIo, j: TopUpJournal, seen: DepositSeen, event: string):
 async function refind(io: TopUpIo, j: TopUpJournal): Promise<TopUpJournal> {
 	const seen = await io.findDeposit(j, "latest")
 	const was = j.deposit
-	if (seen)
-		return was && BigInt(was.key) === BigInt(seen.key) && BigInt(was.index) === seen.index ? j : record(io, j, seen, "deposit-moved")
-	if ((await io.nonces()).mined > j.depositNonce) return j
+	if (seen) {
+		const same = was && BigInt(was.key) === BigInt(seen.key) && BigInt(was.index) === seen.index && BigInt(was.block) === seen.block
+		return same ? j : record(io, j, seen, "deposit-moved")
+	}
+	const n = await io.nonces()
+	if (n.mined > j.depositNonce) return j
+	// An endpoint behind the deposit's block, or one still serving its receipt, has not seen it leave.
+	if (was && (n.block < BigInt(was.block) || (await io.hasReceipt(was.txHash)))) return j
 	const { deposit: _, ...unsent } = j
 	io.journal.write(unsent)
 	throw new GuardError(

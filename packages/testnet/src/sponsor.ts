@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto"
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { withFileLock } from "@pp/run-isolation/lock"
 import { type Address, type Hash, type Hex, isAddressEqual, parseAbi, type PublicClient } from "viem"
@@ -53,7 +54,7 @@ export function mintCount(value: string | undefined, many: boolean): number {
  * The L2 recipient argv names: `sponsor` is the file's SponsoredFPC, which must be the canonical one
  * `canonical` derives; anything else must be a nonzero field element, since the portal hashes any 32 bytes
  * into a message that no claim can then consume.
- * @throws GuardError `argv` for a malformed, zero, out-of-field or missing recipient, `contracts` for a file's FPC that is not the canonical one
+ * @throws GuardError `argv` for a malformed, zero, out-of-field, off-curve or missing recipient, `contracts` for a file's FPC that is not the canonical one
  */
 export async function recipientOf(value: string | undefined, fpc: Hex, canonical: () => Promise<string>): Promise<Hex> {
 	if (value === undefined) throw new GuardError("argv", "--to takes `sponsor` or a 32-byte L2 address")
@@ -66,6 +67,9 @@ export async function recipientOf(value: string | undefined, fpc: Hex, canonical
 	if (!/^0x[0-9a-fA-F]{64}$/.test(value)) throw new GuardError("argv", `--to ${value} is neither \`sponsor\` nor a 32-byte L2 address`)
 	if (BigInt(value) === 0n || BigInt(value) >= Fr.MODULUS)
 		throw new GuardError("argv", `--to ${value} is zero or outside the Aztec field`)
+	// FeeJuice credits any word, and one with no point on the curve is no account or contract's address.
+	if (!(await AztecAddress.fromStringUnsafe(value).isValid()))
+		throw new GuardError("argv", `--to ${value} is not an address any account or contract can have`)
 	return value.toLowerCase() as Hex
 }
 
@@ -157,7 +161,7 @@ export type TopUpJournal = JournalBinding & {
 	depositNonce: number
 	/** A block before the deposit, where the search for its event starts. */
 	fromBlock: string
-	deposit?: { txHash: Hash; key: Hex; index: string }
+	deposit?: { txHash: Hash; key: Hex; index: string; block: string }
 	/** `landed` once the node showed the message consumed at a checkpointed block; no hash when another sender claimed it. */
 	claim?: { txHash?: Hex; landed: boolean }
 }

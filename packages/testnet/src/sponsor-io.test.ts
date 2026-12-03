@@ -1,6 +1,14 @@
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { sponsoredFpcAddress } from "@pp/bridge-core"
-import { type Address, encodeAbiParameters, encodeEventTopics, type Hash, type Hex, type PublicClient } from "viem"
+import {
+	type Address,
+	encodeAbiParameters,
+	encodeEventTopics,
+	type Hash,
+	type Hex,
+	type PublicClient,
+	TransactionReceiptNotFoundError,
+} from "viem"
 import { describe, expect, it } from "vitest"
 import { FEE_JUICE_PORTAL_ABI, type TopUpJournal } from "./sponsor"
 import { assertSponsorFunded, l1Io, l2Io } from "./sponsor-io"
@@ -75,7 +83,50 @@ describe("findDeposit", () => {
 			[100n, 5_099n],
 			[5_100n, 5_199n],
 		])
-		expect(await io.findDeposit(J, "latest")).toEqual({ txHash: W(0xf0), key: W(0xf1), index: 5n })
+		expect(await io.findDeposit(J, "latest")).toEqual({ txHash: W(0xf0), key: W(0xf1), index: 5n, block: 5_200n })
+	})
+})
+
+describe("hasReceipt", () => {
+	it("reads a missing receipt as none, and lets every other failure through", async () => {
+		const io = (fail?: Error) =>
+			l1Io({
+				l1: {
+					getTransactionReceipt: async () => {
+						if (fail) throw fail
+						return {}
+					},
+				} as unknown as PublicClient,
+				send: {} as PublicClient,
+				sender: { wallet: {} } as never,
+				deployer: DEPLOYER,
+				c: { portal: PORTAL, fee: A(1), handler: A(2), inbox: A(3), mintAmount: 1000n },
+			})
+		expect(await io().hasReceipt(W(1))).toBe(true)
+		expect(await io(new TransactionReceiptNotFoundError({ hash: W(1) })).hasReceipt(W(1))).toBe(false)
+		await expect(io(new Error("rate limited")).hasReceipt(W(1))).rejects.toThrow("rate limited")
+	})
+})
+
+describe("claimState", () => {
+	it("names the deepest block at which the node shows the message consumed", async () => {
+		const TAGS = ["latest", "checkpointed", "proven", "finalized"]
+		const state = async (consumedTo: number, inTree = true) => {
+			const node = {
+				getL1ToL2MessageMembershipWitness: async () => (inTree ? [0n, {}] : undefined),
+				findLeavesIndexes: async (tag: string) => [TAGS.indexOf(tag) < consumedTo ? 1n : undefined],
+			}
+			const j = { ...J, deposit: { txHash: W(9), key: W(10), index: "1", block: "5" } }
+			return l2Io({} as never, node as never, W(1)).io.claimState(j)
+		}
+		expect(await Promise.all([0, 1, 2, 3, 4].map((n) => state(n)))).toEqual([
+			"found",
+			"consuming",
+			"checkpointed",
+			"proven",
+			"finalized",
+		])
+		expect(await state(0, false)).toBe("missing")
 	})
 })
 

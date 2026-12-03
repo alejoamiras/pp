@@ -107,16 +107,17 @@ function fake(o: { balance?: bigint; allowance?: bigint; claiming?: boolean } = 
 			const txHash = word(3000 + s.sends.length) as Hash
 			mine()
 			if (s.revertDeposit) return { txHash }
-			const seen = { txHash, key: word(4000 + s.events.length), index: BigInt(s.events.length) }
-			s.events.push({ ...seen, block: s.block, secretHash: j.secretHash })
+			const seen = { txHash, key: word(4000 + s.events.length), index: BigInt(s.events.length), block: s.block }
+			s.events.push({ ...seen, secretHash: j.secretHash })
 			if (s.lostReceipt) throw new Error("the run died before the receipt")
 			return { txHash, seen }
 		},
 		async findDeposit(j, upTo) {
 			const toBlock = upTo === "latest" ? s.block : upTo
 			const e = s.events.find((x) => x.secretHash === j.secretHash && x.block >= BigInt(j.fromBlock) && x.block <= toBlock)
-			return e && { txHash: e.txHash, key: e.key, index: e.index }
+			return e && { txHash: e.txHash, key: e.key, index: e.index, block: e.block }
 		},
+		hasReceipt: async (txHash) => s.events.some((e) => e.txHash === txHash),
 		report: (event) => {
 			s.reports.push(event)
 		},
@@ -192,8 +193,12 @@ describe("a top-up", () => {
 		await topUp(io, REQ)
 		const sent = s.sends.length
 		expect(await topUp(io, REQ)).toBe(0)
-		expect(await topUp(io, { ...REQ, mints: 5 })).toBe(0)
-		expect([s.sends.length - sent, s.reports.slice(-2)]).toEqual([0, ["already-claimed", "already-claimed"]])
+		// Another top-up typed without --new must not end as if done.
+		expect([await refusal(topUp(io, { ...REQ, mints: 5 })), await refusal(topUp(io, { ...REQ, to: word(9) }))]).toEqual([
+			"journal",
+			"journal",
+		])
+		expect([s.sends.length - sent, s.reports.at(-1)]).toEqual([0, "already-claimed"])
 		s.messages.set(s.journal?.deposit?.key as Hex, "found")
 		s.crash = "prove"
 		expect([await refusal(topUp(io, REQ)), s.journal?.claim?.landed]).toEqual(["error: crash at prove", false])
@@ -331,10 +336,19 @@ describe("a top-up", () => {
 		s.events[0] = { ...(s.events[0] as (typeof s.events)[0]), key: word(4999), index: 5n }
 		expect(await topUp(io, REQ)).toBe(0)
 		expect([s.journal?.deposit, s.reports.includes("deposit-moved"), s.messages.get(was)]).toEqual([
-			{ txHash: s.events[0]?.txHash, key: word(4999), index: "5" },
+			{ txHash: s.events[0]?.txHash, key: word(4999), index: "5", block: s.events[0]?.block.toString() },
 			true,
 			undefined,
 		])
+		// Re-included at the same index and key in a later block, it is recorded at that block.
+		const b = fake()
+		b.s.crash = "prove"
+		await refusal(topUp(b.io, REQ))
+		b.s.messages.delete(b.s.journal?.deposit?.key as Hex)
+		b.s.block++
+		b.s.events[0] = { ...(b.s.events[0] as (typeof b.s.events)[0]), block: b.s.block }
+		expect(await topUp(b.io, REQ)).toBe(0)
+		expect([b.s.journal?.deposit?.block, b.s.reports.includes("deposit-moved")]).toEqual([b.s.block.toString(), true])
 	})
 
 	it("drops a deposit that left the chain with its nonce free, and a rerun sends it again at that nonce with its secret", async () => {
@@ -358,6 +372,34 @@ describe("a top-up", () => {
 				1,
 				nonce,
 				s.events[0]?.txHash,
+			])
+		}
+	})
+
+	it("keeps its deposit when one read answers below the deposit's block, or misses it while the receipt is still served", async () => {
+		for (const lag of ["head", "logs"] as const) {
+			const { s, io } = fake()
+			const [deposit, find, nonces] = [io.deposit, io.findDeposit, io.nonces]
+			let armed = false
+			io.deposit = async (j) => {
+				const sent = await deposit(j)
+				armed = true
+				return sent
+			}
+			io.findDeposit = async (j, upTo) => (armed && upTo === "latest" ? undefined : find(j, upTo))
+			// An endpoint below the deposit's block serves no receipt for it either.
+			if (lag === "head") io.hasReceipt = async () => false
+			io.nonces = async () => {
+				const n = await nonces()
+				if (!armed) return n
+				armed = false
+				return { ...n, mined: n.mined - 1, block: lag === "head" ? n.block - 1n : n.block }
+			}
+			expect(await topUp(io, REQ), lag).toBe(0)
+			expect([count(s.sends, "deposit"), s.journal?.deposit?.txHash, s.journal?.claim?.landed], lag).toEqual([
+				1,
+				s.events[0]?.txHash,
+				true,
 			])
 		}
 	})
@@ -393,7 +435,7 @@ describe("a top-up", () => {
 		expect(await refusal(topUp(w.io, REQ))).toMatch(/still consuming/)
 	})
 
-	it("holds a journal to its chain, portal, deployer, recipient and mints, and starts another only with --new after a proven claim", async () => {
+	it("holds a journal to its chain, portal, deployer, recipient and mints, and starts another only with --new after a finalized claim", async () => {
 		const { s, io } = fake()
 		s.crash = "prove"
 		await refusal(topUp(io, REQ))
@@ -408,13 +450,16 @@ describe("a top-up", () => {
 			expect(await refusal(topUp(io, { ...REQ, ...other })), JSON.stringify(other)).toBe("journal")
 		await topUp(io, REQ)
 		expect(await refusal(topUp(io, { ...REQ, bind: { ...BIND, chainId: 1 } }))).toBe("journal")
-		// A checkpointed claim can still be pruned, and a run with no claim side cannot tell.
+		// A claim below finality can still be taken away, and a run with no claim side cannot tell.
 		const { l2: _, ...depositOnly } = io
-		expect([await refusal(topUp(io, { ...REQ, fresh: true })), await refusal(topUp(depositOnly, { ...REQ, fresh: true }))]).toEqual([
-			"journal",
-			"journal",
-		])
-		s.messages.set(s.journal?.deposit?.key as Hex, "proven")
+		const key = s.journal?.deposit?.key as Hex
+		const early = []
+		for (const state of ["checkpointed", "proven"] as const) {
+			s.messages.set(key, state)
+			early.push(await refusal(topUp(io, { ...REQ, fresh: true })))
+		}
+		expect([...early, await refusal(topUp(depositOnly, { ...REQ, fresh: true }))]).toEqual(["journal", "journal", "journal"])
+		s.messages.set(key, "finalized")
 		expect(await topUp(io, { ...REQ, fresh: true })).toBe(0)
 		expect([s.archived, count(s.sends, "deposit")]).toEqual([["claimed"], 2])
 	})

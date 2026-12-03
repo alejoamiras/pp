@@ -48,11 +48,12 @@ describe("mintCount", () => {
 
 describe("recipientOf", () => {
 	const FPC = W(0x2d)
-	it("resolves sponsor to the file's FPC only when it is the canonical one, and takes a 32-byte word otherwise", async () => {
+	it("resolves sponsor to the file's FPC only when it is the canonical one, and takes a 32-byte address otherwise", async () => {
 		expect(await recipientOf("sponsor", FPC, async () => FPC)).toBe(FPC)
 		expect(await guardOf(() => recipientOf("sponsor", FPC, async () => W(7)))).toBe("contracts")
 		expect(await recipientOf(W(0xab).toUpperCase().replace("0X", "0x"), FPC, async () => FPC)).toBe(W(0xab))
-		for (const bad of [undefined, A(5), `${W(1)}00`, "sponsors", W(0), `0x${Fr.MODULUS.toString(16).padStart(64, "0")}`])
+		// W(3) has no point on the curve.
+		for (const bad of [undefined, A(5), `${W(1)}00`, "sponsors", W(0), `0x${Fr.MODULUS.toString(16).padStart(64, "0")}`, W(3)])
 			expect(await guardOf(() => recipientOf(bad, FPC, async () => FPC)), bad).toBe("argv")
 		const top = `0x${(Fr.MODULUS - 1n).toString(16).padStart(64, "0")}`
 		expect(await recipientOf(top, FPC, async () => FPC)).toBe(top)

@@ -10,7 +10,16 @@ import { computeFeeJuiceMessageNullifier, lookUpL1ToL2MessageWitness } from "@az
 import { TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { sponsoredFpcAddress } from "@pp/bridge-core"
 import { account, device, sendAndWait } from "@pp/bridge-core/account"
-import { type Address, erc20Abi, type Hash, type Hex, isAddressEqual, parseEventLogs, type PublicClient } from "viem"
+import {
+	type Address,
+	erc20Abi,
+	type Hash,
+	type Hex,
+	isAddressEqual,
+	parseEventLogs,
+	type PublicClient,
+	TransactionReceiptNotFoundError,
+} from "viem"
 import { l2AddressOf } from "./accounts"
 import type { l1Sender } from "./cli/wallet"
 import { GuardError } from "./guards"
@@ -73,7 +82,7 @@ function depositsIn(c: FeeContracts, j: TopUpJournal, logs: Parameters<typeof pa
 				l.args.amount === BigInt(j.amount) &&
 				sameWord(l.args.secretHash, j.secretHash),
 		)
-		.map((l) => ({ txHash: l.transactionHash, key: l.args.key, index: l.args.index }))
+		.map((l) => ({ txHash: l.transactionHash, key: l.args.key, index: l.args.index, block: l.blockNumber }))
 }
 
 /** The deployer's fee asset balance and allowance to the portal; no key. */
@@ -125,6 +134,14 @@ export function l1Io(s: L1Side): Omit<TopUpIo, "journal" | "l2" | "report"> {
 			}
 			return undefined
 		},
+		hasReceipt: (hash) =>
+			s.l1.getTransactionReceipt({ hash }).then(
+				() => true,
+				(e: unknown) => {
+					if (e instanceof TransactionReceiptNotFoundError) return false
+					throw e
+				},
+			),
 	}
 }
 
@@ -168,12 +185,13 @@ export function l2Io(d: TestnetDeployment & Required<Pick<TestnetDeployment, "br
 		async claimState(j) {
 			const key = Fr.fromString(deposited(j).key)
 			const nullifier = await computeFeeJuiceMessageNullifier(key, Fr.fromString(j.secret))
-			const at = async (tag: "latest" | "checkpointed" | "proven") =>
+			const at = async (tag: "latest" | "checkpointed" | "proven" | "finalized") =>
 				(await lookUpL1ToL2MessageWitness(node, key, { contractAddress: ProtocolContractAddress.FeeJuice, nullifier }, tag)).type
 			const latest = await at("latest")
 			if (latest !== "nullified") return latest
 			if ((await at("checkpointed")) !== "nullified") return "consuming"
-			return (await at("proven")) === "nullified" ? "proven" : "checkpointed"
+			if ((await at("proven")) !== "nullified") return "checkpointed"
+			return (await at("finalized")) === "nullified" ? "finalized" : "proven"
 		},
 		claimPending: async (txHash) => LIVE.includes((await node.getTxReceipt(TxHash.fromString(txHash))).status),
 		async pause(round) {

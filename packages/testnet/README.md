@@ -123,10 +123,11 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `balance` (`seed`), `fees` (`deploy-pool`) and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce.
 - `journal`: `deploy`'s journal is already there; `fund-sponsor`'s is held by another run, belongs to
-  another chain, portal or deployer, holds another top-up than argv names, gets `--new` before the node
-  shows its claim proven (or in a `--deposit-only` run), holds a deposit whose nonce another send took or
-  that reverted (moved aside as void once that is final, kept until then), or held a deposit that left the
-  chain with its nonce free again (dropped from the journal, so the rerun sends it again).
+  another chain, portal or deployer, holds another top-up than argv names (landed or not; a landed one
+  needs `--new`), gets `--new` before the node shows its claim finalized (or in a `--deposit-only` run),
+  holds a deposit whose nonce another send took or that reverted (moved aside as void once that is final,
+  kept until then), or held a deposit that left the chain with its nonce free again (dropped from the
+  journal, so the rerun sends it again).
 - `env`: a canary rehearsal's `PP_TESTNET_EPOCH_PROOF_BUDGET_MS` is not a whole number of milliseconds.
 - `funds`: a live `fund` checks its limits again before each top-up; `fund-sponsor` refuses while the L1
   deployer has transactions waiting, or holds or has approved less than it deposits, and before a deposit
@@ -134,9 +135,10 @@ read has signed and sent nothing. These refusals can also come after it, and the
   checks before its key read, or a transaction it pays for from the L2 deployer fails in simulation with fee
   enforcement on).
 
-Each comes before the run signs anything, except `funds`: a live `fund`'s exit 2 can follow top-ups it
-already sent, each named by its `funded` line, and `fund-sponsor`'s can follow its mints and approval,
-named by its `minted` and `approved` lines.
+Each comes before the run signs anything, except `funds` and `fund-sponsor`'s `journal`: a live `fund`'s
+`funds` can follow top-ups it already sent, each named by its `funded` line; `fund-sponsor`'s `funds` can
+follow its mints and approval, named by its `minted` and `approved` lines, and its `journal` can follow its
+own deposit, named by its `deposited` line, when that deposit then leaves the chain.
 
 | Command | Keys | Does |
 |---|---|---|
@@ -164,7 +166,7 @@ deployer whatever generation file names them, mode 600, synced to disk before ea
 and the nonce its deposit takes, written before the deposit is sent, then the deposit's message and the
 claim; never a key. One run at a time holds it, through `journal.json.lock`. The secret lets anyone claim
 that deposit for its recipient and nothing else, so the file is sensitive until the claim lands and may be
-deleted once a run reports it `already-claimed` with `proven: true`. Deleting it earlier loses the claim,
+deleted once a run reports it `already-claimed` with `state: finalized`. Deleting it earlier loses the claim,
 and a run after that starts a new top-up. A rerun finishes the journal's top-up: it never deposits again
 once that deposit is on chain (it looks for the deployer's own transaction at the journal's nonce, and
 again while the message is missing, in case a reorganization moved or dropped it), re-sends one that never
@@ -172,8 +174,10 @@ went out at the same nonce with the same secret, waits on a claim the node still
 proposed block instead of proving another, and once the node shows the claim consumed at a checkpointed
 block sends nothing and says so. A claim the node no longer shows consumed, as after a pruned block, is
 claimed again. `--new` moves a journal aside and starts the next only once the node shows its claim
-proven. On a fork it runs `--deposit-only`, with the handler named by
-`--fee-asset-handler` and checked on chain; elsewhere `--deposit-only` still reads the handler from the node.
+finalized; without it, a run naming another recipient or mint count than a landed journal is refused. On a
+fork it runs `--deposit-only`, with the handler named by `--fee-asset-handler` and checked on chain;
+elsewhere `--deposit-only` still reads the handler from the node, and checks only that the SponsoredFPC
+holds some Fee Juice, not that it holds enough for the claim a later run makes.
 
 `pause` prints a `pause-failed` line with a code and the nonce to act on. PAUSE_UNCONFIRMED also
 carries the last send's hash and a `reason` in fixed words; PAUSE_STALLED and PAUSE_UNFINALIZED carry

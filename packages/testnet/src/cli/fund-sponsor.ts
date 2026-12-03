@@ -7,9 +7,10 @@
 // against the others. The claim secret is journaled, with the nonce the deposit takes, before the deposit is
 // sent, and one run at a time holds the journal: a rerun finishes the journal's top-up, never deposits for one
 // already on chain, and sends nothing once the node shows its claim consumed at a checkpoint; `--new` starts
-// another only once the node shows it proven. The journal is one per chain, portal and deployer. Before the first deposit the L2 deployer must be able to send a transaction the
-// SponsoredFPC pays for, and a deposit-only run off a fork refuses a sponsor with no Fee Juice. `--quote`
-// loads no key and sends nothing. A fork has no node: it runs `--deposit-only`, naming the handler with
+// another only once the node shows it finalized, and argv naming another top-up without it is refused. The
+// journal is one per chain, portal and deployer. Before the first deposit the L2 deployer must be able to
+// send a transaction the SponsoredFPC pays for; a deposit-only run off a fork checks only that the sponsor
+// holds some Fee Juice, not enough for the claim. `--quote` loads no key and sends nothing. A fork has no node: it runs `--deposit-only`, naming the handler with
 // `--fee-asset-handler`.
 import { ProtocolContractAddress } from "@aztec-labs/aztec.js/protocol"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
