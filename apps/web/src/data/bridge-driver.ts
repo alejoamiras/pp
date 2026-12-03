@@ -236,6 +236,8 @@ interface Binding {
 interface State {
 	deps: DriverDeps
 	seq: number
+	/** Bumped by every Check again, so an older reading of the note never replaces its answer. */
+	looks: number
 	binding: Binding | null
 	active: Set<bigint>
 	/** Notes with a transaction pending at the RPC, from the session's answer or the last reconciliation. */
@@ -271,11 +273,21 @@ async function asBatchRun<T>(st: State, signal: AbortSignal, send: () => Promise
 }
 
 /** Why a send from this context to `rawRecipient` must not start, or `null`. */
+/** Why the Ethereum side, as a screen shows it or as it stands, cannot send to this deployment. */
+function walletRefusal(c: Pick<ShownContext, "owner" | "account" | "chainId">, chainId: number): UiCode | null {
+	if (c.owner === null) return "SESSION_CLOSED"
+	if (c.account === null) return "NO_SENDER"
+	if (c.chainId !== chainId) return "CHAIN_MISMATCH"
+	if (isAddressEqual(c.account, c.owner)) return "SENDER_IS_OWNER"
+	return null
+}
+
+/** Whether a screen's context is one the page sends from; one it refused binds no later send to it. */
+export const sendsFrom = (shown: ShownContext, chainId: number): boolean => walletRefusal(shown, chainId) === null
+
 function contextRefusal(rawRecipient: string, ctx: LiveContext, chainId: number): UiCode | null {
-	if (ctx.owner === null) return "SESSION_CLOSED"
-	if (ctx.account === null) return "NO_SENDER"
-	if (ctx.chainId !== chainId) return "CHAIN_MISMATCH"
-	if (isAddressEqual(ctx.account, ctx.owner)) return "SENDER_IS_OWNER"
+	const refused = walletRefusal(ctx, chainId)
+	if (refused !== null) return refused
 	const recipient = parseAztecAddress(rawRecipient)
 	if (recipient === null) return "RECIPIENT_INVALID"
 	if (ctx.epoch === null || !ctx.aztecAccounts.includes(recipient)) return "RECIPIENT_NOT_IN_WALLET"
@@ -377,6 +389,8 @@ function remember(st: State, code: UiCode, note: bigint | null): void {
 interface RunState {
 	during: Failure["during"]
 	handedOff: boolean
+	/** The preflight this run hands to bridge-core, which consumes it before asking the wallet. */
+	binding: Binding | null
 }
 
 /** What a failed Submit means; nothing here resends. */
@@ -414,11 +428,12 @@ function sendHooks(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal, r
 		// Aborting stops a wallet request only before it starts; one already issued still needs its
 		// outcome remembered, so the caller's catch runs `outcome` for an aborted run too.
 		handoff: () => {
+			// bridge-core consumed the preflight before asking, so a refused handoff spends it too.
+			if (run.binding) run.binding.consumed = true
 			// viem can call this twice for one send (a -32601 retried as wallet_sendTransaction): a refused second call hands nothing off.
 			run.handedOff = false
 			assertLive(st, a, signal)
 			run.handedOff = true
-			if (st.binding) st.binding.consumed = true
 			run.during = "submitted"
 			emit({ type: "handoff" })
 		},
@@ -484,6 +499,33 @@ async function priorOutcome(st: State, a: Attempt): Promise<BridgeEvent | null> 
 	}
 }
 
+/** bridge-core's answers about the note's earlier attempt rather than this run: they stay the stop. */
+const ABOUT_EARLIER: ReadonlySet<UiCode> = new Set(["UNCERTAIN", "IN_FLIGHT", "CONSUMED_ELSEWHERE"])
+
+type Failed = Extract<BridgeEvent, { type: "failed" }>
+
+/** A Send again that stopped before its handoff, on a screen it still owns, for a reason of its own run. */
+const resendStopped = (flags: Flags, run: RunState, signal: AbortSignal, e: BridgeEvent): e is Failed =>
+	flags.acceptUncertain === true && !run.handedOff && !signal.aborted && e.type === "failed" && !ABOUT_EARLIER.has(e.failure.code)
+
+/**
+ * After a Send again stopped before its handoff, which sent nothing: Check again's reading of the note,
+ * taken once the note is free and dropped as Check again's is once a Submit has started or the screen
+ * was replaced. A failed read leaves the stop as it was put back.
+ */
+async function reread(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal): Promise<BridgeRecordView | null> {
+	const { seq, looks } = st
+	try {
+		const found = await checkAttempt(st.deps.session, a.note, a.recipient)
+		if (signal.aborted || st.seq !== seq || st.looks !== looks) return null
+		const event = foundEvent(st, found, a.note)
+		emit(event)
+		return event.type === "record" ? event.record : null
+	} catch {
+		return null
+	}
+}
+
 /**
  * Check again: what the journal and the chain show for the note, and nothing more. It never proves or
  * sends, whatever it finds; Send again is the one way to send while an attempt may be out. An answer
@@ -498,6 +540,7 @@ async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: A
 		dispatch({ type: "refused", code: "RECIPIENT_INVALID" })
 		return null
 	}
+	st.looks += 1
 	const seq = st.seq
 	const stale = () => signal.aborted || st.seq !== seq
 	let event: BridgeEvent
@@ -545,7 +588,7 @@ async function submit(
 	st.active.add(n)
 	const a = freeze(st, { note: n, amount: input.amount, recipient: input.recipient }, ctx)
 	emit({ type: "submit", attempt: a })
-	const run: RunState = { during: "preparing", handedOff: false }
+	const run: RunState = { during: "preparing", handedOff: false, binding: null }
 	const hooks = sendHooks(st, a, emit, signal, run)
 	try {
 		const prior = flags.acceptUncertain ? null : await priorOutcome(st, a)
@@ -555,16 +598,24 @@ async function submit(
 		}
 		const proved = await prepareAndProve(st, a, emit, signal)
 		run.during = "prepared"
+		run.binding = st.binding
 		emit({ type: "proved" })
 		const record = await st.deps.session.submit(proved, a, hooks, flags.acceptUncertain ? { acceptUncertain: true } : undefined)
 		emit({ type: "record", record })
 		return record
 	} catch (err) {
-		emit(outcome(st, err, a, run))
-		return null
+		const stopped = outcome(st, err, a, run)
+		if (!resendStopped(flags, run, signal, stopped)) {
+			emit(stopped)
+			return null
+		}
+		// The stop it was pressed from comes back at once, the failure as its latest notice; the reading follows.
+		emit({ type: "refused", code: stopped.failure.code })
+		emit(failure("UNCERTAIN", "preparing"))
 	} finally {
 		st.active.delete(n)
 	}
+	return reread(st, a, emit, signal)
 }
 
 async function follow(st: State, record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal): Promise<void> {
@@ -894,10 +945,11 @@ async function runBatch(
 	const attempts = picks.map((p) => freeze(st, { note: p.note, amount: p.amount, recipient }, ctx))
 	const first = attempts[0] as Attempt
 	emit({ type: "batch", attempts })
-	const run: RunState = { during: "preparing", handedOff: false }
+	const run: RunState = { during: "preparing", handedOff: false, binding: null }
 	try {
 		const proofs = await proveAll(st, attempts, emit, signal)
 		run.during = "prepared"
+		run.binding = st.binding
 		emit({ type: "proved" })
 		const outcomes = await sendAll(st, proofs, attempts, sendHooks(st, first, emit, signal, run))
 		for (const o of outcomes) if (o.outcome !== "bridged") remember(st, o.code, o.note)
@@ -1210,6 +1262,7 @@ export function createBridgeDriver(deps: DriverDeps) {
 	const st: State = {
 		deps,
 		seq: 0,
+		looks: 0,
 		binding: null,
 		active,
 		inFlight: new Set(),

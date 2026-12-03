@@ -1113,6 +1113,23 @@ describe("a bridge of several notes that did not all go through", () => {
 		expect(app.control.state().bridges.find((b) => b.state === "mined")?.amount).toBe((60n * USDC).toString())
 	})
 
+	test("an unconfirmed note's Send again refused before it starts opens that note's uncertain stop, the refusal below it", async () => {
+		const app = await home(storeWith(B60))
+		await openMain(app, "160")
+		app.control.failNext("send", "LOST")
+		await submit(app)
+		await screen.findByRole("alert")
+		// Refused before its run starts: the wallet moved off the network the batch screen showed.
+		act(() => app.control.setL1Chain(1))
+		await app.user.click(pickRow(B).getByRole("button", { name: "Send again" }))
+		const line = await screen.findByText(/^Your wallet changed; nothing was sent\. Switch your Ethereum wallet back to/)
+		const alert = screen.getByRole("alert")
+		within(alert).getByText(UNCERTAIN_WORST_CASE)
+		expect(buttonsOf(alert)).toEqual(["Check again", "Send again"])
+		expect(alert.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+		expect(app.control.state().sent.l1).toBe(0)
+	})
+
 	test("with a note ready to claim it offers the network switch, and its Send the rest waits while that claim is out", async () => {
 		const app = await home(storeWith(B60, C40))
 		await openMain(app, "200")

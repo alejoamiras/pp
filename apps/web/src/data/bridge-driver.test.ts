@@ -893,6 +893,173 @@ describe("the bridge driver", () => {
 	})
 
 	test.each([
+		["open, nothing on chain", "open", { code: "UNCERTAIN", offer: "send-again" }],
+		["unreadable", "unread", { code: "UNCERTAIN", offer: "send-again" }],
+		["cleared elsewhere, the note unspent", "cleared", { code: "UNCERTAIN", offer: "send-again" }],
+		["closed by a revert", "reverted", { code: "REVERTED", offer: "prove-again" }],
+		["open, the bridge's event on chain", "seen", "mined"],
+		["closed, the bridge claimed", "claimed", "claimed"],
+	] as const)(
+		"a Send again stopped before its handoff, its note's journal %s: the failure is a notice, and Check again's reading the stop",
+		async (_name, journal, stop) => {
+			const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+			const base = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n }
+			const hash = `0x${"ef".repeat(32)}` as Hex
+			const records: Record<typeof journal, BridgeRecordView[]> = {
+				open: [{ ...base, step: "submitted" }],
+				unread: [],
+				cleared: [],
+				reverted: [{ ...base, l1TxHash: hash, step: { error: "REVERTED" } }],
+				seen: [{ ...base, step: "submitted" }],
+				claimed: [{ ...base, l1TxHash: hash, step: "claimed" }],
+			}
+			h.session.records = async () => {
+				if (journal === "unread") throw new Error("socket closed")
+				return records[journal]
+			}
+			if (journal === "seen") h.session.recover = async () => [{ ...base, step: "mined" }]
+			const record = await h.submit(INPUT, { acceptUncertain: true })
+			expect(h.machine().notices).toEqual([{ kind: "refused", code: "SPONSOR_SHORT" }])
+			if (typeof stop === "string") expect([record?.step, h.machine().step]).toEqual([stop, stop])
+			else expect(h.machine().failure).toMatchObject(stop)
+		},
+	)
+
+	test.each(["IN_FLIGHT", "CONSUMED_ELSEWHERE", "UNCERTAIN"] as const)(
+		"a Send again bridge-core answers %s before its handoff keeps that answer about the earlier send as the stop",
+		async (code) => {
+			const h = harness({ submitThrows: new BridgeFailure(code) })
+			h.session.records = vi.fn(async () => [])
+			await h.submit(INPUT, { acceptUncertain: true })
+			expect([h.machine().failure?.code, h.machine().notices]).toEqual([code, []])
+			expect(h.session.records).not.toHaveBeenCalled()
+		},
+	)
+
+	test("a Send again stopped before its handoff shows the open send at once, and frees the note while the reading is out", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
+		let reads = 0
+		h.session.records = async () => (reads++ === 0 ? new Promise<never>(() => {}) : [open])
+		void h.submit(INPUT, { acceptUncertain: true })
+		await vi.waitFor(() => expect(h.machine().failure).toMatchObject({ code: "UNCERTAIN", offer: "send-again" }))
+		expect(h.machine().notices).toEqual([{ kind: "refused", code: "SPONSOR_SHORT" }])
+		h.session.l1TxState = async () => "pending"
+		h.session.records = async () => [{ ...open, l1TxHash: `0x${"ef".repeat(32)}` as Hex }]
+		await h.check()
+		expect(h.machine().failure?.code).toBe("IN_FLIGHT")
+	})
+
+	test("a Send again stopped by a wallet change during its run brings the open send back; a plain Submit, a send past the handoff or a replaced screen does not", async () => {
+		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
+		const h = harness({ onFrame: CHANGES.chain })
+		h.session.records = vi.fn(async () => [open])
+		await h.submit(INPUT, { acceptUncertain: true })
+		expect([h.machine().failure?.code, h.machine().notices]).toEqual(["UNCERTAIN", [{ kind: "refused", code: "CONTEXT_CHANGED" }]])
+
+		// A plain Submit keeps its own failure as the stop, even once the journal holds an open attempt.
+		const plain = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		let reads = 0
+		plain.session.records = async () => (reads++ === 0 ? [] : [open])
+		await plain.submit()
+		expect([plain.machine().failure?.code, plain.machine().notices]).toEqual(["SPONSOR_SHORT", []])
+
+		const past = harness({ afterSend: new BridgeFailure("RPC_FAILED") })
+		past.session.records = vi.fn(async () => [open])
+		await past.submit(INPUT, { acceptUncertain: true })
+		expect([past.machine().failure?.code, past.machine().notices]).toEqual(["RPC_FAILED", []])
+		expect(past.session.records).not.toHaveBeenCalled()
+
+		const r = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		r.session.records = vi.fn(async () => [open])
+		r.hold("prove")
+		const run = r.submit(INPUT, { acceptUncertain: true })
+		await r.reached("prove")
+		r.supersede()
+		r.open("prove")
+		await run
+		expect(r.session.records).not.toHaveBeenCalled()
+		expect(r.events.at(-1)).toEqual({ type: "reset" })
+	})
+
+	test("the reading after a stopped Send again is dropped once another Submit of the note has started", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
+		let answer = (_r: BridgeRecordView[]) => {}
+		h.session.records = () => new Promise((r) => (answer = r))
+		const first = h.submit(INPUT, { acceptUncertain: true })
+		await vi.waitFor(() => expect(h.machine().failure?.code).toBe("UNCERTAIN"))
+		h.hold("prove")
+		const second = h.submit(INPUT, { acceptUncertain: true })
+		await h.reached("prove")
+		answer([{ ...open, step: "mined" }])
+		await first
+		expect(h.machine().phase).toBe("proving")
+		h.session.records = async () => []
+		h.open("prove")
+		await second
+	})
+
+	test("the reading after a stopped Send again is dropped once Check again has started, so it never replaces a newer answer", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
+		let answer = (_r: BridgeRecordView[]) => {}
+		h.session.records = () => new Promise((r) => (answer = r))
+		const run = h.submit(INPUT, { acceptUncertain: true })
+		await vi.waitFor(() => expect(h.machine().failure?.code).toBe("UNCERTAIN"))
+		const late = answer
+		h.session.l1TxState = async () => "pending"
+		h.session.records = async () => [{ ...open, l1TxHash: `0x${"ef".repeat(32)}` as Hex }]
+		await h.check()
+		expect(h.machine().failure?.code).toBe("IN_FLIGHT")
+		late([open])
+		expect(await run).toBeNull()
+		expect(h.machine().failure?.code).toBe("IN_FLIGHT")
+	})
+
+	test("a replaced screen's Send again reaching its handoff late spends its own preflight, never the newer screen's", async () => {
+		const h = harness()
+		await h.preflight()
+		let atSend = () => {}
+		const reachedSend = new Promise<void>((r) => (atSend = r))
+		let release = () => {}
+		h.session.submit = vi.fn(async (_p, _a, on) => {
+			await new Promise<void>((r) => {
+				release = r
+				atSend()
+			})
+			on.handoff()
+			throw new Error("unreachable")
+		})
+		const stale = h.submit(INPUT, { acceptUncertain: true })
+		await reachedSend
+		h.supersede()
+		await h.preflight()
+		release()
+		await stale
+		h.order.length = 0
+		h.session.submit = vi.fn(async () => MINED)
+		await h.submit(INPUT, { acceptUncertain: true })
+		expect(h.order[0]).toBe("prove")
+	})
+
+	test("a Send again refused at its handoff spends the preflight, so the next one renews it before proving", async () => {
+		const h = harness()
+		await h.preflight()
+		h.session.submit = vi.fn(async (_p, a, on) => {
+			Object.assign(h.ctx, { chainId: 1 })
+			on.handoff()
+			throw new Error("unreachable")
+		})
+		await h.submit(INPUT, { acceptUncertain: true })
+		Object.assign(h.ctx, { chainId: 31337 })
+		h.order.length = 0
+		h.session.submit = vi.fn(async () => MINED)
+		await h.submit(INPUT, { acceptUncertain: true })
+		expect(h.order.slice(0, 2)).toEqual(["preflight", "prove"])
+	})
+
+	test.each([
 		["no hash the chain knows", {}, "UNCERTAIN"],
 		["a hash pending at the RPC", { tx: "pending" }, "IN_FLIGHT"],
 		["its note spent by another transaction", { spent: true }, "CONSUMED_ELSEWHERE"],
