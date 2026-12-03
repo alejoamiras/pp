@@ -8,6 +8,7 @@ import { Contract, NO_WAIT } from "@aztec-labs/aztec.js/contracts"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { type AztecNode, waitForTx } from "@aztec-labs/aztec.js/node"
 import { type ExecutionPayload, mergeExecutionPayloads, TxHash, TxStatus } from "@aztec-labs/aztec.js/tx"
+import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
@@ -169,11 +170,26 @@ function sameChain(chain: Chain, node: { l1ChainId: number; rollupVersion: numbe
 }
 
 /**
+ * Whether the payload's fee payer, the SponsoredFPC, reads empty. A send it cannot pay is refused inside the
+ * wallet, past the handoff, where it reads as one that may have gone out. Only an empty read refuses: the fee
+ * limit the wallet will declare is unknown here, and a failed read leaves the wallet's own checks to decide.
+ */
+async function sponsorEmpty(node: AztecDeps["node"], payload: ExecutionPayload): Promise<boolean> {
+	if (payload.feePayer === undefined) return false
+	try {
+		return (await getFeeJuiceBalance(payload.feePayer, node as AztecNode)) === 0n
+	} catch {
+		return false
+	}
+}
+
+/**
  * One Aztec send. Every refusal is thrown before `handoff`, so the caller knows nothing was sent; past
  * it, only the wallet's no and a `NothingSent` are thrown. The grant is the connect's snapshot, and a
  * wallet can drop an account or move to another rollup over the same channel without disconnecting, so
  * its own answers are read again, its accounts last. The scopes it granted cannot be read back without
  * asking the user again; they stay the connect's.
+ * @throws BridgeFailure `SPONSOR_EMPTY` before the handoff when the payload's fee payer reads empty
  * @throws `NothingSent` over `LIST_MOVED` past the handoff when the wallet's execution failed the label check
  *   in a shape measured on the held wallet's kind (`NOT_MEMBER_SHAPES`); any other failure there is unconfirmed
  */
@@ -182,10 +198,16 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 	if (!first.grant.accounts.includes(s.from)) throw new BridgeFailure("RECIPIENT_NOT_IN_WALLET")
 	if (!grantedPayload(first, "transaction", s.payload)) throw new BridgeFailure("NOT_GRANTED")
 	await registerScoped(d, first, s.contracts)
-	const [chain, node] = await Promise.all([first.wallet.getChainInfo(), d.node.getNodeInfo(), s.unmoved?.()])
+	const [chain, node, empty] = await Promise.all([
+		first.wallet.getChainInfo(),
+		d.node.getNodeInfo(),
+		sponsorEmpty(d.node, s.payload),
+		s.unmoved?.(),
+	])
 	const accounts = await first.wallet.getAccounts()
 	// Nothing awaits between the last read, these checks, the handoff and the wallet call.
 	assertWalletStill(accounts, chain, node, d, s.from)
+	if (empty) throw new BridgeFailure("SPONSOR_EMPTY")
 	const held = boundTo(d, s.epoch)
 	s.handoff()
 	let txHash: TxHash

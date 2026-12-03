@@ -2,6 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
@@ -62,6 +63,7 @@ function rig(o: { contracts?: AztecAddress[]; served?: (a: { toString(): string 
 		getContract: vi.fn(async (a: { toString(): string }) => (o.served ? o.served(a) : { address: a })),
 		getTxReceipt: vi.fn(async () => receipt(o.ok ?? true)),
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
+		getPublicStorageAt: vi.fn(async (_b: unknown, _c: unknown, _s: Fr): Promise<Fr> => new Fr(10n ** 18n)),
 	}
 	const d: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => live }
 	return { d, wallet, node, held, drop: () => (live = null) }
@@ -280,6 +282,39 @@ describe("the Aztec adapter", () => {
 			}),
 		).rejects.toThrow("context changed")
 		expect(held.wallet.sendTx).not.toHaveBeenCalled()
+	})
+
+	test("refuses before the handoff a send whose fee payer reads empty; a funded one, a failed read or no fee payer sends", async () => {
+		// The slot the fee payer's balance sits at, as aztec.js derives it.
+		let slot = ""
+		await getFeeJuiceBalance(SdkAddress.fromStringUnsafe(FPC), {
+			getPublicStorageAt: async (_b: unknown, _c: unknown, s: Fr) => ((slot = s.toString()), new Fr(1n)),
+		} as never)
+		const paid = Object.assign(Object.create(CLAIM), {
+			calls: CLAIM.calls,
+			feePayer: SdkAddress.fromStringUnsafe(FPC),
+		}) as ExecutionPayload
+		const send = (r: ReturnType<typeof rig>, handoff: () => void, p = paid) =>
+			sendThroughWallet(r.d, { epoch: 3, from: ME, payload: p, contracts: ["hub", "token"], handoff })
+		const empty = rig()
+		empty.node.getPublicStorageAt.mockImplementation(async (_b: unknown, _c: unknown, s: Fr) => new Fr(s.toString() === slot ? 0n : 1n))
+		const handoff = vi.fn()
+		await expect(send(empty, handoff)).rejects.toMatchObject({ code: "SPONSOR_EMPTY" })
+		expect([handoff.mock.calls.length, empty.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+		const cases: [string, (r: ReturnType<typeof rig>) => void, ExecutionPayload][] = [
+			["funded", (r) => r.node.getPublicStorageAt.mockResolvedValue(new Fr(1n)), paid],
+			["unread", (r) => r.node.getPublicStorageAt.mockRejectedValue(new Error("socket closed")), paid],
+			["no fee payer", (r) => r.node.getPublicStorageAt.mockResolvedValue(new Fr(0n)), CLAIM],
+		]
+		for (const [name, arrange, p] of cases) {
+			const r = rig()
+			arrange(r)
+			await expect(
+				send(r, () => {}, p),
+				name,
+			).resolves.toMatchObject({ status: "success" })
+			expect(r.wallet.sendTx, name).toHaveBeenCalledOnce()
+		}
 	})
 
 	test("reads the wallet's accounts last, so a recipient it drops while the node answers reaches no sendTx", async () => {
