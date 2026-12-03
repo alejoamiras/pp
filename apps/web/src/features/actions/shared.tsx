@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { type ReactNode, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp } from "../../app/context"
 import { useLive } from "../../app/live"
@@ -15,6 +15,7 @@ import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
 import type { SendHooks } from "../../app/useTx"
 import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
+import { useDialogLife } from "./useDialogLife"
 
 /**
  * Past `preparing` the wallet holds the request, so closing the dialog no longer stops the send.
@@ -79,21 +80,7 @@ export function guarded<H extends AztecSendHooks>(on: H, current: () => boolean,
 export function useAction(from: AztecAddress) {
 	const { tx } = useApp()
 	const [state, setState] = useState<ActionState>({ kind: "idle" })
-	const attempt = useRef(0)
-	const stopper = useRef<AbortController | null>(null)
-	const mounted = useRef(true)
-	// Ends the page's watch on `unsettled`'s hash: once this dialog closes, its landing is the panel's to tell.
-	const unwatch = useRef<(() => void) | null>(null)
-	useEffect(() => {
-		mounted.current = true
-		return () => {
-			mounted.current = false
-			attempt.current++
-			stopper.current?.abort()
-		}
-	}, [])
-	// At the commit that removes the dialog: a landing that lands before passive cleanups run is the panel's.
-	useLayoutEffect(() => () => unwatch.current?.(), [])
+	const { mounted, attempt, stopper, unwatch } = useDialogLife()
 	// The last attempt that failed with a transaction the page may still land, on a Refresh or after its revert:
 	// kept through a refused retry and a stop, so that landing still ends this dialog as sent, with what it sent.
 	const unsettled = useRef<(Landed & { txHash: Hex }) | null>(null)
