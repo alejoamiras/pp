@@ -2,9 +2,9 @@ name: Quality
 
 on:
   workflow_dispatch:
-  # Each commit landed on main or harden gets its own run, with every check but the PR-only ones.
+  # Each commit landed on main gets its own run, with every check but the PR-only ones.
   push:
-    branches: [main, harden]
+    branches: [main]
   pull_request:
     # NO `branches:` filter, deliberately. That key filters on the PR's BASE, so a stacked arc
     # targeting its parent branch would get no CI at all rather than red CI.
@@ -20,7 +20,7 @@ on:
 
 concurrency:
   # A pull request's runs share its number, so a new push to it cancels the older run. A run for a
-  # push to main or harden, or a dispatch, is keyed by its commit: it never cancels a pull request's
+  # push to main, or a dispatch, is keyed by its commit: it never cancels a pull request's
   # run, nor one for another commit.
   group: pr-quick-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
@@ -50,8 +50,7 @@ jobs:
         with:
           # The branch, not the commit: on a push, paths-filter compares the push's `before` with it.
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
-          # The pushed branch too, so every push compares with its own `before`; unset, it is main,
-          # and a harden push would compare with its merge-base with main. Pull requests ignore it.
+          # The pushed branch too, so every push compares with its own `before`. Pull requests ignore it.
           base: ${{ github.ref }}
           # Positive-only, no `!` negations (dorny's `some`-quantifier footgun). The kit whole, with
           # the shared vitest settings its unit tests load and the shard planner its reporter loads; the bridge-core sources, the workspace
