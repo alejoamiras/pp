@@ -221,11 +221,11 @@ const MESSAGES: Record<UiCode, string> = {
 	DEPOSIT_UNCERTAIN:
 		"Your wallet may have sent this step, and the page could not confirm whether it landed, so it sent nothing more. Check your wallet's activity before you start again: a deposit started while this one still lands deposits twice.",
 	DEPOSIT_PENDING:
-		"Your earlier deposit is still waiting to be included on Ethereum, so the page will not start another yet. Check again in a minute.",
+		"Your earlier deposit is still waiting to be included on Ethereum, so the page will not start another yet. Check again in a minute; if it stays waiting, speed it up or cancel it in your wallet, then check again.",
 	DEPOSIT_ACCOUNT_PENDING:
-		"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute; if it stays waiting, speed it up or cancel it in your wallet, then check again.",
+		"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute; if it stays waiting, speed it up or cancel it in the wallet that sent it, then check again.",
 	DEPOSIT_NOT_MINED:
-		"The page could not confirm what happened to your earlier deposit: it is not in the pool, and the page has not seen a transaction from your account mined in its place. If your wallet shows no pending or open request for it, reload the page to start again. If it shows one, wait for it or cancel it in your wallet, then check again.",
+		"The page could not confirm what happened to your earlier deposit: it is not in the pool, and the page has not seen a transaction from your account mined in its place. If your wallet still shows it pending, wait for it or cancel it there, then check again. Once your wallet shows no pending or open request for it, reload the page to start again.",
 	DEPOSIT_STEP_REVERTED:
 		"This step reverted on Ethereum, so the deposit stopped and nothing more was sent. Start again: the page reads your balance and allowance afresh.",
 	DEPOSIT_EFFECT_FAILED:

@@ -133,13 +133,20 @@ interface Intent {
 	readonly commitment: bigint
 	next: number
 	state: "open" | "running" | "ended"
-	/** The block the plan was read at, then the last done step's receipt block: the allowance is never reread below it. */
+	/**
+	 * The highest block the page read for this deposit (its plan, a step's receipt, the allowance check, a nonce read, a
+	 * look for it), or an earlier deposit of the page did: no read of the deposit or a later one goes below it.
+	 */
 	after: bigint
-	/** The highest count of the owner's transactions the page saw around the deposit's handoff ({@link nonceBefore}). */
+	/** The highest count of the owner's transactions the page saw around the deposit's handoff ({@link nonceBefore}, {@link nonceAfter}). */
 	nonce?: number
 }
 
 const fail = (code: UiCode) => new BridgeFailure(code)
+
+const raise = (intent: Intent, block: bigint) => {
+	if (block > intent.after) intent.after = block
+}
 
 function live(d: DepositDeps): void {
 	if (!d.open()) throw fail("SESSION_CLOSED")
@@ -293,11 +300,11 @@ async function allowanceHolds(d: DepositDeps, intent: Intent): Promise<void> {
 	const blockNumber = intent.after > head ? intent.after : head
 	const args = [d.owner, d.manifest.entrypoint] as const
 	const now = await d.reads.readContract({ address: d.terms.token, abi: ERC20_ABI, functionName: "allowance", args, blockNumber })
+	raise(intent, blockNumber)
 	if (now !== intent.debit) throw fail("DEPOSIT_ALLOWANCE_CHANGED")
-	intent.after = blockNumber
 }
 
-const txCount = async (d: DepositDeps, at: Hex | "pending" | "latest") =>
+const txCount = async (d: DepositDeps, at: Hex | "pending") =>
 	hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, at] }))
 
 /**
@@ -307,20 +314,28 @@ const txCount = async (d: DepositDeps, at: Hex | "pending" | "latest") =>
  * has not seen, is the rule's stated limit.
  */
 async function nonceBefore(d: DepositDeps, intent: Intent): Promise<number> {
+	const [mined, pending] = await Promise.all([minedFromFloor(d, intent), txCount(d, "pending")])
+	return Math.max(mined, pending)
+}
+
+/** The owner's mined count at the head, never below `intent.after`, which rises to the block read. */
+async function minedFromFloor(d: DepositDeps, intent: Intent): Promise<number> {
 	const head = await freshHead(d.reads)
 	const at = intent.after > head ? intent.after : head
-	const [mined, pending] = await Promise.all([txCount(d, numberToHex(at)), txCount(d, "pending")])
-	return Math.max(mined, pending)
+	const mined = await txCount(d, numberToHex(at))
+	raise(intent, at)
+	return mined
 }
 
 /**
  * Once the wallet has answered for the deposit: a transaction of the owner mined while its prompt was open (another
- * send, an EIP-7702 authorization) moved the nonce the deposit took up. A cancel of the deposit comes only after its
- * broadcast, so it is not counted here. Best effort, since the deposit may be out: a failed read keeps the earlier nonce.
+ * send, an EIP-7702 authorization) moved the nonce the deposit took up. The deposit itself, or a cancel of it, mined
+ * before a late answer counts too, which only holds Start again until another transaction or a reload. Best effort,
+ * since the deposit may be out: a failed read keeps the earlier nonce.
  */
 async function nonceAfter(d: DepositDeps, intent: Intent): Promise<void> {
 	try {
-		const mined = await txCount(d, "latest")
+		const mined = await minedFromFloor(d, intent)
 		if (intent.nonce !== undefined && mined > intent.nonce) intent.nonce = mined
 	} catch {
 		// The nonce read before the handoff stands.
@@ -374,7 +389,7 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 	} finally {
 		intent.state = "ended"
 	}
-	if (sent.outcome.status === "done" && sent.block !== undefined && sent.block > intent.after) intent.after = sent.block
+	if (sent.block !== undefined) raise(intent, sent.block)
 	if (sent.outcome.status === "done" && ++intent.next < intent.plan.length) intent.state = "open"
 	return sent.outcome
 }
@@ -389,7 +404,8 @@ function prepared(d: DepositDeps, intents: Map<string, Intent>, intentId: string
 async function landed(d: DepositDeps, intents: Map<string, Intent>, intentId: string, minedIn: Hash): Promise<boolean> {
 	const intent = prepared(d, intents, intentId)
 	// A receipt this endpoint lacks rejects: its node is behind a block another node already served.
-	const { blockHash } = await d.reads.getTransactionReceipt({ hash: minedIn })
+	const { blockHash, blockNumber } = await d.reads.getTransactionReceipt({ hash: minedIn })
+	if (typeof blockNumber === "bigint") raise(intent, blockNumber)
 	return inVault(d, intent.commitment, blockHash)
 }
 
@@ -423,6 +439,7 @@ async function seek(d: DepositDeps, intents: Map<string, Intent>, intentId: stri
 	const intent = prepared(d, intents, intentId)
 	let at = await readHead(d)
 	for (let tries = 0; tries < 2; tries++) {
+		raise(intent, at.number)
 		const seen = await seekAt(d, intent, at.hash)
 		if (seen !== "absent") return seen
 		const now = await readHead(d)

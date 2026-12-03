@@ -343,7 +343,7 @@ describe("mint and deposit", () => {
 		await user.click(button("Start again"))
 		expect((await dialog().findByTestId("deposit-recheck")).dataset.code).toBe("DEPOSIT_ACCOUNT_PENDING")
 		dialog().getByText(
-			"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute; if it stays waiting, speed it up or cancel it in your wallet, then check again.",
+			"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute; if it stays waiting, speed it up or cancel it in the wallet that sent it, then check again.",
 		)
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 		// A cancel of the waiting replacement is mined at the deposit's nonce: nothing waits, and the nonce is used.

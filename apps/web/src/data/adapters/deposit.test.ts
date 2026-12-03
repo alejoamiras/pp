@@ -92,10 +92,9 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 		const later = state.later !== undefined && (blockNumber === undefined || blockNumber >= state.later.from)
 		return later ? (state.later?.allowance as bigint) : state.allowance
 	}
-	/** The owner's count at "pending", "latest", a block number (the deposit's nonce reads), or pinned to the head named last. */
+	/** The owner's count at "pending", at a block number (the deposit's nonce reads), or pinned to the head named last. */
 	const txCount = (at: unknown): number => {
 		if (at === "pending") return state.pending
-		if (at === "latest") return state.mined
 		if (typeof at === "string") {
 			if (state.servesTo !== undefined && BigInt(at) > state.servesTo) throw new Error("header not found")
 			return state.mined
@@ -448,9 +447,9 @@ describe("the deposit port", () => {
 		c.wallets.push("mine", "lose")
 		expect(await runAll(port, intent)).toEqual(["done", "uncertain"])
 		expect(c.reads.request.mock.calls.map(([q]) => q).filter((q) => q.method === "eth_getTransactionCount")).toEqual([
-			{ method: "eth_getTransactionCount", params: [OWNER, toHex(9n)] },
 			{ method: "eth_getTransactionCount", params: [OWNER, "pending"] },
-			{ method: "eth_getTransactionCount", params: [OWNER, "latest"] },
+			{ method: "eth_getTransactionCount", params: [OWNER, toHex(9n)] },
+			{ method: "eth_getTransactionCount", params: [OWNER, toHex(9n)] },
 		])
 		// Read from the pending count alone, the mined approval would now pass for a transaction at the deposit's nonce.
 		c.state.pending = 1
@@ -502,8 +501,10 @@ describe("the deposit port", () => {
 
 		const failing = chain({ balance: 2_000n, allowance: 1_010n })
 		const real = failing.reads.request.getMockImplementation() as typeof failing.reads.request
+		let counted = 0
 		failing.reads.request.mockImplementation(async (q) => {
-			if (q.method === "eth_getTransactionCount" && q.params?.[1] === "latest") throw new Error("socket closed")
+			const atBlock = q.method === "eth_getTransactionCount" && q.params?.[1] !== "pending"
+			if (atBlock && counted++ > 0) throw new Error("socket closed")
 			return real(q)
 		})
 		const p = failing.port()
@@ -514,9 +515,7 @@ describe("the deposit port", () => {
 
 	test("reads the deposit's nonce never below a block an earlier read of the run, or an earlier run of the page, reached", async () => {
 		const counts = (c: ReturnType<typeof chain>) =>
-			c.reads.request.mock.calls.flatMap(([q]) =>
-				q.method === "eth_getTransactionCount" && q.params?.[1] !== "latest" ? [q.params?.[1]] : [],
-			)
+			c.reads.request.mock.calls.flatMap(([q]) => (q.method === "eth_getTransactionCount" ? [q.params?.[1]] : []))
 		// The allowance check meets a backend at block 10, the nonce read one still at 9.
 		const split = chain({ balance: 2_000n, allowance: 1_010n })
 		const heads = [10n, 9n]
@@ -526,7 +525,7 @@ describe("the deposit port", () => {
 		const only = await one.prepare(1_000n)
 		split.wallets.push("lose")
 		await runAll(one, only)
-		expect(counts(split)).toEqual([toHex(10n), "pending"])
+		expect(counts(split)).toEqual(["pending", toHex(10n), toHex(10n)])
 
 		// The approval of a run whose deposit the wallet refused mined at block 9; the next run's plan reads at 8.
 		const c = chain({ balance: 2_000n })
@@ -540,7 +539,53 @@ describe("the deposit port", () => {
 		expect(second.steps.map((s) => s.kind)).toEqual(["deposit"])
 		c.wallets.push("lose")
 		expect(await runAll(port, second)).toEqual(["uncertain"])
-		expect(counts(c)).toEqual([toHex(9n), "pending"])
+		expect(counts(c)).toEqual(["pending", toHex(9n), toHex(9n)])
+
+		// A run whose nonce read met block 11 before the wallet refused: the next run never reads below it.
+		const moved = chain({ balance: 2_000n, allowance: 1_010n })
+		const tips = [10n, 11n]
+		const base = moved.reads.request.getMockImplementation() as typeof moved.reads.request
+		moved.reads.request.mockImplementation(async (q) => (q.method === "eth_blockNumber" ? toHex(tips.shift() ?? 10n) : base(q)))
+		const again = moved.port()
+		const refused = await again.prepare(1_000n)
+		moved.wallets.push("reject")
+		await expect(runAll(again, refused)).rejects.toThrow("User rejected")
+		moved.reads.request.mockClear()
+		const next = await again.prepare(1_000n)
+		moved.wallets.push("lose")
+		expect(await runAll(again, next)).toEqual(["uncertain"])
+		expect(counts(moved)).toEqual(["pending", toHex(11n), toHex(11n)])
+	})
+
+	test.each([
+		["a deposit that reverted at block 9", "revert"],
+		["a look for a lost deposit at block 9", "seek"],
+		["a receipt read for a deposit at block 9", "landed"],
+		["an allowance check at block 9 that refused", "allowance"],
+	] as const)("after %s, the page's next deposit never reads below that block", async (_name, source) => {
+		const c = chain({ balance: 2_000n, allowance: 1_010n })
+		Object.assign(c.state, { head: 8n })
+		const port = c.port()
+		const first = await port.prepare(1_000n)
+		if (source === "revert") c.wallets.push("revert")
+		if (source === "allowance") Object.assign(c.state, { head: 9n, later: { from: 9n, allowance: 0n } })
+		if (source === "seek" || source === "landed") c.wallets.push("lose")
+		await runAll(port, first).catch(() => "refused")
+		if (source === "seek") {
+			c.state.heads = [NEXT]
+			expect(await port.seek(first.id)).toBe("unmined")
+		}
+		if (source === "landed") {
+			c.reads.getTransactionReceipt.mockResolvedValueOnce({ blockHash: BLOCK, blockNumber: 9n } as { blockHash: Hash })
+			expect(await port.landed(first.id, `0x${"ab".repeat(32)}`)).toBe(false)
+		}
+		Object.assign(c.state, { head: 8n, later: undefined })
+		c.reads.request.mockClear()
+		const next = await port.prepare(1_000n)
+		c.wallets.push("lose")
+		expect(await runAll(port, next)).toEqual(["uncertain"])
+		const counts = c.reads.request.mock.calls.flatMap(([q]) => (q.method === "eth_getTransactionCount" ? [q.params?.[1]] : []))
+		expect(counts).toEqual(["pending", toHex(9n), toHex(9n)])
 	})
 
 	test("refuses, as hardening, approvals other than none, the debit, or a zero reset then the debit", async () => {

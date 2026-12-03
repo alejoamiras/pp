@@ -62,11 +62,12 @@ the prompt was open. A read that fails before the handoff sends nothing. Start a
 and the mined count at one head block and the pending count after them, and opens the form only if
 the head has not moved meanwhile. While the deposit is neither in the pool nor pending and the page
 has seen nothing mined in its place, the page says it could not confirm what happened. It tells the
-person to reload when the wallet shows no pending or open request for it, or else to wait for it or
-cancel it in the wallet. The hold lasts one page load and one sign-in: a reload or a sign-out ends it,
+person to wait for it or cancel it in the wallet while the wallet shows it pending, and to reload
+once the wallet shows no pending or open request for it. The hold lasts one page load and one sign-in: a reload or a sign-out ends it,
 and the form can then open while the first deposit can still land, so a second one lands beside it.
 Two cases still open the form early. A transaction from the account that the endpoint had not seen at
-those reads gives the deposit the next nonce, so a transaction mined at the nonce the page read does
+the read before the handoff, or that was still pending when the wallet answered, gives the deposit
+the next nonce, so a transaction mined at the nonce the page read does
 not rule it out. And a reorganization, after the check or before it on a backend still serving the
 replaced blocks, can still bring in a deposit read as missing.
 
