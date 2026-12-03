@@ -454,7 +454,7 @@ describe("submit: earlier attempts (journal guard)", () => {
 		await expect(submit(t.ctx, t.spend, t.chain.wallet(), t.session)).resolves.toMatchObject({ amount: 70n })
 	})
 
-	it("characterisation: a resend refused before its send leaves the open attempt as it was, and a plain send stays UNCERTAIN", async () => {
+	it("a resend refused before its send leaves the open attempt as it was, and a plain send stays UNCERTAIN", async () => {
 		const t = await setup()
 		await held(t, [{}])
 		const before = [...t.values.values()]

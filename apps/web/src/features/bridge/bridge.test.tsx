@@ -959,7 +959,7 @@ describe("stops and blocks", () => {
 	})
 })
 
-describe("characterisation: a Send again refused before its handoff, after an uncertain send", () => {
+describe("a Send again that stops before the wallet is asked, after an uncertain send", () => {
 	const UNSEEN = "We can't see your transaction yet"
 	const alertButtons = () =>
 		within(screen.getByRole("alert"))
@@ -967,34 +967,30 @@ describe("characterisation: a Send again refused before its handoff, after an un
 			.map((b) => b.textContent)
 
 	test.each([
-		["preflight", "SPONSOR_SHORT", "Start again"],
-		["preflight", "CHAIN_MISMATCH", "Try again"],
-		["submit", "PREFLIGHT_REQUIRED", "Prove again"],
-		["submit", "SPONSOR_SHORT", "Start again"],
-		["submit", "CHAIN_MISMATCH", "Try again"],
-	] as const)("refused at %s with %s: the stop offers only %s, the note keeps it, and nothing sends twice", async (op, code, offered) => {
+		["preflight", "SPONSOR_SHORT"],
+		["preflight", "CHAIN_MISMATCH"],
+		["prove", "PROVE_FAILED"],
+		["submit", "PREFLIGHT_REQUIRED"],
+		["submit", "SPONSOR_SHORT"],
+		["submit", "CHAIN_MISMATCH"],
+	] as const)("stopped at %s with %s: the uncertain stop comes back whole, with the failure's sentence below it", async (op, code) => {
 		const store = memoryStore()
 		const seen = submitsOf()
 		const app = await openBridge(store, seen.patch)
 		app.control.failNext("send", "LOST")
 		await submit(app)
 		await screen.findByText(UNSEEN)
-		expect(alertButtons()).toEqual(["Check again", "Send again"])
 		app.control.failNext(op, code)
 		await app.user.click(screen.getByRole("button", { name: "Send again" }))
-		await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe(code))
-		// The stop: the refusal alone. The worst case, Check again and Send again are gone from it.
-		expect([screen.queryByText(UNCERTAIN_WORST_CASE), screen.queryByText(UNSEEN)]).toEqual([null, null])
-		expect(alertButtons()).toEqual([offered])
-		// The refusal's own button, then a plain Bridge where it leads to the form: the journal answers UNCERTAIN, no proof, no send.
-		const proves = seen.proves
-		const submits = seen.options.length
-		await app.user.click(screen.getByRole("button", { name: offered }))
-		if (offered === "Start again") await submit(app)
-		await screen.findByText(UNSEEN)
+		const line = await screen.findByText(messageOf(code))
+		expect(screen.getByTestId("bridge-failure").dataset.code).toBe("UNCERTAIN")
+		screen.getByText(UNSEEN)
+		screen.getByText(UNCERTAIN_WORST_CASE)
+		// The failure's own button is not offered; its sentence is the latest line, below the stop.
 		expect(alertButtons()).toEqual(["Check again", "Send again"])
-		expect([seen.proves - proves, seen.options.length - submits, app.control.state().sent.l1]).toEqual([0, 0, 0])
-		// Back to balances: the note row still shows the uncertain send, with both controls.
+		expect(screen.getByRole("alert").compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+		expect(app.control.state().sent.l1).toBe(0)
+		// The note row and a reload show the same open send.
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		await waitFor(() => noteRow(NOTE).getByText(UNSEEN))
 		expect(
@@ -1005,11 +1001,6 @@ describe("characterisation: a Send again refused before its handoff, after an un
 		app.unmount()
 		await reload(store)
 		await waitFor(() => noteRow(NOTE).getByText(UNSEEN))
-		expect(
-			noteRow(NOTE)
-				.queryAllByRole("button")
-				.map((b) => b.textContent),
-		).toEqual(["Check again", "Send again"])
 	})
 
 	test("a context change caught before the attempt starts is a notice: the uncertain stop stays whole", async () => {

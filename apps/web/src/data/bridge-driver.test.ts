@@ -893,6 +893,67 @@ describe("the bridge driver", () => {
 	})
 
 	test.each([
+		["open with nothing on chain", "open", { code: "UNCERTAIN", offer: "send-again" }],
+		["unreadable", "unread", { code: "UNCERTAIN", offer: "send-again" }],
+		["open with the bridge's event on chain", "seen", null],
+		["closed", "none", { code: "SPONSOR_SHORT", offer: "prepare-again", during: "prepared" }],
+	] as const)(
+		"a Send again stopped before its handoff, its note's journal %s: the stop is the journal's, the failure its notice",
+		async (_name, journal, stop) => {
+			const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+			const open: BridgeRecordView = {
+				id: "r0",
+				nullifier: NOTE.commitment + 1n,
+				recipient: RECIPIENT,
+				amount: 70n,
+				step: "submitted",
+			}
+			h.session.records = async () => {
+				if (journal === "unread") throw new Error("socket closed")
+				return journal === "none" ? [] : [open]
+			}
+			if (journal === "seen") h.session.recover = async () => [{ ...open, step: "mined" }]
+			const record = await h.submit(INPUT, { acceptUncertain: true })
+			const notices = stop?.code === "SPONSOR_SHORT" ? [] : [{ kind: "refused", code: "SPONSOR_SHORT" }]
+			expect(h.machine().notices).toEqual(notices)
+			if (stop === null) expect([record?.step, h.machine().step]).toEqual(["mined", "mined"])
+			else expect([h.machine().failure, record]).toEqual([{ during: "preparing", ...stop }, null])
+		},
+	)
+
+	test("a Send again stopped by a wallet change during its run brings the open send back; a plain Submit, a send past the handoff or a replaced screen does not", async () => {
+		const open: BridgeRecordView = { id: "r0", nullifier: NOTE.commitment + 1n, recipient: RECIPIENT, amount: 70n, step: "submitted" }
+		const h = harness({ onFrame: CHANGES.chain })
+		h.session.records = vi.fn(async () => [open])
+		await h.submit(INPUT, { acceptUncertain: true })
+		expect([h.machine().failure?.code, h.machine().notices]).toEqual(["UNCERTAIN", [{ kind: "refused", code: "CONTEXT_CHANGED" }]])
+
+		// A plain Submit keeps its own failure as the stop, even once the journal holds an open attempt.
+		const plain = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		let reads = 0
+		plain.session.records = async () => (reads++ === 0 ? [] : [open])
+		await plain.submit()
+		expect([plain.machine().failure?.code, plain.machine().notices]).toEqual(["SPONSOR_SHORT", []])
+
+		const past = harness({ afterSend: new BridgeFailure("RPC_FAILED") })
+		past.session.records = vi.fn(async () => [open])
+		await past.submit(INPUT, { acceptUncertain: true })
+		expect([past.machine().failure?.code, past.machine().notices]).toEqual(["RPC_FAILED", []])
+		expect(past.session.records).not.toHaveBeenCalled()
+
+		const r = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		r.session.records = vi.fn(async () => [open])
+		r.hold("prove")
+		const run = r.submit(INPUT, { acceptUncertain: true })
+		await r.reached("prove")
+		r.supersede()
+		r.open("prove")
+		await run
+		expect(r.session.records).not.toHaveBeenCalled()
+		expect(r.events.at(-1)).toEqual({ type: "reset" })
+	})
+
+	test.each([
 		["no hash the chain knows", {}, "UNCERTAIN"],
 		["a hash pending at the RPC", { tx: "pending" }, "IN_FLIGHT"],
 		["its note spent by another transaction", { spent: true }, "CONSUMED_ELSEWHERE"],

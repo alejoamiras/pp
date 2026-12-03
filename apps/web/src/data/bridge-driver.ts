@@ -474,14 +474,52 @@ function foundEvent(st: State, found: Found, note: bigint): BridgeEvent {
 	return failure(code, "preparing")
 }
 
-/** Without the override, the note's open attempt answers a Submit first. `null`: none is open, so prove and send. */
-async function priorOutcome(st: State, a: Attempt): Promise<BridgeEvent | null> {
+const unreadPrior = (err: unknown): BridgeEvent => failure(codeOf(err) ?? "RPC_FAILED", "preparing")
+
+/**
+ * Without the override, the note's open attempt answers a Submit first. `null`: none is open, so prove
+ * and send. `unread` is the answer when the journal or the chain cannot be read.
+ */
+async function priorOutcome(st: State, a: Attempt, unread = unreadPrior): Promise<BridgeEvent | null> {
 	try {
 		const prior = await priorAttempt(st.deps.session, a.note)
 		return prior === null ? null : foundEvent(st, prior, a.note)
 	} catch (err) {
-		return failure(codeOf(err) ?? "RPC_FAILED", "preparing")
+		return unread(err)
 	}
+}
+
+/**
+ * A Send again that stopped before its handoff sent nothing, so the stop it was pressed from comes back
+ * as the note's journal and the chain now show it, and the failure becomes its latest notice. A failed
+ * read keeps that stop `UNCERTAIN`; with no attempt left open, the failure is the stop.
+ */
+async function resendStopped(
+	st: State,
+	a: Attempt,
+	stopped: Extract<BridgeEvent, { type: "failed" }>,
+	emit: Dispatch,
+): Promise<BridgeRecordView | null> {
+	const back = (await priorOutcome(st, a, () => failure("UNCERTAIN", "preparing"))) ?? stopped
+	if (back.type !== "failed" || back.failure.code !== stopped.failure.code) emit({ type: "refused", code: stopped.failure.code })
+	emit(back)
+	return back.type === "record" ? back.record : null
+}
+
+/** What a failed Submit shows; a Send again stopped before its handoff hands the screen back to the stop it was pressed from. */
+async function afterFailure(
+	st: State,
+	err: unknown,
+	a: Attempt,
+	run: RunState,
+	flags: Flags,
+	emit: Dispatch,
+	signal: AbortSignal,
+): Promise<BridgeRecordView | null> {
+	const stopped = outcome(st, err, a, run)
+	if (flags.acceptUncertain && !run.handedOff && !signal.aborted && stopped.type === "failed") return resendStopped(st, a, stopped, emit)
+	emit(stopped)
+	return null
 }
 
 /**
@@ -560,8 +598,7 @@ async function submit(
 		emit({ type: "record", record })
 		return record
 	} catch (err) {
-		emit(outcome(st, err, a, run))
-		return null
+		return await afterFailure(st, err, a, run, flags, emit, signal)
 	} finally {
 		st.active.delete(n)
 	}
