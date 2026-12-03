@@ -178,7 +178,7 @@ const refusal = (p: Promise<unknown>) =>
 	)
 const count = (sends: string[], what: string) => sends.filter((x) => x === what).length
 
-type EditedRun = { at: string; crash?: string; fresh?: boolean; claiming?: boolean }
+type EditedRun = { at: string; stage: "prepared" | "deposited" | "landed"; crash?: string; fresh?: boolean; claiming?: boolean }
 
 /**
  * Stops a top-up at `run`'s stage, changes its journal by `edit`, and reruns it: what the rerun threw, what it
@@ -187,7 +187,9 @@ type EditedRun = { at: string; crash?: string; fresh?: boolean; claiming?: boole
 async function rerunEdited(run: EditedRun, edit: Partial<TopUpJournal>) {
 	const { s, io } = fake({ claiming: run.claiming })
 	s.crash = run.crash
-	await refusal(topUp(io, REQ))
+	const setup = await refusal(topUp(io, REQ))
+	const stage = !s.journal?.deposit ? "prepared" : s.journal.claim?.landed ? "landed" : "deposited"
+	expect([setup, stage], run.at).toEqual([run.crash ? `error: crash at ${run.crash}` : "resolved", run.stage])
 	if (run.fresh) for (const k of s.messages.keys()) s.messages.set(k, "finalized")
 	const j = { ...(s.journal as TopUpJournal), ...edit }
 	s.journal = j
@@ -279,11 +281,11 @@ describe("a top-up", () => {
 	it("refuses a journal whose secret does not hash to its secret hash, prepared, deposited or landed, naming neither", async () => {
 		const edits: Partial<TopUpJournal>[] = [{ secret: word(1999) }, { secretHash: word(2999) }, { secret: `0x${"f".repeat(64)}` }]
 		const runs: EditedRun[] = [
-			{ at: "prepared", crash: "deposit" },
-			{ at: "deposited", crash: "prove" },
-			{ at: "landed" },
-			{ at: "landed, --new once finalized", fresh: true },
-			{ at: "prepared, deposit-only", crash: "deposit", claiming: false },
+			{ at: "prepared", stage: "prepared", crash: "deposit" },
+			{ at: "deposited", stage: "deposited", crash: "prove" },
+			{ at: "landed", stage: "landed" },
+			{ at: "landed, --new once finalized", stage: "landed", fresh: true },
+			{ at: "prepared, deposit-only", stage: "prepared", crash: "deposit", claiming: false },
 		]
 		for (const run of runs)
 			for (const edit of edits) {

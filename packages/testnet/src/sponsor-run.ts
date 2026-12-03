@@ -123,7 +123,7 @@ async function openJournal(io: TopUpIo, req: TopUpRequest): Promise<TopUpJournal
  */
 async function assertSecret(io: TopUpIo, j: TopUpJournal): Promise<void> {
 	const hash = await io.secretHash(j.secret)
-	if (hash !== j.secretHash)
+	if (hash === undefined || hash !== j.secretHash)
 		throw new GuardError(
 			"journal",
 			"the journal's secret does not hash to its secretHash, so no claim of its deposit could land: the file changed after a run wrote it, and nothing is sent from it",

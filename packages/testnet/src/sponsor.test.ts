@@ -92,7 +92,7 @@ describe("the journal", () => {
 		expect(readdirSync(dir).sort()).toEqual(["journal-claimed-1.json", "journal.json"])
 	})
 
-	it("is refused when its secret or secret hash is not a 32-byte word, naming neither", () => {
+	it("is refused when its secret or secret hash is not lower-case 0x-prefixed 32-byte hex, naming neither", () => {
 		const path = join(scratchHome(), "journal.json")
 		const edits = [
 			{ secret: undefined },
@@ -101,15 +101,15 @@ describe("the journal", () => {
 			{ secretHash: `0X${j.secretHash.slice(2)}` },
 			{ secretHash: j.secretHash.slice(0, 64) },
 		]
-		for (const edit of edits) {
-			writeFileSync(path, JSON.stringify({ ...j, ...edit }))
+		for (const file of [...edits.map((edit) => JSON.stringify({ ...j, ...edit })), "null"]) {
+			writeFileSync(path, file)
 			let caught: unknown
 			try {
 				readJournal(path)
 			} catch (e) {
 				caught = e
 			}
-			const why = JSON.stringify(edit)
+			const why = file.slice(0, 120)
 			expect(caught instanceof GuardError && caught.guard, why).toBe("journal")
 			for (const v of [j.secret, j.secretHash]) expect((caught as Error).message, why).not.toContain(v.slice(2, 40))
 		}
