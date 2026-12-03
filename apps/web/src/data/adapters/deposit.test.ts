@@ -92,6 +92,17 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 		const later = state.later !== undefined && (blockNumber === undefined || blockNumber >= state.later.from)
 		return later ? (state.later?.allowance as bigint) : state.allowance
 	}
+	/** The owner's count at "pending", "latest", a block number (the deposit's nonce reads), or pinned to the head named last. */
+	const txCount = (at: unknown): number => {
+		if (at === "pending") return state.pending
+		if (at === "latest") return state.mined
+		if (typeof at === "string") {
+			if (state.servesTo !== undefined && BigInt(at) > state.servesTo) throw new Error("header not found")
+			return state.mined
+		}
+		if ((at as { blockHash?: Hash } | undefined)?.blockHash !== state.named) throw new Error("unpinned count")
+		return state.mined
+	}
 	const reads = {
 		/** What viem's `getBlockNumber` can answer from a head request already in flight: the steps' block. */
 		getBlockNumber: vi.fn(async () => 9n),
@@ -102,9 +113,7 @@ function chain(o: { balance?: bigint; allowance?: bigint; vault?: Address; confi
 				return { hash: state.named, number: toHex(state.named === NEXT ? state.head + 1n : state.head) }
 			}
 			if (method !== "eth_getTransactionCount") throw new Error(`unexpected ${method}`)
-			if (params?.[1] === "pending") return toHex(state.pending)
-			if ((params?.[1] as { blockHash?: Hash } | undefined)?.blockHash !== state.named) throw new Error("unpinned count")
-			return toHex(state.mined)
+			return toHex(txCount(params?.[1]))
 		}),
 		readContract: vi.fn(
 			async ({
@@ -429,6 +438,182 @@ describe("the deposit port", () => {
 		expect(behind.sendTransaction).not.toHaveBeenCalled()
 	})
 
+	test("reads the deposit's nonce right before its handoff, never below the last step's block nor the pending count, and a failed read sends nothing", async () => {
+		// One approval, then the deposit; the node's head lags the approval's block, and its pending count lags the approval.
+		const c = chain({ balance: 2_000n })
+		Object.assign(c.state, { mined: 1, pending: 0, head: 8n })
+		const port = c.port()
+		const intent = await port.prepare(1_000n)
+		expect(intent.steps.map((s) => s.kind)).toEqual(["approve", "deposit"])
+		c.wallets.push("mine", "lose")
+		expect(await runAll(port, intent)).toEqual(["done", "uncertain"])
+		expect(c.reads.request.mock.calls.map(([q]) => q).filter((q) => q.method === "eth_getTransactionCount")).toEqual([
+			{ method: "eth_getTransactionCount", params: [OWNER, "pending"] },
+			{ method: "eth_getTransactionCount", params: [OWNER, toHex(9n)] },
+			{ method: "eth_getTransactionCount", params: [OWNER, "latest"] },
+			{ method: "eth_getTransactionCount", params: [OWNER, toHex(9n)] },
+		])
+		// Read from the pending count alone, the mined approval would now pass for a transaction at the deposit's nonce.
+		c.state.pending = 1
+		expect(await port.seek(intent.id)).toBe("unmined")
+
+		// A transaction from the account pending at the read: the deposit queues behind it, so that one mined alone uses nothing of the deposit's.
+		const busy = chain({ balance: 2_000n, allowance: 1_010n })
+		Object.assign(busy.state, { mined: 1, pending: 2 })
+		const queued = busy.port()
+		const behind = await queued.prepare(1_000n)
+		busy.wallets.push("lose")
+		expect(await runAll(queued, behind)).toEqual(["uncertain"])
+		busy.state.mined = 2
+		expect(await queued.seek(behind.id)).toBe("unmined")
+
+		const failing = chain({ balance: 2_000n, allowance: 1_010n })
+		const real = failing.reads.request.getMockImplementation() as typeof failing.reads.request
+		failing.reads.request.mockImplementation(async (q) => {
+			if (q.method === "eth_getTransactionCount") throw new Error("socket closed")
+			return real(q)
+		})
+		const p = failing.port()
+		const only = await p.prepare(1_000n)
+		await expect(p.run(only.id, only.steps[0]?.id as string, () => {})).rejects.toThrow("socket closed")
+		expect(failing.sendTransaction).not.toHaveBeenCalled()
+	})
+
+	test("a transaction of the owner mined while the wallet's prompt is open raises the deposit's nonce; a failed read then keeps it", async () => {
+		const c = chain({ balance: 2_000n, allowance: 1_010n })
+		Object.assign(c.state, { mined: 1, pending: 1 })
+		const port = c.port()
+		const intent = await port.prepare(1_000n)
+		c.wallets.push("lose")
+		// An EIP-7702 authorization, or a send from another device, mined during the prompt: the deposit signs at the next nonce.
+		const prompt = () => void Object.assign(c.state, { mined: 2, pending: 2 })
+		expect(await runAll(port, intent, prompt)).toEqual(["uncertain"])
+		expect(await port.seek(intent.id)).toBe("unmined")
+		Object.assign(c.state, { mined: 3, pending: 3 })
+		expect(await port.seek(intent.id)).toBe("absent")
+
+		// The same once the wallet returned a hash whose receipt never came.
+		const hashed = chain({ balance: 2_000n, allowance: 1_010n })
+		Object.assign(hashed.state, { mined: 1, pending: 1 })
+		const withHash = hashed.port()
+		const sent = await withHash.prepare(1_000n)
+		hashed.wallets.push("no-receipt")
+		expect(await runAll(withHash, sent, () => void Object.assign(hashed.state, { mined: 2, pending: 2 }))).toEqual(["uncertain"])
+		expect(await withHash.seek(sent.id)).toBe("unmined")
+
+		// The same when the head read at the answer lags the block that mined it: the latest count still has it.
+		const lagging = chain({ balance: 2_000n, allowance: 1_010n })
+		Object.assign(lagging.state, { mined: 1, pending: 1 })
+		let prompted = false
+		const current = lagging.reads.request.getMockImplementation() as typeof lagging.reads.request
+		lagging.reads.request.mockImplementation(async (q) => {
+			const at = q.params?.[1]
+			const atBlock = q.method === "eth_getTransactionCount" && typeof at === "string" && at.startsWith("0x")
+			return prompted && atBlock ? toHex(1) : current(q)
+		})
+		const behindHead = lagging.port()
+		const queued = await behindHead.prepare(1_000n)
+		lagging.wallets.push("lose")
+		const mid = () => {
+			prompted = true
+			Object.assign(lagging.state, { mined: 2, pending: 2 })
+		}
+		expect(await runAll(behindHead, queued, mid)).toEqual(["uncertain"])
+		expect(await behindHead.seek(queued.id)).toBe("unmined")
+
+		const failing = chain({ balance: 2_000n, allowance: 1_010n })
+		const real = failing.reads.request.getMockImplementation() as typeof failing.reads.request
+		let counted = 0
+		failing.reads.request.mockImplementation(async (q) => {
+			const atBlock = q.method === "eth_getTransactionCount" && q.params?.[1] !== "pending"
+			if (atBlock && counted++ > 0) throw new Error("socket closed")
+			return real(q)
+		})
+		const p = failing.port()
+		const only = await p.prepare(1_000n)
+		failing.wallets.push("lose")
+		expect(await runAll(p, only)).toEqual(["uncertain"])
+	})
+
+	test("reads the deposit's nonce never below a block an earlier read of the run, or an earlier run of the page, reached", async () => {
+		const counts = (c: ReturnType<typeof chain>) =>
+			c.reads.request.mock.calls.flatMap(([q]) =>
+				q.method === "eth_getTransactionCount" && q.params?.[1] !== "latest" ? [q.params?.[1]] : [],
+			)
+		// The allowance check meets a backend at block 10, the nonce read one still at 9.
+		const split = chain({ balance: 2_000n, allowance: 1_010n })
+		const heads = [10n, 9n]
+		const real = split.reads.request.getMockImplementation() as typeof split.reads.request
+		split.reads.request.mockImplementation(async (q) => (q.method === "eth_blockNumber" ? toHex(heads.shift() ?? 9n) : real(q)))
+		const one = split.port()
+		const only = await one.prepare(1_000n)
+		split.wallets.push("lose")
+		await runAll(one, only)
+		expect(counts(split)).toEqual(["pending", toHex(10n), toHex(10n)])
+
+		// The approval of a run whose deposit the wallet refused mined at block 9; the next run's plan reads at 8.
+		const c = chain({ balance: 2_000n })
+		Object.assign(c.state, { head: 8n })
+		const port = c.port()
+		const first = await port.prepare(1_000n)
+		c.wallets.push("mine", "reject")
+		await expect(runAll(port, first)).rejects.toThrow("User rejected")
+		c.reads.request.mockClear()
+		const second = await port.prepare(1_000n)
+		expect(second.steps.map((s) => s.kind)).toEqual(["deposit"])
+		c.wallets.push("lose")
+		expect(await runAll(port, second)).toEqual(["uncertain"])
+		expect(counts(c)).toEqual(["pending", toHex(9n), toHex(9n)])
+
+		// A run whose nonce read met block 11 before the wallet refused: the next run never reads below it.
+		const moved = chain({ balance: 2_000n, allowance: 1_010n })
+		const tips = [10n, 11n]
+		const base = moved.reads.request.getMockImplementation() as typeof moved.reads.request
+		moved.reads.request.mockImplementation(async (q) => (q.method === "eth_blockNumber" ? toHex(tips.shift() ?? 10n) : base(q)))
+		const again = moved.port()
+		const refused = await again.prepare(1_000n)
+		moved.wallets.push("reject")
+		await expect(runAll(again, refused)).rejects.toThrow("User rejected")
+		moved.reads.request.mockClear()
+		const next = await again.prepare(1_000n)
+		moved.wallets.push("lose")
+		expect(await runAll(again, next)).toEqual(["uncertain"])
+		expect(counts(moved)).toEqual(["pending", toHex(11n), toHex(11n)])
+	})
+
+	test.each([
+		["a deposit that reverted at block 9", "revert"],
+		["a look for a lost deposit at block 9", "seek"],
+		["a receipt read for a deposit at block 9", "landed"],
+		["an allowance check at block 9 that refused", "allowance"],
+	] as const)("after %s, the page's next deposit never reads below that block", async (_name, source) => {
+		const c = chain({ balance: 2_000n, allowance: 1_010n })
+		Object.assign(c.state, { head: 8n })
+		const port = c.port()
+		const first = await port.prepare(1_000n)
+		if (source === "revert") c.wallets.push("revert")
+		if (source === "allowance") Object.assign(c.state, { head: 9n, later: { from: 9n, allowance: 0n } })
+		if (source === "seek" || source === "landed") c.wallets.push("lose")
+		await runAll(port, first).catch(() => "refused")
+		if (source === "seek") {
+			c.state.heads = [NEXT]
+			expect(await port.seek(first.id)).toBe("unmined")
+		}
+		if (source === "landed") {
+			c.reads.getTransactionReceipt.mockResolvedValueOnce({ blockHash: BLOCK, blockNumber: 9n } as { blockHash: Hash })
+			expect(await port.landed(first.id, `0x${"ab".repeat(32)}`)).toBe(false)
+		}
+		Object.assign(c.state, { head: 8n, later: undefined })
+		c.reads.request.mockClear()
+		const next = await port.prepare(1_000n)
+		c.wallets.push("lose")
+		expect(await runAll(port, next)).toEqual(["uncertain"])
+		const counts = c.reads.request.mock.calls.flatMap(([q]) =>
+			q.method === "eth_getTransactionCount" && q.params?.[1] !== "latest" ? [q.params?.[1]] : [],
+		)
+		expect(counts).toEqual(["pending", toHex(9n), toHex(9n)])
+	})
+
 	test("refuses, as hardening, approvals other than none, the debit, or a zero reset then the debit", async () => {
 		const c = chain({ balance: 2_000n })
 		const port = c.port()
@@ -459,6 +644,9 @@ describe("the deposit port", () => {
 		expect(intent.steps.map((s) => s.kind)).toEqual(["deposit"])
 		c.wallets.push("no-receipt")
 		expect(await runAll(port, intent)).toEqual(["uncertain"])
+		// Nothing waits, but no mined transaction has used the deposit's nonce: it can still land.
+		expect(await port.seek(intent.id)).toBe("unmined")
+		c.state.mined = c.state.pending = 1
 		expect(await port.seek(intent.id)).toBe("absent")
 		c.state.commitments.set(COMMITMENT, 1n)
 		expect(await port.seek(intent.id)).toBe("landed")
@@ -476,6 +664,8 @@ describe("the deposit port", () => {
 		c.state.commitments.clear()
 		c.wallets.push("lose")
 		expect(await runAll(port, lost)).toEqual(["uncertain"])
+		expect(await port.seek(lost.id)).toBe("unmined")
+		c.state.mined = c.state.pending = 2
 		expect(await port.seek(lost.id)).toBe("absent")
 		c.state.commitments.set(own, 1n)
 		expect(await port.seek(lost.id)).toBe("landed")
@@ -527,6 +717,7 @@ describe("the deposit port", () => {
 		const intent = await port.prepare(1_000n)
 		c.wallets.push("lose")
 		expect(await runAll(port, intent)).toEqual(["uncertain"])
+		c.state.mined = c.state.pending = 1
 		c.reads.request.mockClear()
 		expect(await port.seek(intent.id)).toBe("absent")
 		expect(c.reads.request.mock.calls.map(([q]) => q.method)).toEqual([

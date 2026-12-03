@@ -272,7 +272,6 @@ async function asBatchRun<T>(st: State, signal: AbortSignal, send: () => Promise
 	}
 }
 
-/** Why a send from this context to `rawRecipient` must not start, or `null`. */
 /** Why the Ethereum side, as a screen shows it or as it stands, cannot send to this deployment. */
 function walletRefusal(c: Pick<ShownContext, "owner" | "account" | "chainId">, chainId: number): UiCode | null {
 	if (c.owner === null) return "SESSION_CLOSED"
@@ -285,6 +284,7 @@ function walletRefusal(c: Pick<ShownContext, "owner" | "account" | "chainId">, c
 /** Whether a screen's context is one the page sends from; one it refused binds no later send to it. */
 export const sendsFrom = (shown: ShownContext, chainId: number): boolean => walletRefusal(shown, chainId) === null
 
+/** Why a send from this context to `rawRecipient` must not start, or `null`. */
 function contextRefusal(rawRecipient: string, ctx: LiveContext, chainId: number): UiCode | null {
 	const refused = walletRefusal(ctx, chainId)
 	if (refused !== null) return refused
@@ -530,7 +530,7 @@ async function reread(st: State, a: Attempt, emit: Dispatch, signal: AbortSignal
  * Check again: what the journal and the chain show for the note, and nothing more. It never proves or
  * sends, whatever it finds; Send again is the one way to send while an attempt may be out. An answer
  * that lands after any Submit has started is dropped before it is remembered or shown, since that
- * Submit owns the note and the screen.
+ * Submit owns the note and the screen, and so is one that lands after a later Check again started.
  */
 async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: AbortSignal): Promise<BridgeRecordView | null> {
 	const n = input.note.commitment
@@ -540,9 +540,9 @@ async function check(st: State, input: CheckInput, dispatch: Dispatch, signal: A
 		dispatch({ type: "refused", code: "RECIPIENT_INVALID" })
 		return null
 	}
-	st.looks += 1
+	const looks = ++st.looks
 	const seq = st.seq
-	const stale = () => signal.aborted || st.seq !== seq
+	const stale = () => signal.aborted || st.seq !== seq || st.looks !== looks
 	let event: BridgeEvent
 	try {
 		const found = await checkAttempt(st.deps.session, n, recipient)

@@ -23,6 +23,8 @@ interface Intent {
 	open: boolean
 	/** The deposit's note, once it landed. */
 	commitment?: bigint
+	/** The owner's next nonce right before the deposit's handoff, as the stack port reads it. */
+	nonce?: number
 }
 
 const fail = (code: UiCode): never => {
@@ -37,6 +39,7 @@ function applyStep(w: World, step: DepositStep, intent: Intent): void {
 	if (note) intent.commitment = note.commitment
 	w.update((s) => {
 		s.l1Block++
+		s.ownerMined = (s.ownerMined ?? 0) + 1
 		const asset = s.poolAsset ?? { balance: 0n, allowance: 0n }
 		if (step.kind === "mint") asset.balance += step.amount
 		if (step.kind === "approve") asset.allowance = step.amount
@@ -88,7 +91,10 @@ function sent(w: World, fault: string | null, hash: Hash, step: DepositStep, int
 		return { status: "uncertain", txHash: hash }
 	}
 	if (fault === "REVERTED") {
-		w.update((s) => void s.l1Block++)
+		w.update((s) => {
+			s.l1Block++
+			s.ownerMined = (s.ownerMined ?? 0) + 1
+		})
 		return { status: "failed", code: "DEPOSIT_STEP_REVERTED", txHash: hash }
 	}
 	applyStep(w, step, intent)
@@ -139,6 +145,7 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 			if (!intent || !step || step.id !== stepId) return fail("DEPOSIT_STEP_REFUSED")
 			intent.open = false
 			await beforeSend(w, step, intent)
+			if (step.kind === "deposit") intent.nonce = (w.s.ownerMined ?? 0) + (w.s.pendingTxs?.length ?? 0)
 			const fault = w.takeFault("send")
 			const hash = await send(c, fault, handoff)
 			return hash === null ? { status: "uncertain" } : sent(w, fault, hash, step, intent)
@@ -147,7 +154,9 @@ export function fixtureDeposit(c: Ctx, live: () => void): DepositPort {
 		/** The owner sends only deposit steps here, so any transaction the read endpoint holds pending is one of them. */
 		async seek(intentId) {
 			if (await landed(intentId)) return "landed"
-			return (w.s.pendingTxs?.length ?? 0) > 0 ? "waiting" : "absent"
+			if ((w.s.pendingTxs?.length ?? 0) > 0) return "waiting"
+			const nonce = intents.get(intentId)?.nonce
+			return nonce !== undefined && (w.s.ownerMined ?? 0) > nonce ? "absent" : "unmined"
 		},
 	}
 }

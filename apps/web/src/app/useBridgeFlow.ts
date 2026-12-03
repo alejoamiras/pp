@@ -19,7 +19,7 @@ import type { Session } from "../data/ports"
 import type { SendLock } from "../data/send-lock"
 import { screenMode } from "../data/screen"
 import type { DataSource } from "../data/source"
-import type { LiveStore } from "./live"
+import { type LiveStore, useLive } from "./live"
 
 /**
  * What the bridge view is about: a note to bridge, the main form's amount, or a bridge read back after
@@ -375,6 +375,8 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const { live, sendLock, source } = deps
 	const shownNow = useCallback(() => shownOf(live.context()), [live])
 	const bound = useCallback((shown: ShownContext) => sendsFrom(shown, source.deployment.chainId), [source])
+	// Re-renders on a wallet change, so a stop that binds nothing shows the wallet its next press takes.
+	useLive(live)
 	const holder = useSyncExternalStore(sendLock.subscribe, sendLock.holder)
 	const fresh = useCallback(() => {
 		run.current.abort()
@@ -438,7 +440,8 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	return {
 		...batch,
 		machine,
-		subject,
+		/** As screens show it: a stop opened from a context the page refused shows the wallet as it stands. */
+		subject: subject?.shown && !bound(subject.shown) ? { ...subject, shown: shownNow() } : subject,
 		screen: useMemo(() => screenMode(machine, subject, picking), [machine, subject, picking]),
 		/** The main form's Submit is reading the notes to pick, while the machine still reads idle. */
 		picking,

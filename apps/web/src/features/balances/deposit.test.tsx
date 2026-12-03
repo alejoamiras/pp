@@ -226,6 +226,8 @@ describe("mint and deposit", () => {
 			[lost, "landed", true],
 			[lost, "waiting", "DEPOSIT_ACCOUNT_PENDING"],
 			[lost, "absent", false],
+			[held, "unmined", "DEPOSIT_NOT_MINED"],
+			[lost, "unmined", "DEPOSIT_NOT_MINED"],
 		]
 		for (const [run, seen, want] of cases) {
 			const p = port(seen)
@@ -310,7 +312,7 @@ describe("mint and deposit", () => {
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
 	})
 
-	test("Start again after a deposit still waiting to be mined says so and starts nothing, until it drops out", async () => {
+	test("Start again after a deposit still waiting to be mined says so and starts nothing; once it drops out, until a transaction takes its nonce", async () => {
 		const { user, control } = await openDialog({ store: funded() })
 		await review(user, "100")
 		act(() => control.failNext("send", "PENDING"))
@@ -320,13 +322,19 @@ describe("mint and deposit", () => {
 		expect((await dialog().findByTestId("deposit-recheck")).dataset.code).toBe("DEPOSIT_PENDING")
 		dialog().getByText(messageOf("DEPOSIT_PENDING"))
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		// Dropped everywhere, it may still be in the wallet's own node: the way out is the wallet check, then a reload.
 		act(() => control.dropPendingTxs())
+		await user.click(button("Start again"))
+		await waitFor(() => expect(dialog().getByTestId("deposit-recheck").dataset.code).toBe("DEPOSIT_NOT_MINED"))
+		dialog().getByText(messageOf("DEPOSIT_NOT_MINED"))
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		act(() => control.mineOwnerTx())
 		await user.click(button("Start again"))
 		await dialog().findByLabelText("Amount (USDC)")
 		expect(control.state().sent.l1).toBe(1)
 	})
 
-	test("Start again while a transaction from the account waits and the deposit's own hash reads unknown says so and starts nothing, until it drops out", async () => {
+	test("Start again while a transaction from the account waits and the deposit's own hash reads unknown says so and starts nothing, until that one is mined", async () => {
 		const { user, control } = await openDialog({ store: funded() })
 		await review(user, "100")
 		act(() => control.failNext("send", "SPED_UP"))
@@ -335,16 +343,17 @@ describe("mint and deposit", () => {
 		await user.click(button("Start again"))
 		expect((await dialog().findByTestId("deposit-recheck")).dataset.code).toBe("DEPOSIT_ACCOUNT_PENDING")
 		dialog().getByText(
-			"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute.",
+			"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Press Start again in a minute; if it stays waiting, speed it up or cancel it in the wallet that sent it, then press Start again.",
 		)
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
-		act(() => control.dropPendingTxs())
+		// A cancel of the waiting replacement is mined at the deposit's nonce: nothing waits, and the nonce is used.
+		act(() => control.mineOwnerTx())
 		await user.click(button("Start again"))
 		await dialog().findByLabelText("Amount (USDC)")
 		expect(control.state().sent.l1).toBe(1)
 	})
 
-	test("Start again after an unconfirmed deposit not in the pool starts over, and a failed read starts nothing", async () => {
+	test("Start again after an unconfirmed deposit starts over once its nonce is used and the pool lacks it; a failed read starts nothing", async () => {
 		const { user, control } = await openDialog({ store: funded() })
 		await review(user, "100")
 		act(() => control.failNext("send", "LOST"))
@@ -354,6 +363,11 @@ describe("mint and deposit", () => {
 		await user.click(button("Start again"))
 		await dialog().findByText(messageOf("RPC_FAILED"))
 		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		// Nothing waiting and nothing mined in its place: it may still go out, so the form stays closed.
+		await user.click(button("Start again"))
+		await waitFor(() => expect(dialog().getByTestId("deposit-recheck").dataset.code).toBe("DEPOSIT_NOT_MINED"))
+		expect(dialog().queryByLabelText("Amount (USDC)")).toBeNull()
+		act(() => control.mineOwnerTx())
 		await user.click(button("Start again"))
 		await dialog().findByLabelText("Amount (USDC)")
 		expect(dialog().queryByText(LANDED)).toBeNull()
