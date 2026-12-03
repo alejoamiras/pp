@@ -1,7 +1,8 @@
 import { Dialog } from "radix-ui"
-import type { ReactNode } from "react"
+import { type ReactNode, useContext } from "react"
 import { ActionButton } from "./ActionButton"
 import { DESCRIPTION, OVERLAY, TITLE } from "./dialog"
+import { ModalFoot } from "./Modal"
 
 interface Props {
 	title: string
@@ -15,6 +16,7 @@ interface Props {
 
 /** A modal side sheet from the right: focus is trapped inside, Escape and the overlay close it. */
 export function DetailsDrawer({ title, description, triggerLabel, open, onOpenChange, children }: Props) {
+	const foot = useContext(ModalFoot)
 	return (
 		<Dialog.Root open={open} onOpenChange={onOpenChange}>
 			{triggerLabel ? (
@@ -35,6 +37,7 @@ export function DetailsDrawer({ title, description, triggerLabel, open, onOpenCh
 						</Dialog.Close>
 					</header>
 					{children}
+					{foot}
 				</Dialog.Content>
 			</Dialog.Portal>
 		</Dialog.Root>

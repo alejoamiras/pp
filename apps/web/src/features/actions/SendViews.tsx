@@ -245,7 +245,9 @@ export interface EndCopy {
 const SEND_END: EndCopy = { done: "The transfer is on Aztec. The recipient sees each part under its own label.", verb: "Send" }
 
 /** What went out and why the rest did not, in the page's words. */
-function EndCallout({ end, n, total, copy }: { end: Ended; n: number; total: bigint; copy: EndCopy }) {
+function EndCallout({ end, steps, copy }: { end: Ended; steps: readonly SeriesStep[]; copy: EndCopy }) {
+	const n = steps.length
+	const total = steps.reduce((sum, s) => sum + s.amount, 0n)
 	const units = useUnits()
 	if (end.kind === "done")
 		return (
@@ -257,7 +259,10 @@ function EndCallout({ end, n, total, copy }: { end: Ended; n: number; total: big
 	if (end.kind === "held")
 		return (
 			<>
-				<FailedCallout {...end.failure} prefix={n > 1 ? `Transaction ${end.landed + 1} of ${n}: ` : ""} />
+				<FailedCallout
+					{...end.failure}
+					prefix={`${n > 1 ? `Transaction ${end.landed + 1} of ${n}, ` : ""}${units(steps[end.landed]?.amount ?? 0n)}: `}
+				/>
 				{end.landed > 0 ? <p className="text-meta text-ink-2">{out}</p> : null}
 			</>
 		)
@@ -304,7 +309,7 @@ export function SendEnd({ end, summary, account, steps, results, onRest, copy = 
 	const units = useUnits()
 	return (
 		<>
-			<EndCallout end={end} n={steps.length} total={steps.reduce((sum, s) => sum + s.amount, 0n)} copy={copy} />
+			<EndCallout end={end} steps={steps} copy={copy} />
 			<Facts facts={summary.filter((f) => WHERE.has(f.key))} />
 			<Landed steps={steps} results={results} />
 			{end.kind === "partial" ? (

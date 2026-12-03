@@ -195,7 +195,7 @@ const MESSAGES: Record<UiCode, string> = {
 	SENDER_NO_ETH:
 		"The sending account holds too little ETH to pay for this transaction, so your wallet or its network refused it and nothing was sent. Add ETH to it, then try again.",
 	WALLET_CANNOT_SEND:
-		"Your Ethereum wallet cannot send this transaction, so nothing was sent. Switch to an account in it that can send, or make another wallet your browser's Ethereum wallet and reload this page, then collect again: the money still goes to the same address.",
+		"Your Ethereum wallet cannot send this transaction, so nothing was sent. Switch to an account in it that can send, or make another wallet your browser's Ethereum wallet and reload this page, then collect again: the money still goes to the same address. If the exit is not listed after the reload, look up its payee on Exits.",
 	REGISTRATION_REPLACED:
 		"Your wallet replaced the registration with another transaction, so the key this step sets is still unset. Register again when you are ready.",
 	NOT_SENT:

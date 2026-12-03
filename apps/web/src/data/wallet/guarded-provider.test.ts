@@ -73,6 +73,29 @@ describe("the guarded EIP-1193 wrapper", () => {
 		return { wallet, sends: () => seen.filter((m) => m !== "eth_chainId") }
 	}
 
+	test("tells its caller only when the wallet itself answers a transaction send without the method", async () => {
+		const heard: number[] = []
+		for (const code of [-32601, -32004, 4200, 4001, -32000]) {
+			const before = heard.length
+			await send(
+				guardedProvider(
+					failing(code).wallet,
+					() => {},
+					() => heard.push(code),
+				),
+			)
+			// viem asks again after -32601 and -32004, so the wallet's second answer is heard too; after -32000 the guard answers.
+			expect(heard.length - before, String(code)).toBe(code === -32601 || code === -32004 ? 2 : code === 4200 ? 1 : 0)
+		}
+		const read = guardedProvider(
+			failing(-32601).wallet,
+			() => {},
+			() => heard.push(0),
+		)
+		await read.request({ method: "eth_call", params: [] }).catch(() => {})
+		expect(heard).not.toContain(0)
+	})
+
 	test.each([-32000, -32602])(
 		"asks the wallet once: viem's wallet_sendTransaction fallback after eth_sendTransaction's %i reaches neither the wallet nor the handoff, and viem throws the wallet's own error",
 		async (code) => {

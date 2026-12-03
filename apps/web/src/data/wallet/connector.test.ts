@@ -148,10 +148,12 @@ describe("the real connector", () => {
 		const waits = walletWaits({ now: () => 0 })
 		const refused = Object.assign(new Error("declined"), { code: 4001 })
 		let calls = 0
+		const got: unknown[] = []
 		class SdkWallet {
 			mode: "answer" | "reject" | "throw" = "answer"
-			sendTx() {
+			sendTx(...args: unknown[]) {
 				calls++
+				got.push(this, ...args)
 				if (this.mode === "throw") throw refused
 				if (this.mode === "reject") return Promise.reject(refused)
 				const sent = {
@@ -166,8 +168,13 @@ describe("the real connector", () => {
 		const inner = new SdkWallet()
 		const w = sendsTracked(inner as unknown as Wallet, waits) as unknown as SdkWallet
 		expect(w instanceof SdkWallet).toBe(true)
-		const sent = await w.sendTx()
+		const payload = { calls: [] }
+		const opts = { from: "0x01" }
+		const sent = await w.sendTx(payload, opts)
 		expect([sent.wait(), calls]).toEqual(["own", 1])
+		expect(got[0]).toBe(inner)
+		expect(got[1]).toBe(payload)
+		expect(got[2]).toBe(opts)
 		inner.mode = "reject"
 		await expect(w.sendTx()).rejects.toBe(refused)
 		inner.mode = "throw"
@@ -193,6 +200,25 @@ describe("the real connector", () => {
 		expect(connector.current()?.wallet).toBe(held)
 		const keyed = new WeakMap([[held as object, "registered"]])
 		expect(keyed.get(connector.current()?.wallet as object)).toBe("registered")
+	})
+
+	test("a connect cancelled while its grant waits stops counting: the page no longer waits on it", async () => {
+		nodeOk()
+		const waits = walletWaits({ now: () => 0 })
+		const fake = fakeProvider({ requestCapabilities: () => new Promise(() => {}) })
+		const discover: Discover = () => ({
+			wallets: (async function* () {
+				yield fake.provider
+			})(),
+			cancel: () => {},
+		})
+		const connector = createRealConnector(TARGET, MANIFEST, discover, waits)
+		const options: WalletOption[] = []
+		await connector.discover((o) => options.push(o), new AbortController().signal)
+		void connector.connect(options[0] as WalletOption, async () => true).catch(() => {})
+		await vi.waitFor(() => expect(waits.oldest()?.wallet).toBe("aztec"))
+		await connector.disconnect()
+		expect(waits.oldest()).toBeNull()
 	})
 
 	test("a tracked wallet counts each sendTx until it answers, and passes every other member through bound to the wallet", async () => {

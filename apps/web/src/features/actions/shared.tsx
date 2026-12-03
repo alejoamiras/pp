@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react"
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp } from "../../app/context"
 import { useLive } from "../../app/live"
@@ -90,9 +90,10 @@ export function useAction(from: AztecAddress) {
 			mounted.current = false
 			attempt.current++
 			stopper.current?.abort()
-			unwatch.current?.()
 		}
 	}, [])
+	// At the commit that removes the dialog: a landing that lands before passive cleanups run is the panel's.
+	useLayoutEffect(() => () => unwatch.current?.(), [])
 	// The last attempt that failed with a transaction the page may still land, on a Refresh or after its revert:
 	// kept through a refused retry and a stop, so that landing still ends this dialog as sent, with what it sent.
 	const unsettled = useRef<(Landed & { txHash: Hex }) | null>(null)

@@ -105,7 +105,7 @@ function useLabelsSpend(account: AztecAddress, action: LabelsAction) {
 	const unread = !form.funds.ready && form.funds.failed ? form.funds.status : undefined
 	const blocked = closed ?? unread ?? (form.room?.max === 0n ? `No label can ${WORDS[action].verb} now.` : undefined)
 	const steps = () => (form.plan ? stepsOf(form.plan.txs, (s) => changesOf(action, s.amount, s)) : null)
-	return { form, series, rest, end, blocked, steps }
+	return { form, series, rest, end, blocked, closed, steps }
 }
 
 type Spend = ReturnType<typeof useLabelsSpend>
@@ -204,7 +204,8 @@ interface ExitReviewed {
 	steps: SeriesStep[]
 }
 
-function ExitLabelsReview({ r, onBack, onConfirm }: { r: ExitReviewed; onBack(): void; onConfirm(): void }) {
+function ExitLabelsReview(p: { r: ExitReviewed; closed: string | undefined; onBack(): void; onConfirm(): void }) {
+	const { r, onBack, onConfirm } = p
 	const facts = useFactsOf()
 	const tickets = labelsIn(r.steps)
 	return (
@@ -226,7 +227,7 @@ function ExitLabelsReview({ r, onBack, onConfirm }: { r: ExitReviewed; onBack():
 			</p>
 			<div className="flex flex-wrap gap-2">
 				<ActionButton onClick={onBack}>Back</ActionButton>
-				<ActionButton variant="primary" onClick={onConfirm}>
+				<ActionButton variant="primary" disabledReason={p.closed} onClick={onConfirm}>
 					Withdraw to Ethereum
 				</ActionButton>
 			</div>
@@ -266,7 +267,7 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 			)
 	}
 	const body = review ? (
-		<ExitLabelsReview r={review} onBack={() => setReview(null)} onConfirm={() => confirm(review)} />
+		<ExitLabelsReview r={review} closed={s.closed} onBack={() => setReview(null)} onConfirm={() => confirm(review)} />
 	) : (
 		<>
 			<PlanAmount form={s.form} account={account} words={WORDS.exitPrivate} note={exitPublic(s.steps() ?? [])} />

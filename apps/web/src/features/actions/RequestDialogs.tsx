@@ -10,7 +10,7 @@ import type { Timer } from "../../data/ports"
 import { formatRequestCode, type OpenedRequest, parseRequestCode } from "../../data/request-code"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Callout, CopyButton, Field, labelHex, shortHex } from "../../ui"
-import { ActionShell, AmountField, bound, useAction, useAmount, useFactsOf } from "./shared"
+import { ActionShell, AmountField, bound, useAction, useAmount, useFactsOf, useSendClosed } from "./shared"
 
 export const CODE_PRIVACY =
 	"The code does not show your address or your label. Timing or the amount can still link the payment to you if you later exit or unshield it."
@@ -118,6 +118,7 @@ function OpenedCode({ account, txHash }: { account: AztecAddress; txHash: Hex })
 export function RequestDialog({ account, onClose }: { account: AztecAddress; onClose(): void }) {
 	const { aztec, live } = useApp()
 	const act = useAction(account)
+	const closed = useSendClosed(account)("openRequest")
 	const open = () => {
 		const on = bound(live, account, act)
 		if (!on) return
@@ -140,7 +141,7 @@ export function RequestDialog({ account, onClose }: { account: AztecAddress; onC
 			<p className="text-meta text-ink-2">
 				Your Aztec wallet proves the request, then this page shows its code to send to whoever pays.
 			</p>
-			<ActionButton variant="primary" onClick={open}>
+			<ActionButton variant="primary" disabledReason={closed} onClick={open}>
 				Create the code
 			</ActionButton>
 		</ActionShell>
@@ -155,6 +156,7 @@ export function PayRequestDialog({ account, amount: available, onClose }: { acco
 	const amount = useAmount(available)
 	const act = useAction(account)
 	const facts = useFactsOf()
+	const closed = useSendClosed(account)("payRequest")
 	const pay = () => {
 		const value = amount.amount
 		if (!parsed.ok || value === null) return
@@ -184,7 +186,12 @@ export function PayRequestDialog({ account, amount: available, onClose }: { acco
 			<Callout tone="attn" title="What this payment shows">
 				{PAYMENT_PUBLIC}
 			</Callout>
-			<ActionButton variant="primary" prompt={inputPrompt(text, parsed.ok, "request code") ?? amount.prompt} onClick={pay}>
+			<ActionButton
+				variant="primary"
+				disabledReason={closed}
+				prompt={inputPrompt(text, parsed.ok, "request code") ?? amount.prompt}
+				onClick={pay}
+			>
 				Pay
 			</ActionButton>
 		</ActionShell>

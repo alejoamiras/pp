@@ -38,4 +38,13 @@ describe("wallet calls a person must act on", () => {
 		expect(waits.track("aztec", () => plain as unknown as Promise<unknown>)).toBe(plain)
 		expect([calls, waits.oldest()]).toEqual([1, null])
 	})
+
+	test("a listener that throws changes no answer: a send's hash still reaches the caller", async () => {
+		const waits = walletWaits({ now: () => 0 })
+		waits.subscribe(() => {
+			throw new Error("a broken listener")
+		})
+		expect(await waits.track("ethereum", async () => "0xab")).toBe("0xab")
+		expect(waits.oldest()).toBeNull()
+	})
 })

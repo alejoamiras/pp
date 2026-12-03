@@ -5,7 +5,7 @@ import { STAGE_COPY } from "../../data/pending"
 import type { AztecAddress } from "../../data/stack-types"
 import type { TxAction } from "../../data/tx"
 import { accountName } from "../../data/wallet/types"
-import { ActionButton, Amount, Callout, formatAmount, StateBadge } from "../../ui"
+import { ActionButton, Amount, Callout, formatAmount, plainAmount, StateBadge } from "../../ui"
 
 /** The status line's id: an action closed only by the send in flight points here rather than repeat why. */
 export const TX_STATUS_ID = "aztec-tx-status"
@@ -66,7 +66,7 @@ function noticeNext(n: LandedNotice): string {
 		return n.recipient !== undefined && n.recipient !== n.from
 			? "Nothing needs sending again: the recipient sees a new label that reads Not enabled yet until the allow list includes it."
 			: "Nothing needs sending again: the new label reads Not enabled yet until the allow list includes it."
-	return "Nothing needs sending again: the amount is in your public balance."
+	return "Nothing needs sending again: the amount went to your public balance."
 }
 
 /** The notice's text for `n`, whose amount is shown in `units`. */
@@ -89,7 +89,7 @@ export function LandedNotices({ account }: { account: AztecAddress }) {
 		.map((n) => (
 			<div key={n.txHash} data-testid="landed-notice">
 				<Callout tone="ok" title="It landed after all" role="status">
-					<p>{noticeText(n, `${formatAmount(n.amount, decimals)} ${symbol}`)}</p>
+					<p>{noticeText(n, `${plainAmount(n.amount, decimals)} ${symbol}`)}</p>
 					<div className="mt-2">
 						<ActionButton onClick={() => tx.dismiss(n.txHash)}>Dismiss</ActionButton>
 					</div>

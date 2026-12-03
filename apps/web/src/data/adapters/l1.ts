@@ -73,12 +73,12 @@ const ASKS_PERSON: ReadonlySet<string> = new Set([
 /** `inner`, with each request a person may have to act on counted in `waits` while it waits. */
 export function trackPerson(inner: InjectedWallet, waits: WalletWaits): InjectedWallet {
 	return {
+		// The caller's own args go on untouched: this layer only counts, and the guard above it reads the method once.
 		request(args) {
 			const method = String(args.method)
-			const forward = { method, params: args.params }
 			return isSendOrSign(method) || ASKS_PERSON.has(method)
-				? waits.track("ethereum", () => inner.request(forward))
-				: inner.request(forward)
+				? waits.track("ethereum", () => inner.request(args))
+				: inner.request(args)
 		},
 		...(inner.on ? { on: (event: string, f: (value: unknown) => void) => inner.on?.(event, f) } : {}),
 		...(inner.removeListener
@@ -124,8 +124,15 @@ export interface StackL1 extends L1Port {
 	 * `hooks.sent` hears the hash.
 	 */
 	spendWallet(a: Attempt, assertCurrent: () => void, hooks: Pick<SubmitHooks, "sent">): WalletClient<Transport, Chain, Account>
-	/** The client a settle sends through, chosen as for a spend, pinned to `from.sender` and the target's chain, behind the same guard. */
-	settleWallet(from: Pick<Attempt, "sender" | "demo">, assertCurrent: () => void): WalletClient<Transport, Chain, Account>
+	/**
+	 * The client a settle sends through, chosen as for a spend, pinned to `from.sender` and the target's chain, behind
+	 * the same guard; `noSendMethod` hears the wallet answer a send without the method.
+	 */
+	settleWallet(
+		from: Pick<Attempt, "sender" | "demo">,
+		assertCurrent: () => void,
+		noSendMethod?: () => void,
+	): WalletClient<Transport, Chain, Account>
 }
 
 export function stackL1(
@@ -194,11 +201,11 @@ export function stackL1(
 				ccipRead: false,
 			})
 		},
-		settleWallet: (from, assertCurrent) =>
+		settleWallet: (from, assertCurrent, noSendMethod) =>
 			createWalletClient({
 				account: from.sender,
 				chain,
-				transport: custom(guardedProvider(senderOf(from), assertCurrent)),
+				transport: custom(guardedProvider(senderOf(from), assertCurrent, noSendMethod)),
 				ccipRead: false,
 			}),
 	}

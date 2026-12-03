@@ -50,6 +50,9 @@ const TX_SENDS: ReadonlySet<string> = new Set(["eth_sendTransaction", "wallet_se
 /** The wallet does not have the method, so it did nothing; trusted as its own 4001 is. */
 const UNSUPPORTED: ReadonlySet<unknown> = new Set([-32601, -32004])
 
+/** The wallet's own answers to a transaction send that say it has no such method, 4200 included. */
+const NO_SEND_METHOD: ReadonlySet<unknown> = new Set([-32601, -32004, 4200])
+
 /** The codes after which viem asks again with `wallet_sendTransaction`, though the first send may have gone out. */
 const FALLS_BACK: ReadonlySet<unknown> = new Set([-32000, -32602])
 
@@ -64,9 +67,10 @@ const mayHaveSent = (message: string, reason: string) => new ProviderError(4100,
  * -32602, which may follow a broadcast: that next `wallet_sendTransaction` is answered here as a missing
  * method (-32601), so viem throws the wallet's first error, which names what the wallet saw. Any other
  * second request is refused without reaching it, and like a send answered with anything but a
- * transaction hash, reads as one that may have gone out (4100).
+ * transaction hash, reads as one that may have gone out (4100). `noSendMethod` hears each time the wallet
+ * itself answers a transaction send without the method; the guard's own answers never call it.
  */
-export function guardedProvider(inner: Eip1193Provider, assertCurrent: () => void): Eip1193Provider {
+export function guardedProvider(inner: Eip1193Provider, assertCurrent: () => void, noSendMethod?: () => void): Eip1193Provider {
 	let left = 1
 	let retried = false
 	let fallback = false
@@ -87,6 +91,7 @@ export function guardedProvider(inner: Eip1193Provider, assertCurrent: () => voi
 	/** What the wallet's failure of `method` allows next: viem's retry after a missing method, or an answer to its fallback. */
 	const failed = (method: string, err: unknown) => {
 		const code = (err as { code?: unknown } | null)?.code
+		if (TX_SENDS.has(method) && NO_SEND_METHOD.has(code)) noSendMethod?.()
 		if (!retried && UNSUPPORTED.has(code)) [left, retried] = [1, true]
 		else fallback = method === "eth_sendTransaction" && FALLS_BACK.has(code)
 	}

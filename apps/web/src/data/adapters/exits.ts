@@ -75,25 +75,36 @@ const LISTING_RANK = 1n << 129n
 
 /** Collects send as a bridge spend does, pinned to their sender, behind the guard. */
 function collects(client: BridgeClient, l1: ExitDeps["l1"]): Pick<ExitPort, "settle" | "settleBatch" | "settleLimit"> {
-	const page = (err: unknown): never => {
-		throw asCollectError(err)
-	}
+	// `lacks`: the wallet itself answered the send without the method, as the guard heard it.
 	return {
-		settle: (t, from, on) =>
-			client
-				.settle(
-					t,
-					l1.settleWallet(from, () => on.handoff()),
-				)
-				.catch(page),
-		settleBatch: (ts, from, on) =>
-			client
-				.settleBatch(
-					ts,
-					l1.settleWallet(from, () => on.handoff()),
-					(plan) => on.plan?.(plan),
-				)
-				.catch(page),
+		settle: (t, from, on) => {
+			let lacks = false
+			const wallet = l1.settleWallet(
+				from,
+				() => on.handoff(),
+				() => {
+					lacks = true
+				},
+			)
+			return client.settle(t, wallet).catch((err: unknown) => {
+				throw asCollectError(err, lacks)
+			})
+		},
+		settleBatch: (ts, from, on) => {
+			let lacks = false
+			const wallet = l1.settleWallet(
+				from,
+				() => on.handoff(),
+				() => {
+					lacks = true
+				},
+			)
+			return client
+				.settleBatch(ts, wallet, (plan) => on.plan?.(plan))
+				.catch((err: unknown) => {
+					throw asCollectError(err, lacks)
+				})
+		},
 		// An unread pin leaves Collect all out, never the per-ticket collect.
 		settleLimit: () => client.settleLimit().catch(() => 0),
 	}

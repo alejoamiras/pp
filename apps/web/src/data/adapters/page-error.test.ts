@@ -23,12 +23,16 @@ describe("bridge-core's errors as the page reads them", () => {
 		expect(err).toMatchObject({ code: "SENDER_NO_ETH" })
 	})
 
-	test("reads a collect from a wallet without the send method as one that wallet cannot send, under RPC_FAILED only", () => {
-		for (const source of ["MethodNotFoundRpcError", "MethodNotSupportedRpcError", "UnsupportedProviderMethodError"])
-			expect(asCollectError(new BridgeClientError("RPC_FAILED", { source })), source).toMatchObject({ code: "WALLET_CANNOT_SEND" })
+	test("reads a collect as one its wallet cannot send only when that wallet answered the send without the method, under RPC_FAILED", () => {
+		for (const source of ["MethodNotFoundRpcError", "MethodNotSupportedRpcError", "UnsupportedProviderMethodError"]) {
+			const err = new BridgeClientError("RPC_FAILED", { source })
+			expect(asCollectError(err, true), source).toMatchObject({ code: "WALLET_CANNOT_SEND" })
+			// The same pair from a read the RPC answered without the method: the wallet was never asked.
+			expect(asCollectError(err, false), source).toBe(err)
+		}
 		const uncertain = new BridgeClientError("UNCERTAIN", { source: "MethodNotFoundRpcError" })
-		expect(asCollectError(uncertain)).toBe(uncertain)
-		expect(asCollectError(new BridgeClientError("RPC_FAILED", { source: "InsufficientFundsError" }))).toMatchObject({
+		expect(asCollectError(uncertain, true)).toBe(uncertain)
+		expect(asCollectError(new BridgeClientError("RPC_FAILED", { source: "InsufficientFundsError" }), false)).toMatchObject({
 			code: "SENDER_NO_ETH",
 		})
 	})

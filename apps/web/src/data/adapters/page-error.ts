@@ -29,11 +29,13 @@ const NO_SEND_METHOD: ReadonlySet<unknown> = new Set([
 ])
 
 /**
- * A collect's error as the page reads it: `asPageError`, and `WALLET_CANNOT_SEND` for a wallet without the
- * send method, since a retry from the same account and wallet fails the same way.
+ * A collect's error as the page reads it: `asPageError`, and `WALLET_CANNOT_SEND` for a wallet without the send
+ * method, since a retry from the same account and wallet fails the same way. bridge-core names a read the RPC
+ * answered without the method the same way, so only `walletLacksSend`, the wallet's own answer to the send as
+ * the guard heard it, tells the two apart.
  */
-export function asCollectError(err: unknown): unknown {
-	if (isBridgeClientError(err) && err.code === "RPC_FAILED" && NO_SEND_METHOD.has(err.source))
+export function asCollectError(err: unknown, walletLacksSend: boolean): unknown {
+	if (walletLacksSend && isBridgeClientError(err) && err.code === "RPC_FAILED" && NO_SEND_METHOD.has(err.source))
 		return new BridgeFailure("WALLET_CANNOT_SEND")
 	return asPageError(err)
 }

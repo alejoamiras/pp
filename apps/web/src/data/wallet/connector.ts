@@ -201,8 +201,17 @@ export function createRealConnector(
 	discover: Discover = sdkDiscover,
 	waits?: WalletWaits,
 ): RealConnector {
-	const asks = <T>(call: () => Promise<T>): Promise<T> => (waits ? waits.track("aztec", call) : call())
 	const s = connectorState(t, discover)
+	// Aborted at each new run, a disconnect included: the page no longer waits on a replaced run's confirm or grant.
+	let runEnded = new AbortController()
+	const nextRun = () => {
+		runEnded.abort()
+		runEnded = new AbortController()
+		return ++s.run
+	}
+	/** `call` for run `mine`, counted as an ask of the person while the page waits on it. */
+	const asks = <T>(mine: number, call: () => Promise<T>): Promise<T> =>
+		waits && mine === s.run ? waits.track("aztec", call, runEnded.signal) : call()
 	/** A run replaced while it waited rejects as superseded whatever failed: the page has let it go. */
 	const failureOf = (mine: number, err: unknown) => (mine === s.run ? asConnectError(err) : supersededError())
 
@@ -228,7 +237,7 @@ export function createRealConnector(
 			if (s.live === provider) s.drop()
 			// A replaced run's channel is no longer the page's: it is cleaned up, and nobody is told.
 			if (mine !== s.run) return
-			s.run++
+			nextRun()
 			for (const f of [...s.listeners]) f()
 		})
 		s.unsubscribe.set(provider, off)
@@ -239,7 +248,7 @@ export function createRealConnector(
 		try {
 			const pending = await provider.establishSecureChannel(APP_ID)
 			await verify(mine, pending, confirm)
-			const wallet = await asks(() => pending.confirm())
+			const wallet = await asks(mine, () => pending.confirm())
 			s.assertCurrent(mine)
 			watchDisconnect(mine, provider)
 			return wallet
@@ -252,7 +261,7 @@ export function createRealConnector(
 	async function grant(mine: number, provider: WalletProvider, wallet: Wallet, option: WalletOption): Promise<AztecConnection> {
 		try {
 			s.assertCurrent(mine)
-			const answer: unknown = await asks(() => wallet.requestCapabilities(toSdkManifest(manifest)))
+			const answer: unknown = await asks(mine, () => wallet.requestCapabilities(toSdkManifest(manifest)))
 			s.assertCurrent(mine)
 			const granted = parseGrant(manifest, answer)
 			if (granted.accounts.length === 0) throw noAccountsError()
@@ -267,7 +276,7 @@ export function createRealConnector(
 	}
 
 	async function connect(option: WalletOption, confirm: ConfirmEmoji): Promise<AztecConnection> {
-		const mine = ++s.run
+		const mine = nextRun()
 		await s.releaseLive()
 		s.assertCurrent(mine)
 		const provider = s.providers.get(option.key)
@@ -280,7 +289,7 @@ export function createRealConnector(
 		discover: s.discover,
 		connect,
 		async disconnect() {
-			s.run++
+			nextRun()
 			await s.releaseLive()
 		},
 		onDisconnect(f) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { Hex } from "viem"
 import { useApp } from "../../app/context"
 import type { UiCode } from "../../data/errors"
@@ -71,9 +71,10 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 			mounted.current = false
 			attempt.current++
 			stopper.current?.abort()
-			unwatch.current?.()
 		}
 	}, [])
+	// At the commit that removes the dialog: a landing that lands before passive cleanups run is the panel's.
+	useLayoutEffect(() => () => unwatch.current?.(), [])
 	const live = (n: number) => mounted.current && attempt.current === n
 
 	async function step(n: number, series: Series, step: SeriesStep, signal: AbortSignal, call: Call): Promise<StepResult> {

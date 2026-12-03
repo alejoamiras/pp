@@ -334,10 +334,11 @@ function useLandedLater() {
 	const landedLater = useSyncExternalStore(subscribe, () => store.current.map)
 	const landedNow = useCallback((txHash: Hex) => store.current.map.get(txHash), [])
 	const markLanded = useCallback((txHash: Hex, read: boolean, revert?: Omit<LandedNotice, "txHash" | "read">) => {
+		// A later attempt a wallet answers with a hash already landed is not that landing: its amount is not what moved.
+		const first = !store.current.map.has(txHash)
 		store.current.map = new Map(store.current.map).set(txHash, read)
 		for (const f of store.current.subs) f()
-		if (revert && !watched.current.has(txHash))
-			setNotices((n) => [...n.filter((x) => x.txHash !== txHash), { ...revert, txHash, read }])
+		if (revert && first && !watched.current.has(txHash)) setNotices((n) => [...n, { ...revert, txHash, read }])
 	}, [])
 	/** Marks `txHash` as one an open dialog would show landed, until the returned call. */
 	const watchLanding = useCallback((txHash: Hex) => {

@@ -682,6 +682,8 @@ describe("the action dialogs", () => {
 		const unshieldRow = () => labelRow(LABELS.active).getByRole("button", { name: "Unshield", hidden: true })
 		await waitFor(() => expect(disabled(unshieldRow())).toBe(false))
 		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
+		// That second landing is the first one's: no notice claims the later attempt moved its amount.
+		expect(screen.queryByTestId("landed-notice")).toBeNull()
 	})
 
 	test("while an unshield's revert waits, its button says why it is closed, and the landing names the amount that landed, not the one typed since", async () => {
@@ -742,14 +744,14 @@ describe("the action dialogs", () => {
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.type(dialog.getByLabelText(/Amount/), "5.123456")
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		included = true
 		const notice = within(await screen.findByTestId("landed-notice", undefined, { timeout: 5_000 }))
 		notice.getByText(
-			/^Your unshield of 5 USDC read as reverted, but a later block carried it: it landed\. The balances here include it\. Nothing needs sending again: the amount is in your public balance\.$/,
+			/^Your unshield of 5\.123456 USDC read as reverted, but a later block carried it: it landed\. The balances here include it\. Nothing needs sending again: the amount went to your public balance\.$/,
 		)
 		await app.user.click(notice.getByRole("button", { name: "Dismiss" }))
 		expect(screen.queryByTestId("landed-notice")).toBeNull()
