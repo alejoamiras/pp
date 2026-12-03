@@ -32,7 +32,7 @@ import type { KeyValueStore } from "./journal"
 import { laggingTolerant } from "./lagging"
 import { MAX_SETTLES } from "./multicall"
 import { type SettleOutcome, type SettlePlan, settleBatch } from "./settle-batch"
-import { bridgeNode } from "./node-transport"
+import { bridgeNode, checkNode } from "./node-transport"
 import { assertSponsorCovers, assertSponsorHolds, type PreflightNode, type PreflightWallet, Preflights, preflight } from "./preflight"
 import { prepareBridgeSpend } from "./prepare"
 import { type RecordsContext, type RecoveredBridge, records, recover } from "./records"
@@ -136,7 +136,9 @@ export interface BridgeClient {
 
 export type ClientIo = {
 	reader: SubmitReader & DeploymentReader & ExitReader
-	node: ClaimNode & PreflightNode & DeploymentNode & ExitNode & ExitPrivateNode
+	node: ClaimNode & DeploymentNode & ExitNode & ExitPrivateNode
+	/** The node the deposit's sponsor checks, in `preflight` and `broadcast`, read: a {@link checkNode} over the same URL. */
+	sponsorNode: PreflightNode
 	store: KeyValueStore
 }
 
@@ -161,7 +163,12 @@ export function createBridgeClient(a: { manifest: StackManifest; journal: KeyVal
 
 /** The L1 reader polls at `timing`'s interval, and its block-naming reads outlast a lagging backend. */
 export function clientIo(manifest: StackManifest, store: KeyValueStore, timing: ClientTiming = LOCAL_TIMING): ClientIo {
-	return { reader: l1Reader(manifest.l1Rpc, timing), node: bridgeNode(manifest.aztecNode), store }
+	return {
+		reader: l1Reader(manifest.l1Rpc, timing),
+		node: bridgeNode(manifest.aztecNode),
+		sponsorNode: checkNode(manifest.aztecNode),
+		store,
+	}
 }
 
 /**
@@ -183,7 +190,7 @@ export const l1Reader = (url: string, timing: ClientTiming) =>
 export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { timing?: ClientTiming } = {}): BridgeClient {
 	const timing = clientTiming(o.timing)
 	const named = namedDeployment(manifest)
-	const { reader, node, store } = io
+	const { reader, node, sponsorNode, store } = io
 	const preflights = new Preflights()
 	// Kept once it passes; a failed check, a transient read included, runs again on the next call.
 	const checked = onceFulfilled(() => verifyDeployment(reader, node, named))
@@ -201,7 +208,7 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		reader,
 		store,
 		preflights,
-		sponsorCovers: () => assertSponsorCovers(node),
+		sponsorCovers: () => assertSponsorCovers(sponsorNode),
 		reprove: (s, spend) =>
 			prepareBridgeSpend(s, { note: spend.spentCommitment, amount: spend.amount, portal: named.portal, recipient: spend.recipient }),
 		receiptTimeoutMs,
@@ -225,10 +232,12 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	const payload = <A>(read: () => A, build: (d: ClientDeployment, a: A) => Promise<ExecutionPayload>): Promise<ExecutionPayload> =>
 		atCall(read, (a) => guarded(async () => build((await exitContext()).deployment, a)))
 	return Object.freeze({
-		preflight: async (a) => preflight({ deployment: await deployment(), node, preflights }, a),
+		preflight: async (a) => preflight({ deployment: await deployment(), node: sponsorNode, preflights }, a),
 		checkSponsor: (feeLimit) =>
 			guarded(async () => {
 				await deployment()
+				// Through `node` and its retries: this check can run after a deposit, where ending at one stalled read
+				// would abandon the claim.
 				await assertSponsorHolds(node, feeLimit)
 			}),
 		submit: (spend, l1, s, o) => submit(submitContext, spend, l1, s, o),
