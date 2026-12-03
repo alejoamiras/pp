@@ -156,6 +156,8 @@ export interface WorldState {
 	operator?: true
 	/** Deposit transactions sent under `PENDING`, and replacements under `SPED_UP`, which the Ethereum read endpoint holds unmined until they drop. */
 	pendingTxs?: Hash[]
+	/** How many of the owner's transactions are mined: each done or reverted deposit step, and each `mineOwnerTx`. */
+	ownerMined?: number
 	/** A deposit step's wallet request waits after the handoff, its prompt open, until `answerDeposits`. */
 	depositsHeld?: boolean
 	/** A deposit step waits before its handoff, as the adapter's reads before each prompt, until `releaseHandoffs`. */

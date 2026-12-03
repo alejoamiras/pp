@@ -237,8 +237,11 @@ export type DepositStepOutcome =
 	| { status: "failed"; code: UiCode; txHash: Hash }
 	| { status: "uncertain"; txHash?: Hash }
 
-/** What Start again reads of a deposit whose own transaction it cannot read; see {@link DepositPort.seek}. */
-export type DepositSeen = "landed" | "waiting" | "absent"
+/**
+ * What Start again reads of a deposit whose own transaction it cannot read; see {@link DepositPort.seek}. `unmined`:
+ * not in the pool and nothing from the owner waiting, but no mined transaction has used the deposit's nonce yet.
+ */
+export type DepositSeen = "landed" | "waiting" | "absent" | "unmined"
 
 /** A test-token deposit to the owner's own note. Opaque: every call it sends is built and kept inside. */
 export interface DepositPort {
@@ -278,12 +281,14 @@ export interface DepositPort {
 	/**
 	 * Intent `intentId`'s deposit where its own transaction cannot be read: `landed` when its note's commitment is in
 	 * the vault, else `waiting` when the read endpoint holds a transaction from the owner that is not mined, else
-	 * `absent`. The vault and the owner's mined count are read at one head block, by hash and only while canonical,
-	 * and `absent` stands only if that block is still the head after the pending count; else it is read again at the
-	 * new head, once. "Waiting" is what the read endpoint holds: one that has not received the transaction, answers
-	 * "pending" as "latest", holds it behind a gap in the owner's nonces, or answers from a node that has not seen a
-	 * block that changed the answer shows none, so there the deposit reads `absent` once the vault lacks it.
-	 * Sends nothing.
+	 * `absent` once the owner's mined count passes the nonce read right before the deposit's handoff, so a mined
+	 * transaction has used it, else `unmined`. The vault and the owner's mined count are read at one head block, by
+	 * hash and only while canonical, and `absent` stands only if that block is still the head after the pending count;
+	 * else it is read again at the new head, once. "Waiting" is what the read endpoint holds: one that has not received
+	 * the transaction, answers "pending" as "latest", holds it behind a gap in the owner's nonces, or answers from a node
+	 * that has not seen a block that changed the answer shows none. The nonce is the larger of the endpoint's mined and
+	 * pending counts; a transaction from the owner in flight that the endpoint had not seen makes the deposit take a
+	 * later one, and then a mined transaction can read `absent` while the deposit can still land. Sends nothing.
 	 * @throws as `landed`, a node without that block included, and `RPC_FAILED` for a pending count below the mined
 	 * one, which only a node behind that block answers, or, where the vault still lacks the deposit and no transaction
 	 * waits, a head that moved to a lower block, or moved again after the second read

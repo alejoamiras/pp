@@ -57,6 +57,8 @@ export interface FixtureControl {
 	unfundOwner(account?: Address): void
 	/** Every deposit transaction sent under `PENDING`, and every replacement waiting under `SPED_UP`, drops out unmined. */
 	dropPendingTxs(): void
+	/** One transaction from the owner is mined, using its next nonce: a replacement, a cancel or any later send. */
+	mineOwnerTx(): void
 	/** Deposit steps wait with the wallet after their handoff, as an open prompt, until `answerDeposits`. */
 	holdDeposits(): void
 	/** The wallet answers every held deposit step, as each one's armed fault says. */
@@ -162,6 +164,10 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 		dropPendingTxs: () =>
 			w.update((s) => {
 				s.pendingTxs = []
+			}),
+		mineOwnerTx: () =>
+			w.update((s) => {
+				s.ownerMined = (s.ownerMined ?? 0) + 1
 			}),
 		holdDeposits: () =>
 			w.update((s) => {

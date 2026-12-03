@@ -27,6 +27,7 @@ import {
 	hexToNumber,
 	isAddress,
 	isAddressEqual,
+	numberToHex,
 	type PublicClient,
 } from "viem"
 import type { DepositTarget } from "../../build/target"
@@ -134,6 +135,8 @@ interface Intent {
 	state: "open" | "running" | "ended"
 	/** The block the plan was read at, then the last done step's receipt block: the allowance is never reread below it. */
 	after: bigint
+	/** The deposit's nonce at the latest it can be, read right before its handoff ({@link nonceBefore}). */
+	nonce?: number
 }
 
 const fail = (code: UiCode) => new BridgeFailure(code)
@@ -291,6 +294,22 @@ async function allowanceHolds(d: DepositDeps, intent: Intent): Promise<void> {
 	if (now !== intent.debit) throw fail("DEPOSIT_ALLOWANCE_CHANGED")
 }
 
+const txCount = async (d: DepositDeps, at: Hex | "pending") =>
+	hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, at] }))
+
+/**
+ * The nonce the deposit takes, at the latest it can be: the larger of the owner's mined count, read at the head and
+ * never below `intent.after` so a backend behind the last approval cannot answer from before it, and the pending count.
+ * A count too high only keeps Start again closed longer; one too low, from a transaction of the account the endpoint
+ * has not seen, is the rule's stated limit.
+ */
+async function nonceBefore(d: DepositDeps, intent: Intent): Promise<number> {
+	const head = await freshHead(d.reads)
+	const at = intent.after > head ? intent.after : head
+	const [mined, pending] = await Promise.all([txCount(d, numberToHex(at)), txCount(d, "pending")])
+	return Math.max(mined, pending)
+}
+
 type Sent = { outcome: DepositStepOutcome; block?: bigint }
 
 /** One step's send, receipt and effect. Throws only while nothing can be out: before the handoff, at its refusal, or on the wallet's no. */
@@ -328,7 +347,10 @@ async function run(d: DepositDeps, intents: Map<string, Intent>, intentId: strin
 	// Whatever the step ends in, a throw included, ends the intent for good; only a done step reopens it for the next.
 	let sent: Sent
 	try {
-		if (p.step.kind === "deposit") await allowanceHolds(d, intent)
+		if (p.step.kind === "deposit") {
+			await allowanceHolds(d, intent)
+			intent.nonce = await nonceBefore(d, intent)
+		}
 		sent = await sendStep(d, p, handoff)
 	} finally {
 		intent.state = "ended"
@@ -360,15 +382,17 @@ async function readHead(d: DepositDeps): Promise<{ hash: Hash; number: bigint }>
 
 /**
  * The vault and the owner's mined count are read at block `at`, so a node behind it throws instead of answering from
- * before it, and the pending count after them, so a transaction mined since reads waiting, never absent.
+ * before it, and the pending count after them, so a transaction mined since reads waiting, never absent. With nothing
+ * waiting, the deposit is absent only once a mined transaction has used its nonce, so it can no longer land.
  */
-async function seekAt(d: DepositDeps, commitment: bigint, at: Hash): Promise<DepositSeen> {
-	if (await inVault(d, commitment, at)) return "landed"
+async function seekAt(d: DepositDeps, intent: Intent, at: Hash): Promise<DepositSeen> {
+	if (await inVault(d, intent.commitment, at)) return "landed"
 	const pinned = { blockHash: at, requireCanonical: true }
 	const mined = hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, pinned] }))
-	const pending = hexToNumber(await d.reads.request({ method: "eth_getTransactionCount", params: [d.owner, "pending"] }))
+	const pending = await txCount(d, "pending")
 	if (pending < mined) throw fail("RPC_FAILED")
-	return pending > mined ? "waiting" : "absent"
+	if (pending > mined) return "waiting"
+	return intent.nonce !== undefined && mined > intent.nonce ? "absent" : "unmined"
 }
 
 /**
@@ -380,7 +404,7 @@ async function seek(d: DepositDeps, intents: Map<string, Intent>, intentId: stri
 	const intent = prepared(d, intents, intentId)
 	let at = await readHead(d)
 	for (let tries = 0; tries < 2; tries++) {
-		const seen = await seekAt(d, intent.commitment, at.hash)
+		const seen = await seekAt(d, intent, at.hash)
 		if (seen !== "absent") return seen
 		const now = await readHead(d)
 		if (now.hash === at.hash) return "absent"

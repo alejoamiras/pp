@@ -103,8 +103,9 @@ const checked =
  * after a speed-up or cancel from the wallet) and any transaction from the account waits. With a hash the wait is read
  * first, so a deposit mined between the reads is seen landed, and a mined one is looked for at its receipt's block,
  * which a node behind it cannot answer for; without one, a deposit mined during the check reads as waiting until the
- * next check. "Waiting" is what the page's Ethereum read endpoint holds; where it shows no unmined
- * transactions, the page cannot tell a waiting replacement or lost send, and starts again once the pool lacks it.
+ * next check. "Waiting" is what the page's Ethereum read endpoint holds. With nothing waiting there, it starts again
+ * only once a mined transaction has used the deposit's nonce (`DEPOSIT_NOT_MINED` until then): a deposit dropped
+ * everywhere keeps the form closed until any transaction from the account is mined or the page reloads.
  */
 export async function checkLanded(
 	session: Pick<Session, "l1TxState">,
@@ -117,7 +118,8 @@ export async function checkLanded(
 	if (state === "pending") return "DEPOSIT_PENDING"
 	if (hash !== undefined && state !== "unknown") return port.landed(intent.id, hash)
 	const seen = await port.seek(intent.id)
-	return seen === "waiting" ? "DEPOSIT_ACCOUNT_PENDING" : seen === "landed"
+	if (seen === "waiting") return "DEPOSIT_ACCOUNT_PENDING"
+	return seen === "unmined" ? "DEPOSIT_NOT_MINED" : seen === "landed"
 }
 
 /** The dialog's stages; a later click, Back or closing makes every earlier run's next handoff refuse. */

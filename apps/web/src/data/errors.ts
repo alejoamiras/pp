@@ -76,6 +76,7 @@ export type DepositCode =
 	| "DEPOSIT_UNCERTAIN"
 	| "DEPOSIT_PENDING"
 	| "DEPOSIT_ACCOUNT_PENDING"
+	| "DEPOSIT_NOT_MINED"
 	| "DEPOSIT_STEP_REVERTED"
 	| "DEPOSIT_EFFECT_FAILED"
 	| "DEPOSIT_STEP_REPLACED"
@@ -220,9 +221,11 @@ const MESSAGES: Record<UiCode, string> = {
 	DEPOSIT_UNCERTAIN:
 		"Your wallet may have sent this step, and the page could not confirm whether it landed, so it sent nothing more. Check your wallet's activity before you start again: a deposit started while this one still lands deposits twice.",
 	DEPOSIT_PENDING:
-		"Your earlier deposit is still waiting to be included on Ethereum, so the page will not start another yet. Check again in a minute: once it lands or drops out, you can start again.",
+		"Your earlier deposit is still waiting to be included on Ethereum, so the page will not start another yet. Check again in a minute.",
 	DEPOSIT_ACCOUNT_PENDING:
 		"A transaction from your account is still waiting on Ethereum and may be your earlier deposit, so the page will not start another yet. Check again in a minute.",
+	DEPOSIT_NOT_MINED:
+		"The page could not confirm what happened to your earlier deposit: it is not in the pool, and nothing from your account has been mined in its place. If your wallet shows no pending or open request for it, reload the page to start again; otherwise check again in a minute.",
 	DEPOSIT_STEP_REVERTED:
 		"This step reverted on Ethereum, so the deposit stopped and nothing more was sent. Start again: the page reads your balance and allowance afresh.",
 	DEPOSIT_EFFECT_FAILED:
