@@ -711,7 +711,7 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
 		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
 		await waitFor(() => expect(disabled(dialog.getByRole("button", { name: "Unshield" }))).toBe(true))
-		dialog.getByText(messageOf("WAIT_FINALITY"))
+		dialog.getByText(messageOf("WAIT_REVERTED"))
 		await app.user.clear(dialog.getByLabelText(/Amount/))
 		await app.user.type(dialog.getByLabelText(/Amount/), "8")
 		included = true
