@@ -73,6 +73,107 @@ describe("the guarded EIP-1193 wrapper", () => {
 		return { wallet, sends: () => seen.filter((m) => m !== "eth_chainId") }
 	}
 
+	test("tells its caller only when the wallet itself answers a transaction send without the method", async () => {
+		const heard: number[] = []
+		for (const code of [-32601, -32004, 4200, 4001, -32000]) {
+			const before = heard.length
+			await send(
+				guardedProvider(
+					failing(code).wallet,
+					() => {},
+					() => heard.push(code),
+				),
+			)
+			// viem asks again after -32601 and -32004, so the wallet's second answer is heard too; after -32000 the guard answers.
+			expect(heard.length - before, String(code)).toBe(code === -32601 || code === -32004 ? 2 : code === 4200 ? 1 : 0)
+		}
+		const read = guardedProvider(
+			failing(-32601).wallet,
+			() => {},
+			() => heard.push(0),
+		)
+		await read.request({ method: "eth_call", params: [] }).catch(() => {})
+		expect(heard).not.toContain(0)
+		// Thrown at the call: heard once, the same error reaches the caller, and the wallet is asked nothing more.
+		const thrown = Object.assign(new Error("unsupported"), { code: 4200 })
+		let sends = 0
+		const atCall = guardedProvider(
+			{
+				request: (args) => {
+					if (args.method !== "eth_sendTransaction") return Promise.resolve(null)
+					sends++
+					throw thrown
+				},
+			},
+			() => {},
+			() => heard.push(1),
+		)
+		await expect(atCall.request({ method: "eth_sendTransaction", params: [] })).rejects.toBe(thrown)
+		await expect(atCall.request({ method: "eth_sendTransaction", params: [] })).rejects.toMatchObject({ code: 4100 })
+		expect([heard.filter((h) => h === 1).length, sends]).toEqual([1, 1])
+	})
+
+	test.each([-32601, -32004])(
+		"a wallet that throws %i at the call is asked once and not heard as lacking the send method, since viem's fallback then reads as one that may have sent",
+		async (code) => {
+			const seen: string[] = []
+			const heard: number[] = []
+			const wallet: Eip1193Provider = {
+				request({ method }) {
+					seen.push(method)
+					if (method === "eth_chainId") return Promise.resolve("0x7a69")
+					throw Object.assign(new Error("no such method"), { code })
+				},
+			}
+			const err = await send(
+				guardedProvider(
+					wallet,
+					() => {},
+					() => heard.push(code),
+				),
+			)
+			expect([seen.filter((m) => m !== "eth_chainId"), heard, providerCode(err)]).toEqual([["eth_sendTransaction"], [], 4100])
+		},
+	)
+
+	test("reads a wallet error's code once, and an error whose code throws on reading reaches the caller as it came", async () => {
+		// A code that reads -32000 and then -32601: acting on the first read, the guard answers viem's fallback itself.
+		let reads = 0
+		const shifting = Object.defineProperty(new Error("shifting"), "code", { get: () => (reads++ === 0 ? -32000 : -32601) })
+		const seen: string[] = []
+		const guard = guardedProvider(
+			{
+				request: ({ method }) => {
+					seen.push(method)
+					return Promise.reject(shifting)
+				},
+			},
+			() => {},
+			() => {},
+		)
+		await expect(guard.request({ method: "eth_sendTransaction", params: [] })).rejects.toBe(shifting)
+		await guard.request({ method: "wallet_sendTransaction", params: [] }).catch(() => {})
+		expect(seen).toEqual(["eth_sendTransaction"])
+		const trap = Object.defineProperty(new Error("trap"), "code", {
+			get: () => {
+				throw new Error("the code getter")
+			},
+		})
+		for (const atCall of [false, true]) {
+			const trapped = guardedProvider(
+				{
+					request: () => {
+						if (atCall) throw trap
+						return Promise.reject(trap)
+					},
+				},
+				() => {},
+				() => {},
+			)
+			await expect(trapped.request({ method: "eth_sendTransaction", params: [] }), String(atCall)).rejects.toBe(trap)
+		}
+	})
+
 	test.each([-32000, -32602])(
 		"asks the wallet once: viem's wallet_sendTransaction fallback after eth_sendTransaction's %i reaches neither the wallet nor the handoff, and viem throws the wallet's own error",
 		async (code) => {

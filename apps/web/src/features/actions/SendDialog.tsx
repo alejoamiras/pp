@@ -120,7 +120,14 @@ export function SendDialog({ account, onClose }: { account: AztecAddress; onClos
 		>
 			{state.kind === "sending" ? <SendProgress state={state} onStop={d.series.stop} /> : null}
 			{state.kind === "ended" && shown ? (
-				<SendEnd end={shown} account={account} steps={state.series.steps} results={state.results} onRest={d.rest} />
+				<SendEnd
+					end={shown}
+					summary={state.series.summary}
+					account={account}
+					steps={state.series.steps}
+					results={state.results}
+					onRest={d.rest}
+				/>
 			) : null}
 			{state.kind !== "sending" && !shown ? <SendForm account={account} d={d} /> : null}
 			<div className="flex justify-end">

@@ -29,7 +29,8 @@ import type { PublicTarget } from "../../build/target"
 import { chainName } from "../chain"
 import { BridgeFailure, hasWalletCode, isUserRejection } from "../errors"
 import type { Attempt, L1Port, SubmitHooks } from "../ports"
-import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
+import { type Eip1193Provider, guardedProvider, isSendOrSign } from "../wallet/guarded-provider"
+import type { WalletWaits } from "../wallet-waits"
 import { bridgeTiming } from "./timing"
 
 /** A browser wallet: requests plus the two events the page follows. */
@@ -58,6 +59,31 @@ export function reportSends(inner: Eip1193Provider, sent: (txHash: Hash) => void
 			if (SENDS.has(method) && typeof result === "string" && isHash(result)) sent(result)
 			return result
 		},
+	}
+}
+
+/** Methods besides sends and signatures where the wallet may wait for a person: sharing accounts, changing networks. */
+const ASKS_PERSON: ReadonlySet<string> = new Set([
+	"eth_requestAccounts",
+	"wallet_requestPermissions",
+	"wallet_switchEthereumChain",
+	"wallet_addEthereumChain",
+])
+
+/** `inner`, with each request a person may have to act on counted in `waits` while it waits. */
+export function trackPerson(inner: InjectedWallet, waits: WalletWaits): InjectedWallet {
+	return {
+		// The caller's own args go on untouched: this layer only counts, and the guard above it reads the method once.
+		request(args) {
+			const method = String(args.method)
+			return isSendOrSign(method) || ASKS_PERSON.has(method)
+				? waits.track("ethereum", () => inner.request(args))
+				: inner.request(args)
+		},
+		...(inner.on ? { on: (event: string, f: (value: unknown) => void) => inner.on?.(event, f) } : {}),
+		...(inner.removeListener
+			? { removeListener: (event: string, f: (value: unknown) => void) => inner.removeListener?.(event, f) }
+			: {}),
 	}
 }
 
@@ -98,15 +124,26 @@ export interface StackL1 extends L1Port {
 	 * `hooks.sent` hears the hash.
 	 */
 	spendWallet(a: Attempt, assertCurrent: () => void, hooks: Pick<SubmitHooks, "sent">): WalletClient<Transport, Chain, Account>
-	/** The client a settle sends through, chosen as for a spend, pinned to `from.sender` and the target's chain, behind the same guard. */
-	settleWallet(from: Pick<Attempt, "sender" | "demo">, assertCurrent: () => void): WalletClient<Transport, Chain, Account>
+	/**
+	 * The client a settle sends through, chosen as for a spend, pinned to `from.sender` and the target's chain, behind
+	 * the same guard; `noSendMethod` hears the injected wallet answer a send without the method, never the demo
+	 * sender, which no person can switch away from.
+	 */
+	settleWallet(
+		from: Pick<Attempt, "sender" | "demo">,
+		assertCurrent: () => void,
+		noSendMethod?: () => void,
+	): WalletClient<Transport, Chain, Account>
 }
 
 export function stackL1(
 	t: Pick<PublicTarget, "l1ChainId" | "l1RpcUrl">,
-	wallet: InjectedWallet | undefined,
+	injected: InjectedWallet | undefined,
 	demo: DemoSender | null = null,
+	waits?: WalletWaits,
 ): StackL1 {
+	// The demo sender asks nobody, so only the injected wallet's calls are counted.
+	const wallet = injected && waits ? trackPerson(injected, waits) : injected
 	const chain = targetChain(t)
 	// It reads the operator's live contracts, whose `OffchainLookup` revert must not send the page elsewhere
 	// whatever the CSP allows. A read naming a block a load-balanced backend has not reached yet is retried
@@ -119,8 +156,8 @@ export function stackL1(
 		return wallet
 	}
 	// A wallet may hold the dev account too; only the page's own choice routes a send to the demo sender.
-	const senderOf = (from: Pick<Attempt, "sender" | "demo">): Eip1193Provider =>
-		from.demo && demo && isAddressEqual(from.sender, demo.address) ? demo.provider : need()
+	const viaDemo = (from: Pick<Attempt, "sender" | "demo">): boolean => !!(from.demo && demo && isAddressEqual(from.sender, demo.address))
+	const senderOf = (from: Pick<Attempt, "sender" | "demo">): Eip1193Provider => (viaDemo(from) && demo ? demo.provider : need())
 	const follow = (event: string, f: (value: unknown) => void) => {
 		wallet?.on?.(event, f)
 		return () => void wallet?.removeListener?.(event, f)
@@ -165,11 +202,11 @@ export function stackL1(
 				ccipRead: false,
 			})
 		},
-		settleWallet: (from, assertCurrent) =>
+		settleWallet: (from, assertCurrent, noSendMethod) =>
 			createWalletClient({
 				account: from.sender,
 				chain,
-				transport: custom(guardedProvider(senderOf(from), assertCurrent)),
+				transport: custom(guardedProvider(senderOf(from), assertCurrent, viaDemo(from) ? undefined : noSendMethod)),
 				ccipRead: false,
 			}),
 	}

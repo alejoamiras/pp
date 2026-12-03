@@ -22,6 +22,7 @@ import {
 	useAmount,
 	useFactsOf,
 	usePayee,
+	useSendClosed,
 	useSpendCap,
 } from "./shared"
 
@@ -43,8 +44,8 @@ interface ReviewProps {
 	/** What the exit makes public, when the dialog does not already say it. */
 	exposes?: string
 	confirm: string
-	/** Why the confirm is closed, when a wait holds it. */
-	closed?: string
+	/** Why the confirm is closed now, as `useSendClosed` says. */
+	closed: string | undefined
 	onBack(): void
 	onConfirm(): void
 }
@@ -136,6 +137,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 	const [review, setReview] = useState<Reviewed | null>(null)
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
+	const closed = useSendClosed(account)("ragequit")
 	// A pick a refetch took out of the choices is no pick, so Review never shows a sum the notes no longer make.
 	const amount = pick !== null && choices.some((c) => c.key === pick) ? BigInt(pick) : null
 	const confirm = async (r: Reviewed) => {
@@ -181,6 +183,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 					label={balance.label}
 					labelPublic
 					confirm="Leave to Ethereum"
+					closed={closed}
 					onBack={() => {
 						act.stop()
 						setReview(null)
@@ -203,6 +206,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 					<PayeeField field={payee} />
 					<ActionButton
 						variant="primary"
+						disabledReason={closed}
 						prompt={amount === null ? "Pick an amount" : payee.prompt}
 						onClick={() => setReview(reviewed(payee.payee, amount))}
 					>
@@ -216,13 +220,13 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 
 /** Leaves the public balance to Ethereum; no label is shown there. The send stays bound to the Aztec connection the confirm was made in. */
 export function WithdrawDialog({ account, amount: available, onClose }: { account: AztecAddress; amount: bigint; onClose(): void }) {
-	const { aztec, live, addPayee, tx } = useApp()
-	const waiting = tx.reverting("exitPublic", account)
+	const { aztec, live, addPayee } = useApp()
 	const amount = useAmount(available)
 	const payee = usePayee()
 	const [review, setReview] = useState<Reviewed | null>(null)
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
+	const closed = useSendClosed(account)("exitPublic")
 	const confirm = async (a: Reviewed) => {
 		const on = bound(live, account, act)
 		if (!on) return
@@ -257,7 +261,7 @@ export function WithdrawDialog({ account, amount: available, onClose }: { accoun
 					labelPublic={false}
 					exposes={BALANCE_PUBLIC}
 					confirm="Withdraw to Ethereum"
-					closed={waiting === null ? undefined : messageOf(waiting)}
+					closed={closed}
 					onBack={() => {
 						act.stop()
 						setReview(null)
@@ -270,6 +274,7 @@ export function WithdrawDialog({ account, amount: available, onClose }: { accoun
 					<PayeeField field={payee} />
 					<ActionButton
 						variant="primary"
+						disabledReason={closed}
 						prompt={amount.prompt ?? payee.prompt}
 						onClick={() => setReview(reviewed(payee.payee, amount.amount))}
 					>
@@ -289,6 +294,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 	const [review, setReview] = useState<Reviewed | null>(null)
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
+	const closed = useSendClosed(account)("exitPrivate")
 	const confirm = async (r: Reviewed) => {
 		const a = { payee: r.payee, amount: r.amount, label: balance.label }
 		const on = bound(live, account, act)
@@ -325,6 +331,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 					labelPublic={false}
 					exposes={PRIVATE_PUBLIC}
 					confirm="Withdraw to Ethereum"
+					closed={closed}
 					onBack={() => {
 						act.stop()
 						setReview(null)
@@ -339,7 +346,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 					<PayeeField field={payee} />
 					<ActionButton
 						variant="primary"
-						disabledReason={spend.blocked ?? undefined}
+						disabledReason={closed ?? spend.blocked ?? undefined}
 						prompt={amount.prompt ?? payee.prompt}
 						onClick={() => setReview(reviewed(payee.payee, amount.amount))}
 					>

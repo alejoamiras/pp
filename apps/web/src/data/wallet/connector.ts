@@ -14,6 +14,7 @@ import type { PublicTarget } from "../../build/target"
 import type { FunctionScope, Manifest } from "../capabilities"
 import { isUserRejection, providerCode } from "../errors"
 import type { WalletPort } from "../ports"
+import type { WalletWaits } from "../wallet-waits"
 import { sanitizeWalletIcon, sanitizeWalletName } from "./display"
 import { grantedAliases, parseGrant } from "./grant"
 import { assertNodeServesTarget } from "./node-check"
@@ -51,6 +52,24 @@ export interface HeldWallet {
 export interface RealConnector extends WalletPort {
 	/** The live connection's wallet; `null` from the moment a newer connect, a disconnect or a remote disconnect starts. */
 	current(): HeldWallet | null
+}
+
+/**
+ * `wallet`, with each `sendTx` counted in `waits` while the person confirms it and the wallet proves it. Every
+ * consumer, bridge-core's claims included, holds this one object for the connection, so identity-keyed caches
+ * agree on it.
+ */
+export function sendsTracked(wallet: Wallet, waits: WalletWaits): Wallet {
+	const tracked: Wallet = new Proxy(wallet, {
+		get(target, key) {
+			if (key === "sendTx") return (...args: Parameters<Wallet["sendTx"]>) => waits.track("aztec", () => target.sendTx(...args))
+			// The SDK's own proxy answers `asWallet` with itself, which would hand out the untracked wallet.
+			if (key === "asWallet") return () => tracked
+			const value: unknown = Reflect.get(target, key, target)
+			return typeof value === "function" ? value.bind(target) : value
+		},
+	})
+	return tracked
 }
 
 /** The SDK's discovery, narrowed to what the connector uses; tests pass their own. */
@@ -176,8 +195,23 @@ function connectorState(t: PublicTarget, discover: Discover) {
 	return s
 }
 
-export function createRealConnector(t: PublicTarget, manifest: Manifest, discover: Discover = sdkDiscover): RealConnector {
+export function createRealConnector(
+	t: PublicTarget,
+	manifest: Manifest,
+	discover: Discover = sdkDiscover,
+	waits?: WalletWaits,
+): RealConnector {
 	const s = connectorState(t, discover)
+	// Aborted at each new run, a disconnect included: the page no longer waits on a replaced run's confirm or grant.
+	let runEnded = new AbortController()
+	const nextRun = () => {
+		runEnded.abort()
+		runEnded = new AbortController()
+		return ++s.run
+	}
+	/** `call` for run `mine`, counted as an ask of the person while the page waits on it. */
+	const asks = <T>(mine: number, call: () => Promise<T>): Promise<T> =>
+		waits && mine === s.run ? waits.track("aztec", call, runEnded.signal) : call()
 	/** A run replaced while it waited rejects as superseded whatever failed: the page has let it go. */
 	const failureOf = (mine: number, err: unknown) => (mine === s.run ? asConnectError(err) : supersededError())
 
@@ -203,7 +237,7 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			if (s.live === provider) s.drop()
 			// A replaced run's channel is no longer the page's: it is cleaned up, and nobody is told.
 			if (mine !== s.run) return
-			s.run++
+			nextRun()
 			for (const f of [...s.listeners]) f()
 		})
 		s.unsubscribe.set(provider, off)
@@ -214,7 +248,7 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 		try {
 			const pending = await provider.establishSecureChannel(APP_ID)
 			await verify(mine, pending, confirm)
-			const wallet = await pending.confirm()
+			const wallet = await asks(mine, () => pending.confirm())
 			s.assertCurrent(mine)
 			watchDisconnect(mine, provider)
 			return wallet
@@ -227,12 +261,12 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 	async function grant(mine: number, provider: WalletProvider, wallet: Wallet, option: WalletOption): Promise<AztecConnection> {
 		try {
 			s.assertCurrent(mine)
-			const answer: unknown = await wallet.requestCapabilities(toSdkManifest(manifest))
+			const answer: unknown = await asks(mine, () => wallet.requestCapabilities(toSdkManifest(manifest)))
 			s.assertCurrent(mine)
 			const granted = parseGrant(manifest, answer)
 			if (granted.accounts.length === 0) throw noAccountsError()
 			s.live = provider
-			s.held = { epoch: mine, wallet, grant: granted, kind: kindOf(provider.type) }
+			s.held = { epoch: mine, wallet: waits ? sendsTracked(wallet, waits) : wallet, grant: granted, kind: kindOf(provider.type) }
 			const aliases = grantedAliases(answer, granted.accounts)
 			return { epoch: mine, walletName: option.name, accounts: granted.accounts, aliases, grant: granted }
 		} catch (err) {
@@ -242,7 +276,7 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 	}
 
 	async function connect(option: WalletOption, confirm: ConfirmEmoji): Promise<AztecConnection> {
-		const mine = ++s.run
+		const mine = nextRun()
 		await s.releaseLive()
 		s.assertCurrent(mine)
 		const provider = s.providers.get(option.key)
@@ -255,7 +289,7 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 		discover: s.discover,
 		connect,
 		async disconnect() {
-			s.run++
+			nextRun()
 			await s.releaseLive()
 		},
 		onDisconnect(f) {

@@ -14,6 +14,7 @@ import {
 	useAmount,
 	useFactsOf,
 	useRecipient,
+	useSendClosed,
 	useSpendCap,
 } from "./shared"
 
@@ -34,6 +35,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 	const amount = useAmount(spend.max)
 	const act = useAction(account)
 	const facts = useFactsOf()
+	const closed = useSendClosed(account)("transferPrivate")
 	const send = () => {
 		if (!recipient || amount.amount === null) return
 		const a = { to: recipient, amount: amount.amount, label: balance.label }
@@ -63,7 +65,12 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 					{FIRST_SEND}
 				</Callout>
 			) : null}
-			<ActionButton variant="primary" disabledReason={spend.blocked ?? undefined} prompt={toPrompt ?? amount.prompt} onClick={send}>
+			<ActionButton
+				variant="primary"
+				disabledReason={closed ?? spend.blocked ?? undefined}
+				prompt={toPrompt ?? amount.prompt}
+				onClick={send}
+			>
 				Send
 			</ActionButton>
 		</ActionShell>
@@ -77,6 +84,7 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 	const amount = useAmount(spend.max)
 	const act = useAction(account)
 	const facts = useFactsOf()
+	const closed = useSendClosed(account)("unshield")
 	const send = () => {
 		if (amount.amount === null) return
 		const a = { amount: amount.amount, label: balance.label }
@@ -97,7 +105,7 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 			<LabelChip label={balance.label} />
 			<AmountField field={amount} />
 			<SpendCapNote spend={spend} />
-			<ActionButton variant="primary" disabledReason={spend.blocked ?? undefined} prompt={amount.prompt} onClick={send}>
+			<ActionButton variant="primary" disabledReason={closed ?? spend.blocked ?? undefined} prompt={amount.prompt} onClick={send}>
 				Unshield
 			</ActionButton>
 		</ActionShell>
@@ -111,6 +119,7 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 	const amount = useAmount(available)
 	const act = useAction(account)
 	const facts = useFactsOf()
+	const closed = useSendClosed(account)("shield")
 	const other = recipient !== null && recipient !== account
 	const send = () => {
 		const value = amount.amount
@@ -146,7 +155,7 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 					{SHIELD_ELSEWHERE}
 				</Callout>
 			) : null}
-			<ActionButton variant="primary" prompt={toPrompt ?? amount.prompt} onClick={send}>
+			<ActionButton variant="primary" disabledReason={closed} prompt={toPrompt ?? amount.prompt} onClick={send}>
 				Shield
 			</ActionButton>
 		</ActionShell>

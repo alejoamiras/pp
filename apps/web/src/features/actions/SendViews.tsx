@@ -7,7 +7,7 @@ import { messageOf } from "../../data/errors"
 import { STAGE_COPY } from "../../data/pending"
 import type { SendLimits, SendPlan, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
-import { ActionButton, Bone, Callout, Facts, LabelChip, Loading, plainAmount, Stepper, shortHex } from "../../ui"
+import { ActionButton, Bone, Callout, type Fact, Facts, LabelChip, Loading, plainAmount, Stepper, shortHex } from "../../ui"
 import type { LeftOut, SendFunds } from "./send-funds"
 
 type SendRoom = ReturnType<typeof sendMax<LeftOut>>
@@ -245,7 +245,9 @@ export interface EndCopy {
 const SEND_END: EndCopy = { done: "The transfer is on Aztec. The recipient sees each part under its own label.", verb: "Send" }
 
 /** What went out and why the rest did not, in the page's words. */
-function EndCallout({ end, n, total, copy }: { end: Ended; n: number; total: bigint; copy: EndCopy }) {
+function EndCallout({ end, steps, copy }: { end: Ended; steps: readonly SeriesStep[]; copy: EndCopy }) {
+	const n = steps.length
+	const total = steps.reduce((sum, s) => sum + s.amount, 0n)
 	const units = useUnits()
 	if (end.kind === "done")
 		return (
@@ -257,7 +259,10 @@ function EndCallout({ end, n, total, copy }: { end: Ended; n: number; total: big
 	if (end.kind === "held")
 		return (
 			<>
-				<FailedCallout {...end.failure} prefix={n > 1 ? `Transaction ${end.landed + 1} of ${n}: ` : ""} />
+				<FailedCallout
+					{...end.failure}
+					prefix={`${n > 1 ? `Transaction ${end.landed + 1} of ${n}, ` : ""}${units(steps[end.landed]?.amount ?? 0n)}: `}
+				/>
 				{end.landed > 0 ? <p className="text-meta text-ink-2">{out}</p> : null}
 			</>
 		)
@@ -284,6 +289,8 @@ function EndCallout({ end, n, total, copy }: { end: Ended; n: number; total: big
 
 interface EndProps {
 	end: Ended
+	/** What the series showed while out: its recipient or payee is named again here. */
+	summary: readonly Fact[]
 	account: AztecAddress
 	steps: readonly SeriesStep[]
 	results: readonly StepResult[]
@@ -291,12 +298,19 @@ interface EndProps {
 	copy?: EndCopy
 }
 
-/** How a series ended once anything of it landed or may have: what went out, and what may still be sent. */
-export function SendEnd({ end, account, steps, results, onRest, copy = SEND_END }: EndProps) {
+/** The facts that say where a series' money went: every one of its transactions goes there. */
+const WHERE: ReadonlySet<string> = new Set(["to", "payee"])
+
+/**
+ * How a series ended once anything of it landed or may have: what went out, to whom, and what may still be
+ * sent. Only the recipient or payee of `summary` is shown again: its amount is the series', not what went out.
+ */
+export function SendEnd({ end, summary, account, steps, results, onRest, copy = SEND_END }: EndProps) {
 	const units = useUnits()
 	return (
 		<>
-			<EndCallout end={end} n={steps.length} total={steps.reduce((sum, s) => sum + s.amount, 0n)} copy={copy} />
+			<EndCallout end={end} steps={steps} copy={copy} />
+			<Facts facts={summary.filter((f) => WHERE.has(f.key))} />
 			<Landed steps={steps} results={results} />
 			{end.kind === "partial" ? (
 				<div>

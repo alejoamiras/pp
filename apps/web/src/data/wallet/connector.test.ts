@@ -5,7 +5,8 @@ import type { PublicTarget } from "../../build/target"
 import type { AztecAddress } from "../stack-types"
 import { stageManifest } from "../capabilities"
 import { ProviderError } from "../errors"
-import { asConnectError, createRealConnector, type Discover } from "./connector"
+import { walletWaits } from "../wallet-waits"
+import { asConnectError, createRealConnector, type Discover, sendsTracked } from "./connector"
 import { ConnectError, type WalletOption } from "./types"
 
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
@@ -113,6 +114,133 @@ const codeOf = (p: Promise<unknown>) =>
 	)
 
 describe("the real connector", () => {
+	test("counts the wallet's confirm and its grant as asks of a person while they wait, and hands out a wallet whose sends count too", async () => {
+		nodeOk()
+		const waits = walletWaits({ now: () => 0 })
+		let release = () => {}
+		let granting = () => {}
+		const fake = fakeProvider({
+			hold: new Promise<void>((r) => (release = () => r())),
+			requestCapabilities: (m) => new Promise((r) => (granting = () => r(echo(m)))),
+		})
+		const discover: Discover = () => ({
+			wallets: (async function* () {
+				yield fake.provider
+			})(),
+			cancel: () => {},
+		})
+		const connector = createRealConnector(TARGET, MANIFEST, discover, waits)
+		const options: WalletOption[] = []
+		await connector.discover((o) => options.push(o), new AbortController().signal)
+		const run = connector.connect(options[0] as WalletOption, async () => true)
+		await vi.waitFor(() => expect(waits.oldest()?.wallet).toBe("aztec"))
+		const confirming = waits.oldest()
+		release()
+		await vi.waitFor(() => expect(waits.oldest()).not.toBe(confirming))
+		expect(waits.oldest()?.wallet).toBe("aztec")
+		granting()
+		await run
+		expect(waits.oldest()).toBeNull()
+		expect(connector.current()?.wallet.requestCapabilities).toBeTypeOf("function")
+	})
+
+	test("the tracked wallet keeps the SDK wallet's class, its answers' own methods, its rejections and its synchronous throws, and calls it once", async () => {
+		const waits = walletWaits({ now: () => 0 })
+		const refused = Object.assign(new Error("declined"), { code: 4001 })
+		let calls = 0
+		const got: unknown[] = []
+		class SdkWallet {
+			mode: "answer" | "reject" | "throw" = "answer"
+			sendTx(...args: unknown[]) {
+				calls++
+				got.push(this, ...args)
+				if (this.mode === "throw") throw refused
+				if (this.mode === "reject") return Promise.reject(refused)
+				const sent = {
+					hash: "0x01",
+					wait() {
+						return this === sent ? "own" : "lost"
+					},
+				}
+				return Promise.resolve(sent)
+			}
+		}
+		const inner = new SdkWallet()
+		const w = sendsTracked(inner as unknown as Wallet, waits) as unknown as SdkWallet
+		expect(w instanceof SdkWallet).toBe(true)
+		const payload = { calls: [] }
+		const opts = { from: "0x01" }
+		const sent = await w.sendTx(payload, opts)
+		expect([sent.wait(), calls]).toEqual(["own", 1])
+		expect(got[0]).toBe(inner)
+		expect(got[1]).toBe(payload)
+		expect(got[2]).toBe(opts)
+		inner.mode = "reject"
+		await expect(w.sendTx()).rejects.toBe(refused)
+		inner.mode = "throw"
+		expect(() => w.sendTx()).toThrow(refused)
+		expect([calls, waits.oldest()]).toEqual([3, null])
+	})
+
+	test("the connection hands out one tracked wallet object, so caches keyed on it agree", async () => {
+		nodeOk()
+		const fake = fakeProvider({})
+		const discover: Discover = () => ({
+			wallets: (async function* () {
+				yield fake.provider
+			})(),
+			cancel: () => {},
+		})
+		const connector = createRealConnector(TARGET, MANIFEST, discover, walletWaits({ now: () => 0 }))
+		const options: WalletOption[] = []
+		await connector.discover((o) => options.push(o), new AbortController().signal)
+		await connector.connect(options[0] as WalletOption, async () => true)
+		const held = connector.current()?.wallet
+		expect(held).toBeDefined()
+		expect(connector.current()?.wallet).toBe(held)
+		const keyed = new WeakMap([[held as object, "registered"]])
+		expect(keyed.get(connector.current()?.wallet as object)).toBe("registered")
+	})
+
+	test("a connect cancelled while its grant waits stops counting: the page no longer waits on it", async () => {
+		nodeOk()
+		const waits = walletWaits({ now: () => 0 })
+		const fake = fakeProvider({ requestCapabilities: () => new Promise(() => {}) })
+		const discover: Discover = () => ({
+			wallets: (async function* () {
+				yield fake.provider
+			})(),
+			cancel: () => {},
+		})
+		const connector = createRealConnector(TARGET, MANIFEST, discover, waits)
+		const options: WalletOption[] = []
+		await connector.discover((o) => options.push(o), new AbortController().signal)
+		void connector.connect(options[0] as WalletOption, async () => true).catch(() => {})
+		await vi.waitFor(() => expect(waits.oldest()?.wallet).toBe("aztec"))
+		await connector.disconnect()
+		expect(waits.oldest()).toBeNull()
+	})
+
+	test("a tracked wallet counts each sendTx until it answers, and passes every other member through bound to the wallet", async () => {
+		const waits = walletWaits({ now: () => 0 })
+		let answer = (_: unknown) => {}
+		const inner = {
+			sendTx: () => new Promise((r) => (answer = r)),
+			getChainInfo() {
+				return this === inner ? "bound" : "unbound"
+			},
+			label: "w",
+		}
+		const w = sendsTracked(inner as unknown as Wallet, waits) as unknown as typeof inner
+		expect([w.getChainInfo(), w.label, waits.oldest()]).toEqual(["bound", "w", null])
+		expect((w as unknown as { asWallet(): unknown }).asWallet()).toBe(w)
+		const sending = w.sendTx()
+		expect(waits.oldest()?.wallet).toBe("aztec")
+		answer({ txHash: "0x01" })
+		expect(await sending).toEqual({ txHash: "0x01" })
+		expect(waits.oldest()).toBeNull()
+	})
+
 	test("drops a superseded run and undoes only its own channel", async () => {
 		let release = () => {}
 		const held = fakeProvider({ hold: new Promise<void>((r) => (release = () => r())) })

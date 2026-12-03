@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import type { Hex } from "viem"
 import { useApp } from "../../app/context"
 import type { UiCode } from "../../data/errors"
@@ -9,6 +9,7 @@ import type { TxAction } from "../../data/tx"
 import type { Fact } from "../../ui"
 import type { SeriesStep, StepResult } from "./series"
 import { detailOf, type Guard, guarded } from "./shared"
+import { useDialogLife } from "./useDialogLife"
 
 /** A send as fixed at the click: its transactions, to whom on Aztec if anyone, and what the dialog shows while it is out. */
 export interface Series {
@@ -55,22 +56,12 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 	const latest = useRef(tx)
 	latest.current = tx
 	const [state, setState] = useState<SeriesState>({ kind: "idle" })
-	const attempt = useRef(0)
+	const { mounted, attempt, stopper, unwatch } = useDialogLife()
 	// A Stop clicked before the render that shows the handoff still sees "preparing": these say whether the
 	// wallet already holds the current step.
 	const stepNo = useRef(0)
 	const held = useRef(0)
-	const stopper = useRef<AbortController | null>(null)
 	const unsettled = useRef<Unsettled | null>(null)
-	const mounted = useRef(true)
-	useEffect(() => {
-		mounted.current = true
-		return () => {
-			mounted.current = false
-			attempt.current++
-			stopper.current?.abort()
-		}
-	}, [])
 	const live = (n: number) => mounted.current && attempt.current === n
 
 	async function step(n: number, series: Series, step: SeriesStep, signal: AbortSignal, call: Call): Promise<StepResult> {
@@ -122,8 +113,11 @@ export function useSendSeries(from: AztecAddress, action: SeriesAction = "transf
 			}
 			const last = results.at(-1)
 			// A hash the page already landed is no later landing of this series.
-			if (last?.kind === "failed" && last.txHash && latest.current.landedNow(last.txHash) === undefined)
+			if (last?.kind === "failed" && last.txHash && latest.current.landedNow(last.txHash) === undefined) {
 				unsettled.current = { series, results: [...results], txHash: last.txHash }
+				unwatch.current?.()
+				unwatch.current = latest.current.watchLanding(last.txHash)
+			}
 			setState({ kind: "ended", series, results })
 		},
 		/** The click could not bind the send to the connection: nothing was asked. */

@@ -712,6 +712,33 @@ describe("collect all", () => {
 		expect(screen.queryByTestId("collect-all")).toBeNull()
 	})
 
+	test("a wallet without the send method says how to collect from another account or wallet, and the exit stays listed after the switch", async () => {
+		const settle = vi.fn<ExitPort["settle"]>(async (_t, from, on) => {
+			on.handoff()
+			if (isAddressEqual(from.sender, ACCOUNTS.owner)) throw new BridgeFailure("WALLET_CANNOT_SEND")
+			return L1_TX
+		})
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				exits: withViews({
+					tickets: async (payee) => (isAddressEqual(payee, ACCOUNTS.owner) ? oneReady(s.deployment) : []),
+					settle,
+				}),
+			}),
+		})
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await confirmCollect(app.user)
+		const alert = within(await screen.findByRole("alert"))
+		alert.getByText("Not collected")
+		alert.getByText(messageOf("WALLET_CANNOT_SEND"))
+		// The exit was listed only as the selected account's: the collect keeps its payee listed.
+		act(() => app.control.selectL1Account("sender"))
+		await confirmCollect(app.user)
+		await waitFor(() => expect(settle).toHaveBeenCalledTimes(2))
+		expect(settle.mock.calls[1]?.[1].sender).toBe(ACCOUNTS.sender)
+	})
+
 	test("a batch the node refused for want of funds sent nothing: no exit is held, and both collects stay offered", async () => {
 		const settleBatch = vi.fn<ExitPort["settleBatch"]>(async (ts, _from, on) => {
 			on.plan?.(ts.map(() => ({ kind: "sending" })))

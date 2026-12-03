@@ -41,9 +41,11 @@ type Failed = CollectFailure
 type Collect = { kind: "idle" } | { kind: "collecting" } | ({ kind: "failed" } & Failed)
 
 function useCollect(view: ExitView) {
-	const { source, live, collecting, refresh } = useApp()
+	const { source, live, collecting, refresh, addPayee } = useApp()
 	const key = exitKey(view)
 	const collect = async (from: CollectFrom) => {
+		// Kept listed when the person switches accounts to collect from another, as a failure may ask.
+		addPayee(view.ticket.payee)
 		// A retry that ends in anything but a payout must not hide an earlier collect that may still land.
 		const before = collecting.failure(key)
 		const on = collectHandoff(live, from)
