@@ -1,5 +1,6 @@
 /** The chain side of a top-up: the L1 sends through the deployer's send path, and the claim on L2. */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { computeSecretHash } from "@aztec-labs/aztec.js/crypto"
 import { generateClaimSecret } from "@aztec-labs/aztec.js/ethereum"
 import { FeeJuicePaymentMethodWithClaim, SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
@@ -85,6 +86,17 @@ function depositsIn(c: FeeContracts, j: TopUpJournal, logs: Parameters<typeof pa
 		.map((l) => ({ txHash: l.transactionHash, key: l.args.key, index: l.args.index, block: l.blockNumber }))
 }
 
+/** The hash a deposit carries for a claim `secret`; `undefined` for a secret that is no field element. */
+export async function secretHashOf(secret: Hex): Promise<Hex | undefined> {
+	let field: Fr
+	try {
+		field = Fr.fromString(secret)
+	} catch {
+		return undefined
+	}
+	return (await computeSecretHash(field)).toString() as Hex
+}
+
 /** The deployer's fee asset balance and allowance to the portal; no key. */
 export const feeReads = (l1: PublicClient, c: FeeContracts, deployer: Address) => ({
 	feeBalance: () => l1.readContract({ address: c.fee, abi: erc20Abi, functionName: "balanceOf", args: [deployer] }),
@@ -112,6 +124,7 @@ export function l1Io(s: L1Side): Omit<TopUpIo, "journal" | "l2" | "report"> {
 			const [secret, secretHash] = await generateClaimSecret()
 			return { secret: secret.toString() as Hex, secretHash: secretHash.toString() as Hex }
 		},
+		secretHash: secretHashOf,
 		async deposit(j) {
 			const base = { address: c.portal, abi: FEE_JUICE_PORTAL_ABI, functionName: "depositToAztecPublic" } as const
 			const args = [j.to, BigInt(j.amount), j.secretHash] as const

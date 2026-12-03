@@ -177,9 +177,28 @@ export function journalPath(root: string, run: string, b: JournalBinding): strin
 	return join(dir, "journal.json")
 }
 
-/** @returns the journal at `path`, or `undefined` when there is none */
+/** A field element as `Fr.toString()` writes it, the only form a run journals its secret and secret hash in. */
+const WORD = /^0x[0-9a-f]{64}$/
+
+/**
+ * The secret and its hash are checked before anything reads them: the secret is registered for redaction,
+ * whose patterns are built from it.
+ * @returns the journal at `path`, or `undefined` when there is none
+ * @throws GuardError `journal` for a secret or secret hash that is not lower-case 0x-prefixed 32-byte hex,
+ *   naming neither value
+ */
 export function readJournal(path: string): TopUpJournal | undefined {
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as TopUpJournal) : undefined
+	if (!existsSync(path)) return undefined
+	const j = JSON.parse(readFileSync(path, "utf8")) as TopUpJournal | null
+	for (const k of ["secret", "secretHash"] as const) {
+		const v = j?.[k]
+		if (typeof v !== "string" || !WORD.test(v))
+			throw new GuardError(
+				"journal",
+				`${path}'s ${k} is not lower-case 0x-prefixed 32-byte hex: the file changed after a run wrote it, and nothing is sent from it`,
+			)
+	}
+	return j as TopUpJournal
 }
 
 /**

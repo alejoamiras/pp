@@ -7,6 +7,9 @@ import { type ClaimSend, type ClaimState, type DepositSeen, mintsFor, type TopUp
 const TO: Hex = `0x${"2d".repeat(32)}`
 const MINT = 1_000n
 const word = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
+/** The fake's secret hash: `newSecret`'s secret n hashes to its hash n; a word at or past 2^32 stands for one past the field. */
+const hashOf = (secret: Hex): Hex | undefined =>
+	/^0x[0-9a-f]{64}$/.test(secret) && BigInt(secret) < 2n ** 32n ? word(Number(BigInt(secret)) + 1000) : undefined
 const BIND = {
 	chainId: 11155111,
 	portal: "0x00000000000000000000000000000000000000aa" as Address,
@@ -101,6 +104,7 @@ function fake(o: { balance?: bigint; allowance?: bigint; claiming?: boolean } = 
 			s.secrets++
 			return { secret: word(1000 + s.secrets), secretHash: word(2000 + s.secrets) }
 		},
+		secretHash: async (secret) => hashOf(secret),
 		async deposit(j) {
 			step("deposit")
 			s.sends.push("deposit")
@@ -143,6 +147,8 @@ function fake(o: { balance?: bigint; allowance?: bigint; claiming?: boolean } = 
 					step("prove")
 					const key = j.deposit?.key as Hex
 					if (s.messages.get(key) !== "found") throw new Error("no membership witness: the message is not in the tree")
+					if (hashOf(j.secret) !== s.events.find((e) => e.key === key)?.secretHash)
+						throw new Error("the secret does not open the message, so no claim of it can land")
 					const txHash = word(5000 + s.sends.length)
 					return {
 						txHash,
@@ -171,6 +177,29 @@ const refusal = (p: Promise<unknown>) =>
 		(e: unknown) => (e instanceof GuardError ? e.guard : `error: ${(e as Error).message}`),
 	)
 const count = (sends: string[], what: string) => sends.filter((x) => x === what).length
+
+type EditedRun = { at: string; stage: "prepared" | "deposited" | "landed"; crash?: string; fresh?: boolean; claiming?: boolean }
+
+/**
+ * Stops a top-up at `run`'s stage, changes its journal by `edit`, and reruns it: what the rerun threw, what it
+ * sent and archived, and the journal's secret and hash as they would show in a message.
+ */
+async function rerunEdited(run: EditedRun, edit: Partial<TopUpJournal>) {
+	const { s, io } = fake({ claiming: run.claiming })
+	s.crash = run.crash
+	const setup = await refusal(topUp(io, REQ))
+	const stage = !s.journal?.deposit ? "prepared" : s.journal.claim?.landed ? "landed" : "deposited"
+	expect([setup, stage], run.at).toEqual([run.crash ? `error: crash at ${run.crash}` : "resolved", run.stage])
+	if (run.fresh) for (const k of s.messages.keys()) s.messages.set(k, "finalized")
+	const j = { ...(s.journal as TopUpJournal), ...edit }
+	s.journal = j
+	const before = s.sends.length
+	const e = await topUp(io, { ...REQ, fresh: run.fresh === true }).then(
+		() => undefined,
+		(x: unknown) => x,
+	)
+	return { e, sent: s.sends.slice(before), archived: s.archived, named: [j.secret.slice(2), j.secretHash.slice(2)] }
+}
 
 describe("a top-up", () => {
 	it("mints only the shortfall, approves once, journals the secret and nonce before the deposit, then claims", async () => {
@@ -247,6 +276,24 @@ describe("a top-up", () => {
 		expect(await topUp(io, REQ)).toBe(0)
 		expect([s.secrets, s.atDeposit[0]?.secret, s.atDeposit[0]?.depositNonce]).toEqual([1, word(1001), prepared?.depositNonce])
 		expect(count(s.sends, "deposit")).toBe(1)
+	})
+
+	it("refuses a journal whose secret does not hash to its secret hash, prepared, deposited or landed, naming neither", async () => {
+		const edits: Partial<TopUpJournal>[] = [{ secret: word(1999) }, { secretHash: word(2999) }, { secret: `0x${"f".repeat(64)}` }]
+		const runs: EditedRun[] = [
+			{ at: "prepared", stage: "prepared", crash: "deposit" },
+			{ at: "deposited", stage: "deposited", crash: "prove" },
+			{ at: "landed", stage: "landed" },
+			{ at: "landed, --new once finalized", stage: "landed", fresh: true },
+			{ at: "prepared, deposit-only", stage: "prepared", crash: "deposit", claiming: false },
+		]
+		for (const run of runs)
+			for (const edit of edits) {
+				const why = `${JSON.stringify(edit)}, ${run.at}`
+				const { e, sent, archived, named } = await rerunEdited(run, edit)
+				expect([e instanceof GuardError && e.guard, sent, archived], why).toEqual(["journal", [], []])
+				for (const v of named) expect((e as Error).message, why).not.toContain(v)
+			}
 	})
 
 	it("voids a journal whose nonce another send spent only once that is final, and deposits nothing", async () => {
