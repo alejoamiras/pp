@@ -2,18 +2,16 @@
 //   [--quote] [--deposit-only] [--new] [--fee-asset-handler <address>]
 // Credits an L2 address with Fee Juice: mints the fee asset from the rollup's handler to the L1 deployer
 // (only what it lacks of the amount), approves the Fee Juice portal once, deposits to the recipient, waits
-// for the message and claims it from the L2 deployer, paid by the SponsoredFPC, or under `--pay sender` by
-// the L2 deployer: a claim to the deployer pays for itself, any other is paid from its Fee Juice. Every contract comes from a
+// for the message and claims it from the L2 deployer, paid by the SponsoredFPC or, with `--pay sender`, by
+// the L2 deployer. Every contract comes from a
 // getter: the portal from the rollup, the asset from the portal, the handler from the node, each checked
 // against the others. The claim secret is journaled, with the nonce the deposit takes, before the deposit is
 // sent, and one run at a time holds the journal: a rerun finishes the journal's top-up, never deposits for one
 // already on chain, and sends nothing once the node shows its claim consumed at a checkpoint; `--new` starts
 // another only once the node shows it finalized, and argv naming another top-up without it is refused. The
-// journal is one per chain, portal and deployer. Before the first deposit the payer must be able to pay for
-// the claim: the SponsoredFPC must pay for a simulated transaction from the L2 deployer, or the deployer must
-// hold one claim's fee limit (two, less the amount, for a claim that pays for itself, so the next can be
-// paid from its balance); a deposit-only run off a fork checks only that the sponsor holds some Fee Juice,
-// not enough for the claim. `--quote` loads no key and sends nothing. A fork has no node: it runs `--deposit-only`, naming the handler with
+// journal is one per chain, portal and deployer. Before the first deposit the claim's payer must be able to
+// pay for it; a deposit-only run off a fork checks only that the sponsor holds some Fee Juice, not enough
+// for the claim. `--quote` loads no key and sends nothing. A fork has no node: it runs `--deposit-only`, naming the handler with
 // `--fee-asset-handler`.
 import { ProtocolContractAddress } from "@aztec-labs/aztec.js/protocol"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"

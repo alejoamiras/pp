@@ -184,7 +184,11 @@ holds some Fee Juice, not that it holds enough for the claim a later run makes.
 payer by itself, and refuses `--pay sender` with `--deposit-only`, which makes no claim. A claim to the L2
 deployer pays for itself out of the amount it claims; any other is paid from the deployer's Fee Juice. The
 payer is chosen per run, so a rerun may change it: a claim the deployer cannot pay for waits for the next
-run, whichever pays. With the sponsor empty and the deployer holding nothing, run in this order:
+run, whichever pays. The checks before the deposit use one claim's fee limit, the most one transaction may
+be charged at the padded minimum fees, which is more than a claim declares. A deposit whose claim neither
+payer can pay when its message arrives, because fees rose or the deployer spent its Fee Juice meanwhile,
+waits in the journal until one of them is funded by other means, and the journal refuses another top-up
+until then. With the sponsor empty and the deployer holding nothing, run in this order:
 
 1. `fund-sponsor <file> --to <L2 deployer> --pay sender --mints 1`;
 2. once a rerun of step 1 reports `already-claimed` with `state: finalized`,

@@ -272,6 +272,9 @@ async function untilFinalized(s: Scratch, l2Secret: Hex, args: string[]): Promis
 	await withL2Blocks(s, l2Secret, async () => {
 		for (;;) {
 			const out = await must(s, "fund-sponsor", args)
+			const said = out.map((e) => String(e.event))
+			if (!said.includes("already-claimed") || said.some((e) => SENT.includes(e)) || L2_WALLET_RAN.test(String(s.outputs.at(-1))))
+				throw new Error(`a rerun on a landed claim did more than say so: ${said.join(", ")}`)
 			if (out.some((e) => e.event === "already-claimed" && e.state === "finalized")) return
 			if (Date.now() > until) throw new Error(`the claim did not show finalized within ${FINALIZED_WITHIN_MS / 60_000} min`)
 			await new Promise((r) => setTimeout(r, 10_000))
@@ -279,14 +282,25 @@ async function untilFinalized(s: Scratch, l2Secret: Hex, args: string[]): Promis
 	})
 }
 
+/** The report lines of a run that sent something. */
+const SENT = ["minted", "approved", "deposited", "claimed"]
+
 const eventField = (events: Event[], name: string, key: string) => BigInt(String(events.find((e) => e.event === name)?.[key]))
+
+/** @throws Error unless the run's deposit moved exactly the amount it quoted into the portal */
+function portalGained(events: Event[]): bigint {
+	const amount = eventField(events, "sponsor-quote", "amount")
+	const gained = eventField(events, "balances-after", "portalFee") - eventField(events, "balances-before", "portalFee")
+	if (gained !== amount) throw new Error(`the portal gained ${gained}, not the ${amount} deposited`)
+	return amount
+}
 
 /** The fee the node charged the claim a run's `claimed` line names. */
 async function claimFee(node: ReturnType<typeof createAztecNodeClient>, events: Event[]): Promise<bigint> {
 	const hash = events.find((e) => e.event === "claimed")?.claimTx
 	if (typeof hash !== "string") throw new Error("fund-sponsor exited 0 without a claimed line naming its claim")
 	const fee = (await node.getTxReceipt(TxHash.fromString(hash))).transactionFee
-	if (fee === undefined) throw new Error(`the node reports no fee for the claim ${hash}`)
+	if (fee === undefined || fee <= 0n) throw new Error(`the node reports no fee for the claim ${hash}, so who paid cannot be read`)
 	return fee
 }
 
@@ -304,15 +318,20 @@ async function senderPays(s: Scratch, l2Secret: Hex): Promise<string[]> {
 	const node = createAztecNodeClient(d.network.aztecNode)
 	const balance = (a: AztecAddress) => getFeeJuiceBalance(a, node)
 	if ((await balance(deployer)) !== 0n) throw new Error("the L2 deployer holds Fee Juice before sender-pays; the step needs a payer at 0")
-	const self = [s.file, "--to", deployer.toString(), "--pay", "sender", "--mints", "1"]
-	const first = await withL2Blocks(s, l2Secret, () => must(s, "fund-sponsor", self))
-	const kept = eventField(first, "sponsor-quote", "amount") - (await claimFee(node, first))
-	if ((await balance(deployer)) !== kept) throw new Error(`the self-paid claim did not leave the deployer exactly ${kept}`)
-	await untilFinalized(s, l2Secret, self)
 	const to = await AztecAddress.random()
 	const other = [s.file, "--to", to.toString(), "--pay", "sender", "--mints", "1"]
+	const l1 = createPublicClient({ transport: http(d.network.l1Rpc), ccipRead: false })
+	const nonce = await l1.getTransactionCount({ address: d.expected?.l1Deployer as `0x${string}` })
+	await refuses(s, "fund-sponsor", other, /refused: funds: the L2 deployer holds 0 Fee Juice, under one claim's fee limit/)
+	if ((await l1.getTransactionCount({ address: d.expected?.l1Deployer as `0x${string}` })) !== nonce)
+		throw new Error("the refused balance-paid run sent from the L1 deployer")
+	const self = [s.file, "--to", deployer.toString(), "--pay", "sender", "--mints", "1"]
+	const first = await withL2Blocks(s, l2Secret, () => must(s, "fund-sponsor", self))
+	const kept = portalGained(first) - (await claimFee(node, first))
+	if ((await balance(deployer)) !== kept) throw new Error(`the self-paid claim did not leave the deployer exactly ${kept}`)
+	await untilFinalized(s, l2Secret, self)
 	const second = await withL2Blocks(s, l2Secret, () => must(s, "fund-sponsor", [...other, "--new"]))
-	const amount = eventField(second, "sponsor-quote", "amount")
+	const amount = portalGained(second)
 	if ((await balance(to)) !== amount) throw new Error(`the balance-paid claim did not credit exactly ${amount}`)
 	if (kept - (await balance(deployer)) !== (await claimFee(node, second)))
 		throw new Error("the balance-paid claim cost the deployer other than its fee")
@@ -348,7 +367,7 @@ async function fundSponsor(s: Scratch, l2Secret: Hex, previous: string[]): Promi
 	const nonce = await l1.getTransactionCount({ address: deployer })
 	const again = (await must(s, "fund-sponsor", args)).map((e) => String(e.event))
 	if (L2_WALLET_RAN.test(String(s.outputs.at(-1)))) throw new Error("the rerun after a landed claim ran its L2 wallet")
-	if (!again.includes("already-claimed") || again.some((e) => ["minted", "approved", "deposited", "claimed"].includes(e)))
+	if (!again.includes("already-claimed") || again.some((e) => SENT.includes(e)))
 		throw new Error(`the rerun after a landed claim did more than say so: ${again.join(", ")}`)
 	if ((await l1.getTransactionCount({ address: deployer })) !== nonce)
 		throw new Error("the rerun after a landed claim sent from the L1 deployer")

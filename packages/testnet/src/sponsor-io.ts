@@ -179,9 +179,10 @@ export function feeShortfall(payment: "self" | "balance", amount: bigint, balanc
 }
 
 /**
- * The most a send from `from` with no explicit gas settings may charge: the network's per-transaction gas limit
- * at the padded minimum fees, whatever the payload. A protected member of aztec.js's `BaseWallet`: re-check it
- * on every `@aztec-labs` bump.
+ * One claim's fee limit: the network's per-transaction gas limit at the padded minimum fees. Before the deposit
+ * the claim cannot be simulated, so this bound stands in; the send declares its own padded estimate, which
+ * stays under it while fees hold. A protected member of aztec.js's `BaseWallet`: re-check it on every
+ * `@aztec-labs` bump.
  */
 async function feeLimitOf(wallet: unknown, from: AztecAddress): Promise<bigint> {
 	type Internals = {
@@ -190,20 +191,39 @@ async function feeLimitOf(wallet: unknown, from: AztecAddress): Promise<bigint> 
 	return (await (wallet as Internals).completeFeeOptions({ from, forEstimation: false })).gasSettings.getFeeLimit().toBigInt()
 }
 
+/** @throws GuardError `funds` unless the L2 deployer's Fee Juice can pay for the claim of `amount` as `how` says */
+async function senderPreflight(
+	how: "self" | "balance",
+	amount: bigint,
+	o: { dev: { wallet: unknown }; from: { address: AztecAddress } },
+	node: AztecNode,
+): Promise<void> {
+	const [balance, limit] = await Promise.all([getFeeJuiceBalance(o.from.address, node), feeLimitOf(o.dev.wallet, o.from.address)])
+	const short = feeShortfall(how, amount, balance, limit)
+	if (short === 0n) return
+	throw new GuardError(
+		"funds",
+		how === "self"
+			? `the L2 deployer holds ${balance} Fee Juice; with the ${amount} it claims, that must cover two claims' fee limits, ${2n * limit}, so one remains after this claim: ${short} short`
+			: `the L2 deployer holds ${balance} Fee Juice, under one claim's fee limit ${limit}: fund it first with --to ${o.from.address} --pay sender`,
+	)
+}
+
+type Opened = { dev: Awaited<ReturnType<typeof device>>; from: Awaited<ReturnType<typeof account>> }
+
 /** The L2 deployer's claim side, paid as `pay` says, its device opened on first use; `stop` closes it. */
 export function l2Io(
 	d: TestnetDeployment & Required<Pick<TestnetDeployment, "bridge" | "expected">>,
 	node: AztecNode,
 	l2Secret: Hex,
 	pay: Payer,
+	openDevice = async (): Promise<Opened> => {
+		const dev = await device({ aztecNode: d.network.aztecNode, bridge: d.bridge }, { proverEnabled: true, sandboxKeysOnly: false })
+		return { dev, from: await account(dev, l2Secret) }
+	},
 ) {
-	type Opened = { dev: Awaited<ReturnType<typeof device>>; from: Awaited<ReturnType<typeof account>> }
 	let opened: Promise<Opened> | undefined
-	const open = () =>
-		(opened ??= (async () => {
-			const dev = await device({ aztecNode: d.network.aztecNode, bridge: d.bridge }, { proverEnabled: true, sandboxKeysOnly: false })
-			return { dev, from: await account(dev, l2Secret) }
-		})())
+	const open = () => (opened ??= openDevice())
 	const payment = (to: Hex) => claimPayment(pay, to, d.expected.l2Deployer as Hex)
 	const deployedFrom = async () => {
 		const o = await open()
@@ -214,16 +234,7 @@ export function l2Io(
 		async preflight(to, amount) {
 			const how = payment(to)
 			if (how === "sponsor") return sponsorPreflight(node, deployedFrom)
-			const { dev, from } = await deployedFrom()
-			const [balance, limit] = await Promise.all([getFeeJuiceBalance(from.address, node), feeLimitOf(dev.wallet, from.address)])
-			const short = feeShortfall(how, amount, balance, limit)
-			if (short === 0n) return
-			throw new GuardError(
-				"funds",
-				how === "self"
-					? `the L2 deployer holds ${balance} Fee Juice; a deposit that pays its own claim must leave two claims' fee limit, ${2n * limit}: raise --mints by ${short} Fee Juice or more`
-					: `the L2 deployer holds ${balance} Fee Juice, under one claim's fee limit ${limit}: fund it first with --to ${from.address} --pay sender`,
-			)
+			return senderPreflight(how, amount, await deployedFrom(), node)
 		},
 		async claimState(j) {
 			const key = Fr.fromString(deposited(j).key)

@@ -1,3 +1,4 @@
+import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { sponsoredFpcAddress } from "@pp/bridge-core"
 import {
@@ -153,7 +154,39 @@ describe("who pays", () => {
 
 	it("asks a self-paid claim to leave a second claim's fee limit, and a balance-paid one to hold one", () => {
 		expect([feeShortfall("self", 150n, 50n, 100n), feeShortfall("self", 149n, 50n, 100n)]).toEqual([0n, 1n])
-		expect([feeShortfall("balance", 1n, 100n, 100n), feeShortfall("balance", 10n ** 30n, 99n, 100n)]).toEqual([0n, 1n])
+		expect([feeShortfall("balance", 1n, 101n, 100n), feeShortfall("balance", 10n ** 30n, 99n, 100n)]).toEqual([0n, 1n])
+		expect(feeShortfall("self", 10n ** 30n, 0n, 100n)).toBe(0n)
+	})
+})
+
+describe("a sender-paid preflight", () => {
+	const DEPLOYER_L2 = W(0xd1)
+	const LIMIT = 100n
+	/** Every Fee Juice balance at 0, the SponsoredFPC's included, and a deployed deployer whose sends may charge `LIMIT`. */
+	const preflight = (to: Hex, amount: bigint, deployed = true, pay: "sponsor" | "sender" = "sender") => {
+		const node = { getPublicStorageAt: async () => new Fr(0n) }
+		const opened = {
+			dev: { wallet: { completeFeeOptions: async () => ({ gasSettings: { getFeeLimit: () => new Fr(LIMIT) } }) } },
+			from: { address: AztecAddress.fromStringUnsafe(DEPLOYER_L2), deployed: async () => deployed },
+		}
+		const d = { expected: { l2Deployer: DEPLOYER_L2 } }
+		return l2Io(d as never, node as never, W(1), pay, async () => opened as never).io.preflight(to, amount)
+	}
+	const refusal = (p: Promise<unknown>) =>
+		p.then(
+			() => "passed",
+			(e: Error) => e.message,
+		)
+
+	it("needs nothing of the SponsoredFPC, and checks the deployer's Fee Juice against the fee limit as the payment says", async () => {
+		expect(await refusal(preflight(DEPLOYER_L2, 2n * LIMIT))).toBe("passed")
+		expect(await refusal(preflight(DEPLOYER_L2, 2n * LIMIT - 1n))).toMatch(/^funds: .* cover two claims' fee limits, 200, .*: 1 short$/)
+		expect(await refusal(preflight(W(0xd2), 10n ** 30n))).toMatch(
+			/^funds: the L2 deployer holds 0 Fee Juice, under one claim's fee limit 100/,
+		)
+		expect(await refusal(preflight(DEPLOYER_L2, 2n * LIMIT, false))).toMatch(/^account: the L2 deployer .* is not deployed/)
+		// The same deployer with the SponsoredFPC paying is refused for the sponsor's empty balance.
+		expect(await refusal(preflight(DEPLOYER_L2, 2n * LIMIT, true, "sponsor"))).toMatch(/^funds: the SponsoredFPC .* holds no Fee Juice/)
 	})
 })
 
