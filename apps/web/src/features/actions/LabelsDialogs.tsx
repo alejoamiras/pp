@@ -33,7 +33,7 @@ const END: Record<LabelsAction, EndCopy> = {
 }
 
 const UNSHIELD_PUBLIC =
-	"Public: your Aztec account and each credit to your public balance. Two labels in one transaction make one credit of their total."
+	"Public: your Aztec account and each credit to your public balance, one for every two labels in a transaction (their total) and one for a label left over."
 
 const TICKETS_PAYER =
 	"Each ticket is collected in its own Ethereum transaction, paid in gas by a funded Ethereum account. Not your pool owner's: collecting from it links the owner to this payee in public."
@@ -42,8 +42,8 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
 
 const labelsIn = (steps: readonly { sends: readonly unknown[] }[]) => steps.reduce((n, s) => n + s.sends.length, 0)
 
-/** An exit's tickets: one per call, and a transaction's labels go two to a call (`inPairs`). */
-const ticketsIn = (steps: readonly { sends: readonly unknown[] }[]) => steps.reduce((n, s) => n + inPairs(s.sends).length, 0)
+/** An exit's tickets: one per call, as `inPairs` groups each transaction's labels. */
+const ticketsIn = (steps: readonly { sends: readonly LabelSend[] }[]) => steps.reduce((n, s) => n + inPairs(s.sends).length, 0)
 
 /** What each of an exit's tickets carries. */
 function ticketAmounts(tickets: number, labels: number): string {

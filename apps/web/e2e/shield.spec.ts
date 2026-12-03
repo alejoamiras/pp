@@ -29,8 +29,9 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // approves the birth or the page's refetch does not show it without a reload, or if the token refuses
 // the birth-tree path the page's worker read in a checked private transfer, or if the other account's
 // tab does not read that transfer's note through the wallet, or if a shield to that account adds a row
-// to this tab or never reaches that one. Then fails if the wallet refuses one transaction that pays from
-// both labels in one `transfer_private_pair` call behind the sponsored payment, through the grant, or
+// to this tab or never reaches that one. Then fails if the two-label Send goes out as anything but one
+// `transfer_private_pair` call, if the wallet refuses that transaction behind the sponsored payment,
+// through the grant, or
 // if the other tab does not read both labels' notes. The unit suite fakes
 // every one; the test wallet does not prove, so real proving is the real-wallet tier's.
 test("shields part of the public balance into a new label that turns Enabled once approved, sends from the label privately to the other account, pays both labels to it in one Send, shields to it, and that tab shows them all", async ({
@@ -148,8 +149,13 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	const preview = dialog.getByTestId("send-preview")
 	await expect(preview).toContainText("1 approval in your wallet")
 	await expect(preview.locator("[data-label]")).toHaveCount(2)
+	// The wallet parks the send only if its payload names the pair; both labels hold few notes, so it must.
+	const pairAsked = await walletCalls(frame, "sendTx")
+	await holdNext(frame, "sendTx", "transfer_private_pair")
 	step("start")
 	await dialog.getByRole("button", { name: "Send", exact: true }).click()
+	await expect.poll(() => walletCalls(frame, "sendTx"), { timeout: WAIT.sent }).toBe(pairAsked + 1)
+	expect(await releaseHeld(frame), "the send went out as one transfer_private_pair").toBe(1)
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
 	step("two-label send sent")
 	await dialog.getByRole("button", { name: "Close" }).click()

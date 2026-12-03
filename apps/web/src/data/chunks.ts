@@ -50,7 +50,7 @@ export const MAX_LABELS_PER_TX = 8
 
 /**
  * Labels one transaction of exits or unshields spends, behind one sponsored payment: two to each pair call
- * (`exit_private_pair`, `unshield_pair`), and a lone last one to a single call (`inPairs`).
+ * (`exit_private_pair`, `unshield_pair`) and the rest to single calls (`inPairs`), at most one call each.
  */
 export const MAX_EXIT_LABELS_PER_TX = SPONSORED_CALLS_PER_TX
 
@@ -148,10 +148,19 @@ export function singleCallAmounts(noteValues: readonly bigint[]): bigint[] {
 	return out
 }
 
-/** `rows` two at a time, in order, with a lone last one on its own: the calls of one exit or unshield transaction. */
-export function inPairs<T>(rows: readonly T[]): ([T] | [T, T])[] {
+/**
+ * The calls of one exit or unshield transaction: `rows` in order, two to a pair call while their amounts total less
+ * than 2^128, else one alone. A pair call sums its parts as a u128 before any write, so a total past it would fail in
+ * the wallet, after the handoff.
+ */
+export function inPairs<T extends { amount: bigint }>(rows: readonly T[]): ([T] | [T, T])[] {
 	const out: ([T] | [T, T])[] = []
-	for (let i = 0; i < rows.length; i += 2) out.push(rows.slice(i, i + 2) as [T] | [T, T])
+	for (let i = 0; i < rows.length; ) {
+		const [one, two] = [rows[i] as T, rows[i + 1]]
+		const paired = two !== undefined && one.amount + two.amount < 1n << 128n
+		out.push(paired ? [one, two] : [one])
+		i += paired ? 2 : 1
+	}
 	return out
 }
 
@@ -161,9 +170,10 @@ export const SEND_PAIR_MAX_NOTES = 14
 /**
  * Whether a two-label send goes through `transfer_private_pair` rather than `transfer_private_labels`: when the notes
  * each label holds, `held` as read right before the send, counted to at most 8, sum to at most `SEND_PAIR_MAX_NOTES`.
- * A part takes a prefix of its label's notes, largest first, and the account's own spends meanwhile nullify at least
- * one note for each change note they add, so only a payment from someone else under one of the labels, landing
- * before the wallet's simulation, can push the pair past it; the wallet refuses that after the handoff.
+ * A part takes a prefix of its label's notes, largest first, so it can need more than its label held only once a
+ * note of that label arrives while others are spent before the wallet's simulation: a payment under the label, from
+ * someone else or from this account's own send or claim elsewhere. The wallet refuses the pair then, after the
+ * handoff.
  */
 export function sendsAsPair(held: readonly (readonly bigint[])[]): boolean {
 	const most = (notes: readonly bigint[]) => Math.min(notes.filter((v) => v > 0n).length, MAX_NOTES_PER_BURN)

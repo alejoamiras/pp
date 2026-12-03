@@ -269,6 +269,18 @@ describe("withdrawals to Ethereum", () => {
 		expect(hooks.handoff).toHaveBeenCalledOnce()
 	})
 
+	test("an exit pair whose total would pass a u128 goes as two exit_private calls, which the wallet can prove", async () => {
+		const half = 1n << 127n
+		const r = rig()
+		r.notes.mockImplementation(async () => [half])
+		const sends = [
+			{ label: 77n, amount: half },
+			{ label: 78n, amount: half },
+		]
+		await expect(r.port.exitPrivateBatch(ME, { payee: PAYEE, sends }, on())).resolves.toMatchObject({ status: "success" })
+		expect(sentPayload(r).calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "exit_private", "exit_private"])
+	})
+
 	test("an exit across labels sends nothing when one label is absent or one label's notes no longer cover it", async () => {
 		const sends = [
 			{ label: 77n, amount: 5n },

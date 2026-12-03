@@ -22,10 +22,13 @@ import {
 	connectWallet,
 	exitRow,
 	expectNoAccountInPublic,
+	holdNext,
+	releaseHeld,
 	signInToPool,
 	stackClient,
 	stepLog,
 	submitted,
+	walletCalls,
 	watchPage,
 } from "./support"
 
@@ -45,8 +48,9 @@ const WAIT = {
 }
 const step = stepLog("one-amount-spec")
 
-// Fails if the wallet refuses one transaction of an unshield_pair call, or of an exit_private_pair and
-// an exit_private call, behind the sponsored payment and through the grant; if the token refuses any
+// Fails if the unshield goes out as anything but one unshield_pair call; if the wallet refuses that
+// transaction, or one of an exit_private_pair and an exit_private call, behind the sponsored payment and
+// through the grant; if the token refuses any
 // label's checked path in one transaction; if the exit's transaction publishes any public log but the
 // hub's two tickets, a pair's total and a lone label's, or
 // names the account in one; if Exits does not list both tickets from the chain; or if Collect all through
@@ -110,8 +114,13 @@ test("unshields one amount from two labels in one approval, then withdraws the r
 	await dialog.getByLabel(/Amount/).fill(plainAmount(5n * unit, s.decimals))
 	await expect(preview).toContainText("1 approval in your wallet")
 	await expect(preview.locator("[data-label]")).toHaveCount(2)
+	// The wallet parks the send only if its payload names the pair, so one release is the pair's one credit.
+	const asked = await walletCalls(frame, "sendTx")
+	await holdNext(frame, "sendTx", "unshield_pair")
 	step("start")
 	await dialog.getByRole("button", { name: "Unshield", exact: true }).click()
+	await expect.poll(() => walletCalls(frame, "sendTx"), { timeout: WAIT.sent }).toBe(asked + 1)
+	expect(await releaseHeld(frame), "the unshield went out as one unshield_pair").toBe(1)
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
 	step("unshield sent")
 	await dialog.getByRole("button", { name: "Close" }).click()

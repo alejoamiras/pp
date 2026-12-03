@@ -199,10 +199,10 @@ describe("the contracts an action's call registers", () => {
 		return parseGrant(req, { granted })
 	}
 
-	test("a grant that keeps the hub and drops the token refuses the four hub actions, whose calls run the token", () => {
+	test("a grant that keeps the hub and drops the token refuses the five hub actions, whose calls run the token", () => {
 		const hubOnly = grantAt("2e", [T.hub])
 		expect(hubOnly.contracts).toEqual([T.hub])
-		const hubActions = ["claim", "ragequit", "exitPublic", "exitPrivate"] as const
+		const hubActions = ["claim", "ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"] as const
 		expect(hubActions.map((a) => dispatchRefusal(hubOnly, a, "2e", T))).toEqual(hubActions.map(() => "NOT_GRANTED"))
 	})
 
@@ -215,10 +215,13 @@ describe("the contracts an action's call registers", () => {
 		["publicBalance", "2b"],
 		["transferPrivate", "2b"],
 		["transferLabels", "2b"],
+		["transferPair", "2b"],
 		["unshield", "2b"],
+		["unshieldPair", "2b"],
 		["shield", "2c"],
 		["exitPublic", "2d"],
 		["exitPrivate", "2e"],
+		["exitPrivatePair", "2e"],
 		["openRequest", "2c"],
 		["payRequest", "2c"],
 		["requestCodes", "2c"],

@@ -9,6 +9,7 @@ import type { AztecSendHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { connectAztec, labelRow, receiptsReading, renderApp, seededStore } from "../../test-utils/app"
 import { shortHex } from "../../ui"
+import { PRIVATE_PUBLIC } from "./ExitDialogs"
 
 afterEach(() => {
 	cleanup()
@@ -225,6 +226,9 @@ describe("one amount from as many labels as it takes", () => {
 		await waitFor(() => labelRow(EXTRA[0]).getByText("1"))
 		expect(previewLabels(r)).toEqual([[LABELS.active, EXTRA[0]]])
 		r.getByText("45 USDC")
+		// Two labels in one transaction make one ticket of their total, as public as one label's.
+		r.getByText("1, for 2 labels")
+		expect(r.getByTestId("exit-public").textContent).toBe(PRIVATE_PUBLIC)
 		await app.user.click(r.getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("failed")
 		// Even shares of 45: the 10 holds less than its share and pays all of it.

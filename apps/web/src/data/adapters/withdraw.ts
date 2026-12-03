@@ -30,8 +30,11 @@ export interface WithdrawDeps extends Omit<TokenSendDeps, "registry"> {
 
 const SPONSOR = "sponsor_unconditionally"
 
-/** One expected call: its target, its function in `artifact` (or the sponsor's no-argument call), and its arguments. */
-type Expected = { to: AztecAddress; artifact: ContractArtifact | null; name: string; args: unknown[] }
+/**
+ * One expected call: its target, its function in `artifact` (or the sponsor's no-argument call), and its arguments,
+ * or `encoded`, its arguments already as fields.
+ */
+type Expected = { to: AztecAddress; artifact: ContractArtifact | null; name: string; args: unknown[]; encoded?: readonly Fr[] }
 
 async function expectCall(c: FunctionCall | undefined, e: Expected): Promise<void> {
 	const fn = e.artifact && getAllFunctionAbis(e.artifact).find((f) => f.name === e.name)
@@ -39,7 +42,7 @@ async function expectCall(c: FunctionCall | undefined, e: Expected): Promise<voi
 	const selector = fn
 		? await FunctionSelector.fromNameAndParameters(fn.name, fn.parameters)
 		: await FunctionSelector.fromSignature(`${e.name}()`)
-	const args = fn ? encodeArguments(fn, e.args) : []
+	const args = e.encoded ?? (fn ? encodeArguments(fn, e.args) : [])
 	// The sponsor is a private call; routed as public, it would never pay.
 	const type = fn ? fn.functionType : FunctionType.PRIVATE
 	const same =
@@ -82,15 +85,20 @@ function hubCalls({ hub, token }: AztecDeps["deployment"]) {
 	})
 	const exitCall = (payee: Address, a: ExitPart): Expected =>
 		hubCall("exit_private", [EthAddress.fromString(payee), a.amount, new Fr(a.label), pathArg(a.path)])
-	const pairCall = (payee: Address, parts: readonly [ExitPart, ExitPart]): Expected =>
-		hubCall("exit_private_pair", [EthAddress.fromString(payee), parts.map((p) => labelPart(p, p.path))])
+	// `exit_private_pair`'s parts flatten as `exit_private`'s arguments after its token and payee, so the pair is held
+	// to the two single calls bridge-core built rather than to an encoding of the page's own.
+	const pairCall = (one: FunctionCall, two: FunctionCall): Expected => ({
+		...hubCall("exit_private_pair", []),
+		encoded: [...one.args, ...two.args.slice(2)],
+	})
 	return { hubCall, exitCall, pairCall }
 }
 
 /**
- * One transaction's exit calls behind one payment: two parts to each `exit_private_pair`, which publishes one ticket for
- * their total, and a lone last one to `exit_private`. Each part is first refused alone as `exitPrivate` refuses it
- * (no extra call or input, which the batch would drop), so a pair builds only from parts bridge-core would build.
+ * One transaction's exit calls behind one payment, grouped by `inPairs`: two parts to each `exit_private_pair`, which
+ * publishes one ticket for their total, and any other to `exit_private`. Each part is first refused alone as
+ * `exitPrivate` refuses it (no extra call or input, which the batch would drop), and a pair must carry exactly those
+ * parts' arguments.
  * @throws as `exitPrivatePayload`, and `SPEND_MISMATCH` as `expectPayload`
  */
 async function exitBatchPayload(
@@ -100,18 +108,19 @@ async function exitBatchPayload(
 	parts: readonly ExitPart[],
 ): Promise<ExecutionPayload> {
 	const { exitCall, pairCall } = hubCalls(d.aztec.deployment)
-	const alone: ExecutionPayload[] = []
+	const alone = new Map<ExitPart, FunctionCall>()
 	for (const p of parts) {
 		const payload = await d.client.exitPrivatePayload({ payee, ...p })
 		await expectPayload(payload, d.sponsoredFpc, [exitCall(payee, p)])
-		alone.push(new ExecutionPayload(payload.calls.slice(1), [], []))
+		alone.set(p, payload.calls[1] as FunctionCall)
 	}
+	const single = (p: ExitPart) => alone.get(p) as FunctionCall
 	const { hub, token } = d.aztec.deployment
 	const { methods } = Contract.at(SdkAddress.fromStringUnsafe(hub), tokenBridgeHubArtifact, boundTo(d.aztec, epoch).wallet)
 	const calls: Expected[] = []
 	const built: ExecutionPayload[] = []
-	for (const [i, [one, two]] of inPairs(parts).entries()) {
-		calls.push(two ? pairCall(payee, [one, two]) : exitCall(payee, one))
+	for (const [one, two] of inPairs(parts)) {
+		calls.push(two ? pairCall(single(one), single(two)) : exitCall(payee, one))
 		built.push(
 			two
 				? await methods
@@ -121,7 +130,7 @@ async function exitBatchPayload(
 							[one, two].map((p) => labelPart(p, p.path)),
 						)
 						.request()
-				: (alone[2 * i] as ExecutionPayload),
+				: new ExecutionPayload([single(one)], [], []),
 		)
 	}
 	const payload = await sponsoredBatch(d.sponsoredFpc, built)

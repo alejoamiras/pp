@@ -687,6 +687,16 @@ describe("a batch of label sends", () => {
 		])
 	})
 
+	test("an unshield pair whose total would pass a u128 goes as two single calls, which the wallet can prove", async () => {
+		const half = 1n << 127n
+		const r = batchRig(async () => [half])
+		await expect(r.sends.unshieldBatch(ME, { sends: [part(5n, half), part(6n, half)] }, on())).resolves.toMatchObject({
+			status: "success",
+		})
+		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
+		expect(payload.calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "unshield", "unshield"])
+	})
+
 	test.each([
 		["a label twice", [part(5n), part(5n)]],
 		["a fifth label", [5n, 6n, 7n, 8n, 9n].map((l) => part(l))],

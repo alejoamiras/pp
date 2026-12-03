@@ -6,7 +6,7 @@
  */
 import { type Address, type Hex, keccak256 } from "viem"
 import type { AztecAddress } from "../stack-types"
-import { assertOneTx, assertSpendable, MAX_EXIT_LABELS_PER_TX, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
+import { assertOneTx, assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, readAllPages } from "../paging"
 import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
@@ -278,9 +278,20 @@ async function transferBatch(w: World, from: AztecAddress, { to, sends }: Parame
 	)
 }
 
+/** Each exit call's ticket, by the index of its first part: its parts' total and its message's index. */
+function callTickets(rows: readonly LabelSend[]): Map<number, { amount: bigint; index: number }> {
+	const tickets = new Map<number, { amount: bigint; index: number }>()
+	let first = 0
+	for (const [index, call] of inPairs(rows).entries()) {
+		tickets.set(first, { amount: call.reduce((sum, r) => sum + r.amount, 0n), index })
+		first += call.length
+	}
+	return tickets
+}
+
 /**
- * As `transferBatch`, two labels to a call and a lone last one to its own, as the stack port sends them: each call's
- * ticket or credit, for its parts' total, lands with the rest or none does.
+ * As `transferBatch`, in the calls `inPairs` groups, as the stack port sends them: each call's ticket or credit, for
+ * its parts' total, lands with the rest or none does.
  */
 function exitBatches(w: World): Pick<AztecPort, "exitPrivateBatch" | "unshieldBatch"> {
 	const assertParts = (from: AztecAddress, rows: readonly LabelSend[]) => {
@@ -292,12 +303,12 @@ function exitBatches(w: World): Pick<AztecPort, "exitPrivateBatch" | "unshieldBa
 			const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
 			checkPayee(w, payee)
 			assertParts(from, rows)
+			const tickets = callTickets(rows)
 			on.handoff()
 			return send(w, "exitPrivate", on, (txHash) =>
-				batchSpend(w, from, rows, (s, { amount }, i) => {
-					if (i % 2 === 1) return
-					const total = amount + (rows[i + 1]?.amount ?? 0n)
-					pushExit(w, s, { kind: "public", payee, amount: total, label: 0n }, txHash, i / 2)
+				batchSpend(w, from, rows, (s, _, i) => {
+					const ticket = tickets.get(i)
+					if (ticket) pushExit(w, s, { kind: "public", payee, amount: ticket.amount, label: 0n }, txHash, ticket.index)
 				})(),
 			)
 		},
