@@ -1,7 +1,7 @@
 /** The chain side of a top-up: the L1 sends through the deployer's send path, and the claim on L2. */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { generateClaimSecret } from "@aztec-labs/aztec.js/ethereum"
-import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
+import { FeeJuicePaymentMethodWithClaim, SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { FeeJuiceContract, ProtocolContractAddress } from "@aztec-labs/aztec.js/protocol"
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
@@ -159,28 +159,82 @@ export async function assertSponsorFunded(node: AztecNode): Promise<AztecAddress
 	return fpc
 }
 
-/** The L2 deployer's claim side, its device opened on first use; `stop` closes it. */
-export function l2Io(d: TestnetDeployment & Required<Pick<TestnetDeployment, "bridge">>, node: AztecNode, l2Secret: Hex) {
-	type Opened = { dev: Awaited<ReturnType<typeof device>>; from: Awaited<ReturnType<typeof account>> }
+/** Who pays for this run's claim: the SponsoredFPC, or the L2 deployer. */
+export type Payer = "sponsor" | "sender"
+
+/**
+ * How a claim to `to` is paid. Under `sender`, a claim to the L2 deployer pays for itself (`claim_and_end_setup`
+ * credits the message's recipient, which must be the fee payer); any other is paid from the deployer's balance.
+ */
+export const claimPayment = (pay: Payer, to: Hex, l2Deployer: Hex) =>
+	pay === "sponsor" ? "sponsor" : BigInt(to) === BigInt(l2Deployer) ? "self" : "balance"
+
+/**
+ * @returns the Fee Juice the L2 deployer lacks to pay for the claim of `amount`, 0n when it has enough. A
+ * self-paid claim must also leave one more claim's fee limit, so the next top-up can be paid from the balance.
+ */
+export function feeShortfall(payment: "self" | "balance", amount: bigint, balance: bigint, feeLimit: bigint): bigint {
+	const need = payment === "self" ? 2n * feeLimit - amount - balance : feeLimit - balance
+	return need > 0n ? need : 0n
+}
+
+/**
+ * One claim's fee limit: the network's per-transaction gas limit at the padded minimum fees. Before the deposit
+ * the claim cannot be simulated, so this bound stands in; the send declares its own padded estimate, which
+ * stays under it while fees hold. A protected member of aztec.js's `BaseWallet`: re-check it on every
+ * `@aztec-labs` bump.
+ */
+async function feeLimitOf(wallet: unknown, from: AztecAddress): Promise<bigint> {
+	type Internals = {
+		completeFeeOptions(c: { from: AztecAddress; forEstimation: boolean }): Promise<{ gasSettings: { getFeeLimit(): Fr } }>
+	}
+	return (await (wallet as Internals).completeFeeOptions({ from, forEstimation: false })).gasSettings.getFeeLimit().toBigInt()
+}
+
+/** @throws GuardError `funds` unless the L2 deployer's Fee Juice can pay for the claim of `amount` as `how` says */
+async function senderPreflight(
+	how: "self" | "balance",
+	amount: bigint,
+	o: { dev: { wallet: unknown }; from: { address: AztecAddress } },
+	node: AztecNode,
+): Promise<void> {
+	const [balance, limit] = await Promise.all([getFeeJuiceBalance(o.from.address, node), feeLimitOf(o.dev.wallet, o.from.address)])
+	const short = feeShortfall(how, amount, balance, limit)
+	if (short === 0n) return
+	throw new GuardError(
+		"funds",
+		how === "self"
+			? `the L2 deployer holds ${balance} Fee Juice; with the ${amount} it claims, that must cover two claims' fee limits, ${2n * limit}, so one remains after this claim: ${short} short`
+			: `the L2 deployer holds ${balance} Fee Juice, under one claim's fee limit ${limit}: fund it first with --to ${o.from.address} --pay sender`,
+	)
+}
+
+type Opened = { dev: Awaited<ReturnType<typeof device>>; from: Awaited<ReturnType<typeof account>> }
+
+/** The L2 deployer's claim side, paid as `pay` says, its device opened on first use; `stop` closes it. */
+export function l2Io(
+	d: TestnetDeployment & Required<Pick<TestnetDeployment, "bridge" | "expected">>,
+	node: AztecNode,
+	l2Secret: Hex,
+	pay: Payer,
+	openDevice = async (): Promise<Opened> => {
+		const dev = await device({ aztecNode: d.network.aztecNode, bridge: d.bridge }, { proverEnabled: true, sandboxKeysOnly: false })
+		return { dev, from: await account(dev, l2Secret) }
+	},
+) {
 	let opened: Promise<Opened> | undefined
-	const open = () =>
-		(opened ??= (async () => {
-			const dev = await device({ aztecNode: d.network.aztecNode, bridge: d.bridge }, { proverEnabled: true, sandboxKeysOnly: false })
-			return { dev, from: await account(dev, l2Secret) }
-		})())
+	const open = () => (opened ??= openDevice())
+	const payment = (to: Hex) => claimPayment(pay, to, d.expected.l2Deployer as Hex)
+	const deployedFrom = async () => {
+		const o = await open()
+		if (!(await o.from.deployed())) throw new GuardError("account", `the L2 deployer ${o.from.address} is not deployed`)
+		return o
+	}
 	const io: NonNullable<TopUpIo["l2"]> = {
-		async preflight() {
-			const fpc = await assertSponsorFunded(node)
-			const { dev, from } = await open()
-			if (!(await from.deployed())) throw new GuardError("account", `the L2 deployer ${from.address} is not deployed`)
-			const payload = await new SponsoredFeePaymentMethod(fpc).getExecutionPayload()
-			// The wallet skips the fee payer's balance check unless told not to. The simulation's own error is dropped: SDK text can echo inputs.
-			await dev.wallet.simulateTx(payload, { from: from.address, skipFeeEnforcement: false }).catch(() => {
-				throw new GuardError(
-					"funds",
-					"a transaction from the L2 deployer paid by the SponsoredFPC fails in simulation, so the claim cannot be paid for",
-				)
-			})
+		async preflight(to, amount) {
+			const how = payment(to)
+			if (how === "sponsor") return sponsorPreflight(node, deployedFrom)
+			return senderPreflight(how, amount, await deployedFrom(), node)
 		},
 		async claimState(j) {
 			const key = Fr.fromString(deposited(j).key)
@@ -201,14 +255,24 @@ export function l2Io(d: TestnetDeployment & Required<Pick<TestnetDeployment, "br
 		},
 		async proveClaim(j) {
 			const { dev, from } = await open()
-			const fee = { paymentMethod: new SponsoredFeePaymentMethod(await sponsoredFpcAddress()) }
-			const claim = FeeJuiceContract.withWallet(dev.wallet as never).methods.claim(
-				AztecAddress.fromStringUnsafe(j.to),
-				BigInt(j.amount),
-				Fr.fromString(j.secret),
-				new Fr(BigInt(deposited(j).index)),
-			)
-			const proven = await from.prove(await claim.request({ fee }))
+			const [amount, secret, index] = [BigInt(j.amount), Fr.fromString(j.secret), BigInt(deposited(j).index)]
+			const how = payment(j.to)
+			// Either way the message is consumed by FeeJuice's one `claim_helper`, so the nullifier `claimState` reads is the same.
+			const payload =
+				how === "self"
+					? await new FeeJuicePaymentMethodWithClaim(from.address, {
+							claimAmount: amount,
+							claimSecret: secret,
+							messageLeafIndex: index,
+						}).getExecutionPayload()
+					: await FeeJuiceContract.withWallet(dev.wallet as never)
+							.methods.claim(AztecAddress.fromStringUnsafe(j.to), amount, secret, new Fr(index))
+							.request(
+								how === "sponsor"
+									? { fee: { paymentMethod: new SponsoredFeePaymentMethod(await sponsoredFpcAddress()) } }
+									: {},
+							)
+			const proven = await from.prove(payload)
 			return {
 				txHash: proven.txHash.toString() as Hex,
 				send: async () => (await sendAndWait(dev.node, proven, { l2WaitTimeoutSec: L2_WAIT_SEC })).status,
@@ -216,6 +280,24 @@ export function l2Io(d: TestnetDeployment & Required<Pick<TestnetDeployment, "br
 		},
 	}
 	return { io, stop: async () => (opened ? (await opened.catch(() => undefined))?.dev.stop() : undefined) }
+}
+
+/** @throws GuardError unless the SponsoredFPC holds Fee Juice and a transaction from the deployed L2 deployer it pays for simulates */
+async function sponsorPreflight(
+	node: AztecNode,
+	deployedFrom: () => Promise<{ dev: { wallet: unknown }; from: { address: AztecAddress } }>,
+) {
+	const fpc = await assertSponsorFunded(node)
+	const { dev, from } = await deployedFrom()
+	const payload = await new SponsoredFeePaymentMethod(fpc).getExecutionPayload()
+	const wallet = dev.wallet as { simulateTx(p: unknown, o: { from: AztecAddress; skipFeeEnforcement: boolean }): Promise<unknown> }
+	// The wallet skips the fee payer's balance check unless told not to. The simulation's own error is dropped: SDK text can echo inputs.
+	await wallet.simulateTx(payload, { from: from.address, skipFeeEnforcement: false }).catch(() => {
+		throw new GuardError(
+			"funds",
+			"a transaction from the L2 deployer paid by the SponsoredFPC fails in simulation, so the claim cannot be paid for",
+		)
+	})
 }
 
 function deposited(j: TopUpJournal): NonNullable<TopUpJournal["deposit"]> {

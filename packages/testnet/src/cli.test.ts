@@ -558,6 +558,11 @@ describe("fund-sponsor", () => {
 				/refused: argv: --fee-asset-handler names an address, on a fork only/,
 			],
 			[["second.json"], /refused: argv: fund-sponsor takes the deployment file as its only positional argument/],
+			[["--pay", "anyone"], /refused: argv: --pay is sponsor or sender, not anyone/],
+			[
+				["--pay", "sender", "--deposit-only"],
+				/refused: argv: --pay sender names who pays for the claim, and --deposit-only makes none/,
+			],
 		]
 		const got = await Promise.all(
 			runs.map(async ([args, refusal]) => {

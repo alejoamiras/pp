@@ -45,6 +45,8 @@ function fake(o: { balance?: bigint; allowance?: bigint; claiming?: boolean } = 
 		/** A claim the node takes and has not mined when the send returns. */
 		claimStaysPending: false,
 		sponsorBroke: false,
+		/** What each preflight was asked to cover. */
+		preflights: [] as [Hex, bigint][],
 		secrets: 0,
 		polls: 0,
 		pollLimit: 50,
@@ -123,7 +125,8 @@ function fake(o: { balance?: bigint; allowance?: bigint; claiming?: boolean } = 
 		},
 		...(o.claiming !== false && {
 			l2: {
-				async preflight() {
+				async preflight(to, amount) {
+					s.preflights.push([to, amount])
 					if (s.sponsorBroke) throw new GuardError("funds", "the SponsoredFPC holds no Fee Juice")
 				},
 				claimState: async (j) => s.messages.get(j.deposit?.key as Hex) ?? "missing",
@@ -186,6 +189,7 @@ describe("a top-up", () => {
 		})
 		expect(s.journal?.claim?.landed).toBe(true)
 		expect(s.reports).toEqual(["minted", "minted", "approved", "deposited", "claimed"])
+		expect(s.preflights).toEqual([[TO, 3000n]])
 	})
 
 	it("after a landed claim, a rerun sends nothing and says so, and reopens a claim the node no longer shows consumed", async () => {
