@@ -178,12 +178,13 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	const preflights = new Preflights()
 	// Kept once it passes; a failed check, a transient read included, runs again on the next call.
 	const checked = onceFulfilled(() => verifyDeployment(reader, node, named))
-	// Kept once read. An unread code counts as no Multicall3 for that call only, so a batch is offered
-	// again once the code reads. Only a batch's entry points wait on it; any other call reads 1.
+	// Kept once read, and read only once the check passed, so no other chain's answer is kept. An unread
+	// code counts as no Multicall3 for that call only, so a batch is offered again once the code reads.
+	// Only a batch's entry points wait on it; any other call reads 1.
 	const cap = onceFulfilled(() => batchCapOf(reader))
 	const deployment = async (batch = false): Promise<ClientDeployment> => {
-		const [d, maxBatch] = await Promise.all([checked(), batch ? cap().catch(() => 1) : 1])
-		return { ...d, maxBatch }
+		const d = await checked()
+		return { ...d, maxBatch: batch ? await cap().catch(() => 1) : 1 }
 	}
 	const { receiptTimeoutMs } = timing
 	const submitContext = async (batch = false): Promise<BatchContext> => ({

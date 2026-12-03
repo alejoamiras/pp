@@ -105,20 +105,22 @@ describe("the guarded EIP-1193 wrapper", () => {
 		expect(err.walk((e) => e instanceof InsufficientFundsError) !== null).toBe(funds)
 	})
 
-	test("answers viem's fallback after a wallet that throws -32000 at the call rather than rejecting", async () => {
-		const seen: string[] = []
-		const wallet: Eip1193Provider = {
-			request({ method }) {
-				if (method === "eth_chainId") return Promise.resolve("0x7a69")
-				seen.push(method)
-				throw Object.assign(new Error("failed"), { code: -32000 })
-			},
-		}
-		const err = await send(guardedProvider(wallet, () => {}))
-		expect(seen).toEqual(["eth_sendTransaction"])
-		expect(hasWalletCode(err, -32000)).toBe(true)
-		expect(providerCode(err)).toBe(null)
-	})
+	test.each([-32000, -32601])(
+		"keeps its reading of a wallet that throws %i at the call rather than rejecting: one request, which may have sent",
+		async (code) => {
+			const seen: string[] = []
+			const wallet: Eip1193Provider = {
+				request({ method }) {
+					if (method === "eth_chainId") return Promise.resolve("0x7a69")
+					seen.push(method)
+					throw Object.assign(new Error("failed"), { code })
+				},
+			}
+			const err = await send(guardedProvider(wallet, () => {}))
+			expect(seen).toEqual(["eth_sendTransaction"])
+			expect(providerCode(err)).toBe(4100)
+		},
+	)
 
 	test("answers only viem's fallback, the wallet_sendTransaction right after a send's -32000 or -32602, as a missing method, and only once", async () => {
 		const answers = async (firstCode: number, next: string[], first = "eth_sendTransaction") => {

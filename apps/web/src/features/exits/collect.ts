@@ -73,7 +73,7 @@ export const unread = (f: CollectFailure | undefined): boolean =>
 /**
  * What a row keeps once a retry fails with `f`: earlier collects that may still pay stay on record by
  * hash. An earlier one with no hash to carry stands as it was when the retry sent nothing, since a
- * refused retry says nothing about it.
+ * refused retry says nothing about it, and is kept as `unreadEarlier` under one that did.
  */
 export function afterRetry(before: CollectFailure | undefined, f: CollectFailure): CollectFailure {
 	if (before && unconfirmed(before) && !before.txHash && !f.txHash && !unconfirmed(f)) return before

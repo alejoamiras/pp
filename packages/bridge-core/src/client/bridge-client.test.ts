@@ -28,7 +28,7 @@ import { type BridgeClient, bridgeClientOver, type ClientIo, clientIo, createBri
 import type { WaitClaimableOptions } from "./claim"
 import { BridgeClientError } from "./errors"
 import type { ExitContext } from "./exits-chain"
-import { MAX_SETTLES } from "./multicall"
+import { MAX_SETTLES, MULTICALL3 } from "./multicall"
 import type { prepareBridgeSpend } from "./prepare"
 import { MAX_BATCH } from "./select"
 import type { BridgeSession } from "./session"
@@ -256,9 +256,18 @@ describe("createBridgeClient", () => {
 
 	it("never holds an operation but a batch's on Multicall3's code read", async () => {
 		const t = setup({ code: new Promise<never>(() => {}) })
-		const hung = new Promise((resolve) => setTimeout(() => resolve("hung"), 2_000))
+		const hung = new Promise((resolve) => setTimeout(() => resolve("hung"), 300))
 		expect(await Promise.race([t.client.records(await openSession()), hung])).toEqual([])
 		expect(await Promise.race([t.client.settleLimit(), hung])).toBe("hung")
+	})
+
+	it("keeps no reading of Multicall3's code from an endpoint whose deployment check failed", async () => {
+		const o: Setup = { chainId: 1, code: "0x" }
+		const t = setup(o)
+		await expect(t.client.batchLimits()).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
+		o.chainId = 31337
+		o.code = MULTICALL3_RUNTIME
+		expect((await t.client.batchLimits()).maxBatch).toBe(MAX_BATCH)
 	})
 
 	it("offers batches again once Multicall3's code reads, after a read of it failed", async () => {
@@ -282,8 +291,9 @@ describe("createBridgeClient", () => {
 		}
 		await t.client.preflight({ recipient, wallet: wallet as never })
 		const pair = [await bridgeSpend(recipient), await bridgeSpend(recipient, { note: 1 })]
-		const spent = await t.client.submitBatch(pair, t.chain.wallet(), session).catch((e: unknown) => e)
-		expect(spent).not.toMatchObject({ code: "STAGE_UNSUPPORTED" })
+		// Past the batch check, the batch is simulated as one call to Multicall3.
+		await t.client.submitBatch(pair, t.chain.wallet(), session).catch(() => {})
+		expect(t.chain.simulate).toHaveBeenCalledWith(expect.objectContaining({ address: MULTICALL3, functionName: "aggregate3" }))
 		const ticket = (messageIndexInTx: number): ExitTicket => ({
 			kind: "public",
 			token: HUB,
