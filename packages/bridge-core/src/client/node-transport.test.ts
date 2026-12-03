@@ -1,7 +1,10 @@
 import type { AztecNode } from "@aztec-labs/aztec.js/node"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { manifest, memoryStore } from "../test/client-fakes"
+import { guarded } from "./boundary"
 import { clientIo } from "./bridge-client"
+import type { BridgeClientError } from "./errors"
+import { assertSponsorCovers } from "./preflight"
 
 type Init = { signal?: AbortSignal; body?: string }
 
@@ -84,5 +87,56 @@ describe("the bridge client's Aztec node", () => {
 		expect(await (node as unknown as AztecNode).getBlockNumber()).toBe(7)
 		await expect((node as unknown as AztecNode).getBlockNumber()).rejects.toThrow()
 		expect(calls).toHaveLength(2)
+	})
+})
+
+describe("the node the sponsor checks before a send read", () => {
+	it("fails a read at the 30 s deadline of an attempt the node never answers, with no attempt after it", async () => {
+		const calls = stubFetch(hang)
+		const { sponsorNode } = clientIo(manifest(), memoryStore().store)
+		let read = "pending"
+		;(sponsorNode as unknown as AztecNode).getBlockNumber().then(
+			() => (read = "answered"),
+			() => (read = "failed"),
+		)
+		await vi.advanceTimersByTimeAsync(30_000 - 1)
+		expect(read).toBe("pending")
+		await vi.advanceTimersByTimeAsync(1)
+		expect(read).toBe("failed")
+		await vi.advanceTimersByTimeAsync(10_000)
+		expect(calls.map((c) => c.signal?.aborted)).toEqual([true])
+	})
+
+	it("retries a failure that comes back, and fails the read at the deadline of a retry the node never answers", async () => {
+		const calls = stubFetch(async (init) => (calls.length === 1 ? new Response("{}", { status: 503 }) : hang(init)))
+		const { sponsorNode } = clientIo(manifest(), memoryStore().store)
+		let read = "pending"
+		;(sponsorNode as unknown as AztecNode).getBlockNumber().then(
+			() => (read = "answered"),
+			() => (read = "failed"),
+		)
+		await vi.advanceTimersByTimeAsync(1_000 + 30_000 - 1)
+		expect(read).toBe("pending")
+		await vi.advanceTimersByTimeAsync(1)
+		expect(read).toBe("failed")
+		await vi.advanceTimersByTimeAsync(10_000)
+		expect(calls.map((c) => c.signal?.aborted)).toEqual([false, true])
+	})
+
+	it("fails the sponsor's fee floor check with a bare RPC_FAILED at one deadline, as preflight and broadcast run it", async () => {
+		const calls = stubFetch(hang)
+		const { sponsorNode } = clientIo(manifest(), memoryStore().store)
+		let ended: unknown = "pending"
+		guarded(() => assertSponsorCovers(sponsorNode)).then(
+			() => (ended = "passed"),
+			(e: BridgeClientError) => (ended = { code: e.code, source: e.source, message: e.message }),
+		)
+		await vi.advanceTimersByTimeAsync(30_000 - 1)
+		expect(ended).toBe("pending")
+		await vi.advanceTimersByTimeAsync(1)
+		expect(ended).toEqual({ code: "RPC_FAILED", source: undefined, message: "RPC_FAILED" })
+		await vi.advanceTimersByTimeAsync(10_000)
+		// The node info and forecast go out as one batch, and the balance read never starts.
+		expect(calls).toHaveLength(1)
 	})
 })
