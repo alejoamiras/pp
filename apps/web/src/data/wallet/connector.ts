@@ -62,6 +62,9 @@ const sdkDiscover: Discover = (t, chainInfo) =>
 		...(t.walletUrls.length > 0 ? { webWallets: { urls: [...t.walletUrls] } } : {}),
 	}).getAvailableWallets({ chainInfo, appId: APP_ID, timeout: DISCOVERY_TIMEOUT_MS })
 
+/** The SDK sets a provider's type itself, by how it found the wallet; an announcement cannot choose it. */
+const kindOf = (type: unknown): WalletKind => (type === "web" ? "web" : "extension")
+
 const CAPABILITY_DENIED = /capabilit\w* (?:denied|rejected)/i
 
 /** A wallet's failure as one of the categories the page has words for; its own wording is dropped. */
@@ -145,7 +148,7 @@ function connectorState(t: PublicTarget, discover: Discover) {
 				key: s.nextKey++,
 				id,
 				name: sanitizeWalletName(name) || "Unnamed wallet",
-				kind: type === "web" ? "web" : "extension",
+				kind: kindOf(type),
 				...(sanitizeWalletIcon(icon) ? { icon: sanitizeWalletIcon(icon) } : {}),
 			}
 			s.providers.set(option.key, p)
@@ -229,7 +232,7 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			const granted = parseGrant(manifest, answer)
 			if (granted.accounts.length === 0) throw noAccountsError()
 			s.live = provider
-			s.held = { epoch: mine, wallet, grant: granted, kind: option.kind }
+			s.held = { epoch: mine, wallet, grant: granted, kind: kindOf(provider.type) }
 			const aliases = grantedAliases(answer, granted.accounts)
 			return { epoch: mine, walletName: option.name, accounts: granted.accounts, aliases, grant: granted }
 		} catch (err) {
