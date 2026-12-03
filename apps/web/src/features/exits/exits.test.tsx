@@ -199,6 +199,31 @@ describe("exits", () => {
 		review().getByText(/could not read whether an earlier collect went out/)
 	})
 
+	test("a retry that reverts keeps an earlier collect the page has no transaction for on the row and in the review", async () => {
+		const outcomes = [new BridgeFailure("UNCERTAIN"), new BridgeFailure("REVERTED", { l1TxHash: L1_TX })]
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				exits: withViews({
+					tickets: async () => oneReady(s.deployment),
+					settle: async () => {
+						throw outcomes.shift()
+					},
+				}),
+			}),
+		})
+		await app.user.click(screen.getByRole("button", { name: "Exits" }))
+		await confirmCollect(app.user)
+		await within(await screen.findByRole("alert")).findByText("Not confirmed")
+		await confirmCollect(app.user)
+		const alert = within(await screen.findByRole("alert"))
+		await alert.findByTitle(L1_TX)
+		alert.getByText("Not confirmed")
+		alert.getByText(/An earlier collect this page has no transaction for may still pay this exit out/)
+		await app.user.click(screen.getByRole("button", { name: "Collect on Ethereum" }))
+		review().getByText(/could not read whether an earlier collect went out/)
+	})
+
 	test("a retry naming the same transaction in other letter case lists it once", async () => {
 		const upper = `0x${L1_TX.slice(2).toUpperCase()}` as const
 		const outcomes = [upper, L1_TX].map((l1TxHash) => new BridgeFailure("UNCERTAIN", { l1TxHash }))
@@ -765,7 +790,7 @@ describe("collect all", () => {
 		await app.user.click(allReview().getByRole("button", { name: "Close" }))
 		const alert = within(await screen.findByRole("alert"))
 		alert.getByText("Not collected")
-		alert.getByText(/The batch transaction went through, but this exit's part of it paid nothing/)
+		alert.getByText(/The batch transaction did not pay this exit/)
 		expect(alert.queryByText(/reverted/)).toBeNull()
 		alert.getByTitle(L1_TX)
 	})
@@ -802,6 +827,7 @@ describe("collect all", () => {
 		expect(collectable(after({ code: "REVERTED", txHash: L1_TX }), v)).toBe(true)
 		expect(collectable(after({ code: "REVERTED", txHash: L1_TX, earlier: [L1_TX_2] }), v)).toBe(false)
 		expect(collectable(after({ code: "UNKNOWN" }), v)).toBe(false)
+		expect(collectable(after({ code: "REVERTED", txHash: L1_TX, unreadEarlier: true }), v)).toBe(false)
 	})
 
 	test.each([

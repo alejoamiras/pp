@@ -65,21 +65,34 @@ function useCollect(view: ExitView) {
 
 const DEMO_COLLECT_NOTE = "Collecting sends one Ethereum transaction from the local demo's dev account, no wallet."
 
-function CollectFailed({ failed }: { failed: Failed }) {
+/** The earlier collects that may still pay a failed retry's exit out, by transaction or as unread. */
+function EarlierNote({ failed }: { failed: Failed }) {
+	if (!failed.earlier && !failed.unreadEarlier) return null
 	return (
-		<Callout tone="bad" title={unconfirmed(failed) || failed.earlier ? "Not confirmed" : "Not collected"} role="alert">
+		<span className="mt-1 block">
+			{failed.earlier ? (
+				<>
+					{failed.earlier.length === 1 ? "An earlier collect, transaction" : "Earlier collects, transactions"}{" "}
+					<TxHashes hashes={failed.earlier} />, may still pay this exit out.{" "}
+				</>
+			) : null}
+			{failed.unreadEarlier ? "An earlier collect this page has no transaction for may still pay this exit out. " : null}
+			{REFRESH_FIRST}
+		</span>
+	)
+}
+
+function CollectFailed({ failed }: { failed: Failed }) {
+	const held = unconfirmed(failed) || failed.earlier || failed.unreadEarlier
+	return (
+		<Callout tone="bad" title={held ? "Not confirmed" : "Not collected"} role="alert">
 			{collectMessage(failed)}
 			{failed.txHash ? (
 				<span className="mt-1 block font-mono" title={failed.txHash}>
 					Transaction {shortHex(failed.txHash)}
 				</span>
 			) : null}
-			{failed.earlier ? (
-				<span className="mt-1 block">
-					{failed.earlier.length === 1 ? "An earlier collect, transaction" : "Earlier collects, transactions"}{" "}
-					<TxHashes hashes={failed.earlier} />, may still pay this exit out. {REFRESH_FIRST}
-				</span>
-			) : null}
+			<EarlierNote failed={failed} />
 		</Callout>
 	)
 }

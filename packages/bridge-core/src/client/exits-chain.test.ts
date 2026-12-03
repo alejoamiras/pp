@@ -1269,6 +1269,9 @@ describe("walletSend", () => {
 		["a provider off the chain (4901)", rpc(4901)],
 		["an internal error (-32603)", rpc(-32603)],
 		["an uncoded failure", new Error("socket hang up")],
+		["insufficient funds under invalid parameters (-32602)", rpc(-32602, "insufficient funds for gas * price + value")],
+		["insufficient funds inside an internal error (-32603)", rpc(-32603, "relay: insufficient funds for gas * price + value")],
+		["insufficient funds inside an uncoded failure", new Error("relay timed out; one node said insufficient funds")],
 	])("keeps %s as UNCERTAIN", async (_, failure) => {
 		const { e } = await sendFailing(failure)
 		expect(e).toBeInstanceOf(BridgeClientError)

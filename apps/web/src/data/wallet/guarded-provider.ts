@@ -97,10 +97,14 @@ export function guardedProvider(inner: Eip1193Provider, assertCurrent: () => voi
 			const forward = { method, params: args.params }
 			if (isSendOrSign(method)) {
 				admit(method)
-				const answer = await inner.request(forward).catch((err: unknown) => {
+				let answer: unknown
+				try {
+					// Awaited inside the try: a wallet can throw at the call rather than reject.
+					answer = await inner.request(forward)
+				} catch (err) {
 					failed(method, err)
 					throw err
-				})
+				}
 				if (TX_SENDS.has(method) && !(typeof answer === "string" && isHash(answer)))
 					throw mayHaveSent("The wallet answered the send without a transaction hash; it may have gone out.", "no-hash")
 				return answer

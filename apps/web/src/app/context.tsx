@@ -37,8 +37,11 @@ export type View = "home" | "bridge" | "exits"
  * every earlier collect's transaction that may still pay the exit out, oldest first, kept through later
  * attempts.
  */
-/** `inBatch`: the batch transaction `txHash` went through, and this exit's call in it failed. */
-export type CollectFailure = { code: UiCode; txHash?: Hash; earlier?: readonly Hash[]; inBatch?: true }
+/**
+ * `inBatch`: `txHash` is a batch transaction that did not pay this exit. `unreadEarlier`: an earlier
+ * collect with no transaction the page knows of may still pay it.
+ */
+export type CollectFailure = { code: UiCode; txHash?: Hash; earlier?: readonly Hash[]; inBatch?: true; unreadEarlier?: true }
 
 export interface App {
 	source: DataSource

@@ -177,13 +177,17 @@ const NEVER_SENT: ReadonlySet<unknown> = new Set([
  * viem's send wrappers names it. `CHAIN_MISMATCH` for viem's chain check before the request, `RPC_FAILED`
  * with the class as source for `NEVER_SENT`, `null` for anything else, which may follow a broadcast.
  *
- * Only for a send whose repeat costs gas alone. Insufficient funds is viem's reading of the node's
- * message: a wallet that broadcast through one node and reports another's refusal breaks it.
+ * Only for a send whose repeat costs gas alone. viem names insufficient funds from any error's text, so
+ * it counts only over a node's refusal (-32000); a wallet that broadcast through one node and reports
+ * another's refusal still breaks it.
  */
 export function neverSent(e: unknown): BridgeClientError | null {
-	const first = causeChain(e).find((x) => !SEND_WRAPPERS.has(field(x, "name")))
-	const name = first === undefined ? undefined : field(first, "name")
+	const chain = causeChain(e)
+	const at = chain.findIndex((x) => !SEND_WRAPPERS.has(field(x, "name")))
+	const name = at < 0 ? undefined : field(chain[at] as object, "name")
 	if (name === "ChainMismatchError") return new BridgeClientError("CHAIN_MISMATCH")
+	const below = chain[at + 1]
+	if (name === "InsufficientFundsError" && (below === undefined || field(below, "code") !== -32000)) return null
 	return typeof name === "string" && NEVER_SENT.has(name) ? new BridgeClientError("RPC_FAILED", { source: name }) : null
 }
 

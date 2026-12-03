@@ -11,7 +11,7 @@ import type { InFlight } from "../../app/useInFlight"
 import type { ExitView } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import type { SettleOutcome, SettlePlan } from "../../data/stack-types"
-import { collectHandoff, failureOf, pendingOf, unconfirmed } from "./collect"
+import { collectHandoff, failureOf, pendingOf, unconfirmed, unread } from "./collect"
 import type { CollectFrom } from "./CollectReview"
 
 /**
@@ -41,7 +41,11 @@ export interface BatchDeps {
  */
 export function collectable(collecting: InFlight<CollectFailure>, v: ExitView): boolean {
 	const f = collecting.failure(exitKey(v))
-	return v.status === "ready" && !collecting.has(exitKey(v)) && (f === undefined || (!unconfirmed(f) && pendingOf(f).length === 0))
+	return (
+		v.status === "ready" &&
+		!collecting.has(exitKey(v)) &&
+		(f === undefined || (!unconfirmed(f) && !unread(f) && pendingOf(f).length === 0))
+	)
 }
 
 /** The collectable tickets by payee, lower-cased, each list in the order given. */

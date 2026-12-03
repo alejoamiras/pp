@@ -3,18 +3,31 @@
  * never the demo sender, pinned to the owner and the deployment's chain behind the deny-by-default guard.
  */
 import type { ClientTiming } from "@pp/bridge-core"
-import { type Address, BaseError, ChainMismatchError, type Hash, type Hex, isHash, type PublicClient, UserRejectedRequestError } from "viem"
+import {
+	type Address,
+	BaseError,
+	ChainMismatchError,
+	type Hash,
+	type Hex,
+	isHash,
+	type PublicClient,
+	TransactionExecutionError,
+	UserRejectedRequestError,
+} from "viem"
 import { BridgeFailure, ProviderError } from "../errors"
 import type { StackL1 } from "./l1"
 
 /**
  * viem wraps the wallet's no, and its own chain check before the send, in its errors; the page reads
- * them as a top-level 4001 and `CHAIN_MISMATCH`.
+ * them as a top-level 4001 and `CHAIN_MISMATCH`. Only directly under viem's wrapper: one nested in
+ * another failure, such as a relay's, may follow a broadcast.
  */
 export function walletError(err: unknown): unknown {
 	if (!(err instanceof BaseError)) return err
-	if (err.walk((e) => e instanceof UserRejectedRequestError)) return new ProviderError(4001, "The wallet declined the request.")
-	if (err.walk((e) => e instanceof ChainMismatchError)) return new BridgeFailure("CHAIN_MISMATCH")
+	let e: unknown = err
+	while (e instanceof TransactionExecutionError) e = e.cause
+	if (e instanceof UserRejectedRequestError) return new ProviderError(4001, "The wallet declined the request.")
+	if (e instanceof ChainMismatchError) return new BridgeFailure("CHAIN_MISMATCH")
 	return err
 }
 

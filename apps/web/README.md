@@ -67,7 +67,8 @@ exits listed. While the wallet asks, the dialog says which of them the transacti
 exits found already collected or bound to fail are left out first. An exit whose collect may still pay,
 whether or not the page knows its transaction, joins no further Collect all. A collect the wallet or
 its node refused before sending (insufficient funds, a wallet without the send method) holds nothing.
-Three limits stand, each costing gas alone, since the portal pays an exit once. After Ethereum
+Three limits stand; none pays an exit twice, since the portal pays it once, but a second collect
+costs gas and, from another account, shows that account next to the payee in public. After Ethereum
 replaces the block that collected an exit, the exit can read collectable again, and if both collects
 then land, the later one fails inside its transaction. An endpoint whose backends disagree can label
 an exit a batch paid Already collected. And an exit is held while it is collected in its own tab only,

@@ -178,16 +178,16 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	const preflights = new Preflights()
 	// Kept once it passes; a failed check, a transient read included, runs again on the next call.
 	const checked = onceFulfilled(() => verifyDeployment(reader, node, named))
-	// Kept once read. An unread code counts as no Multicall3 for that call only, so a single bridge never
-	// waits on it and a batch is offered again once the code reads.
+	// Kept once read. An unread code counts as no Multicall3 for that call only, so a batch is offered
+	// again once the code reads. Only a batch's entry points wait on it; any other call reads 1.
 	const cap = onceFulfilled(() => batchCapOf(reader))
-	const deployment = async (): Promise<ClientDeployment> => {
-		const [d, maxBatch] = await Promise.all([checked(), cap().catch(() => 1)])
+	const deployment = async (batch = false): Promise<ClientDeployment> => {
+		const [d, maxBatch] = await Promise.all([checked(), batch ? cap().catch(() => 1) : 1])
 		return { ...d, maxBatch }
 	}
 	const { receiptTimeoutMs } = timing
-	const submitContext = async (): Promise<BatchContext> => ({
-		deployment: await deployment(),
+	const submitContext = async (batch = false): Promise<BatchContext> => ({
+		deployment: await deployment(batch),
 		reader,
 		store,
 		preflights,
@@ -196,8 +196,8 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		receiptTimeoutMs,
 	})
 	const recordsContext = async (): Promise<RecordsContext> => ({ deployment: await deployment(), reader, node, store })
-	const exitContext = async (): Promise<ExitContext> => ({ deployment: await deployment(), reader, node, timing })
-	const exits = <T>(f: (c: ExitContext) => Promise<T>) => guarded(async () => f(await exitContext()))
+	const exitContext = async (batch = false): Promise<ExitContext> => ({ deployment: await deployment(batch), reader, node, timing })
+	const exits = <T>(f: (c: ExitContext) => Promise<T>, batch = false) => guarded(async () => f(await exitContext(batch)))
 	// `read` takes the request at the call, before anything awaits: an app that reuses a mutable
 	// form object or list would otherwise get a payload or batch other than the one its user
 	// confirmed. A read that throws still rejects as the client's error.
@@ -216,10 +216,10 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 	return Object.freeze({
 		preflight: async (a) => preflight({ deployment: await deployment(), node, preflights }, a),
 		submit: (spend, l1, s, o) => submit(submitContext, spend, l1, s, o),
-		submitBatch: (spends, l1, s, o) => submitBatch(submitContext, spends, l1, s, o),
+		submitBatch: (spends, l1, s, o) => submitBatch(() => submitContext(true), spends, l1, s, o),
 		batchLimits: () =>
 			guarded(async () => {
-				const d = await deployment()
+				const d = await deployment(true)
 				return { maxBatch: d.maxBatch, capacity: await portalCapacity(reader, d.portal) }
 			}),
 		waitClaimable: async (r, o) => {
@@ -255,8 +255,8 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		settleBatch: (tickets, l1, onPlan) =>
 			atCall(
 				() => tickets.map((t) => ({ ...t })),
-				(own) => exits((c) => settleBatch(c, own, l1, onPlan)),
+				(own) => exits((c) => settleBatch(c, own, l1, onPlan), true),
 			),
-		settleLimit: () => exits(async (c) => (c.deployment.maxBatch > 1 ? MAX_SETTLES : 0)),
+		settleLimit: () => exits(async (c) => (c.deployment.maxBatch > 1 ? MAX_SETTLES : 0), true),
 	} satisfies BridgeClient)
 }

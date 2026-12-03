@@ -10,6 +10,7 @@ import {
 	parseAbi,
 	TransactionReceiptNotFoundError,
 	toHex,
+	UserRejectedRequestError,
 } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
@@ -335,6 +336,20 @@ describe("the deposit port", () => {
 			}
 		},
 	)
+
+	test("a wallet's no nested under another failure past the handoff, as a relay may report it, ends uncertain", async () => {
+		const injected = {
+			async request({ method }: { method: string }) {
+				if (method === "eth_chainId") return "0x7a69"
+				throw Object.assign(new Error("relay failed"), { code: -32000, cause: new UserRejectedRequestError(new Error("no")) })
+			},
+		}
+		const c = chain()
+		const port = c.port({ l1: stackL1({ l1ChainId: 31337, l1RpcUrl: "http://127.0.0.1:8545" }, injected) })
+		const intent = await port.prepare(1_000n)
+		const mint = intent.steps[0] as DepositIntent["steps"][0]
+		expect(await port.run(intent.id, mint.id, () => {})).toMatchObject({ status: "uncertain" })
+	})
 
 	test("accepts a replacement only when the chain shows the step's effect, as registration does", async () => {
 		const c = chain()
