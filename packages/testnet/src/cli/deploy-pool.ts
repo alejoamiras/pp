@@ -14,7 +14,7 @@ import { feeAboveBudget, scriptFees } from "../funding"
 import { pinnedForge, withPinnedForge } from "../forge"
 import { redact } from "../redact"
 import { assertOwnPool } from "./context"
-import { cliArgs, guarded, logLine, main, report, runDir, runRoot, writeCandidate } from "./common"
+import { cliArgs, guarded, logDetail, logLine, main, report, runDir, runRoot, writeCandidate } from "./common"
 import { sendRpcOf } from "./wallet"
 
 /** Canary runs one test-token mint covers; the token's mint is open, so more can be minted later. */
@@ -24,7 +24,10 @@ const MINTED_RUNS = 5n
 async function checkPoolPins(): Promise<void> {
 	const { committedPoolCodes, pinMismatches, poolCreationCodes } = await import("../pins")
 	const bad = pinMismatches(poolCreationCodes(), committedPoolCodes())
-	if (bad.length) throw new Error(`the pool build is not the pinned one:\n  ${bad.join("\n  ")}`)
+	if (bad.length) {
+		for (const b of bad) logLine(`pin mismatch: ${b}`)
+		throw new Error(`the pool build is not the pinned one: ${bad.length} pins differ, listed above`)
+	}
 	logLine("the pool build matches its pins")
 }
 
@@ -46,6 +49,7 @@ await main(async () => {
 	if (pricey) throw new GuardError("fees", pricey)
 	const fees = scriptFees(estimate)
 	const dir = runDir(d, "deploy-pool", mode)
+	// A failed tool's later lines (its output tail) are logged here, before `main` prints the first one.
 	const pool = await withPinnedForge(forgeBytes, runRoot(mode), async (forge) => {
 		// Past the guards: this entry loads no fetched code, and deployPoolOn verifies the checkout before it reads or runs any.
 		const { deployPoolOn } = await import("@pp/pp-env/sepolia/deploy")
@@ -64,6 +68,9 @@ await main(async () => {
 			scrub: redact,
 			log: logLine,
 		})
+	}).catch((e: unknown) => {
+		logDetail(e)
+		throw e
 	})
 	const p = pool.deployment
 	const candidate = writeCandidate(

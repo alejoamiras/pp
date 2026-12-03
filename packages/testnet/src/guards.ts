@@ -7,7 +7,7 @@ import { parseStackManifest } from "@pp/bridge-core"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { mnemonicToAccount } from "viem/accounts"
-import { GuardError, markKeysRead } from "./errors"
+import { firstLine, GuardError, markKeysRead } from "./errors"
 import { isKeyValue, type KeySpec, keyFilePath, loadKeys } from "./keyfile"
 import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
 import { remember } from "./redact"
@@ -109,7 +109,10 @@ export async function assertForkNode(l1: { request(args: { method: "web3_clientV
 	if (mode.kind !== "rehearse-fork") return
 	const version = await l1.request({ method: "web3_clientVersion" })
 	if (version !== ANVIL_CLIENT_VERSION)
-		throw new GuardError("fork", `the L1 answers ${JSON.stringify(version)?.slice(0, 80)}, not the pinned ${ANVIL_CLIENT_VERSION}`)
+		throw new GuardError(
+			"fork",
+			`the L1 answers ${firstLine(JSON.stringify(version)).slice(0, 80)}, not the pinned ${ANVIL_CLIENT_VERSION}`,
+		)
 }
 
 /**

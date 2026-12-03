@@ -17,7 +17,7 @@ import { shieldOf } from "../canary/amounts"
 import { runCanary } from "../canary/run"
 import { settleListed } from "../canary/settle"
 import { liveSpendIo } from "../checked-transfer"
-import { refusalLine } from "../errors"
+import { errorName, firstLine, refusalLine } from "../errors"
 import { GuardError, type Mode, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { checkOperator } from "../operator"
@@ -95,7 +95,7 @@ async function settle(file: string, mode: Mode, r: CanaryReport, s: State): Prom
 /** A failure's printable cause: the client's code, the canary's and the guards' own words, else the error's first line. */
 function describe(e: unknown): string {
 	if (e instanceof BridgeClientError || e instanceof CanaryError || e instanceof GuardError) return e.message
-	return e instanceof Error ? `${e.name}: ${e.message.split("\n")[0]}` : "failed"
+	return e instanceof Error ? `${errorName(e)}: ${firstLine(e)}` : "failed"
 }
 
 /** Step 13: the report, on every outcome; exits 1 and 3 list every unsettled burn. */

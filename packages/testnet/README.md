@@ -185,7 +185,8 @@ the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCU
 Every signed hash is on an earlier `pause-signed` line. After PAUSE_BLOCKED, run
 `pause --nonce <n>`. After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing
 the hash on that line. After PAUSE_NONCE_OCCUPIED, wait for the pending transaction, or replace it the
-same way with its hash (an open's is in `open`'s log). A replacement reads that transaction from every
+same way with its hash (an open's is in `open`'s log). After PAUSE_UNCONFIRMED, look the printed hash
+up on a block explorer before running `pause` again: another run sends a new transaction. A replacement reads that transaction from every
 pinned endpoint, refuses one that is not the guardian's at that nonce, and outbids each of its fee fields
 by a quarter, paying at least four times the estimate.
 
