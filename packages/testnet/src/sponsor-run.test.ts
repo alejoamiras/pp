@@ -7,8 +7,9 @@ import { type ClaimSend, type ClaimState, type DepositSeen, mintsFor, type TopUp
 const TO: Hex = `0x${"2d".repeat(32)}`
 const MINT = 1_000n
 const word = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
-/** The fake's secret hash: `newSecret`'s secret n hashes to its hash n; anything but a 32-byte word is no field element. */
-const hashOf = (secret: Hex): Hex | undefined => (/^0x[0-9a-f]{64}$/.test(secret) ? word(Number(BigInt(secret)) + 1000) : undefined)
+/** The fake's secret hash: `newSecret`'s secret n hashes to its hash n; a word at or past 2^32 stands for one past the field. */
+const hashOf = (secret: Hex): Hex | undefined =>
+	/^0x[0-9a-f]{64}$/.test(secret) && BigInt(secret) < 2n ** 32n ? word(Number(BigInt(secret)) + 1000) : undefined
 const BIND = {
 	chainId: 11155111,
 	portal: "0x00000000000000000000000000000000000000aa" as Address,
@@ -177,6 +178,27 @@ const refusal = (p: Promise<unknown>) =>
 	)
 const count = (sends: string[], what: string) => sends.filter((x) => x === what).length
 
+type EditedRun = { at: string; crash?: string; fresh?: boolean; claiming?: boolean }
+
+/**
+ * Stops a top-up at `run`'s stage, changes its journal by `edit`, and reruns it: what the rerun threw, what it
+ * sent and archived, and the journal's secret and hash as they would show in a message.
+ */
+async function rerunEdited(run: EditedRun, edit: Partial<TopUpJournal>) {
+	const { s, io } = fake({ claiming: run.claiming })
+	s.crash = run.crash
+	await refusal(topUp(io, REQ))
+	if (run.fresh) for (const k of s.messages.keys()) s.messages.set(k, "finalized")
+	const j = { ...(s.journal as TopUpJournal), ...edit }
+	s.journal = j
+	const before = s.sends.length
+	const e = await topUp(io, { ...REQ, fresh: run.fresh === true }).then(
+		() => undefined,
+		(x: unknown) => x,
+	)
+	return { e, sent: s.sends.slice(before), archived: s.archived, named: [j.secret.slice(2), j.secretHash.slice(2)] }
+}
+
 describe("a top-up", () => {
 	it("mints only the shortfall, approves once, journals the secret and nonce before the deposit, then claims", async () => {
 		const { s, io } = fake({ balance: 1_500n })
@@ -254,18 +276,21 @@ describe("a top-up", () => {
 		expect(count(s.sends, "deposit")).toBe(1)
 	})
 
-	it("refuses a journal whose secret does not hash to its secret hash, before the deposit or the claim", async () => {
-		const edits: Partial<TopUpJournal>[] = [{ secret: word(1999) }, { secretHash: word(2999) }, { secret: "0x2d" }]
-		for (const deposited of [false, true])
+	it("refuses a journal whose secret does not hash to its secret hash, prepared, deposited or landed, naming neither", async () => {
+		const edits: Partial<TopUpJournal>[] = [{ secret: word(1999) }, { secretHash: word(2999) }, { secret: `0x${"f".repeat(64)}` }]
+		const runs: EditedRun[] = [
+			{ at: "prepared", crash: "deposit" },
+			{ at: "deposited", crash: "prove" },
+			{ at: "landed" },
+			{ at: "landed, --new once finalized", fresh: true },
+			{ at: "prepared, deposit-only", crash: "deposit", claiming: false },
+		]
+		for (const run of runs)
 			for (const edit of edits) {
-				const { s, io } = fake()
-				s.crash = deposited ? "prove" : "deposit"
-				await refusal(topUp(io, REQ))
-				expect(count(s.sends, "deposit")).toBe(deposited ? 1 : 0)
-				s.journal = { ...(s.journal as TopUpJournal), ...edit }
-				const sent = s.sends.length
-				const why = `${JSON.stringify(edit)}, deposited: ${deposited}`
-				expect([await refusal(topUp(io, REQ)), s.sends.slice(sent), s.archived], why).toEqual(["journal", [], []])
+				const why = `${JSON.stringify(edit)}, ${run.at}`
+				const { e, sent, archived, named } = await rerunEdited(run, edit)
+				expect([e instanceof GuardError && e.guard, sent, archived], why).toEqual(["journal", [], []])
+				for (const v of named) expect((e as Error).message, why).not.toContain(v)
 			}
 	})
 

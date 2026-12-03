@@ -92,6 +92,29 @@ describe("the journal", () => {
 		expect(readdirSync(dir).sort()).toEqual(["journal-claimed-1.json", "journal.json"])
 	})
 
+	it("is refused when its secret or secret hash is not a 32-byte word, naming neither", () => {
+		const path = join(scratchHome(), "journal.json")
+		const edits = [
+			{ secret: undefined },
+			{ secret: 7 },
+			{ secret: `${j.secret.slice(0, 40)}(${j.secret.slice(41)}` },
+			{ secretHash: `0X${j.secretHash.slice(2)}` },
+			{ secretHash: j.secretHash.slice(0, 64) },
+		]
+		for (const edit of edits) {
+			writeFileSync(path, JSON.stringify({ ...j, ...edit }))
+			let caught: unknown
+			try {
+				readJournal(path)
+			} catch (e) {
+				caught = e
+			}
+			const why = JSON.stringify(edit)
+			expect(caught instanceof GuardError && caught.guard, why).toBe("journal")
+			for (const v of [j.secret, j.secretHash]) expect((caught as Error).message, why).not.toContain(v.slice(2, 40))
+		}
+	})
+
 	it("lives at one path per chain, portal and deployer, in a directory of mode 700", () => {
 		const root = scratchHome()
 		const path = journalPath(root, "fund-sponsor", j)
