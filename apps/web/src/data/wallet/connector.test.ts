@@ -144,6 +144,57 @@ describe("the real connector", () => {
 		expect(connector.current()?.wallet.requestCapabilities).toBeTypeOf("function")
 	})
 
+	test("the tracked wallet keeps the SDK wallet's class, its answers' own methods, its rejections and its synchronous throws, and calls it once", async () => {
+		const waits = walletWaits({ now: () => 0 })
+		const refused = Object.assign(new Error("declined"), { code: 4001 })
+		let calls = 0
+		class SdkWallet {
+			mode: "answer" | "reject" | "throw" = "answer"
+			sendTx() {
+				calls++
+				if (this.mode === "throw") throw refused
+				if (this.mode === "reject") return Promise.reject(refused)
+				const sent = {
+					hash: "0x01",
+					wait() {
+						return this === sent ? "own" : "lost"
+					},
+				}
+				return Promise.resolve(sent)
+			}
+		}
+		const inner = new SdkWallet()
+		const w = sendsTracked(inner as unknown as Wallet, waits) as unknown as SdkWallet
+		expect(w instanceof SdkWallet).toBe(true)
+		const sent = await w.sendTx()
+		expect([sent.wait(), calls]).toEqual(["own", 1])
+		inner.mode = "reject"
+		await expect(w.sendTx()).rejects.toBe(refused)
+		inner.mode = "throw"
+		expect(() => w.sendTx()).toThrow(refused)
+		expect([calls, waits.oldest()]).toEqual([3, null])
+	})
+
+	test("the connection hands out one tracked wallet object, so caches keyed on it agree", async () => {
+		nodeOk()
+		const fake = fakeProvider({})
+		const discover: Discover = () => ({
+			wallets: (async function* () {
+				yield fake.provider
+			})(),
+			cancel: () => {},
+		})
+		const connector = createRealConnector(TARGET, MANIFEST, discover, walletWaits({ now: () => 0 }))
+		const options: WalletOption[] = []
+		await connector.discover((o) => options.push(o), new AbortController().signal)
+		await connector.connect(options[0] as WalletOption, async () => true)
+		const held = connector.current()?.wallet
+		expect(held).toBeDefined()
+		expect(connector.current()?.wallet).toBe(held)
+		const keyed = new WeakMap([[held as object, "registered"]])
+		expect(keyed.get(connector.current()?.wallet as object)).toBe("registered")
+	})
+
 	test("a tracked wallet counts each sendTx until it answers, and passes every other member through bound to the wallet", async () => {
 		const waits = walletWaits({ now: () => 0 })
 		let answer = (_: unknown) => {}

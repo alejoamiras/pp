@@ -15,11 +15,27 @@ describe("wallet calls a person must act on", () => {
 		const first = waits.oldest()
 		expect(first).toEqual({ wallet: "ethereum", since: 0 })
 
-		fail(new Error("declined"))
-		await expect(signing).rejects.toThrow("declined")
+		const declined = Object.assign(new Error("declined"), { code: 4001, data: { by: "user" } })
+		fail(declined)
+		await expect(signing).rejects.toBe(declined)
 		expect(waits.oldest()).toBe(first)
 		answer("0xab")
 		expect(await asked).toBe("0xab")
 		expect([waits.oldest(), changes]).toEqual([null, 4])
+	})
+
+	test("calls once, and a synchronous throw or an answer that is no promise comes back as it came, with nothing left counted", () => {
+		const waits = walletWaits({ now: () => 0 })
+		let calls = 0
+		const thrown = Object.assign(new Error("at the call"), { code: -32601 })
+		expect(() =>
+			waits.track("ethereum", () => {
+				calls++
+				throw thrown
+			}),
+		).toThrow(thrown)
+		const plain = { txHash: "0x01" }
+		expect(waits.track("aztec", () => plain as unknown as Promise<unknown>)).toBe(plain)
+		expect([calls, waits.oldest()]).toEqual([1, null])
 	})
 })

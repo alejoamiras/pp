@@ -14,7 +14,11 @@ export interface WalletWait {
 }
 
 export interface WalletWaits {
-	/** Runs `call`, counted as waiting on a person in `wallet` until it settles; its answer or error passes through. */
+	/**
+	 * Calls `call` once, counted as waiting on a person in `wallet` until its promise settles. Transparent to the
+	 * caller: the same value or the same rejection reaches it, and a synchronous throw, or an answer that is not
+	 * a promise, comes back as it came. The guard reads a wallet that throws at the call apart from one that rejects.
+	 */
 	track<T>(wallet: WaitingWallet, call: () => Promise<T>): Promise<T>
 	/** The oldest call still waiting, the same object until it settles; `null` when none is. */
 	oldest(): WalletWait | null
@@ -29,16 +33,35 @@ export function walletWaits(timer: Pick<Timer, "now">): WalletWaits {
 		for (const f of [...subs]) f()
 	}
 	return {
-		async track(wallet, call) {
+		track<T>(wallet: WaitingWallet, call: () => Promise<T>): Promise<T> {
 			const w: WalletWait = { wallet, since: timer.now() }
-			open.add(w)
-			changed()
-			try {
-				return await call()
-			} finally {
+			const done = () => {
 				open.delete(w)
 				changed()
 			}
+			open.add(w)
+			changed()
+			let answer: Promise<T>
+			try {
+				answer = call()
+			} catch (err) {
+				done()
+				throw err
+			}
+			if (typeof (answer as { then?: unknown } | null)?.then !== "function") {
+				done()
+				return answer
+			}
+			return answer.then(
+				(value) => {
+					done()
+					return value
+				},
+				(err: unknown) => {
+					done()
+					throw err
+				},
+			)
 		},
 		oldest: () => open.values().next().value ?? null,
 		subscribe(f) {
