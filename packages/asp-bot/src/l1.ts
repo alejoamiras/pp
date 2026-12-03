@@ -14,7 +14,7 @@ export const L1_READ_TIMEOUT_MS = 10_000
 
 /**
  * The bot's L1 reader. CCIP-read off: a contract another party controls must not answer a read with a URL to fetch. A
- * redirect is refused, as at every operator endpoint: it would take the reads off the endpoint named.
+ * redirect is refused: it would take the reads off the endpoint named.
  */
 export const l1Client = (rpc: string) =>
 	createPublicClient({ transport: boundedHttp(rpc, { timeout: L1_READ_TIMEOUT_MS, redirect: "error" }), ccipRead: false })

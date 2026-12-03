@@ -406,6 +406,16 @@ describe("pauseEntries", () => {
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
 	})
 
+	it("names the pause's hash and a fixed reason when its block is reorged out", async () => {
+		const { c, l1, guardian } = chainOf()
+		const getBlock = l1.getBlock
+		;(l1 as { getBlock: unknown }).getBlock = async (q: { blockTag?: string; blockNumber?: bigint }) =>
+			q.blockNumber === undefined ? getBlock(q as Parameters<typeof getBlock>[0]) : { number: q.blockNumber, hash: w(0x999) }
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect(c.sent).toHaveLength(1)
+		expect(e).toMatchObject({ code: "PAUSE_UNCONFIRMED", hash: c.sent[0]?.hash, reason: "mined; its block was reorged out" })
+	})
+
 	it("names the last send and a fixed reason when a pause reverts, or the next send cannot be prepared", async () => {
 		const reverted = chainOf()
 		reverted.c.onSend = (tx) => {

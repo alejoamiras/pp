@@ -12,7 +12,9 @@ import ts from "typescript"
  * these paths is not seen. Test files are skipped by name. bridge-core's deploy entry and its client factory are in, since
  * the testnet deploy CLI drives them against Sepolia; its other scripts and e2e, which talk to a local anvil, and the
  * testnet rehearsal are out. In the operator paths, whose endpoints are all pinned, each `boundedHttp` call must also
- * pass `redirect: "error"` in literal options.
+ * pass `redirect: "error"` in literal options. That rule sees only calls written in these paths: a transport built
+ * elsewhere and used here (bridge-core's and pool-client's factories, which the canary uses), a relative import of
+ * l1-http's source, `createRequire` or `module.require`, and a non-literal `import()` pass it.
  */
 const ROOT = join(import.meta.dir, "..", "..")
 const PATHS = [
