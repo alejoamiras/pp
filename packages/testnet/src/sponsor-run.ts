@@ -43,8 +43,8 @@ export type TopUpIo = {
 	hasReceipt(txHash: Hash): Promise<boolean>
 	/** Absent in a deposit-only run. */
 	l2?: {
-		/** @throws GuardError unless the L2 deployer can send a transaction the SponsoredFPC pays for */
-		preflight(): Promise<void>
+		/** @throws GuardError unless this run's payer can pay for the claim of a deposit of `amount` to `to` */
+		preflight(to: Hex, amount: bigint): Promise<void>
 		claimState(j: TopUpJournal): Promise<ClaimState>
 		/** Whether the node still holds `txHash` unmined or only in a proposed block. */
 		claimPending(txHash: Hex): Promise<boolean>
@@ -167,7 +167,7 @@ async function depositStep(io: TopUpIo, req: TopUpRequest, prepared: TopUpJourna
 		throw new GuardError("funds", `the deployer has ${n.pending - n.mined} transaction(s) waiting; rerun once they land`)
 	if (prepared && n.mined !== prepared.depositNonce)
 		throw new GuardError("journal", `the deployer's count is ${n.mined}, below the journal's deposit nonce ${prepared.depositNonce}`)
-	await io.l2?.preflight()
+	await io.l2?.preflight(req.to, prepared ? BigInt(prepared.amount) : BigInt(req.mints) * req.mintAmount)
 	const j = prepared ?? (await prepare(io, req))
 	await assertCanDeposit(io, BigInt(j.amount))
 	const sent = await io.deposit(j)

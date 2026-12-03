@@ -11,7 +11,7 @@ import {
 } from "viem"
 import { describe, expect, it } from "vitest"
 import { FEE_JUICE_PORTAL_ABI, type TopUpJournal } from "./sponsor"
-import { assertSponsorFunded, l1Io, l2Io } from "./sponsor-io"
+import { assertSponsorFunded, claimPayment, feeShortfall, l1Io, l2Io } from "./sponsor-io"
 
 const A = (n: number): Address => `0x${n.toString(16).padStart(40, "0")}`
 const W = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
@@ -117,7 +117,7 @@ describe("claimState", () => {
 				findLeavesIndexes: async (tag: string) => [TAGS.indexOf(tag) < consumedTo ? 1n : undefined],
 			}
 			const j = { ...J, deposit: { txHash: W(9), key: W(10), index: "1", block: "5" } }
-			return l2Io({} as never, node as never, W(1)).io.claimState(j)
+			return l2Io({} as never, node as never, W(1), "sponsor").io.claimState(j)
 		}
 		expect(await Promise.all([0, 1, 2, 3, 4].map((n) => state(n)))).toEqual([
 			"found",
@@ -134,10 +134,26 @@ describe("claimPending", () => {
 	it("counts a claim the node holds pending or only in a proposed block as live, and a mined or dropped one as not", async () => {
 		const live = async (status: string) => {
 			const node = { getTxReceipt: async () => ({ status }) }
-			return l2Io({} as never, node as never, W(1)).io.claimPending(W(2))
+			return l2Io({} as never, node as never, W(1), "sponsor").io.claimPending(W(2))
 		}
 		const statuses = ["pending", "proposed", "checkpointed", "proven", "finalized", "dropped"]
 		expect(await Promise.all(statuses.map(live))).toEqual([true, true, false, false, false, false])
+	})
+})
+
+describe("who pays", () => {
+	it("pays a claim to the L2 deployer with itself under sender, any other from its balance, and every claim from the sponsor otherwise", () => {
+		const DEPLOYER_L2 = W(0xd1)
+		expect([
+			claimPayment("sponsor", DEPLOYER_L2, DEPLOYER_L2),
+			claimPayment("sender", DEPLOYER_L2.toUpperCase().replace("0X", "0x") as Hex, DEPLOYER_L2),
+			claimPayment("sender", W(0xd2), DEPLOYER_L2),
+		]).toEqual(["sponsor", "self", "balance"])
+	})
+
+	it("asks a self-paid claim to leave a second claim's fee limit, and a balance-paid one to hold one", () => {
+		expect([feeShortfall("self", 150n, 50n, 100n), feeShortfall("self", 149n, 50n, 100n)]).toEqual([0n, 1n])
+		expect([feeShortfall("balance", 1n, 100n, 100n), feeShortfall("balance", 10n ** 30n, 99n, 100n)]).toEqual([0n, 1n])
 	})
 })
 

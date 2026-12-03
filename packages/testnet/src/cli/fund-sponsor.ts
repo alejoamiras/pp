@@ -1,16 +1,19 @@
-// fund-sponsor <deployment file> --to <sponsor | L2 address> [--mints <n> [--many]] [--quote] [--deposit-only]
-//   [--new] [--fee-asset-handler <address>]
+// fund-sponsor <deployment file> --to <sponsor | L2 address> [--mints <n> [--many]] [--pay sponsor|sender]
+//   [--quote] [--deposit-only] [--new] [--fee-asset-handler <address>]
 // Credits an L2 address with Fee Juice: mints the fee asset from the rollup's handler to the L1 deployer
 // (only what it lacks of the amount), approves the Fee Juice portal once, deposits to the recipient, waits
-// for the message and claims it from the L2 deployer, paid by the SponsoredFPC. Every contract comes from a
+// for the message and claims it from the L2 deployer, paid by the SponsoredFPC, or under `--pay sender` by
+// the L2 deployer: a claim to the deployer pays for itself, any other is paid from its Fee Juice. Every contract comes from a
 // getter: the portal from the rollup, the asset from the portal, the handler from the node, each checked
 // against the others. The claim secret is journaled, with the nonce the deposit takes, before the deposit is
 // sent, and one run at a time holds the journal: a rerun finishes the journal's top-up, never deposits for one
 // already on chain, and sends nothing once the node shows its claim consumed at a checkpoint; `--new` starts
 // another only once the node shows it finalized, and argv naming another top-up without it is refused. The
-// journal is one per chain, portal and deployer. Before the first deposit the L2 deployer must be able to
-// send a transaction the SponsoredFPC pays for; a deposit-only run off a fork checks only that the sponsor
-// holds some Fee Juice, not enough for the claim. `--quote` loads no key and sends nothing. A fork has no node: it runs `--deposit-only`, naming the handler with
+// journal is one per chain, portal and deployer. Before the first deposit the payer must be able to pay for
+// the claim: the SponsoredFPC must pay for a simulated transaction from the L2 deployer, or the deployer must
+// hold one claim's fee limit (two, less the amount, for a claim that pays for itself, so the next can be
+// paid from its balance); a deposit-only run off a fork checks only that the sponsor holds some Fee Juice,
+// not enough for the claim. `--quote` loads no key and sends nothing. A fork has no node: it runs `--deposit-only`, naming the handler with
 // `--fee-asset-handler`.
 import { ProtocolContractAddress } from "@aztec-labs/aztec.js/protocol"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
@@ -34,7 +37,7 @@ import {
 	withJournalLock,
 	writeJournal,
 } from "../sponsor"
-import { assertL2Deployer, assertSponsorFunded, balancesOf, feeReads, l1Io, l2Io } from "../sponsor-io"
+import { assertL2Deployer, assertSponsorFunded, balancesOf, feeReads, l1Io, l2Io, type Payer } from "../sponsor-io"
 import { mintsFor, type TopUpIo, topUp } from "../sponsor-run"
 import { cliArgs, type Guarded, guarded, main, report, runRoot, sendLogPath } from "./common"
 import { l1Read, l1Sender, sendRpcOf } from "./wallet"
@@ -46,6 +49,7 @@ const OPTIONS = {
 	quote: { type: "boolean" },
 	"deposit-only": { type: "boolean" },
 	new: { type: "boolean" },
+	pay: { type: "string" },
 	"fee-asset-handler": { type: "string" },
 } as const
 
@@ -60,7 +64,11 @@ function requestOf(values: Values, mode: Mode) {
 	if (fork && !depositOnly) throw new GuardError("argv", "a fork has no Aztec node to claim on: add --deposit-only")
 	if (handler !== undefined && (!fork || !isAddress(handler, { strict: false })))
 		throw new GuardError("argv", "--fee-asset-handler names an address, on a fork only; elsewhere the node names the handler")
-	return { mints, depositOnly, handler: handler as `0x${string}` | undefined, fresh: values.new === true }
+	const pay = values.pay ?? "sponsor"
+	if (pay !== "sponsor" && pay !== "sender") throw new GuardError("argv", `--pay is sponsor or sender, not ${pay}`)
+	if (pay === "sender" && depositOnly)
+		throw new GuardError("argv", "--pay sender names who pays for the claim, and --deposit-only makes none")
+	return { mints, depositOnly, handler: handler as `0x${string}` | undefined, fresh: values.new === true, pay: pay as Payer }
 }
 
 /** The fee contracts, from the rollup and, where there is one, the node. */
@@ -89,7 +97,14 @@ function journalIo(mode: Mode, bind: JournalBinding): TopUpIo["journal"] & { pat
 }
 
 /** What the run would do from here, read without a key. */
-async function quote(l1: PublicClient, c: FeeContracts, journal: TopUpIo["journal"], deployer: `0x${string}`, to: Hex, mints: number) {
+async function quote(
+	l1: PublicClient,
+	c: FeeContracts,
+	journal: TopUpIo["journal"],
+	deployer: `0x${string}`,
+	req: { to: Hex; mints: number; pay: Payer },
+) {
+	const { to, mints, pay } = req
 	const amount = BigInt(mints) * c.mintAmount
 	const j = journal.read()
 	const io = feeReads(l1, c, deployer)
@@ -98,6 +113,7 @@ async function quote(l1: PublicClient, c: FeeContracts, journal: TopUpIo["journa
 	report("sponsor-quote", {
 		to,
 		mints,
+		pay,
 		mintAmount: c.mintAmount,
 		amount,
 		portal: c.portal,
@@ -125,7 +141,7 @@ await main(async () => {
 	const bind = { chainId: await l1.getChainId(), portal: c.portal, deployer }
 	const journal = journalIo(mode, bind)
 	report("balances-before", await balances())
-	await quote(l1, c, journal, deployer, to, req.mints)
+	await quote(l1, c, journal, deployer, { to, mints: req.mints, pay: req.pay })
 	if (values.quote) return 0
 	// The claim this run leaves to a later one is the sponsor's to pay.
 	if (req.depositOnly && node) await assertSponsorFunded(node)
@@ -140,7 +156,7 @@ await main(async () => {
 		if (l2Secret) await assertL2Deployer(l2Secret, d.expected.l2Deployer as Hex)
 		const sender = l1Sender(d, keys.L1_DEPLOYER_KEY as Hex, "L1 deployer", deployer, journalTo(sendLogPath(d, "fund-sponsor", mode)))
 		const send = createPublicClient({ transport: l1Read(sendRpcOf(d)), ccipRead: false }) as PublicClient
-		const l2 = !req.depositOnly && node && l2Secret && d.bridge ? l2Io({ ...d, bridge: d.bridge }, node, l2Secret) : undefined
+		const l2 = !req.depositOnly && node && l2Secret && d.bridge ? l2Io({ ...d, bridge: d.bridge }, node, l2Secret, req.pay) : undefined
 		try {
 			const io: TopUpIo = { ...l1Io({ l1, send, sender, deployer, c }), journal, report, ...(l2 && { l2: l2.io }) }
 			return await topUp(io, { to, mints: req.mints, mintAmount: c.mintAmount, fresh: req.fresh, bind })

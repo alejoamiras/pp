@@ -133,7 +133,8 @@ read has signed and sent nothing. These refusals can also come after it, and the
   deployer has transactions waiting, or holds or has approved less than it deposits, and before a deposit
   whose claim the SponsoredFPC cannot pay for (it holds no Fee Juice, which a `--deposit-only` run off a fork
   checks before its key read, or a transaction it pays for from the L2 deployer fails in simulation with fee
-  enforcement on).
+  enforcement on) or, under `--pay sender`, the L2 deployer cannot (it holds less than one claim's fee limit,
+  or, for a claim to itself, less than two less the amount).
 
 Each comes before the run signs anything, except `funds` and `fund-sponsor`'s `journal`: a live `fund`'s
 `funds` can follow top-ups it already sent, each named by its `funded` line; `fund-sponsor`'s `funds` can
@@ -145,7 +146,7 @@ own deposit, named by its `deposited` line, when that deposit then leaves the ch
 | `keys` | writes every missing name | creates the key file; prints addresses |
 | `addresses` | every name | prints every key's address, for `expected`; no network |
 | `fund [--quote]` | L1 deployer | tops the other L1 addresses up to their roles' budgets |
-| `fund-sponsor --to <sponsor \| L2 address> [--mints <n> [--many]] [--quote] [--deposit-only] [--new]` | L1 deployer; L2 deployer unless `--deposit-only` | credits an L2 address (`sponsor` is the file's SponsoredFPC, checked against the canonical one) with Fee Juice: mints the fee asset the deployer lacks from the rollup's handler (20 mints by default, 20,000 at today's 1,000 per mint; past 100 only with `--many`, never past 1,000), approves the Fee Juice portal, deposits, waits for the message and claims it from the L2 deployer, paid by the SponsoredFPC. The portal comes from the rollup, the asset from the portal and the handler from the node, each checked against the others. Prints the balances before and after; `--quote` loads no key and sends nothing |
+| `fund-sponsor --to <sponsor \| L2 address> [--mints <n> [--many]] [--pay sponsor\|sender] [--quote] [--deposit-only] [--new]` | L1 deployer; L2 deployer unless `--deposit-only` | credits an L2 address (`sponsor` is the file's SponsoredFPC, checked against the canonical one) with Fee Juice: mints the fee asset the deployer lacks from the rollup's handler (20 mints by default, 20,000 at today's 1,000 per mint; past 100 only with `--many`, never past 1,000), approves the Fee Juice portal, deposits, waits for the message and claims it from the L2 deployer, paid by the SponsoredFPC or, with `--pay sender`, by the L2 deployer. The portal comes from the rollup, the asset from the portal and the handler from the node, each checked against the others. Prints the balances before and after; `--quote` loads no key and sends nothing |
 | `verify-inputs` | none | a clean working tree (naming HEAD), frozen lockfile, the pinned Forge binary (`PP_FORGE`, else `~/.cache/pp/tools/foundry-1.7.1/forge`, where `deploy-pool` takes it), and from its checked copy FFI off, a forced bridge build and the pool build against their pins, L2 class ids, and both endpoints' reads by block hash |
 | `deploy-pool` (own) | pool deployer | the pinned pool, built with no key and checked against `pool-creation-codes.json` before its key reaches Forge; the test token minted to the canary owner, the postman role for the ASP key, every contract's runtime code checked against the build |
 | `asp --owner <address>…` (own) | ASP postman | the mock ASP on its loopback port: approves only the deposits of the owners given, each the canary owner or the demo owner, posts roots, serves reads only |
@@ -178,6 +179,19 @@ finalized; without it, a run naming another recipient or mint count than a lande
 fork it runs `--deposit-only`, with the handler named by `--fee-asset-handler` and checked on chain;
 elsewhere `--deposit-only` still reads the handler from the node, and checks only that the SponsoredFPC
 holds some Fee Juice, not that it holds enough for the claim a later run makes.
+
+`--pay sender` has the L2 deployer pay for the claim instead of the SponsoredFPC; a run never switches
+payer by itself, and refuses `--pay sender` with `--deposit-only`, which makes no claim. A claim to the L2
+deployer pays for itself out of the amount it claims; any other is paid from the deployer's Fee Juice. The
+payer is chosen per run, so a rerun may change it: a claim the deployer cannot pay for waits for the next
+run, whichever pays. With the sponsor empty and the deployer holding nothing, run in this order:
+
+1. `fund-sponsor <file> --to <L2 deployer> --pay sender --mints 1`;
+2. once a rerun of step 1 reports `already-claimed` with `state: finalized`,
+   `fund-sponsor <file> --to sponsor --pay sender --new`.
+
+`--new` starts a top-up. Retry a step that has started without it: once that step's claim is finalized,
+`--new` would start another.
 
 `pause` prints a `pause-failed` line with a code and the nonce to act on. PAUSE_UNCONFIRMED also
 carries the last send's hash and a `reason` in fixed words; PAUSE_STALLED and PAUSE_UNFINALIZED carry
