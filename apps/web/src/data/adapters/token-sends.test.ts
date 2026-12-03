@@ -42,7 +42,7 @@ function rig(stage: Stage = "2b") {
 		registerContract: vi.fn(async () => {}),
 		sendTx: vi.fn(async (_p: ExecutionPayload) => ({ txHash: { toString: () => at("dd") } })),
 	}
-	let live: HeldWallet | null = { epoch: 3, wallet: wallet as unknown as Wallet, grant: grantAt(stage) }
+	let live: HeldWallet | null = { epoch: 3, wallet: wallet as unknown as Wallet, grant: grantAt(stage), kind: "extension" }
 	const node = {
 		getContract: vi.fn(async (a: { toString(): string }) => ({ address: a })),
 		getTxReceipt: vi.fn(async () => ({

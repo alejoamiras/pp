@@ -25,6 +25,7 @@ import {
 	type Grant,
 	noAccountsError,
 	supersededError,
+	type WalletKind,
 	type WalletOption,
 } from "./types"
 
@@ -44,6 +45,7 @@ export interface HeldWallet {
 	readonly epoch: number
 	readonly wallet: Wallet
 	readonly grant: Grant
+	readonly kind: WalletKind
 }
 
 export interface RealConnector extends WalletPort {
@@ -227,7 +229,7 @@ export function createRealConnector(t: PublicTarget, manifest: Manifest, discove
 			const granted = parseGrant(manifest, answer)
 			if (granted.accounts.length === 0) throw noAccountsError()
 			s.live = provider
-			s.held = { epoch: mine, wallet, grant: granted }
+			s.held = { epoch: mine, wallet, grant: granted, kind: option.kind }
 			const aliases = grantedAliases(answer, granted.accounts)
 			return { epoch: mine, walletName: option.name, accounts: granted.accounts, aliases, grant: granted }
 		} catch (err) {

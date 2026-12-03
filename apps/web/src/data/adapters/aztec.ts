@@ -97,11 +97,11 @@ export function boundTo(d: Pick<AztecDeps, "current">, epoch: number): HeldWalle
 
 const registrations = new WeakMap<Wallet, Map<string, Promise<void>>>()
 
-async function register(d: AztecDeps, wallet: Wallet, c: AppContract): Promise<void> {
+async function register(d: AztecDeps, held: HeldWallet, c: AppContract): Promise<void> {
 	const address = d.deployment[c]
 	const instance = await d.node.getContract(sdk(address))
 	if (!instance || parseAztecAddress(instance.address) !== address) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
-	await wallet.registerContract(instance, REGISTERED[c])
+	await held.wallet.registerContract(instance, REGISTERED[held.kind][c])
 }
 
 /** Teaches `held`'s wallet each of `which` once, and only a contract the grant lets the app register. */
@@ -113,7 +113,7 @@ export async function registerScoped(d: AztecDeps, held: HeldWallet, which: read
 		if (!held.grant.contracts.includes(address)) throw new BridgeFailure("NOT_GRANTED")
 		let done = known.get(address)
 		if (done === undefined) {
-			done = register(d, held.wallet, c)
+			done = register(d, held, c)
 			known.set(address, done)
 			done.catch(() => known.delete(address))
 		}

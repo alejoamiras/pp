@@ -16,7 +16,7 @@ import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
 import { HISTORY_BUDGET_MS, MAX_PAID_PAGES, STATUS_WINDOW } from "./request-status"
 import { stackRequests } from "./requests"
-import { kitFailure, REGISTERED_TOKEN_MESSAGES as M } from "../../test-utils/wallet-errors"
+import { LEAN_TOKEN_MESSAGES as M, sdkFailure } from "../../test-utils/wallet-errors"
 
 /** The token's `RequestPaid` logs in chain order (each paying 1 unless it says), and the most a page holds (the node's cap). */
 type PaidLog = { commitment: bigint; block: number; tx?: number; log?: number; amount?: unknown }[]
@@ -116,7 +116,7 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 		sendTx: vi.fn(async (_p: ExecutionPayload) => ({ txHash: { toString: () => HASH } })),
 		getPrivateEvents: vi.fn(async (_meta: unknown, _filter: unknown): Promise<unknown> => []),
 	}
-	const held: HeldWallet = { epoch: 3, wallet: wallet as unknown as Wallet, grant: o.grant ?? grantAt("2e") }
+	const held: HeldWallet = { epoch: 3, wallet: wallet as unknown as Wallet, grant: o.grant ?? grantAt("2e"), kind: "extension" }
 	const node = {
 		getContract: vi.fn(async (a: { toString(): string }) => ({ address: a })),
 		getTxReceipt: vi.fn(async () => ({
@@ -279,8 +279,8 @@ describe("payment requests through the wallet", () => {
 		for (const r of [paid, poor, unknown, other]) nothingSent(r)
 	})
 
-	// Fails if a refusal stops reading as before in the words a wallet uses for the token as the page registers
-	// it: each case is one matcher on the message captured on a local network, through the kit's transport.
+	// Fails if a refusal stops reading as before in the words a wallet holding the token without source lines
+	// uses (an extension wallet that forwards them): each case is one matcher on the captured message.
 	test.each([
 		["DUPLICATE_NULLIFIER", async (): Promise<string> => M.duplicateNullifier(hex(await ownCompletion())), [], "REQUEST_PAID"],
 		["UNKNOWN_REQUEST, unknown nullifier", async (): Promise<string> => M.unknownNullifier, [], "REQUEST_UNKNOWN"],
@@ -292,9 +292,9 @@ describe("payment requests through the wallet", () => {
 		],
 		["birth intake unset", async (): Promise<string> => M.birthIntakeUnset, [], "INTAKE_PAUSED"],
 		["intake changed while the intake reads zero", async (): Promise<string> => M.intakeChanged, [0x1ean, 0n], "INTAKE_PAUSED"],
-	] as const)("the dry run's refusal for the token as registered: %s", async (_, message, intakes, code) => {
+	] as const)("the dry run's refusal for the token without source lines: %s", async (_, message, intakes, code) => {
 		const r = rig()
-		r.wallet.simulateTx.mockRejectedValue(kitFailure(await message()))
+		r.wallet.simulateTx.mockRejectedValue(sdkFailure(await message()))
 		for (const v of intakes) r.node.getPublicStorageAt.mockResolvedValueOnce(new Fr(v))
 		await expect(pay(r)).rejects.toMatchObject({ code })
 		nothingSent(r)

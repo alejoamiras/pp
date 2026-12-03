@@ -64,7 +64,7 @@ function rig(ans: unknown) {
 		registerContract: vi.fn(async () => {}),
 		sendTx: vi.fn(async () => ({ txHash: { toString: () => at("dd") } })),
 	}
-	const held: HeldWallet = { epoch: 1, wallet: wallet as unknown as Wallet, grant }
+	const held: HeldWallet = { epoch: 1, wallet: wallet as unknown as Wallet, grant, kind: "extension" }
 	const node = {
 		getContract: vi.fn(async (a: { toString(): string }) => ({ address: a })),
 		getTxReceipt: vi.fn(),

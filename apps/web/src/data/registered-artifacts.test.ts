@@ -4,10 +4,11 @@ import { describe, expect, test } from "vitest"
 import { REGISTERED } from "./registered-artifacts"
 
 describe("the artifacts the page registers", () => {
-	// Fails if the registered token still carries its source-line data, or if dropping it changed anything a
-	// wallet proves or decodes with: the bytecode, the ABI, the error types, the outputs, the storage layout.
-	test("register the token without its source-line data and with every other field as built", () => {
-		const { token } = REGISTERED
+	// Fails if an extension wallet's token still carries its source-line data, or if dropping it changed
+	// anything a wallet proves or decodes with (bytecode, ABI, error types, outputs, storage layout), or if a
+	// web wallet stops getting every artifact as built.
+	test("register the token without its source-line data with an extension wallet, and as built with a web wallet", () => {
+		const { token } = REGISTERED.extension
 		expect(token.fileMap).toEqual({})
 		for (const f of token.functions) expect([f.name, f.debugSymbols, "debug" in f]).toEqual([f.name, "", false])
 		expect(labelledTokenArtifact.functions.some((f) => f.debugSymbols !== "")).toBe(true)
@@ -20,14 +21,19 @@ describe("the artifacts the page registers", () => {
 		expect(token.functions).toHaveLength(labelledTokenArtifact.functions.length)
 		const unchanged = token.functions.filter((f, i) => same(f, labelledTokenArtifact.functions[i] ?? {}, ["debugSymbols", "debug"]))
 		expect(unchanged).toHaveLength(token.functions.length)
-		expect(REGISTERED.hub).toBe(tokenBridgeHubArtifact)
+		const asBuilt = [REGISTERED.extension.hub, REGISTERED.web.hub, REGISTERED.web.token]
+		expect(asBuilt.map((a, i) => a === [tokenBridgeHubArtifact, tokenBridgeHubArtifact, labelledTokenArtifact][i])).toEqual([
+			true,
+			true,
+			true,
+		])
 	})
 
-	// Fails if the class the wallet derives from the registered token differs from the deployed one's, which
-	// would leave the wallet without an artifact for the class the token runs, so every simulation would fail.
+	// Fails if the class the wallet derives from an extension wallet's token differs from the deployed one's,
+	// which would leave the wallet without an artifact for the class the token runs, so every simulation would fail.
 	test("leave the token's class id unchanged", async () => {
 		const [lean, full] = await Promise.all([
-			getContractClassFromArtifact(REGISTERED.token),
+			getContractClassFromArtifact(REGISTERED.extension.token),
 			getContractClassFromArtifact(labelledTokenArtifact),
 		])
 		expect(lean.id.toString()).toBe(full.id.toString())

@@ -239,18 +239,19 @@ test("a clean stack build passes the guard, which logs it, reads the directory t
 	}
 })
 
-// Fails if a build would let through a registration past the largest size measured to register, or would
-// stop the page's own registrations today.
+// Fails if a build would let through an extension wallet's registration past the largest size measured to
+// register, or would stop the page's own registrations today.
 test("the registration size guard fails a build over the measured size and passes the page's registrations", () => {
-	expect(oversizedRegistrations(REGISTERED)).toEqual([])
-	const bytes = Buffer.byteLength(jsonStringify(REGISTERED.token))
-	expect(oversizedRegistrations(REGISTERED, bytes - 1)).toEqual([`token: ${bytes} bytes`])
-	const start = registrationSizeGuard(REGISTERED, bytes - 1).buildStart as (this: unknown) => void
+	const sent = REGISTERED.extension
+	expect(oversizedRegistrations(sent)).toEqual([])
+	const bytes = Buffer.byteLength(jsonStringify(sent.token))
+	expect(oversizedRegistrations(sent, bytes - 1)).toEqual([`token: ${bytes} bytes`])
+	const start = registrationSizeGuard(sent, bytes - 1).buildStart as (this: unknown) => void
 	const ctx = {
 		error(message: string): never {
 			throw new Error(message)
 		},
 	}
 	expect(() => start.call(ctx)).toThrow(/exceeds the largest size measured to register/)
-	expect(() => (registrationSizeGuard(REGISTERED).buildStart as (this: unknown) => void).call(ctx)).not.toThrow()
+	expect(() => (registrationSizeGuard(sent).buildStart as (this: unknown) => void).call(ctx)).not.toThrow()
 })

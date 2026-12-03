@@ -91,7 +91,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 			nodePolyfills({ exclude: ["fs"], globals: { Buffer: true, global: true, process: true } }),
 			bufferSubpathAlias(bufferShim),
 			emitSecurityHeaders(target),
-			registrationSizeGuard(REGISTERED),
+			registrationSizeGuard(REGISTERED.extension),
 			...(testnet ? [emitTarget(target)] : []),
 			...(target.dataMode === "stack" ? [stackBuildGuard(root)] : []),
 		],
