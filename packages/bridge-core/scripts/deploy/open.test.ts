@@ -396,8 +396,58 @@ describe("pauseEntries", () => {
 			lost.c.latest = tx.nonce + 1
 			lost.c.pending = lost.c.latest
 		}
-		await expect(pauseEntries(target(lost.l1), lost.guardian, FAST)).rejects.toMatchObject({ code: "PAUSE_UNCONFIRMED", nonce: 7 })
+		const lostErr = await pauseEntries(target(lost.l1), lost.guardian, FAST).catch((x: unknown) => x)
+		expect(lostErr).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			nonce: 7,
+			hash: lost.c.sent[2]?.hash,
+			reason: "another transaction took the last send's nonce, after 3 sends",
+		})
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
+	})
+
+	it("names the pause's hash and a fixed reason when its block is reorged out", async () => {
+		const { c, l1, guardian } = chainOf()
+		const getBlock = l1.getBlock
+		;(l1 as { getBlock: unknown }).getBlock = async (q: { blockTag?: string; blockNumber?: bigint }) =>
+			q.blockNumber === undefined ? getBlock(q as Parameters<typeof getBlock>[0]) : { number: q.blockNumber, hash: w(0x999) }
+		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+		expect(c.sent).toHaveLength(1)
+		expect(e).toMatchObject({ code: "PAUSE_UNCONFIRMED", hash: c.sent[0]?.hash, reason: "mined; its block was reorged out" })
+	})
+
+	it("names the last send and a fixed reason when a pause reverts, or the next send cannot be prepared", async () => {
+		const reverted = chainOf()
+		reverted.c.onSend = (tx) => {
+			reverted.mine(tx)
+			const r = reverted.c.receipts.get(tx.hash)
+			if (r) reverted.c.receipts.set(tx.hash, { ...r, status: "reverted" })
+		}
+		const revertedErr = await pauseEntries(target(reverted.l1), reverted.guardian, FAST).catch((x: unknown) => x)
+		expect(revertedErr).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			hash: reverted.c.sent[0]?.hash,
+			reason: "mined; it reverted",
+		})
+		const unprepared = chainOf()
+		unprepared.c.onSend = (tx) => {
+			unprepared.c.latest = tx.nonce + 1
+			unprepared.c.pending = unprepared.c.latest
+		}
+		let fees = 0
+		const estimate = unprepared.l1.estimateFeesPerGas
+		;(unprepared.l1 as { estimateFeesPerGas: unknown }).estimateFeesPerGas = async (...a: Parameters<typeof estimate>) => {
+			if (fees++ > 0) throw Object.assign(new Error("upstream said: node text"), { name: "TimeoutError" })
+			return estimate(...a)
+		}
+		const e = await pauseEntries(target(unprepared.l1), unprepared.guardian, FAST).catch((x: unknown) => x)
+		expect(unprepared.c.sent).toHaveLength(1)
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			nonce: 5,
+			hash: unprepared.c.sent[0]?.hash,
+			reason: "another transaction took the last send's nonce, preparing the next send failed (TimeoutError)",
+		})
 	})
 
 	it("takes its own receipt for a rejected duplicate before buying another pause, though the receipt shows late", async () => {
@@ -482,14 +532,20 @@ describe("pauseEntries", () => {
 		})
 	})
 
-	it("names the send as PAUSE_UNCONFIRMED when a read after its receipt fails", async () => {
+	it("names the send as PAUSE_UNCONFIRMED when a read after its receipt fails, with a reason in fixed words", async () => {
 		const { c, l1, guardian } = chainOf()
 		;(l1 as { getBlock: unknown }).getBlock = async () => {
-			throw new Error("block not found: hash 0x01")
+			throw Object.assign(new Error("block not found: hash 0x01"), { name: "TimeoutError" })
 		}
 		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
 		expect(c.sent).toHaveLength(1)
-		expect(e).toMatchObject({ code: "PAUSE_UNCONFIRMED", nonce: 5, message: expect.stringContaining(c.sent[0]!.hash) })
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			nonce: 5,
+			hash: c.sent[0]!.hash,
+			message: expect.stringContaining(c.sent[0]!.hash),
+			reason: "mined; reading its state failed (TimeoutError)",
+		})
 	})
 
 	it("names a nonce gap, a stalled next nonce and an occupied nonce for the owner, and replaces at four times", async () => {
