@@ -16,6 +16,9 @@ checked `unshield` fills, and sends the portal the label-0 exit message with a p
 `exit_private` sends the same message and ticket from the caller's notes in one private call: the
 token's `burn_checked_for_exit` applies `unshield`'s registry check, and its public steps run as the
 token and the hub, so a transaction paid through a fee-paying contract names no Aztec account.
+`exit_private_pair` does the same for two of the caller's labels: the token's `burn_checked_pair`
+checks both against one root read, and one message and one ticket carry their sum, so the split
+between the labels stays private.
 `register_token` is the hub's only registration entrypoint; its consume and publish run on the
 local network (`test:hub`), since the TXE cannot publish. `claim_secret` and `register_hash` are the shared derivation libraries; `keystone` pins
 them against their TypeScript and Solidity mirrors. `bridge_message` (the v1 bridge contents)
