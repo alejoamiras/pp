@@ -4,8 +4,9 @@
  * class id is pinned separately (`noir-artifact-classids.test.ts`).
  */
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import { type ContractInstanceWithAddress, getContractClassFromArtifact } from "@aztec-labs/aztec.js/contracts"
+import type { ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
 import { labelledTokenArtifact } from "./artifacts"
+import { committedClassIds } from "./committed-classes"
 import { type HubTokenWords, hubTokenConstructor, hubTokenInstance } from "./hub-token-address"
 
 export {
@@ -29,7 +30,7 @@ export async function deriveHubTokenInstance(
 	tokenClassId: string,
 	registry: AztecAddress,
 ): Promise<ContractInstanceWithAddress> {
-	const committed = (await getContractClassFromArtifact(labelledTokenArtifact)).id.toString()
+	const committed = (await committedClassIds()).token
 	if (committed !== tokenClassId) {
 		throw new Error(`hub token class mismatch: manifest says ${tokenClassId}, the committed LabelledToken derives ${committed}`)
 	}
