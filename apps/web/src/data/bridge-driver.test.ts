@@ -726,6 +726,13 @@ describe("the bridge driver", () => {
 		}
 	})
 
+	test("a short sponsor at the send, before the handoff, offers a new pre-check rather than a new proof", async () => {
+		const h = harness({ submitThrows: new BridgeFailure("SPONSOR_SHORT") })
+		await h.preflight()
+		await h.submit()
+		expect(h.machine().failure).toMatchObject({ code: "SPONSOR_SHORT", during: "prepared", offer: "prepare-again" })
+	})
+
 	test("a session closed during the proof reads as changed, a note reconciliation holds refuses a Submit, and a newer preflight does not stop a handoff", async () => {
 		const closed = harness()
 		closed.hold("prove")

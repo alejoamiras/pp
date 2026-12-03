@@ -207,7 +207,8 @@ async function claimApart(c: CanaryContext, h: Holder, payload: Awaited<ReturnTy
 /**
  * Step 5. Deploy and claim in one sponsored transaction. Only a failure of its proof or a checkpointed
  * revert splits it; any other open outcome sends nothing more.
- * @throws CanaryError `I10_UNRESOLVED`; BridgeClientError `SPONSOR_SHORT` before a claim's send
+ * @throws CanaryError `I10_UNRESOLVED`; BridgeClientError `SPONSOR_SHORT` before a claim's send, or
+ *   `RPC_FAILED` when the sponsor's balance cannot be read: either ends the run with the deposit unclaimed
  */
 export async function deployAndClaim(c: CanaryContext, h: Holder, s: BridgeSession, r: BridgeReceipt): Promise<void> {
 	const payload = await c.client.claimPayload(s, r)

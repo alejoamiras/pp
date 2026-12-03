@@ -72,10 +72,10 @@ SponsoredFPC holds less than a floor: the node's per-transaction gas limits at 1
 predicted minimum fee, the most a wallet declares by default. Wallets that size gas from a simulation
 declare less, so after a deposit the floor would refuse claims the node admits: `checkSponsor(feeLimit)`
 then checks the claim's own fee limit where the caller has its proven transaction, and only for an
-empty sponsor (`0n`) where it does not. A wallet that pads more can declare more than the floor, and
-other sponsored sends can spend the sponsor, or hold it in the node's pool, between any check and the
-claim's admission: no check closes either. `FEE_PATH_FAILED` is `preflight`'s refusal of a wallet
-that cannot simulate the sponsored path.
+empty sponsor (`0n`) where it does not. A wallet that pads more, or fees that rose since the check,
+can make a claim declare more than the floor, and other sponsored sends can spend the sponsor, or hold
+it in the node's pool, between any check and the claim's admission: no check closes any of these.
+`FEE_PATH_FAILED` is `preflight`'s refusal of a wallet that cannot simulate the sponsored path.
 
 Exits: `exitTickets` reads the hub's `RagequitTicket` and `PublicExitTicket` events for the
 manifest's token and matches each to its own Outbox message, so identical exits in one transaction
