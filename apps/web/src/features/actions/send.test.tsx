@@ -205,11 +205,11 @@ describe("the Send dialog", () => {
 	})
 
 	test("packs labels by the nullifier rule, and says when three transactions cap the max", async () => {
-		// Seventeen labels can pay; three transactions carry the 40 and fifteen of the sixteen 8-note labels.
-		const app = renderApp({ store: withLabels(Array.from({ length: 16 }, () => EIGHT)) })
+		// Nineteen labels can pay; three transactions carry the 40 and seventeen of the eighteen 8-note labels (5, 6, 6).
+		const app = renderApp({ store: withLabels(Array.from({ length: 18 }, () => EIGHT)) })
 		const dialog = await openSend(app)
-		await dialog.findByText("Up to 190 USDC.")
-		within(dialog.getByTestId("send-room")).getByText("Up to 190 USDC in one send (3 approvals); send again for the rest.")
+		await dialog.findByText("Up to 210 USDC.")
+		within(dialog.getByTestId("send-room")).getByText("Up to 210 USDC in one send (3 approvals); send again for the rest.")
 	})
 
 	test("runs one transaction after another, each with its own stage, and ends Sent with every hash", async () => {
