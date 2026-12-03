@@ -61,7 +61,7 @@ export function pendingStep(record: JournalRecord, states: readonly AttemptState
 	return record.attempts.length === 0 ? "prepared" : { error: "REVERTED" }
 }
 
-/** viem's own answer that a transaction or its receipt is absent, anywhere in `e`'s cause chain; any other failure is not. */
+/** viem's answer that a transaction or its receipt is absent, anywhere in the cause chain of a viem error `e`; nothing else is. */
 export const isNotFound = (e: unknown) =>
 	e instanceof BaseError && e.walk((x) => x instanceof TransactionReceiptNotFoundError || x instanceof TransactionNotFoundError) !== null
 

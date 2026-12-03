@@ -2,7 +2,18 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
-import { type Address, getContractAddress, type Hex, HttpRequestError, keccak256, pad, TransactionReceiptNotFoundError, toHex } from "viem"
+import {
+	type Address,
+	BaseError,
+	getContractAddress,
+	type Hex,
+	HttpRequestError,
+	keccak256,
+	pad,
+	RpcRequestError,
+	TransactionReceiptNotFoundError,
+	toHex,
+} from "viem"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { tokenBridgeHubArtifact } from "../../src/artifacts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
@@ -406,22 +417,39 @@ describe("pauseEntries", () => {
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
 	})
 
-	it("reads a gateway's 404 on the receipt as a failed read, not an absent receipt: PAUSE_UNCONFIRMED and no resend", async () => {
-		const { c, l1, guardian } = chainOf()
-		c.onSend = (tx) => {
-			c.latest = tx.nonce + 1
-			c.pending = c.latest
+	it("reads a gateway's 404 or a backend's header-not-found on the receipt as a failed read: PAUSE_UNCONFIRMED, no resend", async () => {
+		const failures = [
+			new HttpRequestError({ url: "https://rpc.example", status: 404, details: "Not Found" }),
+			new RpcRequestError({ body: {}, error: { code: -32000, message: "header not found" }, url: "https://rpc.example" }),
+		]
+		for (const failure of failures) {
+			const { c, l1, guardian } = chainOf()
+			c.onSend = (tx) => {
+				c.latest = tx.nonce + 1
+				c.pending = c.latest
+			}
+			;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async () => {
+				throw failure
+			}
+			const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+			expect(c.sent).toHaveLength(1)
+			expect(e).toMatchObject({
+				code: "PAUSE_UNCONFIRMED",
+				hash: c.sent[0]?.hash,
+				reason: `was sent; reading its receipt failed (${failure.name})`,
+			})
 		}
-		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async () => {
-			throw new HttpRequestError({ url: "https://rpc.example", status: 404, details: "Not Found" })
-		}
-		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
+	})
+
+	it("waits through viem's not-found wrapped deeper in the cause chain", async () => {
+		const { c, l1, guardian } = chainOf({ receiptMisses: 2 })
+		const read = l1.getTransactionReceipt
+		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = (q: Parameters<typeof read>[0]) =>
+			read(q).catch((cause: unknown) => {
+				throw new BaseError("the read failed", { cause: cause as BaseError })
+			})
+		await expect(pauseEntries(target(l1), guardian, FAST)).resolves.toMatchObject({ nonce: 5 })
 		expect(c.sent).toHaveLength(1)
-		expect(e).toMatchObject({
-			code: "PAUSE_UNCONFIRMED",
-			hash: c.sent[0]?.hash,
-			reason: "was sent; reading its receipt failed (HttpRequestError)",
-		})
 	})
 
 	it("names the pause's hash and a fixed reason when its block is reorged out", async () => {
@@ -429,6 +457,12 @@ describe("pauseEntries", () => {
 		const getBlock = l1.getBlock
 		;(l1 as { getBlock: unknown }).getBlock = async (q: { blockTag?: string; blockNumber?: bigint }) =>
 			q.blockNumber === undefined ? getBlock(q as Parameters<typeof getBlock>[0]) : { number: q.blockNumber, hash: w(0x999) }
+		// The endpoint's receipt names another hash; the error names the one this pause signed.
+		const read = l1.getTransactionReceipt
+		;(l1 as { getTransactionReceipt: unknown }).getTransactionReceipt = async (q: Parameters<typeof read>[0]) => ({
+			...(await read(q)),
+			transactionHash: w(0xbad),
+		})
 		const e = await pauseEntries(target(l1), guardian, FAST).catch((x: unknown) => x)
 		expect(c.sent).toHaveLength(1)
 		expect(e).toMatchObject({ code: "PAUSE_UNCONFIRMED", hash: c.sent[0]?.hash, reason: "mined; its block was reorged out" })

@@ -175,6 +175,24 @@ export async function withSendLog<T>(sendLog: string, sends: () => Promise<T>): 
 	}
 }
 
+/** The most lines of a failure's own detail {@link logDetail} logs. */
+const DETAIL_LINES = 40
+
+/**
+ * Logs the lines after the first of `e`'s message, each as {@link firstLine} prints it: a tool's output tail or
+ * a second failure, which `main`'s one `failed:` line leaves out.
+ */
+export function logDetail(e: unknown): void {
+	let text: unknown
+	try {
+		text = e instanceof Error ? e.message : undefined
+	} catch {
+		return
+	}
+	if (typeof text !== "string") return
+	for (const line of text.split(/\r\n|\r|\n/, DETAIL_LINES + 1).slice(1)) logLine(`  ${firstLine(line)}`)
+}
+
 /** Runs a CLI body: a guard refusal exits 2 with its reason, any other failure 1, and `body`'s code otherwise. */
 export async function main(body: () => Promise<number | undefined>): Promise<never> {
 	try {

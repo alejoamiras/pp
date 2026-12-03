@@ -14,7 +14,7 @@ import { feeAboveBudget, scriptFees } from "../funding"
 import { pinnedForge, withPinnedForge } from "../forge"
 import { redact } from "../redact"
 import { assertOwnPool } from "./context"
-import { cliArgs, guarded, logLine, main, report, runDir, runRoot, writeCandidate } from "./common"
+import { cliArgs, guarded, logDetail, logLine, main, report, runDir, runRoot, writeCandidate } from "./common"
 import { sendRpcOf } from "./wallet"
 
 /** Canary runs one test-token mint covers; the token's mint is open, so more can be minted later. */
@@ -49,6 +49,7 @@ await main(async () => {
 	if (pricey) throw new GuardError("fees", pricey)
 	const fees = scriptFees(estimate)
 	const dir = runDir(d, "deploy-pool", mode)
+	// A tool's output tail follows its failure's first line, which is all `main` prints.
 	const pool = await withPinnedForge(forgeBytes, runRoot(mode), async (forge) => {
 		// Past the guards: this entry loads no fetched code, and deployPoolOn verifies the checkout before it reads or runs any.
 		const { deployPoolOn } = await import("@pp/pp-env/sepolia/deploy")
@@ -67,6 +68,9 @@ await main(async () => {
 			scrub: redact,
 			log: logLine,
 		})
+	}).catch((e: unknown) => {
+		logDetail(e)
+		throw e
 	})
 	const p = pool.deployment
 	const candidate = writeCandidate(

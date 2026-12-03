@@ -3,6 +3,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, test } from "vitest"
 import { AFTER_KEY_READ, errorName, firstLine, GuardError, markKeysRead, refusalLine } from "./errors"
+import { remember } from "./redact"
 
 test("the README lists exactly the refusals that can come after the key read", () => {
 	const readme = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "README.md"), "utf8")
@@ -46,4 +47,18 @@ test("prints an error's first line in printable ASCII only, capped, whatever the
 		},
 	})
 	expect(firstLine(throwing)).toBe("?")
+})
+
+test("prints a message that is not a string, or a value without toString, without throwing", () => {
+	expect(firstLine(Object.assign(new Error("x"), { message: 42 }))).toBe("42")
+	expect(firstLine(Object.assign(new Error("x"), { message: null }))).toBe("null")
+	expect(firstLine(Object.create(null))).toBe("?")
+	expect(firstLine("del\u007f c1\u009b")).toBe("del? c1?")
+	expect([499, 500, 501].map((n) => firstLine("y".repeat(n)))).toEqual(["y".repeat(499), "y".repeat(500), `${"y".repeat(497)}...`])
+})
+
+test("redacts a loaded key before the cut, so no prefix of it is printed", () => {
+	const key = `0x${"ab".repeat(32)}`
+	remember([key])
+	expect(firstLine(new Error(`${"z".repeat(480)}${key}`))).toBe(`${"z".repeat(480)}[redacted]`)
 })

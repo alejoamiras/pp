@@ -549,7 +549,7 @@ async function confirmFinal(
 	l1: GuardianL1,
 	factory: Address,
 	receipt: TransactionReceipt,
-	nonce: number,
+	sent: Sent,
 	timing: ClientTiming,
 	waits: PauseWaits,
 ): Promise<"paused" | "reopened"> {
@@ -561,9 +561,9 @@ async function confirmFinal(
 		if (Date.now() >= deadline)
 			throw new PauseError(
 				"PAUSE_UNFINALIZED",
-				nonce,
+				sent.nonce,
 				`block ${receipt.blockNumber} is past finalized ${finalized.number}`,
-				receipt.transactionHash,
+				sent.hash,
 			)
 		await sleep(timing.pollingIntervalMs)
 		finalized = await l1.getBlock({ blockTag: "finalized" })
@@ -571,9 +571,9 @@ async function confirmFinal(
 	if ((await l1.getBlock({ blockNumber: receipt.blockNumber })).hash !== receipt.blockHash)
 		throw new PauseError(
 			"PAUSE_UNCONFIRMED",
-			nonce,
+			sent.nonce,
 			`the pause's block ${receipt.blockNumber} was reorged out`,
-			receipt.transactionHash,
+			sent.hash,
 			"mined; its block was reorged out",
 		)
 	if (!(await pausedAt(l1, factory, finalized.hash))) return "reopened"
@@ -586,9 +586,9 @@ async function confirmFinal(
 	if (!head)
 		throw new PauseError(
 			"PAUSE_UNCONFIRMED",
-			nonce,
+			sent.nonce,
 			`the endpoint's head stayed below finalized block ${finalized.number}`,
-			receipt.transactionHash,
+			sent.hash,
 			"final; the endpoint's head stayed below its finalized block",
 		)
 	return (await pausedAt(l1, factory, head.hash)) ? "paused" : "reopened"
@@ -640,7 +640,7 @@ async function confirmed(
 			"mined; it reverted",
 		)
 	try {
-		return await confirmFinal(l1, factory, receipt, sent.nonce, timing, waits)
+		return await confirmFinal(l1, factory, receipt, sent, timing, waits)
 	} catch (e) {
 		if (e instanceof PauseError) throw e
 		throw unconfirmed(sent, "mined; reading its state failed", e)
