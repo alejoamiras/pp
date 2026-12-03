@@ -104,8 +104,12 @@ describe("private debit", () => {
 	test("is LabelledBalanceSet::sub: try_sub, the balance check, then the excess to the owner under the label", () => {
 		const sub = one("sub")
 		expect(sub.signature).toBe("pub fn sub(self,label:Field,amount:u128)")
-		const steps = `^let\\((\\w+),_\\)=self\\.try_sub\\(label,amount\\);assert\\(\\1>=amount,${literal("Balance too low")}\\);self\\.add_own\\(label,\\1-amount\\);$`
-		expect(sub.body).toMatch(new RegExp(steps))
+		// The total may take any name but a parameter's, which it would shadow.
+		const steps = new RegExp(
+			`^let\\(((?!(?:self|label|amount)\\b)\\w+),_\\)=self\\.try_sub\\(label,amount\\);assert\\(\\1>=amount,${literal("Balance too low")}\\);self\\.add_own\\(label,\\1-amount\\);$`,
+		)
+		expect(sub.body).toMatch(steps)
+		expect(sub.body.replaceAll("taken", "amount")).not.toMatch(steps)
 		for (const [name, pinned] of Object.entries(PINNED))
 			expect(one(name), name).toEqual({ signature: compact(pinned.signature), body: compact(pinned.body) })
 	})
@@ -113,15 +117,17 @@ describe("private debit", () => {
 	test("and sub_pair is sub for two parts: both covered and checked before either change", () => {
 		const pair = one("sub_pair")
 		expect(pair.signature).toBe("pub fn sub_pair(self,labels:[Field;2],amounts:[u128;2],spare:u32)")
-		const take = (i: number, names: string) => `let\\(${names}\\)=self\\.try_sub\\(labels\\[${i}\\],amounts\\[${i}\\]\\);`
-		const check = (i: number, ref: string) => `assert\\(${ref}>=amounts\\[${i}\\],${literal("Balance too low")}\\);`
-		const change = (i: number, ref: string) => `self\\.add_own\\(labels\\[${i}\\],${ref}-amounts\\[${i}\\]\\);`
-		const fits = `assert\\(\\2\\+\\4\\+spare<=MAX_NULLIFIERS_PER_CALL,${literal("too many notes")}\\);`
-		// Each name must differ from the ones before it, or a check would read another part's notes.
-		const names0 = "(\\w+),(?!\\1\\b)(\\w+)"
-		const names1 = "(?!(?:\\1|\\2)\\b)(\\w+),(?!(?:\\1|\\2|\\3)\\b)(\\w+)"
-		const steps = `^${take(0, names0)}${take(1, names1)}${check(0, "\\1")}${check(1, "\\3")}${fits}${change(0, "\\1")}${change(1, "\\3")}$`
-		expect(pair.body).toMatch(new RegExp(steps))
+		// Fixed names: a free name could shadow `spare` or another part's binding and still match.
+		const steps = [
+			"let(taken0,notes0)=self.try_sub(labels[0],amounts[0]);",
+			"let(taken1,notes1)=self.try_sub(labels[1],amounts[1]);",
+			`assert(taken0>=amounts[0],${literal("Balance too low")});`,
+			`assert(taken1>=amounts[1],${literal("Balance too low")});`,
+			`assert(notes0+notes1+spare<=MAX_NULLIFIERS_PER_CALL,${literal("too many notes")});`,
+			"self.add_own(labels[0],taken0-amounts[0]);",
+			"self.add_own(labels[1],taken1-amounts[1]);",
+		]
+		expect(pair.body).toBe(steps.join(""))
 	})
 
 	test("the reader finds a body past an array type in the signature, and only a body", () => {

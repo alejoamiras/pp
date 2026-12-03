@@ -155,9 +155,14 @@ describe("every check comes before the first write", () => {
 	// Checked arithmetic is no call, so the rule cannot see it: the token's one sum that can overflow is pinned here.
 	test("and the unshield pair sums its parts before its debit", () => {
 		const body = contract.find((f) => f.path === TOKEN && f.name === "unshield_pair")?.body ?? ""
-		const sum = body.indexOf("let sum=parts[0].amount+parts[1].amount;")
+		const binding = "let sum=parts[0].amount+parts[1].amount;"
+		const sum = body.indexOf(binding)
+		// Bound once, unconditionally, before the debit, and the binding is what the credit gets.
+		expect(body.split("let sum").length).toBe(2)
 		expect(sum).toBeGreaterThan(-1)
+		expect(topLevel(body, sum)).toBe(true)
 		expect(sum).toBeLessThan(body.indexOf("_checked_debit_pair("))
+		expect(body).toContain("finish_unshield(owner,sum,anchored_root)")
 	})
 
 	test("with no macro, renaming import or reach into a test module that could hide a check or a write", () => {
