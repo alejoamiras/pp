@@ -194,7 +194,7 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 		// The wallet's no, and a checked spend's failed label check, sent nothing; any other failure past the
 		// handoff may follow a broadcast. Only a checked spend reads its record again, and only it checks a label.
 		if (isWalletRefusal(err)) throw err
-		if (s.unmoved && isNotMember(err)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
+		if (s.unmoved && isNotMember(err, held.kind)) throw new NothingSent(new BridgeFailure("LIST_MOVED"))
 		return { status: "unconfirmed" }
 	}
 	s.sent?.()
