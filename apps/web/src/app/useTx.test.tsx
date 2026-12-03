@@ -461,17 +461,15 @@ const view = (receipt: AztecReceipt, checkpointed: bigint, blockTime: bigint | n
 	slotSeconds: SLOT,
 })
 
-/** A send answered as reverted in block 40, with that block's hash and, when the node gave it, its timestamp. */
-const revertedIn40 =
-	(blockTime?: bigint) =>
-	async (on: SendHooks): Promise<Sent> => {
-		on.handedOff()
-		on.sent()
-		return { status: "reverted", txHash: TX_HASH, block: 40, blockHash: BLOCK_HASH, ...(blockTime === undefined ? {} : { blockTime }) }
-	}
+/** A send answered as reverted in block 40, with that block's hash. */
+const revertedIn40 = async (on: SendHooks): Promise<Sent> => {
+	on.handedOff()
+	on.sent()
+	return { status: "reverted", txHash: TX_HASH, block: 40, blockHash: BLOCK_HASH }
+}
 
 /** An unshield from FROM reverted in block 40; each read of the tip at `finalized` reads the next of `views`. */
-async function narrow(views: (RevertView | Error)[], o: { blockTime?: bigint; finalized?: number; aztec?: ReceiptPort["aztec"] } = {}) {
+async function narrow(views: (RevertView | Error)[], o: { finalized?: number; aztec?: ReceiptPort["aztec"] } = {}) {
 	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockRejectedValue(new Error("the node's socket closed"))
 	for (const v of views) {
 		if (v instanceof Error) read.mockRejectedValueOnce(v)
@@ -485,7 +483,7 @@ async function narrow(views: (RevertView | Error)[], o: { blockTime?: bigint; fi
 		reading: Promise.resolve(1n),
 	})
 	await act(async () => {
-		await t.result.current.run("unshield", FROM, revertedIn40(o.blockTime), OPTS)
+		await t.result.current.run("unshield", FROM, revertedIn40, OPTS)
 	})
 	await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
 	await act(async () => {})
@@ -503,7 +501,7 @@ test("a reverted unshield holds unshield and private exit for every account, fro
 	const { result } = tx({ receipts: receiptsOf(vi.fn<ReceiptPort["aztec"]>(), () => new Promise(() => {})) })
 	let early: unknown
 	await act(async () => {
-		await result.current.run("unshield", FROM, revertedIn40(START), OPTS)
+		await result.current.run("unshield", FROM, revertedIn40, OPTS)
 		early = await result.current.run("exitPrivate", OTHER, landing, OPTS)
 	})
 	const b = result.current.blocked
@@ -521,27 +519,40 @@ test("a reverted unshield holds unshield and private exit for every account, fro
 	]).toEqual([null, null, null, null, null])
 })
 
-test("the narrow hold ends only on a second view past the deadline, read after the first; one at the deadline, a pending receipt and a failed read keep it", async () => {
-	const { result, read, next } = await narrow(
-		[
-			view(revertedAt40, BOUND),
-			view(revertedAt40, BOUND + 1n),
-			view({ status: "pending" }, BOUND + 1n),
-			new Error("the node's socket closed"),
-			view({ status: "dropped" }, BOUND + 1n),
-		],
-		{ blockTime: START },
-	)
+test("the narrow hold ends only on a second view past the deadline, reverted or dropped, read right after another; one at the deadline or pending starts the count again, and a failed read keeps it", async () => {
+	const { result, read, next } = await narrow([
+		view(revertedAt40, BOUND),
+		view(revertedAt40, BOUND + 1n),
+		view({ status: "pending" }, BOUND + 1n),
+		new Error("the node's socket closed"),
+		view({ status: "dropped" }, BOUND + 1n),
+		view({ status: "dropped" }, BOUND),
+		view({ status: "dropped" }, BOUND + 1n),
+		view({ status: "dropped" }, BOUND + 1n),
+	])
 	const held = () => result.current.blocked("unshield", OTHER)
 	const seen = [held()]
-	for (let k = 0; k < 3; k++) {
+	for (let k = 0; k < 6; k++) {
 		await next()
 		seen.push(held())
 	}
-	expect(seen).toEqual(["WAIT_REVERTED", "WAIT_REVERTED", "WAIT_REVERTED", "WAIT_REVERTED"])
+	expect(seen).toEqual(Array(7).fill("WAIT_REVERTED"))
 	await next()
 	await waitFor(() => expect(held()).toBeNull())
 	expect(read.mock.calls.every(([tx, block]) => tx === TX_HASH && block === BLOCK_HASH)).toBe(true)
+})
+
+test("the narrow hold's clock keeps the first time read for its block, whatever a later view of that hash says", async () => {
+	const EARLY = START - 10_000n
+	const { result, next } = await narrow([
+		view(revertedAt40, START),
+		view({ status: "dropped" }, BOUND, EARLY),
+		view({ status: "dropped" }, BOUND, EARLY),
+		view({ status: "dropped" }, BOUND, null),
+		view({ status: "dropped" }, BOUND, null),
+	])
+	for (let k = 0; k < 4; k++) await next()
+	expect(result.current.blocked("unshield", OTHER)).toBe("WAIT_REVERTED")
 })
 
 test("the narrow hold's clock starts only from the time read for the revert's own block hash, or for the block a replacement reverted it in again", async () => {
@@ -550,7 +561,7 @@ test("the narrow hold's clock starts only from the time read for the revert's ow
 	const { result, read, next } = await narrow([
 		// A server behind that block, or past a rollback, has none with its hash: no clock, however late its tip.
 		view(revertedAt40, far, null),
-		view({ status: "dropped" }, far, null),
+		view({ status: "reverted", block: 40, final: false }, far, null),
 		view({ status: "reverted", block: 41, blockHash: AGAIN, final: false }, far, null),
 		view({ status: "dropped" }, BOUND, START),
 		view({ status: "dropped" }, BOUND + 1n, START),
@@ -568,13 +579,43 @@ test("the narrow hold's clock starts only from the time read for the revert's ow
 	expect(read.mock.calls.map(([, block]) => block)).toEqual([BLOCK_HASH, BLOCK_HASH, BLOCK_HASH, AGAIN, AGAIN, AGAIN])
 })
 
-test("before the deadline, a revert the node marks final in a finalized block releases the narrow hold, and one read included lands", async () => {
-	const final = await narrow([view({ ...revertedAt40, final: true }, START + 60n)], { blockTime: START, finalized: 40 })
+test("before the deadline, a revert the node marks final releases the narrow hold once the finalized tip reaches its block, and one read included lands", async () => {
+	const ahead = await narrow([view({ ...revertedAt40, final: true }, START + 60n)])
+	expect(ahead.result.current.blocked("unshield", OTHER), "a finalized tip below its block").toBe("WAIT_REVERTED")
+	const final = await narrow([view({ ...revertedAt40, final: true }, START + 60n)], { finalized: 40 })
 	await waitFor(() => expect(final.result.current.blocked("unshield", OTHER)).toBeNull())
 
-	const included = await narrow([view({ status: "success" }, START + 60n)], { blockTime: START })
+	const included = await narrow([view({ status: "success" }, START + 60n)])
 	await waitFor(() => expect(included.result.current.landedLater.get(TX_HASH)).toBe(true))
 	expect(included.result.current.blocked("unshield", OTHER)).toBeNull()
+})
+
+test("a narrow hold whose view fails reads the receipt alone once the finalized tip reaches its block, as the finality wait does", async () => {
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ ...revertedAt40, final: true })
+	const early = await narrow([new Error("batch refused")], { aztec })
+	expect([aztec.mock.calls.length, early.result.current.blocked("unshield", OTHER)]).toEqual([0, "WAIT_REVERTED"])
+	const final = await narrow([new Error("batch refused")], { aztec, finalized: 40 })
+	await waitFor(() => expect(final.result.current.blocked("unshield", OTHER)).toBeNull())
+})
+
+test("a narrow hold answered without its block's hash takes the hash a later receipt's revert names, and reads views by it", async () => {
+	const AGAIN: Hex = `0x${"0f".repeat(32)}`
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "reverted", block: 41, blockHash: AGAIN, final: false })
+	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockReturnValue(new Promise(() => {}))
+	const t = tx({ receipts: receiptsOf(aztec, read), tips: { proven: () => 40, finalized: () => 40 }, reading: Promise.resolve(1n) })
+	const hashless = async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		on.sent()
+		return { status: "reverted", txHash: TX_HASH, block: 40 }
+	}
+	await act(async () => {
+		await t.result.current.run("unshield", FROM, hashless, OPTS)
+	})
+	await waitFor(() => expect(aztec).toHaveBeenCalledTimes(1))
+	await act(async () => {})
+	await readTip(t.client)
+	await waitFor(() => expect(read).toHaveBeenCalledWith(TX_HASH, AGAIN))
+	expect(t.result.current.blocked("unshield", OTHER)).toBe("WAIT_REVERTED")
 })
 
 test("Refresh keeps a held send it reads dropped held, as one it reads pending", async () => {
@@ -607,9 +648,10 @@ test.each(["transferPrivate", "openRequest"] as const)(
 	},
 )
 
-test("Refresh keeps a held send with no public step held on a reverted receipt, and releases a held unshield on one into the narrow hold", async () => {
-	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "reverted", block: 40, final: false })
-	const { result } = tx({ receipts: receiptsOf(aztec) })
+test("Refresh keeps a held send with no public step held on a reverted receipt, and releases a held unshield on one into the narrow hold, read by that block's hash", async () => {
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(revertedAt40)
+	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockReturnValue(new Promise(() => {}))
+	const { result, client } = tx({ receipts: receiptsOf(aztec, read), tips: { proven: () => 39, finalized: () => 39 } })
 	await act(async () => {
 		await result.current.run("transferPrivate", FROM, unanswered(), OPTS)
 		await result.current.run("unshield", OTHER, unanswered(), OPTS)
@@ -622,6 +664,8 @@ test("Refresh keeps a held send with no public step held on a reverted receipt, 
 		result.current.blocked("transferPrivate", OTHER),
 		result.current.blocked("exitPrivate", OTHER),
 	]).toEqual(["TX_UNSETTLED", null, "WAIT_REVERTED"])
+	await readTip(client)
+	await waitFor(() => expect(read).toHaveBeenCalledWith(TX_HASH, BLOCK_HASH))
 })
 
 test("a revert already holds a claim when the send lock frees, before the page renders it", async () => {

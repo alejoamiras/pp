@@ -9,6 +9,7 @@ import { combineRoots } from "@pp/bridge-spec"
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, type Tree, tree } from "./registry"
+import { requestCodes } from "./requests"
 import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
@@ -140,11 +141,15 @@ describe("move: anchor vs inclusion", () => {
 			{ name: "shield", revert: () => revertUnder(BIRTH_NEXT, BIRTH), call: () => racer.token.methods.shield(racer.from, 4n) },
 			{ name: "request opening", revert: () => revertUnder(BIRTH, BIRTH_NEXT), call: () => racer.token.methods.open_request() },
 		]
+		const bobBefore = await balance(bob.token, bob.from)
+		const landed = new Map<string, string>()
 		for (const { name, revert, call } of rounds) {
 			const block = await revert()
 			const p = await prove(racer, call())
 			expect(await finalized(`${name}, revert in ${block},`), `${name} proven before its revert is final`).toBeLessThan(block)
-			expect((await land(base.node, p)).executionResult, name).toBe(TxExecutionResult.SUCCESS)
+			const r = await land(base.node, p)
+			expect(r.executionResult, name).toBe(TxExecutionResult.SUCCESS)
+			landed.set(name, String(r.txHash))
 		}
 		const next = LIVE.path(L, BIRTH_NEXT.root)
 
@@ -162,6 +167,15 @@ describe("move: anchor vs inclusion", () => {
 			() => values(racer.token, racer.from, L),
 			(v) => v.join() === [19n, 10n].join(),
 			"label L after the transfer, the unshield and the ragequit",
+		)
+		// What each early action delivered: the shield's note beside L's 29, the transfer's note to bob, and the
+		// opened request.
+		await settledBalance(racer, 33n)
+		await settledBalance(bob, bobBefore + 5n)
+		await settled(
+			() => requestCodes(racer.wallet, deployed.token.address, racer.from),
+			(codes) => codes.some((c) => String(c.txHash) === landed.get("request opening")),
+			"the request opened",
 		)
 	})
 

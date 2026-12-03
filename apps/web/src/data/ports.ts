@@ -26,15 +26,15 @@ import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types
 
 /**
  * An Aztec send as the chain reports it. `reason` is untrusted text; `block` is the block a reverted
- * send landed in, which the finality wait compares with the node's finalized block, and `blockHash` and
- * `blockTime` name that block and its timestamp when the node gave them.
+ * send landed in, which the finality wait compares with the node's finalized block, and `blockHash`
+ * names that block when the node gave it.
  */
 /** `unconfirmed`: the wallet returned the hash, but its outcome could not be read. */
 export type Sent =
 	| { txHash: Hex; status: "success" | "dropped"; reason?: string }
 	/** The wallet may have sent it and the page could not read whether it landed; no `txHash` when the wallet's send threw. */
 	| { txHash?: Hex; status: "unconfirmed" }
-	| { txHash: Hex; status: "reverted"; block: number; blockHash?: Hex; blockTime?: bigint; reason?: string }
+	| { txHash: Hex; status: "reverted"; block: number; blockHash?: Hex; reason?: string }
 
 /**
  * What one bridge spend is bound to, frozen at Submit. `assertCurrent` compares it with the live

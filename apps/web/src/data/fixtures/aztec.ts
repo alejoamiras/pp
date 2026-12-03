@@ -63,10 +63,10 @@ function record(w: World, sent: Sent): Sent {
 	return sent
 }
 
-/** A send reverted in the world's current block, with that block's hash and timestamp. */
+/** A send reverted in the world's current block, with that block's hash. */
 function reverted(w: World, txHash: Hex, reason: string): Sent {
 	const block = w.aztecBlock()
-	return record(w, { txHash, status: "reverted", block, blockHash: blockHashOf(block), blockTime: w.aztecTimeAt(block), reason })
+	return record(w, { txHash, status: "reverted", block, blockHash: blockHashOf(block), reason })
 }
 
 /** One wallet send: an armed fault answers like the wallet or the chain would; `effect` returns a revert reason or applies. */

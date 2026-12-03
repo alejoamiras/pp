@@ -4,7 +4,7 @@ import type { Hex } from "viem"
 import type { AztecAddress } from "../data/stack-types"
 import { isWalletRefusal, NothingSent, type UiCode } from "../data/errors"
 import type { Activity, BalanceRead, Change, Stage } from "../data/pending"
-import type { AztecReceipt, Sent } from "../data/ports"
+import type { AztecReceipt, RevertView, Sent } from "../data/ports"
 import { busyCode, type SendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
 import {
@@ -155,14 +155,15 @@ export interface SendHooks {
 	sent(): void
 }
 
-/** Where a send reverted: its block, and that block's hash and timestamp when the node gave them. */
-type RevertedAt = { block: number; blockHash?: Hex; blockTime?: bigint }
+/** Where a send reverted: its block, and that block's hash when the node gave it. */
+type RevertedAt = { block: number; blockHash?: Hex }
 
 /**
  * A reverted send a wait keeps: `block` is where its receipt last read it reverted, and `u` what landing it takes
  * should a later read find it included. `busy` while its receipt is read or it lands. A `narrow` one holds
  * `HELD_AFTER_REVERT` rather than the finality wait, and ends by time too once `start`, the timestamp of the
- * block `blockHash` names, is read; `pastSeen`: the last view of it read the deadline past.
+ * block `blockHash` names, is read; `pastSeen`: the last view of it read the deadline past and the send
+ * reverted or dropped.
  */
 type Revert = {
 	readonly from: AztecAddress
@@ -197,8 +198,8 @@ function useWaits(source: DataSource) {
 	const reverted = useCallback((from: AztecAddress, u: Unsettled & { txHash: Hex }, at: RevertedAt) => {
 		const narrow = HELD_AFTER_REVERT.has(u.action)
 		if (!narrow && !REVERT_WAITS_FINALITY.has(u.action)) return
-		const { block, blockHash, blockTime } = at
-		reverts.current.set(u.txHash, { from, u, narrow, block, blockHash, start: blockTime ?? null, pastSeen: false, busy: false })
+		const { block, blockHash } = at
+		reverts.current.set(u.txHash, { from, u, narrow, block, blockHash, start: null, pastSeen: false, busy: false })
 		setKept(new Map(reverts.current))
 	}, [])
 
@@ -391,14 +392,28 @@ function useCheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Retu
 	}, [source, heldNow, heldBy, hold, reverted, land])
 }
 
+/** Reads view `v` into narrow revert `e`'s clock; whether the deadline has passed in two views running. */
+function expiredBy(e: Revert, v: RevertView): boolean {
+	const { receipt } = v
+	if (e.start === null) {
+		e.start = v.blockTime
+		// A replacement that reverted it again names a block that also holds its anchor.
+		if (receipt.status === "reverted" && receipt.blockHash) e.blockHash = receipt.blockHash
+	}
+	const past = e.start !== null && pastDeadline(e.start, v.slotSeconds, v.checkpointed)
+	const expired = past && e.pastSeen
+	e.pastSeen = past && (receipt.status === "reverted" || receipt.status === "dropped")
+	return expired
+}
+
 /**
  * The end of a wait after a revert. Each read of the finalized tip at or past a kept revert's block reads that
  * send's receipt again, as its block may have been replaced and the send carried by another, and
  * `revertVerdict` decides. A narrow revert whose block hash is known is read on every tip read instead, through
  * one view of the node that also gives the deadline; past it, a revert or a drop releases. The node runs a view's
- * calls together, so its receipt can predate its tip: only a view read after another came back past the deadline
- * counts. A landing keeps the revert until it ends, so one that fails or finds the lock taken is tried at the
- * next read.
+ * calls together, so its receipt can predate its tip: only a view read after another came back past the deadline,
+ * reverted or dropped, counts. A view that fails reads the receipt alone, as the finality wait does. A landing
+ * keeps the revert until it ends, so one that fails or finds the lock taken is tried at the next read.
  */
 function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: ReturnType<typeof useLand>) {
 	const { kept, release, keeps, revertsNow, finalized, finalizedRead } = w
@@ -434,26 +449,20 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 	const recheck = useCallback(
 		async (e: Revert, tip: number) => {
 			const r = await source.receipts.aztec(e.u.txHash).catch(() => null)
-			if (keeps(e)) await act(e, revertVerdict(r, tip))
+			if (!keeps(e)) return
+			if (e.narrow && e.blockHash === undefined && r?.status === "reverted") e.blockHash = r.blockHash
+			await act(e, revertVerdict(r, tip))
 		},
 		[source, keeps, act],
 	)
 	const recheckTimed = useCallback(
 		async (e: Revert, blockHash: Hex, tip: number) => {
 			const view = await source.receipts.aztecRevertView(e.u.txHash, blockHash).catch(() => null)
-			if (!keeps(e) || view === null) return
-			const { receipt } = view
-			if (e.start === null) {
-				e.start = view.blockTime
-				// A replacement that reverted it again names a block that also holds its anchor.
-				if (receipt.status === "reverted" && receipt.blockHash) e.blockHash = receipt.blockHash
-			}
-			const past = e.start !== null && pastDeadline(e.start, view.slotSeconds, view.checkpointed)
-			const expired = past && e.pastSeen
-			e.pastSeen = past
-			await act(e, revertVerdict(receipt, tip, expired))
+			if (!keeps(e)) return
+			if (view === null) return isFinal(e.block, tip) ? recheck(e, tip) : undefined
+			await act(e, revertVerdict(view.receipt, tip, expiredBy(e, view)))
 		},
-		[source, keeps, act],
+		[source, keeps, act, recheck],
 	)
 	useEffect(() => {
 		if (finalized === undefined || finalizedRead === undefined || kept.size === 0) return

@@ -85,7 +85,7 @@ describe("the fixture Aztec port", () => {
 		await expect(batch(changed(5))).resolves.toMatchObject({ status: "success" })
 	})
 
-	test("a reverted send's receipt is marked final only once the world's finalized tip reaches its block, as the node marks it; its block carries a timestamp, and a dropped send reads dropped", async () => {
+	test("a reverted send's receipt is marked final only once the world's finalized tip reaches its block, as the node marks it; its view carries the block's timestamp, and a dropped send reads dropped", async () => {
 		const w = createWorld({ chainId: 31337, storage: null })
 		approveBirths(w)
 		const owner = ACCOUNTS.aztec
@@ -96,7 +96,7 @@ describe("the fixture Aztec port", () => {
 		})
 		const sent = await fixtureAztec(w).unshield(owner, a, { epoch: 0, handoff: () => {} })
 		if (sent.status !== "reverted" || !sent.blockHash) throw new Error(`expected a revert with its block, got ${sent.status}`)
-		expect([sent.block, sent.blockTime]).toEqual([3, w.aztecTimeAt(3)])
+		expect(sent.block).toBe(3)
 		const receipts = fixtureReceipts(w)
 		const receipt = () => receipts.aztec(sent.txHash)
 		const after = async (aztecBlocks: number) => {

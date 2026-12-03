@@ -152,7 +152,7 @@ const MESSAGES: Record<UiCode, string> = {
 	WAIT_FINALITY:
 		"Send, Shield, Unshield, Withdraw from a label, Request a payment and Claim wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.",
 	WAIT_REVERTED:
-		"Unshield and Withdraw from a label wait until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 30 minutes after it was sent, has passed and the network no longer lists it. They open by themselves. If they stay closed, check your wallet's activity first, then reload.",
+		"Unshield and Withdraw from a label wait until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 30 minutes after it was sent, has passed and the network no longer lists it as pending. They open by themselves. If they stay closed, check your wallet's activity first, then reload.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
 	CLAIM_BUSY: "Wait for your claim on Aztec to finish: the page sends one Aztec transaction at a time.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",
