@@ -12,10 +12,12 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { AZTEC_DIR, type NargoTest, nargoTest } from "./nargo"
 import { renderNoir } from "./render-nr"
+import { type MessagesReport, REPORT_ENV } from "./vitest-messages"
 
 export const PKG = fileURLToPath(new URL("..", import.meta.url))
 const VECTORS = join(PKG, "vectors", "v1.json")
 const TIMEOUT_MS = 600_000
+const MESSAGES_REPORTER = join(PKG, "vectors", "vitest-messages.ts")
 
 /** The expected value each section's mutation flips. */
 const TARGET: Record<string, string> = {
@@ -52,7 +54,7 @@ export type Outcome = {
 }
 export type Suite = { lang: Lang; sections: readonly string[]; run(vectorsPath: string, runDir: string): Outcome }
 type Row = Record<string, unknown>
-type Mutation = { section: string; index: number }
+export type Mutation = { section: string; index: number }
 
 const flipLowBit = (hex: string) => `${hex.slice(0, -1)}${(Number.parseInt(hex.slice(-1), 16) ^ 1).toString(16)}`
 
@@ -77,43 +79,41 @@ function mutate(vectors: Record<string, Row[]>, suite: Suite): Mutation[] {
 	})
 }
 
+/**
+ * Runs `vitest run <args>` in `cwd` and reads each test's failure by its errors' messages
+ * (`vitest-messages.ts`), never by a stack, which can lack the message the check looks for.
+ */
+export function runVitest(cwd: string, args: readonly string[], env: Record<string, string>, runDir: string): Outcome {
+	const report = join(runDir, `report-${Date.now()}.json`)
+	const proc = spawnSync("bun", ["--bun", "vitest", "run", ...args, `--reporter=${MESSAGES_REPORTER}`], {
+		cwd,
+		env: { ...process.env, ...env, [REPORT_ENV]: report },
+		timeout: TIMEOUT_MS,
+		encoding: "utf8",
+	})
+	if (proc.error || proc.signal)
+		return { tests: new Map(), raw: [], exitCode: null, error: `vitest did not finish: ${proc.error ?? proc.signal}` }
+	let parsed: MessagesReport
+	try {
+		parsed = JSON.parse(readFileSync(report, "utf8"))
+	} catch {
+		return { tests: new Map(), raw: [], exitCode: proc.status, error: `no vitest report:\n${proc.stdout}\n${proc.stderr}` }
+	}
+	const raw = parsed.tests.map((t) => ({ name: t.name, status: t.state, message: t.messages.join("\n") }))
+	const tests = new Map(raw.map(({ name, ...t }) => [name, t]))
+	return {
+		tests,
+		raw,
+		exitCode: proc.status,
+		error: tests.size === 0 ? `suite did not load: ${parsed.errors.join("\n") || proc.stderr}` : undefined,
+	}
+}
+
 function vitestSuite(): Suite {
 	return {
 		lang: "ts",
 		sections: [...Object.keys(TARGET), "rejections"],
-		run(vectorsPath, runDir) {
-			const report = join(runDir, `report-${Date.now()}.json`)
-			const args = ["--bun", "vitest", "run", "src/vectors.test.ts", "--reporter=json", `--outputFile=${report}`]
-			const proc = spawnSync("bun", args, {
-				cwd: PKG,
-				env: { ...process.env, BRIDGE_SPEC_VECTORS: vectorsPath },
-				timeout: TIMEOUT_MS,
-				encoding: "utf8",
-			})
-			if (proc.error || proc.signal)
-				return { tests: new Map(), raw: [], exitCode: null, error: `vitest did not finish: ${proc.error ?? proc.signal}` }
-			let parsed: {
-				testResults?: { message?: string; assertionResults?: { title: string; status: string; failureMessages: string[] }[] }[]
-			}
-			try {
-				parsed = JSON.parse(readFileSync(report, "utf8"))
-			} catch {
-				return { tests: new Map(), raw: [], exitCode: proc.status, error: `no vitest report:\n${proc.stdout}\n${proc.stderr}` }
-			}
-			const file = parsed.testResults?.[0]
-			const raw = (file?.assertionResults ?? []).map((t) => ({
-				name: t.title,
-				status: t.status,
-				message: t.failureMessages.join("\n"),
-			}))
-			const tests = new Map(raw.map(({ name, ...t }) => [name, t]))
-			return {
-				tests,
-				raw,
-				exitCode: proc.status,
-				error: tests.size === 0 ? `suite did not load: ${file?.message ?? proc.stderr}` : undefined,
-			}
-		},
+		run: (vectorsPath, runDir) => runVitest(PKG, ["src/vectors.test.ts"], { BRIDGE_SPEC_VECTORS: vectorsPath }, runDir),
 	}
 }
 
@@ -274,7 +274,8 @@ export function verifyControl(suite: Suite, outcome: Outcome): string[] {
 	return problems
 }
 
-function verifyMutant(mutations: Mutation[], outcome: Outcome, control: Outcome): string[] {
+/** Mutant failures: each flipped section must fail naming its vector, and nothing else may fail. */
+export function verifyMutant(mutations: Mutation[], outcome: Outcome, control: Outcome): string[] {
 	if (outcome.error) return [`mutant: ${outcome.error}`]
 	if (outcome.exitCode === 0) return ["mutant: runner exited 0 although vectors were flipped"]
 	const missing = [...control.tests.keys()].filter((name) => !outcome.tests.has(name)).map((name) => `mutant: ${name} did not run`)
