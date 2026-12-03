@@ -7,6 +7,8 @@ import { type ClaimSend, type ClaimState, type DepositSeen, mintsFor, type TopUp
 const TO: Hex = `0x${"2d".repeat(32)}`
 const MINT = 1_000n
 const word = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`
+/** The fake's secret hash: `newSecret`'s secret n hashes to its hash n; anything but a 32-byte word is no field element. */
+const hashOf = (secret: Hex): Hex | undefined => (/^0x[0-9a-f]{64}$/.test(secret) ? word(Number(BigInt(secret)) + 1000) : undefined)
 const BIND = {
 	chainId: 11155111,
 	portal: "0x00000000000000000000000000000000000000aa" as Address,
@@ -101,6 +103,7 @@ function fake(o: { balance?: bigint; allowance?: bigint; claiming?: boolean } = 
 			s.secrets++
 			return { secret: word(1000 + s.secrets), secretHash: word(2000 + s.secrets) }
 		},
+		secretHash: async (secret) => hashOf(secret),
 		async deposit(j) {
 			step("deposit")
 			s.sends.push("deposit")
@@ -143,6 +146,8 @@ function fake(o: { balance?: bigint; allowance?: bigint; claiming?: boolean } = 
 					step("prove")
 					const key = j.deposit?.key as Hex
 					if (s.messages.get(key) !== "found") throw new Error("no membership witness: the message is not in the tree")
+					if (hashOf(j.secret) !== s.events.find((e) => e.key === key)?.secretHash)
+						throw new Error("the secret does not open the message, so no claim of it can land")
 					const txHash = word(5000 + s.sends.length)
 					return {
 						txHash,
@@ -247,6 +252,21 @@ describe("a top-up", () => {
 		expect(await topUp(io, REQ)).toBe(0)
 		expect([s.secrets, s.atDeposit[0]?.secret, s.atDeposit[0]?.depositNonce]).toEqual([1, word(1001), prepared?.depositNonce])
 		expect(count(s.sends, "deposit")).toBe(1)
+	})
+
+	it("refuses a journal whose secret does not hash to its secret hash, before the deposit or the claim", async () => {
+		const edits: Partial<TopUpJournal>[] = [{ secret: word(1999) }, { secretHash: word(2999) }, { secret: "0x2d" }]
+		for (const deposited of [false, true])
+			for (const edit of edits) {
+				const { s, io } = fake()
+				s.crash = deposited ? "prove" : "deposit"
+				await refusal(topUp(io, REQ))
+				expect(count(s.sends, "deposit")).toBe(deposited ? 1 : 0)
+				s.journal = { ...(s.journal as TopUpJournal), ...edit }
+				const sent = s.sends.length
+				const why = `${JSON.stringify(edit)}, deposited: ${deposited}`
+				expect([await refusal(topUp(io, REQ)), s.sends.slice(sent), s.archived], why).toEqual(["journal", [], []])
+			}
 	})
 
 	it("voids a journal whose nonce another send spent only once that is final, and deposits nothing", async () => {

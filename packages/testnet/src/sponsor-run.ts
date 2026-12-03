@@ -35,6 +35,8 @@ export type TopUpIo = {
 	/** The head and the finalized block with the deployer's count mined at each, and its pending count on every endpoint. */
 	nonces(): Promise<CountAt & { pending: number; final: CountAt }>
 	newSecret(): Promise<{ secret: Hex; secretHash: Hex }>
+	/** The hash a deposit carries for `secret`; `undefined` for a secret that is no field element. */
+	secretHash(secret: Hex): Promise<Hex | undefined>
 	/** The journal's deposit sent at its nonce and landed: its event, or `undefined` when it reverted. */
 	deposit(j: TopUpJournal): Promise<{ txHash: Hash; seen?: DepositSeen }>
 	/** The portal's event for the journal's recipient, amount and secret hash, in the deployer's transaction at its nonce. */
@@ -105,12 +107,27 @@ async function openJournal(io: TopUpIo, req: TopUpRequest): Promise<TopUpJournal
 	for (const k of ["chainId", "portal", "deployer"] as const)
 		if (String(read[k]).toLowerCase() !== String(req.bind[k]).toLowerCase())
 			throw new GuardError("journal", `the journal's ${k} is ${read[k]}, this run's is ${req.bind[k]}`)
+	await assertSecret(io, read)
 	const j = read.claim?.landed ? await landedJournal(io, req, read) : read
 	if (j === undefined || j === "claimed") return j
 	if (req.fresh) throw new GuardError("journal", "the journal's top-up has not claimed yet; run without --new to finish it")
 	if (!sameTopUp(j, req))
 		throw new GuardError("journal", `the journal's top-up is ${j.mints} mints to ${j.to}; finish it with those before another`)
 	return j
+}
+
+/**
+ * The deposit carries the journal's secret hash and the claim proves its secret, so a pair that no longer
+ * matches would deposit, or claim, what no claim can land.
+ * @throws GuardError `journal` unless the journal's secret hashes to its secret hash
+ */
+async function assertSecret(io: TopUpIo, j: TopUpJournal): Promise<void> {
+	const hash = await io.secretHash(j.secret)
+	if (hash === undefined || hash.toLowerCase() !== String(j.secretHash).toLowerCase())
+		throw new GuardError(
+			"journal",
+			"the journal's secret does not hash to its secretHash, so no claim of its deposit could land: the file changed after a run wrote it, and nothing is sent from it",
+		)
 }
 
 const sameTopUp = (j: TopUpJournal, req: TopUpRequest) => BigInt(j.to) === BigInt(req.to) && j.mints === req.mints
