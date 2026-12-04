@@ -15,6 +15,7 @@ import { fixtureExits } from "./exits"
 import { fixtureL1 } from "./l1"
 import { fixtureSessions } from "./session"
 import { createWorld, type KeyValue } from "./world"
+import { FIXED_MARGINS } from "./margins"
 
 export type { FixtureControl } from "./control"
 export type { KeyValue } from "./world"
@@ -47,6 +48,7 @@ export function createFixtureSource(storage: KeyValue | null): { source: DataSou
 		aztec: fixtureAztec(world),
 		exits: fixtureExits(world),
 		allowList: fixtureAllowList(world),
+		margins: FIXED_MARGINS,
 		wallet: () => (__PP_CONNECTOR__ === "real" ? loadRealConnector(manifest, waits) : Promise.resolve(wallet)),
 	}
 	return { source, control: createControl(world, wallet) }

@@ -170,6 +170,46 @@ Refresh reads it included, or reverted when it has a public step, or until the p
 read a reverted transaction again, so one included after its block was replaced is
 not shown.
 
+## Public amounts
+
+A bridge's picks, an unshield's credits and a withdrawal's tickets are public amounts. None takes all,
+or nearly all, of a note or a label wherever the amount allows:
+
+- Each note and label has a room: its value (a label's: what one call can take from it) less a
+  margin, rounded down to its leading 3 digits (to the base unit when it has no more). The margin is
+  a share of the value drawn uniformly from 1% to 5%, plus, for a pool note, the pool's minimum
+  deposit, so the change is a note the pool accepts. A fixed share could be inverted (a part divided
+  by 0.99 gives the value back), and so could a fixed floor standing in for it (a part plus the
+  floor); a drawn share, cut to 3 digits of the part's own size, leaves no low digit of the value in
+  the part, for any asset's decimals and price.
+- A note's margin is drawn once per page load, and a label's once per balance it holds, so a plan made
+  again splits alike, while two parts taken from one label at different balances never share a
+  margin whose ratio would give it away.
+- The fewest notes or labels whose room covers the amount share it evenly, each up to its room.
+- Past what their room covers, the fewest parts go past their room, by the least: the others pay
+  their room, and those past it share the rest evenly up to their values.
+- An unshield or a withdrawal puts each part past its room in a pair call beside one that leaves
+  change while one is left, so its credit or ticket shows a sum. That does not hide it: the other
+  part's share can show elsewhere, and subtraction gives the part back.
+- So before the send, the form says how many notes or labels the amount takes all, or nearly all, of,
+  paired or not, and offers the most that leaves change as one click. One note's own bridge form and
+  one label's own Unshield and Withdraw to Ethereum do the same against its room. Nothing refuses:
+  bridging every note, withdrawing everything and a ragequit stay possible.
+
+Stated limits:
+
+- A part capped at its room sits 1% to 5% below the value (and the minimum deposit, for a note), so a
+  search over deposits with that tolerance still narrows them; the margin hides the exact value, not
+  its size.
+- A capped part has 3 significant digits and an even share need not, so a part with 3 hints that it
+  was capped.
+- The cut to 3 digits adds up to 1% of change on top of the margin.
+- Inside a label, whose notes a part spends largest first, a part can still equal the sum of whole
+  notes. A pair of two parts past their room matches the sum of two balances.
+- The margins hold until the page reloads, which draws them again.
+- Change a part leaves can be worth less than moving it later costs, and moving it is then a whole
+  balance.
+
 ## The allow-list check
 
 A snapshot is untrusted input from the bot, so it is parsed and hashed only in the worker, and only

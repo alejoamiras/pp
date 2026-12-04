@@ -5,7 +5,7 @@
  * gets its own 60 s. A preflight is re-run at Submit once it is 9 minutes old, since bridge-core keeps
  * one for 10, and again after a batch's last proof.
  */
-import { type BridgePick, bridgeableMax, type Left, type SelectionInput, selectBridgeNotes } from "@pp/bridge-core/batch"
+import { type BridgePick, bridgeableMax, type Left, roomOf, type SelectionInput, selectBridgeNotes } from "@pp/bridge-core/batch"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import type { Refusal } from "./actions"
@@ -164,6 +164,8 @@ export interface DriverDeps {
 	outstanding: Outstanding
 	session: Session
 	deployment: Pick<Deployment, "id" | "chainId">
+	/** Each note's margin in parts per million (`DataSource.margins`). */
+	margin: (note: bigint) => bigint
 	timer: Timer
 	/** Resolves after the next paint. */
 	frame(): Promise<void>
@@ -205,7 +207,7 @@ export interface BatchInput {
 /** The most one bridge can carry now, and the notes no amount picks, by the rule `submitBatch` picks with. */
 export interface Bridgeable {
 	max: bigint
-	/** Never `over-batch`: whether a note past the cap goes depends on the amount, as the last pick may be any note. */
+	/** Never `over-batch`: whether a note past the cap goes depends on the amount, as a pick may be any note. */
 	left: readonly Left[]
 	/** The deployment's most notes per bridge: 1 while batches are off. */
 	maxBatch: number
@@ -745,7 +747,8 @@ const busyNotes = (st: State): ReadonlySet<bigint> => new Set([...st.inFlight, .
 /** What a selection reads; its `busy` is taken after these reads, when it runs. */
 async function readSelection(st: State): Promise<Omit<SelectionInput, "busy">> {
 	const [notes, limits] = await Promise.all([st.deps.session.notes(), batchPort(st).limits()])
-	return { notes, asset: limits.asset, maxBatch: limits.maxBatch }
+	const room = (n: PoolNoteView) => roomOf(n.value, st.deps.margin(n.commitment), limits.minAmount)
+	return { notes, asset: limits.asset, maxBatch: limits.maxBatch, room }
 }
 
 async function bridgeable(st: State): Promise<Bridgeable> {

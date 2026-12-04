@@ -5,6 +5,7 @@
  * by default); and the labels of one send never repeat across its transactions, so no transaction depends on the
  * wallet having seen an earlier one's nullifiers.
  */
+import { splitWithoutDraining } from "@pp/bridge-core/batch"
 import { exitFits, fitsOneTx, MAX_LABELS_PER_TX, type PartShape, partShape, spendCap } from "./chunks"
 
 /** One label's part of a send. */
@@ -33,25 +34,33 @@ export function checkedBatch(sends: readonly LabelSend[], max = MAX_LABELS_PER_T
  */
 export type LabelFunds<R> = { label: bigint; notes: readonly bigint[]; balance: bigint } | { label: bigint; reason: R }
 
-export interface SendLimits {
-	/** Transactions one send may take. */
-	maxTxs: number
-	/** How labels pack into transactions and share the amount (`RULES`); a send's when absent. */
-	rule?: PlanRule
-}
+/**
+ * `maxTxs`: transactions one send may take. `rule`: how labels pack into transactions and share the amount; a send's
+ * when absent. The exit rule's `room` is the most a part takes from a label that can pay `value` while leaving it
+ * change (`roomOf`), the same each time it is asked for one label, so a plan made again splits alike.
+ */
+export type SendLimits = { maxTxs: number; rule?: "send" } | { maxTxs: number; rule: "exit"; room(label: bigint, value: bigint): bigint }
 
-export type PlanRule = "send" | "exit"
+export type PlanRule = NonNullable<SendLimits["rule"]>
 
 export interface SendPlan<R> {
-	/** One entry per transaction, each its label sends in order. */
+	/** One entry per transaction, each its label sends in order: under the exit rule, in the calls `inPairs` groups. */
 	txs: LabelSend[][]
 	/** The labels that cannot pay now, with why. */
 	skipped: { label: bigint; reason: R }[]
 	/** The most a send can pay now within the limits. */
 	max: bigint
+	/**
+	 * Under the exit rule, the parts past their label's room: each a public amount at or near a label's whole balance,
+	 * alone or in a pair's sum, which can tie it to how that label was funded. A pair beside a part that leaves change
+	 * still gives it away when the other parts show that part's amount.
+	 */
+	exposed: LabelSend[]
+	/** The most this send pays with no part past its label's room: `max` under a send's rule. */
+	undrained: bigint
 }
 
-export type PlanRefusal<R> = { refuse: "AMOUNT_INVALID" | "OVER_MAX" } & Omit<SendPlan<R>, "txs">
+export type PlanRefusal<R> = { refuse: "AMOUNT_INVALID" | "OVER_MAX" } & Omit<SendPlan<R>, "txs" | "exposed" | "undrained">
 
 interface Payer {
 	label: bigint
@@ -79,7 +88,7 @@ function payerOf<R>(f: LabelFunds<R>): Payer | null {
  * `maxTxs` that is not a whole number rounds down; `NaN` admits none.
  */
 function packed(able: readonly Payer[], { maxTxs, rule = "send" }: SendLimits): { payer: Payer; tx: number }[] {
-	const { fits } = RULES[rule]
+	const fits = FITS[rule]
 	const limit = Math.floor(maxTxs)
 	const out: { payer: Payer; tx: number }[] = []
 	let tx = 0
@@ -106,7 +115,10 @@ function payers<R>(all: readonly LabelFunds<R>[], limits: SendLimits) {
 }
 
 /** The most a send can pay now, the labels left out, and whether the limits leave out a label that could pay. */
-export function sendMax<R>(funds: readonly LabelFunds<R>[], limits: SendLimits): Omit<SendPlan<R>, "txs"> & { capped: boolean } {
+export function sendMax<R>(
+	funds: readonly LabelFunds<R>[],
+	limits: SendLimits,
+): Omit<SendPlan<R>, "txs" | "exposed" | "undrained"> & { capped: boolean } {
 	const { skipped, max, capped } = payers(funds, limits)
 	return { skipped, max, capped }
 }
@@ -126,57 +138,60 @@ export function payLargestFirst(caps: readonly bigint[], amount: bigint): bigint
 }
 
 /**
- * What each label pays of `amount` in even shares, up to its cap: a label pays all it holds only when the share,
- * lifted by the smaller labels' shortfall, reaches its cap; the rest pay the share rounded down, and the base units
- * left over go one each to the largest caps (the later on a tie), so no part exceeds its cap and none is below the
- * smaller of the least cap and `amount / caps.length`, rounded down. `amount` is at most the caps' sum.
+ * How each rule packs labels into a transaction. An exit's or an unshield's parts go public one call at a time (a pair
+ * as its sum), so its packing counts calls, not nullifiers.
  */
-export function payEvenShares(caps: readonly bigint[], amount: bigint): bigint[] {
-	const order = caps.map((cap, i) => ({ cap, i })).sort((a, b) => (a.cap !== b.cap ? (a.cap < b.cap ? -1 : 1) : a.i - b.i))
-	const pays = caps.map(() => 0n)
-	let left = amount
-	let k = 0
-	for (; k < order.length; k++) {
-		const { cap, i } = order[k] as { cap: bigint; i: number }
-		if (cap * BigInt(order.length - k) > left) break
-		pays[i] = cap
-		left -= cap
+const FITS: Record<PlanRule, (parts: readonly PartShape[]) => boolean> = { send: fitsOneTx, exit: exitFits }
+
+type Row = { send: LabelSend; exposed: boolean; full: PartShape }
+
+/**
+ * The exit rule's rows in the order `inPairs` pairs them, packed anew: each part past its room beside a part that
+ * leaves change while one is left, so its call shows a sum rather than its label's balance alone; then next-fit into
+ * transactions. A transaction holds an even number of labels, so no pair splits across two.
+ */
+function exitTxs(rows: readonly Row[]): Row[][] {
+	const [exposed, kept] = [rows.filter((r) => r.exposed), rows.filter((r) => !r.exposed)]
+	const order: Row[] = []
+	for (let i = 0; i < Math.max(exposed.length, kept.length); i++) order.push(...[exposed[i], kept[i]].filter((r): r is Row => !!r))
+	const txs: Row[][] = []
+	for (const row of order) {
+		const last = txs.at(-1)
+		if (last && exitFits([...last, row].map((r) => r.full))) last.push(row)
+		else txs.push([row])
 	}
-	const rest = order.slice(k).reverse()
-	const n = BigInt(rest.length)
-	rest.forEach(({ i }, j) => {
-		pays[i] = left / n + (BigInt(j) < left % n ? 1n : 0n)
-	})
-	return pays
+	return txs
 }
 
 /**
- * Each rule's packing and split. One-amount exits and unshields share evenly because a ticket or credit that equals
- * a label's whole balance can be matched to the bridge that funded it, and a tiny last ticket costs more to collect
- * than it pays.
+ * Who pays what of `amount`, by the rule. A send's: the fewest labels, largest first, each paying all it can until
+ * covered, so the recipient learns the fewest labels. An exit's or an unshield's: the fewest labels whose room covers
+ * it, sharing it evenly up to their room, so no ticket or credit shows a label's whole balance; only past their room
+ * do the fewest parts go past it, by the least (`splitWithoutDraining`).
  */
-const RULES: Record<PlanRule, { fits(parts: readonly PartShape[]): boolean; split(caps: readonly bigint[], amount: bigint): bigint[] }> = {
-	send: { fits: fitsOneTx, split: payLargestFirst },
-	exit: { fits: exitFits, split: payEvenShares },
+function split(usable: readonly { payer: Payer }[], amount: bigint, limits: SendLimits) {
+	const caps = usable.map((u) => u.payer.cap)
+	if (limits.rule !== "exit") return { pays: payLargestFirst(caps, amount), rooms: caps, undrained: caps.reduce((t, c) => t + c, 0n) }
+	const sources = usable.map(({ payer }) => ({ value: payer.cap, room: limits.room(payer.label, payer.cap) }))
+	const rooms = sources.map((s) => s.room)
+	return { pays: splitWithoutDraining(sources, amount), rooms, undrained: rooms.reduce((t, r) => t + r, 0n) }
 }
 
 /**
- * The fewest labels that pay `amount`, largest first, in the transactions `sendMax` packed them into, so the
- * recipient learns the fewest labels; the rule's split shares the amount among them (a send's: the last pays the rest).
+ * The plan for `amount` (`split` says who pays what). A send keeps the transactions `sendMax` packed its labels into;
+ * an exit or an unshield packs the labels that pay anew (`exitTxs`), into no more transactions than `sendMax` took.
  * Refuses `AMOUNT_INVALID` for an amount of zero or less, and `OVER_MAX` for one above `max`.
  */
 export function planSend<R>(funds: readonly LabelFunds<R>[], amount: bigint, limits: SendLimits): SendPlan<R> | PlanRefusal<R> {
 	const { usable, skipped, max } = payers(funds, limits)
 	if (amount <= 0n) return { refuse: "AMOUNT_INVALID", skipped, max }
 	if (amount > max) return { refuse: "OVER_MAX", skipped, max }
-	const caps = usable.map((u) => u.payer.cap)
-	// The labels largest first takes are a prefix of pay order; a split only shares the amount among them.
-	const used = payLargestFirst(caps, amount).filter((pay) => pay > 0n).length
-	const pays = RULES[limits.rule ?? "send"].split(caps.slice(0, used), amount)
-	const txs: LabelSend[][] = []
-	usable.forEach(({ payer, tx }, i) => {
+	const { pays, rooms, undrained } = split(usable, amount, limits)
+	const rows = usable.flatMap(({ payer, tx }, i): (Row & { tx: number })[] => {
 		const pay = pays[i] ?? 0n
-		if (pay > 0n) txs[tx] = [...(txs[tx] ?? []), { label: payer.label, amount: pay }]
+		return pay > 0n ? [{ send: { label: payer.label, amount: pay }, exposed: pay > (rooms[i] ?? 0n), full: payer.full, tx }] : []
 	})
-	return { txs, skipped, max }
+	const exposed = rows.filter((r) => r.exposed).map((r) => r.send)
+	const txs = limits.rule === "exit" ? exitTxs(rows) : [...new Set(rows.map((r) => r.tx))].map((t) => rows.filter((r) => r.tx === t))
+	return { txs: txs.map((tx) => tx.map((r) => r.send)), skipped, max, exposed, undrained }
 }

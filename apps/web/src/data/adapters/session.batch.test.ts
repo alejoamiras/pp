@@ -19,6 +19,7 @@ import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
 import type { DelegatingProver } from "./prover"
 import { type PageStorage, type SessionDeps, stackSessions } from "./session"
+import { FIXED_MARGINS } from "../fixtures/margins"
 
 const A20 = (n: string) => `0x${n.repeat(20)}` as Address
 const A32 = (n: string) => `0x${n.repeat(32)}`
@@ -295,6 +296,7 @@ describe("the stack session's batches", () => {
 			outstanding: createOutstanding(createSendLock()),
 			session: r.session,
 			deployment: { id: deployment, chainId: 31337 },
+			margin: FIXED_MARGINS.note,
 			timer: { now: () => 0, sleep: async () => true },
 			frame: async () => {},
 			context: () => ({

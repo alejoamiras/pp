@@ -28,6 +28,7 @@ import type { AztecDeps } from "./aztec"
 import { stackClock } from "./clock"
 import { type InjectedWallet, stackL1 } from "./l1"
 import { readToken } from "./token"
+import { PAGE_MARGINS } from "../margins"
 
 const stack = target.stack
 if (stack === null) throw new Error("a stack build was built without a stack target")
@@ -251,6 +252,7 @@ const ports: Omit<DataSource, "deployment"> = {
 	aztec,
 	exits,
 	allowList,
+	margins: PAGE_MARGINS,
 	wallet: loadConnector,
 }
 

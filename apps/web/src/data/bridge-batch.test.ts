@@ -15,6 +15,7 @@ import type { Attempt, BatchPort } from "./ports"
 import { holdsOf, readPool } from "./reconcile"
 import type { BridgeRecordView, PoolNoteView } from "./stack-types"
 import { createSendLock } from "./send-lock"
+import { FIXED_MARGINS } from "./fixtures/margins"
 
 const USDC = 1_000_000n
 /** The seeded approved note, and three more, so one bridge can take four. */
@@ -65,6 +66,7 @@ async function page(store: KeyValue = memoryStore()) {
 		outstanding,
 		session,
 		deployment: world.deployment,
+		margin: FIXED_MARGINS.note,
 		timer: world.timer,
 		frame: async () => {},
 		context: ctx,
@@ -178,13 +180,13 @@ describe("a bridge of several notes", () => {
 	test("proves three notes past 60 s in all without timing out, and sends them in one transaction", async () => {
 		const p = await page()
 		slowProofs(p, 3)
-		const records = await p.bridge(200n * USDC)
+		const records = await p.bridge(195n * USDC)
 		expect(p.machine().failure).toBeNull()
 		expect(p.machine().batch).toMatchObject({ proved: 3, of: 3, running: false })
 		expect(shown(p.picks())).toEqual([
-			[A, 100n * USDC, "bridged"],
-			[B, 60n * USDC, "bridged"],
-			[C, 40n * USDC, "bridged"],
+			[A, 98n * USDC, "bridged"],
+			[B, 58_400_000n, "bridged"],
+			[C, 38_600_000n, "bridged"],
 		])
 		expect(records).toHaveLength(3)
 		expect(p.control.state().sent.l1).toBe(1)
@@ -207,7 +209,7 @@ describe("a bridge of several notes", () => {
 			order.push("send")
 			return send(ps, as, on)
 		})
-		await p.bridge(200n * USDC)
+		await p.bridge(195n * USDC)
 		expect(order).toEqual(["prove", "prove", "prove", "preflight", "send"])
 		const run = p.events.slice(p.events.findIndex((e) => e.type === "batch"))
 		expect(run.filter((e) => e.type === "preflight" || e.type === "preflighted")).toEqual([])
@@ -247,7 +249,7 @@ describe("a bridge of several notes", () => {
 		p.dispatch({ type: "reset" })
 
 		p.control.failNext("send", "REJECTED")
-		await p.bridge(200n * USDC)
+		await p.bridge(195n * USDC)
 		expect(p.bridges()).toEqual(before)
 		expect(p.machine().notices.at(-1)).toEqual({ kind: "declined" })
 		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(3).fill(["open", "WALLET_REJECTED"]))
@@ -258,7 +260,7 @@ describe("a bridge of several notes", () => {
 		const p = await page()
 		// The fixture's journal keeps a hashless record for the first note, as a failed restore leaves one.
 		p.control.failNext("submit", "UNCERTAIN")
-		await p.bridge(200n * USDC)
+		await p.bridge(195n * USDC)
 		expect(p.picks().map((x) => [x.note, x.state, pickActions(x)])).toEqual([
 			[A, "unconfirmed", ["check", "retry"]],
 			[B, "open", ["send-rest"]],
@@ -270,7 +272,7 @@ describe("a bridge of several notes", () => {
 	test("a mined revert leaves every pick open, each offering Send the rest", async () => {
 		const p = await page()
 		p.control.failNext("send", "REVERTED")
-		await p.bridge(200n * USDC)
+		await p.bridge(195n * USDC)
 		const hash = p.machine().batch?.l1TxHash
 		expect(p.picks().map((x) => [x.state, x.code, x.l1TxHash, pickActions(x)])).toEqual(
 			Array(3).fill(["open", "REVERTED", hash, ["send-rest"]]),
@@ -288,22 +290,22 @@ describe("a bridge of several notes", () => {
 		p.control.failNext("send", "COPIED")
 		await p.bridge(185n * USDC)
 		expect(shown(p.picks())).toEqual([
-			[A, 100n * USDC, "bridged"],
-			[B, 60n * USDC, "open"],
-			[D, 25n * USDC, "open"],
+			[A, 88n * USDC, "bridged"],
+			[B, 58_400_000n, "open"],
+			[C, 38_600_000n, "open"],
 		])
 		expect(p.picks()[0]?.record?.l1TxHash).not.toBe(p.machine().batch?.l1TxHash)
 
 		const prove = vi.spyOn(p.session, "prove")
 		await p.driver.sendRest(p.machine().batch as NonNullable<BridgeMachine["batch"]>, p.dispatch, p.signal)
 		expect(prove.mock.calls.map(([a]) => [a.note, a.amount])).toEqual([
-			[B, 60n * USDC],
-			[D, 25n * USDC],
+			[B, 58_400_000n],
+			[C, 38_600_000n],
 		])
 		expect(shown(p.picks())).toEqual([
-			[A, 100n * USDC, "bridged"],
-			[B, 60n * USDC, "bridged"],
-			[D, 25n * USDC, "bridged"],
+			[A, 88n * USDC, "bridged"],
+			[B, 58_400_000n, "bridged"],
+			[C, 38_600_000n, "bridged"],
 		])
 		expect(p.control.state().sent.l1).toBe(2)
 	})
@@ -311,7 +313,7 @@ describe("a bridge of several notes", () => {
 	test("a send lost with no hash leaves each pick unconfirmed with Check again and the single retry; Send the rest sends none", async () => {
 		const p = await page()
 		p.control.failNext("send", "LOST")
-		await p.bridge(200n * USDC)
+		await p.bridge(195n * USDC)
 		expect(p.picks().map((x) => [x.state, pickActions(x)])).toEqual(Array(3).fill(["unconfirmed", ["check", "retry"]]))
 
 		const prove = vi.spyOn(p.session, "prove")
@@ -335,14 +337,14 @@ describe("a bridge of several notes", () => {
 	test("a reload's claim set is the connected account's bridges with a note the session lists, as picks not yet ready", async () => {
 		const store = memoryStore()
 		const first = await page(store)
-		await first.bridge(160n * USDC)
+		await first.bridge(156_400_000n)
 		const second = await page(store)
 		const pool = await readPool(second.session, [ACCOUNTS.aztec])
 		const set = claimSet(pool.bridges, pool.noteOf, ACCOUNTS.aztec)
 		expect(set?.recipient).toBe(ACCOUNTS.aztec)
 		expect(set?.picks.map((p) => [p.note, p.state, p.claim, p.record.amount])).toEqual([
-			[A, "bridged", "waiting", 100n * USDC],
-			[B, "bridged", "waiting", 60n * USDC],
+			[A, "bridged", "waiting", 98n * USDC],
+			[B, "bridged", "waiting", 58_400_000n],
 		])
 		expect(set?.notes.map((n) => n.commitment)).toEqual([A, B])
 		expect(claimSet(pool.bridges, pool.noteOf, ACCOUNTS.aztec2)).toBeNull()
@@ -354,7 +356,7 @@ describe("a bridge of several notes", () => {
 	test("a reload groups one batch's open records by its transaction, and a record with no hash alone", async () => {
 		const store = memoryStore()
 		const first = await page(store)
-		await first.bridge(160n * USDC)
+		await first.bridge(156_400_000n)
 		const hash = first.machine().batch?.l1TxHash
 		const note = (await first.session.notes()).find((n) => n.commitment === C) as PoolNoteView
 		first.control.hangNext("send")
@@ -365,7 +367,7 @@ describe("a bridge of several notes", () => {
 		const pool = await readPool(second.session, [ACCOUNTS.aztec])
 		const groups = groupBridges([...pool.bridges, ...pool.uncertain.values()])
 		expect(groups.map((g) => [g.l1TxHash, g.records.map((r) => r.amount)])).toEqual([
-			[hash, [100n * USDC, 60n * USDC]],
+			[hash, [98n * USDC, 58_400_000n]],
 			[null, [40n * USDC]],
 		])
 	})
@@ -392,7 +394,7 @@ describe("a bridge of several notes", () => {
 		const p = await page()
 		const notes = vi.spyOn(p.session, "notes")
 		p.control.failNext("send", "PENDING")
-		void p.bridge(100n * USDC)
+		void p.bridge(50n * USDC)
 		await vi.waitFor(() => expect(p.control.state().sent.l1).toBe(1))
 		const reads = notes.mock.calls.length
 		expect(await p.bridge(130n * USDC)).toEqual([])
@@ -434,7 +436,7 @@ describe("a bridge of several notes", () => {
 			}
 			if (path === "Send the rest") {
 				p.control.failNext("send", "REJECTED")
-				await p.bridge(160n * USDC)
+				await p.bridge(156_400_000n)
 				expect(p.picks().map((x) => x.state)).toEqual(["open", "open"])
 			}
 			const prove = vi.spyOn(p.session, "prove")
@@ -482,7 +484,7 @@ describe("a bridge of several notes", () => {
 
 	test("a chunk refused for a record claimed after the chunk was built marks it claimed from the refusal, so the next chunk leaves it out and the batch reaches claimed", async () => {
 		const p = await page()
-		await p.bridge(160n * USDC)
+		await p.bridge(156_400_000n)
 		await followed(p)
 		const [a, b] = p.picks() as [BatchPick, BatchPick]
 		const send = p.batchPort.claim.bind(p.batchPort)
@@ -520,7 +522,7 @@ describe("a bridge of several notes", () => {
 		"a claim whose %s never settles holds the send and the chunk only until the screen goes, and nothing reaches the wallet",
 		async (_wait, holder, hang) => {
 			const p = await page()
-			await p.bridge(160n * USDC)
+			await p.bridge(156_400_000n)
 			await followed(p)
 			const sent = p.control.state().sent.aztec
 			const hung = hang(p)
@@ -546,7 +548,7 @@ describe("a bridge of several notes", () => {
 		"the read before a chunk keeps a bridge recover lists at the card's amount over an earlier attempt %s, and leaves one listed at another amount unread, which Check again never hands to that attempt",
 		async (_attempt, earlier) => {
 			const p = await page()
-			await p.bridge(160n * USDC)
+			await p.bridge(156_400_000n)
 			await followed(p)
 			const [a, b] = p.picks() as [BatchPick, BatchPick]
 			const records = p.session.records.bind(p.session)
@@ -580,7 +582,7 @@ describe("a bridge of several notes", () => {
 				i === 0 && o.outcome === "bridged" ? { ...o, record: { ...o.record, step: "claimed" as const } } : o,
 			),
 		)
-		await p.bridge(160n * USDC)
+		await p.bridge(156_400_000n)
 		expect(p.picks().map((x) => [x.state, x.claim])).toEqual([
 			["claimed", undefined],
 			["bridged", "waiting"],
@@ -591,10 +593,10 @@ describe("a bridge of several notes", () => {
 		const p = await page()
 		const submit = p.batchPort.submit.bind(p.batchPort)
 		vi.spyOn(p.batchPort, "submit").mockImplementationOnce(async (ps, as, on) => {
-			bridgedElsewhere(p, B, 60n * USDC)
+			bridgedElsewhere(p, B, 58_400_000n)
 			return submit(ps, as, on)
 		})
-		await p.bridge(160n * USDC)
+		await p.bridge(156_400_000n)
 		expect(p.machine().failure?.code).toBe("CONSUMED_ELSEWHERE")
 		expect(p.picks().map((x) => [x.note, x.state, x.claim])).toEqual([
 			[A, "open", undefined],
@@ -613,7 +615,7 @@ describe("a bridge of several notes", () => {
 			return submit(ps, as, on)
 		})
 		p.control.failNext("send", "REJECTED")
-		await p.bridge(160n * USDC)
+		await p.bridge(156_400_000n)
 		expect(p.picks().map((x) => [x.state, x.code])).toEqual(Array(2).fill(["unconfirmed", "RPC_FAILED"]))
 	})
 
@@ -666,7 +668,7 @@ describe("a bridge of several notes", () => {
 
 	test("a bridged note with no record left that recover misses reads unread with Check again before its chunk or on Check again, never claimed, and the other claims meanwhile", async () => {
 		const p = await page()
-		await p.bridge(160n * USDC)
+		await p.bridge(156_400_000n)
 		await followed(p)
 		const a = p.picks()[0] as BatchPick
 		// A copied bridge: on chain, in no journal here, and an RPC read that misses its event.
@@ -696,7 +698,7 @@ describe("a bridge of several notes", () => {
 
 	test("notes whose messages become ready an Aztec block apart are offered together, in one claim and one approval", async () => {
 		const p = await page()
-		await p.bridge(160n * USDC)
+		await p.bridge(156_400_000n)
 		const [a, b] = p.picks().map((x) => x.record?.id as string)
 		// B's Inbox bucket rolled over inside the Ethereum block: its message lands one checkpoint after A's.
 		p.world.update((s) => {
@@ -718,7 +720,7 @@ describe("a bridge of several notes", () => {
 
 	test("a message that never becomes ready holds the others only until the bound, then they are offered without it and it is left unread", async () => {
 		const p = await page()
-		await p.bridge(200n * USDC)
+		await p.bridge(195n * USDC)
 		const [stuck, ...rest] = p.picks().map((x) => x.record?.id as string)
 		const resolved = watchWaits(p, stuck)
 		void p.driver.followBatch(p.picks(), p.dispatch, p.signal)
@@ -767,7 +769,7 @@ describe("a bridge of several notes", () => {
 		expect(p.picks().map((x) => [x.note, x.state, x.claim])).toEqual([
 			[A, "bridged", "unread"],
 			[B, "bridged", "waiting"],
-			[D, "bridged", "waiting"],
+			[C, "bridged", "waiting"],
 		])
 	})
 
@@ -789,7 +791,7 @@ describe("a bridge of several notes", () => {
 			return submit(ps, as, on)
 		})
 		p.control.failNext("send", "REJECTED")
-		await p.bridge(200n * USDC)
+		await p.bridge(195n * USDC)
 		expect(p.picks().map((x) => [x.note, x.state])).toEqual([
 			[A, "open"],
 			[B, "closed"],

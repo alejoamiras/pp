@@ -14,7 +14,17 @@ import { listedAt, PRIVATE_PUBLIC } from "./ExitDialogs"
 import { type PlanForm, usePlanForm } from "./SendDialog"
 import { type EndCopy, FundsSkeleton, Parts, ReadFailed, RoomNote, SendEnd, SendProgress, type SpendWords } from "./SendViews"
 import { type SeriesStep, seriesEnd, stepsOf } from "./series"
-import { AmountField, bound, FailedCallout, OwnerWarning, PayeeField, PublicWithdrawWarning, useFactsOf, usePayee } from "./shared"
+import {
+	AmountField,
+	bound,
+	FailedCallout,
+	LeaveChange,
+	OwnerWarning,
+	PayeeField,
+	PublicWithdrawWarning,
+	useFactsOf,
+	usePayee,
+} from "./shared"
 import { type Series, type SeriesAction, useSendSeries } from "./useSendSeries"
 
 type LabelsAction = Exclude<SeriesAction, "transferPrivate">
@@ -22,6 +32,12 @@ type LabelsAction = Exclude<SeriesAction, "transferPrivate">
 const WORDS: Record<LabelsAction, SpendWords> = {
 	exitPrivate: { noun: "withdrawal", verb: "withdraw" },
 	unshield: { noun: "unshield", verb: "unshield" },
+}
+
+/** What each call of a one-amount spend makes public, and the button that offers the most it moves leaving change. */
+const CARRIER: Record<LabelsAction, { one: string; offer: string }> = {
+	exitPrivate: { one: "ticket", offer: "Withdraw" },
+	unshield: { one: "credit", offer: "Unshield" },
 }
 
 const END: Record<LabelsAction, EndCopy> = {
@@ -77,7 +93,28 @@ function PlanPreview({ txs, children }: { txs: readonly (readonly LabelSend[])[]
 	)
 }
 
-function PlanAmount({ form, account, words, note }: { form: PlanForm; account: AztecAddress; words: SpendWords; note: string }) {
+/** `LeaveChange` for a spend across labels, when the plan takes any part past its label's room. */
+function LabelExposure({ form, action }: { form: PlanForm; action: LabelsAction }) {
+	const { source } = useApp()
+	const plan = form.plan
+	if (!plan || plan.exposed.length === 0) return null
+	const { one, offer } = CARRIER[action]
+	const n = plan.exposed.length
+	return (
+		<LeaveChange
+			testId="label-exposure"
+			title={`This amount takes all, or nearly all, of ${n === 1 ? "a label" : `${n} labels`}`}
+			body={`A ${one} carrying it, alone or in a pair's total, can tie it to how that label was funded.`}
+			offer={offer}
+			most={plan.undrained}
+			onOffer={(most) => form.amount.setText(plainAmount(most, source.deployment.decimals))}
+		/>
+	)
+}
+
+function PlanAmount(p: { form: PlanForm; account: AztecAddress; action: LabelsAction; note: string }) {
+	const { form, account, action, note } = p
+	const words = WORDS[action]
 	const { funds, room } = form
 	if (!funds.ready && funds.failed) return <ReadFailed status={funds.status} account={account} />
 	if (!funds.ready || !room) return <FundsSkeleton status={funds.ready ? "" : funds.status} paused={!funds.ready && funds.paused} />
@@ -90,6 +127,7 @@ function PlanAmount({ form, account, words, note }: { form: PlanForm; account: A
 					<p className="text-xs text-ink-3">{note}</p>
 				</PlanPreview>
 			) : null}
+			<LabelExposure form={form} action={action} />
 		</>
 	)
 }
@@ -183,7 +221,7 @@ export function UnshieldLabelsDialog({ account, onClose }: { account: AztecAddre
 	}
 	const body = (
 		<>
-			<PlanAmount form={s.form} account={account} words={WORDS.unshield} note={UNSHIELD_PUBLIC} />
+			<PlanAmount form={s.form} account={account} action="unshield" note={UNSHIELD_PUBLIC} />
 			<ActionButton
 				variant="primary"
 				disabledReason={s.blocked}
@@ -286,7 +324,7 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 		<ExitLabelsReview r={review} closed={s.closed} onBack={() => setReview(null)} onConfirm={() => confirm(review)} />
 	) : (
 		<>
-			<PlanAmount form={s.form} account={account} words={WORDS.exitPrivate} note={exitPublic(s.steps() ?? [])} />
+			<PlanAmount form={s.form} account={account} action="exitPrivate" note={exitPublic(s.steps() ?? [])} />
 			<PayeeField field={payee} />
 			<ActionButton
 				variant="primary"

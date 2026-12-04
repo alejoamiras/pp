@@ -145,23 +145,43 @@ describe("the main entry", () => {
 	test("names each note the amount spends, with its label, what it takes and what stays, and the bridge spends exactly those", async () => {
 		const app = await home(storeWith(...FIVE))
 		await openMain(app, "205")
+		// Rooms 98, 58.4, 38.6 and 28.7: 1% off each note, and the fixture's 1 USDC minimum besides.
 		await waitFor(() =>
 			expect(spends()).toEqual([
-				[A.toString(), labelHex(LABELS.bridgeable), "100 USDC", "The whole note"],
-				[B.toString(), labelHex(LABELS.active), "60 USDC", "The whole note"],
-				[C.toString(), labelHex(LABELS.shielded), "40 USDC", "The whole note"],
-				[E.toString(), labelHex(LABELS.active), "5 USDC", "15 USDC stays in the pool under this label"],
+				[A.toString(), labelHex(LABELS.bridgeable), "79.3 USDC", "20.7 USDC stays in the pool under this label"],
+				[B.toString(), labelHex(LABELS.active), "58.4 USDC", "1.6 USDC stays in the pool under this label"],
+				[C.toString(), labelHex(LABELS.shielded), "38.6 USDC", "1.4 USDC stays in the pool under this label"],
+				[D.toString(), labelHex(LABELS.revoked), "28.7 USDC", "1.3 USDC stays in the pool under this label"],
 			]),
 		)
+		expect(screen.queryByTestId("exposure")).toBeNull()
 		await submit(app)
 		await waitFor(() => expect(stage()).toBe("waiting"))
 		const { notes, bridges } = app.control.state()
 		const spent = notes.filter((n) => n.status === "spent").map((n) => n.commitment)
-		expect(spent.sort()).toEqual([A, B, C, E].map(String).sort())
-		expect(bridges.map((b) => b.amount).sort()).toEqual([100n, 60n, 40n, 5n].map((v) => (v * USDC).toString()).sort())
+		expect(spent.sort()).toEqual([A, B, C, D].map(String).sort())
+		expect(bridges.map((b) => b.amount).sort()).toEqual([79_300_000n, 58_400_000n, 38_600_000n, 28_700_000n].map(String).sort())
 	})
 
-	test("with batches off, the form names the one note the amount picks, past the largest, and the bridge spends it", async () => {
+	test("an amount past every note's room warns that it takes nearly all of them and offers the most that leaves change, never refusing", async () => {
+		const app = await home(storeWith(B60, C40))
+		await openMain(app, "199")
+		const warning = await screen.findByTestId("exposure")
+		expect(warning.textContent).toContain("Bridge 195 USDC instead to leave change.")
+		// Rooms 98, 58.4 and 38.6 cover 195; the 4 past them needs all three notes past their room.
+		screen.getByText("This amount takes all, or nearly all, of 3 notes")
+		expect(formButton().disabled).toBe(false)
+		await app.user.click(screen.getByRole("button", { name: "Bridge 195 USDC" }))
+		expect((screen.getByLabelText(/Amount to bridge/) as HTMLInputElement).value).toBe("195")
+		await waitFor(() => expect(screen.queryByTestId("exposure")).toBeNull())
+		expect(spends().map(([, , amount, stays]) => [amount, stays])).toEqual([
+			["98 USDC", "2 USDC stays in the pool under this label"],
+			["58.4 USDC", "1.6 USDC stays in the pool under this label"],
+			["38.6 USDC", "1.4 USDC stays in the pool under this label"],
+		])
+	})
+
+	test("with batches off, the form names the one note the amount picks, and the bridge spends it", async () => {
 		const app = await home(
 			storeWith(B60),
 			sessionWith((session) => {
@@ -173,18 +193,20 @@ describe("the main entry", () => {
 		expect(screen.queryByText(/Not in the main bridge|only the largest/)).toBeNull()
 		await openMain(app, "50")
 		await waitFor(() =>
-			expect(spends()).toEqual([[B.toString(), labelHex(LABELS.active), "50 USDC", "10 USDC stays in the pool under this label"]]),
+			expect(spends()).toEqual([
+				[A.toString(), labelHex(LABELS.bridgeable), "50 USDC", "50 USDC stays in the pool under this label"],
+			]),
 		)
 		await submit(app)
 		await waitFor(() => expect(["mined", "claimable"]).toContain(screen.getByTestId("bridge-screen").dataset.step))
-		screen.getByText("From the 60 USDC note. 10 stays in the pool under the same label.")
-		expect(app.control.state().notes.find((n) => n.commitment === B.toString())?.status).toBe("spent")
+		screen.getByText("From the 100 USDC note. 50 stays in the pool under the same label.")
+		expect(app.control.state().notes.find((n) => n.commitment === A.toString())?.status).toBe("spent")
 		expect(app.control.state().bridges.map((b) => b.amount)).toEqual([(50n * USDC).toString()])
 	})
 
 	test("a refused Submit of one note leaves no note in the header, which follows the form's picks for the next amount", async () => {
 		let grown = false
-		const extra = (n: PoolNoteView): PoolNoteView => ({ ...n, commitment: D, value: 55n * USDC })
+		const extra = (n: PoolNoteView): PoolNoteView => ({ ...n, commitment: D, value: 150n * USDC })
 		const app = await home(
 			storeWith(B60),
 			sessionWith((session) => ({
@@ -195,7 +217,7 @@ describe("the main entry", () => {
 			})),
 		)
 		await openMain(app, "50")
-		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([A.toString()]))
 		grown = true
 		await submit(app)
 		await screen.findByText(messageOf("SELECTION_CHANGED"))
@@ -204,19 +226,19 @@ describe("the main entry", () => {
 		const field = screen.getByLabelText(/Amount to bridge/)
 		await app.user.clear(field)
 		await app.user.type(field, "150")
-		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([A.toString(), D.toString()]))
+		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([D.toString(), A.toString()]))
 		expect(screen.queryByText(/^From the /)).toBeNull()
 		expect(app.control.state().sent.l1).toBe(0)
 	})
 
-	test("says before the send that one transaction links several notes and names the change; one note bridges as today", async () => {
+	test("says before the send that one transaction links several notes and that change stays under each label; one note bridges as today", async () => {
 		const app = await home(storeWith(B60, C40))
 		const field = () => screen.getByLabelText(/Amount to bridge/)
 		await openMain(app, "150")
 		const line = await screen.findByTestId("linkage")
-		expect(line.textContent).toContain("These 2 notes go in one Ethereum transaction, which shows publicly that they belong together.")
-		expect(line.textContent).toContain("10 USDC stays in the pool under")
-		within(line).getByTitle(labelHex(LABELS.active))
+		expect(line.textContent).toBe(
+			"These 2 notes go in one Ethereum transaction, which shows publicly that they belong together. What each note leaves stays in the pool under its own label.",
+		)
 
 		await app.user.clear(field())
 		await app.user.type(field(), "201")
@@ -323,7 +345,7 @@ describe("the main entry", () => {
 		async (_, op, code) => {
 			const app = await home(storeWith(B60))
 			await openMain(app, "50")
-			await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+			await waitFor(() => expect(spends().map(([note]) => note)).toEqual([A.toString()]))
 			app.control.failNext(op, code)
 			await submit(app)
 			await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe(code))
@@ -397,16 +419,16 @@ describe("the bridge screen, live or frozen", () => {
 	})
 
 	test("an earlier attempt read unconfirmed before the send freezes the screen: no editable amount beside Send again, and the submitted pick shown", async () => {
-		const nullifier = nullifierOf(B)
+		const nullifier = nullifierOf(A)
 		const store = storeWith(B60)
 		createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
 			s.bridges.push({
 				id: `fx-${nullifier.toString(16)}`,
 				owner: ACCOUNTS.owner,
-				note: B,
+				note: A,
 				nullifier,
 				recipient: ACCOUNTS.aztec,
-				label: LABELS.active,
+				label: LABELS.bridgeable,
 				amount: 50n * USDC,
 				state: "pending",
 				minedAtAztecBlock: 0,
@@ -421,7 +443,7 @@ describe("the bridge screen, live or frozen", () => {
 			})),
 		)
 		await openMain(app, "50")
-		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([A.toString()]))
 		shown = true
 		await submit(app)
 		await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("UNCERTAIN"))
@@ -429,7 +451,7 @@ describe("the bridge screen, live or frozen", () => {
 		const field = screen.getByLabelText<HTMLInputElement>(/Amount to bridge/)
 		await app.user.type(field, "{Backspace}9")
 		expect(field.value).toBe("50")
-		expect(spends()).toEqual([[B.toString(), labelHex(LABELS.active), "50 USDC", "10 USDC stays in the pool under this label"]])
+		expect(spends()).toEqual([[A.toString(), labelHex(LABELS.bridgeable), "50 USDC", "50 USDC stays in the pool under this label"]])
 		expect(app.control.state().sent.l1).toBe(0)
 	})
 
@@ -495,16 +517,16 @@ describe("the bridge screen, live or frozen", () => {
 	})
 
 	test("a bridge that adopts an earlier record of 40 against a typed 50 shows 40 in the header, the source line and the claim card", async () => {
-		const nullifier = nullifierOf(B)
+		const nullifier = nullifierOf(A)
 		const store = storeWith(B60)
 		createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
 			s.bridges.push({
 				id: `fx-${nullifier.toString(16)}`,
 				owner: ACCOUNTS.owner,
-				note: B,
+				note: A,
 				nullifier,
 				recipient: ACCOUNTS.aztec,
-				label: LABELS.active,
+				label: LABELS.bridgeable,
 				amount: 40n * USDC,
 				l1TxHash: `0x${"ee".repeat(32)}`,
 				state: "mined",
@@ -522,14 +544,14 @@ describe("the bridge screen, live or frozen", () => {
 			})),
 		)
 		await openMain(app, "50")
-		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+		await waitFor(() => expect(spends().map(([note]) => note)).toEqual([A.toString()]))
 		shown = true
 		await submit(app)
 		act(() => app.control.advance(6))
 		await screen.findByText("Next, you")
 		expect([screen.getByRole("heading", { level: 2 }).textContent, screen.getByText(/^From the /).textContent, fact("Claim")]).toEqual([
 			"40 USDC to Aztec",
-			"From the 60 USDC note. 20 stays in the pool under the same label.",
+			"From the 100 USDC note. 60 stays in the pool under the same label.",
 			"40USDC",
 		])
 		expect(app.control.state().sent.l1).toBe(0)
@@ -606,13 +628,13 @@ describe("the bridge screen, live or frozen", () => {
 		await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("REVERTED"))
 		expect([screen.getByRole("heading", { level: 2 }).textContent, screen.getByText(/^From the /).textContent]).toEqual([
 			"50 USDC to Aztec",
-			"From the 60 USDC note. 10 stays in the pool under the same label.",
+			"From the 100 USDC note. 50 stays in the pool under the same label.",
 		])
 		const facts = within(screen.getByTestId("resend-facts"))
 		const value = (term: string) => facts.getByText(term).nextElementSibling?.textContent
 		expect([value("Amount"), value("Sent from (Ethereum)")]).toEqual(["50USDC", shortHex(ACCOUNTS.sender)])
 		await app.user.click(screen.getByRole("button", { name: "Prove again" }))
-		await waitFor(() => expect(app.attempts.at(-1)).toEqual({ note: B, amount: 50n * USDC, sender: ACCOUNTS.sender }))
+		await waitFor(() => expect(app.attempts.at(-1)).toEqual({ note: A, amount: 50n * USDC, sender: ACCOUNTS.sender }))
 	})
 })
 
@@ -643,13 +665,17 @@ describe("an amount beside a send or a claim", () => {
 		const app = await home(storeWith({ ...B60, value: 60_005_000n }), proving.patch)
 		await waitFor(() => expect(mainEntry().getByTestId("bridgeable").textContent).toBe("Bridge at most 160.005 USDC (up to 4 notes)"))
 		await openMain(app, "140.003")
-		expect((await screen.findByTestId("linkage")).textContent).toContain("20.002 USDC stays in the pool under")
+		await screen.findByTestId("linkage")
+		expect(spends().map(([, , amount, stays]) => [amount, stays])).toEqual([
+			["81.603 USDC", "18.397 USDC stays in the pool under this label"],
+			["58.4 USDC", "1.605 USDC stays in the pool under this label"],
+		])
 		app.control.failNext("send", "LOST")
 		await submit(app)
 		await screen.findByTestId("batch-send-facts")
 		expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("140.003 USDC to Aztec")
-		pickRow(B).getByText("40.003")
-		expect(proving.seen.find((a) => a.note === B)?.amount).toBe(40_003_000n)
+		pickRow(A).getByText("81.603")
+		expect(proving.seen.find((a) => a.note === A)?.amount).toBe(81_603_000n)
 	})
 
 	test("of a batched note whose record differs from its pick is the record's on its row, in the header and on the claim card", async () => {
@@ -712,20 +738,20 @@ async function openFailedProof() {
 }
 
 /**
- * The main form with 50 typed over the 60, whose earlier attempt of `earlier`, hidden from the pool's
+ * The main form with 50 typed, which picks the seeded 100, whose earlier attempt of `earlier`, hidden from the pool's
  * reads until Submit, reads unconfirmed; `revert` then shows that attempt reverted.
  */
 async function openUnconfirmed(earlier = 50n * USDC) {
-	const nullifier = nullifierOf(B)
+	const nullifier = nullifierOf(A)
 	const store = storeWith(B60)
 	createWorld({ chainId: target.l1ChainId, storage: store }).update((s) => {
 		s.bridges.push({
 			id: `fx-${nullifier.toString(16)}`,
 			owner: ACCOUNTS.owner,
-			note: B,
+			note: A,
 			nullifier,
 			recipient: ACCOUNTS.aztec,
-			label: LABELS.active,
+			label: LABELS.bridgeable,
 			amount: earlier,
 			state: "pending",
 			minedAtAztecBlock: 0,
@@ -745,7 +771,7 @@ async function openUnconfirmed(earlier = 50n * USDC) {
 		),
 	)
 	await openMain(app, "50")
-	await waitFor(() => expect(spends().map(([note]) => note)).toEqual([B.toString()]))
+	await waitFor(() => expect(spends().map(([note]) => note)).toEqual([A.toString()]))
 	shown = true
 	await submit(app)
 	await waitFor(() => expect(screen.getByTestId("bridge-failure").dataset.code).toBe("UNCERTAIN"))
@@ -786,10 +812,10 @@ function heldReads() {
 /** The value beside a fact's term on screen. */
 const fact = (term: string) => screen.getAllByText(term).find((e) => e.tagName === "DT")?.nextElementSibling?.textContent
 
-/** A batch of A and B bridged to claimable, then a reload over the same store, on Balances; `patch` is the reload's. */
+/** A batch of A and B, each to its room, bridged to claimable, then a reload over the same store, on Balances; `patch` is the reload's. */
 async function reloadedBatch(store = storeWith(B60), then?: (first: App) => Promise<void>, patch?: (s: DataSource) => DataSource) {
 	const first = await home(store)
-	await openMain(first, "160")
+	await openMain(first, "156.4")
 	await submit(first)
 	await waitFor(() => expect(stage()).toBe("waiting"))
 	act(() => first.control.advance(6))
@@ -835,7 +861,7 @@ describe("a bridge of several notes", () => {
 		const text = card.textContent ?? ""
 		// Each part after the one before it: the total first, then the recipient, each note, and the fee.
 		let at = 0
-		for (const part of ["Total130.009 USDC", "Into", "100 USDC", "30.009 USDC", "FeeSponsored"]) {
+		for (const part of ["Total130.009 USDC", "Into", "71.609 USDC", "58.4 USDC", "FeeSponsored"]) {
 			at = text.indexOf(part, at)
 			expect(at, part).toBeGreaterThanOrEqual(0)
 		}

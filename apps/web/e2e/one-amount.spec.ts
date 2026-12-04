@@ -14,7 +14,7 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
-import { formatAmount, plainAmount } from "../src/ui/format"
+import { formatAmount, labelHex, plainAmount } from "../src/ui/format"
 import { ownPoolUser, seededStack } from "./stack"
 import {
 	amountOf,
@@ -100,12 +100,12 @@ test("unshields one amount from two labels in one approval, then withdraws the r
 	for (const n of own.notes) await expect(rowOf(n.label)).toHaveAttribute("data-state", "ACTIVE", { timeout: WAIT.active })
 	step("labels active")
 
-	// The labels largest first takes (the smaller label first between equals), each an even share up to what it holds:
-	// 2.5 from the 4 and 2.5 from one 3; then all that is left, the other 3, the 4's 1.5 and the 3's 0.5, in that order,
-	// the first two as one pair.
+	// The fewest labels whose room (each keeps a drawn 1% to 5%) covers 5, in even shares: 2.5 from the 4 and 2.5 from
+	// the 3 that drew the smaller margin, which only the preview tells; then all that is left, the other 3, the 4's 1.5
+	// and that 3's 0.5, in that order, the first two as one pair.
 	const four = own.notes.find((n) => n.value === 4n * unit)
-	const [first, second] = own.notes.filter((n) => n.value === 3n * unit).sort((a, b) => (a.label < b.label ? -1 : 1))
-	if (!four || !first || !second) throw new Error("the own pool user holds fewer than three notes")
+	const threes = own.notes.filter((n) => n.value === 3n * unit)
+	if (!four || threes.length !== 2) throw new Error("the own pool user holds fewer than three notes")
 	const dialog = page.getByTestId("action-dialog")
 	const actions = page.getByTestId("labels-actions")
 	const preview = dialog.getByTestId("send-preview")
@@ -114,6 +114,12 @@ test("unshields one amount from two labels in one approval, then withdraws the r
 	await dialog.getByLabel(/Amount/).fill(plainAmount(5n * unit, s.decimals))
 	await expect(preview).toContainText("1 approval in your wallet")
 	await expect(preview.locator("[data-label]")).toHaveCount(2)
+	const paying = await preview.locator("[data-label]").evaluateAll((chips) => chips.map((c) => c.getAttribute("data-label")))
+	const [first, second] = [...threes].sort(
+		(a, b) => Number(paying.includes(labelHex(b.label))) - Number(paying.includes(labelHex(a.label))),
+	)
+	if (!first || !second || !paying.includes(labelHex(four.label)) || !paying.includes(labelHex(first.label)))
+		throw new Error(`the unshield's preview names ${paying.join(", ")}, not the 4 and one 3`)
 	// The wallet parks the send only if its payload names the pair, so one release is the pair's one credit.
 	const asked = await walletCalls(frame, "sendTx")
 	await holdNext(frame, "sendTx", "unshield_pair")

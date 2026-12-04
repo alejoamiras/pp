@@ -24,6 +24,7 @@ import type { AztecDeps } from "./aztec"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { DelegatingProver } from "./prover"
 import { JOURNAL_PREFIX, journalStore, l1TxState, type PageStorage, type SessionDeps, stackSessions } from "./session"
+import { FIXED_MARGINS } from "../fixtures/margins"
 
 vi.mock("@pp/pool-client", async (actual) => {
 	const m = await actual<typeof import("@pp/pool-client")>()
@@ -614,6 +615,7 @@ describe("a claim's handoff", () => {
 			outstanding: createOutstanding(createSendLock()),
 			session,
 			deployment: { id: DEPLOYMENT_ID, chainId: 31337 },
+			margin: FIXED_MARGINS.note,
 			timer: virtualTimer(),
 			frame: async () => {},
 			context: () => ({ ...ctx }),

@@ -129,6 +129,27 @@ async function openForm(app: Awaited<ReturnType<typeof demoApp>>) {
 	await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
 }
 
+describe("one note's own form", () => {
+	test("an amount past the note's room warns that it takes nearly all of the note, never refuses, and offers the most that leaves change", async () => {
+		const app = renderApp()
+		await signIn(app.user)
+		await connectAztec(app.user)
+		act(() => app.control.selectL1Account("sender"))
+		await app.user.click(noteRow(NOTE).getByRole("button", { name: "Bridge to Aztec" }))
+		const field = screen.getByLabelText(/Amount to bridge/) as HTMLInputElement
+		await app.user.type(field, "99")
+		// The note's 100, less 1% and the fixture's 1 USDC minimum.
+		const warning = await screen.findByTestId("note-room")
+		expect(warning.textContent).toContain("Bridge 98 USDC instead to leave change.")
+		screen.getByText("This amount takes all, or nearly all, of this note")
+		const form = within(screen.getByTestId("bridge-form"))
+		expect(form.getByRole<HTMLButtonElement>("button", { name: "Bridge to Aztec" }).disabled).toBe(false)
+		await app.user.click(screen.getByRole("button", { name: "Bridge 98 USDC" }))
+		expect(field.value).toBe("98")
+		await waitFor(() => expect(screen.queryByTestId("note-room")).toBeNull())
+	})
+})
+
 describe("the dev-account choice", () => {
 	test("with no dev account to send from, the form says the sender needs ETH of its own, whoever is selected", async () => {
 		const app = renderApp()

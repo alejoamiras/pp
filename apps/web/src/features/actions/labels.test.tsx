@@ -142,13 +142,14 @@ describe("one amount from as many labels as it takes", () => {
 		await ended("done")
 		expect(b.calls).toEqual([[LABELS.active, ...EXTRA.slice(0, 3)], [EXTRA[3]]])
 		expect(b.payees).toEqual([PAYEE, PAYEE])
-		// Even shares across the series, not per transaction: the 10s hold less than 15 and pay all; the 40 pays 35.
-		// The first transaction's two tickets, one for each pair's total, share its hash, one message each.
+		// Even shares across the series, not per transaction, each up to its label's room (1% off): the 10s pay 9.90, and
+		// the 40 the rest, 35.40, so no ticket carries a label's whole balance. The first transaction's two tickets, one
+		// for each pair's total, share its hash, one message each.
 		const exits = app.control.state().exits.slice(-3)
 		expect(exits.map((e) => [e.amount, e.messageIndexInTx])).toEqual([
-			[String(usdc(35 + 10)), 0],
-			[String(usdc(10 + 10)), 1],
-			[String(usdc(10)), 0],
+			[String(usdc(35.4 + 9.9)), 0],
+			[String(usdc(9.9 + 9.9)), 1],
+			[String(usdc(9.9)), 0],
 		])
 		expect(new Set(exits.map((e) => e.l2TxHash)).size).toBe(2)
 		expect(new Set(exits.slice(0, 2).map((e) => e.l2TxHash)).size).toBe(1)
@@ -167,6 +168,23 @@ describe("one amount from as many labels as it takes", () => {
 		await waitFor(() => labelRow(LABELS.active).getByText("15"))
 		labelRow(EXTRA[0]).getByText("5")
 		expect(app.control.state().publicBalances.find((p) => p.owner === ACCOUNTS.aztec)?.amount).toBe(String(usdc(15 + 50)))
+	})
+
+	test("Unshield of everything warns that it takes all of two labels, never refuses, and offers the most that leaves change", async () => {
+		const app = renderApp({ store: withLabels([10]) })
+		const dialog = await open(app, "Unshield")
+		const field = await dialog.findByLabelText(/Amount/)
+		await app.user.type(field, "50")
+		const warning = await dialog.findByTestId("label-exposure")
+		expect(warning.textContent).toContain("Unshield 49.5 USDC instead to leave change.")
+		dialog.getByText("This amount takes all, or nearly all, of 2 labels")
+		expect(disabled(dialog.getByRole("button", { name: "Unshield" }))).toBe(false)
+		await app.user.click(dialog.getByRole("button", { name: "Unshield 49.5 USDC" }))
+		expect((field as HTMLInputElement).value).toBe("49.5")
+		await waitFor(() => expect(dialog.queryByTestId("label-exposure")).toBeNull())
+		// The 40 and the 10 each pay their room, 1% off, cut to 3 significant digits.
+		const parts = [...dialog.getByTestId("send-preview-tx").querySelectorAll(":scope > div > span")]
+		expect(parts.map((p) => p.lastChild?.textContent)).toEqual(["39.6 USDC", "9.9 USDC"])
 	})
 
 	test("a withdrawal stopped after its first transaction says what went out, and its rest goes to the same payee from the label left", async () => {
@@ -231,11 +249,11 @@ describe("one amount from as many labels as it takes", () => {
 		expect(r.getByTestId("exit-public").textContent).toBe(PRIVATE_PUBLIC)
 		await app.user.click(r.getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("failed")
-		// Even shares of 45: the 10 holds less than its share and pays all of it.
+		// Even shares of 45: the 10 holds less than its share and pays its room, 9.90, leaving change.
 		expect(b.parts).toEqual([
 			[
-				[LABELS.active, usdc(35)],
-				[EXTRA[0], usdc(10)],
+				[LABELS.active, usdc(35.1)],
+				[EXTRA[0], usdc(9.9)],
 			],
 		])
 		expect(b.payees).toEqual([PAYEE])
