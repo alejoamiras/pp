@@ -90,7 +90,14 @@ export const SPEND_WINDOW_S = 1800n
  * One slot more puts a shallow Ethereum reorganisation's replaced checkpoints behind the tip too.
  */
 export const pastDeadline = (start: bigint, slotSeconds: number, checkpointed: bigint): boolean =>
-	checkpointed > start + SPEND_WINDOW_S + BigInt(slotSeconds)
+	pastExpiry(start + SPEND_WINDOW_S, slotSeconds, checkpointed)
+
+/**
+ * Whether a checkpointed tip stamped `checkpointed` is past a transaction's own deadline `expiresAt`: no block from
+ * then on can carry it. One slot more, as for `pastDeadline`.
+ */
+export const pastExpiry = (expiresAt: bigint, slotSeconds: number, checkpointed: bigint): boolean =>
+	checkpointed > expiresAt + BigInt(slotSeconds)
 
 /**
  * What a reverted shield holds page-wide, with claims, until its block is final. A send, a shield and a request

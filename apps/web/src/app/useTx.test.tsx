@@ -472,7 +472,7 @@ const revertedIn40 = async (on: SendHooks): Promise<Sent> => {
 /** An unshield (or `action`) from FROM reverted in block 40; each read of the tip at `finalized` reads the next of `views`. */
 async function narrow(
 	views: (RevertView | Error)[],
-	o: { finalized?: number; aztec?: ReceiptPort["aztec"]; action?: "unshield" | "exitPrivate" } = {},
+	o: { finalized?: number; aztec?: ReceiptPort["aztec"]; action?: "unshield" | "exitPrivate"; expiresAt?: bigint } = {},
 ) {
 	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockRejectedValue(new Error("the node's socket closed"))
 	for (const v of views) {
@@ -486,8 +486,13 @@ async function narrow(
 		tips: { proven: () => finalized, finalized: () => finalized },
 		reading: Promise.resolve(1n),
 	})
+	const { expiresAt } = o
+	const send = async (on: SendHooks): Promise<Sent> => ({
+		...(await revertedIn40(on)),
+		...(expiresAt === undefined ? {} : { expiresAt }),
+	})
 	await act(async () => {
-		await t.result.current.run(o.action ?? "unshield", FROM, revertedIn40, OPTS)
+		await t.result.current.run(o.action ?? "unshield", FROM, send, OPTS)
 	})
 	await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
 	await act(async () => {})
@@ -651,6 +656,22 @@ test("the narrow hold ends only on a second view past the deadline, reverted or 
 	expect(read.mock.calls.every(([tx, block]) => tx === TX_HASH && block === BLOCK_HASH)).toBe(true)
 })
 
+test("the narrow hold ends at the send's own deadline when the page read it, before the bound its block's time gives", async () => {
+	const expiresAt = START + 600n
+	const past = expiresAt + BigInt(SLOT) + 1n
+	const { result, next } = await narrow(
+		[view(revertedAt40, START), view({ status: "dropped" }, past - 1n), view({ status: "dropped" }, past), view(revertedAt40, past)],
+		{ expiresAt },
+	)
+	const held = () => result.current.blocked("unshield", OTHER)
+	await next()
+	await next()
+	expect(held(), "the first view past it starts the count").toBe("WAIT_REVERTED")
+	await next()
+	await waitFor(() => expect(held()).toBeNull())
+	expect(past).toBeLessThan(BOUND)
+})
+
 test("an included view past the deadline whose landing finds the lock taken starts no count: the next view past it keeps the hold", async () => {
 	const { lock, read, next } = await narrow([
 		view(revertedAt40, START),
@@ -770,6 +791,71 @@ test("Refresh keeps a held send it reads dropped held, as one it reads pending",
 		await result.current.check()
 	})
 	expect([aztec.mock.calls.length, result.current.blocked("unshield", FROM)]).toEqual([1, "TX_UNSETTLED"])
+})
+
+const EXPIRES = 20_000n
+const PAST = EXPIRES + BigInt(SLOT) + 1n
+/** A send whose wait for its block ended unanswered, with the deadline the page read from the node's pool. */
+const unansweredBy =
+	(expiresAt?: bigint) =>
+	async (on: SendHooks): Promise<Sent> => {
+		on.handedOff()
+		return { status: "unconfirmed", txHash: TX_HASH, ...(expiresAt === undefined ? {} : { expiresAt }) }
+	}
+
+test("Refresh releases a held send it reads dropped once two views, the second asked after the first returned, put the checkpointed tip past its own deadline, and says it expired until dismissed", async () => {
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
+	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockResolvedValue(view({ status: "dropped" }, PAST, null))
+	const { result } = tx({ receipts: receiptsOf(aztec, read) })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unansweredBy(EXPIRES), { ...OPTS, recipient: OTHER })
+	})
+	expect(result.current.blocked("transferPrivate", FROM)).toBe("TX_UNSETTLED")
+	await act(async () => {
+		await result.current.check()
+	})
+	expect([result.current.blocked("transferPrivate", FROM), result.current.claimBlocked(FROM)]).toEqual([null, null])
+	expect(read.mock.calls).toEqual([[TX_HASH], [TX_HASH]])
+	expect(result.current.expired).toEqual([{ txHash: TX_HASH, from: FROM, action: "transferPrivate", amount: 5n, recipient: OTHER }])
+	act(() => result.current.dismiss(TX_HASH))
+	expect(result.current.expired).toEqual([])
+})
+
+test.each([
+	{ why: "its deadline was never read", expiresAt: undefined, views: [] as (RevertView | Error)[], asked: 0 },
+	{
+		why: "the tip is only at the deadline and a slot",
+		expiresAt: EXPIRES,
+		views: [view({ status: "dropped" }, PAST - 1n, null)],
+		asked: 1,
+	},
+	{
+		why: "the second view reads it pending",
+		expiresAt: EXPIRES,
+		views: [view({ status: "dropped" }, PAST, null), view({ status: "pending" }, PAST, null)],
+		asked: 2,
+	},
+	{ why: "the second view fails", expiresAt: EXPIRES, views: [view({ status: "dropped" }, PAST, null), new Error("down")], asked: 2 },
+	{ why: "the view reads it included", expiresAt: EXPIRES, views: [view({ status: "success" }, PAST, null)], asked: 1 },
+])("Refresh keeps a held send it reads dropped held when $why, and shows no expiry", async ({ expiresAt, views, asked }) => {
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
+	const read = vi.fn<ReceiptPort["aztecRevertView"]>()
+	for (const v of views) {
+		if (v instanceof Error) read.mockRejectedValueOnce(v)
+		else read.mockResolvedValueOnce(v)
+	}
+	const { result } = tx({ receipts: receiptsOf(aztec, read) })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unansweredBy(expiresAt), OPTS)
+	})
+	await act(async () => {
+		await result.current.check()
+	})
+	expect([result.current.blocked("transferPrivate", FROM), read.mock.calls.length, result.current.expired]).toEqual([
+		"TX_UNSETTLED",
+		asked,
+		[],
+	])
 })
 
 test.each(["transferPrivate", "openRequest"] as const)(

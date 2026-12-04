@@ -145,7 +145,18 @@ hash, there is no deadline, and a transaction never read again as included or fi
 until the page reloads. The page assumes one server answers each such request: an endpoint whose
 servers answer one request's calls separately, or two requests from servers that are each catching
 up, can end the hold early. That, and an Ethereum reorganisation deep enough to replace checkpoints
-from before that slot, are stated limits. For a ragequit and a request payment the page does not
+from before that slot, are stated limits.
+
+Right after the wallet returns a transaction's hash, the page reads the transaction's own deadline from
+the node's pool, a few times while the pool does not list it yet. It keeps the deadline only from a
+transaction whose hash, rebuilt from its data, is the wallet's. With that deadline, a reverted checked
+spend's hold uses it instead of its block's timestamp plus 30 minutes, and a send that holds its
+account ends differently: a Refresh that reads it unknown to the node asks the node twice more in the
+single request above, the second time after the first returned. If both put a checkpointed block more
+than one slot past the deadline and still read the transaction unknown, it can no longer land: the page
+ends the hold and says, until dismissed, that the send expired and nothing moved. The same stated
+limits apply. Without the deadline, such a send holds its account until a Refresh reads it included,
+or until the page reloads. For a ragequit and a request payment the page does not
 read a reverted transaction again, so one included after its block was replaced is
 not shown.
 

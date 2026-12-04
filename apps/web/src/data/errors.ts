@@ -154,11 +154,11 @@ const MESSAGES: Record<UiCode, string> = {
 	PUBLIC_WITHDRAW_REVERTED:
 		"The withdrawal reverted, which can happen when your public balance fell below the amount before it landed, for example after a send from another tab or device. The fee was sponsored. Until its block is final, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. So that a second withdrawal from this public balance cannot pay the payee again, Withdraw to Ethereum from it waits until the page reads that transaction reverted in a finalized block, then opens by itself. If it stays closed, the network may no longer know the transaction: check your wallet's activity first, then reload.",
 	TX_DROPPED:
-		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
+		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it.",
 	TX_UNCONFIRMED:
 		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
 	TX_UNSETTLED:
-		"Your last send from this account may still land on Aztec. Refresh on Balances checks again. The account opens once the page knows how that send ended, so the same funds cannot go out twice.",
+		"Your last send from this account may still land on Aztec. Refresh on Balances checks again. The account opens once the page knows how that send ended, included or past its deadline without being included, so the same funds cannot go out twice.",
 	TX_UNSETTLED_NO_HASH:
 		"Your last send from this account may have gone out, and the page has no transaction to check. Sending and claiming stay closed until you reload; check your wallet's activity first, or the same funds can go out twice.",
 	WAIT_FINALITY:

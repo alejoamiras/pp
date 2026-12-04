@@ -96,10 +96,10 @@ export function fixtureReceipts(w: World): ReceiptPort {
 	return {
 		aztec,
 		async aztecRevertView(txHash, blockHash) {
-			const block = Number(BigInt(blockHash))
+			const block = blockHash === undefined ? null : Number(BigInt(blockHash))
 			return {
 				receipt: await aztec(txHash),
-				blockTime: block <= w.aztecBlock() ? w.aztecTimeAt(block) : null,
+				blockTime: block !== null && block <= w.aztecBlock() ? w.aztecTimeAt(block) : null,
 				checkpointed: w.aztecTime(),
 				slotSeconds: FIXTURE_SLOT_SECONDS,
 			}

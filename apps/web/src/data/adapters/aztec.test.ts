@@ -1,7 +1,7 @@
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import { ExecutionPayload, Tx } from "@aztec-labs/aztec.js/tx"
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
@@ -23,6 +23,7 @@ import {
 	grantedPayload,
 	noteValues,
 	readReceipt,
+	readExpiry,
 	readRevertView,
 	registerScoped,
 	SPONSOR_READ_MS,
@@ -568,6 +569,21 @@ describe("a revert view", () => {
 		await expect(view({ receipt: { txHash: TX, status: "dropped" } })).resolves.toMatchObject({ receipt: { status: "dropped" } })
 	})
 
+	test("without a block hash asks no block, and reads no block time", async () => {
+		const n = node(answers({ receipt: { txHash: TX, status: "dropped" } }))
+		await expect(readRevertView("http://node", TX, undefined, n.fetchFn)).resolves.toEqual({
+			receipt: { status: "dropped" },
+			blockTime: null,
+			checkpointed: 4000n,
+			slotSeconds: 72,
+		})
+		expect((n.bodies[0] as { method: string; params: unknown[] }[]).map((c) => [c.method, c.params[0]])).toEqual([
+			["node_getBlockData", "checkpointed"],
+			["node_getL1Constants", undefined],
+			["node_getTxReceipt", TX],
+		])
+	})
+
 	test("refuses an answer missing a call or giving one twice, one with an error, a failed request, another transaction's receipt, and a malformed time or slot", async () => {
 		const view = (n: ReturnType<typeof node>) => readRevertView("http://node", TX, BLOCK_HASH, n.fetchFn)
 		// The block call is the one whose missing or failed answer would otherwise read as a block the server lacks.
@@ -579,6 +595,73 @@ describe("a revert view", () => {
 		await expect(view(node(answers({ tip: "-1" })))).rejects.toThrow()
 		await expect(view(node(answers({ block: { result: header("0x3e8") } }))), "a block with no hash").rejects.toThrow()
 		for (const slot of [0, 1.5]) await expect(view(node(answers({ slot }))), `slot ${slot}`).rejects.toThrow()
+	})
+})
+
+describe("a sent transaction's deadline", () => {
+	const settled = () => new Promise((r) => setTimeout(r, 20))
+	/** A real transaction, its hash rebuilt from its data, and the same with its deadline moved under the old hash. */
+	async function txs() {
+		const tx = Tx.random()
+		await tx.recomputeHash()
+		const data = Object.assign(Object.create(Object.getPrototypeOf(tx.data)), tx.data, {
+			expirationTimestamp: tx.data.expirationTimestamp + 1n,
+		})
+		const moved = Tx.from({ ...tx, data })
+		return { tx, moved }
+	}
+
+	test("is the transaction's own, read from the pool until it lists it, and the hash is rebuilt from data that holds it", async () => {
+		const { tx, moved } = await txs()
+		expect(await moved.validateTxHash(), "the deadline is under the hash").toBe(false)
+		const getTxByHash = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("busy")).mockResolvedValue(tx)
+		const stop = readExpiry({ getTxByHash }, tx.txHash, 0)
+		await vi.waitFor(() => expect(getTxByHash).toHaveBeenCalledTimes(3))
+		await settled()
+		expect([stop(), getTxByHash.mock.calls.length]).toEqual([tx.data.expirationTimestamp, 3])
+		expect(getTxByHash.mock.calls[0]?.[1]).toEqual({ includeProof: false })
+	})
+
+	test.each([
+		{ why: "a transaction whose data no longer gives its hash", answer: "moved" },
+		{ why: "another transaction", answer: "other" },
+		{ why: "none, five times", answer: "none" },
+	] as const)("is unknown for $why", async ({ answer }) => {
+		const { tx, moved } = await txs()
+		const served = { moved, other: Tx.random(), none: undefined }[answer]
+		const getTxByHash = vi.fn().mockResolvedValue(served)
+		const stop = readExpiry({ getTxByHash }, tx.txHash, 0)
+		await vi.waitFor(() => expect(getTxByHash).toHaveBeenCalledTimes(5))
+		await settled()
+		expect([stop(), getTxByHash.mock.calls.length]).toEqual([undefined, 5])
+	})
+
+	test("stops reading once stopped, and a read that answers after it is dropped", async () => {
+		const { tx } = await txs()
+		let answer = (_: Tx) => {}
+		const getTxByHash = vi.fn(() => new Promise<Tx>((r) => (answer = r)))
+		const stop = readExpiry({ getTxByHash }, tx.txHash, 0)
+		expect(stop()).toBeUndefined()
+		answer(tx)
+		await settled()
+		expect([stop(), getTxByHash.mock.calls.length]).toEqual([undefined, 1])
+	})
+
+	test("rides on the send's answer when the pool listed it, and a node that cannot say leaves it out", async () => {
+		const { tx } = await txs()
+		const r = rig()
+		r.wallet.sendTx.mockResolvedValue({ txHash: tx.txHash as never })
+		// The block comes after the pool's answer, as it does on a network.
+		r.node.getTxReceipt.mockImplementation(async () => {
+			await new Promise((w) => setTimeout(w, 200))
+			return receipt(true)
+		})
+		const node = { ...r.node, getTxByHash: vi.fn(async () => tx) }
+		const d = { ...r.d, node: node as never }
+		const send = (deps: AztecDeps) =>
+			sendThroughWallet(deps, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
+		await expect(send(d)).resolves.toMatchObject({ status: "success", expiresAt: tx.data.expirationTimestamp })
+		await expect(send(r.d)).resolves.not.toHaveProperty("expiresAt")
 	})
 })
 
