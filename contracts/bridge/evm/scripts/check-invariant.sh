@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The invariant campaigns, under whatever FOUNDRY_PROFILE is set. Each run of
 # ProcessorPortalInvariant appends `replays,forgedLanded,reserveHits,guardHits,calls,reverts,
-# sweepsLanded,underlyingRefused,underlyingMoved,callersRefused` to a stats file this invocation owns. A
-# campaign in which the Outbox never refused a replay, no forged payout landed, the reserve or the
-# reentrancy guard never refused, no sweep landed, or a sweep was never refused for naming the clone's
+# sweepsLanded,underlyingRefused,underlyingMoved,callersRefused,nativeSweepsLanded` to a stats file this
+# invocation owns. A campaign in which the Outbox never refused a replay, no forged payout landed, the
+# reserve or the reentrancy guard never refused, no sweep or no ether sweep landed, or a sweep was never
+# refused for naming the clone's
 # own token, for moving it through a second address, or for its caller proves nothing about those
 # paths, so each total must be non-zero. Each PortalFactoryInvariant run appends
 # `handoffs,newOwnerPauses,refusedTransfers,refusedAccepts,refusedRenounces` to another; a walk that
@@ -32,12 +33,12 @@ for f in "$stats" "$factory"; do
 	fi
 done
 awk -F, '
-	{ replays += $1; forged += $2; reserve += $3; guard += $4; calls += $5; reverts += $6; swept += $7; own += $8; moved += $9; callers += $10 }
+	{ replays += $1; forged += $2; reserve += $3; guard += $4; calls += $5; reverts += $6; swept += $7; own += $8; moved += $9; callers += $10; native += $11 }
 	END {
 		printf "portal campaign: %d runs, %d handler calls, %d reverted (%.1f%%)\n", NR, calls, reverts, 100 * reverts / calls
 		printf "  replays the Outbox refused %d, forged payouts landed %d, ExceedsReserve hits %d, guard hits %d\n", replays, forged, reserve, guard
-		printf "  sweeps landed %d, refused for the own token %d, UnderlyingMoved %d, refused callers %d\n", swept, own, moved, callers
-		if (replays == 0 || forged == 0 || reserve == 0 || guard == 0 || swept == 0 || own == 0 || moved == 0 || callers == 0) {
+		printf "  sweeps landed %d (ether %d), refused for the own token %d, UnderlyingMoved %d, refused callers %d\n", swept, native, own, moved, callers
+		if (replays == 0 || forged == 0 || reserve == 0 || guard == 0 || swept == native || native == 0 || own == 0 || moved == 0 || callers == 0) {
 			print "::error::the portal campaign never reached one of the paths above"
 			exit 1
 		}

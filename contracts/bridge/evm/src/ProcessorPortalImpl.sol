@@ -28,8 +28,9 @@ import {BridgeMessageV1} from "./libraries/BridgeMessageV1.sol";
 /// follows it, and it reverts the whole bridge. An exit pays at most `grossAccepted - totalPaid`, so
 /// a forged Outbox message can take no more than what this clone holds for the bridge, and a
 /// donation is never payable. The guardian can sweep other tokens and ether sent here by mistake,
-/// never this clone's own token: a sweep writes no storage and must leave that token's balance
-/// exactly where it was, so every settle sees the state it would have seen without it.
+/// never this clone's own token: a sweep writes no storage here, and that token's balance after the
+/// call must equal its balance before, so every settle of this clone sees the state it would have
+/// seen without the sweep.
 contract ProcessorPortalImpl is ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 

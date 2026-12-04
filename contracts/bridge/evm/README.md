@@ -90,7 +90,7 @@ and storage and a harness that declares nothing but a forwarding constructor and
 ## Threat model: the factory-bound portal
 
 What a clone trusts: the factory it was cloned from (immutable `FACTORY = msg.sender`, whose entry
-pause it reads), the Aztec registry the factory bound at construction (Inbox, Outbox and version are
+pause it reads, and whose owner it reads as the only caller of its sweep), the Aztec registry the factory bound at construction (Inbox, Outbox and version are
 implementation immutables), and its own token (an immutable arg in its bytecode: nothing to
 repoint, no initializer to front-run). What the factory reads from a token is sampled once,
 gas-capped and bounded: a hostile `name()`/`symbol()` can only poison the two cosmetic words
@@ -105,9 +105,11 @@ settles revert (the token's own error or `InexactTransfer`), and the clone's who
 The remaining trust is the guardian. The entry pause is unbounded in time by design and can keep
 entries closed indefinitely, but it never moves funds and never blocks an exit. The sweep moves
 value: the guardian can take every stray token and all ether in a clone (no user is owed either, but
-its key now handles funds). It cannot move the clone's own token, through its address or through any
-address that shares its balance, and it changes no counter, so no exit can be refused because of a
-sweep.
+its key now handles funds). A successful sweep leaves the swept clone's balance of its own token equal
+to what it was before the call (a before-and-after comparison, so the token's address and any address
+that shares its balance are both refused), and it writes none of that clone's counters, so none of its
+exits can be refused because of the sweep. Callbacks during a sweep (a stray's hook, an ether
+recipient) can still act on other clones as anyone can, under each clone's own rules.
 
 Sweep limits:
 - The balance check proves only that no balance of the clone's token moved during the call. A token
@@ -118,7 +120,7 @@ Sweep limits:
 - The guardian can make a clone call `transfer(address,uint256)` on any address. The bound vault,
   the Inbox, the Outbox and the factory have no such function.
 - Strays and ether sent to the implementation itself stay stuck (its `underlying()` reverts). So does
-  ether sent to `predictPortal(token)` for a token that can never get a portal.
+  any token or ether sent to `predictPortal(token)` for a token that can never get a portal.
 - A clone of an earlier generation runs its own implementation, which has no sweep.
 
 ## Value-token hard-blockers (must clear before any deployment with value)

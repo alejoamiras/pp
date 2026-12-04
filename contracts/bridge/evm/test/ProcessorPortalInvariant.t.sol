@@ -29,8 +29,8 @@ import {DoubleEntryERC20} from "./mocks/SweepAssets.sol";
 /// Every property is checked on real balances, per payee. One invariant function means one campaign.
 /// Each run appends its counts in `afterInvariant`, and `scripts/check-invariant.sh` requires the
 /// campaign totals of Outbox-refused replays, landed forged payouts, reserve hits, guard hits, landed
-/// sweeps, refused sweeps of the clone's own token, `UnderlyingMoved` refusals and refused sweep callers
-/// to be non-zero, so a walk that never reaches a property cannot pass for one that holds it.
+/// sweeps, landed ether sweeps, refused sweeps of the clone's own token, `UnderlyingMoved` refusals and
+/// refused sweep callers to be non-zero, so a walk that never reaches a property cannot pass for one that holds it.
 contract ProcessorPortalInvariantTest is Test {
     string internal constant STATS_DIR = "out/invariant-stats";
     string internal constant STATS = "out/invariant-stats/ProcessorPortalInvariant.csv";
@@ -143,6 +143,7 @@ contract PortalHandler is Test {
     uint256 internal reserveHits;
     uint256 internal guardHits;
     uint256 internal sweepsLanded;
+    uint256 internal nativeSweepsLanded;
     uint256 internal underlyingRefused;
     uint256 internal underlyingMoved;
     uint256 internal callersRefused;
@@ -308,12 +309,16 @@ contract PortalHandler is Test {
         (bool ok, bytes memory err) = native
             ? address(c).call(abi.encodeCall(ProcessorPortalImpl.sweepNative, (SWEEP_TO, amount)))
             : address(c).call(abi.encodeCall(ProcessorPortalImpl.sweep, (asset, SWEEP_TO, amount)));
-        if (tokens[i].balanceOf(address(c)) != held && ok) sweepMovedUnderlying++;
+        if (tokens[i].balanceOf(address(c)) != held) sweepMovedUnderlying++;
         if (ok) {
             sweepsLanded++;
             if (caller != GUARDIAN) sweptByStranger++;
-            if (native) etherSwept[i] += amount;
-            else straySwept[i] += amount;
+            if (native) {
+                etherSwept[i] += amount;
+                nativeSweepsLanded++;
+            } else {
+                straySwept[i] += amount;
+            }
             return;
         }
         reverts++;
@@ -341,8 +346,8 @@ contract PortalHandler is Test {
         }
     }
 
-    /// `replays,forgedLanded,reserveHits,guardHits,calls,reverts,sweepsLanded,underlyingRefused,underlyingMoved,callersRefused`,
-    /// one line per run.
+    /// `replays,forgedLanded,reserveHits,guardHits,calls,reverts,sweepsLanded,underlyingRefused,underlyingMoved,
+    /// callersRefused,nativeSweepsLanded`, one line per run.
     function statsLine() external view returns (string memory) {
         return string.concat(
             vm.toString(replays),
@@ -363,7 +368,9 @@ contract PortalHandler is Test {
             ",",
             vm.toString(underlyingMoved),
             ",",
-            vm.toString(callersRefused)
+            vm.toString(callersRefused),
+            ",",
+            vm.toString(nativeSweepsLanded)
         );
     }
 

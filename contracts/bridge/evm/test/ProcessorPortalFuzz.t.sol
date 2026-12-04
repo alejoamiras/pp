@@ -214,7 +214,14 @@ contract ProcessorPortalFuzzTest is PortalFixture {
     }
 
     /// Nobody but the factory's owner sweeps, whatever the asset, recipient or amount.
-    function testFuzz_sweep_refusesEveryOtherCaller(address caller, address to, uint256 amount, bool native) public {
+    function testFuzz_sweep_refusesEveryOtherCaller(
+        address caller,
+        address asset,
+        bool pickAsset,
+        address to,
+        uint256 amount,
+        bool native
+    ) public {
         vm.assume(caller != GUARDIAN);
         PlainERC20 stray = new PlainERC20("Stray", "STR");
         stray.mint(address(portal), 1000);
@@ -223,7 +230,7 @@ contract ProcessorPortalFuzzTest is PortalFixture {
         vm.prank(caller);
         vm.expectRevert(ProcessorPortalImpl.NotGuardian.selector);
         if (native) portal.sweepNative(to, amount);
-        else portal.sweep(address(stray), to, amount);
+        else portal.sweep(pickAsset ? asset : address(stray), to, amount);
         assertEq(stray.balanceOf(address(portal)), 1000);
         assertEq(address(portal).balance, 1000);
         _assertNothingMoved();

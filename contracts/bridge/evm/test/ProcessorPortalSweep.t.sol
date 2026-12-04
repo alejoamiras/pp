@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.8.27;
 
-import {Ownable} from "@oz/access/Ownable.sol";
 import {Clones} from "@oz/proxy/Clones.sol";
 import {IERC20} from "@oz/token/ERC20/IERC20.sol";
 import {ReentrancyGuardTransient} from "@oz/utils/ReentrancyGuardTransient.sol";
@@ -150,7 +149,7 @@ contract ProcessorPortalSweepTest is PortalFixture {
     /// Every state-changing entry shares the clone's lock, so a stray's transfer hook or an ether
     /// recipient that calls back into the same clone is refused by the guard, and the sweep still lands.
     function test_sweep_callbacksIntoTheSameClone_hitTheGuard() public {
-        bytes[4] memory entries = _entriesOn();
+        bytes[5] memory entries = _entriesOn();
         for (uint256 i; i < entries.length; ++i) {
             HookedERC20 hooked = new HookedERC20();
             hooked.mint(address(portal), 10);
@@ -170,6 +169,27 @@ contract ProcessorPortalSweepTest is PortalFixture {
             assertFalse(recipient.lastOk(), "a callback got past the guard");
             assertEq(recipient.lastReturn(), _err(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector));
         }
+        _assertReserveUntouched(portal, RESERVE, 0);
+    }
+
+    /// A callback that donates the clone's own token moves its balance, so the sweep reverts with the
+    /// donation and its own transfer: a hostile stray or recipient can only block its own sweep.
+    function test_sweep_callbackThatDonatesTheOwnToken_revertsBoth() public {
+        HookedERC20 hooked = new HookedERC20();
+        hooked.mint(address(portal), 10);
+        token.mint(address(hooked), 1);
+        hooked.arm(address(token), abi.encodeCall(IERC20.transfer, (address(portal), 1)));
+        _expectSweepRefused(GUARDIAN, address(hooked), TO, 10, _err(ProcessorPortalImpl.UnderlyingMoved.selector));
+        assertEq(hooked.balanceOf(address(portal)), 10, "the stray left");
+        assertEq(token.balanceOf(address(hooked)), 1, "the donation stayed");
+
+        EtherRecipient recipient = new EtherRecipient();
+        token.mint(address(recipient), 1);
+        recipient.arm(address(token), abi.encodeCall(IERC20.transfer, (address(portal), 1)));
+        vm.deal(address(portal), 1);
+        _expectNativeRefused(GUARDIAN, address(recipient), 1, _err(ProcessorPortalImpl.UnderlyingMoved.selector));
+        assertEq(address(portal).balance, 1, "the ether left");
+        assertEq(token.balanceOf(address(recipient)), 1, "the donation stayed");
         _assertReserveUntouched(portal, RESERVE, 0);
     }
 
@@ -207,7 +227,7 @@ contract ProcessorPortalSweepTest is PortalFixture {
         _bridge(b, 500);
     }
 
-    function _entriesOn() internal returns (bytes[4] memory entries) {
+    function _entriesOn() internal returns (bytes[5] memory entries) {
         (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, 1, SECRET_HASH);
         entries[0] = abi.encodeCall(
             ProcessorPortalImpl.settleRagequit, (PAYEE, 1, 0x1abe1, Epoch.wrap(1), 1, 0, new bytes32[](0))
@@ -215,6 +235,8 @@ contract ProcessorPortalSweepTest is PortalFixture {
         entries[1] = abi.encodeCall(ProcessorPortalImpl.bridgeFromPool, (proof, _notes(), SECRET_HASH));
         entries[2] = abi.encodeCall(ProcessorPortalImpl.sweep, (address(stray), TO, 1));
         entries[3] = abi.encodeCall(ProcessorPortalImpl.sweepNative, (TO, 1));
+        entries[4] =
+            abi.encodeCall(ProcessorPortalImpl.settlePublicExit, (PAYEE, 1, Epoch.wrap(1), 1, 0, new bytes32[](0)));
     }
 
     function _assertReserveUntouched(ProcessorPortalImpl p, uint256 gross, uint256 paid) internal view {

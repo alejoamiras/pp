@@ -1,6 +1,6 @@
 /**
  * The R46 rule as one check both opening paths share, and the guardian's two writes. A pool spend
- * accepted while no hub can claim its message is stuck (a clone has no sweep), so entries open only
+ * accepted while no hub can claim its message is stuck (a clone never sweeps its own token), so entries open only
  * once every binding reads back as expectations fixed before the deploy, never as the chain reports
  * them. Node only.
  */

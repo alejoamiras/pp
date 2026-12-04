@@ -43,7 +43,7 @@ export type DeployBridgeOptions = {
 	pool: { poolVault: Address; asset: Address }
 	/** The factory's deployer, and its guardian unless `guardian` is given. */
 	deployerKey: Hex
-	/** The factory's owner, the only key that opens or pauses entries; default the deployer. A
+	/** The factory's owner, the only key that opens or pauses entries and sweeps a clone's strays; default the deployer. A
 	 *  generation with its own guardian opens through `openDeployedEntries`, never `openBridgeEntries`. */
 	guardian?: Address
 	/** The ASP registry's operators; absent, the hub and its token get the zero registry. */

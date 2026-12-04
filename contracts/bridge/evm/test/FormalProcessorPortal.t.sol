@@ -32,11 +32,12 @@ import {SymbolicVault} from "./mocks/SymbolicVault.sol";
 ///   Both settle proofs start from a symbolic earlier payout and donation (`_partlyPay`), so they
 ///   cover every partly paid reserve, not only a fresh clone.
 ///   check_settle_badPayeeOrLabel_reverts — payee 0, the clone itself, or a ragequit label 0 or ≥ p
-///   check_sweep_neverMovesReserve — for any caller, recipient and amount, a sweep of the clone's own
-///     token, a plain stray or that token's second address (the clone's token is a `DoubleEntryERC20`)
-///     lands only for the guardian and the stray, moves exactly `amount` of it, and leaves
-///     `grossAccepted`, `totalPaid` and the reserve as they were; every valid guardian sweep of the stray
-///     lands. Its canary is `ProcessorPortalSweepTest.test_sweep_doubleEntry_refusedWhereUncheckedDrains`.
+///   check_sweep_neverMovesReserve — for any caller, recipient, amount and pause state, a sweep of the
+///     clone's own token, a plain stray or that token's second address (the clone's token is a
+///     `DoubleEntryERC20`) lands exactly when the guardian names the stray with a valid recipient and a
+///     non-zero amount it holds, then moves exactly `amount` of it to `to`, and always leaves
+///     `grossAccepted`, `totalPaid` and the reserve as they were. Its canary is
+///     `ProcessorPortalSweepTest.test_sweep_doubleEntry_refusedWhereUncheckedDrains`.
 ///
 /// halmos passes any path that reverts, so each success call sits in a try whose catch fails the
 /// proof: valid inputs must succeed, which is what makes "in either pause state" a claim and not a
@@ -297,10 +298,10 @@ contract FormalProcessorPortalTest is Test {
         _assertSettleRefused(ragequit, payee, amount, label, expected);
     }
 
-    // ─── Canaries (forge): each refusal's guard is what stops the call ────────
-
-    /// Each pair differs only in the guarded condition: refused by the portal, then the trap.
-    function check_sweep_neverMovesReserve(address caller, uint8 assetChoice, address to, uint256 amount) public {
+    function check_sweep_neverMovesReserve(address caller, uint8 assetChoice, address to, uint256 amount, bool paused)
+        public
+    {
+        _pause(paused);
         uint8 pick = assetChoice % 3;
         address asset =
             pick == 0 ? address(token) : pick == 1 ? address(stray) : DoubleEntryERC20(address(token)).LEGACY();
@@ -308,23 +309,26 @@ contract FormalProcessorPortalTest is Test {
         uint256 paid = clone.totalPaid();
         uint256 held = token.balanceOf(address(clone));
         uint256 strayHeld = stray.balanceOf(address(clone));
+        uint256 received = stray.balanceOf(to);
+        bool valid = caller == GUARDIAN && pick == 1 && to != address(0) && to != address(clone) && amount > 0
+            && amount <= strayHeld;
 
         vm.prank(caller);
         (bool ok,) = address(clone).call(abi.encodeCall(ProcessorPortalImpl.sweep, (asset, to, amount)));
 
+        assert(ok == valid);
         if (ok) {
-            assert(caller == GUARDIAN);
-            assert(pick == 1);
             assert(stray.balanceOf(address(clone)) == strayHeld - amount);
-        } else {
-            bool valid = to != address(0) && to != address(clone) && amount > 0 && amount <= strayHeld;
-            assert(!(caller == GUARDIAN && pick == 1 && valid));
+            assert(stray.balanceOf(to) == received + amount);
         }
         assert(clone.grossAccepted() == gross);
         assert(clone.totalPaid() == paid);
         assert(token.balanceOf(address(clone)) == held);
     }
 
+    // ─── Canaries (forge): each refusal's guard is what stops the call ────────
+
+    /// Each pair differs only in the guarded condition: refused by the portal, then the trap.
     function test_canary_eachBridgeGuardStandsBeforeTheVault() public {
         vault.setMode(SymbolicVault.Mode.Trap);
         bytes memory trapped = abi.encodeWithSelector(SymbolicVault.VaultCalled.selector);
