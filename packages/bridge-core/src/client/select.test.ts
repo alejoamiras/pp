@@ -51,14 +51,14 @@ describe("selectBridgeNotes", () => {
 			],
 		],
 		[
-			"past every room, the fewest notes go whole, the smallest on a tie, and the rest up to their room",
+			"past every room, the fewest notes go past it, the rest paying their room",
 			four,
 			238n,
 			[
-				[2n, 99n],
-				[4n, 59n],
-				[3n, 50n],
-				[1n, 30n],
+				[2n, 100n],
+				[4n, 60n],
+				[3n, 49n],
+				[1n, 29n],
 			],
 		],
 		[
@@ -74,9 +74,9 @@ describe("selectBridgeNotes", () => {
 		expect(picks(selectBridgeNotes(input([...notes]), amount))).toEqual(expected)
 	})
 
-	it("names the picks that spend a note whole only past the most its notes' room moves", () => {
+	it("names the picks past their note's room only past the most its notes' room moves", () => {
 		expect(selectBridgeNotes(input(four), 236n)).toMatchObject({ exposed: [], undrained: 236n })
-		expect(selectBridgeNotes(input(four), 238n)).toMatchObject({ exposed: [3n, 1n], undrained: 236n })
+		expect(selectBridgeNotes(input(four), 238n)).toMatchObject({ exposed: [2n, 4n], undrained: 236n })
 		expect(selectBridgeNotes(input(four), 240n)).toMatchObject({ exposed: [2n, 4n, 3n, 1n] })
 	})
 

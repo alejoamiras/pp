@@ -84,7 +84,7 @@ export function bridgeableMax(i: SelectionInput): bigint {
 
 /**
  * The picks for `amount`, deterministically: the fewest notes whose room covers it, sharing it evenly up to their
- * room, so no pick spends a note whole; past what the room of `maxBatch` notes covers, the fewest notes among the
+ * room, so no pick takes all, or nearly all, of a note; past what the room of `maxBatch` notes covers, the fewest notes among the
  * largest are exposed (`splitWithoutDraining`). Picks run largest note first. Never throws; the same input gives the
  * same picks.
  */
