@@ -141,9 +141,9 @@ paying the same address again could pay it twice. A ragequit is never held, and 
 same after a withdrawal from that account's public balance or from any label reverts. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
-deadline too. Without the reverted block's timestamp, which the page reads only by that block's
-hash, there is no deadline, and a transaction never read again as included or final keeps the hold
-until the page reloads. The page assumes one server answers each such request: an endpoint whose
+deadline too. Without the transaction's own deadline (below) and without the reverted block's
+timestamp, which the page reads only by that block's hash, there is no deadline, and a transaction
+never read again as included or final keeps the hold until the page reloads. The page assumes one server answers each such request: an endpoint whose
 servers answer one request's calls separately, or two requests from servers that are each catching
 up, can end the hold early. That, and an Ethereum reorganisation deep enough to replace checkpoints
 from before that slot, are stated limits.
