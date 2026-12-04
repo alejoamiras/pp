@@ -30,7 +30,7 @@ describe("class pins", () => {
 	})
 
 	test("a file awaiting its deploy pins the token class this tree builds", async () => {
-		expect(AWAITING).toEqual([])
+		expect(AWAITING).toEqual(["testnet-own-g5.json", "testnet-pool1-g5.json"])
 		for (const name of AWAITING) expect(BigInt(parse(name).expected?.tokenClassId ?? 0), name).toBe(BigInt(await treeTokenClassId()))
 	})
 
