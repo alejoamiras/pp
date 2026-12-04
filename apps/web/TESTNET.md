@@ -17,8 +17,8 @@ need").
   `bun run --cwd packages/pp-env fetch`. The browser check (step 3) needs Playwright's Chromium:
   `apps/web/node_modules/.bin/playwright install chromium` (add `--with-deps` once on a fresh
   machine; it installs system packages and needs root).
-- **The deployment file:** the own pool's is `packages/testnet/deployments/testnet-own-g4.json` and
-  pool1's is `packages/testnet/deployments/testnet-pool1-g4.json`, each with its `pool` and `bridge`
+- **The deployment file:** the own pool's is `packages/testnet/deployments/testnet-own-g5.json` and
+  pool1's is `packages/testnet/deployments/testnet-pool1-g5.json`, each with its `pool` and `bridge`
   sections. Use a file only if `verify-deployment` passed on it before the factory was opened with
   `open`. Once it is open, `verify-deployment --opened --bot` runs the same checks with the entries
   required open; without `--opened` it refuses an opened deployment.
@@ -26,7 +26,7 @@ need").
   also `asp --any-depositor --owner <canary owner> --owner <demo owner>`. The mock ASP always approves
   the deposits of the owners it is given, each the file's canary owner (`expected.canaryOwner`, the
   canary's account) or demo owner (`expected.demoOwner`, the hand test's owner), and anyone else's
-  within the file's `mockAsp` bounds (`testnet-own-g4.json`: 1,000 tUSD per deposit, 100,000 tUSD and
+  within the file's `mockAsp` bounds (`testnet-own-g5.json`: 1,000 tUSD per deposit, 100,000 tUSD and
   2,000 labels in total, one root post per 120 s). A change to the owners or to `mockAsp` restarts the
   ASP only once the same command with `--dry-run --previous <the running ASP's loopback URL>` has passed;
   if it refuses, keep the running ASP. The running ASP can still post between the dry run and its stop,
@@ -213,7 +213,7 @@ entries differ:
   that post, a deposit approved since the last one shows as "Not found in the latest list" ("Not enabled
   yet" once shielded), and Send and Unshield stay closed for it.
 - The own pool's bot batches the same way, at most once every 2 minutes of Aztec chain time
-  (`botListCadenceSec: 120` in `testnet-own-g4.json`): a label approved or shielded within 2 minutes of
+  (`botListCadenceSec: 120` in `testnet-own-g5.json`): a label approved or shielded within 2 minutes of
   its last change post waits for the next. Chain time moves in 72-second slots, so a shield's label
   takes up to about 3 minutes instead of about 30 seconds. The wait is shorter than the bot's 5-minute
   heartbeat, so its posted root gets no older than without the cadence.
@@ -226,20 +226,20 @@ the key file. The operator runs them from the repository's root, with `<factory>
 `bridge.factory`. To open:
 
 ```sh
-bun packages/testnet/src/cli/open.ts packages/testnet/deployments/testnet-pool1-g4.json --factory <factory>
+bun packages/testnet/src/cli/open.ts packages/testnet/deployments/testnet-pool1-g5.json --factory <factory>
 ```
 
 To pause:
 
 ```sh
-bun packages/testnet/src/cli/pause.ts packages/testnet/deployments/testnet-pool1-g4.json --factory <factory>
+bun packages/testnet/src/cli/pause.ts packages/testnet/deployments/testnet-pool1-g5.json --factory <factory>
 ```
 
 `pause` exits 0 only once the pause is final. After a `pause-failed` line, follow
 `packages/testnet/README.md`.
 
 While the entries are open, check the deployment with
-`bun packages/testnet/src/cli/verify-deployment.ts packages/testnet/deployments/testnet-pool1-g4.json --opened --bot`.
+`bun packages/testnet/src/cli/verify-deployment.ts packages/testnet/deployments/testnet-pool1-g5.json --opened --bot`.
 It reads only, and fails if the entries are paused. Once they are paused again, drop `--opened`.
 
 ### pool1's bot and app as user units
@@ -265,7 +265,7 @@ systemd-run --user --unit=pp-pool1-bot --description="pp pool1 ASP bot" \
   -p StandardError=append:"$HOME/.cache/pp/testnet/pool1/serve/bot.log" \
   --working-directory="$PWD" \
   /usr/bin/env -i PATH="$HOME/.bun/bin:/usr/bin:/bin" "$HOME/.bun/bin/bun" \
-  packages/testnet/src/cli/bot.ts packages/testnet/deployments/testnet-pool1-g4.json
+  packages/testnet/src/cli/bot.ts packages/testnet/deployments/testnet-pool1-g5.json
 ```
 
 It is ready at its first post, when `bot.log` shows `bot-ready`. With no `HOME` in its environment, the
@@ -286,7 +286,7 @@ systemd-run --user --unit=pp-pool1-app --description="pp pool1 app server" \
   --working-directory="$PWD/apps/web" \
   /usr/bin/env -i PATH="$HOME/.bun/bin:/usr/bin:/bin" PP_CIRCUITS_DIR="$PP_CIRCUITS_DIR" \
   "$HOME/.bun/bin/bun" scripts/serve.ts --outDir dist-testnet-pool1 \
-  --deployment "$PWD/packages/testnet/deployments/testnet-pool1-g4.json" \
+  --deployment "$PWD/packages/testnet/deployments/testnet-pool1-g5.json" \
   --host 127.0.0.1 --port 28601 --claim
 ```
 

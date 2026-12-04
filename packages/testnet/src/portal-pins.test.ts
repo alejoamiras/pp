@@ -19,10 +19,12 @@ describe("portal pins", () => {
 			"testnet-own-g2.json",
 			"testnet-own-g3.json",
 			"testnet-own-g4.json",
+			"testnet-own-g5.json",
 			"testnet-own.json",
 			"testnet-pool1-g2.json",
 			"testnet-pool1-g3.json",
 			"testnet-pool1-g4.json",
+			"testnet-pool1-g5.json",
 			"testnet-pool1.json",
 		])
 	})

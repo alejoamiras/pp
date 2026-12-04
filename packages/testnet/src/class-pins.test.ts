@@ -26,11 +26,11 @@ describe("class pins", () => {
 		const built: string[] = []
 		for (const name of FILES.filter((f) => !AWAITING.includes(f)))
 			if ((await classPinsProblem(read(name))) === undefined) built.push(name)
-		expect(built).toEqual(["testnet-own-g4.json", "testnet-pool1-g4.json"])
+		expect(built).toEqual(["testnet-own-g4.json", "testnet-own-g5.json", "testnet-pool1-g4.json", "testnet-pool1-g5.json"])
 	})
 
 	test("a file awaiting its deploy pins the token class this tree builds", async () => {
-		expect(AWAITING).toEqual(["testnet-own-g5.json", "testnet-pool1-g5.json"])
+		expect(AWAITING).toEqual([])
 		for (const name of AWAITING) expect(BigInt(parse(name).expected?.tokenClassId ?? 0), name).toBe(BigInt(await treeTokenClassId()))
 	})
 
