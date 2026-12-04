@@ -46,6 +46,7 @@ function chain() {
 		holdNode: false,
 		rpc: [] as { method: string; params: unknown[] }[],
 		bot: [] as string[],
+		botSignals: [] as (AbortSignal | null | undefined)[],
 		/** Runs once, right after a block-data answer: a new block can land between the two reads. */
 		afterBlockData: null as (() => void) | null,
 	}
@@ -53,6 +54,7 @@ function chain() {
 	const fetchFn = (async (url: string, init?: RequestInit) => {
 		if (url.startsWith(BOT)) {
 			s.bot.push(url.slice(BOT.length))
+			s.botSignals.push(init?.signal)
 			if (s.holdBot) return new Promise<Response>(() => {})
 			const text = snapshots.get(BigInt(url.split("/").at(-1) as string))
 			return text === undefined ? new Response(null, { status: 404 }) : new Response(text)
@@ -202,6 +204,8 @@ describe("the stack's allow list", () => {
 		r.s.snapshots.set(7n, body(7n))
 		await r.port.current()
 		await vi.waitFor(() => expect(r.s.bot).toEqual(["/v1/snapshots/7"]))
+		// The worker's script is fetched for every page too, not only one that checks.
+		expect(r.w.made).toHaveLength(1)
 		// The bot re-posts the same lists under a new sequence.
 		r.post(41, 1_600, recordOf(8n, 1_550n))
 		const view = await r.port.current()
@@ -225,6 +229,33 @@ describe("the stack's allow list", () => {
 		expect(r.port.checkAgain(view)).toBe(true)
 		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
 		expect(r.s.bot).toHaveLength(2)
+	})
+
+	test("a download that failed for now is tried again by the next record read, never by a check", async () => {
+		const r = rig()
+		r.post(40, 1_500, recordOf(7n))
+		const view = await r.port.current()
+		// The bot holds no snapshot 7: a 404, then the same 404 under the latest record's sequence.
+		await vi.waitFor(() => expect(r.s.bot).toHaveLength(2))
+		for (const label of [11n, 22n]) await expect(r.port.check(view, label)).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
+		expect(r.s.bot).toHaveLength(2)
+		r.s.snapshots.set(7n, body(7n))
+		await expect(r.port.check(await r.port.current(), 11n)).resolves.toMatchObject({ state: "ACTIVE" })
+		expect(r.s.bot).toHaveLength(3)
+	})
+
+	test("Cancel ends the download the running check waits on, not a later read's, and a read keeps the lists it replaced", async () => {
+		const r = rig()
+		r.s.holdBot = true
+		r.post(40, 1_500, recordOf(7n))
+		const older = await r.port.current()
+		r.post(41, 1_600, { ...recordOf(9n, 1_550n), root: combineRoots(poolRoot + 1n, 0n), poolRoot: poolRoot + 1n })
+		await r.port.current()
+		const waiting = r.port.check(older, 11n)
+		await vi.waitFor(() => expect(r.s.bot).toEqual(["/v1/snapshots/7", "/v1/snapshots/9"]))
+		r.port.cancel()
+		await expect(waiting).rejects.toMatchObject({ code: "LIST_CANCELLED" })
+		expect([r.s.bot.length, r.s.botSignals.map((x) => x?.aborted)]).toEqual([2, [true, false]])
 	})
 
 	test("the same roots under a new sequence cost no download, no load and no progress", async () => {
@@ -305,11 +336,10 @@ describe("the stack's allow list", () => {
 		const view = { record: recordOf(7n), nowSec: 1_100n }
 		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
 		expect(r.s.bot).toEqual(["/v1/snapshots/7", "/v1/snapshots/9"])
-		r.s.snapshots.clear()
-		r.port.cancel()
-		r.port.checkAgain(view)
-		await expect(r.port.check(view, 11n)).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
-		expect(r.s.bot.slice(2)).toEqual(["/v1/snapshots/7", "/v1/snapshots/9"])
+		const q = rig()
+		q.post(41, 1_500, recordOf(9n, 1_400n))
+		await expect(q.port.check(view, 11n)).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
+		expect(q.s.bot).toEqual(["/v1/snapshots/7", "/v1/snapshots/9"])
 	})
 
 	test.each([
@@ -330,8 +360,9 @@ describe("the stack's allow list", () => {
 		r.post(41, 1_500, { sequence: 8n, root: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n })
 		const view = { record: recordOf(7n), nowSec: 1_100n }
 		await expect(r.port.check(view, 11n)).rejects.toMatchObject({ code: "LIST_RESETTING", retryInMs: 0 })
+		// A check takes the download's outcome; only a record read tries the download again.
 		await expect(r.port.check(view, 11n)).rejects.toMatchObject({ code: "LIST_RESETTING" })
-		expect([r.s.bot, r.w.made]).toEqual([["/v1/snapshots/7", "/v1/snapshots/7"], []])
+		expect([r.s.bot, r.w.made]).toEqual([["/v1/snapshots/7"], []])
 	})
 
 	test.each([
@@ -447,9 +478,11 @@ describe("the stack's allow list", () => {
 		r.w.made[0]?.crash()
 		await expect(held).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
 		expect(r.w.made[0]?.terminated).toBe(true)
-		await vi.waitFor(() => expect(r.w.made).toHaveLength(2))
+		await vi.waitFor(() => expect(r.w.made[1]?.requests.map((q) => q.kind)).toEqual(["load", "check"]))
 		r.w.made[1]?.crash()
 		await expect(queued).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
+		// The second worker loads the text the first one was given: no second download.
+		expect(r.s.bot).toHaveLength(1)
 	})
 
 	test("a worker that dies between checks has the list loaded into the next one", async () => {
