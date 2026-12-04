@@ -10,6 +10,7 @@ import { ACCOUNTS, LABELS } from "./seed"
 import { fixtureSessions } from "./session"
 import { createWorld, type KeyValue } from "./world"
 import { createSendLock } from "../send-lock"
+import { FIXED_MARGINS } from "../margins"
 
 function memoryStore(): KeyValue & { dump(): string } {
 	const m = new Map<string, string>()
@@ -50,6 +51,7 @@ async function page(store: KeyValue) {
 		outstanding: createOutstanding(createSendLock()),
 		session: opened.session,
 		deployment: world.deployment,
+		margin: FIXED_MARGINS.note,
 		timer: world.timer,
 		frame: async () => {},
 		context: ctx,

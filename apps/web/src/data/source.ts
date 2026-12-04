@@ -32,6 +32,8 @@ export interface DataSource {
 	readonly aztec: AztecPort
 	readonly exits: ExitPort
 	readonly allowList: AllowListPort
+	/** Each note's and label's margin in parts per million, drawn once per page (`margins`): no public part takes all it holds. */
+	readonly margins: { readonly note: (commitment: bigint) => bigint; readonly label: (label: bigint) => bigint }
 	/** The Aztec wallet connector this build uses, loaded on first call. */
 	wallet(): Promise<WalletPort>
 }

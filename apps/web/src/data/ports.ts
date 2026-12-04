@@ -171,6 +171,8 @@ export interface BatchLimits {
 	asset: Address
 	/** Notes one send may carry: 1 where Multicall3's pinned code is missing. */
 	maxBatch: number
+	/** The pool's minimum deposit: a pick leaves its note at least this much change, or is named exposed. */
+	minAmount: bigint
 }
 
 /** What a claim's caller showed before the wallet asks: the recipient it sends from and each record's amount. */

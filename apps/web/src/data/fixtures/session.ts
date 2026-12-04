@@ -15,7 +15,7 @@ import { BridgeFailure, ProviderError, providerCode, type UiCode } from "../erro
 import { parseAztecAddress } from "../parse"
 import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Proved, Sent, Session, SessionPort, SubmitHooks } from "../ports"
 import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
-import { fixtureDeposit } from "./deposit"
+import { FIXTURE_DEPOSIT, fixtureDeposit } from "./deposit"
 import { readGate, sendingWallet } from "./faults"
 import { ACCOUNTS, FIXTURE_ASSET, type FixtureBridge, type FixtureNote } from "./seed"
 import type { World } from "./world"
@@ -287,7 +287,7 @@ function batchPort(c: Ctx, proofs: WeakMap<Proved, Attempt>, live: () => void): 
 	return {
 		async limits() {
 			live()
-			return { asset: FIXTURE_ASSET, maxBatch: MAX_BATCH }
+			return { asset: FIXTURE_ASSET, maxBatch: MAX_BATCH, minAmount: FIXTURE_DEPOSIT.minAmount }
 		},
 		async submit(ps, attempts, on) {
 			live()

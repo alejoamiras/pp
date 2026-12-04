@@ -62,7 +62,7 @@ import type { AztecAddress, BridgeRecordView, RecoveredView } from "../stack-typ
 import type { HeldWallet } from "../wallet/connector"
 import { type AztecDeps, boundTo, grantedPayload, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { PROVED_CIRCUIT } from "./circuit"
-import { type DepositDeps, depositPort, depositTerms } from "./deposit"
+import { assetMinimum, type DepositDeps, depositPort, depositTerms } from "./deposit"
 import type { StackL1 } from "./l1"
 import { receiptWithin, sendFromOwner } from "./owner-send"
 import { asPageError } from "./page-error"
@@ -183,6 +183,8 @@ interface Ctx {
 	portal: `0x${string}`
 	/** The pool asset the manifest's bridge carries. */
 	asset: Address
+	/** The pool's entrypoint, which holds the asset's minimum deposit. */
+	entrypoint: Address
 	/** What a session's deposit is bound to; `null` where the build offers none. */
 	deposit: Pick<DepositDeps, "manifest" | "terms"> | null
 	known: Map<string, Known>
@@ -412,8 +414,8 @@ async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from
 function batchPort(c: Ctx, live: () => void): BatchPort {
 	return {
 		async limits() {
-			const { maxBatch } = await c.client.batchLimits()
-			return { asset: c.asset, maxBatch }
+			const [{ maxBatch }, minAmount] = await Promise.all([c.client.batchLimits(), assetMinimum(c.deps.reads, c.entrypoint, c.asset)])
+			return { asset: c.asset, maxBatch, minAmount }
 		},
 		async submit(ps, attempts, on) {
 			live()
@@ -531,6 +533,7 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 				client,
 				portal: bridge.portal,
 				asset: getAddress(asset),
+				entrypoint,
 				deposit,
 				known: new Map(),
 				proofs: new WeakMap(),

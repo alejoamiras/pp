@@ -177,6 +177,12 @@ const inVault = async (d: DepositDeps, commitment: bigint, at?: Hash) =>
 		...inBlock(at),
 	})) !== 0n
 
+/** The entrypoint's minimum deposit for `asset`. */
+export async function assetMinimum(reads: Pick<PublicClient, "readContract">, entrypoint: Address, asset: Address): Promise<bigint> {
+	const config = await reads.readContract({ address: entrypoint, abi: ENTRYPOINT_VIEWS, functionName: "assets", args: [asset] })
+	return config.minAmount
+}
+
 /** The session's pool asset is the build's token, and the entrypoint's vault, its asset config and the portal's underlying all agree. */
 async function assetConfig(d: DepositDeps) {
 	const { token } = d.terms

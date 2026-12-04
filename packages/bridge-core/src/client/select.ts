@@ -1,5 +1,6 @@
 import type { PoolNoteView } from "@pp/pool-client"
 import type { Address } from "viem"
+import { splitWithoutDraining, undrainedMax } from "./shares"
 
 /**
  * Most notes one bridge spends: one Aztec transaction carries 4 app calls beside the sponsor's fee
@@ -13,19 +14,26 @@ export type BridgePick = { note: bigint; amount: bigint }
 /** A note this bridge cannot spend, and why. Spent, exited and empty notes are left out silently. */
 export type Left = { note: bigint; why: "not-approved" | "other-asset" | "busy" | "over-batch" }
 
+/**
+ * `exposed`: the picks that take more than their note's room, each a public amount at or near that note's whole value,
+ * which can tie the bridge to the deposit that made it; empty unless `amount` is past `undrained`, the most this
+ * bridge moves without one.
+ */
 export type Selection =
-	| { ok: true; picks: readonly BridgePick[]; left: readonly Left[] }
+	| { ok: true; picks: readonly BridgePick[]; left: readonly Left[]; exposed: readonly bigint[]; undrained: bigint }
 	| { ok: false; code: "INVALID_AMOUNT" | "NOTHING_BRIDGEABLE" | "OVER_BRIDGEABLE"; max: bigint; left: readonly Left[] }
 
 /**
  * `busy` holds the commitments another bridge holds or may still land; `maxBatch` is the
- * deployment's, clamped to 1..`MAX_BATCH`.
+ * deployment's, clamped to 1..`MAX_BATCH`. `room` is the most a pick takes from a note while leaving change
+ * (`roomOf`), the same for a note each time it is asked, so a selection made again picks alike.
  */
 export type SelectionInput = {
 	notes: readonly PoolNoteView[]
 	asset: Address
 	busy: ReadonlySet<bigint>
 	maxBatch: number
+	room(note: PoolNoteView): bigint
 }
 
 /** Every usable note, largest first with ties by commitment; the others with their reasons, in input order. */
@@ -61,10 +69,10 @@ function sortNotes(i: SelectionInput): Sorted {
 	return { usable: usable.sort(byValueDesc), cap: batchOf(i.maxBatch), unusable }
 }
 
-/** `unusable`, then the usable notes past the `cap` largest, except `but`, a note picked anyway. */
-const leftOf = (s: Sorted, but?: bigint): Left[] => [
+/** `unusable`, then the usable notes past the `cap` largest, except those picked anyway. */
+const leftOf = (s: Sorted, picked: ReadonlySet<bigint> = new Set()): Left[] => [
 	...s.unusable,
-	...s.usable.slice(s.cap).flatMap((n): Left[] => (n.commitment === but ? [] : [{ note: n.commitment, why: "over-batch" }])),
+	...s.usable.slice(s.cap).flatMap((n): Left[] => (picked.has(n.commitment) ? [] : [{ note: n.commitment, why: "over-batch" }])),
 ]
 
 const maxOf = (s: Sorted) => sum(s.usable.slice(0, s.cap))
@@ -75,8 +83,10 @@ export function bridgeableMax(i: SelectionInput): bigint {
 }
 
 /**
- * The fewest notes that cover `amount`, deterministically: the largest `k − 1` whole, then the
- * smallest remaining note that covers the rest. Never throws; the same input gives the same picks.
+ * The picks for `amount`, deterministically: the fewest notes whose room covers it, sharing it evenly up to their
+ * room, so no pick spends a note whole; past what the room of `maxBatch` notes covers, the fewest notes among the
+ * largest are exposed (`splitWithoutDraining`). Picks run largest note first. Never throws; the same input gives the
+ * same picks.
  */
 export function selectBridgeNotes(i: SelectionInput, amount: bigint): Selection {
 	const s = sortNotes(i)
@@ -84,18 +94,17 @@ export function selectBridgeNotes(i: SelectionInput, amount: bigint): Selection 
 	if (amount <= 0n) return { ok: false, code: "INVALID_AMOUNT", max, left: leftOf(s) }
 	if (max === 0n) return { ok: false, code: "NOTHING_BRIDGEABLE", max, left: leftOf(s) }
 	if (amount > max) return { ok: false, code: "OVER_BRIDGEABLE", max, left: leftOf(s) }
-	let k = 1
-	while (sum(s.usable.slice(0, k)) < amount) k++
-	const whole = s.usable.slice(0, k - 1)
-	const rest = amount - sum(whole)
-	// Any note past the k − 1 largest can be the last pick, those past the cap included.
-	const last = s.usable
-		.slice(k - 1)
-		.filter((n) => n.value >= rest)
-		.reduce((a, b) => (b.value < a.value ? b : a))
+	const sources = s.usable.map((n) => ({ value: n.value, room: i.room(n) }))
+	const pays = splitWithoutDraining(sources, amount, s.cap)
+	const picked = s.usable.flatMap((n, j) => {
+		const amount = pays[j] ?? 0n
+		return amount > 0n ? [{ note: n.commitment, amount, exposed: amount > (sources[j]?.room ?? 0n) }] : []
+	})
 	return {
 		ok: true,
-		picks: [...whole.map((n) => ({ note: n.commitment, amount: n.value })), { note: last.commitment, amount: rest }],
-		left: leftOf(s, last.commitment),
+		picks: picked.map(({ note, amount }) => ({ note, amount })),
+		left: leftOf(s, new Set(picked.map((p) => p.note))),
+		exposed: picked.flatMap((p) => (p.exposed ? [p.note] : [])),
+		undrained: undrainedMax(sources, s.cap),
 	}
 }

@@ -5,7 +5,7 @@
  * gets its own 60 s. A preflight is re-run at Submit once it is 9 minutes old, since bridge-core keeps
  * one for 10, and again after a batch's last proof.
  */
-import { type BridgePick, bridgeableMax, type Left, type SelectionInput, selectBridgeNotes } from "@pp/bridge-core/batch"
+import { type BridgePick, bridgeableMax, type Left, roomOf, type SelectionInput, selectBridgeNotes } from "@pp/bridge-core/batch"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import type { AztecAddress, BridgeRecordView, PoolNoteView } from "./stack-types"
 import type { Refusal } from "./actions"
@@ -13,6 +13,7 @@ import type { BatchPick, BatchRun, BridgedPick, BridgeEvent, Drift, Failure, Pic
 import { offerFor, RESUBMITS, readyChunk } from "./bridge-machine"
 import { SPONSORED_CALLS_PER_TX } from "./chunks"
 import { BridgeFailure, claimedOf, codeOf, isUserRejection, isWalletRefusal, type UiCode } from "./errors"
+import { marginUnit } from "./margins"
 import { parseAztecAddress } from "./parse"
 import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Deployment, Proved, Sent, Session, SubmitHooks, Timer } from "./ports"
 import { checkAttempt, type Found, type PriorKind, priorAttempt } from "./reconcile"
@@ -163,7 +164,9 @@ export const createOutstanding = (lock: SendLock): Outstanding => ({ sends: new 
 export interface DriverDeps {
 	outstanding: Outstanding
 	session: Session
-	deployment: Pick<Deployment, "id" | "chainId">
+	deployment: Pick<Deployment, "id" | "chainId" | "decimals">
+	/** Each note's margin in parts per million (`DataSource.margins`). */
+	margin: (note: bigint) => bigint
 	timer: Timer
 	/** Resolves after the next paint. */
 	frame(): Promise<void>
@@ -745,7 +748,9 @@ const busyNotes = (st: State): ReadonlySet<bigint> => new Set([...st.inFlight, .
 /** What a selection reads; its `busy` is taken after these reads, when it runs. */
 async function readSelection(st: State): Promise<Omit<SelectionInput, "busy">> {
 	const [notes, limits] = await Promise.all([st.deps.session.notes(), batchPort(st).limits()])
-	return { notes, asset: limits.asset, maxBatch: limits.maxBatch }
+	const unit = marginUnit(st.deps.deployment.decimals)
+	const room = (n: PoolNoteView) => roomOf(n.value, st.deps.margin(n.commitment), unit, limits.minAmount)
+	return { notes, asset: limits.asset, maxBatch: limits.maxBatch, room }
 }
 
 async function bridgeable(st: State): Promise<Bridgeable> {

@@ -19,6 +19,7 @@ import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort } from "./p
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
 import { createSendLock } from "./send-lock"
+import { FIXED_MARGINS } from "./margins"
 
 const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
@@ -132,7 +133,8 @@ function harness(
 	const make = () =>
 		createBridgeDriver({
 			session,
-			deployment: { id: ctx.deployment, chainId: 31337 },
+			deployment: { id: ctx.deployment, chainId: 31337, decimals: 6 },
+			margin: FIXED_MARGINS.note,
 			timer,
 			frame: async () => {
 				if (!script.onFrame) return
@@ -217,7 +219,7 @@ test("approval alone stands in the way only while at least one note is left out 
 		max: 0n,
 		left,
 		maxBatch: 4,
-		input: { notes: [], asset: OTHER, busy: new Set(), maxBatch: 4 },
+		input: { notes: [], asset: OTHER, busy: new Set(), maxBatch: 4, room: () => 0n },
 	})
 	const waiting = { note: 1n, why: "not-approved" } as const
 	expect(awaitsApproval(figure([waiting]))).toBe(true)

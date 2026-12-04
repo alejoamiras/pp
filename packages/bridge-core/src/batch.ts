@@ -9,6 +9,17 @@ export {
 	selectBridgeNotes,
 } from "./client/select"
 export {
+	cryptoDraw,
+	drainedMax,
+	MARGIN_PPM,
+	margins,
+	payEvenShares,
+	roomOf,
+	type Source,
+	splitWithoutDraining,
+	undrainedMax,
+} from "./client/shares"
+export {
 	type BatchSpend,
 	batchCall,
 	bridgeCalldata,

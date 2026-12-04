@@ -16,6 +16,7 @@ import { parseGrant } from "./wallet/grant"
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
 import { createSendLock } from "./send-lock"
+import { FIXED_MARGINS } from "./margins"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME] = [at("08"), at("09"), at("0c"), at("1c")]
@@ -110,7 +111,8 @@ function rig(ans: unknown) {
 	}
 	const driver = createBridgeDriver({
 		session: session as unknown as Session,
-		deployment: { id: ctx.deployment, chainId: 31337 },
+		deployment: { id: ctx.deployment, chainId: 31337, decimals: 6 },
+		margin: FIXED_MARGINS.note,
 		timer: virtualTimer(),
 		frame: async () => {},
 		context: () => ctx,

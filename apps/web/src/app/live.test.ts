@@ -7,6 +7,7 @@ import type { AztecAddress, BridgeRecordView } from "../data/stack-types"
 import { virtualTimer } from "../test-utils/timer"
 import { createLiveStore } from "./live"
 import { createSendLock } from "../data/send-lock"
+import { FIXED_MARGINS } from "../data/margins"
 
 const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
@@ -50,7 +51,8 @@ test("with the demo sender chosen, a claim still pins the wallet's own Ethereum 
 	const driver = createBridgeDriver({
 		outstanding: createOutstanding(createSendLock()),
 		session,
-		deployment: { id: DEPLOYMENT, chainId: 31337 },
+		deployment: { id: DEPLOYMENT, chainId: 31337, decimals: 6 },
+		margin: FIXED_MARGINS.note,
 		timer: virtualTimer(),
 		frame: async () => {},
 		context: live.context,

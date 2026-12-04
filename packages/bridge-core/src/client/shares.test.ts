@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest"
+import { drainedMax, margins, roomOf, type Source, splitWithoutDraining, undrainedMax } from "./shares"
+
+const UNIT = 10_000n
+const usdc = (s: string) => BigInt(Math.round(Number(s) * 1e6))
+const at1 = (value: bigint): Source => ({ value, room: roomOf(value, 10_000n, UNIT) })
+
+describe("roomOf", () => {
+	it.each([
+		["1% off 100, on the 0.01 grid", usdc("100"), 10_000n, 0n, usdc("99")],
+		["5% off 100", usdc("100"), 50_000n, 0n, usdc("95")],
+		["1% off 53.419207 rounds down to 52.88, so no low digit of the value survives", usdc("53.419207"), 10_000n, 0n, usdc("52.88")],
+		["a floor past the margin wins", usdc("10"), 10_000n, usdc("1"), usdc("9")],
+		["a floor's room is on the grid too, so the value's low digits do not survive", usdc("60.005"), 10_000n, usdc("1"), usdc("59")],
+		["a value too small to leave change on the grid has no room", 9_999n, 10_000n, 0n, 0n],
+		["a floor at the value leaves none", usdc("1"), 10_000n, usdc("1"), 0n],
+	])("%s", (_, value, ppm, floor, room) => {
+		expect(roomOf(value, ppm, UNIT, floor)).toBe(room)
+	})
+
+	it("refuses a margin outside 1% to 5%, a unit below 1 and a negative floor", () => {
+		for (const [ppm, unit, floor] of [
+			[9_999n, UNIT, 0n],
+			[50_001n, UNIT, 0n],
+			[10_000n, 0n, 0n],
+			[10_000n, UNIT, -1n],
+		] as const)
+			expect(() => roomOf(usdc("1"), ppm, unit, floor)).toThrow(RangeError)
+	})
+})
+
+describe("margins", () => {
+	it("draws once per key and keeps it, spanning 1% to 5% exactly", () => {
+		const draws = [0, 0.999_999_999, 0.5]
+		const m = margins(() => draws.shift() ?? Number.NaN)
+		expect([m(1n), m(2n), m(1n), m(3n), m(2n)]).toEqual([10_000n, 50_000n, 10_000n, 30_000n, 50_000n])
+		expect(() => margins(() => 1)(1n)).toThrow(RangeError)
+	})
+})
+
+describe("splitWithoutDraining", () => {
+	it.each([
+		[
+			"three labels where two cannot cover with room: all three share, the smallest up to its room, none drained",
+			[at1(usdc("100")), at1(usdc("80")), at1(usdc("53.419207"))],
+			usdc("185"),
+			[usdc("66.06"), usdc("66.06"), usdc("52.88")],
+		],
+		[
+			"an amount equal to one source's value takes a second source, the smaller paying up to its room",
+			[at1(usdc("100")), at1(usdc("50"))],
+			usdc("100"),
+			[usdc("50.5"), usdc("49.5")],
+		],
+		[
+			"past the room of both, the fewest drains, the smaller value on a tie, and the other up to its room",
+			[at1(usdc("100")), at1(usdc("50"))],
+			usdc("149"),
+			[usdc("99"), usdc("50")],
+		],
+		["the whole of both drains both", [at1(usdc("100")), at1(usdc("50"))], usdc("150"), [usdc("100"), usdc("50")]],
+		["one source covering with room pays alone", [at1(usdc("100")), at1(usdc("50"))], usdc("40"), [usdc("40"), 0n]],
+	])("%s", (_, sources, amount, pays) => {
+		expect(splitWithoutDraining(sources, amount)).toEqual(pays)
+	})
+
+	it("in at most two parts, drains among the two largest values only, and refuses past their sum", () => {
+		const s = [at1(usdc("100")), at1(usdc("90")), at1(usdc("80"))]
+		expect([undrainedMax(s, 2), drainedMax(s, 2)]).toEqual([usdc("188.1"), usdc("190")])
+		expect(splitWithoutDraining(s, usdc("150"), 2)).toEqual([usdc("75"), usdc("75"), 0n])
+		expect(splitWithoutDraining(s, usdc("190"), 2)).toEqual([usdc("100"), usdc("90"), 0n])
+		expect(() => splitWithoutDraining(s, usdc("190") + 1n, 2)).toThrow(RangeError)
+		expect(() => splitWithoutDraining(s, 0n)).toThrow(RangeError)
+	})
+
+	it("over seeded random sources: pays sum to the amount in at most maxParts parts, none past its value, and past room only beyond undrainedMax", () => {
+		let seed = 7n
+		const next = (n: bigint) => {
+			seed = (seed * 6364136223846793005n + 1442695040888963407n) % 2n ** 64n
+			return (seed >> 16n) % n
+		}
+		for (let run = 0; run < 1500; run++) {
+			const sources = Array.from({ length: 1 + Number(next(6n)) }, () => {
+				const value = 1n + next(usdc("500"))
+				return { value, room: roomOf(value, 10_000n + next(40_001n), UNIT, next(3n) === 0n ? next(usdc("2")) : 0n) }
+			})
+			const maxParts = 1 + Number(next(BigInt(sources.length)))
+			const amount = 1n + next(drainedMax(sources, maxParts))
+			const pays = splitWithoutDraining(sources, amount, maxParts)
+			const exposed = pays.filter((p, i) => p > (sources[i] as Source).room).length
+			expect(pays.reduce((t, p) => t + p, 0n)).toBe(amount)
+			expect(pays.filter((p) => p > 0n).length).toBeLessThanOrEqual(maxParts)
+			expect(pays.every((p, i) => p >= 0n && p <= (sources[i] as Source).value)).toBe(true)
+			if (amount <= undrainedMax(sources, maxParts)) expect(exposed).toBe(0)
+			else expect(exposed).toBeGreaterThan(0)
+		}
+	})
+})

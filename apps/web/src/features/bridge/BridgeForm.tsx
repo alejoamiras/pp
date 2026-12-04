@@ -189,13 +189,6 @@ export function BridgeableFigure({ figure }: { figure: Pick<Bridgeable, "max" | 
 	return <span data-testid="bridgeable">{`Bridge at most ${plainAmount(figure.max, decimals)} ${symbol} (${upTo})`}</span>
 }
 
-/** What a selection leaves in the pool: the last pick's change, under that note's label. */
-function changeOf(preview: Preview): { value: bigint; label: bigint } | null {
-	const last = preview.picks.at(-1)
-	const note = last && preview.notes.find((n) => n.commitment === last.note)
-	return last && note ? { value: note.value - last.amount, label: note.label } : null
-}
-
 /**
  * Each note the typed amount spends, by the selection Submit re-runs before any note is held: its label,
  * what it takes, and what stays in the pool under that label.
@@ -234,26 +227,52 @@ function Spends({ preview }: { preview: Preview }) {
 
 /** Said before the send whenever one transaction carries several notes, since that links them in public. */
 function Linkage({ preview }: { preview: Preview }) {
-	const { source } = useApp()
-	const change = changeOf(preview)
 	return (
 		<Callout tone="attn" role="status">
 			<span data-testid="linkage">
-				These {preview.picks.length} notes go in one Ethereum transaction, which shows publicly that they belong together.
-				{change && change.value > 0n ? (
-					<>
-						{" "}
-						{plainAmount(change.value, source.deployment.decimals)} {source.deployment.symbol} stays in the pool under{" "}
-						<LabelChip label={change.label} />.
-					</>
-				) : null}
+				These {preview.picks.length} notes go in one Ethereum transaction, which shows publicly that they belong together. What each
+				note leaves stays in the pool under its own label.
 			</span>
 		</Callout>
 	)
 }
 
+/**
+ * Warns, never refuses: a pick past its note's room shows in public an amount at or near that note's whole value,
+ * which can tie the bridge to the deposit that made it. Offers `undrained`, the most this bridge moves without one.
+ */
+function Exposure({ exposed, undrained, onLeave }: { exposed: number; undrained: bigint; onLeave(amount: bigint): void }) {
+	const { source } = useApp()
+	const { decimals, symbol } = source.deployment
+	const most = `${plainAmount(undrained, decimals)} ${symbol}`
+	return (
+		<Callout
+			tone="attn"
+			role="status"
+			title={exposed === 1 ? "This amount spends a note whole" : `This amount spends ${exposed} notes whole`}
+		>
+			<span data-testid="exposure">
+				A pick that takes all, or nearly all, of a note shows that note's value in public, which can tie this bridge to the deposit
+				that made it.{" "}
+				{undrained > 0n ? `Bridge ${most} instead to leave change in every note.` : "No smaller amount avoids it with these notes."}
+			</span>
+			{undrained > 0n ? (
+				<div className="mt-2">
+					<ActionButton onClick={() => onLeave(undrained)}>Bridge {most}</ActionButton>
+				</div>
+			) : null}
+		</Callout>
+	)
+}
+
 /** The selection the form shows for `text`: its picks once they cover it, and whether it is over the figure. */
-function usePreview(text: string): { amount: bigint | null; preview: Preview | null; over: boolean; figure?: Bridgeable } {
+function usePreview(text: string): {
+	amount: bigint | null
+	preview: Preview | null
+	over: boolean
+	exposure: { exposed: number; undrained: bigint } | null
+	figure?: Bridgeable
+} {
 	const { source } = useApp()
 	const figure = useBridgeable().data
 	const parsed = parseAmount(text, source.deployment.decimals)
@@ -261,7 +280,9 @@ function usePreview(text: string): { amount: bigint | null; preview: Preview | n
 	const selection = figure && amount !== null ? selectBridgeNotes(figure.input, amount) : null
 	const preview = selection?.ok && figure ? { picks: selection.picks, notes: figure.input.notes } : null
 	const over = selection?.ok === false && selection.code === "OVER_BRIDGEABLE"
-	return { amount, preview, over, ...(figure ? { figure } : {}) }
+	const exposure =
+		selection?.ok && selection.exposed.length > 0 ? { exposed: selection.exposed.length, undrained: selection.undrained } : null
+	return { amount, preview, over, exposure, ...(figure ? { figure } : {}) }
 }
 
 /** Submit stays closed while the figure loads. */
@@ -273,7 +294,7 @@ export function MainForm() {
 	const gate = useFormGate()
 	const { decimals, symbol } = source.deployment
 	const [text, setText] = useState(() => (bridge.subject?.amount ? plainAmount(bridge.subject.amount, decimals) : ""))
-	const { amount, preview, over, figure } = usePreview(text)
+	const { amount, preview, over, exposure, figure } = usePreview(text)
 	const send = () => {
 		if (amount !== null && preview && gate.recipient) void bridge.submitMain(amount, gate.recipient, preview)
 	}
@@ -298,6 +319,7 @@ export function MainForm() {
 			/>
 			{preview ? <Spends preview={preview} /> : null}
 			{preview && preview.picks.length > 1 ? <Linkage preview={preview} /> : null}
+			{exposure ? <Exposure {...exposure} onLeave={(most) => setText(plainAmount(most, decimals))} /> : null}
 			<SubmitArea
 				gate={mainGate(gate, figure !== undefined)}
 				prompt={inputPrompt(text, preview !== null, "amount")}
