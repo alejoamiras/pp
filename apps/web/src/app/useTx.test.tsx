@@ -571,47 +571,56 @@ test.each([
 	},
 )
 
-test.each([
+const ENDS = [
 	{
 		end: "its block is final and its receipt still reverted there",
 		receipt: { status: "reverted", block: 40, final: true },
 		landed: undefined,
 	},
 	{ end: "its receipt reads it included", receipt: { status: "success" }, landed: false },
-] as const)(
-	"a reverted public exit holds a public exit from its own account only, reads no deadline view, and opens once $end",
-	async ({ receipt, landed }) => {
+] as const
+
+const PUBLIC_DEBITS = [
+	{ action: "exitPublic", reverted: "PUBLIC_WITHDRAW_REVERTED", wait: "WAIT_PUBLIC_WITHDRAW" },
+	{ action: "payRequest", reverted: "PAYMENT_REVERTED", wait: "WAIT_PAYMENT" },
+] as const
+
+const ACTIONS = ["transferPrivate", "unshield", "shield", "ragequit", "exitPublic", "exitPrivate", "openRequest", "payRequest"] as const
+
+test.each(PUBLIC_DEBITS.flatMap((d) => ENDS.map((e) => ({ ...d, ...e }))))(
+	"a reverted $action holds a $action from its own account only, reads no deadline view, and opens once $end",
+	async ({ action, reverted, wait, receipt, landed }) => {
 		let finalized = 39
 		const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(receipt)
 		const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockReturnValue(new Promise(() => {}))
 		const { result, client } = tx({ receipts: receiptsOf(aztec, read), tips: { proven: () => 40, finalized: () => finalized } })
 		let outcome: unknown
 		await act(async () => {
-			outcome = await result.current.run("exitPublic", FROM, revertedIn40, OPTS)
+			outcome = await result.current.run(action, FROM, revertedIn40, OPTS)
 		})
 		const r = () => result.current
 		let again: unknown
 		await act(async () => {
-			again = await r().run("exitPublic", FROM, landing, OPTS)
+			again = await r().run(action, FROM, landing, OPTS)
 		})
 		expect([outcome, again]).toEqual([
-			{ ok: false, code: "PUBLIC_WITHDRAW_REVERTED", txHash: TX_HASH },
-			{ ok: false, code: "WAIT_PUBLIC_WITHDRAW" },
+			{ ok: false, code: reverted, txHash: TX_HASH },
+			{ ok: false, code: wait },
 		])
-		const others = ["transferPrivate", "unshield", "shield", "ragequit", "exitPrivate", "openRequest", "payRequest"] as const
+		const others = ACTIONS.filter((a) => a !== action)
 		expect([
-			r().blocked("exitPublic", FROM),
-			r().reverting("exitPublic", FROM),
-			r().blocked("exitPublic", OTHER),
-			r().blocked("exitPublic", null),
+			r().blocked(action, FROM),
+			r().reverting(action, FROM),
+			r().blocked(action, OTHER),
+			r().blocked(action, null),
 			r().claimBlocked(FROM),
 			...others.map((a) => r().blocked(a, FROM)),
-		]).toEqual(["WAIT_PUBLIC_WITHDRAW", "WAIT_PUBLIC_WITHDRAW", null, null, null, ...others.map(() => null)])
+		]).toEqual([wait, wait, null, null, null, ...others.map(() => null)])
 		await readTip(client)
-		expect([aztec.mock.calls.length, r().blocked("exitPublic", FROM)]).toEqual([0, "WAIT_PUBLIC_WITHDRAW"])
+		expect([aztec.mock.calls.length, r().blocked(action, FROM)]).toEqual([0, wait])
 		finalized = 40
 		await readTip(client)
-		await waitFor(() => expect(r().blocked("exitPublic", FROM)).toBeNull())
+		await waitFor(() => expect(r().blocked(action, FROM)).toBeNull())
 		expect([read.mock.calls.length, r().landedLater.get(TX_HASH)]).toEqual([0, landed])
 	},
 )

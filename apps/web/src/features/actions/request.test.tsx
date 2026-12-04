@@ -38,6 +38,7 @@ afterEach(() => {
 
 const ME = ACCOUNTS.aztec
 const isDisabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled
+const reasonOf = (el: HTMLElement) => document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent ?? null
 const direct = { epoch: 0, handoff: () => {} }
 
 async function openDialog(app: ReturnType<typeof renderApp>, name: string, scope: HTMLElement = document.body) {
@@ -261,6 +262,22 @@ describe("payment requests", () => {
 		// Inside the client's 1 s retry backoff: an answer only a newer wallet changes is not retried.
 		await dialog.findByText("The request is open, but its code cannot be shown", undefined, { timeout: 500 })
 		expect(app.control.state().requests).toHaveLength(1)
+	})
+
+	test("a payment that reverts says what waits and why, and closes only Pay a request, in its dialog and on the public row", async () => {
+		const app = renderApp()
+		await connectAztec(app.user)
+		const opened = await openedElsewhere(app)
+		const sent = app.control.state().sent.aztec
+		app.control.failNext("payRequest", "REVERTED")
+		const dialog = await pay(app, formatRequestCode(app.source.deployment.token, opened))
+		await dialog.findByText(messageOf("PAYMENT_REVERTED"))
+		expect(reasonOf(dialog.getByRole("button", { name: "Pay" }))).toBe(messageOf("WAIT_PAYMENT"))
+		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
+		const row = within(screen.getByTestId("public-row"))
+		await waitFor(() => expect(reasonOf(row.getByRole("button", { name: "Pay a request" }))).toBe(messageOf("WAIT_PAYMENT")))
+		expect(["Shield", "Withdraw to Ethereum"].map((name) => isDisabled(row.getByRole("button", { name })))).toEqual([false, false])
+		expect(app.control.state().sent.aztec).toBe(sent + 1)
 	})
 
 	test("the fixture refuses what the token refuses: a paused intake before anything is sent or in the public step, and a payment outside u128", async () => {

@@ -138,7 +138,11 @@ holds withdrawals from that account's public balance until the node marks that r
 transaction sets no deadline of its own short of the network's 24-hour limit. Withdrawals from a
 label stay open meanwhile, and their dialog says that the earlier withdrawal may still land and that
 paying the same address again could pay it twice. A ragequit is never held, and its dialog says the
-same after a withdrawal from that account's public balance or from any label reverts. The page reads the transaction again before it
+same after a withdrawal from that account's public balance or from any label reverts. When a request
+payment reverts, the page holds payments from that account's public balance the same way, until the
+node marks that revert final: a payment sets no deadline of its own either. A payment into the same
+request again could not land beside it, but one into a request opened again for the same debt, as a
+change of the deployment's intake forces, could, and so could pay twice. Other sends stay open. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the transaction's own deadline (below) and without the reverted block's
@@ -159,7 +163,7 @@ ends the hold and says, until dismissed, that that transaction expired and moved
 stated limits apply. Like every release of a hold here, it trusts the node's answers: a node that
 reports a later tip, or a transaction it still holds as unknown, ends the hold early, and a send made
 again then can pay twice from other funds. Without the deadline, such a send holds its account until a
-Refresh reads it included, or reverted when it has a public step, or until the page reloads. For a ragequit and a request payment the page does not
+Refresh reads it included, or reverted when it has a public step, or until the page reloads. For a ragequit the page does not
 read a reverted transaction again, so one included after its block was replaced is
 not shown.
 

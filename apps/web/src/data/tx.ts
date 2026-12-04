@@ -25,6 +25,7 @@ const REVERTED: Partial<Record<TxAction, UiCode>> = {
 	unshield: "UNSHIELD_REVERTED",
 	exitPrivate: "WITHDRAW_REVERTED",
 	exitPublic: "PUBLIC_WITHDRAW_REVERTED",
+	payRequest: "PAYMENT_REVERTED",
 }
 
 /** `reason` is untrusted chain text: it reaches the screen only through `revertCopy`. */
@@ -113,8 +114,8 @@ export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unsh
  * What a kept revert closes until it can no longer land, each closed action with the code it shows. It ends once
  * `revertVerdict` releases it or the send lands. `timed`: its deadline passing ends it too (`pastDeadline`), sound
  * only for a label-checked spend, whose proof expires `SPEND_WINDOW_S` after an anchor no later than its revert
- * block; a public exit sets no expiry of its own and stays valid for the protocol's maximum transaction lifetime. `own`: it closes
- * sends from its own account only. `claims`: claims wait too.
+ * block; a public exit and a request payment set no expiry of their own and stay valid for the protocol's maximum
+ * transaction lifetime. `own`: it closes sends from its own account only. `claims`: claims wait too.
  */
 export type RevertHold = {
 	readonly closes: Readonly<Partial<Record<TxAction, UiCode>>>
@@ -132,7 +133,10 @@ const closing = (actions: Iterable<TxAction>, code: UiCode) => Object.fromEntrie
  * - unshield and private exit re-check the label's roots: both, page-wide, and a private exit also the public one,
  *   which would pay the same payee again;
  * - a public exit's burn fails over the public balance: a public exit from that account, whose retry shares nothing
- *   with it, so both could pay the payee.
+ *   with it, so both could pay the payee;
+ * - a request payment's debit fails over the public balance, and its intake check over a rotation: a payment from
+ *   that account. A retry into the same request shares its completion nullifier, but one into a request opened again
+ *   for the same debt, as a rotation forces, shares nothing, so both could pay.
  */
 export const REVERT_HOLDS: Readonly<Partial<Record<TxAction, RevertHold>>> = {
 	shield: { closes: closing(DELIVERS, "WAIT_FINALITY"), timed: false, own: false, claims: true },
@@ -144,4 +148,5 @@ export const REVERT_HOLDS: Readonly<Partial<Record<TxAction, RevertHold>>> = {
 		claims: false,
 	},
 	exitPublic: { closes: { exitPublic: "WAIT_PUBLIC_WITHDRAW" }, timed: false, own: true, claims: false },
+	payRequest: { closes: { payRequest: "WAIT_PAYMENT" }, timed: false, own: true, claims: false },
 }
