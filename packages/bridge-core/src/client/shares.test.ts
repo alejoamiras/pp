@@ -1,31 +1,37 @@
 import { describe, expect, it } from "vitest"
 import { drainedMax, margins, roomOf, type Source, splitWithoutDraining, undrainedMax } from "./shares"
 
-const UNIT = 10_000n
 const usdc = (s: string) => BigInt(Math.round(Number(s) * 1e6))
-const at1 = (value: bigint): Source => ({ value, room: roomOf(value, 10_000n, UNIT) })
+const at1 = (value: bigint): Source => ({ value, room: roomOf(value, 10_000n) })
 
 describe("roomOf", () => {
 	it.each([
-		["1% off 100, on the 0.01 grid", usdc("100"), 10_000n, 0n, usdc("99")],
+		["1% off 100", usdc("100"), 10_000n, 0n, usdc("99")],
 		["5% off 100", usdc("100"), 50_000n, 0n, usdc("95")],
-		["1% off 53.419207 rounds down to 52.88, so no low digit of the value survives", usdc("53.419207"), 10_000n, 0n, usdc("52.88")],
+		[
+			"1% off 53.419207 keeps the leading 3 digits, 52.8, so no low digit of the value survives",
+			usdc("53.419207"),
+			10_000n,
+			0n,
+			usdc("52.8"),
+		],
+		["the same 3 digits whatever the decimals: 1% off 1.23456789 at 8 decimals", 123_456_789n, 10_000n, 0n, 122_000_000n],
 		["a floor adds to the drawn share, never replaces it", usdc("10"), 10_000n, usdc("1"), usdc("8.9")],
-		["the floor's room is on the grid too", usdc("60.005"), 10_000n, usdc("1"), usdc("58.4")],
-		["a value too small to leave change on the grid has no room", 9_999n, 10_000n, 0n, 0n],
+		["the floor's room keeps 3 digits too", usdc("60.005"), 10_000n, usdc("1"), usdc("58.4")],
+		["a part of 3 digits or fewer is exact to the base unit", 50n, 10_000n, 0n, 49n],
+		["one base unit has no room", 1n, 10_000n, 0n, 0n],
 		["a floor at the value leaves none", usdc("1"), 10_000n, usdc("1"), 0n],
 	])("%s", (_, value, ppm, floor, room) => {
-		expect(roomOf(value, ppm, UNIT, floor)).toBe(room)
+		expect(roomOf(value, ppm, floor)).toBe(room)
 	})
 
-	it("refuses a margin outside 1% to 5%, a unit below 1 and a negative floor", () => {
-		for (const [ppm, unit, floor] of [
-			[9_999n, UNIT, 0n],
-			[50_001n, UNIT, 0n],
-			[10_000n, 0n, 0n],
-			[10_000n, UNIT, -1n],
+	it("refuses a margin outside 1% to 5% and a negative floor", () => {
+		for (const [ppm, floor] of [
+			[9_999n, 0n],
+			[50_001n, 0n],
+			[10_000n, -1n],
 		] as const)
-			expect(() => roomOf(usdc("1"), ppm, unit, floor)).toThrow(RangeError)
+			expect(() => roomOf(usdc("1"), ppm, floor)).toThrow(RangeError)
 	})
 })
 
@@ -44,7 +50,7 @@ describe("splitWithoutDraining", () => {
 			"three labels where two cannot cover with room: all three share, the smallest up to its room, none drained",
 			[at1(usdc("100")), at1(usdc("80")), at1(usdc("53.419207"))],
 			usdc("185"),
-			[usdc("66.06"), usdc("66.06"), usdc("52.88")],
+			[usdc("66.1"), usdc("66.1"), usdc("52.8")],
 		],
 		[
 			"an amount equal to one source's value takes a second source, the smaller paying up to its room",
@@ -95,7 +101,7 @@ describe("splitWithoutDraining", () => {
 		for (let run = 0; run < 1500; run++) {
 			const sources = Array.from({ length: 1 + Number(next(6n)) }, () => {
 				const value = 1n + next(usdc("500"))
-				return { value, room: roomOf(value, 10_000n + next(40_001n), UNIT, next(3n) === 0n ? next(usdc("2")) : 0n) }
+				return { value, room: roomOf(value, 10_000n + next(40_001n), next(3n) === 0n ? next(usdc("2")) : 0n) }
 			})
 			const maxParts = 1 + Number(next(BigInt(sources.length)))
 			const amount = 1n + next(drainedMax(sources, maxParts))

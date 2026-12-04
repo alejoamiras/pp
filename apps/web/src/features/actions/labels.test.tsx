@@ -182,7 +182,7 @@ describe("one amount from as many labels as it takes", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Unshield 49.5 USDC" }))
 		expect((field as HTMLInputElement).value).toBe("49.5")
 		await waitFor(() => expect(dialog.queryByTestId("label-exposure")).toBeNull())
-		// The 40 and the 10 each pay their room, 1% off, on the 0.01 grid.
+		// The 40 and the 10 each pay their room, 1% off, cut to 3 significant digits.
 		const parts = [...dialog.getByTestId("send-preview-tx").querySelectorAll(":scope > div > span")]
 		expect(parts.map((p) => p.lastChild?.textContent)).toEqual(["39.6 USDC", "9.9 USDC"])
 	})

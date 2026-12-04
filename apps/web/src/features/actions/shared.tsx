@@ -14,7 +14,6 @@ import type { AztecAction } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
-import { marginUnit } from "../../data/margins"
 import type { SendHooks } from "../../app/useTx"
 import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
 import { useDialogLife } from "./useDialogLife"
@@ -346,7 +345,7 @@ export function LeaveChange(p: { testId: string; title: string; body: string; of
 /** The room of `label` at `value` (what one call can take from it): the most a part takes while leaving change. */
 export function useLabelRoom(label: bigint, value: bigint): bigint {
 	const { source } = useApp()
-	return roomOf(value, source.margins.label(label, value), marginUnit(source.deployment.decimals))
+	return roomOf(value, source.margins.label(label, value))
 }
 
 /** `LeaveChange` for one label's own form, past the room of what one call can take from it (`spend.max`). */

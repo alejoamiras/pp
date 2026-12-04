@@ -2,7 +2,7 @@ import type { NoteStatus, PoolNoteView } from "@pp/pool-client"
 import { describe, expect, it } from "vitest"
 import { ASSET } from "../test/client-fakes"
 import { bridgeableMax, MAX_BATCH, type Selection, type SelectionInput, selectBridgeNotes } from "./select"
-import { roomOf } from "./shares"
+import { margins, roomOf } from "./shares"
 
 const OTHER = "0x00000000000000000000000000000000000000c4"
 
@@ -19,8 +19,8 @@ const input = (notes: PoolNoteView[], o: Partial<SelectionInput> = {}): Selectio
 	asset: ASSET,
 	busy: new Set(),
 	maxBatch: MAX_BATCH,
-	// 1% off each note, on a grid of 1: rooms 99, 59, 49 and 29 for `four`.
-	room: (n) => roomOf(n.value, 10_000n, 1n),
+	// 1% off each note, rounded up: rooms 99, 59, 49 and 29 for `four`.
+	room: (n) => roomOf(n.value, 10_000n),
 	...o,
 })
 
@@ -143,6 +143,37 @@ describe("selectBridgeNotes", () => {
 		expect(selectBridgeNotes(input(four), 0n)).toMatchObject({ ok: false, code: "INVALID_AMOUNT", max: 240n })
 		expect(selectBridgeNotes(input(four), -1n)).toMatchObject({ ok: false, code: "INVALID_AMOUNT" })
 		expect(selectBridgeNotes(input([note(1n, 10n, "revoked")]), 5n)).toMatchObject({ ok: false, code: "NOTHING_BRIDGEABLE", max: 0n })
+	})
+
+	it("over seeded random notes, totals, floors and margin draws: picks sum to the total, none past its note, and none takes a whole note while room covers the total", () => {
+		let seed = 13n
+		const next = (n: bigint) => {
+			seed = (seed * 6364136223846793005n + 1442695040888963407n) % 2n ** 64n
+			return (seed >> 16n) % n
+		}
+		const draw = () => Number(next(2n ** 32n)) / 2 ** 32
+		let covered = 0
+		for (let run = 0; run < 2000; run++) {
+			const margin = margins(draw)
+			const floor = next(2n) === 0n ? next(2_000_000n) : 0n
+			// Values from 1 base unit to 10^12, so every digit count meets the 3-digit cut.
+			const notes = Array.from({ length: 1 + Number(next(7n)) }, (_, i) => note(BigInt(i + 1), 1n + next(10n ** (1n + next(12n)))))
+			const i = input(notes, { maxBatch: 1 + Number(next(4n)), room: (n) => roomOf(n.value, margin(n.commitment.toString()), floor) })
+			const amount = 1n + next(bridgeableMax(i))
+			const s = selectBridgeNotes(i, amount)
+			if (!s.ok) throw new Error(`run ${run}: ${s.code}`)
+			const value = (c: bigint) => (notes.find((n) => n.commitment === c) as PoolNoteView).value
+			expect(s.picks.reduce((t, p) => t + p.amount, 0n)).toBe(amount)
+			expect(s.picks.every((p) => p.amount > 0n && p.amount <= value(p.note))).toBe(true)
+			if (amount <= s.undrained) {
+				covered++
+				expect(s.exposed).toEqual([])
+				expect(s.picks.every((p) => p.amount < value(p.note))).toBe(true)
+			} else expect(s.exposed.length).toBeGreaterThan(0)
+		}
+		// Both branches ran often enough to mean something.
+		expect(covered).toBeGreaterThan(500)
+		expect(covered).toBeLessThan(1900)
 	})
 
 	it("clamps maxBatch to 1..MAX_BATCH", () => {

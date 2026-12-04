@@ -16,8 +16,8 @@ const notesOf = (count: number, value: bigint) => Array.from({ length: count }, 
 
 const txsOf = (p: ReturnType<typeof planSend<string>>) => ("txs" in p ? p.txs.map((tx) => tx.map((s) => [s.label, s.amount])) : p.refuse)
 
-/** Every label's margin 1%, on a grid of 1. */
-const EXIT: SendLimits = { maxTxs: 3, rule: "exit", room: (_, value) => roomOf(value, 10_000n, 1n) }
+/** Every label's margin 1%. */
+const EXIT: SendLimits = { maxTxs: 3, rule: "exit", room: (_, value) => roomOf(value, 10_000n) }
 
 /** What the exit rule holds for one amount. Labels are 1-based indexes into `caps`, one note each. */
 function expectExit(funds: readonly LabelFunds<string>[], caps: readonly bigint[], amount: bigint): void {
@@ -25,7 +25,7 @@ function expectExit(funds: readonly LabelFunds<string>[], caps: readonly bigint[
 	const plan = planSend(funds, amount, EXIT)
 	if (!("txs" in plan)) throw new Error(`${at} refused`)
 	expect(planSend([...funds].reverse(), amount, EXIT), at).toEqual(plan)
-	const room = (label: bigint) => roomOf(caps[Number(label) - 1] as bigint, 10_000n, 1n)
+	const room = (label: bigint) => roomOf(caps[Number(label) - 1] as bigint, 10_000n)
 	const parts = plan.txs.flat()
 	expect(
 		parts.reduce((sum, p) => sum + p.amount, 0n),

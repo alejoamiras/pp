@@ -111,7 +111,7 @@ function rig(ans: unknown) {
 	}
 	const driver = createBridgeDriver({
 		session: session as unknown as Session,
-		deployment: { id: ctx.deployment, chainId: 31337, decimals: 6 },
+		deployment: { id: ctx.deployment, chainId: 31337 },
 		margin: FIXED_MARGINS.note,
 		timer: virtualTimer(),
 		frame: async () => {},

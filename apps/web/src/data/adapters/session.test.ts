@@ -614,7 +614,7 @@ describe("a claim's handoff", () => {
 		const driver = createBridgeDriver({
 			outstanding: createOutstanding(createSendLock()),
 			session,
-			deployment: { id: DEPLOYMENT_ID, chainId: 31337, decimals: 6 },
+			deployment: { id: DEPLOYMENT_ID, chainId: 31337 },
 			margin: FIXED_MARGINS.note,
 			timer: virtualTimer(),
 			frame: async () => {},

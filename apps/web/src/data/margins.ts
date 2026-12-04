@@ -13,6 +13,3 @@ export function pageMargins(draw: () => number): DataSource["margins"] {
 }
 
 export const PAGE_MARGINS = pageMargins(cryptoDraw)
-
-/** The grid a margin rounds to: 0.01 of a token, or one base unit for a token with fewer than 2 decimals. */
-export const marginUnit = (decimals: number): bigint => 10n ** BigInt(Math.max(decimals - 2, 0))

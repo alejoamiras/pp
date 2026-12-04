@@ -295,7 +295,7 @@ describe("the stack session's batches", () => {
 		const driver = createBridgeDriver({
 			outstanding: createOutstanding(createSendLock()),
 			session: r.session,
-			deployment: { id: deployment, chainId: 31337, decimals: 6 },
+			deployment: { id: deployment, chainId: 31337 },
 			margin: FIXED_MARGINS.note,
 			timer: { now: () => 0, sleep: async () => true },
 			frame: async () => {},

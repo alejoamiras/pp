@@ -20,20 +20,28 @@ const PPM = 1_000_000n
 /** Sources the forced branch searches; past this many it keeps the largest by value and by room. */
 const MAX_SEARCH = 16
 
+/** Significant digits a part capped at its room keeps. */
+const DIGITS = 3
+
+/** `x`, positive, rounded down to its leading `DIGITS` digits: a base unit when it has no more. */
+function leading(x: bigint): bigint {
+	const unit = 10n ** BigInt(Math.max(x.toString().length - DIGITS, 0))
+	return (x / unit) * unit
+}
+
 /**
  * `room` for a source holding `value`: `value` less a margin of `ppm` parts per million of it plus `floor`, rounded
- * down to a multiple of `unit`. A fixed margin could be inverted (part ÷ 0.99 gives the deposit back), and so could a
- * fixed floor standing in for it (part + floor); a drawn share always in the margin, on a coarse unit, leaves no
- * digit of the value in the part.
- * @throws RangeError for a `ppm` outside `MARGIN_PPM`, a `unit` below 1 or a negative `floor`
+ * down to its leading 3 digits. A fixed margin could be inverted (part ÷ 0.99 gives the deposit back), and so could a
+ * fixed floor standing in for it (part + floor); a drawn share, with the low digits cut relative to the part's own
+ * size, leaves no low digit of the value in the part, whatever the asset's decimals or price.
+ * @throws RangeError for a `ppm` outside `MARGIN_PPM` or a negative `floor`
  */
-export function roomOf(value: bigint, ppm: bigint, unit: bigint, floor = 0n): bigint {
+export function roomOf(value: bigint, ppm: bigint, floor = 0n): bigint {
 	if (ppm < MARGIN_PPM.min || ppm > MARGIN_PPM.max) throw new RangeError("a margin is 1% to 5%")
-	if (unit < 1n || floor < 0n) throw new RangeError("a margin's unit is at least 1 and its floor not negative")
+	if (floor < 0n) throw new RangeError("a margin's floor is not negative")
 	// The drawn share rounds up, so a source of any size keeps at least one base unit of it.
-	const share = (value * ppm + PPM - 1n) / PPM
-	const room = ((value - share - floor) / unit) * unit
-	return room > 0n ? room : 0n
+	const left = value - (value * ppm + PPM - 1n) / PPM - floor
+	return left > 0n ? leading(left) : 0n
 }
 
 /**
