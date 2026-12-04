@@ -198,6 +198,13 @@ when it fails; `scripts/ci-cd/nightly.test.ts` fails on a tracked one that no su
 - A red check is a flake to re-run or a break to fix. It is never made advisory, skipped, or removed
   from the required set to get a merge through.
 
+## Architecture walkthrough
+
+An architecture walkthrough of the bridge is kept outside this repository. When a pull request
+changes what it describes, add a line "Architecture walkthrough: <what changed>" to the PR body.
+That covers contract behavior, the bridge flow, a known limit, a trust assumption, a deployed
+address and a new generation.
+
 ## Dependency policy
 
 - **7-day minimum release age** (`bunfig.toml`). A CVE fix newer than the gate goes in through a
