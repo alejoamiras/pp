@@ -196,6 +196,37 @@ describe("the stack's allow list", () => {
 		expect(asked).toHaveLength(1)
 	})
 
+	test("a record with lists starts its snapshot's download at once, checked or not, and only once for those lists", async () => {
+		const r = rig()
+		r.post(40, 1_500, recordOf(7n))
+		r.s.snapshots.set(7n, body(7n))
+		await r.port.current()
+		await vi.waitFor(() => expect(r.s.bot).toEqual(["/v1/snapshots/7"]))
+		// The bot re-posts the same lists under a new sequence.
+		r.post(41, 1_600, recordOf(8n, 1_550n))
+		const view = await r.port.current()
+		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
+		expect([r.s.bot, r.w.loads()]).toEqual([["/v1/snapshots/7"], 1])
+	})
+
+	test("a download that timed out with no check waiting is not tried again until a Check again", async () => {
+		const r = rig()
+		r.post(40, 1_500, recordOf(7n))
+		r.s.holdBot = true
+		const view = await r.port.current()
+		await vi.waitFor(() => expect(r.s.bot).toHaveLength(1))
+		r.timer.advance(30_000)
+		await r.port.current()
+		await expect(r.port.check(view, 11n)).rejects.toMatchObject({ code: "LIST_TIMEOUT", retryInMs: 5_000 })
+		expect(r.s.bot).toHaveLength(1)
+		r.s.holdBot = false
+		r.s.snapshots.set(7n, body(7n))
+		r.timer.advance(5_000)
+		expect(r.port.checkAgain(view)).toBe(true)
+		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
+		expect(r.s.bot).toHaveLength(2)
+	})
+
 	test("the same roots under a new sequence cost no download, no load and no progress", async () => {
 		const r = rig()
 		r.s.snapshots.set(7n, body(7n))

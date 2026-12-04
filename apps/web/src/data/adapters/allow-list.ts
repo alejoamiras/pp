@@ -5,6 +5,10 @@
  * the same lists under a new sequence every few minutes, and that costs no download and no tree build.
  * A list that failed is not fetched again until a manual Check again, which backs off. A record with no
  * list checks nothing and fetches nothing.
+ *
+ * Reading a record with lists starts the download of their snapshot, once per lists key, whether or not
+ * the page has a label to check: a download only checks started would tell the bot which visitors hold
+ * one. A check uses that download rather than start its own.
  */
 import { type Hex, readRootRecord } from "@pp/label-paths"
 import { z } from "zod"
@@ -113,6 +117,8 @@ class StackAllowList implements AllowListPort {
 	private worker: JobWorker | null = null
 	/** The lists key of the snapshot the worker holds. */
 	private loaded: string | null = null
+	/** The download of one lists key's snapshot, kept until the worker holds that list or a Check again clears it. */
+	private fetched: { key: string; text: Promise<string>; abort: AbortController } | null = null
 	/** The running check's abort, and where the worker's next answer goes. */
 	private active: AbortController | null = null
 	private answer: ((reply: JobReply) => void) | null = null
@@ -130,7 +136,10 @@ class StackAllowList implements AllowListPort {
 	async current(): Promise<AllowListView> {
 		const block = await latestBlock(this.d.nodeUrl, this.fetchFn)
 		const record = await readRootRecord({ aztecNode: this.d.nodeUrl, registry: this.d.registry, at: block.hash })
-		return { record, nowSec: block.timestamp }
+		const view = { record, nowSec: block.timestamp }
+		const key = listsKey(record)
+		if (!noListCode(record) && this.loaded !== key && !this.failures.has(key)) void this.download(view, key)
+		return view
 	}
 
 	check(view: AllowListView, label: bigint): Promise<LabelCheck> {
@@ -155,6 +164,8 @@ class StackAllowList implements AllowListPort {
 		this.worker?.terminate()
 		this.worker = null
 		this.loaded = null
+		this.fetched?.abort.abort()
+		this.fetched = null
 		this.active?.abort()
 	}
 
@@ -163,6 +174,7 @@ class StackAllowList implements AllowListPort {
 		const held = this.failures.get(key)
 		if (held && this.waitLeft(key, held) > 0) return false
 		this.failures.delete(key)
+		if (held && this.fetched?.key === key) this.fetched = null
 		return true
 	}
 
@@ -238,14 +250,32 @@ class StackAllowList implements AllowListPort {
 		return again
 	}
 
+	/**
+	 * `key`'s snapshot download: the one under way or settled, else a new one. Only Cancel aborts it. A
+	 * failure a check would hold stays until a Check again, so no record read fetches that list again;
+	 * any other failure goes, and the next check or read tries again, as a check alone would.
+	 */
+	private download(view: AllowListView, key: string): Promise<string> {
+		if (this.fetched?.key === key) return this.fetched.text
+		const abort = new AbortController()
+		const text = this.snapshotText(view, key, abort.signal)
+		text.catch((err: unknown) => {
+			const held = err instanceof AllowListError && HELD_LIST_CODES.has(err.code)
+			if (!held && this.fetched?.text === text) this.fetched = null
+		})
+		this.fetched = { key, text, abort }
+		return text
+	}
+
 	private async ensureLoaded(view: AllowListView, key: string, signal: AbortSignal): Promise<void> {
 		if (this.loaded === key) return
 		this.loaded = null
 		// Shown, with its Cancel, from the start: the download comes before the load's first hash.
 		this.progress({ hashed: 0, total: 0 })
-		const text = await this.snapshotText(view, key, signal)
+		const text = await unlessCancelled(this.download(view, key), signal)
 		await this.ask({ kind: "load", key, text, lists: view.record }, signal)
 		this.loaded = key
+		if (this.fetched?.key === key) this.fetched = null
 	}
 
 	private async run(view: AllowListView, label: bigint): Promise<LabelCheck> {

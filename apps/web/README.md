@@ -226,6 +226,11 @@ as far as a check needs:
   not fix its list's length, and the bot's heartbeat (the same lists under a new sequence) costs no
   download and no tree build. A 404 reads the latest record and, when it keeps the lists, fetches its
   sequence once.
+- The download starts when the page reads a record with lists, once per lists key, whether or not
+  the wallet has a label to check, and a check uses it. A download made only for a check would tell
+  the bot which visitors hold a label. The cost is that every visitor downloads the snapshot, about
+  80 bytes per leaf: about 0.5 MB on pool1, which had 6,220 leaves on 4 December 2026. Past 1 MB
+  (about 13,000 leaves) this choice is to be revisited.
 - A list that timed out, does not match the chain, is too large, or whose check was cancelled fails
   at once, with no work, until Check again. After a cancel, Check again opens at once. After the
   others it waits 5 s, then twice as long each time, up to 5 minutes. One check runs at a time; the
