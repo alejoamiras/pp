@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { fitsOneTx, type PartShape, partShape } from "./chunks"
+import { fitsOneTx, inPairs, type PartShape, partShape } from "./chunks"
 import { checkedBatch, type LabelFunds, payEvenShares, planSend, sendMax } from "./send-plan"
 
 const LIMITS = { maxTxs: 3 }
@@ -204,6 +204,15 @@ describe("a send's plan", () => {
 				[2n, 43n],
 			],
 		])
+	})
+
+	test("under the exit rule, a part that pays its label's whole balance never goes as a call alone", () => {
+		const funds = [capped(1n, 100_000000n), capped(2n, 80_000000n), capped(3n, 53_419207n)]
+		const plan = planSend(funds, 185_000000n, EXIT)
+		if (!("txs" in plan)) throw new Error("refused")
+		const whole = new Map(funds.map((f) => [f.label, "balance" in f ? f.balance : 0n]))
+		const alone = plan.txs.flatMap((tx) => inPairs(tx).flatMap((call) => (call.length === 1 ? call : [])))
+		expect(alone.filter((s) => s.amount === whole.get(s.label))).toEqual([])
 	})
 
 	test.each([
