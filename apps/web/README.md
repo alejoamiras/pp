@@ -170,6 +170,33 @@ Refresh reads it included, or reverted when it has a public step, or until the p
 read a reverted transaction again, so one included after its block was replaced is
 not shown.
 
+## Public amounts
+
+A bridge's picks, an unshield's credits and a withdrawal's tickets are public amounts. None takes all
+of a note or a label wherever the amount allows:
+
+- Each note and label has a room: its value (a label's: what one call can take from it) less a
+  margin drawn for it once per page load, 1% to 5%, rounded down to 0.01 of the token; a pool note's
+  room also leaves at least the pool's minimum deposit. A fixed margin could be inverted (a part
+  divided by 0.99 gives the value back); a drawn one on a coarse grid leaves no low digit of the value
+  in the part.
+- The fewest notes or labels whose room covers the amount share it evenly, each up to its room.
+- Past what their room covers, the fewest go whole, or past their room where whole values overshoot.
+  An unshield or a withdrawal puts each such label in a pair call beside one that leaves change,
+  while its transaction has one left, so its credit or ticket shows a sum. A bridge's picks are each
+  public, so each such pick shows.
+- Before the send, the form says when a part still shows a whole balance, alone or summed with
+  another, and offers the most that leaves change in every note or label as one click. It never
+  refuses: bridging every note, withdrawing everything and a ragequit stay possible.
+
+Stated limits: a part capped at its room sits 1% to 5% below the value, so a search over deposits
+with that tolerance still narrows them; the margin hides the exact value, not its size. Inside a
+label, whose notes a part spends largest first, an even share can still equal the sum of whole
+notes. A pair of two whole balances matches by subset sum. The margins hold until the page reloads,
+which draws them again. Change a part leaves can be worth less than moving it later costs, and
+moving it is then a whole balance. A bridge from one note's own form takes the amount typed, the
+whole note included, without the warning.
+
 ## The allow-list check
 
 A snapshot is untrusted input from the bot, so it is parsed and hashed only in the worker, and only
