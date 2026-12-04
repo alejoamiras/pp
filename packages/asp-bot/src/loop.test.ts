@@ -735,6 +735,46 @@ describe("a tick, edges", () => {
 		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(set3), poolSize: 4n } })
 	})
 
+	it("with a cadence, posts at once a change that drops a leaf from either list the record holds, and holds one that only adds", async () => {
+		const { advance, ports } = chain()
+		let births = [aspLeaf(7n), aspLeaf(8n)]
+		const withBirths = { ...ports, birthLeaves: async () => ({ leaves: [...births], counts: NO_BIRTHS }) }
+		const bot = new Poster(withBirths, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+		expect((await bot.tick()).post).toBe(true)
+		advance(root(set2), set2)
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		// The ASP drops label 2 while the addition waits: the matched set goes out at once.
+		const revoked = [1n, 3n].map(aspLeaf)
+		advance(root(revoked), revoked)
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(revoked) } })
+		// So does a birth no longer approved, and a leaf replaced at the same length.
+		births = [aspLeaf(7n)]
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, birthSize: 1n } })
+		const swapped = [1n, 4n].map(aspLeaf)
+		advance(root(swapped), swapped)
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 4n, poolRoot: root(swapped) } })
+		births = [aspLeaf(7n), aspLeaf(9n)]
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+	})
+
+	it("with a cadence, reads a removal against the lists of a change post whose send failed but which landed", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+		expect((await bot.tick()).post).toBe(true)
+		advance(root(set3), set3)
+		s.aztecTime = 1_600n
+		const post = ports.post
+		ports.post = async (a, sent) => {
+			await post(a, sent)
+			throw new Error("inclusion block unreadable")
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		ports.post = post
+		// set3 landed and started the cadence; set2 drops its label 4.
+		advance(root(set2), set2)
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, poolRoot: root(set2) } })
+	})
+
 	it("with a cadence, posts a held change at the block it matched when an attempt finds no match, once that block reads again", async () => {
 		const set4 = [1n, 2n, 3n, 4n, 5n].map(aspLeaf)
 		// Reads of the matched block that fail: none, one (a dropped request), or every one (a reorged block).

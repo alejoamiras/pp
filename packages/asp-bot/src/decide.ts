@@ -49,6 +49,8 @@ export type DecideInput = {
 	lastChangeReadTime: bigint | null
 	/** The least Aztec chain time between two list-changing posts; 0 posts each change at once. */
 	listCadenceSec: bigint
+	/** Whether the lists to post drop a leaf from a list the record holds; such a change posts at once, cadence or not. */
+	removes: boolean
 	postNow: boolean
 	inclusionMarginSec: bigint
 	/** Wall time since the tick read `aztecTime`, rounded up; the post lands that much later. Default 0. */
@@ -106,8 +108,9 @@ function wanted(i: DecideInput): Decision | null {
 	if (i.poolRoot !== i.record.poolRoot || i.birthRoot !== i.record.birthRoot) {
 		// Every change moves the root a client's path proves against, so changes are batched. A heartbeat now
 		// would carry the new lists too, so it waits with them.
-		// A cleared record serves no list, so its first post has no path to protect.
-		if (i.postNow || i.record.poolRoot === 0n) return null
+		// A cleared record serves no list, so its first post has no path to protect. A removal is a revocation:
+		// held, the dropped label would stay spendable for up to the cadence longer.
+		if (i.postNow || i.record.poolRoot === 0n || i.removes) return null
 		return changeDue(i.aztecTime, i.lastChangeReadTime, i.listCadenceSec, i.record.rootTime) ? null : skip("list_held")
 	}
 	const newer = i.e.number > i.record.l1Block

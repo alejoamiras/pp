@@ -60,7 +60,9 @@ export type TickResult = Decision | { post: false; reason: Halt | "asp_deferred"
 export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "post"
 
 type Pool = { root: bigint; leaves: bigint[] }
-type PendingSend = { sequence: bigint; poolRoot: bigint; birthRoot: bigint; readTime: bigint }
+/** The leaves behind a pair of roots: the pool list in the ASP's order, the birth list sorted. */
+type Lists = { pool: readonly bigint[]; birth: readonly bigint[] }
+type PendingSend = { sequence: bigint; poolRoot: bigint; birthRoot: bigint; readTime: bigint; lists: Lists }
 
 /** Sends held in `pending`, and sequences in `evicted`, in all: sends go at the sequence after the record's. */
 const MAX_PENDING_SENDS = 2 * MAX_HELD_PER_SEQUENCE
@@ -71,6 +73,11 @@ const later = (a: bigint | null | undefined, b: bigint): bigint => (a === null |
 type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
 const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
+
+const drops = (before: readonly bigint[], after: readonly bigint[]): boolean => {
+	const kept = new Set(after)
+	return before.some((leaf) => !kept.has(leaf))
+}
 
 const ROOT_MISMATCH = {
 	why: "the ASP's leaves do not hash to the selected Ethereum block's root; around an update either side can lead",
@@ -101,6 +108,8 @@ export class Poster {
 	private held: Pool | null = null
 	private lastReadTime: bigint | null = null
 	private lastChangeReadTime: bigint | null = null
+	/** The roots of the record whose lists this process last knew, from its own post or the lists in hand, and those lists. */
+	private posted: { poolRoot: bigint; birthRoot: bigint; lists: Lists } | null = null
 	/** List-changing posts sent but not known to have landed, with their read times; see `notePending` for the bound. */
 	private pending: PendingSend[] = []
 	/** Per sequence, the latest read of a send dropped from `pending` at its bound, which may still land unseen. */
@@ -308,6 +317,7 @@ export class Poster {
 			lastReadTime: this.lastReadTime,
 			lastChangeReadTime: this.lastChangeReadTime,
 			listCadenceSec: this.cadence(),
+			removes: this.removes(record, pool, birthLeaves, birthRoot),
 			postNow,
 			inclusionMarginSec: this.opts.inclusionMarginSec,
 			tickElapsedSec: this.elapsedSec(),
@@ -365,12 +375,14 @@ export class Poster {
 			return { post: false, reason: "lag" }
 		}
 		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
-		if (changes) this.notePending({ sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, readTime })
+		const sent = { poolRoot: args.poolRoot, birthRoot: args.birthRoot, lists: { pool: lists.pool.leaves, birth: lists.birthLeaves } }
+		if (changes) this.notePending({ sequence: args.sequence, ...sent, readTime })
 		// Held once the node acknowledges the transaction: the record names the sequence once the post is proposed,
 		// before `post` resolves at the checkpoint. A send that fails before then holds nothing, so one whose
 		// acknowledgement was lost can land without a body here; `holdCurrent` holds it again while the lists match.
 		const { inclusionTime } = await this.ports.post(args, () => this.install(prepared))
 		this.book.setCurrent(args)
+		this.posted = sent
 		this.lastReadTime = readTime
 		if (changes) this.lastChangeReadTime = readTime
 		this.forgetThrough(args.sequence)
@@ -403,6 +415,7 @@ export class Poster {
 		)
 		const evicted = record.poolRoot === 0n ? undefined : this.evicted.get(record.sequence)
 		this.forgetThrough(record.sequence)
+		if (ours) this.posted = ours
 		const landed = ours?.readTime ?? evicted
 		if (landed === undefined) return
 		this.lastChangeReadTime = later(this.lastChangeReadTime, landed)
@@ -448,6 +461,18 @@ export class Poster {
 
 	private cadence(): bigint {
 		return this.opts.listCadenceSec ?? 0n
+	}
+
+	/**
+	 * Whether posting these lists over `record` drops a leaf from a list it holds, which a cadence must not hold back.
+	 * Known limit: a record whose lists this process does not know, as a send dropped at its bound that landed or an
+	 * older record an Aztec rewind brought back, reads as no removal, so a change over it keeps the cadence's rules.
+	 */
+	private removes(record: RootRecord, pool: Pool, birthLeaves: bigint[], birthRoot: bigint): boolean {
+		const p = this.posted
+		if (this.cadence() === 0n || p?.poolRoot !== record.poolRoot || p.birthRoot !== record.birthRoot) return false
+		const poolDrops = pool.root !== record.poolRoot && drops(p.lists.pool, pool.leaves)
+		return poolDrops || (birthRoot !== record.birthRoot && drops(p.lists.birth, birthLeaves))
 	}
 
 	/** Logs a hold once, when it starts; the post that ends it says `held`. */
@@ -569,6 +594,7 @@ export class Poster {
 			record.birthRoot === birthRoot &&
 			record.poolSize === BigInt(pool.leaves.length) &&
 			record.birthSize === BigInt(birthLeaves.length)
+		if (ours) this.posted = { poolRoot: pool.root, birthRoot, lists: { pool: pool.leaves, birth: birthLeaves } }
 		if (record.sequence > 0n && ours && !this.book.has(record.sequence)) {
 			const s = { sequence: record.sequence, poolRoot: pool.root, birthRoot, poolLeaves: pool.leaves, birthLeaves }
 			this.book.hold(s, record.rootTime)

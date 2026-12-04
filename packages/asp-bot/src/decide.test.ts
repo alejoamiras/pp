@@ -24,6 +24,7 @@ const base: DecideInput = {
 	lastReadTime: 5_100n,
 	lastChangeReadTime: null,
 	listCadenceSec: 0n,
+	removes: false,
 	postNow: false,
 	inclusionMarginSec: 144n,
 }
@@ -60,6 +61,9 @@ describe("decide", () => {
 			"post",
 		)
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, postNow: true })).toBe("post")
+		// A change that drops a leaf the record holds is a revocation: it posts at once.
+		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 2n, removes: true })).toBe("post")
+		expect(reasonOf({ ...held, birthRoot: 9n, birthSize: 1n, lastReadTime: null, removes: true })).toBe("post")
 		// A record whose root is 1200 s old takes the change at once, cadence or not.
 		const aged = (rootTime: bigint) => reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, record: { ...record, rootTime } })
 		expect(MAX_HELD_ROOT_AGE_SEC).toBe(1_200n)
