@@ -100,7 +100,7 @@ contract FactoryHandler is StdUtils {
         inbox = new CapturingInbox();
         FakeRegistry registry = new FakeRegistry(address(new FakeRollup(address(inbox), address(new CapturingOutbox()))));
         factory = new PortalFactory(
-            IRegistry(address(registry)), bytes32(uint256(0x4B)), IPrivacyPoolVault(address(0x9001)), type(uint256).max, guardian
+            IRegistry(address(registry)), bytes32(uint256(0x4B)), IPrivacyPoolVault(address(0x9001)), guardian
         );
         for (uint256 i = 0; i < 4; i++) {
             tokens.push(address(new PlainERC20("T", "T")));

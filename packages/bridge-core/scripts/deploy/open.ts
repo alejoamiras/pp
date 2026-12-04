@@ -69,7 +69,6 @@ export interface OpenContext {
 	registry: Hex
 	expected: {
 		guardian: Address
-		lifetimeCap: bigint
 		pool: Address
 		rollup: ExpectedRollup
 		registryRoles?: RegistryRoles
@@ -192,7 +191,6 @@ export async function checkBeforeOpen(c: OpenContext): Promise<void> {
 			outbox: r.outbox,
 			rollupVersion: r.rollupVersion,
 			pool: c.expected.pool,
-			lifetimeCap: c.expected.lifetimeCap,
 			portals: c.portals.map((p) => ({ token: p.asset, portal: p.portal })),
 		},
 		"open",

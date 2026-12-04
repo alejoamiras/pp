@@ -64,7 +64,6 @@ const BINDINGS: Record<string, unknown> = {
 	ROLLUP_VERSION: 1n,
 	FACTORY: manifest().bridge?.factory,
 	POOL: VAULT,
-	LIFETIME_CAP: 10n ** 24n,
 	portalOf: PORTAL,
 	underlying: ASSET,
 }
@@ -285,13 +284,9 @@ describe("createBridgeClient", () => {
 		expect(t.chain.writeContract).not.toHaveBeenCalled()
 	})
 
-	it("batches up to MAX_BATCH where Multicall3's pinned code is, and reads the portal's capacity live", async () => {
-		const t = setup({ code: MULTICALL3_RUNTIME, reads: { grossAccepted: 10n ** 24n - 5n } })
-		expect(await t.client.batchLimits()).toEqual({ maxBatch: MAX_BATCH, capacity: 5n })
-		t.readContract.mockImplementation(async (q: { functionName: string }) =>
-			q.functionName === "grossAccepted" ? 10n ** 24n + 1n : BINDINGS[q.functionName],
-		)
-		expect(await t.client.batchLimits()).toEqual({ maxBatch: MAX_BATCH, capacity: 0n })
+	it("batches up to MAX_BATCH where Multicall3's pinned code is", async () => {
+		const t = setup({ code: MULTICALL3_RUNTIME })
+		expect(await t.client.batchLimits()).toEqual({ maxBatch: MAX_BATCH })
 	})
 
 	it("never holds an operation but a batch's on Multicall3's code read", async () => {

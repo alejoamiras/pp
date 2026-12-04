@@ -18,14 +18,13 @@ export type Selection =
 	| { ok: false; code: "INVALID_AMOUNT" | "NOTHING_BRIDGEABLE" | "OVER_BRIDGEABLE"; max: bigint; left: readonly Left[] }
 
 /**
- * `busy` holds the commitments another bridge holds or may still land; `capacity` is the portal's
- * remaining lifetime cap, read live; `maxBatch` is the deployment's, clamped to 1..`MAX_BATCH`.
+ * `busy` holds the commitments another bridge holds or may still land; `maxBatch` is the
+ * deployment's, clamped to 1..`MAX_BATCH`.
  */
 export type SelectionInput = {
 	notes: readonly PoolNoteView[]
 	asset: Address
 	busy: ReadonlySet<bigint>
-	capacity: bigint
 	maxBatch: number
 }
 
@@ -68,15 +67,11 @@ const leftOf = (s: Sorted, but?: bigint): Left[] => [
 	...s.usable.slice(s.cap).flatMap((n): Left[] => (n.commitment === but ? [] : [{ note: n.commitment, why: "over-batch" }])),
 ]
 
-const maxOf = (i: SelectionInput, s: Sorted) => {
-	const m = sum(s.usable.slice(0, s.cap))
-	const c = i.capacity > 0n ? i.capacity : 0n
-	return m < c ? m : c
-}
+const maxOf = (s: Sorted) => sum(s.usable.slice(0, s.cap))
 
-/** The most one bridge can carry: the `maxBatch` largest usable notes, capped by `capacity`. */
+/** The most one bridge can carry: the `maxBatch` largest usable notes. */
 export function bridgeableMax(i: SelectionInput): bigint {
-	return maxOf(i, sortNotes(i))
+	return maxOf(sortNotes(i))
 }
 
 /**
@@ -85,7 +80,7 @@ export function bridgeableMax(i: SelectionInput): bigint {
  */
 export function selectBridgeNotes(i: SelectionInput, amount: bigint): Selection {
 	const s = sortNotes(i)
-	const max = maxOf(i, s)
+	const max = maxOf(s)
 	if (amount <= 0n) return { ok: false, code: "INVALID_AMOUNT", max, left: leftOf(s) }
 	if (max === 0n) return { ok: false, code: "NOTHING_BRIDGEABLE", max, left: leftOf(s) }
 	if (amount > max) return { ok: false, code: "OVER_BRIDGEABLE", max, left: leftOf(s) }

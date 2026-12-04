@@ -14,7 +14,7 @@ import {WeirdDecimalsERC20} from "./mocks/MetadataERC20s.sol";
 /// Exposes the word sanitizer so its totality can be fuzzed directly.
 contract SanitizeHarness is PortalFactory {
     constructor(IRegistry r, bytes32 hub, address g)
-        PortalFactory(r, hub, IPrivacyPoolVault(address(0x9001)), type(uint256).max, g)
+        PortalFactory(r, hub, IPrivacyPoolVault(address(0x9001)), g)
     {}
 
     function sanitize(bytes32 raw, uint256 n) external pure returns (bytes32) {

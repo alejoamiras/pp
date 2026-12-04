@@ -58,7 +58,7 @@ contract KeystoneTest is Test {
     function test_registerSecretHash_isPinned() public {
         IRegistry registry = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(1), address(2))))));
         PortalFactory factory =
-            new PortalFactory(registry, bytes32(uint256(1)), IPrivacyPoolVault(address(1)), 1, address(this));
+            new PortalFactory(registry, bytes32(uint256(1)), IPrivacyPoolVault(address(1)), address(this));
         assertEq(factory.REGISTER_SECRET_HASH(), REGISTER_SECRET_HASH);
     }
 }

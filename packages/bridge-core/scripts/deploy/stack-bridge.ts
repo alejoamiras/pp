@@ -46,7 +46,6 @@ export type DeployBridgeOptions = {
 	/** The factory's owner, the only key that opens or pauses entries; default the deployer. A
 	 *  generation with its own guardian opens through `openDeployedEntries`, never `openBridgeEntries`. */
 	guardian?: Address
-	lifetimeCap: bigint
 	/** The ASP registry's operators; absent, the hub and its token get the zero registry. */
 	registry?: { poster: Hex; birthIntake: Hex }
 	/** Only an orchestrator passes this, before its heartbeat runs; absent, blocks come from beats. */
@@ -142,7 +141,6 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 	const inputs = {
 		registry: registryL1,
 		pool: o.pool.poolVault,
-		lifetimeCap: o.lifetimeCap,
 		guardianL1: o.guardian ?? l1.account.address,
 		aspRegistry,
 	}
@@ -193,7 +191,6 @@ export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<Un
 			guardian: lc(o.guardian ?? l1.account.address),
 			...(await rollupEndpointsOf(node)),
 			pool: lc(o.pool.poolVault),
-			lifetimeCap: o.lifetimeCap,
 			portals: [{ token: lc(o.pool.asset), portal: lc(block.portal) }],
 		}
 		const u: UnopenedBridge = Object.freeze({
@@ -259,7 +256,6 @@ async function openContextOf(h: Internals, block: StackBridgeBlock, e: ExpectedB
 		registry: block.registry,
 		expected: {
 			guardian: e.guardian,
-			lifetimeCap: e.lifetimeCap,
 			pool: e.pool,
 			rollup: {
 				l1Registry: h.gen.l1.registry,

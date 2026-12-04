@@ -61,8 +61,6 @@ export interface GenerationInputs {
 	registry: Address
 	/** The Privacy Pools vault every portal of this generation is the processor for. */
 	pool: Address
-	/** Each portal's lifetime limit on accepted funds, in its token's base units. */
-	lifetimeCap: bigint
 	guardianL1: Address
 	/** The ASP registry the hub passes to every token it derives, as an Aztec address hex: zero in a
 	 *  generation without checked spends. Not `registry`, which is the L1 one. */
@@ -208,7 +206,6 @@ const expectedBindings = (
 	...rollup,
 	guardian: lc(inputs.guardianL1),
 	pool: lc(inputs.pool),
-	lifetimeCap: inputs.lifetimeCap,
 	portals: [],
 })
 
@@ -260,12 +257,7 @@ async function deployFactory(
 			`the deployer's next CREATE is ${live}, not the predicted ${predicted.factory} — this generation is dead; start a new one`,
 		)
 	}
-	const { address, txHash } = await deployEvm(
-		l1,
-		"PortalFactory",
-		[inputs.registry, hubAddress, inputs.pool, inputs.lifetimeCap, inputs.guardianL1],
-		nonce,
-	)
+	const { address, txHash } = await deployEvm(l1, "PortalFactory", [inputs.registry, hubAddress, inputs.pool, inputs.guardianL1], nonce)
 	assertSame(address, predicted.factory, "PortalFactory address")
 	await assertGenerationBindings(l1.pub, expected, "deployed factory")
 	// Entries stay paused: the factory starts them so, and opening them is the guardian's later call.

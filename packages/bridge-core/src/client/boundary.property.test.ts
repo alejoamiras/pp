@@ -191,9 +191,9 @@ const viemErrors = (m: Marker): fc.Arbitrary<Thrown> =>
 				new ContractFunctionRevertedError({
 					abi: PROCESSOR_PORTAL_ABI,
 					functionName: "bridgeFromPool",
-					data: encodeErrorResult({ abi: PROCESSOR_PORTAL_ABI, errorName: "CapExceeded", args: [m.value, m.value] }),
+					data: encodeErrorResult({ abi: PROCESSOR_PORTAL_ABI, errorName: "ExceedsReserve", args: [m.value, m.value] }),
 				}),
-			keeps: { code: "SIMULATION_REVERTED", detail: { revert: "CapExceeded" } },
+			keeps: { code: "SIMULATION_REVERTED", detail: { revert: "ExceedsReserve" } },
 		},
 	)
 

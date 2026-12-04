@@ -32,17 +32,17 @@ abstract contract PortalFixture is Test {
     ProcessorPortalImpl internal portal;
     uint256 private nullifiers;
 
-    function _deploy(uint256 cap) internal {
+    function _deploy() internal {
         outbox = new CapturingOutbox();
-        _deployWith(cap, address(outbox));
+        _deployWith(address(outbox));
     }
 
     /// The same generation with the rollup naming `outbox_`, e.g. Aztec's real Outbox.
-    function _deployWith(uint256 cap, address outbox_) internal {
+    function _deployWith(address outbox_) internal {
         inbox = new CapturingInbox();
         registry = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), outbox_)))));
         vault = new MockPoolVault();
-        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), cap, GUARDIAN);
+        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), GUARDIAN);
         token = new PlainERC20("Tok", "TOK");
         token.mint(address(vault), 1 << 200);
         portal = ProcessorPortalImpl(factory.createPortal(address(token)));

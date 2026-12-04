@@ -113,7 +113,6 @@ async function setup(o: { n?: number; maxBatch?: number } = {}) {
 		wallet,
 		journal,
 		spends,
-		capacity: 10n ** 24n,
 		stale: new Map<bigint, Hex>(),
 	}
 	const spent = (n: bigint) => chain.logs.some((l) => l.nullifier === n)
@@ -133,8 +132,7 @@ async function setup(o: { n?: number; maxBatch?: number } = {}) {
 		for (const c of calls) await chain.land(c.secretHash, hash, c.signals)
 	}
 	chain.onSend = landing
-	const readContract = async (q: { functionName: string }) =>
-		q.functionName === "LIFETIME_CAP" ? t.capacity : q.functionName === "grossAccepted" ? 0n : chain.spentAt
+	const readContract = async () => chain.spentAt
 	Object.assign(chain.reader, { readContract })
 	vi.mocked(ctx.reprove).mockImplementation(async (_s, spend) => {
 		t.stale.delete(spend.nullifier)
@@ -399,19 +397,6 @@ describe("submitBatch: freshness and the outcome", () => {
 		expect(await t.send().catch((e: unknown) => e)).toMatchObject({ code: "SPONSOR_SHORT" })
 		expect(t.store.values.size).toBe(0)
 		expect(t.chain.writeContract).not.toHaveBeenCalled()
-	})
-
-	it("refuses a send whose amounts exceed the portal's live capacity, judged on the spends actually sent", async () => {
-		const t = await setup()
-		t.capacity = 70n + 71n + 72n - 1n
-		expect(await t.send().catch((e: unknown) => e)).toMatchObject({ code: "SIMULATION_REVERTED", revert: "CapExceeded" })
-		expect(t.store.values.size).toBe(0)
-		expect(t.chain.writeContract).not.toHaveBeenCalled()
-
-		await t.copy(1, COPY_A)
-		t.capacity = 70n + 72n
-		expect((await t.send()).map((i) => i.outcome)).toEqual(["bridged", "bridged", "bridged"])
-		expect(portalCalls(t.chain.writeContract.mock.calls[0]?.[0] as unknown as Request)).toHaveLength(2)
 	})
 
 	it("replays a mined revert to name each call's own cause, and a plain send of the open spends then goes", async () => {

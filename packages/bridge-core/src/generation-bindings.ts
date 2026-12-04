@@ -1,7 +1,7 @@
 /**
  * A generation's L1 bindings read back from chain and compared with what its deployer chose. Nothing
- * can sweep a clone, so a spend accepted by a portal bound to another hub, rollup, vault or cap is
- * stuck for good: the guardian opens entries only once this passes.
+ * can sweep a clone, so a spend accepted by a portal bound to another hub, rollup or vault is stuck
+ * for good: the guardian opens entries only once this passes.
  */
 import type { Address, Hash, Hex, PublicClient } from "viem"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "./factory-abi"
@@ -19,7 +19,6 @@ export interface ExpectedBindings {
 	outbox: Address
 	rollupVersion: bigint
 	pool: Address
-	lifetimeCap: bigint
 	/** Portals that must already exist, each holding its token. Empty before the first `createPortal`. */
 	portals: readonly { token: Address; portal: Address }[]
 }
@@ -60,7 +59,7 @@ export async function rollupEndpointsOf(node: RollupInfoSource): Promise<Pick<Ex
 /**
  * Reads the factory's `IMPLEMENTATION`, `L2_HUB`, `owner`, `INBOX` (where `createPortal` registers)
  * and `ROLLUP_VERSION`; the implementation's `FACTORY`,
- * `L2_HUB`, `INBOX`, `OUTBOX`, `ROLLUP_VERSION`, `POOL` and `LIFETIME_CAP`; and for each expected
+ * `L2_HUB`, `INBOX`, `OUTBOX`, `ROLLUP_VERSION` and `POOL`; and for each expected
  * portal, `portalOf(token)` and the clone's `underlying()`. The implementation is read only after the factory is shown to point at it.
  * Says nothing about the entry pause: opening it is the caller's next step.
  *
@@ -96,11 +95,6 @@ export async function assertGenerationBindings(
 		expected.rollupVersion,
 	)
 	check("implementation.POOL", await client.readContract({ ...implementation, functionName: "POOL" }), expected.pool)
-	check(
-		"implementation.LIFETIME_CAP",
-		await client.readContract({ ...implementation, functionName: "LIFETIME_CAP" }),
-		expected.lifetimeCap,
-	)
 	for (const { token, portal } of expected.portals) {
 		check(`factory.portalOf(${token})`, await client.readContract({ ...factory, functionName: "portalOf", args: [token] }), portal)
 		check(

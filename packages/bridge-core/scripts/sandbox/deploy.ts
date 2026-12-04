@@ -7,7 +7,7 @@ import type { ManifestV2 } from "../../src/manifest-v2"
 import { openDeployJournal, writeCandidateAtomically } from "../deploy-manifest"
 import { deployGeneration, NO_ASP_REGISTRY, preCreateToken } from "../generation"
 import { createL1Clients, stopwatch } from "../script-bootstrap"
-import { anvilKey, CHAIN_ID, HARNESS_INDEX, HARNESS_KEY, lc, SANDBOX_LIFETIME_CAP, SANDBOX_POOL, sandboxChain } from "./constants"
+import { anvilKey, CHAIN_ID, HARNESS_INDEX, HARNESS_KEY, lc, SANDBOX_POOL, sandboxChain } from "./constants"
 import { ensureForgeArtifacts } from "./forge"
 import type { SandboxClients, SandboxHandle } from "./handle"
 import { deployL1Fixtures } from "./l1"
@@ -69,7 +69,6 @@ export async function deployEverything(net: { anvilUrl: string; nodeUrl: string 
 		{
 			registry,
 			pool: SANDBOX_POOL,
-			lifetimeCap: SANDBOX_LIFETIME_CAP,
 			guardianL1: l1.account.address,
 			aspRegistry: NO_ASP_REGISTRY,
 		},

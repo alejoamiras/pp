@@ -82,7 +82,6 @@ async function world(): Promise<World> {
 		[`${IMPL}.OUTBOX`]: ROLLUP.outbox,
 		[`${IMPL}.ROLLUP_VERSION`]: ROLLUP.rollupVersion,
 		[`${IMPL}.POOL`]: a(0x9001),
-		[`${IMPL}.LIFETIME_CAP`]: 10n ** 12n,
 		[`${PORTAL}.underlying`]: ASSET,
 	}
 	const tokenSlot = await deriveStorageSlotInMap(hubTokenOfSlot(), EthAddress.fromString(ASSET))
@@ -138,7 +137,7 @@ async function world(): Promise<World> {
 		portals: [{ asset: ASSET, portal: PORTAL, l2Token: TOKEN }],
 		hub: ids.hub,
 		registry: REGISTRY,
-		expected: { guardian: GUARDIAN, lifetimeCap: 10n ** 12n, pool: a(0x9001), rollup: ROLLUP, registryRoles: ROLES },
+		expected: { guardian: GUARDIAN, pool: a(0x9001), rollup: ROLLUP, registryRoles: ROLES },
 	}
 	return { ctx, l1Reads, storage, classes, head, pins }
 }

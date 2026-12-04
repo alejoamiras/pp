@@ -20,12 +20,13 @@ import {BridgeMessageV1} from "./libraries/BridgeMessageV1.sol";
 
 /// @notice The implementation every token's clone delegates to: the Privacy Pools processor that
 /// holds the bridged units of one token. A clone has no initializer: its token is an immutable arg in
-/// its own bytecode, the Aztec pointers, vault and cap are immutables of this implementation, and the
+/// its own bytecode, the Aztec pointers and vault are immutables of this implementation, and the
 /// guardian's entry pause lives on the factory. Its only storage is the two counters that bound what
-/// it may ever pay.
-/// @dev Every check and every encoding runs before the first external call that moves value. An
-/// exit pays at most `grossAccepted - totalPaid`, so a forged Outbox message can take no more than
-/// what this clone holds for the bridge, and a donation is never payable.
+/// it may ever pay. Inflow is unbounded: nothing limits what a clone accepts or holds.
+/// @dev Every input check and every encoding runs before the vault call; only the receipt check
+/// follows it, and it reverts the whole bridge. An exit pays at most `grossAccepted - totalPaid`, so
+/// a forged Outbox message can take no more than what this clone holds for the bridge, and a
+/// donation is never payable.
 contract ProcessorPortalImpl is ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 
@@ -33,7 +34,6 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     error EntriesPaused();
     error BadSignalShape();
     error WrongToken(uint256 tokenIdOut);
-    error CapExceeded(uint256 grossAccepted, uint256 amount);
     error InexactPayment(uint256 expected, uint256 received);
     error PayeeIsPortal();
     error ExceedsReserve(uint256 outstanding, uint256 amount);
@@ -60,16 +60,15 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     uint256 public immutable ROLLUP_VERSION;
     bytes32 public immutable L2_HUB;
     IPrivacyPoolVault public immutable POOL;
-    uint256 public immutable LIFETIME_CAP;
     /// @dev Entries and exits must run in a clone, never in this contract itself.
     address private immutable SELF;
 
-    /// @notice Every unit the vault has paid this clone through a bridge; never decreases, capped by LIFETIME_CAP.
+    /// @notice Every unit the vault has paid this clone through a bridge; never decreases.
     uint256 public grossAccepted;
     /// @notice Every unit this clone has paid against a proven exit; never exceeds grossAccepted.
     uint256 public totalPaid;
 
-    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool, uint256 lifetimeCap) {
+    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool) {
         FACTORY = IPortalFactory(msg.sender);
         IRollup rollup = IRollup(address(registry.getCanonicalRollup()));
         INBOX = rollup.getInbox();
@@ -77,7 +76,6 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         ROLLUP_VERSION = rollup.getVersion();
         L2_HUB = l2Hub;
         POOL = pool;
-        LIFETIME_CAP = lifetimeCap;
         SELF = address(this);
     }
 
@@ -108,8 +106,6 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         uint256 amount = signals[AMOUNT_OUT][0];
         bytes memory data = BridgeMessageV1.bridgeData(secretHash);
         bytes32 content = _contentHash(BridgeMessageV1.bridgeContentPreimage(nullifier, changeCommitment, amount));
-        uint256 accepted = grossAccepted;
-        if (amount > LIFETIME_CAP - accepted) revert CapExceeded(accepted, amount);
 
         uint256 before = token.balanceOf(address(this));
         POOL.transact(proof, IPrivacyPoolVault.TransactParams(address(this), data), noteData);
@@ -117,7 +113,7 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         if (balance < before) revert InexactPayment(amount, 0);
         if (balance - before != amount) revert InexactPayment(amount, balance - before);
 
-        grossAccepted = accepted + amount;
+        grossAccepted += amount;
         (messageKey, leafIndex) =
             INBOX.sendL2Message(DataStructures.L2Actor(L2_HUB, ROLLUP_VERSION), content, secretHash);
         emit BridgedFromPool(messageKey, leafIndex, nullifier, changeCommitment, amount);

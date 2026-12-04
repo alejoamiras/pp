@@ -11,8 +11,8 @@ import {IPrivacyPoolVault} from "../../src/interfaces/IPrivacyPoolVault.sol";
 /// which halmos 0.3.3 treats keccak as injective. Nothing else may differ from production:
 /// `check-halmos.sh` compares this contract's compiled interface and storage with the portal's.
 contract ProcessorPortalHarness is ProcessorPortalImpl {
-    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool, uint256 lifetimeCap)
-        ProcessorPortalImpl(registry, l2Hub, pool, lifetimeCap)
+    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool)
+        ProcessorPortalImpl(registry, l2Hub, pool)
     {}
 
     function _contentHash(bytes memory preimage) internal pure override returns (bytes32) {

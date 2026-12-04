@@ -14,7 +14,7 @@ import {
 } from "../../../scripts/deploy"
 import { anvilKey } from "../../../scripts/sandbox/constants"
 import { poolConfigOf } from "../../../src/client/session"
-import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "../../../src/factory-abi"
+import { PORTAL_FACTORY_ABI } from "../../../src/factory-abi"
 import { assertGenerationBindings } from "../../../src/generation-bindings"
 import { attached, l1Client, scratch } from "./support/stack"
 
@@ -29,7 +29,6 @@ const generation = (deployerIndex: number, dataDir: string) => ({
 	chainId: m.chainId,
 	pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
 	deployerKey: anvilKey(deployerIndex),
-	lifetimeCap: 10n ** 30n,
 	dataDir,
 })
 
@@ -43,7 +42,6 @@ async function stackExpectations(base: ExpectedBindings): Promise<ExpectedBindin
 		implementation,
 		hub: m.bridge.hub,
 		guardian: await l1.readContract({ ...factory, functionName: "owner" }),
-		lifetimeCap: await l1.readContract({ address: implementation, abi: PROCESSOR_PORTAL_ABI, functionName: "LIFETIME_CAP" }),
 		portals: [{ token: m.pool.asset, portal: m.bridge.portal }],
 	}
 }

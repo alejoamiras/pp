@@ -39,7 +39,7 @@ import { type RecordsContext, type RecoveredBridge, records, recover } from "./r
 import type { BridgeSession } from "./session"
 import { type SubmitOptions, type SubmitReader, submit } from "./submit"
 import { onceFulfilled } from "./once"
-import { type BatchContext, type BatchItem, type BatchOptions, portalCapacity, submitBatch } from "./submit-batch"
+import { type BatchContext, type BatchItem, type BatchOptions, submitBatch } from "./submit-batch"
 import { type ClientTiming, clientTiming, L1_READ_TIMEOUT_MS, LOCAL_TIMING } from "./timing"
 import type { BridgeReceipt, BridgeRecordView, ExitStatus, ExitTicket, PreparedBridgeSpend } from "./types"
 
@@ -71,11 +71,10 @@ export interface BridgeClient {
 	 */
 	submitBatch(spends: readonly PreparedBridgeSpend[], l1: WalletClient, s: BridgeSession, o?: BatchOptions): Promise<readonly BatchItem[]>
 	/**
-	 * How many spends one send may carry, and what the portal still accepts before its lifetime cap,
-	 * read live: `LIFETIME_CAP - grossAccepted`, 0 at or past the cap.
-	 * @throws BridgeClientError `RPC_FAILED` when the capacity read fails
+	 * How many spends one send may carry: `MAX_BATCH` where Multicall3's pinned code is, 1 otherwise.
+	 * @throws BridgeClientError `CHAIN_MISMATCH`, `DEPLOYMENT_MISMATCH`; `RPC_FAILED` when the deployment check's reads fail
 	 */
-	batchLimits(): Promise<{ maxBatch: number; capacity: bigint }>
+	batchLimits(): Promise<{ maxBatch: number }>
 	/** Resolves once the bridge's message can be consumed on L2. */
 	waitClaimable(r: BridgeReceipt, o?: WaitClaimableOptions): Promise<void>
 	/** The hub's `claim_from_pool` call for `r`, paid by the SponsoredFPC, for the recipient's wallet to send. */
@@ -245,7 +244,7 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		batchLimits: () =>
 			guarded(async () => {
 				const d = await deployment(true)
-				return { maxBatch: d.maxBatch, capacity: await portalCapacity(reader, d.portal) }
+				return { maxBatch: d.maxBatch }
 			}),
 		waitClaimable: async (r, o) => {
 			await abortable(deployment(), o?.signal).catch((e: unknown) => {

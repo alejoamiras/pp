@@ -1,5 +1,4 @@
-import type { Address, Hash, Hex, PublicClient, WalletClient } from "viem"
-import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
+import type { Hash, Hex, WalletClient } from "viem"
 import { sendGasLimit } from "../l1-gas"
 import { contractRevert, decodeReturnError, guarded } from "./boundary"
 import { assertBridgeSpend, snapshotSpend } from "./checks"
@@ -50,16 +49,6 @@ export type BatchItem = { nullifier: bigint } & (
 export type BatchOptions = Pick<SubmitOptions, "onReprove">
 
 export type BatchContext = SubmitContext & { deployment: SubmitContext["deployment"] & { maxBatch: number } }
-
-/** What the portal still accepts before its lifetime cap, read live: `LIFETIME_CAP - grossAccepted`, 0 at or past it. */
-export async function portalCapacity(reader: Pick<PublicClient, "readContract">, portal: Address): Promise<bigint> {
-	const at = { address: portal, abi: PROCESSOR_PORTAL_ABI } as const
-	const [cap, gross] = await Promise.all([
-		reader.readContract({ ...at, functionName: "LIFETIME_CAP" }),
-		reader.readContract({ ...at, functionName: "grossAccepted" }),
-	])
-	return cap > gross ? cap - gross : 0n
-}
 
 const request = () => new BridgeClientError("SPEND_MISMATCH", { check: "request" })
 
@@ -216,9 +205,6 @@ async function reprove(run: Run, pass: Again): Promise<PreparedBridgeSpend[]> {
 }
 
 async function dispatch(run: Run, ready: Ready): Promise<Map<bigint, Settled>> {
-	const total = ready.planned.reduce((t, p) => t + p.spend.amount, 0n)
-	if (total > (await portalCapacity(run.ctx.reader, run.ctx.deployment.portal)))
-		throw new BridgeClientError("SIMULATION_REVERTED", { revert: "CapExceeded" })
 	const settled = await broadcast(run, ready.planned, ready.out)
 	return new Map(ready.planned.map((p, i) => [p.spend.nullifier, settled[i] as Settled]))
 }
@@ -283,9 +269,8 @@ async function sendLive(run: Run, snaps: readonly PreparedBridgeSpend[]): Promis
  * them; `STAGE_UNSUPPORTED` (`NoMulticall3`) for more spends than the deployment's `maxBatch`; any
  * failure `submit` reports before its send, a journal refusal before anything is written and the
  * user's refusal once every record written is restored; `STALE` after `MAX_REPROOFS` rounds, each
- * re-proving every stale spend; `SIMULATION_REVERTED` with `revert` `CapExceeded` when the amounts
- * sent exceed the portal's live capacity. Receipts found before such a throw are not returned;
- * `records` and `recover` find them. Once a transaction may be out, every spend
+ * re-proving every stale spend. Receipts found before such a throw are not returned; `records` and
+ * `recover` find them. Once a transaction may be out, every spend
  * returns as a `BatchItem`: `bridged` with the verified receipt, whichever transaction carried it;
  * `open` (`REVERTED`, with its own call's cause from a best-effort replay at the parent block);
  * `consumed` (`CONSUMED_ELSEWHERE`); `uncertain` (`UNCERTAIN`, `RPC_INCONSISTENT`).

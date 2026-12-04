@@ -24,7 +24,6 @@ import { attached, scratch } from "./support/stack"
 const m = attached()
 const node = createAztecNodeClient(m.aztecNode)
 const l1 = createPublicClient({ chain: chainOf(m), transport: http(m.l1Rpc) }) as unknown as GuardianL1
-const CAP = 10n ** 30n
 const WAITS = { timing: { receiptTimeoutMs: 120_000, pollingIntervalMs: 1_000 }, waits: { stallMs: 120_000, finalityMs: 300_000 } }
 
 async function fundedKey(): Promise<Hex> {
@@ -57,7 +56,6 @@ async function laterContext(
 		registry: u.block.registry,
 		expected: {
 			guardian,
-			lifetimeCap: CAP,
 			pool: m.pool.poolVault,
 			rollup: {
 				l1Registry: info.l1ContractAddresses.registryAddress.toString() as Address,
@@ -88,7 +86,6 @@ describe("opening and pausing from a later process", () => {
 				pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
 				deployerKey: await fundedKey(),
 				guardian,
-				lifetimeCap: CAP,
 				registry: { poster, birthIntake },
 				dataDir: dir.path,
 			})
@@ -99,7 +96,11 @@ describe("opening and pausing from a later process", () => {
 			const before = await nonce()
 
 			await expect(
-				openDeployedEntries({ ...ctx, expected: { ...ctx.expected, lifetimeCap: CAP - 1n } }, walletOf(guardianKey), WAITS),
+				openDeployedEntries(
+					{ ...ctx, expected: { ...ctx.expected, pool: "0x000000000000000000000000000000000000dEaD" } },
+					walletOf(guardianKey),
+					WAITS,
+				),
 			).rejects.toBeInstanceOf(BindingMismatchError)
 			const other = await fundedKey()
 			await expect(
@@ -155,7 +156,6 @@ describe("opening and pausing from a later process", () => {
 				chainId: m.chainId,
 				pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
 				deployerKey,
-				lifetimeCap: CAP,
 				dataDir: dir.path,
 			})
 			const stray: Address = "0x000000000000000000000000000000000000beef"
