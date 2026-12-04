@@ -1,8 +1,10 @@
+import { roomOf } from "@pp/bridge-core/batch"
 import { useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { type AnswersAt, rereadFrom } from "../../app/answers"
 import { useApp } from "../../app/context"
 import { ALLOW_LIST_KEY } from "../../app/queries"
+import { marginUnit } from "../../data/margins"
 import { type PlanRule, planSend, type SendLimits, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Field, Modal, plainAmount } from "../../ui"
@@ -18,8 +20,13 @@ import { useSendSeries } from "./useSendSeries"
  * is null until every label is read, and before every read answered since `at`.
  */
 export function usePlanForm(account: AztecAddress, at: AnswersAt | null, action: FundsFor = "transferPrivate", rule: PlanRule = "send") {
+	const { source } = useApp()
 	const funds = useSendFunds(account, at, action)
-	const limits: SendLimits = { maxTxs: MAX_TXS, rule }
+	const unit = marginUnit(source.deployment.decimals)
+	const limits: SendLimits =
+		rule === "exit"
+			? { maxTxs: MAX_TXS, rule, room: (label, value) => roomOf(value, source.margins.label(label), unit) }
+			: { maxTxs: MAX_TXS }
 	const room = funds.ready ? sendMax(funds.funds, limits) : null
 	const amount = useAmount(room?.max ?? 0n)
 	const planned = funds.ready && amount.amount !== null ? planSend(funds.funds, amount.amount, limits) : null

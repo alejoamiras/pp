@@ -8,7 +8,7 @@ import { inPairs } from "../../data/chunks"
 import { changesOf } from "../../data/pending"
 import type { LabelSend } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
-import { ActionButton, Facts, Modal, plainAmount } from "../../ui"
+import { ActionButton, Callout, Facts, Modal, plainAmount } from "../../ui"
 import { useLabelsReason } from "../balances/reasons"
 import { listedAt, PRIVATE_PUBLIC } from "./ExitDialogs"
 import { type PlanForm, usePlanForm } from "./SendDialog"
@@ -22,6 +22,12 @@ type LabelsAction = Exclude<SeriesAction, "transferPrivate">
 const WORDS: Record<LabelsAction, SpendWords> = {
 	exitPrivate: { noun: "withdrawal", verb: "withdraw" },
 	unshield: { noun: "unshield", verb: "unshield" },
+}
+
+/** What each call of a one-amount spend makes public, and the button that offers the most it moves leaving change. */
+const CARRIER: Record<LabelsAction, { one: string; many: string; offer: string }> = {
+	exitPrivate: { one: "ticket", many: "tickets", offer: "Withdraw" },
+	unshield: { one: "credit", many: "credits", offer: "Unshield" },
 }
 
 const END: Record<LabelsAction, EndCopy> = {
@@ -77,7 +83,47 @@ function PlanPreview({ txs, children }: { txs: readonly (readonly LabelSend[])[]
 	)
 }
 
-function PlanAmount({ form, account, words, note }: { form: PlanForm; account: AztecAddress; words: SpendWords; note: string }) {
+/**
+ * Warns, never refuses: a call that carries only parts past their label's room shows a label's whole balance, or nearly,
+ * or a sum of such, which can tie it to how those labels were funded. Offers the most this spend moves without one.
+ */
+function LabelExposure({ form, action }: { form: PlanForm; action: LabelsAction }) {
+	const { source } = useApp()
+	const plan = form.plan
+	if (!plan || plan.exposed.length === 0) return null
+	const { decimals, symbol } = source.deployment
+	const { one, many, offer } = CARRIER[action]
+	const n = plan.exposed.length
+	const most = `${plainAmount(plan.undrained, decimals)} ${symbol}`
+	return (
+		<Callout
+			tone="attn"
+			role="status"
+			title={
+				n === 1 ? `This amount empties a label in a ${one} of its own` : `This amount empties ${n} labels in ${many} of their own`
+			}
+		>
+			<span data-testid="label-exposure">
+				A {one} that carries all, or nearly all, of a label's balance, alone or beside another such part, can tie it to how that
+				label was funded.{" "}
+				{plan.undrained > 0n
+					? `${offer} ${most} instead to leave change in every label.`
+					: "No smaller amount avoids it with these labels."}
+			</span>
+			{plan.undrained > 0n ? (
+				<div className="mt-2">
+					<ActionButton onClick={() => form.amount.setText(plainAmount(plan.undrained, decimals))}>
+						{offer} {most}
+					</ActionButton>
+				</div>
+			) : null}
+		</Callout>
+	)
+}
+
+function PlanAmount(p: { form: PlanForm; account: AztecAddress; action: LabelsAction; note: string }) {
+	const { form, account, action, note } = p
+	const words = WORDS[action]
 	const { funds, room } = form
 	if (!funds.ready && funds.failed) return <ReadFailed status={funds.status} account={account} />
 	if (!funds.ready || !room) return <FundsSkeleton status={funds.ready ? "" : funds.status} paused={!funds.ready && funds.paused} />
@@ -90,6 +136,7 @@ function PlanAmount({ form, account, words, note }: { form: PlanForm; account: A
 					<p className="text-xs text-ink-3">{note}</p>
 				</PlanPreview>
 			) : null}
+			<LabelExposure form={form} action={action} />
 		</>
 	)
 }
@@ -183,7 +230,7 @@ export function UnshieldLabelsDialog({ account, onClose }: { account: AztecAddre
 	}
 	const body = (
 		<>
-			<PlanAmount form={s.form} account={account} words={WORDS.unshield} note={UNSHIELD_PUBLIC} />
+			<PlanAmount form={s.form} account={account} action="unshield" note={UNSHIELD_PUBLIC} />
 			<ActionButton
 				variant="primary"
 				disabledReason={s.blocked}
@@ -286,7 +333,7 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 		<ExitLabelsReview r={review} closed={s.closed} onBack={() => setReview(null)} onConfirm={() => confirm(review)} />
 	) : (
 		<>
-			<PlanAmount form={s.form} account={account} words={WORDS.exitPrivate} note={exitPublic(s.steps() ?? [])} />
+			<PlanAmount form={s.form} account={account} action="exitPrivate" note={exitPublic(s.steps() ?? [])} />
 			<PayeeField field={payee} />
 			<ActionButton
 				variant="primary"

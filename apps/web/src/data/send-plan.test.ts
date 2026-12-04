@@ -1,6 +1,7 @@
+import { payEvenShares, roomOf } from "@pp/bridge-core/batch"
 import { describe, expect, test } from "vitest"
 import { fitsOneTx, inPairs, type PartShape, partShape } from "./chunks"
-import { checkedBatch, type LabelFunds, payEvenShares, planSend, sendMax } from "./send-plan"
+import { checkedBatch, type LabelFunds, planSend, type SendLimits, sendMax } from "./send-plan"
 
 const LIMITS = { maxTxs: 3 }
 const funded = (label: bigint, notes: bigint[], balance = notes.reduce((a, b) => a + b, 0n)): LabelFunds<string> => ({
@@ -15,52 +16,34 @@ const notesOf = (count: number, value: bigint) => Array.from({ length: count }, 
 
 const txsOf = (p: ReturnType<typeof planSend<string>>) => ("txs" in p ? p.txs.map((tx) => tx.map((s) => [s.label, s.amount])) : p.refuse)
 
-const EXIT = { maxTxs: 3, rule: "exit" } as const
+/** Every label's margin 1%, on a grid of 1. */
+const EXIT: SendLimits = { maxTxs: 3, rule: "exit", room: (_, value) => roomOf(value, 10_000n, 1n) }
 
-/** The labels largest first takes for `amount`: by cap, the smaller label first on a tie, until covered; four to a transaction. */
-function largestFirst(caps: readonly bigint[], amount: bigint): bigint[][] {
-	const order = caps
-		.map((cap, i) => ({ cap, label: BigInt(i + 1) }))
-		.sort((a, b) => (a.cap !== b.cap ? (a.cap > b.cap ? -1 : 1) : a.label < b.label ? -1 : 1))
-	const used: bigint[] = []
-	for (let i = 0, sum = 0n; sum < amount; i++) {
-		const next = order[i] as { cap: bigint; label: bigint }
-		used.push(next.label)
-		sum += next.cap
-	}
-	return Array.from({ length: Math.ceil(used.length / 4) }, (_, t) => used.slice(t * 4, t * 4 + 4))
-}
-
-/** What the exit rule's even shares hold for one amount. Labels are 1-based indexes into `caps`, one entry each. */
-function expectEven(funds: readonly LabelFunds<string>[], caps: readonly bigint[], amount: bigint): void {
+/** What the exit rule holds for one amount. Labels are 1-based indexes into `caps`, one note each. */
+function expectExit(funds: readonly LabelFunds<string>[], caps: readonly bigint[], amount: bigint): void {
 	const at = `${caps}: ${amount}`
 	const plan = planSend(funds, amount, EXIT)
 	if (!("txs" in plan)) throw new Error(`${at} refused`)
-	// The labels largest first would use, in the same transactions, whatever order the funds (one entry per label) came in.
-	expect(
-		plan.txs.map((tx) => tx.map((s) => s.label)),
-		at,
-	).toEqual(largestFirst(caps, amount))
 	expect(planSend([...funds].reverse(), amount, EXIT), at).toEqual(plan)
-	const parts = plan.txs.flat().map((s) => ({ amount: s.amount, cap: caps[Number(s.label) - 1] as bigint }))
-	const k = BigInt(parts.length)
-	const least = parts.reduce((m, p) => (p.cap < m ? p.cap : m), parts[0]?.cap ?? 0n)
-	const floor = least < amount / k ? least : amount / k
+	const room = (label: bigint) => roomOf(caps[Number(label) - 1] as bigint, 10_000n, 1n)
+	const parts = plan.txs.flat()
 	expect(
 		parts.reduce((sum, p) => sum + p.amount, 0n),
 		at,
 	).toBe(amount)
-	for (const p of parts) {
-		expect(p.amount <= p.cap && p.amount >= floor, at).toBe(true)
-		// Emptied only when even shares, lifted by the smaller labels, reach its cap, give or take a base unit per label;
-		// a label left with funds pays at least every other part less one base unit.
-		const lifted = parts.reduce((sum, q) => sum + (q.cap < p.cap ? q.cap : p.cap), 0n)
-		if (p.amount === p.cap) expect(lifted <= amount + k - 1n, at).toBe(true)
-		else
-			expect(
-				parts.every((q) => p.amount + 1n >= q.amount),
-				at,
-			).toBe(true)
+	expect(
+		parts.every((p) => p.amount <= (caps[Number(p.label) - 1] as bigint)),
+		at,
+	).toBe(true)
+	const over = parts.filter((p) => p.amount > room(p.label))
+	if (amount <= plan.undrained) expect(over, at).toEqual([])
+	else expect(over.length, at).toBeGreaterThan(0)
+	// A part past its room shows alone, or beside another such part, only where its transaction has no part left to pair.
+	for (const tx of plan.txs) {
+		const exposed = tx.filter((p) => p.amount > room(p.label)).length
+		const alone = inPairs(tx).flatMap((call) => (call.every((p) => p.amount > room(p.label)) ? call : []))
+		expect(alone.length, at).toBe(Math.max(exposed - (tx.length - exposed), 0))
+		expect(plan.exposed.filter((p) => tx.includes(p)).length, at).toBe(alone.length)
 	}
 }
 
@@ -225,19 +208,43 @@ describe("a send's plan", () => {
 		expect(payEvenShares(caps, amount)).toEqual(want)
 	})
 
-	test("under even shares, every amount up to the max plans on the labels largest first would use, each within its cap, evenly as the caps allow", () => {
+	test("under the exit rule, every amount up to the max sums exactly, stays within each cap, passes a room only past the undrained most, and pairs what it must", () => {
 		const sets = [
 			[1n, 2n, 3n, 4n, 5n],
 			[10n, 9n, 2n],
 			[7n, 7n, 7n, 1n],
 			[12n, 1n, 1n, 1n, 1n, 1n, 1n],
+			[300n, 200n, 150n],
 			Array.from({ length: 13 }, (_, i) => BigInt(1 + ((i * 5) % 7))),
 		]
 		for (const caps of sets) {
 			const funds = caps.map((cap, i) => capped(BigInt(i + 1), cap))
 			const { max } = sendMax(funds, EXIT)
-			for (let amount = 1n; amount <= max; amount++) expectEven(funds, caps, amount)
+			for (let amount = 1n; amount <= max; amount++) expectExit(funds, caps, amount)
 		}
+	})
+
+	test("under the exit rule, a part forced to a label's whole balance rides in a pair with one that leaves change", () => {
+		const funds = [capped(1n, 100_000000n), capped(2n, 80_000000n), capped(3n, 50_000000n)]
+		const plan = planSend(funds, 228_000000n, EXIT)
+		// Rooms 99, 79.2 and 49.5 fall 0.3 short: label 3 goes whole, beside a part that leaves change.
+		expect(txsOf(plan)).toEqual([
+			[
+				[3n, 50_000000n],
+				[1n, 98_800000n],
+				[2n, 79_200000n],
+			],
+		])
+		expect(plan).toMatchObject({ exposed: [], undrained: 227_700000n })
+		// 1.3 short takes two whole labels, and only one part is left to pair with: the other shows alone.
+		expect(txsOf(planSend(funds, 229_000000n, EXIT))).toEqual([
+			[
+				[2n, 80_000000n],
+				[1n, 99_000000n],
+				[3n, 50_000000n],
+			],
+		])
+		expect(planSend(funds, 229_000000n, EXIT)).toMatchObject({ exposed: [{ label: 3n, amount: 50_000000n }] })
 	})
 
 	test("a label that cannot pay is listed with its reason and never planned", () => {
