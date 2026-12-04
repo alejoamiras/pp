@@ -172,30 +172,43 @@ not shown.
 
 ## Public amounts
 
-A bridge's picks, an unshield's credits and a withdrawal's tickets are public amounts. None takes all
-of a note or a label wherever the amount allows:
+A bridge's picks, an unshield's credits and a withdrawal's tickets are public amounts. None takes all,
+or nearly all, of a note or a label wherever the amount allows:
 
 - Each note and label has a room: its value (a label's: what one call can take from it) less a
-  margin drawn for it once per page load, 1% to 5%, rounded down to 0.01 of the token; a pool note's
-  room also leaves at least the pool's minimum deposit. A fixed margin could be inverted (a part
-  divided by 0.99 gives the value back); a drawn one on a coarse grid leaves no low digit of the value
-  in the part.
+  margin, rounded down to 0.01 of the token. The margin is a share of the value drawn uniformly from
+  1% to 5%, plus, for a pool note, the pool's minimum deposit, so the change is a note the pool
+  accepts. A fixed share could be inverted (a part divided by 0.99 gives the value back), and so could
+  a fixed floor standing in for it (a part plus the floor); a drawn share on a coarse grid leaves no
+  low digit of the value in the part.
+- A note's margin is drawn once per page load, and a label's once per balance it holds, so a plan made
+  again splits alike, while two parts taken from one label at different balances never share a
+  margin whose ratio would give it away.
 - The fewest notes or labels whose room covers the amount share it evenly, each up to its room.
-- Past what their room covers, the fewest go whole, or past their room where whole values overshoot.
-  An unshield or a withdrawal puts each such label in a pair call beside one that leaves change,
-  while its transaction has one left, so its credit or ticket shows a sum. A bridge's picks are each
-  public, so each such pick shows.
-- Before the send, the form says when a part still shows a whole balance, alone or summed with
-  another, and offers the most that leaves change in every note or label as one click. It never
-  refuses: bridging every note, withdrawing everything and a ragequit stay possible.
+- Past what their room covers, the fewest parts go past their room, by the least: the others pay
+  their room, and those past it share the rest evenly up to their values.
+- An unshield or a withdrawal puts each part past its room in a pair call beside one that leaves
+  change while one is left, so its credit or ticket shows a sum. That does not hide it: the other
+  part's share can show elsewhere, and subtraction gives the part back.
+- So before the send, the form says how many notes or labels the amount takes all, or nearly all, of,
+  paired or not, and offers the most that leaves change as one click. One note's own bridge form and
+  one label's own Unshield and Withdraw to Ethereum do the same against its room. Nothing refuses:
+  bridging every note, withdrawing everything and a ragequit stay possible.
 
-Stated limits: a part capped at its room sits 1% to 5% below the value, so a search over deposits
-with that tolerance still narrows them; the margin hides the exact value, not its size. Inside a
-label, whose notes a part spends largest first, an even share can still equal the sum of whole
-notes. A pair of two whole balances matches by subset sum. The margins hold until the page reloads,
-which draws them again. Change a part leaves can be worth less than moving it later costs, and
-moving it is then a whole balance. A bridge from one note's own form takes the amount typed, the
-whole note included, without the warning.
+Stated limits:
+
+- A part capped at its room sits 1% to 5% below the value (and the minimum deposit, for a note), so a
+  search over deposits with that tolerance still narrows them; the margin hides the exact value, not
+  its size.
+- A capped part sits on the 0.01 grid and an even share need not, so a part on the grid hints that
+  it was capped.
+- The grid is 0.01 of the token whatever its price. For a token whose 0.01 is worth much, a capped
+  part leaves more change than its margin, and a value of about 0.01 or less has no room at all.
+- Inside a label, whose notes a part spends largest first, a part can still equal the sum of whole
+  notes. A pair of two parts past their room matches the sum of two balances.
+- The margins hold until the page reloads, which draws them again.
+- Change a part leaves can be worth less than moving it later costs, and moving it is then a whole
+  balance.
 
 ## The allow-list check
 
