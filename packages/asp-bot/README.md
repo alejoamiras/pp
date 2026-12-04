@@ -125,7 +125,10 @@ the same rule before every post.
 A label born on Aztec, by a labelled token's `shield` or by a paid payment request, joins the birth
 root once the bot approves it. For each token in `config.tokens`, the bot's PXE holds the intake's
 keys and decrypts the `BirthAnnouncement { label, secret, owner, amount }` events the token sends the
-registry's birth intake. For a shield, `owner` is the payer, whoever the note went to. It approves one only when the announcement's own transaction proves it:
+registry's birth intake. For a shield, `owner` is the payer, whoever the note went to. Every
+announcement one account sends the intake, a shield's or a request's, rides that pair's one reused
+handshake, so the intake links one account's requests to each other and to their payers, and a shield
+the account pays names the account behind them. It approves one only when the announcement's own transaction proves it:
 
 - the transaction succeeded, in a block at or below the tick's checkpointed block that is that block
   or in its archive, with an effect that is a leaf of the block's tx-effects tree (the node's witnesses,
