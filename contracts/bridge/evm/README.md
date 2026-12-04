@@ -40,19 +40,19 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
 - **`PortalFactory`** creates one **processor-portal clone per ERC-20** (OZ `Clones` with the token
   as an immutable arg, salt = the token address) and sends the L2 hub a `register` message carrying
   `(token, portal, nameWord, symbolWord, decimals)`. Idempotent and permissionless; the factory is
-  the message's L1 sender. One generation binds one Privacy Pools vault and one per-clone lifetime
-  cap. Its owner is the **guardian**: one entry pause (a delay, never a transfer of funds) behind
+  the message's L1 sender. One generation binds one Privacy Pools vault. Its owner is the
+  **guardian**: one entry pause (a delay, never a transfer of funds) behind
   `Ownable2Step`, renounce disabled. Entries start paused: nothing can sweep a clone, so a spend
   accepted by a generation bound to the wrong hub or vault would be stuck for good, and the guardian
   opens entries only once the bindings check out (bridge-core's `assertGenerationBindings`, with the
   rollup endpoints from `rollupEndpointsOf`) **and** the hub at `L2_HUB` is deployed from the v1 hub
   artifact. A hub that claims only the legacy messages cannot credit a v1 bridge, so its spend would
   be stuck the same way.
-- **`ProcessorPortalImpl`** is the implementation every clone delegates to: the vault, the cap and
-  the Aztec Inbox, Outbox and version are its immutables, and each clone's only storage is two
-  counters, `grossAccepted` and `totalPaid`. `bridgeFromPool` spends one pool note into the clone
-  (1×1 shape, this token, under the cap, exact receipt) and sends its value to the hub;
-  `settleRagequit` and `settlePublicExit` pay a proven exit, never more than
+- **`ProcessorPortalImpl`** is the implementation every clone delegates to: the vault and the Aztec
+  Inbox, Outbox and version are its immutables, and each clone's only storage is two counters,
+  `grossAccepted` and `totalPaid`. `bridgeFromPool` spends one pool note into the clone (1×1 shape,
+  this token, exact receipt) and sends its value to the hub; nothing bounds what a clone accepts in
+  total. `settleRagequit` and `settlePublicExit` pay a proven exit, never more than
   `grossAccepted − totalPaid`, in any pause state. Payloads come from `BridgeMessageV1`.
   `IPrivacyPoolVault` declares the vault's `transact`, its selector pinned to the pool's build.
 - `MintableERC20` / `TestUsdc` are capped-mint test tokens; the local network deploys
@@ -60,8 +60,8 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
 
 ## Tests
 
-Hermetic forge tests (`forge test --no-match-contract Fork`), **12 halmos proofs**
-(`FormalFactoryTest 2 · FormalProcessorPortalTest 10`; each guard-shaped proof carries a forge canary
+Hermetic forge tests (`forge test --no-match-contract Fork`), **11 halmos proofs**
+(`FormalFactoryTest 2 · FormalProcessorPortalTest 9`; each guard-shaped proof carries a forge canary
 showing the property fails without the guard), and a committed `.gas-snapshot` for `createPortal` on
 a fresh token, `bridgeFromPool` and both settles. Fuzz runs 256 times and invariant campaigns run 256
 runs at depth 100 by default; the `nightly` profile raises fuzz to 5,000 runs and depth to 500.
@@ -76,7 +76,7 @@ and storage and a harness that declares nothing but a forwarding constructor and
 |---|---|
 | unit | `PortalFactory`, `ProcessorPortal`, `SettleRealOutbox` (both settles against Aztec's real `Outbox`: one payment per `(epoch, leafId)`, replay across a longer proof, identical exits as distinct tickets, tag and clone separation, reverting and surcharging payouts), `HarnessParity`, `PortalVectors` (the clone's wire envelope against the shared vectors), `BridgeMessageV1` (the v1 wire format against `packages/bridge-spec/vectors/v1.json`), `Keystone` (3-way vectors with Noir and TS), `MintableERC20`, `TestUsdc` |
 | fuzz | `PortalFactoryFuzz`, `ProcessorPortalFuzz` (every refusal over its input range, with nothing moved) |
-| invariant | `PortalFactoryInvariant` (creates, pauses and ownership handoffs from the owner, the pending owner and strangers), `ProcessorPortalInvariant` (two clones on the real `Outbox` with the handler as rollup: honest, forged and replayed exits, every vault mode including reentry, donations, pause flips; payouts checked per payee; `check-invariant.sh` requires non-zero campaign counts of Outbox-refused replays, landed forged payouts, cap hits, reserve hits and guard hits, and of factory handoffs, pauses by a new owner and refused transfers, accepts and renounces, and both gate scripts clear every `FOUNDRY_*` and legacy `DAPP_*` variable but `FOUNDRY_PROFILE` and require every `invariant_` and `testFuzz` under `test/` to have run) |
+| invariant | `PortalFactoryInvariant` (creates, pauses and ownership handoffs from the owner, the pending owner and strangers), `ProcessorPortalInvariant` (two clones on the real `Outbox` with the handler as rollup: honest, forged and replayed exits, every vault mode including reentry, donations, pause flips; payouts checked per payee; `check-invariant.sh` requires non-zero campaign counts of Outbox-refused replays, landed forged payouts, reserve hits and guard hits, and of factory handoffs, pauses by a new owner and refused transfers, accepts and renounces, and both gate scripts clear every `FOUNDRY_*` and legacy `DAPP_*` variable but `FOUNDRY_PROFILE` and require every `invariant_` and `testFuzz` under `test/` to have run) |
 | symbolic | `FormalFactory`, `FormalProcessorPortal` (on a keccak harness); see each header for what halmos can and cannot model (it has no sha256, so `createPortal` itself is forge-only) |
 | adversarial | `BlackhatFactory` (F-1…F-9; F-7 and F-9 against the processor portal) |
 | gas | `PortalGas` |
@@ -91,7 +91,9 @@ gas-capped and bounded: a hostile `name()`/`symbol()` can only poison the two co
 (sanitized to printable ASCII, frozen at creation, never trusted for anything but display), a
 missing `decimals()` refuses the portal, and a front-runner creating a token's portal first produces
 the byte-identical portal, registration and message the honest caller would have (`BlackhatFactory`
-F-1…F-8). The remaining trust is the guardian: the entry pause is unbounded in time by design and
+F-1…F-8). Every exit trusts the bound Outbox: a forged message can take at most
+`grossAccepted − totalPaid`, what the clone holds for the bridge, and since inflow is unbounded that
+is everything bridged through it and not yet exited. The remaining trust is the guardian: the entry pause is unbounded in time by design and
 can keep entries closed indefinitely, but never moves funds and never blocks an exit.
 
 ## Value-token hard-blockers (must clear before any deployment with value)

@@ -159,7 +159,7 @@ describe("the deployment file's addresses", () => {
 		const own = JSON.parse(readFileSync(fileURLToPath(new URL("../deployments/testnet-own.json", import.meta.url)), "utf8"))
 		const word = `0x${"11".repeat(32)}`
 		const expected = {
-			...{ guardian: a(1), lifetimeCap: "1", l1Deployer: a(2), l2Deployer: word, botPoster: word, aspPostman: a(3) },
+			...{ guardian: a(1), l1Deployer: a(2), l2Deployer: word, botPoster: word, aspPostman: a(3) },
 			...{ poolDeployer: a(4), canaryOwner: a(5), canarySender: a(6), birthIntake: word, tokenClassId: word },
 			amounts: { debit: "1", note: "1", bridge: "1" },
 		}

@@ -28,15 +28,14 @@ const want = {
 	registry: a(2),
 	hub: `0x${"ab".repeat(32)}` as Hex,
 	pool: a(3),
-	lifetimeCap: 10n ** 9n,
 	guardian: a(4),
 	deployBlock: CREATED_AT,
 }
 const FACTORY = a(5)
 const args = (o: typeof want) =>
 	encodeAbiParameters(
-		[{ type: "address" }, { type: "bytes32" }, { type: "address" }, { type: "uint256" }, { type: "address" }],
-		[o.registry, o.hub, o.pool, o.lifetimeCap, o.guardian],
+		[{ type: "address" }, { type: "bytes32" }, { type: "address" }, { type: "address" }],
+		[o.registry, o.hub, o.pool, o.guardian],
 	)
 const l1 = (input: Hex, from: Address = want.deployer) =>
 	({
@@ -68,7 +67,6 @@ describe("the factory's creation transaction", () => {
 		await expect(check(l1(concat([BODY, meta("01"), args(want)]), a(9)))).rejects.toThrow(/^factory creator/)
 		await expect(check(l1(concat(["0x60806040526004361062", meta("01"), args(want)])))).rejects.toThrow(/^factory creation code/)
 		await expect(check(l1(concat([BODY, meta("01"), args({ ...want, guardian: a(9) })])))).rejects.toThrow(/^factory guardian/)
-		await expect(check(l1(concat([BODY, meta("01"), args({ ...want, lifetimeCap: 1n })])))).rejects.toThrow(/^factory cap/)
 		for (const [field, o] of [
 			["registry", { registry: a(9) }],
 			["hub", { hub: `0x${"cd".repeat(32)}` }],

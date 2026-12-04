@@ -66,7 +66,8 @@ const amountsSchema = z.object({ debit: decimal, note: decimal, bridge: decimal,
 const expectedSchema = z
 	.object({
 		guardian: evmAddress,
-		lifetimeCap: decimal,
+		/** The cap a generation built before the cap's removal was deployed with; never read, and `deploy` refuses a file that names one. */
+		lifetimeCap: decimal.optional(),
 		l1Deployer: evmAddress,
 		l2Deployer: word,
 		botPoster: word,

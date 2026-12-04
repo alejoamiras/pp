@@ -74,7 +74,6 @@ export function fixtureFile(o: {
 	}
 	const expected = {
 		guardian,
-		lifetimeCap: 1n,
 		l1Deployer: deployer,
 		l2Deployer: word(2),
 		botPoster: word(3),

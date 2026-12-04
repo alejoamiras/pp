@@ -137,8 +137,8 @@ export async function deployFactory(chain: LocalChain, deployerKey: Hex, guardia
 	const tx = await wallet.deployContract({
 		abi: artifact.abi,
 		bytecode: artifact.bytecode.object,
-		// registry, L2 hub, pool, lifetime cap, guardian: the hub and pool are never called on this path.
-		args: [STUB_REGISTRY, pad("0x01"), "0x000000000000000000000000000000000000a003", 1n, guardian],
+		// registry, L2 hub, pool, guardian: the hub and pool are never called on this path.
+		args: [STUB_REGISTRY, pad("0x01"), "0x000000000000000000000000000000000000a003", guardian],
 	})
 	const receipt = await createPublicClient({ chain: def, transport: http(chain.url), ccipRead: false }).waitForTransactionReceipt({
 		hash: tx,

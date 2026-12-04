@@ -152,7 +152,6 @@ const FACTORY_ARGS = [
 	{ type: "address", name: "registry" },
 	{ type: "bytes32", name: "l2Hub" },
 	{ type: "address", name: "pool" },
-	{ type: "uint256", name: "lifetimeCap" },
 	{ type: "address", name: "guardian" },
 ] as const
 const FACTORY_ARGS_BYTES = 32 * FACTORY_ARGS.length
@@ -162,7 +161,6 @@ export type FactoryExpectation = {
 	registry: Address
 	hub: Hex
 	pool: Address
-	lifetimeCap: bigint
 	guardian: Address
 	/** The bridge section's `deployBlock`, where discovery starts reading `PortalCreated`. */
 	deployBlock: bigint
@@ -188,11 +186,10 @@ export async function checkFactoryCreation(l1: PublicClient, txHash: Hex, factor
 		)
 	const code = creationCodeHash(slice(tx.input, 0, pin.size))
 	if (code !== pin.hash) throw new VerifyError("factory creation code", `${code}, committed ${pin.hash}`)
-	const [registry, l2Hub, pool, lifetimeCap, guardian] = decodeAbiParameters(FACTORY_ARGS, slice(tx.input, pin.size))
+	const [registry, l2Hub, pool, guardian] = decodeAbiParameters(FACTORY_ARGS, slice(tx.input, pin.size))
 	sameAddress("factory registry", registry, want.registry)
 	if (BigInt(l2Hub) !== BigInt(want.hub)) throw new VerifyError("factory hub", `${l2Hub}, the file names ${want.hub}`)
 	sameAddress("factory pool", pool, want.pool)
-	if (lifetimeCap !== want.lifetimeCap) throw new VerifyError("factory cap", `${lifetimeCap}, the file names ${want.lifetimeCap}`)
 	sameAddress("factory guardian", guardian, want.guardian)
 }
 
