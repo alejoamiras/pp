@@ -1,7 +1,7 @@
 /**
  * A generation's L1 bindings read back from chain and compared with what its deployer chose. Nothing
- * can sweep a clone, so a spend accepted by a portal bound to another hub, rollup or vault is stuck
- * for good: the guardian opens entries only once this passes.
+ * can sweep a clone's own token, so a spend accepted by a portal bound to another hub, rollup or vault
+ * is stuck for good: the guardian opens entries only once this passes.
  */
 import type { Address, Hash, Hex, PublicClient } from "viem"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "./factory-abi"

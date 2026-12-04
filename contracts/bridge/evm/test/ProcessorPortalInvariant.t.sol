@@ -18,16 +18,19 @@ import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
 import {CapturingInbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {MockPoolVault} from "./mocks/MockPoolVault.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
+import {DoubleEntryERC20} from "./mocks/SweepAssets.sol";
 
 /// Two clones on Aztec's real Outbox, with the handler as the rollup. The walk bridges through every
-/// vault mode, donates, flips the entry pause, settles honest exits, settles exits under forged roots
-/// and replays settled tickets. Each forged root goes into a fresh epoch, so it never overwrites an
+/// vault mode, donates, flips the entry pause, settles honest exits, settles exits under forged roots,
+/// replays settled tickets, sends strays and ether to the clones and sweeps them. Clone 1's token has a
+/// second address that moves the same balance, which the walk also tries to sweep. Each forged root goes into a fresh epoch, so it never overwrites an
 /// honest one: a rollup that could do that is Aztec's trust boundary, not the portal's.
 ///
 /// Every property is checked on real balances, per payee. One invariant function means one campaign.
 /// Each run appends its counts in `afterInvariant`, and `scripts/check-invariant.sh` requires the
-/// campaign totals of Outbox-refused replays, landed forged payouts, reserve hits and guard hits to
-/// be non-zero, so a walk that never reaches a property cannot pass for one that holds it.
+/// campaign totals of Outbox-refused replays, landed forged payouts, reserve hits, guard hits, landed
+/// sweeps, refused sweeps of the clone's own token, `UnderlyingMoved` refusals and refused sweep callers
+/// to be non-zero, so a walk that never reaches a property cannot pass for one that holds it.
 contract ProcessorPortalInvariantTest is Test {
     string internal constant STATS_DIR = "out/invariant-stats";
     string internal constant STATS = "out/invariant-stats/ProcessorPortalInvariant.csv";
@@ -39,13 +42,15 @@ contract ProcessorPortalInvariantTest is Test {
     function setUp() public {
         handler = new PortalHandler();
         targetContract(address(handler));
-        bytes4[] memory actions = new bytes4[](6);
+        bytes4[] memory actions = new bytes4[](8);
         actions[0] = PortalHandler.bridge.selector;
         actions[1] = PortalHandler.donate.selector;
         actions[2] = PortalHandler.flipPause.selector;
         actions[3] = PortalHandler.settleHonest.selector;
         actions[4] = PortalHandler.settleForged.selector;
         actions[5] = PortalHandler.replay.selector;
+        actions[6] = PortalHandler.strayIn.selector;
+        actions[7] = PortalHandler.sweep.selector;
         targetSelector(StdInvariant.FuzzSelector({addr: address(handler), selectors: actions}));
     }
 
@@ -61,6 +66,8 @@ contract ProcessorPortalInvariantTest is Test {
             for (uint256 k; k < 3; ++k) {
                 assertEq(t.balanceOf(handler.payee(k)), handler.owed(i, k), "a payout reached the wrong payee");
             }
+            assertEq(handler.stray().balanceOf(address(p)), handler.strayReceived(i) - handler.straySwept(i), "strays drifted");
+            assertEq(address(p).balance, handler.etherReceived(i) - handler.etherSwept(i), "ether drifted");
             assertLe(
                 handler.receivedBy(i),
                 handler.VAULT_START() - t.balanceOf(address(handler.vault())),
@@ -71,6 +78,8 @@ contract ProcessorPortalInvariantTest is Test {
         assertEq(handler.doublePaid(), 0, "a ticket paid twice");
         assertEq(handler.honestRefusedUnexpectedly(), 0, "an honest exit was refused other than for a drained reserve");
         assertEq(handler.reentryNotGuarded(), 0, "a reentrant settle got past the guard");
+        assertEq(handler.sweepMovedUnderlying(), 0, "a sweep moved a clone's own token");
+        assertEq(handler.sweptByStranger(), 0, "a stranger swept");
     }
 
     function afterInvariant() external {
@@ -85,6 +94,7 @@ contract PortalHandler is Test {
     uint256 internal constant VERSION = 4242;
     address internal constant GUARDIAN = address(0x6A2D);
     address internal constant ROLLUP = address(0x7011);
+    address internal constant SWEEP_TO = address(0x5EE9);
     bytes32 internal constant SECRET_HASH = bytes32(uint256(0x5EC2E7));
     /// Bridges move an eighth to a half of it and forged exits up to twice it, so forged payouts
     /// outrun the reserve within a run.
@@ -109,7 +119,12 @@ contract PortalHandler is Test {
     address[3] internal payees = [address(0xA11CE), address(0xB0B), address(0xCA401)];
     Ticket[] internal tickets;
 
+    PlainERC20 public stray;
     uint256[2] public donated;
+    uint256[2] public strayReceived;
+    uint256[2] public straySwept;
+    uint256[2] public etherReceived;
+    uint256[2] public etherSwept;
     uint256[2] internal honestPaid;
     uint256[3][2] public owed;
     uint256 internal nullifiers;
@@ -119,12 +134,18 @@ contract PortalHandler is Test {
     uint256 public doublePaid;
     uint256 public honestRefusedUnexpectedly;
     uint256 public reentryNotGuarded;
+    uint256 public sweepMovedUnderlying;
+    uint256 public sweptByStranger;
     uint256 internal calls;
     uint256 internal reverts;
     uint256 internal replays;
     uint256 internal forgedLanded;
     uint256 internal reserveHits;
     uint256 internal guardHits;
+    uint256 internal sweepsLanded;
+    uint256 internal underlyingRefused;
+    uint256 internal underlyingMoved;
+    uint256 internal callersRefused;
 
     constructor() {
         inbox = new CapturingInbox();
@@ -134,13 +155,15 @@ contract PortalHandler is Test {
         vault = new MockPoolVault();
         factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), GUARDIAN);
         for (uint256 i; i < 2; ++i) {
-            tokens[i] = new PlainERC20(i == 0 ? "A" : "B", i == 0 ? "A" : "B");
+            tokens[i] = i == 0 ? new PlainERC20("A", "A") : new DoubleEntryERC20();
             tokens[i].mint(address(vault), VAULT_START);
             clones[i] = ProcessorPortalImpl(factory.createPortal(address(tokens[i])));
         }
-        PlainERC20 stray = new PlainERC20("Stray", "STR");
-        stray.mint(address(vault), VAULT_START);
-        vault.setOtherToken(stray);
+        PlainERC20 other = new PlainERC20("Stray", "STR");
+        other.mint(address(vault), VAULT_START);
+        vault.setOtherToken(other);
+        // Sent to the clones and swept; never anything the vault pays.
+        stray = new PlainERC20("Swept", "SWP");
         vault.setReentry(
             abi.encodeCall(ProcessorPortalImpl.settlePublicExit, (payees[0], 1, Epoch.wrap(0), 1, 0, new bytes32[](1)))
         );
@@ -247,6 +270,59 @@ contract PortalHandler is Test {
         }
     }
 
+    /// A stray ERC-20 or forced ether lands on a clone.
+    function strayIn(uint256 seed, uint256 amount, bool native) external {
+        calls++;
+        uint256 i = seed % 2;
+        amount = bound(amount, 1, 1000);
+        address c = address(clones[i]);
+        if (native) {
+            vm.deal(c, c.balance + amount);
+            etherReceived[i] += amount;
+        } else {
+            stray.mint(c, amount);
+            strayReceived[i] += amount;
+        }
+    }
+
+    /// The guardian sweeps a stray, ether, the clone's own token or, on clone 1, its token's second
+    /// address; or a stranger tries any of them.
+    function sweep(uint256 seed, uint256 choice, uint256 amount, address stranger) external {
+        calls++;
+        uint256 i = seed % 2;
+        ProcessorPortalImpl c = clones[i];
+        uint256 pick = choice % 5;
+        address asset = pick == 1 ? address(tokens[i]) : address(stray);
+        if (pick == 2) {
+            uint256 reserve = tokens[1].balanceOf(address(clones[1]));
+            if (reserve == 0) return;
+            (i, c, asset) = (1, clones[1], DoubleEntryERC20(address(tokens[1])).LEGACY());
+            amount = bound(amount, 1, reserve);
+        } else {
+            amount = bound(amount, 1, 1000);
+        }
+        bool native = pick == 4 || (pick == 3 && choice % 2 == 0);
+        address caller = pick == 3 && stranger != GUARDIAN ? stranger : GUARDIAN;
+        uint256 held = tokens[i].balanceOf(address(c));
+        vm.prank(caller);
+        (bool ok, bytes memory err) = native
+            ? address(c).call(abi.encodeCall(ProcessorPortalImpl.sweepNative, (SWEEP_TO, amount)))
+            : address(c).call(abi.encodeCall(ProcessorPortalImpl.sweep, (asset, SWEEP_TO, amount)));
+        if (tokens[i].balanceOf(address(c)) != held && ok) sweepMovedUnderlying++;
+        if (ok) {
+            sweepsLanded++;
+            if (caller != GUARDIAN) sweptByStranger++;
+            if (native) etherSwept[i] += amount;
+            else straySwept[i] += amount;
+            return;
+        }
+        reverts++;
+        bytes4 sel = bytes4(err);
+        if (sel == ProcessorPortalImpl.UnderlyingNotSweepable.selector) underlyingRefused++;
+        else if (sel == ProcessorPortalImpl.UnderlyingMoved.selector) underlyingMoved++;
+        else if (sel == ProcessorPortalImpl.NotGuardian.selector) callersRefused++;
+    }
+
     function clone(uint256 i) external view returns (ProcessorPortalImpl) {
         return clones[i];
     }
@@ -265,7 +341,8 @@ contract PortalHandler is Test {
         }
     }
 
-    /// `replays,forgedLanded,reserveHits,guardHits,calls,reverts`, one line per run.
+    /// `replays,forgedLanded,reserveHits,guardHits,calls,reverts,sweepsLanded,underlyingRefused,underlyingMoved,callersRefused`,
+    /// one line per run.
     function statsLine() external view returns (string memory) {
         return string.concat(
             vm.toString(replays),
@@ -278,7 +355,15 @@ contract PortalHandler is Test {
             ",",
             vm.toString(calls),
             ",",
-            vm.toString(reverts)
+            vm.toString(reverts),
+            ",",
+            vm.toString(sweepsLanded),
+            ",",
+            vm.toString(underlyingRefused),
+            ",",
+            vm.toString(underlyingMoved),
+            ",",
+            vm.toString(callersRefused)
         );
     }
 

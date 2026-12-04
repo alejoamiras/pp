@@ -16,7 +16,8 @@ import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 /// take the same calls and must agree on everything but the content hash: success, revert data,
 /// holdings, counters, payouts and message counts. Each clone has its own vault, since the mock
 /// spends a nullifier once, and each proof's context is computed for its own clone. The controls
-/// succeed on both, so a revert the two share cannot pass for agreement.
+/// succeed on both, so a revert the two share cannot pass for agreement. Sweeps are compared too: the
+/// sweep proof runs on the harness.
 contract HarnessParityTest is PortalFixture {
     uint256 internal constant SEED = 1 << 100;
 
@@ -129,6 +130,63 @@ contract HarnessParityTest is PortalFixture {
             _settle(portal, ragequit, toSelf ? address(portal) : payee, amount, label),
             _settle(twin, ragequit, toSelf ? address(twin) : payee, amount, label)
         );
+    }
+
+    function test_controls_sweepAndSweepNativeSucceedOnBoth() public {
+        other.mint(address(portal), 10);
+        other.mint(address(twin), 10);
+        vm.deal(address(portal), 10);
+        vm.deal(address(twin), 10);
+        Outcome memory a = _sweep(portal, GUARDIAN, false, address(other), address(0x5EE9), 4);
+        Outcome memory b = _sweep(twin, GUARDIAN, false, address(other), address(0x5EE9), 4);
+        assertTrue(a.ok && b.ok, "sweep control");
+        assertEq(a.delivered, 4);
+        _assertSame(a, b);
+        a = _sweep(portal, GUARDIAN, true, address(0), address(0x5EE9), 3);
+        b = _sweep(twin, GUARDIAN, true, address(0), address(0x5EE9), 3);
+        assertTrue(a.ok && b.ok, "sweepNative control");
+        assertEq(a.delivered, 3);
+        _assertSame(a, b);
+    }
+
+    /// Any caller, the clone's own token or a stray, ether, any recipient and amount, either pause state.
+    function testFuzz_sweep_sameOutcome(
+        bool guardian,
+        address caller,
+        bool own,
+        bool native,
+        bool toSelf,
+        address to,
+        uint256 amount,
+        bool paused
+    ) public {
+        vm.assume(to != address(portal) && to != address(twin));
+        // Within what each clone holds: a token's insufficient-balance error names its holder, which differs.
+        amount = bound(amount, 0, 10);
+        other.mint(address(portal), 10);
+        other.mint(address(twin), 10);
+        vm.deal(address(portal), 10);
+        vm.deal(address(twin), 10);
+        _pause(paused);
+        address who = guardian ? GUARDIAN : caller;
+        address asset = own ? address(token) : address(other);
+        _assertSame(
+            _sweep(portal, who, native, asset, toSelf ? address(portal) : to, amount),
+            _sweep(twin, who, native, asset, toSelf ? address(twin) : to, amount)
+        );
+    }
+
+    function _sweep(ProcessorPortalImpl on, address caller, bool native, address asset, address to, uint256 amount)
+        internal
+        returns (Outcome memory o)
+    {
+        uint256 before = native ? to.balance : other.balanceOf(to);
+        vm.prank(caller);
+        (o.ok, o.revertData) = native
+            ? address(on).call(abi.encodeCall(ProcessorPortalImpl.sweepNative, (to, amount)))
+            : address(on).call(abi.encodeCall(ProcessorPortalImpl.sweep, (asset, to, amount)));
+        o.delivered = (native ? to.balance : other.balanceOf(to)) - before;
+        _record(on, o);
     }
 
     function _bridge(ProcessorPortalImpl on, Spend memory s) internal returns (Outcome memory o) {

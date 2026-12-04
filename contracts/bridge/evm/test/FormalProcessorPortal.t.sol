@@ -14,6 +14,7 @@ import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
 import {ProcessorPortalHarness} from "./harness/ProcessorPortalHarness.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
+import {DoubleEntryERC20} from "./mocks/SweepAssets.sol";
 import {SymbolicVault} from "./mocks/SymbolicVault.sol";
 
 /// SYMBOLIC checks for the processor portal (run with `halmos`, not forge): arguments are symbolic,
@@ -31,6 +32,11 @@ import {SymbolicVault} from "./mocks/SymbolicVault.sol";
 ///   Both settle proofs start from a symbolic earlier payout and donation (`_partlyPay`), so they
 ///   cover every partly paid reserve, not only a fresh clone.
 ///   check_settle_badPayeeOrLabel_reverts — payee 0, the clone itself, or a ragequit label 0 or ≥ p
+///   check_sweep_neverMovesReserve — for any caller, recipient and amount, a sweep of the clone's own
+///     token, a plain stray or that token's second address (the clone's token is a `DoubleEntryERC20`)
+///     lands only for the guardian and the stray, moves exactly `amount` of it, and leaves
+///     `grossAccepted`, `totalPaid` and the reserve as they were; every valid guardian sweep of the stray
+///     lands. Its canary is `ProcessorPortalSweepTest.test_sweep_doubleEntry_refusedWhereUncheckedDrains`.
 ///
 /// halmos passes any path that reverts, so each success call sits in a try whose catch fails the
 /// proof: valid inputs must succeed, which is what makes "in either pause state" a claim and not a
@@ -52,6 +58,7 @@ contract FormalProcessorPortalTest is Test {
     CapturingOutbox internal outbox;
     SymbolicVault internal vault;
     PlainERC20 internal token;
+    PlainERC20 internal stray;
     ProcessorPortalHarness internal harness;
     ProcessorPortalImpl internal clone;
 
@@ -64,7 +71,8 @@ contract FormalProcessorPortalTest is Test {
         factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), GUARDIAN);
         vm.prank(address(factory));
         harness = new ProcessorPortalHarness(registry, HUB, IPrivacyPoolVault(address(vault)));
-        token = new PlainERC20("Tok", "TOK");
+        // A plain token at its own address, so every other proof sees a plain ERC-20.
+        token = new DoubleEntryERC20();
         token.mint(address(vault), 1 << 200);
         clone = ProcessorPortalImpl(
             Clones.cloneDeterministicWithImmutableArgs(address(harness), abi.encodePacked(address(token)), bytes32(0))
@@ -73,6 +81,8 @@ contract FormalProcessorPortalTest is Test {
         factory.setEntriesPaused(false);
         // A reserve for the settle proofs to pay from.
         clone.bridgeFromPool(_proof(1, 2, SEED), _notes(), bytes32(uint256(3)));
+        stray = new PlainERC20("Stray", "STR");
+        stray.mint(address(clone), SEED);
     }
 
     function check_bridge_valid_accountsExactly(uint256 nullifier, uint256 change, uint256 amount, bytes32 secretHash)
@@ -290,6 +300,31 @@ contract FormalProcessorPortalTest is Test {
     // ─── Canaries (forge): each refusal's guard is what stops the call ────────
 
     /// Each pair differs only in the guarded condition: refused by the portal, then the trap.
+    function check_sweep_neverMovesReserve(address caller, uint8 assetChoice, address to, uint256 amount) public {
+        uint8 pick = assetChoice % 3;
+        address asset =
+            pick == 0 ? address(token) : pick == 1 ? address(stray) : DoubleEntryERC20(address(token)).LEGACY();
+        uint256 gross = clone.grossAccepted();
+        uint256 paid = clone.totalPaid();
+        uint256 held = token.balanceOf(address(clone));
+        uint256 strayHeld = stray.balanceOf(address(clone));
+
+        vm.prank(caller);
+        (bool ok,) = address(clone).call(abi.encodeCall(ProcessorPortalImpl.sweep, (asset, to, amount)));
+
+        if (ok) {
+            assert(caller == GUARDIAN);
+            assert(pick == 1);
+            assert(stray.balanceOf(address(clone)) == strayHeld - amount);
+        } else {
+            bool valid = to != address(0) && to != address(clone) && amount > 0 && amount <= strayHeld;
+            assert(!(caller == GUARDIAN && pick == 1 && valid));
+        }
+        assert(clone.grossAccepted() == gross);
+        assert(clone.totalPaid() == paid);
+        assert(token.balanceOf(address(clone)) == held);
+    }
+
     function test_canary_eachBridgeGuardStandsBeforeTheVault() public {
         vault.setMode(SymbolicVault.Mode.Trap);
         bytes memory trapped = abi.encodeWithSelector(SymbolicVault.VaultCalled.selector);

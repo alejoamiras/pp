@@ -13,6 +13,7 @@ pragma solidity >=0.8.27;
 //   [F-7] the token's transfer hook re-enters bridgeFromPool mid-payment → refused, one message
 //   [F-8] guardian pending-ownership hijack → only the pending owner can accept
 //   [F-9] the token's transfer hook re-enters a settle mid-payout → refused, paid once
+//   [F-10] the guardian sweeps the reserve through a second address of the clone's token → refused
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {Test} from "forge-std/Test.sol";
@@ -30,6 +31,7 @@ import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {PortalFixture} from "./helpers/PortalFixture.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {HugeNameERC20, PlainERC20, ReentrantNameERC20} from "./mocks/MetadataERC20s.sol";
+import {DoubleEntryERC20} from "./mocks/SweepAssets.sol";
 
 // ═══════════════════════════ hostile tokens ═══════════════════════════
 
@@ -317,5 +319,30 @@ contract BlackhatPortalTest is PortalFixture {
         assertEq(hook.balanceOf(PAYEE), 400, "the nested settle paid out");
         assertEq(clone.totalPaid(), 400);
         assertEq(hook.balanceOf(address(clone)), 600, "reserve drifted");
+    }
+}
+
+/// [F-10] The guardian is the attacker: its sweep refuses the clone's own token by address, so it names
+/// the token's second address instead, every amount from a unit to the whole reserve. The balance check
+/// refuses each, and an exit then still pays from the full reserve.
+contract BlackhatSweepTest is PortalFixture {
+    address internal constant PAYEE = address(0xBEEF);
+
+    function test_F10_guardianSweepsReserveThroughSecondAddress_refused() public {
+        _deploy();
+        DoubleEntryERC20 primary = new DoubleEntryERC20();
+        primary.mint(address(vault), 1 << 100);
+        ProcessorPortalImpl clone = ProcessorPortalImpl(factory.createPortal(address(primary)));
+        _bridge(clone, 1000);
+        address legacy = primary.LEGACY();
+        uint256[3] memory amounts = [uint256(1), 999, 1000];
+        for (uint256 i; i < amounts.length; ++i) {
+            vm.prank(GUARDIAN);
+            vm.expectRevert(ProcessorPortalImpl.UnderlyingMoved.selector);
+            clone.sweep(legacy, GUARDIAN, amounts[i]);
+        }
+        assertEq(primary.balanceOf(GUARDIAN), 0, "the guardian took reserve");
+        _settlePublicExit(clone, PAYEE, 1000);
+        assertEq(primary.balanceOf(PAYEE), 1000, "the reserve no longer covers its exits");
     }
 }

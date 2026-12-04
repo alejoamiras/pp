@@ -21,11 +21,12 @@ import {ProcessorPortalImpl} from "./ProcessorPortalImpl.sol";
 /// party can pair a foreign portal with a real token. Metadata is read once, here, and frozen.
 /// One factory serves one PoolVault, fixed in its implementation.
 ///
-/// The owner is the guardian: it can pause entries (a delay, never a transfer of funds) and nothing
-/// else; exits are never pausable. Entries start paused: nothing can sweep a clone, so a spend
-/// accepted by a generation bound to the wrong hub or vault would be stuck for good, and the guardian
-/// opens entries only once the bindings check out. Renouncing is disabled so the pause can never
-/// become unownable.
+/// The owner is the guardian: it can pause entries (a delay, never a transfer of funds) and sweep
+/// strays (other tokens and ether sent to a clone by mistake, never the clone's own token, through
+/// the clone's `sweep` and `sweepNative`); exits are never pausable. Entries start paused: nothing can
+/// sweep a clone's own token, so a spend accepted by a generation bound to the wrong hub or vault
+/// would be stuck for good, and the guardian opens entries only once the bindings check out.
+/// Renouncing is disabled so the pause can never become unownable.
 contract PortalFactory is Ownable2Step, IPortalFactory {
     using SafeCast for uint256;
 
@@ -67,7 +68,7 @@ contract PortalFactory is Ownable2Step, IPortalFactory {
     /// @notice Opens or closes entries for every portal of this generation; settles are never paused.
     /// Open only once the bindings check out and the hub this factory names is deployed with the v1
     /// claim: a spend accepted while no hub can claim its message is stuck, since nothing can sweep a
-    /// clone.
+    /// clone's own token.
     function setEntriesPaused(bool paused) external onlyOwner {
         entriesPaused = paused;
         emit EntriesPausedChanged(paused);
