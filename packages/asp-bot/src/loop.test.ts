@@ -735,6 +735,167 @@ describe("a tick, edges", () => {
 		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(set3), poolSize: 4n } })
 	})
 
+	it("with a cadence, posts at once a change that drops a leaf from either list the record holds, and holds one that only adds", async () => {
+		const { advance, ports } = chain()
+		let births = [aspLeaf(7n), aspLeaf(8n)]
+		const withBirths = { ...ports, birthLeaves: async () => ({ leaves: [...births], counts: NO_BIRTHS }) }
+		const bot = new Poster(withBirths, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+		expect((await bot.tick()).post).toBe(true)
+		advance(root(set2), set2)
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		// The ASP drops label 2 while the addition waits: the matched set goes out at once.
+		const revoked = [1n, 3n].map(aspLeaf)
+		advance(root(revoked), revoked)
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(revoked) } })
+		// So does a birth no longer approved, and a leaf replaced at the same length.
+		births = [aspLeaf(7n)]
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, birthSize: 1n } })
+		const swapped = [1n, 4n].map(aspLeaf)
+		advance(root(swapped), swapped)
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 4n, poolRoot: root(swapped) } })
+		// The same leaves in another order are another root but no removal.
+		const reordered = [...swapped].reverse()
+		advance(root(reordered), reordered)
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		births = [aspLeaf(7n), aspLeaf(9n)]
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+	})
+
+	it("with a cadence, reads a removal against the lists of a change post whose send failed but which landed", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+		expect((await bot.tick()).post).toBe(true)
+		// Inside the cadence, a removal goes out and lands, but its wait throws.
+		const landed = [1n, 5n].map(aspLeaf)
+		advance(root(landed), landed)
+		const post = ports.post
+		ports.post = async (a, sent) => {
+			await post(a, sent)
+			throw new Error("inclusion block unreadable")
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		ports.post = post
+		expect(s.record.poolRoot).toBe(root(landed))
+		// Label 5 is only in the landed lists: dropping it is a removal only against them.
+		const after = [1n].map(aspLeaf)
+		advance(root(after), after)
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, poolRoot: root(after) } })
+	})
+
+	it("with a cadence, tells two sends at one sequence apart by their lengths, as a collapsed list has the honest one's root", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+		expect((await bot.tick()).post).toBe(true)
+		const post = ports.post
+		// The feed serves set2 collapsed to its root, which drops both labels: it goes out at once and times out.
+		advance(root(set2), [root(set2)])
+		ports.post = async (_a, sent) => {
+			sent()
+			throw new Error("post_root: timed out")
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		// Through another set, which only adds, and back, the honest set2 goes out at the same sequence, lands, and
+		// its wait throws.
+		advance(root(set3), set3)
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		advance(root(set2), set2)
+		s.aztecTime = 1_600n
+		ports.post = async (a, sent) => {
+			await post(a, sent)
+			throw new Error("inclusion block unreadable")
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		ports.post = post
+		expect(s.record).toMatchObject({ sequence: 2n, poolRoot: root(set2), poolSize: 3n })
+		// Against the honest list, set3 only adds: it waits for the cadence the landed send started.
+		advance(root(set3), set3)
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+	})
+
+	it("with a cadence, posts a removal it matched at that block while a later attempt waits for its floor", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), {
+			self: SELF,
+			inclusionMarginSec: 144n,
+			listCadenceSec: 900n,
+			aspFloorMs: 300_000,
+			now: () => Number(s.aztecTime) * 1000,
+		})
+		expect((await bot.tick()).post).toBe(true)
+		const revoked = [1n].map(aspLeaf)
+		advance(root(revoked), revoked)
+		s.aztecTime = 1_300n
+		const post = ports.post
+		ports.post = async () => {
+			throw new Error("proof failed")
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		ports.post = post
+		const matched = s.l1.number
+		// Ethereum moves on inside the floor: the matched removal goes out at its own block, once it reads again.
+		advance(root(set3), set3)
+		ports.aspRootAt = async (e) => (e.number === matched ? root(revoked) : s.chainRoot)
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(revoked), l1Block: matched } })
+	})
+
+	it("with a cadence, reads the lists of a send that landed before falling back past a deferred attempt", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), {
+			self: SELF,
+			inclusionMarginSec: 144n,
+			listCadenceSec: 900n,
+			aspFloorMs: 300_000,
+			now: () => Number(s.aztecTime) * 1000,
+		})
+		expect((await bot.tick()).post).toBe(true)
+		// A removal goes out and its wait times out before it lands.
+		const landed = [1n, 5n].map(aspLeaf)
+		advance(root(landed), landed)
+		s.aztecTime = 1_300n
+		const post = ports.post
+		let sent: PostArgs | undefined
+		ports.post = async (a, onSent) => {
+			onSent()
+			sent = a
+			throw new Error("post_root: timed out")
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		ports.post = post
+		// Over the record still current, set2 only adds, so it waits at the block it matched.
+		advance(root(set2), set2)
+		s.aztecTime = 1_600n
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		const matched = s.l1.number
+		// The removal lands, and Ethereum moves on inside the floor: against the landed lists, set2 drops label 5.
+		const first = sent as PostArgs
+		s.record = { ...first, root: combineRoots(first.poolRoot, first.birthRoot) }
+		advance(root(set3), set3)
+		ports.aspRootAt = async (e) => (e.number === matched ? root(set2) : s.chainRoot)
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, poolRoot: root(set2), l1Block: matched } })
+	})
+
+	it("with a cadence, reads removals over an older record brought back by a rewind only once it holds that record's lists", async () => {
+		for (const relearn of [false, true]) {
+			const { s, ports, advance } = chain()
+			const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
+			expect((await bot.tick()).post).toBe(true)
+			const first = s.record
+			advance(root(set2), set2)
+			s.aztecTime = 1_600n
+			expect((await bot.tick()).post).toBe(true)
+			// A rewind brings back the first record, whose lists the bot last posted before set2.
+			s.record = first
+			if (relearn) {
+				advance(root(set1), set1)
+				expect((await bot.tick()).post).toBe(false)
+			}
+			const revoked = [1n].map(aspLeaf)
+			advance(root(revoked), revoked)
+			// Known limit: over lists it does not know, the removal keeps the cadence's rules.
+			expect((await bot.tick()).post, relearn ? "known" : "unknown").toBe(relearn)
+		}
+	})
+
 	it("with a cadence, posts a held change at the block it matched when an attempt finds no match, once that block reads again", async () => {
 		const set4 = [1n, 2n, 3n, 4n, 5n].map(aspLeaf)
 		// Reads of the matched block that fail: none, one (a dropped request), or every one (a reorged block).

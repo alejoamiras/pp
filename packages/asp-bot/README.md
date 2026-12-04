@@ -92,6 +92,15 @@ between a client's path read and its wallet's anchor fails that spend. The stand
   instead, since the next attempt may match a newer set to batch.
 - A held change also posts once the record's root is 1200 s old, leaving 300 s of the 1500 s a client
   proving for 300 s allows.
+- A change that drops a label from either list the record holds does not wait for the cadence: it
+  posts on the first tick that matches it and passes the posting checks, with every change matched by
+  then. A removal is a revocation, and holding it would leave the label spendable for up to the cadence
+  longer. When a later attempt at the ASP API waits for its floor, a pool removal already matched goes
+  out at the block it matched, once that block's root reads again. The bot knows the record's lists
+  from its own post, from a send that failed but landed, or from the lists it builds when their roots
+  and lengths are the record's. **Known limit:** over a record whose lists it does not know, as a send
+  dropped at its bound that landed, or an older record an Aztec rewind brought back, a removal reads as
+  an addition and keeps the rules above.
 - The hold lives in memory, so after a restart the first change posts at once.
 
 Holding a change therefore never costs a post the bot could have made, and the bot's unit tests
