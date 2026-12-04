@@ -46,7 +46,8 @@ function rig(stage: Stage = "2b", kind: WalletKind = "web") {
 	let live: HeldWallet | null = { epoch: 3, wallet: wallet as unknown as Wallet, grant: grantAt(stage), kind }
 	const node = {
 		getContract: vi.fn(async (a: { toString(): string }) => ({ address: a })),
-		getTxReceipt: vi.fn(async () => ({
+		getTxReceipt: vi.fn(async (txHash: unknown) => ({
+			txHash,
 			status: "proposed",
 			isPending: () => false,
 			isDropped: () => false,

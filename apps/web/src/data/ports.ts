@@ -29,12 +29,16 @@ import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types
  * send landed in, which the finality wait compares with the node's finalized block, and `blockHash`
  * names that block when the node gave it.
  */
-/** `unconfirmed`: the wallet returned the hash, but its outcome could not be read. */
-export type Sent =
+/**
+ * `unconfirmed`: the wallet returned the hash, but its outcome could not be read. `expiresAt`: the deadline in the
+ * transaction's own data, read from the node's pool under a hash recomputed from that data; absent when unread.
+ */
+export type Sent = (
 	| { txHash: Hex; status: "success" | "dropped"; reason?: string }
 	/** The wallet may have sent it and the page could not read whether it landed; no `txHash` when the wallet's send threw. */
 	| { txHash?: Hex; status: "unconfirmed" }
 	| { txHash: Hex; status: "reverted"; block: number; blockHash?: Hex; reason?: string }
+) & { expiresAt?: bigint }
 
 /**
  * What one bridge spend is bound to, frozen at Submit. `assertCurrent` compares it with the live
@@ -574,9 +578,9 @@ export type AztecReceipt =
 	| { status: "dropped" }
 
 /**
- * One node server's view of a reverted send, read in one request: its receipt, the timestamp of the block the
- * page saw it revert in (`null` when this server has no block with that hash), the checkpointed tip's timestamp,
- * and the rollup's slot duration in seconds.
+ * One node server's view of a send, read in one request: its receipt, the timestamp of the block the page saw it
+ * revert in (`null` when this server has no block with that hash, or none was asked), the checkpointed tip's
+ * timestamp, and the rollup's slot duration in seconds.
  */
 export interface RevertView {
 	receipt: AztecReceipt
@@ -592,13 +596,13 @@ export interface ReceiptPort {
 	/** @throws on a failed read, which tells the page nothing */
 	aztec(txHash: Hex): Promise<AztecReceipt>
 	/**
-	 * `txHash`'s {@link RevertView}, with `blockHash` the block it reverted in, as one request to the node. The page
-	 * assumes one server answers each such request, so every part describes that server; an endpoint whose servers
-	 * answer one request's calls separately, or two requests from servers that are each catching up, can end the
-	 * hold early.
+	 * `txHash`'s {@link RevertView}, with `blockHash` the block it reverted in when it did, as one request to the node.
+	 * The page assumes one server answers each such request, so every part describes that server; an endpoint whose
+	 * servers answer one request's calls separately, or two requests from servers that are each catching up, can end
+	 * a hold early.
 	 * @throws on a failed read or an answer missing any part
 	 */
-	aztecRevertView(txHash: Hex, blockHash: Hex): Promise<RevertView>
+	aztecRevertView(txHash: Hex, blockHash?: Hex): Promise<RevertView>
 	/**
 	 * Whether the token has logged a payment of request `commitment`, a request the account's listing
 	 * holds, and the amount that payment logged. The node is asked for every payment the token logged from the start of the 1,024-block

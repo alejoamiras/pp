@@ -31,7 +31,10 @@ const SEND_TIMEOUT_S = 180
 
 export interface AztecDeps {
 	deployment: Pick<Deployment, AppContract | "chainId">
-	node: Pick<AztecNode, "getContract" | "getTxReceipt" | "getNodeInfo" | "getPublicLogsByTags" | "getPublicStorageAt" | "getChainTips">
+	node: Pick<
+		AztecNode,
+		"getContract" | "getTxReceipt" | "getTxByHash" | "getNodeInfo" | "getPublicLogsByTags" | "getPublicStorageAt" | "getChainTips"
+	>
 	/** The live connection's wallet, or `null`. */
 	current(): HeldWallet | null
 }
@@ -132,7 +135,7 @@ async function settle(node: AztecDeps["node"], txHash: TxHash): Promise<Sent> {
 	const hash = txHash.toString() as Hex
 	const opts = { waitForStatus: TxStatus.PROPOSED, dontThrowOnRevert: true, timeout: SEND_TIMEOUT_S }
 	try {
-		const sent = outcome(hash, statusOf(await waitForTx(node as AztecNode, txHash, opts)))
+		const sent = outcome(hash, receiptOf(await waitForTx(node as AztecNode, txHash, opts), hash))
 		if (sent?.status !== "success" && sent?.status !== "reverted") throw new BridgeFailure("RPC_INCONSISTENT")
 		return sent
 	} catch {
@@ -239,7 +242,46 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 		return { status: "unconfirmed" }
 	}
 	s.sent?.()
-	return settle(d.node, txHash)
+	const expiry = readExpiry(d.node, txHash)
+	const sent = await settle(d.node, txHash)
+	const expiresAt = expiry()
+	return expiresAt === undefined ? sent : { ...sent, expiresAt }
+}
+
+/** Reads of the pool for a sent transaction's deadline, and the pause between them: the wallet's node may relay it late. */
+const EXPIRY_READS = 5
+const EXPIRY_PAUSE_MS = 2_000
+
+/**
+ * Reads `txHash`'s deadline from the node's pool, a few times while the pool does not list it yet, in the
+ * background. The client rebuilds a transaction's hash from its data, which holds the deadline, so one found
+ * under another hash is no answer. The returned call stops the reads and gives the deadline found by then.
+ */
+export function readExpiry(node: Pick<AztecNode, "getTxByHash">, txHash: TxHash, pauseMs = EXPIRY_PAUSE_MS): () => bigint | undefined {
+	let found: bigint | undefined
+	let stopped = false
+	const read = async (): Promise<bigint | undefined> => {
+		try {
+			const tx = await node.getTxByHash(txHash, { includeProof: false })
+			if (!tx || tx.txHash.toString().toLowerCase() !== txHash.toString().toLowerCase() || !(await tx.validateTxHash()))
+				return undefined
+			const at: unknown = tx.data.expirationTimestamp
+			return typeof at === "bigint" ? at : undefined
+		} catch {
+			return undefined
+		}
+	}
+	void (async () => {
+		for (let k = 0; k < EXPIRY_READS && found === undefined && !stopped; k++) {
+			if (k > 0) await new Promise((r) => setTimeout(r, pauseMs))
+			const at = stopped ? undefined : await read()
+			if (!stopped) found = at
+		}
+	})()
+	return () => {
+		stopped = true
+		return found
+	}
 }
 
 /** How the node reads `txHash` now. */
@@ -272,11 +314,11 @@ const batchAnswer = z.array(z.object({ id: z.number(), result: z.unknown().optio
  * The calls of one {@link RevertView}, answered by `id`. The node runs a batch's calls together, so their order
  * here carries no guarantee.
  */
-const viewCalls = (txHash: Hex, blockHash: Hex) =>
+const viewCalls = (txHash: Hex, blockHash: Hex | undefined) =>
 	[
 		["node_getBlockData", ["checkpointed"]],
 		["node_getL1Constants", []],
-		["node_getBlockData", [blockHash]],
+		...(blockHash === undefined ? [] : [["node_getBlockData", [blockHash]] as const]),
 		["node_getTxReceipt", [txHash]],
 	] as const
 
@@ -286,7 +328,12 @@ const viewCalls = (txHash: Hex, blockHash: Hex) =>
  * under another hash and reads as lacking.
  * @throws on a failed request, an error or a missing answer for any call, or an answer that does not parse
  */
-export async function readRevertView(nodeUrl: string, txHash: Hex, blockHash: Hex, fetchFn: typeof fetch = fetch): Promise<RevertView> {
+export async function readRevertView(
+	nodeUrl: string,
+	txHash: Hex,
+	blockHash: Hex | undefined,
+	fetchFn: typeof fetch = fetch,
+): Promise<RevertView> {
 	const calls = viewCalls(txHash, blockHash)
 	const res = await fetchFn(nodeUrl, {
 		method: "POST",
@@ -303,12 +350,14 @@ export async function readRevertView(nodeUrl: string, txHash: Hex, blockHash: He
 		if (found.length !== 1 || found[0]?.error !== undefined) throw new BridgeFailure("RPC_INCONSISTENT")
 		return found[0]?.result ?? null
 	})
-	const [tip, constants, block, receipt] = results
+	const [tip, constants, ...rest] = results
+	const receipt = rest.at(-1)
+	const block = blockHash === undefined ? null : rest[0]
 	const slotSeconds = z.object({ slotDuration: z.number().int().positive() }).parse(constants).slotDuration
 	return {
 		checkpointed: BigInt(blockTimestamp.parse(tip).header.globalVariables.timestamp),
 		slotSeconds,
-		blockTime: block === null ? null : timeIfHash(blockByHash.parse(block), blockHash),
+		blockTime: block === null || blockHash === undefined ? null : timeIfHash(blockByHash.parse(block), blockHash),
 		receipt: receiptOf(TxReceiptSchema.parse(receipt), txHash),
 	}
 }

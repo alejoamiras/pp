@@ -196,7 +196,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
 		node: {
 			getContract: vi.fn(async (a) => ({ address: a })),
-			getTxReceipt: vi.fn(async () => minedReceipt),
+			getTxReceipt: vi.fn(async (txHash: unknown) => ({ ...minedReceipt, txHash })),
 			getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: ROLLUP })),
 		} as never,
 		current: () => held,

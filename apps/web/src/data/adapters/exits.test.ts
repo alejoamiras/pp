@@ -69,7 +69,7 @@ function rig(notes: bigint[] = [40n], over: Partial<ExitDeps> = {}) {
 		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
 		node: {
 			getContract: vi.fn(async (a: unknown) => ({ address: a })),
-			getTxReceipt: vi.fn(async () => mined),
+			getTxReceipt: vi.fn(async (txHash: unknown) => ({ ...mined, txHash })),
 			getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: ROLLUP })),
 		} as never,
 		current: () => held,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { ProviderError } from "./errors"
-import { beforeHandoffOutcome, PUBLIC_STEP, pastDeadline, REVERT_HOLDS, revertVerdict, SPEND_WINDOW_S, sentOutcome } from "./tx"
+import { beforeHandoffOutcome, PUBLIC_STEP, pastDeadline, pastExpiry, REVERT_HOLDS, revertVerdict, SPEND_WINDOW_S, sentOutcome } from "./tx"
 
 const HASH = `0x${"dd".repeat(32)}` as const
 
@@ -76,5 +76,9 @@ describe("an Aztec action's outcome", () => {
 			pastDeadline(start, 72, bound + 1n),
 			pastDeadline(start, 0, start + SPEND_WINDOW_S + 1n),
 		]).toEqual([false, true, true])
+	})
+
+	test("a transaction's own deadline passes once the checkpointed tip is stamped more than one slot after it", () => {
+		expect([pastExpiry(5_000n, 72, 5_072n), pastExpiry(5_000n, 72, 5_073n)]).toEqual([false, true])
 	})
 })

@@ -88,10 +88,11 @@ replaces the block that collected an exit, the exit can read collectable again, 
 then land, the later one fails inside its transaction. An endpoint whose backends disagree can label
 an exit a batch paid Already collected. And an exit is held while it is collected in its own tab only,
 so another tab can collect it at the same time. An Aztec send whose outcome the page could not read, or
-one the node dropped, holds its account's sends until a Refresh reads that transaction included or
-reverted; one whose wallet call failed after it was handed over holds until the page reloads. A send
-with no public step (a private send, opening a request) cannot revert, so a reverted answer for one
-holds the same way and only a read of it included releases it.
+one the node dropped, holds its account's sends until a Refresh reads that transaction included,
+reverted, or unknown to the node past its own deadline (see When a send is done); one whose wallet call
+failed after it was handed over holds until the page reloads. A send with no public step (a private
+send, opening a request) cannot revert, so a reverted answer for one holds the same way and only a read
+of it included, or unknown past its deadline, releases it.
 
 ### Ethereum for a local demo by hand
 
@@ -140,12 +141,25 @@ paying the same address again could pay it twice. A ragequit is never held, and 
 same after a withdrawal from that account's public balance or from any label reverts. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
-deadline too. Without the reverted block's timestamp, which the page reads only by that block's
-hash, there is no deadline, and a transaction never read again as included or final keeps the hold
-until the page reloads. The page assumes one server answers each such request: an endpoint whose
+deadline too. Without the transaction's own deadline (below) and without the reverted block's
+timestamp, which the page reads only by that block's hash, there is no deadline, and a transaction
+never read again as included or final keeps the hold until the page reloads. The page assumes one server answers each such request: an endpoint whose
 servers answer one request's calls separately, or two requests from servers that are each catching
 up, can end the hold early. That, and an Ethereum reorganisation deep enough to replace checkpoints
-from before that slot, are stated limits. For a ragequit and a request payment the page does not
+from before that slot, are stated limits.
+
+Right after the wallet returns a transaction's hash, the page reads the transaction's own deadline from
+the node's pool, a few times while the pool does not list it yet. It keeps the deadline only from a
+transaction whose hash, rebuilt from its data, is the wallet's. With that deadline, a reverted checked
+spend's hold uses it instead of its block's timestamp plus 30 minutes, and a send that holds its
+account ends differently: a Refresh that reads it unknown to the node asks the node twice more in the
+single request above, the second time after the first returned. If both put a checkpointed block more
+than one slot past the deadline and still read the transaction unknown, it can no longer land: the page
+ends the hold and says, until dismissed, that that transaction expired and moved nothing. The same
+stated limits apply. Like every release of a hold here, it trusts the node's answers: a node that
+reports a later tip, or a transaction it still holds as unknown, ends the hold early, and a send made
+again then can pay twice from other funds. Without the deadline, such a send holds its account until a
+Refresh reads it included, or reverted when it has a public step, or until the page reloads. For a ragequit and a request payment the page does not
 read a reverted transaction again, so one included after its block was replaced is
 not shown.
 

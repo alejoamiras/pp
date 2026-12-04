@@ -4,7 +4,7 @@ import type { Hex } from "viem"
 import type { AztecAddress } from "../data/stack-types"
 import { isWalletRefusal, NothingSent, type UiCode } from "../data/errors"
 import type { Activity, BalanceRead, Change, Stage } from "../data/pending"
-import type { AztecReceipt, RevertView, Sent } from "../data/ports"
+import type { AztecReceipt, ReceiptPort, RevertView, Sent } from "../data/ports"
 import { busyCode, type SendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
 import {
@@ -12,6 +12,7 @@ import {
 	isFinal,
 	PUBLIC_STEP,
 	pastDeadline,
+	pastExpiry,
 	REVERT_HOLDS,
 	type RevertHold,
 	type RevertVerdict,
@@ -25,20 +26,21 @@ import { useAztecFinalized } from "./queries"
 /**
  * A send from one account that may still land: `txHash` is what a Refresh reads, absent when the wallet's send
  * threw. It keeps its amount and recipient, so a Refresh that reads it included shows and lands it as `run` would.
- * In memory only.
+ * `expiresAt` is its own deadline, when the page read it. In memory only.
  */
-type Unsettled = { action: TxAction; txHash?: Hex; amount: bigint; recipient?: AztecAddress; era: number }
+type Unsettled = { action: TxAction; txHash?: Hex; amount: bigint; recipient?: AztecAddress; era: number; expiresAt?: bigint }
 
 /** Whether `sent` may still land on Aztec, and so must hold its account: a reverted answer for a send with no public step is none. */
 const mayLand = (action: TxAction, sent: Sent): boolean =>
 	sent.status === "unconfirmed" || sent.status === "dropped" || (sent.status === "reverted" && !PUBLIC_STEP[action])
 
-const unsettled = (action: TxAction, o: RunOptions, era: number, txHash?: Hex): Unsettled => ({
+const unsettled = (action: TxAction, o: RunOptions, era: number, txHash?: Hex, expiresAt?: bigint): Unsettled => ({
 	action,
 	amount: o.amount,
 	era,
 	...(txHash ? { txHash } : {}),
 	...(o.recipient ? { recipient: o.recipient } : {}),
+	...(expiresAt === undefined ? {} : { expiresAt }),
 })
 
 const heldCode = (u: Unsettled | undefined): UiCode | null => (u ? (u.txHash ? "TX_UNSETTLED" : "TX_UNSETTLED_NO_HASH") : null)
@@ -269,7 +271,7 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 	// Bumped by `forgetRecipients`: a send begun before it lands without making its pair known again.
 	const era = useRef(0)
 	const eraNow = useCallback(() => era.current, [])
-	const { markLanded, ...later } = useLandedLater()
+	const { markLanded, markExpired, ...later } = useLandedLater()
 
 	/** Shows `a` and runs `body` with a watch over its account's reads, under the lock `release` frees; then frees both. */
 	const shown = useCallback(
@@ -304,7 +306,7 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 		setKnown(new Set())
 	}, [])
 	// `page`: what the page reads of landings, beside the sends' own state.
-	return { shown, landed, eraNow, markLanded, page: { isNewRecipient, forgetRecipients, ...later } }
+	return { shown, landed, eraNow, markLanded, markExpired, page: { isNewRecipient, forgetRecipients, ...later } }
 }
 
 /** A send that read reverted and landed later while no open dialog would show it: the page says so until dismissed. */
@@ -318,6 +320,15 @@ export interface LandedNotice {
 	read: boolean
 }
 
+/** A held send a Refresh found unknown to the node past its own deadline: it can no longer land, so nothing moved. */
+export interface ExpiredNotice {
+	txHash: Hex
+	from: AztecAddress
+	action: TxAction
+	amount: bigint
+	recipient?: AztecAddress
+}
+
 /**
  * Sends landed after another answer, by hash, with whether their balances were read since. A store rather than
  * state: a mark made before the send lock frees reaches the screen no later than the lock's own release does.
@@ -327,6 +338,7 @@ function useLandedLater() {
 	const store = useRef({ map: new Map<Hex, boolean>() as ReadonlyMap<Hex, boolean>, subs: new Set<() => void>() })
 	const watched = useRef(new Map<Hex, number>())
 	const [notices, setNotices] = useState<readonly LandedNotice[]>([])
+	const [expired, setExpired] = useState<readonly ExpiredNotice[]>([])
 	const subscribe = useCallback((f: () => void) => {
 		store.current.subs.add(f)
 		return () => void store.current.subs.delete(f)
@@ -353,8 +365,12 @@ function useLandedLater() {
 			else w.delete(txHash)
 		}
 	}, [])
-	const dismiss = useCallback((txHash: Hex) => setNotices((n) => n.filter((x) => x.txHash !== txHash)), [])
-	return { landedLater, landedNow, markLanded, watchLanding, notices, dismiss }
+	const markExpired = useCallback((n: ExpiredNotice) => setExpired((e) => (e.some((x) => x.txHash === n.txHash) ? e : [...e, n])), [])
+	const dismiss = useCallback((txHash: Hex) => {
+		setNotices((n) => n.filter((x) => x.txHash !== txHash))
+		setExpired((e) => e.filter((x) => x.txHash !== txHash))
+	}, [])
+	return { landedLater, landedNow, markLanded, markExpired, watchLanding, notices, expired, dismiss }
 }
 
 /** What a Refresh does with a held send, given its receipt read: keep it, release it after a revert, or land it. */
@@ -400,24 +416,61 @@ function useLand(lock: SendLock, l: ReturnType<typeof useLanding>) {
 }
 
 /**
+ * Whether two views of `txHash`, the second asked once the first returned, each read it unknown to the node with
+ * the checkpointed tip past its deadline `expiresAt`: no block to come can carry it. As for the narrow hold, this
+ * trusts the node's answers, rests on one server answering each view and on no Ethereum reorganisation replacing
+ * checkpoints from before that slot; a failed view, or any other answer, says nothing.
+ */
+async function expiredUnseen(receipts: ReceiptPort, txHash: Hex, expiresAt: bigint): Promise<boolean> {
+	for (let k = 0; k < 2; k++) {
+		const v = await receipts.aztecRevertView(txHash).catch(() => null)
+		if (v?.receipt.status !== "dropped" || !pastExpiry(expiresAt, v.slotSeconds, v.checkpointed)) return false
+	}
+	return true
+}
+
+/** What a Refresh does with held send `u`, given its receipt read: `expired` for a drop `expiredUnseen` confirms. */
+async function heldVerdict(receipts: ReceiptPort, u: Unsettled, r: AztecReceipt | null): Promise<"keep" | "release" | "land" | "expired"> {
+	if (r?.status !== "dropped" || !u.txHash || u.expiresAt === undefined) return refreshVerdict(u, r)
+	return (await expiredUnseen(receipts, u.txHash, u.expiresAt)) ? "expired" : "keep"
+}
+
+const expiredNotice = (from: AztecAddress, u: Unsettled): ExpiredNotice => {
+	const { txHash = "0x", action, amount, recipient } = u
+	return { txHash, from, action, amount, ...(recipient ? { recipient } : {}) }
+}
+
+/**
  * For the user's Refresh only: reads each held send's receipt and acts on it as it returns, so a read that
- * never returns holds back no other. One reverted with a public step is released. One read included lands
+ * never returns holds back no other. One reverted with a public step is released. One read dropped whose
+ * deadline the page read is released once `expiredUnseen`, and becomes a notice. One read included lands
  * as a send that answered so, in turn with the others this Refresh reads included, as the page shows one
  * send at a time; one whose turn finds the lock taken stays for the next Refresh.
  */
-function useCheck(source: DataSource, w: ReturnType<typeof useWaits>, land: ReturnType<typeof useLand>) {
+function useCheck(
+	source: DataSource,
+	w: ReturnType<typeof useWaits>,
+	land: ReturnType<typeof useLand>,
+	markExpired: (n: ExpiredNotice) => void,
+) {
 	const { heldNow, heldBy, hold, reverted } = w
+	/** Ends held send `u` as expired, or into a revert's wait, which goes in before the hold ends so no render sees the account open. */
+	const end = useCallback(
+		(from: AztecAddress, u: Unsettled, how: "expired" | AztecReceipt | null) => {
+			if (how === "expired") markExpired(expiredNotice(from, u))
+			else if (how?.status === "reverted" && u.txHash) reverted(from, { ...u, txHash: u.txHash }, how)
+			hold(from, null)
+		},
+		[hold, reverted, markExpired],
+	)
 	return useCallback(async () => {
 		let turn: Promise<unknown> = Promise.resolve()
 		await Promise.all(
 			heldNow().map(async ([from, u]) => {
 				const r = u.txHash ? await source.receipts.aztec(u.txHash).catch(() => null) : null
-				if (refreshVerdict(u, r) === "keep" || heldBy(from) !== u) return
-				if (r?.status === "reverted") {
-					if (u.txHash) reverted(from, { ...u, txHash: u.txHash }, r)
-					hold(from, null)
-					return
-				}
+				const verdict = await heldVerdict(source.receipts, u, r)
+				if (verdict === "keep" || heldBy(from) !== u) return
+				if (verdict !== "land") return end(from, u, verdict === "expired" ? "expired" : r)
 				// The queue goes on past a landing that failed, which still fails this Refresh.
 				const mine = turn.then(() =>
 					land(
@@ -431,7 +484,7 @@ function useCheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Retu
 				await mine
 			}),
 		)
-	}, [source, heldNow, heldBy, hold, reverted, land])
+	}, [source, heldNow, heldBy, hold, land, end])
 }
 
 /** Reads view `v` into timed revert `e`'s clock; whether the deadline has passed in two views running. */
@@ -442,7 +495,12 @@ function expiredBy(e: Revert, v: RevertView): boolean {
 		// A replacement that reverted it again names a block that also holds its anchor.
 		if (receipt.status === "reverted" && receipt.blockHash) e.blockHash = receipt.blockHash
 	}
-	const past = e.start !== null && pastDeadline(e.start, v.slotSeconds, v.checkpointed)
+	// Its own deadline when read, which is no later than its block's time plus the spend window.
+	const { expiresAt } = e.u
+	const past =
+		expiresAt !== undefined
+			? pastExpiry(expiresAt, v.slotSeconds, v.checkpointed)
+			: e.start !== null && pastDeadline(e.start, v.slotSeconds, v.checkpointed)
 	const expired = past && e.pastSeen
 	e.pastSeen = past && (receipt.status === "reverted" || receipt.status === "dropped")
 	return expired
@@ -451,8 +509,8 @@ function expiredBy(e: Revert, v: RevertView): boolean {
 /**
  * The end of a wait after a revert. Each read of the finalized tip at or past a kept revert's block reads that
  * send's receipt again, as its block may have been replaced and the send carried by another, and
- * `revertVerdict` decides. A timed revert whose block hash is known is read on every tip read instead, through
- * one view of the node that also gives the deadline; past it, a revert or a drop releases. The node runs a view's
+ * `revertVerdict` decides. A timed revert whose deadline or block hash is known is read on every tip read instead,
+ * through one view of the node that also gives the tip; past the deadline, a revert or a drop releases. The node runs a view's
  * calls together, so its receipt can predate its tip: only a view read right after another came back past the
  * deadline, reverted or dropped, counts. A view that fails breaks that run and reads the receipt alone, as the
  * finality wait does. A landing keeps the revert until it ends, so one that fails or finds the lock taken is
@@ -500,8 +558,10 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 		[source, keeps, act],
 	)
 	const recheckTimed = useCallback(
-		async (e: Revert, blockHash: Hex, tip: number) => {
-			const view = await source.receipts.aztecRevertView(e.u.txHash, blockHash).catch(() => null)
+		async (e: Revert, blockHash: Hex | undefined, tip: number) => {
+			// The transaction's own deadline needs no block, so the view leaves out a read that could fail it.
+			const at = e.u.expiresAt === undefined ? blockHash : undefined
+			const view = await source.receipts.aztecRevertView(e.u.txHash, at).catch(() => null)
 			if (!keeps(e)) return
 			if (view === null) {
 				e.pastSeen = false
@@ -515,7 +575,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 		if (finalized === undefined || finalizedRead === undefined || kept.size === 0) return
 		for (const e of revertsNow()) {
 			const { blockHash } = e
-			const timed = e.rule.timed && blockHash !== undefined
+			const timed = e.rule.timed && (blockHash !== undefined || e.u.expiresAt !== undefined)
 			if (e.busy || (!timed && !isFinal(e.block, finalized))) continue
 			e.busy = true
 			void (timed ? recheckTimed(e, blockHash, finalized) : recheck(e, finalized))
@@ -539,7 +599,8 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
  * every wait (`REVERT_HOLDS`).
  *
  * A send that may still land holds its account: no send from it until a Refresh the user makes reads
- * that transaction included, or reverted when it has a public step. A pending receipt or a failed read keeps the hold, and one
+ * that transaction included, or reverted when it has a public step, or, when the page read its deadline, unknown to
+ * the node past that deadline (`expiredUnseen`). A pending receipt or a failed read keeps the hold, and one
  * with no hash holds until the page reloads. Held in memory only, and never released by a timer. A held send read
  * included lands as one that answered so at once.
  *
@@ -552,9 +613,9 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	const waits = useWaits(source)
 	const { holds, hold, reverted, closed, heldBy, claimsWait, reverting } = waits
 	const landing = useLanding(source, refresh, setActivity, update)
-	const { shown, landed, eraNow, page } = landing
+	const { shown, landed, eraNow, markExpired, page } = landing
 	const land = useLand(lock, landing)
-	const check = useCheck(source, waits, land)
+	const check = useCheck(source, waits, land, markExpired)
 	useRecheck(source, waits, land)
 
 	const blocked = useCallback(
@@ -582,9 +643,10 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 
 	const answered = useCallback(
 		(action: TxAction, from: AztecAddress, sent: Sent, o: RunOptions, since: number): TxOutcome => {
-			if (mayLand(action, sent)) hold(from, unsettled(action, o, since, sent.txHash))
+			if (mayLand(action, sent)) hold(from, unsettled(action, o, since, sent.txHash, sent.expiresAt))
 			const outcome = sentOutcome(action, sent)
-			if (!outcome.ok && sent.status === "reverted") reverted(from, { ...unsettled(action, o, since), txHash: sent.txHash }, sent)
+			if (!outcome.ok && sent.status === "reverted")
+				reverted(from, { ...unsettled(action, o, since, sent.txHash, sent.expiresAt), txHash: sent.txHash }, sent)
 			return outcome
 		},
 		[hold, reverted],
