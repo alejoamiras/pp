@@ -5,6 +5,11 @@
  * the same lists under a new sequence every few minutes, and that costs no download and no tree build.
  * A list that failed is not fetched again until a manual Check again, which backs off. A record with no
  * list checks nothing and fetches nothing.
+ *
+ * Reading a record with lists starts the worker and the download of their snapshot, whether or not the
+ * page has a label to check: work only a check started would tell the bot and the page's own server
+ * which visitors hold one. A check uses that download, and its outcome, rather than start its own; only
+ * the next record read tries a download that failed for now again.
  */
 import { type Hex, readRootRecord } from "@pp/label-paths"
 import { z } from "zod"
@@ -104,6 +109,11 @@ const backoff = (attempts: number) => Math.min(BACKOFF_MS * 2 ** Math.max(0, att
 
 type Held = { code: AllowListCode; at: number }
 
+/** `retry`: it failed with a code no check holds, so the next record read downloads again. */
+type Download = { text: Promise<string>; abort: AbortController; retry: boolean }
+
+const KEPT_DOWNLOADS = 2
+
 class StackAllowList implements AllowListPort {
 	private readonly fetchFn: typeof fetch
 	private readonly listeners = new Set<(p: AllowListProgress | null) => void>()
@@ -113,6 +123,8 @@ class StackAllowList implements AllowListPort {
 	private worker: JobWorker | null = null
 	/** The lists key of the snapshot the worker holds. */
 	private loaded: string | null = null
+	/** Snapshot downloads by lists key, oldest first: the latest two, so a check of the lists a read just replaced finds its own. */
+	private readonly downloads = new Map<string, Download>()
 	/** The running check's abort, and where the worker's next answer goes. */
 	private active: AbortController | null = null
 	private answer: ((reply: JobReply) => void) | null = null
@@ -130,7 +142,14 @@ class StackAllowList implements AllowListPort {
 	async current(): Promise<AllowListView> {
 		const block = await latestBlock(this.d.nodeUrl, this.fetchFn)
 		const record = await readRootRecord({ aztecNode: this.d.nodeUrl, registry: this.d.registry, at: block.hash })
-		return { record, nowSec: block.timestamp }
+		const view = { record, nowSec: block.timestamp }
+		const key = listsKey(record)
+		if (noListCode(record)) this.downloads.clear()
+		else if (this.loaded !== key && !this.failures.has(key)) {
+			this.live()
+			this.download(view, key, true)
+		}
+		return view
 	}
 
 	check(view: AllowListView, label: bigint): Promise<LabelCheck> {
@@ -163,6 +182,7 @@ class StackAllowList implements AllowListPort {
 		const held = this.failures.get(key)
 		if (held && this.waitLeft(key, held) > 0) return false
 		this.failures.delete(key)
+		if (held) this.downloads.delete(key)
 		return true
 	}
 
@@ -238,12 +258,39 @@ class StackAllowList implements AllowListPort {
 		return again
 	}
 
+	/**
+	 * `key`'s snapshot download: the one kept, settled or not, else a new one. A record read (`read`) also
+	 * replaces one that failed for now. A held failure stays until a Check again drops it.
+	 */
+	private download(view: AllowListView, key: string, read: boolean): Download {
+		const kept = this.downloads.get(key)
+		if (kept && !(read && kept.retry)) return kept
+		const abort = new AbortController()
+		const d: Download = { text: this.snapshotText(view, key, abort.signal), abort, retry: false }
+		d.text.catch((err: unknown) => {
+			d.retry = !(err instanceof AllowListError && HELD_LIST_CODES.has(err.code))
+		})
+		this.downloads.delete(key)
+		this.downloads.set(key, d)
+		for (const old of this.downloads.keys()) if (this.downloads.size > KEPT_DOWNLOADS) this.downloads.delete(old)
+		return d
+	}
+
 	private async ensureLoaded(view: AllowListView, key: string, signal: AbortSignal): Promise<void> {
 		if (this.loaded === key) return
 		this.loaded = null
 		// Shown, with its Cancel, from the start: the download comes before the load's first hash.
 		this.progress({ hashed: 0, total: 0 })
-		const text = await this.snapshotText(view, key, signal)
+		const d = this.download(view, key, false)
+		// A Cancel ends the download this check waits on, whoever started it.
+		const stop = () => d.abort.abort()
+		signal.addEventListener("abort", stop, { once: true })
+		let text: string
+		try {
+			text = await unlessCancelled(d.text, signal)
+		} finally {
+			signal.removeEventListener("abort", stop)
+		}
 		await this.ask({ kind: "load", key, text, lists: view.record }, signal)
 		this.loaded = key
 	}

@@ -226,6 +226,14 @@ as far as a check needs:
   not fix its list's length, and the bot's heartbeat (the same lists under a new sequence) costs no
   download and no tree build. A 404 reads the latest record and, when it keeps the lists, fetches its
   sequence once.
+- Every page that reads the record (one with an Aztec account connected) starts the worker and
+  downloads the snapshot, once per lists key, whether or not the wallet has a label to check. A check
+  uses that download and its outcome, and only the next record read tries a failed download again.
+  Work only a check started would tell the bot, and the page's own server, which visitors hold a
+  label. Only Cancel and Check again, which a page shows only while checking, still fetch on a
+  holder's action. The cost is that every such page downloads the snapshot, about 80 bytes per leaf:
+  about 0.5 MB on pool1, which had 6,220 leaves on 4 December 2026. Past 1 MB (about 13,000 leaves)
+  this choice is to be revisited.
 - A list that timed out, does not match the chain, is too large, or whose check was cancelled fails
   at once, with no work, until Check again. After a cancel, Check again opens at once. After the
   others it waits 5 s, then twice as long each time, up to 5 minutes. One check runs at a time; the
