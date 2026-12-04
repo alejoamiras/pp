@@ -65,6 +65,16 @@ function toPoolNote(n: Note): PoolNote {
 	}
 }
 
+/**
+ * This SDK build's ASP provider with note events read from the chain alone, as pool-client's: a note-events
+ * query names the block a sync resumes from, which ties the caller's network address to a pending note.
+ */
+class ChainNoteEvents extends HttpASPDataProvider {
+	override async getNoteEvents(): Promise<never> {
+		throw new Error("note events are read from the chain")
+	}
+}
+
 export function contracts(config: ClientConfig, wallet: LocalWallet, merkleService: MerkleService) {
 	const d = config.deployment
 	const deploymentBlock = d.deployBlock
@@ -77,7 +87,7 @@ export function contracts(config: ClientConfig, wallet: LocalWallet, merkleServi
 	})
 	const walletInteractor = new ViemWalletInteractor({ walletClient: sdkViem<SdkWalletClient>(wallet), expectedChainId: config.chainId })
 	const aspRegistryInteractor = new ASPRegistryInteractor({ rpcInteractor, contractAddress: d.aspRegistry })
-	const aspDataProvider = new HttpASPDataProvider({
+	const aspDataProvider = new ChainNoteEvents({
 		aspUrl: config.aspUrl,
 		chainId: config.chainId,
 		entrypointAddress: d.entrypoint,

@@ -38,7 +38,7 @@ function scopeError(url: URL, r: Route, chainId: number, entrypoint: Address): R
 }
 
 /**
- * The mock ASP's whole HTTP surface: the read routes `HttpASPDataProvider` uses, `GET` only. No route
+ * The mock ASP's whole HTTP surface: the read routes the pool clients use, `GET` only. No route
  * changes state, so any process that reaches the port can read the public set and nothing else;
  * `/admin/*` and every other path or method answer 404.
  */
