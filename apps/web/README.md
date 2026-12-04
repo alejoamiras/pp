@@ -176,11 +176,12 @@ A bridge's picks, an unshield's credits and a withdrawal's tickets are public am
 or nearly all, of a note or a label wherever the amount allows:
 
 - Each note and label has a room: its value (a label's: what one call can take from it) less a
-  margin, rounded down to 0.01 of the token. The margin is a share of the value drawn uniformly from
-  1% to 5%, plus, for a pool note, the pool's minimum deposit, so the change is a note the pool
-  accepts. A fixed share could be inverted (a part divided by 0.99 gives the value back), and so could
-  a fixed floor standing in for it (a part plus the floor); a drawn share on a coarse grid leaves no
-  low digit of the value in the part.
+  margin, rounded down to its leading 3 digits (to the base unit when it has no more). The margin is
+  a share of the value drawn uniformly from 1% to 5%, plus, for a pool note, the pool's minimum
+  deposit, so the change is a note the pool accepts. A fixed share could be inverted (a part divided
+  by 0.99 gives the value back), and so could a fixed floor standing in for it (a part plus the
+  floor); a drawn share, cut to 3 digits of the part's own size, leaves no low digit of the value in
+  the part, for any asset's decimals and price.
 - A note's margin is drawn once per page load, and a label's once per balance it holds, so a plan made
   again splits alike, while two parts taken from one label at different balances never share a
   margin whose ratio would give it away.
@@ -200,10 +201,9 @@ Stated limits:
 - A part capped at its room sits 1% to 5% below the value (and the minimum deposit, for a note), so a
   search over deposits with that tolerance still narrows them; the margin hides the exact value, not
   its size.
-- A capped part sits on the 0.01 grid and an even share need not, so a part on the grid hints that
-  it was capped.
-- The grid is 0.01 of the token whatever its price. For a token whose 0.01 is worth much, a capped
-  part leaves more change than its margin, and a value of about 0.01 or less has no room at all.
+- A capped part has 3 significant digits and an even share need not, so a part with 3 hints that it
+  was capped.
+- The cut to 3 digits adds up to 1% of change on top of the margin.
 - Inside a label, whose notes a part spends largest first, a part can still equal the sum of whole
   notes. A pair of two parts past their room matches the sum of two balances.
 - The margins hold until the page reloads, which draws them again.
