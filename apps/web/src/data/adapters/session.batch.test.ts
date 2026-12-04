@@ -121,7 +121,7 @@ async function rig() {
 		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
 		node: {
 			getContract: async (a: unknown) => ({ address: a }),
-			getTxReceipt: async () => mined,
+			getTxReceipt: async (txHash: unknown) => ({ ...mined, txHash }),
 			getNodeInfo: async () => ({ l1ChainId: 31337, rollupVersion: 5 }),
 		} as never,
 		current: () => held,

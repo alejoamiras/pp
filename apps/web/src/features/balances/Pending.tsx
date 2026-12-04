@@ -5,7 +5,7 @@ import { STAGE_COPY } from "../../data/pending"
 import type { AztecAddress } from "../../data/stack-types"
 import type { TxAction } from "../../data/tx"
 import { accountName } from "../../data/wallet/types"
-import { ActionButton, Amount, Callout, formatAmount, plainAmount, StateBadge } from "../../ui"
+import { ActionButton, Amount, Callout, formatAmount, plainAmount, StateBadge, shortHex } from "../../ui"
 
 /** The status line's id: an action closed only by the send in flight points here rather than repeat why. */
 export const TX_STATUS_ID = "aztec-tx-status"
@@ -110,9 +110,14 @@ const EXPIRED_NOUN: Record<TxAction, string> = {
 	payRequest: "payment",
 }
 
-/** The expiry notice's text for `n`, whose amount is shown in `units`. */
+/**
+ * The expiry notice's text for `n`, whose amount is shown in `units`. It names its one transaction: a send of
+ * several steps can have landed the others.
+ */
 export function expiredText(n: ExpiredNotice, units: string): string {
-	return `Your ${EXPIRED_NOUN[n.action]} of ${units} was not included before its deadline, so it can no longer land and nothing moved. You can send it again.`
+	const what = n.action === "openRequest" ? "Your payment request" : `Your ${EXPIRED_NOUN[n.action]} of ${units}`
+	const to = n.recipient ? ` to ${shortHex(n.recipient)}` : ""
+	return `${what}${to}, transaction ${shortHex(n.txHash)}, was not included before its deadline, so it can no longer land and moved nothing. This covers that transaction only: check your balances before you send it again.`
 }
 
 /** Each held send from `account` a Refresh found expired, until dismissed or the page reloads. */

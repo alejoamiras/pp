@@ -418,8 +418,8 @@ function useLand(lock: SendLock, l: ReturnType<typeof useLanding>) {
 /**
  * Whether two views of `txHash`, the second asked once the first returned, each read it unknown to the node with
  * the checkpointed tip past its deadline `expiresAt`: no block to come can carry it. As for the narrow hold, this
- * rests on one server answering each view and on no Ethereum reorganisation replacing checkpoints from before
- * that slot; a failed view, or any other answer, says nothing.
+ * trusts the node's answers, rests on one server answering each view and on no Ethereum reorganisation replacing
+ * checkpoints from before that slot; a failed view, or any other answer, says nothing.
  */
 async function expiredUnseen(receipts: ReceiptPort, txHash: Hex, expiresAt: bigint): Promise<boolean> {
 	for (let k = 0; k < 2; k++) {
@@ -509,8 +509,8 @@ function expiredBy(e: Revert, v: RevertView): boolean {
 /**
  * The end of a wait after a revert. Each read of the finalized tip at or past a kept revert's block reads that
  * send's receipt again, as its block may have been replaced and the send carried by another, and
- * `revertVerdict` decides. A timed revert whose block hash is known is read on every tip read instead, through
- * one view of the node that also gives the deadline; past it, a revert or a drop releases. The node runs a view's
+ * `revertVerdict` decides. A timed revert whose deadline or block hash is known is read on every tip read instead,
+ * through one view of the node that also gives the tip; past the deadline, a revert or a drop releases. The node runs a view's
  * calls together, so its receipt can predate its tip: only a view read right after another came back past the
  * deadline, reverted or dropped, counts. A view that fails breaks that run and reads the receipt alone, as the
  * finality wait does. A landing keeps the revert until it ends, so one that fails or finds the lock taken is
@@ -558,8 +558,10 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 		[source, keeps, act],
 	)
 	const recheckTimed = useCallback(
-		async (e: Revert, blockHash: Hex, tip: number) => {
-			const view = await source.receipts.aztecRevertView(e.u.txHash, blockHash).catch(() => null)
+		async (e: Revert, blockHash: Hex | undefined, tip: number) => {
+			// The transaction's own deadline needs no block, so the view leaves out a read that could fail it.
+			const at = e.u.expiresAt === undefined ? blockHash : undefined
+			const view = await source.receipts.aztecRevertView(e.u.txHash, at).catch(() => null)
 			if (!keeps(e)) return
 			if (view === null) {
 				e.pastSeen = false
@@ -573,7 +575,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
 		if (finalized === undefined || finalizedRead === undefined || kept.size === 0) return
 		for (const e of revertsNow()) {
 			const { blockHash } = e
-			const timed = e.rule.timed && blockHash !== undefined
+			const timed = e.rule.timed && (blockHash !== undefined || e.u.expiresAt !== undefined)
 			if (e.busy || (!timed && !isFinal(e.block, finalized))) continue
 			e.busy = true
 			void (timed ? recheckTimed(e, blockHash, finalized) : recheck(e, finalized))

@@ -140,7 +140,8 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 	const held: HeldWallet = { epoch: 3, wallet: wallet as unknown as Wallet, grant: o.grant ?? grantAt("2e"), kind: "extension" }
 	const node = {
 		getContract: vi.fn(async (a: { toString(): string }) => ({ address: a })),
-		getTxReceipt: vi.fn(async () => ({
+		getTxReceipt: vi.fn(async (txHash: unknown) => ({
+			txHash,
 			status: "proposed",
 			isPending: () => false,
 			isDropped: () => false,

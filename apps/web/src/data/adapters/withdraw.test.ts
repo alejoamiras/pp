@@ -88,7 +88,8 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 	const live: HeldWallet = { epoch: 3, wallet: wallet as unknown as Wallet, grant: GRANT, kind: "web" }
 	const node = {
 		getContract: vi.fn(async (a: { toString(): string }) => ({ address: a })),
-		getTxReceipt: vi.fn(async () => ({
+		getTxReceipt: vi.fn(async (txHash: unknown) => ({
+			txHash,
 			status: "proposed",
 			isPending: () => false,
 			isDropped: () => false,

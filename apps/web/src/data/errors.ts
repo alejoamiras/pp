@@ -156,7 +156,7 @@ const MESSAGES: Record<UiCode, string> = {
 	TX_DROPPED:
 		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it.",
 	TX_UNCONFIRMED:
-		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included.",
+		"Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it.",
 	TX_UNSETTLED:
 		"Your last send from this account may still land on Aztec. Refresh on Balances checks again. The account opens once the page knows how that send ended, included or past its deadline without being included, so the same funds cannot go out twice.",
 	TX_UNSETTLED_NO_HASH:

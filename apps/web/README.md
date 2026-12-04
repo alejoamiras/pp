@@ -88,10 +88,11 @@ replaces the block that collected an exit, the exit can read collectable again, 
 then land, the later one fails inside its transaction. An endpoint whose backends disagree can label
 an exit a batch paid Already collected. And an exit is held while it is collected in its own tab only,
 so another tab can collect it at the same time. An Aztec send whose outcome the page could not read, or
-one the node dropped, holds its account's sends until a Refresh reads that transaction included or
-reverted; one whose wallet call failed after it was handed over holds until the page reloads. A send
-with no public step (a private send, opening a request) cannot revert, so a reverted answer for one
-holds the same way and only a read of it included releases it.
+one the node dropped, holds its account's sends until a Refresh reads that transaction included,
+reverted, or unknown to the node past its own deadline (see When a send is done); one whose wallet call
+failed after it was handed over holds until the page reloads. A send with no public step (a private
+send, opening a request) cannot revert, so a reverted answer for one holds the same way and only a read
+of it included, or unknown past its deadline, releases it.
 
 ### Ethereum for a local demo by hand
 
@@ -154,9 +155,11 @@ spend's hold uses it instead of its block's timestamp plus 30 minutes, and a sen
 account ends differently: a Refresh that reads it unknown to the node asks the node twice more in the
 single request above, the second time after the first returned. If both put a checkpointed block more
 than one slot past the deadline and still read the transaction unknown, it can no longer land: the page
-ends the hold and says, until dismissed, that the send expired and nothing moved. The same stated
-limits apply. Without the deadline, such a send holds its account until a Refresh reads it included,
-or until the page reloads. For a ragequit and a request payment the page does not
+ends the hold and says, until dismissed, that that transaction expired and moved nothing. The same
+stated limits apply. Like every release of a hold here, it trusts the node's answers: a node that
+reports a later tip, or a transaction it still holds as unknown, ends the hold early, and a send made
+again then can pay twice from other funds. Without the deadline, such a send holds its account until a
+Refresh reads it included, or reverted when it has a public step, or until the page reloads. For a ragequit and a request payment the page does not
 read a reverted transaction again, so one included after its block was replaced is
 not shown.
 

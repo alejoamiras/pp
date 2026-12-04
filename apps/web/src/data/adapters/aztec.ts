@@ -135,7 +135,7 @@ async function settle(node: AztecDeps["node"], txHash: TxHash): Promise<Sent> {
 	const hash = txHash.toString() as Hex
 	const opts = { waitForStatus: TxStatus.PROPOSED, dontThrowOnRevert: true, timeout: SEND_TIMEOUT_S }
 	try {
-		const sent = outcome(hash, statusOf(await waitForTx(node as AztecNode, txHash, opts)))
+		const sent = outcome(hash, receiptOf(await waitForTx(node as AztecNode, txHash, opts), hash))
 		if (sent?.status !== "success" && sent?.status !== "reverted") throw new BridgeFailure("RPC_INCONSISTENT")
 		return sent
 	} catch {

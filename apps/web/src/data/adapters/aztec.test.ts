@@ -45,7 +45,8 @@ function grant(contracts = [HUB, TOKEN]) {
 }
 
 const BLOCK_HASH = at("0e") as Hex
-const receipt = (ok: boolean) => ({
+const receipt = (ok: boolean, hash: string = at("dd")) => ({
+	txHash: { toString: () => hash },
 	status: "proposed",
 	isPending: () => false,
 	isDropped: () => false,
@@ -481,6 +482,10 @@ describe("the Aztec adapter", () => {
 		const revert = { txHash: at("dd"), status: "reverted", block: 17, blockHash: BLOCK_HASH }
 		await expect(send(rig())).resolves.toEqual(success)
 		await expect(send(rig({ ok: false }))).resolves.toEqual(revert)
+		// The wait's receipt names the transaction too: another's, there and in the read after it, is no answer.
+		const misrouted = rig()
+		misrouted.node.getTxReceipt.mockResolvedValue(receipt(true, at("1e")))
+		await expect(send(misrouted)).resolves.toEqual({ txHash: at("dd"), status: "unconfirmed" })
 		const afterFailedWait = (answer: object | undefined) => {
 			const r = rig()
 			r.node.getTxReceipt.mockRejectedValueOnce(new Error("node down")).mockResolvedValueOnce(answer as never)
@@ -654,7 +659,7 @@ describe("a sent transaction's deadline", () => {
 		// The block comes after the pool's answer, as it does on a network.
 		r.node.getTxReceipt.mockImplementation(async () => {
 			await new Promise((w) => setTimeout(w, 200))
-			return receipt(true)
+			return receipt(true, tx.txHash.toString())
 		})
 		const node = { ...r.node, getTxByHash: vi.fn(async () => tx) }
 		const d = { ...r.d, node: node as never }
