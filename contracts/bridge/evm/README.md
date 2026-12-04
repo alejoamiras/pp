@@ -93,8 +93,11 @@ missing `decimals()` refuses the portal, and a front-runner creating a token's p
 the byte-identical portal, registration and message the honest caller would have (`BlackhatFactory`
 F-1…F-8). Every exit trusts the bound Outbox: a forged message can take at most
 `grossAccepted − totalPaid`, what the clone holds for the bridge, and since inflow is unbounded that
-is everything bridged through it and not yet exited. The remaining trust is the guardian: the entry pause is unbounded in time by design and
-can keep entries closed indefinitely, but never moves funds and never blocks an exit.
+is everything bridged through it and not yet exited. Every settle also trusts the token's issuer: a
+blacklist on the clone, a fee charged to it on transfer, or an upgrade that refuses its transfers makes
+settles revert (the token's own error or `InexactTransfer`), and the clone's whole holding stays stuck.
+The remaining trust is the guardian: the entry pause is unbounded in time by design and can keep
+entries closed indefinitely, but never moves funds and never blocks an exit.
 
 ## Value-token hard-blockers (must clear before any deployment with value)
 
