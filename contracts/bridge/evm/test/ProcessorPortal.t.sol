@@ -102,7 +102,10 @@ contract ProcessorPortalTest is PortalFixture {
         }
     }
 
+    /// The wire format is the only bound on what one bridge carries, so each refusal must come before
+    /// the vault: a call the mock counts and then reverts would leave its counter at 0.
     function test_bridge_rangeChecksComeFromTheWireFormat() public {
+        vm.expectCall(address(vault), abi.encodePacked(IPrivacyPoolVault.transact.selector), 0);
         (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, 1000, SECRET_HASH);
         vm.expectRevert(abi.encodeWithSelector(BridgeMessageV1.SecretHashOutOfRange.selector, bytes32(0)));
         portal.bridgeFromPool(proof, _notes(), bytes32(0));
@@ -119,7 +122,6 @@ contract ProcessorPortalTest is PortalFixture {
         proof.pubSignals[0][0] = P;
         vm.expectRevert(abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, P));
         portal.bridgeFromPool(proof, _notes(), SECRET_HASH);
-        assertEq(vault.calls(), 0, "a refused bridge reached the vault");
     }
 
     /// Inflow has no ceiling: the wire format bounds one bridge, never their sum, and a settle past

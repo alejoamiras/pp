@@ -60,8 +60,8 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
 
 ## Tests
 
-Hermetic forge tests (`forge test --no-match-contract Fork`), **11 halmos proofs**
-(`FormalFactoryTest 2 · FormalProcessorPortalTest 9`; each guard-shaped proof carries a forge canary
+Hermetic forge tests (`forge test --no-match-contract Fork`), **12 halmos proofs**
+(`FormalFactoryTest 2 · FormalProcessorPortalTest 10`; each guard-shaped proof carries a forge canary
 showing the property fails without the guard), and a committed `.gas-snapshot` for `createPortal` on
 a fresh token, `bridgeFromPool` and both settles. Fuzz runs 256 times and invariant campaigns run 256
 runs at depth 100 by default; the `nightly` profile raises fuzz to 5,000 runs and depth to 500.

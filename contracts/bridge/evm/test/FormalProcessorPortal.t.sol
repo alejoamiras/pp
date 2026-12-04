@@ -24,7 +24,7 @@ import {SymbolicVault} from "./mocks/SymbolicVault.sol";
 ///     message carrying the wire-format preimage's hash
 ///   check_settle_anyPause_paysExactly — in either pause state, either settle pays exactly `amount`
 ///     to `payee`, counts it, and consumes the message for the wire-format preimage
-///   check_bridge_{paused,badShape,wrongToken,secretHashOutOfRange}_revertsBeforePool — each
+///   check_bridge_{paused,badShape,wrongToken,secretHashOutOfRange,wireOutOfRange}_revertsBeforePool — each
 ///     refusal names its own error while the vault is a trap that reverts `VaultCalled` if reached
 ///   check_bridge_inexactPayment_reverts — a short, over or missing payment reverts, sending nothing
 ///   check_settle_aboveReserve_reverts — no settle above `grossAccepted - totalPaid`, paused or not
@@ -211,6 +211,25 @@ contract FormalProcessorPortalTest is Test {
         );
     }
 
+    /// Every nullifier or change word ≥ p and every amount outside 1..2^128 − 1, refused in argument
+    /// order: the wire format is the only bound on what one bridge carries.
+    function check_bridge_wireOutOfRange_revertsBeforePool(
+        uint256 nullifier,
+        uint256 change,
+        uint256 amount,
+        bytes32 secretHash
+    ) public {
+        vm.assume(uint256(secretHash) > 0 && uint256(secretHash) < P);
+        vm.assume(nullifier >= P || change >= P || amount == 0 || amount > type(uint128).max);
+        vault.setMode(SymbolicVault.Mode.Trap);
+        bytes memory refused = nullifier >= P
+            ? abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, nullifier)
+            : change >= P
+                ? abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, change)
+                : abi.encodeWithSelector(BridgeMessageV1.AmountOutOfRange.selector, amount);
+        _assertBridgeRefused(_signals(nullifier, change, amount, uint160(address(token))), secretHash, refused);
+    }
+
     function check_bridge_inexactPayment_reverts(
         uint8 mode,
         uint256 nullifier,
@@ -294,6 +313,22 @@ contract FormalProcessorPortalTest is Test {
         );
         _expectBridgeRevert(
             valid, bytes32(P), abi.encodeWithSelector(BridgeMessageV1.SecretHashOutOfRange.selector, bytes32(P))
+        );
+        _expectBridgeRevert(
+            _signals(P, 2, 1000, id), secret, abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, P)
+        );
+        _expectBridgeRevert(_signals(P - 1, 2, 1000, id), secret, trapped);
+        _expectBridgeRevert(
+            _signals(1, P, 1000, id), secret, abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, P)
+        );
+        _expectBridgeRevert(_signals(1, P - 1, 1000, id), secret, trapped);
+        uint256 over = uint256(type(uint128).max) + 1;
+        _expectBridgeRevert(
+            _signals(1, 2, over, id), secret, abi.encodeWithSelector(BridgeMessageV1.AmountOutOfRange.selector, over)
+        );
+        _expectBridgeRevert(_signals(1, 2, over - 1, id), secret, trapped);
+        _expectBridgeRevert(
+            _signals(1, 2, 0, id), secret, abi.encodeWithSelector(BridgeMessageV1.AmountOutOfRange.selector, 0)
         );
     }
 

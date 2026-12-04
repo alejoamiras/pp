@@ -25,7 +25,7 @@ while read -r n contract; do
 	}
 done <<'EXPECTED'
 2 FormalFactoryTest
-9 FormalProcessorPortalTest
+10 FormalProcessorPortalTest
 EXPECTED
 
 while read -r proof; do
@@ -42,6 +42,7 @@ check_bridge_paused_revertsBeforePool
 check_bridge_badShape_revertsBeforePool
 check_bridge_wrongToken_revertsBeforePool
 check_bridge_secretHashOutOfRange_revertsBeforePool
+check_bridge_wireOutOfRange_revertsBeforePool
 check_bridge_inexactPayment_reverts
 check_settle_aboveReserve_reverts
 check_settle_badPayeeOrLabel_reverts
