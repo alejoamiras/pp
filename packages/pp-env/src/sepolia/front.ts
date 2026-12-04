@@ -23,9 +23,6 @@ function route(pathname: string, s: FrontState): Route | undefined {
 	if (pathname === "/public-key") return { scoped: false, run: () => ({ publicKey: s.publicKey }) }
 	const snapshot = pathname.match(/^\/(\d+)\/public\/event-snapshot\/payload$/)
 	if (snapshot) return { scoped: true, pathChain: snapshot[1], run: () => s.snapshot() }
-	// Discovery takes the snapshot, then scans the chain from its end; the upstream mock answers 501 here too.
-	const events = pathname.match(/^\/(\d+)\/public\/note-events$/)
-	if (events) return { scoped: true, pathChain: events[1], run: () => undefined }
 	return undefined
 }
 
@@ -58,7 +55,7 @@ export function startFront(o: { port: number; chainId: number; entrypoint: Addre
 			const refused = scopeError(url, r, o.chainId, o.entrypoint)
 			if (refused) return refused
 			const body = await r.run()
-			return body === undefined ? json(501, { error: "not_implemented" }) : json(200, body)
+			return json(200, body)
 		},
 		error: () => json(500, { error: "internal_error" }),
 	})

@@ -1,22 +1,22 @@
 import * as fc from "fast-check"
 import { describe, expect, it } from "vitest"
 import { propertyParams } from "../../../vitest.base"
-import { type AllowedKind, aspAllowance } from "./asp-allowance"
-import type { Forwarded } from "./proxy"
+import { aspAllowance } from "./asp-allowance"
+import type { AspKind, Forwarded } from "./proxy"
 
 // The operator's limit, written out rather than imported: one request per URL per five minutes.
 const FIVE_MIN = 5 * 60_000
 
 const ASP = "https://asp.example"
 const SCOPE = `chainId=11155111&entrypoint=0x${"11".repeat(20)}`
-const URLS: Record<AllowedKind, string> = {
+const URLS: Record<AspKind, string> = {
 	root: `${ASP}/association-set/root?${SCOPE}`,
 	leaves: `${ASP}/association-set/leaves?${SCOPE}`,
 	"public-key": `${ASP}/public-key`,
 	snapshot: `${ASP}/11155111/public/event-snapshot/payload?entrypoint=0x${"11".repeat(20)}`,
 }
-const KINDS = Object.keys(URLS) as AllowedKind[]
-const kindOf = (url: string) => KINDS.find((k) => URLS[k] === url) as AllowedKind
+const KINDS = Object.keys(URLS) as AspKind[]
+const kindOf = (url: string) => KINDS.find((k) => URLS[k] === url) as AspKind
 
 type Outcome = { type: "good" | "malformed" | "notFound" | "error" | "reject"; root: bigint; spelling: number }
 const outcome: fc.Arbitrary<Outcome> = fc.record({
@@ -26,7 +26,7 @@ const outcome: fc.Arbitrary<Outcome> = fc.record({
 })
 // Window edges, and anything up to two windows.
 const step = fc.oneof(fc.constantFrom(0, 1, FIVE_MIN - 1, FIVE_MIN, FIVE_MIN + 1), fc.integer({ min: 0, max: 2 * FIVE_MIN }))
-type Cmd = { probe: false; step: number; asks: AllowedKind[]; release: number } | { probe: true; step: number }
+type Cmd = { probe: false; step: number; asks: AspKind[]; release: number } | { probe: true; step: number }
 const cmd: fc.Arbitrary<Cmd> = fc.oneof(
 	fc.record({
 		probe: fc.constant(false as const),
@@ -42,7 +42,7 @@ const bytes = (text: string) => new TextEncoder().encode(text)
 const rootBody = (r: bigint, spelling: number) =>
 	[`{"root":"${r}"}`, `{"root":"0x0${r.toString(16)}","at":1}`, `{"at":2,"root":"00${r}"}`][spelling] as string
 
-function answer(kind: AllowedKind, o: Outcome, call: number): Forwarded {
+function answer(kind: AspKind, o: Outcome, call: number): Forwarded {
 	if (o.type === "error") return { ok: false, reason: "timeout" }
 	if (o.type === "notFound") return { ok: true, status: 404, body: bytes("{}") }
 	if (o.type === "malformed") return { ok: true, status: 200, body: bytes(kind === "leaves" ? '{"leaves":[1]}' : "<html>") }
@@ -73,7 +73,7 @@ class Ledger {
 		if (kind === "leaves") this.leaves.push({ at, underRoot: this.latestRootGood ? this.stored : undefined, good: false })
 	}
 
-	settled(kind: AllowedKind, o: Outcome, rootIndex: number, leavesIndex: number): void {
+	settled(kind: AspKind, o: Outcome, rootIndex: number, leavesIndex: number): void {
 		if (o.type !== "good") return
 		if (kind === "leaves") (this.leaves[leavesIndex] as { good: boolean }).good = true
 		if (kind === "root" && rootIndex === this.roots - 1) {

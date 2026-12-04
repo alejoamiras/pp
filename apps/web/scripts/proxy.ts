@@ -32,7 +32,6 @@ export const UPSTREAM_DOWN: Readonly<Record<Upstream, string>> = {
 	bot: "the ASP bot does not answer",
 }
 
-const DIGITS = /^[0-9]{1,78}$/
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 const SEQUENCE = /^\/bot\/v1\/snapshots\/(latest|[1-9][0-9]{0,19})$/
 
@@ -44,9 +43,8 @@ const entrypointRule: Rule = {
 	check: (v, c) => ADDRESS.test(v) && v.toLowerCase() === c.entrypoint.toLowerCase(),
 	canonical: (c) => c.entrypoint,
 }
-const blockRule: Rule = { required: false, check: (v) => DIGITS.test(v) }
 
-export type AspKind = "root" | "leaves" | "public-key" | "snapshot" | "note-events"
+export type AspKind = "root" | "leaves" | "public-key" | "snapshot"
 
 /**
  * Each ASP route the SDK reads, with its query keys in the order the SDK writes them. `{c}` is the
@@ -71,15 +69,6 @@ const ASP_ROUTES: ReadonlyArray<{ kind: AspKind; path: string; query: ReadonlyAr
 	},
 	{ kind: "public-key", path: "/public-key", query: [] },
 	{ kind: "snapshot", path: "/{c}/public/event-snapshot/payload", query: [["entrypoint", entrypointRule]] },
-	{
-		kind: "note-events",
-		path: "/{c}/public/note-events",
-		query: [
-			["entrypoint", entrypointRule],
-			["since", blockRule],
-			["until", blockRule],
-		],
-	},
 ]
 
 function pairs(query: string): Map<string, string> | null {
@@ -136,11 +125,10 @@ export function proxyRoute(rawTarget: string, c: ProxyConfig): Route | null {
 export const isProxyPath = (rawTarget: string): boolean => /^\/(asp|bot)(\/|\?|$)/.test(rawTarget)
 
 /**
- * Upstream answers the page acts on: 200; 400 for a scope mismatch; 404 for an unknown snapshot after
- * a bot restart, which the page answers by re-reading the latest; and 501, which the mock gives for
- * note events so the SDK scans the chain instead.
+ * Upstream answers the page acts on: 200; 400 for a scope mismatch; and 404 for an unknown snapshot after
+ * a bot restart, which the page answers by re-reading the latest.
  */
-const PASSED = new Set([200, 400, 404, 501])
+const PASSED = new Set([200, 400, 404])
 
 export const DEADLINE_MS = 15_000
 /** The bot's cap is the largest snapshot the page accepts, so the proxy never refuses one the page would take. */

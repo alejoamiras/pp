@@ -191,7 +191,7 @@ entries differ:
     accepted from a well-formed `200` (an answer that differs only in the root's spelling or its other
     fields names the same root); otherwise they are asked for again. So a failed root request alone
     keeps them, and a changed root or a failed leaves request asks again;
-  - note events are never asked of it; the page reads them from Sepolia;
+  - note events are never asked of it: the page reads them from Sepolia, and `serve` has no route for them;
   - the limits are kept per `serve` process: a restart starts them over.
 - So a deposit shows as approved only once `serve` has fetched a new root and then the leaves under it:
   up to about 10 minutes after the operator approves it. A `502` on an `/asp/` route lasts until that

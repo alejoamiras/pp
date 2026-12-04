@@ -151,8 +151,6 @@ async function proxied(method: string | undefined, rawTarget: string, testnet: T
 	if (route === null) return text(404, "not found")
 	let r: Forwarded
 	if (route.upstream === "bot" || testnet.ask === null) r = await forward(route.url, { capBytes: CAPS[route.upstream] })
-	// Their block range changes with every read, so no per-URL window could reuse an answer; the 501 hands note discovery to the chain, as the mock's does.
-	else if (route.kind === "note-events") return text(501, "note events are read from the chain")
 	else r = await testnet.ask(route.url, route.kind)
 	if (r.ok) return { status: r.status, type: TYPES[".json"] as string, body: r.body, headers: { "Cache-Control": "no-store" } }
 	console.error(`serve: ${route.upstream}: ${r.reason}`)

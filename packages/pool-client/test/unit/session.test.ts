@@ -1,5 +1,5 @@
 import { createPublicClient, custom, http, type PublicClient, toHex } from "viem"
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
 import { deriveKeys } from "../../src/keys.ts"
 import { createArtifacts } from "../../src/runtime/artifacts.ts"
 import { NoteStatus } from "../../src/sdk.ts"
@@ -72,6 +72,24 @@ it("starts note discovery at the pool's deploy block, never at genesis", async (
 	await sdk.session.discoverNotes()
 	const vault = reads.filter((r) => r.address?.toLowerCase() === pool.poolVault)
 	expect(vault[0]?.fromBlock).toBe(toHex(deployBlock))
+})
+
+it("reads note events from the chain alone: discovery never asks the ASP for them", async () => {
+	const asked: string[] = []
+	const realFetch = globalThis.fetch
+	const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+		asked.push(new URL(String(input instanceof Request ? input.url : input)).pathname)
+		return realFetch(input, init)
+	})
+	try {
+		const { reads, publicClient } = prunedChain()
+		const { sdk } = await sessionOn(publicClient)
+		await sdk.session.discoverNotes()
+		expect(asked.filter((path) => path.endsWith("/public/note-events"))).toEqual([])
+		expect(reads.some((r) => r.address?.toLowerCase() === pool.poolVault)).toBe(true)
+	} finally {
+		spy.mockRestore()
+	}
 })
 
 it("floors the SDK's rescan from block 0, taken when no ASP snapshot is served, at the deploy block", async () => {
