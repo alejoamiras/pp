@@ -170,10 +170,25 @@ describe("testnetTarget", { timeout: 60_000 }, () => {
 		).rejects.toThrow(/target: Invalid option/)
 	})
 
+	test("refuses a file that names a lifetime cap, which only generations deployed before its removal record", async () => {
+		await expect(testnetTarget(G2, {}, FPC)).rejects.toThrow(/testnet-own-g2\.json names expected\.lifetimeCap/)
+		await expect(
+			testnetTarget(
+				file((f) => (f.expected = { ...f.expected, lifetimeCap: "1" })),
+				{},
+				FPC,
+			),
+		).rejects.toThrow(/names expected\.lifetimeCap/)
+	})
+
 	test("refuses a file whose other pins all hold when this tree's classes did not make its token class or hub", async () => {
 		// Deployed from another tree: its endpoints, portal and token pins hold, so only the class check refuses it.
-		await expect(testnetTarget(G2, {}, FPC)).rejects.toThrow(
-			new RegExp(`testnet-own-g2\\.json expected\\.tokenClassId 0x[0-9a-f]{64} is not this tree's LabelledToken class ${TREE_CLASS}`),
+		const uncapped = file((f) => {
+			const { lifetimeCap: _, ...rest } = f.expected ?? {}
+			f.expected = rest
+		}, G2)
+		await expect(testnetTarget(uncapped, {}, FPC)).rejects.toThrow(
+			new RegExp(`expected\\.tokenClassId 0x[0-9a-f]{64} is not this tree's LabelledToken class ${TREE_CLASS}`),
 		)
 		// This tree's token class with a hub it did not derive, and that hub's own token.
 		const hub = `0x${"1".repeat(64)}` as const

@@ -18,11 +18,14 @@ const OTHER_INPUTS = ["PP_STACK_MANIFEST", "PP_SANDBOX_ARTIFACTS", "PP_DATA", "P
 
 /**
  * The deployment at `file`, with its pool and bridge, refused unless it is the own pool or pool1 on
- * Sepolia over pinned endpoints and its portal is its factory's clone for its asset.
+ * Sepolia over pinned endpoints, names no lifetime cap and its portal is its factory's clone for its asset.
  */
 export function readTestnetDeployment(file: string) {
 	const json = readJson(file)
 	const d = attempt(file, () => requireSections(parseDeployment(json), ["pool", "bridge"]))
+	// Generations 1 to 4 record the cap their portals enforce; this tree's client neither reads it nor names its revert.
+	if (d.expected?.lifetimeCap !== undefined)
+		fail(file, "names expected.lifetimeCap, a portal cap this tree's client does not read; build a generation without one")
 	if (d.bundle !== "ceremony")
 		fail(file, `proves with the ${d.bundle} bundle; a testnet build proves with the ceremony bundle the app pins`)
 	if (d.network.l1ChainId !== SEPOLIA) fail(file, `is for L1 chain ${d.network.l1ChainId}; a testnet build is for Sepolia (${SEPOLIA})`)
