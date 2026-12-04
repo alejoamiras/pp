@@ -66,8 +66,20 @@ pub unconstrained fn t0(s: Setup) -> u64 {
     s.env.last_block_timestamp() + 100_000
 }
 
-/// The poster posts both roots at `now`, as read from an Ethereum block of that time.
+/// The poster posts both roots at `now`, as read from an Ethereum block of that time, retiring the prior.
 pub unconstrained fn post(s: Setup, now: u64, sequence: u64, pool_root: Field, birth_root: Field) {
+    post_kept(s, now, sequence, pool_root, birth_root, 0);
+}
+
+/// As `post`, keeping `keep_prior` as the prior root when it names the record this post replaces.
+pub unconstrained fn post_kept(
+    s: Setup,
+    now: u64,
+    sequence: u64,
+    pool_root: Field,
+    birth_root: Field,
+    keep_prior: Field,
+) {
     s.env.set_next_block_timestamp(now);
     // The token reads no list length, so any length the registry accepts will do.
     s.env.call_public(
@@ -80,6 +92,7 @@ pub unconstrained fn post(s: Setup, now: u64, sequence: u64, pool_root: Field, b
             now,
             1,
             (birth_root != 0) as u32,
+            keep_prior,
         ),
     );
 }

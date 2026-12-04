@@ -74,7 +74,6 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 	}
 	const record = (at?: number): Promise<RootRecord> =>
 		readRootRecord({ aztecNode: manifest.aztecNode, registry, ...(at === undefined ? {} : { at }) })
-	const timeAt = async (n: number) => (await base.node.getBlockData(n as never))?.header.globalVariables.timestamp ?? 0n
 
 	/** A device that holds only the intake's keys and the token's public instance. */
 	async function intakeDesk(): Promise<{ wallet: Wallet; intake: AztecAddress }> {
@@ -150,7 +149,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		// The record current at the shield's own block cannot hold a birth that block created.
 		const shieldBlock = Number(receipt.blockNumber)
 		const before = await record(shieldBlock)
-		expect(labelState(before, await snapshot(before.sequence), born, await timeAt(shieldBlock))).toBe("ABSENT")
+		expect(labelState(before, await snapshot(before.sequence), born)).toBe("ABSENT")
 
 		// `/latest` moves once the bot's post is checkpointed, a little after the record shows it.
 		const want = buildLeanImt([aspLeaf(born)]).root
@@ -162,8 +161,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		)
 		const after = await record()
 		expect([snap.birthLeaves, snap.birthRoot, snap.poolRoot]).toEqual([[aspLeaf(born)], after.birthRoot, after.poolRoot])
-		const tip = Number(await base.node.getBlockNumber())
-		expect(labelState(after, snap, born, await timeAt(tip))).toBe("ACTIVE")
+		expect(labelState(after, snap, born)).toBe("ACTIVE")
 
 		const path = pathFor(snap, born)
 		if (!path) throw new Error("no birth path in the bot's snapshot")
@@ -243,7 +241,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect(receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
 		const payBlock = Number(receipt.blockNumber)
 		const before = await record(payBlock)
-		expect(labelState(before, await snapshot(before.sequence), paid.label, await timeAt(payBlock))).toBe("ABSENT")
+		expect(labelState(before, await snapshot(before.sequence), paid.label)).toBe("ABSENT")
 
 		const snap = await settled(
 			() => snapshot("latest"),
@@ -255,7 +253,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect(snap.birthLeaves).not.toContain(aspLeaf(unpaid.label))
 		const after = await record()
 		expect(snap.birthRoot).toBe(after.birthRoot)
-		expect(labelState(after, snap, paid.label, await timeAt(Number(await base.node.getBlockNumber())))).toBe("ACTIVE")
+		expect(labelState(after, snap, paid.label)).toBe("ACTIVE")
 
 		await settled(
 			() => labels(alice.token, alice.from),
@@ -444,9 +442,8 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			blockNumber: now.l1Block,
 		})
 		expect(now.poolRoot).toBe(l1Root)
-		const tipTime = await timeAt(Number(await base.node.getBlockNumber()))
-		expect(labelState(now, after, revoked, tipTime)).toBe("ABSENT")
-		expect(labelState(now, after, live, tipTime)).toBe("ACTIVE")
+		expect(labelState(now, after, revoked)).toBe("ABSENT")
+		expect(labelState(now, after, live)).toBe("ACTIVE")
 
 		// The PXE anchors at its synced tip, which is past the revoking post the record above shows.
 		const refused = await spend().then(

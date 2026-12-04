@@ -130,6 +130,7 @@ describe("startBot", SPAWNING, () => {
 			birthRoot: 0n,
 			l1Block: 30n,
 			rootTime: 1150n,
+			priorRoot: combineRoots(10n, 0n),
 			poolSize: 2n,
 			birthSize: 0n,
 		})

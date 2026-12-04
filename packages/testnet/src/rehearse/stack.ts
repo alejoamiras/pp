@@ -63,8 +63,8 @@ const PERMISSIONED_ABI = parseAbi(["function ACCESS_ROUTER() view returns (addre
 export const AMOUNTS = { debit: 100n, note: 100n, bridge: 10n, shield: 2n }
 const BOT_READY_MS = 15 * 60_000
 
-/** What a passing canary's report records of the one-transaction claim, the margins and the parities. */
-export type CanarySummary = { oneTx: boolean; marginSec: string[]; parity: boolean }
+/** What a passing canary's report records of the one-transaction claim, the spend windows left and the parities. */
+export type CanarySummary = { oneTx: boolean; windowLeftSec: string[]; parity: boolean }
 
 type RoleGas = Partial<Record<FundedRole, bigint>>
 
@@ -381,7 +381,7 @@ async function fundSponsor(s: Scratch, l2Secret: Hex, previous: string[]): Promi
 	if ((await nonce()) !== sent) throw new Error("the rerun after a landed claim sent from the L1 deployer")
 }
 
-type ReportCheck = { marginSec: string; poolRootParity: boolean; rootTimeParity: boolean }
+type ReportCheck = { windowLeftSec: string; poolRootParity: boolean; rootTimeParity: boolean }
 
 /**
  * The canary must exit 0; its report stays in its run dir for a failure. A pass's run dir is deleted with
@@ -396,10 +396,10 @@ async function canary(s: Scratch, post: Event): Promise<CanarySummary> {
 	const { oneTx, checks } = JSON.parse(text) as { oneTx: boolean; checks: ReportCheck[] }
 	const summary = {
 		oneTx,
-		marginSec: checks.map((c) => c.marginSec),
+		windowLeftSec: checks.map((c) => c.windowLeftSec),
 		parity: checks.length > 0 && checks.every((c) => c.poolRootParity && c.rootTimeParity),
 	}
-	s.log(`[stack] canary oneTx ${oneTx}, margins ${summary.marginSec.join(" ")} s, parity ${summary.parity}`)
+	s.log(`[stack] canary oneTx ${oneTx}, windows left ${summary.windowLeftSec.join(" ")} s, parity ${summary.parity}`)
 	return summary
 }
 

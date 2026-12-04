@@ -21,6 +21,7 @@ const FIELD_SET: Record<keyof RootRecord, true> = {
 	l1Block: true,
 	rootTime: true,
 	root: true,
+	priorRoot: true,
 	poolSize: true,
 	birthSize: true,
 }

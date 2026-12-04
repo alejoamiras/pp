@@ -1,9 +1,11 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
-import { type AspSnapshot, MAX_ROOT_AGE, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import { type AspSnapshot, combineRoots, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 
 type Lists = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint }
-type Held = Lists & { rootTime: bigint; body: string }
+type Held = Lists & { body: string }
+
+const descending = (a: bigint, b: bigint) => (a > b ? -1 : a < b ? 1 : 0)
 
 const sameLists = (a: Lists, b: Lists) =>
 	a.poolRoot === b.poolRoot && a.birthRoot === b.birthRoot && a.poolSize === b.poolSize && a.birthSize === b.birthSize
@@ -24,47 +26,52 @@ export class SnapshotBook {
 	private readonly held = new Map<bigint, Held[]>()
 	private current: bigint | null = null
 
-	/**
-	 * `rootTime` is the post's until a record under its sequence matches with a later one. A body never
-	 * matched keeps it, which is early only if a second sender on the poster account, an unsupported setup,
-	 * won that sequence. Throws if the snapshot's roots do not rebuild.
-	 */
-	hold(s: AspSnapshot, rootTime: bigint): void {
-		this.install(this.prepare(s, rootTime))
+	/** Holds `s` as `install` does. Throws if the snapshot's roots do not rebuild. */
+	hold(s: AspSnapshot): void {
+		this.install(this.prepare(s))
 	}
 
 	/** Serializes `s`, which rebuilds both trees, and changes nothing the book serves. Throws as `hold` does. */
-	prepare(s: AspSnapshot, rootTime: bigint): Prepared {
+	prepare(s: AspSnapshot): Prepared {
 		const body = serializeAspSnapshot(s)
 		const [poolSize, birthSize] = [BigInt(s.poolLeaves.length), BigInt(s.birthLeaves.length)]
-		return { sequence: s.sequence, held: { poolRoot: s.poolRoot, birthRoot: s.birthRoot, poolSize, birthSize, rootTime, body } }
+		return { sequence: s.sequence, held: { poolRoot: s.poolRoot, birthRoot: s.birthRoot, poolSize, birthSize, body } }
 	}
 
 	/**
 	 * Holds a prepared body beside the others at its sequence, replacing one with the same lists, whose body is
-	 * the same, and keeping the later `rootTime` of the two. Past {@link MAX_HELD_PER_SEQUENCE} the oldest is
-	 * dropped and its lists returned: a record that lands on that send then has no body here until the next post.
+	 * the same. Past {@link MAX_HELD_PER_SEQUENCE} the oldest is dropped and its lists returned: a record that
+	 * lands on that send then has no body here until the next post.
 	 */
 	install(p: Prepared): Lists | undefined {
-		const before = this.held.get(p.sequence) ?? []
-		const same = before.find((h) => sameLists(h, p.held))
-		const held = before.filter((h) => h !== same)
-		held.push(same && same.rootTime > p.held.rootTime ? { ...p.held, rootTime: same.rootTime } : p.held)
+		const held = (this.held.get(p.sequence) ?? []).filter((h) => !sameLists(h, p.held))
+		held.push(p.held)
 		this.held.set(p.sequence, held)
 		return held.length > MAX_HELD_PER_SEQUENCE ? held.shift() : undefined
 	}
 
 	/**
-	 * Run right after `setCurrent` of the same record: drops each body whose spends can no longer land
-	 * (`rootTime + MAX_ROOT_AGE` before Aztec's `now`), except the record's and newer ones, which are sends
-	 * not yet checkpointed or failed ones that a retry can overwrite. Below the record, sends never resolved
-	 * at one sequence are dropped together: the record moved past before a read could tell which landed.
+	 * Run right after `setCurrent` of the same record `r`. Below its sequence, keeps only the bodies a spend can
+	 * still prove against, one per root: the newest whose combined root is `r.root` or `r.priorRoot`, matched by
+	 * root, since a same-root re-post leaves the live prior more than one sequence back. A root the record's own
+	 * body serves keeps none below it. So the book stays bounded however often the same lists are re-posted. A
+	 * client asking an older sequence of a live root gets a 404 and reads the latest record. A retired prior's
+	 * body goes at once: serving it would help build a path the ASP revoked. Sends never resolved at one sequence
+	 * go together: the record moved past before a read could tell which landed. The record's sequence and newer
+	 * ones stay, as sends not yet checkpointed or failed ones a retry can overwrite.
 	 */
-	prune(now: bigint, recordSequence: bigint): void {
-		for (const [sequence, held] of this.held) {
-			if (sequence >= recordSequence) continue
-			const [only] = held
-			if (held.length > 1 || !only || only.rootTime + MAX_ROOT_AGE < now) this.held.delete(sequence)
+	prune(r: Pick<RootRecord, "sequence" | "root" | "priorRoot">): void {
+		const resolved = (sequence: bigint) => {
+			const held = this.held.get(sequence)
+			return held?.length === 1 && held[0] ? combineRoots(held[0].poolRoot, held[0].birthRoot) : null
+		}
+		const served = new Set([resolved(r.sequence)])
+		for (const sequence of [...this.held.keys()].sort(descending)) {
+			if (sequence >= r.sequence) continue
+			const root = resolved(sequence)
+			const live = root !== null && (root === r.root || (r.priorRoot !== 0n && root === r.priorRoot))
+			if (live && !served.has(root)) served.add(root)
+			else this.held.delete(sequence)
 		}
 	}
 
@@ -77,16 +84,13 @@ export class SnapshotBook {
 	 * with its roots and lengths, as after `set_poster` clears the record at the next sequence. Keeps only the
 	 * body that matches at the record's sequence.
 	 */
-	setCurrent(r: Pick<RootRecord, "sequence" | "poolRoot" | "birthRoot" | "poolSize" | "birthSize" | "rootTime">): void {
+	setCurrent(r: Pick<RootRecord, "sequence" | "poolRoot" | "birthRoot" | "poolSize" | "birthSize">): void {
 		const held = this.held.get(r.sequence)
 		const match = held?.find((h) => sameLists(h, r))
 		// Another record under this sequence means each body held there is a send that lost, to another post or to
-		// a reset; the last post's body, under an older sequence, keeps serving older anchors.
+		// a reset; the last post's body, under an older sequence, keeps serving its root while that root is live.
 		if (held && !match) this.held.delete(r.sequence)
-		if (match) {
-			this.held.set(r.sequence, [match])
-			if (r.rootTime > match.rootTime) match.rootTime = r.rootTime
-		}
+		if (match) this.held.set(r.sequence, [match])
 		this.current = match ? r.sequence : null
 	}
 

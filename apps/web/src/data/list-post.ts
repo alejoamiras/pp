@@ -1,16 +1,5 @@
-import { rootFresh } from "@pp/label-paths"
 import type { AllowListCode } from "./errors"
-import type { AllowListView } from "./ports"
 import type { RootRecord } from "./stack-types"
-
-/**
- * Chain seconds a checked spend may take from the anchor to its own proof's anchor: a label is
- * `ACTIVE` only if the record is still fresh that much later.
- */
-export const PROVING_BUDGET_SEC = 300n
-
-/** Whether `v`'s record is young enough to spend against at `v`'s time: the only part of a label's check that reads the time. */
-export const spendFresh = (v: AllowListView): boolean => rootFresh(v.record, v.nowSec + PROVING_BUDGET_SEC)
 
 /**
  * Whether a registry record carries lists. The registry refuses a post with a zero pool root, so a

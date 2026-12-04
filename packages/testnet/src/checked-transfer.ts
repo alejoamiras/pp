@@ -1,19 +1,21 @@
 /**
- * A checked spend of the labelled token, made so that its freshness can be shown: the label's path
- * from the bot's snapshot of the record at the tip, a proof, then every check against the proof's own
- * anchor (canonical blocks, the record there, its pool root and time against Ethereum, the margin)
- * before the same proven bytes are sent. Nothing is sent when a check fails.
+ * A checked spend of the labelled token, made so that the root it proves against can be shown: the
+ * label's path from the bot's snapshot of the record at the tip, a proof, then every check against the
+ * proof's own anchor (canonical blocks, the record there still accepting the path's root, its pool root
+ * and time against Ethereum, the spend window left) before the same proven bytes are sent. Nothing is
+ * sent when a check fails.
  */
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import type { ProvenTx, SendOutcome } from "@pp/bridge-core/account"
 import {
 	type AspSnapshot,
+	combineRoots,
 	type LabelPath,
 	labelState,
-	MAX_ROOT_AGE,
 	parseAspSnapshot,
 	pathFor,
+	provesAgainst,
 	type RootRecord,
 	readRootRecord,
 	SPEND_WINDOW,
@@ -39,11 +41,8 @@ export type Anchor = ProvenTx["anchor"]
 /** The ASP registry's state at the record's L1 block, read by that block's hash. */
 export type L1Root = { l1Block: bigint; l1BlockHash: Hex; latestRoot: bigint; timestamp: bigint }
 
-/**
- * Seconds of slack a proof anchored at `anchorTime` keeps beyond the circuit's freshness bound
- * (`root_time + MAX_ROOT_AGE >= anchor + SPEND_WINDOW`); the circuit accepts zero, the canary does not.
- */
-export const freshnessMargin = (rootTime: bigint, anchorTime: bigint): bigint => rootTime + MAX_ROOT_AGE - (anchorTime + SPEND_WINDOW)
+/** Seconds a proven transaction expiring at `expiresAt` has left to land at chain time `now`. */
+export const windowLeft = (expiresAt: bigint, now: bigint): bigint => expiresAt - now
 
 export type SpendCheck =
 	| "anchor-height"
@@ -51,9 +50,11 @@ export type SpendCheck =
 	| "post-canonical"
 	| "sequence"
 	| "label"
+	| "live-root"
 	| "pool-root"
 	| "root-time"
-	| "margin"
+	| "expiry"
+	| "window"
 
 /** What a checked spend observed after its proof. */
 export type SpendFacts = {
@@ -66,12 +67,16 @@ export type SpendFacts = {
 	canonical: { anchor: Hex | undefined; post: Hex | undefined }
 	/** The registry's record at the anchor. */
 	record: RootRecord
+	/** The tip's time, read after every other fact, right before the send. */
+	checkedAt: bigint
+	/** The proven transaction's own expiry, which the node enforces. */
+	expiresAt: bigint
 	/** The snapshot the proof's path came from. */
 	snapshot: AspSnapshot
 	l1: L1Root
 }
 
-export type SpendVerdict = { failed: SpendCheck[]; margin: bigint; parity: { poolRoot: boolean; rootTime: boolean } }
+export type SpendVerdict = { failed: SpendCheck[]; windowLeft: bigint; parity: { poolRoot: boolean; rootTime: boolean } }
 
 const sameHash = (got: Hex | undefined, want: Hex) => got !== undefined && BigInt(got) === BigInt(want)
 
@@ -80,19 +85,23 @@ const sameHash = (got: Hex | undefined, want: Hex) => got !== undefined && BigIn
  * a checkpoint rewind, so both blocks are matched by hash.
  */
 export function assessSpend(f: SpendFacts): SpendVerdict {
-	const margin = freshnessMargin(f.record.rootTime, f.anchor.timestamp)
+	const left = windowLeft(f.expiresAt, f.checkedAt)
 	const parity = { poolRoot: f.l1.latestRoot === f.record.poolRoot, rootTime: f.l1.timestamp === f.record.rootTime }
 	const checks: [SpendCheck, boolean][] = [
 		["anchor-height", f.anchor.number >= f.post.block],
 		["anchor-canonical", sameHash(f.canonical.anchor, f.anchor.hash)],
 		["post-canonical", sameHash(f.canonical.post, f.post.blockHash)],
 		["sequence", f.record.sequence >= f.minSequence],
-		["label", labelState(f.record, f.snapshot, f.label, f.anchor.timestamp) === "ACTIVE"],
+		["label", pathFor(f.snapshot, f.label) !== null],
+		// The path proves against the snapshot's lists: the anchor's record must hold them as its root or its prior.
+		["live-root", provesAgainst(f.record, combineRoots(f.snapshot.poolRoot, f.snapshot.birthRoot))],
 		["pool-root", parity.poolRoot && f.l1.l1Block === f.record.l1Block],
 		["root-time", parity.rootTime],
-		["margin", margin > 0n],
+		// The token bounds a checked spend to `SPEND_WINDOW` after its anchor; another bound may only be earlier.
+		["expiry", f.expiresAt <= f.anchor.timestamp + SPEND_WINDOW],
+		["window", left > 0n],
 	]
-	return { failed: checks.filter(([, ok]) => !ok).map(([name]) => name), margin, parity }
+	return { failed: checks.filter(([, ok]) => !ok).map(([name]) => name), windowLeft: left, parity }
 }
 
 /** The reads a checked spend makes. */
@@ -150,33 +159,35 @@ export function liveSpendIo(a: {
 
 export type ActivePath = { path: LabelPath; snapshot: AspSnapshot; record: RootRecord }
 
-/**
- * The label's path from the bot's snapshot of the record at the tip, when the label is spendable there
- * with `budgetSec` to spare; undefined otherwise. Record and time come from one block, by hash.
- */
-export async function activePath(io: SpendIo, label: bigint, budgetSec: bigint): Promise<ActivePath | undefined> {
+/** The label's path from the bot's snapshot of the record at the tip, read by hash, when that record's lists hold it; undefined otherwise. */
+export async function activePath(io: SpendIo, label: bigint): Promise<ActivePath | undefined> {
 	const tip = await io.tip()
 	if (!tip) return undefined
 	const record = await io.record(tip.hash)
 	const snapshot = await io.snapshot(record.sequence)
-	if (!snapshot || labelState(record, snapshot, label, tip.timestamp + budgetSec) !== "ACTIVE") return undefined
+	if (!snapshot || labelState(record, snapshot, label) !== "ACTIVE") return undefined
 	const path = pathFor(snapshot, label)
 	return path ? { path, snapshot, record } : undefined
 }
 
-export type SpendRequest = { label: bigint; minSequence: bigint; post: BlockRef; budgetSec: bigint }
+export type SpendRequest = { label: bigint; minSequence: bigint; post: BlockRef }
 
 export type CheckedSpend = { proven: ProvenTx; facts: SpendFacts; verdict: SpendVerdict; provingMs: number; outcome: SendOutcome }
 
-/** The facts after the proof, read at its anchor. */
-async function factsAt(io: SpendIo, r: SpendRequest, anchor: Anchor, snapshot: AspSnapshot): Promise<SpendFacts> {
+/** The facts after the proof, read at its anchor; the tip last, so no read's wait comes after the window is measured. */
+async function factsAt(io: SpendIo, r: SpendRequest, proven: ProvenTx, snapshot: AspSnapshot): Promise<SpendFacts> {
+	const { anchor } = proven
 	const [record, anchorHash, postHash] = await Promise.all([
 		io.record(anchor.hash),
 		io.blockHash(anchor.number),
 		io.blockHash(r.post.block),
 	])
 	const l1 = await io.l1Root(record.l1Block)
-	return { ...r, anchor, canonical: { anchor: anchorHash, post: postHash }, record, snapshot, l1 }
+	const tip = await io.tip()
+	if (!tip) throw new CanaryError("FAILED", "RPC_EVIDENCE_MISSING", "no Aztec tip after the proof")
+	const canonical = { anchor: anchorHash, post: postHash }
+	const expiresAt = proven.tx.data.expirationTimestamp
+	return { ...r, anchor, canonical, record, checkedAt: tip.timestamp, expiresAt, snapshot, l1 }
 }
 
 /**
@@ -194,12 +205,12 @@ export async function checkedSpend(
 		onChecked(c: Omit<CheckedSpend, "outcome">): void
 	},
 ): Promise<CheckedSpend> {
-	const active = await activePath(io, r.label, r.budgetSec)
+	const active = await activePath(io, r.label)
 	if (!active) throw new CanaryError("FAILED", "LABEL_NOT_ACTIVE", "the label is not spendable at the tip")
 	const t0 = performance.now()
 	const proven = await act.prove(active.path)
 	const provingMs = performance.now() - t0
-	const facts = await factsAt(io, r, proven.anchor, active.snapshot)
+	const facts = await factsAt(io, r, proven, active.snapshot)
 	const verdict = assessSpend(facts)
 	act.onChecked({ proven, facts, verdict, provingMs })
 	if (verdict.failed.length)

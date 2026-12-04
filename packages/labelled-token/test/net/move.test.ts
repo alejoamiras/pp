@@ -13,11 +13,14 @@ import { requestCodes } from "./requests"
 import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
-const SPEND_WINDOW = 1800n
+const SPEND_WINDOW = 600n
 const LIVE = tree([L, 0x2abe1n])
 const REVOKED = tree([0x2abe1n])
 const BIRTH = tree([0xb1abe1n])
 const BIRTH_NEXT = tree([0xb2abe1n])
+// Each a superset of the one before: posts that only add.
+const BIRTH_MORE = tree([0xb1abe1n, 0xb2abe1n])
+const BIRTH_MOST = tree([0xb1abe1n, 0xb2abe1n, 0xb3abe1n])
 const nodeUrl = inject("nodeUrl")
 
 type Holder = Device & { stub: Contract; token: Contract }
@@ -91,7 +94,7 @@ describe("move: anchor vs inclusion", () => {
 		await expect(transfer(alice, bob, 1n).simulate({ from: alice.from } as never)).rejects.toThrow(/NotMember/)
 	})
 
-	test("an unshield reverts when only birth_root changes; its notes stay spendable, and a transfer, a shield and a request opening proven before a revert is final land", async () => {
+	test("an unshield reverts once a post retires its root, though only birth_root changed; its notes stay spendable, and a transfer, a shield and a request opening proven before a revert is final land", async () => {
 		await mint(racer, 40n)
 		await mint(racer, 20n)
 		await settledBalance(racer, 60n)
@@ -179,7 +182,7 @@ describe("move: anchor vs inclusion", () => {
 		)
 	})
 
-	test("an unshield lands after a heartbeat re-post of the same roots, and after A→B→A", async () => {
+	test("an unshield lands after a re-post of the same roots, and after A→B→A", async () => {
 		await mint(fresh, 30n)
 		await settledBalance(fresh, 30n)
 		await heartbeat()
@@ -196,11 +199,27 @@ describe("move: anchor vs inclusion", () => {
 		expect(await publicBalance(fresh.token, fresh.from)).toBe(15n)
 		await settledBalance(fresh, 15n)
 	})
+
+	test("an unshield lands across a post that only adds, and reverts once a second one retires its root", async () => {
+		await mint(fresh, 9n)
+		await settledBalance(fresh, 24n)
+		await heartbeat()
+		const kept = await prove(fresh, unshield(fresh, 2n))
+		await registry.post(LIVE.root, BIRTH_MORE.root, true)
+		expect((await land(base.node, kept)).executionResult).toBe(TxExecutionResult.SUCCESS)
+		await settledBalance(fresh, 22n)
+		// Proven at an anchor whose record holds the first root only as its prior.
+		const dropped = await prove(fresh, unshield(fresh, 3n))
+		await registry.post(LIVE.root, BIRTH_MOST.root, true)
+		expect((await land(base.node, dropped)).executionResult).toBe(TxExecutionResult.REVERTED)
+		expect(await publicBalance(fresh.token, fresh.from)).toBe(17n)
+		await settledBalance(fresh, 22n)
+	})
 })
 
 // Last: the warp cannot be undone, and an attached network's clock belongs to someone else.
 describe("move: expiry", () => {
-	test.skipIf(!inject("ownsNetwork"))("a proof held past anchor + 1800 s is refused at submission", async () => {
+	test.skipIf(!inject("ownsNetwork"))("a proof held past anchor + 600 s is refused at submission", async () => {
 		await heartbeat()
 		const proven = await prove(fresh, transfer(fresh, bob, 1n))
 		await createAztecNodeDebugClient(nodeUrl).warpL2TimeAtLeastTo(Number(proven.expirationTimestamp) + 1)

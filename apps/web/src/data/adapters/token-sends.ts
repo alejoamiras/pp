@@ -1,7 +1,7 @@
 /**
  * The token's checked spends for a stack build. A spend proves its label is on the allow list, so the
  * label's path comes from the latest record right before the send is built, and a label the list does
- * not hold, or a list too old to spend against, sends nothing. Each spend then goes out like every
+ * not hold, or a record with no list, sends nothing. Each spend then goes out like every
  * other Aztec send, through `sendThroughWallet`. The check, the payloads and the send stay apart, so a
  * caller can put a checked call into a payload of its own. A shield spends no label, so it reads no path.
  */
@@ -12,10 +12,11 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
+import { provesAgainst } from "@pp/label-paths"
 import { registeredBy } from "../capabilities"
 import { assertOneTx, assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX, MAX_LABELS_PER_TX, sendsAsPair } from "../chunks"
 import { AllowListError, BridgeFailure, codeOf, NothingSent } from "../errors"
-import { NO_LIST_CODES, noListCode, spendFresh } from "../list-post"
+import { NO_LIST_CODES, noListCode } from "../list-post"
 import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
 import { checkedBatch, type LabelSend } from "../send-plan"
@@ -58,30 +59,28 @@ export async function checkedPaths(allowList: TokenSendDeps["allowList"], labels
 }
 
 /**
- * Each label's path, in order, and the record they were checked against, all of one list.
- * @throws `LABEL_ABSENT` when the list does not hold one of them, `LIST_STALE` when the list is too old to
- *   spend against or the record carries none, and the allow list's own `LIST_*` failures when it could not
- *   be checked or its record could not be read
+ * Each label's path, in order, and the root they prove against, all of one list: the root of the record they
+ * were checked against, never a later one's.
+ * @throws `LABEL_ABSENT` when the list does not hold one of them, `LIST_STALE` when the record carries no list or
+ *   kept moving past every check, and the allow list's own `LIST_*` failures when it could not be checked or its
+ *   record could not be read
  */
 async function checkedLists(
 	allowList: TokenSendDeps["allowList"],
 	labels: readonly bigint[],
-): Promise<{ paths: LabelPath[]; record: AllowListView["record"] }> {
+): Promise<{ paths: LabelPath[]; root: bigint }> {
 	let view = await recordNow(allowList)
-	// A check can wait behind others, a download and a tree build, while new roots land and chain time
-	// passes. What it says stands only once the record read after it still commits to the lists it was
-	// checked against, roots and lengths: a path then also needs that record young enough, and a refusal
-	// is final. A list that keeps moving past that many checks is too new to spend against yet.
+	// A check can wait behind others, a download and a tree build, while new roots land. Its paths stand once the
+	// record read after it still proves against their root: unmoved, or keeping it as the prior after a post that
+	// only added. A refusal stands only on the same lists, roots and lengths, since an addition may have admitted
+	// the label. A list that keeps moving past that many checks is too new to spend against yet.
 	for (let checks = 0; checks < MAX_CHECKS; checks++) {
 		const verdicts = await verdictsIn(allowList, view, labels)
 		const after = await recordNow(allowList)
 		const refusal = verdicts.flatMap((v) => ("refuse" in v ? [v.refuse] : []))[0]
-		// A heartbeat re-posts the same lists with a newer time: an age refusal then holds no longer.
-		const renewed = refusal === "LIST_STALE" && spendFresh(after)
-		if (listsKey(after.record) === listsKey(view.record) && !renewed) {
-			if (refusal) throw new BridgeFailure(refusal)
-			if (!spendFresh(after)) throw new BridgeFailure("LIST_STALE")
-			return { paths: verdicts.map((v) => (v as { path: LabelPath }).path), record: after.record }
+		if (refusal && listsKey(after.record) === listsKey(view.record)) throw new BridgeFailure(refusal)
+		if (!refusal && provesAgainst(after.record, view.record.root)) {
+			return { paths: verdicts.map((v) => (v as { path: LabelPath }).path), root: view.record.root }
 		}
 		view = after
 	}
@@ -110,7 +109,7 @@ async function verdictsIn(allowList: TokenSendDeps["allowList"], view: AllowList
 }
 
 async function verdictIn(allowList: TokenSendDeps["allowList"], view: AllowListView, label: bigint): Promise<Verdict> {
-	// A record with no list, before the first post or while it is being reset, is a list too old to spend against.
+	// A record with no list, before the first post or after a reset, has nothing to spend against.
 	if (noListCode(view.record)) return { refuse: "LIST_STALE" }
 	const check = await allowList.check(view, label).catch((err: unknown) => {
 		// The check met a record with no list on its own (its 404 fallback read one): the same refusal.
@@ -139,8 +138,8 @@ export async function checkedSend(
 	send: (paths: LabelPath[], on: CheckedHooks) => Promise<Sent>,
 ): Promise<Sent> {
 	const attempt = async (hooks: AztecSendHooks) => {
-		const { paths, record } = await checkedLists(allowList, labels)
-		return send(paths, { ...hooks, unmoved: () => unmovedSince(allowList, record) })
+		const { paths, root } = await checkedLists(allowList, labels)
+		return send(paths, { ...hooks, unmoved: () => unmovedSince(allowList, root) })
 	}
 	let reached: boolean
 	try {
@@ -164,14 +163,12 @@ export async function checkedSend(
 }
 
 /**
- * Refuses with `LIST_MOVED` once the record commits to other lists than `record`, and with `LIST_STALE`
- * once it is too old to spend against; a read that fails leaves both to the wallet's check.
+ * Refuses with `LIST_MOVED` once the record no longer proves against `root`: a post retired it, or two posts
+ * landed since the check. A read that fails leaves that to the wallet's check.
  */
-async function unmovedSince(allowList: TokenSendDeps["allowList"], record: AllowListView["record"]): Promise<void> {
+async function unmovedSince(allowList: TokenSendDeps["allowList"], root: bigint): Promise<void> {
 	const now = await allowList.current().catch(() => null)
-	if (now === null) return
-	if (listsKey(now.record) !== listsKey(record)) throw new BridgeFailure("LIST_MOVED")
-	if (!spendFresh(now)) throw new BridgeFailure("LIST_STALE")
+	if (now !== null && !provesAgainst(now.record, root)) throw new BridgeFailure("LIST_MOVED")
 }
 
 /** A label path as the token's methods take it. */

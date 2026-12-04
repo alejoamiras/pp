@@ -34,10 +34,16 @@ describe("the runner", () => {
 
 		r.postNow(1)
 		await r.step()
-		result = { post: true, args: { sequence: 2n, poolRoot: 3n, birthRoot: 0n, l1Block: 4n, rootTime: 5n, poolSize: 6n, birthSize: 0n } }
+		// The reply is the record read after the post, whose prior `post_root` derived; never one rebuilt from the arguments.
+		const args = { sequence: 2n, poolRoot: 3n, birthRoot: 0n, l1Block: 4n, rootTime: 5n, poolSize: 6n, birthSize: 0n, keepPrior: 9n }
+		const landed = { sequence: 2n, poolRoot: 3n, birthRoot: 0n, l1Block: 4n, rootTime: 5n, root: combineRoots(3n, 0n), priorRoot: 9n }
+		result = { post: true, args, landed: { ...landed, poolSize: 6n, birthSize: 0n } }
 		r.postNow(2)
 		await r.step()
-		expect(ticks).toEqual([false, false, true, true])
+		result = { post: true, args, landed: null }
+		r.postNow(3)
+		await r.step()
+		expect(ticks).toEqual([false, false, true, true, true])
 		expect(emitted.slice(1)).toEqual([
 			{ event: "post-now", id: 1, ok: false, reason: "unchanged" },
 			{
@@ -47,6 +53,7 @@ describe("the runner", () => {
 				record: {
 					sequence: "2",
 					root: combineRoots(3n, 0n).toString(),
+					priorRoot: "9",
 					poolRoot: "3",
 					birthRoot: "0",
 					l1Block: "4",
@@ -55,14 +62,15 @@ describe("the runner", () => {
 					birthSize: "0",
 				},
 			},
+			{ event: "post-now", id: 3, ok: false, reason: "landed_unread" },
 		])
 
 		now += IDLE_TICK_MS
 		await r.step()
-		expect(ticks).toHaveLength(5)
+		expect(ticks).toHaveLength(6)
 		// The idle wait counts again from that tick.
 		await r.step()
-		expect(ticks).toHaveLength(5)
+		expect(ticks).toHaveLength(6)
 	})
 
 	it("starts no tick once stopped, a stop that came while the block number was read included", async () => {

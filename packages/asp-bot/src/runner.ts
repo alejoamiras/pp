@@ -1,4 +1,3 @@
-import { combineRoots } from "@pp/bridge-spec"
 import type { TickResult } from "./loop"
 import { encodeRecord, type PostNowReply, type ReadyEvent } from "./protocol"
 
@@ -40,16 +39,12 @@ export class Runner {
 		this.lastTick = this.d.now()
 		const r = await this.d.tick(id !== undefined)
 		if (id !== undefined) {
-			this.d.emit(
-				r.post
-					? {
-							event: "post-now",
-							id,
-							ok: true,
-							record: encodeRecord({ ...r.args, root: combineRoots(r.args.poolRoot, r.args.birthRoot) }),
-						}
-					: { event: "post-now", id, ok: false, reason: r.reason },
-			)
+			const reply: PostNowReply = !r.post
+				? { event: "post-now", id, ok: false, reason: r.reason }
+				: r.landed
+					? { event: "post-now", id, ok: true, record: encodeRecord(r.landed) }
+					: { event: "post-now", id, ok: false, reason: "landed_unread" }
+			this.d.emit(reply)
 		}
 		const ready = this.announced ? null : this.d.readiness()
 		if (ready) {

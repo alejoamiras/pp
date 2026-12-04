@@ -8,8 +8,8 @@ Browser-safe helpers for checking a label against the ASP registry on Aztec. The
 1. Read the record at the block the proof will anchor to:
    `readRootRecord({ aztecNode, registry, at: anchorBlock })`. `registry` is the address's
    `AztecAddress.toString()` (`0x` and 64 lower-case hex digits). The record carries both list
-   roots, the root over them that spends prove against (`combineRoots(poolRoot, birthRoot)`) and the
-   length of each list, all read at one block's height and hash, so a reorg during the read throws
+   roots, the root over them that spends prove against (`combineRoots(poolRoot, birthRoot)`), the
+   prior root a post kept (`priorRoot`, 0 once retired) and the length of each list, all read at one block's height and hash, so a reorg during the read throws
    rather than mixing two blocks. A record whose fields the registry could not have written together
    throws `SnapshotError("RootMismatch")`. A request that fails in transport, as on a kept-alive
    connection the node closed, is tried twice more, after 250 ms and then 1 s, at the same block and
@@ -24,13 +24,13 @@ Browser-safe helpers for checking a label against the ASP registry on Aztec. The
    roots and lengths with the record's, then call `cache.verify(snapshot)`: it builds both lists'
    trees, or reuses the ones kept for their roots, before any label is looked up, and throws
    `SnapshotError("RootMismatch")` for a list that does not build to its root.
-4. `cache.check(record, snapshot, label, anchorTime)` on one long-lived
+4. `cache.check(record, snapshot, label)` on one long-lived
    `new LabelPathCache({ onProgress })`, by the same rules as the registry's `check_label`:
-   - The snapshot's roots are compared with the record's. A mismatch is
-     `{ state: "STALE_ROOT", reason: "snapshot" }`: fetch the record's own sequence.
-   - A record too old for a spend is `reason: "age"`: wait for the next post. Pass the anchor time
-     plus your proving budget: `ACTIVE` at the exact age limit fails a proof anchored one block later.
-     The time rule alone is `rootFresh(record, anchorTime)`, which needs no snapshot.
+   - The snapshot's roots are compared with the record's. A mismatch is `{ state: "STALE_ROOT" }`:
+     fetch the record's own sequence.
+   - No record ages out. A path built for `record.root` proves while that root is live: it is the
+     record's root, or a later record's `priorRoot` after a post that only added. Ask a later record
+     with `provesAgainst(later, root)`; a post that removes a leaf, or a second post, retires it.
    - Each list's length is compared with the record's. A list of another length throws
      `SnapshotError("SizeMismatch")` before anything is hashed.
    - Both lists' trees are built, or taken from the cache, before the label's leaf is looked up in
@@ -40,7 +40,7 @@ Browser-safe helpers for checking a label against the ASP registry on Aztec. The
      `ABSENT`. A list that does not build to its root throws `SnapshotError("RootMismatch")`, whatever
      the label.
    - Verified trees are kept by root. A later snapshot with the same root and the same list (a
-     heartbeat) costs no rebuild. A tree is dropped once the record's roots, or a verified snapshot's,
+     re-post) costs no rebuild. A tree is dropped once the record's roots, or a verified snapshot's,
      move on.
 5. `onProgress(hashed, total)` reports each build's hashes against its exact total; a Web Worker can
    forward it. It runs inside the build, so it must not call `check` or `verify`.
@@ -62,7 +62,7 @@ from. In production the ASP itself posts.
 ## With a verified snapshot
 
 `parseAspSnapshot(json)` builds both trees and checks both roots. On its result,
-`labelState(record, snapshot, label, anchorTime)` gives `ACTIVE`, `ABSENT` or `STALE_ROOT` by the
+`labelState(record, snapshot, label)` gives `ACTIVE`, `ABSENT` or `STALE_ROOT` by the
 same rules, lengths included, and `pathFor(snapshot, label)` gives the path. Each builds both trees
 again on every call, a found label's included: a caller that holds a verified snapshot pays two lists'
 builds per lookup.

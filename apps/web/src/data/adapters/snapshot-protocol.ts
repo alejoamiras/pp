@@ -7,7 +7,7 @@ export type Lists = Pick<RootRecord, "poolRoot" | "birthRoot" | "poolSize" | "bi
 /** `key` names the lists the page fetched `text` for. */
 export type JobRequest =
 	| { kind: "load"; key: string; text: string; lists: Lists }
-	| { kind: "check"; key: string; record: RootRecord; label: bigint; nowSec: bigint }
+	| { kind: "check"; key: string; record: RootRecord; label: bigint }
 
 /** `NOT_LOADED`: the worker holds no list for the check's key. */
 export type ListFailure = "MISMATCH" | "OVERSIZED" | "NOT_LOADED"

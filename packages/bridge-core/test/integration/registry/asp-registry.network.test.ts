@@ -14,7 +14,7 @@ import { beforeAll, describe, expect, inject, it } from "vitest"
 import { connectL2, type L2Base } from "../../../scripts/sandbox/l2"
 import { aspRootRegistryArtifact } from "../../../src/asp-registry-artifact"
 
-const SPEND_WINDOW = 1800n
+const SPEND_WINDOW = 600n
 // `tree1_leaf0` in packages/bridge-spec/vectors/v1.json: a one-leaf pool list, so its root is `hash_1([label])`.
 const LABEL = Fr.fromHexString("0x09d4f079b636025dabd8c4897073109c88fd97d7c6bbe626b9c2176f6cc598c0")
 const ROOT = Fr.fromHexString("0x237931212f0d64f612fd95fa8145f29b4224bcebd407b0b1031b9a46fec5095b")
@@ -82,7 +82,7 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		if (!head) throw new Error("the node has no latest block")
 		sequence += 1n
 		await registry.methods
-			.post_root(sequence, poolRoot, Fr.ZERO, sequence, head.header.globalVariables.timestamp, 1, 0)
+			.post_root(sequence, poolRoot, Fr.ZERO, sequence, head.header.globalVariables.timestamp, 1, 0, Fr.ZERO)
 			.send(base.relayerOpts as never)
 	}
 
@@ -99,9 +99,9 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		probe = (await Contract.deploy(base.wallet, probeArtifact, [registry.address]).send(deployOpts)).contract
 	})
 
-	it("lands a check with its public re-check, expiring at anchor + 1800 s", async () => {
+	it("lands a check with its public re-check, expiring at anchor + 600 s", async () => {
 		await post(ROOT)
-		const proven = await prove(base, from, probe.methods.check_then_current(LABEL, PATH))
+		const proven = await prove(base, from, probe.methods.check_then_live(LABEL, PATH))
 		expect(proven.expirationTimestamp).toBe(proven.anchorTimestamp + SPEND_WINDOW)
 		expect(await land(proven)).toBe(TxExecutionResult.SUCCESS)
 	})
@@ -113,11 +113,11 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		expect(await land(proven)).toBe(TxExecutionResult.SUCCESS)
 	})
 
-	it("reverts the public re-check of a check proved before a new root", async () => {
+	it("reverts the public re-check of a check proved before a post that retires its root", async () => {
 		await post(ROOT)
-		const proven = await prove(base, from, probe.methods.check_then_current(LABEL, PATH))
+		const proven = await prove(base, from, probe.methods.check_then_live(LABEL, PATH))
 		// The node reports an assertion without its message, so the same bytes passing, fees enforced,
-		// before the post and failing an assertion after it is what ties the revert to the new root.
+		// before the post and failing an assertion after it is what ties the revert to the retired root.
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
 		await post(OTHER_ROOT)
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason?.message).toMatch(/^Assertion failed/)
@@ -132,20 +132,48 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		const head = await base.node.getBlockData("latest")
 		if (!head) throw new Error("the node has no latest block")
 		const sent = await fresh.methods
-			.post_root(1n, new Fr(0xa1n), new Fr(0xb2n), 1n, head.header.globalVariables.timestamp, 7, 5)
+			.post_root(1n, new Fr(0xa1n), new Fr(0xb2n), 1n, head.header.globalVariables.timestamp, 7, 5, Fr.ZERO)
 			.send(base.relayerOpts as never)
 		const block = (sent as unknown as { receipt: { blockNumber?: number } }).receipt.blockNumber
 		expect(block).toBeDefined()
 		expect(await read(block)).toMatchObject({
 			sequence: 1n,
 			root: combineRoots(0xa1n, 0xb2n),
+			priorRoot: 0n,
 			poolRoot: 0xa1n,
 			birthRoot: 0xb2n,
 			poolSize: 7n,
 			birthSize: 5n,
 		})
+		// A post that names the current root keeps it as the prior.
+		const kept = await fresh.methods
+			.post_root(
+				2n,
+				new Fr(0xa1n),
+				new Fr(0xb3n),
+				2n,
+				head.header.globalVariables.timestamp,
+				7,
+				6,
+				new Fr(combineRoots(0xa1n, 0xb2n)),
+			)
+			.send(base.relayerOpts as never)
+		expect(await read((kept as unknown as { receipt: { blockNumber?: number } }).receipt.blockNumber)).toMatchObject({
+			sequence: 2n,
+			root: combineRoots(0xa1n, 0xb3n),
+			priorRoot: combineRoots(0xa1n, 0xb2n),
+			birthSize: 6n,
+		})
 		await fresh.methods.set_poster(from).send(base.relayerOpts as never)
-		expect(await read()).toMatchObject({ sequence: 2n, root: 0n, poolRoot: 0n, birthRoot: 0n, poolSize: 0n, birthSize: 0n })
+		expect(await read()).toMatchObject({
+			sequence: 3n,
+			root: 0n,
+			priorRoot: 0n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		})
 	})
 
 	it("reverts a post proved before a reset that re-sets the same poster", async () => {
@@ -154,7 +182,7 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		const head = await base.node.getBlockData("latest")
 		if (!head) throw new Error("the node has no latest block")
 		const time = head.header.globalVariables.timestamp
-		const proven = await prove(base, from, fresh.methods.post_root(1n, ROOT, Fr.ZERO, 1n, time, 1, 0))
+		const proven = await prove(base, from, fresh.methods.post_root(1n, ROOT, Fr.ZERO, 1n, time, 1, 0, Fr.ZERO))
 		// The node drops assertion messages, so the same bytes passing before the reset and failing after
 		// it is what ties the revert to the reset; the exact message is a TXE case.
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()

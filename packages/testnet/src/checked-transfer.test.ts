@@ -1,19 +1,16 @@
-import { MAX_ROOT_AGE, SPEND_WINDOW, serializeAspSnapshot } from "@pp/label-paths"
+import { combineRoots, SPEND_WINDOW, serializeAspSnapshot } from "@pp/label-paths"
 import type { Hex } from "viem"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
 
-const { labelState } = vi.hoisted(() => ({ labelState: vi.fn(() => "ACTIVE") }))
-vi.mock("@pp/label-paths", async (actual) => ({ ...(await actual<typeof import("@pp/label-paths")>()), labelState }))
-
-const { activePath, assessSpend, freshnessMargin, liveSpendIo, readL1Root } = await import("./checked-transfer")
+const { activePath, assessSpend, checkedSpend, liveSpendIo, readL1Root, windowLeft } = await import("./checked-transfer")
 type SpendFacts = Parameters<typeof assessSpend>[0]
 
-/** `combineRoots(11n, 12n)`, the record below's root. */
-const ROOT = 0x1340c981e5112e73251c5f2e80a7d95c02a2d6086f8cd28c201e09f38d054cf8n
+/** `aspLeaf(7n)`: a one-leaf list's root is its leaf, so the pool list holding label 7 has this root. */
+const POOL = 0xf9cebf54307bbb3646866aa15d2cd6e961caea77048b87f4261b7636240254en
+const ROOT = combineRoots(POOL, 12n)
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
 const ANCHOR_TIME = 1_700_000_000n
-/** A record whose time leaves the anchor exactly `margin` seconds. */
-const rootTimeFor = (margin: bigint) => ANCHOR_TIME + SPEND_WINDOW - MAX_ROOT_AGE + margin
+const ROOT_TIME = ANCHOR_TIME - 5_000n
 
 const passing = (): SpendFacts => ({
 	label: 7n,
@@ -24,20 +21,23 @@ const passing = (): SpendFacts => ({
 	record: {
 		sequence: 5n,
 		root: ROOT,
-		poolRoot: 11n,
+		poolRoot: POOL,
 		birthRoot: 12n,
 		l1Block: 900n,
-		rootTime: rootTimeFor(400n),
+		rootTime: ROOT_TIME,
+		priorRoot: 0n,
 		poolSize: 1n,
 		birthSize: 1n,
 	},
-	snapshot: { sequence: 5n, poolRoot: 11n, birthRoot: 12n, poolLeaves: [11n], birthLeaves: [12n] },
-	l1: { l1Block: 900n, l1BlockHash: h(900), latestRoot: 11n, timestamp: rootTimeFor(400n) },
+	checkedAt: ANCHOR_TIME + SPEND_WINDOW - 400n,
+	expiresAt: ANCHOR_TIME + SPEND_WINDOW,
+	snapshot: { sequence: 5n, poolRoot: POOL, birthRoot: 12n, poolLeaves: [POOL], birthLeaves: [12n] },
+	l1: { l1Block: 900n, l1BlockHash: h(900), latestRoot: POOL, timestamp: ROOT_TIME },
 })
 
 describe("a checked spend's checks at its anchor", () => {
-	it("passes, reporting the margin and parity, when every check holds", () => {
-		expect(assessSpend(passing())).toEqual({ failed: [], margin: 400n, parity: { poolRoot: true, rootTime: true } })
+	it("passes, reporting the window left and parity, when every check holds", () => {
+		expect(assessSpend(passing())).toEqual({ failed: [], windowLeft: 400n, parity: { poolRoot: true, rootTime: true } })
 		expect(assessSpend({ ...passing(), anchor: { ...passing().anchor, number: 100 } }).failed).toEqual([])
 	})
 
@@ -47,28 +47,33 @@ describe("a checked spend's checks at its anchor", () => {
 			["anchor-canonical", (f) => ({ ...f, canonical: { ...f.canonical, anchor: h(121) } })],
 			["post-canonical", (f) => ({ ...f, canonical: { ...f.canonical, post: undefined } })],
 			["sequence", (f) => ({ ...f, record: { ...f.record, sequence: 4n } })],
+			["label", (f) => ({ ...f, label: 9n })],
+			// A removal at the anchor retired the root the path proves against.
 			[
-				"label",
-				(f) => {
-					labelState.mockReturnValueOnce("STALE_ROOT")
-					return f
-				},
+				"live-root",
+				(f) => ({ ...f, record: { ...f.record, poolRoot: 13n, root: combineRoots(13n, 12n) }, l1: { ...f.l1, latestRoot: 13n } }),
 			],
 			["pool-root", (f) => ({ ...f, l1: { ...f.l1, latestRoot: 10n } })],
 			["pool-root", (f) => ({ ...f, l1: { ...f.l1, l1Block: 901n } })],
 			["root-time", (f) => ({ ...f, l1: { ...f.l1, timestamp: f.l1.timestamp + 1n } })],
+			["expiry", (f) => ({ ...f, expiresAt: f.expiresAt + 1n, checkedAt: f.checkedAt + 1n })],
 		]
 		for (const [check, perturb] of cases) expect([check, assessSpend(perturb(passing())).failed]).toEqual([check, [check]])
 	})
 
-	it("requires a positive margin, where the circuit accepts zero", () => {
-		expect(freshnessMargin(rootTimeFor(0n), ANCHOR_TIME)).toBe(0n)
-		const at = (margin: bigint) => {
-			const f = passing()
-			const rootTime = rootTimeFor(margin)
-			return assessSpend({ ...f, record: { ...f.record, rootTime }, l1: { ...f.l1, timestamp: rootTime } }).failed
-		}
-		expect([at(1n), at(0n), at(-1n)]).toEqual([[], ["margin"], ["margin"]])
+	it("takes a path whose root the anchor's record keeps as its prior, at any age", () => {
+		const f = passing()
+		const added = { ...f.record, sequence: 6n, poolRoot: 13n, root: combineRoots(13n, 12n), priorRoot: ROOT, rootTime: 0n }
+		expect(assessSpend({ ...f, record: added, l1: { ...f.l1, latestRoot: 13n, timestamp: 0n } }).failed).toEqual([])
+	})
+
+	it("requires some of the proven transaction's own window left when it sends", () => {
+		expect(windowLeft(ANCHOR_TIME + SPEND_WINDOW, ANCHOR_TIME + SPEND_WINDOW)).toBe(0n)
+		const at = (left: bigint) => assessSpend({ ...passing(), checkedAt: ANCHOR_TIME + SPEND_WINDOW - left }).failed
+		expect([at(1n), at(0n), at(-1n)]).toEqual([[], ["window"], ["window"]])
+		// An earlier bound in the same transaction is the one that counts.
+		const early = { ...passing(), expiresAt: ANCHOR_TIME + 100n, checkedAt: ANCHOR_TIME + 100n }
+		expect(assessSpend(early)).toMatchObject({ failed: ["window"], windowLeft: 0n })
 	})
 })
 
@@ -121,6 +126,38 @@ describe("the live spend reads", () => {
 			passing().snapshot,
 			["5", "6", "5"].map((n) => `http://bot.test/v1/snapshots/${n}`),
 		])
-		expect(await activePath({ tip: async () => undefined } as never, 7n, 120n)).toBeUndefined()
+		expect(await activePath({ tip: async () => undefined } as never, 7n)).toBeUndefined()
+	})
+})
+
+describe("a checked spend's send", () => {
+	it("measures the window on a tip read after every other fact, against the proven transaction's own expiry", async () => {
+		const f = passing()
+		const reads: string[] = []
+		let now = ANCHOR_TIME
+		const io = {
+			async tip() {
+				reads.push("tip")
+				return { number: 130, hash: h(130), timestamp: now }
+			},
+			blockHash: async (n: number) => h(n),
+			record: async () => f.record,
+			snapshot: async () => f.snapshot,
+			async l1Root() {
+				reads.push("l1Root")
+				// A slow Ethereum read spends the window.
+				now = f.expiresAt
+				return f.l1
+			},
+		}
+		const proven = { anchor: f.anchor, tx: { data: { expirationTimestamp: f.expiresAt } } }
+		const send = vi.fn()
+		const onChecked = vi.fn()
+		const r = { label: f.label, minSequence: f.minSequence, post: f.post }
+		await expect(checkedSpend(io, r, { prove: async () => proven as never, send, onChecked })).rejects.toMatchObject({
+			errorClass: "SPEND_CHECK",
+		})
+		expect([reads, send.mock.calls.length]).toEqual([["tip", "l1Root", "tip"], 0])
+		expect(onChecked.mock.calls[0]?.[0].verdict).toMatchObject({ failed: ["window"], windowLeft: 0n })
 	})
 })

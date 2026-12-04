@@ -27,7 +27,7 @@ import { openRequest, payRequest, requestAnnouncements, requestPaid } from "./re
 import { attach, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
-const SPEND_WINDOW = 1800n
+const INTAKE_WINDOW = 1800n
 const LIVE = tree([L])
 const nodeUrl = inject("nodeUrl")
 
@@ -104,7 +104,7 @@ describe("requests", () => {
 		expect(await commitmentFor(payer.from)).not.toBe(code.commitment)
 		const openBlock = Number(opened.receipt.blockNumber)
 		expect(opened.proven.anchorBlock).toBeLessThan(openBlock)
-		expect(opened.proven.expirationTimestamp).toBe(opened.proven.anchorTimestamp + SPEND_WINDOW)
+		expect(opened.proven.expirationTimestamp).toBe(opened.proven.anchorTimestamp + INTAKE_WINDOW)
 
 		const desk = await connectPeer(nodeUrl)
 		const { address } = await actorAccount(desk.wallet, intakeSecret)
