@@ -147,6 +147,7 @@ contract PortalHandler is Test {
     uint256 internal underlyingRefused;
     uint256 internal underlyingMoved;
     uint256 internal callersRefused;
+    uint256 internal nativeCallersRefused;
 
     constructor() {
         inbox = new CapturingInbox();
@@ -325,6 +326,7 @@ contract PortalHandler is Test {
         bytes4 sel = bytes4(err);
         if (sel == ProcessorPortalImpl.UnderlyingNotSweepable.selector) underlyingRefused++;
         else if (sel == ProcessorPortalImpl.UnderlyingMoved.selector) underlyingMoved++;
+        else if (sel == ProcessorPortalImpl.NotGuardian.selector && native) nativeCallersRefused++;
         else if (sel == ProcessorPortalImpl.NotGuardian.selector) callersRefused++;
     }
 
@@ -347,7 +349,7 @@ contract PortalHandler is Test {
     }
 
     /// `replays,forgedLanded,reserveHits,guardHits,calls,reverts,sweepsLanded,underlyingRefused,underlyingMoved,
-    /// callersRefused,nativeSweepsLanded`, one line per run.
+    /// callersRefused,nativeSweepsLanded,nativeCallersRefused`, one line per run.
     function statsLine() external view returns (string memory) {
         return string.concat(
             vm.toString(replays),
@@ -370,7 +372,9 @@ contract PortalHandler is Test {
             ",",
             vm.toString(callersRefused),
             ",",
-            vm.toString(nativeSweepsLanded)
+            vm.toString(nativeSweepsLanded),
+            ",",
+            vm.toString(nativeCallersRefused)
         );
     }
 

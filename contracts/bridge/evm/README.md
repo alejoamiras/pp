@@ -42,8 +42,8 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
   `(token, portal, nameWord, symbolWord, decimals)`. Idempotent and permissionless; the factory is
   the message's L1 sender. One generation binds one Privacy Pools vault. Its owner is the
   **guardian**, behind `Ownable2Step`, renounce disabled. It has two powers: one entry pause (a delay,
-  never a transfer of funds), and the clones' sweep of strays (below). Entries start paused: nothing
-  can sweep a clone's own token, so a spend
+  never a transfer of funds), and the clones' sweep of strays (below). Entries start paused: a sweep
+  refuses a clone's own token and reverts if that token's balance moves, so a spend
   accepted by a generation bound to the wrong hub or vault would be stuck for good, and the guardian
   opens entries only once the bindings check out (bridge-core's `assertGenerationBindings`, with the
   rollup endpoints from `rollupEndpointsOf`) **and** the hub at `L2_HUB` is deployed from the v1 hub
@@ -66,8 +66,8 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
 
 ## Tests
 
-Hermetic forge tests (`forge test --no-match-contract Fork`), **13 halmos proofs**
-(`FormalFactoryTest 2 · FormalProcessorPortalTest 11`; each guard-shaped proof carries a forge canary
+Hermetic forge tests (`forge test --no-match-contract Fork`), **14 halmos proofs**
+(`FormalFactoryTest 2 · FormalProcessorPortalTest 12`; each guard-shaped proof carries a forge canary
 showing the property fails without the guard), and a committed `.gas-snapshot` for `createPortal` on
 a fresh token, `bridgeFromPool` and both settles. Fuzz runs 256 times and invariant campaigns run 256
 runs at depth 100 by default; the `nightly` profile raises fuzz to 5,000 runs and depth to 500.

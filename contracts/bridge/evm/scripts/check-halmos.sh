@@ -25,7 +25,7 @@ while read -r n contract; do
 	}
 done <<'EXPECTED'
 2 FormalFactoryTest
-11 FormalProcessorPortalTest
+12 FormalProcessorPortalTest
 EXPECTED
 
 while read -r proof; do
@@ -47,6 +47,7 @@ check_bridge_inexactPayment_reverts
 check_settle_aboveReserve_reverts
 check_settle_badPayeeOrLabel_reverts
 check_sweep_neverMovesReserve
+check_sweepNative_neverMovesReserve
 PROOFS
 
 summaries=$(grep -c '^Symbolic test result: ' halmos.clean || true)

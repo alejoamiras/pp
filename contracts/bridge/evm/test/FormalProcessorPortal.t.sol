@@ -14,7 +14,7 @@ import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
 import {ProcessorPortalHarness} from "./harness/ProcessorPortalHarness.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
-import {DoubleEntryERC20} from "./mocks/SweepAssets.sol";
+import {DoubleEntryERC20, EtherRecipient} from "./mocks/SweepAssets.sol";
 import {SymbolicVault} from "./mocks/SymbolicVault.sol";
 
 /// SYMBOLIC checks for the processor portal (run with `halmos`, not forge): arguments are symbolic,
@@ -32,12 +32,16 @@ import {SymbolicVault} from "./mocks/SymbolicVault.sol";
 ///   Both settle proofs start from a symbolic earlier payout and donation (`_partlyPay`), so they
 ///   cover every partly paid reserve, not only a fresh clone.
 ///   check_settle_badPayeeOrLabel_reverts — payee 0, the clone itself, or a ragequit label 0 or ≥ p
-///   check_sweep_neverMovesReserve — for any caller, recipient, amount and pause state, a sweep of the
-///     clone's own token, a plain stray or that token's second address (the clone's token is a
-///     `DoubleEntryERC20`) lands exactly when the guardian names the stray with a valid recipient and a
-///     non-zero amount it holds, then moves exactly `amount` of it to `to`, and always leaves
-///     `grossAccepted`, `totalPaid` and the reserve as they were. Its canary is
+///   check_sweep_neverMovesReserve — for any caller, recipient, amount and pause state, from any partly
+///     paid reserve, a sweep of the clone's own token, a plain stray or that token's second address (the
+///     clone's token is a `DoubleEntryERC20`) lands exactly when the guardian names the stray with a valid
+///     recipient and a non-zero amount it holds, then moves exactly `amount` of it to `to`, and always
+///     leaves `grossAccepted`, `totalPaid` and the reserve as they were. Its canary is
 ///     `ProcessorPortalSweepTest.test_sweep_doubleEntry_refusedWhereUncheckedDrains`.
+///   check_sweepNative_neverMovesReserve — the same for forced ether: from any partly paid reserve, for
+///     any caller, amount, forced balance and pause state, and a recipient that is 0, the clone, one that
+///     refuses ether or an account, it lands exactly when the guardian sends a non-zero amount it holds to
+///     the account, moves exactly that much ether, and leaves the counters and the reserve as they were.
 ///
 /// halmos passes any path that reverts, so each success call sits in a try whose catch fails the
 /// proof: valid inputs must succeed, which is what makes "in either pause state" a claim and not a
@@ -298,9 +302,16 @@ contract FormalProcessorPortalTest is Test {
         _assertSettleRefused(ragequit, payee, amount, label, expected);
     }
 
-    function check_sweep_neverMovesReserve(address caller, uint8 assetChoice, address to, uint256 amount, bool paused)
-        public
-    {
+    function check_sweep_neverMovesReserve(
+        address caller,
+        uint8 assetChoice,
+        address to,
+        uint256 amount,
+        bool paused,
+        uint256 paidBefore,
+        uint256 donation
+    ) public {
+        _partlyPay(paidBefore, donation);
         _pause(paused);
         uint8 pick = assetChoice % 3;
         address asset =
@@ -320,6 +331,42 @@ contract FormalProcessorPortalTest is Test {
         if (ok) {
             assert(stray.balanceOf(address(clone)) == strayHeld - amount);
             assert(stray.balanceOf(to) == received + amount);
+        }
+        assert(clone.grossAccepted() == gross);
+        assert(clone.totalPaid() == paid);
+        assert(token.balanceOf(address(clone)) == held);
+    }
+
+    function check_sweepNative_neverMovesReserve(
+        address caller,
+        uint8 toChoice,
+        uint256 amount,
+        uint256 forced,
+        bool paused,
+        uint256 paidBefore,
+        uint256 donation
+    ) public {
+        _partlyPay(paidBefore, donation);
+        _pause(paused);
+        vm.assume(forced <= SEED);
+        vm.deal(address(clone), forced);
+        EtherRecipient refusing = new EtherRecipient();
+        refusing.setRefuse(true);
+        uint8 pick = toChoice % 4;
+        address to = pick == 0 ? address(0) : pick == 1 ? address(clone) : pick == 2 ? address(refusing) : address(0xE0A);
+        uint256 gross = clone.grossAccepted();
+        uint256 paid = clone.totalPaid();
+        uint256 held = token.balanceOf(address(clone));
+        uint256 received = to.balance;
+        bool valid = caller == GUARDIAN && pick == 3 && amount > 0 && amount <= forced;
+
+        vm.prank(caller);
+        (bool ok,) = address(clone).call(abi.encodeCall(ProcessorPortalImpl.sweepNative, (to, amount)));
+
+        assert(ok == valid);
+        if (ok) {
+            assert(address(clone).balance == forced - amount);
+            assert(to.balance == received + amount);
         }
         assert(clone.grossAccepted() == gross);
         assert(clone.totalPaid() == paid);
