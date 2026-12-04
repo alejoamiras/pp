@@ -115,19 +115,41 @@ export const ASP_FLOOR_MS = 300_000
 const DRAIN_MS = 10_000
 
 /**
- * Steps `runner` once a second until `signal` aborts, keeping the step in flight in `inflight.step`
- * so teardown can drain it once the wallet under it stops.
+ * Steps `runner` every `pauseMs` until `signal` aborts, keeping the step in flight in `inflight.step`
+ * so teardown can drain it once the wallet under it stops. Rejects with the error of a step that fails
+ * before the abort.
  */
-async function loop(runner: Runner, signal: AbortSignal, inflight: { step?: Promise<unknown> }): Promise<void> {
+export async function loop(
+	runner: { step(): Promise<unknown> },
+	signal: AbortSignal,
+	inflight: { step?: Promise<unknown> },
+	pauseMs = 1_000,
+): Promise<void> {
+	// One listener for the loop's life wakes whichever wait is current. A promise shared by every wait
+	// would hold a reaction per wait, and what it resolved to, until the abort.
 	let wake = () => {}
-	const aborted = new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }))
-	while (!signal.aborted) {
-		inflight.step = runner.step()
-		await Promise.race([inflight.step, aborted])
-		if (signal.aborted) return
-		const timer = setTimeout(() => wake(), 1_000)
-		await Promise.race([new Promise<void>((r) => (wake = r)), aborted])
-		clearTimeout(timer)
+	const onAbort = () => wake()
+	signal.addEventListener("abort", onAbort, { once: true })
+	try {
+		while (!signal.aborted) {
+			const step = runner.step()
+			inflight.step = step
+			await new Promise<void>((resolve, reject) => {
+				wake = resolve
+				step.then(() => resolve(), reject)
+				// The step itself may have aborted, before this wait could be woken.
+				if (signal.aborted) resolve()
+			})
+			if (signal.aborted) return
+			let timer: ReturnType<typeof setTimeout> | undefined
+			await new Promise<void>((resolve) => {
+				wake = resolve
+				timer = setTimeout(resolve, pauseMs)
+			})
+			clearTimeout(timer)
+		}
+	} finally {
+		signal.removeEventListener("abort", onAbort)
 	}
 }
 
