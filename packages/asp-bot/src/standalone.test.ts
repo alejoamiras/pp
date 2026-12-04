@@ -425,7 +425,7 @@ describe("the standalone bot", () => {
 		/** Bun's own collector: a full, synchronous collection. */
 		const collect = () => (globalThis as unknown as { Bun: { gc(sync: boolean): void } }).Bun.gc(true)
 
-		it("keeps nothing a past step resolved to, and an abort ends a step that never settles", async () => {
+		it("keeps nothing a past step resolved to, holds one listener, and an abort ends a step that never settles", async () => {
 			const n = 200
 			const results: WeakRef<object>[] = []
 			let reached = () => {}
@@ -444,10 +444,30 @@ describe("the standalone bot", () => {
 			await atN
 			await new Promise((r) => setTimeout(r, 0))
 			collect()
+			// A conservative stack scan may pin a stray few; the shared-promise loop kept all 198.
 			const kept = results.slice(0, n - 2).filter((r) => r.deref() !== undefined).length
+			const listening = getEventListeners(controller.signal, "abort").length
 			controller.abort()
 			await running
-			expect([kept, getEventListeners(controller.signal, "abort").length]).toEqual([0, 0])
+			expect([kept <= 5, listening, getEventListeners(controller.signal, "abort").length]).toEqual([true, 1, 0])
+		})
+
+		it("ends on a step that aborts the signal itself and rejects, leaving that rejection handled", async () => {
+			const unhandled: unknown[] = []
+			const note = (e: unknown) => unhandled.push(e)
+			process.on("unhandledRejection", note)
+			try {
+				const controller = new AbortController()
+				const step = () => {
+					controller.abort()
+					return Promise.reject(new Error("the wallet stopped"))
+				}
+				await expect(loop({ step }, controller.signal, {}, 0)).resolves.toBeUndefined()
+				await new Promise((r) => setTimeout(r, 10))
+				expect([unhandled, getEventListeners(controller.signal, "abort").length]).toEqual([[], 0])
+			} finally {
+				process.off("unhandledRejection", note)
+			}
 		})
 	})
 })

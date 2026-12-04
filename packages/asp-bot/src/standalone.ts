@@ -116,7 +116,8 @@ const DRAIN_MS = 10_000
 
 /**
  * Steps `runner` every `pauseMs` until `signal` aborts, keeping the step in flight in `inflight.step`
- * so teardown can drain it once the wallet under it stops. Rejects with a step's error.
+ * so teardown can drain it once the wallet under it stops. Rejects with the error of a step that fails
+ * before the abort.
  */
 export async function loop(
 	runner: { step(): Promise<unknown> },
@@ -124,27 +125,29 @@ export async function loop(
 	inflight: { step?: Promise<unknown> },
 	pauseMs = 1_000,
 ): Promise<void> {
-	while (!signal.aborted) {
-		inflight.step = runner.step()
-		await untilAbort(inflight.step, signal)
-		if (signal.aborted) return
-		let timer: ReturnType<typeof setTimeout> | undefined
-		await untilAbort(new Promise((r) => (timer = setTimeout(r, pauseMs))), signal)
-		clearTimeout(timer)
-	}
-}
-
-/**
- * Settles as `p` does, or resolves once `signal` aborts. Its abort listener, and with it every reaction
- * the race leaves, goes when it settles: one shared abort promise would keep each race's result alive.
- */
-async function untilAbort(p: Promise<unknown>, signal: AbortSignal): Promise<void> {
-	if (signal.aborted) return
-	let onAbort = () => {}
-	const aborted = new Promise<void>((r) => (onAbort = r))
+	// One listener for the loop's life wakes whichever wait is current. A promise shared by every wait
+	// would hold a reaction per wait, and what it resolved to, until the abort.
+	let wake = () => {}
+	const onAbort = () => wake()
 	signal.addEventListener("abort", onAbort, { once: true })
 	try {
-		await Promise.race([p, aborted])
+		while (!signal.aborted) {
+			const step = runner.step()
+			inflight.step = step
+			await new Promise<void>((resolve, reject) => {
+				wake = resolve
+				step.then(() => resolve(), reject)
+				// The step itself may have aborted, before this wait could be woken.
+				if (signal.aborted) resolve()
+			})
+			if (signal.aborted) return
+			let timer: ReturnType<typeof setTimeout> | undefined
+			await new Promise<void>((resolve) => {
+				wake = resolve
+				timer = setTimeout(resolve, pauseMs)
+			})
+			clearTimeout(timer)
+		}
 	} finally {
 		signal.removeEventListener("abort", onAbort)
 	}
