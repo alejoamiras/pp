@@ -949,11 +949,12 @@ test.each(["transferPrivate", "openRequest"] as const)(
 )
 
 test.each([
-	{ action: "exitPublic", closes: ["WAIT_PUBLIC_WITHDRAW", null] },
-	{ action: "exitPrivate", closes: ["WAIT_LABEL_WITHDRAW", "WAIT_LABEL_WITHDRAW"] },
+	{ action: "exitPublic", closed: "exitPublic", closes: ["WAIT_PUBLIC_WITHDRAW", null] },
+	{ action: "exitPrivate", closed: "exitPublic", closes: ["WAIT_LABEL_WITHDRAW", "WAIT_LABEL_WITHDRAW"] },
+	{ action: "payRequest", closed: "payRequest", closes: ["WAIT_PAYMENT", null] },
 ] as const)(
-	"a held $action that Refresh reads reverted holds the public exit as one answered reverted does",
-	async ({ action, closes }) => {
+	"a held $action that Refresh reads reverted holds $closed as one answered reverted does",
+	async ({ action, closed, closes }) => {
 		const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(revertedAt40)
 		const { result } = tx({ receipts: receiptsOf(aztec, () => new Promise(() => {})) })
 		await act(async () => {
@@ -962,7 +963,7 @@ test.each([
 		await act(async () => {
 			await result.current.check()
 		})
-		expect([result.current.blocked("exitPublic", FROM), result.current.blocked("exitPublic", OTHER)]).toEqual(closes)
+		expect([result.current.blocked(closed, FROM), result.current.blocked(closed, OTHER)]).toEqual(closes)
 	},
 )
 

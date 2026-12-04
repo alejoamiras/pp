@@ -9,7 +9,9 @@ import { busyCode, type SendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
 import {
 	beforeHandoffOutcome,
+	type HeldAction,
 	isFinal,
+	isHeld,
 	PUBLIC_STEP,
 	pastDeadline,
 	pastExpiry,
@@ -313,7 +315,7 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 export interface LandedNotice {
 	txHash: Hex
 	from: AztecAddress
-	action: TxAction
+	action: HeldAction
 	amount: bigint
 	recipient?: AztecAddress
 	/** Whether its account's balances were read since it landed. */
@@ -406,7 +408,7 @@ function useLand(lock: SendLock, l: ReturnType<typeof useLanding>) {
 					return read
 				} finally {
 					const { action, amount, recipient } = u
-					const notice = revert ? { from, action, amount, ...(recipient ? { recipient } : {}) } : undefined
+					const notice = revert && isHeld(action) ? { from, action, amount, ...(recipient ? { recipient } : {}) } : undefined
 					if (u.txHash) markLanded(u.txHash, read, notice)
 				}
 			})

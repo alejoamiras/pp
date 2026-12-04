@@ -142,7 +142,10 @@ same after a withdrawal from that account's public balance or from any label rev
 payment reverts, the page holds payments from that account's public balance the same way, until the
 node marks that revert final: a payment sets no deadline of its own either. A payment into the same
 request again could not land beside it, but one into a request opened again for the same debt, as a
-change of the deployment's intake forces, could, and so could pay twice. Other sends stay open. The page reads the transaction again before it
+change of the deployment's intake can force while the new intake stays, could, and so could pay
+twice. Other sends, and payments from other accounts, stay open. Every hold lives in the page's memory:
+another tab, a reload or another device does not keep it, and both dialogs say to pay no new code for
+that debt from elsewhere meanwhile. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the transaction's own deadline (below) and without the reverted block's

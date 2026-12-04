@@ -138,7 +138,7 @@ const closing = (actions: Iterable<TxAction>, code: UiCode) => Object.fromEntrie
  *   that account. A retry into the same request shares its completion nullifier, but one into a request opened again
  *   for the same debt, as a rotation forces, shares nothing, so both could pay.
  */
-export const REVERT_HOLDS: Readonly<Partial<Record<TxAction, RevertHold>>> = {
+const HOLDS = {
 	shield: { closes: closing(DELIVERS, "WAIT_FINALITY"), timed: false, own: false, claims: true },
 	unshield: { closes: closing(["unshield", "exitPrivate"], "WAIT_REVERTED"), timed: true, own: false, claims: false },
 	exitPrivate: {
@@ -149,4 +149,11 @@ export const REVERT_HOLDS: Readonly<Partial<Record<TxAction, RevertHold>>> = {
 	},
 	exitPublic: { closes: { exitPublic: "WAIT_PUBLIC_WITHDRAW" }, timed: false, own: true, claims: false },
 	payRequest: { closes: { payRequest: "WAIT_PAYMENT" }, timed: false, own: true, claims: false },
-}
+} as const satisfies Partial<Record<TxAction, RevertHold>>
+
+/** The actions a revert holds; only these can land after reading reverted, so only these need a landed notice's words. */
+export type HeldAction = keyof typeof HOLDS
+
+export const isHeld = (action: TxAction): action is HeldAction => Object.hasOwn(HOLDS, action)
+
+export const REVERT_HOLDS: Readonly<Partial<Record<TxAction, RevertHold>>> = HOLDS

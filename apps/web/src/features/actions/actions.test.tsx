@@ -11,7 +11,7 @@ import type { AztecReceipt } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { target } from "../../target"
 import { connectAztec, labelRow, memoryStore, receiptsReading, renderApp, signIn } from "../../test-utils/app"
-import { TX_STATUS_ID } from "../balances/Pending"
+import { noticeText, TX_STATUS_ID } from "../balances/Pending"
 import { UNREAD } from "./shared"
 
 afterEach(cleanup)
@@ -755,6 +755,16 @@ describe("the action dialogs", () => {
 		)
 		await app.user.click(notice.getByRole("button", { name: "Dismiss" }))
 		expect(screen.queryByTestId("landed-notice")).toBeNull()
+	})
+
+	test.each([
+		["exitPublic", "withdrawal", "Nothing needs sending again: collect it on Ethereum from Exits once its epoch is proven."],
+		["payRequest", "payment", "Nothing needs paying again: the recipient's wallet finds the payment."],
+	] as const)("a %s that landed after its revert is named a %s, with what to do next", (action, noun, next) => {
+		const n = { txHash: "0x01", from: ACCOUNTS.aztec, action, amount: 5n, read: true } as const
+		expect(noticeText(n, "5 USDC")).toBe(
+			`Your ${noun} of 5 USDC read as reverted, but a later block carried it: it landed. The balances here include it. ${next}`,
+		)
 	})
 
 	test("an unshield retried after its revert is final, reverting again, ends as sent once the retry is read included", async () => {
