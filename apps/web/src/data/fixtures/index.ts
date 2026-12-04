@@ -15,7 +15,7 @@ import { fixtureExits } from "./exits"
 import { fixtureL1 } from "./l1"
 import { fixtureSessions } from "./session"
 import { createWorld, type KeyValue } from "./world"
-import { FIXED_MARGINS } from "../margins"
+import { FIXED_MARGINS } from "./margins"
 
 export type { FixtureControl } from "./control"
 export type { KeyValue } from "./world"

@@ -24,7 +24,7 @@ import type { AztecDeps } from "./aztec"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { DelegatingProver } from "./prover"
 import { JOURNAL_PREFIX, journalStore, l1TxState, type PageStorage, type SessionDeps, stackSessions } from "./session"
-import { FIXED_MARGINS } from "../margins"
+import { FIXED_MARGINS } from "../fixtures/margins"
 
 vi.mock("@pp/pool-client", async (actual) => {
 	const m = await actual<typeof import("@pp/pool-client")>()

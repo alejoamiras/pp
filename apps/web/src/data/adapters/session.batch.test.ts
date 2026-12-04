@@ -19,7 +19,7 @@ import { parseGrant } from "../wallet/grant"
 import type { AztecDeps } from "./aztec"
 import type { DelegatingProver } from "./prover"
 import { type PageStorage, type SessionDeps, stackSessions } from "./session"
-import { FIXED_MARGINS } from "../margins"
+import { FIXED_MARGINS } from "../fixtures/margins"
 
 const A20 = (n: string) => `0x${n.repeat(20)}` as Address
 const A32 = (n: string) => `0x${n.repeat(32)}`

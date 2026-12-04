@@ -36,15 +36,13 @@ function expectExit(funds: readonly LabelFunds<string>[], caps: readonly bigint[
 		at,
 	).toBe(true)
 	const over = parts.filter((p) => p.amount > room(p.label))
+	expect(plan.exposed, at).toEqual(over)
 	if (amount <= plan.undrained) expect(over, at).toEqual([])
 	else expect(over.length, at).toBeGreaterThan(0)
-	// A part past its room shows alone, or beside another such part, only where its transaction has no part left to pair.
-	for (const tx of plan.txs) {
-		const exposed = tx.filter((p) => p.amount > room(p.label)).length
-		const alone = inPairs(tx).flatMap((call) => (call.every((p) => p.amount > room(p.label)) ? call : []))
-		expect(alone.length, at).toBe(Math.max(exposed - (tx.length - exposed), 0))
-		expect(plan.exposed.filter((p) => tx.includes(p)).length, at).toBe(alone.length)
-	}
+	// A part past its room shows alone, or beside another such part, only once no part that leaves change is left.
+	const alone = plan.txs.flatMap((tx) => inPairs(tx).flatMap((call) => (call.every((p) => over.includes(p)) ? call : [])))
+	expect(alone.length, at).toBe(Math.max(over.length - (parts.length - over.length), 0))
+	expect(plan.txs.length <= 3 && plan.txs.every((tx) => tx.length <= 4), at).toBe(true)
 }
 
 describe("a send's plan", () => {
@@ -224,27 +222,26 @@ describe("a send's plan", () => {
 		}
 	})
 
-	test("under the exit rule, a part forced to a label's whole balance rides in a pair with one that leaves change", () => {
+	test("under the exit rule, a part forced past its room is named, the least past it, beside a part that leaves change", () => {
 		const funds = [capped(1n, 100_000000n), capped(2n, 80_000000n), capped(3n, 50_000000n)]
 		const plan = planSend(funds, 228_000000n, EXIT)
-		// Rooms 99, 79.2 and 49.5 fall 0.3 short: label 3 goes whole, beside a part that leaves change.
+		// Rooms 99, 79.2 and 49.5 fall 0.3 short: label 1, with the most room to its value, takes it, paired with label 2.
 		expect(txsOf(plan)).toEqual([
 			[
-				[3n, 50_000000n],
-				[1n, 98_800000n],
+				[1n, 99_300000n],
 				[2n, 79_200000n],
+				[3n, 49_500000n],
 			],
 		])
-		expect(plan).toMatchObject({ exposed: [], undrained: 227_700000n })
-		// 1.3 short takes two whole labels, and only one part is left to pair with: the other shows alone.
+		expect(plan).toMatchObject({ exposed: [{ label: 1n, amount: 99_300000n }], undrained: 227_700000n })
+		// 1.3 short takes two past their room, evenly, and one part is left to pair with: the other shows alone.
 		expect(txsOf(planSend(funds, 229_000000n, EXIT))).toEqual([
 			[
-				[2n, 80_000000n],
-				[1n, 99_000000n],
-				[3n, 50_000000n],
+				[1n, 99_650000n],
+				[3n, 49_500000n],
+				[2n, 79_850000n],
 			],
 		])
-		expect(planSend(funds, 229_000000n, EXIT)).toMatchObject({ exposed: [{ label: 3n, amount: 50_000000n }] })
 	})
 
 	test("a label that cannot pay is listed with its reason and never planned", () => {

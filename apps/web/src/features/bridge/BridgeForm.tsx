@@ -14,6 +14,7 @@ import { bridgeView } from "../../data/model"
 import { inputPrompt, parseAmount } from "../../data/parse"
 import { ActionButton, Amount, Bone, Callout, Facts, Field, LabelChip, plainAmount, shortHex } from "../../ui"
 import { OwnerTag } from "../connect/OwnerTag"
+import { LeaveChange } from "../actions/shared"
 import { FailureCallout, SendFacts } from "./Failure"
 
 /** The account a bridge sends from: the local demo's dev account once chosen, else the wallet's selected one. */
@@ -158,6 +159,7 @@ export function BridgeForm({ note }: { note: PoolNoteView }) {
 				hint="What is left of the note stays in the pool under the same label."
 				aside={<ActionButton onClick={() => setText(plainAmount(note.value, decimals))}>Whole note</ActionButton>}
 			/>
+			<NoteRoom note={note} amount={amount} onLeave={(most) => setText(plainAmount(most, decimals))} />
 			<SenderCheck now={now} sender={sender} />
 			<Facts
 				wide
@@ -237,31 +239,34 @@ function Linkage({ preview }: { preview: Preview }) {
 	)
 }
 
-/**
- * Warns, never refuses: a pick past its note's room shows in public an amount at or near that note's whole value,
- * which can tie the bridge to the deposit that made it. Offers `undrained`, the most this bridge moves without one.
- */
+/** `LeaveChange` for the main form, when the selection takes any pick past its note's room. */
 function Exposure({ exposed, undrained, onLeave }: { exposed: number; undrained: bigint; onLeave(amount: bigint): void }) {
-	const { source } = useApp()
-	const { decimals, symbol } = source.deployment
-	const most = `${plainAmount(undrained, decimals)} ${symbol}`
 	return (
-		<Callout
-			tone="attn"
-			role="status"
-			title={exposed === 1 ? "This amount spends a note whole" : `This amount spends ${exposed} notes whole`}
-		>
-			<span data-testid="exposure">
-				A pick that takes all, or nearly all, of a note shows that note's value in public, which can tie this bridge to the deposit
-				that made it.{" "}
-				{undrained > 0n ? `Bridge ${most} instead to leave change in every note.` : "No smaller amount avoids it with these notes."}
-			</span>
-			{undrained > 0n ? (
-				<div className="mt-2">
-					<ActionButton onClick={() => onLeave(undrained)}>Bridge {most}</ActionButton>
-				</div>
-			) : null}
-		</Callout>
+		<LeaveChange
+			testId="exposure"
+			title={`This amount takes all, or nearly all, of ${exposed === 1 ? "a note" : `${exposed} notes`}`}
+			body="A pick carrying it shows that note's value in public, or nearly, which can tie this bridge to the deposit that made it."
+			offer="Bridge"
+			most={undrained}
+			onOffer={onLeave}
+		/>
+	)
+}
+
+/** `LeaveChange` for one note's own form, past that note's room, once the figure that holds its margin has read. */
+function NoteRoom({ note, amount, onLeave }: { note: PoolNoteView; amount: bigint | null; onLeave(amount: bigint): void }) {
+	const figure = useBridgeable().data
+	const room = figure?.input.room(note)
+	if (room === undefined || amount === null || amount <= room) return null
+	return (
+		<LeaveChange
+			testId="note-room"
+			title="This amount takes all, or nearly all, of this note"
+			body="The bridge shows it in public, which can tie it to the deposit that made this note."
+			offer="Bridge"
+			most={room}
+			onOffer={onLeave}
+		/>
 	)
 }
 

@@ -25,6 +25,24 @@ async function openDialog(app: ReturnType<typeof renderApp>, label: bigint, acti
 }
 
 describe("the action dialogs", () => {
+	test("an unshield past its label's room warns that it takes nearly all of the label, never refuses, and offers the most that leaves change", async () => {
+		const app = renderApp()
+		await signIn(app.user)
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		const field = await dialog.findByLabelText(/Amount/)
+		await app.user.type(field, "40")
+		// The label's 40, 1% off on the 0.01 grid.
+		const warning = await dialog.findByTestId("label-room")
+		expect(warning.textContent).toContain("Unshield 39.6 USDC instead to leave change.")
+		dialog.getByText("This amount takes all, or nearly all, of this label")
+		expect(disabled(dialog.getByRole("button", { name: /^Unshield$/ }))).toBe(false)
+		await app.user.click(dialog.getByRole("button", { name: "Unshield 39.6 USDC" }))
+		expect((field as HTMLInputElement).value).toBe("39.6")
+		await waitFor(() => expect(dialog.queryByTestId("label-room")).toBeNull())
+	})
+
 	test("payee refusals and a note set that changed under a confirmed ragequit send nothing", async () => {
 		const app = renderApp()
 		await signIn(app.user)

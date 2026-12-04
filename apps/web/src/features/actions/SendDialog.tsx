@@ -25,7 +25,7 @@ export function usePlanForm(account: AztecAddress, at: AnswersAt | null, action:
 	const unit = marginUnit(source.deployment.decimals)
 	const limits: SendLimits =
 		rule === "exit"
-			? { maxTxs: MAX_TXS, rule, room: (label, value) => roomOf(value, source.margins.label(label), unit) }
+			? { maxTxs: MAX_TXS, rule, room: (label, value) => roomOf(value, source.margins.label(label, value), unit) }
 			: { maxTxs: MAX_TXS }
 	const room = funds.ready ? sendMax(funds.funds, limits) : null
 	const amount = useAmount(room?.max ?? 0n)

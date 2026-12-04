@@ -6,7 +6,7 @@
  * wallet having seen an earlier one's nullifiers.
  */
 import { splitWithoutDraining } from "@pp/bridge-core/batch"
-import { exitFits, fitsOneTx, inPairs, MAX_LABELS_PER_TX, type PartShape, partShape, spendCap } from "./chunks"
+import { exitFits, fitsOneTx, MAX_LABELS_PER_TX, type PartShape, partShape, spendCap } from "./chunks"
 
 /** One label's part of a send. */
 export interface LabelSend {
@@ -51,8 +51,9 @@ export interface SendPlan<R> {
 	/** The most a send can pay now within the limits. */
 	max: bigint
 	/**
-	 * Under the exit rule, the parts past their label's room whose call shows only such parts: a public amount at or
-	 * near a label's whole balance, or the sum of such amounts, which can tie it to how the labels were funded.
+	 * Under the exit rule, the parts past their label's room: each a public amount at or near a label's whole balance,
+	 * alone or in a pair's sum, which can tie it to how that label was funded. A pair beside a part that leaves change
+	 * still gives it away when the other parts show that part's amount.
 	 */
 	exposed: LabelSend[]
 	/** The most this send pays with no part past its label's room: `max` under a send's rule. */
@@ -142,32 +143,31 @@ export function payLargestFirst(caps: readonly bigint[], amount: bigint): bigint
  */
 const FITS: Record<PlanRule, (parts: readonly PartShape[]) => boolean> = { send: fitsOneTx, exit: exitFits }
 
-type Row = { send: LabelSend; exposed: boolean }
+type Row = { send: LabelSend; exposed: boolean; full: PartShape }
 
 /**
- * A transaction's rows in the order `inPairs` pairs them: each exposed part beside a part that leaves change, while
- * one is left, so its call shows a sum with that part rather than its label's balance alone.
+ * The exit rule's rows in the order `inPairs` pairs them, packed anew: each part past its room beside a part that
+ * leaves change while one is left, so its call shows a sum rather than its label's balance alone; then next-fit into
+ * transactions. A transaction holds an even number of labels, so no pair splits across two.
  */
-function pairedOrder(rows: readonly Row[]): Row[] {
+function exitTxs(rows: readonly Row[]): Row[][] {
 	const [exposed, kept] = [rows.filter((r) => r.exposed), rows.filter((r) => !r.exposed)]
-	const out: Row[] = []
-	for (let i = 0; i < Math.max(exposed.length, kept.length); i++) out.push(...[exposed[i], kept[i]].filter((r): r is Row => !!r))
-	return out
+	const order: Row[] = []
+	for (let i = 0; i < Math.max(exposed.length, kept.length); i++) order.push(...[exposed[i], kept[i]].filter((r): r is Row => !!r))
+	const txs: Row[][] = []
+	for (const row of order) {
+		const last = txs.at(-1)
+		if (last && exitFits([...last, row].map((r) => r.full))) last.push(row)
+		else txs.push([row])
+	}
+	return txs
 }
-
-/** The exposed parts whose call carries no part that leaves change. */
-const exposedCalls = (txs: readonly Row[][]): LabelSend[] =>
-	txs.flatMap((tx) =>
-		inPairs(tx.map((r) => ({ ...r, amount: r.send.amount }))).flatMap((call) =>
-			call.every((r) => r.exposed) ? call.map((r) => r.send) : [],
-		),
-	)
 
 /**
  * Who pays what of `amount`, by the rule. A send's: the fewest labels, largest first, each paying all it can until
  * covered, so the recipient learns the fewest labels. An exit's or an unshield's: the fewest labels whose room covers
  * it, sharing it evenly up to their room, so no ticket or credit shows a label's whole balance; only past their room
- * do the fewest labels pay their whole cap (`splitWithoutDraining`).
+ * do the fewest parts go past it, by the least (`splitWithoutDraining`).
  */
 function split(usable: readonly { payer: Payer }[], amount: bigint, limits: SendLimits) {
 	const caps = usable.map((u) => u.payer.cap)
@@ -178,23 +178,20 @@ function split(usable: readonly { payer: Payer }[], amount: bigint, limits: Send
 }
 
 /**
- * The plan for `amount`, in the transactions `sendMax` packed its labels into (`split` says who pays what). Under the
- * exit rule each transaction's rows come in the order `inPairs` groups them, an exposed part beside one that leaves
- * change while one is left. Refuses `AMOUNT_INVALID` for an amount of zero or less, and `OVER_MAX` for one above `max`.
+ * The plan for `amount` (`split` says who pays what). A send keeps the transactions `sendMax` packed its labels into;
+ * an exit or an unshield packs the labels that pay anew (`exitTxs`), into no more transactions than `sendMax` took.
+ * Refuses `AMOUNT_INVALID` for an amount of zero or less, and `OVER_MAX` for one above `max`.
  */
 export function planSend<R>(funds: readonly LabelFunds<R>[], amount: bigint, limits: SendLimits): SendPlan<R> | PlanRefusal<R> {
 	const { usable, skipped, max } = payers(funds, limits)
 	if (amount <= 0n) return { refuse: "AMOUNT_INVALID", skipped, max }
 	if (amount > max) return { refuse: "OVER_MAX", skipped, max }
 	const { pays, rooms, undrained } = split(usable, amount, limits)
-	const rows: Row[][] = []
-	usable.forEach(({ payer, tx }, i) => {
+	const rows = usable.flatMap(({ payer, tx }, i): (Row & { tx: number })[] => {
 		const pay = pays[i] ?? 0n
-		if (pay > 0n) rows[tx] = [...(rows[tx] ?? []), { send: { label: payer.label, amount: pay }, exposed: pay > (rooms[i] ?? 0n) }]
+		return pay > 0n ? [{ send: { label: payer.label, amount: pay }, exposed: pay > (rooms[i] ?? 0n), full: payer.full, tx }] : []
 	})
-	// Under the exit rule a transaction can pay nothing while a later one pays: room, not cap, picks the labels.
-	const filled = Array.from(rows, (tx) => tx ?? []).filter((tx) => tx.length > 0)
-	const ordered = limits.rule === "exit" ? filled.map(pairedOrder) : filled
-	const exposed = limits.rule === "exit" ? exposedCalls(ordered) : []
-	return { txs: ordered.map((tx) => tx.map((r) => r.send)), skipped, max, exposed, undrained }
+	const exposed = rows.filter((r) => r.exposed).map((r) => r.send)
+	const txs = limits.rule === "exit" ? exitTxs(rows) : [...new Set(rows.map((r) => r.tx))].map((t) => rows.filter((r) => r.tx === t))
+	return { txs: txs.map((tx) => tx.map((r) => r.send)), skipped, max, exposed, undrained }
 }

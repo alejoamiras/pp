@@ -16,6 +16,7 @@ import {
 	useRecipient,
 	useSendClosed,
 	useSpendCap,
+	LabelRoomWarning,
 } from "./shared"
 
 export const SHIELD_ELSEWHERE =
@@ -105,6 +106,13 @@ export function UnshieldDialog({ account, balance, onClose }: Props) {
 			<LabelChip label={balance.label} />
 			<AmountField field={amount} />
 			<SpendCapNote spend={spend} />
+			<LabelRoomWarning
+				label={balance.label}
+				max={spend.max}
+				field={amount}
+				shows="The credit to your public balance shows it,"
+				offer="Unshield"
+			/>
 			<ActionButton variant="primary" disabledReason={closed ?? spend.blocked ?? undefined} prompt={amount.prompt} onClick={send}>
 				Unshield
 			</ActionButton>

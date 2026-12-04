@@ -208,7 +208,7 @@ export interface BatchInput {
 /** The most one bridge can carry now, and the notes no amount picks, by the rule `submitBatch` picks with. */
 export interface Bridgeable {
 	max: bigint
-	/** Never `over-batch`: whether a note past the cap goes depends on the amount, as the last pick may be any note. */
+	/** Never `over-batch`: whether a note past the cap goes depends on the amount, as a pick may be any note. */
 	left: readonly Left[]
 	/** The deployment's most notes per bridge: 1 while batches are off. */
 	maxBatch: number

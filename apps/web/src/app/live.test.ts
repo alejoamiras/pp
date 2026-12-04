@@ -7,7 +7,7 @@ import type { AztecAddress, BridgeRecordView } from "../data/stack-types"
 import { virtualTimer } from "../test-utils/timer"
 import { createLiveStore } from "./live"
 import { createSendLock } from "../data/send-lock"
-import { FIXED_MARGINS } from "../data/margins"
+import { FIXED_MARGINS } from "../data/fixtures/margins"
 
 const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"

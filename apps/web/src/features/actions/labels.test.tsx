@@ -170,14 +170,14 @@ describe("one amount from as many labels as it takes", () => {
 		expect(app.control.state().publicBalances.find((p) => p.owner === ACCOUNTS.aztec)?.amount).toBe(String(usdc(15 + 50)))
 	})
 
-	test("Unshield of everything warns that each label goes whole in a credit of its own, never refuses, and offers the most that leaves change", async () => {
+	test("Unshield of everything warns that it takes all of two labels, never refuses, and offers the most that leaves change", async () => {
 		const app = renderApp({ store: withLabels([10]) })
 		const dialog = await open(app, "Unshield")
 		const field = await dialog.findByLabelText(/Amount/)
 		await app.user.type(field, "50")
 		const warning = await dialog.findByTestId("label-exposure")
-		expect(warning.textContent).toContain("Unshield 49.5 USDC instead to leave change in every label.")
-		dialog.getByText("This amount empties 2 labels in credits of their own")
+		expect(warning.textContent).toContain("Unshield 49.5 USDC instead to leave change.")
+		dialog.getByText("This amount takes all, or nearly all, of 2 labels")
 		expect(disabled(dialog.getByRole("button", { name: "Unshield" }))).toBe(false)
 		await app.user.click(dialog.getByRole("button", { name: "Unshield 49.5 USDC" }))
 		expect((field as HTMLInputElement).value).toBe("49.5")

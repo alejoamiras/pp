@@ -24,6 +24,7 @@ import {
 	usePayee,
 	useSendClosed,
 	useSpendCap,
+	LabelRoomWarning,
 } from "./shared"
 
 const PUBLIC_LABEL = "Leaving to Ethereum is public: it shows this label on Ethereum, next to the payee."
@@ -343,6 +344,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 					<LabelChip label={balance.label} />
 					<AmountField field={amount} />
 					<SpendCapNote spend={spend} />
+					<LabelRoomWarning label={balance.label} max={spend.max} field={amount} shows="The ticket shows it," offer="Withdraw" />
 					<PayeeField field={payee} />
 					<ActionButton
 						variant="primary"

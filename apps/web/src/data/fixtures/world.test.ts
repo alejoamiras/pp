@@ -10,7 +10,7 @@ import { ACCOUNTS, LABELS } from "./seed"
 import { fixtureSessions } from "./session"
 import { createWorld, type KeyValue } from "./world"
 import { createSendLock } from "../send-lock"
-import { FIXED_MARGINS } from "../margins"
+import { FIXED_MARGINS } from "./margins"
 
 function memoryStore(): KeyValue & { dump(): string } {
 	const m = new Map<string, string>()

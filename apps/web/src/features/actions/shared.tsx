@@ -1,3 +1,4 @@
+import { roomOf } from "@pp/bridge-core/batch"
 import { type ReactNode, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp } from "../../app/context"
@@ -13,6 +14,7 @@ import type { AztecAction } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
+import { marginUnit } from "../../data/margins"
 import type { SendHooks } from "../../app/useTx"
 import { AccountTag, ActionButton, Callout, type Fact, Facts, Field, LabelChip, Modal, plainAmount, shortHex } from "../../ui"
 import { useDialogLife } from "./useDialogLife"
@@ -314,6 +316,53 @@ export function OwnerWarning({ payee }: { payee: Address }) {
 		<Callout tone="attn" title="This payee is your pool owner's address">
 			The exit will be linked to that account on Ethereum. Use another address you control to keep them apart.
 		</Callout>
+	)
+}
+
+/**
+ * Warns, never refuses: an amount that takes all, or nearly all, of what a note or a label holds shows it in public.
+ * `most` is the most that leaves change, offered as one click through `onOffer` (none when nothing does).
+ */
+export function LeaveChange(p: { testId: string; title: string; body: string; offer: string; most: bigint; onOffer(most: bigint): void }) {
+	const { source } = useApp()
+	const { decimals, symbol } = source.deployment
+	const most = `${plainAmount(p.most, decimals)} ${symbol}`
+	return (
+		<Callout tone="attn" role="status" title={p.title}>
+			<span data-testid={p.testId}>
+				{p.body} {p.most > 0n ? `${p.offer} ${most} instead to leave change.` : "No smaller amount leaves change."}
+			</span>
+			{p.most > 0n ? (
+				<div className="mt-2">
+					<ActionButton onClick={() => p.onOffer(p.most)}>
+						{p.offer} {most}
+					</ActionButton>
+				</div>
+			) : null}
+		</Callout>
+	)
+}
+
+/** The room of `label` at `value` (what one call can take from it): the most a part takes while leaving change. */
+export function useLabelRoom(label: bigint, value: bigint): bigint {
+	const { source } = useApp()
+	return roomOf(value, source.margins.label(label, value), marginUnit(source.deployment.decimals))
+}
+
+/** `LeaveChange` for one label's own form, past the room of what one call can take from it (`spend.max`). */
+export function LabelRoomWarning(p: { label: bigint; max: bigint; field: ReturnType<typeof useAmount>; shows: string; offer: string }) {
+	const { source } = useApp()
+	const room = useLabelRoom(p.label, p.max)
+	if (p.field.amount === null || p.field.amount <= room) return null
+	return (
+		<LeaveChange
+			testId="label-room"
+			title="This amount takes all, or nearly all, of this label"
+			body={`${p.shows} which can tie it to how this label was funded.`}
+			offer={p.offer}
+			most={room}
+			onOffer={(most) => p.field.setText(plainAmount(most, source.deployment.decimals))}
+		/>
 	)
 }
 

@@ -145,13 +145,13 @@ describe("the main entry", () => {
 	test("names each note the amount spends, with its label, what it takes and what stays, and the bridge spends exactly those", async () => {
 		const app = await home(storeWith(...FIVE))
 		await openMain(app, "205")
-		// Rooms 99, 59, 39 and 29: the fixture's 1 USDC minimum outweighs a 1% margin below 100.
+		// Rooms 98, 58.4, 38.6 and 28.7: 1% off each note, and the fixture's 1 USDC minimum besides.
 		await waitFor(() =>
 			expect(spends()).toEqual([
-				[A.toString(), labelHex(LABELS.bridgeable), "78 USDC", "22 USDC stays in the pool under this label"],
-				[B.toString(), labelHex(LABELS.active), "59 USDC", "1 USDC stays in the pool under this label"],
-				[C.toString(), labelHex(LABELS.shielded), "39 USDC", "1 USDC stays in the pool under this label"],
-				[D.toString(), labelHex(LABELS.revoked), "29 USDC", "1 USDC stays in the pool under this label"],
+				[A.toString(), labelHex(LABELS.bridgeable), "79.3 USDC", "20.7 USDC stays in the pool under this label"],
+				[B.toString(), labelHex(LABELS.active), "58.4 USDC", "1.6 USDC stays in the pool under this label"],
+				[C.toString(), labelHex(LABELS.shielded), "38.6 USDC", "1.4 USDC stays in the pool under this label"],
+				[D.toString(), labelHex(LABELS.revoked), "28.7 USDC", "1.3 USDC stays in the pool under this label"],
 			]),
 		)
 		expect(screen.queryByTestId("exposure")).toBeNull()
@@ -160,22 +160,24 @@ describe("the main entry", () => {
 		const { notes, bridges } = app.control.state()
 		const spent = notes.filter((n) => n.status === "spent").map((n) => n.commitment)
 		expect(spent.sort()).toEqual([A, B, C, D].map(String).sort())
-		expect(bridges.map((b) => b.amount).sort()).toEqual([78n, 59n, 39n, 29n].map((v) => (v * USDC).toString()).sort())
+		expect(bridges.map((b) => b.amount).sort()).toEqual([79_300_000n, 58_400_000n, 38_600_000n, 28_700_000n].map(String).sort())
 	})
 
-	test("an amount past every note's room warns that a note goes whole and offers the most that leaves change, never refusing", async () => {
+	test("an amount past every note's room warns that it takes nearly all of them and offers the most that leaves change, never refusing", async () => {
 		const app = await home(storeWith(B60, C40))
 		await openMain(app, "199")
 		const warning = await screen.findByTestId("exposure")
-		expect(warning.textContent).toContain("Bridge 197 USDC instead to leave change in every note.")
+		expect(warning.textContent).toContain("Bridge 195 USDC instead to leave change.")
+		// Rooms 98, 58.4 and 38.6 cover 195; the 4 past them needs all three notes past their room.
+		screen.getByText("This amount takes all, or nearly all, of 3 notes")
 		expect(formButton().disabled).toBe(false)
-		await app.user.click(screen.getByRole("button", { name: "Bridge 197 USDC" }))
-		expect((screen.getByLabelText(/Amount to bridge/) as HTMLInputElement).value).toBe("197")
+		await app.user.click(screen.getByRole("button", { name: "Bridge 195 USDC" }))
+		expect((screen.getByLabelText(/Amount to bridge/) as HTMLInputElement).value).toBe("195")
 		await waitFor(() => expect(screen.queryByTestId("exposure")).toBeNull())
 		expect(spends().map(([, , amount, stays]) => [amount, stays])).toEqual([
-			["99 USDC", "1 USDC stays in the pool under this label"],
-			["59 USDC", "1 USDC stays in the pool under this label"],
-			["39 USDC", "1 USDC stays in the pool under this label"],
+			["98 USDC", "2 USDC stays in the pool under this label"],
+			["58.4 USDC", "1.6 USDC stays in the pool under this label"],
+			["38.6 USDC", "1.4 USDC stays in the pool under this label"],
 		])
 	})
 
@@ -665,15 +667,15 @@ describe("an amount beside a send or a claim", () => {
 		await openMain(app, "140.003")
 		await screen.findByTestId("linkage")
 		expect(spends().map(([, , amount, stays]) => [amount, stays])).toEqual([
-			["81.003 USDC", "18.997 USDC stays in the pool under this label"],
-			["59 USDC", "1.005 USDC stays in the pool under this label"],
+			["81.603 USDC", "18.397 USDC stays in the pool under this label"],
+			["58.4 USDC", "1.605 USDC stays in the pool under this label"],
 		])
 		app.control.failNext("send", "LOST")
 		await submit(app)
 		await screen.findByTestId("batch-send-facts")
 		expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("140.003 USDC to Aztec")
-		pickRow(A).getByText("81.003")
-		expect(proving.seen.find((a) => a.note === A)?.amount).toBe(81_003_000n)
+		pickRow(A).getByText("81.603")
+		expect(proving.seen.find((a) => a.note === A)?.amount).toBe(81_603_000n)
 	})
 
 	test("of a batched note whose record differs from its pick is the record's on its row, in the header and on the claim card", async () => {
@@ -813,7 +815,7 @@ const fact = (term: string) => screen.getAllByText(term).find((e) => e.tagName =
 /** A batch of A and B, each to its room, bridged to claimable, then a reload over the same store, on Balances; `patch` is the reload's. */
 async function reloadedBatch(store = storeWith(B60), then?: (first: App) => Promise<void>, patch?: (s: DataSource) => DataSource) {
 	const first = await home(store)
-	await openMain(first, "158")
+	await openMain(first, "156.4")
 	await submit(first)
 	await waitFor(() => expect(stage()).toBe("waiting"))
 	act(() => first.control.advance(6))
@@ -859,7 +861,7 @@ describe("a bridge of several notes", () => {
 		const text = card.textContent ?? ""
 		// Each part after the one before it: the total first, then the recipient, each note, and the fee.
 		let at = 0
-		for (const part of ["Total130.009 USDC", "Into", "71.009 USDC", "59 USDC", "FeeSponsored"]) {
+		for (const part of ["Total130.009 USDC", "Into", "71.609 USDC", "58.4 USDC", "FeeSponsored"]) {
 			at = text.indexOf(part, at)
 			expect(at, part).toBeGreaterThanOrEqual(0)
 		}

@@ -8,13 +8,23 @@ import { inPairs } from "../../data/chunks"
 import { changesOf } from "../../data/pending"
 import type { LabelSend } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
-import { ActionButton, Callout, Facts, Modal, plainAmount } from "../../ui"
+import { ActionButton, Facts, Modal, plainAmount } from "../../ui"
 import { useLabelsReason } from "../balances/reasons"
 import { listedAt, PRIVATE_PUBLIC } from "./ExitDialogs"
 import { type PlanForm, usePlanForm } from "./SendDialog"
 import { type EndCopy, FundsSkeleton, Parts, ReadFailed, RoomNote, SendEnd, SendProgress, type SpendWords } from "./SendViews"
 import { type SeriesStep, seriesEnd, stepsOf } from "./series"
-import { AmountField, bound, FailedCallout, OwnerWarning, PayeeField, PublicWithdrawWarning, useFactsOf, usePayee } from "./shared"
+import {
+	AmountField,
+	bound,
+	FailedCallout,
+	LeaveChange,
+	OwnerWarning,
+	PayeeField,
+	PublicWithdrawWarning,
+	useFactsOf,
+	usePayee,
+} from "./shared"
 import { type Series, type SeriesAction, useSendSeries } from "./useSendSeries"
 
 type LabelsAction = Exclude<SeriesAction, "transferPrivate">
@@ -25,9 +35,9 @@ const WORDS: Record<LabelsAction, SpendWords> = {
 }
 
 /** What each call of a one-amount spend makes public, and the button that offers the most it moves leaving change. */
-const CARRIER: Record<LabelsAction, { one: string; many: string; offer: string }> = {
-	exitPrivate: { one: "ticket", many: "tickets", offer: "Withdraw" },
-	unshield: { one: "credit", many: "credits", offer: "Unshield" },
+const CARRIER: Record<LabelsAction, { one: string; offer: string }> = {
+	exitPrivate: { one: "ticket", offer: "Withdraw" },
+	unshield: { one: "credit", offer: "Unshield" },
 }
 
 const END: Record<LabelsAction, EndCopy> = {
@@ -83,41 +93,22 @@ function PlanPreview({ txs, children }: { txs: readonly (readonly LabelSend[])[]
 	)
 }
 
-/**
- * Warns, never refuses: a call that carries only parts past their label's room shows a label's whole balance, or nearly,
- * or a sum of such, which can tie it to how those labels were funded. Offers the most this spend moves without one.
- */
+/** `LeaveChange` for a spend across labels, when the plan takes any part past its label's room. */
 function LabelExposure({ form, action }: { form: PlanForm; action: LabelsAction }) {
 	const { source } = useApp()
 	const plan = form.plan
 	if (!plan || plan.exposed.length === 0) return null
-	const { decimals, symbol } = source.deployment
-	const { one, many, offer } = CARRIER[action]
+	const { one, offer } = CARRIER[action]
 	const n = plan.exposed.length
-	const most = `${plainAmount(plan.undrained, decimals)} ${symbol}`
 	return (
-		<Callout
-			tone="attn"
-			role="status"
-			title={
-				n === 1 ? `This amount empties a label in a ${one} of its own` : `This amount empties ${n} labels in ${many} of their own`
-			}
-		>
-			<span data-testid="label-exposure">
-				A {one} that carries all, or nearly all, of a label's balance, alone or beside another such part, can tie it to how that
-				label was funded.{" "}
-				{plan.undrained > 0n
-					? `${offer} ${most} instead to leave change in every label.`
-					: "No smaller amount avoids it with these labels."}
-			</span>
-			{plan.undrained > 0n ? (
-				<div className="mt-2">
-					<ActionButton onClick={() => form.amount.setText(plainAmount(plan.undrained, decimals))}>
-						{offer} {most}
-					</ActionButton>
-				</div>
-			) : null}
-		</Callout>
+		<LeaveChange
+			testId="label-exposure"
+			title={`This amount takes all, or nearly all, of ${n === 1 ? "a label" : `${n} labels`}`}
+			body={`A ${one} carrying it, alone or in a pair's total, can tie it to how that label was funded.`}
+			offer={offer}
+			most={plan.undrained}
+			onOffer={(most) => form.amount.setText(plainAmount(most, source.deployment.decimals))}
+		/>
 	)
 }
 

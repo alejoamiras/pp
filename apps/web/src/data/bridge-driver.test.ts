@@ -19,7 +19,7 @@ import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort } from "./p
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
 import { createSendLock } from "./send-lock"
-import { FIXED_MARGINS } from "./margins"
+import { FIXED_MARGINS } from "./fixtures/margins"
 
 const OWNER: Address = "0x00000000000000000000000000000000000000a1"
 const SENDER: Address = "0x00000000000000000000000000000000000000b2"
