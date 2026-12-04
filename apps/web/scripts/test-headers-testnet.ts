@@ -85,10 +85,9 @@ export async function assertProxyHonored(proxy: Fake, env: NodeJS.ProcessEnv): P
 		)
 }
 
-/** Answers JSON with headers that must not cross the proxy; 501 on note events, as the mock does. */
-const upstreamAnswer: RequestListener = (req, res) => {
-	const status = req.url?.includes("/public/note-events") ? 501 : 200
-	res.writeHead(status, { "Content-Type": "application/json", "Set-Cookie": "u=1", "X-Upstream": "1" }).end(BODY)
+/** Answers JSON with headers that must not cross the proxy. */
+const upstreamAnswer: RequestListener = (_req, res) => {
+	res.writeHead(200, { "Content-Type": "application/json", "Set-Cookie": "u=1", "X-Upstream": "1" }).end(BODY)
 }
 
 /** A copy of `file` whose bot is `bot` on loopback, and whose ASP is `asp` there too unless it is the operator's. */
@@ -165,6 +164,7 @@ function refusedRequests(port: number, asp: number, chain: number, entrypoint: s
 		["a repeated query key", raw(`/asp/association-set/root?${q}&chainId=${chain}`, host), [404]],
 		["the admin routes", raw("/asp/admin/association-set", host), [404]],
 		["the label status route", raw("/asp/labels/1/status", host), [404]],
+		["the note events route", raw(`/asp/${chain}/public/note-events?entrypoint=${entrypoint}&since=5`, host), [404]],
 		["POST", raw("/bot/v1/snapshots/latest", host, { method: "POST", extra: "Content-Length: 0\r\n\r\n" }), [405]],
 		["HEAD", raw("/bot/v1/snapshots/latest", host, { method: "HEAD" }), [405]],
 	]
@@ -205,12 +205,6 @@ async function assertForwarded(port: number, h: SecurityHeaders, up: Upstreams, 
 				`/association-set/root?chainId=${chain}&entrypoint=${e}`,
 				200,
 			],
-			[
-				up.asp,
-				`/asp/${chain}/public/note-events?since=5&entrypoint=${e}`,
-				`/${chain}/public/note-events?entrypoint=${e}&since=5`,
-				501,
-			],
 		)
 	for (const [fake, path, upstreamPath, status] of routes) {
 		const before = fake.seen.length
@@ -244,7 +238,7 @@ async function assertOperator(port: number, proxy: Fake, chain: number, e: strin
 		[`/asp/${chain}/public/event-snapshot/payload?entrypoint=${flipped}`, 502, UPSTREAM_DOWN.asp, 0],
 		["/asp/public-key", 502, UPSTREAM_DOWN.asp, 1],
 		["/asp/public-key", 502, UPSTREAM_DOWN.asp, 0],
-		[`/asp/${chain}/public/note-events?since=5&entrypoint=${e}`, 501, "note events are read from the chain", 0],
+		[`/asp/${chain}/public/note-events?since=5&entrypoint=${e}`, 404, "not found", 0],
 	]
 	for (const [path, status, body, connects] of asked) {
 		const before = proxy.connects.length

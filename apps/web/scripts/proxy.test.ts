@@ -25,11 +25,6 @@ describe("proxyRoute", () => {
 				`/asp/11155111/public/event-snapshot/payload?entrypoint=${EP}`,
 				`http://127.0.0.1:1/11155111/public/event-snapshot/payload?entrypoint=${EP}`,
 			],
-			[`/asp/11155111/public/note-events?entrypoint=${EP}`, `http://127.0.0.1:1/11155111/public/note-events?entrypoint=${EP}`],
-			[
-				`/asp/11155111/public/note-events?entrypoint=${EP}&since=10&until=20`,
-				`http://127.0.0.1:1/11155111/public/note-events?entrypoint=${EP}&since=10&until=20`,
-			],
 		]
 		for (const [raw, url] of cases) expect(proxyRoute(raw, C)?.url, raw).toBe(url)
 		// The kind picks the operator's allowance for a route; the bot has none.
@@ -38,7 +33,7 @@ describe("proxyRoute", () => {
 				const r = proxyRoute(raw, C)
 				return r?.upstream === "asp" ? r.kind : r?.upstream
 			}),
-		).toEqual(["bot", "bot", "root", "leaves", "public-key", "snapshot", "note-events", "note-events"])
+		).toEqual(["bot", "bot", "root", "leaves", "public-key", "snapshot"])
 		// The entrypoint compares without case and goes up spelled as configured, so every spelling is one upstream URL.
 		const mixed = { ...C, entrypoint: `0x${"aB".repeat(20)}` }
 		for (const spelling of [`0x${"ab".repeat(20)}`, `0x${"AB".repeat(20)}`, `0x${"Ab".repeat(20)}`])
@@ -73,11 +68,9 @@ describe("proxyRoute", () => {
 			`/asp/association-set/root?chainId=11155111&entrypoint=${EP}&`,
 			`/asp/association-set/root?chainId=11155111&entrypoint=${EP.slice(0, 41)}%31`,
 			`/asp/1/public/event-snapshot/payload?entrypoint=${EP}`,
-			`/asp/11155111/public/note-events?entrypoint=${EP}&since=-1`,
-			`/asp/11155111/public/note-events?entrypoint=${EP}&since=1e3`,
-			`/asp/11155111/public/note-events?entrypoint=${EP}&since=${"9".repeat(79)}`,
-			`/asp/11155111/public/note-events?entrypoint=${EP}&since=1+2`,
-			`/asp/11155111%2Fpublic/note-events?entrypoint=${EP}`,
+			// Note events are read from the chain: a query would name the block a sync resumes from.
+			`/asp/11155111/public/note-events?entrypoint=${EP}`,
+			`/asp/11155111/public/note-events?entrypoint=${EP}&since=10&until=20`,
 			"/asp/11155111/public/yield-deposits",
 		]
 		for (const raw of refused) expect(proxyRoute(raw, C), raw).toBeNull()
@@ -120,7 +113,7 @@ describe("forward", () => {
 	)
 
 	test("passes the statuses the page acts on with their bodies, asking for JSON in no encoding as the app and nothing else", async () => {
-		for (const status of [200, 400, 404, 501]) {
+		for (const status of [200, 400, 404]) {
 			const r = await forward(`${base}/status/${status}`)
 			expect(r).toEqual({ ok: true, status, body: expect.any(Uint8Array) })
 			if (r.ok) expect(Buffer.from(r.body).toString()).toBe('{"s":1}')
@@ -136,6 +129,7 @@ describe("forward", () => {
 	test("fails every other status, a redirect, an encoded body, an overflow and a deadline, a stalled body included", async () => {
 		expect(await forward(`${base}/status/500`)).toEqual({ ok: false, reason: "status 500" })
 		expect(await forward(`${base}/status/401`)).toEqual({ ok: false, reason: "status 401" })
+		expect(await forward(`${base}/status/501`)).toEqual({ ok: false, reason: "status 501" })
 		expect(await forward(`${base}/redirect`)).toEqual({ ok: false, reason: "status 302" })
 		expect(await forward(`${base}/gzip`)).toEqual({ ok: false, reason: "content-encoding gzip" })
 		expect(await forward(`${base}/big`, { capBytes: 1024 })).toEqual({ ok: false, reason: "body over 1024 bytes" })

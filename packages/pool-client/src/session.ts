@@ -53,6 +53,17 @@ function noRelayer(): IRelayerInteractor {
 	})
 }
 
+/**
+ * The ASP provider with note events read from the chain alone. A note-events query names the block a sync resumes
+ * from, which an unresolved deposit or ragequit holds in place, so asking the ASP would tie this client's network
+ * address to that note. The SDK's discovery scans the chain whenever this throws.
+ */
+class ChainNoteEvents extends HttpASPDataProvider {
+	override async getNoteEvents(): Promise<never> {
+		throw new Error("note events are read from the chain")
+	}
+}
+
 type SdkPublicClient = ConstructorParameters<typeof ViemRPCInteractor>[0]["publicClient"]
 type SdkWalletClient = ConstructorParameters<typeof ViemWalletInteractor>[0]["walletClient"]
 
@@ -71,7 +82,7 @@ function contracts(pool: PoolConfig, publicClient: PublicClient, merkleService: 
 				}),
 			}
 		: undefined
-	const aspDataProvider = new HttpASPDataProvider({
+	const aspDataProvider = new ChainNoteEvents({
 		aspUrl: pool.aspApiUrl,
 		chainId: pool.chainId,
 		entrypointAddress: pool.entrypoint,

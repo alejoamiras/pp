@@ -12,7 +12,7 @@ const pool = poolConfig(env)
 const OWNER = 8
 const COMMITMENTS = toFunctionSelector(getAbiItem({ abi: POOL_VAULT_VIEWS_ABI, name: "commitments" }) as AbiFunction)
 
-/** Where each scan of the current pass started: its first multi-block log range and the ASP's `since`. */
+/** Where each scan of the current pass started: its first multi-block log range. */
 const starts: bigint[] = []
 /** Each log query of the current pass with the block after its range: the same query from there continues a scan the SDK split. */
 const continued = new Set<string>()
@@ -56,8 +56,6 @@ beforeAll(() => {
 		const call = url.href === new URL(pool.l1Rpc).href && typeof body === "string" ? (JSON.parse(body) as Call) : undefined
 		const answer = call && atEndpoint(call)
 		if (answer) return answer
-		const since = url.pathname.endsWith("/public/note-events") ? url.searchParams.get("since") : null
-		if (since !== null) starts.push(BigInt(since))
 		const real = await realFetch(input, init)
 		await noteHead(call, real)
 		return real

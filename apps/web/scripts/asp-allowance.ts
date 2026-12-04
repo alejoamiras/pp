@@ -11,8 +11,6 @@ export const WINDOW_MS = 5 * 60_000
 /** The proxy forwards one spelling per route, so a target names four URLs; the cap only stops a bug growing the map. */
 export const MAX_URLS = 8
 
-export type AllowedKind = Exclude<AspKind, "note-events">
-
 interface Window {
 	at: number
 	answer: Promise<Forwarded>
@@ -66,7 +64,7 @@ export function aspAllowance(fetchUp: (url: string) => Promise<Forwarded>, rootU
 	let root: bigint | undefined
 	const fresh = (w: Window) => now() - w.at < WINDOW_MS
 
-	async function upstream(url: string, kind: AllowedKind): Promise<Forwarded> {
+	async function upstream(url: string, kind: AspKind): Promise<Forwarded> {
 		const r = await fetchUp(url).catch(
 			(err: unknown): Forwarded => ({ ok: false, reason: err instanceof Error ? err.message : String(err) }),
 		)
@@ -74,7 +72,7 @@ export function aspAllowance(fetchUp: (url: string) => Promise<Forwarded>, rootU
 		return bad === null ? r : { ok: false, reason: bad }
 	}
 
-	function open(url: string, kind: AllowedKind, underRoot?: bigint): Promise<Forwarded> {
+	function open(url: string, kind: AspKind, underRoot?: bigint): Promise<Forwarded> {
 		if (!windows.has(url) && windows.size >= MAX_URLS) return Promise.resolve({ ok: false, reason: `over ${MAX_URLS} ASP URLs` })
 		const w: Window = { at: now(), answer: upstream(url, kind), underRoot }
 		windows.set(url, w)
@@ -95,7 +93,7 @@ export function aspAllowance(fetchUp: (url: string) => Promise<Forwarded>, rootU
 		return open(url, "leaves", windows.get(rootUrl)?.good ? root : undefined)
 	}
 
-	function ask(url: string, kind: AllowedKind): Promise<Forwarded> {
+	function ask(url: string, kind: AspKind): Promise<Forwarded> {
 		const w = windows.get(url)
 		if (w && fresh(w)) return w.answer
 		return kind === "leaves" ? leaves(url) : open(url, kind)

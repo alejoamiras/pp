@@ -24,7 +24,6 @@ const ASP: Record<AspKind, { path: (c: ProxyConfig) => string; query: ReadonlyAr
 	leaves: { path: () => "/association-set/leaves", query: ["chainId", "entrypoint"] },
 	"public-key": { path: () => "/public-key", query: [] },
 	snapshot: { path: (c) => `/${c.chainId}/public/event-snapshot/payload`, query: ["entrypoint"] },
-	"note-events": { path: (c) => `/${c.chainId}/public/note-events`, query: ["entrypoint", "since", "until"] },
 }
 
 /** Pieces that try to climb out, change host, or smuggle a query or fragment. */
@@ -69,7 +68,6 @@ const PREFIX = ["/", "//", "/asp/", "/asp", "/bot/", "/bot/v1/snapshots/", "/asp
 /** A target each route accepts: the SDK's spelling, the keys swapped, the entrypoint in another case. */
 function valid(c: ProxyConfig): fc.Arbitrary<string> {
 	const ep = fc.constantFrom(c.entrypoint, c.entrypoint.toLowerCase(), `0x${c.entrypoint.slice(2).toUpperCase()}`)
-	const block = fc.option(fc.bigInt({ min: 0n, max: 10n ** 78n - 1n }), { nil: undefined })
 	return fc.oneof(
 		fc.constantFrom("latest", "1", "42", "9".repeat(20)).map((s) => `/bot/v1/snapshots/${s}`),
 		fc
@@ -80,12 +78,6 @@ function valid(c: ProxyConfig): fc.Arbitrary<string> {
 			),
 		fc.constant("/asp/public-key"),
 		ep.map((e) => `/asp/${c.chainId}/public/event-snapshot/payload?entrypoint=${e}`),
-		fc
-			.tuple(ep, block, block)
-			.map(
-				([e, s, u]) =>
-					`/asp/${c.chainId}/public/note-events?entrypoint=${e}${s === undefined ? "" : `&since=${s}`}${u === undefined ? "" : `&until=${u}`}`,
-			),
 	)
 }
 
