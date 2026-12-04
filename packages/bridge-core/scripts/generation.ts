@@ -193,7 +193,7 @@ async function deployEvm(l1: L1Ctx, name: string, args: unknown[], nonce?: bigin
 
 type RollupEndpoints = Pick<ExpectedBindings, "inbox" | "outbox" | "rollupVersion">
 
-/** No portal exists while the factory step runs; one bound to another rollup, vault, cap or owner is refused. */
+/** No portal exists while the factory step runs; one bound to another rollup, vault or owner is refused. */
 const expectedBindings = (
 	predicted: FactoryPrediction,
 	hub: string,

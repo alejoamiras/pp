@@ -122,14 +122,18 @@ contract ProcessorPortalTest is PortalFixture {
         assertEq(vault.calls(), 0, "a refused bridge reached the vault");
     }
 
-    /// Inflow has no ceiling: the wire format bounds one bridge, never their sum.
+    /// Inflow has no ceiling: the wire format bounds one bridge, never their sum, and a settle past
+    /// 2^128 accepted still counts and pays exactly.
     function test_bridge_acceptsPastAnySingleBridgeBound() public {
         uint256 most = type(uint128).max;
         for (uint256 i; i < 3; ++i) {
             _bridge(portal, most);
         }
         assertEq(portal.grossAccepted(), 3 * most);
-        assertEq(token.balanceOf(address(portal)), 3 * most);
+        _settlePublicExit(portal, address(0xA11CE), most);
+        assertEq(portal.totalPaid(), most);
+        assertEq(token.balanceOf(address(0xA11CE)), most);
+        assertEq(token.balanceOf(address(portal)), 2 * most);
     }
 
     function test_bridge_refusesAnyPaymentButExact() public {

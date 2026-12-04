@@ -57,6 +57,14 @@ describe("the factory's creation transaction", () => {
 		await expect(check(l1(input))).rejects.toThrow(/^factory creation: the input is/)
 	})
 
+	it("refuses a creation carrying the five constructor arguments of the factory before the cap's removal", async () => {
+		const five = encodeAbiParameters(
+			[{ type: "address" }, { type: "bytes32" }, { type: "address" }, { type: "uint256" }, { type: "address" }],
+			[want.registry, want.hub, want.pool, 10n ** 12n, want.guardian],
+		)
+		await expect(check(l1(concat([BODY, meta("01"), five])))).rejects.toThrow(/^factory creation: the input is/)
+	})
+
 	it("refuses a bridge deploy block after the factory's creation, from which discovery misses PortalCreated", async () => {
 		const input = concat([BODY, meta("01"), args(want)])
 		await expect(check(l1(input), { ...want, deployBlock: CREATED_AT })).resolves.toBeUndefined()
