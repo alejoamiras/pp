@@ -115,19 +115,38 @@ export const ASP_FLOOR_MS = 300_000
 const DRAIN_MS = 10_000
 
 /**
- * Steps `runner` once a second until `signal` aborts, keeping the step in flight in `inflight.step`
- * so teardown can drain it once the wallet under it stops.
+ * Steps `runner` every `pauseMs` until `signal` aborts, keeping the step in flight in `inflight.step`
+ * so teardown can drain it once the wallet under it stops. Rejects with a step's error.
  */
-async function loop(runner: Runner, signal: AbortSignal, inflight: { step?: Promise<unknown> }): Promise<void> {
-	let wake = () => {}
-	const aborted = new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }))
+export async function loop(
+	runner: { step(): Promise<unknown> },
+	signal: AbortSignal,
+	inflight: { step?: Promise<unknown> },
+	pauseMs = 1_000,
+): Promise<void> {
 	while (!signal.aborted) {
 		inflight.step = runner.step()
-		await Promise.race([inflight.step, aborted])
+		await untilAbort(inflight.step, signal)
 		if (signal.aborted) return
-		const timer = setTimeout(() => wake(), 1_000)
-		await Promise.race([new Promise<void>((r) => (wake = r)), aborted])
+		let timer: ReturnType<typeof setTimeout> | undefined
+		await untilAbort(new Promise((r) => (timer = setTimeout(r, pauseMs))), signal)
 		clearTimeout(timer)
+	}
+}
+
+/**
+ * Settles as `p` does, or resolves once `signal` aborts. Its abort listener, and with it every reaction
+ * the race leaves, goes when it settles: one shared abort promise would keep each race's result alive.
+ */
+async function untilAbort(p: Promise<unknown>, signal: AbortSignal): Promise<void> {
+	if (signal.aborted) return
+	let onAbort = () => {}
+	const aborted = new Promise<void>((r) => (onAbort = r))
+	signal.addEventListener("abort", onAbort, { once: true })
+	try {
+		await Promise.race([p, aborted])
+	} finally {
+		signal.removeEventListener("abort", onAbort)
 	}
 }
 

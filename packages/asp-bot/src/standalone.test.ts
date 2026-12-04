@@ -18,6 +18,7 @@ import { SnapshotBook } from "./server"
 import {
 	checkStandaloneConfig,
 	loggedStep,
+	loop,
 	runStandaloneBot,
 	type StandaloneBotConfig,
 	scopedLeaves,
@@ -417,6 +418,36 @@ describe("the standalone bot", () => {
 				throw new Error("the port registry stayed locked")
 			})
 			await expect(failing()).rejects.toThrow("the port registry stayed locked")
+		})
+	})
+
+	describe("the step loop", () => {
+		/** Bun's own collector: a full, synchronous collection. */
+		const collect = () => (globalThis as unknown as { Bun: { gc(sync: boolean): void } }).Bun.gc(true)
+
+		it("keeps nothing a past step resolved to, and an abort ends a step that never settles", async () => {
+			const n = 200
+			const results: WeakRef<object>[] = []
+			let reached = () => {}
+			const atN = new Promise<void>((r) => (reached = r))
+			const runner = {
+				step: async () => {
+					const result = {}
+					results.push(new WeakRef(result))
+					if (results.length < n) return result
+					reached()
+					return new Promise<never>(() => {})
+				},
+			}
+			const controller = new AbortController()
+			const running = loop(runner, controller.signal, {}, 0)
+			await atN
+			await new Promise((r) => setTimeout(r, 0))
+			collect()
+			const kept = results.slice(0, n - 2).filter((r) => r.deref() !== undefined).length
+			controller.abort()
+			await running
+			expect([kept, getEventListeners(controller.signal, "abort").length]).toEqual([0, 0])
 		})
 	})
 })
