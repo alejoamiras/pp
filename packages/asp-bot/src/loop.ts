@@ -264,6 +264,8 @@ export class Poster {
 		if (record.poolRoot !== 0n && !this.book.servesLatest(record.sequence)) {
 			this.log("record_unheld", { sequence: record.sequence, poolRoot: record.poolRoot, birthRoot: record.birthRoot })
 		}
+		// Before `listAt`, whose fallback reads the record's lists, which a landed send may name.
+		this.noteLanded(record)
 		this.ctx.step = "l1Ceiling"
 		const l1Ceiling = await p.l1PublishBlock(tip)
 		this.ctx.step = "l1Block"
@@ -299,7 +301,6 @@ export class Poster {
 	/** Builds the birth set as of `tip`, then decides and, when it says so, posts `at.pool` at `at.e` with it. */
 	private async decideOn(tip: AztecTip, record: RootRecord, at: ListAt, postNow: boolean, l1Ceiling: bigint): Promise<TickResult> {
 		const { pool, e } = at
-		this.noteLanded(record)
 		this.ctx.step = "births"
 		const scan = await this.ports.birthLeaves(tip)
 		this.ctx.counts = scan.counts

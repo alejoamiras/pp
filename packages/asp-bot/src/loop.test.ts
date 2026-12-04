@@ -838,6 +838,42 @@ describe("a tick, edges", () => {
 		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(revoked), l1Block: matched } })
 	})
 
+	it("with a cadence, reads the lists of a send that landed before falling back past a deferred attempt", async () => {
+		const { s, ports, advance } = chain()
+		const bot = new Poster(ports, new SnapshotBook(), {
+			self: SELF,
+			inclusionMarginSec: 144n,
+			listCadenceSec: 900n,
+			aspFloorMs: 300_000,
+			now: () => Number(s.aztecTime) * 1000,
+		})
+		expect((await bot.tick()).post).toBe(true)
+		// A removal goes out and its wait times out before it lands.
+		const landed = [1n, 5n].map(aspLeaf)
+		advance(root(landed), landed)
+		s.aztecTime = 1_300n
+		const post = ports.post
+		let sent: PostArgs | undefined
+		ports.post = async (a, onSent) => {
+			onSent()
+			sent = a
+			throw new Error("post_root: timed out")
+		}
+		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
+		ports.post = post
+		// Over the record still current, set2 only adds, so it waits at the block it matched.
+		advance(root(set2), set2)
+		s.aztecTime = 1_600n
+		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
+		const matched = s.l1.number
+		// The removal lands, and Ethereum moves on inside the floor: against the landed lists, set2 drops label 5.
+		const first = sent as PostArgs
+		s.record = { ...first, root: combineRoots(first.poolRoot, first.birthRoot) }
+		advance(root(set3), set3)
+		ports.aspRootAt = async (e) => (e.number === matched ? root(set2) : s.chainRoot)
+		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, poolRoot: root(set2), l1Block: matched } })
+	})
+
 	it("with a cadence, reads removals over an older record brought back by a rewind only once it holds that record's lists", async () => {
 		for (const relearn of [false, true]) {
 			const { s, ports, advance } = chain()
