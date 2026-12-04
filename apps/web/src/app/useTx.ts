@@ -9,7 +9,9 @@ import { busyCode, type SendLock } from "../data/send-lock"
 import type { DataSource } from "../data/source"
 import {
 	beforeHandoffOutcome,
+	type HeldAction,
 	isFinal,
+	isHeld,
 	PUBLIC_STEP,
 	pastDeadline,
 	pastExpiry,
@@ -313,7 +315,7 @@ function useLanding(source: DataSource, refresh: () => void, setActivity: Activi
 export interface LandedNotice {
 	txHash: Hex
 	from: AztecAddress
-	action: TxAction
+	action: HeldAction
 	amount: bigint
 	recipient?: AztecAddress
 	/** Whether its account's balances were read since it landed. */
@@ -406,7 +408,7 @@ function useLand(lock: SendLock, l: ReturnType<typeof useLanding>) {
 					return read
 				} finally {
 					const { action, amount, recipient } = u
-					const notice = revert ? { from, action, amount, ...(recipient ? { recipient } : {}) } : undefined
+					const notice = revert && isHeld(action) ? { from, action, amount, ...(recipient ? { recipient } : {}) } : undefined
 					if (u.txHash) markLanded(u.txHash, read, notice)
 				}
 			})
@@ -594,8 +596,8 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
  * it reverted in and its receipt, read again then, still reads it reverted in a final block. After an unshield
  * or a private exit reverts, no unshield or private exit, from any account, and after a private exit no public
  * exit either, until the same holds or the node's checkpointed tip has passed its deadline with the transaction
- * still reverted or dropped. After a public exit reverts, no public exit from its account until the same holds
- * as for a shield. Read included instead, a revert lands as a held send read included does. A failed read keeps
+ * still reverted or dropped. After a public exit or a request payment reverts, no send of the same action from its
+ * account until the same holds as for a shield. Read included instead, a revert lands as a held send read included does. A failed read keeps
  * every wait (`REVERT_HOLDS`).
  *
  * A send that may still land holds its account: no send from it until a Refresh the user makes reads

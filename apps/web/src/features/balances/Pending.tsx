@@ -3,7 +3,7 @@ import type { ExpiredNotice, LandedNotice } from "../../app/useTx"
 import { messageOf } from "../../data/errors"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecAddress } from "../../data/stack-types"
-import type { TxAction } from "../../data/tx"
+import type { HeldAction, TxAction } from "../../data/tx"
 import { accountName } from "../../data/wallet/types"
 import { ActionButton, Amount, Callout, formatAmount, plainAmount, StateBadge, shortHex } from "../../ui"
 
@@ -56,25 +56,31 @@ export function TxStatus({ account }: { account: AztecAddress }) {
 	)
 }
 
-/** What each action that waits for finality after a revert is called in a notice. */
-const NOTICE_NOUN: Partial<Record<TxAction, string>> = { unshield: "unshield", exitPrivate: "withdrawal", shield: "shield" }
+const SENT_NOTHING = "Nothing needs sending again"
+const COLLECT_IT = `${SENT_NOTHING}: collect it on Ethereum from Exits once its epoch is proven.`
 
-/** What the person does next once a send they took for failed has landed: never the same send again. */
-function noticeNext(n: LandedNotice): string {
-	if (n.action === "exitPrivate") return "Nothing needs sending again: collect it on Ethereum from Exits once its epoch is proven."
-	if (n.action === "shield")
-		return n.recipient !== undefined && n.recipient !== n.from
-			? "Nothing needs sending again: the recipient sees a new label that reads Not enabled yet until the allow list includes it."
-			: "Nothing needs sending again: the new label reads Not enabled yet until the allow list includes it."
-	return "Nothing needs sending again: the amount went to your public balance."
-}
+/** What each held action is called in a notice, and what the person does next: never the same send again. */
+const NOTICE = {
+	shield: {
+		noun: "shield",
+		next: (n: LandedNotice) =>
+			n.recipient !== undefined && n.recipient !== n.from
+				? `${SENT_NOTHING}: the recipient sees a new label that reads Not enabled yet until the allow list includes it.`
+				: `${SENT_NOTHING}: the new label reads Not enabled yet until the allow list includes it.`,
+	},
+	unshield: { noun: "unshield", next: () => `${SENT_NOTHING}: the amount went to your public balance.` },
+	exitPrivate: { noun: "withdrawal", next: () => COLLECT_IT },
+	exitPublic: { noun: "withdrawal", next: () => COLLECT_IT },
+	payRequest: { noun: "payment", next: () => "Nothing needs paying again: the recipient's wallet finds the payment." },
+} satisfies Record<HeldAction, { noun: string; next(n: LandedNotice): string }>
 
 /** The notice's text for `n`, whose amount is shown in `units`. */
 export function noticeText(n: LandedNotice, units: string): string {
 	const balances = n.read
 		? "The balances here include it."
 		: "Your balances here update once your wallet's read catches up; Refresh reads them again."
-	return `Your ${NOTICE_NOUN[n.action] ?? "transaction"} of ${units} read as reverted, but a later block carried it: it landed. ${balances} ${noticeNext(n)}`
+	const words = NOTICE[n.action]
+	return `Your ${words.noun} of ${units} read as reverted, but a later block carried it: it landed. ${balances} ${words.next(n)}`
 }
 
 /**
