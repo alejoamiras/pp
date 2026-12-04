@@ -62,7 +62,6 @@ const DEPLOYER_L2 = `0x${"7".padStart(64, "0")}`
 const inputs = {
 	registry: "0x1111111111111111111111111111111111111111",
 	pool: "0x2222222222222222222222222222222222222222",
-	lifetimeCap: 10n ** 24n,
 	guardianL1: DEPLOYER,
 	aspRegistry: NO_ASP_REGISTRY,
 } as const
@@ -106,7 +105,6 @@ function chainReads(
 		"implementation.OUTBOX": ROLLUP.outbox,
 		"implementation.ROLLUP_VERSION": ROLLUP.version,
 		"implementation.POOL": inputs.pool,
-		"implementation.LIFETIME_CAP": inputs.lifetimeCap,
 		...overrides,
 	}
 	return async ({ address, functionName }: Read) => {
@@ -370,7 +368,7 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		const reference = await deployGeneration(clean.l1, clean.l2, inputs, cleanJournal)
 		expect(vi.mocked(clean.l1.wallet.deployContract)).toHaveBeenCalledWith(
 			expect.objectContaining({
-				args: [inputs.registry, reference.l2.hub.address, inputs.pool, inputs.lifetimeCap, inputs.guardianL1],
+				args: [inputs.registry, reference.l2.hub.address, inputs.pool, inputs.guardianL1],
 			}),
 		)
 		const stepsBefore = (kind: string) =>
@@ -391,7 +389,6 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 			"implementation.OUTBOX": stranger,
 			"implementation.ROLLUP_VERSION": ROLLUP.version + 1n,
 			"implementation.POOL": stranger,
-			"implementation.LIFETIME_CAP": inputs.lifetimeCap - 1n,
 		}
 		// Every binding on the path that has no other check, and one each on the two paths that do: all
 		// three call the same assertion.

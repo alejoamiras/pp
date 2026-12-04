@@ -217,7 +217,7 @@ test("approval alone stands in the way only while at least one note is left out 
 		max: 0n,
 		left,
 		maxBatch: 4,
-		input: { notes: [], asset: OTHER, busy: new Set(), capacity: 10n, maxBatch: 4 },
+		input: { notes: [], asset: OTHER, busy: new Set(), maxBatch: 4 },
 	})
 	const waiting = { note: 1n, why: "not-approved" } as const
 	expect(awaitsApproval(figure([waiting]))).toBe(true)

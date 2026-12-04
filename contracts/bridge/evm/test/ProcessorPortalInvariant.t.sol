@@ -26,8 +26,8 @@ import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 ///
 /// Every property is checked on real balances, per payee. One invariant function means one campaign.
 /// Each run appends its counts in `afterInvariant`, and `scripts/check-invariant.sh` requires the
-/// campaign totals of Outbox-refused replays, landed forged payouts, cap hits, reserve hits and guard
-/// hits to be non-zero, so a walk that never reaches a property cannot pass for one that holds it.
+/// campaign totals of Outbox-refused replays, landed forged payouts, reserve hits and guard hits to
+/// be non-zero, so a walk that never reaches a property cannot pass for one that holds it.
 contract ProcessorPortalInvariantTest is Test {
     string internal constant STATS_DIR = "out/invariant-stats";
     string internal constant STATS = "out/invariant-stats/ProcessorPortalInvariant.csv";
@@ -56,7 +56,6 @@ contract ProcessorPortalInvariantTest is Test {
             uint256 gross = p.grossAccepted();
             uint256 paid = p.totalPaid();
             assertLe(paid, gross, "paid past accepted");
-            assertLe(gross, handler.CAP(), "accepted past the cap");
             assertEq(t.balanceOf(address(p)), gross - paid + handler.donated(i), "holdings drifted");
             assertEq(handler.receivedBy(i), paid, "payees and totalPaid disagree");
             for (uint256 k; k < 3; ++k) {
@@ -87,7 +86,9 @@ contract PortalHandler is Test {
     address internal constant GUARDIAN = address(0x6A2D);
     address internal constant ROLLUP = address(0x7011);
     bytes32 internal constant SECRET_HASH = bytes32(uint256(0x5EC2E7));
-    uint256 public constant CAP = 1_000_000;
+    /// Bridges move an eighth to a half of it and forged exits up to twice it, so forged payouts
+    /// outrun the reserve within a run.
+    uint256 internal constant SCALE = 1_000_000;
     uint256 public constant VAULT_START = 1 << 128;
 
     struct Ticket {
@@ -122,7 +123,6 @@ contract PortalHandler is Test {
     uint256 internal reverts;
     uint256 internal replays;
     uint256 internal forgedLanded;
-    uint256 internal capHits;
     uint256 internal reserveHits;
     uint256 internal guardHits;
 
@@ -132,7 +132,7 @@ contract PortalHandler is Test {
         IRegistry registry =
             IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), address(outbox))))));
         vault = new MockPoolVault();
-        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), CAP, GUARDIAN);
+        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), GUARDIAN);
         for (uint256 i; i < 2; ++i) {
             tokens[i] = new PlainERC20(i == 0 ? "A" : "B", i == 0 ? "A" : "B");
             tokens[i].mint(address(vault), VAULT_START);
@@ -148,12 +148,11 @@ contract PortalHandler is Test {
         factory.setEntriesPaused(false);
     }
 
-    /// One call in four runs a failing vault mode. Amounts of an eighth to a half of the cap reach it
-    /// within a run: the fuzzer favours edge values, and small ones alone would rarely get there.
+    /// One call in four runs a failing vault mode.
     function bridge(uint256 seed, uint256 amount, uint256 modeSeed) external {
         calls++;
         uint256 i = seed % 2;
-        amount = bound(amount, CAP / 8, CAP / 2);
+        amount = bound(amount, SCALE / 8, SCALE / 2);
         MockPoolVault.Mode m =
             modeSeed % 4 == 0 ? MockPoolVault.Mode(1 + (modeSeed / 4) % 6) : MockPoolVault.Mode.Honest;
         vault.setMode(m, 1);
@@ -172,15 +171,9 @@ contract PortalHandler is Test {
         } catch (bytes memory err) {
             reverts++;
             bytes4 sel = bytes4(err);
-            if (sel == ProcessorPortalImpl.CapExceeded.selector) capHits++;
             if (m == MockPoolVault.Mode.Reenter) {
-                if (sel == ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector) {
-                    guardHits++;
-                } else if (
-                    sel != ProcessorPortalImpl.EntriesPaused.selector && sel != ProcessorPortalImpl.CapExceeded.selector
-                ) {
-                    reentryNotGuarded++;
-                }
+                if (sel == ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector) guardHits++;
+                else if (sel != ProcessorPortalImpl.EntriesPaused.selector) reentryNotGuarded++;
             }
         }
         vault.setMode(MockPoolVault.Mode.Honest, 0);
@@ -228,7 +221,7 @@ contract PortalHandler is Test {
     function settleForged(uint256 seed, uint256 payeeSeed, uint256 amount, bool ragequit, uint256 label) external {
         calls++;
         uint256 i = seed % 2;
-        amount = bound(amount, 1, 2 * CAP);
+        amount = bound(amount, 1, 2 * SCALE);
         uint256 k = payeeSeed % 3;
         (bool ok, bytes memory err) = _publishAndSettle(i, ragequit, payees[k], amount, label);
         if (ok) {
@@ -272,14 +265,12 @@ contract PortalHandler is Test {
         }
     }
 
-    /// `replays,forgedLanded,capHits,reserveHits,guardHits,calls,reverts`, one line per run.
+    /// `replays,forgedLanded,reserveHits,guardHits,calls,reverts`, one line per run.
     function statsLine() external view returns (string memory) {
         return string.concat(
             vm.toString(replays),
             ",",
             vm.toString(forgedLanded),
-            ",",
-            vm.toString(capHits),
             ",",
             vm.toString(reserveHits),
             ",",

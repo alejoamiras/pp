@@ -207,7 +207,6 @@ function deploymentFile(home: string, sections: { pool: boolean; mockAsp?: boole
 		network: { ...OWN.network, l1Rpc: rpc, l1SendRpc: rpc },
 		expected: {
 			guardian: addr(1),
-			lifetimeCap: "1000",
 			l1Deployer: addr(2),
 			l2Deployer: word(3),
 			botPoster: word(4),

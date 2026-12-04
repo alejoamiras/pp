@@ -15,7 +15,6 @@ import { type ForkWallet, forkReader, freshWriter, impersonatedWriter } from "./
 const REPO_ROOT = join(import.meta.dir, "../../..")
 /** No hub exists on the fork; any field-sized recipient serves, and entries open without the hub check. */
 export const HUB_PLACEHOLDER = pad(toHex("sepolia-fork hub"), { size: 32 })
-const LIFETIME_CAP = 10n ** 12n
 const DEPOSIT = 10_000_000n
 /** The entrypoint pulls the vetting fee on top of the deposit (100 bps on both targets' USDC today); twice the deposit covers any fee. */
 const MINTED = 2n * DEPOSIT
@@ -94,7 +93,7 @@ async function mintUsdc(fork: ForkAnvil, usdc: Address, to: ForkWallet, amount: 
 export async function bridgeSide(fork: ForkAnvil, run: RunContext): Promise<{ factory: Address; portal: Address }> {
 	const { abi, bytecode } = artifact("PortalFactory")
 	const guardian = await freshWriter(fork)
-	const args = [run.pins.aztec.registry, HUB_PLACEHOLDER, run.pins.pool.vault, LIFETIME_CAP, guardian.account.address]
+	const args = [run.pins.aztec.registry, HUB_PLACEHOLDER, run.pins.pool.vault, guardian.account.address]
 	const deploy = await guardian.deployContract({ abi, bytecode: bytecode.object, args })
 	const receipt = await forkReader(fork).waitForTransactionReceipt({ hash: deploy })
 	if (receipt.status !== "success" || !receipt.contractAddress) throw new Error("PortalFactory deployment reverted on the fork")

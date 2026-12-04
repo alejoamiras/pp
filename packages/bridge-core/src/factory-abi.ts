@@ -92,7 +92,6 @@ export const PROCESSOR_PORTAL_ABI = [
 	view("OUTBOX", "address"),
 	view("ROLLUP_VERSION", "uint256"),
 	view("POOL", "address"),
-	view("LIFETIME_CAP", "uint256"),
 	view("grossAccepted", "uint256"),
 	view("totalPaid", "uint256"),
 	{
@@ -177,14 +176,6 @@ export const PROCESSOR_PORTAL_ABI = [
 		],
 	},
 	{ type: "error", name: "BadSignalShape", inputs: [] },
-	{
-		type: "error",
-		name: "CapExceeded",
-		inputs: [
-			{ name: "grossAccepted", type: "uint256" },
-			{ name: "amount", type: "uint256" },
-		],
-	},
 	{ type: "error", name: "EntriesPaused", inputs: [] },
 	{
 		type: "error",

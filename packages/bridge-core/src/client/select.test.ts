@@ -17,7 +17,6 @@ const input = (notes: PoolNoteView[], o: Partial<SelectionInput> = {}): Selectio
 	notes,
 	asset: ASSET,
 	busy: new Set(),
-	capacity: 10_000n,
 	maxBatch: MAX_BATCH,
 	...o,
 })
@@ -129,16 +128,10 @@ describe("selectBridgeNotes", () => {
 		expect(selectBridgeNotes(input(five), 75n)).toMatchObject({ left: [{ note: 5n, why: "over-batch" }] })
 	})
 
-	it("caps at the portal's capacity, exactly at it included", () => {
-		expect(selectBridgeNotes(input(four, { capacity: 99n }), 100n)).toMatchObject({ ok: false, code: "OVER_BRIDGEABLE", max: 99n })
-		expect(picks(selectBridgeNotes(input(four, { capacity: 99n }), 99n))).toEqual([[2n, 99n]])
-	})
-
 	it("refuses zero and below, and says when nothing is bridgeable", () => {
 		expect(selectBridgeNotes(input(four), 0n)).toMatchObject({ ok: false, code: "INVALID_AMOUNT", max: 240n })
 		expect(selectBridgeNotes(input(four), -1n)).toMatchObject({ ok: false, code: "INVALID_AMOUNT" })
 		expect(selectBridgeNotes(input([note(1n, 10n, "revoked")]), 5n)).toMatchObject({ ok: false, code: "NOTHING_BRIDGEABLE", max: 0n })
-		expect(selectBridgeNotes(input(four, { capacity: 0n }), 5n)).toMatchObject({ ok: false, code: "NOTHING_BRIDGEABLE", max: 0n })
 	})
 
 	it("clamps maxBatch to 1..MAX_BATCH", () => {

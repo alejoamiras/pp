@@ -4,7 +4,7 @@ Framework-agnostic L1↔L2 bridge logic in TypeScript over `viem` (L1) and `azte
 local-network harness that proves it. No UI framework, no server.
 
 One **generation** per network: an L1 `PortalFactory` (one processor-portal clone per ERC-20, all
-bound to one Privacy Pools vault and lifetime cap) and one L2 `TokenBridgeHub` that registers a token from the factory's attested words and derives its L2
+bound to one Privacy Pools vault) and one L2 `TokenBridgeHub` that registers a token from the factory's attested words and derives its L2
 `LabelledToken`. Every derivable address (portal, hub, L2 token) is a pure function of that pair, and this
 package re-derives it rather than trusting a file.
 
@@ -36,7 +36,7 @@ package re-derives it rather than trusting a file.
 |---|---|
 | `bun run test` | vitest on Bun: pure functions, mocked-L1 orchestrations, the deploy journal, the harness's units. |
 | `bun run typecheck` | `tsc --noEmit -p tsconfig.scripts.json` (src + scripts + test). |
-| `bun run test:integration` | Boots one anvil + `aztec start --local-network`, deploys a generation, and checks its bindings: vault, cap, paused entries, one portal per manifest token. `SANDBOX_L1_RPC` + `SANDBOX_NODE_URL` attach to a network kept up by `sandbox:up`; `PP_SANDBOX_ARTIFACTS` keeps the run's artifacts. |
+| `bun run test:integration` | Boots one anvil + `aztec start --local-network`, deploys a generation, and checks its bindings: vault, paused entries, one portal per manifest token. `SANDBOX_L1_RPC` + `SANDBOX_NODE_URL` attach to a network kept up by `sandbox:up`; `PP_SANDBOX_ARTIFACTS` keeps the run's artifacts. |
 | `bun run test:hub` | Boots a local network of its own and runs the hub on it, block by block: `register_token` and its publish, a claim from a pool withdrawal, a ragequit and a public exit after an unshield, each consumed on the real Outbox, each refused ragequit and public exit, and the private exit's setup-phase refusal and its whole revert when a root changes before inclusion. Two anvil accounts stand in for the factory and the portal, so it needs no vault and no factory deploy. |
 | `bun run test:integration:stack [vitest args]` | The stack suite (`test/integration/stack/`): deploy, bridge, submit, batch, re-proof, journal, the first path, exits, births (a shielded note's birth label through the bot's approval to a checked transfer) and the ragequit CLI, against a stack with its bot: the one `PP_STACK_MANIFEST` names or one `scripts/with-stack.ts` boots and stops. CI runs it in two shards, each under its own stack, with the smoke on the last shard; under `--shard` the suite's sequencer deals whole files by `test/integration/stack/shard-durations.json`, and a `bridge-cases` job then requires every id of `scripts/check-cases.ts`'s `bridge` group across the merged reports. |
 | `bun run stack:durations <run-id>` | Re-records `test/integration/stack/shard-durations.json` from a green CI run's `bridge-stack-report-*` artifacts (`gh` must be signed in; `<report.json>...` reads local vitest JSON reports instead). Run it after a stack file is added, renamed or much changed: a file the record lacks is priced at the record's average, and a name the suite no longer has fails `test:ci-gating`. |
@@ -127,7 +127,7 @@ The sandbox has no Privacy Pools vault yet: the generation binds a placeholder a
 - **The deploy journal is the resume record.** Every irreversible generation step is appended after its
   receipt, stamped with the chain, rollup and deployer; a re-run skips journalled steps and adopts a
   factory or hub that landed before its line was written only when its bindings agree. A factory's
-  bindings are its implementation and hub and the implementation's vault and cap, checked on a fresh
+  bindings are its implementation and hub and the implementation's vault, checked on a fresh
   deploy, an adopted landing and a journalled resume alike. A journal from before a hub or token
   class change is refused by its class-id check, so a sandbox kept across such a change cannot
   resume: boot a fresh one.

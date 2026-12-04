@@ -15,7 +15,6 @@ import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 /// Every refused bridge must leave the vault's money, the clone's counter and the Inbox untouched;
 /// `_assertNothingMoved` checks that against a snapshot taken before the call.
 contract ProcessorPortalFuzzTest is PortalFixture {
-    uint256 internal constant CAP = 1 << 120;
     uint256 internal constant SEED = 1 << 60;
 
     uint256 private heldBefore;
@@ -23,7 +22,7 @@ contract ProcessorPortalFuzzTest is PortalFixture {
     uint256 private sentBefore;
 
     function setUp() public {
-        _deploy(CAP);
+        _deploy();
         _bridge(portal, SEED);
     }
 
@@ -49,22 +48,18 @@ contract ProcessorPortalFuzzTest is PortalFixture {
         _assertNothingMoved();
     }
 
-    /// The wire format bounds the amount first, then the cap bounds what is left of it. The cap counts
-    /// everything ever accepted, so a payout never frees room under it.
-    function testFuzz_bridge_amountAndCap(uint256 amount, uint256 cap, uint256 prior, uint256 paid) public {
-        cap = bound(cap, 1, type(uint128).max);
-        prior = bound(prior, 0, cap);
+    /// Only the wire format bounds the amount: what the clone accepted or paid before never limits it.
+    function testFuzz_bridge_amountRange(uint256 amount, uint256 prior, uint256 paid) public {
+        prior = bound(prior, 0, type(uint128).max);
         paid = bound(paid, 0, prior);
         amount = bound(amount, 0, uint256(type(uint128).max) + 2);
-        _deploy(cap);
+        _deploy();
         if (prior > 0) _bridge(portal, prior);
         if (paid > 0) _settlePublicExit(portal, address(0xA11CE), paid);
         (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, amount, SECRET_HASH);
         _snapshot();
         if (amount == 0 || amount > type(uint128).max) {
             vm.expectRevert(abi.encodeWithSelector(BridgeMessageV1.AmountOutOfRange.selector, amount));
-        } else if (amount > cap - prior) {
-            vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.CapExceeded.selector, prior, amount));
         } else {
             portal.bridgeFromPool(proof, _notes(), SECRET_HASH);
             assertEq(portal.grossAccepted(), prior + amount);

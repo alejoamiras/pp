@@ -106,7 +106,7 @@ export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unsh
  * What a kept revert closes until it can no longer land, each closed action with the code it shows. It ends once
  * `revertVerdict` releases it or the send lands. `timed`: its deadline passing ends it too (`pastDeadline`), sound
  * only for a label-checked spend, whose proof expires `SPEND_WINDOW_S` after an anchor no later than its revert
- * block; a public exit sets no expiry of its own and stays valid for the protocol's lifetime cap. `own`: it closes
+ * block; a public exit sets no expiry of its own and stays valid for the protocol's maximum transaction lifetime. `own`: it closes
  * sends from its own account only. `claims`: claims wait too.
  */
 export type RevertHold = {

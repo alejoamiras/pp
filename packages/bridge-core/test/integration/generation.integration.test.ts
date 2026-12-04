@@ -4,7 +4,7 @@ import type { BridgeBlock } from "../../src/manifest-v2"
 import { INTEGRATION, sandbox } from "./sandbox"
 
 describe.skipIf(!INTEGRATION)("generation", () => {
-	it("binds the vault and cap, starts with entries paused, and creates one portal per manifest token", async () => {
+	it("binds the vault, starts with entries paused, and creates one portal per manifest token", async () => {
 		const { clients, manifest } = await sandbox()
 		expect(await flowGenerationBindings(clients.l1, clients.l2.node, manifest.bridge as BridgeBlock)).toContain("entries paused")
 	})

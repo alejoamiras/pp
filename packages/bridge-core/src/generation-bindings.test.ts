@@ -12,7 +12,6 @@ const expected: ExpectedBindings = {
 	outbox: addr(0x0b),
 	rollupVersion: 4242n,
 	pool: addr(0x90),
-	lifetimeCap: 10n ** 30n,
 	portals: [
 		{ token: addr(0x7001), portal: addr(0xc001) },
 		{ token: addr(0x7002), portal: addr(0xc002) },
@@ -34,7 +33,6 @@ function chain(overrides: Record<string, unknown> = {}) {
 		[`${expected.implementation}.OUTBOX`]: expected.outbox,
 		[`${expected.implementation}.ROLLUP_VERSION`]: expected.rollupVersion,
 		[`${expected.implementation}.POOL`]: expected.pool,
-		[`${expected.implementation}.LIFETIME_CAP`]: expected.lifetimeCap,
 		...Object.fromEntries(
 			expected.portals.flatMap(({ token, portal }) => [
 				[`${expected.factory}.portalOf(${token})`, portal],
@@ -59,7 +57,7 @@ describe("assertGenerationBindings", () => {
 	it("passes a generation whose every binding agrees, case-insensitively", async () => {
 		const { client, reads } = chain()
 		await expect(assertGenerationBindings(client, expected)).resolves.toBeUndefined()
-		expect(reads).toHaveLength(12 + 2 * expected.portals.length)
+		expect(reads).toHaveLength(11 + 2 * expected.portals.length)
 	})
 
 	it("names the first binding that disagrees, and reads no implementation the factory does not point at", async () => {
@@ -70,7 +68,6 @@ describe("assertGenerationBindings", () => {
 			[`${expected.implementation}.FACTORY`, stranger],
 			[`${expected.implementation}.OUTBOX`, stranger],
 			[`${expected.implementation}.ROLLUP_VERSION`, expected.rollupVersion + 1n],
-			[`${expected.implementation}.LIFETIME_CAP`, expected.lifetimeCap + 1n],
 			[`${expected.factory}.portalOf(${second?.token})`, stranger],
 			[`${first?.portal}.underlying`, stranger],
 		]

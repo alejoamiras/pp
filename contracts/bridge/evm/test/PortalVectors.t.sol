@@ -48,7 +48,7 @@ contract PortalVectorsTest is PortalFixture {
     }
 
     function setUp() public {
-        _deploy(type(uint256).max);
+        _deploy();
     }
 
     /// Read once per test into memory: a storage copy of the file costs more per lookup than a run allows.

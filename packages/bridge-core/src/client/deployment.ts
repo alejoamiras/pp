@@ -1,6 +1,6 @@
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { type Address, getAbiItem, type Hex, keccak256, type PublicClient } from "viem"
-import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI } from "../factory-abi"
+import { PORTAL_FACTORY_ABI } from "../factory-abi"
 import { assertGenerationBindings, BindingMismatchError, type BindingsClient, rollupEndpointsOf } from "../generation-bindings"
 import { hubBindingAt, hubPortalAt } from "../hub-l2"
 import { predictPortal } from "../portal-address"
@@ -57,13 +57,10 @@ export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode,
 		const factory = { address: d.factory, abi: PORTAL_FACTORY_ABI } as const
 		const implementation = await reader.readContract({ ...factory, functionName: "IMPLEMENTATION" })
 		if (predictPortal(d.factory, implementation, d.asset) !== d.portal.toLowerCase()) throw new BridgeClientError("DEPLOYMENT_MISMATCH")
-		// The client has no expectation of its own for the guardian or the cap; it takes the chain's,
-		// so what the check binds is the hub, the rollup, the vault and the portal.
-		const [guardian, lifetimeCap] = await Promise.all([
-			reader.readContract({ ...factory, functionName: "owner" }),
-			reader.readContract({ address: implementation, abi: PROCESSOR_PORTAL_ABI, functionName: "LIFETIME_CAP" }),
-		])
-		const expected = { factory: d.factory, implementation, hub: d.hub, guardian, ...rollup, pool: d.poolVault, lifetimeCap }
+		// The client has no expectation of its own for the guardian; it takes the chain's, so what the
+		// check binds is the hub, the rollup, the vault and the portal.
+		const guardian = await reader.readContract({ ...factory, functionName: "owner" })
+		const expected = { factory: d.factory, implementation, hub: d.hub, guardian, ...rollup, pool: d.poolVault }
 		await assertGenerationBindings(reader, { ...expected, portals: [{ token: d.asset, portal: d.portal }] }, "client").catch((e) => {
 			throw e instanceof BindingMismatchError ? new BridgeClientError("DEPLOYMENT_MISMATCH") : e
 		})

@@ -9,7 +9,8 @@ name: _Bridge contracts (reusable)
 # remap regression went unnoticed: the only signal was a local run on a machine that
 # happened to still have a hoisted node_modules.
 #
-# The fork-gated Foundry suites need SEPOLIA_RPC_URL and live testnet state and stay manual.
+# The fork-gated Foundry suite (PortalForkTest) is left out here; the nightly workflow runs it on an
+# anvil fork of a pinned Sepolia block.
 
 on:
   workflow_call:
@@ -64,7 +65,7 @@ jobs:
         run: forge test --no-match-contract Fork --no-match-test '^invariant_'
 
       # Every invariant_ test runs here, not above: the script fails when a campaign never reached a
-      # replay, a forged payout, the cap, the reserve or the guard, which forge alone reports as a pass.
+      # replay, a forged payout, the reserve or the guard, which forge alone reports as a pass.
       - name: invariant campaigns (reach checked)
         run: bash contracts/bridge/evm/scripts/check-invariant.sh
 

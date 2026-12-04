@@ -37,7 +37,7 @@ contract SettleRealOutboxTest is PortalFixture {
 
     function setUp() public {
         real = new Outbox(rollup, VERSION);
-        _deployWith(type(uint128).max, address(real));
+        _deployWith(address(real));
         _bridge(portal, RESERVE);
         aliceLeaf = _leaf(portal, BridgeMessageV1.ragequitContentPreimage(alice, 200, LABEL));
         bobLeaf = _leaf(portal, BridgeMessageV1.exitContentPreimage(bob, 300));

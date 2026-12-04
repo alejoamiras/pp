@@ -19,11 +19,12 @@ import {SymbolicVault} from "./mocks/SymbolicVault.sol";
 /// SYMBOLIC checks for the processor portal (run with `halmos`, not forge): arguments are symbolic,
 /// so each check proves its property over the whole input domain it assumes.
 ///
-///   check_bridge_valid_accountsExactly — a valid bridge credits exactly `amount`, holds exactly
-///     `amount` more, and sends one Inbox message carrying the wire-format preimage's hash
+///   check_bridge_valid_accountsExactly — every wire-valid bridge succeeds (nothing bounds inflow but
+///     the wire format), credits exactly `amount`, holds exactly `amount` more, and sends one Inbox
+///     message carrying the wire-format preimage's hash
 ///   check_settle_anyPause_paysExactly — in either pause state, either settle pays exactly `amount`
 ///     to `payee`, counts it, and consumes the message for the wire-format preimage
-///   check_bridge_{paused,badShape,wrongToken,secretHashOutOfRange,overCap}_revertsBeforePool — each
+///   check_bridge_{paused,badShape,wrongToken,secretHashOutOfRange,wireOutOfRange}_revertsBeforePool — each
 ///     refusal names its own error while the vault is a trap that reverts `VaultCalled` if reached
 ///   check_bridge_inexactPayment_reverts — a short, over or missing payment reverts, sending nothing
 ///   check_settle_aboveReserve_reverts — no settle above `grossAccepted - totalPaid`, paused or not
@@ -44,7 +45,6 @@ contract FormalProcessorPortalTest is Test {
     uint256 internal constant P = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
     address internal constant GUARDIAN = address(0x6A);
     bytes32 internal constant HUB = bytes32(uint256(0x4B));
-    uint256 internal constant CAP = 1 << 127;
     uint256 internal constant SEED = 1 << 100;
 
     PortalFactory internal factory;
@@ -61,9 +61,9 @@ contract FormalProcessorPortalTest is Test {
         IRegistry registry =
             IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), address(outbox))))));
         vault = new SymbolicVault();
-        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), CAP, GUARDIAN);
+        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), GUARDIAN);
         vm.prank(address(factory));
-        harness = new ProcessorPortalHarness(registry, HUB, IPrivacyPoolVault(address(vault)), CAP);
+        harness = new ProcessorPortalHarness(registry, HUB, IPrivacyPoolVault(address(vault)));
         token = new PlainERC20("Tok", "TOK");
         token.mint(address(vault), 1 << 200);
         clone = ProcessorPortalImpl(
@@ -78,9 +78,7 @@ contract FormalProcessorPortalTest is Test {
     function check_bridge_valid_accountsExactly(uint256 nullifier, uint256 change, uint256 amount, bytes32 secretHash)
         public
     {
-        vm.assume(nullifier < P && change < P);
-        vm.assume(amount > 0 && amount <= type(uint128).max && amount <= CAP - clone.grossAccepted());
-        vm.assume(uint256(secretHash) > 0 && uint256(secretHash) < P);
+        _assumeWireValid(nullifier, change, amount, secretHash);
         uint256 gross = clone.grossAccepted();
         uint256 held = token.balanceOf(address(clone));
         uint256 sent = inbox.sent();
@@ -213,22 +211,23 @@ contract FormalProcessorPortalTest is Test {
         );
     }
 
-    /// Every amount the wire format accepts that the cap does not.
-    function check_bridge_overCap_revertsBeforePool(
+    /// Every nullifier or change word ≥ p and every amount outside 1..2^128 − 1, refused in argument
+    /// order: the wire format is the only bound on what one bridge carries.
+    function check_bridge_wireOutOfRange_revertsBeforePool(
         uint256 nullifier,
         uint256 change,
         uint256 amount,
         bytes32 secretHash
     ) public {
-        uint256 gross = clone.grossAccepted();
-        _assumeWireValid(nullifier, change, amount, secretHash);
-        vm.assume(amount > CAP - gross);
+        vm.assume(uint256(secretHash) > 0 && uint256(secretHash) < P);
+        vm.assume(nullifier >= P || change >= P || amount == 0 || amount > type(uint128).max);
         vault.setMode(SymbolicVault.Mode.Trap);
-        _assertBridgeRefused(
-            _signals(nullifier, change, amount, uint160(address(token))),
-            secretHash,
-            abi.encodeWithSelector(ProcessorPortalImpl.CapExceeded.selector, gross, amount)
-        );
+        bytes memory refused = nullifier >= P
+            ? abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, nullifier)
+            : change >= P
+                ? abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, change)
+                : abi.encodeWithSelector(BridgeMessageV1.AmountOutOfRange.selector, amount);
+        _assertBridgeRefused(_signals(nullifier, change, amount, uint160(address(token))), secretHash, refused);
     }
 
     function check_bridge_inexactPayment_reverts(
@@ -239,7 +238,6 @@ contract FormalProcessorPortalTest is Test {
         bytes32 secretHash
     ) public {
         _assumeWireValid(nullifier, change, amount, secretHash);
-        vm.assume(amount <= CAP - clone.grossAccepted());
         vm.assume(mode >= uint8(SymbolicVault.Mode.ShortPay) && mode <= uint8(SymbolicVault.Mode.NoPay));
         vault.setMode(SymbolicVault.Mode(mode));
         uint256 received = mode == uint8(SymbolicVault.Mode.ShortPay)
@@ -316,13 +314,22 @@ contract FormalProcessorPortalTest is Test {
         _expectBridgeRevert(
             valid, bytes32(P), abi.encodeWithSelector(BridgeMessageV1.SecretHashOutOfRange.selector, bytes32(P))
         );
-        uint256 over = CAP - SEED + 1;
         _expectBridgeRevert(
-            _signals(1, 2, over, id),
-            secret,
-            abi.encodeWithSelector(ProcessorPortalImpl.CapExceeded.selector, SEED, over)
+            _signals(P, 2, 1000, id), secret, abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, P)
+        );
+        _expectBridgeRevert(_signals(P - 1, 2, 1000, id), secret, trapped);
+        _expectBridgeRevert(
+            _signals(1, P, 1000, id), secret, abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, P)
+        );
+        _expectBridgeRevert(_signals(1, P - 1, 1000, id), secret, trapped);
+        uint256 over = uint256(type(uint128).max) + 1;
+        _expectBridgeRevert(
+            _signals(1, 2, over, id), secret, abi.encodeWithSelector(BridgeMessageV1.AmountOutOfRange.selector, over)
         );
         _expectBridgeRevert(_signals(1, 2, over - 1, id), secret, trapped);
+        _expectBridgeRevert(
+            _signals(1, 2, 0, id), secret, abi.encodeWithSelector(BridgeMessageV1.AmountOutOfRange.selector, 0)
+        );
     }
 
     function test_canary_honestPaymentAndValidSettlesPass() public {

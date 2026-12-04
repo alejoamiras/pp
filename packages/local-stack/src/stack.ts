@@ -11,7 +11,7 @@ import {
 } from "@pp/bridge-core/deploy"
 import { anvilKey, type LocalNetwork, startLocalNetwork } from "@pp/bridge-core/sandbox"
 import { type PoolEnv, startPoolEnv } from "@pp/pp-env"
-import { type Address, createPublicClient, http, maxUint256, type PublicClient } from "viem"
+import { type Address, createPublicClient, http, type PublicClient } from "viem"
 import { BRIDGE_DEPLOYER_INDEX, POOL_DEPLOYER_INDEX } from "./accounts.ts"
 import { refuseAttach } from "./attach.ts"
 import { BeatPolicy, type ChainView, type L1Tx } from "./beat-policy.ts"
@@ -226,7 +226,6 @@ async function bridgeStep(o: StartStackOptions, faults: BootFaults, b: Booted, t
 		chainId: STACK_CHAIN_ID,
 		pool: { poolVault: b.pool.deployment.pool, asset: b.pool.asset },
 		deployerKey: anvilKey(BRIDGE_DEPLOYER_INDEX),
-		lifetimeCap: maxUint256,
 		forceBlock: async () => {
 			await mineBlock(b.net.nodeUrl, o.signal)
 		},

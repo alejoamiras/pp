@@ -167,8 +167,6 @@ export interface BatchLimits {
 	asset: Address
 	/** Notes one send may carry: 1 where Multicall3's pinned code is missing. */
 	maxBatch: number
-	/** What the portal still accepts before its lifetime cap, read live. */
-	capacity: bigint
 }
 
 /** What a claim's caller showed before the wallet asks: the recipient it sends from and each record's amount. */

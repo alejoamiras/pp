@@ -155,6 +155,7 @@ const recase = (a: string, upper: boolean) => `0x${upper ? a.slice(2).toUpperCas
 const PARTS = [
 	"description",
 	"l1SendRpc",
+	"lifetimeCap",
 	"demoOwner",
 	"demoSender",
 	"shield",
@@ -181,6 +182,7 @@ function shape(f: Json, target: "own" | "pool1", keep: ReadonlySet<Part>, loopba
 	d.target = target as never
 	drop("description", d)
 	drop("l1SendRpc", network)
+	drop("lifetimeCap", expected)
 	drop("demoOwner", expected)
 	drop("demoSender", expected)
 	drop("shield", expected.amounts as Json)

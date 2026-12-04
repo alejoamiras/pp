@@ -8,7 +8,7 @@ import { assertGenerationBindings, type RollupInfoSource, rollupEndpointsOf } fr
 import { hubTokenFor } from "../../src/hub-l2"
 import type { BridgeBlock, ManifestToken } from "../../src/manifest-v2"
 import { registerHub } from "../script-l2"
-import { SANDBOX_LIFETIME_CAP, SANDBOX_POOL } from "./constants"
+import { SANDBOX_POOL } from "./constants"
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
@@ -27,7 +27,6 @@ export async function flowGenerationBindings(l1: L1Ctx, node: RollupInfoSource, 
 			guardian: bridge.l1.guardian as Address,
 			...(await rollupEndpointsOf(node)),
 			pool: SANDBOX_POOL,
-			lifetimeCap: SANDBOX_LIFETIME_CAP,
 			portals: bridge.tokens.map((t) => ({ token: t.erc20 as Address, portal: t.portal as Address })),
 		},
 		"sandbox generation",

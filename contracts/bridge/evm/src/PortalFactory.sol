@@ -19,7 +19,7 @@ import {ProcessorPortalImpl} from "./ProcessorPortalImpl.sol";
 /// L1 sender of every `register` message and the portal address inside it is the one `Clones`
 /// just returned, so the hub learns the L1↔L2 pairing from the deployer of the clone itself — no
 /// party can pair a foreign portal with a real token. Metadata is read once, here, and frozen.
-/// One factory serves one PoolVault and one lifetime cap, both fixed in its implementation.
+/// One factory serves one PoolVault, fixed in its implementation.
 ///
 /// The owner is the guardian: it can pause entries (a delay, never a transfer of funds) and nothing
 /// else; exits are never pausable. Entries start paused: nothing can sweep a clone, so a spend
@@ -47,12 +47,9 @@ contract PortalFactory is Ownable2Step, IPortalFactory {
 
     bool public entriesPaused = true;
 
-    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool, uint256 lifetimeCap, address guardian)
-        Ownable(guardian)
-    {
+    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool, address guardian) Ownable(guardian) {
         if (address(pool) == address(0)) revert ZeroPool();
-        if (lifetimeCap == 0) revert ZeroCap();
-        _implementation = new ProcessorPortalImpl(registry, l2Hub, pool, lifetimeCap);
+        _implementation = new ProcessorPortalImpl(registry, l2Hub, pool);
         IRollup rollup = IRollup(address(registry.getCanonicalRollup()));
         INBOX = rollup.getInbox();
         ROLLUP_VERSION = rollup.getVersion();

@@ -17,7 +17,7 @@ contract PortalGasTest is PortalFixture {
     IPrivacyPoolVault.TransactProof internal proof;
 
     function setUp() public {
-        _deploy(type(uint256).max);
+        _deploy();
         fresh = new PlainERC20("Fresh", "FRSH");
         _bridge(portal, 10_000);
         _settlePublicExit(portal, PAYEE, 1);

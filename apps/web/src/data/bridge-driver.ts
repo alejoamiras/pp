@@ -213,9 +213,8 @@ export interface Bridgeable {
 	input: SelectionInput
 }
 
-/** Whether approval alone stands between the notes and a bridge: none usable, some left out, each waiting on it, and the portal not full. */
-export const awaitsApproval = (f: Bridgeable): boolean =>
-	f.max === 0n && f.input.capacity > 0n && f.left.length > 0 && f.left.every((l) => l.why === "not-approved")
+/** Whether approval alone stands between the notes and a bridge: none usable, some left out, each waiting on it. */
+export const awaitsApproval = (f: Bridgeable): boolean => f.max === 0n && f.left.length > 0 && f.left.every((l) => l.why === "not-approved")
 
 export type Dispatch = (e: BridgeEvent) => void
 
@@ -746,7 +745,7 @@ const busyNotes = (st: State): ReadonlySet<bigint> => new Set([...st.inFlight, .
 /** What a selection reads; its `busy` is taken after these reads, when it runs. */
 async function readSelection(st: State): Promise<Omit<SelectionInput, "busy">> {
 	const [notes, limits] = await Promise.all([st.deps.session.notes(), batchPort(st).limits()])
-	return { notes, asset: limits.asset, capacity: limits.capacity, maxBatch: limits.maxBatch }
+	return { notes, asset: limits.asset, maxBatch: limits.maxBatch }
 }
 
 async function bridgeable(st: State): Promise<Bridgeable> {
@@ -1286,7 +1285,7 @@ export function createBridgeDriver(deps: DriverDeps) {
 		check: (input: CheckInput, dispatch: Dispatch, signal: AbortSignal) => check(st, input, dispatch, signal),
 		follow: (record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal) => follow(st, record, dispatch, signal),
 		claim: (record: BridgeRecordView, dispatch: Dispatch, signal: AbortSignal) => claim(st, record, dispatch, signal),
-		/** The most the main form can bridge now and the notes no amount picks; reads the notes and the portal's capacity. */
+		/** The most the main form can bridge now and the notes no amount picks; reads the notes and the batch limit. */
 		bridgeable: () => bridgeable(st),
 		/**
 		 * The main form's Submit: picks the notes, then sends one as `submit` does or several in one

@@ -59,7 +59,6 @@ async function checkBridge(d: Full, l1: Parameters<typeof checkPoolBindings>[0],
 		registry: d.network.l1Registry,
 		hub: b.hub,
 		pool: d.pool.poolVault,
-		lifetimeCap: d.expected.lifetimeCap,
 		guardian: d.expected.guardian,
 		deployBlock: b.deployBlock,
 	})

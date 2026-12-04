@@ -30,7 +30,6 @@ contract PortalFactoryTest is Test {
     address internal guardian = makeAddr("guardian");
     address internal alice = makeAddr("alice");
     IPrivacyPoolVault internal constant POOL = IPrivacyPoolVault(address(0x9001));
-    uint256 internal constant CAP = type(uint256).max;
 
     CapturingInbox internal inbox;
     CapturingOutbox internal outbox;
@@ -42,7 +41,7 @@ contract PortalFactoryTest is Test {
         inbox = new CapturingInbox();
         outbox = new CapturingOutbox();
         registry = new FakeRegistry(address(new FakeRollup(address(inbox), address(outbox))));
-        factory = new PortalFactory(IRegistry(address(registry)), HUB, POOL, CAP, guardian);
+        factory = new PortalFactory(IRegistry(address(registry)), HUB, POOL, guardian);
         usdc = new PlainERC20("USD Coin", "USDC");
     }
 
@@ -212,19 +211,15 @@ contract PortalFactoryTest is Test {
         assertTrue(factory.entriesPaused());
     }
 
-    function test_constructor_rejectsZeroPoolOrCap() public {
+    function test_constructor_rejectsZeroPool() public {
         vm.expectRevert(IPortalFactory.ZeroPool.selector);
-        new PortalFactory(IRegistry(address(registry)), HUB, IPrivacyPoolVault(address(0)), CAP, guardian);
-        vm.expectRevert(IPortalFactory.ZeroCap.selector);
-        new PortalFactory(IRegistry(address(registry)), HUB, POOL, 0, guardian);
+        new PortalFactory(IRegistry(address(registry)), HUB, IPrivacyPoolVault(address(0)), guardian);
     }
 
-    /// Every clone reads the vault, the cap and the Aztec pointers from the one implementation.
+    /// Every clone reads the vault and the Aztec pointers from the one implementation.
     function test_clone_readsTheGenerationsBindings() public {
-        PortalFactory capped = new PortalFactory(IRegistry(address(registry)), HUB, POOL, 1e12, guardian);
-        ProcessorPortalImpl portal = ProcessorPortalImpl(capped.createPortal(address(usdc)));
+        ProcessorPortalImpl portal = ProcessorPortalImpl(factory.createPortal(address(usdc)));
         assertEq(address(portal.POOL()), address(POOL));
-        assertEq(portal.LIFETIME_CAP(), 1e12);
         assertEq(address(portal.INBOX()), address(inbox));
         assertEq(address(portal.OUTBOX()), address(outbox));
         assertEq(portal.ROLLUP_VERSION(), 4242);

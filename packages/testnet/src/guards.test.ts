@@ -7,6 +7,7 @@ import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount } from "viem
 import { describe, expect, it } from "vitest"
 import {
 	accountHome,
+	assertDeployable,
 	assertForkNode,
 	assertL1Chain,
 	assertNode,
@@ -21,7 +22,7 @@ import { redact } from "./redact"
 import { scratchHome, writeKeyFile } from "./test-support"
 import { toStackManifest } from "./manifest"
 import { loopback } from "./network"
-import { configuredTarget, parseDeployment, serializeDeployment, type TestnetDeployment } from "./schema"
+import { configuredTarget, parseDeployment, requireSections, serializeDeployment, type TestnetDeployment } from "./schema"
 
 const DIR = fileURLToPath(new URL("../deployments/", import.meta.url))
 // Sorted: Bun's readdirSync returns the filesystem's own order, which differs between hosts.
@@ -152,6 +153,15 @@ describe("the deployment file", () => {
 })
 
 describe("the guards", () => {
+	it("deploys a file only with no bridge yet and no lifetime cap, which only generations before its removal record", () => {
+		const recorded = requireSections(own, ["expected", "bridge"])
+		expect(recorded.expected.lifetimeCap).toBeDefined()
+		const fresh = { expected: { ...recorded.expected, lifetimeCap: undefined } }
+		expect(() => assertDeployable(fresh)).not.toThrow()
+		expect(() => assertDeployable({ ...fresh, bridge: recorded.bridge })).toThrow(refusedBy("bridge"))
+		expect(() => assertDeployable({ expected: recorded.expected })).toThrow(refusedBy("expected"))
+	})
+
 	it("pins live URLs by equality and keeps a rehearsal on loopback and chain 31337", () => {
 		expect(() => assertTransport(withNetwork({ l1Rpc: "https://ethereum-sepolia-rpc.publicnode.com/" }), LIVE, true)).toThrow(
 			refusedBy("transport"),

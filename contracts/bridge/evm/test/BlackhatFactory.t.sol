@@ -87,7 +87,6 @@ contract BlackhatFactoryTest is Test {
     address internal constant ALICE = address(0xA11CE);
     uint256 internal constant METADATA_GAS = 100_000;
     IPrivacyPoolVault internal constant POOL = IPrivacyPoolVault(address(0x9001));
-    uint256 internal constant CAP = type(uint256).max;
 
     PortalFactory internal factory;
     CapturingInbox internal inbox;
@@ -95,7 +94,7 @@ contract BlackhatFactoryTest is Test {
     function setUp() public {
         inbox = new CapturingInbox();
         FakeRegistry registry = new FakeRegistry(address(new FakeRollup(address(inbox), address(new CapturingOutbox()))));
-        factory = new PortalFactory(IRegistry(address(registry)), bytes32(uint256(0x4B)), POOL, CAP, GUARDIAN);
+        factory = new PortalFactory(IRegistry(address(registry)), bytes32(uint256(0x4B)), POOL, GUARDIAN);
     }
 
     /// [F-1] Mallory creates the portal for Alice's token first. Every observable — portal address,
@@ -281,7 +280,7 @@ contract BlackhatPortalTest is PortalFixture {
     ProcessorPortalImpl internal clone;
 
     function setUp() public {
-        _deploy(type(uint256).max);
+        _deploy();
         hook = new HookERC20();
         hook.mint(address(vault), 1 << 100);
         clone = ProcessorPortalImpl(factory.createPortal(address(hook)));

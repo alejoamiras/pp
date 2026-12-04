@@ -287,7 +287,7 @@ function batchPort(c: Ctx, proofs: WeakMap<Proved, Attempt>, live: () => void): 
 	return {
 		async limits() {
 			live()
-			return { asset: FIXTURE_ASSET, maxBatch: MAX_BATCH, capacity: (1n << 128n) - 1n }
+			return { asset: FIXTURE_ASSET, maxBatch: MAX_BATCH }
 		},
 		async submit(ps, attempts, on) {
 			live()

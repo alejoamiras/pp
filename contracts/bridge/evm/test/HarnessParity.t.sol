@@ -18,7 +18,6 @@ import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 /// spends a nullifier once, and each proof's context is computed for its own clone. The controls
 /// succeed on both, so a revert the two share cannot pass for agreement.
 contract HarnessParityTest is PortalFixture {
-    uint256 internal constant CAP = 1 << 127;
     uint256 internal constant SEED = 1 << 100;
 
     MockPoolVault internal twinVault;
@@ -44,12 +43,12 @@ contract HarnessParityTest is PortalFixture {
     }
 
     function setUp() public {
-        _deploy(CAP);
+        _deploy();
         twinVault = new MockPoolVault();
         token.mint(address(twinVault), 1 << 200);
         vm.prank(address(factory));
         ProcessorPortalHarness harness =
-            new ProcessorPortalHarness(registry, HUB, IPrivacyPoolVault(address(twinVault)), CAP);
+            new ProcessorPortalHarness(registry, HUB, IPrivacyPoolVault(address(twinVault)));
         twin = ProcessorPortalImpl(
             Clones.cloneDeterministicWithImmutableArgs(address(harness), abi.encodePacked(address(token)), bytes32(0))
         );
@@ -91,7 +90,7 @@ contract HarnessParityTest is PortalFixture {
         _assertSame(a, b);
     }
 
-    /// Bounds put each range edge (0, P, 2^128, the cap) and every vault mode within reach.
+    /// Bounds put each range edge (0, P, 2^128) and every vault mode within reach.
     function testFuzz_bridge_sameOutcome(Spend memory s, bool otherToken, uint8 mode, uint256 delta, bool paused)
         public
     {

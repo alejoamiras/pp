@@ -11,7 +11,12 @@ refuses any other L1 chain, mainnet by name, and any Aztec node but the pinned t
 `expected` addresses and amounts, and the `pool` and `bridge` sections each run adds. `own` is a pool this
 package deploys with pp-env's pinned build and approves through its own mock ASP; operator targets use an
 existing pool and the operator's ASP. A run never edits the checkout: it writes a candidate section to
-`~/.cache/pp/testnet/<target>/<run>/`, which is checked and committed before the next run.
+`~/.cache/pp/testnet/<target>/<run>/`, which is checked and committed before the next run. The files of
+generations 1 to 4 also record `expected.lifetimeCap`, the per-portal cap their factories were built with;
+the factory no longer takes one, nothing reads the field, and `deploy` refuses a file that names it.
+`verify-deployment` checks the factory's creation against `creation-codes.json`, the build this checkout
+deploys, so a file from an older build (generations 1 to 4) is verified from a checkout of the commit that
+deployed it.
 
 The `bridge` section pins the token's `decimals`, `nameWord` and `symbolWord` as the factory registered
 them. `bridge.token` commits to all three: `@pp/testnet/token-pins` derives it from the file alone, under

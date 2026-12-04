@@ -20,7 +20,6 @@ export function openContextOf(d: Full, l1: PublicClient, node: unknown): OpenCon
 		registry: d.bridge.registry,
 		expected: {
 			guardian: d.expected.guardian,
-			lifetimeCap: d.expected.lifetimeCap,
 			pool: d.pool.poolVault,
 			rollup: {
 				l1Registry: d.network.l1Registry,

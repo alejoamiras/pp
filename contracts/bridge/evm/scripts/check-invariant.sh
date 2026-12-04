@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The invariant campaigns, under whatever FOUNDRY_PROFILE is set. Each run of
-# ProcessorPortalInvariant appends `replays,forgedLanded,capHits,reserveHits,guardHits,calls,reverts`
-# to a stats file this invocation owns. A campaign in which the Outbox never refused a replay, no
-# forged payout landed, or the cap, the reserve or the reentrancy guard never refused proves nothing
-# about those paths, so each total must be non-zero. Each PortalFactoryInvariant run appends
+# ProcessorPortalInvariant appends `replays,forgedLanded,reserveHits,guardHits,calls,reverts` to a
+# stats file this invocation owns. A campaign in which the Outbox never refused a replay, no forged
+# payout landed, or the reserve or the reentrancy guard never refused proves nothing about those
+# paths, so each total must be non-zero. Each PortalFactoryInvariant run appends
 # `handoffs,newOwnerPauses,refusedTransfers,refusedAccepts,refusedRenounces` to another; a walk that
 # never handed ownership over, never paused under a new owner, or never had a stranger's transfer,
 # accept or a renounce refused proves nothing about the handoff, so each of those totals must be
@@ -30,11 +30,11 @@ for f in "$stats" "$factory"; do
 	fi
 done
 awk -F, '
-	{ replays += $1; forged += $2; cap += $3; reserve += $4; guard += $5; calls += $6; reverts += $7 }
+	{ replays += $1; forged += $2; reserve += $3; guard += $4; calls += $5; reverts += $6 }
 	END {
 		printf "portal campaign: %d runs, %d handler calls, %d reverted (%.1f%%)\n", NR, calls, reverts, 100 * reverts / calls
-		printf "  replays the Outbox refused %d, forged payouts landed %d, cap hits %d, ExceedsReserve hits %d, guard hits %d\n", replays, forged, cap, reserve, guard
-		if (replays == 0 || forged == 0 || cap == 0 || reserve == 0 || guard == 0) {
+		printf "  replays the Outbox refused %d, forged payouts landed %d, ExceedsReserve hits %d, guard hits %d\n", replays, forged, reserve, guard
+		if (replays == 0 || forged == 0 || reserve == 0 || guard == 0) {
 			print "::error::the portal campaign never reached one of the paths above"
 			exit 1
 		}

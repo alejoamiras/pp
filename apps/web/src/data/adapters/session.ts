@@ -412,8 +412,8 @@ async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from
 function batchPort(c: Ctx, live: () => void): BatchPort {
 	return {
 		async limits() {
-			const { maxBatch, capacity } = await c.client.batchLimits()
-			return { asset: c.asset, maxBatch, capacity }
+			const { maxBatch } = await c.client.batchLimits()
+			return { asset: c.asset, maxBatch }
 		},
 		async submit(ps, attempts, on) {
 			live()

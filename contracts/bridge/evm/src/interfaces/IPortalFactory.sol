@@ -30,7 +30,6 @@ interface IPortalFactory {
     error NoDecimals();
     error RenounceDisabled();
     error ZeroPool();
-    error ZeroCap();
 
     function IMPLEMENTATION() external view returns (address);
     function L2_HUB() external view returns (bytes32);

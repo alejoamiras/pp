@@ -51,7 +51,6 @@ export function expectedOf(a: Record<string, string>, amounts: Amounts): NonNull
 	const at = (name: string) => a[name] as `0x${string}`
 	return {
 		guardian: at("GUARDIAN_KEY"),
-		lifetimeCap: 1_000_000_000_000n,
 		l1Deployer: at("L1_DEPLOYER_KEY"),
 		l2Deployer: at("L2_DEPLOYER_SECRET"),
 		botPoster: at("BOT_POSTER_SECRET"),

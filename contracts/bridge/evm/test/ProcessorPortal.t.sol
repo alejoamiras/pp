@@ -20,7 +20,7 @@ contract ProcessorPortalTest is PortalFixture {
     uint256 internal constant LABEL = 0x1abe1;
 
     function setUp() public {
-        _deploy(type(uint256).max);
+        _deploy();
     }
 
     /// Our declaration must reach the real vault: `0x85afaff4` is `transact` in Privacy Pools v2's
@@ -102,7 +102,10 @@ contract ProcessorPortalTest is PortalFixture {
         }
     }
 
+    /// The wire format is the only bound on what one bridge carries, so each refusal must come before
+    /// the vault: a call the mock counts and then reverts would leave its counter at 0.
     function test_bridge_rangeChecksComeFromTheWireFormat() public {
+        vm.expectCall(address(vault), abi.encodePacked(IPrivacyPoolVault.transact.selector), 0);
         (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, 1000, SECRET_HASH);
         vm.expectRevert(abi.encodeWithSelector(BridgeMessageV1.SecretHashOutOfRange.selector, bytes32(0)));
         portal.bridgeFromPool(proof, _notes(), bytes32(0));
@@ -119,17 +122,20 @@ contract ProcessorPortalTest is PortalFixture {
         proof.pubSignals[0][0] = P;
         vm.expectRevert(abi.encodeWithSelector(BridgeMessageV1.FieldOutOfRange.selector, P));
         portal.bridgeFromPool(proof, _notes(), SECRET_HASH);
-        assertEq(vault.calls(), 0, "a refused bridge reached the vault");
     }
 
-    function test_bridge_neverAcceptsPastTheCap() public {
-        _deploy(1000);
-        _bridge(portal, 600);
-        (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, 401, SECRET_HASH);
-        vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.CapExceeded.selector, 600, 401));
-        portal.bridgeFromPool(proof, _notes(), SECRET_HASH);
-        _bridge(portal, 400);
-        assertEq(portal.grossAccepted(), 1000);
+    /// Inflow has no ceiling: the wire format bounds one bridge, never their sum, and a settle past
+    /// 2^128 accepted still counts and pays exactly.
+    function test_bridge_acceptsPastAnySingleBridgeBound() public {
+        uint256 most = type(uint128).max;
+        for (uint256 i; i < 3; ++i) {
+            _bridge(portal, most);
+        }
+        assertEq(portal.grossAccepted(), 3 * most);
+        _settlePublicExit(portal, address(0xA11CE), most);
+        assertEq(portal.totalPaid(), most);
+        assertEq(token.balanceOf(address(0xA11CE)), most);
+        assertEq(token.balanceOf(address(portal)), 2 * most);
     }
 
     function test_bridge_refusesAnyPaymentButExact() public {

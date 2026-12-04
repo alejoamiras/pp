@@ -11,7 +11,7 @@ import { sendThrough } from "@pp/pp-env/send-path"
 import { isAddressEqual } from "viem"
 import { l1AddressOf, l2AddressOf } from "../accounts"
 import { deployBuildMismatch } from "../creation"
-import { GuardError, readKeys } from "../guards"
+import { assertDeployable, GuardError, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { checkOperator } from "../operator"
 import { BRIDGE_FIELDS } from "../schema"
@@ -25,7 +25,7 @@ await main(async () => {
 	const { file, mode } = cliArgs(process.argv.slice(2), {})
 	const { d, l1 } = await guarded(file, mode, ["expected", "pool"], true)
 	await checkOperator(l1, d)
-	if (d.bridge) throw new GuardError("bridge", "the file already has a bridge; a new generation is a new file")
+	assertDeployable(d)
 	const mismatch = deployBuildMismatch(mode, process.env)
 	if (mismatch) throw new GuardError("build", `the forge build is not the committed one: ${mismatch}`)
 	const { L1_DEPLOYER_KEY, L2_DEPLOYER_SECRET } = readKeys(RUN_KEYS.deploy, mode, { env: process.env }, l1AddressOf)
@@ -46,7 +46,6 @@ await main(async () => {
 		pool: { poolVault: d.pool.poolVault, asset: d.pool.asset },
 		deployerKey,
 		guardian: d.expected.guardian,
-		lifetimeCap: d.expected.lifetimeCap,
 		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake },
 		dataDir,
 		l2Deployer: { secret: l2Secret, salt: SANDBOX_ACTOR_SALT },
