@@ -8,7 +8,7 @@ import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, type ContractBase } from "@aztec-labs/aztec.js/contracts"
 import { TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import { type Address, defineChain, type Hex, isAddressEqual, type Transport } from "viem"
+import { type Address, type ChainFees, defineChain, type Hex, isAddressEqual, type Transport } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { aspRootRegistryArtifact } from "../../src/asp-registry-artifact"
 import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
@@ -38,6 +38,8 @@ export type DeployBridgeOptions = {
 	/** Wraps the deployer's L1 wallet transport, such as a resend when a public gateway refuses a send as
 	 *  rate-limited; default the plain transport, as on a local network. */
 	wrapL1WalletTransport?: (transport: Transport) => Transport
+	/** The deployer's L1 chain `fees`, which price every send of it that names no fees; default viem's estimate, as on a local network. */
+	l1ChainFees?: ChainFees
 	aztecNode: string
 	chainId: number
 	pool: { poolVault: Address; asset: Address }
@@ -88,13 +90,18 @@ const internals = new WeakMap<UnopenedBridge, Internals>()
 
 const lc = (a: string) => a.toLowerCase() as Hex
 
-function l1For(o: DeployBridgeOptions): L1Ctx {
-	const chain = defineChain({
+/** The deployer's L1 chain, its sends priced by `l1ChainFees` when given. */
+export const deployerChain = (o: Pick<DeployBridgeOptions, "chainId" | "l1Rpc" | "l1ChainFees">) =>
+	defineChain({
 		id: o.chainId,
 		name: "stack",
 		nativeCurrency: { decimals: 18, name: "Ether", symbol: "ETH" },
 		rpcUrls: { default: { http: [o.l1Rpc] } },
+		...(o.l1ChainFees && { fees: o.l1ChainFees }),
 	})
+
+function l1For(o: DeployBridgeOptions): L1Ctx {
+	const chain = deployerChain(o)
 	const account = privateKeyToAccount(o.deployerKey)
 	const l1 = createL1Clients({ chain, rpcUrl: o.l1Rpc, account, wrapWalletTransport: o.wrapL1WalletTransport })
 	return { ...l1, account } as unknown as L1Ctx
