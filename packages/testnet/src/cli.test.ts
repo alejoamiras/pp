@@ -457,10 +457,10 @@ describe("every key-reading CLI on a fork", () => {
 		})
 		const home = scratchHome()
 		const r = await cli("fund", [deploymentFile(home, { pool: false }), "--quote", "--rehearse-fork", rpc], home)
-		expect([r.code, /refused: fees: a send now takes a max fee of 1001000000 wei .*above its cap .*run it again/.test(r.out)]).toEqual([
-			2,
-			true,
-		])
+		expect([
+			r.code,
+			/refused: fees: a send now takes a max fee of 1001000000 wei .*above its cap .*that send was not signed/.test(r.out),
+		]).toEqual([2, true])
 	})
 
 	it("fund --quote reads no key: it answers with no key file at all", async () => {

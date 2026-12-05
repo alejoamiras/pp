@@ -196,13 +196,13 @@ export function logDetail(e: unknown): void {
 	for (const line of text.split(/\r\n|\r|\n/, DETAIL_LINES + 1).slice(1)) logLine(`  ${firstLine(line)}`)
 }
 
-/** Runs a CLI body: a guard refusal exits 2 with its reason, any other failure 1, and `body`'s code otherwise. */
-/** pp-env's fee-cap refusal anywhere in `e`'s cause chain, as viem wraps it: nothing was signed. */
+/** pp-env's fee-cap refusal anywhere in `e`'s cause chain, as viem wraps it: the send it priced was not signed. */
 function feeCapIn(e: unknown): FeeCapError | undefined {
 	for (let c = e, depth = 0; c instanceof Error && depth < 16; c = c.cause, depth++) if (c instanceof FeeCapError) return c
 	return undefined
 }
 
+/** Runs a CLI body: a guard refusal exits 2 with its reason, any other failure 1, and `body`'s code otherwise. */
 export async function main(body: () => Promise<number | undefined>): Promise<never> {
 	try {
 		assertNoSeed(process.env)
@@ -210,7 +210,9 @@ export async function main(body: () => Promise<number | undefined>): Promise<nev
 	} catch (e) {
 		const fee = feeCapIn(e)
 		const refusal =
-			e instanceof GuardError ? e : fee && new GuardError("fees", `${fee.message}; wait for fees to fall, then run it again`)
+			e instanceof GuardError
+				? e
+				: fee && new GuardError("fees", `${fee.message}; that send was not signed, and the command stopped there`)
 		logLine(refusal ? refusalLine(refusal) : `failed: ${firstLine(e)}`)
 		process.exit(refusal ? 2 : 1)
 	}

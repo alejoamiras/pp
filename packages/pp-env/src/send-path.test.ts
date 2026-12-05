@@ -342,12 +342,18 @@ describe("a send", () => {
 	it("takes a released nonce only for the same call at strictly higher fees, once, and refuses every other transaction there", async () => {
 		// The endpoint takes every send but one it answers as final, as a node does a repricing it finds underpriced.
 		let final: Hex | undefined
+		// And holds one answer until `answer` runs, so a repricing stays under way meanwhile.
+		let answer = () => {}
+		const held = new Promise<void>((r) => {
+			answer = r
+		})
+		let hold: Hex | undefined
 		send.set((m, p) =>
 			m !== "eth_sendRawTransaction"
 				? { result: null }
 				: p[0] === final
 					? { error: { code: -32000, message: "replacement transaction underpriced" } }
-					: { result: keccak256(p[0] as Hex) },
+					: { result: keccak256(p[0] as Hex), ...(p[0] === hold && { until: held }) },
 		)
 		const log: JournalEntry[] = []
 		const p = path({ visibilityPollMs: 5, journal: (e) => log.push(e) })
@@ -383,7 +389,13 @@ describe("a send", () => {
 		expect(String(failure(await p.send(final).catch((x) => x)).kind)).toBe("conflict")
 		expect(await refusal(repriced)).toMatch(/already sent .* is waiting on it$/)
 		p.reprice(keccak256(stranded))
-		expect(await p.send(repriced)).toBe(keccak256(repriced))
+		hold = repriced
+		const sending = p.send(repriced)
+		// The stranded transaction still holds the nonce, but no second release opens while its repricing is out.
+		await Bun.sleep(20)
+		expect(() => p.reprice(keccak256(stranded))).toThrow(`a repricing of ${keccak256(stranded)}, is still under way`)
+		answer()
+		expect(await sending).toBe(keccak256(repriced))
 		// The release is spent, the stranded hash holds nothing to release, and its bytes never go out again.
 		expect(await refusal(await at({ fee: 20n, tip: 5n }))).toMatch(/already sent .* is waiting on it$/)
 		expect(await refusal(stranded)).toMatch(/already sent .* is waiting on it$/)

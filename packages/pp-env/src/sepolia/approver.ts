@@ -15,7 +15,7 @@ import {
 	type WalletClient,
 } from "viem"
 import { type Fees, l1FeesPerGas, OPS_FEE_CAP_WEI, outbid } from "../l1-fees.ts"
-import type { SendPath } from "../send-path.ts"
+import { type SendPath, SendPathError, type SentTx } from "../send-path.ts"
 import type { Labels } from "./labels.ts"
 import type { Depositors, MockAspPlan } from "./types.ts"
 
@@ -220,10 +220,36 @@ function isUnpaid(err: unknown): boolean {
 }
 
 /**
- * A root post not yet seen to land: its nonce, the highest fees tried there, every hash admitted there
- * (the last holds the nonce), the set it posts, and whether its last wait ran out of time.
+ * A root post not yet seen to land: its nonce, the highest fees that may be out there, the hash the send
+ * path holds the nonce with, every hash that may land there, the set it posts, and whether its last wait
+ * ran out of time.
  */
-type Pending = { nonce: number; fees: Fees; hashes: Hex[]; root: bigint; leaves: readonly bigint[]; timedOut: boolean }
+type Pending = {
+	nonce: number
+	fees: Fees
+	held: Hex
+	hashes: Hex[]
+	root: bigint
+	leaves: readonly bigint[]
+	timedOut: boolean
+}
+
+/**
+ * Awaits `send`. When it fails with a transaction that may still be out (its send ran out of budget
+ * unanswered, or was cut by the path closing), hands that transaction to `strand` before rethrowing.
+ */
+async function sending(send: Promise<Hex>, strand: (out: SentTx) => void): Promise<Hex> {
+	try {
+		return await send
+	} catch (err) {
+		for (let e = err, depth = 0; e instanceof Error && depth < 16; e = e.cause, depth++) {
+			if (!(e instanceof SendPathError)) continue
+			if ((e.kind === "budget" || e.kind === "closed") && e.tx) strand(e.tx)
+			break
+		}
+		throw err
+	}
+}
 
 export type ApproverOptions = ScannerOptions & {
 	labels: Labels
@@ -282,8 +308,7 @@ export function createApprover(o: ApproverOptions) {
 	 * @throws Error when the wait fails, another transaction took the nonce, or the post reverted
 	 */
 	async function landed(p: Pending): Promise<void> {
-		const hash = p.hashes.at(-1) as Hex
-		const receipt = await client.waitForTransactionReceipt({ hash, timeout: receiptTimeoutMs }).catch((err: unknown) => {
+		const receipt = await client.waitForTransactionReceipt({ hash: p.held, timeout: receiptTimeoutMs }).catch((err: unknown) => {
 			stranded = { ...p, timedOut: err instanceof WaitForTransactionReceiptTimeoutError }
 			throw err
 		})
@@ -302,19 +327,21 @@ export function createApprover(o: ApproverOptions) {
 	 */
 	async function recover(s: Pending): Promise<void> {
 		if ((await client.getTransactionCount({ address: wallet.account.address, blockTag: "latest" })) > s.nonce) {
+			// Read strictly: a failed read keeps `s` stranded for the next attempt rather than skip its set.
+			const held = await client.readContract({ address: aspRegistry, abi: REGISTRY_ABI, functionName: "latestASPRoot" })
 			stranded = undefined
-			if ((await latestRoot()) === s.root) publish(s)
+			if (held === s.root) publish(s)
 			return
 		}
 		if (!s.timedOut) return landed(s)
 		const fees = outbid(s.fees, await l1FeesPerGas(client, OPS_FEE_CAP_WEI), OPS_FEE_CAP_WEI)
-		o.path.reprice(s.hashes.at(-1) as Hex)
+		o.path.reprice(s.held)
 		attempted = now()
-		const hash = await write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }).catch((err: unknown) => {
-			stranded = { ...s, fees }
-			throw err
+		// Only a repricing that may be out can land, and must be outbid in turn; any other failure changes nothing.
+		const hash = await sending(write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }), (out) => {
+			stranded = { ...s, fees, hashes: [...s.hashes, out.hash] }
 		})
-		await landed({ ...s, fees, hashes: [...s.hashes, hash] })
+		await landed({ ...s, fees, held: hash, hashes: [...s.hashes, hash] })
 		log(`root ${s.root} posted in ${hash} over ${s.leaves.length} labels, in place of ${s.hashes.join(", ")} at nonce ${s.nonce}`)
 	}
 
@@ -328,10 +355,22 @@ export function createApprover(o: ApproverOptions) {
 		// Stamped at the write alone: hashing and the re-read spend nothing, and a no-op post leaves the window open.
 		attempted = now()
 		const fees = await l1FeesPerGas(client, OPS_FEE_CAP_WEI)
-		const hash = await write(want, setLeaves.length, fees)
+		const sent = (held: Hex, nonce: number, timedOut: boolean): Pending => ({
+			nonce,
+			fees,
+			held,
+			hashes: [held],
+			root: want,
+			leaves: setLeaves,
+			timedOut,
+		})
+		// A send that may be out holds its nonce: the next attempt settles it as one whose wait ran out.
+		const hash = await sending(write(want, setLeaves.length, fees), (out) => {
+			stranded = sent(out.hash, out.nonce, true)
+		})
 		const nonce = o.path.nonceOf(hash)
 		if (nonce === undefined) throw new Error(`updateASPRoot ${hash} went out without the send path`)
-		await landed({ nonce, fees, hashes: [hash], root: want, leaves: setLeaves, timedOut: false })
+		await landed(sent(hash, nonce, false))
 		log(`root ${want} posted in ${hash} over ${setLeaves.length} labels`)
 	}
 

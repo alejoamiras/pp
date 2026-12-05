@@ -14,6 +14,7 @@ import {
 	toHex,
 	type WalletClient,
 } from "viem"
+import { SendPathError } from "../send-path.ts"
 import { createApprover, planAssociationSet } from "./approver.ts"
 import type { Labels } from "./labels.ts"
 
@@ -343,13 +344,19 @@ test("the window runs from the write, not from the slow hashing before it", asyn
 
 type Write = { args: readonly unknown[]; nonce?: number; maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint }
 /** A postman whose writes are logged and answered `hash(99)`, `hash(100)`, …, in turn. */
-const loggingPostman = () => {
+const loggingPostman = (fail?: (w: Write) => Error | undefined) => {
 	const writes: Write[] = []
+	const failed: Write[] = []
 	const postman = {
 		account: { address: POSTMAN },
-		writeContract: async (w: Write) => hash(99 + writes.push(w) - 1),
+		writeContract: async (w: Write) => {
+			const err = fail?.(w)
+			if (!err) return hash(99 + writes.push(w) - 1)
+			failed.push(w)
+			throw err
+		},
 	}
-	return { writes, postman: postman as never }
+	return { writes, failed, postman: postman as never }
 }
 
 test("prices a root post from the blocks' tips, not the endpoint's 2-wei suggestion, under twice the base fee", async () => {
@@ -366,9 +373,9 @@ test("prices a root post from the blocks' tips, not the endpoint's 2-wei suggest
  * A postman whose first post, `hash(99)` at nonce 12, is never seen to land within `receiptTimeoutMs`, then
  * the deposits a tick later; `mined` is its mined count and `latestRoot` the registry's.
  */
-function strandedRig(o: { mined: () => number; latestRoot?: () => bigint }) {
+function strandedRig(o: { mined: () => number; latestRoot?: () => bigint; fail?: (w: Write) => Error | undefined }) {
 	let head = 1
-	const { writes, postman } = loggingPostman()
+	const { writes, failed, postman } = loggingPostman(o.fail)
 	const { released, path } = sendPath()
 	const lines: string[] = []
 	const receipt = (h: Hex) => (h === hash(99) ? null : undefined)
@@ -390,16 +397,25 @@ function strandedRig(o: { mined: () => number; latestRoot?: () => bigint }) {
 		head = 2
 	}
 	const fees = (w: Write) => [w.args[0], w.nonce, w.maxFeePerGas, w.maxPriorityFeePerGas]
-	return { approver, writes, released, lines, grow, fees }
+	return { approver, writes, failed, released, lines, grow, fees }
 }
 
+/** An endpoint's error that viem neither retries nor reads as not found. */
+const rpcError = (message: string) => Object.assign(new Error(message), { code: -32000 })
+
 test("sends a post whose wait ran out of time again at its nonce, outbidding it, and posts the grown set only after", async () => {
-	const { approver, writes, released, lines, grow, fees } = strandedRig({ mined: () => 12 })
+	// The first repricing's write fails, as a send the path refuses does: nothing is admitted.
+	let refusals = 0
+	const fail = (w: Write) => (w.nonce === 12 && refusals++ === 0 ? rpcError("the send path refused it") : undefined)
+	const { approver, writes, failed, released, lines, grow, fees } = strandedRig({ mined: () => 12, fail })
 	expect(await approver.tick().catch((e: Error) => e.name)).toBe("WaitForTransactionReceiptTimeoutError")
 	grow()
+	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send path refused it")
 	await approver.tick()
+	// Tried again at the same price, not a higher one: a write that was not admitted raises nothing to beat.
+	expect(failed.map(fees)).toEqual([writes.map(fees)[1]])
 	// The recovered set is served at once; the grown one waits for the next tick.
-	expect([writes.length, approver.approved(), approver.root(), released]).toEqual([2, [1n], 1n, [hash(99)]])
+	expect([writes.length, approver.approved(), approver.root(), released]).toEqual([2, [1n], 1n, [hash(99), hash(99)]])
 	await approver.tick()
 	const first = [1_176_000n, 1_000_000n]
 	// Strictly above every fee tried at nonce 12: 1.25 times the first post's, plus 1 wei.
@@ -417,10 +433,19 @@ test("sends a post whose wait ran out of time again at its nonce, outbidding it,
 
 test("sends nothing again for a stranded post whose nonce was mined, serving its set if the registry holds its root", async () => {
 	let mined = 12
-	const { approver, writes, released, grow, fees } = strandedRig({ mined: () => mined, latestRoot: () => (mined > 12 ? 1n : 0n) })
+	let reads = 0
+	// The registry's root read fails once just after the nonce is mined: the post stays stranded, its set unserved.
+	const latestRoot = () => {
+		if (mined === 12) return 0n
+		if (reads++ === 0) throw rpcError("call failed")
+		return 1n
+	}
+	const { approver, writes, released, grow, fees } = strandedRig({ mined: () => mined, latestRoot })
 	await approver.tick().catch(() => {})
 	mined = 13
 	grow()
+	expect(await approver.tick().catch((e: Error) => e.name)).toBe("ContractFunctionExecutionError")
+	expect([approver.approved(), approver.root()]).toEqual([[], 0n])
 	await approver.tick()
 	expect([writes.length, approver.approved(), approver.root(), released]).toEqual([1, [1n], 1n, []])
 	await approver.tick()
@@ -431,6 +456,39 @@ test("sends nothing again for a stranded post whose nonce was mined, serving its
 		],
 		[1n, 2n],
 	])
+})
+
+test("settles a post whose send may be out as one whose wait ran out, outbidding each repricing that may be out too", async () => {
+	const writes: Write[] = []
+	// The first post and the first repricing run out of send budget unanswered: either may be out at nonce 12.
+	const outs = [hash(97), hash(98)]
+	const postman = {
+		account: { address: POSTMAN },
+		writeContract: async (w: Write) => {
+			writes.push(w)
+			const out = outs.shift()
+			if (!out) return hash(99)
+			const cause = new SendPathError("budget", `${out} was not admitted`, { hash: out, nonce: 12, sender: POSTMAN })
+			throw new Error("the send failed", { cause })
+		},
+	}
+	const { released, path } = sendPath()
+	const client = fakeClient([deposit(1, OWNER)], {
+		mined: () => 12,
+		receipt: (h) => (h === hash(97) || h === hash(98) ? null : undefined),
+	})
+	const o = { client, wallet: postman as never, path, labels, owners: [OWNER], deployment, log: () => {}, receiptTimeoutMs: 50 }
+	const approver = createApprover(o)
+	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
+	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
+	await approver.tick()
+	// Never a fresh nonce: each send at 12 beats the last one that may be out, and the first post keeps the release.
+	expect(writes.map((w) => [w.nonce, w.maxFeePerGas, w.maxPriorityFeePerGas])).toEqual([
+		[undefined, 1_176_000n, 1_000_000n],
+		[12, 1_470_001n, 1_250_001n],
+		[12, 1_837_502n, 1_562_502n],
+	])
+	expect([released, approver.approved(), approver.root()]).toEqual([[hash(97), hash(97)], [1n], 1n])
 })
 
 test("reads a transaction with two deposits once, and approves none of them", async () => {

@@ -424,12 +424,15 @@ export class SendPath {
 	 * Lets one later transaction take the sender and nonce `hash` holds on this path, if it makes the same
 	 * call (to, data and value) at a strictly higher max fee and tip than `hash`. Any other transaction at
 	 * that nonce stays refused, and a refused one leaves the release open.
-	 * @throws SendPathError (`nonce`) when `hash` holds no nonce here: never sent, or since repriced
+	 * @throws SendPathError (`nonce`) when `hash` holds no nonce here (never sent, or since repriced), or a
+	 *   repricing of it is still under way
 	 */
 	reprice(hash: Hex): void {
 		const h = hash.toLowerCase() as Hex
 		const t = this.terms.get(h)
 		if (!t || this.claimed.get(t.key) !== h) throw new SendPathError("nonce", `refused: ${h} holds no nonce on this send path`)
+		const under = this.repricing.get(t.key)
+		if (under) throw new SendPathError("nonce", `refused: ${under}, a repricing of ${h}, is still under way`)
 		this.released.set(t.key, h)
 	}
 

@@ -78,8 +78,11 @@ pool Forge deployed; the pool deployer's balance bounds them.
 Every other send, and every fee estimate a command reads, is priced by `@pp/pp-env/l1-fees`: a tip from
 the last 20 blocks (the median of each block's 25th-percentile tip, never under 1,000,000 wei) rather than
 the endpoint's suggestion, which on Sepolia is 2 wei, and a max fee of twice the next base fee plus that
-tip. A command whose max fee would pass 1 gwei refuses before signing (exit 2, as `fees`, or `gas` for
-`open`), rather than sign with its headroom or tip cut short. `pause` alone never refuses: a safety pause
+tip. A command whose max fee would pass 1 gwei refuses before signing, rather than sign with its headroom
+or tip cut short: exit 2, as `fees` (`gas` for `open`), naming no rerun, since a command such as `deploy`
+may have sent its earlier steps. `seed` and the canary are the exceptions in how it ends: the pool SDK under
+`seed` and the canary's own client wrap a failed send, so each reports the refusal inside its own failure
+(exit 1; the canary's bridge send as uncertain, since its client takes any failed send as possibly out). `pause` alone never refuses: a safety pause
 must sign in a spike, so its estimate is clamped to 9 gwei, the estimate the guardian is funded to replace
 a pause through, before its own factor of 2 (4 for a replacement). `open` signs at exactly those fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
@@ -143,7 +146,8 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `keys`: a line, name or value of the key file, or a rehearsal's key variable, is not right.
 - `account`: a key is for another account than the file's; for `fund-sponsor`, also an L2 deployer that is
   not deployed.
-- `balance` (`seed`), `fees` (`deploy-pool`) and `gas` (`open`): what the signer holds or would pay. For
+- `balance` (`seed`), `fees` (`deploy-pool`, and any send but `open`'s whose max fee would pass 1 gwei)
+  and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce.
 - `journal`: `deploy`'s journal is already there; `fund-sponsor`'s is held by another run, belongs to
   another chain, portal or deployer, holds a claim secret or secret hash that is not lower-case
