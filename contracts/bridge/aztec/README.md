@@ -116,9 +116,9 @@ What each key can do:
   post a `pool_root` that differs from Ethereum's (visible to anyone who compares), post a length
   other than its list's (a collapsed list then passes the client's check), restore an earlier root at
   another length, keep a prior after a post that drops one label and adds another (the lengths hold,
-  so the dropped label stays spendable against the prior until the next post), or stop posting, which
-  leaves both roots spendable. It cannot change the poster, the admin or the birth intake, and nothing
-  here can mint, burn, move notes or block a claim or a ragequit.
+  so the dropped label stays spendable against the prior until a post that does not keep it), or stop
+  posting, which leaves both roots spendable. It cannot change the poster, the admin or the birth
+  intake, and nothing here can mint, burn, move notes or block a claim or a ragequit.
 - **Admin.** Replace the poster and set the birth intake (zero pauses shields). Replacing the poster
   clears both roots, the lengths, the block and the time for later anchors, at the sequence after the
   record it replaces, so a post prepared against that record can no longer land. Two resets in flight

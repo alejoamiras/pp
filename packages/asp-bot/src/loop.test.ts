@@ -526,6 +526,9 @@ describe("the 11-28 burst on a fake clock", () => {
 			const once = await burst(0n, updates)
 			const held = await burst(BigInt(cadence), updates)
 			expect([...once.broken, ...held.broken]).toEqual([])
+			// The held bot posts at least twice and ends on the API's last root, so the checks below have posts to judge.
+			const last = root(setsOf(updates).at(-1) as bigint[])
+			expect([held.firsts.length >= 2, held.posts.at(-1)?.poolRoot, once.posts.at(-1)?.poolRoot]).toEqual([true, last, last])
 			expect(held.maxAge).toBeLessThanOrEqual(once.maxAge + cadence)
 			// No age releases a hold, so change posts are at least a cadence apart.
 			const times = held.firsts.map((p) => at(p.at))
@@ -1807,6 +1810,21 @@ describe("keep_prior", () => {
 		}
 	})
 
+	it("reads a send as landed only when the record at its sequence holds its roots and lengths", async () => {
+		const t = keeping()
+		expect((await t.bot.tick()).post).toBe(true)
+		const post = t.ports.post
+		t.ports.post = async (a, ack) => {
+			const sent = await post(a, ack)
+			// Another post with other lists took the same sequence, as after a rewind.
+			t.s.record = { ...t.s.record, poolRoot: root(set3), root: combined(set3) }
+			return sent
+		}
+		t.advance(root(set2), set2)
+		expect(await t.bot.tick()).toMatchObject({ post: true, landed: null })
+		expect(t.logs.findLast((l) => l.event === "posted")).not.toHaveProperty("priorRoot")
+	})
+
 	it("names 0 over a record whose lists it does not know, as after a restart", async () => {
 		for (const cadence of [0n, 600n]) {
 			const t = keeping(cadence)
@@ -1899,5 +1917,36 @@ describe("keep_prior", () => {
 		expect((await t.bot.tick()).post).toBe(true)
 		expect([t.s.record.poolRoot, t.s.record.birthRoot, t.keep()]).toEqual([root(set1), root(b), 0n])
 		expect(t.logs.filter((l) => l.event === "births_pending").map((l) => l.removal)).toEqual([undefined, true])
+	})
+
+	it("posts a known pool removal when the birth scan throws, with the record's birth list, and fails the tick for an addition", async () => {
+		const t = keeping()
+		const b = [aspLeaf(70n)]
+		t.ports.birthLeaves = births(b)
+		t.advance(root(set2), set2)
+		expect((await t.bot.tick()).post).toBe(true)
+		t.ports.birthLeaves = async () => Promise.reject(new Error("births read failed"))
+		t.advance(root(set3), set3)
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
+		t.advance(root(set1), set1)
+		expect((await t.bot.tick()).post).toBe(true)
+		expect([t.s.record.poolRoot, t.s.record.birthRoot, t.keep()]).toEqual([root(set1), root(b), 0n])
+		expect(t.logs.filter((l) => l.event === "births_pending").map((l) => [l.error, l.removal])).toEqual([["client Error", true]])
+	})
+
+	it("halts a removal over lists it does not know beside a birth root while a birth is pending, and posts it once the scan judges them", async () => {
+		const t = keeping()
+		const b = [aspLeaf(70n)]
+		t.ports.birthLeaves = births(b)
+		t.advance(root(set2), set2)
+		expect((await t.bot.tick()).post).toBe(true)
+		// Known limit: a fresh process cannot tell a removal from a change, and has no birth list to post beside it.
+		const fresh = new Poster(t.ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n })
+		t.ports.birthLeaves = births(null)
+		t.advance(root(set1), set1)
+		expect(await fresh.tick()).toEqual({ post: false, reason: "births_pending" })
+		t.ports.birthLeaves = births(b)
+		expect((await fresh.tick()).post).toBe(true)
+		expect([t.s.record.poolRoot, t.s.record.birthRoot, t.keep()]).toEqual([root(set1), root(b), 0n])
 	})
 })

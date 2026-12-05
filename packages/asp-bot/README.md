@@ -13,7 +13,13 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root. For
    the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
 3. Builds the approved birth set from the verdicts it kept since its last pin and the blocks after it
-   (see Births), and halts with `births_pending` while a birth is still unjudged.
+   (see Births), and halts with `births_pending` while a birth is still unjudged. A scan that throws
+   fails the tick (`tick_failed`). In either case a pool change that drops a leaf of the record's pool
+   list still posts, with the record's own birth list, and logs `births_pending` with `removal: true`.
+   That needs the bot to know the record's lists, or the record's birth root to be zero. **Known
+   limit:** over a record whose lists it does not know and whose birth root is not zero, as after a
+   restart, an Aztec rewind or a dropped send that landed, a removal waits until the scan judges every
+   birth and stops throwing.
 4. Halts with `size_mismatch` when the record holds one of these roots with a list of another length.
    One root has one honest list, so one of the two lists is collapsed, and the feed must not replace
    the length on chain. It drops the list it fetched and downloads the feed again on a later tick, no
@@ -59,7 +65,7 @@ logged whole. Any other error, from the Aztec node client, viem, the wallet or t
 failure's code from a fixed list (`ECONNREFUSED`, `ETIMEDOUT`, …). The Aztec client puts the host's URL and
 the answer's body into its text, and viem the URL and the request, and a URL can carry a key. A rejection
 that is not an Error is logged as `a rejection that is not an Error`. `births_pending` carries `error` only
-when a read failed; pending reads alone carry none.
+when a read failed or the scan threw; pending reads alone carry none.
 
 The Aztec SDK's own lines are not the bot's: its node client writes a warning with the failed call's error,
 URL included, which `LOG_LEVEL` at `error` would hide only with every other SDK warning, and it takes no

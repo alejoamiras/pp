@@ -82,10 +82,10 @@ const shape = (k: Known): Shape => ({
 })
 
 /** Whether `k`'s lists are the ones `r` names: by roots and lengths, since a LeanIMT root also names a collapsed list. */
-const isOf = (k: Known, r: Shape): boolean => {
-	const o = shape(k)
-	return o.poolRoot === r.poolRoot && o.birthRoot === r.birthRoot && o.poolSize === r.poolSize && o.birthSize === r.birthSize
-}
+const sameShape = (a: Shape, b: Shape): boolean =>
+	a.poolRoot === b.poolRoot && a.birthRoot === b.birthRoot && a.poolSize === b.poolSize && a.birthSize === b.birthSize
+
+const isOf = (k: Known, r: Shape): boolean => sameShape(shape(k), r)
 
 /** Sends held in `pending`, and sequences in `evicted`, in all: sends go at the sequence after the record's. */
 const MAX_PENDING_SENDS = 2 * MAX_HELD_PER_SEQUENCE
@@ -316,17 +316,8 @@ export class Poster {
 	/** Builds the birth set as of `tip`, then decides and, when it says so, posts `at.pool` at `at.e` with it. */
 	private async decideOn(tip: AztecTip, record: RootRecord, at: ListAt, postNow: boolean, l1Ceiling: bigint): Promise<TickResult> {
 		const { pool, e } = at
-		this.ctx.step = "births"
-		const scan = await this.ports.birthLeaves(tip)
-		this.ctx.counts = scan.counts
-		this.watch(scan.counts)
-		// A set missing an unjudged birth would drop it from the next root, so meanwhile only a pool change that may drop
-		// a leaf posts, with the record's own birth list.
-		const pending = scan.error === undefined ? {} : { error: errorText(scan.error) }
-		const kept = scan.leaves ? null : this.birthsForRemoval(record, pool)
-		if (!scan.leaves && !kept) return this.halt("births_pending", pending)
-		if (kept) this.log("births_pending", { ...pending, removal: true })
-		const birthLeaves = kept ?? [...(scan.leaves as bigint[])].sort(ascending)
+		const birthLeaves = await this.birthsAt(tip, record, pool)
+		if (!Array.isArray(birthLeaves)) return birthLeaves
 		const birthRoot = this.birthRoot(birthLeaves)
 		// The feed must not replace a length the record already holds for its root.
 		const mismatch = sizeMismatch(record, pool, birthLeaves, birthRoot)
@@ -424,7 +415,7 @@ export class Poster {
 		this.forgetThrough(args.sequence)
 		const held = this.holding
 		this.holding = false
-		const landed = await this.landed(args.sequence)
+		const landed = await this.landed(args)
 		// A retiring post stops serving the bodies it retired now, not at the next tick.
 		if (landed) this.book.prune(landed)
 		const prior = landed ? { priorRoot: landed.priorRoot } : {}
@@ -432,11 +423,11 @@ export class Poster {
 		return { post: true, args, landed }
 	}
 
-	/** The record at the checkpointed tip when it is the one at `sequence`; `null` otherwise or when a read fails. */
-	private async landed(sequence: bigint): Promise<RootRecord | null> {
+	/** The record at the checkpointed tip when it is this send's, at its sequence with its roots and lengths; `null` otherwise or when a read fails. */
+	private async landed(args: PostArgs): Promise<RootRecord | null> {
 		try {
 			const r = await this.ports.record((await this.ports.tip()).hash)
-			return r.sequence === sequence ? r : null
+			return r.sequence === args.sequence && sameShape(r, args) ? r : null
 		} catch {
 			return null
 		}
@@ -531,6 +522,33 @@ export class Poster {
 	private keepPrior(record: RootRecord, pool: Pool, birthLeaves: readonly bigint[]): bigint {
 		const k = this.known(record)
 		return k && !drops(k.lists.pool, pool.leaves) && !drops(k.lists.birth, birthLeaves) ? record.root : 0n
+	}
+
+	/**
+	 * The birth list to post: the scan's, sorted. A set missing an unjudged birth would drop it from the next root, so
+	 * while a birth is unjudged or the scan fails, only a pool change that may drop a leaf posts, with the record's own
+	 * birth list; otherwise a pending scan halts the tick and a failed one throws.
+	 */
+	private async birthsAt(tip: AztecTip, record: RootRecord, pool: Pool): Promise<bigint[] | TickResult> {
+		this.ctx.step = "births"
+		let scan: BirthScan
+		try {
+			scan = await this.ports.birthLeaves(tip)
+		} catch (err) {
+			// A scan cut short by teardown stays a failure: nothing posts once teardown has begun.
+			const kept = this.stopping() ? null : this.birthsForRemoval(record, pool)
+			if (!kept) throw err
+			this.log("births_pending", { error: errorText(err), removal: true })
+			return kept
+		}
+		this.ctx.counts = scan.counts
+		this.watch(scan.counts)
+		if (scan.leaves) return [...scan.leaves].sort(ascending)
+		const pending = scan.error === undefined ? {} : { error: errorText(scan.error) }
+		const kept = this.birthsForRemoval(record, pool)
+		if (!kept) return this.halt("births_pending", pending)
+		this.log("births_pending", { ...pending, removal: true })
+		return kept
 	}
 
 	/**
