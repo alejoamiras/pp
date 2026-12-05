@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "bun:test"
 import { createPublicClient, createWalletClient, custom, maxUint256, toHex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
-import { FeeCapError, l1ChainFees, l1FeesPerGas, MIN_TIP_WEI, OPS_FEE_CAP_WEI, outbid } from "./l1-fees.ts"
+import { FeeCapError, l1ChainFees, l1FeesPerGas, MAX_TIP_WEI, MIN_TIP_WEI, OPS_FEE_CAP_WEI, outbid } from "./l1-fees.ts"
 import { stub } from "./send-path.fixtures.ts"
 import { sepolia } from "./sepolia/chain.ts"
 import { sepoliaWallet } from "./sepolia/wallet.ts"
@@ -34,11 +34,12 @@ function answersOf(o: { base: bigint; tips: bigint[] }): Record<string, unknown>
 	}
 }
 
-function endpoint(o: { base: bigint; tips: bigint[] }) {
+/** `o`'s endpoint, which serves none of the `unserved` methods. */
+function endpoint(o: { base: bigint; tips: bigint[] }, unserved: string[] = []) {
 	const answers = answersOf(o)
 	return custom({
 		request: async ({ method }: { method: string }) => {
-			if (method in answers) return answers[method]
+			if (method in answers && !unserved.includes(method)) return answers[method]
 			// Not found, which viem neither retries nor fills from, as through the send path.
 			throw Object.assign(new Error(`unserved: ${method}`), { code: -32601 })
 		},
@@ -87,6 +88,23 @@ describe("an L1 send's fees", () => {
 			maxFeePerGas: 9n * cap,
 			maxPriorityFeePerGas: 9n * cap,
 		})
+	})
+
+	it("hold the tip to 9 gwei under any cap, and price a pause from the latest block when the fee history fails", async () => {
+		const gwei = 1_000_000_000n
+		// The pool deploy's sends after forge carry no cap, yet their tip stops at 9 gwei in a spike that pays 20.
+		const spike = createPublicClient({ transport: endpoint({ base: 50n * gwei, tips: Array(20).fill(20n * gwei) }) })
+		expect(await l1FeesPerGas(spike, maxUint256)).toEqual({
+			maxFeePerGas: 100n * gwei + MAX_TIP_WEI,
+			maxPriorityFeePerGas: MAX_TIP_WEI,
+		})
+		// A pause still signs, at the floor tip over the latest block's base fee; an operational send does not.
+		const blind = createPublicClient({ transport: endpoint({ base: 3n * gwei, tips: [] }, ["eth_feeHistory"]) })
+		expect(await l1FeesPerGas(blind, 9n * gwei, "clamp")).toEqual({
+			maxFeePerGas: 6n * gwei + MIN_TIP_WEI,
+			maxPriorityFeePerGas: MIN_TIP_WEI,
+		})
+		expect(await l1FeesPerGas(blind, OPS_FEE_CAP_WEI).catch((e: Error) => e.message)).toMatch(/eth_feeHistory/)
 	})
 
 	it("replace a pending send strictly above it in both fields, at the fresh estimate when that is higher, never past the cap", () => {

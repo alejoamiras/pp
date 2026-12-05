@@ -22,6 +22,11 @@ export const TIP_PERCENTILE = 25
  * the 7,168 Sepolia blocks to 2026-12-05, and costs 0.0000001 ETH at 100,000 gas.
  */
 export const MIN_TIP_WEI = 1_000_000n
+/**
+ * The highest tip a send offers, the 9 gwei a guardian is funded to pause through: a send whose max fee
+ * no cap bounds (the pool deploy's after forge) pays no more for priority than a pause can.
+ */
+export const MAX_TIP_WEI = 9_000_000_000n
 /** The max fee holds this many times the next block's base fee: about six full blocks of +12.5 % each. */
 const BASE_HEADROOM = 2n
 
@@ -62,25 +67,39 @@ const median = (xs: readonly bigint[]): bigint => {
 
 /**
  * What a price above the cap does: `refuse` signs nothing, so no send goes out with its headroom or tip
- * cut short; `clamp` holds the max fee to the cap, for a send that must go out whatever the price.
+ * cut short; `clamp` holds the max fee to the cap, for a send that must go out whatever the price, and
+ * which, when the fee history cannot be read, prices from the latest block's base fee at the lowest tip.
  */
 export type OverCap = "refuse" | "clamp"
 
+const feeHistory = async (rpc: Rpc) =>
+	readHistory(
+		await rpc.request({ method: "eth_feeHistory", params: [`0x${FEE_HISTORY_BLOCKS.toString(16)}`, "latest", [TIP_PERCENTILE]] }),
+	)
+
+/**
+ * The latest block's base fee, with no tips, for a send that must go out when `failed` was the fee history's answer.
+ * @throws `failed` when the latest block carries no base fee either
+ */
+async function latestBase(rpc: Rpc, failed: unknown): Promise<{ base: bigint; tips: bigint[] }> {
+	const block = await rpc.request({ method: "eth_getBlockByNumber", params: ["latest", false] })
+	const base = quantity(typeof block === "object" && block !== null ? (block as { baseFeePerGas?: unknown }).baseFeePerGas : undefined)
+	if (base === undefined) throw failed
+	return { base, tips: [] }
+}
+
 /**
  * Fees for a send in the next block. The tip is the median, over the last {@link FEE_HISTORY_BLOCKS}
- * blocks, of each block's {@link TIP_PERCENTILE}th-percentile tip, never under {@link MIN_TIP_WEI}; the max
- * fee is {@link BASE_HEADROOM} times the next block's base fee plus that tip. Over `cap`, `over` decides;
- * a clamped tip never exceeds the max fee.
+ * blocks, of each block's {@link TIP_PERCENTILE}th-percentile tip, held between {@link MIN_TIP_WEI} and
+ * {@link MAX_TIP_WEI}; the max fee is {@link BASE_HEADROOM} times the next block's base fee plus that tip.
+ * Over `cap`, `over` decides; a clamped tip never exceeds the max fee.
  * @throws FeeCapError when that max fee is above `cap` and `over` is `refuse`
- * @throws Error when the endpoint's fee history carries no next base fee
+ * @throws Error when the fee history fails or carries no next base fee, and, under `clamp`, the latest
+ *   block carries no base fee either
  */
 export async function l1FeesPerGas(rpc: Rpc, cap: bigint, over: OverCap = "refuse"): Promise<Fees> {
-	const answer = await rpc.request({
-		method: "eth_feeHistory",
-		params: [`0x${FEE_HISTORY_BLOCKS.toString(16)}`, "latest", [TIP_PERCENTILE]],
-	})
-	const { base, tips } = readHistory(answer)
-	const tip = max(MIN_TIP_WEI, median(tips))
+	const { base, tips } = await feeHistory(rpc).catch((e: unknown) => (over === "clamp" ? latestBase(rpc, e) : Promise.reject(e)))
+	const tip = min(MAX_TIP_WEI, max(MIN_TIP_WEI, median(tips)))
 	const price = base * BASE_HEADROOM + tip
 	if (price > cap && over === "refuse")
 		throw new FeeCapError(

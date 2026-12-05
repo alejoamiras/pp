@@ -76,7 +76,7 @@ postman grant, the test token, its enabling and its mint) carry no fee cap, so a
 pool Forge deployed; the pool deployer's balance bounds them.
 
 Every other send, and every fee estimate a command reads, is priced by `@pp/pp-env/l1-fees`: a tip from
-the last 20 blocks (the median of each block's 25th-percentile tip, never under 1,000,000 wei) rather than
+the last 20 blocks (the median of each block's 25th-percentile tip, between 1,000,000 wei and 9 gwei) rather than
 the endpoint's suggestion, which on Sepolia is 2 wei, and a max fee of twice the next base fee plus that
 tip. A command whose max fee would pass 1 gwei refuses before signing, rather than sign with its headroom
 or tip cut short: exit 2, as `fees` (`gas` for `open`), naming no rerun, since a command such as `deploy`
@@ -84,7 +84,8 @@ may have sent its earlier steps. `seed` and the canary are the exceptions in how
 `seed` and the canary's own client wrap a failed send, so each reports the refusal inside its own failure
 (exit 1; the canary's bridge send as uncertain, since its client takes any failed send as possibly out). `pause` alone never refuses: a safety pause
 must sign in a spike, so its estimate is clamped to 9 gwei, the estimate the guardian is funded to replace
-a pause through, before its own factor of 2 (4 for a replacement). `open` signs at exactly those fees. Each keyed run logs every send's hash and
+a pause through, before its own factor of 2 (4 for a replacement), and when the endpoint's fee history
+fails it prices from the latest block's base fee at the 1,000,000-wei tip. `open` signs at exactly those fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`
 sends through the same endpoint, so it needs it up.

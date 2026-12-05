@@ -80,7 +80,7 @@ async function finish(
 ): Promise<SepoliaPool> {
 	// These four sends carry no fee cap on purpose (the wallet's is maxUint256): a fee spike must not strand
 	// a pool forge already deployed, and the pool deployer's balance is their ceiling. Their tip is still
-	// the wallet's floored one.
+	// the wallet's, floored at 1,000,000 wei and held to 9 gwei.
 	if (o.postman !== undefined) {
 		const hash = await wallet.writeContract({
 			address: deployment.accessRouter,

@@ -339,6 +339,37 @@ describe("a send", () => {
 		expect(String(failure(await p.send(await signed(12)).catch((x) => x)).kind)).toBe("closed")
 	})
 
+	it("frees the nonce of a send no attempt of which may have left, keeps one with an unanswered attempt, and sends a holder again", async () => {
+		read.set(() => ({ result: null }))
+		const takes: Handler = (m, q) => (m === "eth_sendRawTransaction" ? { result: keccak256(q[0] as Hex) } : { result: null })
+		const other = (nonce: number) =>
+			SENDER.signTransaction({
+				chainId: 11155111,
+				type: "eip1559",
+				nonce,
+				gas: 21_000n,
+				maxFeePerGas: 3n,
+				maxPriorityFeePerGas: 1n,
+				to: SENDER.address,
+			})
+		const p = path({ budgetMs: 300, attemptTimeoutMs: 50 })
+		// Every attempt refused: nothing left, so another transaction may take nonce 70.
+		send.set((m) => (m === "eth_sendRawTransaction" ? { status: 429 } : { result: null }))
+		const refused = failure(await p.send(await signed(70)).catch((x) => x))
+		// Every attempt unanswered: the bytes may be out, so nonce 71 stays theirs.
+		send.set((m) => (m === "eth_sendRawTransaction" ? { hangMs: 100, status: 429 } : { result: null }))
+		const unanswered = await signed(71)
+		const timedOut = failure(await p.send(unanswered).catch((x) => x))
+		expect([refused.kind, refused.mayBeOut, timedOut.kind, timedOut.mayBeOut]).toEqual(["budget", false, "budget", true])
+		send.set(takes)
+		const [free, held] = [await other(70), await other(71)]
+		expect(await p.send(free)).toBe(keccak256(free))
+		expect(failure(await p.send(held).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
+		expect(await p.resend(keccak256(unanswered))).toBe(keccak256(unanswered))
+		expect(failure(await p.resend(keccak256(held)).catch((x) => x)).message).toMatch(/holds no nonce on this send path$/)
+		p.close()
+	})
+
 	it("takes a released nonce only for the same call at strictly higher fees, once, and refuses every other transaction there", async () => {
 		// The endpoint takes every send but one it answers as final, as a node does a repricing it finds underpriced.
 		let final: Hex | undefined

@@ -66,18 +66,20 @@ type LogQuery = { topics?: (Hex | Hex[] | null)[]; fromBlock: Hex; toBlock: Hex 
  * Sepolia's fee history as it stood on 5 December at 01:00Z, the base fee at 88,000 wei and every block
  * full at 10,000-wei tips, while the endpoint suggested a 2-wei tip.
  */
-const FEE_HISTORY = {
+/** Twenty full blocks at 10,000-wei tips under next base fee `base`. */
+const feeHistory = (base: bigint) => ({
 	oldestBlock: "0x1",
-	baseFeePerGas: Array(21).fill(toHex(88_000)),
+	baseFeePerGas: Array(21).fill(toHex(base)),
 	gasUsedRatio: Array(20).fill(1),
 	reward: Array(20).fill([toHex(10_000)]),
-}
+})
 
 /**
  * A node that filters `eth_getLogs` by block range and by topic as a real one does: null or an empty
  * list matches anything, a list any member. `eth_call` answers `latestRoot`, default 0; a receipt is
  * `o.receipt`'s answer when it gives one (null: not found), a pending transaction `o.pending`'s, the
- * postman's mined count `o.mined`'s; every request is pushed to `o.calls`.
+ * postman's mined count `o.mined`'s, the next base fee `o.base` (default 88,000 wei); every request is
+ * pushed to `o.calls`.
  */
 function fakeClient(
 	deposits: ReturnType<typeof deposit>[],
@@ -88,6 +90,7 @@ function fakeClient(
 		receipt?: (hash: Hex) => Error | object | null | undefined
 		pending?: (hash: Hex) => object | undefined
 		mined?: () => number
+		base?: bigint
 	} = {},
 ): PublicClient {
 	const matches = (want: Hex | Hex[] | null | undefined, got: Hex | null | undefined) =>
@@ -111,7 +114,7 @@ function fakeClient(
 			transactions: [],
 		}),
 		eth_maxPriorityFeePerGas: () => "0x2",
-		eth_feeHistory: () => FEE_HISTORY,
+		eth_feeHistory: () => feeHistory(o.base ?? 88_000n),
 	}
 	const request = async ({ method, params }: Call) => {
 		o.calls?.push({ method, params })
@@ -136,10 +139,15 @@ function fakeClient(
 
 const labels: Labels = { publicKey: "0x", labelOf: (_c, commitment) => commitment, leafOf: (l) => l, rootOf: async (l) => BigInt(l.length) }
 const wallet = { writeContract: async () => hash(99) } as unknown as WalletClient as never
-/** A send path as the approver sees it: post `hash(99 + n)` admitted at nonce `12 + n`, each release logged. */
+/** A send path as the approver sees it: post `hash(99 + n)` admitted at nonce `12 + n`, each release and re-send logged. */
 const sendPath = () => {
 	const released: Hex[] = []
-	return { released, path: { nonceOf: (h: Hex) => Number(BigInt(h)) - 87, reprice: (h: Hex) => void released.push(h) } }
+	const resent: Hex[] = []
+	const resend = async (h: Hex) => {
+		resent.push(h)
+		return h
+	}
+	return { released, resent, path: { nonceOf: (h: Hex) => Number(BigInt(h)) - 87, reprice: (h: Hex) => void released.push(h), resend } }
 }
 const { path } = sendPath()
 const deployment = { aspRegistry: REGISTRY, pool: POOL, entrypoint: ENTRYPOINT, deployBlock: 1n }
@@ -458,46 +466,93 @@ test("sends nothing again for a stranded post whose nonce was mined, serving its
 	])
 })
 
-test("settles a post whose send may be out as one whose wait ran out, outbidding each repricing that may be out too", async () => {
+/**
+ * A postman whose first `outs.length` writes end as the send path ends a send that ran out of budget at
+ * nonce 12, each with its entry's hash, out or not; the writes after are admitted as `hash(99)` on.
+ */
+function budgetPostman(outs: { hash: Hex; mayBeOut: boolean }[]) {
 	const writes: Write[] = []
-	// The first post and the first repricing run out of send budget unanswered: either may be out at nonce 12.
-	const outs = [hash(97), hash(98)]
 	const postman = {
 		account: { address: POSTMAN },
 		writeContract: async (w: Write) => {
 			writes.push(w)
 			const out = outs.shift()
 			if (!out) return hash(99)
-			const cause = new SendPathError("budget", `${out} was not admitted`, { hash: out, nonce: 12, sender: POSTMAN })
-			throw new Error("the send failed", { cause })
+			const tx = { hash: out.hash, nonce: 12, sender: POSTMAN }
+			throw new Error("the send failed", {
+				cause: new SendPathError("budget", "not admitted", tx, undefined, undefined, out.mayBeOut),
+			})
 		},
 	}
+	const fees = (w: Write) => [w.nonce, w.maxFeePerGas, w.maxPriorityFeePerGas]
+	return { writes, fees, postman: postman as never }
+}
+
+test("posts afresh after sends of which no attempt may have left, however many, rather than outbid them to the cap", async () => {
+	// An outage in which every attempt is refused: 35 ticks, past the 30 that 1.25-fold bumps take from 1,176,000 wei to 1 gwei.
+	const { writes, fees, postman } = budgetPostman(Array.from({ length: 35 }, (_, i) => ({ hash: hash(i + 200), mayBeOut: false })))
 	const { released, path } = sendPath()
-	const client = fakeClient([deposit(1, OWNER)], {
-		mined: () => 12,
-		receipt: (h) => (h === hash(97) || h === hash(98) ? null : undefined),
-	})
+	const client = fakeClient([deposit(1, OWNER)], { mined: () => 12 })
+	const o: ApproverOptions = { client, wallet: postman, path, labels, owners: [OWNER], deployment, log: () => {}, receiptTimeoutMs: 50 }
+	const approver = createApprover(o)
+	const failures: string[] = []
+	for (let i = 0; i < 35; i++)
+		failures.push(
+			await approver.tick().then(
+				() => "posted",
+				(e: Error) => e.message,
+			),
+		)
+	await approver.tick()
+	expect([new Set(failures), released, approver.approved()]).toEqual([new Set(["the send failed"]), [], [1n]])
+	expect(new Set(writes.map(fees).map(String))).toEqual(new Set([String([undefined, 1_176_000n, 1_000_000n])]))
+})
+
+test("outbids sends that may be out at their nonce, and past the fee cap sends the one holding it again, naming them", async () => {
+	// At a 350,000,000-wei base fee a post is priced 701,000,000 wei; one 1.25-fold bump fits under 1 gwei, two do not.
+	const outs = [
+		{ hash: hash(97), mayBeOut: true },
+		{ hash: hash(98), mayBeOut: true },
+	]
+	const { writes, fees, postman } = budgetPostman(outs)
+	const { released, resent, path } = sendPath()
+	const lines: string[] = []
+	const client = fakeClient([deposit(1, OWNER)], { mined: () => 12, base: 350_000_000n })
 	const o: ApproverOptions = {
 		client,
-		wallet: postman as never,
+		wallet: postman,
 		path,
 		labels,
 		owners: [OWNER],
 		deployment,
-		log: () => {},
+		log: (l) => lines.push(l),
 		receiptTimeoutMs: 50,
 	}
 	const approver = createApprover(o)
 	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
 	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
 	await approver.tick()
-	// Never a fresh nonce: each send at 12 beats the last one that may be out, and the first post keeps the release.
-	expect(writes.map((w) => [w.nonce, w.maxFeePerGas, w.maxPriorityFeePerGas])).toEqual([
-		[undefined, 1_176_000n, 1_000_000n],
-		[12, 1_470_001n, 1_250_001n],
-		[12, 1_837_502n, 1_562_502n],
+	expect(writes.map(fees)).toEqual([
+		[undefined, 701_000_000n, 1_000_000n],
+		[12, 876_250_001n, 1_250_001n],
 	])
-	expect([released, approver.approved(), approver.root()]).toEqual([[hash(97), hash(97)], [1n], 1n])
+	expect([released, resent, approver.approved(), approver.root()]).toEqual([[hash(97)], [hash(97)], [1n], 1n])
+	expect(lines.filter((l) => l.startsWith("root "))).toEqual([
+		`root 1 at nonce 12: outbidding ${hash(97)}, ${hash(98)} passes the fee cap, so ${hash(97)} goes out again`,
+		`root 1 posted in ${hash(97)} over 1 labels, in place of ${hash(98)} at nonce 12`,
+	])
+})
+
+test("logs a stranded post dropped when its nonce was mined but the registry holds another root", async () => {
+	let mined = 12
+	const { approver, writes, lines } = strandedRig({ mined: () => mined, latestRoot: () => (mined === 12 ? 0n : 7n) })
+	await approver.tick().catch(() => {})
+	mined = 13
+	await approver.tick().catch(() => {})
+	expect(lines.filter((l) => l.startsWith("root ")).slice(0, 1)).toEqual([
+		`root 1 dropped: nonce 12 (${hash(99)}) was mined, but the registry's latest root is 7`,
+	])
+	expect([writes.length > 0, approver.approved()]).toEqual([true, []])
 })
 
 test("reads a transaction with two deposits once, and approves none of them", async () => {
