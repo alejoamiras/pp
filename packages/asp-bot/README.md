@@ -13,7 +13,13 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root. For
    the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
 3. Builds the approved birth set from the verdicts it kept since its last pin and the blocks after it
-   (see Births), and halts with `births_pending` while a birth is still unjudged.
+   (see Births), and halts with `births_pending` while a birth is still unjudged. A scan that throws
+   fails the tick (`tick_failed`). In either case a pool change that drops a leaf of the record's pool
+   list still posts, with the record's own birth list, and logs `births_pending` with `removal: true`.
+   That needs the bot to know the record's lists, or the record's birth root to be zero. **Known
+   limit:** over a record whose lists it does not know and whose birth root is not zero, as after a
+   restart, an Aztec rewind or a dropped send that landed, a removal waits until the scan judges every
+   birth and stops throwing.
 4. Halts with `size_mismatch` when the record holds one of these roots with a list of another length.
    One root has one honest list, so one of the two lists is collapsed, and the feed must not replace
    the length on chain. It drops the list it fetched and downloads the feed again on a later tick, no
@@ -25,10 +31,12 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
    again before it posts. Fix the feed first: a collapsed list still hashes to the Ethereum root, so
    the bot would post it again. Two resets in flight land in either order; each advances the
    sequence, and the one that executes last sets the poster.
-5. Posts when the pool root or the birth root changed, or when 300 s of Aztec chain time passed since
-   the last post, with the length of each list. Before sending, it checks the registry's `post_root`
-   assertions itself (sequence, non-zero root, monotonic block and time, observation lag ≤ 1800 s,
-   lengths) and the bound on the block number (see Trusted inputs), so a refused post is a logged
+5. Posts when the pool root or the birth root changed, with the length of each list, naming the
+   record's root as the prior to keep when it knows the record's lists and neither list dropped a leaf
+   of them, and 0 otherwise, which retires every earlier root. Unchanged roots post only when
+   `postNow` asks, at a newer Ethereum block: no record ages out, so nothing needs a heartbeat.
+   Before sending, it checks the registry's `post_root` assertions itself (sequence, non-zero root,
+   monotonic block and time, observation lag ≤ 1800 s, lengths) and the bound on the block number (see Trusted inputs), so a refused post is a logged
    skip, not a failed transaction. The lag counts the tick's own time since it read the tip, and is
    checked again once the snapshot body is built, just before the send; a late post is skipped with
    `lag` and changes nothing the bot serves.
@@ -57,7 +65,7 @@ logged whole. Any other error, from the Aztec node client, viem, the wallet or t
 failure's code from a fixed list (`ECONNREFUSED`, `ETIMEDOUT`, …). The Aztec client puts the host's URL and
 the answer's body into its text, and viem the URL and the request, and a URL can carry a key. A rejection
 that is not an Error is logged as `a rejection that is not an Error`. `births_pending` carries `error` only
-when a read failed; pending reads alone carry none.
+when a read failed or the scan threw; pending reads alone carry none.
 
 The Aztec SDK's own lines are not the bot's: its node client writes a warning with the failed call's error,
 URL included, which `LOG_LEVEL` at `error` would hide only with every other SDK warning, and it takes no
@@ -66,9 +74,9 @@ of shared logs.
 
 ### The list cadence
 
-Every change to either list moves the root that a client's path proves against, so a change landing
-between a client's path read and its wallet's anchor fails that spend. The standalone's
-`listCadenceSec` (0 by default, and always 0 under `startBot`) batches changes:
+A post that only adds keeps the root before it live, so one such post between a client's path read and
+its spend's landing costs nothing; a second one fails that spend, as a removal does at once. The
+standalone's `listCadenceSec` (0 by default, and always 0 under `startBot`) spaces additions:
 
 - A change waits until that much Aztec chain time has passed since the read of this process's last
   list-changing post, then posts with every change the bot can match by then. A post whose send
@@ -76,36 +84,34 @@ between a client's path read and its wallet's anchor fails that spend. The stand
   first post goes at once. The bot remembers such sends once per pair of lists at a sequence, with the latest read of the
   pair, at most 4 pairs, as the snapshot book does, and 8 in all. A fifth drops the oldest and keeps only its
   sequence and read: the cadence moves for it only when a record at that sequence holds roots no remembered
-  send has, and starts then from the latest read dropped there. A heartbeat of the bot's that lands there
-  counts too, which holds the next change longer, never sooner. Outstanding sends survive a feed size
+  send has, and starts then from the latest read dropped there. A `postNow` re-post of the bot's that lands
+  there counts too, which holds the next change longer, never sooner. Outstanding sends survive a feed size
   mismatch and are forgotten at a reset or once the record passes their sequence, so a prune that later
   replaces a landed send with another one at that sequence is not seen, and the cadence counts from the
   first.
-- A heartbeat would carry the waiting change, so it waits too, and posts can be up to the cadence
-  apart.
+- `postNow` posts a waiting change at once.
 - When an attempt at the ASP API finds no set matching the selected block, as while the operator's
   root moves faster than that block's lag, the bot posts the last set it matched, at the newest block
-  where it matched: a due change, or a heartbeat of the posted lists. It first reads that block's root
+  where it matched: a due change, or a `postNow` re-post of the posted lists. It first reads that block's root
   again with `requireCanonical` and posts nothing until that read succeeds (`matched_block_unconfirmed`):
   a reorged block stays unposted, a dropped request is retried on a later tick. An approval newer than
   that block waits for a later post. A deferred attempt waits for its floor
   instead, since the next attempt may match a newer set to batch.
-- A held change also posts once the record's root is 1200 s old, leaving 300 s of the 1500 s a client
-  proving for 300 s allows.
 - A change that drops a label from either list the record holds does not wait for the cadence: it
   posts on the first tick that matches it and passes the posting checks, with every change matched by
   then. A removal is a revocation, and holding it would leave the label spendable for up to the cadence
   longer. When a later attempt at the ASP API waits for its floor, a pool removal already matched goes
   out at the block it matched, once that block's root reads again. The bot knows the record's lists
   from its own post, from a send that failed but landed, or from the lists it builds when their roots
-  and lengths are the record's. **Known limit:** over a record whose lists it does not know, as a send
-  dropped at its bound that landed, or an older record an Aztec rewind brought back, a removal reads as
-  an addition and keeps the rules above.
+  and lengths are the record's, and a zero birth root is a known empty birth list. **Known limit:**
+  over a record whose lists it does not know, as a send dropped at its bound that landed, or an older
+  record an Aztec rewind brought back, a removal reads as an addition and waits for the cadence, at
+  most that long from the latest read the cadence counts from; its post keeps no prior, so it retires
+  the record's root as a removal does.
 - The hold lives in memory, so after a restart the first change posts at once.
 
-Holding a change therefore never costs a post the bot could have made, and the bot's unit tests
-replay bursts of operator updates to show that no list goes stale that posting each change at once
-would keep fresh. A bot without a cadence behaves as before.
+Holding a change therefore delays only additions: a removal posts at once, and no record needs a post
+to stay spendable. A bot without a cadence posts each change at once.
 
 **Known limit: Ethereum reorgs.** The standalone does not wait for finality, so a root reaches Aztec
 minutes after the operator publishes it, and a reorg can still undo it on Ethereum. The bot reads the
@@ -114,8 +120,8 @@ that block reorged out. The root then passes the same leaf and posting checks as
 block's canonicality is never checked again: the record keeps the root, naming a block that may no
 longer be canonical, until a later post replaces it. If the reorg drops the operator's update for
 good, the labels it added stay usable as under any posted root: private sends anchored to that record
-by its root time plus 1800 s land until their expiry, at most root time plus 3600 s, and an unshield
-or a screened exit lands while the registry's current root is still the one it anchored to. After a
+land until their expiry, 600 s after their anchor, and an unshield or a screened exit lands while the
+root it proved against is still live. After a
 reorg at or below the record's block, `post_root` takes only a block that is not below the record's
 and not before its time, and at the record's own height only one at the same time; the bot checks
 the same rule before every post.
@@ -125,7 +131,10 @@ the same rule before every post.
 A label born on Aztec, by a labelled token's `shield` or by a paid payment request, joins the birth
 root once the bot approves it. For each token in `config.tokens`, the bot's PXE holds the intake's
 keys and decrypts the `BirthAnnouncement { label, secret, owner, amount }` events the token sends the
-registry's birth intake. For a shield, `owner` is the payer, whoever the note went to. It approves one only when the announcement's own transaction proves it:
+registry's birth intake. For a shield, `owner` is the payer, whoever the note went to. Every
+announcement one account sends the intake, a shield's or a request's, rides that pair's one reused
+handshake, so the intake links one account's requests to each other and to their payers, and a shield
+the account pays names the account behind them. It approves one only when the announcement's own transaction proves it:
 
 - the transaction succeeded, in a block at or below the tick's checkpointed block that is that block
   or in its archive, with an effect that is a leaf of the block's tx-effects tree (the node's witnesses,
@@ -154,7 +163,7 @@ since the last one, not the whole history.
 - **Failed reads.** A failed read that finds events (the PXE, the payment query, the link check), a
   payment page that places a payment outside the blocks it was asked for or a payment whose verdict is
   kept in a new block, or a pin that changes during the tick fails the tick, keeping nothing. A node that
-  keeps re-reporting such a kept payment fails every tick: nothing is posted, heartbeats included, until
+  keeps re-reporting such a kept payment fails every tick: nothing is posted until
   its answers agree again or the bot restarts. A failed receipt read leaves its
   event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
   once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all.
@@ -233,7 +242,7 @@ The bot reads one intake, the one its intake secret derives.
 
 - **Pause and resume.** `set_birth_intake(0)` refuses shields, openings and payments anchored after it
   ("birth intake unset"). A shield or opening anchored before the pause still lands until its expiry,
-  `SPEND_WINDOW` (30 minutes) after its anchor, and announces to the paused intake; a payment anchored
+  `INTAKE_WINDOW` (30 minutes) after its anchor, and announces to the paused intake; a payment anchored
   before the pause and executed after it reverts with "intake changed", which leaves its request payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)` resumes,
   and every code opened before the pause is payable again. Do not restart a standalone bot during
   the pause: it refuses to start while the registry names another intake.
@@ -287,12 +296,13 @@ most 4 distinct pairs of lists are kept per sequence; a fifth drops the oldest a
 {sequence, poolRoot, birthRoot}`, and if that send lands after all its record has no body here until
 the next post.
 
-A sequence is held while a transaction can still use it. A record serves anchors up to its root time
-plus 1800 s, and their spends land by root time plus 3600 s (`MAX_ROOT_AGE`). Each tick therefore
-drops every body whose root time plus 3600 s is before the Aztec tip's time, taking the later of the
-post's root time and that of the record that matched the body. The current record's body, which
-`/latest` serves, and those of sends not yet checkpointed stay at any age. At a post every 300 s that
-is about 13 bodies, and up to 4 more while sends at the next sequence are outstanding.
+A sequence is held while a spend can still prove against it, at any age: each tick, and each send
+once it reads the landed record, keeps below the record one body per live root (the record's root or
+its prior), the newest sequence that posted it, and drops the rest, so a post that retires the prior
+drops its bodies at once. A root the record's own body already serves keeps no older body. The
+current record's body, which `/latest` serves, and those of sends not yet checkpointed stay. That is
+at most two bodies below the record, and up to 4 more while sends at the next sequence are
+outstanding.
 
 ## Running it
 

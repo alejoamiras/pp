@@ -1,15 +1,15 @@
 {
-	"burn_checked_for_exit": 48906,
-	"burn_checked_pair": 89382,
+	"burn_checked_for_exit": 48935,
+	"burn_checked_pair": 89413,
 	"burn_for_exit": 36907,
 	"mint_from_bridge": 7921,
 	"open_request": 31629,
-	"pay_label": 70341,
+	"pay_label": 70369,
 	"pay_request": 9604,
 	"shield": 53132,
-	"transfer_private": 71253,
+	"transfer_private": 71281,
 	"transfer_private_labels": 10820,
-	"transfer_private_pair": 131340,
-	"unshield": 47228,
-	"unshield_pair": 87737
+	"transfer_private_pair": 131369,
+	"unshield": 47256,
+	"unshield_pair": 87767
 }

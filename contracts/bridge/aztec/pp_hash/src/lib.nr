@@ -81,3 +81,14 @@ pub fn assert_lean_imt_member(leaf: Field, path: LabelPath, root: Field) {
     assert(root != 0, "ZeroRoot");
     assert(computed == root, "NotMember");
 }
+
+/// `leaf` is in the tree with `root` or, when `prior` is not 0, the tree with `prior`; returns the one it
+/// is in. The path's root is computed once, and the failure keeps `assert_lean_imt_member`'s assertion
+/// text, which clients match on.
+pub fn assert_lean_imt_member_of(leaf: Field, path: LabelPath, root: Field, prior: Field) -> Field {
+    let computed = lean_imt_root(leaf, path);
+    let root = if (prior != 0) & (computed == prior) { prior } else { root };
+    assert(root != 0, "ZeroRoot");
+    assert(computed == root, "NotMember");
+    root
+}

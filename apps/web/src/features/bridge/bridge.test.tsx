@@ -937,13 +937,13 @@ describe("stops and blocks", () => {
 			sessionWith(() => ({
 				claim: async (_id, on) => {
 					on.handoff()
-					return { txHash: `0x${"ab".repeat(32)}`, status: "reverted", block: 1, reason: "Assertion failed: root changed" }
+					return { txHash: `0x${"ab".repeat(32)}`, status: "reverted", block: 1, reason: "Assertion failed: root retired" }
 				},
 			})),
 		)
 		await app.user.click(screen.getByRole("button", { name: "Claim on Aztec" }))
 		await expectStop("CLAIM_REVERTED", "The claim reverted", "Claim again")
-		shown().getByText(revertCopy("root changed") as string)
+		shown().getByText(revertCopy("root retired") as string)
 	})
 
 	test("an unconfirmed bridge whose note reads spent at the next refresh says it did not land", async () => {

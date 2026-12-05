@@ -12,9 +12,6 @@ import type { BlockRef } from "../checked-transfer"
 /** The canary's fresh account, its device and its view of the token. */
 export type Holder = { device: Device; account: Account; token: TokenView }
 
-/** Chain seconds between the tip a path is read at and the anchor its proof takes. */
-export const PROVING_BUDGET_SEC = 120n
-
 /**
  * Sends `proven` once. Its hash enters the report before the broadcast, its timings and outcome after.
  * @returns the outcome, whatever it is
@@ -66,7 +63,7 @@ function recordChecks(c: CanaryContext, step: string, k: Omit<CheckedSpend, "out
 		l1BlockHash: facts.l1.l1BlockHash,
 		poolRootParity: verdict.parity.poolRoot,
 		rootTimeParity: verdict.parity.rootTime,
-		marginSec: verdict.margin,
+		windowLeftSec: verdict.windowLeft,
 		failed: verdict.failed,
 	})
 	c.report.flush()
@@ -74,7 +71,7 @@ function recordChecks(c: CanaryContext, step: string, k: Omit<CheckedSpend, "out
 		step,
 		anchorBlock: proven.anchor.number,
 		sequence: facts.record.sequence,
-		marginSec: verdict.margin,
+		windowLeftSec: verdict.windowLeft,
 		failed: verdict.failed.join(","),
 	})
 }
@@ -94,7 +91,7 @@ export async function spendLabel(
 	let provingMs: number | undefined
 	const r = await checkedSpend(
 		c.spendIo,
-		{ ...at, minSequence: c.minSequence, budgetSec: PROVING_BUDGET_SEC },
+		{ ...at, minSequence: c.minSequence },
 		{
 			prove: async (path) => h.account.prove(await build(path)),
 			send: (proven) => {

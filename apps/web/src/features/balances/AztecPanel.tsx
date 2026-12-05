@@ -4,7 +4,7 @@ import type { AztecAddress } from "../../data/stack-types"
 import { messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
-import { chainAge } from "../../data/model"
+import { chainAge, REPOSTED_ON_CHANGE } from "../../data/model"
 import { pendingDelta, pendingPrivate } from "../../data/pending"
 import { ActionButton, Amount, Callout, Disclosure, EmptyState, Loading, Panel, StateBadge, shortHex, type Tone } from "../../ui"
 import { AztecConnect } from "../connect/AztecConnect"
@@ -53,13 +53,18 @@ function AllowListProgressLine() {
  * The list's state on a short badge and the rest as text that wraps: the whole sentence on one nowrap
  * badge was wider than a phone's column and pushed the page sideways.
  */
-function ListLine({ tone, state, detail, post }: { tone: Tone; state: string; detail?: string; post?: string }) {
+function ListLine({ tone, state, detail, hint, post }: { tone: Tone; state: string; detail?: string; hint?: string; post?: string }) {
 	return (
 		<span
 			className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
 			{...(post ? { "data-testid": "allow-list-age", "data-post": post } : {})}
 		>
-			<StateBadge tone={tone}>{state}</StateBadge> {detail ? <span className="text-meta text-ink-2">{detail}</span> : null}
+			<StateBadge tone={tone}>{state}</StateBadge>{" "}
+			{detail ? (
+				<span className="text-meta text-ink-2" {...(hint ? { title: hint } : {})}>
+					{detail}
+				</span>
+			) : null}
 		</span>
 	)
 }
@@ -77,6 +82,7 @@ function AllowListLine() {
 				tone="ok"
 				state={`Allow list #${record.sequence}`}
 				detail={`posted ${chainAge(record.rootTime, nowSec).text}`}
+				hint={REPOSTED_ON_CHANGE}
 				post={post}
 			/>
 		)

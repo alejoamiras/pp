@@ -43,7 +43,7 @@ export type StartStackOptions = {
 	/** Default true. Off, no beat runs after the boot; the boot's own mines and a bot's posts still make blocks. */
 	heartbeat?: boolean
 	/**
-	 * Default true. Off, the bridge gets no ASP registry and no bot runs, so no heartbeat post adds
+	 * Default true. Off, the bridge gets no ASP registry and no bot runs, so no bot post adds
 	 * blocks to a chain a caller counts.
 	 */
 	bot?: boolean

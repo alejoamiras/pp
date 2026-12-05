@@ -3,7 +3,6 @@ import { RECORD_LAYOUT, type RootRecord, serializeAspSnapshot } from "@pp/label-
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { virtualTimer } from "../../test-utils/timer"
 import type { AllowListView } from "../ports"
-import { PROVING_BUDGET_SEC } from "../list-post"
 import { type JobWorker, stackAllowList } from "./allow-list"
 import { snapshotJobs } from "./snapshot-jobs"
 import type { JobRequest } from "./snapshot-protocol"
@@ -18,6 +17,7 @@ const poolRoot = buildLeanImt(poolLeaves).root
 const recordOf = (sequence: bigint, rootTime = 1_000n): RootRecord => ({
 	sequence,
 	root: combineRoots(poolRoot, 0n),
+	priorRoot: 0n,
 	poolRoot,
 	birthRoot: 0n,
 	l1Block: 3n,
@@ -154,12 +154,13 @@ describe("the stack's allow list", () => {
 		const view = await r.port.current()
 		expect(view).toEqual({ record: recordOf(7n), nowSec: 1_500n })
 		const storage = r.s.rpc.filter((q) => q.method === "node_getPublicStorageAt")
-		expect(storage).toHaveLength(8)
+		expect(storage).toHaveLength(9)
 		for (const q of storage) expect(q.params[0]).toEqual({ number: 40, hash: hash(40) })
 		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
 		expect(r.s.bot).toEqual(["/v1/snapshots/7"])
+		// A check reads no time: no record ages out.
 		const check = r.w.made[0]?.requests.find((q) => q.kind === "check")
-		expect(check).toMatchObject({ nowSec: 1_500n + PROVING_BUDGET_SEC })
+		expect(Object.keys(check ?? {}).sort()).toEqual(["key", "kind", "label", "record"])
 	})
 
 	test("refuses a block answer whose hash or time is not in the node's exact form, reading no record", async () => {
@@ -269,10 +270,10 @@ describe("the stack's allow list", () => {
 		expect(progress).toContainEqual(expect.objectContaining({ hashed: 1 }))
 		expect(progress.at(-1)).toBeNull()
 		const reported = progress.length
-		const heartbeat: AllowListView = { record: recordOf(8n, 1_300n), nowSec: 1_400n }
-		await expect(r.port.check(heartbeat, 22n)).resolves.toMatchObject({ state: "ACTIVE" })
+		const reposted: AllowListView = { record: recordOf(8n, 1_300n), nowSec: 1_400n }
+		await expect(r.port.check(reposted, 22n)).resolves.toMatchObject({ state: "ACTIVE" })
 		// In neither list, and the empty birth list builds no tree either.
-		await expect(r.port.check(heartbeat, 33n)).resolves.toEqual({ state: "ABSENT" })
+		await expect(r.port.check(reposted, 33n)).resolves.toEqual({ state: "ABSENT" })
 		expect([r.s.bot, r.w.loads(), r.w.made.length]).toEqual([["/v1/snapshots/7"], 1, 1])
 		// Checks of a loaded list whose tree is built show nothing, so the page has no line to flash.
 		expect(progress).toHaveLength(reported)
@@ -342,12 +343,43 @@ describe("the stack's allow list", () => {
 		expect(q.s.bot).toEqual(["/v1/snapshots/7", "/v1/snapshots/9"])
 	})
 
+	test("a 404 after the record moved to other lists says the view is stale, holding nothing, so the caller reads again", async () => {
+		const r = rig()
+		// A post that retires drops the old body at once.
+		const moved = [11n, 33n].map(aspLeaf)
+		const movedRoot = buildLeanImt(moved).root
+		r.post(41, 1_500, { ...recordOf(9n), poolRoot: movedRoot, root: combineRoots(movedRoot, 0n) })
+		const view = { record: recordOf(7n), nowSec: 1_100n }
+		await expect(r.port.check(view, 11n)).resolves.toEqual({ state: "STALE_ROOT" })
+		expect(r.s.bot).toEqual(["/v1/snapshots/7"])
+		// Not held as a failure, and a check takes the download's outcome: the caller's next read fetches the moved lists.
+		const movedBody = serializeAspSnapshot({ sequence: 9n, poolRoot: movedRoot, birthRoot: 0n, poolLeaves: moved, birthLeaves: [] })
+		r.s.snapshots.set(9n, movedBody)
+		await expect(r.port.check(view, 11n)).resolves.toEqual({ state: "STALE_ROOT" })
+		await expect(r.port.check(await r.port.current(), 33n)).resolves.toMatchObject({ state: "ACTIVE" })
+		// A record back on the first lists downloads them again rather than keep their stale outcome.
+		r.post(42, 1_600, recordOf(10n, 1_550n))
+		r.s.snapshots.set(10n, body(10n))
+		await expect(r.port.check(await r.port.current(), 22n)).resolves.toMatchObject({ state: "ACTIVE" })
+		expect(r.s.bot).toEqual(["/v1/snapshots/7", "/v1/snapshots/9", "/v1/snapshots/10"])
+	})
+
 	test.each([
 		["being reset", 9n, "LIST_RESETTING"],
 		["never posted", 0n, "LIST_NOT_POSTED"],
 	])("a record with no list, %s, fails every check at once with nothing fetched or held", async (_, sequence, code) => {
 		const r = rig()
-		const none: RootRecord = { sequence, root: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+		const none: RootRecord = {
+			sequence,
+			root: 0n,
+			priorRoot: 0n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		}
 		for (const nowSec of [1_100n, 1_100n, 1_200n])
 			await expect(r.port.check({ record: none, nowSec }, 11n)).rejects.toMatchObject({ code, retryInMs: 0 })
 		expect([r.s.bot, r.s.rpc, r.w.made]).toEqual([[], [], []])
@@ -357,7 +389,17 @@ describe("the stack's allow list", () => {
 
 	test("a 404 whose latest record is a clear reads as being reset, holding nothing", async () => {
 		const r = rig()
-		r.post(41, 1_500, { sequence: 8n, root: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n })
+		r.post(41, 1_500, {
+			sequence: 8n,
+			root: 0n,
+			priorRoot: 0n,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		})
 		const view = { record: recordOf(7n), nowSec: 1_100n }
 		await expect(r.port.check(view, 11n)).rejects.toMatchObject({ code: "LIST_RESETTING", retryInMs: 0 })
 		// A check takes the download's outcome; only a record read tries the download again.
@@ -398,7 +440,8 @@ describe("the stack's allow list", () => {
 		const longer = JSON.parse(body(9n)) as { poolLeaves: string[] }
 		r.s.snapshots.set(9n, JSON.stringify({ ...longer, poolLeaves: [...longer.poolLeaves, String(aspLeaf(33n))] }))
 		const view = { record: recordOf(7n), nowSec: 1_100n }
-		await expect(r.port.check(view, 11n)).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
+		// Other lists, by length: the view is no longer the posted record's.
+		await expect(r.port.check(view, 11n)).resolves.toEqual({ state: "STALE_ROOT" })
 		expect(r.s.bot).toEqual(["/v1/snapshots/7"])
 	})
 

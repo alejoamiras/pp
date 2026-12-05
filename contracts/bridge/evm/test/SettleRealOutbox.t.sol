@@ -7,6 +7,7 @@ import {Errors} from "@aztec/core/libraries/Errors.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {IERC20} from "@oz/token/ERC20/IERC20.sol";
+import {Vm} from "forge-std/Vm.sol";
 
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
@@ -59,6 +60,49 @@ contract SettleRealOutboxTest is PortalFixture {
         vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, EPOCH, 5));
         portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
         _assertPaid(200, 300);
+    }
+
+    /// A sweep is no settlement and takes nothing that backs one: it consumes no Outbox leaf, emits no
+    /// `ExitSettled`, and refuses the clone's own token, so every pending ticket still pays in full to any
+    /// relayer, beside a bridge another relayer lands after it.
+    function test_sweep_leavesEveryTicketWholeForAnyRelayer() public {
+        PlainERC20 stray = new PlainERC20("Stray", "STR");
+        stray.mint(address(portal), 50);
+        vm.deal(address(portal), 1 ether);
+        vm.prank(GUARDIAN);
+        vm.expectRevert(ProcessorPortalImpl.UnderlyingNotSweepable.selector);
+        portal.sweep(address(token), GUARDIAN, RESERVE);
+
+        vm.recordLogs();
+        vm.startPrank(GUARDIAN);
+        portal.sweep(address(stray), GUARDIAN, 50);
+        portal.sweepNative(GUARDIAN, 1 ether);
+        vm.stopPrank();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 fromPortal;
+        for (uint256 i; i < logs.length; ++i) {
+            assertTrue(logs[i].emitter != address(real), "the Outbox saw a sweep");
+            if (logs[i].emitter != address(portal)) continue;
+            assertEq(logs[i].topics[0], ProcessorPortalImpl.Swept.selector, "a sweep emitted more than Swept");
+            ++fromPortal;
+        }
+        assertEq(fromPortal, 2);
+        assertFalse(real.hasMessageBeenConsumedAtEpoch(EPOCH, 4));
+        assertFalse(real.hasMessageBeenConsumedAtEpoch(EPOCH, 5));
+        assertEq(portal.grossAccepted(), RESERVE, "grossAccepted");
+        _assertPaid(0, 0);
+
+        address relayer = makeAddr("relayer");
+        vm.startPrank(relayer);
+        _bridge(portal, 700);
+        portal.settleRagequit(alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
+        portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
+        vm.stopPrank();
+        assertEq(token.balanceOf(alice), 200, "alice");
+        assertEq(token.balanceOf(bob), 300, "bob");
+        assertEq(portal.grossAccepted(), RESERVE + 700, "grossAccepted");
+        assertEq(portal.totalPaid(), 500, "totalPaid");
+        assertEq(token.balanceOf(address(portal)), portal.grossAccepted() - portal.totalPaid(), "reserve");
     }
 
     /// A longer proof of the same epoch fills a padding leaf, so the same messages sit at the same

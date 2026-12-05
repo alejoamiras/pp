@@ -45,7 +45,7 @@ export function snapshotJobs(post: (reply: JobReply) => void) {
 	function check(req: Extract<JobRequest, { kind: "check" }>): JobReply {
 		if (held?.key !== req.key) return { kind: "failed", failure: "NOT_LOADED" }
 		try {
-			return { kind: "checked", result: cache.check(req.record, held.snapshot, req.label, req.nowSec) }
+			return { kind: "checked", result: cache.check(req.record, held.snapshot, req.label) }
 		} catch (err) {
 			// A check that throws drops the snapshot: nothing more is checked against it.
 			held = null

@@ -31,7 +31,7 @@ pub global FACTORY: EthAddress = EthAddress::from_field(0xFAC7);
 pub global ASP_REGISTRY: str<44> = "../asp_registry@asp_registry/AspRootRegistry";
 
 /// The birth root beside every pool root these tests post; any non-zero value.
-global BIRTH_ROOT: Field = 0xb127;
+pub global BIRTH_ROOT: Field = 0xb127;
 
 pub struct Hub {
     pub env: TestEnvironment,
@@ -124,11 +124,17 @@ pub unconstrained fn post_pool_root(h: Hub, pool_root: Field) {
 /// As `post_pool_root`, as the registry's `sequence`-th post. Each post names a later Ethereum block,
 /// since `post_root` refuses a new time on the block it already holds.
 pub unconstrained fn post_pool_root_at(h: Hub, sequence: u64, pool_root: Field) {
+    post_pool_root_kept(h, sequence, pool_root, 1, 0);
+}
+
+/// As `post_pool_root_at`, from a pool list of `pool_size` leaves, keeping `keep_prior` as the prior root
+/// when it names the record this replaces.
+pub unconstrained fn post_pool_root_kept(h: Hub, sequence: u64, pool_root: Field, pool_size: u32, keep_prior: Field) {
     let now = h.env.last_block_timestamp() + 100_000;
     h.env.set_next_block_timestamp(now);
     h.env.call_public(
         h.poster,
-        AspRootRegistry::at(h.registry).post_root(sequence, pool_root, BIRTH_ROOT, 100 + sequence, now, 1, 1),
+        AspRootRegistry::at(h.registry).post_root(sequence, pool_root, BIRTH_ROOT, 100 + sequence, now, pool_size, 1, keep_prior),
     );
     h.env.mine_block_at(now + 1);
 }

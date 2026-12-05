@@ -5,10 +5,11 @@ use crate::test::{
         BIRTH_PATHS, BIRTH_ROOT, DEEP_LABELS, DEEP_PATHS, DEEP_ROOT, POOL_LABELS, POOL_PATHS, POOL_ROOT,
         SOLO_LABELS, SOLO_PATHS, SOLO_ROOT,
     },
-    utils::{L, mint, post, post_now, setup, setup_with_registry, t0, transfer},
+    utils::{L, mint, post, post_kept, post_now, setup, setup_with_registry, t0, transfer},
 };
 use asp_registry::{AspRootRegistry, label_check::LabelPath};
 use aztec::protocol::address::AztecAddress;
+use pp_hash::hash_2;
 
 #[test]
 unconstrained fn check_accepts_depths_1_and_19_and_promoted_leaf() {
@@ -90,30 +91,44 @@ unconstrained fn check_failure_label_only_in_other_registry() {
     mint(s, s.user, 50, L);
     let now = t0(s);
     s.env.set_next_block_timestamp(now);
-    s.env.call_public(s.poster, AspRootRegistry::at(other).post_root(1, POOL_ROOT, BIRTH_ROOT, 101, now, 1, 1));
+    s.env.call_public(s.poster, AspRootRegistry::at(other).post_root(1, POOL_ROOT, BIRTH_ROOT, 101, now, 1, 1, 0));
     post(s, now + 1, 1, SOLO_ROOT, BIRTH_ROOT);
     s.env.mine_block_at(now + 2);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 
-// A record serves an anchor up to `root_time + 1800`, so its spends still land by `root_time + 3600`.
+// No record ages out: a spend anchored ten years after the post still proves.
 #[test]
-unconstrained fn check_freshness_passes_at_equality() {
+unconstrained fn check_accepts_any_age() {
     let s = setup();
     mint(s, s.user, 50, L);
     let now = t0(s);
     post(s, now, 1, POOL_ROOT, BIRTH_ROOT);
-    s.env.mine_block_at(now + 1800);
+    s.env.mine_block_at(now + 10 * 365 * 86_400);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 
-#[test(should_fail_with = "root too old")]
-unconstrained fn check_failure_stale_root_by_one_second() {
+// A post that keeps the prior leaves a path to it valid: a spend built before the post still proves.
+#[test]
+unconstrained fn check_accepts_path_to_kept_prior() {
     let s = setup();
     mint(s, s.user, 50, L);
     let now = t0(s);
     post(s, now, 1, POOL_ROOT, BIRTH_ROOT);
-    s.env.mine_block_at(now + 1801);
+    post_kept(s, now + 1, 2, POOL_ROOT, BIRTH_ROOT + 1, hash_2([POOL_ROOT, BIRTH_ROOT]));
+    s.env.mine_block_at(now + 2);
+    transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
+}
+
+// A post that retires the prior, as one that drops a label does, leaves no path to it.
+#[test(should_fail_with = "NotMember")]
+unconstrained fn check_failure_path_to_retired_prior() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    let now = t0(s);
+    post(s, now, 1, POOL_ROOT, BIRTH_ROOT);
+    post(s, now + 1, 2, POOL_ROOT, BIRTH_ROOT + 1);
+    s.env.mine_block_at(now + 2);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 

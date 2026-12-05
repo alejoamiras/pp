@@ -2,8 +2,8 @@
 // zero-amount case asks 0), so a hub that burned first would fail with the token's message instead.
 
 use crate::test::utils::{
-    deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, post_pool_root_at, register_a,
-    setup_with_asp,
+    BIRTH_ROOT, deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, post_pool_root_at,
+    post_pool_root_kept, register_a, setup_with_asp,
 };
 use crate::TokenBridgeHub;
 use aztec::{
@@ -16,7 +16,7 @@ use aztec::{
     },
     test::helpers::txe_oracles::get_last_tx_effects,
 };
-use pp_hash::hash_1;
+use pp_hash::{hash_1, hash_2};
 
 global PAYEE: EthAddress = EthAddress::from_field(0xbeef);
 global OTHER_LABEL: Field = 0x6abe1;
@@ -113,12 +113,16 @@ unconstrained fn exit_private_failure_revoked_label() {
     exit_private(h, user, token, PAYEE, 4, label);
 }
 
-// The record may serve anchors up to `root_time + 1800`; this one is a second past that.
-#[test(should_fail_with = "root too old")]
-unconstrained fn exit_private_failure_stale_root() {
+// A post that only adds a label keeps the record it replaced: the path built against it still proves,
+// and no record ages out.
+#[test]
+unconstrained fn exit_private_kept_prior_at_any_age() {
     let (h, user, token, label) = holder();
-    h.env.mine_block_at(h.env.last_block_timestamp() + 1800);
+    let pool = hash_2([hash_1([label]), hash_1([OTHER_LABEL])]);
+    post_pool_root_kept(h, 2, pool, 2, hash_2([hash_1([label]), BIRTH_ROOT]));
+    h.env.mine_block_at(h.env.last_block_timestamp() + 10 * 365 * 86_400);
     exit_private(h, user, token, PAYEE, 4, label);
+    assert_eq(label_balance(h, token, user, label), 6);
 }
 
 #[test(should_fail_with = "Balance too low")]

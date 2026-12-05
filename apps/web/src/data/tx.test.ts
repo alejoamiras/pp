@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { ProviderError } from "./errors"
-import { beforeHandoffOutcome, PUBLIC_STEP, pastDeadline, pastExpiry, REVERT_HOLDS, revertVerdict, SPEND_WINDOW_S, sentOutcome } from "./tx"
+import { SPEND_WINDOW } from "@pp/label-paths"
+import { beforeHandoffOutcome, PUBLIC_STEP, pastDeadline, pastExpiry, REVERT_HOLDS, revertVerdict, sentOutcome } from "./tx"
 
 const HASH = `0x${"dd".repeat(32)}` as const
 
@@ -70,11 +71,12 @@ describe("an Aztec action's outcome", () => {
 
 	test("a checked spend's deadline passes once the checkpointed tip is stamped more than its revert block's time, the spend window and one slot later", () => {
 		const start = 1_000n
-		const bound = start + SPEND_WINDOW_S + 72n
+		expect(SPEND_WINDOW).toBe(600n)
+		const bound = start + SPEND_WINDOW + 72n
 		expect([
 			pastDeadline(start, 72, bound),
 			pastDeadline(start, 72, bound + 1n),
-			pastDeadline(start, 0, start + SPEND_WINDOW_S + 1n),
+			pastDeadline(start, 0, start + SPEND_WINDOW + 1n),
 		]).toEqual([false, true, true])
 	})
 

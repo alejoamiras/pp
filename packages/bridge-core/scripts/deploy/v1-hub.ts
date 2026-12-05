@@ -17,7 +17,7 @@ export class LegacyHubError extends Error {
 /**
  * Entries may open only behind a v1 hub. A pool spend into a generation whose hub cannot consume
  * `bridge_content_v1` commits the nullifier and leaves the funds behind a message nobody can claim,
- * and a portal clone has no sweep. The class id pins every byte of the hub's bytecode, so the
+ * and a sweep never moves a portal clone's own token. The class id pins every byte of the hub's bytecode, so the
  * deployed instance must carry the class the committed v1 artifact derives; `claim_from_pool` in
  * that artifact is the name that proves a bridged note can be claimed.
  */

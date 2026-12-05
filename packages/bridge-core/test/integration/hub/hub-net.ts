@@ -277,7 +277,7 @@ export async function labelBalance(h: Holder, label: bigint): Promise<bigint> {
 }
 
 /**
- * Posts both roots as the registry's poster, observed at the latest block, and returns that root
+ * Posts both roots as the registry's poster, keeping no prior, observed at the latest block, and returns that root
  * time. The post lands in a later block, so its root time precedes every anchor that sees it. Each
  * post needs the next `sequence` and an `l1Block` above the last.
  */
@@ -289,7 +289,7 @@ export async function postRoots(world: World, post: { sequence: bigint; l1Block:
 	// The token reads no list length, so any length the registry accepts will do.
 	const sizes = [1, birth === 0n ? 0 : 1]
 	await registry.methods
-		.post_root(post.sequence, new Fr(pool), new Fr(birth), post.l1Block, time, ...sizes)
+		.post_root(post.sequence, new Fr(pool), new Fr(birth), post.l1Block, time, ...sizes, Fr.ZERO)
 		.send(deployOpts(world.base) as never)
 	return time
 }

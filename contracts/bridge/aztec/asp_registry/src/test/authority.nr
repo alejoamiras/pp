@@ -1,5 +1,6 @@
 use crate::AspRootRegistry::{self, BirthIntakeChanged, ListSizes, PosterChanged, RootPosted, RootRecord};
-use crate::test::utils::{current, event_logs, post_at, raw_sizes, setup, sizes};
+use crate::test::utils::{BIRTH_ROOT, current, event_logs, post_at, post_kept_at, POOL_ROOT, raw_sizes, setup, sizes};
+use pp_hash::hash_2;
 use aztec::{
     protocol::{address::AztecAddress, traits::ToField},
     test::helpers::test_environment::TestEnvironment,
@@ -39,11 +40,13 @@ unconstrained fn set_poster_clears_record_at_next_sequence() {
     let mut s = setup();
     let next = s.env.create_light_account();
     post_at(s, s.poster, s.t0, 1, 100, s.t0 - 20);
-    post_at(s, s.poster, s.t0 + 1, 2, 101, s.t0 - 10);
+    // A kept prior, so the reset must clear both roots.
+    post_kept_at(s, s.t0 + 1, 2, POOL_ROOT + 1, BIRTH_ROOT, hash_2([POOL_ROOT, BIRTH_ROOT]));
+    assert_eq(current(s).prior_root, hash_2([POOL_ROOT, BIRTH_ROOT]));
     s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_poster(next));
     assert_eq(
         current(s),
-        RootRecord { sequence: 3, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0 },
+        RootRecord { sequence: 3, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0, prior_root: 0 },
     );
     assert_eq(sizes(s), ListSizes { pool: 0, birth: 0 });
     assert_eq(raw_sizes(s), [0, 0]);
@@ -138,7 +141,7 @@ unconstrained fn set_poster_emits_poster_changed() {
     let logs = event_logs::<PosterChanged, 2>(s);
     assert_eq(logs.len(), 1);
     assert_eq(logs.get(0), [2, s.intake.to_field()]);
-    assert_eq(event_logs::<RootPosted, 8>(s).len(), 0);
+    assert_eq(event_logs::<RootPosted, 9>(s).len(), 0);
 }
 
 #[test]

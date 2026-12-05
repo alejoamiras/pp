@@ -41,8 +41,9 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
   as an immutable arg, salt = the token address) and sends the L2 hub a `register` message carrying
   `(token, portal, nameWord, symbolWord, decimals)`. Idempotent and permissionless; the factory is
   the message's L1 sender. One generation binds one Privacy Pools vault. Its owner is the
-  **guardian**: one entry pause (a delay, never a transfer of funds) behind
-  `Ownable2Step`, renounce disabled. Entries start paused: nothing can sweep a clone, so a spend
+  **guardian**, behind `Ownable2Step`, renounce disabled. It has two powers: one entry pause (a delay,
+  never a transfer of funds), and the clones' sweep of strays (below). Entries start paused: a sweep
+  refuses a clone's own token and reverts if that token's balance moves, so a spend
   accepted by a generation bound to the wrong hub or vault would be stuck for good, and the guardian
   opens entries only once the bindings check out (bridge-core's `assertGenerationBindings`, with the
   rollup endpoints from `rollupEndpointsOf`) **and** the hub at `L2_HUB` is deployed from the v1 hub
@@ -54,14 +55,19 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
   this token, exact receipt) and sends its value to the hub; nothing bounds what a clone accepts in
   total. `settleRagequit` and `settlePublicExit` pay a proven exit, never more than
   `grossAccepted − totalPaid`, in any pause state. Payloads come from `BridgeMessageV1`.
+  `sweep(asset, to, amount)` and `sweepNative(to, amount)` let the guardian (the factory's current
+  owner; a pending owner cannot) send another ERC-20, or ether that only a forced send can bring, out
+  of a clone, in any pause state. They refuse the clone's own token by address, write no storage, and
+  revert (`UnderlyingMoved`) if that token's balance moves at all during the call. That last check
+  refuses a stray that is a second address of the clone's token.
   `IPrivacyPoolVault` declares the vault's `transact`, its selector pinned to the pool's build.
 - `MintableERC20` / `TestUsdc` are capped-mint test tokens; the local network deploys
   `MintableERC20` (see INFO-1).
 
 ## Tests
 
-Hermetic forge tests (`forge test --no-match-contract Fork`), **12 halmos proofs**
-(`FormalFactoryTest 2 · FormalProcessorPortalTest 10`; each guard-shaped proof carries a forge canary
+Hermetic forge tests (`forge test --no-match-contract Fork`), **14 halmos proofs**
+(`FormalFactoryTest 2 · FormalProcessorPortalTest 12`; each guard-shaped proof carries a forge canary
 showing the property fails without the guard), and a committed `.gas-snapshot` for `createPortal` on
 a fresh token, `bridgeFromPool` and both settles. Fuzz runs 256 times and invariant campaigns run 256
 runs at depth 100 by default; the `nightly` profile raises fuzz to 5,000 runs and depth to 500.
@@ -74,17 +80,17 @@ and storage and a harness that declares nothing but a forwarding constructor and
 
 | Layer | Suites |
 |---|---|
-| unit | `PortalFactory`, `ProcessorPortal`, `SettleRealOutbox` (both settles against Aztec's real `Outbox`: one payment per `(epoch, leafId)`, replay across a longer proof, identical exits as distinct tickets, tag and clone separation, reverting and surcharging payouts), `HarnessParity`, `PortalVectors` (the clone's wire envelope against the shared vectors), `BridgeMessageV1` (the v1 wire format against `packages/bridge-spec/vectors/v1.json`), `Keystone` (3-way vectors with Noir and TS), `MintableERC20`, `TestUsdc` |
-| fuzz | `PortalFactoryFuzz`, `ProcessorPortalFuzz` (every refusal over its input range, with nothing moved) |
-| invariant | `PortalFactoryInvariant` (creates, pauses and ownership handoffs from the owner, the pending owner and strangers), `ProcessorPortalInvariant` (two clones on the real `Outbox` with the handler as rollup: honest, forged and replayed exits, every vault mode including reentry, donations, pause flips; payouts checked per payee; `check-invariant.sh` requires non-zero campaign counts of Outbox-refused replays, landed forged payouts, reserve hits and guard hits, and of factory handoffs, pauses by a new owner and refused transfers, accepts and renounces, and both gate scripts clear every `FOUNDRY_*` and legacy `DAPP_*` variable but `FOUNDRY_PROFILE` and require every `invariant_` and `testFuzz` under `test/` to have run) |
+| unit | `PortalFactory`, `ProcessorPortal`, `ProcessorPortalSweep` (who may sweep through an ownership handoff, every refusal moving nothing, either pause state, a second address of the clone's token refused where a canary without the check drains, callbacks into the same clone refused by the lock, callbacks into another clone following that clone's rules), `SettleRealOutbox` (both settles against Aztec's real `Outbox`: one payment per `(epoch, leafId)`, replay across a longer proof, identical exits as distinct tickets, tag and clone separation, reverting and surcharging payouts), `HarnessParity` (bridges, settles and sweeps), `PortalVectors` (the clone's wire envelope against the shared vectors), `BridgeMessageV1` (the v1 wire format against `packages/bridge-spec/vectors/v1.json`), `Keystone` (3-way vectors with Noir and TS), `MintableERC20`, `TestUsdc` |
+| fuzz | `PortalFactoryFuzz`, `ProcessorPortalFuzz` (every refusal over its input range, with nothing moved; any sweep caller but the owner refused; a sweep moves exactly what is held) |
+| invariant | `PortalFactoryInvariant` (creates, pauses and ownership handoffs from the owner, the pending owner and strangers), `ProcessorPortalInvariant` (two clones on the real `Outbox` with the handler as rollup: honest, forged and replayed exits, every vault mode including reentry, donations, pause flips, strays and ether sent in and swept, sweeps of the clone's own token, of its second address (clone 1's token has one) and by strangers; payouts checked per payee, strays and ether per clone; `check-invariant.sh` requires non-zero campaign counts of Outbox-refused replays, landed forged payouts, reserve hits, guard hits, landed sweeps and sweeps refused for the clone's own token, for `UnderlyingMoved` and for the caller, and of factory handoffs, pauses by a new owner and refused transfers, accepts and renounces, and both gate scripts clear every `FOUNDRY_*` and legacy `DAPP_*` variable but `FOUNDRY_PROFILE` and require every `invariant_` and `testFuzz` under `test/` to have run) |
 | symbolic | `FormalFactory`, `FormalProcessorPortal` (on a keccak harness); see each header for what halmos can and cannot model (it has no sha256, so `createPortal` itself is forge-only) |
-| adversarial | `BlackhatFactory` (F-1…F-9; F-7 and F-9 against the processor portal) |
+| adversarial | `BlackhatFactory` (F-1…F-10; F-7, F-9 and F-10 against the processor portal) |
 | gas | `PortalGas` |
 
 ## Threat model: the factory-bound portal
 
 What a clone trusts: the factory it was cloned from (immutable `FACTORY = msg.sender`, whose entry
-pause it reads), the Aztec registry the factory bound at construction (Inbox, Outbox and version are
+pause it reads, and whose owner it reads as the only caller of its sweep), the Aztec registry the factory bound at construction (Inbox, Outbox and version are
 implementation immutables), and its own token (an immutable arg in its bytecode: nothing to
 repoint, no initializer to front-run). What the factory reads from a token is sampled once,
 gas-capped and bounded: a hostile `name()`/`symbol()` can only poison the two cosmetic words
@@ -96,8 +102,26 @@ F-1…F-8). Every exit trusts the bound Outbox: a forged message can take at mos
 is everything bridged through it and not yet exited. Every settle also trusts the token's issuer: a
 blacklist on the clone, a fee charged to it on transfer, or an upgrade that refuses its transfers makes
 settles revert (the token's own error or `InexactTransfer`), and the clone's whole holding stays stuck.
-The remaining trust is the guardian: the entry pause is unbounded in time by design and can keep
-entries closed indefinitely, but never moves funds and never blocks an exit.
+The remaining trust is the guardian. The entry pause is unbounded in time by design and can keep
+entries closed indefinitely, but it never moves funds and never blocks an exit. The sweep moves
+value: the guardian can take every stray token and all ether in a clone (no user is owed either, but
+its key now handles funds). A successful sweep leaves the swept clone's balance of its own token equal
+to what it was before the call (a before-and-after comparison, so the token's address and any address
+that shares its balance are both refused), and it writes none of that clone's counters, so none of its
+exits can be refused because of the sweep. Callbacks during a sweep (a stray's hook, an ether
+recipient) can still act on other clones as anyone can, under each clone's own rules.
+
+Sweep limits:
+- The balance check proves only that no balance of the clone's token moved during the call. A token
+  whose other address, called by the clone, changes something other than its balance (an allowance, an
+  operator, a freeze, a lock, a stake) passes it. Such a token is outside the plain-ERC-20 model below.
+  The guardian reads an unknown `asset`'s code before sweeping it, and sweeps nothing related to the
+  token's issuer.
+- The guardian can make a clone call `transfer(address,uint256)` on any address. The bound vault,
+  the Inbox, the Outbox and the factory have no such function.
+- Strays and ether sent to the implementation itself stay stuck (its `underlying()` reverts). So does
+  any token or ether sent to `predictPortal(token)` for a token that can never get a portal.
+- A clone of an earlier generation runs its own implementation, which has no sweep.
 
 ## Value-token hard-blockers (must clear before any deployment with value)
 
@@ -106,4 +130,6 @@ entries closed indefinitely, but never moves funds and never blocks an exit.
   address an infinite allowance (`TestUsdc` does not). A value deployment must use a token with
   access-controlled mint and no forced allowance.
 - **Only plain ERC-20s are supported**: the clone's reserve accounting assumes exact transfers both
-  ways and a static balance, so rebasing and fee-on-transfer tokens are out.
+  ways and a static balance, so rebasing and fee-on-transfer tokens are out. The token must also move
+  exactly the amount transferred, and no address other than the token itself, called by the clone, may
+  change the clone's balance, allowances, operators or transfer eligibility (the sweep relies on it).

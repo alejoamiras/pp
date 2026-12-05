@@ -122,7 +122,7 @@ async function checkBot(
 	if (minSequence !== undefined && record.sequence < minSequence)
 		throw new VerifyError("record sequence", `${record.sequence}, below --min-sequence ${minSequence}`)
 	// The record's own snapshot, not the latest: a post since the record read cannot stale the check.
-	const state = labelState(record, snapshot, label, BigInt(Math.floor(Date.now() / 1000)))
+	const state = labelState(record, snapshot, label)
 	if (state !== "ACTIVE") throw new VerifyError("label", `${label} is ${state} at sequence ${record.sequence}`)
 	report("label", { label, state, sequence: record.sequence })
 }

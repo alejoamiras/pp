@@ -3,8 +3,10 @@ mod test;
 
 // The latest ASP roots on Aztec, attested by one poster: `pool_root` is Ethereum's ASP root at
 // `l1_block` (checkable there), `birth_root` approves labels born on Aztec (checkable nowhere), and
-// `root` joins them; a checked spend proves its label against `root` alone. The admin can only replace
-// the poster, which clears the record, and set the birth intake.
+// `root` joins them. A checked spend proves its label against `root` or `prior_root`, the root of the
+// record this one replaced, which a post keeps only while its lists still hold every label of that
+// record. No record ages out. The admin can only replace the poster, which clears the record, and set
+// the birth intake.
 
 use aztec::macros::aztec;
 
@@ -21,7 +23,7 @@ pub contract AspRootRegistry {
     };
 
     /// `RootRecord`'s packed length: one storage slot per field, then `WithHash`'s hash in the next.
-    pub global RECORD_FIELDS: u32 = 6;
+    pub global RECORD_FIELDS: u32 = 7;
 
     #[derive(Deserialize, Eq, Packable, Serialize)]
     pub struct RootRecord {
@@ -30,18 +32,28 @@ pub contract AspRootRegistry {
         pub birth_root: Field,
         pub l1_block: u64,
         pub root_time: u64,
-        /// `hash_2([pool_root, birth_root])`, or 0 in a cleared record. Last, so every other field keeps
-        /// its storage offset.
+        /// `hash_2([pool_root, birth_root])`, or 0 in a cleared record.
         pub root: Field,
+        /// The root of the record this one replaced, while a checked spend may still prove against it;
+        /// 0 once retired, and in a cleared record. Last, so every other field keeps its storage offset.
+        pub prior_root: Field,
     }
 
     impl RootRecord {
-        fn posted(sequence: u64, pool_root: Field, birth_root: Field, l1_block: u64, root_time: u64) -> Self {
-            RootRecord { sequence, pool_root, birth_root, l1_block, root_time, root: hash_2([pool_root, birth_root]) }
+        fn posted(
+            sequence: u64,
+            pool_root: Field,
+            birth_root: Field,
+            l1_block: u64,
+            root_time: u64,
+            prior_root: Field,
+        ) -> Self {
+            let root = hash_2([pool_root, birth_root]);
+            RootRecord { sequence, pool_root, birth_root, l1_block, root_time, root, prior_root }
         }
 
         fn cleared(sequence: u64) -> Self {
-            RootRecord { sequence, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0 }
+            RootRecord { sequence, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0, prior_root: 0 }
         }
     }
 
@@ -57,6 +69,7 @@ pub contract AspRootRegistry {
         pub l1_block: u64,
         pub root_time: u64,
         pub root: Field,
+        pub prior_root: Field,
         pub pool_size: u32,
         pub birth_size: u32,
     }
@@ -111,6 +124,10 @@ pub contract AspRootRegistry {
 
     /// `root_time` is the timestamp of Ethereum block `l1_block`, the block the poster read;
     /// `pool_size` and `birth_size` are the lengths of the lists the two roots were built from.
+    /// `keep_prior` is the root of the record the poster judged these lists against, when they hold every
+    /// label of that record; 0 retires it. The current record's root stays spendable as the prior only if
+    /// `keep_prior` names it and neither list got shorter; anything else retires it, so a removal, or a
+    /// record swapped in after the poster read, never leaves a dropped label spendable.
     #[external("public")]
     fn post_root(
         sequence: u64,
@@ -120,6 +137,7 @@ pub contract AspRootRegistry {
         root_time: u64,
         pool_size: u32,
         birth_size: u32,
+        keep_prior: Field,
     ) {
         assert(self.msg_sender() == self.storage.poster.read(), "not poster");
         let current = self.storage.current.read().get_value();
@@ -128,8 +146,7 @@ pub contract AspRootRegistry {
         assert(pool_root != 0, "zero pool root");
         assert(l1_block >= current.l1_block, "l1 block regressed");
         assert(root_time >= current.root_time, "root time regressed");
-        // Guards a bot that reposts a stalled block with its own clock: reposting the same L1 block
-        // cannot renew freshness.
+        // Guards a bot that reposts a stalled block with its own clock: one Ethereum block has one time.
         assert((l1_block > current.l1_block) | (root_time == current.root_time), "new time on same block");
         let now = self.context.timestamp();
         assert(root_time <= now, "root time in the future");
@@ -137,7 +154,26 @@ pub contract AspRootRegistry {
         assert(pool_size != 0, "zero pool size");
         assert((birth_size == 0) == (birth_root == 0), "birth size and root disagree");
         assert((pool_size <= MAX_LIST_SIZE) & (birth_size <= MAX_LIST_SIZE), "size too large");
-        let record = RootRecord::posted(sequence, pool_root, birth_root, l1_block, root_time);
+        let held = read_sizes(self.context);
+        // Honest leaves cannot build the same root at another length: that is a list collapsed into inner
+        // nodes, which would shrink a list while every old path still proves.
+        assert((pool_root != current.pool_root) | (pool_size == held.pool), "size changed under same root");
+        assert((birth_root != current.birth_root) | (birth_size == held.birth), "size changed under same root");
+        // A shorter list dropped a leaf, so it retires whatever the poster said.
+        let kept = (keep_prior != 0)
+            & (keep_prior == current.root)
+            & (pool_size >= held.pool)
+            & (birth_size >= held.birth);
+        let root = hash_2([pool_root, birth_root]);
+        // A re-post of the same lists is no new record for the prior: it keeps the one already live.
+        let prior_root = if !kept {
+            0
+        } else if root == current.root {
+            current.prior_root
+        } else {
+            current.root
+        };
+        let record = RootRecord::posted(sequence, pool_root, birth_root, l1_block, root_time, prior_root);
         // A cleared record's 0 means "nothing posted"; no post may look like one.
         assert(record.root != 0, "zero root");
         self.storage.current.write(WithHash::new(record));
@@ -150,13 +186,14 @@ pub contract AspRootRegistry {
                 l1_block,
                 root_time,
                 root: record.root,
+                prior_root,
                 pool_size,
                 birth_size,
             },
         );
     }
 
-    /// A dead address freezes posting. Clearing the block and the time lets the next poster recover from
+    /// A dead address freezes posting. The cleared record voids both roots. Clearing the block and the time lets the next poster recover from
     /// an `l1_block` at the top of its range, whether a stolen key or the poster's Ethereum endpoint
     /// supplied it. The cleared record takes the next sequence, so a post
     /// prepared against the record it replaces can no longer land. Each post or reset adds one, so the
@@ -190,6 +227,11 @@ pub contract AspRootRegistry {
         context.storage_write(SIZES_SLOT, sizes);
     }
 
+    #[contract_library_method]
+    fn read_sizes(context: PublicContext) -> ListSizes {
+        context.storage_read(SIZES_SLOT)
+    }
+
     #[external("public")]
     #[view]
     fn get_current() -> RootRecord {
@@ -199,7 +241,7 @@ pub contract AspRootRegistry {
     #[external("public")]
     #[view]
     fn get_sizes() -> ListSizes {
-        self.context.storage_read(SIZES_SLOT)
+        read_sizes(self.context)
     }
 
     #[external("public")]

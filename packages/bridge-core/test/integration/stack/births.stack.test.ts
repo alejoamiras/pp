@@ -14,8 +14,6 @@ import { exitKit } from "./support/exit-kit"
 const k = exitKit("births")
 /** The bot ticks on each Aztec block and at least every 30 s; the births job allows the same bound. */
 const APPROVAL_MS = 180_000
-/** Chain seconds a checked spend may take from the tip to its anchored proof landing: a few slots. */
-const PROVING_BUDGET_SEC = 300n
 
 const pathArg = (p: LabelPath) => ({ index: p.index, depth: p.depth, siblings: [...p.siblings] })
 
@@ -32,26 +30,23 @@ describe("births", () => {
 		if ((await k.dev().node.getBlockData(n as never))?.blockHash.toString() === hash) throw e
 		return null
 	}
-	const timeAt = async (n: number) => (await k.dev().node.getBlockData(n as never))?.header.globalVariables.timestamp ?? 0n
 	const tokenCall = (name: string, args: unknown[]): Promise<ExecutionPayload> =>
 		callPayload(labelledTokenArtifact, AztecAddress.fromStringUnsafe(k.m.bridge.token), name, args).then(sponsored)
 
 	/**
 	 * The bot's path for `label` once the record at the tip and the bot's latest snapshot hold the same
-	 * roots and the label is spendable there with the proving budget to spare: what a client checks
-	 * before a checked spend.
+	 * roots and the label is in them: what a client checks before a checked spend.
 	 */
 	async function activePath(label: bigint, what: string): Promise<LabelPath> {
 		const read = async () => {
-			// One block, by hash: its record and its time cannot come from two blocks at the same height.
+			// One block, by hash: its record cannot come from another block at the same height.
 			const n = await k.dev().node.getBlockNumber()
 			const tip = await k.dev().node.getBlockData(n)
 			if (!tip) return null
 			const hash = tip.blockHash.toString() as Hex
 			const [r, s] = await Promise.all([record(hash).catch((e: unknown) => unlessDropped(n, hash, e)), snapshot("latest")])
 			if (!r) return null
-			const time = tip.header.globalVariables.timestamp
-			return labelState(r, s, label, time + PROVING_BUDGET_SEC) === "ACTIVE" ? pathFor(s, label) : null
+			return labelState(r, s, label) === "ACTIVE" ? pathFor(s, label) : null
 		}
 		return (await settled(read, (p) => p !== null, what, APPROVAL_MS)) as LabelPath
 	}
@@ -84,7 +79,7 @@ describe("births", () => {
 			// The record current at the shield's own block cannot hold the birth that block made.
 			const shieldBlock = Number(shield.blockNumber)
 			const before = await record(shieldBlock)
-			expect(labelState(before, await snapshot(before.sequence), born, await timeAt(shieldBlock))).toBe("ABSENT")
+			expect(labelState(before, await snapshot(before.sequence), born)).toBe("ABSENT")
 
 			const path = await activePath(born, "the bot's approval of the birth")
 			const to = (await account(dev)).address

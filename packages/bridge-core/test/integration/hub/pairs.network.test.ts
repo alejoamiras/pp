@@ -2,7 +2,7 @@
  * The two-label private exit and unshield on a local network, where TXE cannot reach: the exit pair's
  * one Outbox message for the sum, consumed from the real Outbox, with one record's expiry and no holder
  * in its public calls (P1); both pairs refused as setup-phase calls (P2); and each pair proven under one
- * record and reverted whole, both labels kept, once the root changes before inclusion (P3, P4).
+ * record and reverted whole, both labels kept, once a post retires that root before inclusion (P3, P4).
  *
  * Both pairs share this file, and so one world on the suite's network: they need the same holder with
  * two claimed labels and the same registry posts, and this suite runs on every pull request, which the
@@ -41,7 +41,7 @@ import {
 
 const PAYEE = "0x000000000000000000000000000000000000bEEF" as Address
 const HELD = 50n
-const SPEND_WINDOW = 1800n
+const SPEND_WINDOW = 600n
 
 const randomField = () => Fr.random().toBigInt()
 const newDeposit = (amount: bigint): Deposit => ({
@@ -183,13 +183,13 @@ describe("the exit and unshield pairs on a local network", () => {
 		}
 	})
 
-	it("P3: an exit pair proven under one record reverts whole once the root changes before inclusion, and both labels stay", async () => {
+	it("P3: an exit pair proven under one record reverts whole once a post retires its root before inclusion, and both labels stay", async () => {
 		const before = await balances()
 		// The same roots again, seen at a later Ethereum block, give the anchor a known root time.
 		await postRoots(world, { sequence: 2n, l1Block: 2n }, pool.root, birth)
 		const proven = await prove(proverOf(holder), exitPair([5n, 5n]))
 		// The node reports an assertion without its message: the same bytes passing before the post and
-		// failing after it tie the revert to the changed root.
+		// failing after it tie the revert to the retired root.
 		expect((await world.base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
 		birth = buildLeanImt([aspLeaf(randomField())]).root
 		await postRoots(world, { sequence: 3n, l1Block: 3n }, pool.root, birth)
@@ -199,7 +199,7 @@ describe("the exit and unshield pairs on a local network", () => {
 		expect(await balances()).toEqual(before)
 	})
 
-	it("P4: an unshield pair queues one public credit of the sum, and proven under one record it reverts whole once the root changes, both labels kept", async () => {
+	it("P4: an unshield pair queues one public credit of the sum, and proven under one record it reverts whole once a post retires its root, both labels kept", async () => {
 		const before = await balances()
 		const proven = await prove(proverOf(holder), unshieldPair([4n, 3n]))
 		// One credit of the sum: neither part is in a public call.

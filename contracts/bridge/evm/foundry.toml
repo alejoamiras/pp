@@ -41,7 +41,7 @@ runs = 256
 runs = 256
 depth = 100
 # Kept permissive deliberately: handler actions bound their own inputs and wrap the
-# expected-revert cases in try/catch, but `sweep` on an empty balance and other benign
+# expected-revert cases in try/catch, but `sweep` past a stray's balance and other benign
 # no-ops still revert, and failing the campaign on those would only add noise.
 fail_on_revert = false
 

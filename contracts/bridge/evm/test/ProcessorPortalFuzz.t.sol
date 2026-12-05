@@ -213,6 +213,52 @@ contract ProcessorPortalFuzzTest is PortalFixture {
         assertEq(token.balanceOf(address(portal)), SEED + donated - portal.totalPaid());
     }
 
+    /// Nobody but the factory's owner sweeps, whatever the asset, recipient or amount.
+    function testFuzz_sweep_refusesEveryOtherCaller(
+        address caller,
+        address asset,
+        bool pickAsset,
+        address to,
+        uint256 amount,
+        bool native
+    ) public {
+        vm.assume(caller != GUARDIAN);
+        PlainERC20 stray = new PlainERC20("Stray", "STR");
+        stray.mint(address(portal), 1000);
+        vm.deal(address(portal), 1000);
+        _snapshot();
+        vm.prank(caller);
+        vm.expectRevert(ProcessorPortalImpl.NotGuardian.selector);
+        if (native) portal.sweepNative(to, amount);
+        else portal.sweep(pickAsset ? asset : address(stray), to, amount);
+        assertEq(stray.balanceOf(address(portal)), 1000);
+        assertEq(address(portal).balance, 1000);
+        _assertNothingMoved();
+    }
+
+    /// The guardian's sweep moves exactly `amount` of a stray or of ether while the clone holds it, and
+    /// reverts past it; the clone's own token and counters never move.
+    function testFuzz_sweep_movesExactlyWhatIsHeld(uint256 held, uint256 amount, bool native) public {
+        held = bound(held, 1, 1 << 128);
+        amount = bound(amount, 1, (1 << 128) + 1);
+        PlainERC20 stray = new PlainERC20("Stray", "STR");
+        address to = address(0x5EE9);
+        if (native) vm.deal(address(portal), held);
+        else stray.mint(address(portal), held);
+        _snapshot();
+        uint256 paidBefore = portal.totalPaid();
+        vm.prank(GUARDIAN);
+        (bool ok,) = native
+            ? address(portal).call(abi.encodeCall(ProcessorPortalImpl.sweepNative, (to, amount)))
+            : address(portal).call(abi.encodeCall(ProcessorPortalImpl.sweep, (address(stray), to, amount)));
+        assertEq(ok, amount <= held, "outcome");
+        uint256 moved = ok ? amount : 0;
+        assertEq(native ? to.balance : stray.balanceOf(to), moved, "recipient");
+        assertEq(native ? address(portal).balance : stray.balanceOf(address(portal)), held - moved, "left");
+        assertEq(portal.totalPaid(), paidBefore, "totalPaid");
+        _assertNothingMoved();
+    }
+
     function _snapshot() internal {
         heldBefore = token.balanceOf(address(portal));
         grossBefore = portal.grossAccepted();

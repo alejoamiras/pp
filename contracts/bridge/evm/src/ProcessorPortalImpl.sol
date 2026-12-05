@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.8.27;
 
+import {Ownable} from "@oz/access/Ownable.sol";
 import {IERC20} from "@oz/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@oz/token/ERC20/utils/SafeERC20.sol";
 import {Clones} from "@oz/proxy/Clones.sol";
@@ -26,7 +27,10 @@ import {BridgeMessageV1} from "./libraries/BridgeMessageV1.sol";
 /// @dev Every input check and every encoding runs before the vault call; only the receipt check
 /// follows it, and it reverts the whole bridge. An exit pays at most `grossAccepted - totalPaid`, so
 /// a forged Outbox message can take no more than what this clone holds for the bridge, and a
-/// donation is never payable.
+/// donation is never payable. The guardian can sweep other tokens and ether sent here by mistake,
+/// never this clone's own token: a sweep writes no storage here, and that token's balance after the
+/// call must equal its balance before, so every settle of this clone sees the state it would have
+/// seen without the sweep.
 contract ProcessorPortalImpl is ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 
@@ -38,6 +42,12 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     error PayeeIsPortal();
     error ExceedsReserve(uint256 outstanding, uint256 amount);
     error InexactTransfer();
+    error NotGuardian();
+    error UnderlyingNotSweepable();
+    error BadRecipient();
+    error ZeroAmount();
+    error NativeTransferFailed();
+    error UnderlyingMoved();
 
     event BridgedFromPool(
         bytes32 indexed messageKey, uint256 leafIndex, uint256 indexed nullifier, uint256 changeCommitment, uint256 amount
@@ -45,6 +55,8 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     /// @dev `label` 0 marks a screened public exit; a ragequit's label is never 0. `(epoch, leafId)` is
     /// the pair the Outbox nullifies, so it names exactly one exit and is emitted at most once.
     event ExitSettled(address indexed payee, uint256 amount, uint256 indexed label, Epoch indexed epoch, uint256 leafId);
+    /// @dev `asset` 0 marks ether.
+    event Swept(address indexed asset, address indexed to, uint256 amount);
 
     /// @dev Rows of the vault's public signals. Only a one-input, one-output spend may reach the vault,
     /// and every scalar row must hold exactly one word.
@@ -146,6 +158,41 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     ) external nonReentrant {
         bytes memory preimage = BridgeMessageV1.exitContentPreimage(payee, amount);
         _settle(payee, amount, 0, preimage, epoch, numCheckpointsInEpoch, leafIndex, path);
+    }
+
+    /// @notice Sends `amount` of a stray ERC-20 `asset` to `to`. Only the factory's current owner, the
+    /// guardian; never this clone's own token. Any pause state.
+    /// @dev Reverts if the clone's own token balance moves at all during the call, which refuses an
+    /// `asset` that is a second entry point to that token. A token whose other entry point changes the
+    /// clone's allowances, operators or transfer eligibility without moving its balance is outside the
+    /// plain-ERC-20 model the bridge requires, and this check cannot see it.
+    function sweep(address asset, address to, uint256 amount) external nonReentrant {
+        IERC20 token = _sweepable(to, amount);
+        if (asset == address(token)) revert UnderlyingNotSweepable();
+        uint256 before = token.balanceOf(address(this));
+        IERC20(asset).safeTransfer(to, amount);
+        if (token.balanceOf(address(this)) != before) revert UnderlyingMoved();
+        emit Swept(asset, to, amount);
+    }
+
+    /// @notice Sends `amount` of this clone's ether to `to`, under `sweep`'s rules. The clone accepts no
+    /// ether by call, so only a forced send (a self-destruct, a block reward, a send before the clone
+    /// existed) can have brought it.
+    function sweepNative(address to, uint256 amount) external nonReentrant {
+        IERC20 token = _sweepable(to, amount);
+        uint256 before = token.balanceOf(address(this));
+        (bool ok,) = to.call{value: amount}("");
+        if (!ok) revert NativeTransferFailed();
+        if (token.balanceOf(address(this)) != before) revert UnderlyingMoved();
+        emit Swept(address(0), to, amount);
+    }
+
+    /// @dev The factory's live owner, so a handoff applies at once and a pending owner cannot sweep.
+    function _sweepable(address to, uint256 amount) private view returns (IERC20 token) {
+        if (msg.sender != Ownable(address(FACTORY)).owner()) revert NotGuardian();
+        token = underlying();
+        if (to == address(0) || to == address(this)) revert BadRecipient();
+        if (amount == 0) revert ZeroAmount();
     }
 
     /// @dev Production is exactly Aztec's `sha256ToField`. It is the only hash on a message path, so a

@@ -453,7 +453,7 @@ const BLOCK_HASH: Hex = `0x${"0e".repeat(32)}`
 const START = 10_000n
 const SLOT = 72
 /** The last checkpointed time at which an unshield that reverted in a block stamped `START` can still land. */
-const BOUND = START + 1800n + BigInt(SLOT)
+const BOUND = START + 600n + BigInt(SLOT)
 const revertedAt40 = { status: "reverted", block: 40, blockHash: BLOCK_HASH, final: false } as const
 const view = (receipt: AztecReceipt, checkpointed: bigint, blockTime: bigint | null = START): RevertView => ({
 	receipt,
@@ -674,7 +674,7 @@ test("the narrow hold ends only on a second view past the deadline, reverted or 
 })
 
 test("the narrow hold ends at the send's own deadline when the page read it, before the bound its block's time gives", async () => {
-	const expiresAt = START + 600n
+	const expiresAt = START + 300n
 	const past = expiresAt + BigInt(SLOT) + 1n
 	const { result, read, next } = await narrow(
 		[view(revertedAt40, START), view({ status: "dropped" }, past - 1n), view({ status: "dropped" }, past), view(revertedAt40, past)],
@@ -692,7 +692,7 @@ test("the narrow hold ends at the send's own deadline when the page read it, bef
 })
 
 test("a narrow hold with the send's own deadline but no block hash is read on every tip read and ends past that deadline", async () => {
-	const expiresAt = START + 600n
+	const expiresAt = START + 300n
 	const past = expiresAt + BigInt(SLOT) + 1n
 	const reverted = { status: "reverted", block: 40, final: false } as const
 	const { result, read, next } = await narrow([view(reverted, past, null), view({ status: "dropped" }, past, null)], {

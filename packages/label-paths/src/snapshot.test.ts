@@ -8,8 +8,8 @@ import {
 	lookupPath,
 	MAX_LEAVES,
 	pathFor,
+	provesAgainst,
 	type RootRecord,
-	rootFresh,
 	SnapshotError,
 	verifiedTree,
 	verifySnapshot,
@@ -76,33 +76,41 @@ describe("snapshots", () => {
 		expect(pathFor(snap, label(4))).toBeNull()
 	})
 
-	it("answer labelState like check_label, at both time bounds", () => {
-		const T = 10_000n
+	it("answer labelState like check_label, with no time bound", () => {
 		const r: RootRecord = {
 			sequence: 7n,
 			poolRoot: snap.poolRoot,
 			birthRoot: snap.birthRoot,
 			l1Block: 5n,
-			rootTime: T,
+			rootTime: 10_000n,
 			root: ROOT,
+			priorRoot: 0n,
 			poolSize: BigInt(snap.poolLeaves.length),
 			birthSize: BigInt(snap.birthLeaves.length),
 		}
-		expect(labelState(r, snap, label(0), T + 1800n)).toBe("ACTIVE")
-		expect(labelState(r, snap, birthLabels[1] as bigint, T)).toBe("ACTIVE")
-		expect(labelState(r, snap, label(0), T + 1801n)).toBe("STALE_ROOT")
-		expect(labelState(r, snap, label(0), T - 1n)).toBe("STALE_ROOT")
-		expect([T - 1n, T, T + 1800n, T + 1801n].map((now) => rootFresh(r, now))).toEqual([false, true, true, false])
-		expect(labelState({ ...r, poolRoot: 1n, root: combineRoots(1n, r.birthRoot) }, snap, label(0), T)).toBe("STALE_ROOT")
+		expect(labelState(r, snap, label(0))).toBe("ACTIVE")
+		expect(labelState(r, snap, birthLabels[1] as bigint)).toBe("ACTIVE")
+		expect(labelState({ ...r, poolRoot: 1n, root: combineRoots(1n, r.birthRoot) }, snap, label(0))).toBe("STALE_ROOT")
 		// A root that is not its lists' root reads nothing: the path would prove against another one.
-		for (const root of [r.root + 1n, 0n]) expect(() => labelState({ ...r, root }, snap, label(0), T)).toThrow("RootMismatch: root")
-		// A reset clears both lists: one that keeps a birth root is no record the registry holds.
-		expect(() => labelState({ ...r, poolRoot: 0n, root: 0n }, snap, label(0), T)).toThrow("RootMismatch: birthRoot")
-		expect(labelState(r, snap, label(4), T)).toBe("ABSENT")
+		for (const root of [r.root + 1n, 0n]) expect(() => labelState({ ...r, root }, snap, label(0))).toThrow("RootMismatch: root")
+		// A reset clears both lists and the prior: one that keeps either is no record the registry holds.
+		expect(() => labelState({ ...r, poolRoot: 0n, root: 0n }, snap, label(0))).toThrow("RootMismatch: birthRoot")
+		const reset = { ...r, poolRoot: 0n, birthRoot: 0n, root: 0n }
+		expect(() => labelState({ ...reset, priorRoot: ROOT }, snap, label(0))).toThrow("RootMismatch: priorRoot")
+		expect(labelState(r, snap, label(4))).toBe("ABSENT")
 		const noBirths = { ...snap, birthLeaves: [], birthRoot: 0n }
 		const noBirthsRecord = { ...r, birthRoot: 0n, birthSize: 0n, root: combineRoots(snap.poolRoot, 0n) }
-		expect(labelState(noBirthsRecord, noBirths, birthLabels[0] as bigint, T)).toBe("ABSENT")
-		expect(labelState(noBirthsRecord, noBirths, label(0), T)).toBe("ACTIVE")
+		expect(labelState(noBirthsRecord, noBirths, birthLabels[0] as bigint)).toBe("ABSENT")
+		expect(labelState(noBirthsRecord, noBirths, label(0))).toBe("ACTIVE")
+	})
+
+	it("prove against the record's root or its live prior, never 0", () => {
+		const r = { root: ROOT, priorRoot: 5n }
+		expect([ROOT, 5n, 6n, 0n].map((root) => provesAgainst(r, root))).toEqual([true, true, false, false])
+		// A retired prior is 0, and 0 never proves even then.
+		expect([ROOT, 5n, 0n].map((root) => provesAgainst({ ...r, priorRoot: 0n }, root))).toEqual([true, false, false])
+		expect(provesAgainst({ root: 0n, priorRoot: 0n }, 0n)).toBe(false)
+		expect(provesAgainst({ root: 0n, priorRoot: 5n }, 5n)).toBe(false)
 	})
 
 	it("round-trip on the wire and refuse every malformed shape", () => {

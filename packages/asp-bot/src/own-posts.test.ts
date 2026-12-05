@@ -1,10 +1,11 @@
-import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
 import type { RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 import { NO_BIRTHS } from "./births/reader"
 import { type Ports, Poster } from "./loop"
 import { ownPosts } from "./own-posts"
 import { SnapshotBook } from "./server"
+import { EMPTY_RECORD, recordAfter } from "../test/fake-registry"
 
 const LEAVES = [aspLeaf(11n), aspLeaf(22n)]
 const ROOT = buildLeanImt(LEAVES).root
@@ -20,16 +21,7 @@ describe("readiness over this process's own posts", () => {
 	it("follows the newest own post when the read after the first one failed and a second one landed", async () => {
 		const book = new SnapshotBook()
 		const own = ownPosts(book)
-		let record: RootRecord = {
-			sequence: 0n,
-			poolRoot: 0n,
-			birthRoot: 0n,
-			l1Block: 0n,
-			rootTime: 0n,
-			root: 0n,
-			poolSize: 0n,
-			birthSize: 0n,
-		}
+		let record: RootRecord = { ...EMPTY_RECORD }
 		let posts = 0
 		let l1 = 10n
 		const ports: Ports = {
@@ -44,7 +36,7 @@ describe("readiness over this process's own posts", () => {
 			birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
 			post: async (a, sent) => {
 				sent()
-				record = { ...a, root: combineRoots(a.poolRoot, a.birthRoot) }
+				record = recordAfter(record, a)
 				own.posted({ sequence: a.sequence, txHash: "0xab", l2Block: 10 + ++posts })
 				// The first post checkpointed, then its inclusion-block read failed.
 				if (posts === 1) throw new Error("block 11 not found")

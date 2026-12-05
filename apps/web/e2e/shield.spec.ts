@@ -114,9 +114,9 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await dialog.locator(`[data-testid="own-recipient"][data-address="${recipient}"]`).click()
 	await expect(dialog.getByLabel("Recipient on Aztec")).toHaveValue(recipient ?? "")
 	await dialog.getByLabel(/Amount/).fill(plainAmount(sent, s.decimals))
-	// The wallet holds the send past its handoff while a pool deposit moves the allow list, so its proof
-	// anchors on a record the page's path was not read from and fails the label check before anything
-	// exists to broadcast; the page then reads a fresh path and sends once more.
+	// The wallet holds the send past its handoff while two pool deposits move the allow list. The first post
+	// keeps the root the page's path was read from as its prior and the second retires it, so the proof fails
+	// the label check before anything exists to broadcast; the page then reads a fresh path and sends once more.
 	const asked = await walletCalls(frame, "sendTx")
 	const handed = (await submitted(frame)).length
 	await holdNext(frame, "sendTx")
@@ -125,11 +125,13 @@ test("shields part of the public balance into a new label that turns Enabled onc
 	await expect.poll(() => walletCalls(frame, "sendTx"), { timeout: WAIT.sent }).toBe(asked + 1)
 	// The stack's bot posts each list change on the next block, and the page retries a checked send once,
 	// so no other post may land under this send: the only birth so far is Enabled, and the shield to the
-	// other account comes after both sends. Release once the record carries the pool's root with the
-	// deposit's approval in it; a post landing later would move the list under the second try too.
-	await ownPoolUser(s, [10n ** BigInt(s.decimals)])
-	await expect.poll(() => poolRootPosted(s), { timeout: WAIT.approved, intervals: [500] }).toBe(true)
-	step("allow list moved under the held send")
+	// other account comes after both sends. Each deposit waits until the record carries the pool's root with
+	// its approval in it; a post landing later would move the list under the second try too.
+	for (let deposit = 0; deposit < 2; deposit++) {
+		await ownPoolUser(s, [10n ** BigInt(s.decimals)])
+		await expect.poll(() => poolRootPosted(s), { timeout: WAIT.approved, intervals: [500] }).toBe(true)
+	}
+	step("allow list moved twice under the held send")
 	expect(await releaseHeld(frame)).toBe(1)
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
 	expect(await walletCalls(frame, "sendTx"), "the send failed its label check once, then went out on a fresh path").toBe(asked + 2)

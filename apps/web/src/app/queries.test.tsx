@@ -1,13 +1,12 @@
 // @vitest-environment jsdom
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { MAX_ROOT_AGE, SPEND_WINDOW } from "@pp/label-paths"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { withRoot } from "../test-utils/record"
 import { AllowListError, StatusLimitReached } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
-import { PROVING_BUDGET_SEC } from "../data/list-post"
+import { labelStateOf } from "../features/balances/label-state"
 import type { AllowListView, RequestStatus } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
@@ -47,16 +46,11 @@ test.each(["poolSize", "birthSize"] as const)(
 
 describe("a new block or a re-post of the same lists", () => {
 	const ROOT_TIME = 10_000n
-	const FRESH = ROOT_TIME
-	/** The last anchor time a spend can still prove against the list in time. */
-	const LAST_FRESH = ROOT_TIME + MAX_ROOT_AGE - SPEND_WINDOW - PROVING_BUDGET_SEC
-	const EXPIRED = ROOT_TIME + MAX_ROOT_AGE
 	const at = (nowSec: bigint, poolRoot = 7n, rootTime = ROOT_TIME): AllowListView => ({
 		record: withRoot({ sequence: rootTime, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime, poolSize: 1n, birthSize: 0n }),
 		nowSec,
 	})
 	const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 0, depth: 0, siblings: [] } }
-	const AGE: LabelCheck = { state: "STALE_ROOT", reason: "age" }
 
 	/** The hook over a check that answers or fails only when the test says, one call per check. */
 	function mount(view: AllowListView) {
@@ -70,43 +64,38 @@ describe("a new block or a re-post of the same lists", () => {
 		return { calls, ...hook }
 	}
 
-	test.each<[string, LabelCheck, AllowListView, AllowListView, boolean]>([
-		["an active label stays active", ACTIVE, at(FRESH), at(FRESH + 72n), true],
-		[
-			"an active label stays active up to the last second a spend can prove in time",
-			ACTIVE,
-			at(LAST_FRESH - 72n),
-			at(LAST_FRESH),
-			true,
-		],
-		[
-			"an active label stays active across the bot's re-post of the same lists",
-			ACTIVE,
-			at(FRESH),
-			at(FRESH + 360n, 7n, ROOT_TIME + 360n),
-			true,
-		],
-		["an absent label stays absent", { state: "ABSENT" }, at(FRESH), at(FRESH + 72n), true],
-		["a list too old stays too old", AGE, at(EXPIRED), at(EXPIRED + 72n), true],
-		["a snapshot missing the roots stays stale", { state: "STALE_ROOT", reason: "snapshot" }, at(FRESH), at(EXPIRED), true],
-		["an active label shows nothing a second later", ACTIVE, at(LAST_FRESH), at(LAST_FRESH + 1n), false],
-		["a list too young shows nothing once it is fresh", AGE, at(ROOT_TIME - 1_000n), at(FRESH), false],
-		["an active label shows nothing under other lists", ACTIVE, at(FRESH), at(FRESH + 72n, 8n), false],
-	])("while it is checked again, %s", async (_, first, before, after, stands) => {
-		const { calls, result, rerender } = mount(before)
+	// No record ages out, so the same lists give the same answer at any block, under any sequence.
+	test.each<[string, LabelCheck]>([
+		["an active label", ACTIVE],
+		["an absent label", { state: "ABSENT" }],
+		["a snapshot missing the roots", { state: "STALE_ROOT" }],
+	])("%s keeps its answer, checking nothing again", async (_, first) => {
+		const { calls, result, rerender } = mount(at(ROOT_TIME))
 		await waitFor(() => expect(calls).toHaveLength(1))
 		act(() => calls[0]?.answer(first))
 		await waitFor(() => expect(result.current.data).toEqual(first))
-		rerender({ view: after })
+		for (const view of [at(ROOT_TIME + 72n), at(ROOT_TIME + 10n ** 6n), at(ROOT_TIME + 360n, 7n, ROOT_TIME + 360n)]) {
+			rerender({ view })
+			expect(result.current.data).toEqual(first)
+		}
+		expect(calls).toHaveLength(1)
+	})
+
+	test("an active label shows nothing under other lists until their own check answers", async () => {
+		const { calls, result, rerender } = mount(at(ROOT_TIME))
+		await waitFor(() => expect(calls).toHaveLength(1))
+		act(() => calls[0]?.answer(ACTIVE))
+		await waitFor(() => expect(result.current.data).toEqual(ACTIVE))
+		rerender({ view: at(ROOT_TIME + 72n, 8n) })
 		await waitFor(() => expect(calls).toHaveLength(2))
-		expect(result.current.data).toEqual(stands ? first : undefined)
+		expect(result.current.data).toBeUndefined()
 		act(() => calls[1]?.answer({ state: "ABSENT" }))
 		await waitFor(() => expect(result.current.data).toEqual({ state: "ABSENT" }))
 	})
 
-	// A Cancel holds the list: the row reads the failure, and no earlier answer may stand in for it.
-	test("an active label whose next refetch failed shows nothing at the next block", async () => {
-		const { calls, result, rerender } = mount(at(FRESH))
+	// A Cancel holds the list: the row reads the failure, and the earlier answer may not stand in for it.
+	test("an active label whose refetch was cancelled reads the failure, at the next block too", async () => {
+		const { calls, result, rerender } = mount(at(ROOT_TIME))
 		await waitFor(() => expect(calls).toHaveLength(1))
 		act(() => calls[0]?.answer(ACTIVE))
 		await waitFor(() => expect(result.current.data).toEqual(ACTIVE))
@@ -114,28 +103,9 @@ describe("a new block or a re-post of the same lists", () => {
 		await waitFor(() => expect(calls).toHaveLength(2))
 		act(() => calls[1]?.fail(new AllowListError("LIST_CANCELLED")))
 		await waitFor(() => expect(result.current.error).toMatchObject({ code: "LIST_CANCELLED" }))
-		rerender({ view: at(FRESH + 72n) })
-		await waitFor(() => expect(calls).toHaveLength(3))
-		expect(result.current.data).toBeUndefined()
-	})
-
-	test("an active label whose next block's check failed shows nothing on a Refresh or at the block after", async () => {
-		const { calls, result, rerender } = mount(at(FRESH))
-		await waitFor(() => expect(calls).toHaveLength(1))
-		act(() => calls[0]?.answer(ACTIVE))
-		await waitFor(() => expect(result.current.data).toEqual(ACTIVE))
-		rerender({ view: at(FRESH + 72n) })
-		await waitFor(() => expect(calls).toHaveLength(2))
-		act(() => calls[1]?.fail(new AllowListError("LIST_CANCELLED")))
-		await waitFor(() => expect(result.current.error).toMatchObject({ code: "LIST_CANCELLED" }))
-		void result.current.refetch()
-		await waitFor(() => expect(calls).toHaveLength(3))
-		expect(result.current.data).toBeUndefined()
-		act(() => calls[2]?.fail(new AllowListError("LIST_CANCELLED")))
-		await waitFor(() => expect(result.current.error).toMatchObject({ code: "LIST_CANCELLED" }))
-		rerender({ view: at(FRESH + 144n) })
-		await waitFor(() => expect(calls).toHaveLength(4))
-		expect(result.current.data).toBeUndefined()
+		rerender({ view: at(ROOT_TIME + 72n) })
+		expect(labelStateOf(result.current)).toMatchObject({ state: null, failure: { code: "LIST_CANCELLED" } })
+		expect(calls).toHaveLength(2)
 	})
 })
 
@@ -143,7 +113,7 @@ test("a registry never posted that is then reset at the same time is checked aga
 	const { source } = createFixtureSource(null)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-	const none = { root: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+	const none = { root: 0n, priorRoot: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
 	const at = (sequence: bigint): AllowListView => ({ record: { ...none, sequence }, nowSec: 1_000n })
 	const { result, rerender } = renderHook(({ view }) => useLabelCheck(source, view, 5n), {
 		wrapper,
