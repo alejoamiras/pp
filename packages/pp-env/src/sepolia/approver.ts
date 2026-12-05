@@ -13,6 +13,7 @@ import {
 	type Transport,
 	type WalletClient,
 } from "viem"
+import { type Fees, l1FeesPerGas, OPS_FEE_CAP_WEI, outbid } from "../l1-fees.ts"
 import type { Labels } from "./labels.ts"
 import type { Depositors, MockAspPlan } from "./types.ts"
 
@@ -216,9 +217,14 @@ function isUnpaid(err: unknown): boolean {
 	return false
 }
 
+/** A root post sent: its hash, the root, and how many labels the set held. */
+type Post = { hash: Hex; root: bigint; size: number }
+
 export type ApproverOptions = ScannerOptions & {
 	labels: Labels
 	wallet: WalletClient<Transport, Chain, Account>
+	/** Releases a stranded post's nonce on the wallet's send path for its repricing (`SendPath.reprice`). */
+	reprice: (stranded: Hex) => void
 	/** Default `performance.now`, which no clock step moves; the post window is measured on it. */
 	now?: () => number
 }
@@ -228,7 +234,9 @@ export type ApproverOptions = ScannerOptions & {
  * tick reads the deposits since the last one and, if any are new, posts the root over the whole set;
  * the set and root served change only once that post has a successful receipt, so the leaves served
  * always rebuild the registry's latest root. Under `anyDepositor`, a post attempt waits until
- * `postWindowMs` has passed since the last one, failed or not.
+ * `postWindowMs` has passed since the last one, failed or not. A post whose receipt wait fails is
+ * stranded: the next attempt first sends it again at its nonce, the same call strictly outbidding its
+ * fees, rather than queueing a new post behind it.
  * @throws Error when `anyDepositor` is unset and `owners` is empty
  */
 export function createApprover(o: ApproverOptions) {
@@ -241,17 +249,60 @@ export function createApprover(o: ApproverOptions) {
 	let leaves: readonly bigint[] = []
 	let root = 0n
 	let attempted: number | undefined
+	/** The last post whose receipt wait failed, pending as far as this approver knows. */
+	let stranded: Post | undefined
 
-	async function send(want: bigint, size: number): Promise<void> {
-		const hash = await wallet
-			.writeContract({ address: aspRegistry, abi: REGISTRY_ABI, functionName: "updateASPRoot", args: [want, CID] })
+	const write = (p: Omit<Post, "hash">, at: Fees & { nonce?: number }) =>
+		wallet
+			.writeContract({ address: aspRegistry, abi: REGISTRY_ABI, functionName: "updateASPRoot", args: [p.root, CID], ...at })
 			.catch((err: unknown) => {
 				if (isUnpaid(err))
-					log(`post_unpaid ${wallet.account.address}: the postman cannot pay for the root post over ${size} labels`)
+					log(`post_unpaid ${wallet.account.address}: the postman cannot pay for the root post over ${p.size} labels`)
 				throw err
 			})
-		const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS })
-		if (receipt.status !== "success") throw new Error(`updateASPRoot ${hash} reverted`)
+
+	/**
+	 * Waits for post `p`, which any hash in `same` makes; a failed wait leaves `p` stranded.
+	 * @throws Error when the wait fails, another transaction took the nonce, or the post reverted
+	 */
+	async function landed(p: Post, same: readonly Hex[]): Promise<void> {
+		const receipt = await client.waitForTransactionReceipt({ hash: p.hash, timeout: RECEIPT_TIMEOUT_MS }).catch((err: unknown) => {
+			stranded = p
+			throw err
+		})
+		stranded = undefined
+		const by = receipt.transactionHash.toLowerCase()
+		if (!same.some((h) => h.toLowerCase() === by)) throw new Error(`updateASPRoot ${p.hash} lost its nonce to ${by}`)
+		if (receipt.status !== "success") throw new Error(`updateASPRoot ${by} reverted`)
+	}
+
+	/**
+	 * Sends stranded post `s` again at its nonce, the same call strictly outbidding its fees, and resolves to
+	 * the root it posted; to undefined, sending nothing, once it is mined or the read endpoint lost it.
+	 * @throws FeeCapError when outbidding it needs a max fee above the operational cap
+	 */
+	async function reprice(s: Post): Promise<bigint | undefined> {
+		const tx = await client.getTransaction({ hash: s.hash }).catch(() => undefined)
+		if (!tx || tx.blockNumber !== null) {
+			stranded = undefined
+			return undefined
+		}
+		const was = {
+			maxFeePerGas: tx.maxFeePerGas ?? tx.gasPrice ?? 0n,
+			maxPriorityFeePerGas: tx.maxPriorityFeePerGas ?? tx.gasPrice ?? 0n,
+		}
+		const fees = outbid(was, await l1FeesPerGas(client, OPS_FEE_CAP_WEI), OPS_FEE_CAP_WEI)
+		o.reprice(s.hash)
+		const hash = await write(s, { ...fees, nonce: tx.nonce })
+		await landed({ ...s, hash }, [hash, s.hash])
+		log(`root ${s.root} posted in ${hash} over ${s.size} labels, in place of ${s.hash} at nonce ${tx.nonce}`)
+		return s.root
+	}
+
+	async function send(want: bigint, size: number): Promise<void> {
+		if (stranded && (await reprice(stranded)) === want) return
+		const hash = await write({ root: want, size }, await l1FeesPerGas(client, OPS_FEE_CAP_WEI))
+		await landed({ hash, root: want, size }, [hash])
 		log(`root ${want} posted in ${hash} over ${size} labels`)
 	}
 

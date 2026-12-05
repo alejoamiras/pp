@@ -1,6 +1,7 @@
 import { laggingTolerant, PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { L1_READ_TIMEOUT_MS } from "@pp/bridge-core/timing"
 import { boundedHttp } from "@pp/l1-http"
+import { l1ChainFees, OPS_FEE_CAP_WEI } from "@pp/pp-env/l1-fees"
 import { type JournalEntry, SendPath, sendThrough } from "@pp/pp-env/send-path"
 import { type Address, createPublicClient, createWalletClient, type Hex, isAddressEqual } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
@@ -25,6 +26,18 @@ export const l1Read = (url: string) => laggingTolerant(l1Bounded(url), PUBLIC_CH
 export const l1Readers = (urls: readonly string[]): TxReader[] =>
 	urls.map((url) => createPublicClient({ transport: l1Bounded(url), ccipRead: false }) as TxReader)
 
+/**
+ * The file's L1 as a viem chain on which every fee estimate, and every send that names no fees, is priced
+ * by pp-env's `l1FeesPerGas` under `feeCap`: the operational cap unless the caller has its own.
+ */
+export const l1Chain = (d: TestnetDeployment, feeCap: bigint = OPS_FEE_CAP_WEI) => ({
+	id: d.network.l1ChainId,
+	name: `chain ${d.network.l1ChainId}`,
+	nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+	rpcUrls: { default: { http: [d.network.l1Rpc] } },
+	fees: l1ChainFees(feeCap),
+})
+
 /** A send path from `senders` over the file's two endpoints. */
 export const sendPathOf = (d: TestnetDeployment, senders: readonly Address[], journal?: (e: JournalEntry) => void) =>
 	new SendPath({
@@ -37,23 +50,25 @@ export const sendPathOf = (d: TestnetDeployment, senders: readonly Address[], jo
 
 /**
  * An L1 wallet for `key` that reads from the file's endpoint and sends through a {@link SendPath} to its
- * send endpoint, refused unless its address is `want`. The path is returned so a caller can wait for a
- * send to show on the read endpoint.
+ * send endpoint, on {@link l1Chain} under `feeCap`, refused unless its address is `want`. The path is
+ * returned so a caller can wait for a send to show on the read endpoint.
  * @throws GuardError `account` naming the role, never the key
  */
-export function l1Sender(d: TestnetDeployment, key: Hex, role: string, want?: Address, journal?: (e: JournalEntry) => void) {
+export function l1Sender(
+	d: TestnetDeployment,
+	key: Hex,
+	role: string,
+	want?: Address,
+	journal?: (e: JournalEntry) => void,
+	feeCap?: bigint,
+) {
 	const account = privateKeyToAccount(key)
 	if (want && !isAddressEqual(account.address, want))
 		throw new GuardError("account", `the ${role} key is for ${account.address}, the file expects ${want}`)
 	const path = sendPathOf(d, [account.address], journal)
 	const wallet = createWalletClient({
 		account,
-		chain: {
-			id: d.network.l1ChainId,
-			name: `chain ${d.network.l1ChainId}`,
-			nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-			rpcUrls: { default: { http: [d.network.l1Rpc] } },
-		},
+		chain: l1Chain(d, feeCap),
 		transport: sendThrough(l1Read(d.network.l1Rpc), path),
 		ccipRead: false,
 	})
@@ -61,5 +76,11 @@ export function l1Sender(d: TestnetDeployment, key: Hex, role: string, want?: Ad
 }
 
 /** {@link l1Sender}'s wallet alone. */
-export const l1Wallet = (d: TestnetDeployment, key: Hex, role: string, want?: Address, journal?: (e: JournalEntry) => void) =>
-	l1Sender(d, key, role, want, journal).wallet
+export const l1Wallet = (
+	d: TestnetDeployment,
+	key: Hex,
+	role: string,
+	want?: Address,
+	journal?: (e: JournalEntry) => void,
+	feeCap?: bigint,
+) => l1Sender(d, key, role, want, journal, feeCap).wallet

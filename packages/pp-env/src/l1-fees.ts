@@ -1,0 +1,115 @@
+/**
+ * How every keyed L1 send on Sepolia is priced. An endpoint's `eth_maxPriorityFeePerGas` is no guide
+ * there: both of ours answer 2 wei while full blocks pay thousands, and viem's default, that tip under 1.2
+ * times the base fee, loses every full block and is priced out after two of them. Typed structurally over
+ * a bare EIP-1193 `request`, so a caller on any viem copy uses it.
+ */
+
+/** An EIP-1193 request function, as every viem client carries one. */
+export type Rpc = { request(args: { method: string; params?: unknown }): Promise<unknown> }
+
+export type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }
+
+/** The cap on an operational send's max fee: a root post, a seed, an open, a canary's send, a top-up. */
+export const OPS_FEE_CAP_WEI = 1_000_000_000n
+
+/** Blocks of fee history an estimate reads: about four minutes of Sepolia. */
+export const FEE_HISTORY_BLOCKS = 20
+/** The reward percentile read of each block: the cheap end of what it included. */
+export const TIP_PERCENTILE = 25
+/**
+ * The lowest tip a send offers. It is at or above the median tip of 95 % of the 654 full blocks among
+ * the 7,168 Sepolia blocks to 2026-12-05, and costs 0.0000001 ETH at 100,000 gas.
+ */
+export const MIN_TIP_WEI = 1_000_000n
+/** The max fee holds this many times the next block's base fee: about six full blocks of +12.5 % each. */
+const BASE_HEADROOM = 2n
+
+/** A send that cannot be priced under its caller's cap; nothing was signed. */
+export class FeeCapError extends Error {
+	constructor(message: string) {
+		super(message)
+		this.name = "FeeCapError"
+	}
+}
+
+const max = (a: bigint, b: bigint) => (a > b ? a : b)
+const min = (a: bigint, b: bigint) => (a < b ? a : b)
+
+/** A JSON-RPC quantity, or undefined for anything else. */
+function quantity(v: unknown): bigint | undefined {
+	return typeof v === "string" && /^0x[0-9a-fA-F]{1,64}$/.test(v) ? BigInt(v) : undefined
+}
+
+/**
+ * The next block's base fee and each block's tip at {@link TIP_PERCENTILE} from an `eth_feeHistory` answer.
+ * @throws Error when the answer carries no next base fee
+ */
+function readHistory(answer: unknown): { base: bigint; tips: bigint[] } {
+	const h = (typeof answer === "object" && answer !== null ? answer : {}) as { baseFeePerGas?: unknown; reward?: unknown }
+	const bases = Array.isArray(h.baseFeePerGas) ? h.baseFeePerGas : []
+	const base = quantity(bases.at(-1))
+	if (base === undefined) throw new Error("the endpoint's eth_feeHistory answer carries no next base fee")
+	const rewards = Array.isArray(h.reward) ? h.reward : []
+	const tips = rewards.map((r: unknown) => (Array.isArray(r) ? quantity(r[0]) : undefined)).filter((t) => t !== undefined)
+	return { base, tips }
+}
+
+const median = (xs: readonly bigint[]): bigint => {
+	const s = [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+	return s[Math.floor(s.length / 2)] ?? 0n
+}
+
+/**
+ * Fees for a send in the next block. The tip is the median, over the last {@link FEE_HISTORY_BLOCKS}
+ * blocks, of each block's {@link TIP_PERCENTILE}th-percentile tip, never under {@link MIN_TIP_WEI}; the max
+ * fee is {@link BASE_HEADROOM} times the next block's base fee plus that tip. Both are held to `cap`.
+ * @throws FeeCapError when the next block's base fee is at or above `cap`
+ * @throws Error when the endpoint's fee history carries no next base fee
+ */
+export async function l1FeesPerGas(rpc: Rpc, cap: bigint): Promise<Fees> {
+	const answer = await rpc.request({
+		method: "eth_feeHistory",
+		params: [`0x${FEE_HISTORY_BLOCKS.toString(16)}`, "latest", [TIP_PERCENTILE]],
+	})
+	const { base, tips } = readHistory(answer)
+	if (base >= cap) throw new FeeCapError(`the next block's base fee is ${base} wei, at or above this send's cap of ${cap} wei`)
+	const tip = max(MIN_TIP_WEI, median(tips))
+	const maxFeePerGas = min(cap, base * BASE_HEADROOM + tip)
+	return { maxFeePerGas, maxPriorityFeePerGas: min(tip, maxFeePerGas) }
+}
+
+/** 1.25 times `x` and 1 wei more: strictly higher, and above every client's replacement bump (geth's is 10 %). */
+const bump = (x: bigint) => (x * 5n) / 4n + 1n
+
+/**
+ * Fees that replace a pending send priced `pending`: each field the larger of `fresh`'s and a bump of
+ * `pending`'s, so both are strictly higher, with the max fee held to `cap`.
+ * @throws FeeCapError when outbidding `pending`'s max fee needs more than `cap`
+ */
+export function outbid(pending: Fees, fresh: Fees, cap: bigint): Fees {
+	const floor = bump(pending.maxFeePerGas)
+	if (floor > cap)
+		throw new FeeCapError(`replacing a send priced ${pending.maxFeePerGas} wei needs ${floor} wei, above this send's cap of ${cap} wei`)
+	const maxFeePerGas = min(cap, max(fresh.maxFeePerGas, floor))
+	return { maxFeePerGas, maxPriorityFeePerGas: min(maxFeePerGas, max(fresh.maxPriorityFeePerGas, bump(pending.maxPriorityFeePerGas))) }
+}
+
+/**
+ * A viem chain's `fees`, so every send it prepares and every `estimateFeesPerGas` on it is priced by
+ * {@link l1FeesPerGas} under `cap`. Fee fields a request already carries are kept; a legacy send pays the
+ * max fee as its price.
+ * @throws FeeCapError as {@link l1FeesPerGas} does, before anything is signed
+ */
+export function l1ChainFees(cap: bigint) {
+	return {
+		async estimateFeesPerGas(args: { client: Rpc; request?: Partial<Fees> | undefined; type: string }) {
+			const fees = await l1FeesPerGas(args.client, cap)
+			if (args.type === "legacy") return { gasPrice: fees.maxFeePerGas }
+			return {
+				maxFeePerGas: args.request?.maxFeePerGas ?? fees.maxFeePerGas,
+				maxPriorityFeePerGas: args.request?.maxPriorityFeePerGas ?? fees.maxPriorityFeePerGas,
+			}
+		},
+	}
+}

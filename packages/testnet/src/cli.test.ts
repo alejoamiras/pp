@@ -133,6 +133,8 @@ beforeAll(async () => {
 		eth_estimateGas: "0x5208",
 		eth_maxPriorityFeePerGas: "0x3b9aca00",
 		eth_gasPrice: "0x77359400",
+		// The next base fee 0.5 gwei and 1-gwei tips: every send and estimate is priced at the 1 gwei cap.
+		eth_feeHistory: { oldestBlock: "0x1", baseFeePerGas: ["0x1dcd6500", "0x1dcd6500"], gasUsedRatio: [1], reward: [["0x3b9aca00"]] },
 		eth_getBlockByNumber: {
 			number: "0x10",
 			hash: `0x${"1".repeat(64)}`,
@@ -435,11 +437,11 @@ describe("every key-reading CLI on a fork", () => {
 			)
 			const file = deploymentFile(home, { pool: false }, { poolDeployer: privateKeyToAccount(key).address })
 			seen.length = 0
-			// The fake L1's base fee and tip are 1 gwei each, so viem estimates 2.2 gwei.
+			// The fake L1's fee history prices every estimate at the 1 gwei cap.
 			const r = await cli("deploy-pool", [file, "--rehearse-fork", rpc], home, { PP_FORGE: PINNED_FORGE })
 			expect([
 				r.code,
-				/refused: fees: .* under the .* ETH .* fee estimate of 2.2 gwei; .*wait/.test(r.out),
+				/refused: fees: .* under the .* ETH .* fee estimate of 1 gwei; .*wait/.test(r.out),
 				leaks(r.out, [key]),
 			]).toEqual([2, true, []])
 			expect(seen).not.toContain("eth_sendRawTransaction")

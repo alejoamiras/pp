@@ -5,6 +5,7 @@ import { type GuardianL1, type GuardianWallet, PauseError, pauseEntries } from "
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { type Address, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
+import { PAUSE_CEILING_WEI } from "../funding"
 import { assertForkNode, assertL1Chain, assertTransport, GuardError, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { PINNED_URLS } from "../network"
@@ -32,7 +33,8 @@ await main(async () => {
 	})
 	const d = requireSections(loadDeployment(file), ["bridge", "expected"])
 	assertTransport(d, mode, false)
-	const { l1 } = clientsOf(d)
+	// Priced under the fee estimate the guardian is funded to replace a pause through, not the operational cap.
+	const { l1 } = clientsOf(d, PAUSE_CEILING_WEI)
 	await assertL1Chain(l1, mode)
 	await assertForkNode(l1, mode)
 	await assertSendChain(d, mode)
@@ -51,7 +53,8 @@ await main(async () => {
 					chainId: d.network.l1ChainId,
 				})
 	const { GUARDIAN_KEY } = readKeys(RUN_KEYS.pause, mode, { env: process.env }, l1AddressOf)
-	const guardian = l1Wallet(d, GUARDIAN_KEY as `0x${string}`, "guardian", d.expected.guardian, journalTo(sendLogPath(d, "pause", mode)))
+	const journal = journalTo(sendLogPath(d, "pause", mode))
+	const guardian = l1Wallet(d, GUARDIAN_KEY as `0x${string}`, "guardian", d.expected.guardian, journal, PAUSE_CEILING_WEI)
 	try {
 		const r = await pauseEntries(
 			{ chainId: d.network.l1ChainId, l1: l1 as unknown as GuardianL1, factory: factory as Address },

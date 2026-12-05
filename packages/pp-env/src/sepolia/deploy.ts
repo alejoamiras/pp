@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
-import type { PublicClient } from "viem"
+import { maxUint256, type PublicClient } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { deployFixture, deployPool, enableAsset, ensureFixtures, mintTestToken } from "../env/deploy.ts"
 import { checkedTool } from "../env/toolchain.ts"
@@ -38,7 +38,15 @@ export async function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool>
 	const journalPath = join(o.runDir, "send-path.jsonl")
 	// One path for forge's sends and the wallet's after them: a lagging read endpoint cannot hand the
 	// wallet a nonce forge already used, since the path floors the count and refuses a second hash at it.
-	const { wallet, path } = sepoliaWallet({ account, rpcUrl: o.rpcUrl, sendRpcUrl: o.sendRpcUrl, journal: journalTo(journalPath) })
+	// Its sends after forge's carry no fee cap, so a fee spike cannot strand a pool forge deployed: the
+	// deployer's balance bounds them.
+	const { wallet, path } = sepoliaWallet({
+		account,
+		rpcUrl: o.rpcUrl,
+		sendRpcUrl: o.sendRpcUrl,
+		journal: journalTo(journalPath),
+		feeCap: maxUint256,
+	})
 	try {
 		const deployment = await deployPool({
 			rpcUrl: o.rpcUrl,

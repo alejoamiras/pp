@@ -1,9 +1,11 @@
 /**
  * What `open` reads of the guardian before it signs, and the one open it then sends: signed at the nonce
- * its balance was read with, capped at its gas estimate and twice the fee estimate.
+ * its balance was read with, capped at its gas estimate and the fees pp-env's `l1FeesPerGas` prices under
+ * the operational cap.
  */
 import { PORTAL_FACTORY_ABI } from "@pp/bridge-core"
 import { type GuardianWallet, type OpenCaps, openDeployedEntries } from "@pp/bridge-core/deploy"
+import { FeeCapError, l1FeesPerGas, OPS_FEE_CAP_WEI } from "@pp/pp-env/l1-fees"
 import { type Address, formatEther, formatGwei, type Hash, type PublicClient } from "viem"
 import { GuardError } from "./errors"
 import { PAUSE_CEILING_WEI, pauseHeadroomShort } from "./funding"
@@ -19,7 +21,7 @@ export type OpenReaders = { l1: PublicClient; send?: PublicClient }
  * that nonce pending: none past it, since the balance does not show what one will spend, and none short of
  * it. Then the open's caps, once that balance covers them and a replacement pause after the most this open
  * can cost.
- * @throws GuardError `gas`
+ * @throws GuardError `gas`, also when the next block's base fee is at or above the operational cap
  */
 export async function fundedOpen(r: OpenReaders, address: Address, factory: Address): Promise<OpenCaps & { nonce: number }> {
 	const { number: blockNumber } = await r.l1.getBlock({ blockTag: "latest" })
@@ -50,9 +52,11 @@ export async function fundedOpen(r: OpenReaders, address: Address, factory: Addr
 			args: [false],
 			account: address,
 		}),
-		r.l1.estimateFeesPerGas(),
+		l1FeesPerGas(r.l1, OPS_FEE_CAP_WEI).catch((e: unknown) => {
+			throw e instanceof FeeCapError ? new GuardError("gas", `${e.message}; wait for it to fall, then run open again`) : e
+		}),
 	])
-	const caps = { gas, maxFeePerGas: fees.maxFeePerGas * 2n, maxPriorityFeePerGas: fees.maxPriorityFeePerGas * 2n }
+	const caps = { gas, ...fees }
 	const need = SENDS * gas * caps.maxFeePerGas
 	if (balance < need)
 		throw new GuardError("gas", `the guardian holds ${formatEther(balance)} ETH, an open and three pauses need ${formatEther(need)}`)

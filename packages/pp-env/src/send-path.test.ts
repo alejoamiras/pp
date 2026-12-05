@@ -338,6 +338,47 @@ describe("a send", () => {
 		expect(String(failure(await p.send(await signed(12)).catch((x) => x)).kind)).toBe("closed")
 	})
 
+	it("takes a released nonce only for the same call at strictly higher fees, once, and refuses every other transaction there", async () => {
+		send.set((m, p) => (m === "eth_sendRawTransaction" ? { result: keccak256(p[0] as Hex) } : { result: null }))
+		const p = path()
+		const at = (o: { fee: bigint; tip: bigint; value?: bigint; data?: Hex }) =>
+			SENDER.signTransaction({
+				chainId: 11155111,
+				type: "eip1559",
+				nonce: 30,
+				gas: 21_000n,
+				maxFeePerGas: o.fee,
+				maxPriorityFeePerGas: o.tip,
+				to: STRANGER.address,
+				value: o.value ?? 0n,
+				data: o.data ?? "0x",
+			})
+		const stranded = await at({ fee: 10n, tip: 2n })
+		await p.send(stranded)
+		const refusal = async (raw: Hex) => failure(await p.send(raw).catch((x) => x)).message.replace(/^refused: 0x[0-9a-f]+ /, "")
+		const repriced = await at({ fee: 13n, tip: 3n })
+		expect(await refusal(repriced)).toMatch(/already sent .* is waiting on it$/)
+		p.reprice(keccak256(stranded))
+		expect([
+			await refusal(await at({ fee: 13n, tip: 3n, value: 1n })),
+			await refusal(await at({ fee: 13n, tip: 3n, data: "0x01" })),
+			await refusal(await at({ fee: 13n, tip: 2n })),
+			await refusal(await at({ fee: 10n, tip: 3n })),
+		]).toEqual([
+			`would reuse nonce 30; it does not make the call ${keccak256(stranded)} makes`,
+			`would reuse nonce 30; it does not make the call ${keccak256(stranded)} makes`,
+			`would reuse nonce 30; it does not pay strictly more than ${keccak256(stranded)} in both fee fields`,
+			`would reuse nonce 30; it does not pay strictly more than ${keccak256(stranded)} in both fee fields`,
+		])
+		expect(await p.send(repriced)).toBe(keccak256(repriced))
+		// The release is spent, and the stranded bytes never go out again in the repricing's place.
+		expect(await refusal(await at({ fee: 20n, tip: 5n }))).toMatch(/already sent .* is waiting on it$/)
+		expect(await refusal(stranded)).toMatch(/already sent .* is waiting on it$/)
+		expect(send.sends()).toEqual([stranded, repriced])
+		expect(() => p.reprice(HASH)).toThrow(`refused: ${HASH} holds no nonce on this send path`)
+		p.close()
+	})
+
 	it("stops re-pushing once a re-push is answered with anything but an admission or a refusal", async () => {
 		const raw = await signed(13)
 		let n = 0

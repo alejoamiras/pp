@@ -72,8 +72,15 @@ through a loopback relay, for `deploy-pool`'s Forge script, which gets a max fee
 estimate, never below twice the 0.1 gwei floor, and a 0.1 gwei tip. `deploy-pool` refuses to start, before any send, while the pool deployer's budget at
 caps priced from the live estimate costs more than its balance, which `fund` tops up to that budget at
 its own estimate; after a `fund` under the floor, that is any estimate above it: wait and run it again. Its four sends after Forge's (the
-postman grant, the test token, its enabling and its mint) carry no caps, so a fee spike cannot strand a
-pool Forge deployed; the pool deployer's balance bounds them. Each keyed run logs every send's hash and
+postman grant, the test token, its enabling and its mint) carry no fee cap, so a fee spike cannot strand a
+pool Forge deployed; the pool deployer's balance bounds them.
+
+Every other send, and every fee estimate a command reads, is priced by `@pp/pp-env/l1-fees`: a tip from
+the last 20 blocks (the median of each block's 25th-percentile tip, never under 1,000,000 wei) rather than
+the endpoint's suggestion, which on Sepolia is 2 wei, and a max fee of twice the next base fee plus that
+tip. The max fee is capped at 1 gwei, and a command whose next base fee reaches that cap refuses before
+signing; `pause` alone prices under its own 9 gwei cap, the estimate the guardian is funded to replace a
+pause through. `open` signs at exactly those fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`
 sends through the same endpoint, so it needs it up.
@@ -173,7 +180,7 @@ own deposit, named by its `deposited` line, when that deposit then leaves the ch
 | `deploy` | L1 deployer, L2 deployer | the bridge generation with entries paused |
 | `verify-deployment [--pool-only \| --opened] [--bot] [--label <l> --min-sequence <s>]` | none | code, bindings, the deploy block's history, the factory's creation, class ids, paused entries (open ones with `--opened`), the checks before opening, the bot's record and lists (more births than shields, or a shield history the node does not serve from block 1, fails) |
 | `bot` | bot poster, bot intake | the ASP-root poster, snapshot server and birth intake, on the file's loopback port |
-| `open --factory <address>` | guardian | opens entries once every check before opening passes, the read and the send endpoint both count the guardian's nonce pending (no unmined transaction, and neither endpoint behind), and it holds gas for this open and three pauses at twice today's estimate and, after the most this open can cost (its gas estimate at twice the fee estimate, the caps it is signed with), for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
+| `open --factory <address>` | guardian | opens entries once every check before opening passes, the read and the send endpoint both count the guardian's nonce pending (no unmined transaction, and neither endpoint behind), and it holds gas for this open and three pauses at its fee caps and, after the most this open can cost (its gas estimate at those caps), for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
 | `pause --factory <address> [--nonce <n> [--replace --pending <hash>]]` | guardian | pauses entries; done only when finalized |
 | `canary --min-sequence <s> --post <txHash>` | canary owner, canary sender | the end-to-end canary: bridge, claim, checked spends, a shield, a public and a private exit of one base unit each, the ragequit of the rest, and every burn settled; exit 3 when the epoch proof is not seen in time |
 | `canary --settle <l2TxHash>…` | canary sender | settles burns an earlier canary left, ragequits and exits alike: every one with a ticket, then fails naming any without one, which stay listed unsettled |

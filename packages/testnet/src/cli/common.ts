@@ -13,7 +13,7 @@ import { assertForkNode, assertL1Chain, assertNode, assertNoSeed, assertTranspor
 import { firstLine, refusalLine } from "../errors"
 import { redact } from "../redact"
 import { generationName, parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
-import { l1Read, sendRpcOf } from "./wallet"
+import { l1Chain, l1Read, sendRpcOf } from "./wallet"
 
 type Options = NonNullable<ParseArgsConfig["options"]>
 
@@ -65,11 +65,13 @@ export function loadDeployment(path: string): TestnetDeployment {
 
 /**
  * Clients over the file's endpoints; L1 reads outlast a lagging backend at the public chain's polling
- * interval. CCIP-read is off: a contract the operator controls could otherwise answer a read with an
- * `OffchainLookup` revert and have this process fetch a URL of its choosing.
+ * interval, and its fee estimates are {@link l1Chain}'s under `feeCap`. CCIP-read is off: a contract the
+ * operator controls could otherwise answer a read with an `OffchainLookup` revert and have this process
+ * fetch a URL of its choosing.
  */
-export function clientsOf(d: TestnetDeployment) {
+export function clientsOf(d: TestnetDeployment, feeCap?: bigint) {
 	const l1 = createPublicClient({
+		chain: l1Chain(d, feeCap),
 		transport: l1Read(d.network.l1Rpc),
 		pollingInterval: PUBLIC_CHAIN_TIMING.pollingIntervalMs,
 		ccipRead: false,

@@ -1,9 +1,9 @@
 // open <deployment file> --factory <address>
 // Opens entries with the guardian's own key once checkBeforeOpen passes on the file's expectations, and
 // only while the read and the send endpoint both count the guardian's nonce pending and it holds gas for this open and
-// three pauses at twice today's fee estimate and, after the most this open can cost, for a replacement
-// pause through a 9 gwei estimate, so a fee rise to there cannot leave entries open. The open is signed at
-// the nonce its balance was read with, capped at its gas estimate and twice the fee estimate.
+// three pauses at its fee caps and, after the most this open can cost, for a replacement pause through a
+// 9 gwei estimate, so a fee rise to there cannot leave entries open. The open is signed at the nonce its
+// balance was read with, capped at its gas estimate and pp-env's l1FeesPerGas under the operational cap.
 import type { GuardianWallet } from "@pp/bridge-core/deploy"
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { createPublicClient, isAddress, isAddressEqual } from "viem"

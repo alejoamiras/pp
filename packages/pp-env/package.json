@@ -24,6 +24,7 @@
 		},
 		"./sepolia/deploy": "./src/sepolia/deploy.ts",
 		"./send-path": "./src/send-path.ts",
+		"./l1-fees": "./src/l1-fees.ts",
 		"./send-log": "./src/send-log.ts",
 		"./tools": "./src/env/tools.ts",
 		"./toolchain": "./src/env/toolchain.ts",

@@ -5,13 +5,27 @@ import { describe, expect, it } from "vitest"
 import { openFunded } from "./open"
 
 const FACTORY = `0x${"fa".repeat(20)}` as Address
-const BLOCK = { number: "0x10", hash: `0x${"ab".repeat(32)}`, baseFeePerGas: "0x3b9aca00", timestamp: "0x1", transactions: [] }
+const block = (base: bigint) => ({
+	number: "0x10",
+	hash: `0x${"ab".repeat(32)}`,
+	baseFeePerGas: toHex(base),
+	timestamp: "0x1",
+	transactions: [],
+})
+/** Twenty full blocks at 10,000-wei tips under `base`, while the endpoint suggests a 2-wei tip. */
+const history = (base: bigint) => ({
+	oldestBlock: "0x1",
+	baseFeePerGas: Array(21).fill(toHex(base)),
+	gasUsedRatio: Array(20).fill(1),
+	reward: Array(20).fill([toHex(10_000)]),
+})
 
 /**
  * One JSON-RPC endpoint's view of the guardian: its count at block 16, and its pending count on each ask
- * (the last value repeats), so a count can move between the check and the signature.
+ * (the last value repeats), so a count can move between the check and the signature; `base` is the next
+ * block's base fee.
  */
-function endpoint(latest: number, pending: number[]) {
+function endpoint(latest: number, pending: number[], base = 88_000n) {
 	const asked: string[] = []
 	const request = async ({ method, params }: { method: string; params?: unknown[] }) => {
 		asked.push(method === "eth_getTransactionCount" ? `count@${(params as string[])[1]}` : method)
@@ -19,10 +33,11 @@ function endpoint(latest: number, pending: number[]) {
 			return toHex((params as string[])[1] === "pending" ? (pending.length > 1 ? (pending.shift() as number) : pending[0]) : latest)
 		const answers: Record<string, unknown> = {
 			eth_chainId: toHex(sepolia.id),
-			eth_getBlockByNumber: BLOCK,
+			eth_getBlockByNumber: block(base),
 			eth_getBalance: toHex(10n ** 19n),
 			eth_estimateGas: toHex(60_000),
-			eth_maxPriorityFeePerGas: toHex(1_000_000),
+			eth_maxPriorityFeePerGas: "0x2",
+			eth_feeHistory: history(base),
 		}
 		if (method in answers) return answers[method]
 		throw new Error(`unexpected ${method}`)
@@ -37,7 +52,7 @@ function endpoint(latest: number, pending: number[]) {
  */
 async function run(read: ReturnType<typeof endpoint>, send: ReturnType<typeof endpoint>) {
 	const guardian = createWalletClient({ account: privateKeyToAccount(generatePrivateKey()), chain: sepolia, transport: send.transport })
-	const signed: { nonce?: number; gas?: bigint; maxFeePerGas?: bigint }[] = []
+	const signed: { nonce?: number; gas?: bigint; maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint }[] = []
 	const hash = await openFunded({} as never, { l1: read.client, send: send.client }, guardian, FACTORY, {}, async (_c, g, o) => {
 		const request = await g.prepareTransactionRequest({
 			account: g.account,
@@ -61,7 +76,18 @@ describe("openFunded", () => {
 		const { hash, signed } = await run(read, send)
 		expect(hash).not.toBeInstanceOf(Error)
 		expect(read.asked).toContain("count@0x10")
-		expect(signed.map((t) => [t.nonce, t.gas, t.maxFeePerGas])).toEqual([[4, 60_000n, 2n * (1_200_000_000n + 1_000_000n)]])
+		// Priced from the blocks' tips, floored at 1,000,000 wei, not the endpoint's 2 wei, under twice the base fee.
+		expect(signed.map((t) => [t.nonce, t.gas, t.maxFeePerGas, t.maxPriorityFeePerGas])).toEqual([
+			[4, 60_000n, 2n * 88_000n + 1_000_000n, 1_000_000n],
+		])
+	})
+
+	it("signs nothing while the next block's base fee is at or above the operational cap", async () => {
+		const { hash, signed } = await run(endpoint(4, [4], 10n ** 9n), endpoint(4, [4], 10n ** 9n))
+		expect([String(hash), signed]).toEqual([
+			expect.stringMatching(/gas: the next block's base fee is 1000000000 wei, .* run open again/),
+			[],
+		])
 	})
 
 	it("signs nothing when the read endpoint counts the guardian past the send endpoint's pending count", async () => {
