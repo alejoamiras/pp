@@ -1,4 +1,5 @@
 import { type Account, createPublicClient, createWalletClient, http, type PublicClient } from "viem"
+import { l1ChainFees, OPS_FEE_CAP_WEI } from "../l1-fees.ts"
 import { type JournalEntry, SendPath, sendThrough } from "../send-path.ts"
 import { assertSepolia, SEPOLIA, sepolia } from "./chain.ts"
 
@@ -23,9 +24,16 @@ export async function sepoliaClients(o: { rpcUrl: string; sendRpcUrl: string; ch
 
 /**
  * A wallet for `account` that reads from `rpcUrl` and sends through a {@link SendPath} to `sendRpcUrl`,
- * from `account` alone. Close the path when the wallet is done.
+ * from `account` alone, each send priced by `l1FeesPerGas` under `feeCap` (default the operational cap)
+ * unless it carries its own fees. Close the path when the wallet is done.
  */
-export function sepoliaWallet(o: { account: Account; rpcUrl: string; sendRpcUrl: string; journal?: (e: JournalEntry) => void }) {
+export function sepoliaWallet(o: {
+	account: Account
+	rpcUrl: string
+	sendRpcUrl: string
+	journal?: (e: JournalEntry) => void
+	feeCap?: bigint
+}) {
 	const path = new SendPath({
 		readUrl: o.rpcUrl,
 		sendUrl: o.sendRpcUrl,
@@ -33,7 +41,7 @@ export function sepoliaWallet(o: { account: Account; rpcUrl: string; sendRpcUrl:
 		senders: [o.account.address],
 		...(o.journal && { journal: o.journal }),
 	})
-	const chain = { ...sepolia, rpcUrls: { default: { http: [o.rpcUrl] } } }
+	const chain = { ...sepolia, rpcUrls: { default: { http: [o.rpcUrl] } }, fees: l1ChainFees(o.feeCap ?? OPS_FEE_CAP_WEI) }
 	const wallet = createWalletClient({
 		account: o.account,
 		chain,

@@ -8,6 +8,7 @@ import {
 	SendPath,
 	type SendPathClock,
 	type SendPathError,
+	type JournalEntry,
 	type SendPathOptions,
 	sendThrough,
 } from "./send-path.ts"
@@ -336,6 +337,107 @@ describe("a send", () => {
 		expect([String(e.kind), e.message.includes(keccak256(raw)), send.sends()]).toEqual(["nonce", true, [raw]])
 		p.close()
 		expect(String(failure(await p.send(await signed(12)).catch((x) => x)).kind)).toBe("closed")
+	})
+
+	it("frees the nonce of a send no attempt of which may have left, keeps one with an unanswered attempt, and sends a holder again", async () => {
+		read.set(() => ({ result: null }))
+		const takes: Handler = (m, q) => (m === "eth_sendRawTransaction" ? { result: keccak256(q[0] as Hex) } : { result: null })
+		const other = (nonce: number) =>
+			SENDER.signTransaction({
+				chainId: 11155111,
+				type: "eip1559",
+				nonce,
+				gas: 21_000n,
+				maxFeePerGas: 3n,
+				maxPriorityFeePerGas: 1n,
+				to: SENDER.address,
+			})
+		const p = path({ budgetMs: 300, attemptTimeoutMs: 50 })
+		// Every attempt refused: nothing left, so another transaction may take nonce 70.
+		send.set((m) => (m === "eth_sendRawTransaction" ? { status: 429 } : { result: null }))
+		const refused = failure(await p.send(await signed(70)).catch((x) => x))
+		// Every attempt unanswered: the bytes may be out, so nonce 71 stays theirs.
+		send.set((m) => (m === "eth_sendRawTransaction" ? { hangMs: 100, status: 429 } : { result: null }))
+		const unanswered = await signed(71)
+		const timedOut = failure(await p.send(unanswered).catch((x) => x))
+		expect([refused.kind, refused.mayBeOut, timedOut.kind, timedOut.mayBeOut]).toEqual(["budget", false, "budget", true])
+		send.set(takes)
+		const [free, held] = [await other(70), await other(71)]
+		expect(await p.send(free)).toBe(keccak256(free))
+		expect(failure(await p.send(held).catch((x) => x)).message).toMatch(/already sent .* is waiting on it$/)
+		expect(await p.resend(keccak256(unanswered))).toBe(keccak256(unanswered))
+		expect(failure(await p.resend(keccak256(held)).catch((x) => x)).message).toMatch(/holds no nonce on this send path$/)
+		p.close()
+	})
+
+	it("takes a released nonce only for the same call at strictly higher fees, once, and refuses every other transaction there", async () => {
+		// The endpoint takes every send but one it answers as final, as a node does a repricing it finds underpriced.
+		let final: Hex | undefined
+		// And holds one answer until `answer` runs, so a repricing stays under way meanwhile.
+		let answer = () => {}
+		const held = new Promise<void>((r) => {
+			answer = r
+		})
+		let hold: Hex | undefined
+		send.set((m, p) =>
+			m !== "eth_sendRawTransaction"
+				? { result: null }
+				: p[0] === final
+					? { error: { code: -32000, message: "replacement transaction underpriced" } }
+					: { result: keccak256(p[0] as Hex), ...(p[0] === hold && { until: held }) },
+		)
+		const log: JournalEntry[] = []
+		const p = path({ visibilityPollMs: 5, journal: (e) => log.push(e) })
+		const at = (o: { fee: bigint; tip: bigint; value?: bigint; data?: Hex; to?: Hex }) =>
+			SENDER.signTransaction({
+				chainId: 11155111,
+				type: "eip1559",
+				nonce: 30,
+				gas: 21_000n,
+				maxFeePerGas: o.fee,
+				maxPriorityFeePerGas: o.tip,
+				to: o.to ?? STRANGER.address,
+				value: o.value ?? 0n,
+				data: o.data ?? "0x",
+			})
+		const stranded = await at({ fee: 10n, tip: 2n })
+		await p.send(stranded)
+		const refusal = async (raw: Hex) => failure(await p.send(raw).catch((x) => x)).message.replace(/^refused: 0x[0-9a-f]+ /, "")
+		const repriced = await at({ fee: 13n, tip: 3n })
+		expect(await refusal(repriced)).toMatch(/already sent .* is waiting on it$/)
+		p.reprice(keccak256(stranded))
+		const call = `would reuse nonce 30; it does not make the call ${keccak256(stranded)} makes`
+		const fees = `would reuse nonce 30; it does not pay strictly more than ${keccak256(stranded)} in both fee fields`
+		expect([
+			await refusal(await at({ fee: 13n, tip: 3n, value: 1n })),
+			await refusal(await at({ fee: 13n, tip: 3n, data: "0x01" })),
+			await refusal(await at({ fee: 13n, tip: 3n, to: SENDER.address })),
+			await refusal(await at({ fee: 13n, tip: 2n })),
+			await refusal(await at({ fee: 10n, tip: 3n })),
+		]).toEqual([call, call, call, fees, fees])
+		// A repricing the endpoint refuses leaves the stranded transaction holding the nonce, to be released again.
+		final = await at({ fee: 12n, tip: 3n })
+		expect(String(failure(await p.send(final).catch((x) => x)).kind)).toBe("conflict")
+		expect(await refusal(repriced)).toMatch(/already sent .* is waiting on it$/)
+		p.reprice(keccak256(stranded))
+		hold = repriced
+		const sending = p.send(repriced)
+		// The stranded transaction still holds the nonce, but no second release opens while its repricing is out.
+		await Bun.sleep(20)
+		expect(() => p.reprice(keccak256(stranded))).toThrow(`a repricing of ${keccak256(stranded)}, is still under way`)
+		answer()
+		expect(await sending).toBe(keccak256(repriced))
+		// The release is spent, the stranded hash holds nothing to release, and its bytes never go out again.
+		expect(await refusal(await at({ fee: 20n, tip: 5n }))).toMatch(/already sent .* is waiting on it$/)
+		expect(await refusal(stranded)).toMatch(/already sent .* is waiting on it$/)
+		expect(() => p.reprice(keccak256(stranded))).toThrow("holds no nonce on this send path")
+		expect(send.sends()).toEqual([stranded, final, repriced])
+		expect(() => p.reprice(HASH)).toThrow(`refused: ${HASH} holds no nonce on this send path`)
+		// The stranded transaction's watch ends rather than push its bytes again in the repricing's place.
+		const ended = () => log.some((e) => e.hash === keccak256(stranded) && e.event === "watch ended: a repricing holds its nonce")
+		for (let i = 0; i < 100 && !ended(); i++) await Bun.sleep(5)
+		expect(ended()).toBe(true)
+		p.close()
 	})
 
 	it("stops re-pushing once a re-push is answered with anything but an admission or a refusal", async () => {

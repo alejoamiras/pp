@@ -133,6 +133,8 @@ beforeAll(async () => {
 		eth_estimateGas: "0x5208",
 		eth_maxPriorityFeePerGas: "0x3b9aca00",
 		eth_gasPrice: "0x77359400",
+		// The next base fee 0.1 gwei and 0.5 gwei tips: every send and estimate is priced at 0.7 gwei, under the 1 gwei cap.
+		eth_feeHistory: { oldestBlock: "0x1", baseFeePerGas: ["0x5f5e100", "0x5f5e100"], gasUsedRatio: [1], reward: [["0x1dcd6500"]] },
 		eth_getBlockByNumber: {
 			number: "0x10",
 			hash: `0x${"1".repeat(64)}`,
@@ -435,17 +437,31 @@ describe("every key-reading CLI on a fork", () => {
 			)
 			const file = deploymentFile(home, { pool: false }, { poolDeployer: privateKeyToAccount(key).address })
 			seen.length = 0
-			// The fake L1's base fee and tip are 1 gwei each, so viem estimates 2.2 gwei.
+			// The fake L1's fee history prices every estimate at 0.7 gwei.
 			const r = await cli("deploy-pool", [file, "--rehearse-fork", rpc], home, { PP_FORGE: PINNED_FORGE })
 			expect([
 				r.code,
-				/refused: fees: .* under the .* ETH .* fee estimate of 2.2 gwei; .*wait/.test(r.out),
+				/refused: fees: .* under the .* ETH .* fee estimate of 0.7 gwei; .*wait/.test(r.out),
 				leaks(r.out, [key]),
 			]).toEqual([2, true, []])
 			expect(seen).not.toContain("eth_sendRawTransaction")
 		},
 		60_000,
 	)
+
+	it("fund --quote refuses, signing nothing, while the price with its headroom passes the 1 gwei cap", async () => {
+		const quiet = answers.eth_feeHistory
+		answers.eth_feeHistory = { oldestBlock: "0x1", baseFeePerGas: ["0x1dcd6500", "0x1dcd6500"], gasUsedRatio: [1], reward: [["0x0"]] }
+		onTestFinished(() => {
+			answers.eth_feeHistory = quiet
+		})
+		const home = scratchHome()
+		const r = await cli("fund", [deploymentFile(home, { pool: false }), "--quote", "--rehearse-fork", rpc], home)
+		expect([
+			r.code,
+			/refused: fees: a send now takes a max fee of 1001000000 wei .*above its cap .*that send was not signed/.test(r.out),
+		]).toEqual([2, true])
+	})
 
 	it("fund --quote reads no key: it answers with no key file at all", async () => {
 		const home = scratchHome()

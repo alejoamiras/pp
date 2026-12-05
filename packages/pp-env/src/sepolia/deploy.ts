@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
-import type { PublicClient } from "viem"
+import { maxUint256, type PublicClient } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { deployFixture, deployPool, enableAsset, ensureFixtures, mintTestToken } from "../env/deploy.ts"
 import { checkedTool } from "../env/toolchain.ts"
@@ -38,7 +38,13 @@ export async function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool>
 	const journalPath = join(o.runDir, "send-path.jsonl")
 	// One path for forge's sends and the wallet's after them: a lagging read endpoint cannot hand the
 	// wallet a nonce forge already used, since the path floors the count and refuses a second hash at it.
-	const { wallet, path } = sepoliaWallet({ account, rpcUrl: o.rpcUrl, sendRpcUrl: o.sendRpcUrl, journal: journalTo(journalPath) })
+	const { wallet, path } = sepoliaWallet({
+		account,
+		rpcUrl: o.rpcUrl,
+		sendRpcUrl: o.sendRpcUrl,
+		journal: journalTo(journalPath),
+		feeCap: maxUint256,
+	})
 	try {
 		const deployment = await deployPool({
 			rpcUrl: o.rpcUrl,
@@ -72,8 +78,9 @@ async function finish(
 	before: bigint,
 	log: (line: string) => void,
 ): Promise<SepoliaPool> {
-	// These four sends carry no fee caps on purpose: a fee spike must not strand a pool forge already
-	// deployed, and the pool deployer's balance is their ceiling.
+	// These four sends carry no fee cap on purpose (the wallet's is maxUint256): a fee spike must not strand
+	// a pool forge already deployed, and the pool deployer's balance is their ceiling. Their tip is still
+	// the wallet's, floored at 1,000,000 wei and held to 9 gwei.
 	if (o.postman !== undefined) {
 		const hash = await wallet.writeContract({
 			address: deployment.accessRouter,

@@ -5,6 +5,7 @@ import { type GuardianL1, type GuardianWallet, PauseError, pauseEntries } from "
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { type Address, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
+import { PAUSE_CEILING_WEI } from "../funding"
 import { assertForkNode, assertL1Chain, assertTransport, GuardError, readKeys } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { PINNED_URLS } from "../network"
@@ -12,7 +13,9 @@ import { pendingToReplace, replaceArgs, type TxReader } from "../pending"
 import { requireSections, type TestnetDeployment } from "../schema"
 import { journalTo } from "@pp/pp-env/send-log"
 import { assertSendChain, cliArgs, clientsOf, loadDeployment, main, report, sendLogPath } from "./common"
-import { l1Readers, l1Wallet } from "./wallet"
+import { l1Readers, l1Wallet, type Pricing } from "./wallet"
+
+const PAUSE_PRICING: Pricing = { cap: PAUSE_CEILING_WEI, over: "clamp" }
 
 /**
  * The file's endpoint, then, live, every other pinned L1 URL, with redirects refused: a backend may not
@@ -32,7 +35,9 @@ await main(async () => {
 	})
 	const d = requireSections(loadDeployment(file), ["bridge", "expected"])
 	assertTransport(d, mode, false)
-	const { l1 } = clientsOf(d)
+	// A safety pause signs in any spike: its estimate is held to the 9 gwei the guardian is funded to replace a pause
+	// through, before pauseEntries' own factor, rather than refused at the operational cap.
+	const { l1 } = clientsOf(d, PAUSE_PRICING)
 	await assertL1Chain(l1, mode)
 	await assertForkNode(l1, mode)
 	await assertSendChain(d, mode)
@@ -51,7 +56,8 @@ await main(async () => {
 					chainId: d.network.l1ChainId,
 				})
 	const { GUARDIAN_KEY } = readKeys(RUN_KEYS.pause, mode, { env: process.env }, l1AddressOf)
-	const guardian = l1Wallet(d, GUARDIAN_KEY as `0x${string}`, "guardian", d.expected.guardian, journalTo(sendLogPath(d, "pause", mode)))
+	const journal = journalTo(sendLogPath(d, "pause", mode))
+	const guardian = l1Wallet(d, GUARDIAN_KEY as `0x${string}`, "guardian", d.expected.guardian, journal, PAUSE_PRICING)
 	try {
 		const r = await pauseEntries(
 			{ chainId: d.network.l1ChainId, l1: l1 as unknown as GuardianL1, factory: factory as Address },

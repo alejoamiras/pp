@@ -16,7 +16,7 @@ import { RUN_KEYS } from "../keys"
 import { checkOperator } from "../operator"
 import { BRIDGE_FIELDS } from "../schema"
 import { cliArgs, guarded, main, report, runDir, sendLogPath, writeCandidate } from "./common"
-import { sendPathOf } from "./wallet"
+import { l1Chain, sendPathOf } from "./wallet"
 
 /** The L2 deploy and send waits on a public network, where proving and checkpoints take minutes. */
 const L2_WAIT_SEC = 600
@@ -41,6 +41,7 @@ await main(async () => {
 	const u = await deployBridgeGeneration({
 		l1Rpc: d.network.l1Rpc,
 		wrapL1WalletTransport: (t) => sendThrough(t, sendPathOf(d, [d.expected.l1Deployer], journalTo(sendLogPath(d, "deploy", mode)))),
+		l1ChainFees: l1Chain(d).fees,
 		aztecNode: d.network.aztecNode,
 		chainId: d.network.l1ChainId,
 		pool: { poolVault: d.pool.poolVault, asset: d.pool.asset },

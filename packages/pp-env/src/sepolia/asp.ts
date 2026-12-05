@@ -43,7 +43,7 @@ export async function startMockAsp(o: StartMockAspOptions): Promise<MockAsp> {
 		...(o.journalPath && { journal: journalTo(o.journalPath) }),
 	})
 	const labels = await createLabels(o.postmanKey, o.onSecret)
-	const approver = createApprover({ client, wallet, labels, ...depositorsOf(o), deployment: o.deployment, log })
+	const approver = createApprover({ client, wallet, path, labels, ...depositorsOf(o), deployment: o.deployment, log })
 	await approver.tick()
 	const snapshots = new EvmDeploymentSnapshotSource({ chainId: SEPOLIA, deploymentBlock: o.deployment.deployBlock })
 	const front = startFront({

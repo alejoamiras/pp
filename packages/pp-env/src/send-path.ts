@@ -4,7 +4,8 @@
  *
  * Before a send leaves, its envelope is decoded: it must be of type 0, 1 or 2, for the expected chain id,
  * signed by one of the expected addresses, and no other transaction of that sender's at that nonce may
- * have gone out through this path. Only the bytes received are forwarded, and their hash is computed
+ * have gone out through this path, but a repricing the caller released: the same call (to, data and value)
+ * at strictly higher fees. Only the bytes received are forwarded, and their hash is computed
  * here. Success is an allow-list: the endpoint answered the local hash, or exactly "already known" or
  * "transaction already imported" (a hash commits to the exact signed bytes), or a lookup found the hash.
  * Each answer is classified:
@@ -16,7 +17,8 @@
  * - refused (HTTP 429 or 503, a JSON-RPC error alloy retries, a connection refused before the write) and
  *   ambiguous (a timeout, a reset, HTTP 500, 502 or 504, an unreadable body): the same bytes go again,
  *   inside one budget shorter than forge's 45 s request timeout, the last attempt just before it ends.
- *   Then either endpoint knowing the hash makes it admitted; else it fails, with the hash and nonce.
+ *   Then either endpoint knowing the hash makes it admitted; else it fails, with the hash and nonce and
+ *   whether any attempt went unanswered. One with none never left, and frees its nonce.
  * - anything else, however worded: admitted if either endpoint knows the local hash; else final, passed
  *   through as the endpoint gave it, and the same bytes sent again get that answer without leaving.
  * - a message that is not a string is read as no words at all: only its code counts.
@@ -95,25 +97,55 @@ export type JournalEntry = {
 
 export type SentTx = { hash: Hex; nonce: number; sender: Address }
 
+/** The claim key of `tx`'s sender and nonce. */
+const keyOf = (tx: SentTx) => `${tx.sender.toLowerCase()}:${tx.nonce}`
+
+/** What a repricing of a transaction must keep, and the fees it must exceed. */
+type Terms = { to: string; data: string; value: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }
+
+/** `raw`'s call and fees; a legacy or EIP-2930 price counts as both fee fields. Only bytes {@link checkEnvelope} decoded come here. */
+function termsOf(raw: Hex): Terms {
+	const tx = parseTransaction(raw)
+	const price = tx.gasPrice ?? 0n
+	return {
+		to: (tx.to ?? "").toLowerCase(),
+		data: (tx.data ?? "0x").toLowerCase(),
+		value: tx.value ?? 0n,
+		maxFeePerGas: tx.maxFeePerGas ?? price,
+		maxPriorityFeePerGas: tx.maxPriorityFeePerGas ?? price,
+	}
+}
+
 export type SendPathErrorKind = "envelope" | "nonce" | "final" | "other-hash" | "conflict" | "budget" | "closed"
 
 /**
  * Why a send was not admitted. `upstream` holds a final answer as the endpoint gave it; `data` the
  * endpoint's words for a refusal, kept out of `message` so no client reads a rate limit into it and retries.
+ * `mayBeOut`, on a send that ran out of budget or was cut (`budget`, `closed`): whether any attempt of its
+ * bytes went unanswered or was admitted, so that it may still land. Without one, its nonce is free again.
  */
 export class SendPathError extends Error {
 	readonly kind: SendPathErrorKind
 	readonly tx?: SentTx
 	readonly upstream?: { status: number; body: string }
 	readonly data?: string
+	readonly mayBeOut: boolean
 
-	constructor(kind: SendPathErrorKind, message: string, tx?: SentTx, upstream?: { status: number; body: string }, data?: string) {
+	constructor(
+		kind: SendPathErrorKind,
+		message: string,
+		tx?: SentTx,
+		upstream?: { status: number; body: string },
+		data?: string,
+		mayBeOut = false,
+	) {
 		super(message)
 		this.name = "SendPathError"
 		this.kind = kind
 		this.tx = tx
 		this.upstream = upstream
 		this.data = data
+		this.mayBeOut = mayBeOut
 	}
 }
 
@@ -272,8 +304,19 @@ export class SendPath {
 	readonly o: Resolved
 	/** Every admitted transaction, by hash; the relay's nonce floor reads it. */
 	readonly sent = new Map<Hex, SentTx>()
-	/** The one hash each sender's nonce may go out as, from its first attempt on. */
+	/**
+	 * The one hash each sender's nonce may go out as, from its first attempt on, until a repricing takes it
+	 * or its send ends with no attempt that may have left.
+	 */
 	private readonly claimed = new Map<string, Hex>()
+	/** Each claimed hash's call and fees, which a repricing of it is held to, its sender and nonce, and its bytes. */
+	private readonly terms = new Map<Hex, Terms & { key: string; raw: Hex }>()
+	/** Hashes an attempt of which went unanswered (a timeout, a reset, an unreadable answer): they may be out. */
+	private readonly unanswered = new Set<Hex>()
+	/** Per sender and nonce, the holder one repricing may take it from, as {@link SendPath.reprice} released it. */
+	private readonly released = new Map<string, Hex>()
+	/** Per sender and nonce, the repricing under way; it takes the nonce once admitted. */
+	private readonly repricing = new Map<string, Hex>()
 	/** Sends that got a final answer, which the same bytes get again without leaving. */
 	private readonly finals = new Map<Hex, SendPathError>()
 	/** The send under way for each hash; the same bytes sent meanwhile join it. */
@@ -325,6 +368,7 @@ export class SendPath {
 	}
 
 	private admitted(raw: Hex, tx: SentTx, stop?: AbortSignal): Hex {
+		this.endRepricing(tx, true)
 		this.sent.set(tx.hash, tx)
 		if (this.watches.has(tx.hash)) return tx.hash
 		// A watch whose journal fails ends unseen rather than rejecting where nobody may await it.
@@ -357,17 +401,73 @@ export class SendPath {
 		}
 	}
 
-	/** Claims `tx`'s sender and nonce for its hash; another hash at that nonce never leaves. */
-	private claim(tx: SentTx): void {
-		const key = `${tx.sender.toLowerCase()}:${tx.nonce}`
+	/**
+	 * Claims `tx`'s sender and nonce for its hash. Another hash at a held nonce leaves only as a released
+	 * repricing of the holder, which takes the nonce once admitted; the same bytes sent again join it.
+	 */
+	private claim(tx: SentTx, raw: Hex): void {
+		const key = keyOf(tx)
 		const held = this.claimed.get(key)
-		if (held !== undefined && held !== tx.hash)
-			throw new SendPathError(
-				"nonce",
-				`refused: ${tx.hash} would reuse nonce ${tx.nonce}; this command already sent ${held} at that nonce and is waiting on it`,
-				tx,
-			)
-		this.claimed.set(key, tx.hash)
+		const terms = termsOf(raw)
+		if (held !== undefined && held !== tx.hash && this.repricing.get(key) !== tx.hash) {
+			const why = this.unlikeRepricing(key, held, terms)
+			if (why) throw new SendPathError("nonce", `refused: ${tx.hash} would reuse nonce ${tx.nonce}; ${why}`, tx)
+			this.released.delete(key)
+			this.repricing.set(key, tx.hash)
+		}
+		if (held === undefined) this.claimed.set(key, tx.hash)
+		this.terms.set(tx.hash, { ...terms, key, raw })
+	}
+
+	/** Why `next` may not take the nonce `held` holds, or undefined when it reprices `held`, which was released. */
+	private unlikeRepricing(key: string, held: Hex, next: Terms): string | undefined {
+		const was = this.terms.get(held)
+		if (this.released.get(key) !== held || !was) return `this command already sent ${held} at that nonce and is waiting on it`
+		if (next.to !== was.to || next.data !== was.data || next.value !== was.value) return `it does not make the call ${held} makes`
+		if (next.maxFeePerGas <= was.maxFeePerGas || next.maxPriorityFeePerGas <= was.maxPriorityFeePerGas)
+			return `it does not pay strictly more than ${held} in both fee fields`
+		return undefined
+	}
+
+	/** Ends `tx`'s repricing: once admitted it holds the nonce; otherwise the holder stays and may be released again. */
+	private endRepricing(tx: SentTx, admitted: boolean): void {
+		const key = keyOf(tx)
+		if (this.repricing.get(key) !== tx.hash) return
+		this.repricing.delete(key)
+		if (admitted) this.claimed.set(key, tx.hash)
+	}
+
+	/**
+	 * Lets one later transaction take the sender and nonce `hash` holds on this path, if it makes the same
+	 * call (to, data and value) at a strictly higher max fee and tip than `hash`. Any other transaction at
+	 * that nonce stays refused, and a refused one leaves the release open.
+	 * @throws SendPathError (`nonce`) when `hash` holds no nonce here (never sent, or since repriced), or a
+	 *   repricing of it is still under way
+	 */
+	reprice(hash: Hex): void {
+		const h = hash.toLowerCase() as Hex
+		const t = this.terms.get(h)
+		if (!t || this.claimed.get(t.key) !== h) throw new SendPathError("nonce", `refused: ${h} holds no nonce on this send path`)
+		const under = this.repricing.get(t.key)
+		if (under) throw new SendPathError("nonce", `refused: ${under}, a repricing of ${h}, is still under way`)
+		this.released.set(t.key, h)
+	}
+
+	/**
+	 * Sends again the bytes of `hash`, which holds its nonce here, under the rules of {@link send}: a
+	 * holder a caller cannot outbid is kept before the endpoints while it waits.
+	 * @throws SendPathError (`nonce`) when `hash` holds no nonce here; otherwise as {@link send}
+	 */
+	async resend(hash: Hex, stop?: AbortSignal): Promise<Hex> {
+		const h = hash.toLowerCase() as Hex
+		const t = this.terms.get(h)
+		if (!t || this.claimed.get(t.key) !== h) throw new SendPathError("nonce", `refused: ${h} holds no nonce on this send path`)
+		return this.send(t.raw, stop)
+	}
+
+	/** The nonce `hash` was admitted at on this path, if it was. */
+	nonceOf(hash: Hex): number | undefined {
+		return this.sent.get(hash.toLowerCase() as Hex)?.nonce
 	}
 
 	/** One past the highest nonce `sender` was admitted at, if any. */
@@ -393,21 +493,48 @@ export class SendPath {
 	 */
 	async send(raw: Hex, stop?: AbortSignal): Promise<Hex> {
 		const tx = await checkEnvelope(raw, this.o.chainId, this.o.senders)
-		this.claim(tx)
+		this.claim(tx, raw)
 		const under = this.inflight.get(tx.hash)
 		if (under) return under
-		const run = this.attempts(raw, tx, stop).finally(() => this.inflight.delete(tx.hash))
+		const run = this.attempts(raw, tx, stop)
+			.catch((e: unknown) => {
+				this.endRepricing(tx, false)
+				if (e instanceof SendPathError && (e.kind === "budget" || e.kind === "closed") && !e.mayBeOut) this.unclaim(tx)
+				throw e
+			})
+			.finally(() => this.inflight.delete(tx.hash))
 		this.inflight.set(tx.hash, run)
 		return run
+	}
+
+	/** Frees the nonce `tx` holds, whose bytes never left: no attempt of them went unanswered or was admitted. */
+	private unclaim(tx: SentTx): void {
+		const key = keyOf(tx)
+		if (this.claimed.get(key) !== tx.hash) return
+		this.claimed.delete(key)
+		this.released.delete(key)
+		this.terms.delete(tx.hash)
+	}
+
+	/** Whether `tx`'s bytes may be out: an attempt of them went unanswered, or they were admitted. */
+	private mayBeOut(tx: SentTx): boolean {
+		return this.unanswered.has(tx.hash) || this.sent.has(tx.hash)
 	}
 
 	/** Why no further attempt of `tx` may leave: a final answer it got, the path closed, or its sender stopped. */
 	private ended(tx: SentTx, stop?: AbortSignal): SendPathError | undefined {
 		const final = this.finals.get(tx.hash)
 		if (final) return final
-		if (this.closed) return new SendPathError("closed", `${tx.hash} (nonce ${tx.nonce}) was not admitted: the send path closed`, tx)
-		if (stop?.aborted) return new SendPathError("closed", `${tx.hash} (nonce ${tx.nonce}) was not admitted: its sender stopped`, tx)
-		return undefined
+		const why = this.closed ? "the send path closed" : stop?.aborted ? "its sender stopped" : undefined
+		if (why === undefined) return undefined
+		return new SendPathError(
+			"closed",
+			`${tx.hash} (nonce ${tx.nonce}) was not admitted: ${why}`,
+			tx,
+			undefined,
+			undefined,
+			this.mayBeOut(tx),
+		)
 	}
 
 	private async attempts(raw: Hex, tx: SentTx, stop?: AbortSignal): Promise<Hex> {
@@ -419,6 +546,7 @@ export class SendPath {
 			const ended = this.ended(tx, stop)
 			if (ended) throw ended
 			const out = await this.attempt(raw, tx, n, Math.min(this.o.attemptTimeoutMs, Math.max(1, deadline - this.clock.now())), stop)
+			if (out.kind === "ambiguous") this.unanswered.add(tx.hash)
 			const end = await this.settle(raw, tx, out, stop)
 			if (typeof end === "string") return end
 			if (end) throw end
@@ -436,6 +564,7 @@ export class SendPath {
 			tx,
 			undefined,
 			first,
+			this.mayBeOut(tx),
 		)
 	}
 
@@ -454,7 +583,8 @@ export class SendPath {
 		const start = Date.now()
 		let pushedAt = start
 		let pushes = 0
-		const halted = () => this.closed || stop?.aborted === true
+		// A repricing that took the nonce ends this watch too, so these bytes never go out in its place.
+		const halted = () => this.closed || stop?.aborted === true || this.claimed.get(keyOf(tx)) !== tx.hash
 		while (!halted()) {
 			if (await this.visibleOnRead(tx)) {
 				this.note(tx, "read", `visible after ${Date.now() - start} ms`)
@@ -473,8 +603,14 @@ export class SendPath {
 			}
 			await idle(this.o.visibilityPollMs)
 		}
-		this.note(tx, "read", halted() ? "watch closed" : `not visible after ${pushes} re-pushes`)
+		this.note(tx, "read", this.watchEnd(tx, halted(), pushes))
 		return undefined
+	}
+
+	/** The send log's words for why a watch ended. */
+	private watchEnd(tx: SentTx, halted: boolean, pushes: number): string {
+		if (this.claimed.get(keyOf(tx)) !== tx.hash) return "watch ended: a repricing holds its nonce"
+		return halted ? "watch closed" : `not visible after ${pushes} re-pushes`
 	}
 
 	/** The ms from admission until the read endpoint showed `hash`, or undefined if it never did or the path closed. */
