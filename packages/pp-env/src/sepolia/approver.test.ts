@@ -15,7 +15,7 @@ import {
 	type WalletClient,
 } from "viem"
 import { SendPathError } from "../send-path.ts"
-import { createApprover, planAssociationSet } from "./approver.ts"
+import { type ApproverOptions, createApprover, planAssociationSet } from "./approver.ts"
 import type { Labels } from "./labels.ts"
 
 const addr = (n: number): Address => padHex(toHex(n), { size: 20 })
@@ -413,7 +413,7 @@ test("sends a post whose wait ran out of time again at its nonce, outbidding it,
 	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send path refused it")
 	await approver.tick()
 	// Tried again at the same price, not a higher one: a write that was not admitted raises nothing to beat.
-	expect(failed.map(fees)).toEqual([writes.map(fees)[1]])
+	expect(failed.map(fees)).toEqual(writes.map(fees).slice(1, 2))
 	// The recovered set is served at once; the grown one waits for the next tick.
 	expect([writes.length, approver.approved(), approver.root(), released]).toEqual([2, [1n], 1n, [hash(99), hash(99)]])
 	await approver.tick()
@@ -477,7 +477,16 @@ test("settles a post whose send may be out as one whose wait ran out, outbidding
 		mined: () => 12,
 		receipt: (h) => (h === hash(97) || h === hash(98) ? null : undefined),
 	})
-	const o = { client, wallet: postman as never, path, labels, owners: [OWNER], deployment, log: () => {}, receiptTimeoutMs: 50 }
+	const o: ApproverOptions = {
+		client,
+		wallet: postman as never,
+		path,
+		labels,
+		owners: [OWNER],
+		deployment,
+		log: () => {},
+		receiptTimeoutMs: 50,
+	}
 	const approver = createApprover(o)
 	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
 	expect(await approver.tick().catch((e: Error) => e.message)).toBe("the send failed")
