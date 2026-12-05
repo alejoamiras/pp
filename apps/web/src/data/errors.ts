@@ -164,9 +164,9 @@ const MESSAGES: Record<UiCode, string> = {
 	WAIT_FINALITY:
 		"Send, Shield, Unshield, Withdraw from a label, Request a payment and Claim wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.",
 	WAIT_REVERTED:
-		"Unshield and Withdraw from a label wait until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 30 minutes after it reverted, has passed and the network no longer lists it as pending. They open by themselves. If they stay closed, check your wallet's activity first, then reload.",
+		"Unshield and Withdraw from a label wait until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. They open by themselves. If they stay closed, check your wallet's activity first, then reload.",
 	WAIT_LABEL_WITHDRAW:
-		"A withdrawal from a label reverted and can still land, so withdrawing from here to the same address could pay it twice. Withdraw to Ethereum waits until that transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 30 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
+		"A withdrawal from a label reverted and can still land, so withdrawing from here to the same address could pay it twice. Withdraw to Ethereum waits until that transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
 	WAIT_PUBLIC_WITHDRAW:
 		"Your last withdrawal from this public balance reverted, and another block can still carry it until its block is finalized. So that a second withdrawal from here cannot pay the payee again, Withdraw to Ethereum waits until the page reads that transaction reverted in a finalized block, then opens by itself. If it stays closed, the network may no longer know it: check your wallet's activity first, then reload.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
@@ -184,7 +184,7 @@ const MESSAGES: Record<UiCode, string> = {
 		"This label's notes changed, and one transaction can no longer spend that amount, so nothing was sent. Check the amount and try again.",
 	OVER_TX_LIMIT:
 		"The notes in these labels changed since your review, so this transaction could go over what one transaction can carry. Nothing was sent. Review the send again.",
-	LIST_STALE: "The allow list is out of date, so nothing was sent. Wait for its next post.",
+	LIST_STALE: "The allow list this page read is not the posted one, so nothing was sent. Try again once the page reads the posted list.",
 	LIST_MOVED: "The allow list changed while your send was being proved, so nothing was sent. Try again.",
 	OVER_PUBLIC_BALANCE: "Your public balance no longer covers that amount, so nothing was sent. Refresh, check the amount and try again.",
 	KEYSTORE_MISMATCH: "The pool on chain reads another keystore than this app's deployment, so nothing was sent. Reload the page.",
@@ -285,8 +285,7 @@ export const reprovingMessage = (code: StaleRootCode): string => `A root changed
  * public step.
  */
 const REVERTS = [
-	["root changed", "The allow list changed before the transaction landed. Check the label again, then retry."],
-	["current root too old", "The allow list grew too old before the transaction landed. Wait for its next post, then retry."],
+	["root retired", "The allow list dropped a label, or changed twice, before the transaction landed. Check the label again, then retry."],
 ] as const
 
 export type KnownRevert = (typeof REVERTS)[number][0]

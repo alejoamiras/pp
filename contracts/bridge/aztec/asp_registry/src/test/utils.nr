@@ -64,7 +64,32 @@ pub unconstrained fn post_roots_at(
     root_time: u64,
 ) {
     let birth_size = if birth_root == 0 { 0 } else { BIRTH_SIZE };
-    post_sized_at(s, from, now, sequence, pool_root, birth_root, l1_block, root_time, POOL_SIZE, birth_size);
+    post_sized_at(s, from, now, sequence, pool_root, birth_root, l1_block, root_time, POOL_SIZE, birth_size, 0);
+}
+
+/// As the poster, at `now` with `root_time = now` and `l1_block = 100 + sequence`, keeping `keep_prior`.
+pub unconstrained fn post_kept_at(
+    s: Setup,
+    now: u64,
+    sequence: u64,
+    pool_root: Field,
+    birth_root: Field,
+    keep_prior: Field,
+) {
+    let birth_size = if birth_root == 0 { 0 } else { BIRTH_SIZE };
+    post_sized_at(
+        s,
+        s.poster,
+        now,
+        sequence,
+        pool_root,
+        birth_root,
+        100 + sequence,
+        now,
+        POOL_SIZE,
+        birth_size,
+        keep_prior,
+    );
 }
 
 pub unconstrained fn post_sized_at(
@@ -78,6 +103,7 @@ pub unconstrained fn post_sized_at(
     root_time: u64,
     pool_size: u32,
     birth_size: u32,
+    keep_prior: Field,
 ) {
     s.env.set_next_block_timestamp(now);
     s.env.call_public(
@@ -90,6 +116,7 @@ pub unconstrained fn post_sized_at(
             root_time,
             pool_size,
             birth_size,
+            keep_prior,
         ),
     );
 }

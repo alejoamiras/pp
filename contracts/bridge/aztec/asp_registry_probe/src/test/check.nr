@@ -1,6 +1,6 @@
 use crate::AspRegistryProbe;
 use crate::test::{post, setup, Setup};
-use asp_registry::label_check::{check_label, LabelPath, MAX_ROOT_AGE, SPEND_WINDOW, TreeRoot};
+use asp_registry::label_check::{check_label, LabelPath};
 use aztec::test::helpers::test_environment::PrivateContextOptions;
 use pp_hash::{hash_1, hash_2, MAX_DEPTH};
 
@@ -37,11 +37,16 @@ fn birth_path(i: u32) -> LabelPath {
 unconstrained fn post_trees(s: Setup, now: u64, sequence: u64) -> Field {
     let pool_root = tree4(POOL_LABELS, 0).0;
     let birth_root = tree4(BIRTH_LABELS, 0).0;
-    post(s, now, sequence, pool_root, birth_root);
+    post(s, now, sequence, pool_root, birth_root, 0);
     hash_2([pool_root, birth_root])
 }
 
-unconstrained fn check(s: Setup, label: Field, path: LabelPath) -> TreeRoot {
+/// Posts another pair of roots after the trees, keeping their root as the prior or retiring it.
+unconstrained fn post_other(s: Setup, now: u64, sequence: u64, keep_prior: Field) {
+    post(s, now, sequence, 0xdead, tree4(BIRTH_LABELS, 0).0, keep_prior);
+}
+
+unconstrained fn check(s: Setup, label: Field, path: LabelPath) -> Field {
     s.env.call_private(s.admin, AspRegistryProbe::at(s.probe).check(label, path))
 }
 
@@ -50,7 +55,7 @@ unconstrained fn check_accepts_pool_side() {
     let s = setup();
     let root = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    assert_eq(check(s, POOL_LABELS[2], pool_path(2)), TreeRoot { root, time: s.t0 });
+    assert_eq(check(s, POOL_LABELS[2], pool_path(2)), root);
 }
 
 #[test]
@@ -58,7 +63,7 @@ unconstrained fn check_accepts_birth_side() {
     let s = setup();
     let root = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    assert_eq(check(s, BIRTH_LABELS[1], birth_path(1)), TreeRoot { root, time: s.t0 });
+    assert_eq(check(s, BIRTH_LABELS[1], birth_path(1)), root);
 }
 
 #[test]
@@ -89,11 +94,11 @@ unconstrained fn check_accepts_spec_vector_path() {
         0,
     ];
     let s = setup();
-    post(s, s.t0, 1, pool_root, 0);
+    post(s, s.t0, 1, pool_root, 0, 0);
     s.env.mine_block_at(s.t0 + 1);
     let path = joined(LabelPath { index: 0, depth: 18, siblings }, 0, 0);
     assert_eq(path.depth as u32, MAX_DEPTH);
-    assert_eq(check(s, label, path).root, hash_2([pool_root, 0]));
+    assert_eq(check(s, label, path), hash_2([pool_root, 0]));
 }
 
 #[test]
@@ -104,7 +109,7 @@ unconstrained fn check_accepts_promoted_leaf() {
     let mut siblings = [0; MAX_DEPTH];
     siblings[0] = left;
     let s = setup();
-    post(s, s.t0, 1, hash_2([left, h[2]]), 0);
+    post(s, s.t0, 1, hash_2([left, h[2]]), 0, 0);
     s.env.mine_block_at(s.t0 + 1);
     let _ = check(s, POOL_LABELS[2], joined(LabelPath { index: 1, depth: 1, siblings }, 0, 0));
 }
@@ -166,12 +171,41 @@ unconstrained fn check_rejects_nonzero_padding() {
     let _ = check(s, POOL_LABELS[2], path);
 }
 
-#[test(should_fail_with = "root too old")]
-unconstrained fn check_rejects_stale_root() {
+#[test]
+unconstrained fn check_accepts_prior_root() {
+    let s = setup();
+    let root = post_trees(s, s.t0, 1);
+    post_other(s, s.t0 + 1, 2, root);
+    s.env.mine_block_at(s.t0 + 2);
+    assert_eq(check(s, POOL_LABELS[2], pool_path(2)), root);
+}
+
+#[test(should_fail_with = "NotMember")]
+unconstrained fn check_rejects_retired_prior() {
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
-    s.env.mine_block_at(s.t0 + MAX_ROOT_AGE - SPEND_WINDOW + 1);
+    post_other(s, s.t0 + 1, 2, 0);
+    s.env.mine_block_at(s.t0 + 2);
     let _ = check(s, POOL_LABELS[2], pool_path(2));
+}
+
+#[test(should_fail_with = "NotMember")]
+unconstrained fn check_rejects_root_two_posts_back() {
+    let s = setup();
+    let root = post_trees(s, s.t0, 1);
+    post_other(s, s.t0 + 1, 2, root);
+    post(s, s.t0 + 2, 3, 0xbeef, tree4(BIRTH_LABELS, 0).0, hash_2([0xdead, tree4(BIRTH_LABELS, 0).0]));
+    s.env.mine_block_at(s.t0 + 3);
+    let _ = check(s, POOL_LABELS[2], pool_path(2));
+}
+
+// No record ages out: a check anchored ten years after the post passes.
+#[test]
+unconstrained fn check_accepts_any_age() {
+    let s = setup();
+    let root = post_trees(s, s.t0, 1);
+    s.env.mine_block_at(s.t0 + 10 * 365 * 86_400);
+    assert_eq(check(s, POOL_LABELS[2], pool_path(2)), root);
 }
 
 #[test]
@@ -179,31 +213,44 @@ unconstrained fn check_uses_anchor_record_not_current() {
     let s = setup();
     let root = post_trees(s, s.t0, 1);
     let anchor = s.env.last_block_number();
-    post(s, s.t0 + 1, 2, 0xdead, 0);
+    post(s, s.t0 + 1, 2, 0xdead, 0, 0);
     s.env.mine_block_at(s.t0 + 2);
     let anchored = s.env.private_context_opts(
         PrivateContextOptions::new().at_anchor_block_number(anchor),
         |context| check_label(context, s.registry, POOL_LABELS[2], pool_path(2)),
     );
-    assert_eq(anchored.root, root);
+    assert_eq(anchored, root);
 }
 
 #[test]
-unconstrained fn check_then_current_accepts_unchanged() {
+unconstrained fn check_then_live_accepts_unchanged() {
     let s = setup();
     let _ = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
-    s.env.call_private(s.admin, AspRegistryProbe::at(s.probe).check_then_current(POOL_LABELS[2], pool_path(2)));
+    s.env.call_private(s.admin, AspRegistryProbe::at(s.probe).check_then_live(POOL_LABELS[2], pool_path(2)));
 }
 
-#[test(should_fail_with = "root changed")]
-unconstrained fn current_rejects_checked_root_after_new_root() {
-    // A TXE transaction anchors at the latest block, so it cannot meet a newer record in public.
-    let s = setup();
-    let _ = post_trees(s, s.t0, 1);
+// A TXE transaction anchors at the latest block, so it cannot meet a newer record in public: the private
+// half runs alone, then the public half after the next post.
+unconstrained fn checked_then_posted(s: Setup, keep: bool) -> Field {
+    let root = post_trees(s, s.t0, 1);
     s.env.mine_block_at(s.t0 + 1);
     let anchored = s.env.private_context(|context| check_label(context, s.registry, POOL_LABELS[2], pool_path(2)));
-    post(s, s.t0 + 2, 2, 0xdead, tree4(BIRTH_LABELS, 0).0);
+    post_other(s, s.t0 + 2, 2, if keep { root } else { 0 });
     s.env.set_next_block_timestamp(s.t0 + 3);
-    s.env.call_public(s.admin, AspRegistryProbe::at(s.probe).current(anchored.root));
+    anchored
+}
+
+#[test]
+unconstrained fn live_accepts_checked_root_after_kept_post() {
+    let s = setup();
+    let anchored = checked_then_posted(s, true);
+    s.env.call_public(s.admin, AspRegistryProbe::at(s.probe).live(anchored));
+}
+
+#[test(should_fail_with = "root retired")]
+unconstrained fn live_rejects_checked_root_after_retiring_post() {
+    let s = setup();
+    let anchored = checked_then_posted(s, false);
+    s.env.call_public(s.admin, AspRegistryProbe::at(s.probe).live(anchored));
 }

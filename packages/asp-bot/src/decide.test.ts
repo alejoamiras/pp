@@ -1,6 +1,6 @@
 import { combineRoots } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
-import { type DecideInput, decide, L1_CEILING_MARGIN, MAX_HELD_ROOT_AGE_SEC, type SkipReason } from "./decide"
+import { type DecideInput, decide, L1_CEILING_MARGIN, type SkipReason } from "./decide"
 
 const record = {
 	sequence: 4n,
@@ -9,6 +9,7 @@ const record = {
 	l1Block: 100n,
 	rootTime: 5_000n,
 	root: combineRoots(11n, 0n),
+	priorRoot: 0n,
 	poolSize: 3n,
 	birthSize: 0n,
 }
@@ -21,10 +22,10 @@ const base: DecideInput = {
 	birthRoot: 0n,
 	poolSize: 3n,
 	birthSize: 0n,
-	lastReadTime: 5_100n,
 	lastChangeReadTime: null,
 	listCadenceSec: 0n,
 	removes: false,
+	keepPrior: 0n,
 	postNow: false,
 	inclusionMarginSec: 144n,
 }
@@ -34,25 +35,33 @@ const reasonOf = (i: Partial<DecideInput>) => {
 }
 
 describe("decide", () => {
-	it("posts a changed root as the next sequence at the selected block", () => {
-		expect(decide({ ...base, poolRoot: 12n, poolSize: 4n, lastReadTime: base.aztecTime })).toEqual({
+	it("posts a changed root as the next sequence at the selected block, with the keep it was given", () => {
+		expect(decide({ ...base, poolRoot: 12n, poolSize: 4n, keepPrior: record.root })).toEqual({
 			post: true,
-			args: { sequence: 5n, poolRoot: 12n, birthRoot: 0n, l1Block: 120n, rootTime: 5_240n, poolSize: 4n, birthSize: 0n },
+			args: {
+				sequence: 5n,
+				poolRoot: 12n,
+				birthRoot: 0n,
+				l1Block: 120n,
+				rootTime: 5_240n,
+				poolSize: 4n,
+				birthSize: 0n,
+				keepPrior: record.root,
+			},
 		})
-		expect(reasonOf({ birthRoot: 9n, birthSize: 1n, lastReadTime: base.aztecTime })).toBe("post")
+		expect(reasonOf({ birthRoot: 9n, birthSize: 1n })).toBe("post")
 	})
 
-	it("heartbeats on chain time since the last landed read, and only on a newer Ethereum block", () => {
-		expect(reasonOf({ lastReadTime: base.aztecTime - 300n })).toBe("post")
-		expect(reasonOf({ lastReadTime: base.aztecTime - 299n })).toBe("unchanged")
-		expect(reasonOf({ lastReadTime: null })).toBe("post")
-		expect(reasonOf({ lastReadTime: null, e: { ...base.e, number: 100n, timestamp: 5_000n } })).toBe("unchanged")
+	it("never re-posts unchanged roots unasked, however old the record", () => {
+		expect(reasonOf({})).toBe("unchanged")
+		const ancient = { ...record, rootTime: 0n, l1Block: 1n }
+		expect(reasonOf({ record: ancient, aztecTime: 10n ** 9n, e: { ...base.e, timestamp: 10n ** 9n - 60n } })).toBe("unchanged")
 	})
 
-	it("holds a list change until listCadenceSec of chain time since the last change post's read, heartbeats with it", () => {
+	it("holds a list change until listCadenceSec of chain time since the last change post's read, whatever the root's age", () => {
 		const held = { listCadenceSec: 600n, lastChangeReadTime: base.aztecTime - 599n }
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n })).toBe("list_held")
-		expect(reasonOf({ ...held, birthRoot: 9n, birthSize: 1n, lastReadTime: null })).toBe("list_held")
+		expect(reasonOf({ ...held, birthRoot: 9n, birthSize: 1n })).toBe("list_held")
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, lastChangeReadTime: base.aztecTime - 600n })).toBe("post")
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, lastChangeReadTime: null })).toBe("post")
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, listCadenceSec: 0n })).toBe("post")
@@ -63,23 +72,28 @@ describe("decide", () => {
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, postNow: true })).toBe("post")
 		// A change that drops a leaf the record holds is a revocation: it posts at once.
 		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 2n, removes: true })).toBe("post")
-		expect(reasonOf({ ...held, birthRoot: 9n, birthSize: 1n, lastReadTime: null, removes: true })).toBe("post")
-		// A record whose root is 1200 s old takes the change at once, cadence or not.
-		const aged = (rootTime: bigint) => reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, record: { ...record, rootTime } })
-		expect(MAX_HELD_ROOT_AGE_SEC).toBe(1_200n)
-		expect(aged(base.aztecTime - 1_199n)).toBe("list_held")
-		expect(aged(base.aztecTime - 1_200n)).toBe("post")
-		// Unchanged lists still heartbeat on their own clock.
-		expect(reasonOf({ ...held, lastReadTime: base.aztecTime - 300n })).toBe("post")
+		expect(reasonOf({ ...held, birthRoot: 9n, birthSize: 1n, removes: true })).toBe("post")
+		// No age releases a hold: only the cadence or a removal ends it.
+		expect(reasonOf({ ...held, poolRoot: 12n, poolSize: 4n, record: { ...record, rootTime: 0n } })).toBe("list_held")
 	})
 
 	it("refuses a block more than the margin past the one that carried the Aztec block's checkpoint, after a reset too", () => {
-		const cleared = { ...record, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, root: 0n, poolSize: 0n, birthSize: 0n }
+		const cleared = {
+			...record,
+			poolRoot: 0n,
+			birthRoot: 0n,
+			l1Block: 0n,
+			rootTime: 0n,
+			root: 0n,
+			priorRoot: 0n,
+			poolSize: 0n,
+			birthSize: 0n,
+		}
 		expect(L1_CEILING_MARGIN).toBe(32n)
 		// The selected block is 120: 32 past 88 posts, 33 past 87 does not.
 		for (const r of [record, cleared]) {
-			expect(reasonOf({ record: r, lastReadTime: null, l1Ceiling: 88n })).toBe("post")
-			expect(reasonOf({ record: r, lastReadTime: null, l1Ceiling: 87n })).toBe("l1_block_ahead")
+			expect(reasonOf({ record: r, postNow: true, l1Ceiling: 88n })).toBe("post")
+			expect(reasonOf({ record: r, postNow: true, l1Ceiling: 87n })).toBe("l1_block_ahead")
 		}
 		// Ahead of the cadence: a change inside it is refused there, never held at that block.
 		const held = { poolRoot: 12n, poolSize: 4n, listCadenceSec: 600n, lastChangeReadTime: base.aztecTime - 1n }
@@ -102,19 +116,19 @@ describe("decide", () => {
 			["pool list past 2^18", { poolSize: 2n ** 18n + 1n }, "size_too_large"],
 			["birth list past 2^18", { birthRoot: 9n, birthSize: 2n ** 18n + 1n }, "size_too_large"],
 		]
-		for (const [name, input, reason] of rows) expect(reasonOf({ lastReadTime: null, ...input }), name).toBe(reason)
-		expect(reasonOf({ lastReadTime: null, aztecTime: 5_240n + 1_800n - 144n })).toBe("post")
+		for (const [name, input, reason] of rows) expect(reasonOf({ postNow: true, ...input }), name).toBe(reason)
+		expect(reasonOf({ postNow: true, aztecTime: 5_240n + 1_800n - 144n })).toBe("post")
 		// The tick's own time since its read counts toward the lag, by whole seconds.
-		expect(reasonOf({ lastReadTime: null, aztecTime: 5_240n + 1_800n - 144n - 5n, tickElapsedSec: 5n })).toBe("post")
-		expect(reasonOf({ lastReadTime: null, aztecTime: 5_240n + 1_800n - 144n - 5n, tickElapsedSec: 6n })).toBe("lag")
+		expect(reasonOf({ postNow: true, aztecTime: 5_240n + 1_800n - 144n - 5n, tickElapsedSec: 5n })).toBe("post")
+		expect(reasonOf({ postNow: true, aztecTime: 5_240n + 1_800n - 144n - 5n, tickElapsedSec: 6n })).toBe("lag")
 		expect(reasonOf({ poolRoot: 12n, e: { ...base.e, number: 100n, timestamp: 5_000n } })).toBe("post")
 		// post_root allows a root time equal to its block's time and lists of exactly 2^18.
-		expect(reasonOf({ lastReadTime: null, e: { ...base.e, timestamp: base.aztecTime } })).toBe("post")
+		expect(reasonOf({ postNow: true, e: { ...base.e, timestamp: base.aztecTime } })).toBe("post")
 		expect(reasonOf({ poolSize: 2n ** 18n, birthRoot: 9n, birthSize: 2n ** 18n })).toBe("post")
 	})
 
 	it("postNow posts a changed root or a newer Ethereum block, and otherwise says why not", () => {
-		expect(reasonOf({ postNow: true, lastReadTime: base.aztecTime })).toBe("post")
+		expect(reasonOf({ postNow: true })).toBe("post")
 		const sameBlock = { ...base.e, number: 100n, timestamp: 5_000n }
 		expect(reasonOf({ postNow: true, e: sameBlock })).toBe("no_newer_block")
 		expect(reasonOf({ postNow: true, e: sameBlock, poolRoot: 12n })).toBe("post")

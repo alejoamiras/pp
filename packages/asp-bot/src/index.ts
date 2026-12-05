@@ -1,7 +1,7 @@
 export { actorAddressOf, localBotAccounts } from "./accounts"
 export { fetchLeaves } from "./asp"
 export type { DecideInput, Decision, L1Block, PostArgs, SkipReason } from "./decide"
-export { decide, HEARTBEAT_SEC, MAX_LIST_CADENCE_SEC } from "./decide"
+export { decide, MAX_LIST_CADENCE_SEC } from "./decide"
 export type { BotConfig, BotHandle, BotManifest, StartOptions } from "./handle"
 export { startBot } from "./handle"
 export type { BlockSource, L1Tag } from "./l1"

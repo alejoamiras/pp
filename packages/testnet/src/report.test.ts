@@ -23,7 +23,7 @@ describe("the canary's report", () => {
 			steps: { bridge: 12, unknownStep: 3 },
 			waits: { epochProof: 1500, approval: "soon" },
 			burns: [{ txHash: "0xab", amount: 5n, secret }, null],
-			checks: [{ step: "selfTransfer", marginSec: 412n, salt: 9n, failed: ["margin"] }],
+			checks: [{ step: "selfTransfer", windowLeftSec: 412n, salt: 9n, failed: ["window"] }],
 			unsettled: ["0xab"],
 			sends: [{ step: "burn", txHash: "0xab", receipt: { raw: true } }],
 		})
@@ -36,7 +36,7 @@ describe("the canary's report", () => {
 			steps: { bridge: 12 },
 			waits: { epochProof: 1500 },
 			sends: [{ step: "burn", txHash: "0xab" }],
-			checks: [{ step: "selfTransfer", marginSec: "412", failed: ["margin"] }],
+			checks: [{ step: "selfTransfer", windowLeftSec: "412", failed: ["window"] }],
 			burns: [{ txHash: "0xab", amount: "5" }, {}],
 		})
 		expect(reportText({ steps: { bridge: "slow" }, waits: {} })).toBe("{}\n")

@@ -2,7 +2,7 @@
 // trees) against a fake source whose node calls each sleep `--rtt` ms, as many as the live adapter makes.
 // Run: bun run bench:tick [--growth=1600,6400] [--steady=242144] [--ticks=10] [--rtt=135] [--memory=65536]
 // A zero size skips that part. Prints one JSON line per measurement and exits 1 when a steady tick misses
-// its bound (a changing tick 120 s, a heartbeat post 300 s) or the changing ticks drift.
+// its bound (a changing tick 120 s, a re-post of unchanged lists 300 s) or the changing ticks drift.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
 import {
@@ -157,7 +157,7 @@ async function tick(reader: BirthReader, w: World, memo: { leaves: bigint[]; roo
 	const same = memo && memo.leaves.length === leaves.length && memo.leaves.every((l, i) => l === leaves[i])
 	const root = same ? memo.root : buildLeanImt(leaves).root
 	const t2 = performance.now()
-	if (post) new SnapshotBook().prepare({ sequence: 1n, poolRoot: POOL_ROOT, birthRoot: root, poolLeaves: POOL, birthLeaves: leaves }, 0n)
+	if (post) new SnapshotBook().prepare({ sequence: 1n, poolRoot: POOL_ROOT, birthRoot: root, poolLeaves: POOL, birthLeaves: leaves })
 	const t3 = performance.now()
 	const ms = (a: number, b: number) => Math.round(b - a)
 	return { scan, memo: { leaves, root }, scanMs: ms(t0, t1), rootMs: ms(t1, t2), bodyMs: ms(t2, t3), totalMs: ms(t0, t3) }
@@ -204,7 +204,7 @@ async function growth(items: number): Promise<void> {
 	})
 }
 
-type Row = { kind: "unchanged" | "heartbeat" | "changing"; totalMs: number; reads: string }
+type Row = { kind: "unchanged" | "repost" | "changing"; totalMs: number; reads: string }
 
 /** Ticks on a kept history: each mines one block, empty or holding the network's most, and some post. */
 async function steady(items: number, ticks: number): Promise<Row[]> {
@@ -223,7 +223,7 @@ async function steady(items: number, ticks: number): Promise<Row[]> {
 	delay = rtt
 	let memo = first.memo
 	const rows: Row[] = []
-	const plan: Row["kind"][] = ["unchanged", "heartbeat", ...Array<Row["kind"]>(ticks).fill("changing")]
+	const plan: Row["kind"][] = ["unchanged", "repost", ...Array<Row["kind"]>(ticks).fill("changing")]
 	for (const kind of plan) {
 		await (kind === "changing" ? w.mine(ARRIVALS.shieldTxs, ARRIVALS.requests) : w.mine(0, 0))
 		const [node, receipts] = [calls.node, calls.receipts]
@@ -275,15 +275,15 @@ if (items > 0) {
 	const rows = await steady(items, Number(arg("ticks", "10")))
 	const changingRows = rows.filter((r) => r.kind === "changing")
 	const changing = changingRows.map((r) => r.totalMs)
-	const heartbeat = rows.filter((r) => r.kind === "heartbeat").map((r) => r.totalMs)
+	const repost = rows.filter((r) => r.kind === "repost").map((r) => r.totalMs)
 	// Flat: every changing tick reads the same, and the later half is not slower than the earlier one beyond
 	// the noise of a shared host, where the root and the snapshot body alone swing by half from tick to tick.
 	const half = Math.floor(changing.length / 2)
 	const flat =
 		new Set(changingRows.map((r) => r.reads)).size === 1 &&
 		median(changing.slice(half)) <= 1.25 * median(changing.slice(0, half)) + 1_000
-	failed = Math.max(...changing) > 120_000 || Math.max(...heartbeat) > 300_000 || !flat
-	json({ part: "verdict", changingMaxMs: Math.max(...changing), heartbeatMaxMs: Math.max(...heartbeat), flat, pass: !failed })
+	failed = Math.max(...changing) > 120_000 || Math.max(...repost) > 300_000 || !flat
+	json({ part: "verdict", changingMaxMs: Math.max(...changing), repostMaxMs: Math.max(...repost), flat, pass: !failed })
 }
 const kept = Number(arg("memory", String(2 ** 16)))
 if (kept > 0) await memory(kept)

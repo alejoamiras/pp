@@ -1,4 +1,4 @@
-use crate::{assert_lean_imt_member, hash_1, hash_2, lean_imt_root, LabelPath, MAX_DEPTH};
+use crate::{assert_lean_imt_member, assert_lean_imt_member_of, hash_1, hash_2, lean_imt_root, LabelPath, MAX_DEPTH};
 use crate::circom_poseidon::{permute, permute_with, x5_2_config, x5_3_config};
 use poseidon::poseidon::bn254;
 use crate::birth::{
@@ -77,6 +77,27 @@ fn root_zero_admits_nothing() {
 #[test(should_fail_with = "NotMember")]
 fn wrong_root_is_refused() {
     assert_lean_imt_member(witness(1), witness(path(0, [])), 2);
+}
+
+// Either root admits a leaf of its own tree and names the one it matched; a zero prior admits nothing.
+#[test]
+fn either_root_admits_its_own_leaves() {
+    let (l0, l1) = witness((hash_1([1]), hash_1([2])));
+    let root = hash_2([l0, l1]);
+    assert(assert_lean_imt_member_of(l0, path(0, [l1]), root, l1) == root);
+    assert(assert_lean_imt_member_of(l1, path(0, []), root, l1) == l1);
+    assert(assert_lean_imt_member_of(l1, path(1, [l0]), root, 0) == root);
+}
+
+#[test(should_fail_with = "NotMember")]
+fn neither_root_is_refused() {
+    assert_lean_imt_member_of(witness(1), witness(path(0, [])), 2, 3);
+}
+
+// A zero prior never matches a path whose root is 0; the current root of 0 is refused first.
+#[test(should_fail_with = "ZeroRoot")]
+fn zero_prior_admits_nothing() {
+    assert_lean_imt_member_of(0, witness(path(0, [])), witness(0), witness(0));
 }
 
 // The same inputs and outputs as birth.test.ts in @pp/bridge-spec.

@@ -240,23 +240,35 @@ describe("the token's checked spends", () => {
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
 
-	test("checks again when the record read after its check keeps the roots but commits to another list length", async () => {
+	test("keeps a path while the record read after its check proves against its root, at any length or age, and checks again otherwise", async () => {
 		const r = rig()
-		const view = (sequence: bigint, poolSize: bigint) => ({
-			record: withRoot({ sequence, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: sequence, poolSize, birthSize: 0n }),
+		const at = (sequence: bigint, poolRoot: bigint, poolSize = 1n, priorRoot = 0n): AllowListView => ({
+			record: withRoot({ sequence, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime: sequence, poolSize, birthSize: 0n, priorRoot }),
 			nowSec: 2n,
 		})
-		const current = vi.fn().mockResolvedValueOnce(view(1n, 1n)).mockResolvedValue(view(2n, 2n))
-		const check = vi.fn().mockResolvedValue(ACTIVE)
-		const sends = sendsOf({
-			aztec: r.aztec,
-			allowList: { current, check },
-			sponsoredFpc: FPC,
-			notes: ENOUGH,
-			publicBalance: PUBLIC,
-		})
-		await sends.unshield(ME, { amount: 5n, label: 77n }, on())
-		expect(check.mock.calls.map(([v]) => v.record.poolSize)).toEqual([1n, 2n])
+		const A = at(1n, 9n)
+		const B = at(2n, 10n, 2n, A.record.root)
+		/** The sequences checked when the record read after the first check is `after`. */
+		const checkedAfter = async (after: AllowListView) => {
+			const check = vi.fn().mockResolvedValue(ACTIVE)
+			const current = vi.fn().mockResolvedValueOnce(A).mockResolvedValue(after)
+			const sends = sendsOf({
+				aztec: r.aztec,
+				allowList: { current, check },
+				sponsoredFpc: FPC,
+				notes: ENOUGH,
+				publicBalance: PUBLIC,
+			})
+			await sends.unshield(ME, { amount: 5n, label: 77n }, on())
+			return check.mock.calls.map(([v]) => v.record.sequence)
+		}
+		expect(await checkedAfter({ ...at(1n, 9n, 2n), nowSec: 1n << 40n })).toEqual([1n])
+		// An addition keeps the checked root as the prior.
+		expect(await checkedAfter(B)).toEqual([1n])
+		// A removal retires it, and a second post drops it.
+		expect(await checkedAfter(at(2n, 10n, 2n))).toEqual([1n, 2n])
+		expect(await checkedAfter(at(3n, 11n, 3n, B.record.root))).toEqual([1n, 3n])
+		expect(r.wallet.sendTx).toHaveBeenCalledTimes(4)
 	})
 
 	test("refuses as stale, checking nothing, a record that carries no list", async () => {
@@ -272,27 +284,6 @@ describe("the token's checked spends", () => {
 		})
 		await expect(sends.unshield(ME, { amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
 		expect([check.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
-	})
-
-	test("refuses a path whose roots held through the check but aged past spending by the read after it", async () => {
-		const r = rig()
-		// For rootTime 1, 1501 is the last read time still fresh once the proving budget is added.
-		const read = (nowSec: bigint) => ({
-			record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
-			nowSec,
-		})
-		const check = vi.fn().mockResolvedValue(ACTIVE)
-		const through = (later: bigint) =>
-			sendsOf({
-				aztec: r.aztec,
-				allowList: { current: vi.fn().mockResolvedValueOnce(read(2n)).mockResolvedValue(read(later)), check },
-				sponsoredFpc: FPC,
-				notes: ENOUGH,
-				publicBalance: PUBLIC,
-			}).unshield(ME, { amount: 5n, label: 77n }, on())
-		await through(1501n)
-		await expect(through(1502n)).rejects.toMatchObject({ code: "LIST_STALE" })
-		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
 
 	test("reads the label's notes after the list check and refuses before the handoff what one transaction cannot spend", async () => {
@@ -340,7 +331,7 @@ describe("the token's checked spends", () => {
 		expect(args?.slice(0, 5)).toEqual([5n, 77n, 1n, 1n, 7n])
 		for (const [check, code] of [
 			[{ state: "ABSENT" }, "LABEL_ABSENT"],
-			[{ state: "STALE_ROOT", reason: "age" }, "LIST_STALE"],
+			[{ state: "STALE_ROOT" }, "LIST_STALE"],
 		] as const) {
 			const q = rig()
 			const refused = transfer(q)
@@ -484,18 +475,6 @@ describe("a batch of label sends", () => {
 			[5, 2n],
 			[6, 2n],
 		])
-	})
-
-	test("an age refusal yields to a reread that re-posts the same lists with a newer time", async () => {
-		const at = (rootTime: bigint): AllowListView => ({ ...view(1n), record: { ...view(1n).record, rootTime }, nowSec: 5000n })
-		const current = vi.fn().mockResolvedValueOnce(at(1n)).mockResolvedValue(at(4990n))
-		const check = vi
-			.fn()
-			.mockResolvedValueOnce({ state: "STALE_ROOT", reason: "age" })
-			.mockImplementation(async (v: AllowListView, label: bigint) => pathIn(v, label))
-		const [path] = await checkedPaths({ current, check }, [5n])
-		expect(check.mock.calls.map(([v]) => v.record.rootTime)).toEqual([1n, 4990n])
-		expect(path?.index).toBe(5)
 	})
 
 	test("a refusal of either label refuses them all, and ends the round at the first", async () => {
@@ -816,7 +795,7 @@ describe("a checked spend the allow list moves under", () => {
 		expect(bare.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
 
-	test("a record that moves before the handoff twice, or then refuses the label, sends nothing under its own code; a re-read that fails leaves it to the wallet, and an aged one refuses", async () => {
+	test("a record that moves before the handoff twice, or then refuses the label, sends nothing under its own code; a re-read that fails, or of any age, leaves it to the wallet", async () => {
 		const always = moving(async () => {
 			always.move()
 			return [1000n]
@@ -847,11 +826,27 @@ describe("a checked spend the allow list moves under", () => {
 			.mockResolvedValueOnce(view(1n))
 			.mockResolvedValueOnce(view(1n))
 			.mockResolvedValueOnce({ ...view(1n), nowSec: 1n << 40n })
-		await expect(unshieldOn(aged)).rejects.toMatchObject({ code: "LIST_STALE" })
-		expect(aged.wallet.sendTx).not.toHaveBeenCalled()
+		await expect(unshieldOn(aged)).resolves.toMatchObject({ status: "success" })
 	})
 
-	test("a record that moves between the check and the handoff is refused before the wallet is asked, and the one send carries the moved record's path", async () => {
+	test("a post before the handoff that only adds keeps the checked path; a second post is refused before the wallet is asked", async () => {
+		const added = moving()
+		const B = { ...view(2n), record: withRoot({ ...view(2n).record, priorRoot: view(1n).record.root }) }
+		added.current.mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(B)
+		await expect(unshieldOn(added)).resolves.toMatchObject({ status: "success" })
+		expect([added.check.mock.calls.length, siblings(added, 4)]).toEqual([1, [1n]])
+
+		const twice = moving()
+		twice.move()
+		twice.move()
+		const C = { ...view(3n), record: withRoot({ ...view(3n).record, priorRoot: B.record.root }) }
+		twice.current.mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(C)
+		const handoff = vi.fn()
+		await expect(unshieldOn(twice, on(handoff))).resolves.toMatchObject({ status: "success" })
+		expect([siblings(twice, 4), handoff.mock.calls.length]).toEqual([[3n], 1])
+	})
+
+	test("a removal between the check and the handoff is refused before the wallet is asked, and the one send carries the moved record's path", async () => {
 		let reads = 0
 		const m = moving(async () => {
 			if (reads++ === 0) m.move()

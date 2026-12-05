@@ -431,7 +431,7 @@ export interface AztecPort {
 	exitPublic(from: AztecAddress, a: { payee: Address; amount: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * The hub's `exit_private` of `amount` of the label to `payee`, a checked spend whose public calls
-	 * name no Aztec account. Reverts whole if the registry's root changed before its public step.
+	 * name no Aztec account. Reverts whole if the registry dropped the root before its public step.
 	 * @throws `OVER_NOTE_CAP` before the handoff when the label's 8 largest notes, read again, cannot cover `amount`
 	 */
 	exitPrivate(from: AztecAddress, a: { payee: Address; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
@@ -439,7 +439,7 @@ export interface AztecPort {
 	 * `exitPrivate` from up to `MAX_EXIT_LABELS_PER_TX` labels to one payee in one transaction, behind one sponsored
 	 * payment, in the calls `inPairs` groups (two labels to an `exit_private_pair`, any other to `exit_private`), every
 	 * label's path from one record, and each label paying once. Each call publishes one ticket, for its parts' total.
-	 * The whole transaction reverts if the registry's root changed before its public steps.
+	 * The whole transaction reverts if the registry dropped the root before its public steps.
 	 * @throws before anything is read, RangeError as `checkedBatch` with that bound; before the handoff, from each
 	 *   label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part; otherwise as `exitPrivate`
 	 */

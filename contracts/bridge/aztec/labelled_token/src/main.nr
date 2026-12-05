@@ -17,7 +17,7 @@ pub contract LabelledToken {
     };
     use asp_registry::AspRootRegistry;
     use asp_registry::label_check::{
-        assert_current, birth_intake_at_anchor, check_label, check_labels, expire_at_anchor, LabelPath,
+        assert_live, birth_intake_at_anchor, check_label, check_labels, expire_at_anchor, INTAKE_WINDOW, LabelPath,
     };
     use aztec::{
         context::PrivateContext,
@@ -186,11 +186,11 @@ pub contract LabelledToken {
     #[external("public")]
     #[only_self]
     fn finish_checked_burn(anchored_root: Field) {
-        self.internal._assert_root_current(anchored_root);
+        self.internal._assert_root_live(anchored_root);
     }
 
-    /// Pays `amount` of the caller's `label` notes to `to`. `path` proves `label` against the
-    /// registry's root at the anchor; the recipient's note and the change keep the label.
+    /// Pays `amount` of the caller's `label` notes to `to`. `path` proves `label` against either live root
+    /// of the registry's record at the anchor; the recipient's note and the change keep the label.
     #[external("private")]
     fn transfer_private(to: AztecAddress, amount: u128, label: Field, path: LabelPath) {
         assert(!to.is_zero(), "zero recipient");
@@ -248,8 +248,8 @@ pub contract LabelledToken {
     }
 
     /// Moves `amount` of the caller's `label` notes to its public balance. The public step checks at
-    /// inclusion that the registry's root is still the anchored one; a change in either list reverts
-    /// the credit and the spend together.
+    /// inclusion that the root the spend proved against is still live; a post that drops a label from
+    /// either list, or two posts, revert the credit and the spend together.
     #[external("private")]
     fn unshield(amount: u128, label: Field, path: LabelPath) {
         // The spend, its change and the queued credit must all be revertible, or a failed public
@@ -277,7 +277,7 @@ pub contract LabelledToken {
     #[external("public")]
     #[only_self]
     fn finish_unshield(owner: AztecAddress, amount: u128, anchored_root: Field) {
-        self.internal._assert_root_current(anchored_root);
+        self.internal._assert_root_live(anchored_root);
         self.internal._credit_public(owner, amount);
         self.emit(Transfer { from: PRIVATE_ADDRESS_MAGIC_VALUE, to: owner, amount });
     }
@@ -311,7 +311,7 @@ pub contract LabelledToken {
         // A first note from the caller to `to` carries a handshake that `to`'s address tags, in the same
         // transaction as the debit that names the caller: whoever knows `to` can link the two.
         self.storage.private_balances.at(to).add(label, amount);
-        let _ = expire_at_anchor(self.context);
+        let _ = expire_at_anchor(self.context, INTAKE_WINDOW);
         self.emit(BirthAnnouncement { label, secret, owner: payer, amount }).deliver_to(intake, delivery());
     }
 
@@ -346,7 +346,7 @@ pub contract LabelledToken {
         let partial = PartialLabelledNote::new(self.context, owner, label, randomness);
         let key_hash = request_key_hash(key);
         self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));
-        let _ = expire_at_anchor(self.context);
+        let _ = expire_at_anchor(self.context, INTAKE_WINDOW);
         self.emit(RequestAnnouncement { label, secret, key_hash, commitment: partial.commitment }).deliver_to(
             intake,
             delivery(),
@@ -429,13 +429,13 @@ pub contract LabelledToken {
         self.storage.public_balances.at(owner).read()
     }
 
-    /// Proves `label` against the registry's root at the anchor, then spends `amount` of `owner`'s
-    /// `label` notes, returning the change; returns that root.
+    /// Proves `label` against a live root of the registry's record at the anchor, then spends `amount` of
+    /// `owner`'s `label` notes, returning the change; returns that root.
     #[internal("private")]
     fn _checked_debit(owner: AztecAddress, amount: u128, label: Field, path: LabelPath) -> Field {
         assert(amount != 0, "zero amount");
         // First, so a failing check stops before the change's delivery asks the node for the owner's tags.
-        let root = check_label(self.context, self.storage.config.read().registry, label, path).root;
+        let root = check_label(self.context, self.storage.config.read().registry, label, path);
         self.storage.private_balances.at(owner).sub(label, amount);
         root
     }
@@ -448,16 +448,16 @@ pub contract LabelledToken {
         assert(parts[1].amount != 0, "zero amount");
         let labels = [parts[0].label, parts[1].label];
         let registry = self.storage.config.read().registry;
-        let root = check_labels(self.context, registry, labels, [parts[0].path, parts[1].path]).root;
+        let root = check_labels(self.context, registry, labels, [parts[0].path, parts[1].path]);
         self.storage.private_balances.at(owner).sub_pair(labels, [parts[0].amount, parts[1].amount], spare);
         root
     }
 
-    /// The unshield check's public half: the root the private step proved against is still the
-    /// registry's current one.
+    /// The unshield check's public half: the root the private step proved against is still one of the
+    /// registry's two live roots.
     #[internal("public")]
-    fn _assert_root_current(anchored_root: Field) {
-        assert_current(self.context, self.storage.config.read().registry, anchored_root);
+    fn _assert_root_live(anchored_root: Field) {
+        assert_live(self.context, self.storage.config.read().registry, anchored_root);
     }
 
     #[internal("public")]

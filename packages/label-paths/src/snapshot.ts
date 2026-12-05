@@ -17,7 +17,8 @@ export type AspSnapshot = { sequence: bigint; poolRoot: bigint; birthRoot: bigin
 
 /**
  * The registry's `RootRecord`, field for field, then the list lengths posted with it (`get_sizes`).
- * `root` is the one spends prove against: `combineRoots(poolRoot, birthRoot)`, or 0 with nothing posted.
+ * `root` is `combineRoots(poolRoot, birthRoot)`, or 0 with nothing posted. A checked spend proves against
+ * `root` or `priorRoot`, the replaced record's root while every label of it is still listed; 0 once retired.
  */
 export type RootRecord = {
 	sequence: bigint
@@ -26,6 +27,7 @@ export type RootRecord = {
 	l1Block: bigint
 	rootTime: bigint
 	root: bigint
+	priorRoot: bigint
 	poolSize: bigint
 	birthSize: bigint
 }
@@ -38,8 +40,10 @@ export type LabelState = "ACTIVE" | "ABSENT" | "STALE_ROOT"
 
 // Mirrors of `asp_registry/src/label_check.nr`, pinned to it by a test.
 export const MAX_OBSERVATION_LAG = 1800n
-export const MAX_ROOT_AGE = 3600n
-export const SPEND_WINDOW = 1800n
+/** Seconds from its anchor block to a checked spend's expiry. */
+export const SPEND_WINDOW = 600n
+/** Seconds from its anchor block to the expiry of a shield or a request opening. */
+export const INTAKE_WINDOW = 1800n
 /** Leaves per list, the registry's `MAX_LIST_SIZE`. */
 export const MAX_LEAVES = 2 ** MAX_SUBTREE_DEPTH
 
@@ -143,35 +147,35 @@ export function pathFor(s: AspSnapshot, label: bigint): LabelPath | null {
 }
 
 /**
- * `check_label`'s time rule: whether `r`'s root may still be spent against at `nowSec`, with the same
- * anchor time plus proving budget `labelState` takes. Needs no snapshot.
+ * `check_label`'s root rule: whether a path to `root` proves under `r`, the record at the proof's anchor.
+ * No record ages out; a root stops proving only once a later post retires it. A cleared record proves
+ * nothing, whatever its prior says, as `check_label` refuses one with "root unset".
  */
-export function rootFresh(r: Pick<RootRecord, "rootTime">, nowSec: bigint): boolean {
-	return r.rootTime <= nowSec && r.rootTime + MAX_ROOT_AGE >= nowSec + SPEND_WINDOW
+export function provesAgainst(r: Pick<RootRecord, "root" | "priorRoot">, root: bigint): boolean {
+	return r.root !== 0n && root !== 0n && (root === r.root || root === r.priorRoot)
 }
 
 /**
  * Throws `SnapshotError("RootMismatch")` unless `r.root` is the root the registry stores for its lists:
- * 0 for a reset, which also clears the birth root, else the hash of both. A path is built to that hash,
- * and a proof checks it against `r.root`, so a record that disagrees would read `ACTIVE` for a path no
- * proof accepts.
+ * 0 for a reset, which also clears the birth root and the prior root, else the hash of both. A path is
+ * built to that hash, and a proof checks it against `r.root`, so a record that disagrees would read
+ * `ACTIVE` for a path no proof accepts.
  */
-export function assertRecordRoot(r: Pick<RootRecord, "root" | "poolRoot" | "birthRoot">): void {
+export function assertRecordRoot(r: Pick<RootRecord, "root" | "poolRoot" | "birthRoot" | "priorRoot">): void {
 	if (r.poolRoot === 0n && r.birthRoot !== 0n) throw new SnapshotError("RootMismatch", "birthRoot")
+	if (r.poolRoot === 0n && r.priorRoot !== 0n) throw new SnapshotError("RootMismatch", "priorRoot")
 	if (r.root !== (r.poolRoot === 0n ? 0n : combineRoots(r.poolRoot, r.birthRoot))) throw new SnapshotError("RootMismatch", "root")
 }
 
 /**
- * Mirrors `check_label`. `r` must be the record at the block the proof will anchor to, and `nowSec`
- * that block's timestamp. Roots are compared, not `sequence`: a heartbeat keeps both roots and every path.
- * `ACTIVE` at the exact age limit fails a proof anchored one block later, so pass the anchor time plus
- * the proving budget. A label in either list is `ACTIVE`. Throws `SnapshotError("SizeMismatch")` for a
- * list whose length is not the record's, `assertRecordRoot`'s `RootMismatch`, and `pathFor`'s.
+ * Mirrors `check_label` against `r.root`: `r` is the record the proof's path is built for, and `STALE_ROOT`
+ * means `s` holds other lists. Roots are compared, not `sequence`: a re-post of the same lists keeps every
+ * path. A label in either list is `ACTIVE`. Throws `SnapshotError("SizeMismatch")` for a list whose length
+ * is not the record's, `assertRecordRoot`'s `RootMismatch`, and `pathFor`'s.
  */
-export function labelState(r: RootRecord, s: AspSnapshot, label: bigint, nowSec: bigint): LabelState {
+export function labelState(r: RootRecord, s: AspSnapshot, label: bigint): LabelState {
 	assertRecordRoot(r)
 	if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return "STALE_ROOT"
-	if (!rootFresh(r, nowSec)) return "STALE_ROOT"
 	assertSizes(r, s)
 	if (r.root === 0n) return "ABSENT"
 	return pathFor(s, label) === null ? "ABSENT" : "ACTIVE"

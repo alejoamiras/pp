@@ -17,12 +17,12 @@ const POST_TIMEOUT_MS = 180_000
 async function admitted(m: AttachedStack, dev: Device, bot: string, label: bigint, deadline: number): Promise<LabelPath | null> {
 	const head = await dev.node.getBlockData("latest")
 	if (!head) return null
-	const { blockNumber, timestamp } = head.header.globalVariables
+	const { blockNumber } = head.header.globalVariables
 	const record = await readRootRecord({ aztecNode: m.aztecNode, registry: m.bridge.registry as Hex, at: Number(blockNumber) })
 	const res = await fetch(`${bot}/v1/snapshots/${record.sequence}`, { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) })
 	if (!res.ok) return null
 	const snapshot = parseAspSnapshot(await res.json())
-	return labelState(record, snapshot, label, timestamp) === "ACTIVE" ? pathFor(snapshot, label) : null
+	return labelState(record, snapshot, label) === "ACTIVE" ? pathFor(snapshot, label) : null
 }
 
 /** `p`, or a rejection at `deadline`: the node client's reads carry no deadline of their own. */

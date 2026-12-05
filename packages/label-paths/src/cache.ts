@@ -5,7 +5,6 @@ import {
 	assertSizes,
 	lookupPath,
 	type RootRecord,
-	rootFresh,
 	SnapshotError,
 	type Subtree,
 	subtrees,
@@ -13,11 +12,9 @@ import {
 
 /**
  * `ABSENT`: the label is in neither list, each of the record's length and building to its root.
- * `STALE_ROOT` says what to do next. `snapshot`: its roots are not the record's, so fetch the record's
- * own sequence. `age`: the record is too old for a spend, so wait for the next post; a record newer
- * than `nowSec` instead means it was not read at the anchor block.
+ * `STALE_ROOT`: the snapshot's roots are not the record's, so fetch the record's own sequence.
  */
-export type LabelCheck = { state: "ACTIVE"; path: LabelPath } | { state: "ABSENT" } | { state: "STALE_ROOT"; reason: "snapshot" | "age" }
+export type LabelCheck = { state: "ACTIVE"; path: LabelPath } | { state: "ABSENT" } | { state: "STALE_ROOT" }
 
 export type LabelPathCacheOptions = {
 	/** Runs after each hash of a tree build, with that build's exact total. It must not call `check` or `verify`. */
@@ -52,19 +49,18 @@ export class LabelPathCache {
 	}
 
 	/**
-	 * Same rules as `labelState`; `r` is the record at the anchor block and `nowSec` its time plus the
-	 * proving budget. Any answer but `STALE_ROOT` comes only once both lists build to their declared roots:
+	 * Same rules as `labelState`; `r` is the record the path is built for. Any answer but `STALE_ROOT` comes
+	 * only once both lists build to their declared roots:
 	 * each is built, or the tree kept for its root is reused while its list is the same. Throws
 	 * `SnapshotError("RootMismatch")` when either list does not build to its root, whatever the label;
 	 * that list is not kept, and a tree already verified for the root stays.
 	 * Throws `SnapshotError("SizeMismatch")`, before any tree is built, when either list's length is not the
 	 * record's, and `assertRecordRoot`'s `RootMismatch` first of all.
 	 */
-	check(r: RootRecord, s: AspSnapshot, label: bigint, nowSec: bigint): LabelCheck {
+	check(r: RootRecord, s: AspSnapshot, label: bigint): LabelCheck {
 		assertRecordRoot(r)
 		this.keepOnly(r)
-		if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return { state: "STALE_ROOT", reason: "snapshot" }
-		if (!rootFresh(r, nowSec)) return { state: "STALE_ROOT", reason: "age" }
+		if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return { state: "STALE_ROOT" }
 		assertSizes(r, s)
 		// Nothing runs between the length check and the copy, so the copy has the lengths just checked.
 		const own = owned(s)

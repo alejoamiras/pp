@@ -11,7 +11,7 @@ use aztec::protocol::{
 // The committed LabelledToken artifact's class — pinned in bridge-core's
 // noir-artifact-classids.test.ts as well. Both vectors are the token's own `bench/handoff.json`
 // cases, so the token, the hub and bridge-core pin one pair.
-global TOKEN_CLASS_ID: Field = 0x254409271b3a0d53b533b4564c306e50e18993ffe88cf2fe352c6846bfa43b52;
+global TOKEN_CLASS_ID: Field = 0x2d0b01186165b8dcb6fd61ee76d7038ee9393fd656dc8f620e3e1098973036dd;
 
 fn derive(registry: Field) -> Field {
     TokenBridgeHub::derive_token(
@@ -28,7 +28,7 @@ fn derive(registry: Field) -> Field {
 
 #[test]
 fn keystone_hub_token_address_matches_bridge_core() {
-    assert(derive(0) == 0x154d3f345d4a1eef50d67360f0ef4e6d816c57b2305f6595f947b64eccfef2a9);
+    assert(derive(0) == 0x301175f99390eda106f2830a241068e79b6c95499fe82765166f19d3d7be07a0);
 }
 
 // The registry is a constructor argument, so it moves the address: a generation with a registry
@@ -36,7 +36,7 @@ fn keystone_hub_token_address_matches_bridge_core() {
 #[test]
 fn keystone_hub_token_address_binds_the_registry() {
     assert(
-        derive(0x7e57) == 0x1025280af21bfdc7a982d1b5a5d8e76fdc63fd1eeecf3038ded2dad91bcfecd0,
+        derive(0x7e57) == 0x03b5f70e4169270fbbd683220a73777757a25c3f8b7a61754bffafacb6a3cf47,
     );
 }
 

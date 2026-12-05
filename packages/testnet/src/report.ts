@@ -109,7 +109,9 @@ const ENTRIES = {
 		"l1BlockHash",
 		"poolRootParity",
 		"rootTimeParity",
+		// The root-age slack reports written before records stopped ageing out carry.
 		"marginSec",
+		"windowLeftSec",
 		"failed",
 	],
 	burns: ["txHash", "amount"],

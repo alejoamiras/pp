@@ -7,7 +7,7 @@ use aztec::macros::aztec;
 
 #[aztec]
 pub contract AspRegistryProbe {
-    use asp_registry::label_check::{assert_current, check_label, LabelPath, TreeRoot};
+    use asp_registry::label_check::{assert_live, check_label, LabelPath};
     use aztec::{
         macros::{functions::{external, initializer, only_self}, storage::storage},
         protocol::address::AztecAddress,
@@ -26,26 +26,26 @@ pub contract AspRegistryProbe {
     }
 
     #[external("private")]
-    fn check(label: Field, path: LabelPath) -> TreeRoot {
+    fn check(label: Field, path: LabelPath) -> Field {
         check_label(self.context, self.storage.registry.read(), label, path)
     }
 
     /// An unshield's shape: the private check, then the public re-check of its root.
     #[external("private")]
-    fn check_then_current(label: Field, path: LabelPath) {
+    fn check_then_live(label: Field, path: LabelPath) {
         let anchored = check_label(self.context, self.storage.registry.read(), label, path);
-        self.enqueue_self._current(anchored.root);
+        self.enqueue_self._live(anchored);
     }
 
     #[external("public")]
     #[only_self]
-    fn _current(anchored_root: Field) {
-        assert_current(self.context, self.storage.registry.read(), anchored_root);
+    fn _live(anchored_root: Field) {
+        assert_live(self.context, self.storage.registry.read(), anchored_root);
     }
 
-    /// `assert_current` with a caller-chosen root, for tests of the public check alone.
+    /// `assert_live` with a caller-chosen root, for tests of the public check alone.
     #[external("public")]
-    fn current(anchored_root: Field) {
-        assert_current(self.context, self.storage.registry.read(), anchored_root);
+    fn live(anchored_root: Field) {
+        assert_live(self.context, self.storage.registry.read(), anchored_root);
     }
 }

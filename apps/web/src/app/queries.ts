@@ -2,12 +2,12 @@
  * Reads, through TanStack Query; every transaction invalidates them all. Keys name what they read and
  * for whom, so a sign-out can drop the pool side alone.
  */
-import { type Query, type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useRef, useState, useSyncExternalStore } from "react"
 import type { Address } from "viem"
 import { codeOf, StatusLimitReached } from "../data/errors"
-import type { AztecAddress, ExitTicket, LabelCheck } from "../data/stack-types"
-import { listPost, spendFresh } from "../data/list-post"
+import type { AztecAddress, ExitTicket } from "../data/stack-types"
+import { listPost } from "../data/list-post"
 import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, Session } from "../data/ports"
 import { readPool } from "../data/reconcile"
 import type { DataSource } from "../data/source"
@@ -130,25 +130,21 @@ export function useAllowList(source: DataSource, enabled: boolean) {
 }
 
 /**
- * One label's state under `view`, keyed by what the state depends on: whether the record carries lists,
- * both lists' roots and lengths and both times, never the sequence. Never retried: the adapter decides
- * what a failed list costs.
- *
- * A new block, or the bot's re-post of the same lists, moves a time and checks again. Until that check
- * answers, the label's last settled answer for the same lists stands if the new times must give it
- * again; any other change shows no answer until its own.
+ * One label's state under `view`, keyed by what the state depends on: whether the record carries lists and
+ * both lists' roots and lengths, never the sequence or a time. No record ages out, so a new block or a
+ * re-post of the same lists keeps the answer, and other lists show no answer until their own check. Never
+ * retried: the adapter decides what a failed list costs.
  */
 export function useLabelCheck(source: DataSource, view: AllowListView | undefined, label: bigint) {
-	return useQuery(labelCheck(useQueryClient(), source, view, label))
+	return useQuery(labelCheck(source, view, label))
 }
 
 /** `useLabelCheck` for each of `labels`, under the same keys. */
 export function useLabelChecks(source: DataSource, view: AllowListView | undefined, labels: readonly bigint[]) {
-	const client = useQueryClient()
-	return useQueries({ queries: labels.map((l) => labelCheck(client, source, view, l)) })
+	return useQueries({ queries: labels.map((l) => labelCheck(source, view, l)) })
 }
 
-/** A label's check under `view`: the lists it checks first and both times last, so the key without its last two finds the label's checks of the same lists at any time. */
+/** A label's check under `view`: the lists it checks, then the label. */
 export function labelCheckKey(view: AllowListView | undefined, label: bigint) {
 	const r = view?.record
 	return [
@@ -160,48 +156,17 @@ export function labelCheckKey(view: AllowListView | undefined, label: bigint) {
 		r?.poolSize.toString(),
 		r?.birthSize.toString(),
 		label.toString(),
-		r?.rootTime.toString(),
-		view?.nowSec.toString(),
 	]
 }
 
-function labelCheck(client: QueryClient, source: DataSource, view: AllowListView | undefined, label: bigint) {
-	const queryKey = labelCheckKey(view, label)
-	const lists = queryKey.slice(0, -2)
+function labelCheck(source: DataSource, view: AllowListView | undefined, label: bigint) {
 	return queryOptions({
-		queryKey,
+		queryKey: labelCheckKey(view, label),
 		queryFn: () => source.allowList.check(view as AllowListView, label),
 		enabled: view !== undefined,
 		retry: false,
-		placeholderData: (): LabelCheck | undefined => {
-			const last = view && lastSettled(client, lists)
-			return last && standsAt(last, view) ? last : undefined
-		},
 	})
 }
-
-/**
- * The answer the label's checks of `lists` settled on last, at any time. None once a failure settled
- * after it, or while that failed check runs again: TanStack's own `placeholderData` argument is the
- * last query that had data, which skips a later block whose check failed.
- */
-function lastSettled(client: QueryClient, lists: readonly unknown[]): LabelCheck | undefined {
-	let last: Query | undefined
-	let at = 0
-	for (const q of client.getQueryCache().findAll({ queryKey: lists })) {
-		const { dataUpdatedAt, errorUpdatedAt } = q.state
-		const t = Math.max(dataUpdatedAt, errorUpdatedAt)
-		// A failure wins a tie: it only keeps closed what an answer might open.
-		if (t > at || (t > 0 && t === at && errorUpdatedAt === t)) {
-			last = q
-			at = t
-		}
-	}
-	return last?.state.status === "success" ? (last.state.data as LabelCheck) : undefined
-}
-
-/** Whether a check of the same lists under `view` is bound to answer `last` again: both times reach a check only through the age cutoff. */
-const standsAt = (last: LabelCheck, view: AllowListView): boolean => (last.state === "STALE_ROOT") !== spendFresh(view)
 
 let finalizedReads = 0
 

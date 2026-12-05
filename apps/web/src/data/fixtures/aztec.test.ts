@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "../stack-types"
-import { approveBirths } from "./allow-list"
+import { approveBirths, resetAllowList } from "./allow-list"
 import { fixtureAztec, fixtureReceipts } from "./aztec"
 import { ACCOUNTS, LABELS } from "./seed"
 import { createWorld } from "./world"
@@ -32,7 +32,7 @@ describe("the fixture Aztec port", () => {
 	})
 
 	test.each(["transferPrivate", "unshield", "exitPrivate"] as const)(
-		"%s refuses before the handoff a label the latest list leaves out, and a stale list, as the stack port does",
+		"%s refuses before the handoff a label the latest list leaves out, and a cleared list, as the stack port does",
 		async (op) => {
 			const w = createWorld({ chainId: 31337, storage: null })
 			const aztec = fixtureAztec(w)
@@ -40,9 +40,7 @@ describe("the fixture Aztec port", () => {
 			const handoff = vi.fn()
 			const at = (label: bigint) => ({ to: owner, payee: ACCOUNTS.sender, amount: 1n, label })
 			await expect(aztec[op](owner, at(LABELS.revoked), { epoch: 0, handoff })).rejects.toMatchObject({ code: "LABEL_ABSENT" })
-			w.update((s) => {
-				s.l1Block += 1_000_000
-			})
+			resetAllowList(w)
 			await expect(aztec[op](owner, at(LABELS.active), { epoch: 0, handoff })).rejects.toMatchObject({ code: "LIST_STALE" })
 			expect(handoff).not.toHaveBeenCalled()
 		},

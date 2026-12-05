@@ -25,7 +25,9 @@ through bridge-core's client. The allow list is the registry's record and its ti
 block, with each label checked against the bot's snapshot of that record's lists in one Web Worker
 (see below). A private send, an unshield or a withdrawal from a label checks its labels again right
 before it is built, a transaction's labels all against one record, and sends nothing for a label the
-latest list does not hold. A withdrawal from a
+latest list does not hold. Its paths stand while the record read right before the handoff still holds
+their root, as its own or, after a post that only added, as its prior; past a removal or a second
+post it checks and builds once more. A withdrawal from a
 label is the hub's private exit: Ethereum sees the payee and the amount but not the label, and its
 public calls do not name the Aztec account. These spends, the shield and the public withdrawal are
 paid by the SponsoredFPC. On the local stack
@@ -128,8 +130,8 @@ When a shield reverts, the page holds private sends, unshields, withdrawals from
 request openings and claims, for every account, until the node marks that revert final. When an
 unshield or a withdrawal from a label reverts, the page holds only unshields and withdrawals from a
 label, and after a withdrawal from a label also withdrawals from the public balance, for every
-account, until the node marks that revert final or the transaction's deadline has passed. A checked spend's proof expires at most 30 minutes after its anchor block, which is no later
-than the block it reverted in, so the deadline is that block's timestamp plus 30 minutes and one
+account, until the node marks that revert final or the transaction's deadline has passed. A checked spend's proof expires 10 minutes after its anchor block, which is no later
+than the block it reverted in, so the deadline is that block's timestamp plus 10 minutes and one
 slot. It has passed once the node, asked in a single request, puts a checkpointed block past it and
 still reads the transaction reverted or unknown, and the node answers the next such request, asked
 after that one returned, the same way. When the node cannot answer that request, the page reads the
@@ -151,7 +153,7 @@ from before that slot, are stated limits.
 Right after the wallet returns a transaction's hash, the page reads the transaction's own deadline from
 the node's pool, a few times while the pool does not list it yet. It keeps the deadline only from a
 transaction whose hash, rebuilt from its data, is the wallet's. With that deadline, a reverted checked
-spend's hold uses it instead of its block's timestamp plus 30 minutes, and a send that holds its
+spend's hold uses it instead of its block's timestamp plus 10 minutes, and a send that holds its
 account ends differently: a Refresh that reads it unknown to the node asks the node twice more in the
 single request above, the second time after the first returned. If both put a checkpointed block more
 than one slot past the deadline and still read the transaction unknown, it can no longer land: the page
@@ -176,7 +178,7 @@ as far as a check needs:
   its list's posted root, `ABSENT` only once every non-empty list's tree is, and every other label
   reuses those trees. An empty list (root 0) holds no label.
 - Work is keyed by the record's lists, both roots and both lengths, never the sequence: a root does
-  not fix its list's length, and the bot's heartbeat (the same lists under a new sequence) costs no
+  not fix its list's length, and a re-post (the same lists under a new sequence) costs no
   download and no tree build. A 404 reads the latest record and, when it keeps the lists, fetches its
   sequence once.
 - A list that timed out, does not match the chain, is too large, or whose check was cancelled fails

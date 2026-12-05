@@ -24,7 +24,7 @@ import { deployRegistry, type Registry, type Tree, tree } from "./registry"
 import { attach, balance, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
-const SPEND_WINDOW = 1800n
+const INTAKE_WINDOW = 1800n
 const LIVE = tree([L])
 const LIVE_NEXT = tree([L, 0x2abe1n])
 const BIRTH = tree([0xb1abe1n])
@@ -92,7 +92,7 @@ async function fund(h: Holder, amount: bigint, change: bigint) {
 /** A shield that must land, with the expiry every shield sets. */
 async function landShield(h: Holder, amount: bigint, to: AztecAddress = h.from): Promise<Shielded> {
 	const s = await shield(h, base.node, amount, to)
-	expect(s.proven.expirationTimestamp).toBe(s.proven.anchorTimestamp + SPEND_WINDOW)
+	expect(s.proven.expirationTimestamp).toBe(s.proven.anchorTimestamp + INTAKE_WINDOW)
 	expect(s.receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
 	return s
 }
@@ -171,7 +171,7 @@ describe("births", () => {
 
 	test("after the intake moves, a new shield announces only to the new intake, and one proven before the move to the old", async () => {
 		const early = await prove(bob, bob.token.methods.shield(bob.from, 6n))
-		expect(early.expirationTimestamp).toBe(early.anchorTimestamp + SPEND_WINDOW)
+		expect(early.expirationTimestamp).toBe(early.anchorTimestamp + INTAKE_WINDOW)
 		await registry.setIntake(nextIntake)
 		await landShield(alice, 7n)
 		expect((await land(base.node, early)).executionResult).toBe(TxExecutionResult.SUCCESS)
@@ -228,7 +228,7 @@ describe("births: approval", () => {
 		expect(await values(alice.token, alice.from, born.label)).toEqual([15n])
 	})
 
-	test("a birth-note unshield reverts when only pool_root changes, and its note stays spendable", async () => {
+	test("a birth-note unshield reverts once a post retires its root, though only pool_root changed, and its note stays spendable", async () => {
 		await heartbeat()
 		const proven = await prove(bob, bob.token.methods.unshield(4n, born.label, approved.path(born.label, LIVE.root)))
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()

@@ -54,7 +54,7 @@ const EXITED = 40n
 const UNSHIELDED = 25n
 const EXITED_PUBLICLY = 10n
 const EXITED_PRIVATELY = 15n
-const SPEND_WINDOW = 1800n
+const SPEND_WINDOW = 600n
 
 const randomField = () => Fr.random().toBigInt()
 const newDeposit = (amount: bigint): Deposit => ({
@@ -263,7 +263,7 @@ describe("the hub on a local network", () => {
 		).rejects.toThrow(/setup phase/)
 	})
 
-	it("N6: a private exit proven under one record carries no holder in its public calls, and reverts whole once the root changes before inclusion", async () => {
+	it("N6: a private exit proven under one record carries no holder in its public calls, and reverts whole once a post retires its root before inclusion", async () => {
 		const before = await labelBalance(holder, d.label)
 		expect(before).toBeGreaterThan(EXITED_PRIVATELY)
 		// N4 left sequence 1. The same roots again, seen at a later L1 block, give the anchor a known root time.
@@ -298,7 +298,7 @@ describe("the hub on a local network", () => {
 		for (const c of calls) expect([BigInt(c.from), ...c.calldata]).not.toContain(holderWord)
 
 		// The node reports an assertion without its message: the same bytes passing before the post and
-		// failing after it tie the revert to the changed root.
+		// failing after it tie the revert to the retired root.
 		expect((await world.base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
 		await postRoots(world, { sequence: 3n, l1Block: 3n }, roots.pool.root, buildLeanImt([aspLeaf(randomField())]).root)
 		expect((await world.base.node.simulatePublicCalls(proven.tx, false)).revertReason?.message).toMatch(/^Assertion failed/)
@@ -327,7 +327,7 @@ describe("the hub on a local network", () => {
 		const birthSide = () => buildLeanImt([aspLeaf(randomField())]).root
 		const under = (birth: bigint) => combinedPath(roots.pool.path(0), POOL_SIDE, birth)
 		const payee = EthAddress.fromString(PAYEE)
-		// An exit proven under one record, then a record that changes only the birth side: it reverts.
+		// An exit proven under one record, then a post that retires its root, changing only the birth side: it reverts.
 		const was = birthSide()
 		await postRoots(world, { sequence: 4n, l1Block: 4n }, roots.pool.root, was)
 		const exit = await prove(proverOf(holder), exitPrivate(holder, world, payee, EXITED_PRIVATELY, d.label, under(was)))
