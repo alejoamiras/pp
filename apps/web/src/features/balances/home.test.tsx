@@ -112,7 +112,7 @@ describe("home", () => {
 		expect(screen.queryByText("Not every label is listed")).toBeNull()
 	})
 
-	test("ABSENT and STALE_ROOT close Send and Unshield with their reason, ragequit stays open, and the list's age is chain time", async () => {
+	test("ABSENT closes Send and Unshield with its reason, ragequit stays open, the list's age is chain time, and no age closes a label", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 4 min ago (chain time)")
@@ -129,13 +129,12 @@ describe("home", () => {
 		}
 		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false)
 
-		// Half an hour of chain time later, a proof could outlive the list's hour: too old to spend against.
+		// No record ages out: half an hour of chain time later the same list still opens a spend.
 		act(() => app.control.advance(150))
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
-		await waitFor(() => labelRow(LABELS.active).getByText("List out of date"))
-		const active = labelRow(LABELS.active)
-		expect(reasonOf(active.getByRole("button", { name: "Unshield" }))).toBe("Send and Unshield wait for the next allow-list post")
-		expect(isDisabled(active.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
+		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 34 min ago (chain time)")
+		labelRow(LABELS.active).getByText("Enabled")
+		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))).toBe(false)
 	})
 
 	test("a reset list reads as being reset and closes every spend with no Check again; Refresh after the next post opens them", async () => {

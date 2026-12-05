@@ -16,15 +16,16 @@ import {
 	readRootRecord,
 	SIZES_SLOT,
 } from "./record"
-import { MAX_LEAVES, MAX_OBSERVATION_LAG, MAX_ROOT_AGE, type RootRecord, SPEND_WINDOW } from "./snapshot"
+import { INTAKE_WINDOW, MAX_LEAVES, MAX_OBSERVATION_LAG, type RootRecord, SPEND_WINDOW } from "./snapshot"
 
 const REGISTRY_DIR = join(__dirname, "../../../contracts/bridge/aztec/asp_registry")
 const REGISTRY = `0x${"0a".repeat(32)}` as Hex
 const HASH = `0x${"bc".repeat(32)}`
 const ROOT = combineRoots(111n, 222n)
-const VALUES = [7n, 111n, 222n, 99n, 1_234n, ROOT, 5n, 3n]
+const PRIOR = combineRoots(110n, 222n)
+const VALUES = [7n, 111n, 222n, 99n, 1_234n, ROOT, PRIOR, 5n, 3n]
 // Spelled out, not taken from RECORD_LAYOUT: the reads and the decode below check the layout from outside.
-const SLOTS = [0n, 1n, 2n, 3n, 4n, 5n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
+const SLOTS = [0n, 1n, 2n, 3n, 4n, 5n, 6n].map((i) => ROOT_RECORD_SLOT + i).concat([SIZES_SLOT, SIZES_SLOT + 1n])
 
 type Call = { method: string; params: unknown[] }
 
@@ -116,7 +117,7 @@ const node = nodeWith(VALUES)
 afterEach(() => vi.unstubAllGlobals())
 
 describe("readRootRecord", () => {
-	it("reads the six fields and both lengths at one block hash, and refuses bad input before any request", async () => {
+	it("reads the seven fields and both lengths at one block hash, and refuses bad input before any request", async () => {
 		const calls = fakeNode(node)
 		expect(await readRootRecord({ aztecNode: "http://node", registry: REGISTRY, at: 12 })).toEqual({
 			sequence: 7n,
@@ -125,14 +126,15 @@ describe("readRootRecord", () => {
 			l1Block: 99n,
 			rootTime: 1_234n,
 			root: ROOT,
+			priorRoot: PRIOR,
 			poolSize: 5n,
 			birthSize: 3n,
 		})
 		expect(calls[0]).toMatchObject({ method: "node_getBlockData", params: [12] })
-		expect(calls[9]).toMatchObject({ method: "node_getBlockData", params: [12] })
-		const reads = calls.slice(1, 9)
+		expect(calls[10]).toMatchObject({ method: "node_getBlockData", params: [12] })
+		const reads = calls.slice(1, 10)
 		// Height and hash: the node checks that pair against the block it reads, and a bare hash it does not.
-		expect(reads.map((c) => c.params[0])).toEqual(Array(8).fill({ number: 12, hash: HASH }))
+		expect(reads.map((c) => c.params[0])).toEqual(Array(9).fill({ number: 12, hash: HASH }))
 		expect(reads.map((c) => BigInt(c.params[2] as string))).toEqual(SLOTS)
 
 		calls.length = 0
@@ -164,19 +166,22 @@ describe("readRootRecord", () => {
 		)
 		fakeNode((c) => (c.method === "node_getBlockData" ? node(c) : { result: `0x1${"0".repeat(16)}` }))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("sequence out of range")
-		fakeNode(nodeWith([7n, 111n, 222n, 99n, 1_234n, ROOT, 2n ** 32n, 3n]))
+		fakeNode(nodeWith([7n, 111n, 222n, 99n, 1_234n, ROOT, PRIOR, 2n ** 32n, 3n]))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("poolSize out of range")
-		fakeNode(nodeWith([7n, 111n, 222n, 99n, 1_234n, ROOT, 0n, 0n]))
+		fakeNode(nodeWith([7n, 111n, 222n, 99n, 1_234n, ROOT, PRIOR, 0n, 0n]))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("predates list lengths")
 		// Two blocks' slots: the new pool root beside the old combined root.
-		fakeNode(nodeWith([7n, 112n, 222n, 99n, 1_234n, ROOT, 5n, 3n]))
+		fakeNode(nodeWith([7n, 112n, 222n, 99n, 1_234n, ROOT, PRIOR, 5n, 3n]))
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("RootMismatch: root")
+		// A reset that kept a prior root is no record the registry holds.
+		fakeNode(nodeWith([8n, 0n, 0n, 0n, 0n, 0n, PRIOR, 0n, 0n]))
+		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow("RootMismatch: priorRoot")
 	})
 
 	it("refuses a record read after another block replaced the anchor's at its height", async () => {
 		// The node passes its hash check on A, B replaces A at height 12, and every slot then reads B's own consistent record.
 		const B = `0x${"de".repeat(32)}`
-		const ofB = nodeWith([8n, 113n, 224n, 100n, 1_300n, combineRoots(113n, 224n), 6n, 4n])
+		const ofB = nodeWith([8n, 113n, 224n, 100n, 1_300n, combineRoots(113n, 224n), 0n, 6n, 4n])
 		let looked = 0
 		const calls = fakeNode((c) => {
 			if (c.method !== "node_getBlockData") return ofB(c)
@@ -186,7 +191,7 @@ describe("readRootRecord", () => {
 		await expect(readRootRecord({ aztecNode: "http://node", registry: REGISTRY })).rejects.toThrow(
 			`block 12 became ${B} while ${HASH} was read`,
 		)
-		expect(calls.map((c) => c.method)).toEqual(["node_getBlockData", ...Array(8).fill("node_getPublicStorageAt"), "node_getBlockData"])
+		expect(calls.map((c) => c.method)).toEqual(["node_getBlockData", ...Array(9).fill("node_getPublicStorageAt"), "node_getBlockData"])
 	})
 
 	it("reads through a node that closes each kept-alive connection on its next request", async () => {
@@ -279,7 +284,7 @@ describe("readRootRecord", () => {
 			const recovered = read()
 			await vi.advanceTimersByTimeAsync(250)
 			expect((await recovered).sequence).toBe(7n)
-			expect(sent).toHaveLength(11)
+			expect(sent).toHaveLength(12)
 
 			// An error status ends the read on its headers: its body, which never ends, is cancelled unread.
 			const cancelled = vi.fn()
@@ -381,7 +386,7 @@ describe("readRootRecord", () => {
 			let sent = slots(() => json({ error: { code: -32001 } }))
 			expect(await outcome(read())).toBe("node_getPublicStorageAt: node error -32001 (1 attempt)")
 			await vi.advanceTimersByTimeAsync(15_000)
-			expect([storage(sent).length, open, vi.getTimerCount()]).toEqual([8, 0, 0])
+			expect([storage(sent).length, open, vi.getTimerCount()]).toEqual([9, 0, 0])
 
 			const stop = new AbortController()
 			const reason = new Error("stopped")
@@ -391,7 +396,7 @@ describe("readRootRecord", () => {
 			stop.abort(reason)
 			expect(await aborted).toBe(reason)
 			await vi.advanceTimersByTimeAsync(15_000)
-			expect([storage(sent).length, open, vi.getTimerCount()]).toEqual([8, 0, 0])
+			expect([storage(sent).length, open, vi.getTimerCount()]).toEqual([9, 0, 0])
 		})
 
 		it("without AbortSignal.any, removes every listener it puts on the caller's signal", async () => {
@@ -443,6 +448,7 @@ describe("readRootRecord", () => {
 			l1Block: 99n,
 			rootTime: 1_234n,
 			root: ROOT,
+			priorRoot: PRIOR,
 			poolSize: 5n,
 			birthSize: 3n,
 		}
@@ -453,6 +459,7 @@ describe("readRootRecord", () => {
 			l1Block: 0n,
 			rootTime: 0n,
 			root: 0n,
+			priorRoot: 0n,
 			poolSize: 0n,
 			birthSize: 0n,
 		}
@@ -460,6 +467,7 @@ describe("readRootRecord", () => {
 		for (const ok of [posted, reset, { ...reset, sequence: 0n }, noBirths]) expect(() => checkRootRecord(ok)).not.toThrow()
 		for (const [bad, field] of [
 			[{ ...reset, root: ROOT }, "root"],
+			[{ ...reset, priorRoot: PRIOR }, "priorRoot"],
 			[{ ...reset, birthRoot: 222n }, "birthRoot"],
 			[{ ...reset, rootTime: 1n }, "rootTime"],
 			[{ ...reset, birthSize: 1n }, "birthSize"],
@@ -489,8 +497,8 @@ describe("readRootRecord", () => {
 
 		const nr = noirFile(join(REGISTRY_DIR, "src/label_check.nr"))
 		const global = (name: string) => BigInt(nr.match(new RegExp(`pub global ${name}: u64 = (\\d+);`))![1]!)
-		expect([MAX_OBSERVATION_LAG, MAX_ROOT_AGE, SPEND_WINDOW]).toEqual(
-			["MAX_OBSERVATION_LAG", "MAX_ROOT_AGE", "SPEND_WINDOW"].map(global),
+		expect([MAX_OBSERVATION_LAG, SPEND_WINDOW, INTAKE_WINDOW]).toEqual(
+			["MAX_OBSERVATION_LAG", "SPEND_WINDOW", "INTAKE_WINDOW"].map(global),
 		)
 		// The list limit is pp_hash's subtree depth, imported and named nowhere else, and that depth is ours.
 		expect(main).toMatch(/\buse pp_hash::\{[^{}]*\bMAX_SUBTREE_DEPTH\b[^{}]*\};/)
@@ -539,7 +547,10 @@ describe("readRootRecord", () => {
 		// SIZES_SLOT. The TXE suite pins the raw sizes words themselves (`raw_sizes`).
 		expect(occurrences(main, new RegExp(`\\bpub global RECORD_FIELDS: u32 = ${record.length};`))).toBe(1)
 		expect(occurrences(main, /\bcurrent: PublicMutable<WithHash<RootRecord, RECORD_FIELDS>, Context>,/)).toBe(1)
-		expect(occurrences(main, /\bfn get_sizes\(\) -> ListSizes \{\s*self\.context\.storage_read\(SIZES_SLOT\)\s*\}/)).toBe(1)
+		expect(occurrences(main, /\bfn get_sizes\(\) -> ListSizes \{\s*read_sizes\(self\.context\)\s*\}/)).toBe(1)
+		expect(
+			occurrences(main, /\bfn read_sizes\(context: PublicContext\) -> ListSizes \{\s*context\.storage_read\(SIZES_SLOT\)\s*\}/),
+		).toBe(1)
 		expect(
 			occurrences(
 				main,
@@ -571,6 +582,7 @@ describe("readRootRecord", () => {
 			l1Block: 0n,
 			rootTime: 0n,
 			root: 0n,
+			priorRoot: 0n,
 			poolSize: 0n,
 			birthSize: 0n,
 		}

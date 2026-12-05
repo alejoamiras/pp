@@ -17,7 +17,17 @@ import {
 // A one-leaf list's root is its leaf, so these snapshots verify without a hash. A record's root is its
 // lists' unless given.
 const record = (o: Partial<RootRecord> = {}): RootRecord => {
-	const r = { sequence: 4n, poolRoot: 5n, birthRoot: 6n, l1Block: 10n, rootTime: 1_700_000_000n, poolSize: 1n, birthSize: 1n, ...o }
+	const r = {
+		sequence: 4n,
+		poolRoot: 5n,
+		birthRoot: 6n,
+		l1Block: 10n,
+		rootTime: 1_700_000_000n,
+		priorRoot: 0n,
+		poolSize: 1n,
+		birthSize: 1n,
+		...o,
+	}
 	return { ...r, root: o.root ?? combineRoots(r.poolRoot, r.birthRoot) }
 }
 const snapshot = (o: Partial<AspSnapshot> = {}): AspSnapshot => ({

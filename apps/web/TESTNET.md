@@ -206,17 +206,20 @@ entries differ:
   in its deployment file), each post carrying every change it can match by then. A label approved or
   shielded just after a change post waits up to about 10 minutes for the next, usually overlapping the
   wait for the ask; a shield's label, which needs no ask, takes up to about 10 minutes instead of about
-  30 seconds. The bot sends no heartbeat while a change waits, so in steady operation the posted root
-  gets up to about 12 minutes old before the next post. While the operator's root moves faster than
-  the bot can match, it posts the last root it matched, which can leave a newer approval for a later
-  post; a waiting change goes out once the posted root is 20 minutes old, under the page's 25. Until
-  that post, a deposit approved since the last one shows as "Not found in the latest list" ("Not enabled
+  30 seconds. A change that drops a label posts at once when the bot knows the lists behind the
+  current record. **Known limit:** over lists it does not know, such as those of a send that landed
+  after the bot stopped tracking it, or of a record an Aztec rewind brought back, a removal waits for
+  the cadence like an addition, up to about 10 minutes. No list ages out, so the bot sends no
+  heartbeat and posts nothing while the lists stay the same. While the operator's root moves faster
+  than the bot can match, a due change goes out with the last root it matched, which can leave a newer
+  approval for a later post. Until that post, a deposit approved since the last one shows as "Not found in the latest list" ("Not enabled
   yet" once shielded), and Send and Unshield stay closed for it.
 - The own pool's bot batches the same way, at most once every 2 minutes of Aztec chain time
   (`botListCadenceSec: 120` in `testnet-own-g5.json`): a label approved or shielded within 2 minutes of
   its last change post waits for the next. Chain time moves in 72-second slots, so a shield's label
-  takes up to about 3 minutes instead of about 30 seconds. The wait is shorter than the bot's 5-minute
-  heartbeat, so its posted root gets no older than without the cadence.
+  takes up to about 3 minutes instead of about 30 seconds. A change that drops a label posts at once
+  when the bot knows the lists behind the current record; otherwise it waits for the 2-minute cadence,
+  the same known limit as pool1's.
 
 ### Entries
 
@@ -361,9 +364,12 @@ at most once every 10 minutes, so a label approved or shielded just after a chan
 10 minutes for the next one; the own pool's bot does the same at most once every 2 minutes, a wait of up to about 2.5 minutes. No approval came on the own pool on 2026-11-28, so its figure is what that day's posts give for
 one, not a timed approval.
 
-The page reads a label as "List out of date" once the posted root is more than 25 minutes old. With
-the finality wait, the root was 14 to 21 minutes old while the bot posted, about every 6 minutes;
-without it, a post's root is a few minutes old when it lands.
+Every run below predates the two live roots. The page then read a label as "List out of date" once
+the posted root was more than 25 minutes old, and with the finality wait the root was 14 to 21 minutes
+old while the bot posted, about every 6 minutes. Now no list ages out: "List out of date" means only
+that the list the page read is not the posted one, and it clears once the page reads the posted list.
+A gap in posts or a burst of root updates no longer closes Send and Unshield for a label already
+enabled.
 
 The other long wait comes after an exit, **Withdraw to Ethereum** or **Leave to Ethereum**: "Ready
 to collect" comes only once the proof of the exit's epoch lands on Sepolia. An epoch is 32 slots of
@@ -392,7 +398,8 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | **Collect on Ethereum** | 12 s, then 23 s | — |
 
 These own-pool rows predate its bot's 2-minute cadence for list changes: a new label, approved or
-shielded, can now wait up to about 2.5 minutes more for its post.
+shielded, can now wait up to about 2.5 minutes more for its post. They also predate the two live
+roots, so the "List out of date" row, which followed the gap in posts, would not recur.
 
 ### pool1
 
@@ -409,9 +416,9 @@ shielded, can now wait up to about 2.5 minutes more for its post.
 | **Collect on Ethereum** | 16 s, both runs | — |
 
 These pool1 rows predate its bot's 10-minute cadence for list changes: a new label, approved or
-shielded, can now wait up to about 10 minutes more for its post. While a change waits, the bot skips
-its heartbeats, so in steady operation the posted root ages up to about 12 minutes between posts, not
-6.
+shielded, can now wait up to about 10 minutes more for its post. They also predate the two live
+roots: the bot no longer posts on a heartbeat, and the "List out of date" row, which followed the
+burst of root updates, would not recur.
 
 ## When something fails
 

@@ -3,11 +3,11 @@ import { assertRecordRoot, type RootRecord, SnapshotError } from "./snapshot"
 
 export type Hex = `0x${string}`
 
-/** The registry's `current` slot: `WithHash<RootRecord, RECORD_FIELDS>` keeps the six fields here, in order, then their hash. A test pins it to the artifact. */
+/** The registry's `current` slot: `WithHash<RootRecord, RECORD_FIELDS>` keeps the seven fields here, in order, then their hash. A test pins it to the artifact. */
 export const ROOT_RECORD_SLOT = 4n
 
 /** The registry's `birth_intake` slot: zero there pauses shields, payment requests and payments. A test pins it to the artifact. */
-export const BIRTH_INTAKE_SLOT = 11n
+export const BIRTH_INTAKE_SLOT = 12n
 
 /** The registry's `SIZES_SLOT`, outside its declared storage: the pool list's length here, the birth list's one slot up. A test pins it to the source. */
 export const SIZES_SLOT = 0x6c6973745f73697a6573n
@@ -32,6 +32,7 @@ export const RECORD_LAYOUT: readonly RecordSlot[] = Object.freeze([
 		{ field: "l1Block", noir: "l1_block", type: "u64" },
 		{ field: "rootTime", noir: "root_time", type: "u64" },
 		{ field: "root", noir: "root", type: "Field" },
+		{ field: "priorRoot", noir: "prior_root", type: "Field" },
 	]),
 	...laidOut(SIZES_SLOT, [
 		{ field: "poolSize", noir: "pool", type: "u32" },
@@ -262,14 +263,14 @@ function decode(v: unknown, field: string, limit: bigint): bigint {
 
 /**
  * Throws unless `r` is a record the registry can hold. A zero pool root is `set_poster`'s reset (or no
- * post yet), which clears every field but `sequence`. Any other record has a pool length, a birth length
+ * post yet), which clears every field but `sequence`, the prior root included. Any other record has a pool length, a birth length
  * that is 0 exactly when the birth root is, and `root = combineRoots(poolRoot, birthRoot)`. A violation
  * throws `SnapshotError("RootMismatch")` naming the field, except a pool root without a pool length,
  * which throws an `Error`: the registry predates list lengths.
  */
 export function checkRootRecord(r: RootRecord): void {
 	if (r.poolRoot === 0n) {
-		for (const k of ["root", "birthRoot", "l1Block", "rootTime", "poolSize", "birthSize"] as const)
+		for (const k of ["root", "priorRoot", "birthRoot", "l1Block", "rootTime", "poolSize", "birthSize"] as const)
 			if (r[k] !== 0n) throw new SnapshotError("RootMismatch", k)
 		return
 	}
@@ -281,7 +282,7 @@ export function checkRootRecord(r: RootRecord): void {
 /**
  * The registry's record and list lengths, keyless, by plain JSON-RPC to an Aztec node. `at` (a block
  * number or hash; default the latest block) is resolved to one block's height and hash first, and all
- * eight slots are read at both, so the lengths are the ones posted with the roots. Aztec 6.0.0's node
+ * nine slots are read at both, so the lengths are the ones posted with the roots. Aztec 6.0.0's node
  * checks `{ number, hash }` against its block at that height, then reads by height alone, so the height is
  * resolved again after the reads: a block that replaced the anchor during the call throws; one replaced and
  * restored within the call (A, then B, then A) is not caught. A bare hash the node does not check. Throws

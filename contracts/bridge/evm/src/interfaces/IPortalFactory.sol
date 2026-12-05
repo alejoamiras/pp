@@ -2,7 +2,8 @@
 pragma solidity >=0.8.27;
 
 /// @notice The permissionless L1 side of the bridge: one processor portal clone per token, created
-/// on demand, plus the guardian's entry pause every clone consults.
+/// on demand, plus the guardian's entry pause every clone consults. Each clone also reads the
+/// factory's owner, the guardian, for its sweep of strays.
 interface IPortalFactory {
     /// @dev The frozen registration record: what the factory read from the token at creation and what
     /// it sent to the L2 hub. Clients derive the L2 token from these words, never from live metadata.

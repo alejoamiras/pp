@@ -21,7 +21,7 @@ function rig() {
 		return [...replies]
 	}
 	const load = (body = text(), lists: Lists = record) => send({ kind: "load", key: KEY, text: body, lists })
-	const check = (label: bigint, at: RootRecord = record) => send({ kind: "check", key: listsKey(at), record: at, label, nowSec: 1_000n })
+	const check = (label: bigint, at: RootRecord = record) => send({ kind: "check", key: listsKey(at), record: at, label })
 	return { load, check }
 }
 
@@ -95,7 +95,7 @@ describe("the allow-list worker", () => {
 			}
 			const key = listsKey(both)
 			const loaded = send({ kind: "load", key, text: body, lists: both })
-			const checks = [22n, 66n, 99n].map((label) => send({ kind: "check", key, record: both, label, nowSec: 1_000n }))
+			const checks = [22n, 66n, 99n].map((label) => send({ kind: "check", key, record: both, label }))
 			expect([loaded, ...checks]).toEqual([
 				{ kind: "failed", failure: "MISMATCH" },
 				...checks.map(() => ({ kind: "failed", failure: "NOT_LOADED" })),
@@ -135,7 +135,7 @@ describe("the allow-list worker", () => {
 		const replies: JobReply[] = []
 		const jobs = snapshotJobs((r) => replies.push(r))
 		jobs.handle({ kind: "load", key: listsKey(wide), text: body, lists: wide })
-		jobs.handle({ kind: "check", key: listsKey(wide), record: wide, label: 5n, nowSec: 1_000n })
+		jobs.handle({ kind: "check", key: listsKey(wide), record: wide, label: 5n })
 		const steps = hashing(replies).length
 		expect([steps > 1, steps <= 101, outcome(replies)?.kind]).toEqual([true, true, "checked"])
 		expect(() => jobs.handle({ kind: "load", key: KEY, text: text(), lists: null as unknown as Lists })).toThrow(TypeError)

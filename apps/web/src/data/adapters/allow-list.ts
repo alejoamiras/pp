@@ -1,8 +1,8 @@
 /**
  * The allow list for a stack build: the registry's record and its time read at one Aztec block, and
  * each label checked in the page's one allow-list worker against the bot's snapshot of that record's
- * lists. Work is keyed by the lists, both roots and both lengths, never the sequence: the bot re-posts
- * the same lists under a new sequence every few minutes, and that costs no download and no tree build.
+ * lists. Work is keyed by the lists, both roots and both lengths, never the sequence: a re-post of the
+ * same lists under a new sequence costs no download and no tree build.
  * A list that failed is not fetched again until a manual Check again, which backs off. A record with no
  * list checks nothing and fetches nothing.
  *
@@ -14,7 +14,7 @@
 import { type Hex, readRootRecord } from "@pp/label-paths"
 import { z } from "zod"
 import { type AllowListCode, AllowListError, HELD_LIST_CODES } from "../errors"
-import { noListCode, PROVING_BUDGET_SEC } from "../list-post"
+import { noListCode } from "../list-post"
 import type { AllowListPort, AllowListProgress, AllowListView, Timer } from "../ports"
 import type { LabelCheck } from "../stack-types"
 import { type DownloadLimits, downloadSnapshot } from "./snapshot-download"
@@ -109,8 +109,11 @@ const backoff = (attempts: number) => Math.min(BACKOFF_MS * 2 ** Math.max(0, att
 
 type Held = { code: AllowListCode; at: number }
 
-/** `retry`: it failed with a code no check holds, so the next record read downloads again. */
-type Download = { text: Promise<string>; abort: AbortController; retry: boolean }
+/**
+ * `text` is `null` when the record had moved off these lists. `retry`: that, or a failure with a code no check holds,
+ * so the next record read downloads again.
+ */
+type Download = { text: Promise<string | null>; abort: AbortController; retry: boolean }
 
 const KEPT_DOWNLOADS = 2
 
@@ -240,19 +243,24 @@ class StackAllowList implements AllowListPort {
 		return new AllowListError(code, this.waitLeft(key, held))
 	}
 
-	/** The snapshot of `view`'s lists, from the record's own sequence; after a 404, once more from the latest record's. */
-	private async snapshotText(view: AllowListView, key: string, signal: AbortSignal): Promise<string> {
+	/**
+	 * The snapshot of `view`'s lists, from the record's own sequence; after a 404, once more from the latest record's.
+	 * `null` when that record holds other lists: the record moved since `view` was read, as a post that retires drops
+	 * the old body at once.
+	 */
+	private async snapshotText(view: AllowListView, key: string, signal: AbortSignal): Promise<string | null> {
 		const url = (sequence: bigint) => `${this.d.botUrl}/v1/snapshots/${sequence}`
 		const deps = { fetch: this.fetchFn, timer: this.d.timer, signal, ...(this.d.limits ? { limits: this.d.limits } : {}) }
 		const text = await downloadSnapshot(url(view.record.sequence), deps)
 		if (text !== null) return text
-		// After a restart the bot serves only what it posts next; a heartbeat keeps the lists. A clear
-		// answers 404 too, until the next post.
+		// After a restart the bot serves only what it holds; a re-post keeps the lists. A clear answers 404 too,
+		// until the next post.
 		const read = readRootRecord({ aztecNode: this.d.nodeUrl, registry: this.d.registry, signal }).catch(() => null)
 		const latest = await unlessCancelled(read, signal)
 		const none = latest && noListCode(latest)
 		if (none) throw new AllowListError(none)
-		if (latest === null || listsKey(latest) !== key) throw new AllowListError("LIST_UNAVAILABLE")
+		if (latest === null) throw new AllowListError("LIST_UNAVAILABLE")
+		if (listsKey(latest) !== key) return null
 		const again = await downloadSnapshot(url(latest.sequence), deps)
 		if (again === null) throw new AllowListError("LIST_UNAVAILABLE")
 		return again
@@ -267,17 +275,23 @@ class StackAllowList implements AllowListPort {
 		if (kept && !(read && kept.retry)) return kept
 		const abort = new AbortController()
 		const d: Download = { text: this.snapshotText(view, key, abort.signal), abort, retry: false }
-		d.text.catch((err: unknown) => {
-			d.retry = !(err instanceof AllowListError && HELD_LIST_CODES.has(err.code))
-		})
+		d.text.then(
+			(text) => {
+				d.retry = text === null
+			},
+			(err: unknown) => {
+				d.retry = !(err instanceof AllowListError && HELD_LIST_CODES.has(err.code))
+			},
+		)
 		this.downloads.delete(key)
 		this.downloads.set(key, d)
 		for (const old of this.downloads.keys()) if (this.downloads.size > KEPT_DOWNLOADS) this.downloads.delete(old)
 		return d
 	}
 
-	private async ensureLoaded(view: AllowListView, key: string, signal: AbortSignal): Promise<void> {
-		if (this.loaded === key) return
+	/** Whether the worker holds `key`'s lists; false when the record moved off them before they could be fetched. */
+	private async ensureLoaded(view: AllowListView, key: string, signal: AbortSignal): Promise<boolean> {
+		if (this.loaded === key) return true
 		this.loaded = null
 		// Shown, with its Cancel, from the start: the download comes before the load's first hash.
 		this.progress({ hashed: 0, total: 0 })
@@ -285,14 +299,16 @@ class StackAllowList implements AllowListPort {
 		// A Cancel ends the download this check waits on, whoever started it.
 		const stop = () => d.abort.abort()
 		signal.addEventListener("abort", stop, { once: true })
-		let text: string
+		let text: string | null
 		try {
 			text = await unlessCancelled(d.text, signal)
 		} finally {
 			signal.removeEventListener("abort", stop)
 		}
+		if (text === null) return false
 		await this.ask({ kind: "load", key, text, lists: view.record }, signal)
 		this.loaded = key
+		return true
 	}
 
 	private async run(view: AllowListView, label: bigint): Promise<LabelCheck> {
@@ -307,9 +323,9 @@ class StackAllowList implements AllowListPort {
 			if (late && this.active === abort && !this.showing) this.progress({ hashed: 0, total: 0 })
 		})
 		try {
-			await this.ensureLoaded(view, key, abort.signal)
-			const nowSec = view.nowSec + PROVING_BUDGET_SEC
-			const reply = await this.ask({ kind: "check", key, record: view.record, label, nowSec }, abort.signal)
+			// Not a failure of these lists: `view` is no longer the posted record, so the caller reads it again.
+			if (!(await this.ensureLoaded(view, key, abort.signal))) return { state: "STALE_ROOT" }
+			const reply = await this.ask({ kind: "check", key, record: view.record, label }, abort.signal)
 			if (reply.kind !== "checked") throw new AllowListError("LIST_UNAVAILABLE")
 			return reply.result
 		} catch (err) {

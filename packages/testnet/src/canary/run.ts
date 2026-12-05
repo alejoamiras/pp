@@ -33,7 +33,7 @@ import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
 import { EXIT_AMOUNT, shieldOf } from "./amounts"
 import type { Burn } from "./exits"
-import { type Holder, landed, PROVING_BUDGET_SEC, proveAndLand, sendProven, spendLabel, until } from "./l2"
+import { type Holder, landed, proveAndLand, sendProven, spendLabel, until } from "./l2"
 import { burnTickets, epochThenSettle } from "./settle"
 import { countedByLabel, sweepLabels } from "./sweep"
 
@@ -76,7 +76,7 @@ async function approvedNote(c: CanaryContext, s: BridgeSession) {
 	const { bridge } = c.d.expected.amounts
 	for (const n of await s.pool.notes()) {
 		if (n.status !== "approved" || n.value < bridge || !isAddressEqual(n.asset, c.d.pool.asset)) continue
-		const active = await activePath(c.spendIo, n.label, PROVING_BUDGET_SEC)
+		const active = await activePath(c.spendIo, n.label)
 		if (active && active.record.sequence >= c.minSequence) return n
 	}
 	throw new CanaryError(
@@ -262,7 +262,7 @@ async function waitBirthRoot(c: CanaryContext, born: bigint): Promise<void> {
 	c.log("waiting for the birth root")
 	const t0 = performance.now()
 	const end = Date.now() + BIRTH_ROOT_BUDGET_MS
-	while (!(await activePath(c.spendIo, born, PROVING_BUDGET_SEC))) {
+	while (!(await activePath(c.spendIo, born))) {
 		if (Date.now() >= end) throw new CanaryError("FAILED", "BIRTH_ROOT_TIMEOUT", "no record carried the birth within 30 min")
 		await sleep(BIRTH_ROOT_POLL_MS)
 	}

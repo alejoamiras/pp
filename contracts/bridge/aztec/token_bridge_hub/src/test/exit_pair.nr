@@ -5,8 +5,8 @@
 // local network (bridge-core's hub suite, `pairs.network.test.ts`).
 
 use crate::test::utils::{
-    deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, post_pool_root_at, register_a,
-    setup_with_asp,
+    BIRTH_ROOT, deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, post_pool_root_at,
+    post_pool_root_kept, register_a, setup_with_asp,
 };
 use crate::TokenBridgeHub;
 use aztec::{
@@ -116,12 +116,44 @@ unconstrained fn exit_pair_failure_second_label_revoked() {
     exit_pair(p, p.user, PAYEE, [first, part(p, 6, 1)]);
 }
 
-// One record serves both labels, under the single label's freshness: a second past `root_time + 1800`.
-#[test(should_fail_with = "root too old")]
-unconstrained fn exit_pair_failure_stale_root() {
+global THIRD: Field = 0x3abe1;
+
+/// Posts a record whose pool list adds `THIRD` after `holder`'s two labels, keeping `holder`'s record as
+/// the prior.
+unconstrained fn post_kept_addition(p: Pair) {
+    let pair = hash_2([hash_1([p.labels[0]]), hash_1([p.labels[1]])]);
+    post_pool_root_kept(p.h, 2, hash_2([pair, hash_1([THIRD])]), 3, hash_2([pair, BIRTH_ROOT]));
+}
+
+/// The path of `labels[i]` in the record `post_kept_addition` posts.
+fn added_path_of(labels: [Field; 2], i: u32) -> LabelPath {
+    let mut siblings = [0; MAX_DEPTH];
+    siblings[0] = hash_1([labels[1 - i]]);
+    siblings[1] = hash_1([THIRD]);
+    siblings[2] = BIRTH_ROOT;
+    LabelPath { index: i as u32, depth: 3, siblings }
+}
+
+// After a post that only adds, both live roots serve a pair, at any age.
+#[test]
+unconstrained fn exit_pair_on_either_live_root_at_any_age() {
     let p = holder();
-    p.h.env.mine_block_at(p.h.env.last_block_timestamp() + 1800);
+    post_kept_addition(p);
+    p.h.env.mine_block_at(p.h.env.last_block_timestamp() + 10 * 365 * 86_400);
     exit_pair(p, p.user, PAYEE, [part(p, 4, 0), part(p, 6, 1)]);
+    let added = |amount: u128, i: u32| LabelPart { amount, label: p.labels[i], path: added_path_of(p.labels, i) };
+    exit_pair(p, p.user, PAYEE, [added(1, 0), added(2, 1)]);
+    assert_eq(label_balance(p.h, p.token, p.user, p.labels[0]), 5);
+    assert_eq(label_balance(p.h, p.token, p.user, p.labels[1]), 2);
+}
+
+// The first label fixes the root for both: a second label proved against the other live root fails.
+#[test(should_fail_with = "NotMember")]
+unconstrained fn exit_pair_failure_mixed_roots() {
+    let p = holder();
+    post_kept_addition(p);
+    let second = LabelPart { amount: 6, label: p.labels[1], path: added_path_of(p.labels, 1) };
+    exit_pair(p, p.user, PAYEE, [part(p, 4, 0), second]);
 }
 
 // The hub burns its caller's notes only: another account naming both labels holds none of them.

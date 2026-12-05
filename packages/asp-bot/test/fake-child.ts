@@ -33,6 +33,7 @@ createInterface({ input: process.stdin }).on("line", (text) => {
 						birthRoot: "0",
 						l1Block: "30",
 						rootTime: "1150",
+						priorRoot: combineRoots(10n, 0n).toString(),
 						poolSize: "2",
 						birthSize: "0",
 					},

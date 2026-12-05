@@ -144,8 +144,6 @@ describe("transfer_private_labels at the nullifier limit, as a first transaction
 			WIDE,
 			WIDE.map(() => 8),
 		)
-		// Seeding outlasts a posted root's spend window, so the heartbeat follows it.
-		await registry.post(POOL.root, BIRTH.root)
 		await settled(
 			() => balance(heavy.token, heavy.from),
 			(v) => v === 430n,

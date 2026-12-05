@@ -6,14 +6,14 @@
 			"kind": "contract",
 			"parity": true,
 			"nargo": { "filter": "keystone", "floor": 3 },
-			"txe": { "floor": 73 }
+			"txe": { "floor": 74 }
 		},
 		{
 			"name": "asp_registry",
 			"path": "contracts/bridge/aztec/asp_registry",
 			"kind": "contract",
 			"parity": true,
-			"txe": { "floor": 60 }
+			"txe": { "floor": 71 }
 		},
 		{
 			"name": "asp_registry_probe",
@@ -21,7 +21,7 @@
 			"kind": "contract",
 			"parity": true,
 			"txe": {
-				"floor": 22,
+				"floor": 30,
 				"stage": ["contracts/bridge/aztec/asp_registry/target/asp_registry-AspRootRegistry.json"]
 			}
 		},
@@ -31,7 +31,7 @@
 			"kind": "contract",
 			"parity": true,
 			"txe": {
-				"floor": 148,
+				"floor": 149,
 				"stage": [
 					"contracts/bridge/aztec/bridge_stub/target/bridge_stub-BridgeStub.json",
 					"contracts/bridge/aztec/asp_registry/target/asp_registry-AspRootRegistry.json"

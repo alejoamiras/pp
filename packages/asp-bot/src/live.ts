@@ -232,6 +232,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 					a.rootTime,
 					a.poolSize,
 					a.birthSize,
+					new Fr(a.keepPrior),
 				)
 				// The wallet's send-then-wait, split at the hash: the same wait options, and the first poll one interval
 				// after the send, as the wallet does it.

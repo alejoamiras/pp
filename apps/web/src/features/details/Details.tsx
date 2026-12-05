@@ -6,7 +6,7 @@ import { useAllowList } from "../../app/queries"
 import type { AztecAction } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { listPost } from "../../data/list-post"
-import { chainAge, bridgeView } from "../../data/model"
+import { chainAge, bridgeView, REPOSTED_ON_CHANGE } from "../../data/model"
 import type { AztecAddress } from "../../data/stack-types"
 import { type AztecConnection, accountName } from "../../data/wallet/types"
 import { ActionButton, Callout, DetailsDrawer, type Fact, Facts } from "../../ui"
@@ -111,7 +111,7 @@ function AllowList() {
 		<Facts
 			facts={[
 				{ key: "seq", term: "Sequence", value: `#${record.sequence}` },
-				{ key: "age", term: "Posted", value: chainAge(record.rootTime, nowSec).text },
+				{ key: "age", term: "Posted", value: <span title={REPOSTED_ON_CHANGE}>{chainAge(record.rootTime, nowSec).text}</span> },
 				// The root a spend proves against, then the two list roots it hashes.
 				{ key: "root", term: "Root", value: `0x${record.root.toString(16)}`, mono: true },
 				{ key: "pool", term: "Pool root", value: `0x${record.poolRoot.toString(16)}`, mono: true },

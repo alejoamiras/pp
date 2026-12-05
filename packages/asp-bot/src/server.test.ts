@@ -1,5 +1,5 @@
 import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
-import { MAX_ROOT_AGE, parseAspSnapshot } from "@pp/label-paths"
+import { combineRoots, parseAspSnapshot } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 import { type BlockSource, selectBlock } from "./l1"
 import { respond, SnapshotBook, serve } from "./server"
@@ -18,15 +18,14 @@ const record = (sequence: bigint) => ({
 	birthRoot: 0n,
 	poolSize: 3n,
 	birthSize: 0n,
-	rootTime: 0n,
 })
 
 describe("snapshot routes", () => {
 	it("serve only what this process holds, uncached, and nothing but GET", async () => {
 		const book = new SnapshotBook()
 		expect(respond("GET", "/v1/snapshots/latest", book).status).toBe(404)
-		book.hold(snapshot(3n), 0n)
-		book.hold(snapshot(4n), 0n)
+		book.hold(snapshot(3n))
+		book.hold(snapshot(4n))
 		book.setCurrent(record(4n))
 
 		const ok = respond("GET", "/v1/snapshots/3?label=1", book)
@@ -54,8 +53,8 @@ describe("snapshot routes", () => {
 		expect(respond("POST", "/v1/snapshots/latest", book).status).toBe(405)
 		// `set_poster` clears the record at the next sequence: a body held there is a post that lost to the
 		// reset, and the last post's body keeps serving older anchors.
-		book.hold(snapshot(5n), 0n)
-		book.setCurrent({ sequence: 5n, poolRoot: 0n, birthRoot: 0n, poolSize: 0n, birthSize: 0n, rootTime: 0n })
+		book.hold(snapshot(5n))
+		book.setCurrent({ sequence: 5n, poolRoot: 0n, birthRoot: 0n, poolSize: 0n, birthSize: 0n })
 		expect(["latest", "5", "4"].map((n) => respond("GET", `/v1/snapshots/${n}`, book).status)).toEqual([404, 404, 200])
 
 		const live = await serve(book)
@@ -77,82 +76,84 @@ describe("snapshot routes", () => {
 
 	it("says /latest serves a post only once that post's own snapshot is current, not an older one", () => {
 		const book = new SnapshotBook()
-		book.hold(snapshot(4n), 0n)
+		book.hold(snapshot(4n))
 		book.setCurrent(record(4n))
 		// Sequence 5 is held and posted, but the read after its checkpoint failed: 4 is still current.
-		book.hold(snapshot(5n), 0n)
+		book.hold(snapshot(5n))
 		expect(book.servesLatest(5n)).toBe(false)
 		book.setCurrent(record(5n))
 		expect(book.servesLatest(5n)).toBe(true)
 		// A record of the same roots whose birth list has another length is not this snapshot's.
 		const birthLeaves = [aspLeaf(9n)]
 		const births = { ...snapshot(6n), birthRoot: buildLeanImt(birthLeaves).root, birthLeaves }
-		book.hold(births, 0n)
+		book.hold(births)
 		book.setCurrent({ ...record(6n), birthRoot: births.birthRoot, birthSize: 2n })
 		expect(book.servesLatest(6n)).toBe(false)
 		expect(book.body(6n)).toBeUndefined()
 		// Nor is one of the same lengths under another birth root.
-		book.hold(births, 0n)
+		book.hold(births)
 		book.setCurrent({ ...record(6n), birthRoot: 7n, birthSize: 1n })
 		expect(book.body(6n)).toBeUndefined()
 		// A record this process holds no body for points /latest at nothing, even once a body arrives under it.
 		book.setCurrent(record(7n))
-		book.hold(snapshot(7n), 0n)
+		book.hold(snapshot(7n))
 		expect([book.servesLatest(7n), respond("GET", "/v1/snapshots/latest", book).status]).toEqual([false, 404])
 	})
 
 	it("says /latest serves nothing while a second send with other lists is held at the current sequence", () => {
 		const book = new SnapshotBook()
-		book.hold(snapshot(8n), 0n)
+		book.hold(snapshot(8n))
 		book.setCurrent(record(8n))
 		const other = [aspLeaf(9n)]
-		book.hold({ ...snapshot(8n), poolRoot: buildLeanImt(other).root, poolLeaves: other }, 0n)
+		book.hold({ ...snapshot(8n), poolRoot: buildLeanImt(other).root, poolLeaves: other })
 		expect([book.servesLatest(8n), respond("GET", "/v1/snapshots/latest", book).status]).toEqual([false, 404])
 	})
 
-	it("keeps the later root time when a send repeats the lists of one held at its sequence", () => {
-		const book = new SnapshotBook()
-		book.hold(snapshot(2n), 500n)
-		book.hold(snapshot(2n), 100n)
-		// A record past 2 leaves 2 to its age: 100 s would already have dropped it.
-		book.prune(100n + MAX_ROOT_AGE + 1n, 3n)
-		expect(book.has(2n)).toBe(true)
-	})
+	it("keeps one body below the record per root, the newest, only while that root is the record's or the live prior", () => {
+		const [A, B, C] = [
+			[1n, 2n, 3n],
+			[1n, 2n, 3n, 4n],
+			[1n, 2n, 3n, 4n, 5n],
+		].map((labels) => labels.map(aspLeaf))
+		const of = (sequence: bigint, list: bigint[]) => ({ ...snapshot(sequence), poolRoot: buildLeanImt(list).root, poolLeaves: list })
+		const rootOf = (list: bigint[]) => combineRoots(buildLeanImt(list).root, 0n)
+		const current = (sequence: bigint, list: bigint[], priorRoot = 0n) => ({
+			sequence,
+			poolRoot: buildLeanImt(list).root,
+			birthRoot: 0n,
+			poolSize: BigInt(list.length),
+			birthSize: 0n,
+			root: rootOf(list),
+			priorRoot,
+		})
+		const settle = (book: SnapshotBook, r: ReturnType<typeof current>) => {
+			book.setCurrent(r)
+			book.prune(r)
+		}
+		const status = (book: SnapshotBook) => (n: string) => respond("GET", `/v1/snapshots/${n}`, book).status
 
-	it("keeps a body while a spend can still land on its record, and the record's and a pending send's at any age", () => {
-		const now = 10_000n
+		// 3 re-posted B and kept A, two sequences back; 4 is a send not yet checkpointed. The record's own body serves B,
+		// so B's older sequence goes.
 		const book = new SnapshotBook()
-		const rootTimes = [now - MAX_ROOT_AGE - 1n, now - MAX_ROOT_AGE, now - 1n, 0n, 0n]
-		for (const [i, t] of rootTimes.entries()) book.hold(snapshot(BigInt(i + 1)), t)
-		// 4 is the record; 5 was held for a send that has not reached its checkpoint.
-		book.setCurrent(record(4n))
-		book.prune(now, 4n)
-		const status = (n: string) => respond("GET", `/v1/snapshots/${n}`, book).status
-		expect(["1", "2", "3", "4", "5", "latest"].map(status)).toEqual([404, 200, 200, 200, 200, 200])
-		book.prune(now + MAX_ROOT_AGE, 4n)
-		expect(["2", "3", "4", "5"].map(status)).toEqual([404, 404, 200, 200])
-		expect(parseAspSnapshot(JSON.parse(book.body("latest")!)).sequence).toBe(4n)
-	})
+		for (const [i, list] of [A, B, B, C].entries()) book.hold(of(BigInt(i + 1), list))
+		settle(book, current(3n, B, rootOf(A)))
+		expect(["1", "2", "3", "4", "latest"].map(status(book))).toEqual([200, 404, 200, 200, 200])
+		// A retiring post drops at once every body below it, the prior's included.
+		settle(book, current(4n, C))
+		expect(["1", "2", "3", "4", "latest"].map(status(book))).toEqual([404, 404, 404, 200, 200])
 
-	it("takes a body's root time from the record that matches it", () => {
-		const book = new SnapshotBook()
-		book.hold(snapshot(2n), 1_150n)
-		book.setCurrent({ ...record(2n), rootTime: 1_270n })
-		book.setCurrent({ ...record(3n), poolRoot: 7n })
-		book.prune(1_270n + MAX_ROOT_AGE, 3n)
-		expect(book.body(2n)).toBeDefined()
-		book.prune(1_271n + MAX_ROOT_AGE, 3n)
-		expect(book.body(2n)).toBeUndefined()
-	})
+		// A kept chain keeps one prior: the root two posts back goes.
+		const chain = new SnapshotBook()
+		for (const [i, list] of [A, B, C].entries()) chain.hold(of(BigInt(i + 1), list))
+		settle(chain, current(3n, C, rootOf(B)))
+		expect(["1", "2", "3"].map(status(chain))).toEqual([404, 200, 200])
 
-	it("keeps a body's later root time when an older send at its sequence matches after a reorg", () => {
-		const book = new SnapshotBook()
-		book.hold(snapshot(2n), 1_270n)
-		book.setCurrent({ ...record(2n), rootTime: 1_270n })
-		book.setCurrent({ ...record(2n), rootTime: 1_150n })
-		book.setCurrent({ ...record(3n), poolRoot: 7n })
-		book.prune(1_270n + MAX_ROOT_AGE, 3n)
-		expect(book.body(2n)).toBeDefined()
+		// The same leaves in alternating order keep two roots live at every post; the book still holds one body each.
+		const flipped = [...A].reverse()
+		const alternating = new SnapshotBook()
+		for (const [i, list] of [A, flipped, A, flipped, A].entries()) alternating.hold(of(BigInt(i + 1), list))
+		settle(alternating, current(5n, A, rootOf(flipped)))
+		expect(["1", "2", "3", "4", "5"].map(status(alternating))).toEqual([404, 404, 404, 200, 200])
 	})
 })
 

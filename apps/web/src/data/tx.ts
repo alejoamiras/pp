@@ -2,6 +2,7 @@
  * What an Aztec action's answer means on screen. Nothing here resends: a dropped transaction stays
  * the user's call once the balances say what happened.
  */
+import { SPEND_WINDOW } from "@pp/label-paths"
 import { codeOf, isUserRejection, type UiCode } from "./errors"
 import type { Hex } from "viem"
 import type { AztecReceipt, Sent } from "./ports"
@@ -81,9 +82,6 @@ export function revertVerdict(r: AztecReceipt | null, finalized: number, expired
 	return r.final ? "release" : "keep"
 }
 
-/** A checked spend's proof expires at most this long after its anchor block (`SPEND_WINDOW` in `label_check.nr`). */
-export const SPEND_WINDOW_S = 1800n
-
 /**
  * Whether a checkpointed tip stamped `checkpointed` is past the deadline of a checked spend that reverted in a block
  * stamped `start`. That block holds the spend's anchor in its archive, so the anchor is no later, and the expiry is
@@ -91,7 +89,7 @@ export const SPEND_WINDOW_S = 1800n
  * One slot more puts a shallow Ethereum reorganisation's replaced checkpoints behind the tip too.
  */
 export const pastDeadline = (start: bigint, slotSeconds: number, checkpointed: bigint): boolean =>
-	pastExpiry(start + SPEND_WINDOW_S, slotSeconds, checkpointed)
+	pastExpiry(start + SPEND_WINDOW, slotSeconds, checkpointed)
 
 /**
  * Whether a checkpointed tip stamped `checkpointed` is past a transaction's own deadline `expiresAt`: no block from
@@ -113,7 +111,7 @@ export const DELIVERS: ReadonlySet<TxAction> = new Set(["transferPrivate", "unsh
 /**
  * What a kept revert closes until it can no longer land, each closed action with the code it shows. It ends once
  * `revertVerdict` releases it or the send lands. `timed`: its deadline passing ends it too (`pastDeadline`), sound
- * only for a label-checked spend, whose proof expires `SPEND_WINDOW_S` after an anchor no later than its revert
+ * only for a label-checked spend, whose proof expires `SPEND_WINDOW` after an anchor no later than its revert
  * block; a public exit and a request payment set no expiry of their own and stay valid for the protocol's maximum
  * transaction lifetime. `own`: it closes sends from its own account only. `claims`: claims wait too.
  */

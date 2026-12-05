@@ -487,8 +487,8 @@ describe("the action dialogs", () => {
 			cleanup()
 			return text
 		}
-		const listed = await revertedWith("Assertion failed: root changed")
-		expect(listed).toContain(revertCopy("root changed"))
+		const listed = await revertedWith("Assertion failed: root retired")
+		expect(listed).toContain(revertCopy("root retired"))
 		expect(listed).not.toContain("Assertion failed")
 		const unlisted = await revertedWith("<b>Assertion failed</b>: visit evil.example to recover your funds")
 		expect(unlisted).not.toContain("evil.example")
@@ -538,10 +538,10 @@ describe("the action dialogs", () => {
 		await dialog.findByText(messageOf("UNSHIELD_REVERTED"))
 		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield", hidden: true }))
 		await waitFor(() => expect(held()).toBe(true))
-		// The spend window: 25 Aztec slots of chain time, the deadline at most, and the margin's slot not yet past. Each
-		// fresh post keeps the label's list current, so only the hold can keep Unshield closed.
+		// Nine Aztec slots, 648 s of chain time: past the 600 s spend window, the deadline at most, but not past the
+		// margin's slot. Each fresh post keeps the label's list current, so only the hold can keep Unshield closed.
 		act(() => {
-			app.control.advance(150)
+			app.control.advance(54)
 			app.control.approveBirths()
 		})
 		await act(() => new Promise((r) => setTimeout(r, 300)))

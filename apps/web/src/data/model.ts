@@ -73,6 +73,9 @@ export interface ChainAge {
 	text: string
 }
 
+/** Beside a record's posted age, which with no re-post on a timer can read hours. */
+export const REPOSTED_ON_CHANGE = "The list is posted again only when it changes."
+
 /** `then` and `now` are chain timestamps in seconds. A `then` ahead of `now` reads as just now. */
 export function chainAge(then: bigint, now: bigint): ChainAge {
 	const seconds = now > then ? now - then : 0n
