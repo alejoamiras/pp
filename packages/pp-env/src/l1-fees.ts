@@ -61,21 +61,32 @@ const median = (xs: readonly bigint[]): bigint => {
 }
 
 /**
+ * What a price above the cap does: `refuse` signs nothing, so no send goes out with its headroom or tip
+ * cut short; `clamp` holds the max fee to the cap, for a send that must go out whatever the price.
+ */
+export type OverCap = "refuse" | "clamp"
+
+/**
  * Fees for a send in the next block. The tip is the median, over the last {@link FEE_HISTORY_BLOCKS}
  * blocks, of each block's {@link TIP_PERCENTILE}th-percentile tip, never under {@link MIN_TIP_WEI}; the max
- * fee is {@link BASE_HEADROOM} times the next block's base fee plus that tip. Both are held to `cap`.
- * @throws FeeCapError when the next block's base fee is at or above `cap`
+ * fee is {@link BASE_HEADROOM} times the next block's base fee plus that tip. Over `cap`, `over` decides;
+ * a clamped tip never exceeds the max fee.
+ * @throws FeeCapError when that max fee is above `cap` and `over` is `refuse`
  * @throws Error when the endpoint's fee history carries no next base fee
  */
-export async function l1FeesPerGas(rpc: Rpc, cap: bigint): Promise<Fees> {
+export async function l1FeesPerGas(rpc: Rpc, cap: bigint, over: OverCap = "refuse"): Promise<Fees> {
 	const answer = await rpc.request({
 		method: "eth_feeHistory",
 		params: [`0x${FEE_HISTORY_BLOCKS.toString(16)}`, "latest", [TIP_PERCENTILE]],
 	})
 	const { base, tips } = readHistory(answer)
-	if (base >= cap) throw new FeeCapError(`the next block's base fee is ${base} wei, at or above this send's cap of ${cap} wei`)
 	const tip = max(MIN_TIP_WEI, median(tips))
-	const maxFeePerGas = min(cap, base * BASE_HEADROOM + tip)
+	const price = base * BASE_HEADROOM + tip
+	if (price > cap && over === "refuse")
+		throw new FeeCapError(
+			`a send now takes a max fee of ${price} wei (twice the next base fee of ${base} wei, plus a ${tip} wei tip), above its cap of ${cap} wei`,
+		)
+	const maxFeePerGas = min(cap, price)
 	return { maxFeePerGas, maxPriorityFeePerGas: min(tip, maxFeePerGas) }
 }
 
@@ -97,14 +108,14 @@ export function outbid(pending: Fees, fresh: Fees, cap: bigint): Fees {
 
 /**
  * A viem chain's `fees`, so every send it prepares and every `estimateFeesPerGas` on it is priced by
- * {@link l1FeesPerGas} under `cap`. Fee fields a request already carries are kept; a legacy send pays the
- * max fee as its price.
+ * {@link l1FeesPerGas} under `cap` and `over`. Fee fields a request already carries are kept; a legacy
+ * send pays the max fee as its price.
  * @throws FeeCapError as {@link l1FeesPerGas} does, before anything is signed
  */
-export function l1ChainFees(cap: bigint) {
+export function l1ChainFees(cap: bigint, over: OverCap = "refuse") {
 	return {
 		async estimateFeesPerGas(args: { client: Rpc; request?: Partial<Fees> | undefined; type: string }) {
-			const fees = await l1FeesPerGas(args.client, cap)
+			const fees = await l1FeesPerGas(args.client, cap, over)
 			if (args.type === "legacy") return { gasPrice: fees.maxFeePerGas }
 			return {
 				maxFeePerGas: args.request?.maxFeePerGas ?? fees.maxFeePerGas,

@@ -5,7 +5,7 @@ import { createPublicClient, custom, toHex, type Transport, zeroAddress } from "
 import { afterEach, expect, it } from "vitest"
 import { PAUSE_CEILING_WEI } from "../funding"
 import type { TestnetDeployment } from "../schema"
-import { l1Bounded, l1Chain, l1Read, l1Readers } from "./wallet"
+import { l1Bounded, l1Chain, l1Read, l1Readers, type Pricing } from "./wallet"
 
 let servers = rpcServers()
 afterEach(async () => {
@@ -43,9 +43,9 @@ it.each(READS)("%s refuses a redirect: the endpoint it was sent to answers 307 a
 	expect(target).toBe(0)
 })
 
-it("prices each estimate on the CLIs' chain from the blocks' tips, under the operational cap or the pause's own", async () => {
-	const base = 2_000_000_000n
-	const answers: Record<string, unknown> = {
+it("prices each estimate on the CLIs' chain from the blocks' tips: refused past the operational cap, a pause's clamped to its own", async () => {
+	let base = 2_000_000_000n
+	const answers = (): Record<string, unknown> => ({
 		eth_chainId: toHex(11155111),
 		eth_maxPriorityFeePerGas: "0x2",
 		eth_getBlockByNumber: {
@@ -56,11 +56,14 @@ it("prices each estimate on the CLIs' chain from the blocks' tips, under the ope
 			transactions: [],
 		},
 		eth_feeHistory: { oldestBlock: "0x1", baseFeePerGas: [toHex(base), toHex(base)], gasUsedRatio: [1], reward: [[toHex(10_000)]] },
-	}
-	const transport = custom({ request: async ({ method }: { method: string }) => answers[method] })
+	})
+	const transport = custom({ request: async ({ method }: { method: string }) => answers()[method] })
 	const d = { network: { l1ChainId: 11155111, l1Rpc: "http://127.0.0.1:9" } } as TestnetDeployment
-	const estimate = (feeCap?: bigint) => createPublicClient({ chain: l1Chain(d, feeCap), transport }).estimateFeesPerGas()
+	const estimate = (pricing?: Pricing) => createPublicClient({ chain: l1Chain(d, pricing), transport }).estimateFeesPerGas()
+	const pause: Pricing = { cap: PAUSE_CEILING_WEI, over: "clamp" }
 	await expect(estimate()).rejects.toMatchObject({ name: "FeeCapError" })
-	// The guardian's pause still prices through a 2 gwei base fee, at the floor tip rather than the endpoint's 2 wei.
-	expect(await estimate(PAUSE_CEILING_WEI)).toEqual({ maxFeePerGas: 2n * base + 1_000_000n, maxPriorityFeePerGas: 1_000_000n })
+	// At the floor tip rather than the endpoint's 2 wei, with its headroom whole under the pause's 9 gwei.
+	expect(await estimate(pause)).toEqual({ maxFeePerGas: 2n * base + 1_000_000n, maxPriorityFeePerGas: 1_000_000n })
+	base = 12_000_000_000n
+	expect(await estimate(pause)).toEqual({ maxFeePerGas: PAUSE_CEILING_WEI, maxPriorityFeePerGas: 1_000_000n })
 })

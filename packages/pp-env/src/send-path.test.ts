@@ -8,6 +8,7 @@ import {
 	SendPath,
 	type SendPathClock,
 	type SendPathError,
+	type JournalEntry,
 	type SendPathOptions,
 	sendThrough,
 } from "./send-path.ts"
@@ -339,9 +340,18 @@ describe("a send", () => {
 	})
 
 	it("takes a released nonce only for the same call at strictly higher fees, once, and refuses every other transaction there", async () => {
-		send.set((m, p) => (m === "eth_sendRawTransaction" ? { result: keccak256(p[0] as Hex) } : { result: null }))
-		const p = path()
-		const at = (o: { fee: bigint; tip: bigint; value?: bigint; data?: Hex }) =>
+		// The endpoint takes every send but one it answers as final, as a node does a repricing it finds underpriced.
+		let final: Hex | undefined
+		send.set((m, p) =>
+			m !== "eth_sendRawTransaction"
+				? { result: null }
+				: p[0] === final
+					? { error: { code: -32000, message: "replacement transaction underpriced" } }
+					: { result: keccak256(p[0] as Hex) },
+		)
+		const log: JournalEntry[] = []
+		const p = path({ visibilityPollMs: 5, journal: (e) => log.push(e) })
+		const at = (o: { fee: bigint; tip: bigint; value?: bigint; data?: Hex; to?: Hex }) =>
 			SENDER.signTransaction({
 				chainId: 11155111,
 				type: "eip1559",
@@ -349,7 +359,7 @@ describe("a send", () => {
 				gas: 21_000n,
 				maxFeePerGas: o.fee,
 				maxPriorityFeePerGas: o.tip,
-				to: STRANGER.address,
+				to: o.to ?? STRANGER.address,
 				value: o.value ?? 0n,
 				data: o.data ?? "0x",
 			})
@@ -359,23 +369,31 @@ describe("a send", () => {
 		const repriced = await at({ fee: 13n, tip: 3n })
 		expect(await refusal(repriced)).toMatch(/already sent .* is waiting on it$/)
 		p.reprice(keccak256(stranded))
+		const call = `would reuse nonce 30; it does not make the call ${keccak256(stranded)} makes`
+		const fees = `would reuse nonce 30; it does not pay strictly more than ${keccak256(stranded)} in both fee fields`
 		expect([
 			await refusal(await at({ fee: 13n, tip: 3n, value: 1n })),
 			await refusal(await at({ fee: 13n, tip: 3n, data: "0x01" })),
+			await refusal(await at({ fee: 13n, tip: 3n, to: SENDER.address })),
 			await refusal(await at({ fee: 13n, tip: 2n })),
 			await refusal(await at({ fee: 10n, tip: 3n })),
-		]).toEqual([
-			`would reuse nonce 30; it does not make the call ${keccak256(stranded)} makes`,
-			`would reuse nonce 30; it does not make the call ${keccak256(stranded)} makes`,
-			`would reuse nonce 30; it does not pay strictly more than ${keccak256(stranded)} in both fee fields`,
-			`would reuse nonce 30; it does not pay strictly more than ${keccak256(stranded)} in both fee fields`,
-		])
+		]).toEqual([call, call, call, fees, fees])
+		// A repricing the endpoint refuses leaves the stranded transaction holding the nonce, to be released again.
+		final = await at({ fee: 12n, tip: 3n })
+		expect(String(failure(await p.send(final).catch((x) => x)).kind)).toBe("conflict")
+		expect(await refusal(repriced)).toMatch(/already sent .* is waiting on it$/)
+		p.reprice(keccak256(stranded))
 		expect(await p.send(repriced)).toBe(keccak256(repriced))
-		// The release is spent, and the stranded bytes never go out again in the repricing's place.
+		// The release is spent, the stranded hash holds nothing to release, and its bytes never go out again.
 		expect(await refusal(await at({ fee: 20n, tip: 5n }))).toMatch(/already sent .* is waiting on it$/)
 		expect(await refusal(stranded)).toMatch(/already sent .* is waiting on it$/)
-		expect(send.sends()).toEqual([stranded, repriced])
+		expect(() => p.reprice(keccak256(stranded))).toThrow("holds no nonce on this send path")
+		expect(send.sends()).toEqual([stranded, final, repriced])
 		expect(() => p.reprice(HASH)).toThrow(`refused: ${HASH} holds no nonce on this send path`)
+		// The stranded transaction's watch ends rather than push its bytes again in the repricing's place.
+		const ended = () => log.some((e) => e.hash === keccak256(stranded) && e.event === "watch ended: a repricing holds its nonce")
+		for (let i = 0; i < 100 && !ended(); i++) await Bun.sleep(5)
+		expect(ended()).toBe(true)
 		p.close()
 	})
 

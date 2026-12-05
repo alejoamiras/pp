@@ -75,8 +75,8 @@ const FEE_HISTORY = {
 /**
  * A node that filters `eth_getLogs` by block range and by topic as a real one does: null or an empty
  * list matches anything, a list any member. `eth_call` answers `latestRoot`, default 0; a receipt is
- * `o.receipt`'s answer when it gives one, a pending transaction `o.pending`'s; every request is pushed to
- * `o.calls`.
+ * `o.receipt`'s answer when it gives one (null: not found), a pending transaction `o.pending`'s, the
+ * postman's mined count `o.mined`'s; every request is pushed to `o.calls`.
  */
 function fakeClient(
 	deposits: ReturnType<typeof deposit>[],
@@ -84,8 +84,9 @@ function fakeClient(
 		head?: () => number
 		latestRoot?: () => bigint
 		calls?: Call[]
-		receipt?: (hash: Hex) => Error | object | undefined
+		receipt?: (hash: Hex) => Error | object | null | undefined
 		pending?: (hash: Hex) => object | undefined
+		mined?: () => number
 	} = {},
 ): PublicClient {
 	const matches = (want: Hex | Hex[] | null | undefined, got: Hex | null | undefined) =>
@@ -100,6 +101,14 @@ function fakeClient(
 		eth_getTransactionReceipt: (p) => receiptOf(p?.[0] as Hex),
 		eth_call: () => uints(o.latestRoot?.() ?? 0n),
 		eth_getTransactionByHash: (p) => o.pending?.(p?.[0] as Hex) ?? null,
+		eth_getTransactionCount: () => toHex(o.mined?.() ?? 0),
+		eth_getBlockByNumber: () => ({
+			number: toHex(o.head?.() ?? 1),
+			hash: hash(7),
+			timestamp: "0x1",
+			baseFeePerGas: "0x1",
+			transactions: [],
+		}),
 		eth_maxPriorityFeePerGas: () => "0x2",
 		eth_feeHistory: () => FEE_HISTORY,
 	}
@@ -119,23 +128,28 @@ function fakeClient(
 		const landed = o.receipt?.(hash)
 		if (landed instanceof Error) throw landed
 		const d = deposits.find((x) => x.tx === hash)
-		return landed ?? { transactionHash: hash, status: "0x1", blockNumber: "0x1", logs: d?.logs ?? [] }
+		return landed !== undefined ? landed : { transactionHash: hash, status: "0x1", blockNumber: "0x1", logs: d?.logs ?? [] }
 	}
 	return createPublicClient({ transport: custom({ request }), pollingInterval: 10, cacheTime: 0 }) as PublicClient
 }
 
 const labels: Labels = { publicKey: "0x", labelOf: (_c, commitment) => commitment, leafOf: (l) => l, rootOf: async (l) => BigInt(l.length) }
 const wallet = { writeContract: async () => hash(99) } as unknown as WalletClient as never
-const reprice = () => {}
+/** A send path as the approver sees it: post `hash(99 + n)` admitted at nonce `12 + n`, each release logged. */
+const sendPath = () => {
+	const released: Hex[] = []
+	return { released, path: { nonceOf: (h: Hex) => Number(BigInt(h)) - 87, reprice: (h: Hex) => void released.push(h) } }
+}
+const { path } = sendPath()
 const deployment = { aspRegistry: REGISTRY, pool: POOL, entrypoint: ENTRYPOINT, deployBlock: 1n }
 
 test("approves the deposits of every listed owner and no other depositor's, and refuses an empty list", async () => {
 	const [a, b, stranger] = [addr(10), addr(11), addr(12)]
 	const client = fakeClient([deposit(1, a), deposit(2, stranger), deposit(3, b)])
-	const approver = createApprover({ client, wallet, reprice, labels, owners: [a, b], deployment, log: () => {} })
+	const approver = createApprover({ client, wallet, path, labels, owners: [a, b], deployment, log: () => {} })
 	await approver.tick()
 	expect(approver.approved()).toEqual([1n, 3n])
-	expect(() => createApprover({ client, wallet, reprice, labels, owners: [] as never, deployment, log: () => {} })).toThrow(
+	expect(() => createApprover({ client, wallet, path, labels, owners: [] as never, deployment, log: () => {} })).toThrow(
 		"at least one owner",
 	)
 })
@@ -163,7 +177,7 @@ test("approves a stranger, and past the label cap reads only the owners' deposit
 	const approver = createApprover({
 		client,
 		wallet,
-		reprice,
+		path,
 		labels,
 		owners: [OWNER],
 		anyDepositor,
@@ -199,7 +213,7 @@ test("caps count queued labels and value, and skip a deposit from its log while 
 		writeContract: async () => (++writes === 1 ? Promise.reject(new Error("boom")) : hash(99)),
 	}
 	const anyDepositor = policy({ maxValue: 50n, valueCap: 91n, labelCap: 2, postWindowMs: 60_000 })
-	const o = { client, wallet: failing as never, reprice, labels, owners: [], anyDepositor, deployment, log: (l: string) => lines.push(l) }
+	const o = { client, wallet: failing as never, path, labels, owners: [], anyDepositor, deployment, log: (l: string) => lines.push(l) }
 	const approver = createApprover({ ...o, now: () => time })
 	// The first post fails, so deposit 1 stays queued while block 2 is read.
 	expect(await approver.tick().catch((e: Error) => e.message)).toBe("boom")
@@ -235,7 +249,7 @@ test("posts at most once a window, counting a failed attempt, logs post_unpaid o
 	const o = {
 		client,
 		wallet: postman as never,
-		reprice,
+		path,
 		labels,
 		owners: [OWNER],
 		anyDepositor,
@@ -279,7 +293,7 @@ test("a post the registry already holds sends nothing and leaves the window open
 	const approver = createApprover({
 		client,
 		wallet: postman as never,
-		reprice,
+		path,
 		labels,
 		owners: [],
 		anyDepositor,
@@ -315,7 +329,7 @@ test("the window runs from the write, not from the slow hashing before it", asyn
 		},
 	}
 	const anyDepositor = policy({ postWindowMs: 60_000 })
-	const o = { client, wallet: postman as never, labels: slow, owners: [], anyDepositor, deployment, log: () => {} }
+	const o = { client, wallet: postman as never, path, labels: slow, owners: [], anyDepositor, deployment, log: () => {} }
 	const approver = createApprover({ ...o, now: () => time })
 	await approver.tick()
 	head = 2
@@ -341,55 +355,88 @@ const loggingPostman = () => {
 test("prices a root post from the blocks' tips, not the endpoint's 2-wei suggestion, under twice the base fee", async () => {
 	const { writes, postman } = loggingPostman()
 	const client = fakeClient([deposit(1, OWNER)])
-	await createApprover({ client, wallet: postman, reprice, labels, owners: [OWNER], deployment, log: () => {} }).tick()
+	await createApprover({ client, wallet: postman, path, labels, owners: [OWNER], deployment, log: () => {} }).tick()
 	// The blocks pay 10,000 wei, under the 1,000,000-wei floor.
 	expect(writes.map(({ maxFeePerGas, maxPriorityFeePerGas }) => [maxFeePerGas, maxPriorityFeePerGas])).toEqual([
 		[2n * 88_000n + 1_000_000n, 1_000_000n],
 	])
 })
 
-test("sends a post whose receipt wait failed again at its nonce, outbidding it, before posting the grown set", async () => {
+/**
+ * A postman whose first post, `hash(99)` at nonce 12, is never seen to land within `receiptTimeoutMs`, then
+ * the deposits a tick later; `mined` is its mined count and `latestRoot` the registry's.
+ */
+function strandedRig(o: { mined: () => number; latestRoot?: () => bigint }) {
 	let head = 1
 	const { writes, postman } = loggingPostman()
-	const released: Hex[] = []
+	const { released, path } = sendPath()
 	const lines: string[] = []
-	// The first post's receipt never comes: the read endpoint fails the lookup, as a wait that times out ends.
-	const receipt = (h: Hex) => (h === hash(99) ? Object.assign(new Error("lookup failed"), { code: -32000 }) : undefined)
-	// It sits in the pool at nonce 12, priced as viem priced the three stranded sends.
-	const stuck = { hash: hash(99), nonce: "0xc", blockNumber: null, from: POSTMAN, to: REGISTRY, input: "0x", value: "0x0" }
+	const receipt = (h: Hex) => (h === hash(99) ? null : undefined)
 	const pending = (h: Hex) =>
-		h === hash(99) ? { ...stuck, type: "0x2", maxFeePerGas: toHex(7_895), maxPriorityFeePerGas: "0x2" } : undefined
-	const client = fakeClient([deposit(1, OWNER), deposit(2, OWNER, { block: 2 })], { head: () => head, receipt, pending })
+		h === hash(99) ? { hash: h, nonce: "0xc", blockNumber: null, from: POSTMAN, to: REGISTRY, input: "0x" } : undefined
+	const deposits = [deposit(1, OWNER), deposit(2, OWNER, { block: 2 })]
+	const client = fakeClient(deposits, { head: () => head, receipt, pending, ...o })
 	const approver = createApprover({
 		client,
 		wallet: postman,
-		reprice: (h) => released.push(h),
+		path,
 		labels,
 		owners: [OWNER],
 		deployment,
 		log: (l) => lines.push(l),
+		receiptTimeoutMs: 50,
 	})
-	expect(await approver.tick().catch((e: Error) => e.name)).toBe("InvalidInputRpcError")
-	head = 2
+	const grow = () => {
+		head = 2
+	}
+	const fees = (w: Write) => [w.args[0], w.nonce, w.maxFeePerGas, w.maxPriorityFeePerGas]
+	return { approver, writes, released, lines, grow, fees }
+}
+
+test("sends a post whose wait ran out of time again at its nonce, outbidding it, and posts the grown set only after", async () => {
+	const { approver, writes, released, lines, grow, fees } = strandedRig({ mined: () => 12 })
+	expect(await approver.tick().catch((e: Error) => e.name)).toBe("WaitForTransactionReceiptTimeoutError")
+	grow()
 	await approver.tick()
-	const fresh = [1_176_000n, 1_000_000n]
-	// The same call at the stranded nonce, strictly above its 7,895 and 2 wei: the fresh estimate is higher.
-	expect(writes.map((w) => [w.args[0], w.nonce, w.maxFeePerGas, w.maxPriorityFeePerGas])).toEqual([
-		[1n, undefined, ...fresh],
-		[1n, 12, ...fresh],
-		[2n, undefined, ...fresh],
+	// The recovered set is served at once; the grown one waits for the next tick.
+	expect([writes.length, approver.approved(), approver.root(), released]).toEqual([2, [1n], 1n, [hash(99)]])
+	await approver.tick()
+	const first = [1_176_000n, 1_000_000n]
+	// Strictly above every fee tried at nonce 12: 1.25 times the first post's, plus 1 wei.
+	expect(writes.map(fees)).toEqual([
+		[1n, undefined, ...first],
+		[1n, 12, 1_470_001n, 1_250_001n],
+		[2n, undefined, ...first],
 	])
-	expect([released, approver.approved(), approver.root()]).toEqual([[hash(99)], [1n, 2n], 2n])
+	expect([approver.approved(), approver.root()]).toEqual([[1n, 2n], 2n])
 	expect(lines.filter((l) => l.startsWith("root "))).toEqual([
 		`root 1 posted in ${hash(100)} over 1 labels, in place of ${hash(99)} at nonce 12`,
 		`root 2 posted in ${hash(101)} over 2 labels`,
 	])
 })
 
+test("sends nothing again for a stranded post whose nonce was mined, serving its set if the registry holds its root", async () => {
+	let mined = 12
+	const { approver, writes, released, grow, fees } = strandedRig({ mined: () => mined, latestRoot: () => (mined > 12 ? 1n : 0n) })
+	await approver.tick().catch(() => {})
+	mined = 13
+	grow()
+	await approver.tick()
+	expect([writes.length, approver.approved(), approver.root(), released]).toEqual([1, [1n], 1n, []])
+	await approver.tick()
+	expect([writes.map(fees).map((w) => w.slice(0, 2)), approver.approved()]).toEqual([
+		[
+			[1n, undefined],
+			[2n, undefined],
+		],
+		[1n, 2n],
+	])
+})
+
 test("reads a transaction with two deposits once, and approves none of them", async () => {
 	const calls: Call[] = []
 	const client = fakeClient([deposit(1, OWNER, { twice: true }), deposit(2, OWNER)], { calls })
-	const approver = createApprover({ client, wallet, reprice, labels, owners: [OWNER], deployment, log: () => {} })
+	const approver = createApprover({ client, wallet, path, labels, owners: [OWNER], deployment, log: () => {} })
 	await approver.tick()
 	expect([receiptsOf(calls).filter((n) => n < 99), approver.approved()]).toEqual([[1, 2], [2n]])
 })

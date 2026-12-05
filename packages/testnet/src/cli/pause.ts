@@ -13,7 +13,9 @@ import { pendingToReplace, replaceArgs, type TxReader } from "../pending"
 import { requireSections, type TestnetDeployment } from "../schema"
 import { journalTo } from "@pp/pp-env/send-log"
 import { assertSendChain, cliArgs, clientsOf, loadDeployment, main, report, sendLogPath } from "./common"
-import { l1Readers, l1Wallet } from "./wallet"
+import { l1Readers, l1Wallet, type Pricing } from "./wallet"
+
+const PAUSE_PRICING: Pricing = { cap: PAUSE_CEILING_WEI, over: "clamp" }
 
 /**
  * The file's endpoint, then, live, every other pinned L1 URL, with redirects refused: a backend may not
@@ -33,8 +35,9 @@ await main(async () => {
 	})
 	const d = requireSections(loadDeployment(file), ["bridge", "expected"])
 	assertTransport(d, mode, false)
-	// Priced under the fee estimate the guardian is funded to replace a pause through, not the operational cap.
-	const { l1 } = clientsOf(d, PAUSE_CEILING_WEI)
+	// A safety pause signs in any spike: its estimate is held to the 9 gwei the guardian is funded to replace a pause
+	// through, before pauseEntries' own factor, rather than refused at the operational cap.
+	const { l1 } = clientsOf(d, PAUSE_PRICING)
 	await assertL1Chain(l1, mode)
 	await assertForkNode(l1, mode)
 	await assertSendChain(d, mode)
@@ -54,7 +57,7 @@ await main(async () => {
 				})
 	const { GUARDIAN_KEY } = readKeys(RUN_KEYS.pause, mode, { env: process.env }, l1AddressOf)
 	const journal = journalTo(sendLogPath(d, "pause", mode))
-	const guardian = l1Wallet(d, GUARDIAN_KEY as `0x${string}`, "guardian", d.expected.guardian, journal, PAUSE_CEILING_WEI)
+	const guardian = l1Wallet(d, GUARDIAN_KEY as `0x${string}`, "guardian", d.expected.guardian, journal, PAUSE_PRICING)
 	try {
 		const r = await pauseEntries(
 			{ chainId: d.network.l1ChainId, l1: l1 as unknown as GuardianL1, factory: factory as Address },

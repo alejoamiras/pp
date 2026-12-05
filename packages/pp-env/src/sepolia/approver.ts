@@ -11,9 +11,11 @@ import {
 	parseEventLogs,
 	toHex,
 	type Transport,
+	WaitForTransactionReceiptTimeoutError,
 	type WalletClient,
 } from "viem"
 import { type Fees, l1FeesPerGas, OPS_FEE_CAP_WEI, outbid } from "../l1-fees.ts"
+import type { SendPath } from "../send-path.ts"
 import type { Labels } from "./labels.ts"
 import type { Depositors, MockAspPlan } from "./types.ts"
 
@@ -55,8 +57,8 @@ export type DepositScanner = {
 	approved(): readonly bigint[]
 	/** Labels approved since, in chain order after `approved()`. */
 	queued(): readonly bigint[]
-	/** Marks every queued label published. */
-	commit(): void
+	/** Marks the first `count` queued labels published, every one by default. */
+	commit(count?: number): void
 	counts(): ScanCounts
 }
 
@@ -199,9 +201,9 @@ export function createDepositScanner(o: ScannerOptions): DepositScanner {
 		},
 		approved: () => approved,
 		queued: () => queued,
-		commit() {
-			approved = [...approved, ...queued]
-			queued = []
+		commit(count = queued.length) {
+			approved = [...approved, ...queued.slice(0, count)]
+			queued = queued.slice(count)
 		},
 		counts: () => ({ ...counts }),
 	}
@@ -217,26 +219,32 @@ function isUnpaid(err: unknown): boolean {
 	return false
 }
 
-/** A root post sent: its hash, the root, and how many labels the set held. */
-type Post = { hash: Hex; root: bigint; size: number }
+/**
+ * A root post not yet seen to land: its nonce, the highest fees tried there, every hash admitted there
+ * (the last holds the nonce), the set it posts, and whether its last wait ran out of time.
+ */
+type Pending = { nonce: number; fees: Fees; hashes: Hex[]; root: bigint; leaves: readonly bigint[]; timedOut: boolean }
 
 export type ApproverOptions = ScannerOptions & {
 	labels: Labels
 	wallet: WalletClient<Transport, Chain, Account>
-	/** Releases a stranded post's nonce on the wallet's send path for its repricing (`SendPath.reprice`). */
-	reprice: (stranded: Hex) => void
+	/** The wallet's send path: the nonce each post was admitted at, and the release of a stranded one's for its repricing. */
+	path: Pick<SendPath, "nonceOf" | "reprice">
 	/** Default `performance.now`, which no clock step moves; the post window is measured on it. */
 	now?: () => number
+	/** How long a post's receipt is waited for before it is stranded; default 10 minutes. */
+	receiptTimeoutMs?: number
 }
 
 /**
  * The association set, a pure function of the chain and the depositor policy, in deposit order. Each
  * tick reads the deposits since the last one and, if any are new, posts the root over the whole set;
- * the set and root served change only once that post has a successful receipt, so the leaves served
- * always rebuild the registry's latest root. Under `anyDepositor`, a post attempt waits until
- * `postWindowMs` has passed since the last one, failed or not. A post whose receipt wait fails is
- * stranded: the next attempt first sends it again at its nonce, the same call strictly outbidding its
- * fees, rather than queueing a new post behind it.
+ * the set and root served change only once a post of them has a successful receipt, or the registry
+ * already holds that root, so the leaves served always rebuild a root the registry held. Under
+ * `anyDepositor`, a post attempt waits until `postWindowMs` has passed since the last one, failed or not.
+ * A post whose receipt wait fails is stranded, and the next attempts settle it before posting anything
+ * else: they wait for it again, or, after a wait that ran out of time, send it again at its nonce, the
+ * same call strictly outbidding every fee tried there, rather than queueing a new post behind it.
  * @throws Error when `anyDepositor` is unset and `owners` is empty
  */
 export function createApprover(o: ApproverOptions) {
@@ -245,81 +253,86 @@ export function createApprover(o: ApproverOptions) {
 	const { aspRegistry, deployBlock } = o.deployment
 	const windowMs = o.anyDepositor?.postWindowMs ?? 0
 	const now = o.now ?? (() => performance.now())
+	const receiptTimeoutMs = o.receiptTimeoutMs ?? RECEIPT_TIMEOUT_MS
 	let settled = deployBlock - 1n
 	let leaves: readonly bigint[] = []
 	let root = 0n
 	let attempted: number | undefined
-	/** The last post whose receipt wait failed, pending as far as this approver knows. */
-	let stranded: Post | undefined
+	let stranded: Pending | undefined
 
-	const write = (p: Omit<Post, "hash">, at: Fees & { nonce?: number }) =>
+	const write = (rootOf: bigint, size: number, at: Fees & { nonce?: number }) =>
 		wallet
-			.writeContract({ address: aspRegistry, abi: REGISTRY_ABI, functionName: "updateASPRoot", args: [p.root, CID], ...at })
+			.writeContract({ address: aspRegistry, abi: REGISTRY_ABI, functionName: "updateASPRoot", args: [rootOf, CID], ...at })
 			.catch((err: unknown) => {
 				if (isUnpaid(err))
-					log(`post_unpaid ${wallet.account.address}: the postman cannot pay for the root post over ${p.size} labels`)
+					log(`post_unpaid ${wallet.account.address}: the postman cannot pay for the root post over ${size} labels`)
 				throw err
 			})
+	const latestRoot = () => client.readContract({ address: aspRegistry, abi: REGISTRY_ABI, functionName: "latestASPRoot" }).catch(() => 0n)
+
+	/** Serves the set `p` posts and marks its labels published. */
+	function publish(p: Pick<Pending, "root" | "leaves">): void {
+		scanner.commit(p.leaves.length - scanner.approved().length)
+		leaves = p.leaves
+		root = p.root
+	}
 
 	/**
-	 * Waits for post `p`, which any hash in `same` makes; a failed wait leaves `p` stranded.
+	 * Waits for `p`, any of its hashes counting, then publishes its set; a failed wait strands it.
 	 * @throws Error when the wait fails, another transaction took the nonce, or the post reverted
 	 */
-	async function landed(p: Post, same: readonly Hex[]): Promise<void> {
-		const receipt = await client.waitForTransactionReceipt({ hash: p.hash, timeout: RECEIPT_TIMEOUT_MS }).catch((err: unknown) => {
-			stranded = p
+	async function landed(p: Pending): Promise<void> {
+		const hash = p.hashes.at(-1) as Hex
+		const receipt = await client.waitForTransactionReceipt({ hash, timeout: receiptTimeoutMs }).catch((err: unknown) => {
+			stranded = { ...p, timedOut: err instanceof WaitForTransactionReceiptTimeoutError }
 			throw err
 		})
 		stranded = undefined
 		const by = receipt.transactionHash.toLowerCase()
-		if (!same.some((h) => h.toLowerCase() === by)) throw new Error(`updateASPRoot ${p.hash} lost its nonce to ${by}`)
+		if (!p.hashes.some((h) => h.toLowerCase() === by)) throw new Error(`updateASPRoot at nonce ${p.nonce} lost it to ${by}`)
 		if (receipt.status !== "success") throw new Error(`updateASPRoot ${by} reverted`)
+		publish(p)
 	}
 
 	/**
-	 * Sends stranded post `s` again at its nonce, the same call strictly outbidding its fees, and resolves to
-	 * the root it posted; to undefined, sending nothing, once it is mined or the read endpoint lost it.
-	 * @throws FeeCapError when outbidding it needs a max fee above the operational cap
+	 * Settles stranded post `s`. Once its nonce is mined, it publishes the set if the registry holds its
+	 * root; while pending, it waits again after a failed wait, or after one that ran out of time sends the
+	 * same call at its nonce, strictly outbidding every fee tried there.
+	 * @throws FeeCapError when outbidding needs a max fee above the operational cap; Error when a read, a wait or the send fails
 	 */
-	async function reprice(s: Post): Promise<bigint | undefined> {
-		const tx = await client.getTransaction({ hash: s.hash }).catch(() => undefined)
-		if (!tx || tx.blockNumber !== null) {
+	async function recover(s: Pending): Promise<void> {
+		if ((await client.getTransactionCount({ address: wallet.account.address, blockTag: "latest" })) > s.nonce) {
 			stranded = undefined
-			return undefined
+			if ((await latestRoot()) === s.root) publish(s)
+			return
 		}
-		const was = {
-			maxFeePerGas: tx.maxFeePerGas ?? tx.gasPrice ?? 0n,
-			maxPriorityFeePerGas: tx.maxPriorityFeePerGas ?? tx.gasPrice ?? 0n,
-		}
-		const fees = outbid(was, await l1FeesPerGas(client, OPS_FEE_CAP_WEI), OPS_FEE_CAP_WEI)
-		o.reprice(s.hash)
-		const hash = await write(s, { ...fees, nonce: tx.nonce })
-		await landed({ ...s, hash }, [hash, s.hash])
-		log(`root ${s.root} posted in ${hash} over ${s.size} labels, in place of ${s.hash} at nonce ${tx.nonce}`)
-		return s.root
+		if (!s.timedOut) return landed(s)
+		const fees = outbid(s.fees, await l1FeesPerGas(client, OPS_FEE_CAP_WEI), OPS_FEE_CAP_WEI)
+		o.path.reprice(s.hashes.at(-1) as Hex)
+		attempted = now()
+		const hash = await write(s.root, s.leaves.length, { ...fees, nonce: s.nonce }).catch((err: unknown) => {
+			stranded = { ...s, fees }
+			throw err
+		})
+		await landed({ ...s, fees, hashes: [...s.hashes, hash] })
+		log(`root ${s.root} posted in ${hash} over ${s.leaves.length} labels, in place of ${s.hashes.join(", ")} at nonce ${s.nonce}`)
 	}
 
-	async function send(want: bigint, size: number): Promise<void> {
-		if (stranded && (await reprice(stranded)) === want) return
-		const hash = await write({ root: want, size }, await l1FeesPerGas(client, OPS_FEE_CAP_WEI))
-		await landed({ hash, root: want, size }, [hash])
-		log(`root ${want} posted in ${hash} over ${size} labels`)
-	}
-
+	/** Posts the whole set unless the registry already holds its root, publishing it once it lands; a stranded post is settled first, alone. */
 	async function post(): Promise<void> {
-		const set = [...scanner.approved(), ...scanner.queued()]
-		const setLeaves = set.map(labels.leafOf)
+		if (stranded) return recover(stranded)
+		const setLeaves = [...scanner.approved(), ...scanner.queued()].map(labels.leafOf)
 		const want = await labels.rootOf(setLeaves)
-		// An earlier post whose receipt wait timed out may have landed since: the registry takes duplicates, so re-read first.
-		const latest = await client.readContract({ address: aspRegistry, abi: REGISTRY_ABI, functionName: "latestASPRoot" }).catch(() => 0n)
-		if (latest !== want) {
-			// Stamped at the write alone: hashing and the re-read spend nothing, and a no-op post leaves the window open.
-			attempted = now()
-			await send(want, set.length)
-		}
-		scanner.commit()
-		leaves = setLeaves
-		root = want
+		// A post whose wait failed in an earlier process may have landed since: the registry takes duplicates, so re-read first.
+		if ((await latestRoot()) === want) return publish({ root: want, leaves: setLeaves })
+		// Stamped at the write alone: hashing and the re-read spend nothing, and a no-op post leaves the window open.
+		attempted = now()
+		const fees = await l1FeesPerGas(client, OPS_FEE_CAP_WEI)
+		const hash = await write(want, setLeaves.length, fees)
+		const nonce = o.path.nonceOf(hash)
+		if (nonce === undefined) throw new Error(`updateASPRoot ${hash} went out without the send path`)
+		await landed({ nonce, fees, hashes: [hash], root: want, leaves: setLeaves, timedOut: false })
+		log(`root ${want} posted in ${hash} over ${setLeaves.length} labels`)
 	}
 
 	return {

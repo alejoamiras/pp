@@ -96,6 +96,9 @@ export type JournalEntry = {
 
 export type SentTx = { hash: Hex; nonce: number; sender: Address }
 
+/** The claim key of `tx`'s sender and nonce. */
+const keyOf = (tx: SentTx) => `${tx.sender.toLowerCase()}:${tx.nonce}`
+
 /** What a repricing of a transaction must keep, and the fees it must exceed. */
 type Terms = { to: string; data: string; value: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }
 
@@ -293,8 +296,10 @@ export class SendPath {
 	private readonly claimed = new Map<string, Hex>()
 	/** Each claimed hash's call and fees, which a repricing of it is held to, and its sender and nonce. */
 	private readonly terms = new Map<Hex, Terms & { key: string }>()
-	/** Per sender and nonce, the hash one repricing may take it in place of, as {@link SendPath.reprice} released it. */
+	/** Per sender and nonce, the holder one repricing may take it from, as {@link SendPath.reprice} released it. */
 	private readonly released = new Map<string, Hex>()
+	/** Per sender and nonce, the repricing under way; it takes the nonce once admitted. */
+	private readonly repricing = new Map<string, Hex>()
 	/** Sends that got a final answer, which the same bytes get again without leaving. */
 	private readonly finals = new Map<Hex, SendPathError>()
 	/** The send under way for each hash; the same bytes sent meanwhile join it. */
@@ -346,6 +351,7 @@ export class SendPath {
 	}
 
 	private admitted(raw: Hex, tx: SentTx, stop?: AbortSignal): Hex {
+		this.endRepricing(tx, true)
 		this.sent.set(tx.hash, tx)
 		if (this.watches.has(tx.hash)) return tx.hash
 		// A watch whose journal fails ends unseen rather than rejecting where nobody may await it.
@@ -378,43 +384,58 @@ export class SendPath {
 		}
 	}
 
-	/** Claims `tx`'s sender and nonce for its hash; another hash at that nonce leaves only as a released repricing. */
+	/**
+	 * Claims `tx`'s sender and nonce for its hash. Another hash at a held nonce leaves only as a released
+	 * repricing of the holder, which takes the nonce once admitted; the same bytes sent again join it.
+	 */
 	private claim(tx: SentTx, raw: Hex): void {
-		const key = `${tx.sender.toLowerCase()}:${tx.nonce}`
+		const key = keyOf(tx)
 		const held = this.claimed.get(key)
 		const terms = termsOf(raw)
-		if (held !== undefined && held !== tx.hash) {
+		if (held !== undefined && held !== tx.hash && this.repricing.get(key) !== tx.hash) {
 			const why = this.unlikeRepricing(key, held, terms)
 			if (why) throw new SendPathError("nonce", `refused: ${tx.hash} would reuse nonce ${tx.nonce}; ${why}`, tx)
 			this.released.delete(key)
+			this.repricing.set(key, tx.hash)
 		}
-		this.claimed.set(key, tx.hash)
+		if (held === undefined) this.claimed.set(key, tx.hash)
 		this.terms.set(tx.hash, { ...terms, key })
 	}
 
-	/** Why `next` may not take the nonce `held` holds, or undefined when it reprices the transaction released there. */
+	/** Why `next` may not take the nonce `held` holds, or undefined when it reprices `held`, which was released. */
 	private unlikeRepricing(key: string, held: Hex, next: Terms): string | undefined {
-		const of = this.released.get(key)
-		const was = of === undefined ? undefined : this.terms.get(of)
-		if (of === undefined || !was) return `this command already sent ${held} at that nonce and is waiting on it`
-		if (next.to !== was.to || next.data !== was.data || next.value !== was.value) return `it does not make the call ${of} makes`
+		const was = this.terms.get(held)
+		if (this.released.get(key) !== held || !was) return `this command already sent ${held} at that nonce and is waiting on it`
+		if (next.to !== was.to || next.data !== was.data || next.value !== was.value) return `it does not make the call ${held} makes`
 		if (next.maxFeePerGas <= was.maxFeePerGas || next.maxPriorityFeePerGas <= was.maxPriorityFeePerGas)
-			return `it does not pay strictly more than ${of} in both fee fields`
+			return `it does not pay strictly more than ${held} in both fee fields`
 		return undefined
 	}
 
+	/** Ends `tx`'s repricing: once admitted it holds the nonce; otherwise the holder stays and may be released again. */
+	private endRepricing(tx: SentTx, admitted: boolean): void {
+		const key = keyOf(tx)
+		if (this.repricing.get(key) !== tx.hash) return
+		this.repricing.delete(key)
+		if (admitted) this.claimed.set(key, tx.hash)
+	}
+
 	/**
-	 * Lets one later transaction take the sender and nonce of `hash`, a transaction this path sent, if it
-	 * makes the same call (to, data and value) at a strictly higher max fee and tip than `hash`; any other
-	 * transaction at that nonce stays refused. A refused repricing leaves the release open, and after one
-	 * that took the nonce but was not admitted, `hash` may be released again.
-	 * @throws SendPathError (`nonce`) when this path never sent `hash`
+	 * Lets one later transaction take the sender and nonce `hash` holds on this path, if it makes the same
+	 * call (to, data and value) at a strictly higher max fee and tip than `hash`. Any other transaction at
+	 * that nonce stays refused, and a refused one leaves the release open.
+	 * @throws SendPathError (`nonce`) when `hash` holds no nonce here: never sent, or since repriced
 	 */
 	reprice(hash: Hex): void {
 		const h = hash.toLowerCase() as Hex
 		const t = this.terms.get(h)
-		if (!t) throw new SendPathError("nonce", `refused: ${h} holds no nonce on this send path`)
+		if (!t || this.claimed.get(t.key) !== h) throw new SendPathError("nonce", `refused: ${h} holds no nonce on this send path`)
 		this.released.set(t.key, h)
+	}
+
+	/** The nonce `hash` was admitted at on this path, if it was. */
+	nonceOf(hash: Hex): number | undefined {
+		return this.sent.get(hash.toLowerCase() as Hex)?.nonce
 	}
 
 	/** One past the highest nonce `sender` was admitted at, if any. */
@@ -443,7 +464,12 @@ export class SendPath {
 		this.claim(tx, raw)
 		const under = this.inflight.get(tx.hash)
 		if (under) return under
-		const run = this.attempts(raw, tx, stop).finally(() => this.inflight.delete(tx.hash))
+		const run = this.attempts(raw, tx, stop)
+			.catch((e: unknown) => {
+				this.endRepricing(tx, false)
+				throw e
+			})
+			.finally(() => this.inflight.delete(tx.hash))
 		this.inflight.set(tx.hash, run)
 		return run
 	}
@@ -501,7 +527,8 @@ export class SendPath {
 		const start = Date.now()
 		let pushedAt = start
 		let pushes = 0
-		const halted = () => this.closed || stop?.aborted === true
+		// A repricing that took the nonce ends this watch too, so these bytes never go out in its place.
+		const halted = () => this.closed || stop?.aborted === true || this.claimed.get(keyOf(tx)) !== tx.hash
 		while (!halted()) {
 			if (await this.visibleOnRead(tx)) {
 				this.note(tx, "read", `visible after ${Date.now() - start} ms`)
@@ -520,8 +547,14 @@ export class SendPath {
 			}
 			await idle(this.o.visibilityPollMs)
 		}
-		this.note(tx, "read", halted() ? "watch closed" : `not visible after ${pushes} re-pushes`)
+		this.note(tx, "read", this.watchEnd(tx, halted(), pushes))
 		return undefined
+	}
+
+	/** The send log's words for why a watch ended. */
+	private watchEnd(tx: SentTx, halted: boolean, pushes: number): string {
+		if (this.claimed.get(keyOf(tx)) !== tx.hash) return "watch ended: a repricing holds its nonce"
+		return halted ? "watch closed" : `not visible after ${pushes} re-pushes`
 	}
 
 	/** The ms from admission until the read endpoint showed `hash`, or undefined if it never did or the path closed. */

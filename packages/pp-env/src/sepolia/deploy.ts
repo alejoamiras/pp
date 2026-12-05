@@ -38,8 +38,6 @@ export async function deployPoolOn(o: DeployPoolOnOptions): Promise<SepoliaPool>
 	const journalPath = join(o.runDir, "send-path.jsonl")
 	// One path for forge's sends and the wallet's after them: a lagging read endpoint cannot hand the
 	// wallet a nonce forge already used, since the path floors the count and refuses a second hash at it.
-	// Its sends after forge's carry no fee cap, so a fee spike cannot strand a pool forge deployed: the
-	// deployer's balance bounds them.
 	const { wallet, path } = sepoliaWallet({
 		account,
 		rpcUrl: o.rpcUrl,
@@ -80,8 +78,9 @@ async function finish(
 	before: bigint,
 	log: (line: string) => void,
 ): Promise<SepoliaPool> {
-	// These four sends carry no fee caps on purpose: a fee spike must not strand a pool forge already
-	// deployed, and the pool deployer's balance is their ceiling.
+	// These four sends carry no fee cap on purpose (the wallet's is maxUint256): a fee spike must not strand
+	// a pool forge already deployed, and the pool deployer's balance is their ceiling. Their tip is still
+	// the wallet's floored one.
 	if (o.postman !== undefined) {
 		const hash = await wallet.writeContract({
 			address: deployment.accessRouter,

@@ -8,12 +8,13 @@ import { join, resolve } from "node:path"
 import { type ParseArgsConfig, parseArgs } from "node:util"
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
+import { FeeCapError } from "@pp/pp-env/l1-fees"
 import { createPublicClient, type PublicClient } from "viem"
 import { assertForkNode, assertL1Chain, assertNode, assertNoSeed, assertTransport, GuardError, type Mode } from "../guards"
 import { firstLine, refusalLine } from "../errors"
 import { redact } from "../redact"
 import { generationName, parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
-import { l1Chain, l1Read, sendRpcOf } from "./wallet"
+import { l1Chain, l1Read, type Pricing, sendRpcOf } from "./wallet"
 
 type Options = NonNullable<ParseArgsConfig["options"]>
 
@@ -65,13 +66,13 @@ export function loadDeployment(path: string): TestnetDeployment {
 
 /**
  * Clients over the file's endpoints; L1 reads outlast a lagging backend at the public chain's polling
- * interval, and its fee estimates are {@link l1Chain}'s under `feeCap`. CCIP-read is off: a contract the
+ * interval, and its fee estimates are {@link l1Chain}'s under `pricing`. CCIP-read is off: a contract the
  * operator controls could otherwise answer a read with an `OffchainLookup` revert and have this process
  * fetch a URL of its choosing.
  */
-export function clientsOf(d: TestnetDeployment, feeCap?: bigint) {
+export function clientsOf(d: TestnetDeployment, pricing?: Pricing) {
 	const l1 = createPublicClient({
-		chain: l1Chain(d, feeCap),
+		chain: l1Chain(d, pricing),
 		transport: l1Read(d.network.l1Rpc),
 		pollingInterval: PUBLIC_CHAIN_TIMING.pollingIntervalMs,
 		ccipRead: false,
@@ -196,13 +197,21 @@ export function logDetail(e: unknown): void {
 }
 
 /** Runs a CLI body: a guard refusal exits 2 with its reason, any other failure 1, and `body`'s code otherwise. */
+/** pp-env's fee-cap refusal anywhere in `e`'s cause chain, as viem wraps it: nothing was signed. */
+function feeCapIn(e: unknown): FeeCapError | undefined {
+	for (let c = e, depth = 0; c instanceof Error && depth < 16; c = c.cause, depth++) if (c instanceof FeeCapError) return c
+	return undefined
+}
+
 export async function main(body: () => Promise<number | undefined>): Promise<never> {
 	try {
 		assertNoSeed(process.env)
 		process.exit((await body()) ?? 0)
 	} catch (e) {
-		const refused = e instanceof GuardError
-		logLine(refused ? refusalLine(e) : `failed: ${firstLine(e)}`)
-		process.exit(refused ? 2 : 1)
+		const fee = feeCapIn(e)
+		const refusal =
+			e instanceof GuardError ? e : fee && new GuardError("fees", `${fee.message}; wait for fees to fall, then run it again`)
+		logLine(refusal ? refusalLine(refusal) : `failed: ${firstLine(e)}`)
+		process.exit(refusal ? 2 : 1)
 	}
 }

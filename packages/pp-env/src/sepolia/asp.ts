@@ -1,5 +1,5 @@
 import { EvmDeploymentSnapshotSource } from "#ppv2/mock-asp/evm"
-import type { Address, Hex, PublicClient } from "viem"
+import type { Address, PublicClient } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { createApprover, planAssociationSet } from "./approver.ts"
 import { hasPostman, SEPOLIA } from "./chain.ts"
@@ -43,8 +43,7 @@ export async function startMockAsp(o: StartMockAspOptions): Promise<MockAsp> {
 		...(o.journalPath && { journal: journalTo(o.journalPath) }),
 	})
 	const labels = await createLabels(o.postmanKey, o.onSecret)
-	const reprice = (stranded: Hex) => path.reprice(stranded)
-	const approver = createApprover({ client, wallet, reprice, labels, ...depositorsOf(o), deployment: o.deployment, log })
+	const approver = createApprover({ client, wallet, path, labels, ...depositorsOf(o), deployment: o.deployment, log })
 	await approver.tick()
 	const snapshots = new EvmDeploymentSnapshotSource({ chainId: SEPOLIA, deploymentBlock: o.deployment.deployBlock })
 	const front = startFront({

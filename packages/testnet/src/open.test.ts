@@ -82,10 +82,11 @@ describe("openFunded", () => {
 		])
 	})
 
-	it("signs nothing while the next block's base fee is at or above the operational cap", async () => {
-		const { hash, signed } = await run(endpoint(4, [4], 10n ** 9n), endpoint(4, [4], 10n ** 9n))
+	it("signs nothing while twice the next base fee plus the tip passes the operational cap", async () => {
+		const half = 500_000_000n
+		const { hash, signed } = await run(endpoint(4, [4], half), endpoint(4, [4], half))
 		expect([String(hash), signed]).toEqual([
-			expect.stringMatching(/gas: the next block's base fee is 1000000000 wei, .* run open again/),
+			expect.stringMatching(/gas: a send now takes a max fee of 1001000000 wei .* above its cap of 1000000000 wei; .*run open again/),
 			[],
 		])
 	})

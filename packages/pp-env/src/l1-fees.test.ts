@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test"
-import { createPublicClient, createWalletClient, custom, toHex } from "viem"
+import { createPublicClient, createWalletClient, custom, maxUint256, toHex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { FeeCapError, l1ChainFees, l1FeesPerGas, MIN_TIP_WEI, OPS_FEE_CAP_WEI, outbid } from "./l1-fees.ts"
 import { stub } from "./send-path.fixtures.ts"
@@ -71,17 +71,22 @@ describe("an L1 send's fees", () => {
 		expect(await reader.estimateFeesPerGas()).toEqual({ maxPriorityFeePerGas: MIN_TIP_WEI, maxFeePerGas: 1_176_000n })
 	})
 
-	it("hold to the caller's cap, and refuse before signing when the next base fee reaches it", async () => {
+	it("refuse before signing when the price with its headroom passes an operational cap, and clamp a pause's to its own", async () => {
 		const cap = 1_000_000_000n
-		const near = endpoint({ base: 900_000_000n, tips: Array(20).fill(300_000_000n) })
-		expect(await prepared(near, l1ChainFees(cap))).toMatchObject({ maxFeePerGas: cap, maxPriorityFeePerGas: 300_000_000n })
-		const at = endpoint({ base: cap, tips: [] })
-		expect(await prepared(at, l1ChainFees(cap)).catch((e: Error) => [e.name, e.message])).toEqual([
+		// Under the cap only with the headroom cut, which would leave a 1-wei tip near it: refused whole.
+		const near = endpoint({ base: 499_999_999n, tips: Array(20).fill(10_000n) })
+		expect(await prepared(near, l1ChainFees(cap)).catch((e: Error) => [e.name, e.message])).toEqual([
 			"FeeCapError",
-			`the next block's base fee is ${cap} wei, at or above this send's cap of ${cap} wei`,
+			`a send now takes a max fee of 1000999998 wei (twice the next base fee of 499999999 wei, plus a 1000000 wei tip), above its cap of ${cap} wei`,
 		])
-		// The pause's own cap admits what the operational one refuses.
-		expect(await prepared(at, l1ChainFees(9n * cap))).toMatchObject({ maxFeePerGas: 2n * cap + MIN_TIP_WEI })
+		const fits = endpoint({ base: 499_000_000n, tips: Array(20).fill(10_000n) })
+		expect(await prepared(fits, l1ChainFees(cap))).toMatchObject({ maxFeePerGas: 999_000_000n, maxPriorityFeePerGas: MIN_TIP_WEI })
+		// A pause signs whatever the price: its max fee held to 9 gwei, its tip never above that.
+		const spike = endpoint({ base: 12n * cap, tips: Array(20).fill(20n * cap) })
+		expect(await prepared(spike, l1ChainFees(9n * cap, "clamp"))).toMatchObject({
+			maxFeePerGas: 9n * cap,
+			maxPriorityFeePerGas: 9n * cap,
+		})
 	})
 
 	it("replace a pending send strictly above it in both fields, at the fresh estimate when that is higher, never past the cap", () => {
@@ -101,13 +106,21 @@ describe("an L1 send's fees", () => {
 	it("price every send of the wallet pp-env builds for Sepolia, the seed's approval and deposit among them", async () => {
 		const node = stub()
 		afterAll(() => node.stop())
-		const answers = answersOf({ base: 88_000n, tips: Array(20).fill(10_000n) })
-		node.set((m) => ({ result: answers[m] ?? null }))
-		const { wallet, path } = sepoliaWallet({ account: ACCOUNT, rpcUrl: node.url, sendRpcUrl: node.url })
-		expect(await wallet.prepareTransactionRequest({ to: ACCOUNT.address, value: 1n })).toMatchObject({
-			maxPriorityFeePerGas: MIN_TIP_WEI,
-			maxFeePerGas: 176_000n + MIN_TIP_WEI,
-		})
-		path.close()
+		const at = (base: bigint) => {
+			const answers = answersOf({ base, tips: Array(20).fill(10_000n) })
+			node.set((m) => ({ result: answers[m] ?? null }))
+		}
+		const prepare = async (feeCap?: bigint) => {
+			const { wallet, path } = sepoliaWallet({ account: ACCOUNT, rpcUrl: node.url, sendRpcUrl: node.url, ...(feeCap && { feeCap }) })
+			const out = await wallet.prepareTransactionRequest({ to: ACCOUNT.address, value: 1n }).catch((e: Error) => e.name)
+			path.close()
+			return out
+		}
+		at(88_000n)
+		expect(await prepare()).toMatchObject({ maxPriorityFeePerGas: MIN_TIP_WEI, maxFeePerGas: 176_000n + MIN_TIP_WEI })
+		// The pool deploy's sends after forge's lift the cap alone: past 1 gwei they still go, at the floor tip, not 2 wei.
+		at(5_000_000_000n)
+		expect(await prepare()).toBe("FeeCapError")
+		expect(await prepare(maxUint256)).toMatchObject({ maxPriorityFeePerGas: MIN_TIP_WEI, maxFeePerGas: 10_000_000_000n + MIN_TIP_WEI })
 	})
 })

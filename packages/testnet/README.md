@@ -78,9 +78,10 @@ pool Forge deployed; the pool deployer's balance bounds them.
 Every other send, and every fee estimate a command reads, is priced by `@pp/pp-env/l1-fees`: a tip from
 the last 20 blocks (the median of each block's 25th-percentile tip, never under 1,000,000 wei) rather than
 the endpoint's suggestion, which on Sepolia is 2 wei, and a max fee of twice the next base fee plus that
-tip. The max fee is capped at 1 gwei, and a command whose next base fee reaches that cap refuses before
-signing; `pause` alone prices under its own 9 gwei cap, the estimate the guardian is funded to replace a
-pause through. `open` signs at exactly those fees. Each keyed run logs every send's hash and
+tip. A command whose max fee would pass 1 gwei refuses before signing (exit 2, as `fees`, or `gas` for
+`open`), rather than sign with its headroom or tip cut short. `pause` alone never refuses: a safety pause
+must sign in a spike, so its estimate is clamped to 9 gwei, the estimate the guardian is funded to replace
+a pause through, before its own factor of 2 (4 for a replacement). `open` signs at exactly those fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`
 sends through the same endpoint, so it needs it up.
