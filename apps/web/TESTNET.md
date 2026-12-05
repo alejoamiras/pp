@@ -206,7 +206,10 @@ entries differ:
   in its deployment file), each post carrying every change it can match by then. A label approved or
   shielded just after a change post waits up to about 10 minutes for the next, usually overlapping the
   wait for the ask; a shield's label, which needs no ask, takes up to about 10 minutes instead of about
-  30 seconds. A change that drops a label posts at once. No list ages out, so the bot sends no
+  30 seconds. A change that drops a label posts at once when the bot knows the lists behind the
+  current record. **Known limit:** over lists it does not know, such as those of a send that landed
+  after the bot stopped tracking it, or of a record an Aztec rewind brought back, a removal waits for
+  the cadence like an addition, up to about 10 minutes. No list ages out, so the bot sends no
   heartbeat and posts nothing while the lists stay the same. While the operator's root moves faster
   than the bot can match, a due change goes out with the last root it matched, which can leave a newer
   approval for a later post. Until that post, a deposit approved since the last one shows as "Not found in the latest list" ("Not enabled
@@ -214,7 +217,9 @@ entries differ:
 - The own pool's bot batches the same way, at most once every 2 minutes of Aztec chain time
   (`botListCadenceSec: 120` in `testnet-own-g5.json`): a label approved or shielded within 2 minutes of
   its last change post waits for the next. Chain time moves in 72-second slots, so a shield's label
-  takes up to about 3 minutes instead of about 30 seconds. A change that drops a label posts at once.
+  takes up to about 3 minutes instead of about 30 seconds. A change that drops a label posts at once
+  when the bot knows the lists behind the current record; otherwise it waits for the 2-minute cadence,
+  the same known limit as pool1's.
 
 ### Entries
 
