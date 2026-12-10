@@ -50,28 +50,28 @@ export function requestLabel(a: { token: AztecAddress; birthSecret: bigint }): b
 	return poseidon2HashWithSeparator([a.token, secretFr(a.birthSecret)], DOM_SEP__PP_REQUEST_LABEL).toBigInt()
 }
 
-/** The inner nullifier of a request's birth; the protocol silos it by the token's address. */
+/** The inner nullifier of an earlier request's birth, which a sealed request no longer pushes; the protocol silos it by the token's address. */
 export function requestNullifier(a: { birthSecret: bigint }): bigint {
 	return poseidon2HashWithSeparator([secretFr(a.birthSecret)], DOM_SEP__PP_REQUEST_NULLIFIER).toBigInt()
 }
 
-/** The siloed request nullifier, which the opening transaction carries. */
+/** The siloed request nullifier, which an earlier request's opening carries and a sealed one does not. */
 export async function siloedRequestNullifier(a: { token: AztecAddress; birthSecret: bigint }): Promise<bigint> {
 	return (await siloNullifier(a.token, new Fr(requestNullifier(a)))).toBigInt()
 }
 
-/** The hash of a request's payment key, which the intake sees; the key itself travels only in the code. */
+/** The hash of a request's payment key, bound into its validity nullifier; the key itself travels only in the code. */
 export function requestKeyHash(a: { key: bigint }): bigint {
 	return poseidon2HashWithSeparator([new Fr(assertField(a.key, "key", true))], DOM_SEP__PP_REQUEST_KEY).toBigInt()
 }
 
-/** The inner validity nullifier an opening pushes: the commitment, the key's hash and the intake. */
+/** The inner validity nullifier an earlier request's opening pushes: the commitment, the key's hash and the intake. A sealed opening pushes `requestSealedValidity`. */
 export function requestValidity(a: { commitment: bigint; keyHash: bigint; intake: AztecAddress }): bigint {
 	const fields = [new Fr(assertField(a.commitment, "commitment")), new Fr(assertField(a.keyHash, "keyHash", true)), a.intake]
 	return poseidon2HashWithSeparator(fields, DOM_SEP__PP_REQUEST_VALIDITY).toBigInt()
 }
 
-/** The siloed validity nullifier, which the opening transaction carries. */
+/** The siloed validity nullifier, which an earlier request's opening carries. */
 export async function siloedRequestValidity(a: {
 	token: AztecAddress
 	commitment: bigint
