@@ -80,7 +80,8 @@ describe("the canary's attach and account steps", () => {
 		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
 		onTestFinished(() => quiet.mockRestore())
 		const stop = vi.fn(async () => {})
-		m.watchLists.mockResolvedValue({ overlap: [], shields: { kind: "counted", count: 2n }, birthBound: "within", headroom: 1n })
+		const counted = { kind: "counted", count: 1n }
+		m.watchLists.mockResolvedValue({ overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n })
 		await expect(runCanary(context(stop) as never)).rejects.toThrow("no account")
 		const signature = await privateKeyToAccount(OWNER_KEY).signTypedData(secretDerivationTypedData(PAYEE))
 		const { signingKey, secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(SECRET))
@@ -91,13 +92,19 @@ describe("the canary's attach and account steps", () => {
 		)
 	})
 
-	it("fails on more births than counted shields, a shield history not served whole, or a snapshot that is not the record's", async () => {
+	it("fails on more births than counted shields and payments, a history not served whole, or a snapshot that is not the record's", async () => {
 		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
 		onTestFinished(() => quiet.mockRestore())
-		const over = { overlap: [], shields: { kind: "counted", count: 1n }, birthBound: "over", headroom: 1n }
-		const unknown = { overlap: [], shields: { kind: "indeterminate", reason: "pruned" }, birthBound: "indeterminate", headroom: 1n }
+		const none = { kind: "counted", count: 0n }
+		const over = { overlap: [], shields: { kind: "counted", count: 1n }, payments: none, birthBound: "over", headroom: 1n }
+		const pruned = { kind: "indeterminate", reason: "pruned" }
+		const unknown = { overlap: [], shields: pruned, payments: none, birthBound: "indeterminate", headroom: 1n }
 		const cases: [string, () => void, RegExp | string][] = [
-			["over", () => m.watchLists.mockResolvedValue(over), /^BIRTHS_OVER_SHIELDS: 2 births declared, 1 shields landed$/],
+			[
+				"over",
+				() => m.watchLists.mockResolvedValue(over),
+				/^BIRTHS_OVER_SOURCES: 2 births declared, 1 shields and 0 request payments landed$/,
+			],
 			[
 				"not the record's",
 				() => m.watchLists.mockRejectedValue(new SnapshotError("SizeMismatch", "birthSize")),
@@ -106,7 +113,7 @@ describe("the canary's attach and account steps", () => {
 			[
 				"indeterminate",
 				() => m.watchLists.mockResolvedValue(unknown),
-				/^SHIELD_HISTORY_MISSING: no whole ShieldDebited history from block 1 through block \d+: pruned$/,
+				/^BIRTH_HISTORY_MISSING: no whole ShieldDebited history from block 1 through block \d+: pruned$/,
 			],
 		]
 		for (const [name, arrange, refusal] of cases) {
