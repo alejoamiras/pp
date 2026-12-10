@@ -1,8 +1,8 @@
 /**
  * `@pp/labelled-token/testing`: what another package's network suite needs to run births against this
  * token on a `@pp/bridge-core/sandbox` network: deploy the stage with a real registry, post roots and
- * move the intake, fund and shield, open and pay requests, and read the announcements, the debit, the
- * payments and the nullifiers. Run it under
+ * move the intake, fund and shield, open and pay requests, derive a request's label as the intake, and read
+ * the announcements, the debit, the payments and the nullifiers. Run it under
  * Bun, as this package's suites run: its imports are extensionless TypeScript, which native Node cannot load.
  * The wallet internals it uses are re-checked on every `@aztec-labs` bump (see `internals.ts`).
  */
@@ -23,12 +23,10 @@ export {
 	openRequest,
 	openRequests,
 	payRequest,
-	type RequestAnnouncement,
 	type RequestCode,
 	type RequestPaid,
-	requestAnnouncementEvent,
-	requestAnnouncements,
 	requestCodes,
+	requestLabelOf,
 	requestOpenedEvent,
 	requestPaid,
 	requestPaidEvent,

@@ -32,15 +32,13 @@ use aztec::{
     },
     standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
     test::helpers::txe_oracles::{get_last_tx_effects, TxEffects},
-    utils::point::point_from_x_coord_and_sign,
 };
 use pp_hash::{
     birth::{
         DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL, DOM_SEP__PP_BIRTH_NULLIFIER, DOM_SEP__PP_REQUEST_COMPLETION,
         DOM_SEP__PP_REQUEST_EPHEMERAL, DOM_SEP__PP_REQUEST_KEY, DOM_SEP__PP_REQUEST_LABEL,
         DOM_SEP__PP_REQUEST_NULLIFIER, DOM_SEP__PP_REQUEST_SEALED_VALIDITY, DOM_SEP__PP_REQUEST_SECRET,
-        DOM_SEP__PP_REQUEST_VALIDITY, note_commitment, request_ephemeral_nullifier, request_key_hash, request_label,
-        request_secret,
+        DOM_SEP__PP_REQUEST_VALIDITY, note_commitment, request_ephemeral_nullifier, request_key_hash,
     },
     hash_1,
     MAX_DEPTH,
@@ -103,15 +101,9 @@ unconstrained fn codes_of(s: Setup, owner: AztecAddress) -> BoundedVec<Code, 5> 
     out
 }
 
-/// The label `holder` derives from a payment's `eph_x` with its own address secret, as the intake does.
+/// The label `holder` derives from a payment's `eph_x` with its own address secret, through the token's view.
 unconstrained fn derived_label(s: Setup, holder: AztecAddress, eph_x: Field) -> Field {
-    s.env.utility_context_at(
-        s.token,
-        |_| {
-            let eph_pk = point_from_x_coord_and_sign(eph_x, true).unwrap();
-            request_label(s.token, request_secret(get_shared_secret(holder, eph_pk, s.token).unwrap()))
-        },
-    )
+    s.env.execute_utility(LabelledToken::at(s.token).request_label_of(holder, eph_x))
 }
 
 /// A second payer, `payer`, holding 20 publicly.
@@ -292,10 +284,10 @@ unconstrained fn pay_request_reveals_payer_amount_commitment_and_ephemeral_key_o
     assert_public_logs(
         s,
         [
-            3, s.token.to_field(), compute_log_tag(c, DOM_SEP__NOTE_COMPLETION_LOG_TAG), slot, 30, 5,
-            s.token.to_field(), event_tag("RequestPaid(Field,(Field),u128,Field)"), c, s.user.to_field(), 30,
-            code.eph_x, 4, s.token.to_field(), event_tag("Transfer((Field),(Field),u128)"), s.user.to_field(),
-            SENTINEL, 30,
+            3, s.token.to_field(), compute_log_tag(c, DOM_SEP__NOTE_COMPLETION_LOG_TAG), slot, 30, 6,
+            s.token.to_field(), event_tag("RequestPaid(Field,(Field),u128,Field,(Field))"), c, s.user.to_field(),
+            30, code.eph_x, s.admin.to_field(), 4, s.token.to_field(), event_tag("Transfer((Field),(Field),u128)"),
+            s.user.to_field(), SENTINEL, 30,
         ],
     );
     let done = compute_siloed_nullifier(s.token, PartialLabelledNote { commitment: c }.completion_nullifier());

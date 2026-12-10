@@ -30,9 +30,10 @@ pub contract LabelledToken {
             functions::{external, initializer, internal, only_self, view},
             storage::storage,
         },
-        oracle::random::random,
+        oracle::{random::random, shared_secret::get_shared_secret},
         protocol::{address::AztecAddress, traits::{Deserialize, FromField, Packable, Serialize}},
         state_vars::{Map, Owned, PublicImmutable, PublicMutable, StateVariable},
+        utils::point::point_from_x_coord_and_sign,
     };
     use compressed_string::FieldCompressedString;
     use pp_hash::birth::{
@@ -85,16 +86,18 @@ pub contract LabelledToken {
         eph_x: Field,
     }
 
-    /// The public side of a paid request: the payer, the amount, the commitment it completed and the x of the
-    /// request's ephemeral key. The commitment hides the recipient and the label from all but whoever reads
-    /// the request's `RequestOpened`; the registry's birth intake derives the label from `eph_x` and its own
-    /// address secret, and a root post that adds only the label's leaf can tie this payment to that leaf.
+    /// The public side of a paid request: the payer, the amount, the commitment it completed, the x of the
+    /// request's ephemeral key and the birth intake the payment checked, the registry's at the time. The
+    /// commitment hides the recipient and the label from all but whoever reads the request's `RequestOpened`;
+    /// that intake derives the label from `eph_x` and its own address secret, and a root post that adds only
+    /// the label's leaf can tie this payment to that leaf.
     #[event]
     struct RequestPaid {
         commitment: Field,
         payer: AztecAddress,
         amount: u128,
         eph_x: Field,
+        intake: AztecAddress,
     }
 
     /// Read together in private, so one immutable holds both. `registry` is zero in a generation that
@@ -341,9 +344,9 @@ pub contract LabelledToken {
         let shared = derive_ecdh_shared_secret(eph_sk, intake_point.unwrap().inner);
         let label = request_label(self.address, request_secret(compute_app_siloed_shared_secret(shared, self.address)));
         assert(label != 0, "zero label");
-        // Safety: the recipient proves this. A guessable key lets its guesser pay, which only spends the
-        // request; a guessable randomness only exposes its own label and address.
+        // Safety: the recipient proves this. A guessable key lets its guesser pay, which only spends the request.
         let key = unsafe { random() };
+        // Safety: the owner proves this, and a guessable value only exposes its own label and address.
         let randomness = unsafe { random() };
         let partial = PartialLabelledNote::new(self.context, owner, label, randomness);
         let key_hash = request_key_hash(key);
@@ -384,7 +387,7 @@ pub contract LabelledToken {
             amount,
         );
         self.internal._debit_public(payer, amount);
-        self.emit(RequestPaid { commitment, payer, amount, eph_x });
+        self.emit(RequestPaid { commitment, payer, amount, eph_x, intake });
         self.emit(Transfer { from: payer, to: PRIVATE_ADDRESS_MAGIC_VALUE, amount });
     }
 
@@ -487,6 +490,18 @@ pub contract LabelledToken {
     #[view]
     fn decimals() -> u8 {
         self.storage.decimals.read()
+    }
+
+    /// The label of the request whose payment names `eph_x`, as `intake` derives it: from the ECDH between its
+    /// address secret and `E`, which its PXE computes without revealing the secret. Fails unless the PXE holds
+    /// `intake`'s keys, and for an `eph_x` that is no curve point's x.
+    #[external("utility")]
+    unconstrained fn request_label_of(intake: AztecAddress, eph_x: Field) -> Field {
+        let eph_pk = point_from_x_coord_and_sign(eph_x, true);
+        assert(eph_pk.is_some(), "invalid ephemeral key");
+        let shared = get_shared_secret(intake, eph_pk.unwrap(), self.address);
+        assert(shared.is_some(), "no keys for the intake");
+        request_label(self.address, request_secret(shared.unwrap()))
     }
 
     /// Every private note of `owner`, all labels.

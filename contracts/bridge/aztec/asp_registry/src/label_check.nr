@@ -2,8 +2,7 @@
 //!
 //! Time rules, in seconds:
 //! - a post lands only while `now - root_time <= MAX_OBSERVATION_LAG`;
-//! - a checked spend expires by `anchor + SPEND_WINDOW`, a shield or request opening by
-//!   `anchor + INTAKE_WINDOW`;
+//! - a checked spend expires by `anchor + SPEND_WINDOW`, a shield by `anchor + INTAKE_WINDOW`;
 //! - a record has no age limit: if posts stop, its two roots stay spendable.
 
 use crate::AspRootRegistry::{self, RECORD_FIELDS, RootRecord};
@@ -22,8 +21,8 @@ pub global MAX_OBSERVATION_LAG: u64 = 1800;
 // marks a checked spend of this token to anyone who reads the transaction, unless another bound in the
 // same transaction is earlier.
 pub global SPEND_WINDOW: u64 = 600;
-// One of the PXE's expiry steps (3600, 1800, 1 s), so the deadline survives exactly; shields and request
-// openings share their offset with every transaction whose expiry is 30 to under 60 minutes away.
+// One of the PXE's expiry steps (3600, 1800, 1 s), so the deadline survives exactly; shields share their
+// offset with every transaction whose expiry is 30 to under 60 minutes away.
 pub global INTAKE_WINDOW: u64 = 1800;
 
 /// The roots a checked spend may prove against at its anchor: the record's `root`, and `prior_root` unless
