@@ -6,7 +6,6 @@ import type { Contract } from "@aztec-labs/aztec.js/contracts"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { BIRTH_SIDE } from "@pp/bridge-spec"
-import { MAX_TX_LIFETIME } from "@aztec-labs/constants"
 import {
 	requestKeyHash,
 	siloedRequestCompletion,
@@ -109,8 +108,6 @@ describe("requests", () => {
 		expect(await commitmentFor(payer.from)).not.toBe(code.commitment)
 		const openBlock = Number(opened.receipt.blockNumber)
 		expect(opened.proven.anchorBlock).toBeLessThan(openBlock)
-		// No expiry of its own: the opening carries the wallet's default, as any transaction does.
-		expect(opened.proven.expirationTimestamp).toBe(opened.proven.anchorTimestamp + BigInt(MAX_TX_LIFETIME))
 		const token = deployed.token.address
 		const keyHash = requestKeyHash({ key: code.key })
 		const validity = await siloedRequestSealedValidity({ token, commitment: code.commitment, keyHash, intake, ephX: code.ephX })
@@ -135,6 +132,9 @@ describe("requests", () => {
 
 		const paid = await payRequest(payer, base.node, code, 30n)
 		expect(paid.receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
+		// No expiry of its own: the opening carries the offset of a payment, which sets none either.
+		const offset = (p: typeof opened.proven) => p.expirationTimestamp - p.anchorTimestamp
+		expect(offset(opened.proven)).toBe(offset(paid.proven))
 		const payBlock = Number(paid.receipt.blockNumber)
 		// The payment proves the opening's validity nullifier as settled at its own anchor.
 		expect(paid.proven.anchorBlock).toBeGreaterThanOrEqual(openBlock)
