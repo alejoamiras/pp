@@ -1,5 +1,6 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import type { BirthAnnouncement, PaidLog, Receipt, RequestAnnouncement, RequestPaid, ShieldDebited } from "../check"
+import { requestLabel, requestSecret } from "@pp/bridge-spec/birth"
+import type { BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "../check"
 import type { BirthPin, BirthSource } from "../source"
 import type { ReferenceSource } from "./reference"
 
@@ -12,8 +13,10 @@ export type ModelTx = {
 	paid: PaidLog[]
 	debits: ShieldDebited[]
 	births: BirthAnnouncement[]
-	requests: RequestAnnouncement[]
 }
+
+/** The label the model's intake derives from `ephX`: the ECDH stands in as the identity, which the TXE suite covers. */
+export const labelOf = (token: AztecAddress, ephX: bigint): bigint => requestLabel({ token, birthSecret: requestSecret({ shared: ephX }) })
 
 export type ModelBlock = { number: number; hash: string; parent: ModelBlock | null; txs: ModelTx[] }
 
@@ -134,9 +137,9 @@ function honestReceipt(chain: Chain, top: ModelBlock, token: AztecAddress, txHas
 export function referenceView(chain: Chain, top: ModelBlock): ReferenceSource {
 	return {
 		announcements: async (token, toBlock) => events(chain, top, token, toBlock, (tx) => tx.births),
-		requests: async (token, toBlock) => events(chain, top, token, toBlock, (tx) => tx.requests),
 		payments: async (token, toBlock) => paidEvents(chain, top, token, 1, toBlock),
 		receipt: async (token, txHash, pin) => honestReceipt(chain, top, token, txHash, pin),
+		requestLabel: async (token, ephX) => labelOf(token, ephX),
 	}
 }
 
@@ -221,12 +224,10 @@ export class ModelSource implements BirthSource {
 		)
 	}
 
-	async requests(token: AztecAddress, toBlock: number) {
-		const f = this.fault(["throw", "omit", "move", "split"])
-		return this.distort(
-			f,
-			events(this.chain, this.chain.tip, token, toBlock, (tx) => tx.requests),
-		)
+	/** The intake's PXE deriving a label, which can fail like a receipt read. */
+	async requestLabel(token: AztecAddress, ephX: bigint): Promise<bigint> {
+		this.fault(["throw"], this.receiptRate)
+		return labelOf(token, ephX)
 	}
 
 	private distort<T extends { at: { block: number; hash: string } }>(f: Fault | null, found: T[]): T[] {

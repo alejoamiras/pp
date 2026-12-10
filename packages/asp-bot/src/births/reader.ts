@@ -2,20 +2,20 @@ import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Receipt } from "./check"
 import { combine, type Refused, type Tally } from "./combine"
 import { judgeToken, type TokenTick } from "./judge"
-import { absorb, emptyFacts, factCount, factsThrough, type Generation, paymentKey, type TokenFacts } from "./kept"
+import { absorb, type Candidate, emptyFacts, factCount, factsThrough, type Generation, paymentKey, type TokenFacts } from "./kept"
 import { Limiter } from "./limit"
 import { type BirthPin, type BirthSource, sameBlock } from "./source"
 import { fixed } from "../error-text"
 
-export type { BirthPin, BirthSource, FoundBirth, FoundRequest } from "./source"
+export type { BirthPin, BirthSource, FoundBirth } from "./source"
 
 /** How a tick's facts relate to the last committed ones: kept whole, kept up to the proven block, or none kept. */
 export type Rescan = "none" | "rollback" | "full"
 
 /**
- * `births` and `requests` count the events judged, kept ones the PXE no longer returned included; `fresh` the
- * receipts read; `refused` the refusals judged, logged or not; `paidEvents` the candidate payments known after the
- * tick; `syncMs` the PXE sync.
+ * `births` counts the shields judged, kept ones the PXE no longer returned included, and `requests` the commitments
+ * with a candidate payment; `fresh` the receipts read; `refused` the refusals judged, logged or not; `paidEvents` the
+ * candidate payments known after the tick; `syncMs` the PXE sync.
  */
 export type BirthCounts = {
 	births: number
@@ -160,20 +160,19 @@ export class BirthReader {
 				// The page for a block is read once, so one that contradicts itself or a kept verdict fails the tick. A candidate
 				// kept without a verdict may carry a block an earlier page misreported, which a later page may correct; refusing
 				// that would fail every tick from then on.
-				const txs = staged.paidIn.get(p.commitment) ?? new Map<string, number>()
-				const block = txs.get(p.txHash) ?? p.block
+				const txs = staged.paidIn.get(p.commitment) ?? new Map<string, Candidate>()
+				const block = txs.get(p.txHash)?.block ?? p.block
 				const proven = facts.payments.has(paymentKey(p.commitment, p.txHash))
 				if (p.block < base.from || p.block > pin.number || block !== p.block || proven) {
 					throw fixed(
 						new Error(`payment query for blocks ${base.from} to ${pin.number} placed tx ${p.txHash} in block ${p.block}`),
 					)
 				}
-				staged.paidIn.set(p.commitment, txs.set(p.txHash, p.block))
+				staged.paidIn.set(p.commitment, txs.set(p.txHash, { block: p.block, ephX: p.ephX }))
 			}
 		}
 		const births = await this.src.announcements(token, pin.number)
-		const requests = await this.src.requests(token, pin.number)
-		return { token, facts, staged, births, requests }
+		return { token, facts, staged, births }
 	}
 
 	/** Judges every token's events, at most `readConcurrency` receipt reads at once, each transaction read once per token. */
@@ -193,7 +192,8 @@ export class BirthReader {
 					receipts.set(key, r)
 					return r
 				}
-				return judgeToken({ intake: this.intake, pin, receipt }, t)
+				const label = (ephX: bigint) => limiter.run(() => this.src.requestLabel(t.token, ephX))
+				return judgeToken({ intake: this.intake, pin, receipt, label }, t)
 			}),
 		)
 		const tally = sum(views.map((v) => combine(v.shields, v.requests)))

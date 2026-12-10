@@ -1,4 +1,5 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { Contract } from "@aztec-labs/aztec.js/contracts"
 import type { AztecNode } from "@aztec-labs/aztec.js/node"
 import { TxExecutionResult, TxHash } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
@@ -18,7 +19,9 @@ import type { BirthPin, BirthSource } from "./source"
 import { fixed } from "../error-text"
 
 type RawDebit = { birth_id: bigint; owner: AztecAddress; amount: bigint }
-type RawRequest = { label: bigint; secret: bigint; key_hash: bigint; commitment: bigint }
+type RawPaid = { commitment: bigint; payer: AztecAddress; amount: bigint; eph_x: bigint; intake: AztecAddress }
+
+const paidLog = (r: RawPaid): PaidLog => ({ commitment: r.commitment, payer: r.payer, amount: r.amount, ephX: r.eph_x, intake: r.intake })
 
 const archiveHash = async (l: Buffer, r: Buffer) => (await computeMerkleHash(Fr.fromBuffer(l), Fr.fromBuffer(r))).toBuffer()
 
@@ -81,10 +84,10 @@ function anchorer(node: AztecNode) {
 }
 
 /**
- * The intake's births through the bot's PXE, which holds the intake's keys and the tokens'
- * instances, and through the node. `syncedBlock` must sync that same PXE. Request announcements come
- * only from the PXE, which checks each event's commitment against its own transaction; a log the bot
- * decoded itself would carry no such check.
+ * The intake's births through the bot's PXE, which holds the intake's keys and the tokens' instances,
+ * and through the node. `syncedBlock` must sync that same PXE. A request announces nothing: its label
+ * comes from the token's `request_label_of`, which the PXE runs as the intake, so the intake's address
+ * secret never leaves it.
  */
 export async function liveBirthSource(o: {
 	wallet: Wallet
@@ -94,9 +97,8 @@ export async function liveBirthSource(o: {
 	syncedBlock(): Promise<number>
 	blockHash(number: number): Promise<string>
 }): Promise<BirthSource> {
-	const names = ["BirthAnnouncement", "ShieldDebited", "RequestAnnouncement", "RequestPaid"]
-	const [announced, debited, requested, paid] = (await Promise.all(names.map((n) => eventMeta(o.artifact, n)))) as [
-		EventMetadataDefinition,
+	const names = ["BirthAnnouncement", "ShieldDebited", "RequestPaid"]
+	const [announced, debited, paid] = (await Promise.all(names.map((n) => eventMeta(o.artifact, n)))) as [
 		EventMetadataDefinition,
 		EventMetadataDefinition,
 		EventMetadataDefinition,
@@ -124,14 +126,12 @@ export async function liveBirthSource(o: {
 			const found = await o.wallet.getPrivateEvents<BirthAnnouncement>(announced, filter)
 			return found.map((f) => ({ event: f.event, txHash: f.metadata.txHash.toString(), at: at(f.metadata) }))
 		},
-		async requests(token, toBlock) {
-			const filter = { contractAddress: token, scopes: [o.intake], toBlock: through(toBlock) }
-			const found = await o.wallet.getPrivateEvents<RawRequest>(requested, filter)
-			return found.map(({ event: e, metadata }) => ({
-				event: { label: e.label, secret: e.secret, keyHash: e.key_hash, commitment: e.commitment },
-				txHash: metadata.txHash.toString(),
-				at: at(metadata),
-			}))
+		async requestLabel(token, ephX) {
+			const view = Contract.at(token, o.artifact, o.wallet).methods.request_label_of(o.intake, ephX)
+			const out = (await view.simulate({ from: o.intake } as never)) as unknown
+			const label = out && typeof out === "object" && "result" in out ? (out as { result: unknown }).result : out
+			if (typeof label !== "bigint") throw fixed(new Error(`request_label_of returned ${typeof label}`))
+			return label
 		},
 		async payments(token, fromBlock, pin): Promise<RequestPaid[]> {
 			// Anchored at the pin's hash: the node answers as of that block, or throws once it no longer holds it.
@@ -153,7 +153,7 @@ export async function liveBirthSource(o: {
 			}
 			const logs = await allPages(page, fromBlock, pin.number)
 			return logs.map((l) => ({
-				...(decodeFromAbi(paid.abiType, l.logData.slice(1)) as PaidLog),
+				...paidLog(decodeFromAbi(paid.abiType, l.logData.slice(1)) as RawPaid),
 				txHash: l.txHash.toString(),
 				block: Number(l.blockNumber),
 			}))
@@ -169,7 +169,7 @@ export async function liveBirthSource(o: {
 				block: r.blockNumber ?? Number.POSITIVE_INFINITY,
 				...(r.blockHash ? { blockHash: r.blockHash.toString() } : {}),
 				nullifiers: (effect?.nullifiers ?? []).map((n) => n.toBigInt()),
-				paid: effect ? own<PaidLog>(token, effect, paid, paidTag) : [],
+				paid: effect ? own<RawPaid>(token, effect, paid, paidTag).map(paidLog) : [],
 				debits: effect
 					? own<RawDebit>(token, effect, debited, debitTag).map((d) => ({
 							birthId: d.birth_id,
