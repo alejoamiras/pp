@@ -1,5 +1,6 @@
 export { actorAddressOf, localBotAccounts } from "./accounts"
 export { fetchLeaves } from "./asp"
+export { eventMeta } from "./births/events"
 export type { DecideInput, Decision, L1Block, PostArgs, SkipReason } from "./decide"
 export { decide, MAX_LIST_CADENCE_SEC } from "./decide"
 export type { BotConfig, BotHandle, BotManifest, StartOptions } from "./handle"

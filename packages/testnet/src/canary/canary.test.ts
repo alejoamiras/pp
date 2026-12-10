@@ -5,8 +5,9 @@ import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Lo
 import { describe, expect, it } from "vitest"
 import { GuardError } from "../guards"
 import { scratchHome } from "../test-support"
-import { shieldOf } from "./amounts"
+import { REQUEST_AMOUNT, shieldOf } from "./amounts"
 import { canaryArgs } from "./args"
+import { type PaidLog, requestProblems } from "./request"
 import {
 	EPOCH_PROOF_BUDGET_MS,
 	epochProofBudgetMs,
@@ -111,10 +112,39 @@ const exitTicket = (tx: number, amount = 1n): ExitTicket => ({
 })
 
 describe("the run's amounts", () => {
-	it("takes a shield only when the bridged amount also funds both exits", () => {
-		expect([shieldOf({ bridge: 4n, shield: 2n }), shieldOf({ bridge: 3n })]).toEqual([2n, 1n])
-		for (const amounts of [{ bridge: 3n, shield: 2n }, { bridge: 2n }, { bridge: 10n, shield: 0n }])
+	it("takes a shield only when the bridged amount also funds the request and both exits", () => {
+		expect([shieldOf({ bridge: 5n, shield: 2n }), shieldOf({ bridge: 4n })]).toEqual([2n, 1n])
+		for (const amounts of [{ bridge: 4n, shield: 2n }, { bridge: 3n }, { bridge: 10n, shield: 0n }])
 			expect(() => shieldOf(amounts)).toThrow(GuardError)
+	})
+})
+
+describe("the self-paid request", () => {
+	const code = { commitment: 11n, key: 12n, ephX: 13n, label: 14n, txHash: h(15) }
+	const paid = { commitment: 11n, payer: 21n, amount: REQUEST_AMOUNT, ephX: 13n, intake: 22n }
+	const run = (o: { offsets?: { opening: bigint; payment: bigint }; logs?: PaidLog[] }) =>
+		requestProblems({
+			code,
+			holder: 21n,
+			intake: 22n,
+			offsets: o.offsets ?? { opening: 82_800n, payment: 82_800n },
+			logs: o.logs ?? [paid],
+		})
+
+	it("passes one RequestPaid for the code, the holder, the amount and the intake, at a payment's expiry offset", () => {
+		expect(run({})).toEqual([])
+	})
+
+	it("names an opening that expires apart from a payment, each field the log got wrong, and a count other than one", () => {
+		const wrong = { commitment: 1n, payer: 2n, amount: REQUEST_AMOUNT + 1n, ephX: 3n, intake: 4n }
+		expect(run({ offsets: { opening: 1_800n, payment: 82_800n }, logs: [wrong] })).toEqual([
+			"the opening expires 1800 s after its anchor, the payment 82800 s",
+			...["commitment", "payer", "amount", "ephX", "intake"].map((k) => expect.stringMatching(new RegExp(`^RequestPaid's ${k} `))),
+		])
+		expect([run({ logs: [] }), run({ logs: [paid, paid] })]).toEqual([
+			["the payment logged 0 RequestPaid events"],
+			["the payment logged 2 RequestPaid events"],
+		])
 	})
 })
 

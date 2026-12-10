@@ -3,7 +3,9 @@ import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
+import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
+import { eventMeta } from "@pp/asp-bot"
 import { sponsoredFpcAddress } from "@pp/bridge-core"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
 import type { LabelPath } from "@pp/label-paths"
@@ -14,6 +16,12 @@ const VALUES_PER_PAGE = 10
 
 export type LabelRow = { label: bigint; balance: bigint }
 
+/** What a payer needs of a request: its commitment, its payment key and the x of its ephemeral key. */
+export type RequestCode = { commitment: bigint; key: bigint; ephX: bigint }
+
+/** A request its recipient's wallet found: the code, the label a payment's note carries, and the opening's tx. */
+export type OpenedRequest = RequestCode & { label: bigint; txHash: string }
+
 export type TokenView = {
 	/** Every label the account holds, with its balance. */
 	labels(): Promise<LabelRow[]>
@@ -23,6 +31,12 @@ export type TokenView = {
 	unshield(amount: bigint, label: bigint, path: LabelPath): Promise<ExecutionPayload>
 	/** A shield of the account's public `amount` into a note for `to`. */
 	shield(to: AztecAddress, amount: bigint): Promise<ExecutionPayload>
+	/** An opening of a payment request to the account. */
+	openRequest(): Promise<ExecutionPayload>
+	/** A payment of the account's public `amount` into the request `code` names. */
+	payRequest(code: RequestCode, amount: bigint): Promise<ExecutionPayload>
+	/** Every request the account opened that its wallet has found, oldest first. */
+	requests(): Promise<OpenedRequest[]>
 }
 
 /** A simulation's `BoundedVec` value as its rows, whether or not the wallet wraps it in `{ result }`. */
@@ -75,5 +89,19 @@ export function tokenView(wallet: unknown, token: AztecAddress, owner: AztecAddr
 		transfer: (to, amount, label, path) => call("transfer_private", to, amount, new Fr(label), pathArg(path)),
 		unshield: (amount, label, path) => call("unshield", amount, new Fr(label), pathArg(path)),
 		shield: (to, amount) => call("shield", to, amount),
+		openRequest: () => call("open_request"),
+		payRequest: (code, amount) => call("pay_request", new Fr(code.commitment), new Fr(code.key), new Fr(code.ephX), amount),
+		requests: async () => {
+			type Raw = Record<"commitment" | "key" | "label" | "eph_x", bigint>
+			const meta = await eventMeta(labelledTokenArtifact, "RequestOpened")
+			const found = await (wallet as Wallet).getPrivateEvents<Raw>(meta, { contractAddress: token, scopes: [owner] })
+			return found.map(({ event, metadata }) => ({
+				commitment: BigInt(event.commitment),
+				key: BigInt(event.key),
+				ephX: BigInt(event.eph_x),
+				label: BigInt(event.label),
+				txHash: metadata.txHash.toString(),
+			}))
+		},
 	}
 }

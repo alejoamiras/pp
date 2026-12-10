@@ -1,7 +1,7 @@
 /**
  * The canary's run: a fresh Aztec account bridges the owner's approved note, deploys and claims in one
  * sponsored transaction, makes checked private spends of its pool label and of a shielded birth label,
- * exits one base unit from its public balance and one from its pool label, ragequits the rest to the
+ * pays a request it opened until the bot approves the request's label, exits one base unit from its public balance and one from its pool label, ragequits the rest to the
  * owner and settles every burn on Ethereum.
  */
 import { Fr } from "@aztec-labs/aztec.js/fields"
@@ -31,15 +31,14 @@ import { tokenView } from "../token"
 import { liveShieldLogs, shieldShortfall, watchFields, watchLists } from "../watch"
 import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
-import { EXIT_AMOUNT, shieldOf } from "./amounts"
+import { EXIT_AMOUNT, REQUEST_AMOUNT, shieldOf } from "./amounts"
 import type { Burn } from "./exits"
-import { type Holder, landed, proveAndLand, sendProven, spendLabel, until } from "./l2"
+import { type Holder, landed, proveAndLand, sendProven, spendLabel, until, waitApproved } from "./l2"
+import { payOwnRequest } from "./request"
 import { burnTickets, epochThenSettle } from "./settle"
 import { countedByLabel, sweepLabels } from "./sweep"
 
 const CLAIMABLE_BUDGET_MS = 10 * 60_000
-const BIRTH_ROOT_BUDGET_MS = 30 * 60_000
-const BIRTH_ROOT_POLL_MS = 15_000
 const FINALITY_BUDGET_MS = 40 * 60_000
 const FINALITY_POLL_MS = 12_000
 
@@ -257,21 +256,10 @@ async function bornLabel(h: Holder, poolLabel: bigint): Promise<bigint> {
 	return born[0] as bigint
 }
 
-/** Step 7's wait, logged as "waiting for the birth root": the bot's intake approved the birth and a record carries it. */
-async function waitBirthRoot(c: CanaryContext, born: bigint): Promise<void> {
-	c.log("waiting for the birth root")
-	const t0 = performance.now()
-	const end = Date.now() + BIRTH_ROOT_BUDGET_MS
-	while (!(await activePath(c.spendIo, born))) {
-		if (Date.now() >= end) throw new CanaryError("FAILED", "BIRTH_ROOT_TIMEOUT", "no record carried the birth within 30 min")
-		await sleep(BIRTH_ROOT_POLL_MS)
-	}
-	c.report.wait("birthRoot", performance.now() - t0)
-}
-
 /**
  * Steps 6 and 7: a checked self-transfer of the pool label; then unshield, shield, the birth root and a
- * checked spend of the birth. The unshield leaves `EXIT_AMOUNT` public for step 8.
+ * checked spend of the birth, and the request the holder opens and pays itself. The unshield leaves
+ * `REQUEST_AMOUNT` public for the payment and `EXIT_AMOUNT` for step 8.
  */
 async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, post: BlockRef): Promise<void> {
 	const self = h.account.address
@@ -280,12 +268,15 @@ async function checkedSpends(c: CanaryContext, h: Holder, poolLabel: bigint, pos
 	)
 	const amount = shieldOf(c.d.expected.amounts)
 	await c.report.step("shield", async () => {
-		await spendLabel(c, h, "unshield", { label: poolLabel, post }, (path) => h.token.unshield(amount + EXIT_AMOUNT, poolLabel, path))
+		await spendLabel(c, h, "unshield", { label: poolLabel, post }, (path) =>
+			h.token.unshield(amount + REQUEST_AMOUNT + EXIT_AMOUNT, poolLabel, path),
+		)
 		await proveAndLand(c, h, "shield", await h.token.shield(self, amount))
 		const born = await bornLabel(h, poolLabel)
-		await waitBirthRoot(c, born)
+		await waitApproved(c, born, "birthRoot", "birth")
 		await spendLabel(c, h, "birthTransfer", { label: born, post }, (path) => h.token.transfer(self, 1n, born, path))
 	})
+	await c.report.step("request", () => payOwnRequest(c, h))
 }
 
 const total = (vs: readonly bigint[]) => vs.reduce((s, v) => s + v, 0n)
