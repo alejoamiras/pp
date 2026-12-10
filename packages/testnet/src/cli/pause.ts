@@ -9,6 +9,7 @@ import { l1Quote } from "@pp/pp-env/l1-fees"
 import { type Address, formatGwei, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
 import { assertForkNode, assertL1Chain, assertTransport, GuardError, readKeys } from "../guards"
+import { PAUSE_LIVE_GAS } from "../funding"
 import { estimateCeiling, pauseCheck, signedLimits } from "../pause-fees"
 import { RUN_KEYS } from "../keys"
 import { PINNED_URLS } from "../network"
@@ -83,6 +84,8 @@ await main(async () => {
 				...(replace ? { replace } : {}),
 				timing: PUBLIC_CHAIN_TIMING,
 				beforeSign,
+				// The funding's own figure for a pause that writes the slot afresh, which an estimate on paused entries misses.
+				minGas: PAUSE_LIVE_GAS,
 				onSigned: (s) => report("pause-signed", { factory, estimateCeilingGwei: formatGwei(ceiling), ...s }),
 			},
 		)

@@ -276,6 +276,7 @@ async function signEntriesPaused(
 		caps?: OpenCaps
 		beforeSign?: BeforePauseSign
 		resend?: boolean
+		minGas?: bigint
 	},
 ): Promise<Signed> {
 	const data = encodeFunctionData({ abi: PORTAL_FACTORY_ABI, functionName: "setEntriesPaused", args: [paused] })
@@ -283,8 +284,11 @@ async function signEntriesPaused(
 	// viem estimates a missing gas limit with the request's fee fields, which a geth node checks against the latest
 	// block's base fee and the sender's balance; estimated without them, a pause the base fee outran still reaches
 	// `beforeSign`, and one a falling base fee lets land is not refused by the estimate.
-	const fees =
-		priced && !o.caps ? { ...priced, gas: await l1.estimateGas({ account: guardian.account.address, to: factory, data }) } : priced
+	const estimate = async () => {
+		const gas = await l1.estimateGas({ account: guardian.account.address, to: factory, data })
+		return o.minGas !== undefined && o.minGas > gas ? o.minGas : gas
+	}
+	const fees = priced && !o.caps ? { ...priced, gas: await estimate() } : priced
 	const request = await guardian.prepareTransactionRequest({
 		account: guardian.account,
 		chain: guardian.chain,
@@ -447,6 +451,12 @@ export type PauseOptions = {
 	onSigned?: OnSigned
 	/** Runs before every signature, the automatic resends' included, with the fields that would be signed. */
 	beforeSign?: BeforePauseSign
+	/**
+	 * The least gas limit a pause signs with. A node estimates on its latest state, where entries a pending open is
+	 * about to reopen are still paused and the write costs nothing new; mined after that open, the pause writes the
+	 * slot afresh and would run out of the estimated gas.
+	 */
+	minGas?: bigint
 }
 
 export type PauseResult = { hash: Hash; nonce: number; wasPaused: boolean }
@@ -516,6 +526,7 @@ async function sendPause(
 		feeFactor: replace ? 4n : 2n,
 		...(replace ? { outbid: replace } : {}),
 		...(o.beforeSign ? { beforeSign: o.beforeSign } : {}),
+		...(o.minGas === undefined ? {} : { minGas: o.minGas }),
 		resend,
 	})
 	const { serialized: _, ...fields } = signed

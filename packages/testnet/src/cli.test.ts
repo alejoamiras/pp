@@ -931,5 +931,24 @@ describe("the keyed commands check the binary they run and the key file they ref
 		expect(estimates.map((q) => [q.maxFeePerGas, q.maxPriorityFeePerGas, q.gasPrice])).toEqual([[undefined, undefined, undefined]])
 		expect([r.out.includes('"event":"pause-limits"'), r.out.includes('"event":"pause-signed"')]).toEqual([true, false])
 		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
+
+		// A quiet head and a guardian short of the gas: the limit is the funded 135,000, not the 29,000 estimated.
+		Object.assign(answers, { eth_feeHistory: quiet, eth_getBalance: "0x5af3107a4000" })
+		onTestFinished(() => {
+			answers.eth_getBalance = "0x56bc75e2d63100000"
+		})
+		const poor = await cli("pause", [path, "--factory", BRIDGE.factory, "--rehearse", manifest], home, {
+			PP_REHEARSE_GUARDIAN_KEY: guardianKey,
+		})
+		expect(
+			[
+				poor.code,
+				/refused: fees: this pause at nonce 0 can cost 0\.000189 ETH \(135000 gas at 1\.4 gwei\), more than the guardian's 0\.0001 ETH/.test(
+					poor.out,
+				),
+			],
+			poor.out,
+		).toEqual([2, true])
+		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
 })

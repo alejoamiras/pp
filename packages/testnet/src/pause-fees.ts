@@ -49,7 +49,7 @@ function refusalWords(tx: PauseSigning) {
 		nothing: `${tx.resend ? "this send was not signed" : "nothing was signed"}, and entries may still be open`,
 		// A resend went to a fresh nonce, which the manual branch that named the first send's would not reach.
 		rerun: tx.resend
-			? `rerun pause without --nonce or --replace, with ${CEILING_FLAG}`
+			? `rerun pause without --nonce, --replace or --pending, with ${CEILING_FLAG}`
 			: `rerun pause with the same arguments and ${CEILING_FLAG}`,
 	}
 }
@@ -67,6 +67,8 @@ export function pauseCheck(o: { ceiling: bigint; quote: () => Promise<Quote>; ba
 		const { at, nothing, rerun } = refusalWords(tx)
 		const limit = tx.factor * o.ceiling
 		const top = highest(tx.maxFeePerGas, tx.maxPriorityFeePerGas)
+		// The balance read may retry; the quote goes last, so the base fee checked is the one nearest the signature.
+		const balance = await o.balance()
 		const { nextBaseFeePerGas: next, maxPriorityFeePerGas: tip } = await o.quote()
 		const market = 2n * next + tip
 		const raise = ceilingFor(top > limit ? highest(top, market) : market, tx.factor)
@@ -77,10 +79,9 @@ export function pauseCheck(o: { ceiling: bigint; quote: () => Promise<Quote>; ba
 			)
 		if (tx.maxFeePerGas < next)
 			throw new PauseRefusedError(
-				`the next base fee is ${gwei(next)}, above the ${gwei(tx.maxFeePerGas)} max fee ${at} would sign at, so it could not land; ${nothing}; ${raised}; ${formatGwei(ceilingFor(next, tx.factor))} is the least that lands while the base fee holds`,
+				`the next base fee is ${gwei(next)}, above the ${gwei(tx.maxFeePerGas)} max fee ${at} would sign at, so it could not land; ${nothing}; ${raised}; ${formatGwei(highest((next + tx.factor - 1n) / tx.factor, PAUSE_CEILING_WEI))} is the least that lands while the base fee holds`,
 			)
 		const cost = tx.gas * tx.maxFeePerGas
-		const balance = await o.balance()
 		const lower = o.ceiling > PAUSE_CEILING_WEI ? `, or rerun with a lower ${CEILING_FLAG}` : ""
 		if (cost > balance)
 			throw new PauseRefusedError(

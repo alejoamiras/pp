@@ -462,6 +462,21 @@ describe("pauseEntries", () => {
 		expect([e, sign.mock.calls.length, refused.c.sent]).toMatchObject([{ name: "PauseRefusedError", message: words }, 0, []])
 	})
 
+	it("signs no less gas than the caller's floor, which an estimate on entries already paused would undercut", async () => {
+		const signedGas = async (minGas?: bigint) => {
+			const { c, l1, guardian, mine } = chainOf()
+			c.onSend = (tx) => mine(tx)
+			const seen: bigint[] = []
+			await pauseEntries(target(l1), guardian, {
+				...FAST,
+				...(minGas === undefined ? {} : { minGas }),
+				beforeSign: async (t) => void seen.push(t.gas),
+			})
+			return seen
+		}
+		expect([await signedGas(), await signedGas(135_000n), await signedGas(20_000n)]).toEqual([[30_000n], [135_000n], [30_000n]])
+	})
+
 	it("names the last send and the refusal's own words when the caller refuses an automatic resend", async () => {
 		const { c, l1, guardian } = chainOf()
 		c.onSend = (tx) => {

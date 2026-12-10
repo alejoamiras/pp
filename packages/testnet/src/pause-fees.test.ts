@@ -47,11 +47,11 @@ describe("the check before a pause is signed", () => {
 		await expect(check({ next: 35n * GWEI })(plain())).rejects.toMatchObject({
 			name: "PauseRefusedError",
 			message:
-				"the next base fee is 35 gwei, above the 18 gwei max fee this pause at nonce 4 would sign at, so it could not land; nothing was signed, and entries may still be open; rerun pause with the same arguments and --estimate-ceiling-gwei 35, which signs at up to 70 gwei; 18 is the least that lands while the base fee holds",
+				"the next base fee is 35 gwei, above the 18 gwei max fee this pause at nonce 4 would sign at, so it could not land; nothing was signed, and entries may still be open; rerun pause with the same arguments and --estimate-ceiling-gwei 35, which signs at up to 70 gwei; 17.5 is the least that lands while the base fee holds",
 		})
 		// An automatic resend went to a fresh nonce, which the first send's --nonce would not reach.
 		await expect(check({ next: 35n * GWEI })(plain({ nonce: 5, resend: true }))).rejects.toThrow(
-			"the next base fee is 35 gwei, above the 18 gwei max fee this pause at nonce 5 would sign at, so it could not land; this send was not signed, and entries may still be open; rerun pause without --nonce or --replace, with --estimate-ceiling-gwei 35, which signs at up to 70 gwei; 18 is the least that lands while the base fee holds",
+			"the next base fee is 35 gwei, above the 18 gwei max fee this pause at nonce 5 would sign at, so it could not land; this send was not signed, and entries may still be open; rerun pause without --nonce, --replace or --pending, with --estimate-ceiling-gwei 35, which signs at up to 70 gwei; 17.5 is the least that lands while the base fee holds",
 		)
 	})
 
@@ -75,6 +75,10 @@ describe("the check before a pause is signed", () => {
 	it("refuses one whose gas at its max fee passes the guardian's balance, naming both", async () => {
 		await expect(check({ next: GWEI, balance: 2_000_000_000_000_000n })(plain())).rejects.toThrow(
 			"this pause at nonce 4 can cost 0.00243 ETH (135000 gas at 18 gwei), more than the guardian's 0.002 ETH; nothing was signed, and entries may still be open; fund the guardian",
+		)
+		// Under a raised ceiling a lower one is the other way out.
+		await expect(check({ ceiling: 10n * GWEI, next: GWEI, balance: 2_000_000_000_000_000n })(plain())).rejects.toThrow(
+			/fund the guardian, or rerun with a lower --estimate-ceiling-gwei$/,
 		)
 	})
 })

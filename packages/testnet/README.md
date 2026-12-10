@@ -89,12 +89,15 @@ refused at the cap: its estimate is clamped to an estimate ceiling, 9 gwei (the 
 a pause through) unless `--estimate-ceiling-gwei <n>` raises it, before its own factor of 2 (4 for a replacement), and when
 the endpoint's fee history fails it prices from the next base fee the latest block implies, at the 1,000,000-wei tip. It
 prints those limits first (`pause-limits`). Its gas limit is estimated without fee fields, which a node would hold to
-the latest base fee and the balance. Before each signature, an automatic resend's too, it reads the next base fee again
-and refuses, exit 2 with nothing signed, a pause whose max fee is below it (it could not land), a replacement whose
-outbid needs more than four times the ceiling, and one whose gas at its max fee passes the guardian's confirmed balance
-(which does not count its other pending sends); each refusal names the numbers and the funding or the ceiling to rerun
-with, the one that signs at the market's price, and, under a base fee past the max fee, the least that lands while it
-holds. A pause that could still land goes out, though the base fee is past the ceiling. `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
+the latest base fee and the balance, and is never under the 135,000 a pause that writes the slot afresh takes on live
+Sepolia: a node estimates on its latest state, where a pending open has not yet reopened entries. Before each signature,
+an automatic resend's too, it reads the next base fee again and refuses, exit 2 with nothing signed (an automatic
+resend's refusal ends PAUSE_UNCONFIRMED on the send before it), a pause whose max fee is below it (it could not land), a
+replacement whose outbid needs more than four times the ceiling, and one whose gas at its max fee passes the guardian's
+confirmed balance (which does not count its other pending sends); each refusal names the numbers and the funding or the
+ceiling to rerun with, the one that signs at the market's price, and, under a base fee past the max fee, the least that
+lands while it holds. A pause that could still land goes out, though the base fee is past the ceiling.
+`open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`
 sends through the same endpoint, so it needs it up.
@@ -242,7 +245,7 @@ the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCU
 Every signed hash is on an earlier `pause-signed` line, with its gas limit, fee fields and estimate ceiling. A refusal
 before signing (exit 2, `fees`) names the `--estimate-ceiling-gwei` to rerun with, the same arguments otherwise; when it
 refuses an automatic resend, the run ends PAUSE_UNCONFIRMED on the last hash with the refusal as its reason, and the rerun
-it names drops `--nonce` and `--replace`, since the resend went to a fresh nonce. After PAUSE_BLOCKED, run
+it names drops `--nonce`, `--replace` and `--pending`, since the resend went to a fresh nonce. After PAUSE_BLOCKED, run
 `pause --nonce <n>`. After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing
 the hash on that line. After PAUSE_NONCE_OCCUPIED, wait for the pending transaction, or replace it the
 same way with its hash (an open's is in `open`'s log). After PAUSE_UNCONFIRMED, look the printed hash
