@@ -17,7 +17,7 @@ describe("a request code", () => {
 		expect(parseRequestCode(`\n  ${upper} \t`, TOKEN)).toEqual({ ok: true, code })
 	})
 
-	test("refuses generation 6's code, another prefix, a malformed part, a part outside the field and another token", () => {
+	test("refuses an earlier generation's code, another prefix, a malformed part, a part outside the field and another token", () => {
 		const parts = (...p: string[]) => p.join(":")
 		const ok = [TOKEN, hex(code.commitment), hex(code.key), hex(code.ephX)] as const
 		const cases: [string, string][] = [

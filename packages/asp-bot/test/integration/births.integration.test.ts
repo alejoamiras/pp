@@ -319,18 +319,18 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			},
 		}
 		const reader = new BirthReader(seen, [deployed.token.address], desk.intake, () => {})
-		/** One scan at the checkpointed tip, after one that brings the PXE level with it. */
+		/** One scan at the checkpointed tip, counted from its start: it reads every block since the last one. */
 		const scan = async () => {
 			const tip = await checkpointedTip(base.node)
-			await reader.leaves(tip)
 			reads.clear()
 			derived = 0
 			const { leaves } = await reader.leaves(tip)
 			return { block: tip.number, receipts: reads.get("getTxReceipt") ?? 0, derived, leaves: leaves?.length ?? -1 }
 		}
 		const before = await scan()
+		expect(before.leaves).toBeGreaterThanOrEqual(0)
 		const { receipt } = await openRequests(alice, base.node, PER_TX)
-		// The scan must reach the openings' block, or one that never saw them would pass.
+		// The counted scan is the first to reach the openings' block: each earlier one stopped below it.
 		const after = await settled(scan, (r) => r.block >= Number(receipt.blockNumber), "a scan past the openings")
 		expect([after.receipts, after.derived, after.leaves]).toEqual([0, 0, before.leaves])
 	})

@@ -179,7 +179,7 @@ since the last one, not the whole history.
   contradicts itself, or an event the PXE reports in another block than its receipt is refused for
   the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
   no longer returns, or reports in another block, stands and counts as unresolved. `contested` counts
-  the unresolved items that share a label or a commitment with another request.
+  the unresolved items that share an `E.x`, a label or a commitment with another payment.
 - **Restart.** The kept verdicts live in memory only, so a restart, like a reorg below the proven tip,
   costs one full scan. At 2^18 births, 135 ms per node call and 8 reads in flight, that is about 17
   minutes when shields come 21 to a transaction, and hours when every birth is its own transaction.
@@ -187,9 +187,9 @@ since the last one, not the whole history.
 Limits of an inconsistent node, all cleared by the next tick whose answers agree:
 
 - after a restart or a rollback, one post can omit a label an earlier post had;
-- in a conflict group (a label or commitment more than one opening names, or a commitment with more
-  than one candidate payment), one post can admit a label the rules refuse, as a full scan of the same
-  answers would. `contested` shows it when the hidden member was judged; a member the PXE never
+- in a conflict group (an `E.x` that payments of more than one commitment name, or a commitment with
+  more than one candidate payment), one post can admit a label the rules refuse, as a full scan of the
+  same answers would. `contested` shows it when the hidden member was judged; a member the PXE never
   returned is not counted.
 
 The bot reads each block's `RequestPaid` events once, so it trusts an anchored page to be complete. A
@@ -230,10 +230,14 @@ intake that B checked. Against the tick's pin:
 screen; today the bot admits every request that stands.
 
 The intake learns, per paid request, the label, commitment, payer, amount and block, as anyone reading
-`RequestPaid` learns all but the label; it never sees an unpaid request. What stays visible: the payer
-pays the fee in public, a holder of the code can find the opening from its validity nullifier, the
-opening's messages share the owner's tag sequence (see `open_request` in the token's README), and the
-timing of the opening, the payment and the root that admits the label.
+`RequestPaid` learns all but the label. It does not see an unpaid request through the chain, but a
+payer's dry run sends the public step's arguments, `E.x` included, to the node that simulates it, so
+an intake that runs that node can derive the label of a payment never sent. What stays visible: a
+transaction's fee payer (the app sponsors openings and payments, so their fees name no account, but
+an opener that pays its own fee is named to anyone holding the code), a holder of the code finding the
+opening from its validity nullifier, a tag the opening shares with another send of its owner (Shared
+tags, under Delivery in the token's README), and the timing of the opening, the payment and the root
+that admits the label.
 
 Each refusal (`birth_refused`, `payment_refused`) is logged once per process, up to
 10,000 distinct ones (`REFUSAL_LOG_LIMIT`). Every tick presents every refusal it holds again, so the reader
@@ -471,9 +475,8 @@ node or a pool of replicas behind one address.
   it. A replica that has not yet seen the tip's checkpoint on Ethereum fails that one tick at
   `l1Ceiling`, and the next block's tick reads it again.
 - **What the node learns.** Besides which contracts the bot reads, the node sees the receipts it asks
-  for. The bot reads an opening's receipt only once a payment names its
-  commitment, then that payment's receipt, so the node sees which opening each payment's read follows,
-  and can link a public payment to the private opening it pays.
+  for: each shield's, and each payment's that names a commitment. The bot never reads an opening's
+  receipt, and derives a label in its own PXE, so its reads tie no payment to the opening it pays.
 
 ### Resetting the record
 

@@ -209,7 +209,7 @@ const MESSAGES: Record<UiCode, string> = {
 		"The proving files did not load or did not match what this app expects, so nothing was sent. Reload the page and try again.",
 	REQUEST_UNKNOWN: "If the request was just made, wait a minute and retry; otherwise ask the recipient for a new code.",
 	REQUEST_STALE:
-		"This code was made before a change to this deployment's allow list, so it can no longer be paid and nothing was sent. Ask the recipient for a new code.",
+		"The deployment's approval of new labels changed while this payment was being checked, so nothing was sent. Try again; if it fails again, ask the recipient for a new code.",
 	REQUEST_PAID: "This request is already paid, so nothing was sent.",
 	PAYMENT_AMOUNT_INVALID: "Enter an amount above zero that your public balance covers. Nothing was sent.",
 	INTAKE_PAUSED: "Shielding, payment requests and payments are paused on this deployment for now, so nothing was sent. Try again later.",
@@ -267,7 +267,7 @@ export const RECIPIENT_MESSAGE = "Enter an Aztec address: 0x followed by 64 hex 
 /** Why a pasted request code is refused, each with what to do instead. */
 export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {
 	generation:
-		"That code is from generation 6 of this app, which this page cannot pay. Pay it on the generation 6 page, or ask whoever sent it for a new code.",
+		"That code is from generation 6 or earlier of this app, which this page cannot pay. Pay it on the page it was made on, or ask whoever sent it for a new code.",
 	prefix: "That is not a request code: a code starts with ppreq2:. Paste the whole code.",
 	format: "That code is incomplete or mistyped. Copy it again from whoever sent it.",
 	field: "That code holds a value no request can have. Copy it again from whoever sent it.",

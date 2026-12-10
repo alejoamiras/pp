@@ -330,7 +330,7 @@ pub contract LabelledToken {
     /// the payer learns the Ethereum payee its ticket names.
     #[external("private")]
     fn open_request() -> Field {
-        // A reverted app phase would keep a setup-phase opening payable while the intake refuses it.
+        // Out of the setup phase, so nothing an opening writes outlives a reverted app phase.
         assert_revertible(self.context);
         let owner = self.msg_sender();
         assert_deliverable(owner);

@@ -9,7 +9,7 @@ import { BN254_P, parseAztecAddress, parseField } from "./parse"
 import type { AztecAddress } from "./stack-types"
 
 export const REQUEST_CODE_PREFIX = "ppreq2"
-/** Generation 6's prefix, whose requests no generation 7 token holds. */
+/** The prefix of generations 6 and earlier, whose requests no generation 7 token holds. */
 export const GEN6_REQUEST_CODE_PREFIX = "ppreq1"
 
 /** What a payer needs: the request's commitment, its payment key and its ephemeral key's x-coordinate. */
@@ -37,7 +37,7 @@ export function formatRequestCode(token: AztecAddress, code: RequestCode): strin
 }
 
 /**
- * A pasted code, surrounding whitespace ignored. Refused: generation 6's prefix (`generation`), any other
+ * A pasted code, surrounding whitespace ignored. Refused: an earlier generation's prefix (`generation`), any other
  * prefix (`prefix`), anything but four parts of exactly 64 hex digits after it (`format`), a part at or
  * above the field modulus (`field`), and a code for any token but `token` (`token`), which could only pay a
  * request that token never opened.

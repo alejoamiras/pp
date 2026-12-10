@@ -22,7 +22,10 @@ export type ShieldView = { txHash: string; outcome: Outcome<Verdict> }
 
 export type PaymentView = { txHash: string; outcome: Outcome<PaymentVerdict<LabelledLog>> }
 
-/** One commitment, every candidate payment the node's log query placed on it, and the `E.x`s their logs name, unverified. */
+/**
+ * One commitment, every candidate payment the node's log query placed on it, and the `E.x`s named by the query's
+ * page or by a judged payment's own logs, so a page that misreports one still groups the payments that share it.
+ */
 export type RequestView = { commitment: bigint; ephXs: bigint[]; payments: PaymentView[] }
 
 /** What one tick knows of one token before judging: the kept facts, and what this tick found and stages. */
@@ -127,7 +130,9 @@ export async function judgeToken(c: JudgeContext, t: TokenTick): Promise<{ shiel
 						outcome: await paymentOutcome(c, t, commitment, txHash, block),
 					})),
 				)
-				return { commitment, ephXs: [...new Set([...candidates.values()].map((x) => x.ephX))], payments }
+				const logged = payments.flatMap(({ outcome }) => ("verdict" in outcome && outcome.verdict.ok ? outcome.verdict.logs : []))
+				const ephXs = new Set([...[...candidates.values()].map((x) => x.ephX), ...logged.map((l) => l.ephX)])
+				return { commitment, ephXs: [...ephXs], payments }
 			}),
 		),
 	])

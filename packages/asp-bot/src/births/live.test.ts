@@ -133,8 +133,9 @@ describe("liveBirthSource", () => {
 		expect(options).toEqual(Array(4).fill({ includeTxEffect: true }))
 	})
 
-	it("derives a request's label only through the token's request_label_of, run by the PXE as the intake", async () => {
+	it("derives a request's label only through the token's request_label_of, run by the PXE as the intake, and refuses a zero", async () => {
 		const asked: { to: string; selector: string; args: bigint[]; scopes: unknown }[] = []
+		const answers = [0x1abe1n, 0n]
 		const wallet = {
 			executeUtility: async (
 				call: { to: AztecAddress; selector: { toString(): string }; args: Fr[] },
@@ -146,17 +147,18 @@ describe("liveBirthSource", () => {
 					args: call.args.map((a) => a.toBigInt()),
 					scopes: o.scopes,
 				})
-				return { result: [new Fr(0x1abe1n)], offchainEffects: [] }
+				return { result: [new Fr(answers.shift() ?? 0n)], offchainEffects: [] }
 			},
 		}
 		// A node that would hand out a forged answer if anything asked it for one.
 		const forging = new Proxy({}, { get: (_, method) => () => Promise.reject(new Error(`node.${String(method)} was read`)) })
 		const src = await sourceOver({ wallet, node: forging })
 		expect(await src.requestLabel(token, EPH_X)).toBe(0x1abe1n)
+		await expect(src.requestLabel(token, EPH_X)).rejects.toThrow("request_label_of returned no label")
 		const fn = labelledTokenArtifact.functions.find((f) => f.name === "request_label_of")
 		if (!fn) throw new Error("the token artifact has no request_label_of")
 		const selector = (await FunctionSelector.fromNameAndParameters(fn.name, fn.parameters)).toString()
-		expect(asked).toEqual([{ to: token.toString(), selector, args: [owner.toBigInt(), EPH_X], scopes: [owner] }])
+		expect(asked).toEqual(Array(2).fill({ to: token.toString(), selector, args: [owner.toBigInt(), EPH_X], scopes: [owner] }))
 	})
 
 	it("pages the token's RequestPaid events over the range, every page anchored at the pin's hash", async () => {

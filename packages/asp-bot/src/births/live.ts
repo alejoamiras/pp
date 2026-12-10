@@ -13,6 +13,7 @@ import { computeLogTag, computeMerkleHash } from "@aztec-labs/stdlib/hash"
 import { type LogCursor, type LogResult, Tag } from "@aztec-labs/stdlib/logs"
 import { type BlockHeader, type TxEffect, type TxReceipt, verifyTxEffectMembershipWitness } from "@aztec-labs/stdlib/tx"
 import type { Anchoring, BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
+import { BN254_P } from "@pp/bridge-spec"
 import { eventMeta } from "./events"
 import { allPages } from "./pages"
 import type { BirthPin, BirthSource } from "./source"
@@ -131,6 +132,8 @@ export async function liveBirthSource(o: {
 			const out = (await view.simulate({ from: o.intake } as never)) as unknown
 			const label = out && typeof out === "object" && "result" in out ? (out as { result: unknown }).result : out
 			if (typeof label !== "bigint") throw fixed(new Error(`request_label_of returned ${typeof label}`))
+			// `open_request` never opens under a zero label: a zero here is a faulty PXE, and admitting it would strand the note.
+			if (label <= 0n || label >= BN254_P) throw fixed(new Error("request_label_of returned no label"))
 			return label
 		},
 		async payments(token, fromBlock, pin): Promise<RequestPaid[]> {
