@@ -107,6 +107,8 @@ export interface FixtureRequest {
 	 * kept, whose request then lists no code.
 	 */
 	randomness?: bigint
+	/** The opening's ephemeral key's x-coordinate. Absent in a world stored before it was kept, whose request then lists no code. */
+	ephX?: bigint
 	/** The account whose wallet lists the request's event; `owner` when absent. */
 	deliveredTo?: AztecAddress
 	txHash: `0x${string}`

@@ -180,7 +180,7 @@ export function PayRequestDialog({ account, amount: available, onClose }: { acco
 				value={text}
 				onValue={setText}
 				error={text === "" || parsed.ok ? undefined : REQUEST_CODE_MESSAGES[parsed.reason]}
-				hint="Paste the code you were sent. It starts with ppreq1:."
+				hint="Paste the code you were sent. It starts with ppreq2:."
 			/>
 			<AmountField field={amount} />
 			<Callout tone="attn" title="What this payment shows">

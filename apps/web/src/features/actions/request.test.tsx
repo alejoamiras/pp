@@ -116,9 +116,10 @@ describe("payment requests", () => {
 					commitment: fixtureCommitment({ owner: BigInt(other), ...opening }),
 					key: 0x33n,
 					...opening,
+					ephX: 0x55n,
 					txHash: txHash(1),
 				},
-				{ owner: ME, commitment: ownCommitment, key: 0x44n, ...opening, txHash: txHash(2) },
+				{ owner: ME, commitment: ownCommitment, key: 0x44n, ...opening, ephX: 0x66n, txHash: txHash(2) },
 			]
 		})
 		const app = renderApp({ store })
@@ -130,7 +131,7 @@ describe("payment requests", () => {
 		expect(screen.getAllByRole("button", { name: "Copy code" })).toHaveLength(1)
 		await app.user.click(row.getByRole("button", { name: "Copy code" }))
 		expect(await navigator.clipboard.readText()).toBe(
-			formatRequestCode(app.source.deployment.token, { commitment: ownCommitment, key: 0x44n }),
+			formatRequestCode(app.source.deployment.token, { commitment: ownCommitment, key: 0x44n, ephX: 0x66n }),
 		)
 	})
 
@@ -233,12 +234,19 @@ describe("payment requests", () => {
 		await pasteCode(app, dialog, formatRequestCode(other, opened))
 		dialog.getByText(REQUEST_CODE_MESSAGES.token)
 		expect(isDisabled(dialog.getByRole("button", { name: "Enter a valid request code" }))).toBe(true)
+		const fields = formatRequestCode(app.source.deployment.token, opened).split(":").slice(1, 4)
+		await app.user.clear(dialog.getByLabelText("Request code"))
+		await pasteCode(app, dialog, ["ppreq1", ...fields].join(":"))
+		dialog.getByText(REQUEST_CODE_MESSAGES.generation)
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 
 		const sent = app.control.state().sent.aztec
 		const wrongKey = await pay(app, formatRequestCode(app.source.deployment.token, { ...opened, key: opened.key + 1n }))
-		await wrongKey.findByText(messageOf("REQUEST_UNKNOWN"))
+		await wrongKey.findByText("If the request was just made, wait a minute and retry; otherwise ask the recipient for a new code.")
 		await app.user.click(wrongKey.getByRole("button", { name: "Cancel" }))
+		const wrongEph = await pay(app, formatRequestCode(app.source.deployment.token, { ...opened, ephX: opened.ephX + 1n }))
+		await wrongEph.findByText(messageOf("REQUEST_UNKNOWN"))
+		await app.user.click(wrongEph.getByRole("button", { name: "Cancel" }))
 		await act(() => app.source.aztec.payRequest(ME, { code: opened, amount: 1_000_000n }, direct))
 		const paid = await pay(app, formatRequestCode(app.source.deployment.token, opened))
 		await paid.findByText(messageOf("REQUEST_PAID"))
@@ -274,7 +282,7 @@ describe("payment requests", () => {
 		await dialog.findByText(messageOf("INTAKE_PAUSED"))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		const paying = await pay(app, formatRequestCode(app.source.deployment.token, opened))
-		await paying.findByText(messageOf("INTAKE_PAUSED"))
+		await paying.findByText(messageOf("PAYMENT_PAUSED"))
 		await expect(app.source.aztec.shield(ME, { to: ME, amount: 1n }, direct)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
 		act(() => app.control.pauseIntake(false))
 		for (const amount of [0n, 1n << 128n])

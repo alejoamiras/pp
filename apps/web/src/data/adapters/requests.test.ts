@@ -108,15 +108,16 @@ const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME, REGISTRY, OTHER] = [at("08"), at("09"), at("0c"), at("1c"), at("0e"), at("2b")]
 const T = { hub: HUB, token: TOKEN, sponsoredFpc: FPC }
 const HASH = at("ab")
-const CODE = { commitment: 0xc0n, key: 0x4e7n }
+const CODE = { commitment: 0xc0n, key: 0x4e7n, ephX: 0x5e1n }
 const hex = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}`
 const GAP_MS = 6_000
 
-/** A `RequestOpened` event's commitment and opening for a note that pays `owner`. */
+/** A `RequestOpened` event's commitment and opening for a note that pays `owner`, under `CODE`'s ephemeral key. */
 const openedFor = async (owner: AztecAddress, label: bigint, randomness: bigint) => ({
 	commitment: await noteCommitment({ owner: BigInt(owner), label, randomness }),
 	label,
 	randomness,
+	eph_x: CODE.ephX,
 })
 
 function grantAt(stage: Stage, edit: (caps: Record<string, unknown>[]) => Record<string, unknown>[] = (c) => c, accounts = [ME]) {
@@ -204,7 +205,7 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 	/** The wallet's events for `rows`, opened for `owner`: each in its block, in a transaction of its own. */
 	const events = (rows: { commitment: bigint; block: unknown }[], owner = ME) =>
 		rows.map((r, i) => ({
-			event: { commitment: r.commitment, key: 1n, label: LISTED.label, randomness: r.commitment ^ BigInt(owner) },
+			event: { commitment: r.commitment, key: 1n, label: LISTED.label, randomness: r.commitment ^ BigInt(owner), eph_x: 1n },
 			metadata: { txHash: hex(BigInt(i + 1)), l2BlockNumber: r.block },
 		}))
 	/** Lists `rows` as `owner`'s wallet answers. The listing reads the tips once. */
@@ -271,7 +272,9 @@ describe("payment requests through the wallet", () => {
 			{ event: { ...own, commitment: 0xc2n, key: 2n }, metadata: {} },
 			null,
 		])
-		await expect(r.requests.requestCodes(ME)).resolves.toEqual([{ commitment: own.commitment, key: CODE.key, txHash: HASH }])
+		await expect(r.requests.requestCodes(ME)).resolves.toEqual([
+			{ commitment: own.commitment, key: CODE.key, ephX: CODE.ephX, txHash: HASH },
+		])
 		expect(r.wallet.getPrivateEvents.mock.calls[0]?.[1]).toMatchObject({ scopes: [SdkAddress.fromStringUnsafe(ME)] })
 	})
 
@@ -282,7 +285,9 @@ describe("payment requests through the wallet", () => {
 			{ event: { ...elsewhere, key: 0x55n }, metadata: { txHash: at("cd") } },
 			{ event: { ...own, key: 0x66n }, metadata: { txHash: HASH } },
 		])
-		await expect(r.requests.requestCodes(ME)).resolves.toStrictEqual([{ commitment: own.commitment, key: 0x66n, txHash: HASH }])
+		await expect(r.requests.requestCodes(ME)).resolves.toStrictEqual([
+			{ commitment: own.commitment, key: 0x66n, ephX: CODE.ephX, txHash: HASH },
+		])
 	})
 
 	test("a wallet whose answer aztec.js's schema refuses reads EVENTS_UNREADABLE; any other failure stays its own", async () => {
@@ -318,13 +323,13 @@ describe("payment requests through the wallet", () => {
 		["DUPLICATE_NULLIFIER", async (): Promise<string> => M.duplicateNullifier(hex(await ownCompletion())), [], "REQUEST_PAID"],
 		["UNKNOWN_REQUEST, unknown nullifier", async (): Promise<string> => M.unknownNullifier, [], "REQUEST_UNKNOWN"],
 		[
-			"UNKNOWN_REQUEST, intake changed while the intake reads another",
+			"STALE_REQUEST, intake changed while the intake reads another",
 			async (): Promise<string> => M.intakeChanged,
 			[0x1ean, 0x1ebn],
-			"REQUEST_UNKNOWN",
+			"REQUEST_STALE",
 		],
-		["birth intake unset", async (): Promise<string> => M.birthIntakeUnset, [], "INTAKE_PAUSED"],
-		["intake changed while the intake reads zero", async (): Promise<string> => M.intakeChanged, [0x1ean, 0n], "INTAKE_PAUSED"],
+		["birth intake unset", async (): Promise<string> => M.birthIntakeUnset, [], "PAYMENT_PAUSED"],
+		["intake changed while the intake reads zero", async (): Promise<string> => M.intakeChanged, [0x1ean, 0n], "PAYMENT_PAUSED"],
 	] as const)("the dry run's refusal for the token without source lines: %s", async (_, message, intakes, code) => {
 		const r = rig()
 		r.wallet.simulateTx.mockRejectedValue(sdkFailure(await message()))
@@ -333,37 +338,38 @@ describe("payment requests through the wallet", () => {
 		nothingSent(r)
 	})
 
-	test("a zero intake, read first or met in the dry run, and an amount pay_request cannot take refuse before the handoff", async () => {
+	test("a zero intake, read first or met in the dry run, a moved intake and an amount pay_request cannot take refuse before the handoff", async () => {
 		const paused = rig()
 		paused.node.getPublicStorageAt.mockResolvedValue(Fr.ZERO)
-		await expect(pay(paused)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		await expect(pay(paused)).rejects.toMatchObject({ code: "PAYMENT_PAUSED" })
 		await expect(paused.requests.openRequest(ME, paused.on())).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
 		const read = ["latest", SdkAddress.fromStringUnsafe(REGISTRY), new Fr(BIRTH_INTAKE_SLOT)]
 		expect(paused.node.getPublicStorageAt.mock.calls).toEqual([read, read])
 		// Paused after that read: the token's own refusal in the dry run.
 		const racing = rig()
 		racing.wallet.simulateTx.mockRejectedValue(new Error("Assertion failed: birth intake unset 'intake'"))
-		await expect(pay(racing)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		await expect(pay(racing)).rejects.toMatchObject({ code: "PAYMENT_PAUSED" })
 		// Paused after the anchor: the public step's "intake changed" is a pause only while the intake reads zero.
 		const changed = new Error("Assertion failed: intake changed")
 		const late = rig()
 		late.wallet.simulateTx.mockRejectedValue(changed)
 		late.node.getPublicStorageAt.mockResolvedValueOnce(new Fr(0x1eaen)).mockResolvedValueOnce(Fr.ZERO)
-		await expect(pay(late)).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
+		await expect(pay(late)).rejects.toMatchObject({ code: "PAYMENT_PAUSED" })
 		const moved = rig()
 		moved.wallet.simulateTx.mockRejectedValue(changed)
 		moved.node.getPublicStorageAt.mockResolvedValueOnce(new Fr(0x1eaen)).mockResolvedValueOnce(new Fr(0x1ebn))
-		await expect(pay(moved)).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
+		await expect(pay(moved)).rejects.toMatchObject({ code: "REQUEST_STALE" })
 		const unread = rig()
 		unread.wallet.simulateTx.mockRejectedValue(changed)
 		unread.node.getPublicStorageAt.mockResolvedValueOnce(new Fr(0x1eaen)).mockRejectedValueOnce(new Error("node down"))
-		await expect(pay(unread)).rejects.toMatchObject({ code: "REQUEST_UNKNOWN" })
+		await expect(pay(unread)).rejects.toMatchObject({ code: "REQUEST_STALE" })
 		const amounts = rig()
 		for (const amount of [0n, -1n, 1n << 128n])
 			await expect(pay(amounts, amount)).rejects.toMatchObject({ code: "PAYMENT_AMOUNT_INVALID" })
 		for (const code of [
 			{ ...CODE, commitment: BN254_P },
 			{ ...CODE, key: BN254_P },
+			{ ...CODE, ephX: BN254_P },
 		])
 			await expect(amounts.requests.payRequest(ME, { code, amount: 0n }, amounts.on())).rejects.toThrow(RangeError)
 		for (const r of [paused, racing, late, moved, unread, amounts]) nothingSent(r)
@@ -376,6 +382,7 @@ describe("payment requests through the wallet", () => {
 		const [sent] = r.wallet.sendTx.mock.calls[0] ?? []
 		expect(sent).toBe(simulated)
 		expect(calledFns(sent as ExecutionPayload)).toEqual(["sponsor_unconditionally", "pay_request"])
+		expect((sent as ExecutionPayload).calls[1]?.args.slice(0, 3)).toEqual([CODE.commitment, CODE.key, CODE.ephX].map((v) => new Fr(v)))
 		await r.requests.openRequest(ME, r.on())
 		expect(calledFns(r.wallet.sendTx.mock.calls[1]?.[0] as ExecutionPayload)).toEqual(["sponsor_unconditionally", "open_request"])
 		expect(r.handoff).toHaveBeenCalledTimes(2)
@@ -636,7 +643,9 @@ describe("request status", () => {
 			{ event: { ...own, key: 0x66n }, metadata: { txHash: HASH, l2BlockNumber: 9_000 } },
 			{ event: { ...elsewhere, key: 0x55n }, metadata: { txHash: at("cd"), l2BlockNumber: 1 } },
 		])
-		await expect(r.requests.requestCodes(ME)).resolves.toStrictEqual([{ commitment: own.commitment, key: 0x66n, txHash: HASH }])
+		await expect(r.requests.requestCodes(ME)).resolves.toStrictEqual([
+			{ commitment: own.commitment, key: 0x66n, ephX: CODE.ephX, txHash: HASH },
+		])
 		await expect(r.requests.requestStatus(own.commitment)).resolves.toEqual({ status: "waiting" })
 		expect(r.pageReads().every((q) => q.fromBlock === windowOf(9_000))).toBe(true)
 	})

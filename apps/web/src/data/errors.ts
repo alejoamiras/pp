@@ -58,9 +58,11 @@ export type AppCode =
 	| "PAGE_LOAD_FAILED"
 	| "PROVING_FILES_FAILED"
 	| "REQUEST_UNKNOWN"
+	| "REQUEST_STALE"
 	| "REQUEST_PAID"
 	| "PAYMENT_AMOUNT_INVALID"
 	| "INTAKE_PAUSED"
+	| "PAYMENT_PAUSED"
 	| "EVENTS_UNREADABLE"
 	| DepositCode
 	| "UNKNOWN"
@@ -205,11 +207,14 @@ const MESSAGES: Record<UiCode, string> = {
 	PAGE_LOAD_FAILED: "A part of this page failed to load. Reload the page.",
 	PROVING_FILES_FAILED:
 		"The proving files did not load or did not match what this app expects, so nothing was sent. Reload the page and try again.",
-	REQUEST_UNKNOWN:
-		"The request is not on chain yet, was opened under an earlier intake, or the code is wrong; try again in a minute if it is new. Nothing was sent.",
+	REQUEST_UNKNOWN: "If the request was just made, wait a minute and retry; otherwise ask the recipient for a new code.",
+	REQUEST_STALE:
+		"This code was made before a change to this deployment's allow list, so it can no longer be paid and nothing was sent. Ask the recipient for a new code.",
 	REQUEST_PAID: "This request is already paid, so nothing was sent.",
 	PAYMENT_AMOUNT_INVALID: "Enter an amount above zero that your public balance covers. Nothing was sent.",
 	INTAKE_PAUSED: "Shielding, payment requests and payments are paused on this deployment for now, so nothing was sent. Try again later.",
+	PAYMENT_PAUSED:
+		"Payments are paused on this deployment for now, so nothing was sent. Try again later; if the code still fails then, ask the recipient for a new code.",
 	EVENTS_UNREADABLE:
 		"Your Aztec wallet can't list request codes yet. You can still open and pay requests; their codes show here once your wallet can list them.",
 	DEPOSIT_ASSET_MISMATCH:
@@ -261,7 +266,9 @@ export const RECIPIENT_MESSAGE = "Enter an Aztec address: 0x followed by 64 hex 
 
 /** Why a pasted request code is refused, each with what to do instead. */
 export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {
-	prefix: "That is not a request code: a code starts with ppreq1:. Paste the whole code.",
+	generation:
+		"That code is from generation 6 of this app, which this page cannot pay. Pay it on the generation 6 page, or ask whoever sent it for a new code.",
+	prefix: "That is not a request code: a code starts with ppreq2:. Paste the whole code.",
 	format: "That code is incomplete or mistyped. Copy it again from whoever sent it.",
 	field: "That code holds a value no request can have. Copy it again from whoever sent it.",
 	token: "That code is for another token, so this page cannot pay it.",
