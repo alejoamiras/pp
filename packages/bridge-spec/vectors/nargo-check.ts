@@ -32,6 +32,7 @@ const NOIR_ROWS: Record<string, number> = {
 	v1_claim_secret_hash: 8,
 	v1_birth: 12,
 	v1_request: 12,
+	v1_sealed_request: 14,
 	v1_note_commitment: 18,
 }
 const SECTION_TESTS = ["v1_tags", ...Object.keys(NOIR_ROWS)]

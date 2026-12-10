@@ -9,13 +9,18 @@ import {
 	birthLabel,
 	birthNullifier,
 	requestCompletion,
+	requestEphemeralNullifier,
 	requestKeyHash,
 	requestLabel,
 	requestNullifier,
+	requestSealedValidity,
+	requestSecret,
 	requestValidity,
 	siloedBirthNullifier,
 	siloedRequestCompletion,
+	siloedRequestEphemeralNullifier,
 	siloedRequestNullifier,
+	siloedRequestSealedValidity,
 	siloedRequestValidity,
 } from "./birth"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
@@ -57,6 +62,7 @@ const FLOORS: Record<string, number> = {
 	claimSecretHash: 8,
 	birth: 12,
 	request: 12,
+	sealedRequest: 14,
 	noteCommitment: 18,
 }
 const TS_REJECTION_CODES = [
@@ -253,6 +259,21 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			expect(await siloedRequestValidity({ token, commitment, keyHash, intake }), at).toBe(b(r.siloedValidity))
 			expect(requestCompletion({ commitment }), at).toBe(b(r.completion))
 			expect(await siloedRequestCompletion({ token, commitment }), at).toBe(b(r.siloedCompletion))
+		})
+	})
+
+	it("sealedRequest", async () => {
+		await forEachRowAsync("sealedRequest", async (r, at) => {
+			const [token, intake, commitment, ephX] = [aztec(r.token), aztec(r.intake), b(r.commitment), b(r.ephX)]
+			const secret = requestSecret({ shared: b(r.shared) })
+			const keyHash = requestKeyHash({ key: b(r.key) })
+			expect(secret, at).toBe(b(r.secret))
+			expect(requestLabel({ token, birthSecret: secret }), at).toBe(b(r.label))
+			expect(keyHash, at).toBe(b(r.keyHash))
+			expect(requestSealedValidity({ commitment, keyHash, intake, ephX }), at).toBe(b(r.validity))
+			expect(await siloedRequestSealedValidity({ token, commitment, keyHash, intake, ephX }), at).toBe(b(r.siloedValidity))
+			expect(requestEphemeralNullifier({ ephX }), at).toBe(b(r.ephemeral))
+			expect(await siloedRequestEphemeralNullifier({ token, ephX }), at).toBe(b(r.siloedEphemeral))
 		})
 	})
 

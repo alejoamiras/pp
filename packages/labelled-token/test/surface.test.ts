@@ -31,6 +31,7 @@ const DECLARED = [
 	"pay_request",
 	"private_balances_by_label",
 	"private_notes_by_label",
+	"request_label_of",
 	"shield",
 	"symbol",
 	"transfer_private",

@@ -1,9 +1,9 @@
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { aspLeaf, BN254_P } from "@pp/bridge-spec"
-import { requestKeyHash, requestLabel, siloedRequestCompletion, siloedRequestNullifier, siloedRequestValidity } from "@pp/bridge-spec/birth"
+import { siloedRequestCompletion, siloedRequestEphemeralNullifier } from "@pp/bridge-spec/birth"
 import { describe, expect, it } from "vitest"
-import type { Receipt, RequestPaid } from "./check"
-import { type BirthSource, BirthReader, type FoundRequest } from "./reader"
+import type { PaidLog, Receipt, RequestPaid } from "./check"
+import { type BirthSource, BirthReader } from "./reader"
 
 const token = AztecAddress.fromBigIntUnsafe(0x7001n)
 // Wide values: a short one would turn up by chance inside the hashes the leak check searches.
@@ -13,9 +13,12 @@ const stranger = AztecAddress.fromBigIntUnsafe(0x0e02n)
 const PIN = 10
 const AT = { number: PIN, hash: "0x01" }
 
-type Req = { found: FoundRequest; opening: Receipt; payment: Receipt; event: RequestPaid }
+/** The label the intake's PXE derives: any injective stand-in, since the TXE suite covers the ECDH. */
+const labelOf = (ephX: bigint) => ephX ^ 0x1abe1n
 
-const receipt = (block: number, nullifiers: bigint[], paid: Receipt["paid"] = []): Receipt => ({
+type Req = { payment: Receipt; event: RequestPaid; label: bigint }
+
+const receipt = (block: number, nullifiers: bigint[], paid: PaidLog[] = []): Receipt => ({
 	success: true,
 	consistent: true,
 	block,
@@ -36,155 +39,113 @@ const UNMINED: Receipt = {
 	anchored: "not_ancestor",
 }
 
-/** A request opened in tx `a` and paid in tx `b` by `payer` with `amount`, each a block below the pin. */
-async function paid(n: bigint, a = `0xa${n}`, b = `0xb${n}`, amount = 30n): Promise<Req> {
-	const [secret, key, commitment] = [0x5ec0n, 0x6e70n, 0xc0c0n].map((tag) => (tag << 236n) + n) as [bigint, bigint, bigint]
-	const keyHash = requestKeyHash({ key })
-	const label = requestLabel({ token, birthSecret: secret })
-	const opened = [
-		await siloedRequestNullifier({ token, birthSecret: secret }),
-		await siloedRequestValidity({ token, commitment, keyHash, intake }),
-	]
-	const completion = await siloedRequestCompletion({ token, commitment })
-	return {
-		found: { event: { label, secret, keyHash, commitment }, txHash: a, at: { block: 5, hash: "0x05" } },
-		opening: receipt(5, [0x1n, ...opened]),
-		payment: receipt(7, [0x2n, completion], [{ commitment, payer, amount }]),
-		event: { commitment, payer, amount, txHash: b, block: 7 },
-	}
+/** A request paid in tx `b` by `payer` with `amount` under `under`, a block below the pin. */
+async function paid(n: bigint, b = `0xb${n}`, amount = 30n, under = intake): Promise<Req> {
+	const [commitment, ephX] = [0xc0c0n, 0xe9e9n].map((tag) => (tag << 236n) + n) as [bigint, bigint]
+	const log = { commitment, payer, amount, ephX, intake: under }
+	const nullifiers = [0x2n, await siloedRequestCompletion({ token, commitment }), await siloedRequestEphemeralNullifier({ token, ephX })]
+	return { payment: receipt(7, nullifiers, [log]), event: { ...log, txHash: b, block: 7 }, label: labelOf(ephX) }
 }
 
-type World = { requests: FoundRequest[]; payments: RequestPaid[]; receipts: Record<string, Receipt>; hashes?: string[] }
+type World = { payments: RequestPaid[]; receipts: Record<string, Receipt>; hashes?: string[]; deriving?: () => void }
 
 const world = (...reqs: Req[]): World => ({
-	requests: reqs.map((r) => r.found),
 	payments: reqs.map((r) => r.event),
-	receipts: Object.fromEntries(
-		reqs.flatMap((r) => [
-			[r.found.txHash, r.opening],
-			[r.event.txHash, r.payment],
-		]),
-	),
+	receipts: Object.fromEntries(reqs.map((r) => [r.event.txHash, r.payment])),
 })
 
-/** A source over `w` whose PXE finds each opening in its receipt's block, and that records each receipt read. */
+/** A source over `w` that records each receipt read and each label derived. */
 function source(w: World) {
 	const reads: string[] = []
+	const derived: bigint[] = []
 	const src: BirthSource = {
 		syncedBlock: async () => PIN,
 		blockHash: async () => w.hashes?.shift() ?? AT.hash,
 		announcements: async () => [],
-		requests: async () =>
-			w.requests.map((f) => {
-				const r = w.receipts[f.txHash]
-				return r && Number.isFinite(r.block) ? { ...f, at: { block: r.block, hash: r.blockHash ?? "" } } : f
-			}),
 		payments: async (_, from) => w.payments.filter((p) => p.block >= from),
 		receipt: async (_, txHash) => {
 			reads.push(txHash)
 			return w.receipts[txHash] ?? UNMINED
 		},
+		requestLabel: async (_, ephX) => {
+			w.deriving?.()
+			derived.push(ephX)
+			return labelOf(ephX)
+		},
 		isAncestor: async () => true,
 	}
-	return { src, reads }
+	return { src, reads, derived }
 }
 
 /** One full scan of `w` by a fresh reader. */
 async function scan(w: World) {
 	const logs: string[] = []
-	const { src, reads } = source(w)
+	const { src, reads, derived } = source(w)
 	const reader = new BirthReader(src, [token], intake, (event, f) => logs.push(`${event} ${f.txHash} ${f.reason}`))
 	const { leaves, counts } = await reader.leaves(AT)
-	return { leaves, counts, logs, reads }
+	return { leaves, counts, logs, reads, derived }
 }
 
-const leaf = (r: Req) => aspLeaf(r.found.event.label)
+const leaf = (r: Req) => aspLeaf(r.label)
 
-describe("a payment request", () => {
-	it("is admitted once its opening and its one payment stand", async () => {
+describe("a sealed payment request", () => {
+	it("is admitted once its one payment under the bot's intake stands, under the label the intake's PXE derives", async () => {
 		const r = await paid(1n)
 		// The pinned block itself is not above the pin.
-		r.opening = receipt(PIN, r.opening.nullifiers)
-		expect(await scan(world(r))).toMatchObject({ leaves: [leaf(r)], logs: [], reads: [r.found.txHash, r.event.txHash] })
+		r.payment = receipt(PIN, r.payment.nullifiers, r.payment.paid)
+		r.event.block = PIN
+		expect(await scan(world(r))).toMatchObject({ leaves: [leaf(r)], logs: [], reads: ["0xb1"], derived: [r.event.ephX] })
 	})
 
-	it("is refused when its opening reverted, and its payment is not read", async () => {
+	it("skips a payment under another intake: no leaf, no refusal and no label derived", async () => {
+		const r = await paid(1n, "0xb1", 30n, stranger)
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: [], reads: ["0xb1"], derived: [], counts: { pending: 0 } })
+	})
+
+	it("is refused when its payment reverted or lacks the completion nullifier, the nullifier over E.x or its log", async () => {
 		const r = await paid(1n)
-		r.opening.success = false
-		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 reverted"], reads: ["0xa1"] })
+		r.payment.success = false
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb1 reverted"] })
+		const s = await paid(2n)
+		s.payment.nullifiers.splice(1, 1)
+		expect(await scan(world(s))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb2 no_completion"] })
+		const t = await paid(3n)
+		t.payment.nullifiers.splice(2, 1)
+		expect(await scan(world(t))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb3 no_ephemeral"], derived: [] })
+		const u = await paid(4n)
+		u.payment.paid = []
+		expect(await scan(world(u))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb4 no_log"] })
 	})
 
-	it("is refused when its opening is above the pin", async () => {
-		const r = await paid(1n)
-		r.opening = receipt(PIN + 1, r.opening.nullifiers)
-		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 above_pin"] })
-	})
-
-	it("is refused when its label is not the request label of its secret", async () => {
-		const r = await paid(1n)
-		r.found.event.label += 1n
-		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 label_mismatch"] })
-	})
-
-	it("is refused when its opening lacks the request nullifier", async () => {
-		const r = await paid(1n)
-		r.opening.nullifiers.splice(1, 1)
-		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 no_nullifier"] })
-	})
-
-	it("is refused when its opening lacks the validity nullifier for the intake the bot serves", async () => {
-		const r = await paid(1n)
-		r.opening.nullifiers.splice(2, 1)
-		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 no_validity"] })
-		// One opened for another intake pushed that intake's validity nullifier, not this one's.
-		const other = await paid(2n)
-		const keyHash = other.found.event.keyHash
-		other.opening.nullifiers[2] = await siloedRequestValidity({
-			token,
-			commitment: other.found.event.commitment,
-			keyHash,
-			intake: stranger,
-		})
-		expect(await scan(world(other))).toMatchObject({ leaves: [], logs: ["request_refused 0xa2 no_validity"] })
-	})
-
-	it("is refused, logging no raw value, when a field is out of range", async () => {
+	it("is refused, logging no raw value, when its E.x is out of range", async () => {
 		const r = await paid(1n)
 		const bad = BN254_P + 0x7a6b5c4d3e2f1n
-		r.found.event.secret = bad
-		const { leaves, logs, reads } = await scan(world(r))
-		expect([leaves, logs, reads]).toEqual([[], ["request_refused 0xa1 invalid_fields"], []])
-		const text = logs.join("\n")
-		for (const form of [bad.toString(), bad.toString(16)]) expect(text).not.toContain(form)
+		r.payment.paid = r.payment.paid.map((p) => ({ ...p, ephX: bad }))
+		const { leaves, logs } = await scan(world(r))
+		expect([leaves, logs]).toEqual([[], ["payment_refused 0xb1 invalid_fields"]])
+		for (const form of [bad.toString(), bad.toString(16)]) expect(logs.join("\n")).not.toContain(form)
 	})
 
-	it("is refused, with its siblings, when two openings in one tx come with a mixed announcement", async () => {
-		const [one, two] = [await paid(1n, "0xa1"), await paid(2n, "0xa1")]
-		one.opening.nullifiers.push(...two.opening.nullifiers)
-		const w = world(one, two)
-		w.receipts["0xa1"] = one.opening
-		// The first opening's label and secret with the second's key hash and commitment: every check passes.
-		const { label, secret } = one.found.event
-		w.requests.push({ event: { ...two.found.event, label, secret }, txHash: "0xa1", at: one.found.at })
-		expect(await scan(w)).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 duplicate"] })
-	})
-
-	it("counts a repeated identical event once", async () => {
+	it("is refused as double_paid when two payments of its commitment stand", async () => {
 		const r = await paid(1n)
 		const w = world(r)
-		w.requests.push({ ...r.found, event: { ...r.found.event } })
-		expect(await scan(w)).toMatchObject({ leaves: [leaf(r)], logs: [], counts: { requests: 1 } })
+		w.receipts["0xb9"] = { ...r.payment, paid: [{ ...r.payment.paid[0], payer: stranger, amount: 1n } as PaidLog] }
+		w.payments.push({ ...r.event, txHash: "0xb9" })
+		expect(await scan(w)).toMatchObject({ leaves: [], logs: ["payment_refused 0xb1 double_paid", "payment_refused 0xb9 double_paid"] })
 	})
 
-	it("reads and counts once a payment the endpoint reports twice", async () => {
-		const r = await paid(1n)
-		const w = world(r)
-		w.payments.push({ ...r.event })
-		expect(await scan(w)).toMatchObject({ leaves: [leaf(r)], logs: [], reads: ["0xa1", "0xb1"], counts: { paidEvents: 1 } })
+	it("is refused as duplicate, with the other, when two commitments derive one label", async () => {
+		const [one, two] = [await paid(1n), await paid(2n)]
+		for (const p of two.payment.paid) p.ephX = one.event.ephX
+		two.payment.nullifiers[2] = one.payment.nullifiers[2] as bigint
+		expect(await scan(world(one, two))).toMatchObject({
+			leaves: [],
+			logs: ["payment_refused 0xb1 duplicate", "payment_refused 0xb2 duplicate"],
+		})
 	})
 
 	it("matches each request to its own log when one tx pays two", async () => {
-		const [one, two] = [await paid(1n, "0xa1", "0xb1", 10n), await paid(2n, "0xa2", "0xb1", 20n)]
+		const [one, two] = [await paid(1n, "0xb1", 10n), await paid(2n, "0xb1", 20n)]
 		const both = {
 			...one.payment,
 			nullifiers: [...one.payment.nullifiers, ...two.payment.nullifiers],
@@ -194,37 +155,29 @@ describe("a payment request", () => {
 		w.receipts["0xb1"] = both
 		const { leaves, logs, reads } = await scan(w)
 		expect(new Set(leaves)).toEqual(new Set([leaf(one), leaf(two)]))
-		expect([logs, reads.sort()]).toEqual([[], ["0xa1", "0xa2", "0xb1"]])
+		expect([logs, reads]).toEqual([[], ["0xb1"]])
 	})
 
-	it("is refused when its opening's effect is not in its block, and stays out while its payment's is not", async () => {
+	it("reads and counts once a payment the endpoint reports twice", async () => {
 		const r = await paid(1n)
-		r.opening.anchored = "not_in_block"
-		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 not_in_block"], counts: { unresolved: 1 } })
-		const s = await paid(2n)
-		s.payment.anchored = "not_in_block"
-		expect(await scan(world(s))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb2 not_in_block"], counts: { unresolved: 1 } })
+		const w = world(r)
+		w.payments.push({ ...r.event })
+		expect(await scan(w)).toMatchObject({ leaves: [leaf(r)], logs: [], reads: ["0xb1"], counts: { paidEvents: 1, requests: 1 } })
 	})
 
-	it("refuses a payment that lacks the completion nullifier or whose block is not the pin's ancestor, and an opening of such a block", async () => {
+	it("is refused while its payment's effect is not in its block or its block is not the pin's ancestor, or the query misplaces it", async () => {
 		const r = await paid(1n)
-		r.payment.nullifiers = [0x2n]
-		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb1 no_completion"] })
+		r.payment.anchored = "not_in_block"
+		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb1 not_in_block"], counts: { unresolved: 1 } })
 		const s = await paid(2n)
 		s.payment.anchored = "not_ancestor"
 		expect(await scan(world(s))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb2 not_ancestor"] })
 		const t = await paid(3n)
-		t.opening.anchored = "not_ancestor"
-		expect(await scan(world(t))).toMatchObject({ leaves: [], logs: ["request_refused 0xa3 not_ancestor"] })
+		t.event = { ...t.event, block: 6 }
+		expect(await scan(world(t))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb3 inconsistent"], counts: { unresolved: 1 } })
 	})
 
-	it("refuses, as inconsistent, a payment the log query places in another block than its anchored receipt", async () => {
-		const r = await paid(1n)
-		r.event = { ...r.event, block: 6 }
-		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb1 inconsistent"], counts: { unresolved: 1 } })
-	})
-
-	it("across a reorg between its opening and payment: throws on a moved pin, waits on a payment above it, and follows the payment that replaced another", async () => {
+	it("across a reorg: throws on a moved pin, waits on a payment above it, and follows the payment that replaced another", async () => {
 		const r = await paid(1n)
 		const moved = new BirthReader(source({ ...world(r), hashes: ["0x02"] }).src, [token], intake, () => {})
 		await expect(moved.leaves(AT)).rejects.toThrow("block 10 changed during the birth scan")
@@ -238,17 +191,9 @@ describe("a payment request", () => {
 		expect((await scan(w)).leaves).toEqual([leaf(r)])
 		const other = AztecAddress.fromBigIntUnsafe(0x0a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829n)
 		w.receipts["0xb1"] = UNMINED
-		w.receipts["0xb1p"] = { ...r.payment, paid: [{ commitment: r.event.commitment, payer: other, amount: 40n }] }
+		w.receipts["0xb1p"] = { ...r.payment, paid: [{ ...r.payment.paid[0], payer: other, amount: 40n } as PaidLog] }
 		w.payments.push({ ...r.event, payer: other, amount: 40n, txHash: "0xb1p" })
 		expect(await scan(w)).toMatchObject({ leaves: [leaf(r)], logs: [] })
-	})
-
-	it("is refused as double_paid when two payments of its commitment stand", async () => {
-		const r = await paid(1n)
-		const w = world(r)
-		w.receipts["0xb9"] = { ...r.payment, paid: [{ commitment: r.event.commitment, payer: stranger, amount: 1n }] }
-		w.payments.push({ ...r.event, txHash: "0xb9" })
-		expect(await scan(w)).toMatchObject({ leaves: [], logs: ["request_refused 0xa1 double_paid"] })
 	})
 
 	it("is admitted while a second payment of its commitment is unresolved, and that shows as contested", async () => {
@@ -259,23 +204,25 @@ describe("a payment request", () => {
 		expect(await scan(w)).toMatchObject({ leaves: [leaf(r)], counts: { unresolved: 1, contested: 1 } })
 	})
 
-	it("stays out while unpaid: no log and no receipt read", async () => {
+	it("returns no set while the intake's PXE cannot derive its label, and admits it once it can", async () => {
 		const r = await paid(1n)
-		expect(await scan({ ...world(r), payments: [] })).toMatchObject({ leaves: [], logs: [], reads: [] })
+		const w = world(r)
+		w.deriving = () => {
+			throw new Error("PXE down")
+		}
+		const { src } = source(w)
+		const reader = new BirthReader(src, [token], intake, () => {})
+		expect(await reader.leaves(AT)).toMatchObject({ leaves: null, counts: { pending: 1 } })
+		w.deriving = undefined
+		expect((await reader.leaves(AT)).leaves).toEqual([leaf(r)])
 	})
 
-	it("stays out when its only payment reverted", async () => {
+	it("keeps its judged payment and label, so a later tick neither reads nor derives again", async () => {
 		const r = await paid(1n)
-		r.payment.success = false
-		expect(await scan(world(r))).toMatchObject({ leaves: [], logs: ["payment_refused 0xb1 reverted"] })
-	})
-
-	it("keeps its judged opening and payment, so a later tick reads neither again", async () => {
-		const r = await paid(1n)
-		const { src, reads } = source(world(r))
+		const { src, reads, derived } = source(world(r))
 		const reader = new BirthReader(src, [token], intake, () => {})
 		expect((await reader.leaves(AT)).leaves).toEqual([leaf(r)])
 		expect((await reader.leaves(AT)).leaves).toEqual([leaf(r)])
-		expect(reads).toEqual(["0xa1", "0xb1"])
+		expect([reads, derived]).toEqual([["0xb1"], [r.event.ephX]])
 	})
 })

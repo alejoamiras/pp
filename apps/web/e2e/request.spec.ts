@@ -99,7 +99,7 @@ test("one account requests a payment, the other pays the code from its public ba
 	await expect(request.getByText(CODE_PRIVACY)).toBeVisible()
 	const code = (await request.getByTestId("request-code").innerText()).trim()
 	step("code read back through the wallet")
-	expect(code).toMatch(new RegExp(`^ppreq1:${literal(s.manifest.bridge.token.toLowerCase())}:0x[0-9a-f]{64}:0x[0-9a-f]{64}$`))
+	expect(code).toMatch(new RegExp(`^ppreq2:${literal(s.manifest.bridge.token.toLowerCase())}(?::0x[0-9a-f]{64}){3}$`))
 	await request.getByRole("button", { name: "Close" }).click()
 	const requestRow = requests.getByTestId("request-row")
 	await expect(requestRow).toHaveCount(1, { timeout: WAIT.read })

@@ -8,14 +8,20 @@ import {
 	DOM_SEP__PP_BIRTH_LABEL,
 	DOM_SEP__PP_BIRTH_NULLIFIER,
 	DOM_SEP__PP_REQUEST_COMPLETION,
+	DOM_SEP__PP_REQUEST_EPHEMERAL,
 	DOM_SEP__PP_REQUEST_KEY,
 	DOM_SEP__PP_REQUEST_LABEL,
 	DOM_SEP__PP_REQUEST_NULLIFIER,
+	DOM_SEP__PP_REQUEST_SEALED_VALIDITY,
+	DOM_SEP__PP_REQUEST_SECRET,
 	DOM_SEP__PP_REQUEST_VALIDITY,
 	requestCompletion,
+	requestEphemeralNullifier,
 	requestKeyHash,
 	requestLabel,
 	requestNullifier,
+	requestSealedValidity,
+	requestSecret,
 	requestValidity,
 	siloedBirthNullifier,
 	siloedRequestCompletion,
@@ -138,6 +144,47 @@ describe("request hashes", () => {
 				expect(text).not.toContain(secret.toString())
 				expect(text).not.toContain(secret.toString(16))
 			}
+		}
+	})
+})
+
+describe("sealed request hashes", () => {
+	const intake = AztecAddress.fromBigIntUnsafe(0x1a7an)
+	const commitment = 0xc0ffeen
+
+	it("the separators are the ASCII words prs1, prv2, pre1, distinct from every request and birth separator", () => {
+		const sealed = [DOM_SEP__PP_REQUEST_SECRET, DOM_SEP__PP_REQUEST_SEALED_VALIDITY, DOM_SEP__PP_REQUEST_EPHEMERAL]
+		expect(sealed.map(BigInt)).toEqual(["prs1", "prv2", "pre1"].map(tagWord))
+		const all = [
+			...sealed,
+			DOM_SEP__PP_REQUEST_LABEL,
+			DOM_SEP__PP_REQUEST_NULLIFIER,
+			DOM_SEP__PP_REQUEST_KEY,
+			DOM_SEP__PP_REQUEST_VALIDITY,
+			DOM_SEP__PP_REQUEST_COMPLETION,
+			DOM_SEP__PP_BIRTH_LABEL,
+			DOM_SEP__PP_BIRTH_NULLIFIER,
+			DOM_SEP__PP_BIRTH_ID,
+		]
+		expect(new Set(all).size).toBe(all.length)
+	})
+
+	it("each input moves the sealed validity nullifier", () => {
+		const base = requestSealedValidity({ commitment, keyHash: 1n, intake, ephX: 7n })
+		const other = AztecAddress.fromBigIntUnsafe(0x9n)
+		for (const changed of [{ commitment: commitment + 1n }, { keyHash: 2n }, { intake: other }, { ephX: 8n }]) {
+			expect(requestSealedValidity({ commitment, keyHash: 1n, intake, ephX: 7n, ...changed })).not.toBe(base)
+		}
+		expect(requestEphemeralNullifier({ ephX: 7n })).not.toBe(requestEphemeralNullifier({ ephX: 8n }))
+	})
+
+	it("a shared secret ≥ p is refused without echoing it", () => {
+		const shared = BN254_P + 0x6e7n
+		const err = reject(() => requestSecret({ shared }))
+		expect([err.code, err.value]).toEqual(["FieldOutOfRange", undefined])
+		for (const text of [err.message, JSON.stringify(err)]) {
+			expect(text).not.toContain(shared.toString())
+			expect(text).not.toContain(shared.toString(16))
 		}
 	})
 })

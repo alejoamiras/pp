@@ -23,7 +23,6 @@ import {
 	openRequests,
 	payRequest,
 	publicBalance,
-	requestAnnouncements,
 	sendOpts,
 	shield,
 	values,
@@ -45,7 +44,6 @@ const POOL_LABEL = 0xb1e55n
 const ASP_ROOT_ABI = parseAbi(["function latestASPRoot() view returns (uint256)"])
 // Distinctive, so the log check cannot meet it by chance.
 const PAID = 7_315_948_263n
-const BACKLOG = 48
 /** Openings per transaction: the account entrypoint's five calls, less the sponsored fee's. */
 const PER_TX = 4
 
@@ -270,15 +268,9 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		)
 	})
 
-	it("Q2 the bot's log carries no request secret, payment key, key hash or amount, and refuses no request", async () => {
-		const desk = await intakeDesk()
-		const announced = await settled(
-			() => requestAnnouncements(desk.wallet, deployed.token.address, desk.intake),
-			(v) => v.length === 2,
-			"the intake's request announcements",
-		)
+	it("Q2 the bot's log carries no payment key or amount, and refuses no request", async () => {
 		const text = readFileSync(join(homedir(), ".cache", "pp", "asp-bot", "logs", `${runId}.log`), "utf8").toLowerCase()
-		const secrets = [...announced.flatMap((a) => [a.secret, a.keyHash]), requested.paid.key, requested.unpaid.key, PAID]
+		const secrets = [requested.paid.key, requested.unpaid.key, PAID]
 		// A boolean, so a failure names the secret's slot and never prints the secret or the text.
 		for (const [i, s] of secrets.entries()) {
 			const forms = [s.toString(), s.toString(16), s.toString(16).padStart(64, "0")]
@@ -290,7 +282,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		for (const refusal of ["request_refused", "payment_refused", "birth_refused"]) expect(text.includes(refusal), refusal).toBe(false)
 	})
 
-	it("Q3 a backlog of unpaid requests adds no receipt read to the birth scan", async () => {
+	it("Q3 unpaid requests add no read and no label derivation to the birth scan", async () => {
 		const desk = await intakeDesk()
 		const reads = new Map<string, number>()
 		const node = base.node as unknown as Record<string, unknown>
@@ -318,56 +310,29 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 			},
 			blockHash: async (n) => (await base.node.getBlockData(BlockNumber(n)))?.blockHash.toString() ?? "",
 		})
-		let announced = 0
-		const took = new Map<string, number>()
-		const timed =
-			<A extends unknown[], R>(name: string, f: (...a: A) => Promise<R>) =>
-			async (...a: A): Promise<R> => {
-				const start = performance.now()
-				try {
-					return await f(...a)
-				} finally {
-					took.set(name, Math.round(performance.now() - start))
-				}
-			}
+		let derived = 0
 		const seen: BirthSource = {
 			...src,
-			syncedBlock: timed("sync", src.syncedBlock),
-			announcements: timed("shields", src.announcements),
-			requests: timed("requests", async (token: AztecAddress, toBlock: number) => {
-				const found = await src.requests(token, toBlock)
-				announced = found.length
-				return found
-			}),
+			requestLabel: (token, ephX) => {
+				derived++
+				return src.requestLabel(token, ephX)
+			},
 		}
 		const reader = new BirthReader(seen, [deployed.token.address], desk.intake, () => {})
-		/** One scan at the checkpointed tip, after one that brings the PXE level with it. */
+		/** One scan at the checkpointed tip, counted from its start: it reads every block since the last one. */
 		const scan = async () => {
 			const tip = await checkpointedTip(base.node)
-			await reader.leaves(tip)
 			reads.clear()
-			const start = performance.now()
+			derived = 0
 			const { leaves } = await reader.leaves(tip)
-			const ms = Math.round(performance.now() - start)
-			const parts = ["sync", "shields", "requests"].map((k) => took.get(k) ?? 0)
-			const [sync, shields, requests] = parts
-			const rest = ms - parts.reduce((a, b) => a + b, 0)
-			return { ms, sync, shields, requests, rest, receipts: reads.get("getTxReceipt") ?? 0, leaves: leaves?.length ?? -1, announced }
+			return { block: tip.number, receipts: reads.get("getTxReceipt") ?? 0, derived, leaves: leaves?.length ?? -1 }
 		}
 		const before = await scan()
-		const opening = performance.now()
-		for (let i = 0; i < BACKLOG / PER_TX; i++) await openRequests(alice, base.node, PER_TX)
-		const openedSec = Math.round((performance.now() - opening) / 1000)
-		// The measured scan must see every new opening, or an empty query would pass for a cheap one.
-		const after = await settled(scan, (r) => r.announced === before.announced + BACKLOG, "a scan holding the whole backlog")
-		// stderr directly: vitest under `bun --bun` drops console output from test files.
-		process.stderr.write(
-			`backlog: ${BACKLOG} unpaid requests opened in ${BACKLOG / PER_TX} txs (${openedSec} s); birth scan ${before.ms} ms -> ${after.ms} ms; ` +
-				`receipt reads ${before.receipts} -> ${after.receipts}; leaves ${before.leaves} -> ${after.leaves}; ` +
-				`after: sync ${after.sync} ms, shield query ${after.shields} ms, request query ${after.requests} ms, ` +
-				`the rest (node reads, judging, combine) ${after.rest} ms\n`,
-		)
-		expect([after.receipts, after.leaves]).toEqual([before.receipts, before.leaves])
+		expect(before.leaves).toBeGreaterThanOrEqual(0)
+		const { receipt } = await openRequests(alice, base.node, PER_TX)
+		// The counted scan is the first to reach the openings' block: each earlier one stopped below it.
+		const after = await settled(scan, (r) => r.block >= Number(receipt.blockNumber), "a scan past the openings")
+		expect([after.receipts, after.derived, after.leaves]).toEqual([0, 0, before.leaves])
 	})
 
 	it("B3 a shield alice pays to bob is approved as alice's birth and spends from bob's note", async () => {

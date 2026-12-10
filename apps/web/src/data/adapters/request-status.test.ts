@@ -17,8 +17,15 @@ function nodeWith(commitments: bigint[], cap: number) {
 		blockNumber: 10 + Math.floor(i / 4),
 		txIndexWithinBlock: Math.floor(i / 2) % 2,
 		logIndexWithinTx: i % 2,
-		// The log's first field is its tag; the event's fields follow: commitment, payer, amount.
-		logData: [Fr.ZERO, new Fr(commitment), new Fr(0x2bn), new Fr(commitment === WANTED ? 5_000_000n : 1n)],
+		// The log's first field is its tag; the event's fields follow: commitment, payer, amount, eph_x, intake.
+		logData: [
+			Fr.ZERO,
+			new Fr(commitment),
+			new Fr(0x2bn),
+			new Fr(commitment === WANTED ? 5_000_000n : 1n),
+			new Fr(0xe1n),
+			new Fr(0x1ean),
+		],
 	}))
 	const later = (l: Cursor, c: Cursor) =>
 		l.blockNumber !== c.blockNumber

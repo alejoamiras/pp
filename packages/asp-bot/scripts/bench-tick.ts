@@ -8,16 +8,15 @@ import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
 import {
 	birthId,
 	birthLabel,
-	requestKeyHash,
 	requestLabel,
+	requestSecret,
 	siloedBirthNullifier,
 	siloedRequestCompletion,
-	siloedRequestNullifier,
-	siloedRequestValidity,
+	siloedRequestEphemeralNullifier,
 } from "@pp/bridge-spec/birth"
 import type { Receipt, RequestPaid } from "../src/births/check"
 import { BirthReader } from "../src/births/reader"
-import type { BirthPin, BirthSource, FoundBirth, FoundRequest } from "../src/births/source"
+import type { BirthPin, BirthSource, FoundBirth } from "../src/births/source"
 import { referenceLeaves } from "../src/births/test-utils/reference"
 import { SnapshotBook } from "../src/server"
 
@@ -25,7 +24,6 @@ const token = AztecAddress.fromBigIntUnsafe(0x7001n)
 const owner = AztecAddress.fromBigIntUnsafe(0x1f2e3d4c5b6a79881726354453627180a9b8c7d6e5f40312233445566778899an)
 const intake = AztecAddress.fromBigIntUnsafe(0x0b1a2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8fn)
 const payer = AztecAddress.fromBigIntUnsafe(0x2f3e4d5c6b7a8998a7b6c5d4e3f201122334455667788990aabbccddeeff0011n)
-const KEY_HASH = requestKeyHash({ key: 0x6e70n })
 /** Shields per transaction, as a batching wallet sends them. */
 const BATCH = 21
 /** The network's most: one checkpoint of 72 transactions between two ticks. */
@@ -41,7 +39,6 @@ const json = (o: Record<string, unknown>) => console.log(JSON.stringify(o, (_, v
 /** A chain of blocks holding births and requests of one token, growing one block per tick. */
 class World {
 	births: FoundBirth[] = []
-	requests: FoundRequest[] = []
 	payments: RequestPaid[] = []
 	receipts = new Map<string, Receipt>()
 	height = 0
@@ -67,7 +64,7 @@ class World {
 		const at = { block, hash: hashOf(block) }
 		const jobs: Promise<void>[] = []
 		for (let t = 0; t < shieldTxs; t++) jobs.push(this.shieldTx(block, at))
-		for (let r = 0; r < requests; r++) jobs.push(this.request(block, at))
+		for (let r = 0; r < requests; r++) jobs.push(this.request(block))
 		await Promise.all(jobs)
 	}
 
@@ -84,23 +81,18 @@ class World {
 		this.receipts.set(txHash, r)
 	}
 
-	private async request(block: number, at: { block: number; hash: string }): Promise<void> {
+	/** A paid sealed request: its opening sends the intake nothing, so only the payment is read. */
+	private async request(block: number): Promise<void> {
 		const i = ++this.n
-		const [secret, commitment] = [BigInt(i) << 9n, BigInt(i) << 10n]
-		const [opening, payment] = [hashOf(0x6000_0000 + i), hashOf(0x7000_0000 + i)]
-		this.requests.push({
-			event: { label: requestLabel({ token, birthSecret: secret }), secret, keyHash: KEY_HASH, commitment },
-			txHash: opening,
-			at,
-		})
-		const opened = await Promise.all([
-			siloedRequestNullifier({ token, birthSecret: secret }),
-			siloedRequestValidity({ token, commitment, keyHash: KEY_HASH, intake }),
+		const [ephX, commitment] = [BigInt(i) << 9n, BigInt(i) << 10n]
+		const payment = hashOf(0x7000_0000 + i)
+		const paid = [{ commitment, payer, amount: 1n, ephX, intake }]
+		const nullifiers = await Promise.all([
+			siloedRequestCompletion({ token, commitment }),
+			siloedRequestEphemeralNullifier({ token, ephX }),
 		])
-		this.receipts.set(opening, this.receipt(block, opened))
-		const paid = [{ commitment, payer, amount: 1n }]
-		this.receipts.set(payment, this.receipt(block, [await siloedRequestCompletion({ token, commitment })], { paid }))
-		this.payments.push({ commitment, payer, amount: 1n, txHash: payment, block })
+		this.receipts.set(payment, this.receipt(block, nullifiers, { paid }))
+		this.payments.push({ ...paid[0], txHash: payment, block } as RequestPaid)
 	}
 
 	get pin(): BirthPin {
@@ -122,7 +114,8 @@ function source(w: World, ms: () => number) {
 			return hashOf(n)
 		},
 		announcements: async (_, to) => w.births.filter((b) => b.at.block <= to),
-		requests: async (_, to) => w.requests.filter((r) => r.at.block <= to),
+		// The intake's PXE derives a label locally, with no node call.
+		requestLabel: async (_, ephX) => requestLabel({ token, birthSecret: requestSecret({ shared: ephX }) }),
 		// A page holds 20 events, each page anchored at the pin.
 		payments: async (_, from, pin) => {
 			const found = w.payments.filter((p) => p.block >= from && p.block <= pin.number)

@@ -104,8 +104,8 @@ export function pauseIntake(w: World, paused: boolean): void {
 }
 
 /** The stack ports' intake read before the handoff. */
-export function assertIntakeOpen(w: World): void {
-	if (w.s.allowList.intakePaused) throw new BridgeFailure("INTAKE_PAUSED")
+export function assertIntakeOpen(w: World, code: "INTAKE_PAUSED" | "PAYMENT_PAUSED" = "INTAKE_PAUSED"): void {
+	if (w.s.allowList.intakePaused) throw new BridgeFailure(code)
 }
 
 export function fixtureAllowList(w: World): AllowListPort {

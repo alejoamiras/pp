@@ -52,7 +52,9 @@ function source(births: Birth[], synced = PIN, hashes: string[] = []) {
 				.filter((b) => b.token.equals(t) && b.tx.block <= toBlock)
 				.map((b) => ({ event: b.event, txHash: b.txHash, at: at(b) }))
 		},
-		requests: async () => [],
+		requestLabel: async () => {
+			throw new Error("no request in this world")
+		},
 		payments: async (_, from) => {
 			calls.push(`payments ${from}`)
 			return []

@@ -37,9 +37,9 @@ const NOTE_PRIMITIVES = [
 // The token's only raw nullifiers, each a `pp_hash` derivation under its own domain separator.
 const RAW_NULLIFIERS = [
 	"birth_nullifier(payer, secret)",
-	"request_nullifier(secret)",
-	"partial.validity(key_hash, intake)",
+	"partial.validity(key_hash, intake, eph_pk.x)",
 	"partial.completion_nullifier()",
+	"request_ephemeral_nullifier(eph_x)",
 ]
 
 // The steps a debit is made of, by signature and body as `clean` flattens them.

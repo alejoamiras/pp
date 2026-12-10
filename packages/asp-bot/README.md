@@ -132,9 +132,10 @@ A label born on Aztec, by a labelled token's `shield` or by a paid payment reque
 root once the bot approves it. For each token in `config.tokens`, the bot's PXE holds the intake's
 keys and decrypts the `BirthAnnouncement { label, secret, owner, amount }` events the token sends the
 registry's birth intake. For a shield, `owner` is the payer, whoever the note went to. Every
-announcement one account sends the intake, a shield's or a request's, rides that pair's one reused
-handshake, so the intake links one account's requests to each other and to their payers, and a shield
-the account pays names the account behind them. It approves one only when the announcement's own transaction proves it:
+announcement one account sends the intake rides that pair's one reused handshake, so the intake links
+one account's shields to each other. A request's opening sends the intake nothing, and its payment
+names the payer, not the opener (see Payment requests). It approves a shield's birth only when the
+announcement's own transaction proves it:
 
 - the transaction succeeded, in a block at or below the tick's checkpointed block that is that block
   or in its archive, with an effect that is a leaf of the block's tx-effects tree (the node's witnesses,
@@ -178,7 +179,7 @@ since the last one, not the whole history.
   contradicts itself, or an event the PXE reports in another block than its receipt is refused for
   the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
   no longer returns, or reports in another block, stands and counts as unresolved. `contested` counts
-  the unresolved items that share a label or a commitment with another request.
+  the unresolved items that share an `E.x`, a label or a commitment with another payment.
 - **Restart.** The kept verdicts live in memory only, so a restart, like a reorg below the proven tip,
   costs one full scan. At 2^18 births, 135 ms per node call and 8 reads in flight, that is about 17
   minutes when shields come 21 to a transaction, and hours when every birth is its own transaction.
@@ -186,9 +187,9 @@ since the last one, not the whole history.
 Limits of an inconsistent node, all cleared by the next tick whose answers agree:
 
 - after a restart or a rollback, one post can omit a label an earlier post had;
-- in a conflict group (a label or commitment more than one opening names, or a commitment with more
-  than one candidate payment), one post can admit a label the rules refuse, as a full scan of the same
-  answers would. `contested` shows it when the hidden member was judged; a member the PXE never
+- in a conflict group (an `E.x` that payments of more than one commitment name, or a commitment with
+  more than one candidate payment), one post can admit a label the rules refuse, as a full scan of the
+  same answers would. `contested` shows it when the hidden member was judged; a member the PXE never
   returned is not counted.
 
 The bot reads each block's `RequestPaid` events once, so it trusts an anchored page to be complete. A
@@ -199,37 +200,50 @@ an honest node's page complete, and what is left to trust, is under The Aztec no
 
 ### Payment requests
 
-A request's label takes two transactions: the opening (A), which sends the intake
-`RequestAnnouncement { label, secret, key_hash, commitment }`, and a payment (B) by any holder of
-the code, which logs `RequestPaid { commitment, payer, amount }` in public. Against the tick's pin:
+A request's label takes two transactions. The opening (A) draws a fresh key pair `(e, E)`, takes
+`secret = requestSecret(app-siloed ECDH(e, intake))` and fixes `requestLabel(token, secret)` in a
+partial note; it logs `RequestOpened` to its owner and sends the intake nothing. A payment (B), by any
+holder of the code (commitment, payment key and `E.x`), logs
+`RequestPaid { commitment, payer, amount, eph_x, intake }` in public, where `intake` is the registry's
+intake that B checked. Against the tick's pin:
 
 1. The bot pages the token's `RequestPaid` events over the blocks after its last pin, each page
    anchored at the pin's hash, so the node answers as of that block or refuses, and keeps them as
-   candidate payments by commitment. An unpaid request costs one PXE event and no receipt read; it
-   stays pending and is not logged.
-2. It reads the announcements through the intake's PXE only, which checks each event against its
-   own transaction, and refuses one with a field outside the scalar field (`invalid_fields`).
-3. For a paid commitment, A must have succeeded at or below the pin, in a block that is the pin or
-   in the pin's archive, with an effect that is a leaf of that block's tx-effects tree (the node's
-   witnesses, verified by the bot); `label` must equal `requestLabel(token, secret)`, and A must
-   carry the siloed request nullifier and the siloed validity nullifier of the commitment, key hash
-   and the intake the bot serves.
-4. Each candidate B is checked the same way and must carry the commitment's completion nullifier.
-   The payer and amount come from B's own `RequestPaid` log for that commitment, never from the
-   event endpoint. Two standing payments refuse the request (`double_paid`); a payment above the pin
-   leaves it pending, and one the log query places in another block than its receipt is refused
-   (`inconsistent`) until that block's page is read again.
-5. Among the requests that stand, every label and every commitment named more than once is refused
-   (`duplicate`); an exact repeat of one event counts once.
+   candidate payments by commitment. An unpaid request is not seen and costs nothing.
+2. Each candidate B must have succeeded at or below the pin, in a block that is the pin or in the
+   pin's archive, with an effect that is a leaf of that block's tx-effects tree (the node's
+   witnesses, verified by the bot), and carry the commitment's completion nullifier. Its fields come
+   from B's own `RequestPaid` log for that commitment, never from the event endpoint; an `eph_x`
+   outside the scalar field is refused (`invalid_fields`).
+3. A log that names another intake is skipped: no leaf, no refusal, no derivation. A log that names
+   the bot's intake must come with the siloed ephemeral nullifier of its `eph_x` (`no_ephemeral`).
+4. The bot asks the intake's PXE for the label of `eph_x` (`request_label_of`, which reads aztec's
+   app-siloed shared secret through the PXE's own oracle), so the intake's address secret never
+   leaves the PXE.
+5. Two standing payments refuse the request (`double_paid`); a payment above the pin leaves it
+   pending, and one the log query places in another block than its receipt is refused
+   (`inconsistent`) until that block's page is read again. Among the payments that stand, a label
+   that more than one commitment derives is refused (`duplicate`); an exact repeat of one event
+   counts once.
 
-`request_refused` names A, `payment_refused` names a candidate B, each with a reason. The payer and
-amount are what a policy would screen; today the bot admits every request that stands.
+`payment_refused` names a candidate B, with a reason. The payer and amount are what a policy would
+screen; today the bot admits every request that stands.
 
-Each refusal (`birth_refused`, `request_refused`, `payment_refused`) is logged once per process, up to
+The intake learns, per paid request, the label, commitment, payer, amount and block, as anyone reading
+`RequestPaid` learns all but the label. It does not see an unpaid request through the chain, but a
+payer's dry run sends the public step's arguments, `E.x` included, to the node that simulates it, so
+an intake that runs that node can derive the label of a payment never sent. What stays visible: a
+transaction's fee payer (the app sponsors openings and payments, so their fees name no account, but
+an opener that pays its own fee is named to anyone holding the code), a holder of the code finding the
+opening from its validity nullifier, a tag the opening shares with another send of its owner (Shared
+tags, under Delivery in the token's README), and the timing of the opening, the payment and the root
+that admits the label.
+
+Each refusal (`birth_refused`, `payment_refused`) is logged once per process, up to
 10,000 distinct ones (`REFUSAL_LOG_LIMIT`). Every tick presents every refusal it holds again, so the reader
 cannot forget old ones to make room without logging them again on each tick. Past the limit it writes one
-`refusals_unlogged {limit}` and logs no more refusals until a restart, and those births, requests and
-payments stay refused; every line's `refused` count still says how many the tick holds. Anyone can cause a
+`refusals_unlogged {limit}` and logs no more refusals until a restart, and those births and payments
+stay refused; every line's `refused` count still says how many the tick holds. Anyone can cause a
 refusal for the price of a transaction.
 
 The pin is the checkpointed block, not the proven one. A prune of unproven blocks can drop B after a
@@ -241,25 +255,32 @@ and amount the bot never saw; nothing the bot decides depends on them today.
 The bot reads one intake, the one its intake secret derives.
 
 - **Pause and resume.** `set_birth_intake(0)` refuses shields, openings and payments anchored after it
-  ("birth intake unset"). A shield or opening anchored before the pause still lands until its expiry,
-  `INTAKE_WINDOW` (30 minutes) after its anchor, and announces to the paused intake; a payment anchored
-  before the pause and executed after it reverts with "intake changed", which leaves its request payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)` resumes,
-  and every code opened before the pause is payable again. Do not restart a standalone bot during
-  the pause: it refuses to start while the registry names another intake.
+  ("birth intake unset"). A shield anchored before the pause still lands until its expiry,
+  `INTAKE_WINDOW` (30 minutes) after its anchor, and announces to the paused intake; an opening
+  anchored before it lands within the wallet's default expiry, sealed to the paused intake. A payment
+  anchored before the pause and executed after it reverts with "intake changed", which leaves its
+  request payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)`
+  resumes, and every code opened before the pause is payable again. Do not restart a standalone bot
+  during the pause: it refuses to start while the registry names another intake.
 - **Rotation.** Do not move to another intake while balances are outstanding. The bot restarted
-  with the new intake's secret reads only the new intake's announcements, so its next root drops
-  every label admitted under the old one, shields included. A paid request not yet admitted strands,
-  and an unpaid code can no longer be paid, since its validity nullifier names the old intake.
-  Holders keep the ragequit exit. A rotation with outstanding balances needs the old intake's keys
-  and the handoff below.
+  with the new intake's secret reads only the new intake's births and the payments that name it, so
+  its next root drops every label admitted under the old one, shields included. A paid request not
+  yet admitted strands. An unpaid code can no longer be paid, since its label and its validity
+  nullifier name the old intake: a payment proved before the switch and included after it reverts
+  with "intake changed", and one proved after it fails "reading an unknown nullifier", as a code
+  whose opening has not landed yet or a mistyped code does. Either way the payer asks the recipient
+  for a new code. Holders keep the ragequit exit. A rotation with outstanding balances needs the old
+  intake's keys and the handoff below.
 
 ### Handing the intake to the pool operator
 
 The registry's admin calls `set_birth_intake(<their address>)`. Their script reads
-`BirthAnnouncement` and `RequestAnnouncement` with their intake key, runs the checks above, and posts the sorted
+`BirthAnnouncement` with their intake key, derives each paid request's label from its `eph_x`
+through their PXE, runs the checks above, and posts the sorted
 `hash_1(label)` set as `birth_root`. Only the poster posts, so the full handoff is
 `set_birth_intake` plus `set_poster` to their accounts. Only the previous intake's key reads the
-births announced before the switch, and `set_poster` clears the record. So the previous holder
+births announced before the switch and derives the labels of the requests paid under it, and
+`set_poster` clears the record. So the previous holder
 hands over its approved set first, and their first post carries that set plus every birth they have
 read. A shield proven against an older anchor still delivers to the previous intake for up to
 1800 s after the switch, so the previous holder also reads that window and passes those births on.
@@ -454,9 +475,8 @@ node or a pool of replicas behind one address.
   it. A replica that has not yet seen the tip's checkpoint on Ethereum fails that one tick at
   `l1Ceiling`, and the next block's tick reads it again.
 - **What the node learns.** Besides which contracts the bot reads, the node sees the receipts it asks
-  for. The bot reads an opening's receipt only once a payment names its
-  commitment, then that payment's receipt, so the node sees which opening each payment's read follows,
-  and can link a public payment to the private opening it pays.
+  for: each shield's, and each payment's that names a commitment. The bot never reads an opening's
+  receipt, and derives a label in its own PXE, so its reads tie no payment to the opening it pays.
 
 ### Resetting the record
 
@@ -482,6 +502,6 @@ lets the bot post what it posted before.
 - Against the local stack (after `bun run demo:prepare` once per worktree):
   `bun run --cwd packages/asp-bot test:integration` boots `bun run demo`, deploys a registry per
   suite and runs them end to end. `bot` checks the first post. `births` checks a shield's birth, a
-  paid request's birth next to an unpaid one, the bot's outputs, the birth scan's cost under a
-  backlog of unpaid requests, a shield paid to another account, and a revocation after which a path fetched before it fails
+  paid request's birth next to an unpaid one, the bot's outputs, that unpaid requests add no read
+  and no label derivation to the birth scan, a shield paid to another account, and a revocation after which a path fetched before it fails
   `check_label`.

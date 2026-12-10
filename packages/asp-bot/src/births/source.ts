@@ -1,5 +1,5 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import type { BirthAnnouncement, Inclusion, Receipt, RequestAnnouncement, RequestPaid } from "./check"
+import type { BirthAnnouncement, Inclusion, Receipt, RequestPaid } from "./check"
 
 /** The Aztec block a scan reads as of, by number and hash. */
 export type BirthPin = { number: number; hash: string }
@@ -7,16 +7,17 @@ export type BirthPin = { number: number; hash: string }
 /** `at` is the block the intake's PXE found the event in. */
 export type FoundBirth = { event: BirthAnnouncement; txHash: string; at: Required<Inclusion> }
 
-export type FoundRequest = { event: RequestAnnouncement; txHash: string; at: Required<Inclusion> }
-
 /** The intake's view of births, through its PXE and the node. */
 export interface BirthSource {
 	/** Syncs the intake's PXE and returns the block it now reads at; its anchor never moves back short of a reorg. */
 	syncedBlock(): Promise<number>
 	/** Every shield announcement `token` sent the intake in blocks `[1, toBlock]`. */
 	announcements(token: AztecAddress, toBlock: number): Promise<FoundBirth[]>
-	/** Every request announcement `token` sent the intake in blocks `[1, toBlock]`, each one the intake's PXE validated against its tx. */
-	requests(token: AztecAddress, toBlock: number): Promise<FoundRequest[]>
+	/**
+	 * The label of `token`'s request whose payment names `ephX`, as the intake derives it from the ECDH of its address
+	 * secret and the key `E`; the intake's PXE computes it and the secret never leaves the PXE. Throws when it cannot.
+	 */
+	requestLabel(token: AztecAddress, ephX: bigint): Promise<bigint>
 	/**
 	 * The `RequestPaid` events of `token` in blocks `[fromBlock, pin.number]`, as the node answers as of `pin`.
 	 * Throws when the node no longer holds `pin`.

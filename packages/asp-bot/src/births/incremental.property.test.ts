@@ -9,7 +9,7 @@ import { Chain, type Mode, ModelSource, pinOf, referenceView } from "./test-util
 import { buildTx, conflictLeaves, INTAKE, paidCount, TOKENS, type TxSpec } from "./test-utils/events"
 import { referenceLeaves } from "./test-utils/reference"
 
-// Mostly one token and small pools, so openings, payments and shields meet and build conflict groups.
+// Mostly one token and small pools, so payments and shields meet and build conflict groups.
 const token = fc.constantFrom(0, 0, 0, 1)
 const flaw = <T extends string>(...rare: T[]) => fc.constantFrom<"none" | T>("none", "none", "none", "none", ...rare)
 const txSpec: fc.Arbitrary<TxSpec> = fc.oneof(
@@ -20,17 +20,13 @@ const txSpec: fc.Arbitrary<TxSpec> = fc.oneof(
 		flaw: flaw("label", "debit", "nullifier", "reverted"),
 	}),
 	fc.record({
-		kind: fc.constant("open" as const),
-		token,
-		secret: fc.integer({ min: 0, max: 3 }),
-		commitment: fc.integer({ min: 0, max: 2 }),
-		flaw: flaw("zero_secret", "zero_key", "out_of_range", "validity", "reverted"),
-	}),
-	fc.record({
 		kind: fc.constant("pay" as const),
 		token,
-		commitments: fc.array(fc.integer({ min: 0, max: 2 }), { minLength: 1, maxLength: 2 }),
-		flaw: flaw("completion", "reverted"),
+		payments: fc.array(fc.record({ commitment: fc.integer({ min: 0, max: 2 }), eph: fc.integer({ min: 0, max: 3 }) }), {
+			minLength: 1,
+			maxLength: 2,
+		}),
+		flaw: flaw("completion", "ephemeral", "foreign", "reverted"),
 	}),
 )
 
@@ -60,18 +56,13 @@ type Tick = typeof tick extends fc.Arbitrary<infer T> ? T : never
 
 const step = fc.oneof(
 	{ weight: 6, arbitrary: fc.record({ kind: fc.constant("mine" as const), txs: fc.array(txSpec, { minLength: 1, maxLength: 3 }) }) },
-	// A valid opening and its payment in one block: the shape that conflicts with a later payment or opening.
+	// A valid payment alone in its block: the shape that conflicts with a later payment of its commitment or label.
 	{
 		weight: 3,
-		arbitrary: fc
-			.record({ secret: fc.integer({ min: 0, max: 3 }), commitment: fc.integer({ min: 0, max: 1 }) })
-			.map(({ secret, commitment }) => ({
-				kind: "mine" as const,
-				txs: [
-					{ kind: "open" as const, token: 0, secret, commitment, flaw: "none" as const },
-					{ kind: "pay" as const, token: 0, commitments: [commitment], flaw: "none" as const },
-				],
-			})),
+		arbitrary: fc.record({ commitment: fc.integer({ min: 0, max: 1 }), eph: fc.integer({ min: 0, max: 1 }) }).map((p) => ({
+			kind: "mine" as const,
+			txs: [{ kind: "pay" as const, token: 0, payments: [p], flaw: "none" as const }],
+		})),
 	},
 	{
 		weight: 1,
@@ -259,8 +250,8 @@ describe("the incremental birth scan", () => {
 		expect((await reader.leaves(first)).leaves).toHaveLength(1)
 		chain.mine([await buildTx({ kind: "shield", token: 1, secrets: [1], flaw: "none" })])
 		const second = pinOf(chain.tip)
-		// Calls: sync, link, then payments, shields and requests per token; the second token's shields are call 7.
-		src.tick(0, 0, new Map([[7, () => reorg(chain, 1, 0)]]))
+		// Calls: sync, link, then payments and shields per token; the second token's shields are call 6.
+		src.tick(0, 0, new Map([[6, () => reorg(chain, 1, 0)]]))
 		await expect(reader.leaves(second)).rejects.toThrow(`block ${second.number} changed during the birth scan`)
 		expect(reader.position?.frontier).toEqual(first)
 	})
@@ -276,8 +267,7 @@ describe("the incremental birth scan", () => {
 			return [...found, ...earlier.map((p) => ({ ...p, block: pin.number }))]
 		}
 	}
-	const opening = () => buildTx({ kind: "open", token: 0, secret: 0, commitment: 0, flaw: "none" })
-	const payment = () => buildTx({ kind: "pay", token: 0, commitments: [0], flaw: "none" })
+	const payment = () => buildTx({ kind: "pay", token: 0, payments: [{ commitment: 0, eph: 0 }], flaw: "none" })
 	async function matchesReference(reader: BirthReader, chain: Chain, proven: BirthPin): Promise<BirthScan> {
 		const pin = pinOf(chain.tip)
 		const scan = await reader.leaves(pin, proven)
@@ -289,7 +279,7 @@ describe("the incremental birth scan", () => {
 		const chain = new Chain()
 		const src = new Paging(chain, "throwing", () => 1)
 		const reader = new BirthReader(src, TOKENS, INTAKE, () => {})
-		chain.mine([await opening(), await payment()])
+		chain.mine([await payment()])
 		src.tick(0, 0, new Map())
 		const proven = pinOf(chain.tip)
 		expect((await matchesReference(reader, chain, proven)).leaves).toHaveLength(1)
@@ -308,7 +298,7 @@ describe("the incremental birth scan", () => {
 		const chain = new Chain()
 		const src = new Paging(chain, "throwing", () => 1)
 		const reader = new BirthReader(src, TOKENS, INTAKE, () => {})
-		chain.mine([await opening()])
+		chain.mine([])
 		chain.mine([])
 		chain.mine([])
 		const proven = pinOf(chain.tip)
@@ -335,8 +325,8 @@ describe("the incremental birth scan", () => {
 		await reader.leaves(first)
 		chain.mine([await buildTx({ kind: "shield", token: 1, secrets: [1], flaw: "none" })])
 		const second = pinOf(chain.tip)
-		// Calls: sync, link, three reads per token, the new shield's receipt (9), then the end check (10).
-		src.tick(0, 0, new Map([[10, () => reorg(chain, 1, 0)]]))
+		// Calls: sync, link, two reads per token, the new shield's receipt (7), then the end check (8).
+		src.tick(0, 0, new Map([[8, () => reorg(chain, 1, 0)]]))
 		await expect(reader.leaves(second)).rejects.toThrow(`block ${second.number} changed during the birth scan`)
 		// The next pin links to the first, so a verdict that leaked into the kept facts would stand here.
 		const third = pinOf(chain.tip)

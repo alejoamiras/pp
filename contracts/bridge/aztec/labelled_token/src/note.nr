@@ -17,7 +17,7 @@ use aztec::{
         traits::{Deserialize, Packable, Serialize, ToField},
     },
 };
-use pp_hash::birth::{note_commitment, request_completion, request_validity};
+use pp_hash::birth::{note_commitment, request_completion, request_sealed_validity};
 
 /// `value` under a deposit `label`. Only the bridge's mint (a pool label), a shield and a request (each a
 /// new birth label) choose a label; every other output copies it from the notes it spends.
@@ -91,7 +91,7 @@ pub struct PartialLabelledNote {
 impl PartialLabelledNote {
     /// Commits to `owner` and `label` and delivers them to `owner`. `randomness`, fresh for each note, hides
     /// the label and owner from anyone given the commitment, the payer included. The caller must push
-    /// `validity(key_hash, intake)` from its own entrypoint, or nothing can complete the note.
+    /// `validity(key_hash, intake, eph_x)` from its own entrypoint, or nothing can complete the note.
     pub(crate) fn new(context: &mut PrivateContext, owner: AztecAddress, label: Field, randomness: Field) -> Self {
         let commitment = note_commitment(owner, label, randomness);
         let content = LabelledPartialContent { label };
@@ -105,10 +105,11 @@ impl PartialLabelledNote {
         Self { commitment }
     }
 
-    /// Proves, at the anchor, that this contract opened the request with `key_hash` while `intake` was the
-    /// birth intake. Only a settled opening counts: one from the same transaction is refused.
-    pub(crate) fn assert_valid(self, context: &mut PrivateContext, key_hash: Field, intake: AztecAddress) {
-        let siloed = compute_siloed_nullifier(context.this_address(), self.validity(key_hash, intake));
+    /// Proves, at the anchor, that this contract opened the request with `key_hash` and ephemeral key `eph_x`
+    /// while `intake` was the birth intake. Only a settled opening counts: one from the same transaction is
+    /// refused.
+    pub(crate) fn assert_valid(self, context: &mut PrivateContext, key_hash: Field, intake: AztecAddress, eph_x: Field) {
+        let siloed = compute_siloed_nullifier(context.this_address(), self.validity(key_hash, intake, eph_x));
         context.assert_nullifier_exists(NullifierExistenceRequest::for_settled(siloed));
     }
 
@@ -122,12 +123,13 @@ impl PartialLabelledNote {
         context.push_note_hash(self.complete_note_hash(storage_slot, value));
     }
 
-    /// Binds the payment key's hash and the intake that received the announcement, so only a key holder can
-    /// pay. A payment anchored after a rotation finds no validity nullifier, and one anchored during a pause
-    /// fails reading the intake ("birth intake unset"); one anchored before either reverts in public on
-    /// "intake changed", unless the intake is the same one again by then.
-    pub(crate) fn validity(self, key_hash: Field, intake: AztecAddress) -> Field {
-        request_validity(self.commitment, key_hash, intake)
+    /// Binds the payment key's hash, the intake whose address the label's secret derives from, and that
+    /// derivation's ephemeral key, so only a key holder can pay, and only under the opening's `E.x`. A payment
+    /// anchored after a rotation finds no validity nullifier, and one anchored during a pause fails reading
+    /// the intake ("birth intake unset"); one anchored before either reverts in public on "intake changed",
+    /// unless the intake is the same one again by then.
+    pub(crate) fn validity(self, key_hash: Field, intake: AztecAddress, eph_x: Field) -> Field {
+        request_sealed_validity(self.commitment, key_hash, intake, eph_x)
     }
 
     pub(crate) fn completion_nullifier(self) -> Field {
