@@ -199,6 +199,24 @@ pinned API within the limits the operator set for automated clients (`scripts/as
 kept per server process.
 [`TESTNET.md`](TESTNET.md) is the runbook.
 
+## Known limits
+
+- **A batch bridge is claimed in one Aztec transaction.** A bridge of 2 to 4 notes goes out in one
+  Ethereum transaction, and the page claims it in one sponsored Aztec transaction once every message
+  is ready, or 120 s after the first one is. At low traffic, someone watching both chains can match
+  the two: the Ethereum sender and amounts to one Aztec transaction with one claim per note. The
+  recipient stays hidden behind each claim's salt. Claiming together after a reload does the same for
+  bridges to one recipient sent in separate Ethereum transactions, up to four to an Aztec
+  transaction, and so shows that they share a recipient. Revisit if a claim transaction ever names
+  its recipient.
+- **Configured web-wallet frames are not sandboxed.** The wallet SDK mounts each web wallet in an
+  iframe without a `sandbox` attribute, so after a click inside its frame the wallet's page can
+  navigate the top window, for example to a lookalike that asks the Ethereum wallet for the signature
+  that derives the user's pool keys. Only a local build (`--mode sandbox`) takes web wallets, from
+  `PP_WEB_WALLETS`; every other build lists none, and a testnet build refuses the variable. Revisit
+  before any public build offers a web wallet: its frames then need `sandbox` without top
+  navigation.
+
 ## Scripts
 
 Run from the repository root with `bun run --cwd apps/web <script>`.

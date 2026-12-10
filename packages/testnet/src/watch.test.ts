@@ -114,6 +114,38 @@ describe("the list watch", () => {
 		expect(String(queries[0]?.contractAddress)).toBe(token)
 	})
 
+	it("counts a paid request's birth through its own RequestPaid reader, so 2 births over 1 shield and 1 payment pass", async () => {
+		const tags: string[] = []
+		const log = {
+			// The tag, then as many fields as the wider event holds: RequestPaid's five.
+			logData: [1n, 2n, 3n, 4n, 5n, 6n].map((v) => new Fr(v)),
+			blockNumber: 5,
+			txIndexWithinBlock: 0,
+			logIndexWithinTx: 0,
+			txHash: `0x${"0c".repeat(32)}`,
+			blockHash: `0x${"0d".repeat(32)}`,
+		}
+		const node = {
+			getBlockData: async () => ({}),
+			// A first page asks by the bare tag, a later one by `{ tag, afterLog }`.
+			getPublicLogsByTags: async (q: { tags: unknown[] }) => {
+				const t = q.tags[0] as { tag?: unknown; afterLog?: unknown }
+				tags.push(String(t.tag ?? t))
+				return [t.afterLog === undefined ? [log] : []]
+			},
+		}
+		const io = liveBirthLogs(node as never, `0x${"0b".repeat(32)}`, { number: 40, hash: `0x${"0a".repeat(32)}` })
+		const [shields, payments] = [await countLogs(io.shields, 40), await countLogs(io.payments, 40)]
+		expect([shields, payments]).toEqual([
+			{ kind: "counted", count: 1n },
+			{ kind: "counted", count: 1n },
+		])
+		expect(new Set(tags).size).toBe(2)
+		const two = record({ birthSize: 2n })
+		const w: Watch = { overlap: [], shields, payments, birthBound: birthBound(two, shields, payments), headroom: 1n }
+		expect(birthShortfall(two, w, 40)).toBeUndefined()
+	})
+
 	it("counts every live shield from a node whose pages are shorter than aztec.js's, ending only at an empty page", async () => {
 		const shields = [0, 1, 2].map((i) => ({
 			logData: [1n, 2n, 3n, 4n].map((v) => new Fr(v)),
