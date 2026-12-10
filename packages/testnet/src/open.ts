@@ -1,11 +1,11 @@
 /**
  * What `open` reads of the guardian before it signs, and the one open it then sends: signed at the nonce
  * its balance was read with, capped at its gas estimate and the fees pp-env's `l1FeesPerGas` prices under
- * the operational cap.
+ * its chain's operational cap.
  */
 import { PORTAL_FACTORY_ABI } from "@pp/bridge-core"
 import { type GuardianWallet, type OpenCaps, openDeployedEntries } from "@pp/bridge-core/deploy"
-import { FeeCapError, l1FeesPerGas, OPS_FEE_CAP_WEI } from "@pp/pp-env/l1-fees"
+import { FeeCapError, l1FeesPerGas } from "@pp/pp-env/l1-fees"
 import { type Address, formatEther, formatGwei, type Hash, type PublicClient } from "viem"
 import { GuardError } from "./errors"
 import { PAUSE_CEILING_WEI, pauseHeadroomShort } from "./funding"
@@ -20,10 +20,10 @@ export type OpenReaders = { l1: PublicClient; send?: PublicClient }
  * The guardian's nonce and balance at one block, once the read and the send endpoint both count exactly
  * that nonce pending: none past it, since the balance does not show what one will spend, and none short of
  * it. Then the open's caps, once that balance covers them and a replacement pause after the most this open
- * can cost.
- * @throws GuardError `gas`, also when the next block's base fee is at or above the operational cap
+ * can cost, priced under `cap`.
+ * @throws GuardError `gas`, also when the price with its headroom passes `cap`
  */
-export async function fundedOpen(r: OpenReaders, address: Address, factory: Address): Promise<OpenCaps & { nonce: number }> {
+export async function fundedOpen(r: OpenReaders, address: Address, factory: Address, cap: bigint): Promise<OpenCaps & { nonce: number }> {
 	const { number: blockNumber } = await r.l1.getBlock({ blockTag: "latest" })
 	const [nonce, balance, ...pending] = await Promise.all([
 		r.l1.getTransactionCount({ address, blockNumber }),
@@ -52,7 +52,7 @@ export async function fundedOpen(r: OpenReaders, address: Address, factory: Addr
 			args: [false],
 			account: address,
 		}),
-		l1FeesPerGas(r.l1, OPS_FEE_CAP_WEI).catch((e: unknown) => {
+		l1FeesPerGas(r.l1, cap).catch((e: unknown) => {
 			throw e instanceof FeeCapError ? new GuardError("gas", `${e.message}; wait for it to fall, then run open again`) : e
 		}),
 	])
@@ -73,7 +73,7 @@ export async function fundedOpen(r: OpenReaders, address: Address, factory: Addr
 type Open = typeof openDeployedEntries
 
 /**
- * Opens entries through `open` (bridge-core's) once {@link fundedOpen} passes, at the nonce and caps it read.
+ * Opens entries through `open` (bridge-core's) once {@link fundedOpen} passes under `cap`, at the nonce and caps it read.
  * @throws GuardError `gas` with nothing signed, as {@link fundedOpen} does
  */
 export async function openFunded(
@@ -81,9 +81,10 @@ export async function openFunded(
 	readers: OpenReaders,
 	guardian: GuardianWallet,
 	factory: Address,
+	cap: bigint,
 	o: Omit<NonNullable<Parameters<Open>[2]>, "caps" | "nonce">,
 	open: Open = openDeployedEntries,
 ): Promise<Hash> {
-	const { nonce, ...caps } = await fundedOpen(readers, guardian.account.address, factory)
+	const { nonce, ...caps } = await fundedOpen(readers, guardian.account.address, factory, cap)
 	return open(ctx, guardian, { ...o, caps, nonce })
 }

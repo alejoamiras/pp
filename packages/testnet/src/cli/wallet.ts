@@ -1,11 +1,12 @@
 import { laggingTolerant, PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { L1_READ_TIMEOUT_MS } from "@pp/bridge-core/timing"
 import { boundedHttp } from "@pp/l1-http"
-import { l1ChainFees, OPS_FEE_CAP_WEI, type OverCap } from "@pp/pp-env/l1-fees"
+import { l1ChainFees, MAX_TIP_WEI, OPS_FEE_CAP_WEI, type OverCap } from "@pp/pp-env/l1-fees"
 import { type JournalEntry, SendPath, sendThrough } from "@pp/pp-env/send-path"
 import { type Address, createPublicClient, createWalletClient, type Hex, isAddressEqual } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { GuardError } from "../guards"
+import { LOCAL, SEPOLIA } from "../network"
 import type { TxReader } from "../pending"
 import type { TestnetDeployment } from "../schema"
 
@@ -29,14 +30,24 @@ export const l1Readers = (urls: readonly string[]): TxReader[] =>
 /** How a command's L1 sends are priced over their cap: pp-env's `l1FeesPerGas` arguments. */
 export type Pricing = { cap: bigint; over: OverCap }
 
-/** Every command's but `pause`'s: refused when the price with its headroom passes 1 gwei. */
-export const OPS_PRICING: Pricing = { cap: OPS_FEE_CAP_WEI, over: "refuse" }
+/**
+ * The cap on an operational send's max fee, by the chain's own fee market. Sepolia's is pp-env's 1 gwei. On the local
+ * stack Aztec's node tips a fifth above the recent tips, its own among them, so tips there climb from anvil's 1 gwei
+ * floor without bound; its cap admits the highest tip pp-env offers over a base fee that stays near 7 wei.
+ */
+export const OPS_FEE_CAPS: Readonly<Record<typeof SEPOLIA | typeof LOCAL, bigint>> = {
+	[SEPOLIA]: OPS_FEE_CAP_WEI,
+	[LOCAL]: MAX_TIP_WEI + 1_000_000_000n,
+}
+
+/** Every command's but `pause`'s: refused when the price with its headroom passes the file's chain's operational cap. */
+export const opsPricing = (d: TestnetDeployment): Pricing => ({ cap: OPS_FEE_CAPS[d.network.l1ChainId], over: "refuse" })
 
 /**
  * The file's L1 as a viem chain on which every fee estimate, and every send that names no fees, is priced
  * by pp-env's `l1FeesPerGas` under `pricing`.
  */
-export const l1Chain = (d: TestnetDeployment, pricing: Pricing = OPS_PRICING) => ({
+export const l1Chain = (d: TestnetDeployment, pricing: Pricing = opsPricing(d)) => ({
 	id: d.network.l1ChainId,
 	name: `chain ${d.network.l1ChainId}`,
 	nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },

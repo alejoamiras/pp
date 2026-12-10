@@ -427,7 +427,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/labelled-token",
 		command: ["bun", "run", "test:net"],
 		passed: vitestPassed,
-		expected: 29,
+		expected: 30,
 	},
 ]
 
@@ -447,7 +447,8 @@ export const JOBS: Job[] = [
 	{ name: "long-idle", minutes: 50, suites: ["local-stack-long-idle"] },
 	{ name: "pause-rehearsal", minutes: 45, suites: ["testnet-pause-rehearsal"] },
 	{ name: "stack-rehearsal", minutes: 45, suites: ["testnet-stack-rehearsal"] },
-	{ name: "labelled-token-net", minutes: 20, suites: ["labelled-token-net"] },
+	// 30 tests in about 21 minutes, its local network's boot included.
+	{ name: "labelled-token-net", minutes: 30, suites: ["labelled-token-net"] },
 	{ name: "real-wallet", minutes: 20, suites: ["real-wallet"] },
 	{
 		name: "short-suites",

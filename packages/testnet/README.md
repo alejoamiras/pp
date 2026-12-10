@@ -78,8 +78,10 @@ pool Forge deployed; the pool deployer's balance bounds them.
 Every other send, and every fee estimate a command reads, is priced by `@pp/pp-env/l1-fees`: a tip from
 the last 20 blocks (the median of each block's 25th-percentile tip, between 1,000,000 wei and 9 gwei) rather than
 the endpoint's suggestion, which on Sepolia is 2 wei, and a max fee of twice the next base fee plus that
-tip. A command whose max fee would pass 1 gwei refuses before signing, rather than sign with its headroom
-or tip cut short: exit 2, as `fees` (`gas` for `open`), naming no rerun, since a command such as `deploy`
+tip. A command whose max fee would pass its chain's operational cap refuses before signing, rather than sign with its headroom
+or tip cut short. The cap is 1 gwei on Sepolia. On the local stack, Aztec's node tips a fifth above the recent tips, its own among them, so
+tips there climb from anvil's 1 gwei floor; its cap is 10 gwei, the highest tip offered plus room for the base fee
+(`OPS_FEE_CAPS`, `src/cli/wallet.ts`). The refusal is exit 2, as `fees` (`gas` for `open`), naming no rerun, since a command such as `deploy`
 may have sent its earlier steps. `seed` and the canary are the exceptions in how it ends: the pool SDK under
 `seed` and the canary's own client wrap a failed send, so each reports the refusal inside its own failure
 (exit 1; the canary's bridge send as uncertain, since its client takes any failed send as possibly out). `pause` alone never refuses: a safety pause
@@ -147,7 +149,7 @@ read has signed and sent nothing. These refusals can also come after it, and the
 - `keys`: a line, name or value of the key file, or a rehearsal's key variable, is not right.
 - `account`: a key is for another account than the file's; for `fund-sponsor`, also an L2 deployer that is
   not deployed.
-- `balance` (`seed`), `fees` (`deploy-pool`, and any send but `open`'s whose max fee would pass 1 gwei)
+- `balance` (`seed`), `fees` (`deploy-pool`, and any send but `open`'s whose max fee would pass its chain's cap)
   and `gas` (`open`): what the signer holds or would pay. For
   `open`, `gas` also refuses a guardian with unmined transactions, or endpoints that disagree on its nonce.
 - `journal`: `deploy`'s journal is already there; `fund-sponsor`'s is held by another run, belongs to

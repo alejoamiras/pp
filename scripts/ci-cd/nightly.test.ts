@@ -106,9 +106,9 @@ test("the sepolia-fork suite gets a committed keyless gateway, and counts only i
 	expect(sepoliaForkPassed("Suite result: ok. 4 passed; 0 failed; 0 skipped")).toBe(0)
 })
 
-test("the labelled-token network suite runs unbounded and unlisted, at all 29 of its tests", () => {
+test("the labelled-token network suite runs unbounded and unlisted, at all 30 of its tests", () => {
 	const suite = SUITES.find((s) => s.name === "labelled-token-net")
-	expect(suite).toMatchObject({ cwd: "packages/labelled-token", command: ["bun", "run", "test:net"], expected: 29 })
+	expect(suite).toMatchObject({ cwd: "packages/labelled-token", command: ["bun", "run", "test:net"], expected: 30 })
 	// Its global setup starts detached groups, which a bounded suite's kill would orphan, and `vitest list` runs it.
 	expect(suite?.command[0]).not.toBe("bash")
 	expect(suite?.list).toBeUndefined()
