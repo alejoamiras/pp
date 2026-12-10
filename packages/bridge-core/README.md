@@ -97,6 +97,18 @@ timing stay public. It answers `STAGE_UNSUPPORTED`
 unless the deployment's hub and token are this commit's classes and the hub has a registry: one
 commit serves one generation.
 
+## Known limits
+
+- **A copied spend reverts the whole entry batch.** `submitBatch` sends its 2 to `MAX_BATCH` (4)
+  spends in one Multicall3 `aggregate3` with `allowFailure: false`, and the portal takes a spend from
+  any sender. A copy of one spend's calldata, taken from the Ethereum mempool and mined first, makes
+  that call fail inside the batch, so the whole batch reverts and its sender pays its gas. No funds
+  are lost: the copy bridges to the sender's own secret hash, so the client reads that spend as
+  `bridged` by its nullifier, and the rest go again. Each copy costs its sender a full bridge.
+  Revisit when entries carry value on a public mempool at a gas price where a batch's gas matters;
+  the change then is `allowFailure: true` with each outcome read from the portal, as `settleBatch`
+  does.
+
 ## The local network
 
 `scripts/sandbox/local-network.ts` owns its run: ports claimed from `~/.agents/ports.md`, each child
