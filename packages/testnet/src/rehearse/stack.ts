@@ -211,19 +211,21 @@ async function openedWithBot(s: Scratch): Promise<void> {
 }
 
 /**
- * `verify-deployment --opened --bot` once the canary's birth is approved: open entries, and a list watch
- * that counts at least one shield per birth through the live log reader, so a reader that finds
- * nothing fails here.
+ * `verify-deployment --opened --bot` once the canary's births are approved: open entries, and a list watch
+ * that counts, through the live log readers, at least one shield and one request payment and one of
+ * either per birth, so a reader that finds nothing fails here.
  */
-async function openedWithShields(s: Scratch): Promise<void> {
+async function openedWithBirths(s: Scratch): Promise<void> {
 	const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
 	const bridge = opened.find((e) => e.event === "bridge")
 	const lists = opened.find((e) => e.event === "bot-lists")
-	const [births, shields] = [String(lists?.birthSize), String(lists?.shields)]
-	const counted = /^\d+$/.test(births) && /^\d+$/.test(shields) && BigInt(births) >= 1n && BigInt(shields) >= BigInt(births)
+	const [births, shields, payments] = [lists?.birthSize, lists?.shields, lists?.payments].map((v) =>
+		/^\d+$/.test(String(v)) ? BigInt(String(v)) : -1n,
+	) as [bigint, bigint, bigint]
+	const counted = births >= 2n && shields >= 1n && payments >= 1n && shields + payments >= births
 	if (bridge?.paused !== false || !counted)
 		throw new Error(
-			`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries with each birth's shield counted`,
+			`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries with each birth's shield or payment counted`,
 		)
 }
 
@@ -481,10 +483,10 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		const canaryRun = await step("canary on generation 2", () => canary(g2.s, g2Bot.ready))
 		mark("pause, bots stop")
 		const pauseFrom = await l1.getBlockNumber()
-		await step("pause generation 1; generation 2 stays open, its shields counted", async () => {
+		await step("pause generation 1; generation 2 stays open, its births counted", async () => {
 			await must(s, "pause", [s.file, "--factory", factory])
 			await refuses(s, "verify-deployment", [s.file, "--opened"], /failed: entries: paused/)
-			await openedWithShields(g2.s)
+			await openedWithBirths(g2.s)
 		})
 		await step("both bots stop", async () => {
 			await stopBot(s, second)

@@ -3,8 +3,8 @@ import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { type Account, type Device, type ProvenTx, type SendOutcome, sendAndWait } from "@pp/bridge-core/account"
 import type { LabelPath } from "@pp/label-paths"
 import { report } from "../cli/common"
-import { type CheckedSpend, checkedSpend } from "../checked-transfer"
-import { CanaryError } from "../report"
+import { activePath, type CheckedSpend, checkedSpend } from "../checked-transfer"
+import { CanaryError, type Wait } from "../report"
 import type { TokenView } from "../token"
 import { type CanaryContext, L2_WAIT_TIMEOUT_SEC } from "./context"
 import type { BlockRef } from "../checked-transfer"
@@ -109,6 +109,25 @@ export async function spendLabel(
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+const APPROVAL_BUDGET_MS = 30 * 60_000
+const APPROVAL_POLL_MS = 15_000
+
+/**
+ * Resolves once a record carries `label` as ACTIVE, the bot's intake having approved its birth; logged as
+ * "waiting for <what> root" and timed as `wait`.
+ * @throws CanaryError `BIRTH_ROOT_TIMEOUT` when no record carries it within 30 min
+ */
+export async function waitApproved(c: CanaryContext, label: bigint, wait: Wait, what: string): Promise<void> {
+	c.log(`waiting for the ${what} root`)
+	const t0 = performance.now()
+	const end = Date.now() + APPROVAL_BUDGET_MS
+	while (!(await activePath(c.spendIo, label))) {
+		if (Date.now() >= end) throw new CanaryError("FAILED", "BIRTH_ROOT_TIMEOUT", `no record carried the ${what} within 30 min`)
+		await sleep(APPROVAL_POLL_MS)
+	}
+	c.report.wait(wait, performance.now() - t0)
+}
 
 /**
  * Re-reads `read` until `done` holds, at most `reads` times `pauseMs` apart: the wallet's note sync
