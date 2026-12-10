@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { BridgeFailure, messageOf, REQUEST_CODE_MESSAGES } from "../../data/errors"
+import { BridgeFailure, messageOf, REQUEST_CODE_MESSAGES, revertCopy } from "../../data/errors"
 import { fixtureCommitment } from "../../data/fixtures/aztec"
 import { ACCOUNTS } from "../../data/fixtures/seed"
 import { BN254_P } from "../../data/parse"
@@ -307,6 +307,22 @@ describe("payment requests", () => {
 			status: "success",
 		})
 		expect([await app.source.aztec.publicBalance(ME), app.control.state().sent.aztec]).toEqual([balance - 1n, sent + 2])
+	})
+
+	test("a payment that reverts in public on a changed intake says the balance was not charged and how to retry", async () => {
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				aztec: {
+					...s.aztec,
+					payRequest: async () => ({ txHash: "0x01", status: "reverted", block: 9, reason: "Assertion failed: intake changed" }),
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		const dialog = await pay(app, formatRequestCode(app.source.deployment.token, { commitment: 0xc0n, key: 0x4en, ephX: 0x5en }))
+		await dialog.findByText(revertCopy("intake changed") as string)
+		expect(screen.getByTestId("action-dialog").textContent).not.toContain("Assertion failed")
 	})
 
 	test("a wallet that cannot decode private events is not asked again on the poll", async () => {

@@ -289,10 +289,14 @@ export const reprovingMessage = (code: StaleRootCode): string => `A root changed
 /**
  * The contract assertions a transaction can revert on after it was sent, each with the page's own
  * sentence: the token's unshield and the hub's private exit both re-check the allow list's roots in a
- * public step.
+ * public step, and a request payment re-checks the birth intake.
  */
 const REVERTS = [
 	["root retired", "The allow list dropped a label, or changed twice, before the transaction landed. Check the label again, then retry."],
+	[
+		"intake changed",
+		"The deployment's approval of new labels changed before this payment landed, so it reverted: your balance was not charged and the request can still be paid. Try again; if it fails again, ask the recipient for a new code.",
+	],
 ] as const
 
 export type KnownRevert = (typeof REVERTS)[number][0]
