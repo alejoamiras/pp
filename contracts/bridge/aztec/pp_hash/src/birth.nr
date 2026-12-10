@@ -73,3 +73,31 @@ pub fn request_validity(commitment: Field, key_hash: Field, intake: AztecAddress
 pub fn request_completion(commitment: Field) -> Field {
     poseidon2_hash_with_separator([commitment], DOM_SEP__PP_REQUEST_COMPLETION)
 }
+
+/// Frozen separators: the ASCII words "prs1", "prv2", "pre1". A sealed request announces nothing: its birth
+/// secret comes from an ECDH between a fresh key `E` and the intake's address, and only `E.x` goes public.
+pub global DOM_SEP__PP_REQUEST_SECRET: u32 = 0x70727331;
+pub global DOM_SEP__PP_REQUEST_SEALED_VALIDITY: u32 = 0x70727632;
+pub global DOM_SEP__PP_REQUEST_EPHEMERAL: u32 = 0x70726531;
+
+/// A sealed request's birth secret, from `shared`: aztec-nr's app-siloed ECDH secret between the opening's
+/// ephemeral key and the intake's address, siloed to the token. The opener computes it from the ephemeral
+/// secret key, the intake from its address secret and `E.x`; nobody else can.
+pub fn request_secret(shared: Field) -> Field {
+    poseidon2_hash_with_separator([shared], DOM_SEP__PP_REQUEST_SECRET)
+}
+
+/// `request_validity` for a sealed request: it also binds `eph_x`, so a payment names the one `E` its label
+/// derives from.
+pub fn request_sealed_validity(commitment: Field, key_hash: Field, intake: AztecAddress, eph_x: Field) -> Field {
+    poseidon2_hash_with_separator(
+        [commitment, key_hash, intake.to_field(), eph_x],
+        DOM_SEP__PP_REQUEST_SEALED_VALIDITY,
+    )
+}
+
+/// The inner nullifier a sealed request's payment pushes over `E.x`, so a label is paid once even when an
+/// opener reuses `E` across commitments. `RequestPaid` reveals `E.x`, so no opening may push it.
+pub fn request_ephemeral_nullifier(eph_x: Field) -> Field {
+    poseidon2_hash_with_separator([eph_x], DOM_SEP__PP_REQUEST_EPHEMERAL)
+}
