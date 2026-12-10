@@ -415,7 +415,7 @@ export const SUITES: Suite[] = [
 		cwd: "packages/testnet",
 		command: ["bun", "run", "rehearse", "pause"],
 		passed: rehearsedSteps("pause", "cases"),
-		expected: 6,
+		expected: 7,
 	},
 	// packages/labelled-token owns the cases: the token across three PXEs on one local network, from
 	// discovery with no registered sender to births. Not bounded here: its global setup boots detached

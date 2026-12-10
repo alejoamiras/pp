@@ -68,7 +68,8 @@ const median = (xs: readonly bigint[]): bigint => {
 /**
  * What a price above the cap does: `refuse` signs nothing, so no send goes out with its headroom or tip
  * cut short; `clamp` holds the max fee to the cap, for a send that must go out whatever the price, and
- * which, when the fee history cannot be read, prices from the latest block's base fee at the lowest tip.
+ * which, when the fee history cannot be read, prices from the next base fee the latest block implies at
+ * the lowest tip.
  */
 export type OverCap = "refuse" | "clamp"
 
@@ -78,15 +79,35 @@ const feeHistory = async (rpc: Rpc) =>
 	)
 
 /**
- * The latest block's base fee, with no tips, for a send that must go out when `failed` was the fee history's answer.
- * @throws `failed` when the latest block carries no base fee either
+ * The base fee EIP-1559 sets for the block after one of `base` that used `used` of `limit` gas: up to an eighth
+ * more past half full, as much less below it.
+ */
+export function nextBaseFee(base: bigint, used: bigint, limit: bigint): bigint {
+	const target = limit / 2n
+	if (target === 0n || used === target) return base
+	if (used > target) return base + max((base * (used - target)) / target / 8n, 1n)
+	return base - (base * (target - used)) / target / 8n
+}
+
+/**
+ * The next block's base fee as the latest block implies it, with no tips, for a send that must go out when
+ * `failed` was the fee history's answer.
+ * @throws `failed` when the latest block carries no base fee, gas used or gas limit
  */
 async function latestBase(rpc: Rpc, failed: unknown): Promise<{ base: bigint; tips: bigint[] }> {
 	const block = await rpc.request({ method: "eth_getBlockByNumber", params: ["latest", false] })
-	const base = quantity(typeof block === "object" && block !== null ? (block as { baseFeePerGas?: unknown }).baseFeePerGas : undefined)
-	if (base === undefined) throw failed
-	return { base, tips: [] }
+	const h = (typeof block === "object" && block !== null ? block : {}) as {
+		baseFeePerGas?: unknown
+		gasUsed?: unknown
+		gasLimit?: unknown
+	}
+	const [base, used, limit] = [quantity(h.baseFeePerGas), quantity(h.gasUsed), quantity(h.gasLimit)]
+	if (base === undefined || used === undefined || limit === undefined) throw failed
+	return { base: nextBaseFee(base, used, limit), tips: [] }
 }
+
+/** Fees priced from one fee reading, with the next block's base fee they were priced against. */
+export type Quote = Fees & { nextBaseFeePerGas: bigint }
 
 /**
  * Fees for a send in the next block. The tip is the median, over the last {@link FEE_HISTORY_BLOCKS}
@@ -95,9 +116,9 @@ async function latestBase(rpc: Rpc, failed: unknown): Promise<{ base: bigint; ti
  * Over `cap`, `over` decides; a clamped tip never exceeds the max fee.
  * @throws FeeCapError when that max fee is above `cap` and `over` is `refuse`
  * @throws Error when the fee history fails or carries no next base fee, and, under `clamp`, the latest
- *   block carries no base fee either
+ *   block carries no base fee, gas used or gas limit either
  */
-export async function l1FeesPerGas(rpc: Rpc, cap: bigint, over: OverCap = "refuse"): Promise<Fees> {
+export async function l1Quote(rpc: Rpc, cap: bigint, over: OverCap = "refuse"): Promise<Quote> {
 	const { base, tips } = await feeHistory(rpc).catch((e: unknown) => (over === "clamp" ? latestBase(rpc, e) : Promise.reject(e)))
 	const tip = min(MAX_TIP_WEI, max(MIN_TIP_WEI, median(tips)))
 	const price = base * BASE_HEADROOM + tip
@@ -106,7 +127,13 @@ export async function l1FeesPerGas(rpc: Rpc, cap: bigint, over: OverCap = "refus
 			`a send now takes a max fee of ${price} wei (twice the next base fee of ${base} wei, plus a ${tip} wei tip), above its cap of ${cap} wei`,
 		)
 	const maxFeePerGas = min(cap, price)
-	return { maxFeePerGas, maxPriorityFeePerGas: min(tip, maxFeePerGas) }
+	return { maxFeePerGas, maxPriorityFeePerGas: min(tip, maxFeePerGas), nextBaseFeePerGas: base }
+}
+
+/** {@link l1Quote}'s fees alone. */
+export async function l1FeesPerGas(rpc: Rpc, cap: bigint, over: OverCap = "refuse"): Promise<Fees> {
+	const { maxFeePerGas, maxPriorityFeePerGas } = await l1Quote(rpc, cap, over)
+	return { maxFeePerGas, maxPriorityFeePerGas }
 }
 
 /** 1.25 times `x` and 1 wei more: strictly higher, and above every client's replacement bump (geth's is 10 %). */
@@ -127,14 +154,15 @@ export function outbid(pending: Fees, fresh: Fees, cap: bigint): Fees {
 
 /**
  * A viem chain's `fees`, so every send it prepares and every `estimateFeesPerGas` on it is priced by
- * {@link l1FeesPerGas} under `cap` and `over`. Fee fields a request already carries are kept; a legacy
- * send pays the max fee as its price.
+ * {@link l1FeesPerGas} under `cap` and `over`, each quote handed to `onQuote` as it is read. Fee fields a
+ * request already carries are kept; a legacy send pays the max fee as its price.
  * @throws FeeCapError as {@link l1FeesPerGas} does, before anything is signed
  */
-export function l1ChainFees(cap: bigint, over: OverCap = "refuse") {
+export function l1ChainFees(cap: bigint, over: OverCap = "refuse", onQuote?: (q: Quote) => void) {
 	return {
 		async estimateFeesPerGas(args: { client: Rpc; request?: Partial<Fees> | undefined; type: string }) {
-			const fees = await l1FeesPerGas(args.client, cap, over)
+			const fees = await l1Quote(args.client, cap, over)
+			onQuote?.(fees)
 			if (args.type === "legacy") return { gasPrice: fees.maxFeePerGas }
 			return {
 				maxFeePerGas: args.request?.maxFeePerGas ?? fees.maxFeePerGas,

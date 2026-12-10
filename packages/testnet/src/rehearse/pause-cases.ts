@@ -4,6 +4,9 @@
  * PAUSE_BLOCKED, PAUSE_STALLED or PAUSE_UNFINALIZED takes that budget in wall time.
  */
 import { PAUSE_WAITS } from "@pp/bridge-core/deploy"
+import { formatGwei } from "viem"
+import { PAUSE_CEILING_WEI } from "../funding"
+import { CEILING_FLAG, signedLimits } from "../pause-fees"
 import {
 	type CaseCtx,
 	check,
@@ -25,6 +28,13 @@ import {
 /** Room past a budget for the CLI's 4 s polls, its exit and the log read. */
 const SLACK_MS = 180_000
 const secs = (ms: number) => `${Math.round(ms / 1000)} s`
+
+const GWEI = 1_000_000_000n
+/** The estimate ceiling flag at `wei` rounded up to a whole gwei, never under the default. */
+const ceilingArgs = (wei: bigint) => {
+	const whole = ((wei + GWEI - 1n) / GWEI) * GWEI
+	return [CEILING_FLAG, formatGwei(whole > PAUSE_CEILING_WEI ? whole : PAUSE_CEILING_WEI)]
+}
 
 /**
  * An open left pending, and a pause sent through a backend that does not see it: the pause signs at the
@@ -152,9 +162,10 @@ export async function finalityTimeout(c: CaseCtx): Promise<string[]> {
 }
 
 /**
- * A pause at the next nonce that cannot mine because the base fee rose past its fee cap and stays
- * there: PAUSE_STALLED once the stall budget runs out, then `pause --nonce --replace --pending`, or the
- * plain `pause --nonce` that its refusal names when the node no longer reports the stalled pause.
+ * A pause at the next nonce that cannot mine because the base fee rose to ten times its fee cap, past what a pause
+ * signs at under the default estimate ceiling, and stays there: PAUSE_STALLED once the stall budget runs out, then
+ * `pause --nonce --replace --pending`, or the plain `pause --nonce` that its refusal names when the node no longer
+ * reports the stalled pause, each with the estimate ceiling raised to the spike.
  */
 export async function stalledPause(c: CaseCtx): Promise<string[]> {
 	const s = await stage(c)
@@ -173,20 +184,53 @@ export async function stalledPause(c: CaseCtx): Promise<string[]> {
 	expectFailed(stalled, "PAUSE_STALLED", nonce, "pause under a fee spike")
 	check(stalled.ms >= PAUSE_WAITS.stallMs, `PAUSE_STALLED came after ${secs(stalled.ms)}, inside its budget`)
 	check((await nonceOf(s)) === nonce, "the stalled nonce moved")
-	const replaced = await pause(s, ["--nonce", String(nonce), "--replace", "--pending", sent.hash as string])
+	const raised = ceilingArgs(spike)
+	const replaced = await pause(s, ["--nonce", String(nonce), "--replace", "--pending", sent.hash as string, ...raised])
 	// geth keeps reporting a transaction the base fee priced out, so a live run replaces it. Anvil stops
 	// reporting it, and the CLI then refuses, naming the plain manual branch, which the owner runs next.
 	const forgotten = replaced.code === 2 && replaced.out.includes(`run \`pause --nonce ${nonce}\` without --replace`)
-	const done = forgotten ? await pause(s, ["--nonce", String(nonce)]) : replaced
+	const done = forgotten ? await pause(s, ["--nonce", String(nonce), ...raised]) : replaced
 	expectPaused(done, nonce, forgotten ? "pause --nonce after the refused replacement" : "pause --nonce --replace over the stalled pause")
 	check((await receiptOf(s, sent.hash as `0x${string}`)) === null, "the stalled pause mined")
 	check(await pausedNow(s), "entries open after the replacement")
 	const recovery = forgotten
-		? `pause --nonce ${nonce} --replace --pending <the stalled pause>: refused, exit 2, as the anvil no longer reports it; pause --nonce ${nonce}: exit 0 in ${secs(done.ms)}`
-		: `pause --nonce ${nonce} --replace --pending <the stalled pause>: exit 0 in ${secs(done.ms)}`
+		? `pause --nonce ${nonce} --replace --pending <the stalled pause> ${raised.join(" ")}: refused, exit 2, as the anvil no longer reports it; pause --nonce ${nonce} ${raised.join(" ")}: exit 0 in ${secs(done.ms)}`
+		: `pause --nonce ${nonce} --replace --pending <the stalled pause> ${raised.join(" ")}: exit 0 in ${secs(done.ms)}`
 	return [
 		`pause at nonce ${nonce} capped at ${BigInt(tx.maxFeePerGas)} wei; the base fee then held at ${spike} wei`,
 		`pause: PAUSE_STALLED at nonce ${nonce}, exit 1, after ${secs(stalled.ms)}`,
 		`${recovery}; the stalled send never mined`,
+	]
+}
+
+/**
+ * Entries open and the base fee held at four times the default estimate ceiling, past the 18 gwei a pause signs
+ * at under it: `pause` refuses before signing, exit 2, naming the next base fee, its max fee and the flag, and
+ * moves no nonce; rerun with the ceiling raised to the spike, it pauses entries at that nonce.
+ */
+export async function feeCeiling(c: CaseCtx): Promise<string[]> {
+	const s = await stage(c)
+	const open = await sendOpen(s)
+	await until(async () => (await receiptOf(s, open.hash))?.status === "0x1", "the open landed")
+	const spike = 4n * PAUSE_CEILING_WEI
+	s.miner.holdBaseFee(spike)
+	const nonce = await nonceOf(s)
+	const refused = await pause(s, [])
+	const words = [`the next base fee is `, `above the ${formatGwei(signedLimits(PAUSE_CEILING_WEI).plain)} gwei max fee`, CEILING_FLAG]
+	const signed = refused.events.some((e) => e.event === "pause-signed")
+	if (refused.code !== 2 || signed || !words.every((w) => refused.out.includes(w)))
+		throw new Error(
+			`pause under the spike: expected exit 2 naming the next base fee, the max fee and ${CEILING_FLAG}, nothing signed: exit ${refused.code}\n${refused.out.trim()}`,
+		)
+	check((await nonceOf(s)) === nonce, "the refused pause moved the nonce")
+	check(!(await pausedNow(s)), "entries paused without a pause")
+	const raised = ceilingArgs(spike)
+	const done = await pause(s, raised)
+	expectPaused(done, nonce, `pause ${raised.join(" ")}`)
+	check(await pausedNow(s), "entries open after the raised pause")
+	return [
+		`entries open; the base fee held at ${formatGwei(spike)} gwei`,
+		`pause: refused before signing, exit 2, nonce ${nonce} unmoved; ${refused.out.trim().split("\n").at(-1)?.slice(0, 160)}`,
+		`pause ${raised.join(" ")}: exit 0 at nonce ${nonce} in ${secs(done.ms)}; entries paused`,
 	]
 }

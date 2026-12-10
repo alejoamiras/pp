@@ -84,10 +84,15 @@ tips there climb from anvil's 1 gwei floor; its cap is 10 gwei, the highest tip 
 (`OPS_FEE_CAPS`, `src/cli/wallet.ts`). The refusal is exit 2, as `fees` (`gas` for `open`), naming no rerun, since a command such as `deploy`
 may have sent its earlier steps. `seed` and the canary are the exceptions in how it ends: the pool SDK under
 `seed` and the canary's own client wrap a failed send, so each reports the refusal inside its own failure
-(exit 1; the canary's bridge send as uncertain, since its client takes any failed send as possibly out). `pause` alone never refuses: a safety pause
-must sign in a spike, so its estimate is clamped to 9 gwei, the estimate the guardian is funded to replace
-a pause through, before its own factor of 2 (4 for a replacement), and when the endpoint's fee history
-fails it prices from the latest block's base fee at the 1,000,000-wei tip. `open` signs at exactly those fees. Each keyed run logs every send's hash and
+(exit 1; the canary's bridge send as uncertain, since its client takes any failed send as possibly out). `pause` is not
+refused at the cap: its estimate is clamped to an estimate ceiling, 9 gwei (the estimate the guardian is funded to replace
+a pause through) unless `--estimate-ceiling-gwei <n>` raises it, before its own factor of 2 (4 for a replacement), and when
+the endpoint's fee history fails it prices from the next base fee the latest block implies, at the 1,000,000-wei tip. It
+prints those limits first (`pause-limits`). Before each signature, an automatic resend's too, it refuses, exit 2 with
+nothing signed, a pause whose max fee is below the next base fee (it could not land), a replacement whose outbid needs more
+than four times the ceiling, and one whose gas at its max fee passes the guardian's balance; each refusal names the
+numbers and the ceiling or funding to rerun with. A pause that could still land goes out, though the base fee is past the
+ceiling. `open` signs at exactly the operational fees. Each keyed run logs every send's hash and
 nonce to `send-path.jsonl` in its run directory before its bytes leave, and each answer after; `seed`
 names that file when it fails after it may have sent. `pause`
 sends through the same endpoint, so it needs it up.
@@ -189,7 +194,7 @@ own deposit, named by its `deposited` line, when that deposit then leaves the ch
 | `verify-deployment [--pool-only \| --opened] [--bot] [--label <l> --min-sequence <s>]` | none | code, bindings, the deploy block's history, the factory's creation, class ids, paused entries (open ones with `--opened`), the checks before opening, the bot's record and lists (more births than shields, or a shield history the node does not serve from block 1, fails) |
 | `bot` | bot poster, bot intake | the ASP-root poster, snapshot server and birth intake, on the file's loopback port |
 | `open --factory <address>` | guardian | opens entries once every check before opening passes, the read and the send endpoint both count the guardian's nonce pending (no unmined transaction, and neither endpoint behind), and it holds gas for this open and three pauses at its fee caps and, after the most this open can cost (its gas estimate at those caps), for a replacement pause through a 9 gwei estimate (135,000 gas at four times it) |
-| `pause --factory <address> [--nonce <n> [--replace --pending <hash>]]` | guardian | pauses entries; done only when finalized |
+| `pause --factory <address> [--nonce <n> [--replace --pending <hash>]] [--estimate-ceiling-gwei <n>]` | guardian | pauses entries; done only when finalized |
 | `canary --min-sequence <s> --post <txHash>` | canary owner, canary sender | the end-to-end canary: bridge, claim, checked spends, a shield, a public and a private exit of one base unit each, the ragequit of the rest, and every burn settled; exit 3 when the epoch proof is not seen in time |
 | `canary --settle <l2TxHash>…` | canary sender | settles burns an earlier canary left, ragequits and exits alike: every one with a ticket, then fails naming any without one, which stay listed unsettled |
 
@@ -232,7 +237,9 @@ until then. With the sponsor empty and the deployer holding nothing, run in this
 `pause` prints a `pause-failed` line with a code and the nonce to act on. PAUSE_UNCONFIRMED also
 carries the last send's hash and a `reason` in fixed words; PAUSE_STALLED and PAUSE_UNFINALIZED carry
 the hash; PAUSE_BLOCKED, whose nonce is the gap, and a resend's PAUSE_NONCE_OCCUPIED carry neither.
-Every signed hash is on an earlier `pause-signed` line. After PAUSE_BLOCKED, run
+Every signed hash is on an earlier `pause-signed` line, with its gas limit, fee fields and estimate ceiling. A refusal
+before signing (exit 2, `fees`) names the `--estimate-ceiling-gwei` to rerun with, the same arguments otherwise; when it
+refuses an automatic resend, the run ends PAUSE_UNCONFIRMED on the last hash with the refusal as its reason. After PAUSE_BLOCKED, run
 `pause --nonce <n>`. After PAUSE_STALLED, run `pause --nonce <n> --replace --pending <hash>`, passing
 the hash on that line. After PAUSE_NONCE_OCCUPIED, wait for the pending transaction, or replace it the
 same way with its hash (an open's is in `open`'s log). After PAUSE_UNCONFIRMED, look the printed hash
@@ -347,7 +354,7 @@ reused pid's files belong to its new owner, and another pid namespace can hold t
 | `rehearse pool1` | the operator target on an anvil fork of Sepolia, depositing a 101 note whose 1% fee rounds differently down than up (the committed amounts are checked by read): `fund`, `verify-deployment --pool-only`, `seed` refused with none of the asset, `seed --no-register` failing for an owner with no registration, `seed`, `seed --no-register`, and `seed` refused on a file whose vault implementation hash moved, none of the stopped runs sending or moving the asset; every request to the operator's ASP passes a loopback recording front to a stand-in, the bot's leaves request included, and is printed. About 30 s (needs pp-env's fetch) |
 | `rehearse stack` | on a local stack (the one at `PP_STACK_MANIFEST`, else one bridge-core's with-stack boots, stops and checks for residue), with `--rehearse` and anvil's well-known keys: `addresses`, `deploy`, `verify-deployment` with `--opened` refused while paused, the bot stopped and restarted, `verify-deployment --bot`, `open`, `verify-deployment` refused and `--opened --bot` passing on the open entries; then a second generation on the same target while the first bot runs (`deploy`, `verify-deployment`, its own bot beside the first, `verify-deployment --bot`, `open`, `--opened --bot`), the canary on it with real proofs, its shield and both exits, `pause` of the first generation while the second stays open, and `verify-deployment --opened --bot` on the second counting at least one shield per birth, then `fund-sponsor` to the L2 deployer, its claim paid by the SponsoredFPC while the L2 deployer keeps blocks coming and its Fee Juice gaining exactly the amount, and its rerun sending nothing from the L1 deployer and running no L2 wallet (the first run's output shows one); every request the bots and the canary make to the ASP passes a recording front and must carry no named account; then each generation's gas against the budgets. About 5 min on a kept stack (needs `bun run demo:prepare`) |
 | `rehearse canary-failures` | on such a stack, each case staged behind a loopback proxy: an approval the bot posts while its `finalized` is held below it, a self-transfer the node refuses (red before any burn), an Outbox with no root (exit 3, then `canary --settle` over every burn), a canary interrupted once its public exit landed (then `canary --settle` over its burns), and an interrupted canary followed by `pause`. About 19 min. `rehearse stack canary-failures` runs both in turn on one stack: about 27 min with its boot and stop |
-| `rehearse pause` | the guardian's failure and recovery cases (a pending open with a lost send, a nonce gap, an occupied nonce and both manual branches, a finality time-out, a stalled pause) and `deploy`'s stale-build refusal, through the real CLIs with real sends, each on a bare local anvil; about 33 min, since the CLI's own 10- and 30-minute budgets run in full (needs `contracts/bridge/evm/out` at the committed build) |
+| `rehearse pause` | the guardian's failure and recovery cases (a pending open with a lost send, a nonce gap, an occupied nonce and both manual branches, a finality time-out, a pause stalled by a base fee ten times its cap and recovered with a raised estimate ceiling, the refusal before signing under a base fee past what the default ceiling signs at) and `deploy`'s stale-build refusal, through the real CLIs with real sends, each on a bare local anvil; about 33 min, since the CLI's own 10- and 30-minute budgets run in full (needs `contracts/bridge/evm/out` at the committed build) |
 
 `bun run nightly` runs `rehearse fork`, `rehearse send-faults` and `rehearse pool1` every night as bounded
 suites, and `rehearse stack canary-failures` on one stack and `rehearse pause` as unbounded suites. Each part fails unless it

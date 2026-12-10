@@ -1,7 +1,17 @@
 import { afterAll, describe, expect, it } from "bun:test"
 import { createPublicClient, createWalletClient, custom, maxUint256, toHex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
-import { FeeCapError, l1ChainFees, l1FeesPerGas, MAX_TIP_WEI, MIN_TIP_WEI, OPS_FEE_CAP_WEI, outbid } from "./l1-fees.ts"
+import {
+	FeeCapError,
+	l1ChainFees,
+	l1FeesPerGas,
+	l1Quote,
+	MAX_TIP_WEI,
+	MIN_TIP_WEI,
+	nextBaseFee,
+	OPS_FEE_CAP_WEI,
+	outbid,
+} from "./l1-fees.ts"
 import { stub } from "./send-path.fixtures.ts"
 import { sepolia } from "./sepolia/chain.ts"
 import { sepoliaWallet } from "./sepolia/wallet.ts"
@@ -12,7 +22,7 @@ const ACCOUNT = privateKeyToAccount(`0x${"11".repeat(32)}`)
  * A Sepolia endpoint as ours answered on 5 December: a 2-wei suggested tip, whatever the blocks pay.
  * `tips` are the blocks' 25th-percentile tips, `base` the next block's base fee.
  */
-function answersOf(o: { base: bigint; tips: bigint[] }): Record<string, unknown> {
+function answersOf(o: { base: bigint; tips: bigint[]; used?: bigint }): Record<string, unknown> {
 	return {
 		eth_chainId: toHex(11155111),
 		eth_maxPriorityFeePerGas: "0x2",
@@ -21,6 +31,8 @@ function answersOf(o: { base: bigint; tips: bigint[] }): Record<string, unknown>
 			hash: `0x${"1".repeat(64)}`,
 			timestamp: "0x1",
 			baseFeePerGas: toHex(o.base),
+			gasUsed: toHex(o.used ?? 30_000_000n),
+			gasLimit: toHex(60_000_000n),
 			transactions: [],
 		},
 		eth_getTransactionCount: "0x0",
@@ -35,7 +47,7 @@ function answersOf(o: { base: bigint; tips: bigint[] }): Record<string, unknown>
 }
 
 /** `o`'s endpoint, which serves none of the `unserved` methods. */
-function endpoint(o: { base: bigint; tips: bigint[] }, unserved: string[] = []) {
+function endpoint(o: { base: bigint; tips: bigint[]; used?: bigint }, unserved: string[] = []) {
 	const answers = answersOf(o)
 	return custom({
 		request: async ({ method }: { method: string }) => {
@@ -105,6 +117,31 @@ describe("an L1 send's fees", () => {
 			maxPriorityFeePerGas: MIN_TIP_WEI,
 		})
 		expect(await l1FeesPerGas(blind, OPS_FEE_CAP_WEI).catch((e: Error) => e.message)).toMatch(/eth_feeHistory/)
+	})
+
+	it("quote the next base fee they priced against, from the history or as EIP-1559 sets it after the latest block", async () => {
+		const gwei = 1_000_000_000n
+		expect([
+			nextBaseFee(8n * gwei, 60n, 60n),
+			nextBaseFee(8n * gwei, 0n, 60n),
+			nextBaseFee(8n * gwei, 30n, 60n),
+			nextBaseFee(7n, 31n, 60n),
+		]).toEqual([9n * gwei, 7n * gwei, 8n * gwei, 8n])
+		const fine = createPublicClient({ transport: endpoint({ base: 3n * gwei, tips: Array(20).fill(10_000n) }) })
+		expect(await l1Quote(fine, 9n * gwei, "clamp")).toMatchObject({ nextBaseFeePerGas: 3n * gwei })
+		// A full latest block: the next pays an eighth more, which the pause prices from and says it priced against.
+		const full = createPublicClient({ transport: endpoint({ base: 8n * gwei, tips: [], used: 60_000_000n }, ["eth_feeHistory"]) })
+		expect(await l1Quote(full, 30n * gwei, "clamp")).toEqual({
+			maxFeePerGas: 18n * gwei + MIN_TIP_WEI,
+			maxPriorityFeePerGas: MIN_TIP_WEI,
+			nextBaseFeePerGas: 9n * gwei,
+		})
+		const seen: bigint[] = []
+		await prepared(
+			endpoint({ base: 3n * gwei, tips: [] }),
+			l1ChainFees(9n * gwei, "clamp", (q) => seen.push(q.nextBaseFeePerGas)),
+		)
+		expect(seen).toEqual([3n * gwei])
 	})
 
 	it("replace a pending send strictly above it in both fields, at the fresh estimate when that is higher, never past the cap", () => {

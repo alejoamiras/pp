@@ -28,6 +28,8 @@ import {
 	OpenRefusedError,
 	openDeployedEntries,
 	PauseError,
+	PauseRefusedError,
+	type PauseSigning,
 	pauseEntries,
 } from "./open"
 
@@ -323,6 +325,7 @@ function chainOf(init: Partial<Chain> = {}): {
 		prepareTransactionRequest: async (r: { nonce?: number; maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint; data: Hex }) => ({
 			...r,
 			nonce: r.nonce ?? c.latest,
+			gas: 30_000n,
 			maxFeePerGas: r.maxFeePerGas ?? 100n,
 			maxPriorityFeePerGas: r.maxPriorityFeePerGas ?? 10n,
 		}),
@@ -414,6 +417,57 @@ describe("pauseEntries", () => {
 			reason: "another transaction took the last send's nonce, after 3 sends",
 		})
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
+	})
+
+	it("runs the caller's check before every signature, a resend's too, on the fields it would sign, and signs nothing it refuses", async () => {
+		const { c, l1, guardian, mine } = chainOf()
+		let first = true
+		c.onSend = (tx) => {
+			if (!first) return mine(tx)
+			first = false
+			c.latest = tx.nonce + 1
+			c.pending = c.latest
+		}
+		const seen: PauseSigning[] = []
+		await pauseEntries(target(l1), guardian, { ...FAST, beforeSign: async (t) => void seen.push(t) })
+		const fields = { gas: 30_000n, maxFeePerGas: 200n, maxPriorityFeePerGas: 20n, factor: 2n }
+		expect(seen).toEqual([
+			{ nonce: 5, ...fields },
+			{ nonce: 6, ...fields },
+		])
+
+		const refused = chainOf()
+		const sign = vi.spyOn(refused.guardian, "signTransaction")
+		const words = "the next base fee is above the max fee this pause would sign at"
+		const e = await pauseEntries(target(refused.l1), refused.guardian, {
+			...FAST,
+			beforeSign: async () => {
+				throw new PauseRefusedError(words)
+			},
+		}).catch((x: unknown) => x)
+		expect([e, sign.mock.calls.length, refused.c.sent]).toMatchObject([{ name: "PauseRefusedError", message: words }, 0, []])
+	})
+
+	it("names the last send and the refusal's own words when the caller refuses an automatic resend", async () => {
+		const { c, l1, guardian } = chainOf()
+		c.onSend = (tx) => {
+			c.latest = tx.nonce + 1
+			c.pending = c.latest
+		}
+		let checks = 0
+		const e = await pauseEntries(target(l1), guardian, {
+			...FAST,
+			beforeSign: async () => {
+				if (checks++ > 0) throw new PauseRefusedError("rerun with --estimate-ceiling-gwei 40")
+			},
+		}).catch((x: unknown) => x)
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			nonce: 5,
+			hash: c.sent[0]?.hash,
+			reason: "another transaction took the last send's nonce, the next send was refused: rerun with --estimate-ceiling-gwei 40",
+		})
+		expect(c.sent).toHaveLength(1)
 	})
 
 	it("reads a gateway's 404 or a backend's header-not-found on the receipt as a failed read: PAUSE_UNCONFIRMED, no resend", async () => {
