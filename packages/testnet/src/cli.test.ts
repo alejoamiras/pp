@@ -882,4 +882,54 @@ describe("the keyed commands check the binary they run and the key file they ref
 		expect(seen.filter((m) => m === "eth_getTransactionCount")).toHaveLength(3)
 		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
 	}, 60_000)
+
+	it("pause refuses, signing nothing, when a block lands while it prepares and the next base fee passes its max fee", async () => {
+		const home = scratchHome()
+		const guardianKey = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+		const path = deploymentFile(home, { pool: true }, { guardian: privateKeyToAccount(guardianKey).address })
+		const d = JSON.parse(readFileSync(path, "utf8"))
+		d.network = { ...d.network, l1ChainId: 31337, aztecNode: rpc }
+		writeFileSync(path, JSON.stringify(d))
+		const manifest = join(home, "own-stack.json")
+		const { accessRouter: _a, relay: _r, ...pool } = d.pool
+		writeFileSync(manifest, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool }))
+		const ENTRIES_PAUSED = toFunctionSelector("entriesPaused()")
+		const estimates: Record<string, unknown>[] = []
+		let landed = false
+		const quiet = answers.eth_feeHistory
+		Object.assign(answers, {
+			eth_chainId: "0x7a69",
+			[NODE_INFO]: nodeInfo({ ...OWN.network, l1ChainId: 31337 }),
+			eth_call: (p: unknown) => ((p as [{ data: string }])[0].data.startsWith(ENTRIES_PAUSED) ? word(0) : undefined),
+			// The block lands while the pause is prepared: its estimate priced at 0.7 gwei, the next base fee is then 20 gwei.
+			eth_estimateGas: (p: unknown) => {
+				estimates.push((p as [Record<string, unknown>])[0])
+				landed = true
+				return "0x7148"
+			},
+			eth_feeHistory: () =>
+				landed
+					? { oldestBlock: "0x1", baseFeePerGas: ["0x5f5e100", "0x4a817c800"], gasUsedRatio: [1], reward: [["0x1dcd6500"]] }
+					: quiet,
+		})
+		onTestFinished(() => {
+			for (const k of [NODE_INFO, "eth_call"]) delete answers[k]
+			Object.assign(answers, { eth_chainId: "0xaa36a7", eth_estimateGas: "0x5208", eth_feeHistory: quiet })
+		})
+		seen.length = 0
+		const r = await cli("pause", [path, "--factory", BRIDGE.factory, "--rehearse", manifest], home, {
+			PP_REHEARSE_GUARDIAN_KEY: guardianKey,
+		})
+		expect(
+			[
+				r.code,
+				/refused: fees: the next base fee is 20 gwei, above the 1\.4 gwei max fee this pause at nonce 0 would sign at/.test(r.out),
+			],
+			r.out,
+		).toEqual([2, true])
+		// Estimated with fee fields, the gas would be held to the latest base fee and the balance before the check ran.
+		expect(estimates.map((q) => [q.maxFeePerGas, q.maxPriorityFeePerGas, q.gasPrice])).toEqual([[undefined, undefined, undefined]])
+		expect([r.out.includes('"event":"pause-limits"'), r.out.includes('"event":"pause-signed"')]).toEqual([true, false])
+		expect(seen.filter((m) => m.startsWith("eth_send"))).toEqual([])
+	}, 60_000)
 })

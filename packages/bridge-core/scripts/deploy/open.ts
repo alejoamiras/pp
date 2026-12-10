@@ -232,7 +232,7 @@ export type GuardianWallet = Pick<WalletClient, "prepareTransactionRequest" | "s
 }
 
 export type GuardianL1 = OpenL1 &
-	Pick<PublicClient, "waitForTransactionReceipt" | "getTransactionReceipt" | "getTransactionCount" | "estimateFeesPerGas">
+	Pick<PublicClient, "waitForTransactionReceipt" | "getTransactionReceipt" | "getTransactionCount" | "estimateFeesPerGas" | "estimateGas">
 
 /**
  * Called with the signed transaction's hash and nonce before it is broadcast, so a lost response still names it,
@@ -269,25 +269,42 @@ async function signEntriesPaused(
 	guardian: GuardianWallet,
 	factory: Address,
 	paused: boolean,
-	o: { nonce?: number; feeFactor?: bigint; outbid?: PendingTx; caps?: OpenCaps; beforeSign?: BeforePauseSign },
+	o: {
+		nonce?: number
+		feeFactor?: bigint
+		outbid?: PendingTx
+		caps?: OpenCaps
+		beforeSign?: BeforePauseSign
+		resend?: boolean
+	},
 ): Promise<Signed> {
 	const data = encodeFunctionData({ abi: PORTAL_FACTORY_ABI, functionName: "setEntriesPaused", args: [paused] })
-	const fees = o.caps ?? (o.feeFactor ? feesOf(await l1.estimateFeesPerGas(), o.feeFactor, o.outbid) : undefined)
+	const priced = o.caps ?? (o.feeFactor ? feesOf(await l1.estimateFeesPerGas(), o.feeFactor, o.outbid) : undefined)
+	// viem estimates a missing gas limit with the request's fee fields, which a geth node checks against the latest
+	// block's base fee and the sender's balance; estimated without them, a pause the base fee outran still reaches
+	// `beforeSign`, and one a falling base fee lets land is not refused by the estimate.
+	const fees =
+		priced && !o.caps ? { ...priced, gas: await l1.estimateGas({ account: guardian.account.address, to: factory, data }) } : priced
 	const request = await guardian.prepareTransactionRequest({
 		account: guardian.account,
 		chain: guardian.chain,
 		to: factory,
 		data,
 		...(o.nonce === undefined ? {} : { nonce: o.nonce }),
-		...(fees ?? {}),
-		...(o.caps && { type: "eip1559" }),
+		...(fees && { ...fees, type: "eip1559" }),
 	} as never)
 	// viem's `eth_fillTransaction` path takes gas, fees, nonce and type from the endpoint's answer.
-	const want = { ...(o.caps && { ...o.caps, type: "eip1559" }), ...(o.nonce !== undefined && { nonce: o.nonce }) }
-	assertPrepared(request as Record<string, unknown>, want, o.caps !== undefined)
+	const want = { ...(fees && { ...fees, type: "eip1559" }), ...(o.nonce !== undefined && { nonce: o.nonce }) }
+	assertPrepared(request as Record<string, unknown>, want, fees !== undefined)
 	const final = request as unknown as Fees & { nonce: number; gas: bigint }
 	const fields = { gas: final.gas, maxFeePerGas: final.maxFeePerGas, maxPriorityFeePerGas: final.maxPriorityFeePerGas }
-	await o.beforeSign?.({ nonce: final.nonce, ...fields, factor: o.feeFactor ?? 1n, ...(o.outbid && { replacing: o.outbid }) })
+	await o.beforeSign?.({
+		nonce: final.nonce,
+		...fields,
+		factor: o.feeFactor ?? 1n,
+		...(o.outbid && { replacing: o.outbid }),
+		...(o.resend && { resend: true }),
+	})
 	const serialized = (await guardian.signTransaction(request as never)) as Hex
 	return { hash: keccak256(serialized), nonce: final.nonce, ...fields, serialized }
 }
@@ -296,13 +313,13 @@ const FOREIGN_FIELDS = ["gasPrice", "maxFeePerBlobGas", "blobVersionedHashes", "
 
 /**
  * @throws Error before anything is signed, naming the first field of `want` the prepared request does not
- *   carry exactly, or, when `capped`, a legacy-fee, blob or authorization field it gained
+ *   carry exactly, or, when `priced`, a legacy-fee, blob or authorization field it gained
  */
-function assertPrepared(request: Record<string, unknown>, want: Record<string, unknown>, capped: boolean): void {
+function assertPrepared(request: Record<string, unknown>, want: Record<string, unknown>, priced: boolean): void {
 	for (const [field, value] of Object.entries(want))
 		if (request[field] !== value) throw new Error(`the wallet prepared ${field} ${String(request[field])}, not ${String(value)}`)
-	const foreign = capped && FOREIGN_FIELDS.find((f) => request[f] !== undefined)
-	if (foreign) throw new Error(`the wallet prepared ${foreign}, which this open does not carry`)
+	const foreign = priced && FOREIGN_FIELDS.find((f) => request[f] !== undefined)
+	if (foreign) throw new Error(`the wallet prepared ${foreign}, which this transaction does not carry`)
 }
 
 /** `entriesPaused` at `blockHash`, or at the latest block when absent. */
@@ -401,10 +418,11 @@ export class PauseRefusedError extends Error {
 }
 
 /**
- * A pause about to be signed: its final nonce, gas limit and fee fields, the factor its estimate was scaled by, and
- * the pending transaction it outbids, if any.
+ * A pause about to be signed: its final nonce, gas limit and fee fields, the factor its estimate was scaled by, the
+ * pending transaction it outbids, if any, and `resend` when an earlier send of the same run did not hold, so this one
+ * goes to a fresh nonce.
  */
-export type PauseSigning = Fees & { nonce: number; gas: bigint; factor: bigint; replacing?: PendingTx }
+export type PauseSigning = Fees & { nonce: number; gas: bigint; factor: bigint; replacing?: PendingTx; resend?: true }
 
 /** Checks a pause before it is signed; throws {@link PauseRefusedError} to sign nothing. */
 export type BeforePauseSign = (tx: PauseSigning) => Promise<void>
@@ -480,6 +498,7 @@ async function sendPause(
 	o: PauseOptions,
 	nonce: number | undefined,
 	replace: PendingTx | undefined,
+	resend: boolean,
 ): Promise<Sent> {
 	const address = guardian.account.address
 	const chosen =
@@ -497,6 +516,7 @@ async function sendPause(
 		feeFactor: replace ? 4n : 2n,
 		...(replace ? { outbid: replace } : {}),
 		...(o.beforeSign ? { beforeSign: o.beforeSign } : {}),
+		resend,
 	})
 	const { serialized: _, ...fields } = signed
 	o.onSigned?.(fields)
@@ -720,16 +740,18 @@ export async function pauseEntries(
 	for (let send = 0; send < PAUSE_SENDS; send++) {
 		if (send > 0) await sleep(timing.pollingIntervalMs)
 		// Only the first send replaces: a resend goes to a fresh nonce, where nothing of ours is pending.
-		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined).catch((e: unknown) => {
-			if (!last || e instanceof PauseError) throw e
-			// A refusal is the caller's own words, which name what to change; any other failure only its class.
-			throw afterLast(
-				last,
-				e instanceof PauseRefusedError
-					? `the next send was refused: ${e.message}`
-					: `preparing the next send failed (${nameOf(e)})`,
-			)
-		})
+		const sent = await sendPause(f.l1, guardian, f.factory, o, nonce, send === 0 ? o.replace : undefined, send > 0).catch(
+			(e: unknown) => {
+				if (!last || e instanceof PauseError) throw e
+				// A refusal is the caller's own words, which name what to change; any other failure only its class.
+				throw afterLast(
+					last,
+					e instanceof PauseRefusedError
+						? `the next send was refused: ${e.message}`
+						: `preparing the next send failed (${nameOf(e)})`,
+				)
+			},
+		)
 		const landed = await landing(f.l1, guardian.account.address, sent, timing, waits)
 		const outcome = landed === "taken" ? landed : await confirmed(f.l1, f.factory, landed, sent, timing, waits)
 		if (outcome === "paused") return { hash: sent.hash, nonce: sent.nonce, wasPaused }

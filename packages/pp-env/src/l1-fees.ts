@@ -154,15 +154,14 @@ export function outbid(pending: Fees, fresh: Fees, cap: bigint): Fees {
 
 /**
  * A viem chain's `fees`, so every send it prepares and every `estimateFeesPerGas` on it is priced by
- * {@link l1FeesPerGas} under `cap` and `over`, each quote handed to `onQuote` as it is read. Fee fields a
- * request already carries are kept; a legacy send pays the max fee as its price.
+ * {@link l1FeesPerGas} under `cap` and `over`. Fee fields a request already carries are kept; a legacy
+ * send pays the max fee as its price.
  * @throws FeeCapError as {@link l1FeesPerGas} does, before anything is signed
  */
-export function l1ChainFees(cap: bigint, over: OverCap = "refuse", onQuote?: (q: Quote) => void) {
+export function l1ChainFees(cap: bigint, over: OverCap = "refuse") {
 	return {
 		async estimateFeesPerGas(args: { client: Rpc; request?: Partial<Fees> | undefined; type: string }) {
-			const fees = await l1Quote(args.client, cap, over)
-			onQuote?.(fees)
+			const fees = await l1FeesPerGas(args.client, cap, over)
 			if (args.type === "legacy") return { gasPrice: fees.maxFeePerGas }
 			return {
 				maxFeePerGas: args.request?.maxFeePerGas ?? fees.maxFeePerGas,

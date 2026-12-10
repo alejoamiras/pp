@@ -5,7 +5,7 @@
 // (`../pause-fees`).
 import { type GuardianL1, type GuardianWallet, PauseError, PauseRefusedError, pauseEntries } from "@pp/bridge-core/deploy"
 import { PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
-import { l1Quote, type Quote } from "@pp/pp-env/l1-fees"
+import { l1Quote } from "@pp/pp-env/l1-fees"
 import { type Address, formatGwei, isAddress, isAddressEqual } from "viem"
 import { l1AddressOf } from "../accounts"
 import { assertForkNode, assertL1Chain, assertTransport, GuardError, readKeys } from "../guards"
@@ -40,14 +40,7 @@ await main(async () => {
 	const ceiling = estimateCeiling(values["estimate-ceiling-gwei"] as string | undefined)
 	// A safety pause is not refused at the operational cap: its estimate is held to the estimate ceiling, before
 	// pauseEntries' own factor, and the check before signing keeps out only a pause that could not land.
-	let quoted: Quote | undefined
-	const pricing: Pricing = {
-		cap: ceiling,
-		over: "clamp",
-		onQuote: (q) => {
-			quoted = q
-		},
-	}
+	const pricing: Pricing = { cap: ceiling, over: "clamp" }
 	const { l1 } = clientsOf(d, pricing)
 	await assertL1Chain(l1, mode)
 	await assertForkNode(l1, mode)
@@ -77,7 +70,8 @@ await main(async () => {
 	})
 	const beforeSign = pauseCheck({
 		ceiling,
-		quote: async () => quoted ?? (await l1Quote(l1, ceiling, "clamp")),
+		// Read when the check runs, after the estimate and the prepare: a block in between moves the next base fee.
+		quote: () => l1Quote(l1, ceiling, "clamp"),
 		balance: () => l1.getBalance({ address: d.expected.guardian as Address, blockTag: "latest" }),
 	})
 	try {

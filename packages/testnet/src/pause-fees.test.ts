@@ -24,12 +24,13 @@ const check = (o: { ceiling?: bigint; next: bigint; balance?: bigint }) =>
 
 describe("the pause's estimate ceiling", () => {
 	it("is 9 gwei unless the operator raises it, in plain gwei to the wei; a plain pause signs at twice it, a replacement four times", () => {
-		expect([estimateCeiling(undefined), estimateCeiling("40"), estimateCeiling("12.5"), estimateCeiling("9.000000001")]).toEqual([
-			9n * GWEI,
-			40n * GWEI,
-			12_500_000_000n,
-			9_000_000_001n,
-		])
+		expect([
+			estimateCeiling(undefined),
+			estimateCeiling("9"),
+			estimateCeiling("40"),
+			estimateCeiling("12.5"),
+			estimateCeiling("9.000000001"),
+		]).toEqual([9n * GWEI, 9n * GWEI, 40n * GWEI, 12_500_000_000n, 9_000_000_001n])
 		for (const bad of ["8", "8.999999999", "1e3", "-40", "40.0000000001", "0x28", " 40", ""])
 			expect(() => estimateCeiling(bad), bad).toThrow(/^argv: --estimate-ceiling-gwei /)
 		expect(signedLimits(9n * GWEI)).toEqual({ plain: 18n * GWEI, replacement: 36n * GWEI })
@@ -42,12 +43,16 @@ describe("the check before a pause is signed", () => {
 		await expect(check({ next: 18n * GWEI })(plain())).resolves.toBeUndefined()
 	})
 
-	it("refuses one below the next base fee, naming it, the max fee and the market estimate as the ceiling to rerun with", async () => {
+	it("refuses one below the next base fee, naming it, the max fee, the ceiling that signs at the market's price and the least that lands", async () => {
 		await expect(check({ next: 35n * GWEI })(plain())).rejects.toMatchObject({
 			name: "PauseRefusedError",
 			message:
-				"the next base fee is 35 gwei, above the 18 gwei max fee this pause at nonce 4 would sign at, so it could not land; nothing was signed, and entries may still be open; rerun pause with the same arguments and --estimate-ceiling-gwei 70",
+				"the next base fee is 35 gwei, above the 18 gwei max fee this pause at nonce 4 would sign at, so it could not land; nothing was signed, and entries may still be open; rerun pause with the same arguments and --estimate-ceiling-gwei 35, which signs at up to 70 gwei; 18 is the least that lands while the base fee holds",
 		})
+		// An automatic resend went to a fresh nonce, which the first send's --nonce would not reach.
+		await expect(check({ next: 35n * GWEI })(plain({ nonce: 5, resend: true }))).rejects.toThrow(
+			"the next base fee is 35 gwei, above the 18 gwei max fee this pause at nonce 5 would sign at, so it could not land; this send was not signed, and entries may still be open; rerun pause without --nonce or --replace, with --estimate-ceiling-gwei 35, which signs at up to 70 gwei; 18 is the least that lands while the base fee holds",
+		)
 	})
 
 	it("refuses a replacement whose outbid passes four times the ceiling, naming the pending hash and the ceiling it needs", async () => {
@@ -60,9 +65,11 @@ describe("the check before a pause is signed", () => {
 		}
 		const tx = plain({ factor: 4n, maxFeePerGas: 40n * GWEI, maxPriorityFeePerGas: 1_250_000_001n, replacing })
 		await expect(check({ next: GWEI })(tx)).rejects.toThrow(
-			`the replacement of ${PENDING} at nonce 4 needs 40 gwei, above the 36 gwei it signs at under a 9 gwei estimate ceiling; nothing was signed, and entries may still be open; rerun pause with the same arguments and --estimate-ceiling-gwei 10`,
+			`the replacement of ${PENDING} at nonce 4 needs 40 gwei, above the 36 gwei it signs at under a 9 gwei estimate ceiling; nothing was signed, and entries may still be open; rerun pause with the same arguments and --estimate-ceiling-gwei 10, which signs at up to 40 gwei`,
 		)
 		await expect(check({ ceiling: 10n * GWEI, next: GWEI })(tx)).resolves.toBeUndefined()
+		// Under a next base fee of 50 gwei the market's price is 100 gwei: the one ceiling named clears both refusals.
+		await expect(check({ next: 50n * GWEI })(tx)).rejects.toThrow(/--estimate-ceiling-gwei 25, which signs at up to 100 gwei$/)
 	})
 
 	it("refuses one whose gas at its max fee passes the guardian's balance, naming both", async () => {

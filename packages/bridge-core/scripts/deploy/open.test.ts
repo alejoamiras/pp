@@ -294,6 +294,7 @@ function chainOf(init: Partial<Chain> = {}): {
 	const l1 = {
 		getChainId: async () => CHAIN,
 		estimateFeesPerGas: async () => ({ maxFeePerGas: 100n, maxPriorityFeePerGas: 10n }),
+		estimateGas: async () => 30_000n,
 		getTransactionCount: async (q: { blockTag: string }) => {
 			c.tick?.()
 			return q.blockTag === "pending" ? c.pending : c.latest
@@ -322,10 +323,17 @@ function chainOf(init: Partial<Chain> = {}): {
 		account: { address: GUARDIAN, type: "local" },
 		chain: { id: CHAIN },
 		getChainId: async () => CHAIN,
-		prepareTransactionRequest: async (r: { nonce?: number; maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint; data: Hex }) => ({
+		prepareTransactionRequest: async (r: {
+			nonce?: number
+			gas?: bigint
+			maxFeePerGas?: bigint
+			maxPriorityFeePerGas?: bigint
+			data: Hex
+		}) => ({
 			...r,
 			nonce: r.nonce ?? c.latest,
-			gas: 30_000n,
+			// What viem's own estimate would fill in, which carries the request's fee fields.
+			gas: r.gas ?? 21_000n,
 			maxFeePerGas: r.maxFeePerGas ?? 100n,
 			maxPriorityFeePerGas: r.maxPriorityFeePerGas ?? 10n,
 		}),
@@ -429,11 +437,17 @@ describe("pauseEntries", () => {
 			c.pending = c.latest
 		}
 		const seen: PauseSigning[] = []
+		const estimate = vi.spyOn(l1, "estimateGas")
 		await pauseEntries(target(l1), guardian, { ...FAST, beforeSign: async (t) => void seen.push(t) })
 		const fields = { gas: 30_000n, maxFeePerGas: 200n, maxPriorityFeePerGas: 20n, factor: 2n }
 		expect(seen).toEqual([
 			{ nonce: 5, ...fields },
-			{ nonce: 6, ...fields },
+			{ nonce: 6, ...fields, resend: true },
+		])
+		// The gas limit comes from an estimate without the fee fields, which a node would hold to the latest base fee.
+		expect(estimate.mock.calls.map(([q]) => Object.keys(q).sort())).toEqual([
+			["account", "data", "to"],
+			["account", "data", "to"],
 		])
 
 		const refused = chainOf()
@@ -930,7 +944,7 @@ describe("openDeployedEntries", () => {
 		["a higher fee", { maxFeePerGas: 70n }, "the wallet prepared maxFeePerGas 70, not 7"],
 		["another nonce", { nonce: 9 }, "the wallet prepared nonce 9, not 5"],
 		["a blob transaction", { type: "eip4844" }, "the wallet prepared type eip4844, not eip1559"],
-		["a blob fee", { maxFeePerBlobGas: 1n }, "the wallet prepared maxFeePerBlobGas, which this open does not carry"],
+		["a blob fee", { maxFeePerBlobGas: 1n }, "the wallet prepared maxFeePerBlobGas, which this transaction does not carry"],
 	])("signs nothing when the wallet prepares %s, as an eth_fillTransaction answer can", async (_, change, message) => {
 		const base = (await world()).ctx
 		const { c, l1, guardian } = chainOf({ paused: true })

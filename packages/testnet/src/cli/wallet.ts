@@ -1,7 +1,7 @@
 import { laggingTolerant, PUBLIC_CHAIN_TIMING } from "@pp/bridge-core"
 import { L1_READ_TIMEOUT_MS } from "@pp/bridge-core/timing"
 import { boundedHttp } from "@pp/l1-http"
-import { l1ChainFees, MAX_TIP_WEI, OPS_FEE_CAP_WEI, type OverCap, type Quote } from "@pp/pp-env/l1-fees"
+import { l1ChainFees, MAX_TIP_WEI, OPS_FEE_CAP_WEI, type OverCap } from "@pp/pp-env/l1-fees"
 import { type JournalEntry, SendPath, sendThrough } from "@pp/pp-env/send-path"
 import { type Address, createPublicClient, createWalletClient, type Hex, isAddressEqual } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
@@ -27,8 +27,8 @@ export const l1Read = (url: string) => laggingTolerant(l1Bounded(url), PUBLIC_CH
 export const l1Readers = (urls: readonly string[]): TxReader[] =>
 	urls.map((url) => createPublicClient({ transport: l1Bounded(url), ccipRead: false }) as TxReader)
 
-/** How a command's L1 sends are priced over their cap: pp-env's `l1FeesPerGas` arguments, and who sees each quote. */
-export type Pricing = { cap: bigint; over: OverCap; onQuote?: (q: Quote) => void }
+/** How a command's L1 sends are priced over their cap: pp-env's `l1FeesPerGas` arguments. */
+export type Pricing = { cap: bigint; over: OverCap }
 
 /**
  * The cap on an operational send's max fee, by the chain's own fee market. Sepolia's is pp-env's 1 gwei. On the local
@@ -52,7 +52,7 @@ export const l1Chain = (d: TestnetDeployment, pricing: Pricing = opsPricing(d)) 
 	name: `chain ${d.network.l1ChainId}`,
 	nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
 	rpcUrls: { default: { http: [d.network.l1Rpc] } },
-	fees: l1ChainFees(pricing.cap, pricing.over, pricing.onQuote),
+	fees: l1ChainFees(pricing.cap, pricing.over),
 })
 
 /** A send path from `senders` over the file's two endpoints. */

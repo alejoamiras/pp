@@ -136,12 +136,6 @@ describe("an L1 send's fees", () => {
 			maxPriorityFeePerGas: MIN_TIP_WEI,
 			nextBaseFeePerGas: 9n * gwei,
 		})
-		const seen: bigint[] = []
-		await prepared(
-			endpoint({ base: 3n * gwei, tips: [] }),
-			l1ChainFees(9n * gwei, "clamp", (q) => seen.push(q.nextBaseFeePerGas)),
-		)
-		expect(seen).toEqual([3n * gwei])
 	})
 
 	it("replace a pending send strictly above it in both fields, at the fresh estimate when that is higher, never past the cap", () => {

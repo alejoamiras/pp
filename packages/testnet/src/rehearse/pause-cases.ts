@@ -214,6 +214,11 @@ export async function feeCeiling(c: CaseCtx): Promise<string[]> {
 	await until(async () => (await receiptOf(s, open.hash))?.status === "0x1", "the open landed")
 	const spike = 4n * PAUSE_CEILING_WEI
 	s.miner.holdBaseFee(spike)
+	// The miner holds the base fee from its next block on; a pause that read the one before would land.
+	await until(async () => {
+		const head = await s.chain.rpc<{ baseFeePerGas: `0x${string}` }>("eth_getBlockByNumber", ["latest", false])
+		return BigInt(head.baseFeePerGas) >= spike
+	}, "a block at the held base fee")
 	const nonce = await nonceOf(s)
 	const refused = await pause(s, [])
 	const words = [`the next base fee is `, `above the ${formatGwei(signedLimits(PAUSE_CEILING_WEI).plain)} gwei max fee`, CEILING_FLAG]
