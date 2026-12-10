@@ -12,13 +12,18 @@ import {
 	birthLabel,
 	birthNullifier,
 	requestCompletion,
+	requestEphemeralNullifier,
 	requestKeyHash,
 	requestLabel,
 	requestNullifier,
+	requestSealedValidity,
+	requestSecret,
 	requestValidity,
 	siloedBirthNullifier,
 	siloedRequestCompletion,
+	siloedRequestEphemeralNullifier,
 	siloedRequestNullifier,
+	siloedRequestSealedValidity,
 	siloedRequestValidity,
 } from "../src/birth"
 import { deriveClaimKey, deriveClaimSalt } from "../src/claim"
@@ -358,6 +363,48 @@ async function request(fresh: string) {
 	return Promise.all([...edges, ...more].map(requestRow))
 }
 
+type SealedInputs = { token: bigint; shared: bigint; key: bigint; commitment: bigint; intake: bigint; ephX: bigint }
+
+async function sealedRequestRow(c: SealedInputs) {
+	const [token, intake] = [AztecAddress.fromBigIntUnsafe(c.token), AztecAddress.fromBigIntUnsafe(c.intake)]
+	const keyHash = requestKeyHash({ key: c.key })
+	const secret = requestSecret({ shared: c.shared })
+	const validity = { commitment: c.commitment, keyHash, intake, ephX: c.ephX }
+	const inputs = {
+		token: h32(c.token),
+		shared: h32(c.shared),
+		key: h32(c.key),
+		commitment: h32(c.commitment),
+		intake: h32(c.intake),
+		ephX: h32(c.ephX),
+	}
+	return {
+		...inputs,
+		secret: h32(secret),
+		label: h32(requestLabel({ token, birthSecret: secret })),
+		keyHash: h32(keyHash),
+		validity: h32(requestSealedValidity(validity)),
+		siloedValidity: h32(await siloedRequestSealedValidity({ token, ...validity })),
+		ephemeral: h32(requestEphemeralNullifier({ ephX: c.ephX })),
+		siloedEphemeral: h32(await siloedRequestEphemeralNullifier({ token, ephX: c.ephX })),
+	}
+}
+
+async function sealedRequest(fresh: string) {
+	const draw = (s: ReturnType<typeof seeded>): SealedInputs => ({
+		token: s.field(),
+		shared: s.field(),
+		key: s.nonZeroField(),
+		commitment: s.field(),
+		intake: s.field(),
+		ephX: s.field(),
+	})
+	const base = draw(seeded("sealedRequest.base", 0, fresh))
+	const edges = (["shared", "ephX"] as const).flatMap((k) => [0n, 1n, P - 1n].map((v) => ({ ...base, [k]: v })))
+	const more = range(8).map((i) => draw(seeded("sealedRequest", i, fresh)))
+	return Promise.all([...edges, ...more].map(sealedRequestRow))
+}
+
 type NoteInputs = { owner: bigint; label: bigint; randomness: bigint }
 
 async function noteCommitment(fresh: string) {
@@ -395,6 +442,7 @@ async function buildSections(fresh: string) {
 		claimSecretHash: await claimSecretHash(fresh),
 		birth: await birth(fresh),
 		request: await request(fresh),
+		sealedRequest: await sealedRequest(fresh),
 		noteCommitment: await noteCommitment(fresh),
 	}
 }

@@ -176,6 +176,41 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				'        assert(compute_siloed_nullifier(token, completion) == siloed_completion, f"request[{i}]");',
 			].join("\n"),
 		),
+	sealedRequest: (s) =>
+		sectionTest(
+			"sealed_request",
+			"(Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field)",
+			s.sealedRequest.map((c) =>
+				tuple(
+					[
+						c.token,
+						c.shared,
+						c.key,
+						c.commitment,
+						c.intake,
+						c.ephX,
+						c.secret,
+						c.label,
+						c.keyHash,
+						c.validity,
+						c.siloedValidity,
+						c.ephemeral,
+						c.siloedEphemeral,
+					].map(n),
+				),
+			),
+			[
+				"        let (token, shared, key, commitment, intake, eph_x, secret, label, key_hash, validity, siloed_validity, ephemeral, siloed_ephemeral) = cases[i];",
+				"        let (token, intake) = (AztecAddress::from_field(token), AztecAddress::from_field(intake));",
+				'        assert(request_secret(shared) == secret, f"sealedRequest[{i}]");',
+				'        assert(request_label(token, secret) == label, f"sealedRequest[{i}]");',
+				'        assert(request_key_hash(key) == key_hash, f"sealedRequest[{i}]");',
+				'        assert(request_sealed_validity(commitment, key_hash, intake, eph_x) == validity, f"sealedRequest[{i}]");',
+				'        assert(compute_siloed_nullifier(token, validity) == siloed_validity, f"sealedRequest[{i}]");',
+				'        assert(request_ephemeral_nullifier(eph_x) == ephemeral, f"sealedRequest[{i}]");',
+				'        assert(compute_siloed_nullifier(token, ephemeral) == siloed_ephemeral, f"sealedRequest[{i}]");',
+			].join("\n"),
+		),
 	noteCommitment: (s) =>
 		sectionTest(
 			"note_commitment",
@@ -224,6 +259,7 @@ export function noirTestNames(s: Sections): string[] {
 		"claim_secret_hash",
 		"birth",
 		"request",
+		"sealed_request",
 		"note_commitment",
 	]
 	return [...sections.map((x) => `v1_${x}`), ...s.rejections.flatMap((r, i) => (r.langs.includes("nr") ? [rejectionTestName(r, i)] : []))]
@@ -242,8 +278,8 @@ use bridge_message::{
 use claim_secret_lib::derive_claim_secret;
 use pp_hash::{assert_lean_imt_member, hash_1, hash_2, LabelPath, lean_imt_root};
 use pp_hash::birth::{
-    birth_id, birth_label, birth_nullifier, note_commitment, request_completion, request_key_hash, request_label,
-    request_nullifier, request_validity,
+    birth_id, birth_label, birth_nullifier, note_commitment, request_completion, request_ephemeral_nullifier,
+    request_key_hash, request_label, request_nullifier, request_sealed_validity, request_secret, request_validity,
 };
 `
 
@@ -262,6 +298,7 @@ export function renderNoir(s: Sections): string {
 		"claimSecretHash",
 		"birth",
 		"request",
+		"sealedRequest",
 		"noteCommitment",
 	]
 	const tests = order.map((k) => (SECTION_TESTS[k] as (s: Sections) => string)(s))

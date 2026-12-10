@@ -121,11 +121,18 @@ Aztec Poseidon2 with frozen `u32` separators, in TS (`@pp/bridge-spec/birth`) an
 | request key hash | `[key]` | `0x70726b31` (`prk1`) |
 | inner request validity nullifier | `[commitment, key_hash, intake]` | `0x70727631` (`prv1`) |
 | inner request completion nullifier | `[commitment]` | `0x70726331` (`prc1`) |
+| sealed request secret | `[shared]` | `0x70727331` (`prs1`) |
+| inner sealed request validity nullifier | `[commitment, key_hash, intake, eph_x]` | `0x70727632` (`prv2`) |
+| inner request ephemeral nullifier | `[eph_x]` | `0x70726531` (`pre1`) |
 
-The first three are a shield's birth; the other five are a payment request's, in their own domains so a
-request's label is never a shield's. The protocol silos each inner nullifier by the token's address;
-`siloedBirthNullifier`, `siloedRequestNullifier`, `siloedRequestValidity` and `siloedRequestCompletion`
-return the values that appear on chain.
+The first three are a shield's birth; the rest are a payment request's, in their own domains so a
+request's label is never a shield's. A sealed request's `birth_secret` is `requestSecret(shared)`, where
+`shared` is aztec's app-siloed ECDH secret between the opening's ephemeral key `E` and the birth intake's
+address, which the intake recomputes from `E.x`; its opening pushes `prv2` and its payment `prc1` and
+`pre1`. `prn1` and `prv1` belong to the earlier request, whose opening announced the secret to the
+intake. The protocol silos each inner nullifier by the token's address; `siloedBirthNullifier`,
+`siloedRequestNullifier`, `siloedRequestValidity`, `siloedRequestSealedValidity`,
+`siloedRequestCompletion` and `siloedRequestEphemeralNullifier` return the values that appear on chain.
 
 Every labelled note's first hash round is its commitment,
 `poseidon2_hash_with_separator([owner, label, randomness], 568912195)` under aztec-nr's
