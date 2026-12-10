@@ -293,10 +293,7 @@ export const reprovingMessage = (code: StaleRootCode): string => `A root changed
  */
 const REVERTS = [
 	["root retired", "The allow list dropped a label, or changed twice, before the transaction landed. Check the label again, then retry."],
-	[
-		"intake changed",
-		"The deployment's approval of new labels changed before this payment landed, so it reverted: your balance was not charged and the request can still be paid. Try again; if it fails again, ask the recipient for a new code.",
-	],
+	["intake changed", "This payment reverted and nothing was charged. Try again; if it fails again, ask the recipient for a new code."],
 ] as const
 
 export type KnownRevert = (typeof REVERTS)[number][0]

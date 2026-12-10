@@ -309,7 +309,7 @@ describe("payment requests", () => {
 		expect([await app.source.aztec.publicBalance(ME), app.control.state().sent.aztec]).toEqual([balance - 1n, sent + 2])
 	})
 
-	test("a payment that reverts in public on a changed intake says the balance was not charged and how to retry", async () => {
+	test("a payment that reverts in public on a changed intake says nothing was charged and how to retry", async () => {
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
