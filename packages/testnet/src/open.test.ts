@@ -2,6 +2,8 @@ import { type Address, createPublicClient, createWalletClient, custom, keccak256
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { sepolia } from "viem/chains"
 import { describe, expect, it } from "vitest"
+import { OPS_FEE_CAPS } from "./cli/wallet"
+import { SEPOLIA } from "./network"
 import { openFunded } from "./open"
 
 const FACTORY = `0x${"fa".repeat(20)}` as Address
@@ -53,20 +55,28 @@ function endpoint(latest: number, pending: number[], base = 88_000n) {
 async function run(read: ReturnType<typeof endpoint>, send: ReturnType<typeof endpoint>) {
 	const guardian = createWalletClient({ account: privateKeyToAccount(generatePrivateKey()), chain: sepolia, transport: send.transport })
 	const signed: { nonce?: number; gas?: bigint; maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint }[] = []
-	const hash = await openFunded({} as never, { l1: read.client, send: send.client }, guardian, FACTORY, {}, async (_c, g, o) => {
-		const request = await g.prepareTransactionRequest({
-			account: g.account,
-			chain: g.chain,
-			to: FACTORY,
-			data: "0x",
-			...(o?.nonce === undefined ? {} : { nonce: o.nonce }),
-			...o?.caps,
-			type: "eip1559",
-		} as never)
-		const raw = await g.signTransaction(request as never)
-		signed.push(parseTransaction(raw))
-		return keccak256(raw)
-	}).catch((e: Error) => e)
+	const hash = await openFunded(
+		{} as never,
+		{ l1: read.client, send: send.client },
+		guardian,
+		FACTORY,
+		OPS_FEE_CAPS[SEPOLIA],
+		{},
+		async (_c, g, o) => {
+			const request = await g.prepareTransactionRequest({
+				account: g.account,
+				chain: g.chain,
+				to: FACTORY,
+				data: "0x",
+				...(o?.nonce === undefined ? {} : { nonce: o.nonce }),
+				...o?.caps,
+				type: "eip1559",
+			} as never)
+			const raw = await g.signTransaction(request as never)
+			signed.push(parseTransaction(raw))
+			return keccak256(raw)
+		},
+	).catch((e: Error) => e)
 	return { hash, signed }
 }
 
