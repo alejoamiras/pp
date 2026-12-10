@@ -332,13 +332,13 @@ unconstrained fn pay_request_failure_second_payment_under_one_ephemeral_key() {
         randomness: code.randomness + 1,
         eph_x: code.eph_x,
     };
-    s.env.private_context_at(
-        s.token,
-        |context| {
-            let partial = PartialLabelledNote { commitment: twin.commitment };
-            context.push_nullifier_unsafe(partial.validity(request_key_hash(twin.key), s.admin, twin.eph_x));
-        },
+    let twin_validity = PartialLabelledNote { commitment: twin.commitment }.validity(
+        request_key_hash(twin.key),
+        s.admin,
+        twin.eph_x,
     );
+    // The hub's sole-consumer guard pins this test's name, attribute and next statement; change them with its exemption.
+    s.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(twin_validity));
     pay(s, s.user, twin, 10);
     pay(s, s.user, code, 10);
 }
