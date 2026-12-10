@@ -297,9 +297,10 @@ async function signEntriesPaused(
 		...(o.nonce === undefined ? {} : { nonce: o.nonce }),
 		...(fees && { ...fees, type: "eip1559" }),
 	} as never)
-	// viem's `eth_fillTransaction` path takes gas, fees, nonce and type from the endpoint's answer.
+	// viem's `eth_fillTransaction` path takes gas, fees, nonce and type from the endpoint's answer. Anvil's also
+	// adds a `gasPrice`, which a type-2 transaction never signs; only a capped open refuses it.
 	const want = { ...(fees && { ...fees, type: "eip1559" }), ...(o.nonce !== undefined && { nonce: o.nonce }) }
-	assertPrepared(request as Record<string, unknown>, want, fees !== undefined)
+	assertPrepared(request as Record<string, unknown>, want, o.caps !== undefined)
 	const final = request as unknown as Fees & { nonce: number; gas: bigint }
 	const fields = { gas: final.gas, maxFeePerGas: final.maxFeePerGas, maxPriorityFeePerGas: final.maxPriorityFeePerGas }
 	await o.beforeSign?.({
@@ -317,13 +318,13 @@ const FOREIGN_FIELDS = ["gasPrice", "maxFeePerBlobGas", "blobVersionedHashes", "
 
 /**
  * @throws Error before anything is signed, naming the first field of `want` the prepared request does not
- *   carry exactly, or, when `priced`, a legacy-fee, blob or authorization field it gained
+ *   carry exactly, or, when `capped`, a legacy-fee, blob or authorization field it gained
  */
-function assertPrepared(request: Record<string, unknown>, want: Record<string, unknown>, priced: boolean): void {
+function assertPrepared(request: Record<string, unknown>, want: Record<string, unknown>, capped: boolean): void {
 	for (const [field, value] of Object.entries(want))
 		if (request[field] !== value) throw new Error(`the wallet prepared ${field} ${String(request[field])}, not ${String(value)}`)
-	const foreign = priced && FOREIGN_FIELDS.find((f) => request[f] !== undefined)
-	if (foreign) throw new Error(`the wallet prepared ${foreign}, which this transaction does not carry`)
+	const foreign = capped && FOREIGN_FIELDS.find((f) => request[f] !== undefined)
+	if (foreign) throw new Error(`the wallet prepared ${foreign}, which this open does not carry`)
 }
 
 /** `entriesPaused` at `blockHash`, or at the latest block when absent. */

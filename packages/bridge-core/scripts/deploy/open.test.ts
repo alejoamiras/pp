@@ -462,6 +462,30 @@ describe("pauseEntries", () => {
 		expect([e, sign.mock.calls.length, refused.c.sent]).toMatchObject([{ name: "PauseRefusedError", message: words }, 0, []])
 	})
 
+	it("signs a pause at exactly its own fees, gas and type, past the gasPrice anvil's fill adds, and nothing a fill changes", async () => {
+		const filled = (change: object) => {
+			const { c, l1, guardian, mine } = chainOf()
+			c.onSend = (tx) => mine(tx)
+			const prepare = guardian.prepareTransactionRequest
+			guardian.prepareTransactionRequest = (async (r: object) => ({ ...(await prepare(r as never)), ...change })) as never
+			return pauseEntries(target(l1), guardian, FAST).then(
+				(r) => r.nonce,
+				(e: Error) => e.message,
+			)
+		}
+		expect([
+			await filled({ gasPrice: 3_600_000_000n }),
+			await filled({ maxFeePerGas: 70n }),
+			await filled({ gas: 21_000n }),
+			await filled({ type: "legacy" }),
+		]).toEqual([
+			5,
+			"the wallet prepared maxFeePerGas 70, not 200",
+			"the wallet prepared gas 21000, not 30000",
+			"the wallet prepared type legacy, not eip1559",
+		])
+	})
+
 	it("signs no less gas than the caller's floor, which an estimate on entries already paused would undercut", async () => {
 		const signedGas = async (minGas?: bigint) => {
 			const { c, l1, guardian, mine } = chainOf()
@@ -959,7 +983,7 @@ describe("openDeployedEntries", () => {
 		["a higher fee", { maxFeePerGas: 70n }, "the wallet prepared maxFeePerGas 70, not 7"],
 		["another nonce", { nonce: 9 }, "the wallet prepared nonce 9, not 5"],
 		["a blob transaction", { type: "eip4844" }, "the wallet prepared type eip4844, not eip1559"],
-		["a blob fee", { maxFeePerBlobGas: 1n }, "the wallet prepared maxFeePerBlobGas, which this transaction does not carry"],
+		["a blob fee", { maxFeePerBlobGas: 1n }, "the wallet prepared maxFeePerBlobGas, which this open does not carry"],
 	])("signs nothing when the wallet prepares %s, as an eth_fillTransaction answer can", async (_, change, message) => {
 		const base = (await world()).ctx
 		const { c, l1, guardian } = chainOf({ paused: true })
