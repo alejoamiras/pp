@@ -26,7 +26,7 @@ import {
 	OWN_ASSET,
 	VerifyError,
 } from "../verify"
-import { liveShieldLogs, shieldShortfall, stillCanonical, watchFields, watchLists } from "../watch"
+import { birthShortfall, liveBirthLogs, stillCanonical, watchFields, watchLists } from "../watch"
 import { openContextOf } from "./context"
 import { cliArgs, guarded, main, report } from "./common"
 
@@ -84,17 +84,17 @@ async function snapshotAt(d: Full, at: bigint) {
 type At = { number: number; hash: `0x${string}` }
 
 /**
- * Both list checks at the tip's record; more births declared than shields landed fails, and so does a
- * shield history the node did not serve whole. Returns the record's snapshot, verified against it.
+ * Both list checks at the tip's record; more births declared than shields and request payments landed
+ * fails, and so does a history of either the node did not serve whole. Returns the record's snapshot, verified against it.
  */
 async function checkLists(d: Full, node: BotNode, record: Awaited<ReturnType<typeof readRootRecord>>, at: At) {
 	const snapshot = await snapshotAt(d, record.sequence)
-	const w = await watchLists(liveShieldLogs(node, d.bridge.token, at), record, at.number, snapshot).catch((e: unknown) => {
+	const w = await watchLists(liveBirthLogs(node, d.bridge.token, at), record, at.number, snapshot).catch((e: unknown) => {
 		throw e instanceof SnapshotError ? new VerifyError("bot snapshot", e.message) : e
 	})
 	report("bot-lists", watchFields(record, w))
-	const short = shieldShortfall(record, w, at.number)
-	if (short) throw new VerifyError(short.kind === "over" ? "birth size" : "shield history", short.message)
+	const short = birthShortfall(record, w, at.number)
+	if (short) throw new VerifyError(short.kind === "over" ? "birth size" : "birth history", short.message)
 	return snapshot
 }
 

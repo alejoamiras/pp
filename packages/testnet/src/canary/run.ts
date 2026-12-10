@@ -28,7 +28,7 @@ import { toStackManifest } from "../manifest"
 import { remember } from "../redact"
 import { CanaryError } from "../report"
 import { tokenView } from "../token"
-import { liveShieldLogs, shieldShortfall, watchFields, watchLists } from "../watch"
+import { birthShortfall, liveBirthLogs, watchFields, watchLists } from "../watch"
 import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
 import { EXIT_AMOUNT, REQUEST_AMOUNT, shieldOf } from "./amounts"
@@ -86,8 +86,8 @@ async function approvedNote(c: CanaryContext, s: BridgeSession) {
 }
 
 /**
- * Step 1's list watch at the tip's record: a leaf in both lists is reported; more births than shields
- * fails, and so does a shield history the node did not serve whole.
+ * Step 1's list watch at the tip's record: a leaf in both lists is reported; more births than shields and
+ * request payments fails, and so does a history of either the node did not serve whole.
  */
 async function watch(c: CanaryContext): Promise<void> {
 	const tip = await c.spendIo.tip()
@@ -95,12 +95,12 @@ async function watch(c: CanaryContext): Promise<void> {
 	const record = await c.spendIo.record(tip.hash)
 	const snapshot = await c.spendIo.snapshot(record.sequence)
 	if (!snapshot) throw new CanaryError("FAILED", "BOT_SNAPSHOT", `the bot holds no snapshot for sequence ${record.sequence}`)
-	const w = await watchLists(liveShieldLogs(c.node, c.d.bridge.token, tip), record, tip.number, snapshot).catch((e: unknown) => {
+	const w = await watchLists(liveBirthLogs(c.node, c.d.bridge.token, tip), record, tip.number, snapshot).catch((e: unknown) => {
 		throw e instanceof SnapshotError ? new CanaryError("FAILED", "BOT_SNAPSHOT", e.message) : e
 	})
 	report("lists", watchFields(record, w))
-	const short = shieldShortfall(record, w, tip.number)
-	if (short) throw new CanaryError("FAILED", short.kind === "over" ? "BIRTHS_OVER_SHIELDS" : "SHIELD_HISTORY_MISSING", short.message)
+	const short = birthShortfall(record, w, tip.number)
+	if (short) throw new CanaryError("FAILED", short.kind === "over" ? "BIRTHS_OVER_SOURCES" : "BIRTH_HISTORY_MISSING", short.message)
 }
 
 /** Step 1. Every attach check already ran in the guards; entries must be open and the bot's post checkpointed. */
