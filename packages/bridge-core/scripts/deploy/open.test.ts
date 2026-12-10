@@ -28,6 +28,8 @@ import {
 	OpenRefusedError,
 	openDeployedEntries,
 	PauseError,
+	PauseRefusedError,
+	type PauseSigning,
 	pauseEntries,
 } from "./open"
 
@@ -292,6 +294,7 @@ function chainOf(init: Partial<Chain> = {}): {
 	const l1 = {
 		getChainId: async () => CHAIN,
 		estimateFeesPerGas: async () => ({ maxFeePerGas: 100n, maxPriorityFeePerGas: 10n }),
+		estimateGas: async () => 30_000n,
 		getTransactionCount: async (q: { blockTag: string }) => {
 			c.tick?.()
 			return q.blockTag === "pending" ? c.pending : c.latest
@@ -320,9 +323,17 @@ function chainOf(init: Partial<Chain> = {}): {
 		account: { address: GUARDIAN, type: "local" },
 		chain: { id: CHAIN },
 		getChainId: async () => CHAIN,
-		prepareTransactionRequest: async (r: { nonce?: number; maxFeePerGas?: bigint; maxPriorityFeePerGas?: bigint; data: Hex }) => ({
+		prepareTransactionRequest: async (r: {
+			nonce?: number
+			gas?: bigint
+			maxFeePerGas?: bigint
+			maxPriorityFeePerGas?: bigint
+			data: Hex
+		}) => ({
 			...r,
 			nonce: r.nonce ?? c.latest,
+			// What viem's own estimate would fill in, which carries the request's fee fields.
+			gas: r.gas ?? 21_000n,
 			maxFeePerGas: r.maxFeePerGas ?? 100n,
 			maxPriorityFeePerGas: r.maxPriorityFeePerGas ?? 10n,
 		}),
@@ -414,6 +425,102 @@ describe("pauseEntries", () => {
 			reason: "another transaction took the last send's nonce, after 3 sends",
 		})
 		expect(lost.c.sent.map((t) => t.nonce)).toEqual([5, 6, 7])
+	})
+
+	it("runs the caller's check before every signature, a resend's too, on the fields it would sign, and signs nothing it refuses", async () => {
+		const { c, l1, guardian, mine } = chainOf()
+		let first = true
+		c.onSend = (tx) => {
+			if (!first) return mine(tx)
+			first = false
+			c.latest = tx.nonce + 1
+			c.pending = c.latest
+		}
+		const seen: PauseSigning[] = []
+		const estimate = vi.spyOn(l1, "estimateGas")
+		await pauseEntries(target(l1), guardian, { ...FAST, beforeSign: async (t) => void seen.push(t) })
+		const fields = { gas: 30_000n, maxFeePerGas: 200n, maxPriorityFeePerGas: 20n, factor: 2n }
+		expect(seen).toEqual([
+			{ nonce: 5, ...fields },
+			{ nonce: 6, ...fields, resend: true },
+		])
+		// The gas limit comes from an estimate without the fee fields, which a node would hold to the latest base fee.
+		expect(estimate.mock.calls.map(([q]) => Object.keys(q).sort())).toEqual([
+			["account", "data", "to"],
+			["account", "data", "to"],
+		])
+
+		const refused = chainOf()
+		const sign = vi.spyOn(refused.guardian, "signTransaction")
+		const words = "the next base fee is above the max fee this pause would sign at"
+		const e = await pauseEntries(target(refused.l1), refused.guardian, {
+			...FAST,
+			beforeSign: async () => {
+				throw new PauseRefusedError(words)
+			},
+		}).catch((x: unknown) => x)
+		expect([e, sign.mock.calls.length, refused.c.sent]).toMatchObject([{ name: "PauseRefusedError", message: words }, 0, []])
+	})
+
+	it("signs a pause at exactly its own fees, gas and type, past the gasPrice anvil's fill adds, and nothing a fill changes", async () => {
+		const filled = (change: object) => {
+			const { c, l1, guardian, mine } = chainOf()
+			c.onSend = (tx) => mine(tx)
+			const prepare = guardian.prepareTransactionRequest
+			guardian.prepareTransactionRequest = (async (r: object) => ({ ...(await prepare(r as never)), ...change })) as never
+			return pauseEntries(target(l1), guardian, FAST).then(
+				(r) => r.nonce,
+				(e: Error) => e.message,
+			)
+		}
+		expect([
+			await filled({ gasPrice: 3_600_000_000n }),
+			await filled({ maxFeePerGas: 70n }),
+			await filled({ gas: 21_000n }),
+			await filled({ type: "legacy" }),
+		]).toEqual([
+			5,
+			"the wallet prepared maxFeePerGas 70, not 200",
+			"the wallet prepared gas 21000, not 30000",
+			"the wallet prepared type legacy, not eip1559",
+		])
+	})
+
+	it("signs no less gas than the caller's floor, which an estimate on entries already paused would undercut", async () => {
+		const signedGas = async (minGas?: bigint) => {
+			const { c, l1, guardian, mine } = chainOf()
+			c.onSend = (tx) => mine(tx)
+			const seen: bigint[] = []
+			await pauseEntries(target(l1), guardian, {
+				...FAST,
+				...(minGas === undefined ? {} : { minGas }),
+				beforeSign: async (t) => void seen.push(t.gas),
+			})
+			return seen
+		}
+		expect([await signedGas(), await signedGas(135_000n), await signedGas(20_000n)]).toEqual([[30_000n], [135_000n], [30_000n]])
+	})
+
+	it("names the last send and the refusal's own words when the caller refuses an automatic resend", async () => {
+		const { c, l1, guardian } = chainOf()
+		c.onSend = (tx) => {
+			c.latest = tx.nonce + 1
+			c.pending = c.latest
+		}
+		let checks = 0
+		const e = await pauseEntries(target(l1), guardian, {
+			...FAST,
+			beforeSign: async () => {
+				if (checks++ > 0) throw new PauseRefusedError("rerun with --estimate-ceiling-gwei 40")
+			},
+		}).catch((x: unknown) => x)
+		expect(e).toMatchObject({
+			code: "PAUSE_UNCONFIRMED",
+			nonce: 5,
+			hash: c.sent[0]?.hash,
+			reason: "another transaction took the last send's nonce, the next send was refused: rerun with --estimate-ceiling-gwei 40",
+		})
+		expect(c.sent).toHaveLength(1)
 	})
 
 	it("reads a gateway's 404 or a backend's header-not-found on the receipt as a failed read: PAUSE_UNCONFIRMED, no resend", async () => {

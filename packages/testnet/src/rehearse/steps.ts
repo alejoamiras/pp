@@ -62,7 +62,15 @@ export const CANARY_FAILURES_STEPS = [
 ] as const
 
 /** The cases part `pause` runs at once; the record in pause.ts must hold exactly these. */
-export const PAUSE_CASES = ["pending-open", "nonce-gap", "nonce-occupied", "finality-timeout", "stale-build", "stalled"] as const
+export const PAUSE_CASES = [
+	"pending-open",
+	"nonce-gap",
+	"nonce-occupied",
+	"finality-timeout",
+	"stale-build",
+	"stalled",
+	"fee-ceiling",
+] as const
 
 /** Runs each step in turn and keeps its name; `ran` throws unless the names kept are exactly `list`. */
 export function stepsOf<S extends string>(list: readonly S[]) {

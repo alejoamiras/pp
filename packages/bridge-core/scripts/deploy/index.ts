@@ -12,6 +12,7 @@ export {
 	type UnopenedBridge,
 } from "./stack-bridge"
 export {
+	type BeforePauseSign,
 	checkBeforeOpen,
 	type ExpectedRollup,
 	type GuardianL1,
@@ -27,6 +28,8 @@ export {
 	type PauseCode,
 	PauseError,
 	type PauseOptions,
+	PauseRefusedError,
+	type PauseSigning,
 	type PauseResult,
 	type PauseWaits,
 	type PendingTx,

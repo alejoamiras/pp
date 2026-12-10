@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { releasePorts, rowsOwnedBy } from "@pp/run-isolation/ports"
 import { CleanupStack } from "@pp/run-isolation/process"
 import { buildMismatch } from "../creation"
-import { finalityTimeout, nonceGap, occupiedNonce, pendingOpenResend, stalledPause } from "./pause-cases"
+import { feeCeiling, finalityTimeout, nonceGap, occupiedNonce, pendingOpenResend, stalledPause } from "./pause-cases"
 import type { CaseCtx } from "./pause-stage"
 import { staleBuild } from "./stale-build"
 import type { PAUSE_CASES } from "./steps"
@@ -21,6 +21,7 @@ const CASES: Record<(typeof PAUSE_CASES)[number], (c: CaseCtx) => Promise<string
 	"finality-timeout": finalityTimeout,
 	"stale-build": staleBuild,
 	stalled: stalledPause,
+	"fee-ceiling": feeCeiling,
 }
 
 export type CaseResult = { case: string; ms: number; outcome: string[] }
