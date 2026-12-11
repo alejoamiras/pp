@@ -7,12 +7,12 @@ import { GuardError } from "../guards"
 import { scratchHome } from "../test-support"
 import { REQUEST_AMOUNT, shieldOf } from "./amounts"
 import { canaryArgs } from "./args"
+import { MAX_FAULTS } from "./poll"
 import { type PaidLog, requestProblems } from "./request"
 import {
 	EPOCH_PROOF_BUDGET_MS,
 	epochProofBudgetMs,
 	type ExitIo,
-	MAX_FAULTS,
 	nextPoll,
 	type Observation,
 	paysTicket,

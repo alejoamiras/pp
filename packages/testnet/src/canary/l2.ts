@@ -2,11 +2,12 @@
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { type Account, type Device, type ProvenTx, type SendOutcome, sendAndWait } from "@pp/bridge-core/account"
 import type { LabelPath } from "@pp/label-paths"
-import { report } from "../cli/common"
+import { logLine, report } from "../cli/common"
 import { activePath, type CheckedSpend, checkedSpend } from "../checked-transfer"
 import { CanaryError, type Wait } from "../report"
 import type { TokenView } from "../token"
 import { type CanaryContext, L2_WAIT_TIMEOUT_SEC } from "./context"
+import { rereadUntil } from "./poll"
 import type { BlockRef } from "../checked-transfer"
 
 /** The canary's fresh account, its device and its view of the token. */
@@ -108,31 +109,36 @@ export async function spendLabel(
 	return r.outcome
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-
 const APPROVAL_BUDGET_MS = 30 * 60_000
 const APPROVAL_POLL_MS = 15_000
 
 /**
  * Resolves once a record carries `label` as ACTIVE, the bot's intake having approved its birth; logged as
  * "waiting for <what> root" and timed as `wait`.
- * @throws CanaryError `BIRTH_ROOT_TIMEOUT` when no record carries it within 30 min
+ * @throws CanaryError `BIRTH_ROOT_TIMEOUT` when no record carries it within 30 min; `READ_FAULT` after
+ * more than `MAX_FAULTS` failed reads in a row; a read's verdict, such as a `SnapshotError`, as thrown
  */
 export async function waitApproved(c: CanaryContext, label: bigint, wait: Wait, what: string): Promise<void> {
 	c.log(`waiting for the ${what} root`)
 	const t0 = performance.now()
 	const end = Date.now() + APPROVAL_BUDGET_MS
-	while (!(await activePath(c.spendIo, label))) {
-		if (Date.now() >= end) throw new CanaryError("FAILED", "BIRTH_ROOT_TIMEOUT", `no record carried the ${what} within 30 min`)
-		await sleep(APPROVAL_POLL_MS)
-	}
+	await rereadUntil({
+		read: () => activePath(c.spendIo, label),
+		done: (active) => active !== undefined,
+		over: () => Date.now() >= end,
+		pauseMs: APPROVAL_POLL_MS,
+		errorClass: "BIRTH_ROOT_TIMEOUT",
+		what: `no record carried the ${what} within 30 min`,
+		log: c.log,
+	})
 	c.report.wait(wait, performance.now() - t0)
 }
 
 /**
- * Re-reads `read` until `done` holds, at most `reads` times `pauseMs` apart: the wallet's note sync
- * trails the block that made them.
- * @throws CanaryError `errorClass` when it never holds
+ * Re-reads `read` until `done` holds, `pauseMs` apart, for `reads` reads: the wallet's note sync trails the
+ * block that made them. A failed read counts toward them, but only an answered one ends the wait.
+ * @throws CanaryError `errorClass` when it never holds; `READ_FAULT` after more than `MAX_FAULTS` failed
+ * reads in a row
  */
 export async function until<T>(
 	read: () => Promise<T>,
@@ -142,10 +148,5 @@ export async function until<T>(
 	reads = 30,
 	pauseMs = 4_000,
 ): Promise<T> {
-	for (let i = 1; ; i++) {
-		const v = await read()
-		if (done(v)) return v
-		if (i >= reads) throw new CanaryError("FAILED", errorClass, what)
-		await sleep(pauseMs)
-	}
+	return rereadUntil({ read, done, over: (n) => n >= reads, pauseMs, errorClass, what, log: logLine })
 }
