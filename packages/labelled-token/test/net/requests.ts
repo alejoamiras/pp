@@ -1,33 +1,32 @@
-/** Payment requests on a live network: an opening and its code, a payment, and what the intake and the chain show of them. */
+/** Payment requests on a live network: an opening and its code, a payment, the label the intake derives, and what the chain shows. */
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import { BatchCall, type Contract } from "@aztec-labs/aztec.js/contracts"
+import { BatchCall, Contract } from "@aztec-labs/aztec.js/contracts"
 import type { EventCursor } from "@aztec-labs/aztec.js/events"
 import { TxExecutionResult, type TxHash, type TxReceipt } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import { publicEventsPage } from "@pp/bridge-core/public-events"
 import { type L2Base, settled } from "@pp/bridge-core/sandbox"
+import { labelledTokenArtifact } from "../../src/index"
 import { eventMetadata } from "./births"
 import { land, type Proven, prove } from "./internals"
 import type { Device } from "./token"
 
 type Node = L2Base["node"]
 
-/** `RequestOpened(Field,Field,Field,Field)`, private, back to the recipient who opened the request. */
+/** `RequestOpened(Field,Field,Field,Field,Field)`, private, back to the recipient who opened the request. */
 export const requestOpenedEvent = () =>
-	eventMetadata("RequestOpened", "RequestOpened(Field,Field,Field,Field)", ["commitment", "key", "label", "randomness"])
+	eventMetadata("RequestOpened", "RequestOpened(Field,Field,Field,Field,Field)", ["commitment", "key", "label", "randomness", "eph_x"])
 
-/** `RequestAnnouncement(Field,Field,Field,Field)`, private, to the registry's birth intake. */
-export const requestAnnouncementEvent = () =>
-	eventMetadata("RequestAnnouncement", "RequestAnnouncement(Field,Field,Field,Field)", ["label", "secret", "key_hash", "commitment"])
+/** `RequestPaid(Field,(Field),u128,Field,(Field))`, a public log of the paying tx. */
+export const requestPaidEvent = () =>
+	eventMetadata("RequestPaid", "RequestPaid(Field,(Field),u128,Field,(Field))", ["commitment", "payer", "amount", "eph_x", "intake"])
 
-/** `RequestPaid(Field,(Field),u128)`, a public log of the paying tx. */
-export const requestPaidEvent = () => eventMetadata("RequestPaid", "RequestPaid(Field,(Field),u128)", ["commitment", "payer", "amount"])
-
-/** What a payer needs: the request's commitment and its payment key. */
+/** What a payer needs: the request's commitment, its payment key and the x of its ephemeral key. */
 export interface RequestCode {
 	commitment: bigint
 	key: bigint
+	ephX: bigint
 }
 
 /**
@@ -40,18 +39,12 @@ export interface OpenedRequest extends RequestCode {
 	txHash: TxHash
 }
 
-export interface RequestAnnouncement {
-	label: bigint
-	secret: bigint
-	keyHash: bigint
-	commitment: bigint
-	txHash: TxHash
-}
-
 export interface RequestPaid {
 	commitment: bigint
 	payer: AztecAddress
 	amount: bigint
+	ephX: bigint
+	intake: AztecAddress
 	txHash: TxHash
 	block: number
 }
@@ -63,33 +56,31 @@ export interface Sent {
 
 /** Every request `owner`'s wallet has opened and found, oldest first. */
 export async function requestCodes(wallet: Wallet, token: AztecAddress, owner: AztecAddress): Promise<OpenedRequest[]> {
-	type Raw = { commitment: bigint; key: bigint; label: bigint; randomness: bigint }
+	type Raw = { commitment: bigint; key: bigint; label: bigint; randomness: bigint; eph_x: bigint }
 	const found = await wallet.getPrivateEvents<Raw>(await requestOpenedEvent(), { contractAddress: token, scopes: [owner] })
 	return found.map(({ event, metadata }) => ({
 		commitment: BigInt(event.commitment),
 		key: BigInt(event.key),
 		label: BigInt(event.label),
 		randomness: BigInt(event.randomness),
+		ephX: BigInt(event.eph_x),
 		txHash: metadata.txHash,
 	}))
 }
 
-/** Every request announcement `wallet` has found for `intake`, oldest first; the wallet holds the intake's keys and the token's instance. */
-export async function requestAnnouncements(wallet: Wallet, token: AztecAddress, intake: AztecAddress): Promise<RequestAnnouncement[]> {
-	type Raw = { label: bigint; secret: bigint; key_hash: bigint; commitment: bigint }
-	const found = await wallet.getPrivateEvents<Raw>(await requestAnnouncementEvent(), { contractAddress: token, scopes: [intake] })
-	return found.map(({ event, metadata }) => ({
-		label: BigInt(event.label),
-		secret: BigInt(event.secret),
-		keyHash: BigInt(event.key_hash),
-		commitment: BigInt(event.commitment),
-		txHash: metadata.txHash,
-	}))
+/**
+ * The label `intake` derives from a payment's `ephX`, through the token's `request_label_of`, as the bot does; `wallet`
+ * holds the intake's keys and the token's instance.
+ */
+export async function requestLabelOf(wallet: Wallet, token: AztecAddress, intake: AztecAddress, ephX: bigint): Promise<bigint> {
+	const view = Contract.at(token, labelledTokenArtifact, wallet).methods.request_label_of(intake, ephX)
+	const out = (await view.simulate({ from: intake } as never)) as { result?: unknown }
+	return BigInt(out.result as bigint)
 }
 
 /** Every `RequestPaid` `token` logged from block `fromBlock` (default 1) on, oldest first. */
 export async function requestPaid(node: Node, token: AztecAddress, o: { fromBlock?: number } = {}): Promise<RequestPaid[]> {
-	type Raw = { commitment: bigint; payer: AztecAddress; amount: bigint }
+	type Raw = { commitment: bigint; payer: AztecAddress; amount: bigint; eph_x: bigint; intake: AztecAddress }
 	const meta = await requestPaidEvent()
 	const out: RequestPaid[] = []
 	let afterEvent: EventCursor | undefined
@@ -97,11 +88,13 @@ export async function requestPaid(node: Node, token: AztecAddress, o: { fromBloc
 		const filter = { contractAddress: token, fromBlock: BlockNumber(o.fromBlock ?? 1), afterEvent }
 		const page = await publicEventsPage<Raw>(node as never, meta, filter)
 		for (const { event, metadata } of page.events) {
-			const { commitment, payer, amount } = event
+			const { commitment, payer, amount, eph_x, intake } = event
 			out.push({
 				commitment: BigInt(commitment),
 				payer,
 				amount: BigInt(amount),
+				ephX: BigInt(eph_x),
+				intake,
 				txHash: metadata.txHash,
 				block: Number(metadata.l2BlockNumber),
 			})
@@ -143,6 +136,6 @@ export async function openRequest(d: Device & { token: Contract }, node: Node): 
 
 /** Proves `d`'s payment of `amount` into `code` and sends it; resolves once mined, reverted or not. */
 export async function payRequest(d: Device & { token: Contract }, node: Node, code: RequestCode, amount: bigint): Promise<Sent> {
-	const proven = await prove(d, d.token.methods.pay_request(code.commitment, code.key, amount))
+	const proven = await prove(d, d.token.methods.pay_request(code.commitment, code.key, code.ephX, amount))
 	return { proven, receipt: await land(node, proven) }
 }

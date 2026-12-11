@@ -6,7 +6,12 @@ import type { Contract } from "@aztec-labs/aztec.js/contracts"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { BIRTH_SIDE } from "@pp/bridge-spec"
-import { requestKeyHash, requestLabel, siloedRequestCompletion, siloedRequestNullifier, siloedRequestValidity } from "@pp/bridge-spec/birth"
+import {
+	requestKeyHash,
+	siloedRequestCompletion,
+	siloedRequestEphemeralNullifier,
+	siloedRequestSealedValidity,
+} from "@pp/bridge-spec/birth"
 import { noteCommitment } from "@pp/bridge-spec/note-commitment"
 import {
 	actorAccount,
@@ -23,11 +28,10 @@ import { labelledTokenArtifact } from "../../src/index"
 import { nullifiersOf } from "./births"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, tree } from "./registry"
-import { openRequest, payRequest, requestAnnouncements, requestPaid } from "./requests"
+import { openRequest, payRequest, requestCodes, requestLabelOf, requestPaid } from "./requests"
 import { attach, type Deployed, type Device, deployStage, labels, publicBalance, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
-const INTAKE_WINDOW = 1800n
 const LIVE = tree([L])
 const nodeUrl = inject("nodeUrl")
 
@@ -94,7 +98,7 @@ beforeAll(async () => {
 })
 
 describe("requests", () => {
-	test("a request opened on one device and paid from another's public balance lands on the recipient's device under the intake's label", async () => {
+	test("a request opened on one device, which sends the intake nothing, and paid from another's public balance lands under the label the intake derives", async () => {
 		const opened = await openRequest(recipient, base.node)
 		const code = opened.request
 		// The opening read back on the recipient's own device recomputes the commitment for the recipient alone.
@@ -104,50 +108,56 @@ describe("requests", () => {
 		expect(await commitmentFor(payer.from)).not.toBe(code.commitment)
 		const openBlock = Number(opened.receipt.blockNumber)
 		expect(opened.proven.anchorBlock).toBeLessThan(openBlock)
-		expect(opened.proven.expirationTimestamp).toBe(opened.proven.anchorTimestamp + INTAKE_WINDOW)
+		const token = deployed.token.address
+		const keyHash = requestKeyHash({ key: code.key })
+		const validity = await siloedRequestSealedValidity({ token, commitment: code.commitment, keyHash, intake, ephX: code.ephX })
+		const ephemeral = await siloedRequestEphemeralNullifier({ token, ephX: code.ephX })
+		const opening = await nullifiersOf(base.node, opened.receipt.txHash)
+		expect([opening.includes(validity), opening.includes(ephemeral)]).toEqual([true, false])
 
+		// A device holding only the intake's keys finds nothing from the opening.
 		const desk = await connectPeer(nodeUrl)
 		const { address } = await actorAccount(desk.wallet, intakeSecret)
 		await desk.wallet.registerContract(deployed.token, labelledTokenArtifact)
-		const [announced] = await settled(
-			() => requestAnnouncements(desk.wallet, deployed.token.address, address),
-			(v) => v.length === 1,
-			"the request's announcement",
-		)
-		if (!announced) throw new Error("no announcement")
-		const token = deployed.token.address
-		expect([announced.txHash.toString(), announced.commitment, announced.label]).toEqual([
-			opened.receipt.txHash.toString(),
-			code.commitment,
-			code.label,
-		])
-		expect(announced.label).toBe(requestLabel({ token, birthSecret: announced.secret }))
-		expect(announced.keyHash).toBe(requestKeyHash({ key: code.key }))
-		const validity = await siloedRequestValidity({ token, commitment: code.commitment, keyHash: announced.keyHash, intake })
-		expect(await nullifiersOf(base.node, opened.receipt.txHash)).toEqual(
-			expect.arrayContaining([await siloedRequestNullifier({ token, birthSecret: announced.secret }), validity]),
-		)
+		expect(await requestCodes(desk.wallet, token, address)).toEqual([])
 
-		// The validity nullifier binds the key's hash, so a wrong key reads a nullifier nobody pushed.
-		const wrong = payer.token.methods.pay_request(code.commitment, code.key + 1n, 30n)
-		await expect(wrong.simulate({ from: payer.from } as never)).rejects.toThrow(/reading an unknown nullifier/)
+		// The validity nullifier binds the key's hash and E.x, so a wrong one reads a nullifier nobody pushed.
+		for (const [key, ephX] of [
+			[code.key + 1n, code.ephX],
+			[code.key, code.ephX + 1n],
+		]) {
+			const wrong = payer.token.methods.pay_request(code.commitment, key, ephX, 30n)
+			await expect(wrong.simulate({ from: payer.from } as never)).rejects.toThrow(/reading an unknown nullifier/)
+		}
 
 		const paid = await payRequest(payer, base.node, code, 30n)
 		expect(paid.receipt.executionResult).toBe(TxExecutionResult.SUCCESS)
+		// No expiry of its own: the opening carries the offset of a payment, which sets none either.
+		const offset = (p: typeof opened.proven) => p.expirationTimestamp - p.anchorTimestamp
+		expect(offset(opened.proven)).toBe(offset(paid.proven))
 		const payBlock = Number(paid.receipt.blockNumber)
 		// The payment proves the opening's validity nullifier as settled at its own anchor.
 		expect(paid.proven.anchorBlock).toBeGreaterThanOrEqual(openBlock)
 		expect(payBlock).toBeGreaterThan(paid.proven.anchorBlock)
-		expect(await nullifiersOf(base.node, paid.receipt.txHash)).toContain(
-			await siloedRequestCompletion({ token, commitment: code.commitment }),
+		expect(await nullifiersOf(base.node, paid.receipt.txHash)).toEqual(
+			expect.arrayContaining([await siloedRequestCompletion({ token, commitment: code.commitment }), ephemeral]),
 		)
-		const logged = (await paymentsOf(code.commitment)).map((p) => [p.payer.toString(), p.amount, p.txHash.toString(), p.block])
-		expect(logged).toEqual([[payer.from.toString(), 30n, paid.receipt.txHash.toString(), payBlock]])
+		const logged = (await paymentsOf(code.commitment)).map((p) => [
+			p.payer.toString(),
+			p.amount,
+			p.ephX,
+			p.intake.toString(),
+			p.txHash.toString(),
+			p.block,
+		])
+		expect(logged).toEqual([[payer.from.toString(), 30n, code.ephX, intake.toString(), paid.receipt.txHash.toString(), payBlock]])
+		// The intake derives the note's label from the payment alone; the recipient's device holds the same.
+		expect(await requestLabelOf(desk.wallet, token, address, code.ephX)).toBe(code.label)
 		expect(await publicBalance(payer.token, payer.from)).toBe(20n)
 		// The node's words for a second payment, which the page reads as paid only with this completion value.
 		const completion = await siloedRequestCompletion({ token, commitment: code.commitment })
 		await expect(
-			payer.token.methods.pay_request(code.commitment, code.key, 1n).simulate({ from: payer.from } as never),
+			payer.token.methods.pay_request(code.commitment, code.key, code.ephX, 1n).simulate({ from: payer.from } as never),
 		).rejects.toThrow(`duplicate siloed nullifier 0x${completion.toString(16).padStart(64, "0")}`)
 
 		paidNotes.push([code.label, 30n])
@@ -177,8 +187,8 @@ describe("requests", () => {
 
 	test("of two payments proved against one code before either lands, exactly one lands", async () => {
 		const { request: code, receipt: opening } = await openRequest(recipient, base.node)
-		const first = await prove(payer, payer.token.methods.pay_request(code.commitment, code.key, 7n))
-		const second = await prove(rival, rival.token.methods.pay_request(code.commitment, code.key, 8n))
+		const first = await prove(payer, payer.token.methods.pay_request(code.commitment, code.key, code.ephX, 7n))
+		const second = await prove(rival, rival.token.methods.pay_request(code.commitment, code.key, code.ephX, 8n))
 		for (const p of [first, second]) expect(p.anchorBlock).toBeGreaterThanOrEqual(Number(opening.blockNumber))
 		const outcomes = await Promise.all(
 			[first, second].map((p) =>
@@ -204,7 +214,7 @@ describe("requests", () => {
 	test("a payment proved before the intake pauses reverts in public when it lands after, and the code pays once the intake returns", async () => {
 		const { request: code } = await openRequest(recipient, base.node)
 		const before = await publicBalance(payer.token, payer.from)
-		const proven = await prove(payer, payer.token.methods.pay_request(code.commitment, code.key, 3n))
+		const proven = await prove(payer, payer.token.methods.pay_request(code.commitment, code.key, code.ephX, 3n))
 		// The private step read the old intake at its anchor; only the public step sees the pause.
 		await registry.setIntake(AztecAddress.ZERO)
 		const late = await land(base.node, proven)

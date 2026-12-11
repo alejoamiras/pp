@@ -17,9 +17,13 @@ export type IntakeNode = Pick<AztecNode, "getPublicStorageAt">
 const pausedNow = async (node: IntakeNode, registry: AztecAddress): Promise<boolean> =>
 	(await node.getPublicStorageAt("latest", SdkAddress.fromStringUnsafe(registry), new Fr(BIRTH_INTAKE_SLOT))).isZero()
 
-/** Throws `INTAKE_PAUSED` when the intake reads zero at the node's latest block. */
-export async function assertIntakeOpen(node: IntakeNode, registry: AztecAddress): Promise<void> {
-	if (await pausedNow(node, registry)) throw new BridgeFailure("INTAKE_PAUSED")
+/** Throws `code` when the intake reads zero at the node's latest block. */
+export async function assertIntakeOpen(
+	node: IntakeNode,
+	registry: AztecAddress,
+	code: "INTAKE_PAUSED" | "PAYMENT_PAUSED" = "INTAKE_PAUSED",
+): Promise<void> {
+	if (await pausedNow(node, registry)) throw new BridgeFailure(code)
 }
 
 /**

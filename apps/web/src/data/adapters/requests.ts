@@ -31,7 +31,7 @@ export interface RequestDeps {
 	sponsoredFpc: AztecAddress
 	/** The account's public balance as the connected wallet reports it when called. */
 	publicBalance: AztecPort["publicBalance"]
-	/** The registry whose birth intake an opening announces to and a payment's validity names. */
+	/** The registry whose birth intake an opening seals its label to and a payment's validity names. */
 	registry: AztecAddress
 	/** Spaces each account's status polls; the page's monotonic clock unless a test sets one. */
 	timer?: Timer
@@ -50,8 +50,9 @@ async function tokenEvent(name: string, signature: string, fieldNames: string[])
 }
 
 const requestOpened = () =>
-	tokenEvent("RequestOpened", "RequestOpened(Field,Field,Field,Field)", ["commitment", "key", "label", "randomness"])
-export const requestPaid = () => tokenEvent("RequestPaid", "RequestPaid(Field,(Field),u128)", ["commitment", "payer", "amount"])
+	tokenEvent("RequestOpened", "RequestOpened(Field,Field,Field,Field,Field)", ["commitment", "key", "label", "randomness", "eph_x"])
+export const requestPaid = () =>
+	tokenEvent("RequestPaid", "RequestPaid(Field,(Field),u128,Field,(Field))", ["commitment", "payer", "amount", "eph_x", "intake"])
 
 /** Whether an opening recomputes, under the token's note commitment, to its commitment for `owner`. */
 const opensFor =
@@ -70,8 +71,10 @@ function isSchemaRefusal(err: unknown): boolean {
 	return false
 }
 
-/** The token's refusals of a payment whose opening it cannot meet: a validity nullifier nobody pushed, or another intake. */
-const UNKNOWN_REQUEST = /unknown nullifier|intake changed/i
+/** The token's refusal of a validity nullifier nobody pushed: an opening not landed yet, a mistyped code or an earlier intake. */
+const UNKNOWN_REQUEST = /unknown nullifier/i
+/** The public step's refusal when the intake moved after the proof's anchor. */
+const STALE_REQUEST = /intake changed/i
 /** The AVM's refusal of a nullifier already in the tree (Aztec 6.0.0's words), with the siloed value it names. */
 const DUPLICATE_NULLIFIER = /duplicate siloed nullifier (0x[0-9a-fA-F]{64})(?![0-9a-fA-F])/g
 
@@ -111,7 +114,8 @@ async function dryRun(
 		simulated = await held.wallet.simulateTx(payload, { from: sdk(from) })
 	} catch (err) {
 		if (await refusesAsPaid(err, d.aztec.deployment.token, commitment)) throw new BridgeFailure("REQUEST_PAID")
-		if (await pausedRefusal(err, d.aztec.node, d.registry)) throw new BridgeFailure("INTAKE_PAUSED")
+		if (await pausedRefusal(err, d.aztec.node, d.registry)) throw new BridgeFailure("PAYMENT_PAUSED")
+		if (messageMatches(err, STALE_REQUEST)) throw new BridgeFailure("REQUEST_STALE")
 		throw messageMatches(err, UNKNOWN_REQUEST) ? new BridgeFailure("REQUEST_UNKNOWN") : err
 	}
 	const output = (simulated as { publicOutput?: { revertReason?: unknown } } | undefined)?.publicOutput
@@ -176,10 +180,10 @@ export function stackRequests(
 			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 			let at: "before" | "refused" | "past" = "before"
 			try {
-				await assertIntakeOpen(d.aztec.node, d.registry)
+				await assertIntakeOpen(d.aztec.node, d.registry, "PAYMENT_PAUSED")
 				const held = boundTo(d.aztec, on.epoch)
 				const payload = await tokenOn(held.wallet)
-					.methods.pay_request(new Fr(code.commitment), new Fr(code.key), amount)
+					.methods.pay_request(new Fr(code.commitment), new Fr(code.key), new Fr(code.ephX), amount)
 					.request({ fee })
 				await dryRun(d, held, from, payload, code.commitment)
 				const handoff = () => {

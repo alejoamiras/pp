@@ -21,17 +21,25 @@ pub contract LabelledToken {
     };
     use aztec::{
         context::PrivateContext,
+        keys::{
+            ecdh_shared_secret::{compute_app_siloed_shared_secret, derive_ecdh_shared_secret},
+            ephemeral::generate_positive_ephemeral_key_pair,
+        },
         macros::{
             events::event,
             functions::{external, initializer, internal, only_self, view},
             storage::storage,
         },
-        oracle::random::random,
+        oracle::{random::random, shared_secret::get_shared_secret},
         protocol::{address::AztecAddress, traits::{Deserialize, FromField, Packable, Serialize}},
         state_vars::{Map, Owned, PublicImmutable, PublicMutable, StateVariable},
+        utils::point::point_from_x_coord_and_sign,
     };
     use compressed_string::FieldCompressedString;
-    use pp_hash::birth::{birth_id, birth_label, birth_nullifier, request_key_hash, request_label, request_nullifier};
+    use pp_hash::birth::{
+        birth_id, birth_label, birth_nullifier, request_ephemeral_nullifier, request_key_hash, request_label,
+        request_secret,
+    };
 
     /// The private side of a public balance change in `Transfer`, as in aztec-standards.
     global PRIVATE_ADDRESS_MAGIC_VALUE: AztecAddress =
@@ -65,38 +73,31 @@ pub contract LabelledToken {
         amount: u128,
     }
 
-    /// A request's birth, for the registry's birth intake: the label, its secret, the payment key's hash
-    /// and the commitment the request's single `RequestPaid` will name. It names neither the recipient nor
-    /// a payer, and cannot pay.
-    #[event]
-    struct RequestAnnouncement {
-        label: Field,
-        secret: Field,
-        key_hash: Field,
-        commitment: Field,
-    }
-
     /// The request's code, back to the recipient who opened it: a wallet's send returns no private return
     /// value. The opener's own prover delivers it to the opener only (see `self_delivery`), and `label` and
     /// `randomness` open the commitment, so anyone who reads this event can test which account the request
-    /// pays.
+    /// pays. The code a payer needs is `commitment`, `key` and `eph_x`.
     #[event]
     struct RequestOpened {
         commitment: Field,
         key: Field,
         label: Field,
         randomness: Field,
+        eph_x: Field,
     }
 
-    /// The public side of a paid request: the payer, the amount, and the commitment it completed. The
-    /// commitment hides the recipient and the label from all but whoever reads the request's `RequestOpened`
-    /// and the registry's birth intake, which receives the label with the commitment from the opener in
-    /// `RequestAnnouncement`; a root post that adds only the label's leaf can tie this payment to that leaf.
+    /// The public side of a paid request: the payer, the amount, the commitment it completed, the x of the
+    /// request's ephemeral key and the birth intake the payment checked, the registry's at the time. The
+    /// commitment hides the recipient and the label from all but whoever reads the request's `RequestOpened`;
+    /// that intake derives the label from `eph_x` and its own address secret, and a root post that adds only
+    /// the label's leaf can tie this payment to that leaf.
     #[event]
     struct RequestPaid {
         commitment: Field,
         payer: AztecAddress,
         amount: u128,
+        eph_x: Field,
+        intake: AztecAddress,
     }
 
     /// Read together in private, so one immutable holds both. `registry` is zero in a generation that
@@ -316,67 +317,66 @@ pub contract LabelledToken {
     }
 
     /// Opens a request to pay the caller: a note under a new birth label whose amount its payer sets later.
-    /// Returns the commitment; the code a payer needs is the commitment and the payment key, delivered back
-    /// in `RequestOpened`. Neither reveals the caller or the label, though a root post that adds only the
-    /// label's leaf can tie it to the payment. The opening's two messages to the caller go out on the caller's
-    /// own tag sequence for this token, so an opening that takes the tag index of another self-delivery of
-    /// this token in a transaction that names the caller in public (an unshield that leaves change, a spend
-    /// whose fee the caller pays from its own balance) shares a tag with it, and the payer, who can find the
-    /// opening from the code, can then infer the caller. When the other transaction is an exit that leaves
-    /// change (a ragequit or a private exit), the payer learns the Ethereum payee its ticket names. The label
-    /// is announced to the registry's birth intake now and spends once the registry's root admits it, which
-    /// the intake does after the payment.
+    /// Returns the commitment; the code a payer needs is the commitment, the payment key and `E.x`, delivered
+    /// back in `RequestOpened`. None of them reveals the caller or the label, though a root post that adds
+    /// only the label's leaf can tie it to the payment. Nothing goes to the registry's birth intake: the
+    /// label's secret is an ECDH between a fresh key `E` and the intake's address, so the intake derives the
+    /// label from the payment's `E.x` alone, and the label spends once the registry's root admits it. The
+    /// opening's two messages to the caller go out on the caller's own tag sequence for this token, so an
+    /// opening that takes the tag index of another self-delivery of this token in a transaction that names
+    /// the caller in public (an unshield that leaves change, a spend whose fee the caller pays from its own
+    /// balance) shares a tag with it, and the payer, who can find the opening from the code, can then infer
+    /// the caller. When the other transaction is an exit that leaves change (a ragequit or a private exit),
+    /// the payer learns the Ethereum payee its ticket names.
     #[external("private")]
     fn open_request() -> Field {
-        // A reverted app phase would keep a setup-phase opening payable while the intake refuses it.
+        // Out of the setup phase, so nothing an opening writes outlives a reverted app phase.
         assert_revertible(self.context);
-        // Safety: the recipient proves this. The birth nullifier rejects a repeated secret; a guessable key
-        // lets its guesser pay, which only spends the request.
-        let secret = unsafe { random() };
-        let key = unsafe { random() };
-        let label = request_label(self.address, secret);
-        assert(label != 0, "zero label");
-        self.context.push_nullifier_unsafe(request_nullifier(secret));
         let owner = self.msg_sender();
         assert_deliverable(owner);
+        let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
+        // An off-curve intake has no address secret: nobody could derive the label.
+        let intake_point = intake.to_address_point();
+        assert(intake_point.is_some(), "invalid intake");
+        // A reused `E` repeats the label: the payment's nullifier over `E.x` then lets only one of its
+        // requests be paid.
+        let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
+        let shared = derive_ecdh_shared_secret(eph_sk, intake_point.unwrap().inner);
+        let label = request_label(self.address, request_secret(compute_app_siloed_shared_secret(shared, self.address)));
+        assert(label != 0, "zero label");
+        // Safety: the recipient proves this. A guessable key lets its guesser pay, which only spends the request.
+        let key = unsafe { random() };
         // Safety: the owner proves this, and a guessable value only exposes its own label and address.
         let randomness = unsafe { random() };
-        let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
-        assert(intake.is_valid(), "invalid intake");
         let partial = PartialLabelledNote::new(self.context, owner, label, randomness);
         let key_hash = request_key_hash(key);
-        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));
-        let _ = expire_at_anchor(self.context, INTAKE_WINDOW);
-        self.emit(RequestAnnouncement { label, secret, key_hash, commitment: partial.commitment }).deliver_to(
-            intake,
-            delivery(),
-        );
-        self.emit(RequestOpened { commitment: partial.commitment, key, label, randomness }).deliver_to(
-            owner,
-            self_delivery(owner),
-        );
+        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake, eph_pk.x));
+        self.emit(RequestOpened { commitment: partial.commitment, key, label, randomness, eph_x: eph_pk.x })
+            .deliver_to(owner, self_delivery(owner));
         partial.commitment
     }
 
-    /// Pays `amount` of the caller's public balance into the request `commitment`, given its payment `key`.
-    /// The key stays private: the public step sees only the commitment, the payer and the amount. A request
-    /// is paid once, and only while the registry's intake is the one that received its announcement.
+    /// Pays `amount` of the caller's public balance into the request `commitment`, given its payment `key`
+    /// and `eph_x`. The key stays private: the public step sees the commitment, `eph_x`, the payer and the
+    /// amount. A request, and every request that shares its `eph_x` and so its label, is paid once, and
+    /// only while the registry's intake is the one its label derives from.
     #[external("private")]
-    fn pay_request(commitment: Field, key: Field, amount: u128) {
-        // The completion nullifier must revert with the public step, so a failed payment leaves it payable.
+    fn pay_request(commitment: Field, key: Field, eph_x: Field, amount: u128) {
+        // The nullifiers must revert with the public step, so a failed payment leaves the request payable.
         assert_revertible(self.context);
         assert(amount != 0, "zero amount");
         // No expiry: `finish_pay_request` reverts unless this intake equals the registry's when it runs.
         let intake = birth_intake_at_anchor(self.context, self.storage.config.read().registry);
         let partial = PartialLabelledNote { commitment };
-        partial.assert_valid(self.context, request_key_hash(key), intake);
+        partial.assert_valid(self.context, request_key_hash(key), intake, eph_x);
         self.context.push_nullifier_unsafe(partial.completion_nullifier());
-        self.enqueue_self.finish_pay_request(commitment, self.msg_sender(), amount, intake);
+        self.context.push_nullifier_unsafe(request_ephemeral_nullifier(eph_x));
+        self.enqueue_self.finish_pay_request(commitment, eph_x, self.msg_sender(), amount, intake);
     }
 
     #[external("public")]
     #[only_self]
-    fn finish_pay_request(commitment: Field, payer: AztecAddress, amount: u128, intake: AztecAddress) {
+    fn finish_pay_request(commitment: Field, eph_x: Field, payer: AztecAddress, amount: u128, intake: AztecAddress) {
         let current = AspRootRegistry::at(self.storage.config.read().registry).get_birth_intake().view(
             self.context,
         );
@@ -387,7 +387,7 @@ pub contract LabelledToken {
             amount,
         );
         self.internal._debit_public(payer, amount);
-        self.emit(RequestPaid { commitment, payer, amount });
+        self.emit(RequestPaid { commitment, payer, amount, eph_x, intake });
         self.emit(Transfer { from: payer, to: PRIVATE_ADDRESS_MAGIC_VALUE, amount });
     }
 
@@ -490,6 +490,18 @@ pub contract LabelledToken {
     #[view]
     fn decimals() -> u8 {
         self.storage.decimals.read()
+    }
+
+    /// The label of the request whose payment names `eph_x`, as `intake` derives it: from the ECDH between its
+    /// address secret and `E`, which its PXE computes without revealing the secret. Fails unless the PXE holds
+    /// `intake`'s keys, and for an `eph_x` that is no curve point's x.
+    #[external("utility")]
+    unconstrained fn request_label_of(intake: AztecAddress, eph_x: Field) -> Field {
+        let eph_pk = point_from_x_coord_and_sign(eph_x, true);
+        assert(eph_pk.is_some(), "invalid ephemeral key");
+        let shared = get_shared_secret(intake, eph_pk.unwrap(), self.address);
+        assert(shared.is_some(), "no keys for the intake");
+        request_label(self.address, request_secret(shared.unwrap()))
     }
 
     /// Every private note of `owner`, all labels.

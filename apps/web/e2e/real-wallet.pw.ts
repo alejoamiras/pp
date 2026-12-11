@@ -496,7 +496,7 @@ test("requests", async ({ realWallet: rw, run }) => {
 	await expect(request.getByTestId("request-code")).toBeVisible({ timeout: FIND_CODE_MS })
 	rw.log(`request approved to its code shown in ${((Date.now() - opened) / 1000).toFixed(1)} s`)
 	const code = (await request.getByTestId("request-code").innerText()).trim()
-	expect(code).toMatch(/^ppreq1:0x[0-9a-f]{64}:0x[0-9a-f]{64}:0x[0-9a-f]{64}$/)
+	expect(code).toMatch(/^ppreq2(?::0x[0-9a-f]{64}){4}$/)
 	await request.getByRole("button", { name: "Close" }).click()
 	const requestRow = page.getByRole("list", { name: "Requests" }).getByTestId("request-row")
 	await expect(requestRow).toHaveAttribute("data-status", "waiting", { timeout: READ_MS })

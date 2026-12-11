@@ -1,23 +1,19 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { aspLeaf, BN254_P } from "@pp/bridge-spec"
-import {
-	birthId,
-	birthLabel,
-	requestLabel,
-	siloedBirthNullifier,
-	siloedRequestCompletion,
-	siloedRequestNullifier,
-	siloedRequestValidity,
-} from "@pp/bridge-spec/birth"
+import { birthId, birthLabel, siloedBirthNullifier, siloedRequestCompletion, siloedRequestEphemeralNullifier } from "@pp/bridge-spec/birth"
 
 export type BirthAnnouncement = { label: bigint; secret: bigint; owner: AztecAddress; amount: bigint }
 
 export type ShieldDebited = { birthId: bigint; owner: AztecAddress; amount: bigint }
 
-export type RequestAnnouncement = { label: bigint; secret: bigint; keyHash: bigint; commitment: bigint }
+/**
+ * A `RequestPaid` log: the commitment a payment completed, its payer and its amount, the x of the request's
+ * ephemeral key, whose ECDH with the intake's address gives the label, and the intake the payment checked.
+ */
+export type PaidLog = { commitment: bigint; payer: AztecAddress; amount: bigint; ephX: bigint; intake: AztecAddress }
 
-/** A `RequestPaid` log: the commitment a payment completed, its payer and its amount. */
-export type PaidLog = { commitment: bigint; payer: AztecAddress; amount: bigint }
+/** A paid log with the label this bot's intake derives from its `ephX`. */
+export type LabelledLog = PaidLog & { label: bigint }
 
 /** A `RequestPaid` event as the node's event endpoint reports it, which only points at a candidate payment. */
 export type RequestPaid = PaidLog & { txHash: string; block: number }
@@ -96,58 +92,31 @@ export async function checkBirth(token: AztecAddress, pin: number, a: BirthAnnou
 	return { ok: true, leaf: aspLeaf(label) }
 }
 
-export type RequestRefusal =
+/** `double_paid`: two payments of one commitment stand; `duplicate`: two standing payments derive one label. */
+export type PaymentRefusal =
 	| OnChainFault
 	| "inconsistent"
 	| "invalid_fields"
-	| "label_mismatch"
-	| "no_nullifier"
-	| "no_validity"
+	| "no_completion"
+	| "no_log"
+	| "no_ephemeral"
 	| "double_paid"
 	| "duplicate"
 
-export type PaymentRefusal = OnChainFault | "inconsistent" | "no_completion" | "no_log"
-
 const isField = (v: unknown) => typeof v === "bigint" && v >= 0n && v < BN254_P
 
-/** Whether every announced field is a field element; one that is not must never reach a hash or a log. */
-export const requestFieldsValid = (a: RequestAnnouncement): boolean =>
-	isField(a.label) && isField(a.secret) && isField(a.keyHash) && isField(a.commitment)
+export type PaymentVerdict<L extends PaidLog = PaidLog> = { ok: true; logs: L[] } | { ok: false; reason: PaymentRefusal }
 
 /**
- * Why `tx`, `a`'s own transaction read against the pin, does not open the request `a` names for `intake`.
- * `a`'s fields must pass `requestFieldsValid`, which covers every range the hashes check; a hash call that still
- * fails throws, so the caller can retry.
- */
-export async function checkOpening(
-	token: AztecAddress,
-	intake: AztecAddress,
-	pin: number,
-	a: RequestAnnouncement,
-	tx: Receipt,
-	at?: Inclusion,
-): Promise<RequestRefusal | null> {
-	const fault = onChain(pin, tx, at)
-	if (fault) return fault
-	if (requestLabel({ token, birthSecret: a.secret }) !== a.label) return "label_mismatch"
-	const [nullifier, validity] = await Promise.all([
-		siloedRequestNullifier({ token, birthSecret: a.secret }),
-		siloedRequestValidity({ token, commitment: a.commitment, keyHash: a.keyHash, intake }),
-	])
-	if (!tx.nullifiers.includes(nullifier)) return "no_nullifier"
-	if (!tx.nullifiers.includes(validity)) return "no_validity"
-	return null
-}
-
-export type PaymentVerdict = { ok: true; logs: PaidLog[] } | { ok: false; reason: PaymentRefusal }
-
-/**
- * The `RequestPaid` logs `tx`, read against the pin, wrote for `commitment` in its own effect, or why it does
- * not pay it. One transaction can pay several requests, so only the commitment matches a log. `at` is where
- * the node's log query found the payment.
+ * The `RequestPaid` logs `tx`, read against the pin, wrote for `commitment` under `intake` in its own effect, or
+ * why it does not pay it. One transaction can pay several requests, so only the commitment matches a log. A log
+ * under another intake is left out, never refused: that intake derives its label, and this one would derive a
+ * label no note carries. Each log kept must come with the nullifier over its `ephX`, which pays a label once.
+ * `at` is where the node's log query found the payment.
  */
 export async function checkPayment(
 	token: AztecAddress,
+	intake: AztecAddress,
 	pin: number,
 	commitment: bigint,
 	tx: Receipt,
@@ -155,7 +124,16 @@ export async function checkPayment(
 ): Promise<PaymentVerdict> {
 	const fault = onChain(pin, tx, at)
 	if (fault) return { ok: false, reason: fault }
+	if (!isField(commitment)) return { ok: false, reason: "invalid_fields" }
 	if (!tx.nullifiers.includes(await siloedRequestCompletion({ token, commitment }))) return { ok: false, reason: "no_completion" }
 	const logs = tx.paid.filter((p) => p.commitment === commitment)
-	return logs.length > 0 ? { ok: true, logs } : { ok: false, reason: "no_log" }
+	if (logs.length === 0) return { ok: false, reason: "no_log" }
+	const ours = logs.filter((p) => p.intake.equals(intake))
+	if (ours.some((p) => !isField(p.ephX))) return { ok: false, reason: "invalid_fields" }
+	for (const p of ours) {
+		if (!tx.nullifiers.includes(await siloedRequestEphemeralNullifier({ token, ephX: p.ephX }))) {
+			return { ok: false, reason: "no_ephemeral" }
+		}
+	}
+	return { ok: true, logs: ours }
 }

@@ -10,6 +10,7 @@ import { type Address, type Hash, type Hex, isAddressEqual, type Log, parseEvent
 import { GuardError } from "../errors"
 import type { Mode } from "../guards"
 import { CanaryError } from "../report"
+import { MAX_FAULTS, sleep } from "./poll"
 
 export const EPOCH_PROOF_BUDGET_MS = 75 * 60_000
 
@@ -27,8 +28,6 @@ export function epochProofBudgetMs(mode: Mode, env: NodeJS.ProcessEnv): number {
 }
 
 export const EPOCH_PROOF_POLL_MS = 15_000
-/** Consecutive failed polls the wait absorbs; the next one ends it. */
-export const MAX_FAULTS = 5
 
 /** What one poll saw: the ticket's status, its burn's effect gone from the node, or a read that threw. */
 export type Observation = ExitStatus | "missing-effect" | "fault"
@@ -73,8 +72,6 @@ async function observe(io: ExitIo, t: ExitTicket): Promise<Observation> {
 		return "fault"
 	}
 }
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
  * Polls every `pollMs` until an Outbox root covers `t` (or it is already settled), logged as

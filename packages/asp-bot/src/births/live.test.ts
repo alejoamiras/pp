@@ -4,6 +4,7 @@ import { ARCHIVE_HEIGHT, DomainSeparator } from "@aztec-labs/constants"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { computeRootFromSiblingPath, MembershipWitness } from "@aztec-labs/foundation/trees"
+import { FunctionSelector } from "@aztec-labs/stdlib/abi"
 import { RevertCode } from "@aztec-labs/stdlib/avm"
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import { computeLogTag, computeMerkleHash } from "@aztec-labs/stdlib/hash"
@@ -34,9 +35,18 @@ const sourceOver = (o: { wallet?: unknown; node?: unknown; blockHash?: (n: numbe
 const tagOf = async (event: string) =>
 	computeLogTag((await eventMeta(labelledTokenArtifact, event)).eventSelector.toField(), DomainSeparator.EVENT_LOG_TAG)
 
-/** A token log of `RequestPaid { commitment, payer, amount }`, or of another three-field event, as the token writes it. */
-async function paidLog(from: AztecAddress, commitment: bigint, amount: bigint, event = "RequestPaid") {
-	return new PublicLog(from, [await tagOf(event), new Fr(commitment), owner.toField(), new Fr(amount)])
+const EPH_X = 0xe9n
+
+/** A token log of `RequestPaid { commitment, payer, amount, eph_x, intake }`, as the token writes it. */
+async function paidLog(from: AztecAddress, commitment: bigint, amount: bigint) {
+	return new PublicLog(from, [
+		await tagOf("RequestPaid"),
+		new Fr(commitment),
+		owner.toField(),
+		new Fr(amount),
+		new Fr(EPH_X),
+		owner.toField(),
+	])
 }
 
 /** A `ShieldDebited { birth_id, owner, amount }` log. */
@@ -104,7 +114,9 @@ describe("liveBirthSource", () => {
 		const src = await sourceOver({ node: { getTxReceipt } })
 		const first = await src.receipt(token, txHash, PIN)
 		expect(first).toMatchObject({ success: true, consistent: true, block: 7, nullifiers: [0x5n], anchored: "not_ancestor" })
-		expect(first.paid.map((p) => [p.commitment, p.amount])).toEqual([[0xc1n, 30n]])
+		expect(first.paid.map((p) => [p.commitment, p.amount, p.ephX, p.intake.toString()])).toEqual([
+			[0xc1n, 30n, EPH_X, owner.toString()],
+		])
 		expect(first.debits.map((d) => [d.birthId, d.owner.toString(), d.amount])).toEqual([[0xb1n, owner.toString(), 40n]])
 		expect(await src.receipt(token, txHash, PIN)).toMatchObject({ success: false, consistent: true })
 		expect(await src.receipt(token, txHash, PIN)).toMatchObject({ success: false, consistent: false })
@@ -121,28 +133,38 @@ describe("liveBirthSource", () => {
 		expect(options).toEqual(Array(4).fill({ includeTxEffect: true }))
 	})
 
-	it("reads request announcements only through the intake's PXE, which checks each event against its tx, never from logs", async () => {
-		const asked: { selector: string; toBlock: number; scopes: unknown }[] = []
+	it("derives a request's label only through the token's request_label_of, run by the PXE as the intake, and refuses a zero", async () => {
+		const asked: { to: string; selector: string; args: bigint[]; scopes: unknown }[] = []
+		const answers = [0x1abe1n, 0n]
 		const wallet = {
-			getPrivateEvents: async (meta: { eventSelector: { toString(): string } }, f: { toBlock: unknown; scopes: unknown }) => {
-				asked.push({ selector: meta.eventSelector.toString(), toBlock: Number(f.toBlock), scopes: f.scopes })
-				return [{ event: { label: 1n, secret: 2n, key_hash: 3n, commitment: 4n }, metadata: metadata(8) }]
+			executeUtility: async (
+				call: { to: AztecAddress; selector: { toString(): string }; args: Fr[] },
+				o: { scopes: AztecAddress[] },
+			) => {
+				asked.push({
+					to: call.to.toString(),
+					selector: call.selector.toString(),
+					args: call.args.map((a) => a.toBigInt()),
+					scopes: o.scopes,
+				})
+				return { result: [new Fr(answers.shift() ?? 0n)], offchainEffects: [] }
 			},
 		}
-		// A node that would hand out a forged log if anything asked it for one.
+		// A node that would hand out a forged answer if anything asked it for one.
 		const forging = new Proxy({}, { get: (_, method) => () => Promise.reject(new Error(`node.${String(method)} was read`)) })
 		const src = await sourceOver({ wallet, node: forging })
-		expect(await src.requests(token, 9)).toEqual([
-			{ event: { label: 1n, secret: 2n, keyHash: 3n, commitment: 4n }, txHash, at: { block: 8, hash: "0x08" } },
-		])
-		const selector = (await eventMeta(labelledTokenArtifact, "RequestAnnouncement")).eventSelector.toString()
-		expect(asked).toEqual([{ selector, toBlock: 10, scopes: [owner] }])
+		expect(await src.requestLabel(token, EPH_X)).toBe(0x1abe1n)
+		await expect(src.requestLabel(token, EPH_X)).rejects.toThrow("request_label_of returned no label")
+		const fn = labelledTokenArtifact.functions.find((f) => f.name === "request_label_of")
+		if (!fn) throw new Error("the token artifact has no request_label_of")
+		const selector = (await FunctionSelector.fromNameAndParameters(fn.name, fn.parameters)).toString()
+		expect(asked).toEqual(Array(2).fill({ to: token.toString(), selector, args: [owner.toBigInt(), EPH_X], scopes: [owner] }))
 	})
 
 	it("pages the token's RequestPaid events over the range, every page anchored at the pin's hash", async () => {
 		const tag = await tagOf("RequestPaid")
 		const log = (i: number) => ({
-			logData: [tag, new Fr(BigInt(i)), owner.toField(), new Fr(2n)],
+			logData: [tag, new Fr(BigInt(i)), owner.toField(), new Fr(2n), new Fr(EPH_X), owner.toField()],
 			blockNumber: BlockNumber(6),
 			blockHash: BlockHash.random(),
 			txHash: TxHash.fromString(txHash),
@@ -160,7 +182,7 @@ describe("liveBirthSource", () => {
 		const src = await sourceOver({ node: { getPublicLogsByTags } })
 		const payments = await src.payments(token, 4, PIN)
 		expect(payments).toHaveLength(41)
-		expect(payments[40]).toEqual({ commitment: 40n, payer: owner, amount: 2n, txHash, block: 6 })
+		expect(payments[40]).toEqual({ commitment: 40n, payer: owner, amount: 2n, ephX: EPH_X, intake: owner, txHash, block: 6 })
 		for (const q of queries) {
 			const ref = q.referenceBlock as { number: number; hash: BlockHash }
 			expect([Number(ref.number), ref.hash.toString(), Number(q.fromBlock), Number(q.toBlock)]).toEqual([10, PIN.hash, 4, 11])
@@ -174,7 +196,7 @@ describe("liveBirthSource", () => {
 		const fullPage = async (block: (i: number) => number) => {
 			const tag = await tagOf("RequestPaid")
 			return Array.from({ length: 20 }, (_, i) => ({
-				logData: [tag, new Fr(BigInt(i)), owner.toField(), new Fr(2n)],
+				logData: [tag, new Fr(BigInt(i)), owner.toField(), new Fr(2n), new Fr(EPH_X), owner.toField()],
 				blockNumber: BlockNumber(block(i)),
 				blockHash: BlockHash.random(),
 				txHash: TxHash.fromString(txHash),

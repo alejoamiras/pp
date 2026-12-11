@@ -41,8 +41,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #   refuses a call to it from any other module, so only `nargo test` runs it.
 # The header and statement texts are deliberate pins: any edit to an exempt push must edit its record.
 # `shield`, `open_request` and `pay_request` are private entrypoints, so they run as the token: a
-# request's birth, its validity and its completion are the token's own nullifiers. The test pushes from
-# the token's address in TXE.
+# request's validity, its completion and its ephemeral key's nullifier are the token's own. The tests
+# push from the token's address in TXE.
 EXEMPTIONS=()
 declare -A EXEMPT_CRATE=() EXEMPT_FILE=() EXEMPT_HEAD=() EXEMPT_STMT=() EXEMPT_ONCE=()
 
@@ -64,15 +64,19 @@ exempt shield_repeat_test labelled_token src/test/shield.nr \
 	'#[test(should_fail_with = "NullifierLeafValue is not updateable")] unconstrained fn shield_failure_repeated_secret() {' \
 	's.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));' \
 	shield_failure_repeated_secret
-exempt request_birth labelled_token src/main.nr \
-	'#[external("private")] fn open_request() -> Field {' \
-	'self.context.push_nullifier_unsafe(request_nullifier(secret));'
 exempt request_validity labelled_token src/main.nr \
 	'#[external("private")] fn open_request() -> Field {' \
-	'self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));'
+	'self.context.push_nullifier_unsafe(partial.validity(key_hash, intake, eph_pk.x));'
 exempt request_completion labelled_token src/main.nr \
-	'#[external("private")] fn pay_request(commitment: Field, key: Field, amount: u128) {' \
+	'#[external("private")] fn pay_request(commitment: Field, key: Field, eph_x: Field, amount: u128) {' \
 	'self.context.push_nullifier_unsafe(partial.completion_nullifier());'
+exempt request_ephemeral labelled_token src/main.nr \
+	'#[external("private")] fn pay_request(commitment: Field, key: Field, eph_x: Field, amount: u128) {' \
+	'self.context.push_nullifier_unsafe(request_ephemeral_nullifier(eph_x));'
+exempt request_twin_test labelled_token src/test/request.nr \
+	'#[test(should_fail_with = "Attempted to emit duplicate siloed nullifier")] unconstrained fn pay_request_failure_second_payment_under_one_ephemeral_key() {' \
+	's.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(twin_validity));' \
+	pay_request_failure_second_payment_under_one_ephemeral_key
 
 # Removes comments (nested block comments included, as Noir nests them) and hex-encodes each string
 # literal's contents, raw strings (`r#"…"#`) included, in one string-aware pass, so neither a comment
@@ -721,17 +725,17 @@ contract LabelledToken {
 
     #[external("private")]
     fn open_request() -> Field {
-        let secret = unsafe { random() };
-        self.context.push_nullifier_unsafe(request_nullifier(secret));
-        let partial = PartialLabelledNote::new(self.context, self.msg_sender(), secret);
-        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));
+        let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
+        let partial = PartialLabelledNote::new(self.context, self.msg_sender(), label, randomness);
+        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake, eph_pk.x));
         partial.commitment
     }
 
     #[external("private")]
-    fn pay_request(commitment: Field, key: Field, amount: u128) {
+    fn pay_request(commitment: Field, key: Field, eph_x: Field, amount: u128) {
         let partial = PartialLabelledNote { commitment };
         self.context.push_nullifier_unsafe(partial.completion_nullifier());
+        self.context.push_nullifier_unsafe(request_ephemeral_nullifier(eph_x));
     }
 
     #[internal("private")]
@@ -753,10 +757,17 @@ unconstrained fn shield_once() {
     shield(s, 20);
 }
 '
+TOKEN_REQUEST_TEST='#[test(should_fail_with = "Attempted to emit duplicate siloed nullifier")]
+unconstrained fn pay_request_failure_second_payment_under_one_ephemeral_key() {
+    let s = funded();
+    let twin_validity = PartialLabelledNote { commitment: s.twin }.validity(s.key_hash, s.admin, s.eph_x);
+    s.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(twin_validity));
+}
+'
 
 # Gives fixture $1 a path dependency named labelled_token of type $4 (default contract), in directory
 # $5 (default labelled_token): TOKEN_MAIN and TOKEN_TEST with the perl substitutions $2 and $3 applied
-# (an empty one keeps the source).
+# (an empty one keeps the source), and TOKEN_REQUEST_TEST as it is.
 token_dep() {
 	local hub="$tmp/$1/hub" dir="$tmp/$1/${5:-labelled_token}" main test main0 test0
 	mkdir -p "$dir/src/test"
@@ -772,6 +783,7 @@ token_dep() {
 	fi
 	printf '%s' "$main" >"$dir/src/main.nr"
 	printf '%s' "$test" >"$dir/src/test/shield.nr"
+	printf '%s' "$TOKEN_REQUEST_TEST" >"$dir/src/test/request.nr"
 }
 
 # Fixture $1 must be rejected with exactly the reason $2.
@@ -888,11 +900,11 @@ self_test() {
 	expect token_shield_internal "$head0"
 	# A request's validity push moved into an internal function, which runs as its caller.
 	fixture token_request_moved 's/(\n}\n)$/\n$1/'
-	token_dep token_request_moved 's/        self\.context\.push_nullifier_unsafe\(partial\.validity\(key_hash, intake\)\);\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake));\n$1/' ''
+	token_dep token_request_moved 's/        self\.context\.push_nullifier_unsafe\(partial\.validity\(key_hash, intake, eph_pk\.x\)\);\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake, eph_pk.x));\n$1/' ''
 	expect token_request_moved "$primitive; $t0: the statement pinned by exemption request_validity is not in that function's body exactly once; update exemption request_validity in the same change"
 	fixture token_pay_internal 's/(\n}\n)$/\n$1/'
 	token_dep token_pay_internal 's/#\[external\("private"\)\]\n    fn pay_request/#[internal("private")]\n    fn pay_request/' ''
-	expect token_pay_internal "$primitive; $t0: the header pinned by exemption request_completion is not there exactly once; update exemption request_completion in the same change"
+	expect token_pay_internal "$primitive; $t0: the header pinned by exemption request_completion is not there exactly once; update exemption request_completion in the same change; $t0: the header pinned by exemption request_ephemeral is not there exactly once; update exemption request_ephemeral in the same change"
 	fixture token_header_twice 's/(\n}\n)$/\n$1/'
 	token_dep token_header_twice 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n//; s/^contract LabelledToken \{\n/mod m {\n    #[external("private")]\n    fn shield(to: AztecAddress, amount: u128) {\n        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n    }\n}\ncontract LabelledToken {\n/m' ''
 	expect token_header_twice "$head0"

@@ -122,10 +122,10 @@ export function fixtureCommitment(a: { owner: bigint; label: bigint; randomness:
 }
 
 function openRequest(w: World, owner: AztecAddress, txHash: `0x${string}`): null {
-	const [key, label, randomness] = [freshField(w), freshField(w), freshField(w)]
+	const [key, label, randomness, ephX] = [freshField(w), freshField(w), freshField(w), freshField(w)]
 	const commitment = fixtureCommitment({ owner: BigInt(owner), label, randomness })
 	w.update((s) => {
-		s.requests = [...(s.requests ?? []), { owner, commitment, key, label, randomness, txHash }]
+		s.requests = [...(s.requests ?? []), { owner, commitment, key, label, randomness, ephX, txHash }]
 	})
 	return null
 }
@@ -136,8 +136,8 @@ function assertPayable(w: World, from: AztecAddress, { code, amount }: Parameter
 	if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
 	const request = w.s.requests?.find((r) => r.commitment === code.commitment)
 	if (request?.paid) throw new BridgeFailure("REQUEST_PAID")
-	assertIntakeOpen(w)
-	if (request?.key !== code.key) throw new BridgeFailure("REQUEST_UNKNOWN")
+	assertIntakeOpen(w, "PAYMENT_PAUSED")
+	if (request?.key !== code.key || request.ephX !== code.ephX) throw new BridgeFailure("REQUEST_UNKNOWN")
 }
 
 /** The payment's public step: the payer's debit, the note completed under the request's label, which waits for approval. */
@@ -346,8 +346,8 @@ function requestSends(w: World): Pick<AztecPort, "openRequest" | "payRequest" | 
 			await readGate(w, "requestCodes")
 			const found = (w.s.requests ?? [])
 				.filter((r) => (r.deliveredTo ?? r.owner) === owner)
-				.map(({ commitment, key, label, randomness, txHash }) => ({
-					event: { commitment, key, label, randomness },
+				.map(({ commitment, key, label, randomness, ephX, txHash }) => ({
+					event: { commitment, key, label, randomness, eph_x: ephX },
 					metadata: { txHash },
 				}))
 			return parseOpenedRequests(found, async (r) => fixtureCommitment({ owner: BigInt(owner), ...r }) === r.commitment)

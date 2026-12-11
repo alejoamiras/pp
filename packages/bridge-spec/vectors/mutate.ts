@@ -37,6 +37,7 @@ const TARGET: Record<string, string> = {
 	claimSecretHash: "secretHash",
 	birth: "label",
 	request: "validity",
+	sealedRequest: "label",
 	noteCommitment: "commitment",
 }
 
@@ -181,6 +182,7 @@ const NR_SECTION_OF: Record<string, string> = {
 	v1_claim_secret_hash: "claimSecretHash",
 	v1_birth: "birth",
 	v1_request: "request",
+	v1_sealed_request: "sealedRequest",
 	v1_note_commitment: "noteCommitment",
 }
 

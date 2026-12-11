@@ -60,6 +60,7 @@ export const STEPS = [
 	"deployClaim",
 	"selfTransfer",
 	"shield",
+	"request",
 	"exitPublic",
 	"exitPrivate",
 	"ragequit",
@@ -69,7 +70,7 @@ export const STEPS = [
 export type Step = (typeof STEPS)[number]
 
 /** Named waits, apart from the steps that contain them. */
-export const WAITS = ["claimable", "bridgeFinality", "birthRoot", "epochProof"] as const
+export const WAITS = ["claimable", "bridgeFinality", "birthRoot", "requestRoot", "epochProof"] as const
 export type Wait = (typeof WAITS)[number]
 
 /** Top-level fields that hold a primitive or a list of primitives. */

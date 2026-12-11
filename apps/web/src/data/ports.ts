@@ -455,9 +455,10 @@ export interface AztecPort {
 	 * @throws before the handoff, RangeError for a code part outside the field, which a parsed code never
 	 *   has, `PAYMENT_AMOUNT_INVALID` for an amount outside 1 to 2^128 - 1,
 	 *   `OVER_PUBLIC_BALANCE` when the public balance, read again, is below `amount`, `REQUEST_PAID` when
-	 *   the chain already shows its payment, `INTAKE_PAUSED` when the registry's birth intake reads zero
-	 *   (read first, or met in the dry run), and `REQUEST_UNKNOWN` when the token's dry run finds no
-	 *   opening of it under the registry's current intake
+	 *   the chain already shows its payment, `PAYMENT_PAUSED` when the registry's birth intake reads zero
+	 *   (read first, or met in the dry run), `REQUEST_STALE` when the dry run's public step finds the intake
+	 *   changed since its anchor and not read as zero now, and `REQUEST_UNKNOWN` when the token's dry run finds no
+	 *   opening of it under the intake at its anchor: not landed yet, mistyped, or sealed to an earlier intake
 	 */
 	payRequest(from: AztecAddress, a: { code: RequestCode; amount: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**

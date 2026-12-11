@@ -50,28 +50,28 @@ export function requestLabel(a: { token: AztecAddress; birthSecret: bigint }): b
 	return poseidon2HashWithSeparator([a.token, secretFr(a.birthSecret)], DOM_SEP__PP_REQUEST_LABEL).toBigInt()
 }
 
-/** The inner nullifier of a request's birth; the protocol silos it by the token's address. */
+/** The inner nullifier of an earlier request's birth, which a sealed request no longer pushes; the protocol silos it by the token's address. */
 export function requestNullifier(a: { birthSecret: bigint }): bigint {
 	return poseidon2HashWithSeparator([secretFr(a.birthSecret)], DOM_SEP__PP_REQUEST_NULLIFIER).toBigInt()
 }
 
-/** The siloed request nullifier, which the opening transaction carries. */
+/** The siloed request nullifier, which an earlier request's opening carries and a sealed one does not. */
 export async function siloedRequestNullifier(a: { token: AztecAddress; birthSecret: bigint }): Promise<bigint> {
 	return (await siloNullifier(a.token, new Fr(requestNullifier(a)))).toBigInt()
 }
 
-/** The hash of a request's payment key, which the intake sees; the key itself travels only in the code. */
+/** The hash of a request's payment key, bound into its validity nullifier; the key itself travels only in the code. */
 export function requestKeyHash(a: { key: bigint }): bigint {
 	return poseidon2HashWithSeparator([new Fr(assertField(a.key, "key", true))], DOM_SEP__PP_REQUEST_KEY).toBigInt()
 }
 
-/** The inner validity nullifier an opening pushes: the commitment, the key's hash and the intake. */
+/** The inner validity nullifier an earlier request's opening pushes: the commitment, the key's hash and the intake. A sealed opening pushes `requestSealedValidity`. */
 export function requestValidity(a: { commitment: bigint; keyHash: bigint; intake: AztecAddress }): bigint {
 	const fields = [new Fr(assertField(a.commitment, "commitment")), new Fr(assertField(a.keyHash, "keyHash", true)), a.intake]
 	return poseidon2HashWithSeparator(fields, DOM_SEP__PP_REQUEST_VALIDITY).toBigInt()
 }
 
-/** The siloed validity nullifier, which the opening transaction carries. */
+/** The siloed validity nullifier, which an earlier request's opening carries. */
 export async function siloedRequestValidity(a: {
 	token: AztecAddress
 	commitment: bigint
@@ -89,4 +89,52 @@ export function requestCompletion(a: { commitment: bigint }): bigint {
 /** The siloed completion nullifier, which the paying transaction carries. */
 export async function siloedRequestCompletion(a: { token: AztecAddress; commitment: bigint }): Promise<bigint> {
 	return (await siloNullifier(a.token, new Fr(requestCompletion(a)))).toBigInt()
+}
+
+/**
+ * Frozen `u32` separators ("prs1", "prv2", "pre1") of a sealed request, whose opening announces nothing: its birth
+ * secret derives from an ECDH between a fresh key `E` and the intake's address, and only `E.x` goes public.
+ */
+export const DOM_SEP__PP_REQUEST_SECRET = 0x70727331
+export const DOM_SEP__PP_REQUEST_SEALED_VALIDITY = 0x70727632
+export const DOM_SEP__PP_REQUEST_EPHEMERAL = 0x70726531
+
+/**
+ * A sealed request's birth secret from `shared`: aztec-nr's app-siloed ECDH secret between the opening's ephemeral
+ * key and the intake's address, siloed to the token. Its label is `requestLabel` of this secret.
+ */
+export function requestSecret(a: { shared: bigint }): bigint {
+	return poseidon2HashWithSeparator([new Fr(assertField(a.shared, "shared", true))], DOM_SEP__PP_REQUEST_SECRET).toBigInt()
+}
+
+/** The inner validity nullifier a sealed opening pushes: the commitment, the key's hash, the intake and `E.x`. */
+export function requestSealedValidity(a: { commitment: bigint; keyHash: bigint; intake: AztecAddress; ephX: bigint }): bigint {
+	const fields = [
+		new Fr(assertField(a.commitment, "commitment")),
+		new Fr(assertField(a.keyHash, "keyHash", true)),
+		a.intake,
+		new Fr(assertField(a.ephX, "ephX")),
+	]
+	return poseidon2HashWithSeparator(fields, DOM_SEP__PP_REQUEST_SEALED_VALIDITY).toBigInt()
+}
+
+/** The siloed sealed validity nullifier, which the opening transaction carries. */
+export async function siloedRequestSealedValidity(a: {
+	token: AztecAddress
+	commitment: bigint
+	keyHash: bigint
+	intake: AztecAddress
+	ephX: bigint
+}): Promise<bigint> {
+	return (await siloNullifier(a.token, new Fr(requestSealedValidity(a)))).toBigInt()
+}
+
+/** The inner nullifier a sealed request's payment pushes over `E.x`, so a label is paid once. */
+export function requestEphemeralNullifier(a: { ephX: bigint }): bigint {
+	return poseidon2HashWithSeparator([new Fr(assertField(a.ephX, "ephX"))], DOM_SEP__PP_REQUEST_EPHEMERAL).toBigInt()
+}
+
+/** The siloed ephemeral-key nullifier, which the paying transaction carries. */
+export async function siloedRequestEphemeralNullifier(a: { token: AztecAddress; ephX: bigint }): Promise<bigint> {
+	return (await siloNullifier(a.token, new Fr(requestEphemeralNullifier(a)))).toBigInt()
 }

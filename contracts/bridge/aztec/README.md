@@ -133,8 +133,10 @@ Events: `post_root` emits `RootPosted` (`RootRecord`'s fields in order, then `Li
 `BirthIntakeChanged`. They keep the order of several updates in one block for a watcher; storage
 stays the authority, and nothing on chain reads them.
 
-Time: a checked spend expires `SPEND_WINDOW` (600 s) after its anchor; a shield or a request opening,
-which read the birth intake, `INTAKE_WINDOW` (1800 s) after theirs. No record ages out: `root_time`
+Time: a checked spend expires `SPEND_WINDOW` (600 s) after its anchor; a shield, which reads the birth
+intake, `INTAKE_WINDOW` (1800 s) after its own. A request opening reads the intake too but announces
+nothing, so it keeps the wallet's default expiry; its payment reverts unless that intake is still the
+registry's. No record ages out: `root_time`
 bounds only how late a post may land, and if posts stop, both roots of the last record stay spendable.
 Claims and ragequits never read the registry.
 
@@ -155,9 +157,8 @@ Known limits:
   Its public step names the root it matched, so it shows whether its proof used the prior.
 - A checked spend's published expiry is exactly `anchor + 600`: below the PXE's 1800 s expiry step,
   it survives exactly, and marks the transaction as a checked spend of this token to anyone who reads
-  it, unless another bound in the same transaction is earlier. Shields and request openings use one of
-  the PXE's steps, so they share their offset with every transaction whose expiry is 30 to under 60
-  minutes away.
+  it, unless another bound in the same transaction is earlier. Shields use one of the PXE's steps, so
+  they share their offset with every transaction whose expiry is 30 to under 60 minutes away.
 - Either list admits any label, so the poster can admit a label the Ethereum ASP revoked by putting
   it in the birth list, and the ASP a birth label by putting it in its own.
 - A lost or stolen admin key cannot be replaced on chain; recovery is a new registry and a new token

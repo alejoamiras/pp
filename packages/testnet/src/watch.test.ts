@@ -117,7 +117,8 @@ describe("the list watch", () => {
 	it("counts a paid request's birth through its own RequestPaid reader, so 2 births over 1 shield and 1 payment pass", async () => {
 		const tags: string[] = []
 		const log = {
-			logData: [1n, 2n, 3n, 4n].map((v) => new Fr(v)),
+			// The tag, then as many fields as the wider event holds: RequestPaid's five.
+			logData: [1n, 2n, 3n, 4n, 5n, 6n].map((v) => new Fr(v)),
 			blockNumber: 5,
 			txIndexWithinBlock: 0,
 			logIndexWithinTx: 0,
