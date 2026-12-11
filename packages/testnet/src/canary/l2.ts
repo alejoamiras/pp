@@ -116,7 +116,7 @@ const APPROVAL_POLL_MS = 15_000
  * Resolves once a record carries `label` as ACTIVE, the bot's intake having approved its birth; logged as
  * "waiting for <what> root" and timed as `wait`.
  * @throws CanaryError `BIRTH_ROOT_TIMEOUT` when no record carries it within 30 min; `READ_FAULT` after
- * more than `MAX_FAULTS` failed reads in a row
+ * more than `MAX_FAULTS` failed reads in a row; a read's verdict, such as a `SnapshotError`, as thrown
  */
 export async function waitApproved(c: CanaryContext, label: bigint, wait: Wait, what: string): Promise<void> {
 	c.log(`waiting for the ${what} root`)
@@ -135,8 +135,8 @@ export async function waitApproved(c: CanaryContext, label: bigint, wait: Wait, 
 }
 
 /**
- * Re-reads `read` until `done` holds, at most `reads` answered times `pauseMs` apart: the wallet's note
- * sync trails the block that made them.
+ * Re-reads `read` until `done` holds, `pauseMs` apart, for `reads` reads: the wallet's note sync trails the
+ * block that made them. A failed read counts toward them, but only an answered one ends the wait.
  * @throws CanaryError `errorClass` when it never holds; `READ_FAULT` after more than `MAX_FAULTS` failed
  * reads in a row
  */
@@ -148,5 +148,5 @@ export async function until<T>(
 	reads = 30,
 	pauseMs = 4_000,
 ): Promise<T> {
-	return rereadUntil({ read, done, over: (answered) => answered >= reads, pauseMs, errorClass, what, log: logLine })
+	return rereadUntil({ read, done, over: (n) => n >= reads, pauseMs, errorClass, what, log: logLine })
 }
