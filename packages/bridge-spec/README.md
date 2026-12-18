@@ -12,6 +12,7 @@ a new version (§ Adding v2), never an edit of v1.
 | Import | What | Loads Barretenberg |
 |---|---|---|
 | `@pp/bridge-spec` | `TAGS`, `BN254_P`, `U128_MAX`, `MAX_DEPTH`, `MAX_SUBTREE_DEPTH`, `POOL_SIDE`, `BIRTH_SIDE`, `sha256ToField`, `bridgeDataV1`, `bridgeContentV1`, `exitContentV1`, `ragequitContentV1`, `circomPoseidon1/2`, `changeCommitment`, `aspLeaf`, `buildLeanImt`, `leanImtRoot`, `assertLeanImtMember`, `combineRoots`, `combinedPath`, `deriveClaimKey`, `deriveClaimSalt`, `claimSecretHash`, `SpecRangeError` | no (`claimSecretHash` imports the mirror lazily) |
+| `@pp/bridge-spec/cosign` | the exit co-signature digest (`cosignExitDigestV1`, `cosignExitPreimageV1`, `l2ToL1MessageHash`, `outboxLeafId`, `COSIGN_EXIT_V1`), also on the root entry | no |
 | `@pp/bridge-spec/claim-secret` | the claim-secret mirror of Noir `claim_secret_lib` (`deriveTokenClaimSecret`, `tokenClaimSecretHash`) | yes |
 | `@pp/bridge-spec/birth` | `birthLabel`, `birthNullifier`, `siloedBirthNullifier`, `birthId` | yes |
 | `@pp/bridge-spec/note-commitment` | `noteCommitment`, `DOM_SEP__PARTIAL_NOTE_COMMITMENT` (§ Birth hashes) | on the first call (async Poseidon) |
@@ -162,6 +163,34 @@ Known limits:
   themselves. Revisit if a caller needs an authenticated position or accepts a prover-chosen leaf.
 - **Trees above 2^18 leaves are refused**, since an old leaf could then need depth 19. Revisit before
   either tree nears the cap; raising it changes circuit cost and the witness.
+
+## Exit co-signature (cosign v1)
+
+From cosign v1 a settle pays only when a key registered in the generation's `TeeRegistry` signed this
+digest for that exact message and Outbox leaf (`./cosign`, also exported from the root):
+
+`digest = sha256(abi.encode(COSIGN_EXIT_V1, teeRegistry, archiveRoot, messageHash, epoch, leafId))`, 192 bytes,
+the full `sha256` (not `sha256ToField`).
+
+| Word | Value |
+|---|---|
+| `COSIGN_EXIT_V1` | `pp.bridge.cosign.exit.v1` = `0x000000000000000070702e6272696467652e636f7369676e2e657869742e7631` |
+| `teeRegistry` | the registry the portal names, left-padded |
+| `archiveRoot` | `archiveAt(checkpointNumber)`, where `0 < checkpointNumber ≤ getProvenCheckpointNumber()` and the root is non-zero (checkpoint 0 holds the genesis archive) |
+| `messageHash` | Aztec's `sha256ToField(hub ‖ rollupVersion ‖ portal ‖ chainId ‖ content)`, packed 32 + 32 + 20 + 32 + 32 bytes (`l2ToL1MessageHash`) |
+| `epoch`, `leafId` | the Outbox position; `leafId = 2^path.length + leafIndex`, the id the Outbox nullifies (`outboxLeafId`) |
+
+The signature is 65 bytes `r ‖ s ‖ v` over the raw digest (no EIP-191 prefix), `v ∈ {27, 28}` and
+`s ≤ n/2`; the portal recovers it with OpenZeppelin `ECDSA.recover`. Binding the leaf means one signature
+pays at most once, and never pays an identical message at another leaf. `messageHash` binds the hub,
+rollup version, portal, chain id, payee, amount and label. The enclave, not L1, proves the exit's
+transaction is in `archive(checkpointNumber)`; L1 does not relate the checkpoint to `epoch`, since the
+rollup's checkpoint-to-epoch log is circular and would void a signature kept for later.
+
+`vectors/cosign-gen.ts` writes `vectors/cosign-v1.json` (`vectors:cosign`, `vectors:cosign:check`): two edge
+rows and twelve seeded: case `i` draws `sha256(seed ‖ be32(j))`, `seed = sha256("pp.bridge.vectors.cosign.v1" ‖ be32(i))`; each signed with
+viem's RFC 6979 and carrying its signer, never its key. Read by `src/cosign.test.ts`, bridge-core's
+`src/client/cosign-vectors.test.ts` (against the Aztec SDK) and `contracts/bridge/evm/test/CosignV1.t.sol`.
 
 ## Vectors
 

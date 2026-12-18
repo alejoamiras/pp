@@ -8,7 +8,9 @@
 		"./claim-secret": "./src/claim-secret.ts",
 		"./birth": "./src/birth.ts",
 		"./note-commitment": "./src/note-commitment.ts",
-		"./vectors/v1.json": "./vectors/v1.json"
+		"./cosign": "./src/cosign.ts",
+		"./vectors/v1.json": "./vectors/v1.json",
+		"./vectors/cosign-v1.json": "./vectors/cosign-v1.json"
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit -p tsconfig.json",
@@ -16,7 +18,9 @@
 		"vectors": "bun vectors/gen.ts",
 		"vectors:check": "bun vectors/gen.ts --check",
 		"vectors:mutate": "bun vectors/mutate.ts",
-		"vectors:nargo": "bun vectors/nargo-check.ts"
+		"vectors:nargo": "bun vectors/nargo-check.ts",
+		"vectors:cosign": "bun vectors/cosign-gen.ts",
+		"vectors:cosign:check": "bun vectors/cosign-gen.ts --check"
 	},
 	"dependencies": {
 		"@aztec-labs/aztec.js": "6.0.0",
