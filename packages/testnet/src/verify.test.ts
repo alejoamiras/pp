@@ -32,10 +32,11 @@ const want = {
 	deployBlock: CREATED_AT,
 }
 const FACTORY = a(5)
+const TEE_REGISTRY = a(6)
 const args = (o: typeof want) =>
 	encodeAbiParameters(
-		[{ type: "address" }, { type: "bytes32" }, { type: "address" }, { type: "address" }],
-		[o.registry, o.hub, o.pool, o.guardian],
+		[{ type: "address" }, { type: "bytes32" }, { type: "address" }, { type: "address" }, { type: "address" }],
+		[o.registry, o.hub, o.pool, TEE_REGISTRY, o.guardian],
 	)
 const l1 = (input: Hex, from: Address = want.deployer) =>
 	({
@@ -57,12 +58,12 @@ describe("the factory's creation transaction", () => {
 		await expect(check(l1(input))).rejects.toThrow(/^factory creation: the input is/)
 	})
 
-	it("refuses a creation carrying the five constructor arguments of the factory before the cap's removal", async () => {
-		const five = encodeAbiParameters(
-			[{ type: "address" }, { type: "bytes32" }, { type: "address" }, { type: "uint256" }, { type: "address" }],
-			[want.registry, want.hub, want.pool, 10n ** 12n, want.guardian],
+	it("refuses a creation carrying the four constructor arguments of the factory before the TEE registry", async () => {
+		const four = encodeAbiParameters(
+			[{ type: "address" }, { type: "bytes32" }, { type: "address" }, { type: "address" }],
+			[want.registry, want.hub, want.pool, want.guardian],
 		)
-		await expect(check(l1(concat([BODY, meta("01"), five])))).rejects.toThrow(/^factory creation: the input is/)
+		await expect(check(l1(concat([BODY, meta("01"), four])))).rejects.toThrow(/^factory creation: the input is/)
 	})
 
 	it("refuses a bridge deploy block after the factory's creation, from which discovery misses PortalCreated", async () => {

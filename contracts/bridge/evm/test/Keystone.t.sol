@@ -9,6 +9,7 @@ import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
 import {PortalFactory} from "../src/PortalFactory.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
+import {newStubTee} from "./mocks/StubTeeRegistry.sol";
 
 /// KEYSTONE (Solidity leg) for the any-ERC-20 generation. Three values the L1 factory commits must
 /// equal what bridge-core (TS) and the Noir hub/keystone crate compute independently:
@@ -57,8 +58,9 @@ contract KeystoneTest is Test {
     /// The deployed factory's constant, not this file's copy of the literal.
     function test_registerSecretHash_isPinned() public {
         IRegistry registry = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(1), address(2))))));
-        PortalFactory factory =
-            new PortalFactory(registry, bytes32(uint256(1)), IPrivacyPoolVault(address(1)), address(this));
+        PortalFactory factory = new PortalFactory(
+            registry, bytes32(uint256(1)), IPrivacyPoolVault(address(1)), newStubTee(), address(this)
+        );
         assertEq(factory.REGISTER_SECRET_HASH(), REGISTER_SECRET_HASH);
     }
 }

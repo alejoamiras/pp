@@ -90,8 +90,10 @@ export const PROCESSOR_PORTAL_ABI = [
 	view("L2_HUB", "bytes32"),
 	view("INBOX", "address"),
 	view("OUTBOX", "address"),
+	view("ROLLUP", "address"),
 	view("ROLLUP_VERSION", "uint256"),
 	view("POOL", "address"),
+	view("TEE_REGISTRY", "address"),
 	view("grossAccepted", "uint256"),
 	view("totalPaid", "uint256"),
 	{
@@ -135,6 +137,14 @@ export const PROCESSOR_PORTAL_ABI = [
 			{ name: "numCheckpointsInEpoch", type: "uint256" },
 			{ name: "leafIndex", type: "uint256" },
 			{ name: "path", type: "bytes32[]" },
+			{
+				name: "cosign",
+				type: "tuple",
+				components: [
+					{ name: "checkpointNumber", type: "uint256" },
+					{ name: "signature", type: "bytes" },
+				],
+			},
 		],
 		outputs: [],
 	},
@@ -150,6 +160,14 @@ export const PROCESSOR_PORTAL_ABI = [
 			{ name: "numCheckpointsInEpoch", type: "uint256" },
 			{ name: "leafIndex", type: "uint256" },
 			{ name: "path", type: "bytes32[]" },
+			{
+				name: "cosign",
+				type: "tuple",
+				components: [
+					{ name: "checkpointNumber", type: "uint256" },
+					{ name: "signature", type: "bytes" },
+				],
+			},
 		],
 		outputs: [],
 	},
@@ -197,4 +215,19 @@ export const PROCESSOR_PORTAL_ABI = [
 	{ type: "error", name: "PayeeIsPortal", inputs: [] },
 	{ type: "error", name: "WrongToken", inputs: [{ name: "tokenIdOut", type: "uint256" }] },
 	{ type: "error", name: "ImplementationOnly", inputs: [] },
+	{ type: "error", name: "NoTeeRegistry", inputs: [] },
+	{ type: "error", name: "UnknownCheckpoint", inputs: [{ name: "checkpointNumber", type: "uint256" }] },
+	{
+		type: "error",
+		name: "UnprovenCheckpoint",
+		inputs: [
+			{ name: "checkpointNumber", type: "uint256" },
+			{ name: "proven", type: "uint256" },
+		],
+	},
+	{ type: "error", name: "UnregisteredSigner", inputs: [{ name: "signer", type: "address" }] },
+	{ type: "error", name: "CosignRejected", inputs: [] },
+	{ type: "error", name: "ECDSAInvalidSignature", inputs: [] },
+	{ type: "error", name: "ECDSAInvalidSignatureLength", inputs: [{ name: "length", type: "uint256" }] },
+	{ type: "error", name: "ECDSAInvalidSignatureS", inputs: [{ name: "s", type: "bytes32" }] },
 ] as const

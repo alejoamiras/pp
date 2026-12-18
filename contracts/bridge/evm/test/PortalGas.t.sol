@@ -36,10 +36,21 @@ contract PortalGasTest is PortalFixture {
     }
 
     function test_gas_settleRagequit() public {
-        portal.settleRagequit(PAYEE, 1000, 0x1abe1, Epoch.wrap(1), 1, 0, new bytes32[](0));
+        portal.settleRagequit(
+            PAYEE,
+            1000,
+            0x1abe1,
+            Epoch.wrap(1),
+            1,
+            0,
+            new bytes32[](0),
+            _ragequitCosign(address(portal), PAYEE, 1000, 0x1abe1)
+        );
     }
 
     function test_gas_settlePublicExit() public {
-        portal.settlePublicExit(PAYEE, 1000, Epoch.wrap(1), 1, 0, new bytes32[](0));
+        portal.settlePublicExit(
+            PAYEE, 1000, Epoch.wrap(1), 1, 0, new bytes32[](0), _exitCosign(address(portal), PAYEE, 1000)
+        );
     }
 }

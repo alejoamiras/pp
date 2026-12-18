@@ -6,6 +6,7 @@ import {IERC20} from "@oz/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@oz/token/ERC20/utils/SafeERC20.sol";
 import {Clones} from "@oz/proxy/Clones.sol";
 import {ReentrancyGuardTransient} from "@oz/utils/ReentrancyGuardTransient.sol";
+import {ECDSA} from "@oz/utils/cryptography/ECDSA.sol";
 
 import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
 import {IInbox} from "@aztec/core/interfaces/messagebridge/IInbox.sol";
@@ -18,6 +19,8 @@ import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {IPortalFactory} from "./interfaces/IPortalFactory.sol";
 import {IPrivacyPoolVault} from "./interfaces/IPrivacyPoolVault.sol";
 import {BridgeMessageV1} from "./libraries/BridgeMessageV1.sol";
+import {CosignV1} from "./libraries/CosignV1.sol";
+import {ITeeRegistry} from "./tee/ITeeRegistry.sol";
 
 /// @notice The implementation every token's clone delegates to: the Privacy Pools processor that
 /// holds the bridged units of one token. A clone has no initializer: its token is an immutable arg in
@@ -27,7 +30,9 @@ import {BridgeMessageV1} from "./libraries/BridgeMessageV1.sol";
 /// @dev Every input check and every encoding runs before the vault call; only the receipt check
 /// follows it, and it reverts the whole bridge. An exit pays at most `grossAccepted - totalPaid`, so
 /// a forged Outbox message can take no more than what this clone holds for the bridge, and a
-/// donation is never payable. The guardian can sweep other tokens and ether sent here by mistake,
+/// donation is never payable. An exit also needs a co-signature (`CosignV1`) by a key `TEE_REGISTRY`
+/// holds, over that message, its Outbox leaf and a proven archive root; no path pays without one.
+/// The guardian can sweep other tokens and ether sent here by mistake,
 /// never this clone's own token: a sweep writes no storage here, and that token's balance after the
 /// call must equal its balance before, so every settle of this clone sees the state it would have
 /// seen without the sweep.
@@ -48,6 +53,12 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     error ZeroAmount();
     error NativeTransferFailed();
     error UnderlyingMoved();
+    error NoTeeRegistry();
+    error UnknownCheckpoint(uint256 checkpointNumber);
+    error UnprovenCheckpoint(uint256 checkpointNumber, uint256 proven);
+    error UnregisteredSigner(address signer);
+    /// Production `_verifyCosign` reverts with its own error instead; only a harness returns false.
+    error CosignRejected();
 
     event BridgedFromPool(
         bytes32 indexed messageKey, uint256 leafIndex, uint256 indexed nullifier, uint256 changeCommitment, uint256 amount
@@ -69,9 +80,12 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     IPortalFactory public immutable FACTORY;
     IInbox public immutable INBOX;
     IOutbox public immutable OUTBOX;
+    IRollup public immutable ROLLUP;
     uint256 public immutable ROLLUP_VERSION;
     bytes32 public immutable L2_HUB;
     IPrivacyPoolVault public immutable POOL;
+    /// @notice The enclave keys whose co-signature an exit needs; fixed for the generation.
+    ITeeRegistry public immutable TEE_REGISTRY;
     /// @dev Entries and exits must run in a clone, never in this contract itself.
     address private immutable SELF;
 
@@ -80,14 +94,18 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     /// @notice Every unit this clone has paid against a proven exit; never exceeds grossAccepted.
     uint256 public totalPaid;
 
-    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool) {
+    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool, ITeeRegistry teeRegistry) {
+        // A call to a codeless registry reverts, so every exit would fail: refuse it at deploy instead.
+        if (address(teeRegistry).code.length == 0) revert NoTeeRegistry();
         FACTORY = IPortalFactory(msg.sender);
         IRollup rollup = IRollup(address(registry.getCanonicalRollup()));
         INBOX = rollup.getInbox();
         OUTBOX = rollup.getOutbox();
+        ROLLUP = rollup;
         ROLLUP_VERSION = rollup.getVersion();
         L2_HUB = l2Hub;
         POOL = pool;
+        TEE_REGISTRY = teeRegistry;
         SELF = address(this);
     }
 
@@ -131,8 +149,8 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         emit BridgedFromPool(messageKey, leafIndex, nullifier, changeCommitment, amount);
     }
 
-    /// @notice Pays a proven ragequit: `amount` to `payee`, who keeps the note's `label`. Anyone may
-    /// call; the message fixes the payee. Never paused.
+    /// @notice Pays a proven, co-signed ragequit: `amount` to `payee`, who keeps the note's `label`.
+    /// Anyone may call; the message fixes the payee. Never paused.
     function settleRagequit(
         address payee,
         uint256 amount,
@@ -140,24 +158,26 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         Epoch epoch,
         uint256 numCheckpointsInEpoch,
         uint256 leafIndex,
-        bytes32[] calldata path
+        bytes32[] calldata path,
+        CosignV1.Cosign calldata cosign
     ) external nonReentrant {
         bytes memory preimage = BridgeMessageV1.ragequitContentPreimage(payee, amount, label);
-        _settle(payee, amount, label, preimage, epoch, numCheckpointsInEpoch, leafIndex, path);
+        _settle(payee, amount, label, preimage, epoch, numCheckpointsInEpoch, leafIndex, path, cosign);
     }
 
-    /// @notice Pays a proven, screened public exit: `amount` to `payee`. Anyone may call; the message
-    /// fixes the payee. Never paused.
+    /// @notice Pays a proven, screened, co-signed public exit: `amount` to `payee`. Anyone may call;
+    /// the message fixes the payee. Never paused.
     function settlePublicExit(
         address payee,
         uint256 amount,
         Epoch epoch,
         uint256 numCheckpointsInEpoch,
         uint256 leafIndex,
-        bytes32[] calldata path
+        bytes32[] calldata path,
+        CosignV1.Cosign calldata cosign
     ) external nonReentrant {
         bytes memory preimage = BridgeMessageV1.exitContentPreimage(payee, amount);
-        _settle(payee, amount, 0, preimage, epoch, numCheckpointsInEpoch, leafIndex, path);
+        _settle(payee, amount, 0, preimage, epoch, numCheckpointsInEpoch, leafIndex, path, cosign);
     }
 
     /// @notice Sends `amount` of a stray ERC-20 `asset` to `to`. Only the factory's current owner, the
@@ -201,9 +221,39 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         return Hash.sha256ToField(preimage);
     }
 
-    /// @dev A failed payout reverts the whole call, which restores `totalPaid` and the Outbox leaf, so
-    /// the exit stays retryable. The Outbox nullifies by (epoch, leaf), so identical exits at distinct
-    /// leaves each pay once.
+    /// @dev Reverts unless `TEE_REGISTRY` holds the signer of `CosignV1.digest` over this message and
+    /// leaf. The halmos harness swaps it for a symbolic bool (halmos cannot run sha256), so every other
+    /// check of `_settle`, the checkpoint guards included, must stay outside it.
+    function _verifyCosign(
+        DataStructures.L2ToL1Msg memory message,
+        bytes32 archiveRoot,
+        Epoch epoch,
+        uint256 leafId,
+        bytes calldata signature
+    ) internal view virtual returns (bool) {
+        bytes32 digest = CosignV1.digest(
+            address(TEE_REGISTRY), archiveRoot, Hash.sha256ToField(message), Epoch.unwrap(epoch), leafId
+        );
+        address signer = ECDSA.recover(digest, signature);
+        if (!TEE_REGISTRY.isTeeRegistered(signer)) revert UnregisteredSigner(signer);
+        return true;
+    }
+
+    /// @dev Checkpoint 0 holds the genesis archive, which precedes every exit. Nothing relates the
+    /// checkpoint to the exit's epoch here: `getEpochForCheckpoint` reads a circular log that reverts
+    /// once a checkpoint is evicted, which would void a co-signature stored for later; the enclave
+    /// proves the exit's transaction is in this archive instead.
+    function _provenArchive(uint256 checkpointNumber) private view returns (bytes32 archiveRoot) {
+        if (checkpointNumber == 0) revert UnknownCheckpoint(0);
+        uint256 proven = ROLLUP.getProvenCheckpointNumber();
+        if (checkpointNumber > proven) revert UnprovenCheckpoint(checkpointNumber, proven);
+        archiveRoot = ROLLUP.archiveAt(checkpointNumber);
+        if (archiveRoot == bytes32(0)) revert UnknownCheckpoint(checkpointNumber);
+    }
+
+    /// @dev A failed payout or co-signature reverts the whole call, which restores `totalPaid` and the
+    /// Outbox leaf, so the exit stays retryable. The Outbox nullifies by (epoch, leaf), so identical
+    /// exits at distinct leaves each pay once, each with its own co-signature.
     function _settle(
         address payee,
         uint256 amount,
@@ -212,7 +262,8 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         Epoch epoch,
         uint256 numCheckpointsInEpoch,
         uint256 leafIndex,
-        bytes32[] calldata path
+        bytes32[] calldata path,
+        CosignV1.Cosign calldata cosign
     ) private {
         if (payee == address(this)) revert PayeeIsPortal();
         uint256 paid = totalPaid;
@@ -225,10 +276,13 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
             recipient: DataStructures.L1Actor(address(this), block.chainid),
             content: _contentHash(preimage)
         });
+        // Consumed first: the Outbox bounds path.length and leafIndex, so leafId below cannot wrap.
         OUTBOX.consume(message, epoch, numCheckpointsInEpoch, leafIndex, path);
         // The Outbox's own leaf id; leafIndex alone repeats across epochs and tree heights.
         // forge-lint: disable-next-line(incorrect-shift)
         uint256 leafId = (1 << path.length) + leafIndex;
+        bytes32 archiveRoot = _provenArchive(cosign.checkpointNumber);
+        if (!_verifyCosign(message, archiveRoot, epoch, leafId, cosign.signature)) revert CosignRejected();
 
         // Exact debit protects the reserve; what the payee nets is the token's business.
         IERC20 token = underlying();

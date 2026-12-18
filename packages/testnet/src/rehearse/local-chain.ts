@@ -21,6 +21,8 @@ export const anvilKey = (index: number): Hex =>
 
 export const STUB_REGISTRY: Address = "0x000000000000000000000000000000000000a001"
 export const STUB_ROLLUP: Address = "0x000000000000000000000000000000000000a002"
+/** Answers false to every call, so it holds no enclave key: no exit on this chain can pay. */
+export const STUB_TEE_REGISTRY: Address = "0x000000000000000000000000000000000000a004"
 /** What the stub rollup answers to every call: its Inbox and Outbox are address 1, its version 1. */
 export const STUB_ROLLUP_WORD = 1n
 
@@ -120,12 +122,13 @@ export const localChain = (url: string) => ({
 export type Factory = { factory: Address; tx: Hash; block: bigint }
 
 /**
- * Plants the stub registry and rollup, then deploys PortalFactory from `contracts/bridge/evm/out` with
+ * Plants the stub registries and rollup, then deploys PortalFactory from `contracts/bridge/evm/out` with
  * `guardian` as its owner, entries paused as the constructor leaves them. Automine must be on.
  */
 export async function deployFactory(chain: LocalChain, deployerKey: Hex, guardian: Address): Promise<Factory> {
 	await chain.rpc("anvil_setCode", [STUB_REGISTRY, returnsWord(pad(STUB_ROLLUP))])
 	await chain.rpc("anvil_setCode", [STUB_ROLLUP, returnsWord(numberToHex(STUB_ROLLUP_WORD, { size: 32 }))])
+	await chain.rpc("anvil_setCode", [STUB_TEE_REGISTRY, returnsWord(pad("0x00"))])
 	const artifact = JSON.parse(readFileSync(forgeArtifact("PortalFactory"), "utf8")) as { abi: Abi; bytecode: { object: Hex } }
 	const def = localChain(chain.url)
 	const wallet = createWalletClient({
@@ -137,8 +140,8 @@ export async function deployFactory(chain: LocalChain, deployerKey: Hex, guardia
 	const tx = await wallet.deployContract({
 		abi: artifact.abi,
 		bytecode: artifact.bytecode.object,
-		// registry, L2 hub, pool, guardian: the hub and pool are never called on this path.
-		args: [STUB_REGISTRY, pad("0x01"), "0x000000000000000000000000000000000000a003", guardian],
+		// registry, L2 hub, pool, TEE registry, guardian: the hub, pool and TEE registry are never called on this path.
+		args: [STUB_REGISTRY, pad("0x01"), "0x000000000000000000000000000000000000a003", STUB_TEE_REGISTRY, guardian],
 	})
 	const receipt = await createPublicClient({ chain: def, transport: http(chain.url), ccipRead: false }).waitForTransactionReceipt({
 		hash: tx,

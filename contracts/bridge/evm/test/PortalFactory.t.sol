@@ -10,7 +10,9 @@ import {PortalFactory} from "../src/PortalFactory.sol";
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {IPortalFactory} from "../src/interfaces/IPortalFactory.sol";
+import {ITeeRegistry} from "../src/tee/ITeeRegistry.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
+import {newStubTee} from "./mocks/StubTeeRegistry.sol";
 import {
     Bytes32MetadataERC20,
     HeadlessStringERC20,
@@ -33,15 +35,19 @@ contract PortalFactoryTest is Test {
 
     CapturingInbox internal inbox;
     CapturingOutbox internal outbox;
+    FakeRollup internal rollup;
     FakeRegistry internal registry;
+    ITeeRegistry internal teeRegistry;
     PortalFactory internal factory;
     PlainERC20 internal usdc;
 
     function setUp() public {
         inbox = new CapturingInbox();
         outbox = new CapturingOutbox();
-        registry = new FakeRegistry(address(new FakeRollup(address(inbox), address(outbox))));
-        factory = new PortalFactory(IRegistry(address(registry)), HUB, POOL, guardian);
+        rollup = new FakeRollup(address(inbox), address(outbox));
+        registry = new FakeRegistry(address(rollup));
+        teeRegistry = newStubTee();
+        factory = new PortalFactory(IRegistry(address(registry)), HUB, POOL, teeRegistry, guardian);
         usdc = new PlainERC20("USD Coin", "USDC");
     }
 
@@ -212,8 +218,18 @@ contract PortalFactoryTest is Test {
     }
 
     function test_constructor_rejectsZeroPool() public {
+        ITeeRegistry tee = newStubTee();
         vm.expectRevert(IPortalFactory.ZeroPool.selector);
-        new PortalFactory(IRegistry(address(registry)), HUB, IPrivacyPoolVault(address(0)), guardian);
+        new PortalFactory(IRegistry(address(registry)), HUB, IPrivacyPoolVault(address(0)), tee, guardian);
+    }
+
+    /// A call to a codeless registry reverts, so every exit would fail: refused at deploy instead.
+    function test_constructor_rejectsTeeRegistryWithoutCode() public {
+        address[2] memory codeless = [address(0), makeAddr("eoa")];
+        for (uint256 i; i < 2; ++i) {
+            vm.expectRevert(ProcessorPortalImpl.NoTeeRegistry.selector);
+            new PortalFactory(IRegistry(address(registry)), HUB, POOL, ITeeRegistry(codeless[i]), guardian);
+        }
     }
 
     /// Every clone reads the vault and the Aztec pointers from the one implementation.
@@ -222,6 +238,8 @@ contract PortalFactoryTest is Test {
         assertEq(address(portal.POOL()), address(POOL));
         assertEq(address(portal.INBOX()), address(inbox));
         assertEq(address(portal.OUTBOX()), address(outbox));
+        assertEq(address(portal.ROLLUP()), address(rollup));
+        assertEq(address(portal.TEE_REGISTRY()), address(teeRegistry));
         assertEq(portal.ROLLUP_VERSION(), 4242);
         assertEq(portal.grossAccepted(), 0);
         assertEq(portal.totalPaid(), 0);

@@ -11,6 +11,7 @@ import {Vm} from "forge-std/Vm.sol";
 
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
+import {CosignV1} from "../src/libraries/CosignV1.sol";
 import {PortalFixture} from "./helpers/PortalFixture.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 import {FreezableERC20, SurchargeERC20} from "./mocks/PayoutERC20s.sol";
@@ -50,15 +51,15 @@ contract SettleRealOutboxTest is PortalFixture {
     function test_eachTicketPaysOnce() public {
         vm.expectEmit(address(portal));
         emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, EPOCH, 4);
-        portal.settleRagequit(alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
+        _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
         vm.expectEmit(address(portal));
         emit ProcessorPortalImpl.ExitSettled(bob, 300, 0, EPOCH, 5);
-        portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
+        _settlePublicExitAt(portal, bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
 
-        vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, EPOCH, 4));
-        portal.settleRagequit(alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
-        vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, EPOCH, 5));
-        portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
+        _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, EPOCH, 4));
+        _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
+        _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, EPOCH, 5));
+        _settlePublicExitAt(portal, bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
         _assertPaid(200, 300);
     }
 
@@ -95,8 +96,8 @@ contract SettleRealOutboxTest is PortalFixture {
         address relayer = makeAddr("relayer");
         vm.startPrank(relayer);
         _bridge(portal, 700);
-        portal.settleRagequit(alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
-        portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
+        _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
+        _settlePublicExitAt(portal, bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
         vm.stopPrank();
         assertEq(token.balanceOf(alice), 200, "alice");
         assertEq(token.balanceOf(bob), 300, "bob");
@@ -120,21 +121,21 @@ contract SettleRealOutboxTest is PortalFixture {
         bytes32 shortRoot = _parent(left, shortRight);
         bytes32 grownRoot = _parent(left, grownRight);
         _insert(e, CHECKPOINTS, shortRoot);
-        portal.settleRagequit(alice, 200, LABEL, e, CHECKPOINTS, 0, _path(bobLeaf, shortRight));
+        _settleRagequitAt(portal, alice, 200, LABEL, e, CHECKPOINTS, 0, _path(bobLeaf, shortRight));
         _insert(e, CHECKPOINTS + 1, grownRoot);
 
         // The first root still pays an unspent ticket; the second pays carol, and dave, whom only it holds.
-        portal.settlePublicExit(bob, 300, e, CHECKPOINTS, 1, _path(aliceLeaf, shortRight));
-        portal.settlePublicExit(carol, 50, e, CHECKPOINTS + 1, 2, _path(daveLeaf, left));
-        portal.settlePublicExit(dave, 25, e, CHECKPOINTS + 1, 3, _path(carolLeaf, left));
+        _settlePublicExitAt(portal, bob, 300, e, CHECKPOINTS, 1, _path(aliceLeaf, shortRight));
+        _settlePublicExitAt(portal, carol, 50, e, CHECKPOINTS + 1, 2, _path(daveLeaf, left));
+        _settlePublicExitAt(portal, dave, 25, e, CHECKPOINTS + 1, 3, _path(carolLeaf, left));
 
         // First-root spends hold under the second root, and carol's second-root spend under the first.
-        vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, e, 4));
-        portal.settleRagequit(alice, 200, LABEL, e, CHECKPOINTS + 1, 0, _path(bobLeaf, grownRight));
-        vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, e, 5));
-        portal.settlePublicExit(bob, 300, e, CHECKPOINTS + 1, 1, _path(aliceLeaf, grownRight));
-        vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, e, 6));
-        portal.settlePublicExit(carol, 50, e, CHECKPOINTS, 2, _path(bytes32(0), left));
+        _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, e, 4));
+        _settleRagequitAt(portal, alice, 200, LABEL, e, CHECKPOINTS + 1, 0, _path(bobLeaf, grownRight));
+        _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, e, 5));
+        _settlePublicExitAt(portal, bob, 300, e, CHECKPOINTS + 1, 1, _path(aliceLeaf, grownRight));
+        _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, e, 6));
+        _settlePublicExitAt(portal, carol, 50, e, CHECKPOINTS, 2, _path(bytes32(0), left));
         assertEq(token.balanceOf(alice), 200, "alice");
         assertEq(token.balanceOf(bob), 300, "bob");
         assertEq(token.balanceOf(carol), 50, "carol");
@@ -153,29 +154,59 @@ contract SettleRealOutboxTest is PortalFixture {
 
         vm.expectEmit(address(portal));
         emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, EPOCH, 4);
-        portal.settleRagequit(alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
+        _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
         vm.expectEmit(address(portal));
         emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, twin, 4);
-        portal.settleRagequit(alice, 200, LABEL, twin, 1, 0, _path(bobLeaf, emptyPair));
+        _settleRagequitAt(portal, alice, 200, LABEL, twin, 1, 0, _path(bobLeaf, emptyPair));
         vm.expectEmit(address(portal));
         emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, pair, 5);
-        portal.settleRagequit(alice, 200, LABEL, pair, 1, 1, _path(aliceLeaf, emptyPair));
-        portal.settleRagequit(alice, 200, LABEL, pair, 1, 0, _path(aliceLeaf, emptyPair));
+        _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, 1, _path(aliceLeaf, emptyPair));
+        _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, 0, _path(aliceLeaf, emptyPair));
 
-        vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, twin, 4));
-        portal.settleRagequit(alice, 200, LABEL, twin, 1, 0, _path(bobLeaf, emptyPair));
+        _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, twin, 4));
+        _settleRagequitAt(portal, alice, 200, LABEL, twin, 1, 0, _path(bobLeaf, emptyPair));
         _assertPaid(800, 0);
     }
 
     /// The tag in each preimage keeps a ragequit from settling as a public exit and the reverse.
     function test_ragequitAndPublicExitDoNotCross() public {
         _expectInvalidRoot(_leaf(portal, BridgeMessageV1.exitContentPreimage(alice, 200)), bobLeaf, 0);
-        portal.settlePublicExit(alice, 200, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
+        _settlePublicExitAt(portal, alice, 200, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
         _expectInvalidRoot(_leaf(portal, BridgeMessageV1.ragequitContentPreimage(bob, 300, 1)), aliceLeaf, 1);
-        portal.settleRagequit(bob, 300, 1, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
+        _settleRagequitAt(portal, bob, 300, 1, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
         _assertPaid(0, 0);
         assertFalse(real.hasMessageBeenConsumedAtEpoch(EPOCH, 4));
         assertFalse(real.hasMessageBeenConsumedAtEpoch(EPOCH, 5));
+    }
+
+    /// The co-signature is checked after the Outbox consumes, so a refused one takes the consumption
+    /// with it and the ticket still pays.
+    function test_refusedCosign_leavesTheTicket() public {
+        uint256 stranger = 0x5742A;
+        bytes32[] memory path = _path(aliceLeaf, emptyPair);
+        CosignV1.Cosign memory c =
+            _cosign(stranger, address(portal), _exitPreimage(bob, 300), EPOCH, 1, path.length, 1, cosigning.archive1);
+        vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.UnregisteredSigner.selector, vm.addr(stranger)));
+        portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 1, path, c);
+        assertFalse(real.hasMessageBeenConsumedAtEpoch(EPOCH, 5));
+
+        _settlePublicExitAt(portal, bob, 300, EPOCH, CHECKPOINTS, 1, path);
+        assertTrue(real.hasMessageBeenConsumedAtEpoch(EPOCH, 5));
+        assertEq(token.balanceOf(bob), 300);
+    }
+
+    /// The Outbox bounds the path before the leaf id is computed or the co-signature read, so an
+    /// out-of-range proof meets the Outbox's own error whatever it is signed with.
+    function test_malformedPath_isRefusedByTheOutboxFirst() public {
+        CosignV1.Cosign memory none = CosignV1.Cosign(1, "");
+        bytes32[] memory path = _path(aliceLeaf, emptyPair);
+        vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__LeafIndexOutOfBounds.selector, 4, 2));
+        portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 4, path, none);
+        // A leaf id computed first would overflow here and panic instead.
+        vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__LeafIndexOutOfBounds.selector, type(uint256).max, 2));
+        portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, type(uint256).max, path, none);
+        vm.expectRevert(Errors.Outbox__PathTooLong.selector);
+        portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 0, new bytes32[](256), none);
     }
 
     /// The message names its portal, so a proof for one clone cannot drain another's reserve.
@@ -186,7 +217,7 @@ contract SettleRealOutboxTest is PortalFixture {
         _bridge(other, RESERVE);
 
         _expectInvalidRoot(_leaf(other, BridgeMessageV1.exitContentPreimage(bob, 300)), aliceLeaf, 1);
-        other.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
+        _settlePublicExitAt(other, bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
         assertEq(rich.balanceOf(address(other)), RESERVE, "other reserve");
         assertEq(other.totalPaid(), 0);
     }
@@ -197,13 +228,13 @@ contract SettleRealOutboxTest is PortalFixture {
         (ProcessorPortalImpl p, bytes32[] memory path) = _soleExit(t, Epoch.wrap(10));
         t.freeze(address(p), true);
 
-        vm.expectRevert(abi.encodeWithSelector(FreezableERC20.Frozen.selector, address(p)));
-        p.settlePublicExit(bob, 300, Epoch.wrap(10), 1, 0, path);
+        _expectSettleRevert(abi.encodeWithSelector(FreezableERC20.Frozen.selector, address(p)));
+        _settlePublicExitAt(p, bob, 300, Epoch.wrap(10), 1, 0, path);
         assertFalse(real.hasMessageBeenConsumedAtEpoch(Epoch.wrap(10), 2));
         assertEq(p.totalPaid(), 0);
 
         t.freeze(address(p), false);
-        p.settlePublicExit(bob, 300, Epoch.wrap(10), 1, 0, path);
+        _settlePublicExitAt(p, bob, 300, Epoch.wrap(10), 1, 0, path);
         assertEq(t.balanceOf(bob), 300);
         assertTrue(real.hasMessageBeenConsumedAtEpoch(Epoch.wrap(10), 2));
     }
@@ -215,8 +246,8 @@ contract SettleRealOutboxTest is PortalFixture {
         (ProcessorPortalImpl p, bytes32[] memory path) = _soleExit(t, Epoch.wrap(11));
         uint256 held = t.balanceOf(address(p));
 
-        vm.expectRevert(ProcessorPortalImpl.InexactTransfer.selector);
-        p.settlePublicExit(bob, 300, Epoch.wrap(11), 1, 0, path);
+        _expectSettleRevert(ProcessorPortalImpl.InexactTransfer.selector);
+        _settlePublicExitAt(p, bob, 300, Epoch.wrap(11), 1, 0, path);
         assertEq(t.balanceOf(address(p)), held);
         assertEq(t.balanceOf(bob), 0);
         assertEq(p.totalPaid(), 0);
@@ -257,7 +288,7 @@ contract SettleRealOutboxTest is PortalFixture {
     /// For a leaf presented at position 0 or 1 of the first epoch's tree.
     function _expectInvalidRoot(bytes32 leaf, bytes32 sibling, uint256 index) internal {
         bytes32 pair = index == 0 ? _parent(leaf, sibling) : _parent(sibling, leaf);
-        vm.expectRevert(
+        _expectSettleRevert(
             abi.encodeWithSelector(Errors.MerkleLib__InvalidRoot.selector, root, _parent(pair, emptyPair), leaf, index)
         );
     }

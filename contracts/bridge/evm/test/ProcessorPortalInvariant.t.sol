@@ -19,6 +19,9 @@ import {CapturingInbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {MockPoolVault} from "./mocks/MockPoolVault.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 import {DoubleEntryERC20} from "./mocks/SweepAssets.sol";
+import {StubTeeRegistry} from "./mocks/StubTeeRegistry.sol";
+import {ITeeRegistry} from "../src/tee/ITeeRegistry.sol";
+import {Cosigner} from "./helpers/Cosigner.sol";
 
 /// Two clones on Aztec's real Outbox, with the handler as the rollup. The walk bridges through every
 /// vault mode, donates, flips the entry pause, settles honest exits, settles exits under forged roots,
@@ -88,7 +91,7 @@ contract ProcessorPortalInvariantTest is Test {
     }
 }
 
-contract PortalHandler is Test {
+contract PortalHandler is Cosigner {
     uint256 internal constant P = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
     bytes32 internal constant HUB = bytes32(uint256(0x4B));
     uint256 internal constant VERSION = 4242;
@@ -155,19 +158,34 @@ contract PortalHandler is Test {
         IRegistry registry =
             IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), address(outbox))))));
         vault = new MockPoolVault();
-        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), GUARDIAN);
+        StubTeeRegistry tee = new StubTeeRegistry();
+        tee.register(vm.addr(ENCLAVE_KEY));
+        factory =
+            new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), ITeeRegistry(address(tee)), GUARDIAN);
         for (uint256 i; i < 2; ++i) {
             tokens[i] = i == 0 ? new PlainERC20("A", "A") : new DoubleEntryERC20();
             tokens[i].mint(address(vault), VAULT_START);
             clones[i] = ProcessorPortalImpl(factory.createPortal(address(tokens[i])));
         }
+        _bindCosigner(clones[0]);
         PlainERC20 other = new PlainERC20("Stray", "STR");
         other.mint(address(vault), VAULT_START);
         vault.setOtherToken(other);
         // Sent to the clones and swept; never anything the vault pays.
         stray = new PlainERC20("Swept", "SWP");
         vault.setReentry(
-            abi.encodeCall(ProcessorPortalImpl.settlePublicExit, (payees[0], 1, Epoch.wrap(0), 1, 0, new bytes32[](1)))
+            abi.encodeCall(
+                ProcessorPortalImpl.settlePublicExit,
+                (
+                    payees[0],
+                    1,
+                    Epoch.wrap(0),
+                    1,
+                    0,
+                    new bytes32[](1),
+                    _exitCosign(address(clones[0]), payees[0], 1, Epoch.wrap(0), 0, 1)
+                )
+            )
         );
         vm.prank(GUARDIAN);
         factory.setEntriesPaused(false);
@@ -403,16 +421,30 @@ contract PortalHandler is Test {
         if (ok) tickets.push(t);
     }
 
+    /// Every exit is co-signed, forged or not: the enclave is not what this campaign tests.
     function _settle(Ticket memory t) internal returns (bool, bytes memory) {
         bytes32[] memory path = new bytes32[](1);
-        return address(clones[t.clone])
-            .call(
-                t.ragequit
-                    ? abi.encodeCall(
-                        ProcessorPortalImpl.settleRagequit, (t.payee, t.amount, t.label, t.epoch, 1, 0, path)
+        address on = address(clones[t.clone]);
+        return on.call(
+            t.ragequit
+                ? abi.encodeCall(
+                    ProcessorPortalImpl.settleRagequit,
+                    (
+                        t.payee,
+                        t.amount,
+                        t.label,
+                        t.epoch,
+                        1,
+                        0,
+                        path,
+                        _ragequitCosign(on, t.payee, t.amount, t.label, t.epoch, 0, 1)
                     )
-                    : abi.encodeCall(ProcessorPortalImpl.settlePublicExit, (t.payee, t.amount, t.epoch, 1, 0, path))
-            );
+                )
+                : abi.encodeCall(
+                    ProcessorPortalImpl.settlePublicExit,
+                    (t.payee, t.amount, t.epoch, 1, 0, path, _exitCosign(on, t.payee, t.amount, t.epoch, 0, 1))
+                )
+        );
     }
 
     function _notes() internal pure returns (IPrivacyPoolVault.NoteData[] memory notes) {

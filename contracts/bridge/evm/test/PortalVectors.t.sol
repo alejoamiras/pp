@@ -115,7 +115,7 @@ contract PortalVectorsTest is PortalFixture {
             uint256 snap = vm.snapshotState();
             uint256 amount = uint256(v[i].amount);
             _bridge(portal, amount);
-            portal.settlePublicExit(v[i].payee, amount, Epoch.wrap(1), 1, 0, new bytes32[](0));
+            _settlePublicExit(portal, v[i].payee, amount);
             _assertOutbox(v[i].content, i);
             vm.revertToState(snap);
         }
@@ -128,7 +128,7 @@ contract PortalVectorsTest is PortalFixture {
             uint256 snap = vm.snapshotState();
             uint256 amount = uint256(v[i].amount);
             _bridge(portal, amount);
-            portal.settleRagequit(v[i].payee, amount, uint256(v[i].label), Epoch.wrap(1), 1, 0, new bytes32[](0));
+            _settleRagequit(portal, v[i].payee, amount, uint256(v[i].label));
             _assertOutbox(v[i].content, i);
             vm.revertToState(snap);
         }

@@ -152,6 +152,7 @@ const FACTORY_ARGS = [
 	{ type: "address", name: "registry" },
 	{ type: "bytes32", name: "l2Hub" },
 	{ type: "address", name: "pool" },
+	{ type: "address", name: "teeRegistry" },
 	{ type: "address", name: "guardian" },
 ] as const
 const FACTORY_ARGS_BYTES = 32 * FACTORY_ARGS.length
@@ -186,7 +187,9 @@ export async function checkFactoryCreation(l1: PublicClient, txHash: Hex, factor
 		)
 	const code = creationCodeHash(slice(tx.input, 0, pin.size))
 	if (code !== pin.hash) throw new VerifyError("factory creation code", `${code}, committed ${pin.hash}`)
-	const [registry, l2Hub, pool, guardian] = decodeAbiParameters(FACTORY_ARGS, slice(tx.input, pin.size))
+	// The TEE registry has no expectation yet: no Sepolia registry holds an enclave key, so no testnet
+	// generation can pay an exit. The portal's constructor already refuses one without code.
+	const [registry, l2Hub, pool, , guardian] = decodeAbiParameters(FACTORY_ARGS, slice(tx.input, pin.size))
 	sameAddress("factory registry", registry, want.registry)
 	if (BigInt(l2Hub) !== BigInt(want.hub)) throw new VerifyError("factory hub", `${l2Hub}, the file names ${want.hub}`)
 	sameAddress("factory pool", pool, want.pool)

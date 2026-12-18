@@ -14,6 +14,7 @@ import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {IPortalFactory} from "./interfaces/IPortalFactory.sol";
 import {IPrivacyPoolVault} from "./interfaces/IPrivacyPoolVault.sol";
 import {ProcessorPortalImpl} from "./ProcessorPortalImpl.sol";
+import {ITeeRegistry} from "./tee/ITeeRegistry.sol";
 
 /// @notice Creates one portal clone per ERC-20 and announces it to the L2 hub. The factory is the
 /// L1 sender of every `register` message and the portal address inside it is the one `Clones`
@@ -49,9 +50,11 @@ contract PortalFactory is Ownable2Step, IPortalFactory {
 
     bool public entriesPaused = true;
 
-    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool, address guardian) Ownable(guardian) {
+    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool, ITeeRegistry teeRegistry, address guardian)
+        Ownable(guardian)
+    {
         if (address(pool) == address(0)) revert ZeroPool();
-        _implementation = new ProcessorPortalImpl(registry, l2Hub, pool);
+        _implementation = new ProcessorPortalImpl(registry, l2Hub, pool, teeRegistry);
         IRollup rollup = IRollup(address(registry.getCanonicalRollup()));
         INBOX = rollup.getInbox();
         ROLLUP_VERSION = rollup.getVersion();

@@ -25,7 +25,7 @@ while read -r n contract; do
 	}
 done <<'EXPECTED'
 2 FormalFactoryTest
-12 FormalProcessorPortalTest
+13 FormalProcessorPortalTest
 EXPECTED
 
 while read -r proof; do
@@ -46,6 +46,7 @@ check_bridge_wireOutOfRange_revertsBeforePool
 check_bridge_inexactPayment_reverts
 check_settle_aboveReserve_reverts
 check_settle_badPayeeOrLabel_reverts
+check_settle_badCheckpoint_reverts
 check_sweep_neverMovesReserve
 check_sweepNative_neverMovesReserve
 PROOFS
@@ -59,6 +60,6 @@ if grep -qE '^Symbolic test result: [0-9]+ passed; [1-9]' halmos.clean; then
 	echo "::error::a symbolic proof failed; see the log above"
 	fail=1
 fi
-# The proofs hold for the portal only while the harness differs from it in nothing but its hash.
+# The proofs hold for the portal only while the harness differs from it in nothing but its two sha256 paths.
 python3 scripts/check-harness.py || fail=1
 exit "$fail"
