@@ -129,7 +129,7 @@
         "@aztec-labs/aztec.js": "6.0.0",
         "@aztec-labs/foundation": "6.0.0",
         "@aztec-labs/stdlib": "6.0.0",
-        "@noble/hashes": "1.8.0",
+        "@noble/hashes": "catalog:",
         "@zk-kit/lean-imt": "2.2.4",
         "poseidon-lite": "0.3.0",
         "viem": "catalog:",
@@ -304,6 +304,20 @@
         "typescript": "catalog:",
       },
     },
+    "packages/tee-signer": {
+      "name": "@pp/tee-signer",
+      "version": "0.1.0",
+      "dependencies": {
+        "@noble/hashes": "catalog:",
+        "@pp/bridge-spec": "workspace:*",
+        "viem": "catalog:",
+      },
+      "devDependencies": {
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
+        "vitest": "catalog:",
+      },
+    },
     "packages/testnet": {
       "name": "@pp/testnet",
       "version": "0.0.0",
@@ -372,6 +386,7 @@
   },
   "catalog": {
     "@biomejs/biome": "2.5.13",
+    "@noble/hashes": "1.8.0",
     "@nulo-sh/resolve-asset": "0.3.0",
     "@nulo-sh/wallet-crypto": "0.3.0",
     "@playwright/test": "1.63.0",
@@ -840,6 +855,8 @@
     "@pp/run-isolation": ["@pp/run-isolation@workspace:packages/run-isolation"],
 
     "@pp/sepolia-fork": ["@pp/sepolia-fork@workspace:packages/sepolia-fork"],
+
+    "@pp/tee-signer": ["@pp/tee-signer@workspace:packages/tee-signer"],
 
     "@pp/testnet": ["@pp/testnet@workspace:packages/testnet"],
 

@@ -9,6 +9,7 @@
 		"@biomejs/biome": "2.5.13",
 		"@nulo-sh/resolve-asset": "0.3.0",
 		"@nulo-sh/wallet-crypto": "0.3.0",
+		"@noble/hashes": "1.8.0",
 		"@playwright/test": "1.63.0",
 		"@types/bun": "1.4.4",
 		"@types/node": "^24.13.2",
