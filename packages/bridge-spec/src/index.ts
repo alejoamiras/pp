@@ -1,6 +1,15 @@
 // Runtime imports reachable from here must not load @aztec-labs/* (it initialises Barretenberg):
 // the claim-secret mirror loads lazily, and birth hashes live on the `./birth` subpath.
 export { deriveClaimKey, deriveClaimSalt, claimSecretHash } from "./claim"
+export {
+	COSIGN_EXIT_V1,
+	COSIGN_EXIT_V1_ASCII,
+	cosignExitDigestV1,
+	cosignExitPreimageV1,
+	l2ToL1MessageHash,
+	outboxLeafId,
+} from "./cosign"
+export type { CosignExit, L2ToL1Message } from "./cosign"
 export { bridgeDataV1, bridgeContentV1, exitContentV1, ragequitContentV1, sha256ToField } from "./encode"
 export type { BridgeContent, ExitContent, RagequitContent } from "./encode"
 export { BN254_P, U128_MAX, SpecRangeError } from "./fields"
