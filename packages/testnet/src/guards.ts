@@ -175,6 +175,38 @@ export function teeRegistryFor(chainId: number): Address {
 }
 
 /**
+ * PCR0s no registry outside the local chain may pin: `@pp/tee-signer`'s `LOCAL_PCR0`, which names no image; the
+ * TEST-ONLY image `contracts/bridge/evm/test/fixtures` was recorded from, which co-signs without checking; and a
+ * debug-mode enclave's, all zeros. `guards.test.ts` checks this list against those sources.
+ */
+export const TEST_ONLY_PCR0S: readonly Hex[] = [
+	"0x6c46ecfc3b40e750e6c4516eb40b17ef00cb78685849f0e3432a3b7c5bcb8081d1e00e3aec74472dced21dd1a44efba2",
+	"0x629075aa5c28da0f347ca9c8eb28efec0ed5a6bcdfe624757efcf6bba48ada6bde91d5e95bdd58295a41999b1fa68bc4",
+	`0x${"00".repeat(48)}`,
+]
+
+const PCR0 = /^0x[0-9a-fA-F]{96}$/
+
+/**
+ * Refuses a PCR0 a TEE registry deployed by a run of `mode` may not pin. A rehearsal on the local stack takes any
+ * well-formed one; a live run or a fork rehearsal takes exactly `measured`, the image's PCR0 as
+ * `enclave/measurements.json` records it, and never a TEST-ONLY one.
+ * @throws GuardError `enclave`
+ */
+export function assertRegistryPcr0(mode: Mode, pcr0: Hex, measured: Hex | undefined): void {
+	if (!PCR0.test(pcr0)) throw new GuardError("enclave", `the registry's PCR0 ${pcr0} is not 48 bytes of hex`)
+	if (mode.kind === "rehearse") return
+	const chainId = chainOf(mode)
+	const pinned = pcr0.toLowerCase()
+	if (TEST_ONLY_PCR0S.includes(pinned as Hex))
+		throw new GuardError("enclave", `PCR0 ${pcr0} is a TEST-ONLY image's; no registry on chain ${chainId} may pin it`)
+	if (measured === undefined || !PCR0.test(measured))
+		throw new GuardError("enclave", `no measured PCR0 for chain ${chainId}: enclave/measurements.json must name the image`)
+	if (pinned !== measured.toLowerCase())
+		throw new GuardError("enclave", `the registry's PCR0 ${pcr0} is not the measured image's ${measured}`)
+}
+
+/**
  * `SEED` turns Aztec's foundation randomness (secrets, salts, note randomness in its wallet) into a
  * seeded PRNG, so no testnet command runs with it set. Its value is never read into a message.
  * @throws GuardError `env`
