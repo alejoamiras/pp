@@ -216,7 +216,7 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 	},
 ]
 
-/** Each breaks two adjacent rules; the earlier rule's code is the refusal. */
+/** Each breaks two or more rules; the first broken rule in `VALIDITY_REFUSALS`' order gives the code. */
 const PRECEDENCE: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 	{
 		why: "too many outputs and no input",
