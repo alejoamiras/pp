@@ -24,8 +24,8 @@ export function settleBatchGas(paths: readonly (readonly Hex[])[]): bigint {
  * - `collected`: its `ExitSettled` is in the batch's transaction;
  * - `already`: another transaction settled it, read before the send or after;
  * - `refused`: the batch's simulation said its settle would fail, so it was left out;
- * - `failed`: it was sent, the batch's transaction is on the chain, and its settle did not pay, so it
- *   is still ready;
+ * - `failed`: it was sent, the batch's transaction is on the chain, and its exit id is unpaid at the
+ *   receipt's block;
  * - `uncertain`: it was sent and whether it paid is unknown: the batch had no receipt of its own in
  *   time, a read after it failed, or the receipt's block left the chain.
  */
@@ -61,15 +61,22 @@ const batchOf = (c: ExitContext, account: Account, live: readonly Live[]) => ({
 
 const same = (a: Hash, b: Hash) => a.toLowerCase() === b.toLowerCase()
 
-/** Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on. */
+/**
+ * Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on.
+ * Reads at different headers can name one leaf for two tickets. `passing` is what sends at most one settle per
+ * leaf: its simulation runs the settles in order, so only the one that still pays there passes.
+ */
 async function readTickets(c: ExitContext, tickets: readonly ExitTicket[], outcomes: SettleOutcome[]): Promise<Live[]> {
 	const io = exitReads(c)
 	const ready: Omit<Live, "cosign">[] = []
 	for (const [i, t] of tickets.entries()) {
 		const s = await exitState(io, t)
 		if (s.status === "proving") throw new BridgeClientError("EXIT_NOT_READY")
-		if (s.status === "settled") outcomes[i] = { kind: "already", tx: s.tx }
-		else ready.push({ i, t, w: s.witness })
+		if (s.status === "settled") {
+			outcomes[i] = { kind: "already", tx: s.tx }
+			continue
+		}
+		ready.push({ i, t, w: s.witness })
 	}
 	const cosigns = await cosignAll(c, ready)
 	return ready.map((x, n) => ({ ...x, cosign: cosigns[n] as Cosign }))
@@ -110,7 +117,7 @@ async function readOutcomes(c: ExitContext, sent: readonly Live[], hash: Hash, o
 	for (const [n, x] of sent.entries()) {
 		const r = reads?.[n]
 		if (r?.tx) outcomes[x.i] = { kind: same(r.tx, hash) ? "collected" : "already", tx: r.tx }
-		else if (r && !r.consumed && !replaced) outcomes[x.i] = { kind: "failed", tx: hash }
+		else if (r && !r.paid && !replaced) outcomes[x.i] = { kind: "failed", tx: hash }
 		else outcomes[x.i] = { kind: "uncertain", tx: hash }
 	}
 }

@@ -40,6 +40,7 @@ import { type RecordsContext, type RecoveredBridge, records, recover } from "./r
 import type { BridgeSession } from "./session"
 import { type SubmitOptions, type SubmitReader, submit } from "./submit"
 import { onceFulfilled } from "./once"
+import { effectAnchorer } from "../chain/tx-effect"
 import { type BatchContext, type BatchItem, type BatchOptions, submitBatch } from "./submit-batch"
 import { type ClientTiming, clientTiming, L1_READ_TIMEOUT_MS, LOCAL_TIMING } from "./timing"
 import type { BridgeReceipt, BridgeRecordView, ExitStatus, ExitTicket, PreparedBridgeSpend } from "./types"
@@ -224,14 +225,8 @@ export function bridgeClientOver(
 		receiptTimeoutMs,
 	})
 	const recordsContext = async (): Promise<RecordsContext> => ({ deployment: await deployment(), reader, node, store })
-	const { cosigner } = o
-	const exitContext = async (batch = false): Promise<ExitContext> => ({
-		deployment: await deployment(batch),
-		reader,
-		node,
-		timing,
-		cosigner,
-	})
+	const exitIo = { reader, node, timing, cosigner: o.cosigner, effects: effectAnchorer(node) }
+	const exitContext = async (batch = false): Promise<ExitContext> => ({ deployment: await deployment(batch), ...exitIo })
 	const exits = <T>(f: (c: ExitContext) => Promise<T>, batch = false) => guarded(async () => f(await exitContext(batch)))
 	// `read` takes the request at the call, before anything awaits: an app that reuses a mutable
 	// form object or list would otherwise get a payload or batch other than the one its user

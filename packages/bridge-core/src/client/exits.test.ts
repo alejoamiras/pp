@@ -19,10 +19,10 @@ const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
 
 /**
  * Headers at heights 10, 11, …; the n-th pin sees `settled[n]` and `witness[n]` (each list's last entry
- * thereafter) and, unless `consumed` says otherwise, the leaf consumed exactly when it sees an event.
+ * thereafter) and, unless `paid` says otherwise, the exit id paid exactly when it sees an event.
  * `moved` makes a header no longer canonical once a read has used it.
  */
-const reads = (o: Partial<{ witness: boolean | boolean[]; settled: (Hash | null)[]; consumed: boolean; moved: boolean }>) => {
+const reads = (o: Partial<{ witness: boolean | boolean[]; settled: (Hash | null)[]; paid: boolean; moved: boolean }>) => {
 	const settled = o.settled ?? [null]
 	const witnesses = Array.isArray(o.witness) ? o.witness : [o.witness !== false]
 	let height = 10n
@@ -48,7 +48,7 @@ const reads = (o: Partial<{ witness: boolean | boolean[]; settled: (Hash | null)
 		}),
 		witness: async (_, at) => (use(at), nth(witnesses, at) ? W : undefined),
 		settledTx: async (_, at) => (use(at), eventAt(at)),
-		consumed: async (_, at) => (use(at), o.consumed ?? eventAt(at) !== null),
+		paid: async (_, at) => (use(at), o.paid ?? eventAt(at) !== null),
 	}
 	return Object.assign(io, { pinned, used })
 }
@@ -69,27 +69,29 @@ describe("exit tickets", () => {
 
 	it("gives identical tickets in one transaction successive occurrences", () => {
 		expect(messageIndices([h(5), h(5)], [h(7), h(5), h(5)])).toEqual([1, 2])
-		expect(() => messageIndices([h(5), h(5)], [h(5)])).toThrow(/RPC_INCONSISTENT/)
+		expect(messageIndices([h(5), h(5), h(6)], [h(5)])).toEqual([0, undefined, undefined])
 	})
 })
 
 describe("exitState", () => {
-	it("E1u is proving at the controlled pre-root read, ready once a witness exists, settled only by the exact pair's event", async () => {
+	it("E1u is proving at the controlled pre-root read, ready once a witness exists, settled once its exit id is paid", async () => {
 		expect(await exitState(reads({ witness: false }), T)).toEqual({ status: "proving" })
 		expect(await exitState(reads({}), T)).toEqual({ status: "ready", witness: W })
 		expect(await exitState(reads({ settled: [TX] }), T)).toEqual({ status: "settled", tx: TX })
+		// An identical exit's leaf may pay this id before an Outbox root covers this ticket's own leaf.
+		expect(await exitState(reads({ settled: [TX], witness: false }), T)).toEqual({ status: "settled", tx: TX })
 	})
 
-	it("reads a leaf the pinned header has not consumed as ready without looking for its event, whatever another branch holds", async () => {
-		const io = reads({ settled: [TX], consumed: false })
+	it("reads an exit id the pinned header has not paid as ready without looking for its event, whatever another branch holds", async () => {
+		const io = reads({ settled: [TX], paid: false })
 		const scan = vi.spyOn(io, "settledTx")
 		expect(await exitState(io, T)).toEqual({ status: "ready", witness: W })
 		expect(await exitStatus(io, T)).toBe("ready")
 		expect(scan).not.toHaveBeenCalled()
 	})
 
-	it("reads status from the consumed flag alone, never scanning for the settling transaction", async () => {
-		const io = reads({ settled: [TX] })
+	it("reads status from the paid flag alone, never scanning for the settling transaction", async () => {
+		const io = reads({ settled: [TX], witness: false })
 		const scan = vi.spyOn(io, "settledTx")
 		expect(await exitStatus(reads({ witness: false }), T)).toBe("proving")
 		expect(await exitStatus(reads({}), T)).toBe("ready")
@@ -98,18 +100,18 @@ describe("exitState", () => {
 		await expect(exitStatus(reads({ moved: true }), T)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
-	it("re-reads once, at a header no lower than the first, when the leaf is consumed but its event is missing, then reports the inconsistency", async () => {
-		const io = reads({ consumed: true, settled: [null, TX] })
+	it("re-reads once, at a header no lower than the first, when the exit id is paid but its event is missing, then reports the inconsistency", async () => {
+		const io = reads({ paid: true, settled: [null, TX] })
 		expect(await exitState(io, T)).toEqual({ status: "settled", tx: TX })
 		const [first, second] = io.pinned
 		expect(second?.floor).toBe(first?.at.number)
-		await expect(exitState(reads({ consumed: true }), T)).rejects.toThrow(/RPC_INCONSISTENT/)
+		await expect(exitState(reads({ paid: true }), T)).rejects.toThrow(/RPC_INCONSISTENT/)
 	})
 
 	it("reads one decision at one header, and refuses it when that header moved during the reads", async () => {
 		const io = reads({ settled: [TX] })
 		await exitState(io, T)
-		expect(io.used).toEqual([io.pinned[0]?.at, io.pinned[0]?.at, io.pinned[0]?.at])
+		expect(io.used).toEqual([io.pinned[0]?.at, io.pinned[0]?.at])
 		expect(io.holds).toHaveBeenCalledWith(io.pinned[0]?.at)
 		for (const o of [{ witness: false }, {}, { settled: [TX] }])
 			await expect(exitState(reads({ ...o, moved: true }), T)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
@@ -151,14 +153,14 @@ describe("settleWith", () => {
 			).toBe(other)
 	})
 
-	it("re-derives the witness at the re-read's own header: an event at the pair once the ticket is gone is not its settlement", async () => {
-		const gone = reads({ settled: [null, TX], witness: [true, false] })
-		await expect(
-			settleWith(gone, T, async () => {
+	it("finds a race's settlement by the exit id alone, with no witness at the re-read's header", async () => {
+		const raced = reads({ settled: [null, TX], witness: [true, false] })
+		expect(
+			await settleWith(raced, T, async () => {
 				throw new Error("reverted")
 			}),
-		).rejects.toThrow("reverted")
-		expect(gone.pinned).toHaveLength(2)
+		).toBe(TX)
+		expect(raced.pinned).toHaveLength(2)
 	})
 
 	it("leaves a broadcast send's error to that send's own floored re-read", async () => {

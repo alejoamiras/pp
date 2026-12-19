@@ -24,16 +24,15 @@ export async function allPages<T, C>(fetch: (after: C | undefined) => Promise<Pa
 
 /**
  * Each ticket's index among its transaction's L2→L1 messages, the index a membership witness
- * needs. Tickets arrive in emission order; the k-th ticket with a given message hash is the k-th
- * occurrence of that hash, so identical exits in one transaction stay distinct.
- *
- * @throws BridgeClientError `RPC_INCONSISTENT` when a ticket has no matching message left
+ * needs, or `undefined` for a ticket with no matching message left. Tickets arrive in emission order;
+ * the k-th ticket with a given message hash is the k-th occurrence of that hash, so identical exits in
+ * one transaction stay distinct.
  */
-export function messageIndices(ticketHashes: readonly Hex[], messagesInTx: readonly Hex[]): number[] {
+export function messageIndices(ticketHashes: readonly Hex[], messagesInTx: readonly Hex[]): (number | undefined)[] {
 	const used = new Set<number>()
 	return ticketHashes.map((h) => {
 		const i = messagesInTx.findIndex((m, j) => !used.has(j) && m.toLowerCase() === h.toLowerCase())
-		if (i < 0) throw new BridgeClientError("RPC_INCONSISTENT")
+		if (i < 0) return undefined
 		used.add(i)
 		return i
 	})
@@ -50,18 +49,24 @@ export type ExitReads<W extends ExitWitness = ExitWitness> = {
 	pin(floor?: bigint): Promise<ExitPin>
 	/** @throws BridgeClientError `RPC_INCONSISTENT` unless `at` is still the header at its height. */
 	holds(at: ExitPin): Promise<void>
-	/** The ticket's witness once an Outbox root at `at` covers it. */
+	/**
+	 * The witness a settle of unpaid `t` uses at `at`, once an Outbox root covers it: its own leaf, or one an
+	 * identical exit left free once that exit's settle consumed `t`'s.
+	 */
 	witness(t: ExitTicket, at: ExitPin): Promise<W | undefined>
 	/**
 	 * The transaction of the portal's `ExitSettled` under the ticket's exit id up to `at`, if any; the portal
-	 * emits one id at most once. Callers accept it only with {@link ExitReads.consumed} true at the same `at`:
+	 * emits one id at most once. Callers accept it only with {@link ExitReads.paid} true at the same `at`:
 	 * the scan is by number, so the event may come from a backend on another branch.
 	 * @throws BridgeClientError `RPC_INCONSISTENT` when that event's payee, amount or label is not the
 	 * ticket's, or its block is not canonical
 	 */
 	settledTx(t: ExitTicket, at: ExitPin): Promise<Hash | null>
-	/** Whether the Outbox had consumed the pair at `at`. */
-	consumed(w: ExitWitness, at: ExitPin): Promise<boolean>
+	/**
+	 * Whether the portal had paid the ticket's exit id at `at`. The id is the ticket's own, whichever Outbox leaf
+	 * paid it, so an identical exit paid at this ticket's leaf leaves it unpaid.
+	 */
+	paid(t: ExitTicket, at: ExitPin): Promise<boolean>
 }
 
 export type ExitState<W extends ExitWitness = ExitWitness> =
@@ -82,87 +87,73 @@ async function atOnePin<W extends ExitWitness, T>(
 }
 
 /**
- * The consumed flag at `at`, and the settling transaction only when consumed: the portal consumes a
- * leaf and emits its `ExitSettled` in one call, so an unconsumed leaf has no event on `at`'s branch.
- * Keyed by the leaf, it reads as unpaid an exit id the portal paid at another leaf carrying an identical
- * message; only the portal's `exitPaid` shows that.
+ * The paid flag at `at`, and the settling transaction only when paid: the portal marks an exit id paid and
+ * emits its `ExitSettled` in one call, so an unpaid id has no event on `at`'s branch.
  */
 async function settledAtPin<W extends ExitWitness>(
 	io: ExitReads<W>,
 	t: ExitTicket,
-	w: ExitWitness,
 	at: ExitPin,
-): Promise<{ tx: Hash | null; consumed: boolean }> {
-	if (!(await io.consumed(w, at))) return { tx: null, consumed: false }
-	return { tx: await io.settledTx(t, at), consumed: true }
+): Promise<{ tx: Hash | null; paid: boolean }> {
+	if (!(await io.paid(t, at))) return { tx: null, paid: false }
+	return { tx: await io.settledTx(t, at), paid: true }
 }
 
-/**
- * The transaction that settled `t`, read at a fresh header at or above `floor` with the ticket's
- * witness derived at that same header: an identical exit at the pair, where `t` itself is gone, is
- * not `t`'s settlement.
- */
+/** The transaction that settled `t`, read at a fresh header at or above `floor`. */
 export async function settledAt<W extends ExitWitness>(io: ExitReads<W>, t: ExitTicket, floor?: bigint): Promise<Hash | null> {
-	const [tx] = await atOnePin(io, floor, async (at) => {
-		const w = await io.witness(t, at)
-		return w ? (await settledAtPin(io, t, w, at)).tx : null
-	})
+	const [{ tx }] = await atOnePin(io, floor, (at) => settledAtPin(io, t, at))
 	return tx
 }
 
 /**
- * Each ticket's consumed flag and settling transaction at `at`, with each witness derived there; `null`
- * for a ticket with no witness at that header.
+ * Each ticket's paid flag and settling transaction at `at`.
  * @throws BridgeClientError `RPC_INCONSISTENT` unless `at` is still canonical once the reads end, or as `settledTx` does
  */
 export async function settledAllAt<W extends ExitWitness>(
 	io: ExitReads<W>,
 	tickets: readonly ExitTicket[],
 	at: ExitPin,
-): Promise<({ tx: Hash | null; consumed: boolean } | null)[]> {
-	const out: ({ tx: Hash | null; consumed: boolean } | null)[] = []
-	for (const t of tickets) {
-		const w = await io.witness(t, at)
-		out.push(w ? await settledAtPin(io, t, w, at) : null)
-	}
+): Promise<{ tx: Hash | null; paid: boolean }[]> {
+	const out: { tx: Hash | null; paid: boolean }[] = []
+	for (const t of tickets) out.push(await settledAtPin(io, t, at))
 	await io.holds(at)
 	return out
 }
 
-type Decision<W extends ExitWitness> = ExitState<W> | { status: "consumed"; witness: W }
+type Decision<W extends ExitWitness> = ExitState<W> | { status: "paid" }
 
 /**
- * Every read of one decision is bound to one header: the Outbox root and the consumed flag at its
- * hash, the event scan up to it. `settled` needs the portal's event under the ticket's exit id; a leaf
- * consumed with no such event at the same header (the consume and the event are one transaction) is
- * re-read once at a later header and then reported.
+ * Every read of one decision is bound to one header: the paid flag and the Outbox root at its hash, the event
+ * scan up to it. A paid exit is settled whether or not its own leaf has a root yet, since an identical exit's
+ * leaf may have paid it. `settled` needs the portal's event under the ticket's exit id; an id paid with no such
+ * event at the same header (the mark and the event are one transaction) is re-read once at a later header and
+ * then reported.
  * @throws BridgeClientError `RPC_INCONSISTENT` when the header moved during the reads, or as `settledTx` does
  */
 export async function exitState<W extends ExitWitness>(io: ExitReads<W>, t: ExitTicket): Promise<ExitState<W>> {
 	const [s, at] = await atOnePin(io, undefined, async (at): Promise<Decision<W>> => {
-		const witness = await io.witness(t, at)
-		if (!witness) return { status: "proving" }
-		const { tx, consumed } = await settledAtPin(io, t, witness, at)
+		const { tx, paid } = await settledAtPin(io, t, at)
 		if (tx) return { status: "settled", tx }
-		return consumed ? { status: "consumed", witness } : { status: "ready", witness }
+		if (paid) return { status: "paid" }
+		const witness = await io.witness(t, at)
+		return witness ? { status: "ready", witness } : { status: "proving" }
 	})
-	if (s.status !== "consumed") return s
+	if (s.status !== "paid") return s
 	const reread = await settledAt(io, t, at.number)
 	if (reread) return { status: "settled", tx: reread }
 	throw new BridgeClientError("RPC_INCONSISTENT")
 }
 
 /**
- * The ticket's status at one fresh header, without the history scan that finding its settling
- * transaction takes: the Outbox lets only the portal consume the leaf, and the portal does so only in
- * the call that settles it, so the consumed flag alone tells settled from ready.
+ * The ticket's status at one fresh header, without the history scan that finding its settling transaction
+ * takes: the portal marks an exit id paid only in the call that pays it, so the flag alone tells settled from
+ * the rest.
  * @throws BridgeClientError `RPC_INCONSISTENT` when the header moved during the reads
  */
 export async function exitStatus<W extends ExitWitness>(io: ExitReads<W>, t: ExitTicket): Promise<ExitStatus> {
 	const [status] = await atOnePin(io, undefined, async (at): Promise<ExitStatus> => {
-		const witness = await io.witness(t, at)
-		if (!witness) return "proving"
-		return (await io.consumed(witness, at)) ? "settled" : "ready"
+		if (await io.paid(t, at)) return "settled"
+		return (await io.witness(t, at)) ? "ready" : "proving"
 	})
 	return status
 }

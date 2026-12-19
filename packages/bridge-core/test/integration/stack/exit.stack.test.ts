@@ -46,16 +46,17 @@ describe("exit", () => {
 		})
 	})
 
-	it("E3 the two identical exits of one transaction take message indices 0 and 1 and both settle", async () => {
+	it("E3 the two identical exits of one transaction take message indices 0 and 1; one paid at the other's leaf leaves each reading its own status, and the other settles at the leaf left free", async () => {
 		await k.timed("E3", async () => {
 			expect(b.map((t) => t.messageIndexInTx)).toEqual([0, 1])
+			const [b0, b1] = b as [ExitTicket, ExitTicket]
+			await k.until(client, b1, "ready")
+			const crosswise = await k.settleAt(b0, b1)
+			expect([await client.exitStatus(b0), await client.exitStatus(b1)]).toEqual(["settled", "ready"])
 			const l1 = await sender(k.m)
-			const txs = []
-			for (const t of b) {
-				await k.until(client, t, "ready")
-				txs.push(await client.settle(t, l1))
-			}
-			expect(new Set(txs).size).toBe(2)
+			const own = await client.settle(b1, l1)
+			expect(own).not.toBe(crosswise)
+			expect(await client.settle(b0, l1)).toBe(crosswise)
 			for (const t of b) expect(await client.exitStatus(t)).toBe("settled")
 			expect(await k.balanceOf(payee)).toBe(30n)
 		})

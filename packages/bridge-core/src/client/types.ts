@@ -45,6 +45,10 @@ export type ExitTicket =
 	  }
 	| { kind: "public"; token: string; payee: Address; amount: bigint; l2TxHash: Hex; messageIndexInTx: number }
 
+/**
+ * `settled`: the portal paid the ticket's exit id; `ready`: unpaid, with a proven leaf carrying its message that the
+ * Outbox has not consumed; `proving`: unpaid, with no such leaf yet.
+ */
 export type ExitStatus = "proving" | "ready" | "settled"
 
 /** The addresses one bridge generation lives at; `id` keys sessions and journal records to it. */

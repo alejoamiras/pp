@@ -14,7 +14,7 @@ import {
 	getL2ToL1MessageLeafId,
 	type OutboxRootsReader,
 } from "@aztec-labs/stdlib/messaging"
-import { type ExecutionPayload, TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
+import { type ExecutionPayload, TxHash, type TxReceipt, TxStatus } from "@aztec-labs/stdlib/tx"
 import { exitContentV1, ragequitContentV1 } from "@pp/bridge-spec"
 import { type CosignExitV2, exitIdOf } from "@pp/bridge-spec/cosign"
 import {
@@ -43,6 +43,7 @@ import { guarded, innermostSource, neverSent, walletRefusal } from "./boundary"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
 import { allPages, type ExitPin, type ExitReads, type ExitWitness, messageIndices, settledAt, settleWith } from "./exits"
+import { type EffectAnchorer, type EffectPin, namesTx, PinHeaderMissingError, receiptFor } from "../chain/tx-effect"
 import { BlockNotServedError, isNotServed, retryLagging } from "./lagging"
 import { callPayload, sponsored } from "./payload"
 import { publicEventsPage } from "./public-events"
@@ -73,7 +74,15 @@ export const ticketExitId = (t: Pick<ExitTicket, "l2TxHash" | "messageIndexInTx"
 
 export type ExitNode = Pick<
 	AztecNode,
-	"getPublicLogsByTags" | "getTxReceipt" | "getL2ToL1Messages" | "getBlock" | "getCheckpointsData" | "getChainTips"
+	| "getPublicLogsByTags"
+	| "getTxReceipt"
+	| "getL2ToL1Messages"
+	| "getBlock"
+	| "getCheckpointsData"
+	| "getChainTips"
+	| "getBlockData"
+	| "getBlockHashMembershipWitness"
+	| "getTxEffectMembershipWitness"
 >
 
 export type ExitReader = Pick<PublicClient, "getLogs" | "request" | "simulateContract" | "waitForTransactionReceipt">
@@ -86,6 +95,8 @@ export type ExitContext = {
 	timing: ClientTiming
 	/** Without one, a settle that would send fails with `COSIGNER_MISSING`: no portal pays an unsigned exit. */
 	cosigner?: ExitCosigner
+	/** Proves a ticket's transaction effect at the anchor its events were read at. */
+	effects: Pick<EffectAnchorer, "anchored" | "ancestor">
 }
 
 const TICKET_EVENTS = { ragequit: "RagequitTicket", public: "PublicExitTicket" } as const
@@ -155,8 +166,11 @@ function bodyOf(kind: TicketKind, e: Record<string, unknown>): TicketBody {
 	return kind === "ragequit" ? { kind, ...common, label: integer(e.label) } : { kind, ...common }
 }
 
-/** A ticket event as the hub emitted it: what it says, its transaction, and its L2 block's number and hash. */
-export type TicketEvent = { body: TicketBody; tx: Hex; block: number; blockHash: Hex }
+/**
+ * A ticket event as the hub emitted it: what it says, its transaction, its L2 block's number and hash, and the node's
+ * tip every page of its listing was anchored at.
+ */
+export type TicketEvent = { body: TicketBody; tx: Hex; block: number; blockHash: Hex; anchor: EffectPin }
 
 type Found = TicketEvent
 
@@ -168,7 +182,7 @@ async function found(
 	c: ExitContext,
 	kind: TicketKind,
 	fromBlock: BlockNumber | undefined,
-	anchor: LogAnchor & { number: BlockNumber },
+	anchor: LogAnchor & { number: BlockNumber; hash: BlockHash },
 ): Promise<Found[]> {
 	const def = (await ticketEvents())[kind]
 	const contractAddress = AztecAddress.fromStringUnsafe(c.deployment.hub)
@@ -179,34 +193,47 @@ async function found(
 		const page = await publicEventsPage<Record<string, unknown>>(node, def, { contractAddress, fromBlock, toBlock, afterEvent })
 		return { items: page.events, next: page.next }
 	})
+	const at = { number: Number(anchor.number), hash: anchor.hash.toString() }
 	return events.map((e) => ({
 		body: bodyOf(kind, e.event),
 		tx: e.metadata.txHash.toString() as Hex,
 		block: Number(e.metadata.l2BlockNumber),
 		blockHash: e.metadata.l2BlockHash.toString() as Hex,
+		anchor: at,
 	}))
 }
-
-const sameTx = (h: { toString(): string } | undefined, tx: Hex) => h?.toString().toLowerCase() === tx.toLowerCase()
 
 /**
  * The node's receipt for `tx`, with its effect when the node has one.
  * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt, or its effect, names another transaction
  */
 async function receiptOf(c: ExitContext, tx: Hex) {
-	const receipt = await c.node.getTxReceipt(TxHash.fromString(tx), { includeTxEffect: true })
-	if (!sameTx(receipt.txHash, tx) || (receipt.txEffect && !sameTx(receipt.txEffect.txHash, tx)))
-		throw new BridgeClientError("RPC_INCONSISTENT")
+	const receipt = await receiptFor(c.node, TxHash.fromString(tx))
+	if (!receipt) throw new BridgeClientError("RPC_INCONSISTENT")
 	return receipt
+}
+
+/** Whether `receipt`'s effect stands at the anchor `group`'s listing was read at. */
+async function standsAt(c: ExitContext, group: readonly TicketEvent[], tx: Hex, receipt: TxReceipt): Promise<boolean> {
+	const pin = group[0]?.anchor
+	if (!pin) return true
+	try {
+		return (await c.effects.anchored(pin, TxHash.fromString(tx), receipt)) === "ok"
+	} catch (e) {
+		if (e instanceof PinHeaderMissingError) return false
+		throw e
+	}
 }
 
 /**
  * One transaction's tickets, each with its index among the transaction's own messages. `group` is
  * ticket events of `tx` in emission order, holding every event with each body it holds (one payee's
- * events qualify): identical bodies take the transaction's matching messages in turn.
+ * events qualify): identical bodies take the transaction's matching messages in turn. The messages are
+ * read from the effect once it stands at the listing's anchor, and an event with no matching message
+ * left in it is not a ticket: one stray event leaves the rest of the listing readable.
  * @throws BridgeClientError `RPC_INCONSISTENT` when the receipt names another transaction, is of another
  * block than the events by hash or number (an inclusion on another fork can order the messages otherwise),
- * or does not carry a ticket's message
+ * or its effect does not stand at the listing's anchor
  */
 export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly TicketEvent[]): Promise<ExitTicket[]> {
 	const receipt = await receiptOf(c, tx)
@@ -214,12 +241,16 @@ export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly T
 	const at = receipt.blockHash?.toString().toLowerCase()
 	if (group.some((f) => f.blockHash.toLowerCase() !== at || f.block !== receipt.blockNumber))
 		throw new BridgeClientError("RPC_INCONSISTENT")
+	if (!(await standsAt(c, group, tx, receipt))) throw new BridgeClientError("RPC_INCONSISTENT")
 	const messages = receipt.txEffect.l2ToL1Msgs.map((m) => m.toString() as Hex)
 	const indices = messageIndices(
 		group.map((f) => exitMessageHash(c.deployment, f.body).toString() as Hex),
 		messages,
 	)
-	return group.map((f, i) => ({ ...f.body, l2TxHash: tx, messageIndexInTx: indices[i] as number }))
+	return group.flatMap((f, i) => {
+		const index = indices[i]
+		return index === undefined ? [] : [{ ...f.body, l2TxHash: tx, messageIndexInTx: index }]
+	})
 }
 
 /**
@@ -227,8 +258,10 @@ export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly T
  * to the node's proposed tip, optionally only those paying `payee`, ordered by block. One chain-tips
  * answer gives both that tip and the finalized block, so both are of one branch; every page is anchored
  * at the tip's hash, so a backend without it fails the read. `finalized` is capped at the tip: every
- * event at or below it is in the answer and is final.
- * @throws BridgeClientError `RPC_INCONSISTENT` when the tips name no proposed block or no finalized one
+ * event at or below it is in the answer and is final, and carries the finalized block as its anchor, so a
+ * later reorg of the tip leaves it readable; that block is first proven in the tip's archive.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the tips name no proposed block or no finalized one, name a
+ * finalized block other than the genesis without its hash, or one that is not an ancestor of the tip
  */
 export async function exitTicketEvents(
 	c: ExitContext,
@@ -240,15 +273,49 @@ export async function exitTicketEvents(
 		throw new BridgeClientError("RPC_INCONSISTENT")
 	}
 	const anchor = { number: tips.proposed.number, hash: BlockHash.fromString(tips.proposed.hash) }
+	assertOneBranch(tips.finalized.block, anchor)
 	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
 	// One kind after the other: a listing is one request at a time, and a failure stops it.
 	const all: Found[] = []
 	for (const kind of ["ragequit", "public"] as const) all.push(...(await found(c, kind, from, anchor)))
 	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
-	const events = all
-		.filter((f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)))
-		.sort((x, y) => x.block - y.block)
+	const kept = all.filter(
+		(f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)),
+	)
+	const final = kept.some((f) => f.block <= finalized) ? await finalAnchor(c, tips.finalized.block, anchor) : undefined
+	const events = kept.map((f) => (final && f.block <= final.number ? { ...f, anchor: final } : f)).sort((x, y) => x.block - y.block)
 	return { events, finalized: Math.min(finalized, anchor.number) }
+}
+
+/**
+ * What a tips answer can state without a read: an honest node names every block but the genesis by hash, and its
+ * finalized block at the tip's height is the tip.
+ * @throws BridgeClientError `RPC_INCONSISTENT` otherwise
+ */
+function assertOneBranch(block: { number: number; hash: string }, tip: { number: number; hash: BlockHash }): void {
+	if (block.number > 0 && !block.hash) throw new BridgeClientError("RPC_INCONSISTENT")
+	if (block.number === tip.number && block.hash && !BlockHash.fromString(block.hash).equals(tip.hash))
+		throw new BridgeClientError("RPC_INCONSISTENT")
+}
+
+/**
+ * The finalized block as an anchor once it is proven in the tip's archive; at or above the tip, the tip is itself
+ * final and stays the anchor.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the block is not an ancestor of the tip
+ */
+async function finalAnchor(
+	c: ExitContext,
+	block: { number: number; hash: string },
+	tip: { number: number; hash: BlockHash },
+): Promise<EffectPin | undefined> {
+	if (block.number >= tip.number || !block.hash) return undefined
+	const hash = BlockHash.fromString(block.hash)
+	const header = await c.effects.ancestor({ number: tip.number, hash: tip.hash.toString() }, hash).catch((e: unknown) => {
+		if (e instanceof PinHeaderMissingError) return "absent" as const
+		throw e
+	})
+	if (typeof header === "string" || header.getBlockNumber() !== block.number) throw new BridgeClientError("RPC_INCONSISTENT")
+	return { number: block.number, hash: hash.toString() }
 }
 
 /** Ticket events grouped by transaction, in the order each transaction first appears. */
@@ -261,8 +328,8 @@ export function byTransaction(events: readonly TicketEvent[]): [Hex, TicketEvent
 /**
  * The hub's exit tickets for the deployment's token, from L2 block `fromBlock` (default: the first)
  * on, optionally only those paying `payee`: chain data alone. One ticket per message, so identical
- * exits in one transaction stay distinct.
- * @throws BridgeClientError `RPC_INCONSISTENT` when a ticket's transaction does not carry its message
+ * exits in one transaction stay distinct; an event that no message of its transaction's effect carries is skipped.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when a ticket's transaction effect does not stand at the listing's anchor
  */
 export async function exitTickets(c: ExitContext, a: { payee?: Address; fromBlock?: bigint }): Promise<ExitTicket[]> {
 	const { events } = await exitTicketEvents(c, a)
@@ -308,6 +375,8 @@ async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<C
 	const checkpointNumber = (await viewAt(c, w.at, rollup, ROLLUP_READS, "getProvenCheckpointNumber")) as bigint
 	const archiveRoot = (await viewAt(c, w.at, rollup, ROLLUP_READS, "archiveAt", [checkpointNumber])) as Hex
 	const messageHash = exitMessageHash(c.deployment, t).toString() as Hex
+	// The client names the exit id and message here, which only a blind local signer may accept: a policy signer
+	// derives both from the verified effect itself.
 	const exitId = ticketExitId(t)
 	const signature = await c.cosigner.signExit({ teeRegistry, archiveRoot, messageHash, exitId })
 	return { checkpointNumber, exitId, signature }
@@ -381,6 +450,68 @@ async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<Exit
 	}
 }
 
+/** Whether the Outbox had consumed the witness's `(epoch, leafId)` at `at`. */
+const consumedAt = (c: ExitContext, w: ExitWitness, at: ExitPin) => outboxAt(c, at, "hasMessageBeenConsumedAtEpoch", [w.epoch, w.leafId])
+
+/** Whether the portal had paid the ticket's exit id at `at`. */
+const paidAt = async (c: ExitContext, t: ExitTicket, at: ExitPin) =>
+	(await viewAt(c, at, c.deployment.portal, PROCESSOR_PORTAL_ABI, "exitPaid", [ticketExitId(t)])) === true
+
+/**
+ * Another group member's proof at `at`. A member whose transaction the node no longer holds, as after a reorg of an
+ * unfinalized block, has no canonical leaf there, so it neither frees nor takes one.
+ */
+const memberProof = (c: ExitContext, x: ExitTicket, at: ExitPin) =>
+	proofOf(c, x, at).catch((e: unknown) => {
+		if (e instanceof BridgeClientError && e.code === "TICKET_NOT_FOUND") return undefined
+		throw e
+	})
+
+const sameTicket = (a: ExitTicket, b: ExitTicket) =>
+	a.l2TxHash.toLowerCase() === b.l2TxHash.toLowerCase() && a.messageIndexInTx === b.messageIndexInTx
+
+/**
+ * Every ticket carrying `t`'s message (same kind, payee, amount and label), from the deployment's first block, in
+ * listing order: by block, then by message index.
+ */
+async function identicalGroup(c: ExitContext, t: ExitTicket): Promise<ExitTicket[]> {
+	const message = exitMessageHash(c.deployment, t)
+	const { events } = await exitTicketEvents(c, { payee: t.payee })
+	const same = events.filter((e) => exitMessageHash(c.deployment, e.body).equals(message))
+	const out: ExitTicket[] = []
+	for (const [tx, group] of byTransaction(same)) out.push(...(await exitTicketsInTx(c, tx, group)))
+	return out
+}
+
+/**
+ * The witness a settle of unpaid `t` uses at `at`: its own leaf while the Outbox has not consumed it. An identical
+ * exit's settle can consume that leaf, and the portal pays an exit id at any leaf carrying its message, so `t` then
+ * takes a leaf of its group that a paid member left unconsumed: the k-th displaced member, in listing order, takes
+ * the k-th free leaf, so no two members take one leaf. Each settle pays one id and consumes one leaf, so free leaves
+ * number the displaced members; one whose root is not posted yet leaves its taker proving.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when `t` is displaced but the node's listing does not hold it
+ */
+async function settleWitness(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<ExitProof | undefined> {
+	const own = await proofOf(c, t, at)
+	if (!own || !(await consumedAt(c, own, at))) return own
+	const displaced: ExitTicket[] = []
+	const free: ExitProof[] = []
+	for (const x of await identicalGroup(c, t)) {
+		if (sameTicket(x, t)) {
+			displaced.push(x)
+			continue
+		}
+		const w = await memberProof(c, x, at)
+		if (!w) continue
+		const [paid, consumed] = await Promise.all([paidAt(c, x, at), consumedAt(c, w, at)])
+		if (!paid && consumed) displaced.push(x)
+		else if (paid && !consumed) free.push(w)
+	}
+	const k = displaced.findIndex((x) => sameTicket(x, t))
+	if (k < 0) throw new BridgeClientError("RPC_INCONSISTENT")
+	return free[k]
+}
+
 type FullBlock = BlockResponse<{ includeTransactions: true }>
 type Checkpoints = Awaited<ReturnType<ExitNode["getCheckpointsData"]>>
 type EpochMessages = Awaited<ReturnType<ExitNode["getL2ToL1Messages"]>>
@@ -434,7 +565,7 @@ function inItsCheckpoint(block: FullBlock, cp: Checkpoints[number]): boolean {
 function atPosition(block: FullBlock, tx: Hex, receipt: Placement): boolean {
 	const body: FullBlock["body"] | undefined = block.body
 	const at = receipt.txIndexInBlock === undefined ? undefined : body?.txEffects[receipt.txIndexInBlock]
-	return sameTx(at?.txHash, tx) && block.hash.toString().toLowerCase() === receipt.blockHash?.toString().toLowerCase()
+	return namesTx(at?.txHash, tx) && block.hash.toString().toLowerCase() === receipt.blockHash?.toString().toLowerCase()
 }
 
 /** Whether a settle event pays what the ticket's message carries; a public exit settles under label 0. */
@@ -442,8 +573,8 @@ const paysTicket = (t: ExitTicket, e: { payee?: Address; amount?: bigint; label?
 	e.payee !== undefined && isAddressEqual(e.payee, t.payee) && e.amount === t.amount && e.label === (t.kind === "ragequit" ? t.label : 0n)
 
 /**
- * The chain reads `exitState` and `settleWith` run on: the Outbox's consumed flag at the witness's `(epoch, leafId)`,
- * and the portal's `ExitSettled` under the ticket's exit id.
+ * The chain reads `exitState` and `settleWith` run on: the portal's `exitPaid` and its `ExitSettled`, both under
+ * the ticket's exit id.
  */
 export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 	const d = c.deployment
@@ -459,7 +590,7 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 				isNotServed,
 			),
 		holds: (at) => assertCanonical(c, at.number, at.hash),
-		witness: (t, at) => proofOf(c, t, at),
+		witness: (t, at) => settleWitness(c, t, at),
 		settledTx: async (t, at) => {
 			const exitId = ticketExitId(t)
 			const [log] = await windowedLogs(d.deployBlock, at.number, true, async (fromBlock, toBlock) => {
@@ -474,7 +605,7 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 			await assertCanonical(c, log.blockNumber, log.blockHash)
 			return log.transactionHash
 		},
-		consumed: (w, at) => outboxAt(c, at, "hasMessageBeenConsumedAtEpoch", [w.epoch, w.leafId]),
+		paid: (t, at) => paidAt(c, t, at),
 	}
 }
 
