@@ -107,6 +107,27 @@ contract ExitPathsTest is PortalFixture {
         }
     }
 
+    /// The guardian's sweeps that land, of a stray the clone holds and of its ether, make no
+    /// state-changing call into the clone's token and leave its balance as it was: the fuzzed calls
+    /// above rarely land one, as their amounts run to the reserve.
+    function testFuzz_landedSweepsPayTheUnderlyingNothing(uint256 amount) public {
+        amount = bound(amount, 1, HELD);
+        address to = makeAddr("swept to");
+        uint256 held = token.balanceOf(address(portal));
+        bytes[2] memory sweeps = [
+            abi.encodeCall(ProcessorPortalImpl.sweep, (address(stray), to, amount)),
+            abi.encodeCall(ProcessorPortalImpl.sweepNative, (to, amount))
+        ];
+        for (uint256 i; i < sweeps.length; ++i) {
+            (bool ok, bytes[] memory calls) = _tokenCalls(GUARDIAN, sweeps[i]);
+            assertTrue(ok, "a guardian's sweep reverted");
+            assertEq(calls.length, 0, "a sweep called into the token");
+        }
+        assertEq(stray.balanceOf(to), amount, "the stray swept");
+        assertEq(to.balance, amount, "the ether swept");
+        assertEq(token.balanceOf(address(portal)), held, "a sweep moved the clone's token");
+    }
+
     /// The guardian's sweep of the clone's own token is refused for any recipient and any amount up to
     /// all the clone holds; only the recipient and zero-amount checks come first. A stranger is refused
     /// before them (ProcessorPortalFuzzTest's `testFuzz_sweep_refusesEveryOtherCaller`), and a second
