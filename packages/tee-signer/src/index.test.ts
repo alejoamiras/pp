@@ -4,7 +4,7 @@ import { cosignExitDigestV2 } from "@pp/bridge-spec/cosign"
 import { type Address, bytesToHex, type Hex, hexToBigInt, parseSignature, recoverAddress, size, slice } from "viem"
 import { privateKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
-import { attestationUserData, DEV_ENCLAVE_KEY, LOCAL_PCR0, LocalEnclave, mockAttestation } from "./index"
+import { attestationUserData, DEV_ENCLAVE_ENC_POINT, DEV_ENCLAVE_KEY, LOCAL_PCR0, LocalEnclave, mockAttestation } from "./index"
 
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
 const inputOf = (c: (typeof vectors.cases)[number]) => ({
@@ -23,6 +23,34 @@ describe("LocalEnclave", () => {
 			(hexToBigInt(bytesToHex(sha256(utf8("pp.tee-signer.dev-enclave-key.v1")))) % (N - 1n)) + 1n,
 		)
 		expect(LOCAL_PCR0).toBe(bytesToHex(sha384(utf8("pp.tee-signer.local-pcr0.v1"))))
+	})
+
+	it("registers an encryption key that is a P-256 point, hashed to the curve from a public tag", async () => {
+		const P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn
+		const B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn
+		const pow = (base: bigint, e: bigint) => {
+			let r = 1n
+			for (let b = base % P, k = e; k > 0n; k >>= 1n, b = (b * b) % P) if (k & 1n) r = (r * b) % P
+			return r
+		}
+		// Try-and-increment: the first counter whose hashed x has a square right-hand side, then the even root.
+		const tag = utf8("pp.tee-signer.dev-enclave-enc-point.v1")
+		const rhsOf = (x: bigint) => (((x * x * x - 3n * x + B) % P) + P) % P
+		const counter = [...Array(256).keys()].find((c) => {
+			const x = hexToBigInt(bytesToHex(sha256(new Uint8Array([...tag, c])))) % P
+			return pow(rhsOf(x), (P - 1n) / 2n) === 1n
+		})!
+		const x = hexToBigInt(bytesToHex(sha256(new Uint8Array([...tag, counter])))) % P
+		const root = pow(rhsOf(x), (P + 1n) / 4n)
+		const y = root % 2n === 0n ? root : P - root
+		expect([hexToBigInt(DEV_ENCLAVE_ENC_POINT.x), hexToBigInt(DEV_ENCLAVE_ENC_POINT.y)]).toEqual([x, y])
+		expect([enclave.keys.encPubKeyX, enclave.keys.encPubKeyY]).toEqual([DEV_ENCLAVE_ENC_POINT.x, DEV_ENCLAVE_ENC_POINT.y])
+		const raw = new Uint8Array([
+			4,
+			...Buffer.from(enclave.keys.encPubKeyX.slice(2), "hex"),
+			...Buffer.from(enclave.keys.encPubKeyY.slice(2), "hex"),
+		])
+		await expect(crypto.subtle.importKey("raw", raw, { name: "ECDH", namedCurve: "P-256" }, true, [])).resolves.toBeDefined()
 	})
 
 	it.each(vectors.cases.map((c, i) => [i, c] as const))(

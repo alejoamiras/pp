@@ -5,7 +5,7 @@
  */
 import { type CosignExitV2, cosignExitDigestV2 } from "@pp/bridge-spec/cosign"
 import { sha256 } from "@noble/hashes/sha2"
-import { type Address, bytesToHex, concat, type Hex, hexToBytes, isHex, keccak256, padHex, slice, stringToHex } from "viem"
+import { type Address, bytesToHex, concat, type Hex, hexToBytes, isHex, keccak256, slice, stringToHex } from "viem"
 import { privateKeyToAccount, sign } from "viem/accounts"
 
 /**
@@ -16,6 +16,16 @@ export const DEV_ENCLAVE_KEY: Hex = "0x935f0478bdf532731e729233e07bbb7b63ac7b27f
 
 /** The 48-byte PCR0 a local `TeeRegistry` pins: `sha384("pp.tee-signer.local-pcr0.v1")`. Never a real image's. */
 export const LOCAL_PCR0: Hex = "0x6c46ecfc3b40e750e6c4516eb40b17ef00cb78685849f0e3432a3b7c5bcb8081d1e00e3aec74472dced21dd1a44efba2"
+
+/**
+ * The P-256 encryption key a local enclave registers, hashed to the curve so that no one knows its private scalar.
+ * Try-and-increment over `sha256(tag ‖ counter)` with the tag `pp.tee-signer.dev-enclave-enc-point.v1`: the first
+ * `x` whose `x³ − 3x + b` is a square, then the even root.
+ */
+export const DEV_ENCLAVE_ENC_POINT = {
+	x: "0x59d3e03b7ff7de0ef4526411105423eb97db74d78f2778eac462002f5c45d5e3",
+	y: "0x952ce3d77f9a66d380cecbfbfbae1fb5a7ad7b414403f405990ec06d62fc836e",
+} as const satisfies { x: Hex; y: Hex }
 
 /** `TEERegistrationLib.ATTESTATION_USER_DATA_DOMAIN`: `bytes12("oxide-tee/v1")`, kept from upstream. */
 const USER_DATA_DOMAIN: Hex = stringToHex("oxide-tee/v1", { size: 12 })
@@ -50,16 +60,17 @@ export class LocalEnclave {
 	readonly keys: TeeKeys
 	readonly #privateKey: Hex
 
-	/**
-	 * No sealed channel exists yet, so the encryption key is the zero pair: the registry binds it into the
-	 * user data and never checks it is a point.
-	 */
 	constructor(privateKey: Hex) {
 		const account = privateKeyToAccount(exact(privateKey, 32, "privateKey"))
 		this.#privateKey = privateKey
 		this.address = account.address
 		const pub = account.publicKey
-		this.keys = { pubKeyX: slice(pub, 1, 33), pubKeyY: slice(pub, 33, 65), encPubKeyX: padHex("0x0"), encPubKeyY: padHex("0x0") }
+		this.keys = {
+			pubKeyX: slice(pub, 1, 33),
+			pubKeyY: slice(pub, 33, 65),
+			encPubKeyX: DEV_ENCLAVE_ENC_POINT.x,
+			encPubKeyY: DEV_ENCLAVE_ENC_POINT.y,
+		}
 		// Guards against drift between viem's address and TEERegistrationLib.teeAddress.
 		if (slice(keccak256(concat([this.keys.pubKeyX, this.keys.pubKeyY])), 12) !== this.address.toLowerCase())
 			throw new Error("the registry would key this signer under another address")

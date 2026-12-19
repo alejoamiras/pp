@@ -14,7 +14,7 @@ import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { ANVIL_MNEMONIC, anvilKey } from "@pp/bridge-core/sandbox"
 import { DEMO_SENDER_ADDRESS, DEMO_SENDER_INDEX } from "@pp/local-stack/accounts"
-import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
+import { DEV_ENCLAVE_ENC_POINT, DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { securityHeaders } from "../src/build/headers.ts"
 import { GUARD_PASSED, TARGET_FILE } from "../src/build/plugins.ts"
 import { sponsoredFpcAddress } from "../src/build/sponsored-fpc.ts"
@@ -112,9 +112,17 @@ function checkDemoSender(kind: Kind, files: Output[]): void {
 	}
 }
 
-/** The exit cosigner's positive control and its absences: only the local stack build signs with the dev enclave key. */
+/**
+ * The exit cosigner's positive control and its absences: only the local stack build carries the dev enclave key and
+ * its encryption point.
+ */
 function checkExitCosigner(kind: Kind, files: Output[]): void {
-	const markers = { sentinel: EXIT_COSIGNER_SENTINEL, "dev enclave key": DEV_ENCLAVE_KEY.slice(2) }
+	const markers = {
+		sentinel: EXIT_COSIGNER_SENTINEL,
+		"dev enclave key": DEV_ENCLAVE_KEY.slice(2),
+		"dev enclave encryption point x": DEV_ENCLAVE_ENC_POINT.x.slice(2),
+		"dev enclave encryption point y": DEV_ENCLAVE_ENC_POINT.y.slice(2),
+	}
 	for (const [what, needle] of Object.entries(markers)) {
 		const found = holding(files, needle)
 		if (kind === "local" && found.length === 0) throw new Error(`the local stack build lost the exit cosigner's ${what}`)
@@ -189,7 +197,7 @@ async function main(): Promise<void> {
 			"testnet build: its receipt and header set are its target's; connect-src names the node and the L1 RPC alone; no expected value or description in the output",
 		)
 		console.log("demo sender: sentinel and address in the local stack build only; no build holds its key or the anvil mnemonic")
-		console.log("exit cosigner: sentinel and dev enclave key in the local stack build only")
+		console.log("exit cosigner: sentinel, dev enclave key and encryption point in the local stack build only")
 	} finally {
 		rmSync(work, { recursive: true, force: true })
 	}
