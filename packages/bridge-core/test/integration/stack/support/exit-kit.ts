@@ -2,14 +2,14 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
-import { type Address, erc20Abi } from "viem"
+import { type Address, erc20Abi, type Hash } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, expect } from "vitest"
 import { tokenBridgeHubArtifact } from "../../../../src/artifacts"
 import { localCosigner } from "../../../../scripts/local-cosigner"
 import { effectAnchorer } from "../../../../src/chain/tx-effect"
 import { type BridgeClient, clientIo, createBridgeClient } from "../../../../src/client/bridge-client"
-import type { ExitCosigner } from "../../../../src/client/exits-chain"
+import { cosignAll, type ExitContext, type ExitCosigner, settleData } from "../../../../src/client/exits-chain"
 import { namedDeployment, verifyDeployment } from "../../../../src/client/deployment"
 import { exitReads } from "../../../../src/client/exits-chain"
 import { callPayload, sponsored } from "../../../../src/client/payload"
@@ -46,6 +46,42 @@ export function oneTransaction(payloads: readonly ExecutionPayload[]): Execution
 	)
 	return mergeExecutionPayloads([first, ...claims])
 }
+
+type Stack = ReturnType<typeof attached>
+
+/** The context the client's exit reads run in, co-signing with the local stack's dev key. */
+async function exitContextOn(m: Stack): Promise<ExitContext> {
+	const io = clientIo(m, memoryStore().store)
+	const deployment = { ...(await verifyDeployment(io.reader, io.node, namedDeployment(m))), maxBatch: 1 }
+	const effects = effectAnchorer(io.node)
+	return { deployment, reader: io.reader, node: io.node, timing: LOCAL_TIMING, effects, cosigner: localCosigner(m) }
+}
+
+/** The ticket's Outbox witness, read the way `exitStatus` reads it. */
+async function witnessOn(m: Stack, t: ExitTicket) {
+	const io = exitReads(await exitContextOn(m))
+	return io.witness(t, await io.pin())
+}
+
+/** Settles `t`'s exit id at the Outbox leaf of `leafOf`, an identical exit, as any caller with `t`'s co-signature may. */
+async function settleAtOn(m: Stack, t: ExitTicket, leafOf: ExitTicket): Promise<Hash> {
+	const c = await exitContextOn(m)
+	const io = exitReads(c)
+	const w = await io.witness(leafOf, await io.pin())
+	if (!w) throw new Error("no Outbox root covers the leaf's ticket yet")
+	const [cosign] = await cosignAll(c, [{ t, w }])
+	const l1 = await sender(m)
+	const data = settleData(t, w, cosign!)
+	const hash = await l1.sendTransaction({ account: l1.account!, chain: l1.chain, to: c.deployment.portal, data })
+	expect((await l1Client(m).waitForTransactionReceipt({ hash })).status).toBe("success")
+	return hash
+}
+
+/** The kit's reads and sends that need only the stack. */
+const reads = (m: Stack) => ({
+	witness: (t: ExitTicket) => witnessOn(m, t),
+	settleAt: (t: ExitTicket, leafOf: ExitTicket) => settleAtOn(m, t, leafOf),
+})
 
 /** One exit file's setup on the attached stack: a device its hooks start and stop, and the fixtures its cases share. */
 export function exitKit(name: string) {
@@ -117,14 +153,6 @@ export function exitKit(name: string) {
 		}
 	}
 
-	/** The ticket's Outbox witness, read the way `exitStatus` reads it. */
-	async function witness(t: ExitTicket) {
-		const io = clientIo(m, memoryStore().store)
-		const deployment = { ...(await verifyDeployment(io.reader, io.node, namedDeployment(m))), maxBatch: 1 }
-		const reads = exitReads({ deployment, reader: io.reader, node: io.node, timing: LOCAL_TIMING, effects: effectAnchorer(io.node) })
-		return reads.witness(t, await reads.pin())
-	}
-
 	/**
 	 * Drives blocks with Ethereum transfers, each owing the heartbeat two beats, until the Aztec tip
 	 * sits in an epoch after `epoch`: the next transaction then lands in a later epoch.
@@ -160,5 +188,5 @@ export function exitKit(name: string) {
 		}
 	}
 
-	return { m, seed, chain, dev: () => dev, client, clientWith, claimed, ragequit, until, witness, intoLaterEpoch, balanceOf, timed }
+	return { m, seed, chain, dev: () => dev, client, clientWith, claimed, ragequit, until, intoLaterEpoch, balanceOf, timed, ...reads(m) }
 }
