@@ -1,0 +1,25 @@
+# @pp/tee-enclave
+
+The enclave runtime, vendored from Oxide (commit 65a5c813; see the repository's `NOTICE`). `src/main.ts` is the process
+a Nitro enclave image runs: it generates a secp256k1 signing key and a P-256 encryption key, fetches an attestation that
+commits to both (Oxide's `nsm-attest` helper over the NSM device), starts one worker per core, and serves framed JSON-RPC
+on TCP loopback (`OXIDE_TEE_LISTEN_PORT`, default 5001) for a vsock bridge beside it.
+
+| File | What |
+|---|---|
+| `framing.ts` | `[4-byte length][payload]` frames, capped at 9 MiB |
+| `codec.ts` | the method table and envelopes; only `getAttestation` is in the table, and every other name is refused at decode |
+| `encryption.ts` | HPKE (P-256, HKDF-SHA256, AES-128-GCM) requests, optionally bound to caller-supplied domain bytes; responses framed nonce ‖ ciphertext+tag, the nonce drawn per response |
+| `rpc.ts` | plaintext and sealed dispatch; never throws, and every error becomes a capped error response |
+| `worker-pool.ts`, `worker-entry.ts`, `worker-data.ts` | the workers, each booting Barretenberg (WASM) over the shared keys; a worker that dies takes the process down |
+| `libsecp256k1-signer.ts`, `signature-budget.ts`, `signer-with-budget.ts` | the native secp256k1 signer and the cross-worker cap on its signatures |
+
+The enclave image runs everything here, so the package exports nothing. No other workspace may depend on or import it,
+and its runtime sources load no workspace but `@pp/tee-policy` (`scripts/ci-cd/tee-fence.test.ts`). The signer loads `secp256k1/bindings.js`
+and fails at import when the native addon is missing, never falling back to pure-JS `elliptic`. `secp256k1` is on Bun's
+default trusted list, so its `node-gyp-build || exit 0` install script runs with no `trustedDependencies` entry and swallows
+a failed build; the tarball's prebuilds cover linux-x64 (glibc and musl), darwin-arm64 and win32-x64. Those prebuilt
+binaries serve host tests only: the enclave image must compile the addon from source.
+
+Test: `bun run --cwd packages/tee-enclave test` (Vitest on Bun; loopback sockets on an OS-chosen port, and Bun worker
+threads that run the TypeScript sources directly).

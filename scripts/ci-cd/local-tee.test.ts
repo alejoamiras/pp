@@ -1,81 +1,59 @@
 import { expect, test } from "bun:test"
-import { existsSync, readFileSync, statSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { fakeRepo, liveRepo, type Repo, reached, unresolvedEdges } from "./import-graph"
 
 /**
  * The local stack's enclave registry registers any key against mock attestation contracts, and the dev enclave key
  * is public, so neither may be in reach of a path that deploys to a public chain. bridge-core's `local-tee` is the
- * one module that deploys the mocks and registers the key, and `@pp/tee-signer` holds the key. This walks the static
- * imports from every non-test source file of the testnet and sepolia-fork packages, through relative specifiers and
- * `@pp/*` ones by their workspace's export under Bun (Bun's scan, so type-only imports load nothing), and refuses
- * either module in reach, or a reached file naming a mock contract or the key. A computed `import()`, a spawned
- * script and a file read by path are not followed.
+ * one module that deploys the mocks and registers the key, and `@pp/tee-signer` holds the key. This walks the imports
+ * of every non-test source of the testnet and sepolia-fork packages (what the walk follows, and what it does not, is
+ * in `import-graph.ts`) and refuses either module in reach, a reached file naming a mock contract or the key, and an
+ * import the walk cannot follow.
  */
-const ROOT = join(import.meta.dir, "..", "..")
 const LOCAL_TEE = "packages/bridge-core/scripts/deploy/local-tee.ts"
 const TEE_SIGNER = "packages/tee-signer/"
-const SOURCE = /\.(ts|tsx|mts)$/
-const TEST = /\.(test|spec)\.tsx?$/
-const DEV_KEY = /DEV_ENCLAVE_KEY: Hex = "(0x[0-9a-f]{64})"/.exec(readFileSync(join(ROOT, TEE_SIGNER, "src/index.ts"), "utf8"))?.[1]
-const NAMED = ["MockNitroValidator", "MockCertManager", DEV_KEY ?? "the dev key"]
+const PUBLIC_PATHS = ["packages/testnet/", "packages/sepolia-fork/"]
 
-/** The repo file a relative specifier names, by TypeScript's extension and index rules. */
-function resolveFile(base: string): string | undefined {
-	const stem = base.replace(/\.js$/, "")
-	return [base, `${stem}.ts`, `${stem}.tsx`, join(base, "index.ts")].find(
-		(c) => existsSync(join(ROOT, c)) && statSync(join(ROOT, c)).isFile(),
-	)
+/** The dev key as `@pp/tee-signer` declares it, or undefined when the declaration no longer matches. */
+const devKey = (repo: Repo) => /DEV_ENCLAVE_KEY: Hex = "(0x[0-9a-f]{64})"/.exec(repo.read(`${TEE_SIGNER}src/index.ts`))?.[1]
+
+/** What the non-test sources under `dir` reach of the mock registry or the dev key, or cannot be followed to. */
+export function leaks(repo: Repo, dir: string): string[] {
+	const named = ["MockNitroValidator", "MockCertManager", devKey(repo) ?? "the dev key"]
+	const files = [...reached(repo, dir)]
+	return [
+		...files.filter((f) => f === LOCAL_TEE || f.startsWith(TEE_SIGNER)).map((f) => `${f} is in reach of ${dir}`),
+		...files.flatMap((f) => named.filter((name) => repo.read(f).includes(name)).map((name) => `${f} names ${name}`)),
+		...unresolvedEdges(repo, files),
+	]
 }
 
-/** The conditions a Bun process matches, first to last; `browser` is not one of them. */
-const CONDITIONS = ["bun", "import", "node", "default"]
-
-/** The file `@pp/<pkg><sub>` loads under Bun. */
-function exportOf(pkg: string, sub: string): string {
-	const exports = JSON.parse(readFileSync(join(ROOT, "packages", pkg, "package.json"), "utf8")).exports
-	const entry = typeof exports === "string" && sub === "" ? exports : exports?.[`.${sub}`]
-	const target = typeof entry === "string" ? entry : CONDITIONS.map((c) => entry?.[c]).find((t) => typeof t === "string")
-	if (typeof target !== "string") throw new Error(`@pp/${pkg}${sub} names no export this walk can follow`)
-	return join("packages", pkg, target)
-}
-
-function importsOf(file: string): string[] {
-	const code = readFileSync(join(ROOT, file), "utf8").replace(/^#!.*/, "")
-	return new Bun.Transpiler({ loader: file.endsWith(".tsx") ? "tsx" : "ts" }).scanImports(code).flatMap(({ path }) => {
-		if (path.startsWith(".")) return resolveFile(join(dirname(file), path)) ?? []
-		const [, pkg, sub] = /^@pp\/([\w-]+)(\/.*)?$/.exec(path) ?? []
-		return pkg ? [exportOf(pkg, sub ?? "")] : []
+test("leaks flags the signer, a mock named in reach and an import the walk cannot follow", () => {
+	const key = `0x${"ab".repeat(32)}`
+	const repo = fakeRepo({
+		"packages/tee-signer/package.json": JSON.stringify({ name: "@pp/tee-signer", exports: { ".": "./src/index.ts" } }),
+		"packages/tee-signer/src/index.ts": `export const DEV_ENCLAVE_KEY: Hex = "${key}"`,
+		"packages/testnet/src/cli.ts": `import "./a"\nimport "@pp/missing"`,
+		"packages/testnet/src/a.ts": `import "@pp/tee-signer"\nimport "./gone"\nexport const v = "MockCertManager"`,
+		"packages/testnet/src/cli.test.ts": `import "../../bridge-core/scripts/deploy/local-tee"`,
 	})
-}
+	expect(leaks(repo, "packages/testnet/").sort()).toEqual([
+		"packages/tee-signer/src/index.ts is in reach of packages/testnet/",
+		`packages/tee-signer/src/index.ts names ${key}`,
+		"packages/testnet/src/a.ts imports ./gone, which the walk cannot resolve",
+		"packages/testnet/src/a.ts names MockCertManager",
+		"packages/testnet/src/cli.ts imports @pp/missing, which the walk cannot resolve",
+	])
+})
 
-/** Every repo file the non-test sources under `dir` load, transitively, `dir`'s own included. */
-function reached(dir: string): Set<string> {
-	const queue = [...new Bun.Glob("**/*.{ts,tsx,mts}").scanSync({ cwd: join(ROOT, dir) })]
-		.filter((f) => !f.includes("node_modules/") && !TEST.test(f))
-		.map((f) => join(dir, f))
-	const seen = new Set<string>()
-	for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
-		if (seen.has(file)) continue
-		seen.add(file)
-		if (SOURCE.test(file)) queue.push(...importsOf(file))
-	}
-	return seen
-}
-
-const leaks = (files: Set<string>) => [
-	...[...files].filter((f) => f === LOCAL_TEE || f.startsWith(TEE_SIGNER)),
-	...[...files].flatMap((f) =>
-		NAMED.filter((name) => readFileSync(join(ROOT, f), "utf8").includes(name)).map((name) => `${f} names ${name}`),
-	),
-]
+const live = liveRepo()
 
 test("the testnet and sepolia-fork packages reach neither the mock enclave registry nor the dev enclave key", () => {
-	expect(DEV_KEY).toBeDefined()
-	for (const dir of ["packages/testnet", "packages/sepolia-fork"]) expect(leaks(reached(dir)), dir).toEqual([])
+	expect(devKey(live)).toBeDefined()
+	for (const dir of PUBLIC_PATHS) expect(leaks(live, dir), dir).toEqual([])
 })
 
 test("the walk sees the local stack reach both, through bridge-core's export", () => {
-	const stack = reached("packages/local-stack/src")
+	const stack = reached(live, "packages/local-stack/src/")
 	expect(stack.has(LOCAL_TEE)).toBe(true)
 	expect([...stack].some((f) => f.startsWith(TEE_SIGNER))).toBe(true)
 })

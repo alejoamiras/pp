@@ -98,6 +98,7 @@ jobs:
               - 'patches/**'
               - '.github/workflows/bridge-contracts.yml'
               - '.github/workflows/_bridge-contracts.yml'
+              - '.github/actions/nargo-cache/**'
               - '.github/actions/setup-aztec/**'
               - '.github/actions/setup-bun/**'
               - '.github/actions/setup-foundry/**'

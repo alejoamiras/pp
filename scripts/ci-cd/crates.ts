@@ -12,7 +12,7 @@
  *                                                        `aztec-nargo test --force [filter]` with at least `floor`
  *                                                        passing, or its `check` script
  *   bun scripts/ci-cd/crates.ts check-pins [name...]      every git tag the named crates reach through nargo's cache
- *                                                        is pinned, fetched and at its recorded commit; with no
+ *                                                        is pinned, fetched, clean and at its recorded commit; with no
  *                                                        name, the pins must be exactly what all crates reach
  */
 import { spawnSync } from "node:child_process"
@@ -263,13 +263,21 @@ function nargoTest(m: Manifest, name: string): void {
 	console.log(`${name}: ${passed} tests passed (floor ${min})`)
 }
 
-/** Problems with the pinned tags nargo has fetched into `nargoHome`; a tag not fetched is one. */
+/**
+ * Problems with the pinned tags nargo has fetched into `nargoHome`; a tag not fetched is one. nargo compiles the
+ * working tree, not HEAD, so a restored checkout with an edited or added file at the recorded commit is one too.
+ */
 export function pinProblems(pins: Pin[], nargoHome: string): string[] {
+	const git = (dir: string, ...args: string[]) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" })
 	return pins.flatMap(({ repo, tag, commit }) => {
 		const dir = join(nargoHome, "github.com", repo, tag)
 		if (!existsSync(dir)) return [`${repo}@${tag} is not fetched at ${dir}; build a crate that uses it first`]
-		const head = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout?.trim()
-		return head === commit ? [] : [`${repo}@${tag} resolved to ${head || "nothing"}; ${MANIFEST} records ${commit}`]
+		const head = git(dir, "rev-parse", "HEAD")
+		const at = head.status === 0 ? head.stdout.trim() : ""
+		if (at !== commit) return [`${repo}@${tag} resolved to ${at || "nothing"}; ${MANIFEST} records ${commit}`]
+		const status = git(dir, "status", "--porcelain", "--untracked-files=all")
+		if (status.status !== 0) return [`${repo}@${tag}: git status failed at ${dir}`]
+		return status.stdout.trim() === "" ? [] : [`${repo}@${tag} at ${dir} differs from its commit:\n${status.stdout.trimEnd()}`]
 	})
 }
 
@@ -330,8 +338,8 @@ function field(m: Manifest, crate: Crate, key: string): string {
 }
 
 /**
- * Each CI job fetches its own copy of every tag, so each checks the crates it built against the cache
- * it used; a moved tag cannot slip in between jobs. Only a run over every crate can also name a pin
+ * Each CI job checks the crates it built against the nargo cache it used, fetched or restored, so a
+ * moved tag or a stale restored copy cannot slip in between jobs. Only a run over every crate can also name a pin
  * that nothing reaches.
  */
 function checkPins(m: Manifest, names: string[]): void {
@@ -349,7 +357,7 @@ function checkPins(m: Manifest, names: string[]): void {
 	]
 	for (const p of problems) console.error(`✖ ${p}`)
 	if (problems.length) process.exit(1)
-	console.log(`${tags.size} reached tags pinned at their recorded commits${names.length ? ` (${names.join(", ")})` : ""}`)
+	console.log(`${tags.size} reached tags pinned, clean and at their recorded commits${names.length ? ` (${names.join(", ")})` : ""}`)
 }
 
 function gateArg(v: string | undefined): Gate {

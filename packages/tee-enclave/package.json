@@ -1,0 +1,25 @@
+{
+	"name": "@pp/tee-enclave",
+	"private": true,
+	"version": "0.1.0",
+	"type": "module",
+	"exports": {},
+	"scripts": {
+		"typecheck": "tsc --noEmit",
+		"test": "bun --bun vitest run"
+	},
+	"dependencies": {
+		"@aztec-foundation/bb.js": "6.0.0",
+		"@aztec-labs/foundation": "6.0.0",
+		"@hpke/core": "1.9.0",
+		"@pp/tee-policy": "workspace:*",
+		"secp256k1": "5.0.1",
+		"zod": "catalog:"
+	},
+	"devDependencies": {
+		"@types/node": "catalog:",
+		"@types/secp256k1": "4.0.7",
+		"typescript": "catalog:",
+		"vitest": "catalog:"
+	}
+}
