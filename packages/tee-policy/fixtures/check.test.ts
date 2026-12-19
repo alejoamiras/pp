@@ -2,14 +2,11 @@ import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { ARCHIVE_HEIGHT, L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { BlockNumber, TreeLeafIndex } from "@aztec-labs/foundation/branded-types"
-import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
+import { publicKeyFromPrivateKey } from "@aztec-labs/foundation/crypto/secp256k1-signer"
+import { sha256 } from "@aztec-labs/foundation/crypto/sha256"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
-import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
-import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { computeMerkleHash } from "@aztec-labs/stdlib/hash"
-import { L1Actor, L1ToL2Message, L2Actor } from "@aztec-labs/stdlib/messaging"
 import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
 import {
 	BlockHeader,
@@ -28,25 +25,9 @@ import { fixtureNhkMs } from "./accounts"
 import { canonicalText, fileProblems, foreignKeys, listProblems, settleHintProblems } from "./check"
 import { PENDING } from "./pending"
 import { RECORDINGS, type RecordingSpec } from "./schema"
+import { registrationLeaf, sparseTree } from "./synthetic"
 
 const DIR = import.meta.dirname
-
-/** A Merkle tree holding `leaves` at their indices; every other node reads as zero, which folds consistently. */
-async function sparseTree(height: number, leaves: Map<bigint, Fr>) {
-	const levels = [leaves]
-	for (let k = 0; k < height; k++) {
-		const up = new Map<bigint, Fr>()
-		for (const i of levels[k]!.keys()) {
-			const left = i & ~1n
-			if (up.has(left >> 1n)) continue
-			const node = async (j: bigint) => levels[k]!.get(j) ?? Fr.ZERO
-			up.set(left >> 1n, await computeMerkleHash(await node(left), await node(left + 1n)))
-		}
-		levels.push(up)
-	}
-	const path = (i: bigint) => levels.slice(0, height).map((level, k) => level.get((i >> BigInt(k)) ^ 1n) ?? Fr.ZERO)
-	return { root: levels[height]!.get(0n)!, path }
-}
 
 const CORE = {
 	chainId: 31337n,
@@ -61,24 +42,19 @@ const CORE = {
 const headerAt = (block: number, fields: Parameters<typeof BlockHeader.empty>[0] = {}) =>
 	BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(block) }), ...fields })
 
+/** An enclave's secp256k1 key, `x ‖ y`, from a public seed. */
+const ENCLAVE_KEY = publicKeyFromPrivateKey(sha256(Buffer.from("pp.fixture.enclave.v1"))).subarray(1)
+
 /**
  * A settle request whose every part folds to its root: T is the second of three txs in block 3; S1's anchor is
- * block 2; the registration is a `register_signer` message in block 4's L1→L2 tree; all three blocks are in the
- * archive the request names.
+ * block 2; the registration is the enclave's `register_signer` message in block 4's L1→L2 tree; all three blocks
+ * are in the archive the request names.
  */
 async function settleRequest(): Promise<SettleRequestV2> {
 	const txs = await Promise.all([0, 1, 2].map(() => TxEffect.random({ maxEffects: 2, numL2ToL1Msgs: 2, numPublicCallsPerTx: 0 })))
 	const effects = await computeTxEffectMembershipWitness(txs, 1)
 	const index = 5n
-	const content = sha256ToField([Buffer.from("register_signer(bytes32,bytes32)"), Fr.random(), Fr.random()])
-	const message = new L1ToL2Message(
-		new L1Actor(EthAddress.fromString(CORE.teeRegistry), Number(CORE.chainId)),
-		new L2Actor(AztecAddress.fromStringUnsafe(CORE.teeL2Recipient), Number(CORE.rollupVersion)),
-		content,
-		Fr.ZERO,
-		new Fr(index),
-	)
-	const messages = await sparseTree(L1_TO_L2_MSG_TREE_HEIGHT, new Map([[index, message.hash()]]))
+	const messages = await sparseTree(L1_TO_L2_MSG_TREE_HEIGHT, new Map([[index, await registrationLeaf(CORE, ENCLAVE_KEY, index)]]))
 	const l1ToL2MessageTree = new AppendOnlyTreeSnapshot(messages.root, TreeLeafIndex(Number(index) + 1))
 	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root })
 	const anchor = headerAt(2)
@@ -153,6 +129,27 @@ describe("fixtures:check", () => {
 			],
 		]
 		for (const [problem, mutate] of cases) expect(await settleHintProblems(mutate(good))).toEqual([problem])
+		expect(await settleHintProblems({ ...good, archiveRoot: `0x${"ff".repeat(32)}` })).toEqual(["archiveRoot is not a field element"])
+	})
+
+	it("lets a refused recording break only the hint its rule refuses it for", async () => {
+		const good = await settleRequest()
+		const recording = (rule: string) => ({
+			name: "s2-anchor-elsewhere",
+			method: "cosignSettle",
+			expect: "refused",
+			rule,
+			request: {
+				...good,
+				anchor: { ...good.anchor, siblingPath: [good.anchor.siblingPath[0]!.add(Fr.ONE), ...good.anchor.siblingPath.slice(1)] },
+			},
+		})
+		const problems = async (rule: "S2_ANCHOR" | "S2_S1_MISSING") =>
+			fileProblems("s2-anchor-elsewhere", await canonicalText(recording(rule)), [
+				{ name: "s2-anchor-elsewhere", method: "cosignSettle", expect: "refused", rule },
+			])
+		expect(await problems("S2_ANCHOR")).toEqual([])
+		expect(await problems("S2_S1_MISSING")).toEqual(["s2-anchor-elsewhere: anchor is not in archiveRoot"])
 	})
 
 	it("refuses a file that is not its recording's canonical form, names another recording, or breaks its spec", async () => {
@@ -163,7 +160,10 @@ describe("fixtures:check", () => {
 		expect(await fileProblems(SPEC.name, extra, [SPEC])).toEqual([`${SPEC.name} is not the canonical form of its recording`])
 		expect(await fileProblems("s2-ragequit", text, [SPEC])).toEqual(["s2-ragequit names another recording"])
 		const refused = await canonicalText({ ...JSON.parse(text), expect: "refused", rule: "S2_S1_MISSING" })
-		expect(await fileProblems(SPEC.name, refused, [SPEC])).toEqual([`${SPEC.name} does not match its spec's method or verdict`])
+		const breaks = [`${SPEC.name} does not match its spec's method or verdict`]
+		expect(await fileProblems(SPEC.name, refused, [SPEC])).toEqual(breaks)
+		expect(await fileProblems(SPEC.name, refused, [{ ...SPEC, expect: "refused", rule: "S2_NULLIFIERS" }])).toEqual(breaks)
+		expect(await fileProblems(SPEC.name, text, [{ ...SPEC, method: "signValidity" }])).toEqual(breaks)
 		expect(await fileProblems(SPEC.name, "{}", [SPEC])).toEqual([`${SPEC.name} does not parse as a recording`])
 	})
 

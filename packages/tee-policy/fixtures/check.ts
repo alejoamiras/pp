@@ -10,6 +10,7 @@ import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { publicInput } from "../src/constrained"
 import { verifyBlockHeaderInArchive } from "../src/membership"
 import type { ArchiveWitness, SettleRequestV2, ValidityRequestV1 } from "../src/policy-signer"
+import type { SettleRefusal } from "../src/refusals"
 import { verifyAndDecodeArchivedTxEffects, verifyAndDecodeTxEffectsAtAnchor } from "../src/verify-and-decode-tx-effects"
 import { fixtureNhkMs } from "./accounts"
 import { type Recording, RecordingSchema, type RecordingSpec } from "./schema"
@@ -31,22 +32,40 @@ const inArchive = (w: ArchiveWitness, root: Fr) =>
 		publicInput(root, "the archive root the request names"),
 	)
 
+const TX = "tx is not in archiveRoot"
+const MESSAGE = "tx has no message at indexInTx"
+const ANCHOR = "anchor is not in archiveRoot"
+const REG = "reg.archive is not in archiveRoot"
+
+/** The one hint problem a refused recording may have: the one its rule refuses it for. Every other hint must fold. */
+const EXEMPT: Partial<Record<SettleRefusal, string>> = {
+	S2_TX_NOT_IN_ARCHIVE: TX,
+	S2_NO_MESSAGE: MESSAGE,
+	S2_ANCHOR: ANCHOR,
+	S2_SIGNER_UNREGISTERED: REG,
+}
+
 /**
  * The settle request's hints against the archive it names: T's effect is a leaf of a block in it, with a message at
  * `indexInTx`, and both of the request's headers are in it. S1, its signer's leaf and the S1 rules are the policy's.
  */
 export async function settleHintProblems(req: SettleRequestV2): Promise<string[]> {
-	const root = Fr.fromHexString(req.archiveRoot)
+	let root: Fr
+	try {
+		root = Fr.fromHexString(req.archiveRoot)
+	} catch {
+		return ["archiveRoot is not a field element"]
+	}
 	let messages: readonly unknown[] | undefined
-	const tx = await holds("tx is not in archiveRoot", async () => {
+	const tx = await holds(TX, async () => {
 		messages = (await verifyAndDecodeArchivedTxEffects(req.tx, publicInput(root, "the archive root the request names"))).txEffect
 			.l2ToL1Msgs
 	})
 	return [
 		...tx,
-		...(messages && messages[req.indexInTx] === undefined ? ["tx has no message at indexInTx"] : []),
-		...(await holds("anchor is not in archiveRoot", () => inArchive(req.anchor, root))),
-		...(await holds("reg.archive is not in archiveRoot", () => inArchive(req.reg.archive, root))),
+		...(messages && messages[req.indexInTx] === undefined ? [MESSAGE] : []),
+		...(await holds(ANCHOR, () => inArchive(req.anchor, root))),
+		...(await holds(REG, () => inArchive(req.reg.archive, root))),
 	]
 }
 
@@ -96,7 +115,8 @@ export async function canonicalText(recording: unknown): Promise<string> {
 
 /**
  * The key scan: the file is its recording's canonical text, so nothing rides in a field the schema drops, and every
- * spend key it carries is a fixture account's.
+ * spend's `binder.nhkM` is a fixture account's. No other value is scanned, `asp.liveness` included: recording only on
+ * the local stack, with fixture accounts, is what keeps the rest free of keys.
  */
 export function keyProblems(text: string, canonical: string, r: Recording): string[] {
 	const problems = text === canonical ? [] : [`${r.name} is not the canonical form of its recording`]
@@ -122,7 +142,10 @@ export async function fileProblems(name: string, text: string, specs: readonly R
 	if (r.name !== name) return [`${name} names another recording`]
 	// Before any check hashes a header, which caches the hash on it.
 	const canonical = `${jsonStringify(r, true)}\n`
-	const hints = r.method === "cosignSettle" ? await settleHintProblems(r.request) : await validityHintProblems(r.request)
+	const hints =
+		r.method === "cosignSettle"
+			? (await settleHintProblems(r.request)).filter((p) => r.expect !== "refused" || p !== EXEMPT[r.rule])
+			: await validityHintProblems(r.request)
 	return [
 		...specProblems(
 			r,

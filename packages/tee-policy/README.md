@@ -13,9 +13,10 @@ module, so the enclave and a wallet run the same code. `scripts/ci-cd/tee-fence.
 | `./verify-and-decode-tx-effects` | `verifyAndDecodeTxEffectsAtAnchor`, `verifyAndDecodeArchivedTxEffects`, `verifyTxEffectInBlock` |
 | `./hints` | the hint types and their zod schemas, each array and buffer bounded before it is parsed |
 | `./policy-signer` | `PolicySigner` and the request and answer types of its two methods |
-| `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only |
+| `./requests` | the zod schemas `ValidityRequestV1` and `SettleRequestV2` are parsed with, shape and size only; `asp.liveness` has no form yet, so the transport must bound a request's size |
 | `./refusals` | the code of each check the policy refuses a settle request at |
 | `./fixtures` | the recording schema, the list of recordings, the ones still pending and the fixture accounts |
+| `./fixtures/synthetic` | Merkle trees and `register_signer` leaves built as the chain builds them, for tests whose requests must fold |
 
 The brand certifies TypeScript-side checks only and says nothing about a Noir circuit. Outside `src/constrained.ts`,
 `scripts/ci-cd/constrained-casts.test.ts` refuses any cast whose type names `Constrained` and any import, export or type
@@ -29,7 +30,9 @@ Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg
 policy must give it (`accepted`, or `refused` with a code from `./refusals`). `RECORDINGS` lists every one, and
 `PENDING` the ones not made yet: each needs an S1 in its transaction, which no token emits yet.
 `bun run --cwd packages/tee-policy fixtures:check` (part of `test`) checks offline that each file is the canonical
-form of a recording that parses, matches its listed method and verdict, and carries only fixture accounts' spend
-keys (derived from public seeds); that a settle request's effect, anchor and registration headers fold to the archive
-root it names, and each spend's creating effect to its anchor; and that every listed recording is a file or
-pending, never both. S1's contents and the L1→L2 leaves are the policy's checks, not this one's.
+form of a recording that parses, matches its listed method and verdict, and whose spends' `binder.nhkM` are fixture
+accounts' keys (derived from public seeds); that a settle request's effect, anchor and registration headers fold to
+the archive root it names, and each spend's creating effect to its anchor; and that every listed recording is a file
+or pending, never both. A refused recording may break only the hint its rule names. No other value is scanned for
+keys, `asp.liveness` included: recordings are made only on the local stack with fixture accounts. S1's contents and
+the L1→L2 leaves are the policy's checks, not this one's.

@@ -1,7 +1,9 @@
 /**
  * The schemas a policy request is parsed with, from the JSON `jsonStringify` (`@aztec-labs/foundation/json-rpc`)
- * writes. They check shape and size only: every array and buffer is bounded before it is parsed, and no value is
- * judged here, which is the policy's work.
+ * writes. They check shape and size only, and no value is judged here, which is the policy's work. Every array is
+ * bounded, and every value these schemas name is taken only at its canonical length. The Aztec schemas reused whole,
+ * `BlockHeader.schema` and the hints', bound their arrays but not their strings, and `asp.liveness` has no form yet,
+ * so the transport bounds each request's size.
  */
 import {
 	ARCHIVE_HEIGHT,
@@ -35,19 +37,33 @@ export const LABEL_PATH_MAX_SIBLINGS = 19
 /** The hub's and the ASP registry's constructors each take three fields. */
 export const CONSTRUCTOR_ARGS = 3
 
-const hex = (bytes: number, field: string) =>
-	z
-		.string()
-		.regex(new RegExp(`^0x[0-9a-fA-F]{${bytes * 2}}$`), `${field} must be ${bytes} bytes of hex`)
-		.transform((v) => v as `0x${string}`)
+const canonical = (bytes: number, field: string) =>
+	z.string().regex(new RegExp(`^0x[0-9a-fA-F]{${bytes * 2}}$`), `${field} must be ${bytes} bytes of hex`)
 
+const hex = (bytes: number, field: string) => canonical(bytes, field).transform((v) => v as `0x${string}`)
 const address = (field: string) => hex(20, field)
 const word = (field: string) => hex(32, field)
 
+// The Aztec schemas these pipe into take hex of any length, zero-padding a short one and ignoring bytes past the end.
+const fr = canonical(32, "a field").pipe(schemas.Fr)
+const fq = canonical(32, "an Fq").pipe(schemas.Fq)
+const aztecAddress = canonical(32, "an Aztec address").pipe(AztecAddress.schema)
+/** A decimal integer below 10^78, as `jsonStringify` writes a bigint; `schemas.BigInt` takes "" and negatives. */
+const uint = z
+	.string()
+	.regex(/^(0|[1-9][0-9]{0,77})$/, "an integer must be decimal digits without a sign or leading zeros")
+	.transform(BigInt)
+
+export const PublicKeysSchema = z
+	.object({ npkMHash: fr, ivpkM: canonical(64, "ivpkM").pipe(schemas.Point), ovpkMHash: fr, tpkMHash: fr, mspkMHash: fr, fbpkMHash: fr })
+	.transform(PublicKeys.from)
+
+export const CompleteAddressSchema = canonical(CompleteAddress.SIZE_IN_BYTES, "a complete address").pipe(CompleteAddress.schema)
+
 export const LinkCoreSchema = zodFor<LinkCore>()(
 	z.object({
-		chainId: schemas.BigInt,
-		rollupVersion: schemas.BigInt,
+		chainId: uint,
+		rollupVersion: uint,
 		teeRegistry: address("teeRegistry"),
 		teeL2Recipient: word("teeL2Recipient"),
 		hub: word("hub"),
@@ -59,7 +75,7 @@ export const LinkCoreSchema = zodFor<LinkCore>()(
 export const ArchiveWitnessSchema = zodFor<ArchiveWitness>()(
 	z.object({
 		header: BlockHeader.schema,
-		siblingPath: boundedArray(schemas.Fr, ARCHIVE_HEIGHT, "archive siblingPath", { exact: true }).transform(
+		siblingPath: boundedArray(fr, ARCHIVE_HEIGHT, "archive siblingPath", { exact: true }).transform(
 			(path) => path as ArchiveWitness["siblingPath"],
 		),
 	}),
@@ -74,7 +90,7 @@ export const RegistrationWitnessSchema = zodFor<RegistrationWitness>()(
 export const SettleRequestV2Schema = zodFor<SettleRequestV2>()(
 	z.object({
 		core: LinkCoreSchema,
-		checkpointNumber: schemas.BigInt,
+		checkpointNumber: uint,
 		archiveRoot: word("archiveRoot"),
 		tx: ArchivedTxEffectsHintsSchema,
 		indexInTx: z
@@ -89,11 +105,11 @@ export const SettleRequestV2Schema = zodFor<SettleRequestV2>()(
 
 const InstancePreimageSchema = zodFor<InstancePreimage>()(
 	z.object({
-		salt: schemas.Fr,
-		deployer: AztecAddress.schema,
-		contractClassId: schemas.Fr,
-		publicKeys: PublicKeys.schema,
-		constructorArgs: boundedArray(schemas.Fr, CONSTRUCTOR_ARGS, "constructorArgs", { exact: true }),
+		salt: fr,
+		deployer: aztecAddress,
+		contractClassId: fr,
+		publicKeys: PublicKeysSchema,
+		constructorArgs: boundedArray(fr, CONSTRUCTOR_ARGS, "constructorArgs", { exact: true }),
 	}),
 )
 
@@ -109,26 +125,24 @@ const LinkProofSchema = zodFor<LinkProof>()(
 
 const SpentNoteSchema = zodFor<SpentNote>()(
 	z.object({
-		owner: CompleteAddress.schema,
-		label: schemas.Fr,
-		value: schemas.BigInt,
-		randomness: schemas.Fr,
-		binder: z.object({ kind: z.literal("masterNhk"), nhkM: schemas.Fq }),
+		owner: CompleteAddressSchema,
+		label: fr,
+		value: uint,
+		randomness: fr,
+		binder: z.object({ kind: z.literal("masterNhk"), nhkM: fq }),
 		creation: z.object({ tx: TxEffectsAtAnchorHintsSchema, reg: RegistrationWitnessSchema }),
 	}),
 )
 
-const CreatedNoteSchema = zodFor<CreatedNote>()(
-	z.object({ owner: AztecAddress.schema, label: schemas.Fr, value: schemas.BigInt, randomness: schemas.Fr }),
-)
+const CreatedNoteSchema = zodFor<CreatedNote>()(z.object({ owner: aztecAddress, label: fr, value: uint, randomness: fr }))
 
 const ClaimInputSchema = z.object({
-	salt: schemas.Fr,
-	recipient: AztecAddress.schema,
-	label: schemas.Fr,
-	changePrecommitment: schemas.Fr,
-	nullifier: schemas.Fr,
-	amount: schemas.BigInt,
+	salt: fr,
+	recipient: aztecAddress,
+	label: fr,
+	changePrecommitment: fr,
+	nullifier: fr,
+	amount: uint,
 	message: L1ToL2WitnessSchema,
 })
 
@@ -136,16 +150,16 @@ const ExitEntrySchema = zodFor<ExitEntry>()(
 	z.object({
 		kind: z.enum(["screened", "ragequit"]),
 		payee: address("payee"),
-		parts: boundedArray(z.object({ label: schemas.Fr, amount: schemas.BigInt }), 2, "exit parts"),
+		parts: boundedArray(z.object({ label: fr, amount: uint }), 2, "exit parts"),
 	}),
 )
 
 const AspMembershipSchema = z.object({
-	label: schemas.Fr,
+	label: fr,
 	path: z.object({
 		index: z.number().int().min(0),
 		depth: z.number().int().min(0).max(LABEL_PATH_MAX_SIBLINGS),
-		siblings: boundedArray(schemas.Fr, LABEL_PATH_MAX_SIBLINGS, "label path siblings"),
+		siblings: boundedArray(fr, LABEL_PATH_MAX_SIBLINGS, "label path siblings"),
 	}),
 })
 

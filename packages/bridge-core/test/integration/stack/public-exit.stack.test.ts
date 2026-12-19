@@ -5,6 +5,7 @@ import { LocalEnclave } from "@pp/tee-signer"
 import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact } from "../../../src/artifacts"
 import { callPayload, sponsored } from "../../../src/client/payload"
+import { exitMessageHash } from "../../../src/client/exits-chain"
 import { settleBatchGas } from "../../../src/client/settle-batch"
 import { settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { labelBalance, publicBalance, send, sender } from "./support/actors"
@@ -39,12 +40,14 @@ describe("public exit", () => {
 			await k.until(client, ticket!, "ready")
 			// T's effect proves into the proven archive under the policy's own checks; no token emits an S1 yet, so
 			// the whole request is refused for it.
-			const c = await k.context()
+			const c = await k.settleContext()
 			const { at } = (await k.witness(ticket!))!
 			const parts = await settlePublicParts(c, ticket!, at)
 			const archive = publicInput(Fr.fromHexString(parts.archiveRoot), "the proven archive at the witness's header")
 			const { txEffect } = await verifyAndDecodeArchivedTxEffects(parts.tx, archive)
 			expect(txEffect.txHash.toString()).toBe(ticket!.l2TxHash)
+			expect(txEffect.l2ToL1Msgs[parts.indexInTx]).toEqual(exitMessageHash(c.deployment, ticket!))
+			expect(parts.checkpointNumber).toBeGreaterThan(0n)
 			await expect(settleRequestFor(c, ticket!, at)).rejects.toMatchObject({ code: "S1_MISSING" })
 			const l1 = await sender(k.m)
 			// The client sends nothing without an enclave; the portal refuses an empty signature and a stranger's.

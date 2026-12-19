@@ -11,9 +11,11 @@ import { effectAnchorer } from "../../../../src/chain/tx-effect"
 import { type BridgeClient, clientIo, createBridgeClient } from "../../../../src/client/bridge-client"
 import { cosignAll, type ExitContext, type ExitCosigner, settleData } from "../../../../src/client/exits-chain"
 import { namedDeployment, verifyDeployment } from "../../../../src/client/deployment"
+import { bridgeNode } from "../../../../src/client/node-transport"
 import { exitReads } from "../../../../src/client/exits-chain"
 import { callPayload, sponsored } from "../../../../src/client/payload"
 import { prepareBridgeSpend } from "../../../../src/client/prepare"
+import type { SettleRequestContext } from "../../../../src/client/settle-request"
 import type { BridgeSession } from "../../../../src/client/session"
 import { LOCAL_TIMING } from "../../../../src/client/timing"
 import type { BridgeReceipt, ExitStatus, ExitTicket } from "../../../../src/client/types"
@@ -57,6 +59,9 @@ async function exitContextOn(m: Stack): Promise<ExitContext> {
 	return { deployment, reader: io.reader, node: io.node, timing: LOCAL_TIMING, effects, cosigner: localCosigner(m) }
 }
 
+/** The settle request builder's context: the exit context's deployment and reader, over the whole node. */
+const settleContextOn = async (m: Stack): Promise<SettleRequestContext> => ({ ...(await exitContextOn(m)), node: bridgeNode(m.aztecNode) })
+
 /** The ticket's Outbox witness, read the way `exitStatus` reads it. */
 async function witnessOn(m: Stack, t: ExitTicket) {
 	const io = exitReads(await exitContextOn(m))
@@ -79,7 +84,7 @@ async function settleAtOn(m: Stack, t: ExitTicket, leafOf: ExitTicket): Promise<
 
 /** The kit's reads and sends that need only the stack. */
 const reads = (m: Stack) => ({
-	context: () => exitContextOn(m),
+	settleContext: () => settleContextOn(m),
 	witness: (t: ExitTicket) => witnessOn(m, t),
 	settleAt: (t: ExitTicket, leafOf: ExitTicket) => settleAtOn(m, t, leafOf),
 })

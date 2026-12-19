@@ -9,9 +9,9 @@ export const SETTLE_REFUSALS = [
 	"S2_NO_MESSAGE",
 	/** No S1 header under `core.token`'s validity tag is in T's private logs. */
 	"S2_S1_MISSING",
-	/** More than one S1 header under that tag is in T's private logs. */
+	/** The logs under that tag split into two complete S1s. */
 	"S2_S1_MANY",
-	/** The logs under that tag do not decode to one S1. */
+	/** The logs under that tag are not one S1, nor two complete ones. */
 	"S2_S1_MALFORMED",
 	/** S1's signature does not verify, or its `linkHash` is not `core`'s. */
 	"S2_S1_INVALID",

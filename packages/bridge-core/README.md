@@ -110,10 +110,12 @@ A policy signer co-signs a settle from a `SettleRequestV2` (`@pp/tee-policy/poli
 `settleRequestFor` (`./settle-request`) builds from public data at an L1 header: the deployment's link,
 the proven checkpoint and its archive root, the transaction's effect proven into that archive with
 the ticket's message at its index, the one S1 under the token's validity tag in its private logs,
-S1's anchor block in the archive, and S1's signer's registration message, which the enclave registry
-records, in the L1→L2 tree of the archive's last block. `settlePublicParts` builds the parts that
-need no S1. Each part that cannot be built is a `SettleRequestError` naming it; zero S1s under the
-tag are `S1_MISSING` and two are `S1_MANY`. `bun run record-fixtures` records the policy's
+S1's anchor block in the archive, and the registration message of the key S1's signature recovers,
+which the enclave registry records, in the L1→L2 tree of the archive's tip. Every witness the node
+gives is folded to its root with the policy's own verifiers before it is used; one that does not fold
+is `NODE_INCONSISTENT`. `settlePublicParts` builds the parts that need no S1. Each part that cannot be
+built is a `SettleRequestError` naming it; zero S1s under the tag are `S1_MISSING` and two complete
+ones are `S1_MANY`. `bun run record-fixtures` records the policy's
 fixtures from the local stack only, and records none until a token emits S1.
 
 ## Known limits
