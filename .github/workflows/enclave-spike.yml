@@ -1,10 +1,13 @@
 name: Enclave reproducibility spike
 
-# Builds the deny-all enclave image twice, on two GitHub-hosted runners, from the dispatched commit, and compares
-# what the two builds measure. Dispatch only: it runs no secrets, no cloud credentials and no deploy.
+# Builds the deny-all enclave image twice, on two GitHub-hosted runners, from the pushed or dispatched commit, and
+# compares what the two builds measure. It runs no secrets, no cloud credentials and no deploy. GitHub dispatches
+# only workflows present on the default branch, so a push to the spike branch is what starts it.
 
 on:
   workflow_dispatch:
+  push:
+    branches: [enclave-image]
 
 permissions:
   contents: read
