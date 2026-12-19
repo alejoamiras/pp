@@ -134,7 +134,7 @@ describe("validity DA", () => {
 			["long header", [[...h, 0n], c0, c1, c2], "header"],
 			["no chunks", [h.map((x, j) => (j === 2 || j === 3 ? 0n : x))], "chunkCount"],
 			["length off its count", header(3, 15n), "chunkCount"],
-			["hash outside the field", header(4, BN254_P), "payloadHash"],
+			["hash outside the field", [h.map((x, j) => (j === 4 ? BN254_P : x)), c0.slice(0, -1), c1, c2], "payloadHash"],
 			["extra", [...tagged, c1], "chunkCount"],
 			["second header", [h, h, c0, c1], "chunk[0]"],
 			["reordered", [h, c1, c0, c2], "payloadHash"],
