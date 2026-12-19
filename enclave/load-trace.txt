@@ -15,7 +15,7 @@
 # path (bb.js) and real-require's module path (pino), and the one import() in zod is in a comment. The
 # workspace sources import viem for types only.
 # poseidon-lite@0.3.0 reads code since the policy's ASP check (packages/tee-policy/src/asp.ts) loads it through
-# bridge-spec's hash.ts. Method: the image of that change (PCR0 f6ac5b55) plus strace, under docker run --network none,
+# bridge-spec's hash.ts. Method: the image of that change (PCR0 7fd1f291) plus strace, under docker run --network none,
 # ran `strace -f -y -qq --status=successful -e trace=openat,open` on bun making one call of checkAspLiveness, whose
 # root check runs poseidon-lite before it refuses the record. It opened poseidon-lite's .js files, and no code of any
 # other package this trace marks none. The requests above do not reach the ASP check: no enclave method calls it yet.
