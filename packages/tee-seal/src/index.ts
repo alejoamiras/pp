@@ -27,8 +27,13 @@ export type SealedRequest = { payload: Uint8Array; responseKey: Uint8Array }
 
 const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes128Gcm() })
 
-// A fresh ArrayBuffer, so no caller's buffer is shared with the cipher.
-const buffer = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer
+// A fresh ArrayBuffer of exactly `bytes`. Not `bytes.slice().buffer`: a Node Buffer's slice is a view of its backing
+// store, so that would hand the cipher the whole store.
+function buffer(bytes: Uint8Array): ArrayBuffer {
+	const out = new Uint8Array(bytes.byteLength)
+	out.set(bytes)
+	return out.buffer
+}
 
 /**
  * Seals `plaintext` to `recipient` under a fresh ephemeral key.
@@ -47,6 +52,7 @@ export async function sealRequest(recipient: P256Point, plaintext: Uint8Array): 
 
 /**
  * Opens a response to a request sealed by `sealRequest`, with that request's `responseKey`.
+ * @throws Error when `responseKey` is not 16 bytes
  * @throws OpenError when the response is shorter than a nonce and a tag, or does not open under the key
  */
 export async function openResponse(responseKey: Uint8Array, response: Uint8Array): Promise<Uint8Array> {

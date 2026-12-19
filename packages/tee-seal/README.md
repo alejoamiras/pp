@@ -6,7 +6,7 @@ enclave registers and opens that enclave's response. It runs in browsers and Bun
 | Export | What |
 |---|---|
 | `sealRequest(recipient, plaintext)` | `{ payload, responseKey }`: `enc (65 bytes) ‖ ciphertext+tag`, and the 16-byte key that alone opens the response |
-| `openResponse(responseKey, response)` | the response's plaintext; `OpenError` when it does not open |
+| `openResponse(responseKey, response)` | the response's plaintext; `OpenError` when it does not open, `Error` when the key is not 16 bytes |
 | `RESPONSE_KEY_BYTES`, `P256Point`, `SealedRequest`, `OpenError` | the key length and the shapes above |
 
 The suite is RFC 9180 base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM. A response travels as

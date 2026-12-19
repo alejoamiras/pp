@@ -4,6 +4,17 @@ import { OpenError, openResponse, RESPONSE_KEY_BYTES, sealRequest } from "./inde
 
 const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes128Gcm() })
 const utf8 = (s: string) => new TextEncoder().encode(s)
+const REQ = utf8("oxide-tee/v1/req")
+
+/** A response as the enclave seals one: a fresh nonce, then the plaintext sealed under the response key. */
+async function respond(responseKey: Uint8Array, plaintext: Uint8Array): Promise<Uint8Array> {
+	const nonce = crypto.getRandomValues(new Uint8Array(12))
+	const aead = suite.aead.createEncryptionContext(responseKey.slice().buffer)
+	return new Uint8Array([
+		...nonce,
+		...new Uint8Array(await aead.seal(nonce.buffer, plaintext.slice().buffer, utf8("oxide-tee/v1/resp").buffer)),
+	])
+}
 
 /** A recipient as the enclave holds one: a key pair, and its public key as registry coordinates. */
 async function recipient() {
@@ -39,29 +50,60 @@ describe("sealRequest and openResponse", () => {
 		expect(a.responseKey).not.toEqual(b.responseKey)
 	})
 
-	it("refuses a recipient off the curve or of the wrong size", async () => {
+	it("refuses a recipient off the curve, or with a coordinate of any length but 32", async () => {
 		const { point } = await recipient()
 		await expect(sealRequest({ x: new Uint8Array(32), y: new Uint8Array(32) }, utf8("x"))).rejects.toThrow()
 		await expect(sealRequest({ x: point.x, y: point.x }, utf8("x"))).rejects.toThrow()
-		await expect(sealRequest({ x: point.x.slice(1), y: point.y }, utf8("x"))).rejects.toThrow(/32 bytes/)
+		const long = (c: Uint8Array) => new Uint8Array([...c, 0])
+		for (const bad of [
+			{ x: point.x.slice(1), y: point.y },
+			{ x: long(point.x), y: point.y },
+			{ x: point.x, y: point.y.slice(1) },
+			{ x: point.x, y: long(point.y) },
+		])
+			await expect(sealRequest(bad, utf8("x"))).rejects.toThrow(/32 bytes/)
 	})
 
-	it("refuses a response that is too short, altered, or opened under another key", async () => {
+	it("seals and opens exactly the bytes of a view, and leaves the caller's key as it was", async () => {
+		const { pair, point } = await recipient()
+		// A Buffer's slice is a view of its backing store, so only a copy of the view's own bytes is safe to hand on.
+		for (const plaintext of [Buffer.from("..pooled..").subarray(2, 8), utf8("..pooled..").subarray(2, 8)]) {
+			const { payload } = await sealRequest(point, plaintext)
+			const ctx = await suite.createRecipientContext({ recipientKey: pair.privateKey, enc: payload.slice(0, 65).buffer })
+			expect(new Uint8Array(await ctx.open(payload.slice(65).buffer, REQ.buffer))).toEqual(utf8("pooled"))
+		}
+		const { responseKey } = await sealRequest(point, utf8("x"))
+		const key = Buffer.concat([Buffer.alloc(1), Buffer.from(responseKey)]).subarray(1)
+		for (const text of ["one", "two"]) {
+			const response = Buffer.concat([Buffer.alloc(3), await respond(responseKey, utf8(text))]).subarray(3)
+			expect(await openResponse(key, response)).toEqual(utf8(text))
+		}
+		expect(new Uint8Array(key)).toEqual(responseKey)
+	})
+
+	it("opens an empty response, exactly a nonce and a tag long", async () => {
 		const { point } = await recipient()
 		const { responseKey } = await sealRequest(point, utf8("x"))
-		const nonce = new Uint8Array(12)
-		const sealed = new Uint8Array(
-			await suite.aead
-				.createEncryptionContext(responseKey.slice().buffer)
-				.seal(nonce.buffer, utf8("ok").buffer, utf8("oxide-tee/v1/resp").buffer),
-		)
-		const response = new Uint8Array([...nonce, ...sealed])
-		await expect(openResponse(responseKey, response.slice(0, 27))).rejects.toThrow(OpenError)
-		const altered = response.slice()
-		altered[20] = (altered[20] ?? 0) ^ 1
-		await expect(openResponse(responseKey, altered)).rejects.toThrow(OpenError)
+		const response = await respond(responseKey, new Uint8Array(0))
+		expect(response).toHaveLength(28)
+		expect(await openResponse(responseKey, response)).toEqual(new Uint8Array(0))
+	})
+
+	it("refuses a response that is too short, altered anywhere, opened under another key, or a key not 16 bytes", async () => {
+		const { point } = await recipient()
+		const { responseKey } = await sealRequest(point, utf8("x"))
+		const response = await respond(responseKey, utf8("ok"))
+		await expect(openResponse(responseKey, response.slice(0, 27))).rejects.toThrow(/shorter than a nonce and a tag/)
+		// The nonce, the ciphertext and the tag.
+		for (const at of [0, 12, response.length - 1]) {
+			const altered = response.slice()
+			altered[at] = (altered[at] ?? 0) ^ 1
+			await expect(openResponse(responseKey, altered)).rejects.toThrow(OpenError)
+		}
 		const other = (await sealRequest(point, utf8("x"))).responseKey
 		await expect(openResponse(other, response)).rejects.toThrow(OpenError)
-		await expect(openResponse(responseKey.slice(1), response)).rejects.toThrow(/16 bytes/)
+		// AES-GCM itself would take a 32-byte key, as AES-256.
+		for (const key of [responseKey.slice(1), new Uint8Array([...responseKey, ...responseKey])])
+			await expect(openResponse(key, response)).rejects.toThrow(/16 bytes/)
 	})
 })
