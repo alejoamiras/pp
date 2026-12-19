@@ -50,6 +50,8 @@ export type DeployBridgeOptions = {
 	guardian?: Address
 	/** The ASP registry's operators; absent, the hub and its token get the zero registry. */
 	registry?: { poster: Hex; birthIntake: Hex }
+	/** The enclave registry every portal of the generation takes exit co-signatures from. */
+	teeRegistry: Address
 	/** Only an orchestrator passes this, before its heartbeat runs; absent, blocks come from beats. */
 	forceBlock?: () => Promise<void>
 	/** The deploy journal, and the deployer's PXE store unless `l2Deployer` is given; the caller owns and removes it. */
@@ -150,6 +152,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 		pool: o.pool.poolVault,
 		guardianL1: o.guardian ?? l1.account.address,
 		aspRegistry,
+		teeRegistry: o.teeRegistry,
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
 	const token = await preCreateToken(l1, l2, gen, o.pool.asset, journal)
@@ -198,6 +201,7 @@ export async function deployBridgeGeneration(o: DeployBridgeOptions): Promise<Un
 			guardian: lc(o.guardian ?? l1.account.address),
 			...(await rollupEndpointsOf(node)),
 			pool: lc(o.pool.poolVault),
+			teeRegistry: lc(o.teeRegistry),
 			portals: [{ token: lc(o.pool.asset), portal: lc(block.portal) }],
 		}
 		const u: UnopenedBridge = Object.freeze({
@@ -246,9 +250,8 @@ async function readBack(h: Internals, block: StackBridgeBlock): Promise<void> {
 	if (token?.toLowerCase() !== block.token) throw new Error(`hub.token_for(asset) is ${token}, not the deployed ${block.token}`)
 }
 
-/** `checkBeforeOpen`'s context for the handle: `given`'s rollup endpoints, the generation's L1 registry and the rollup the node reports. */
-async function openContextOf(h: Internals, block: StackBridgeBlock, e: ExpectedBindings): Promise<OpenContext> {
-	const info = await h.node.getNodeInfo()
+/** `checkBeforeOpen`'s context for the handle: `given`'s rollup and enclave registry, and the generation's L1 registry. */
+function openContextOf(h: Internals, block: StackBridgeBlock, e: ExpectedBindings): OpenContext {
 	return {
 		chainId: h.chainId,
 		l1: h.l1.pub as never,
@@ -266,11 +269,12 @@ async function openContextOf(h: Internals, block: StackBridgeBlock, e: ExpectedB
 			pool: e.pool,
 			rollup: {
 				l1Registry: h.gen.l1.registry,
-				rollup: info.l1ContractAddresses.rollupAddress.toString() as Address,
+				rollup: e.rollup,
 				inbox: e.inbox,
 				outbox: e.outbox,
 				rollupVersion: e.rollupVersion,
 			},
+			teeRegistry: e.teeRegistry,
 		},
 	}
 }
@@ -291,7 +295,7 @@ export async function openBridgeEntries(u: UnopenedBridge, given: ExpectedBindin
 	if (!isAddressEqual(h.gen.l1.guardian, h.l1.account.address))
 		throw new Error("this generation has its own guardian: open it with openDeployedEntries")
 	await readBack(h, u.block)
-	const ctx = await openContextOf(h, u.block, expected)
+	const ctx = openContextOf(h, u.block, expected)
 	await checkBeforeOpen(ctx)
 	await checkStillOpenable(ctx)
 	const factory = { address: u.block.factory, abi: PORTAL_FACTORY_ABI } as const

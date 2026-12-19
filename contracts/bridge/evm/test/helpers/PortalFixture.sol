@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.8.27;
 
-import {Test} from "forge-std/Test.sol";
 import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
 import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 
@@ -9,13 +8,18 @@ import {PortalFactory} from "../../src/PortalFactory.sol";
 import {ProcessorPortalImpl} from "../../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../../src/interfaces/IPrivacyPoolVault.sol";
 import {BridgeMessageV1} from "../../src/libraries/BridgeMessageV1.sol";
+import {CosignV1} from "../../src/libraries/CosignV1.sol";
+import {ITeeRegistry} from "../../src/tee/ITeeRegistry.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "../mocks/AztecFakes.sol";
 import {MockPoolVault} from "../mocks/MockPoolVault.sol";
 import {PlainERC20} from "../mocks/MetadataERC20s.sol";
+import {StubTeeRegistry} from "../mocks/StubTeeRegistry.sol";
+import {Cosigner} from "./Cosigner.sol";
 
 /// One generation on the Aztec fakes and the mock vault, with entries opened by the guardian, and
-/// the proofs a client would send: 1×1 spends whose context binds this portal's exact params.
-abstract contract PortalFixture is Test {
+/// the proofs a client would send: 1×1 spends whose context binds this portal's exact params, and
+/// exits co-signed by `ENCLAVE_KEY`, which `tee` holds.
+abstract contract PortalFixture is Cosigner {
     uint256 internal constant P = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
     bytes32 internal constant HUB = bytes32(uint256(0x4B));
     uint256 internal constant VERSION = 4242;
@@ -24,13 +28,17 @@ abstract contract PortalFixture is Test {
     bytes32 internal constant SECRET_HASH = bytes32(uint256(0x5EC2E7));
 
     IRegistry internal registry;
+    FakeRollup internal fakeRollup;
     CapturingInbox internal inbox;
     CapturingOutbox internal outbox;
     MockPoolVault internal vault;
+    StubTeeRegistry internal tee;
     PortalFactory internal factory;
     PlainERC20 internal token;
     ProcessorPortalImpl internal portal;
     uint256 private nullifiers;
+    bytes private armedRevert;
+    bool private armed;
 
     function _deploy() internal {
         outbox = new CapturingOutbox();
@@ -39,13 +47,22 @@ abstract contract PortalFixture is Test {
 
     /// The same generation with the rollup naming `outbox_`, e.g. Aztec's real Outbox.
     function _deployWith(address outbox_) internal {
+        tee = new StubTeeRegistry();
+        tee.register(vm.addr(ENCLAVE_KEY));
+        _deployWith(outbox_, ITeeRegistry(address(tee)));
+    }
+
+    /// The same generation with `teeRegistry` holding the enclave keys.
+    function _deployWith(address outbox_, ITeeRegistry teeRegistry) internal {
         inbox = new CapturingInbox();
-        registry = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), outbox_)))));
+        fakeRollup = new FakeRollup(address(inbox), outbox_);
+        registry = IRegistry(address(new FakeRegistry(address(fakeRollup))));
         vault = new MockPoolVault();
-        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), GUARDIAN);
+        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), teeRegistry, GUARDIAN);
         token = new PlainERC20("Tok", "TOK");
         token.mint(address(vault), 1 << 200);
         portal = ProcessorPortalImpl(factory.createPortal(address(token)));
+        _bindCosigner(portal);
         vm.prank(GUARDIAN);
         factory.setEntriesPaused(false);
     }
@@ -95,11 +112,59 @@ abstract contract PortalFixture is Test {
         return on.bridgeFromPool(proof, _notes(), SECRET_HASH);
     }
 
+    /// `vm.expectRevert` for the next settle through this fixture, applied once its co-signature is
+    /// made: signing calls the sha256 precompile, which would take a plain `vm.expectRevert` itself.
+    function _expectSettleRevert(bytes4 selector) internal {
+        _expectSettleRevert(abi.encodeWithSelector(selector));
+    }
+
+    function _expectSettleRevert(bytes memory revertData) internal {
+        armedRevert = revertData;
+        armed = true;
+    }
+
+    function _fireArmedRevert() private {
+        if (!armed) return;
+        armed = false;
+        vm.expectRevert(armedRevert);
+    }
+
     function _settleRagequit(ProcessorPortalImpl on, address payee, uint256 amount, uint256 label) internal {
-        on.settleRagequit(payee, amount, label, Epoch.wrap(1), 1, 0, new bytes32[](0));
+        _settleRagequitAt(on, payee, amount, label, Epoch.wrap(1), 1, 0, new bytes32[](0));
     }
 
     function _settlePublicExit(ProcessorPortalImpl on, address payee, uint256 amount) internal {
-        on.settlePublicExit(payee, amount, Epoch.wrap(1), 1, 0, new bytes32[](0));
+        _settlePublicExitAt(on, payee, amount, Epoch.wrap(1), 1, 0, new bytes32[](0));
+    }
+
+    /// A settle co-signed for exactly the leaf it names, so the Outbox alone decides it.
+    function _settleRagequitAt(
+        ProcessorPortalImpl on,
+        address payee,
+        uint256 amount,
+        uint256 label,
+        Epoch epoch,
+        uint256 checkpoints,
+        uint256 leafIndex,
+        bytes32[] memory path
+    ) internal {
+        CosignV1.Cosign memory cosign =
+            _ragequitCosign(address(on), payee, amount, label, epoch, leafIndex, path.length);
+        _fireArmedRevert();
+        on.settleRagequit(payee, amount, label, epoch, checkpoints, leafIndex, path, cosign);
+    }
+
+    function _settlePublicExitAt(
+        ProcessorPortalImpl on,
+        address payee,
+        uint256 amount,
+        Epoch epoch,
+        uint256 checkpoints,
+        uint256 leafIndex,
+        bytes32[] memory path
+    ) internal {
+        CosignV1.Cosign memory cosign = _exitCosign(address(on), payee, amount, epoch, leafIndex, path.length);
+        _fireArmedRevert();
+        on.settlePublicExit(payee, amount, epoch, checkpoints, leafIndex, path, cosign);
     }
 }

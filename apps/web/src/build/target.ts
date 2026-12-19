@@ -186,6 +186,10 @@ function localDemoSender(m: { chainId: number; l1Rpc: string }, address: string 
 /** The file `#demo-sender` names under `src/data/adapters/`: the real sender only for a target that carries one. */
 export const demoSenderModule = (t: Pick<PublicTarget, "stack">): string => (t.stack?.demoSender ? "demo-sender.ts" : "demo-sender.stub.ts")
 
+/** The file `#exit-cosigner` names: the dev-key signer only where the demo sender is, on the local stack. */
+export const exitCosignerModule = (t: Pick<PublicTarget, "stack">): string =>
+	t.stack?.demoSender ? "exit-cosigner.ts" : "exit-cosigner.stub.ts"
+
 /** The manifest's public fields by name. */
 function stackTarget(file: string, sponsoredFpc: string | undefined, demoSender: string | undefined): StackTarget {
 	const json = readJson(file)

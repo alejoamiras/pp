@@ -9,6 +9,7 @@ import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
 import {PortalFactory} from "../src/PortalFactory.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
+import {newStubTee} from "./mocks/StubTeeRegistry.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 
 /// Cross-call INVARIANT suite for the factory. A handler drives randomized create, pause and
@@ -100,7 +101,11 @@ contract FactoryHandler is StdUtils {
         inbox = new CapturingInbox();
         FakeRegistry registry = new FakeRegistry(address(new FakeRollup(address(inbox), address(new CapturingOutbox()))));
         factory = new PortalFactory(
-            IRegistry(address(registry)), bytes32(uint256(0x4B)), IPrivacyPoolVault(address(0x9001)), guardian
+            IRegistry(address(registry)),
+            bytes32(uint256(0x4B)),
+            IPrivacyPoolVault(address(0x9001)),
+            newStubTee(),
+            guardian
         );
         for (uint256 i = 0; i < 4; i++) {
             tokens.push(address(new PlainERC20("T", "T")));

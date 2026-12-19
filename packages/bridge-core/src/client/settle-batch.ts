@@ -2,19 +2,20 @@ import type { Account, Hash, Hex, WalletClient } from "viem"
 import { isAddressEqual } from "viem"
 import { BridgeClientError } from "./errors"
 import { exitState, settledAllAt, settledAt } from "./exits"
-import { type ExitContext, type ExitProof, exitReads, settleData, settlingAccount, walletSend } from "./exits-chain"
+import { type Cosign, cosignAll, type ExitContext, type ExitProof, exitReads, settleData, settlingAccount, walletSend } from "./exits-chain"
 import { MAX_SETTLES, settleBatchCall } from "./multicall"
 import type { ExitTicket } from "./types"
 
 /**
  * The gas limit a batch is sent with, never an estimate: an estimate of calls allowed to fail only needs
  * the outer call not to revert, so an inner settle could run out of gas while the batch succeeds. One
- * settle on the real Outbox used 114,273 at 6 path levels with a fresh bitmap word, 21k of it the
- * transaction's base. Each ticket gets 130k plus 2k a level, which covers that settle, a fresh payee's
- * first balance write (20k more), its calldata and the 1/64 that each call holds back.
+ * co-signed settle on the real Outbox at 5 path levels, to a fresh payee, used 159,284, 21k of it the base:
+ * about 45k more than before co-signatures, for the registry and rollup reads, the recovery and its
+ * calldata. Each ticket gets 170k plus 2k a level, which covers that settle with every account cold, its
+ * calldata and the 1/64 that each call holds back.
  */
 export function settleBatchGas(paths: readonly (readonly Hex[])[]): bigint {
-	return paths.reduce((gas, path) => gas + 130_000n + 2_000n * BigInt(path.length), 40_000n)
+	return paths.reduce((gas, path) => gas + 170_000n + 2_000n * BigInt(path.length), 40_000n)
 }
 
 /**
@@ -37,7 +38,7 @@ export type SettleOutcome =
 /** Each ticket's place in the batch about to be signed: in it, or already an outcome. */
 export type SettlePlan = { kind: "sending" } | Extract<SettleOutcome, { kind: "already" | "refused" }>
 
-type Live = { i: number; t: ExitTicket; w: ExitProof }
+type Live = { i: number; t: ExitTicket; w: ExitProof; cosign: Cosign }
 
 function checkShape(tickets: readonly ExitTicket[]): void {
 	const [first] = tickets
@@ -50,7 +51,7 @@ function checkShape(tickets: readonly ExitTicket[]): void {
 const batchOf = (c: ExitContext, account: Account, live: readonly Live[]) => ({
 	...settleBatchCall(
 		c.deployment.portal,
-		live.map((x) => settleData(x.t, x.w)),
+		live.map((x) => settleData(x.t, x.w, x.cosign)),
 	),
 	account,
 	gas: settleBatchGas(live.map((x) => x.w.path)),
@@ -59,17 +60,18 @@ const batchOf = (c: ExitContext, account: Account, live: readonly Live[]) => ({
 
 const same = (a: Hash, b: Hash) => a.toLowerCase() === b.toLowerCase()
 
-/** Each ticket read just before the send: settled ones are outcomes already, ready ones go on. */
+/** Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on. */
 async function readTickets(c: ExitContext, tickets: readonly ExitTicket[], outcomes: SettleOutcome[]): Promise<Live[]> {
 	const io = exitReads(c)
-	const live: Live[] = []
+	const ready: Omit<Live, "cosign">[] = []
 	for (const [i, t] of tickets.entries()) {
 		const s = await exitState(io, t)
 		if (s.status === "proving") throw new BridgeClientError("EXIT_NOT_READY")
 		if (s.status === "settled") outcomes[i] = { kind: "already", tx: s.tx }
-		else live.push({ i, t, w: s.witness })
+		else ready.push({ i, t, w: s.witness })
 	}
-	return live
+	const cosigns = await cosignAll(c, ready)
+	return ready.map((x, n) => ({ ...x, cosign: cosigns[n] as Cosign }))
 }
 
 /**
@@ -123,7 +125,7 @@ async function readOutcomes(c: ExitContext, sent: readonly Live[], hash: Hash, o
  * @throws BridgeClientError `STAGE_UNSUPPORTED` where Multicall3's pinned code is missing; `RPC_FAILED`
  * and `CHAIN_MISMATCH` as `settle`, for the user's no and a send that went nowhere among others;
  * `EXIT_NOT_READY` while one has no Outbox root; `UNCERTAIN`, without `l1TxHash`, when the wallet's
- * send fails any other way
+ * send fails any other way; `COSIGNER_MISSING` when one is ready and the context has no cosigner
  */
 export async function settleBatch(
 	c: ExitContext,

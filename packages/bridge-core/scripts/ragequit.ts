@@ -28,6 +28,7 @@ import { ragequitChunks } from "../src/client/chunks"
 import { BridgeClientError } from "../src/client/errors"
 import type { ExitTicket } from "../src/client/types"
 import { parseStackManifest, requireBlocks } from "../src/stack-manifest"
+import { localCosigner } from "./local-cosigner"
 import { createNode } from "./script-bootstrap"
 import { account, device, memoryJournal, send } from "./stack-actors"
 import { storeRoot } from "./wallet-store"
@@ -275,7 +276,7 @@ async function settleAll(client: BridgeClient, l1: WalletClient, tickets: ExitTi
 }
 
 async function run(a: RagequitArgs, m: Manifest, keys: Keys, log: (s: string) => void) {
-	const client = createBridgeClient({ manifest: m, journal: memoryJournal() })
+	const client = createBridgeClient({ manifest: m, journal: memoryJournal(), cosigner: localCosigner(m) })
 	const account = privateKeyToAccount(keys.l1)
 	const chain = { ...foundry, rpcUrls: { default: { http: [m.l1Rpc] } } }
 	const l1 = createWalletClient({ account, chain, transport: http(m.l1Rpc), ccipRead: false })

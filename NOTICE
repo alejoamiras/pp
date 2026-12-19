@@ -14,3 +14,14 @@ This product includes software derived from noir-lang/poseidon
 (https://github.com/noir-lang/poseidon), tag v0.3.0, licensed under the Apache
 License, Version 2.0: contracts/bridge/aztec/pp_hash/src/circom_poseidon.nr.
 It has been modified.
+
+This product includes software derived from Oxide
+(https://github.com/aztec-labs-eng/oxide), commit 65a5c813, licensed under the
+Apache License, Version 2.0: contracts/bridge/evm/src/tee/ and
+contracts/bridge/evm/test/mocks/{MockCertManager,MockNitroValidator}.sol. Each
+file's header states what was changed.
+
+This product includes software from base/nitro-validator
+(https://github.com/base/nitro-validator), commit
+55860bc2f7b934fa0337ca057ac18f0a53760c21, licensed under the MIT License; see
+contracts/bridge/evm/src/tee/nitro/LICENSE. Those files are unmodified.

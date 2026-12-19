@@ -9,12 +9,13 @@ import {PortalFactory} from "../src/PortalFactory.sol";
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
+import {newStubTee} from "./mocks/StubTeeRegistry.sol";
 import {WeirdDecimalsERC20} from "./mocks/MetadataERC20s.sol";
 
 /// Exposes the word sanitizer so its totality can be fuzzed directly.
 contract SanitizeHarness is PortalFactory {
     constructor(IRegistry r, bytes32 hub, address g)
-        PortalFactory(r, hub, IPrivacyPoolVault(address(0x9001)), g)
+        PortalFactory(r, hub, IPrivacyPoolVault(address(0x9001)), newStubTee(), g)
     {}
 
     function sanitize(bytes32 raw, uint256 n) external pure returns (bytes32) {

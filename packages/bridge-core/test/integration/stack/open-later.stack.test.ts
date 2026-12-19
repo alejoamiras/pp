@@ -17,6 +17,7 @@ import {
 	registryViews,
 	type UnopenedBridge,
 } from "../../../scripts/deploy"
+import { deployLocalTeeRegistry } from "../../../scripts/deploy/local-tee"
 import { chainOf, fundedIndex } from "../../../scripts/stack-actors"
 import { PORTAL_FACTORY_ABI } from "../../../src/factory-abi"
 import { attached, scratch } from "./support/stack"
@@ -36,6 +37,12 @@ const walletOf = (key: Hex, chainId = m.chainId): GuardianWallet =>
 		chain: { ...chainOf(m), id: chainId },
 		transport: http(m.l1Rpc),
 	}) as unknown as GuardianWallet
+
+/** A fresh funded deployer with an enclave registry of its own, deployed before any generation from that key. */
+async function deployer(): Promise<{ deployerKey: Hex; teeRegistry: Address }> {
+	const deployerKey = await fundedKey()
+	return { deployerKey, teeRegistry: await deployLocalTeeRegistry({ l1Rpc: m.l1Rpc, aztecNode: m.aztecNode, deployerKey }) }
+}
 
 const paused = (factory: Address) => l1.readContract({ address: factory, abi: PORTAL_FACTORY_ABI, functionName: "entriesPaused" })
 
@@ -57,6 +64,7 @@ async function laterContext(
 		expected: {
 			guardian,
 			pool: m.pool.poolVault,
+			teeRegistry: u.expected.teeRegistry,
 			rollup: {
 				l1Registry: info.l1ContractAddresses.registryAddress.toString() as Address,
 				rollup: info.l1ContractAddresses.rollupAddress.toString() as Address,
@@ -84,7 +92,7 @@ describe("opening and pausing from a later process", () => {
 				aztecNode: m.aztecNode,
 				chainId: m.chainId,
 				pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
-				deployerKey: await fundedKey(),
+				...(await deployer()),
 				guardian,
 				registry: { poster, birthIntake },
 				dataDir: dir.path,
@@ -147,7 +155,7 @@ describe("opening and pausing from a later process", () => {
 
 	it("OL2 the in-process open still refuses a mis-bound second portal, then opens through the shared check", async () => {
 		const dir = scratch("ol2")
-		const deployerKey = await fundedKey()
+		const { deployerKey, teeRegistry } = await deployer()
 		let u: UnopenedBridge | undefined
 		try {
 			u = await deployBridgeGeneration({
@@ -156,6 +164,7 @@ describe("opening and pausing from a later process", () => {
 				chainId: m.chainId,
 				pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
 				deployerKey,
+				teeRegistry,
 				dataDir: dir.path,
 			})
 			const stray: Address = "0x000000000000000000000000000000000000beef"

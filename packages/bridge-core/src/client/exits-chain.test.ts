@@ -27,7 +27,9 @@ import {
 	type Hash,
 	type Hex,
 	hexToBigInt,
+	isAddressEqual,
 	numberToHex,
+	parseAbi,
 	toHex,
 	UserRejectedRequestError,
 } from "viem"
@@ -40,6 +42,7 @@ import { exitState, exitStatus } from "./exits"
 import {
 	assertExitPayee,
 	type ExitContext,
+	exitMessageHash,
 	exitReads,
 	exitTicketEvents,
 	exitTickets,
@@ -56,6 +59,15 @@ import type { ExitTicket } from "./types"
 const TOKEN = toHex(7n, { size: 32 })
 const OTHER_TOKEN = toHex(8n, { size: 32 })
 const D: ClientDeployment = { ...DEPLOYMENT, token: TOKEN, outbox: "0x00000000000000000000000000000000000000b4" }
+const TEE = getAddress("0x00000000000000000000000000000000000007ee")
+const ROLLUP = getAddress("0x00000000000000000000000000000000000001a2")
+const ROLLUP_READS = parseAbi([
+	"function getProvenCheckpointNumber() view returns (uint256)",
+	"function archiveAt(uint256) view returns (bytes32)",
+])
+const PROVEN = 5n
+const ARCHIVE = toHex(0xa2c5n, { size: 32 })
+const SIG = toHex(0x51n, { size: 65 })
 
 // Exit contents come from the shared v1 vectors, never from this package's own encoder.
 const RQ = vectors.ragequit[0]!
@@ -187,6 +199,8 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 		reorgOnCall: false,
 		/** The block each Outbox read named. */
 		calls: [] as unknown[],
+		/** The block each co-signature read (portal, rollup) named. */
+		cosignCalls: [] as unknown[],
 		consumed: new Set<string>(),
 		settled: [] as Settled[],
 		/** The Aztec node's finalized block and its latest, which every ticket event read is anchored at. */
@@ -251,7 +265,23 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 		if (tag === "latest") state.latest.push(n)
 		return n > state.head ? null : { number: numberToHex(n), hash: hashOf(n) }
 	}
+	const cosignRead = (to: Address, data: Hex) => {
+		if (isAddressEqual(to, PORTAL)) {
+			const { functionName } = decodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, data })
+			if (functionName === "TEE_REGISTRY") return encodeFunctionResult({ abi: PROCESSOR_PORTAL_ABI, functionName, result: TEE })
+			if (functionName === "ROLLUP") return encodeFunctionResult({ abi: PROCESSOR_PORTAL_ABI, functionName, result: ROLLUP })
+			throw new Error(`unexpected ${functionName}`)
+		}
+		const { functionName, args } = decodeFunctionData({ abi: ROLLUP_READS, data })
+		if (functionName === "getProvenCheckpointNumber") return encodeFunctionResult({ abi: ROLLUP_READS, functionName, result: PROVEN })
+		if (args?.[0] !== PROVEN) throw new Error(`archiveAt(${args?.[0]}), not the proven checkpoint`)
+		return encodeFunctionResult({ abi: ROLLUP_READS, functionName, result: ARCHIVE })
+	}
 	const outbox = ([{ to, data }, block]: readonly unknown[] & [{ to: Address; data: Hex }, unknown]) => {
+		if (isAddressEqual(to, PORTAL) || isAddressEqual(to, ROLLUP)) {
+			state.cosignCalls.push(block)
+			return cosignRead(to, data)
+		}
 		state.calls.push(block)
 		if (state.reorgOnCall) state.fork += 1n
 		if (to !== D.outbox) throw new Error(`unexpected call to ${to}`)
@@ -301,9 +331,9 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 	}
 	// The portal settles a leaf once: consume at (epoch, 2^|path| + leafIndex), then ExitSettled.
 	const writeContract = vi.fn(async (call: { functionName: string; args: readonly unknown[] }) => {
-		const path = call.args.at(-1) as Hex[]
-		const leafId = 2n ** BigInt(path.length) + (call.args.at(-2) as bigint)
-		const epochOf = call.args.at(-4) as bigint
+		const path = call.args.at(-2) as Hex[]
+		const leafId = 2n ** BigInt(path.length) + (call.args.at(-3) as bigint)
+		const epochOf = call.args.at(-5) as bigint
 		const [payee, amount, label] = call.args as [Address, bigint, bigint]
 		const tx = toHex(0xe0n + BigInt(state.settled.length), { size: 32 })
 		state.head += 1n
@@ -313,11 +343,14 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 		return tx
 	})
 	const l1 = { account: { address: SENDER, type: "json-rpc" }, chain: undefined, getChainId: vi.fn(async () => 31337), writeContract }
-	const c = { deployment: D, reader, node, timing: { receiptTimeoutMs: 1_000, pollingIntervalMs: 1 } } as unknown as ExitContext
-	return { c, state, node, reader, l1: l1 as never, writeContract }
+	const cosigner = { signExit: vi.fn(async (_c: unknown) => SIG) }
+	const timing = { receiptTimeoutMs: 1_000, pollingIntervalMs: 1 }
+	const c = { deployment: D, reader, node, timing, cosigner } as unknown as ExitContext
+	return { c, state, node, reader, l1: l1 as never, writeContract, cosigner }
 }
 
 const status = (c: ExitContext, t: ExitTicket) => exitStatus(exitReads(c), t)
+const batching = (c: ExitContext): ExitContext => ({ ...c, deployment: { ...c.deployment, maxBatch: 4 } })
 /** The settle path's decision, which also finds the settling transaction. */
 const decided = async (c: ExitContext, t: ExitTicket) => (await exitState(exitReads(c), t)).status
 
@@ -846,13 +879,21 @@ describe("settle", () => {
 	] as const)(
 		"settles %s with its witness and returns the transaction of its ExitSettled, read past the older head viem shares",
 		async (_, i, fn, head) => {
-			const { c, state, reader, l1, writeContract } = await world()
+			const { c, state, reader, l1, writeContract, cosigner } = await world()
 			state.posted = true
 			const t = (await exitTickets(c, {}))[i]!
 			const w = await witnessOf(c, t)
+			const pinned = { blockHash: w!.at.hash }
 			const tx = await settle(c, t, l1)
-			const args = [...head(t), w!.epoch, w!.numCheckpointsInEpoch, w!.leafIndex, w!.path]
+			const cosign = { checkpointNumber: PROVEN, signature: SIG }
+			const args = [...head(t), w!.epoch, w!.numCheckpointsInEpoch, w!.leafIndex, w!.path, cosign]
 			expect(reader.simulateContract).toHaveBeenCalledWith(expect.objectContaining({ address: PORTAL, functionName: fn, args }))
+			// Registry, rollup, its proven checkpoint and that checkpoint's root: all at the witness's header.
+			expect(state.cosignCalls).toEqual([pinned, pinned, pinned, pinned])
+			const messageHash = exitMessageHash(D, t).toString()
+			expect(cosigner.signExit.mock.calls).toEqual([
+				[{ teeRegistry: TEE, archiveRoot: ARCHIVE, messageHash, epoch: w!.epoch, leafId: w!.leafId }],
+			])
 			expect(writeContract).toHaveBeenCalledOnce()
 			// A wallet client without a chain sends with null, which viem reads as no chain to assert.
 			expect(writeContract).toHaveBeenCalledWith(expect.objectContaining({ chain: null }))
@@ -863,6 +904,20 @@ describe("settle", () => {
 			expect(writeContract).toHaveBeenCalledOnce()
 		},
 	)
+
+	it("fails closed without a cosigner, before any send, yet still finds a settle someone else sent", async () => {
+		const { c, state, reader, l1, writeContract } = await world()
+		state.posted = true
+		const t = (await exitTickets(c, {}))[0]!
+		const unsigned = { ...c, cosigner: undefined }
+		await expect(settle(unsigned, t, l1)).rejects.toMatchObject({ code: "COSIGNER_MISSING" })
+		await expect(settleBatch(batching(unsigned), [t], l1)).rejects.toMatchObject({ code: "COSIGNER_MISSING" })
+		expect(state.cosignCalls).toEqual([])
+		expect(reader.simulateContract).not.toHaveBeenCalled()
+		expect(writeContract).not.toHaveBeenCalled()
+		const tx = await settle(c, t, l1)
+		expect(await settle(unsigned, t, l1)).toBe(tx)
+	})
 
 	// A broadcast settle's only re-read is the floored one: no unfloored read follows its UNCERTAIN.
 	it.each([
@@ -1017,10 +1072,10 @@ function withMulticall(w: Awaited<ReturnType<typeof world>>, o: { refuse?: numbe
 	const single = writeContract.getMockImplementation()!
 	const leaf = (data: Hex) => {
 		const { functionName, args } = decodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, data })
-		const path = args.at(-1) as Hex[]
+		const path = args.at(-2) as Hex[]
 		const [payee, amount, label] = args as unknown as [Address, bigint, bigint]
-		const epoch = args.at(-4) as bigint
-		const leafId = 2n ** BigInt(path.length) + (args.at(-2) as bigint)
+		const epoch = args.at(-5) as bigint
+		const leafId = 2n ** BigInt(path.length) + (args.at(-3) as bigint)
 		return { epoch, leafId, payee, amount, label: functionName === "settleRagequit" ? label : 0n }
 	}
 	const calls = (call: Batch) => call.args[0] as Call3[]
@@ -1061,7 +1116,6 @@ const receiptAt = (state: Awaited<ReturnType<typeof world>>["state"], hash: Hash
 })
 
 describe("settleBatch", () => {
-	const batching = (c: ExitContext): ExitContext => ({ ...c, deployment: { ...c.deployment, maxBatch: 4 } })
 	/** The three identical public exits to one payee: B's two and C's twin. */
 	async function setup(o: Parameters<typeof withMulticall>[1] = {}) {
 		const w = await world({ twin: true })
@@ -1091,13 +1145,21 @@ describe("settleBatch", () => {
 	})
 
 	it("keeps one another payer settled first as already, leaves out one its simulation refuses, and reads one the mined batch did not pay as failed though the batch succeeded", async () => {
-		const { c, state, l1, writeContract, tickets } = await setup({ refuse: [0], skip: [0] })
+		const { c, state, l1, writeContract, tickets, cosigner } = await setup({ refuse: [0], skip: [0] })
 		const [paid, refused, unpaid] = tickets as [ExitTicket, ExitTicket, ExitTicket]
 		const w = (await witnessOf(c, paid))!
 		const other = toHex(0xf2n, { size: 32 })
 		state.consumed.add(`${w.epoch}:${w.leafId}`)
 		state.settled.push(settledFor(paid, w, other, 250n))
+		const ready = await Promise.all(
+			[refused, unpaid].map(async (t) => {
+				const { epoch, leafId } = (await witnessOf(c, t))!
+				return { epoch, leafId }
+			}),
+		)
 		const outcomes = await settleBatch(c, tickets, l1)
+		const signed = cosigner.signExit.mock.calls.map(([x]) => x as { epoch: bigint; leafId: bigint })
+		expect(signed.map(({ epoch, leafId }) => ({ epoch, leafId }))).toEqual(ready)
 		const sent = writeContract.mock.calls[0]![0] as Batch
 		expect(sent.args[0] as Call3[]).toHaveLength(1)
 		expect(outcomes).toEqual([

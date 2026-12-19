@@ -26,6 +26,7 @@ export default defineConfig({
 		alias: [
 			{ find: /^#data$/, replacement: join(root, "src", "data", "fixtures", "index.ts") },
 			{ find: /^#demo-sender$/, replacement: join(root, "src", "data", "adapters", "demo-sender.ts") },
+			{ find: /^#exit-cosigner$/, replacement: join(root, "src", "data", "adapters", "exit-cosigner.ts") },
 		],
 	},
 	test: {

@@ -1,11 +1,13 @@
 /** Deploys one bridge generation onto a running local network and writes the run's artifacts. */
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
+import type { Address } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import type { L1Ctx } from "../l1-ctx"
 import type { ManifestV2 } from "../../src/manifest-v2"
-import { openDeployJournal, writeCandidateAtomically } from "../deploy-manifest"
-import { deployGeneration, NO_ASP_REGISTRY, preCreateToken } from "../generation"
+import { type DeployJournal, openDeployJournal, writeCandidateAtomically } from "../deploy-manifest"
+import { deployLocalTeeRegistry } from "../deploy/local-tee"
+import { deployGeneration, NO_ASP_REGISTRY, preCreateToken, recordedTeeRegistry } from "../generation"
 import { createL1Clients, stopwatch } from "../script-bootstrap"
 import { anvilKey, CHAIN_ID, HARNESS_INDEX, HARNESS_KEY, lc, SANDBOX_POOL, sandboxChain } from "./constants"
 import { ensureForgeArtifacts } from "./forge"
@@ -27,6 +29,18 @@ export interface DeployOptions {
 	/** How many anvil actor keys (indices 1..n) the handle lists for browser spec files. */
 	actorKeys?: number
 	mins?: () => string
+}
+
+/**
+ * The registry a journalled prediction binds; otherwise a fresh one, deployed from the harness key before the
+ * factory's address is predicted from that key's nonce.
+ * @throws Error before deploying a registry when the journal predicts a factory but names none for it
+ */
+async function sandboxTeeRegistry(net: { anvilUrl: string; nodeUrl: string }, journal: DeployJournal): Promise<Address> {
+	return (
+		recordedTeeRegistry(journal) ??
+		(await deployLocalTeeRegistry({ l1Rpc: net.anvilUrl, aztecNode: net.nodeUrl, deployerKey: HARNESS_KEY }))
+	)
 }
 
 export async function deployEverything(net: { anvilUrl: string; nodeUrl: string }, opts: DeployOptions): Promise<DeployedSandbox> {
@@ -63,6 +77,7 @@ export async function deployEverything(net: { anvilUrl: string; nodeUrl: string 
 		registry,
 	})
 	console.log(`\n=== generation (${mins()}) ===`)
+	const teeRegistry = await sandboxTeeRegistry(net, journal)
 	const gen = await deployGeneration(
 		l1,
 		l2,
@@ -71,6 +86,7 @@ export async function deployEverything(net: { anvilUrl: string; nodeUrl: string 
 			pool: SANDBOX_POOL,
 			guardianL1: l1.account.address,
 			aspRegistry: NO_ASP_REGISTRY,
+			teeRegistry,
 		},
 		journal,
 	)

@@ -40,13 +40,13 @@ export function namedDeployment(m: StackManifest): NamedDeployment {
 /**
  * `d` once the L1 RPC and the Aztec node agree with it: both are on its chain; its portal is the
  * factory's CREATE2 clone for the pool's asset and the one the factory holds for it, bound to its hub,
- * its vault and the rollup the node follows; the hub binds the asset to its token and records its
- * portal for that token, the sender each claim consumes from and the portal each exit pays through;
- * and the portal was created at or after its scan start, which every bridge lookup begins from. The
- * hub's entries are read at the slots this tree's hub layout names and its class is not checked: a hub
- * that keeps them elsewhere reads as a mismatch, and one storing these words there passes. Reads
- * and the code at `d`'s addresses are trusted, so this catches a manifest whose parts disagree or an
- * endpoint on another chain, not an RPC that lies consistently.
+ * its vault, the rollup the node follows and an enclave registry with code; the hub binds the asset to
+ * its token and records its portal for that token, the sender each claim consumes from and the portal
+ * each exit pays through; and the portal was created at or after its scan start, which every bridge
+ * lookup begins from. The hub's entries are read at the slots this tree's hub layout names and its class
+ * is not checked: a hub that keeps them elsewhere reads as a mismatch, and one storing these words there
+ * passes. Reads and the code at `d`'s addresses are trusted, so this catches a manifest whose parts
+ * disagree or an endpoint on another chain, not an RPC that lies consistently.
  * @throws BridgeClientError `CHAIN_MISMATCH`, `DEPLOYMENT_MISMATCH`; `RPC_FAILED` when a read fails
  */
 export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode, d: NamedDeployment): Promise<CheckedDeployment> {
@@ -57,8 +57,9 @@ export function verifyDeployment(reader: DeploymentReader, node: DeploymentNode,
 		const factory = { address: d.factory, abi: PORTAL_FACTORY_ABI } as const
 		const implementation = await reader.readContract({ ...factory, functionName: "IMPLEMENTATION" })
 		if (predictPortal(d.factory, implementation, d.asset) !== d.portal.toLowerCase()) throw new BridgeClientError("DEPLOYMENT_MISMATCH")
-		// The client has no expectation of its own for the guardian; it takes the chain's, so what the
-		// check binds is the hub, the rollup, the vault and the portal.
+		// The client has no expectation of its own for the guardian or the enclave registry; it takes the
+		// chain's guardian and any registry with code, so what the check binds is the hub, the rollup, the
+		// vault and the portal.
 		const guardian = await reader.readContract({ ...factory, functionName: "owner" })
 		const expected = { factory: d.factory, implementation, hub: d.hub, guardian, ...rollup, pool: d.poolVault }
 		await assertGenerationBindings(reader, { ...expected, portals: [{ token: d.asset, portal: d.portal }] }, "client").catch((e) => {

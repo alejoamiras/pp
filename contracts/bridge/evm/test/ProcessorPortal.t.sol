@@ -187,7 +187,10 @@ contract ProcessorPortalTest is PortalFixture {
         (IPrivacyPoolVault.TransactProof memory inner,) = _proof(portal, 1, SECRET_HASH);
         bytes[2] memory reentries = [
             abi.encodeCall(ProcessorPortalImpl.bridgeFromPool, (inner, _notes(), SECRET_HASH)),
-            abi.encodeCall(ProcessorPortalImpl.settlePublicExit, (PAYEE, 1, Epoch.wrap(1), 1, 0, new bytes32[](0)))
+            abi.encodeCall(
+                ProcessorPortalImpl.settlePublicExit,
+                (PAYEE, 1, Epoch.wrap(1), 1, 0, new bytes32[](0), _exitCosign(address(portal), PAYEE, 1))
+            )
         ];
         vault.setMode(MockPoolVault.Mode.Reenter, 0);
         for (uint256 i; i < 2; ++i) {
@@ -213,7 +216,16 @@ contract ProcessorPortalTest is PortalFixture {
         bytes32[] memory path = new bytes32[](2);
         vm.expectEmit(address(portal));
         emit ProcessorPortalImpl.ExitSettled(PAYEE, 400, LABEL, Epoch.wrap(9), (1 << 2) + 3);
-        portal.settleRagequit(PAYEE, 400, LABEL, Epoch.wrap(9), 1, 3, path);
+        portal.settleRagequit(
+            PAYEE,
+            400,
+            LABEL,
+            Epoch.wrap(9),
+            1,
+            3,
+            path,
+            _ragequitCosign(address(portal), PAYEE, 400, LABEL, Epoch.wrap(9), 3, 2)
+        );
 
         assertEq(token.balanceOf(PAYEE), 400);
         assertEq(token.balanceOf(address(portal)), 600);
@@ -243,29 +255,29 @@ contract ProcessorPortalTest is PortalFixture {
 
     function test_settle_refusesBadPayeeOrLabel() public {
         _bridge(portal, 1000);
-        vm.expectRevert(ProcessorPortalImpl.PayeeIsPortal.selector);
+        _expectSettleRevert(ProcessorPortalImpl.PayeeIsPortal.selector);
         _settleRagequit(portal, address(portal), 1, LABEL);
-        vm.expectRevert(ProcessorPortalImpl.PayeeIsPortal.selector);
+        _expectSettleRevert(ProcessorPortalImpl.PayeeIsPortal.selector);
         _settlePublicExit(portal, address(portal), 1);
-        vm.expectRevert(BridgeMessageV1.ZeroPayee.selector);
+        _expectSettleRevert(BridgeMessageV1.ZeroPayee.selector);
         _settleRagequit(portal, address(0), 1, LABEL);
-        vm.expectRevert(BridgeMessageV1.ZeroPayee.selector);
+        _expectSettleRevert(BridgeMessageV1.ZeroPayee.selector);
         _settlePublicExit(portal, address(0), 1);
-        vm.expectRevert(abi.encodeWithSelector(BridgeMessageV1.LabelOutOfRange.selector, 0));
+        _expectSettleRevert(abi.encodeWithSelector(BridgeMessageV1.LabelOutOfRange.selector, 0));
         _settleRagequit(portal, PAYEE, 1, 0);
-        vm.expectRevert(abi.encodeWithSelector(BridgeMessageV1.LabelOutOfRange.selector, P));
+        _expectSettleRevert(abi.encodeWithSelector(BridgeMessageV1.LabelOutOfRange.selector, P));
         _settleRagequit(portal, PAYEE, 1, P);
-        vm.expectRevert(abi.encodeWithSelector(BridgeMessageV1.AmountOutOfRange.selector, 0));
+        _expectSettleRevert(abi.encodeWithSelector(BridgeMessageV1.AmountOutOfRange.selector, 0));
         _settlePublicExit(portal, PAYEE, 0);
     }
 
     function test_settle_neverPaysPastTheReserveNorADonation() public {
         _bridge(portal, 1000);
         token.mint(address(portal), 5000);
-        vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.ExceedsReserve.selector, 1000, 1001));
+        _expectSettleRevert(abi.encodeWithSelector(ProcessorPortalImpl.ExceedsReserve.selector, 1000, 1001));
         _settlePublicExit(portal, PAYEE, 1001);
         _settleRagequit(portal, PAYEE, 1000, LABEL);
-        vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.ExceedsReserve.selector, 0, 1));
+        _expectSettleRevert(abi.encodeWithSelector(ProcessorPortalImpl.ExceedsReserve.selector, 0, 1));
         _settlePublicExit(portal, PAYEE, 1);
         assertEq(token.balanceOf(address(portal)), 5000, "the donation was paid out");
     }
@@ -275,7 +287,7 @@ contract ProcessorPortalTest is PortalFixture {
         sur.mint(address(vault), 1 << 100);
         ProcessorPortalImpl clone = ProcessorPortalImpl(factory.createPortal(address(sur)));
         _bridge(clone, 1000);
-        vm.expectRevert(ProcessorPortalImpl.InexactTransfer.selector);
+        _expectSettleRevert(ProcessorPortalImpl.InexactTransfer.selector);
         _settlePublicExit(clone, PAYEE, 400);
         assertEq(clone.totalPaid(), 0);
         assertEq(sur.balanceOf(address(clone)), 1000);

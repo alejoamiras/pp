@@ -46,13 +46,29 @@ contract CapturingOutbox {
     }
 }
 
+/// Proven through checkpoint 1, whose archive root is `ARCHIVE_1`; checkpoint 0 keeps a genesis root
+/// like the real rollup's, so a check that skips `cp ≠ 0` passes here and is caught.
 contract FakeRollup {
+    bytes32 public constant ARCHIVE_1 = bytes32(uint256(0xA2C1));
+
     address public immutable inbox;
     address public immutable outbox;
+    uint256 public getProvenCheckpointNumber = 1;
+    mapping(uint256 checkpoint => bytes32 root) public archiveAt;
 
     constructor(address inbox_, address outbox_) {
         inbox = inbox_;
         outbox = outbox_;
+        archiveAt[0] = bytes32(uint256(0x6E7E5));
+        archiveAt[1] = ARCHIVE_1;
+    }
+
+    function setProven(uint256 checkpoint) external {
+        getProvenCheckpointNumber = checkpoint;
+    }
+
+    function setArchive(uint256 checkpoint, bytes32 root) external {
+        archiveAt[checkpoint] = root;
     }
 
     function getInbox() external view returns (address) {
@@ -76,6 +92,10 @@ contract FakeRegistry {
     }
 
     function getCanonicalRollup() external view returns (address) {
+        return rollup;
+    }
+
+    function getRollup(uint256) external view returns (address) {
         return rollup;
     }
 }

@@ -6,7 +6,9 @@ import { type Address, erc20Abi } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, expect } from "vitest"
 import { tokenBridgeHubArtifact } from "../../../../src/artifacts"
+import { localCosigner } from "../../../../scripts/local-cosigner"
 import { type BridgeClient, clientIo, createBridgeClient } from "../../../../src/client/bridge-client"
+import type { ExitCosigner } from "../../../../src/client/exits-chain"
 import { namedDeployment, verifyDeployment } from "../../../../src/client/deployment"
 import { exitReads } from "../../../../src/client/exits-chain"
 import { callPayload, sponsored } from "../../../../src/client/payload"
@@ -61,7 +63,10 @@ export function exitKit(name: string) {
 		console.log(`[${name}] timings ms: ${JSON.stringify(timings)}`)
 	})
 
-	const client = (): BridgeClient => createBridgeClient({ manifest: m, journal: memoryStore().store })
+	/** A client whose settles `cosigner` signs; with none, every settle it would send fails closed. */
+	const clientWith = (cosigner?: ExitCosigner): BridgeClient =>
+		createBridgeClient({ manifest: m, journal: memoryStore().store, cosigner })
+	const client = (): BridgeClient => clientWith(localCosigner(m))
 
 	/**
 	 * One owner's deposit of `deposit`, bridged as `values` to one fresh account, each bridge spending
@@ -154,5 +159,5 @@ export function exitKit(name: string) {
 		}
 	}
 
-	return { m, seed, chain, dev: () => dev, client, claimed, ragequit, until, witness, intoLaterEpoch, balanceOf, timed }
+	return { m, seed, chain, dev: () => dev, client, clientWith, claimed, ragequit, until, witness, intoLaterEpoch, balanceOf, timed }
 }

@@ -127,6 +127,7 @@ const MESSAGES: Record<UiCode, string> = {
 	OPENING_MISMATCH: "The note does not match the bridge record, so nothing was claimed.",
 	NOT_CLAIMABLE: "This bridge cannot be claimed.",
 	EXIT_NOT_READY: "This exit is still waiting for its epoch proof.",
+	COSIGNER_MISSING: "This build has no enclave to co-sign exits, so it cannot collect them.",
 	STAGE_UNSUPPORTED: "This deployment does not support that action yet.",
 	TICKET_NOT_FOUND: "That exit is not on chain.",
 	NO_EXACT_CHUNKS: "That amount is not a sum of whole notes. Pick one of the listed amounts.",

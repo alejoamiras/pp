@@ -30,6 +30,7 @@ import {ReentrancyGuardTransient} from "@oz/utils/ReentrancyGuardTransient.sol";
 import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {PortalFixture} from "./helpers/PortalFixture.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
+import {newStubTee} from "./mocks/StubTeeRegistry.sol";
 import {HugeNameERC20, PlainERC20, ReentrantNameERC20} from "./mocks/MetadataERC20s.sol";
 import {DoubleEntryERC20} from "./mocks/SweepAssets.sol";
 
@@ -96,7 +97,7 @@ contract BlackhatFactoryTest is Test {
     function setUp() public {
         inbox = new CapturingInbox();
         FakeRegistry registry = new FakeRegistry(address(new FakeRollup(address(inbox), address(new CapturingOutbox()))));
-        factory = new PortalFactory(IRegistry(address(registry)), bytes32(uint256(0x4B)), POOL, GUARDIAN);
+        factory = new PortalFactory(IRegistry(address(registry)), bytes32(uint256(0x4B)), POOL, newStubTee(), GUARDIAN);
     }
 
     /// [F-1] Mallory creates the portal for Alice's token first. Every observable — portal address,
@@ -305,12 +306,24 @@ contract BlackhatPortalTest is PortalFixture {
     }
 
     /// [F-9] The clone's payout runs the token's hook, which re-enters `settlePublicExit`. The
-    /// capturing Outbox would accept the nested message, so the transient guard is all that refuses it.
+    /// capturing Outbox would accept the nested message and its co-signature is valid, so the transient
+    /// guard is all that refuses it.
     function test_F9_transferHookReentersSettle_rejected() public {
         _bridge(clone, 1000);
         hook.arm(
             address(clone),
-            abi.encodeCall(ProcessorPortalImpl.settlePublicExit, (PAYEE, 400, Epoch.wrap(2), 1, 0, new bytes32[](0)))
+            abi.encodeCall(
+                ProcessorPortalImpl.settlePublicExit,
+                (
+                    PAYEE,
+                    400,
+                    Epoch.wrap(2),
+                    1,
+                    0,
+                    new bytes32[](0),
+                    _exitCosign(address(clone), PAYEE, 400, Epoch.wrap(2), 0, 0)
+                )
+            )
         );
 
         _settlePublicExit(clone, PAYEE, 400);

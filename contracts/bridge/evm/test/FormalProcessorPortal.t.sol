@@ -11,11 +11,15 @@ import {PortalFactory} from "../src/PortalFactory.sol";
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
+import {CosignV1} from "../src/libraries/CosignV1.sol";
+import {ITeeRegistry} from "../src/tee/ITeeRegistry.sol";
 import {ProcessorPortalHarness} from "./harness/ProcessorPortalHarness.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 import {DoubleEntryERC20, EtherRecipient} from "./mocks/SweepAssets.sol";
 import {SymbolicVault} from "./mocks/SymbolicVault.sol";
+import {StubTeeRegistry} from "./mocks/StubTeeRegistry.sol";
+import {standInForSvm} from "./mocks/SvmStandIn.sol";
 
 /// SYMBOLIC checks for the processor portal (run with `halmos`, not forge): arguments are symbolic,
 /// so each check proves its property over the whole input domain it assumes.
@@ -24,7 +28,10 @@ import {SymbolicVault} from "./mocks/SymbolicVault.sol";
 ///     the wire format), credits exactly `amount`, holds exactly `amount` more, and sends one Inbox
 ///     message carrying the wire-format preimage's hash
 ///   check_settle_anyPause_paysExactly — in either pause state, either settle pays exactly `amount`
-///     to `payee`, counts it, and consumes the message for the wire-format preimage
+///     to `payee`, counts it, and consumes the message for the wire-format preimage, or, when the
+///     co-signature check says no, reverts `CosignRejected` with nothing paid
+///   check_settle_badCheckpoint_reverts — checkpoint 0, one past the proven tip, or one without an
+///     archive root is refused with its own error, whatever the co-signature
 ///   check_bridge_{paused,badShape,wrongToken,secretHashOutOfRange,wireOutOfRange}_revertsBeforePool — each
 ///     refusal names its own error while the vault is a trap that reverts `VaultCalled` if reached
 ///   check_bridge_inexactPayment_reverts — a short, over or missing payment reverts, sending nothing
@@ -48,8 +55,9 @@ import {SymbolicVault} from "./mocks/SymbolicVault.sol";
 /// vacuity. Each refusal proof compares the whole revert data, and its canary below shows that the
 /// same call with only that guard's condition lifted reaches the trap.
 ///
-/// halmos cannot run sha256, so the proofs drive `ProcessorPortalHarness`, whose only difference is a
-/// keccak content hash; `check-halmos.sh` checks that difference at the compiled level. The harness is
+/// halmos cannot run sha256, so the proofs drive `ProcessorPortalHarness`, whose only differences are
+/// a keccak content hash and a symbolic co-signature check; `check-halmos.sh` checks those at the
+/// compiled level. The forge canaries etch a stand-in for halmos's cheat code first. The harness is
 /// created by the real factory's address (so its `FACTORY` reads the real pause) and cloned with
 /// `Clones` directly, since `createPortal` hashes its register message with sha256.
 contract FormalProcessorPortalTest is Test {
@@ -61,6 +69,7 @@ contract FormalProcessorPortalTest is Test {
     PortalFactory internal factory;
     CapturingInbox internal inbox;
     CapturingOutbox internal outbox;
+    FakeRollup internal rollup;
     SymbolicVault internal vault;
     PlainERC20 internal token;
     PlainERC20 internal stray;
@@ -70,12 +79,13 @@ contract FormalProcessorPortalTest is Test {
     function setUp() public {
         inbox = new CapturingInbox();
         outbox = new CapturingOutbox();
-        IRegistry registry =
-            IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), address(outbox))))));
+        rollup = new FakeRollup(address(inbox), address(outbox));
+        IRegistry registry = IRegistry(address(new FakeRegistry(address(rollup))));
         vault = new SymbolicVault();
-        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), GUARDIAN);
+        ITeeRegistry tee = ITeeRegistry(address(new StubTeeRegistry()));
+        factory = new PortalFactory(registry, HUB, IPrivacyPoolVault(address(vault)), tee, GUARDIAN);
         vm.prank(address(factory));
-        harness = new ProcessorPortalHarness(registry, HUB, IPrivacyPoolVault(address(vault)));
+        harness = new ProcessorPortalHarness(registry, HUB, IPrivacyPoolVault(address(vault)), tee);
         // A plain token at its own address, so every other proof sees a plain ERC-20.
         token = new DoubleEntryERC20();
         token.mint(address(vault), 1 << 200);
@@ -131,20 +141,20 @@ contract FormalProcessorPortalTest is Test {
         uint256 held = token.balanceOf(address(clone));
         uint256 paid = clone.totalPaid();
 
-        bytes memory preimage;
-        if (ragequit) {
-            try clone.settleRagequit(payee, amount, label, Epoch.wrap(1), 1, 0, new bytes32[](0)) {}
-            catch {
-                assert(false);
-            }
-            preimage = BridgeMessageV1.ragequitContentPreimage(payee, amount, label);
-        } else {
-            try clone.settlePublicExit(payee, amount, Epoch.wrap(1), 1, 0, new bytes32[](0)) {}
-            catch {
-                assert(false);
-            }
-            preimage = BridgeMessageV1.exitContentPreimage(payee, amount);
+        bytes32 consumed = keccak256(abi.encode(outbox.lastMsg()));
+
+        (bool ok, bytes memory ret) = _settleCall(ragequit, payee, amount, label);
+        if (!ok) {
+            assert(keccak256(ret) == keccak256(abi.encodeWithSelector(ProcessorPortalImpl.CosignRejected.selector)));
+            assert(token.balanceOf(payee) == received);
+            assert(token.balanceOf(address(clone)) == held);
+            assert(clone.totalPaid() == paid);
+            assert(keccak256(abi.encode(outbox.lastMsg())) == consumed);
+            return;
         }
+        bytes memory preimage = ragequit
+            ? BridgeMessageV1.ragequitContentPreimage(payee, amount, label)
+            : BridgeMessageV1.exitContentPreimage(payee, amount);
 
         assert(token.balanceOf(payee) == received + amount);
         assert(token.balanceOf(address(clone)) == held - amount);
@@ -290,6 +300,29 @@ contract FormalProcessorPortalTest is Test {
         );
     }
 
+    /// The rollup proves through a symbolic tip, with a root only at genesis and checkpoint 1.
+    function check_settle_badCheckpoint_reverts(
+        bool ragequit,
+        address payee,
+        uint256 amount,
+        uint256 label,
+        uint256 proven,
+        uint256 checkpoint
+    ) public {
+        vm.assume(payee != address(0) && payee != address(clone));
+        vm.assume(amount > 0 && amount <= SEED);
+        if (ragequit) vm.assume(label > 0 && label < P);
+        vm.assume(checkpoint == 0 || checkpoint > proven || checkpoint > 1);
+        rollup.setProven(proven);
+        bytes memory expected = checkpoint == 0
+            ? abi.encodeWithSelector(ProcessorPortalImpl.UnknownCheckpoint.selector, 0)
+            : checkpoint > proven
+                ? abi.encodeWithSelector(ProcessorPortalImpl.UnprovenCheckpoint.selector, checkpoint, proven)
+                : abi.encodeWithSelector(ProcessorPortalImpl.UnknownCheckpoint.selector, checkpoint);
+        (bool ok, bytes memory ret) = _settleCallAt(ragequit, payee, amount, label, checkpoint);
+        assert(!ok && keccak256(ret) == keccak256(expected));
+    }
+
     function check_settle_badPayeeOrLabel_reverts(bool ragequit, address payee, uint256 amount, uint256 label) public {
         vm.assume(amount > 0 && amount <= clone.grossAccepted() - clone.totalPaid());
         bool badLabel = ragequit && (label == 0 || label >= P);
@@ -419,6 +452,7 @@ contract FormalProcessorPortalTest is Test {
     }
 
     function test_canary_honestPaymentAndValidSettlesPass() public {
+        standInForSvm(vm, true);
         _partlyPay(400, 50);
         (bool ok,) = _bridgeCall(_signals(1, 2, 1000, uint160(address(token))), bytes32(uint256(3)));
         assertTrue(ok, "an honest payment was refused");
@@ -437,6 +471,28 @@ contract FormalProcessorPortalTest is Test {
         );
     }
 
+    /// Each checkpoint guard against its neighbour that passes, and the co-signature answer that
+    /// `check_settle_anyPause_paysExactly` must tolerate.
+    function test_canary_checkpointGuardsAndCosignAnswer() public {
+        standInForSvm(vm, true);
+        rollup.setProven(3);
+        rollup.setArchive(3, bytes32(uint256(0xA2C3)));
+        _expectCheckpoint(0, abi.encodeWithSelector(ProcessorPortalImpl.UnknownCheckpoint.selector, 0));
+        _expectCheckpoint(2, abi.encodeWithSelector(ProcessorPortalImpl.UnknownCheckpoint.selector, 2));
+        _expectCheckpoint(4, abi.encodeWithSelector(ProcessorPortalImpl.UnprovenCheckpoint.selector, 4, 3));
+        standInForSvm(vm, false);
+        _expectCheckpoint(3, abi.encodeWithSelector(ProcessorPortalImpl.CosignRejected.selector));
+        standInForSvm(vm, true);
+        (bool ok,) = _settleCallAt(false, address(0xBEEF), 1, 0, 3);
+        assertTrue(ok, "a settle at a proven checkpoint with a root was refused");
+    }
+
+    function _expectCheckpoint(uint256 checkpoint, bytes memory expected) internal {
+        (bool ok, bytes memory ret) = _settleCallAt(false, address(0xBEEF), 1, 0, checkpoint);
+        assertFalse(ok, "settle succeeded");
+        assertEq(ret, expected);
+    }
+
     /// The harness binds to the real factory, so its pause is the one the proofs flip.
     function test_canary_harnessReadsTheFactory() public view {
         assertEq(address(harness.FACTORY()), address(factory));
@@ -453,14 +509,21 @@ contract FormalProcessorPortalTest is Test {
     /// Leaves `0 < totalPaid < grossAccepted` and a donated surplus, so a reserve check that reads the
     /// wrong counter or the balance cannot hide behind a fresh clone. The payout consumes epoch 0's
     /// ticket, never the epoch 1 ticket the proofs then settle, and its own accounting is asserted,
-    /// so the proofs can take the reserve from `paid` rather than from the counters under test.
+    /// so the proofs can take the reserve from `paid` rather than from the counters under test. Only
+    /// a co-signature refusal may stop it, and that path is dropped.
     function _partlyPay(uint256 paid, uint256 donation) internal {
         vm.assume(paid > 0 && paid < SEED);
         vm.assume(donation <= SEED);
         token.mint(address(clone), donation);
-        try clone.settlePublicExit(address(0xBEEF), paid, Epoch.wrap(0), 1, 0, new bytes32[](0)) {}
-        catch {
-            assert(false);
+        (bool ok, bytes memory ret) = address(clone).call(
+            abi.encodeCall(
+                ProcessorPortalImpl.settlePublicExit,
+                (address(0xBEEF), paid, Epoch.wrap(0), 1, 0, new bytes32[](0), CosignV1.Cosign(1, ""))
+            )
+        );
+        if (!ok) {
+            assert(keccak256(ret) == keccak256(abi.encodeWithSelector(ProcessorPortalImpl.CosignRejected.selector)));
+            vm.assume(false);
         }
         assert(clone.grossAccepted() == SEED && clone.totalPaid() == paid);
         assert(token.balanceOf(address(clone)) == SEED + donation - paid);
@@ -481,12 +544,21 @@ contract FormalProcessorPortalTest is Test {
         internal
         returns (bool, bytes memory)
     {
+        return _settleCallAt(ragequit, payee, amount, label, 1);
+    }
+
+    function _settleCallAt(bool ragequit, address payee, uint256 amount, uint256 label, uint256 checkpoint)
+        internal
+        returns (bool, bytes memory)
+    {
+        CosignV1.Cosign memory cosign = CosignV1.Cosign(checkpoint, "");
         bytes memory data = ragequit
             ? abi.encodeCall(
-                ProcessorPortalImpl.settleRagequit, (payee, amount, label, Epoch.wrap(1), 1, 0, new bytes32[](0))
+                ProcessorPortalImpl.settleRagequit,
+                (payee, amount, label, Epoch.wrap(1), 1, 0, new bytes32[](0), cosign)
             )
             : abi.encodeCall(
-                ProcessorPortalImpl.settlePublicExit, (payee, amount, Epoch.wrap(1), 1, 0, new bytes32[](0))
+                ProcessorPortalImpl.settlePublicExit, (payee, amount, Epoch.wrap(1), 1, 0, new bytes32[](0), cosign)
             );
         return address(clone).call(data);
     }

@@ -162,6 +162,19 @@ export function assertDeployable(d: { bridge?: unknown; expected: { lifetimeCap?
 }
 
 /**
+ * The enclave registry a generation's portals would take exit co-signatures from. No registry on any chain this CLI
+ * serves holds an enclave key yet, and a portal bound to one that holds none pays no exit, so every chain is refused;
+ * the local stack's mock registry, which registers any key, deploys only through bridge-core's `local-tee`.
+ * @throws GuardError `enclave`
+ */
+export function teeRegistryFor(chainId: number): Address {
+	throw new GuardError(
+		"enclave",
+		`no enclave registry on chain ${chainId} holds a signer's key, so no exit of a generation deployed now could pay`,
+	)
+}
+
+/**
  * `SEED` turns Aztec's foundation randomness (secrets, salts, note randomness in its wallet) into a
  * seeded PRNG, so no testnet command runs with it set. Its value is never read into a message.
  * @throws GuardError `env`

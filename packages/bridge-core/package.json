@@ -28,6 +28,10 @@
 		"./stack-actors": {
 			"browser": null,
 			"default": "./scripts/stack-actors.ts"
+		},
+		"./local-tee": {
+			"browser": null,
+			"default": "./scripts/deploy/local-tee.ts"
 		}
 	},
 	"scripts": {
@@ -51,6 +55,7 @@
 		"@nulo-sh/wallet-crypto": "catalog:",
 		"zod": "catalog:",
 		"@pp/run-isolation": "workspace:*",
+		"@pp/tee-signer": "workspace:*",
 		"@aztec-labs/aztec.js": "6.0.0",
 		"@aztec-labs/accounts": "6.0.0",
 		"@aztec-labs/constants": "6.0.0",

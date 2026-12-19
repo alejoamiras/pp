@@ -68,8 +68,9 @@ function isBridgeCall(data: Hex): boolean {
 
 /** The portal's two settles. A call must re-encode to its own bytes, so a skipped byte or a drift from the portal's ABI refuses it. */
 const SETTLES = parseAbi([
-	"function settleRagequit(address payee, uint256 amount, uint256 label, uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, bytes32[] path)",
-	"function settlePublicExit(address payee, uint256 amount, uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, bytes32[] path)",
+	"struct Cosign { uint256 checkpointNumber; bytes signature; }",
+	"function settleRagequit(address payee, uint256 amount, uint256 label, uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, bytes32[] path, Cosign cosign)",
+	"function settlePublicExit(address payee, uint256 amount, uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, bytes32[] path, Cosign cosign)",
 ])
 
 function isSettleCall(data: Hex): boolean {

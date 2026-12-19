@@ -109,7 +109,16 @@ contract ProcessorPortalFuzzTest is PortalFixture {
         vault.setOtherToken(other);
         vault.setReentry(
             abi.encodeCall(
-                ProcessorPortalImpl.settlePublicExit, (address(0xBEEF), 1, Epoch.wrap(1), 1, 0, new bytes32[](0))
+                ProcessorPortalImpl.settlePublicExit,
+                (
+                    address(0xBEEF),
+                    1,
+                    Epoch.wrap(1),
+                    1,
+                    0,
+                    new bytes32[](0),
+                    _exitCosign(address(portal), address(0xBEEF), 1)
+                )
             )
         );
         (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, amount, SECRET_HASH);
@@ -177,11 +186,11 @@ contract ProcessorPortalFuzzTest is PortalFixture {
         uint256 before = token.balanceOf(payee);
         bool refused = true;
         if (payee == address(0)) {
-            vm.expectRevert(BridgeMessageV1.ZeroPayee.selector);
+            _expectSettleRevert(BridgeMessageV1.ZeroPayee.selector);
         } else if (ragequit && (label == 0 || label >= P)) {
-            vm.expectRevert(abi.encodeWithSelector(BridgeMessageV1.LabelOutOfRange.selector, label));
+            _expectSettleRevert(abi.encodeWithSelector(BridgeMessageV1.LabelOutOfRange.selector, label));
         } else if (payee == address(portal)) {
-            vm.expectRevert(ProcessorPortalImpl.PayeeIsPortal.selector);
+            _expectSettleRevert(ProcessorPortalImpl.PayeeIsPortal.selector);
         } else {
             refused = false;
         }
@@ -205,7 +214,9 @@ contract ProcessorPortalFuzzTest is PortalFixture {
         if (paidFirst > 0) _settlePublicExit(portal, address(0xA11CE), paidFirst);
         uint256 outstanding = SEED - paidFirst;
         if (amount > outstanding) {
-            vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.ExceedsReserve.selector, outstanding, amount));
+            _expectSettleRevert(
+                abi.encodeWithSelector(ProcessorPortalImpl.ExceedsReserve.selector, outstanding, amount)
+            );
         }
         _settlePublicExit(portal, address(0xB0B), amount);
         if (amount <= outstanding) assertEq(portal.totalPaid(), paidFirst + amount);

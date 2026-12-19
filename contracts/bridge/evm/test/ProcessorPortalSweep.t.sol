@@ -9,13 +9,16 @@ import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
+import {ITeeRegistry} from "../src/tee/ITeeRegistry.sol";
 import {PortalFixture} from "./helpers/PortalFixture.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 import {DoubleEntryERC20, EtherRecipient, HookedERC20} from "./mocks/SweepAssets.sol";
 
 /// The portal without the sweep's balance check, for the canary: what the check refuses would drain.
 contract UncheckedSweepPortal is ProcessorPortalImpl {
-    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool) ProcessorPortalImpl(registry, l2Hub, pool) {}
+    constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool, ITeeRegistry teeRegistry)
+        ProcessorPortalImpl(registry, l2Hub, pool, teeRegistry)
+    {}
 
     function sweepWithoutCheck(address asset, address to, uint256 amount) external {
         IERC20(asset).transfer(to, amount);
@@ -138,7 +141,8 @@ contract ProcessorPortalSweepTest is PortalFixture {
         _expectSweepRefusedOn(p, GUARDIAN, primary.LEGACY(), TO, RESERVE, _err(ProcessorPortalImpl.UnderlyingMoved.selector));
         _assertReserveUntouched(p, RESERVE, 0);
 
-        UncheckedSweepPortal uncheckedImpl = new UncheckedSweepPortal(registry, HUB, IPrivacyPoolVault(address(vault)));
+        UncheckedSweepPortal uncheckedImpl =
+            new UncheckedSweepPortal(registry, HUB, IPrivacyPoolVault(address(vault)), ITeeRegistry(address(tee)));
         address twin =
             Clones.cloneDeterministicWithImmutableArgs(address(uncheckedImpl), abi.encodePacked(address(primary)), bytes32(0));
         primary.mint(twin, RESERVE);
@@ -230,13 +234,26 @@ contract ProcessorPortalSweepTest is PortalFixture {
     function _entriesOn() internal returns (bytes[5] memory entries) {
         (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, 1, SECRET_HASH);
         entries[0] = abi.encodeCall(
-            ProcessorPortalImpl.settleRagequit, (PAYEE, 1, 0x1abe1, Epoch.wrap(1), 1, 0, new bytes32[](0))
+            ProcessorPortalImpl.settleRagequit,
+            (
+                PAYEE,
+                1,
+                0x1abe1,
+                Epoch.wrap(1),
+                1,
+                0,
+                new bytes32[](0),
+                _ragequitCosign(address(portal), PAYEE, 1, 0x1abe1)
+            )
         );
         entries[1] = abi.encodeCall(ProcessorPortalImpl.bridgeFromPool, (proof, _notes(), SECRET_HASH));
         entries[2] = abi.encodeCall(ProcessorPortalImpl.sweep, (address(stray), TO, 1));
         entries[3] = abi.encodeCall(ProcessorPortalImpl.sweepNative, (TO, 1));
         entries[4] =
-            abi.encodeCall(ProcessorPortalImpl.settlePublicExit, (PAYEE, 1, Epoch.wrap(1), 1, 0, new bytes32[](0)));
+            abi.encodeCall(
+                ProcessorPortalImpl.settlePublicExit,
+                (PAYEE, 1, Epoch.wrap(1), 1, 0, new bytes32[](0), _exitCosign(address(portal), PAYEE, 1))
+            );
     }
 
     function _assertReserveUntouched(ProcessorPortalImpl p, uint256 gross, uint256 paid) internal view {

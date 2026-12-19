@@ -14,11 +14,13 @@ import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { ANVIL_MNEMONIC, anvilKey } from "@pp/bridge-core/sandbox"
 import { DEMO_SENDER_ADDRESS, DEMO_SENDER_INDEX } from "@pp/local-stack/accounts"
+import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { securityHeaders } from "../src/build/headers.ts"
 import { GUARD_PASSED, TARGET_FILE } from "../src/build/plugins.ts"
 import { sponsoredFpcAddress } from "../src/build/sponsored-fpc.ts"
 import { testnetTarget } from "../src/build/testnet.ts"
 import { DEMO_SENDER_SENTINEL } from "../src/data/adapters/demo-sender.ts"
+import { EXIT_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.ts"
 import { APP_ROOT, bunRun, envWithout, scratchDir } from "./proc"
 
 const A20 = (n: string) => `0x${n.repeat(20)}`
@@ -110,6 +112,17 @@ function checkDemoSender(kind: Kind, files: Output[]): void {
 	}
 }
 
+/** The exit cosigner's positive control and its absences: only the local stack build signs with the dev enclave key. */
+function checkExitCosigner(kind: Kind, files: Output[]): void {
+	const markers = { sentinel: EXIT_COSIGNER_SENTINEL, "dev enclave key": DEV_ENCLAVE_KEY.slice(2) }
+	for (const [what, needle] of Object.entries(markers)) {
+		const found = holding(files, needle)
+		if (kind === "local" && found.length === 0) throw new Error(`the local stack build lost the exit cosigner's ${what}`)
+		if (kind !== "local" && found.length > 0)
+			throw new Error(`the ${kind} build carries the exit cosigner's ${what}: ${found.join(", ")}`)
+	}
+}
+
 /** Every string under `v`, hex without its prefix. */
 const leaves = (v: unknown): string[] =>
 	typeof v === "string" ? [v.replace(/^0x/, "")] : typeof v === "object" && v !== null ? Object.values(v).flatMap(leaves) : []
@@ -154,6 +167,7 @@ async function build(kind: Kind, work: string): Promise<string | null> {
 	if (code !== 0) throw new Error(`the ${kind} build failed (exit ${code}):\n${out}`)
 	const files = outputOf(dist)
 	checkDemoSender(kind, files)
+	checkExitCosigner(kind, files)
 	if (kind === "fixture") return null
 	const line = out.split("\n").find((l) => l.includes(GUARD_PASSED))
 	if (!line) throw new Error(`the ${kind} stack build passed but the fixture guard never reported:\n${out}`)
@@ -175,6 +189,7 @@ async function main(): Promise<void> {
 			"testnet build: its receipt and header set are its target's; connect-src names the node and the L1 RPC alone; no expected value or description in the output",
 		)
 		console.log("demo sender: sentinel and address in the local stack build only; no build holds its key or the anvil mnemonic")
+		console.log("exit cosigner: sentinel and dev enclave key in the local stack build only")
 	} finally {
 		rmSync(work, { recursive: true, force: true })
 	}

@@ -38,7 +38,16 @@ export const deployStepSchema = z.discriminatedUnion("kind", [
 		})
 		.strict(),
 	z.object({ kind: z.literal("classes-published"), tokenClassId: bytes32, hubClassId: bytes32 }).strict(),
-	z.object({ kind: z.literal("factory-predicted"), factory: evmAddressV2, implementation: evmAddressV2 }).strict(),
+	// `teeRegistry` is the enclave registry the factory binds, journalled with the prediction because a
+	// local one is deployed from the same key just before it; journals written before it was kept lack it.
+	z
+		.object({
+			kind: z.literal("factory-predicted"),
+			factory: evmAddressV2,
+			implementation: evmAddressV2,
+			teeRegistry: evmAddressV2.optional(),
+		})
+		.strict(),
 	// No txHash when the factory was adopted after landing ahead of its journal entry.
 	z
 		.object({ kind: z.literal("factory-deployed"), factory: evmAddressV2, implementation: evmAddressV2, txHash: txHash.optional() })

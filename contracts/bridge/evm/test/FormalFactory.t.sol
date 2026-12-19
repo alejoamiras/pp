@@ -9,6 +9,7 @@ import {PortalFactory} from "../src/PortalFactory.sol";
 import {IPortalFactory} from "../src/interfaces/IPortalFactory.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
+import {newStubTee} from "./mocks/StubTeeRegistry.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 
 /// SYMBOLIC checks for the factory (run with `halmos`, not forge): function arguments are symbolic,
@@ -35,7 +36,11 @@ contract FormalFactoryTest is Test {
         inbox = new CapturingInbox();
         FakeRegistry registry = new FakeRegistry(address(new FakeRollup(address(inbox), address(new CapturingOutbox()))));
         factory = new PortalFactory(
-            IRegistry(address(registry)), bytes32(uint256(0x4B)), IPrivacyPoolVault(address(0x9001)), GUARDIAN
+            IRegistry(address(registry)),
+            bytes32(uint256(0x4B)),
+            IPrivacyPoolVault(address(0x9001)),
+            newStubTee(),
+            GUARDIAN
         );
         token = new PlainERC20("Tok", "TOK");
     }
