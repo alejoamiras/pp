@@ -3,6 +3,7 @@ mod check;
 mod labels;
 mod metadata;
 mod mint;
+mod outputs;
 mod pair;
 pub mod paths;
 mod public;

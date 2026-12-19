@@ -3,7 +3,7 @@
 // the nullifier limit: the heaviest shape the app's rule admits lands as an account's first transaction,
 // and on a first contact the widest shape that fits lands and one label more is refused.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import type { Contract } from "@aztec-labs/aztec.js/contracts"
+import type { Contract, ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import { BatchCall } from "@aztec-labs/aztec.js/contracts"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
@@ -11,7 +11,7 @@ import { actorAccount, connectL2, connectPeer, createActor, freshActorSecret, ty
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { land, proveFirst, type UndeployedAccount } from "./internals"
 import { deployRegistry, type PathArg, type Registry, tree } from "./registry"
-import { attach, balance, type Deployed, type Device, deployStage, labels, sendOpts } from "./token"
+import { attach, balance, type Deployed, type Device, deployStage, labels, seeded, sendOpts } from "./token"
 
 const L = [0x3abe1n, 0x3abe2n, 0x3abe3n, 0x3abe4n, 0x3abe5n]
 // The rule's heaviest shape: 8 parts, 3 of 6 ten-unit notes and 5 of 5, each returning change.
@@ -31,6 +31,10 @@ let deployed: Deployed
 let sender: Holder
 let recipient: Holder
 
+const withSeed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
+/** `calls` for one transaction, its one output seed on the first. */
+const oneSeed = (calls: ContractFunctionInteraction[]) => calls.map((c, i) => (i === 0 ? withSeed(c) : c))
+
 async function holder(peer: { wallet: Wallet; fee: Record<string, unknown> }): Promise<Holder> {
 	const actor = await createActor(peer.wallet, base.node, peer.fee, freshActorSecret())
 	const d = { wallet: peer.wallet, from: actor.address, fee: peer.fee }
@@ -44,7 +48,8 @@ beforeAll(async () => {
 	deployed = await deployStage(minter, registry.address)
 	sender = await holder(await connectPeer(nodeUrl))
 	recipient = await holder(await connectPeer(nodeUrl))
-	for (const l of L) await sender.stub.methods.mint(deployed.token.address, sender.from, 100n, l).send(sendOpts(sender) as never)
+	for (const l of L)
+		await withSeed(sender.stub.methods.mint(deployed.token.address, sender.from, 100n, l)).send(sendOpts(sender) as never)
 	await registry.post(POOL.root, BIRTH.root)
 	await settled(
 		() => balance(sender.token, sender.from),
@@ -54,7 +59,7 @@ beforeAll(async () => {
 })
 
 const transfers = (labels: bigint[], amount: bigint) =>
-	labels.map((l) => sender.token.methods.transfer_private(recipient.from, amount, l, POOL.path(l, BIRTH.root)))
+	oneSeed(labels.map((l) => sender.token.methods.transfer_private(recipient.from, amount, l, POOL.path(l, BIRTH.root))))
 
 describe("batch: the entrypoint's bound", () => {
 	test("four label sends to a new recipient land in one transaction, a fifth is refused, and the recipient reads that and the next send whole", async () => {
@@ -100,7 +105,8 @@ async function seed(to: AztecAddress, labelList: bigint[], counts: number[]): Pr
 	const minted = totals.reduce((sum, [, v]) => sum + v, 0n)
 	const before = await balance(sender.token, sender.from)
 	const mints = totals.map(([l, v]) => sender.stub.methods.mint(deployed.token.address, sender.from, v, l))
-	for (let i = 0; i < mints.length; i += 4) await new BatchCall(sender.wallet, mints.slice(i, i + 4)).send(sendOpts(sender) as never)
+	for (let i = 0; i < mints.length; i += 4)
+		await new BatchCall(sender.wallet, oneSeed(mints.slice(i, i + 4))).send(sendOpts(sender) as never)
 	await settled(
 		() => balance(sender.token, sender.from),
 		(v) => v === before + minted,
@@ -109,7 +115,7 @@ async function seed(to: AztecAddress, labelList: bigint[], counts: number[]): Pr
 	await registry.post(POOL.root, BIRTH.root)
 	for (let round = 0; round < Math.max(...counts); round++) {
 		const parts = labelList.flatMap((l, i): [bigint, bigint][] => ((counts[i] ?? 0) > round ? [[l, 10n]] : []))
-		await sender.token.methods.transfer_private_labels(to, ...slots(parts)).send(sendOpts(sender) as never)
+		await withSeed(sender.token.methods.transfer_private_labels(to, ...slots(parts))).send(sendOpts(sender) as never)
 	}
 	await settled(
 		() => balance(sender.token, sender.from),
@@ -161,7 +167,11 @@ describe("transfer_private_labels at the nullifier limit, as a first transaction
 	test("8 parts to a cold recipient land, and a fresh recipient device finds every note", async () => {
 		const to = await undeployed()
 		const parts = HEAVY.map((l, i): [bigint, bigint] => [l, (HEAVY_NOTES[i] ?? 0) === 6 ? 55n : 45n])
-		const proven = await proveFirst(heavy, heavy.account, heavy.token.methods.transfer_private_labels(to.from, ...slots(parts)))
+		const proven = await proveFirst(
+			heavy,
+			heavy.account,
+			withSeed(heavy.token.methods.transfer_private_labels(to.from, ...slots(parts))),
+		)
 		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		await settled(
 			() => balance(to.token, to.from),
@@ -175,10 +185,9 @@ describe("transfer_private_labels at the nullifier limit, as a first transaction
 	test("7 x 8 on a first contact is refused; 6 x 8 lands", async () => {
 		const to = await AztecAddress.random()
 		const parts = (n: number) => WIDE.slice(0, n).map((l): [bigint, bigint] => [l, 75n])
-		await expect(proveFirst(wide, wide.account, wide.token.methods.transfer_private_labels(to, ...slots(parts(7))))).rejects.toThrow(
-			/Number of nullifiers exceeds the limit/,
-		)
-		const proven = await proveFirst(wide, wide.account, wide.token.methods.transfer_private_labels(to, ...slots(parts(6))))
+		const labelsTo = (n: number) => withSeed(wide.token.methods.transfer_private_labels(to, ...slots(parts(n))))
+		await expect(proveFirst(wide, wide.account, labelsTo(7))).rejects.toThrow(/Number of nullifiers exceeds the limit/)
+		const proven = await proveFirst(wide, wide.account, labelsTo(6))
 		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		await settled(
 			() => balance(wide.token, wide.from),

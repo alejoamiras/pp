@@ -3,7 +3,18 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { changeCommitment, deriveClaimSalt } from "@pp/bridge-spec"
 import { toHex } from "viem"
 import { describe, expect, it, vi } from "vitest"
-import { CLAIM_KEY, DEPLOYMENT, fakePool, NULLIFIER, openSession, PORTAL, ASSET, SPENT_COMMITMENT, HUB } from "../test/client-fakes"
+import {
+	ASSET,
+	CLAIM_KEY,
+	DEPLOYMENT,
+	expectSeedFor,
+	fakePool,
+	HUB,
+	NULLIFIER,
+	openSession,
+	PORTAL,
+	SPENT_COMMITMENT,
+} from "../test/client-fakes"
 import { abortable, claimCall, claimPayload, waitClaimable } from "./claim"
 import { sponsoredFpcAddress } from "./payload"
 import type { BridgeReceipt } from "./types"
@@ -48,6 +59,8 @@ describe("claimPayload", () => {
 		const unpaid = await claimCall(t.deployment, t.s, receipt())
 		expect(unpaid.feePayer).toBeUndefined()
 		expect(unpaid.calls).toEqual([call])
+		expectSeedFor(p, TOKEN)
+		expectSeedFor(unpaid, TOKEN)
 	})
 
 	it("refuses a nullifier no owned note has, and an opening that does not commit to the receipt's change", async () => {

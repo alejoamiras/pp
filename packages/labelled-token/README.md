@@ -82,6 +82,13 @@ removes every port row and directory it made.
 | The claim's mint (`mint_from_bridge`; the hub mints only to its own caller) | As change (`add_own`): the claimer proves the mint and delivers it to itself. | As change, on the same tag sequence. |
 | A shield or send to oneself (`to` = the caller) | As a note to a recipient. | As a note to a recipient; a shield's `ShieldDebited` also names the payer and the amount. |
 
+- **Output randomness.** Every note a private call of the token writes to `private_balances`, except a shield's,
+  takes its randomness from a seed the client leaves in the unscoped capsule `OUTPUT_SEED_CAPSULE` (`outputs.nr`;
+  `@pp/bridge-core`'s `outputSeedCapsule`), drawn fresh for each transaction: its k-th such note, counted
+  across every call frame of the token in the transaction, takes `poseidon2([seed, k], "pvr1")`. A call
+  without the seed, or with a zero seed, fails. These notes travel under the token's own message type,
+  which its handler (`discovery.nr`) stores only as a `LabelledNote` in `private_balances`. A shield's note
+  keeps aztec's own randomness and message, and a paid request's note the randomness its opening drew.
 - **First contact.** A handshake opens at a (sender, recipient) pair's first constrained delivery and
   serves that pair in every app. Its announcement lets anyone who knows the recipient's address find that
   one transaction; the pair's later deliveries publish nothing computable from either address. Change,

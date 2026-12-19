@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { tokenBridgeHubArtifact } from "../../../src/artifacts"
 import { createBridgeClient } from "../../../src/client/bridge-client"
 import { callPayload, sponsored, sponsoredFpcAddress } from "../../../src/client/payload"
+import { outputSeedCapsule } from "../../../src/output-seed"
 import { prepareBridgeSpend } from "../../../src/client/prepare"
 import type { BridgeSession } from "../../../src/client/session"
 import { memoryStore, offCurveAddress } from "../../../src/test/client-fakes"
@@ -70,7 +71,9 @@ describe("bridge", () => {
 		const args = [dev.token, 70n, spend.nullifier, precommitment, label + 1n, spend.claimSalt, r.leafIndex].map((a) =>
 			typeof a === "bigint" ? new Fr(a) : a,
 		)
-		const wrongLabel = await sponsored(await callPayload(tokenBridgeHubArtifact, dev.hub, "claim_from_pool", args))
+		const wrongLabel = await sponsored(
+			await callPayload(tokenBridgeHubArtifact, dev.hub, "claim_from_pool", args, [outputSeedCapsule(dev.token)]),
+		)
 		await expect(b1Recipient.deployWith(wrongLabel)).rejects.toThrow()
 		// A failed claim send leaves no trace: the record stays claimable and the same payload claims below.
 		expect((await c.records(session)).find((v) => v.nullifier === spend.nullifier)?.step).toBe("claimable")

@@ -3,8 +3,8 @@ use crate::{
     test::{
         paths::{BIRTH_PATHS, BIRTH_ROOT, POOL_LABELS, POOL_PATHS, POOL_ROOT},
         utils::{
-            assert_labels, balance, DECIMALS, K, L, mint, NAME, post_now, Setup, setup, SYMBOL, transfer,
-            values,
+            assert_labels, balance, DECIMALS, K, L, mint, NAME, post_now, SEED, Setup, setup, store_seed, SYMBOL,
+            transfer, values,
         },
     },
 };
@@ -281,6 +281,7 @@ unconstrained fn six_by_eight_index_zero_pair() {
         s.admin,
         LabelledToken::interface().constructor(NAME, SYMBOL, DECIMALS, s.stub, s.registry),
     );
+    store_seed(s.env, other, SEED);
     s.env.call_private(s.user, BridgeStub::at(s.stub).mint(other, s.user, 10, L));
     s.env.call_private(
         s.user,

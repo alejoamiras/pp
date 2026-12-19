@@ -41,6 +41,10 @@ const KNOWN = [
 	`${TOKEN}:transfer_private_labels: pay_label is not a top-level statement`,
 	`${TOKEN}:transfer_private_labels: writes pay_label before assert(used!=0,${literal("zero amount")})`,
 ]
+// The output seed's checks read only the transaction's own capsule: they fail on a client that left the seed out or
+// zeroed it, at its first protected output, never on chain state, and the randomness check fails only on a zero
+// hash. A function that calls these is judged by its other checks.
+const CLIENT_INPUT_CHECKS = new Set(["insert_output", "next_output_randomness"])
 // Their compile-time code computes function selectors and nothing else.
 const MACRO_CRATES = ["bridge_stub/src/main.nr", "register_hash/src/lib.nr"]
 
@@ -101,7 +105,7 @@ describe("every check comes before the first write", () => {
 	const fns = bodies(all)
 		.filter((f) => !f.head.includes(`(${literal("public")})]`))
 		.map((f) => ({ ...f, body: compact(f.body) }))
-	const checkers = closure(fns, CHECKS)
+	const checkers = closure(fns, CHECKS, CLIENT_INPUT_CHECKS)
 	const writers = closure(fns, WRITES, NOT_WRITERS)
 	const contract = fns.filter((f) => isProduction(f.path))
 

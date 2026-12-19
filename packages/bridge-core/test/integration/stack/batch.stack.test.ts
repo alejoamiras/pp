@@ -1,3 +1,4 @@
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
 import { decodeFunctionData, type Hex, isAddressEqual, keccak256, parseTransaction } from "viem"
 import { describe, expect, it } from "vitest"
@@ -6,6 +7,7 @@ import { sponsored } from "../../../src/client/payload"
 import { MAX_BATCH } from "../../../src/client/select"
 import type { BatchItem } from "../../../src/client/submit-batch"
 import type { BridgeReceipt } from "../../../src/client/types"
+import { withOneOutputSeed } from "../../../src/output-seed"
 import { labelBalance, sender } from "./support/actors"
 import { submitKit } from "./support/submit-kit"
 
@@ -24,11 +26,15 @@ function receiptsOf(items: readonly BatchItem[]): BridgeReceipt[] {
 	})
 }
 
-/** Claims `receipts` to the case's fresh account in one sponsored transaction, which also deploys it, and checks each label's balance. */
+/**
+ * Claims `receipts` to the case's fresh account in one sponsored transaction, which also deploys it and carries one
+ * output seed for all the claims, and checks each label's balance.
+ */
 async function claimTogether(t: Case, receipts: readonly BridgeReceipt[], labels: readonly bigint[]): Promise<void> {
 	for (const r of receipts) await t.client.waitClaimable(r)
 	const parts = await Promise.all(receipts.map((r) => t.client.claimCall(t.session, r)))
-	await t.holder.deployWith(await sponsored(mergeExecutionPayloads(parts)))
+	const one = withOneOutputSeed(mergeExecutionPayloads(parts), AztecAddress.fromStringUnsafe(m.bridge.token))
+	await t.holder.deployWith(await sponsored(one))
 	for (const [i, r] of receipts.entries()) expect(await labelBalance(k.dev(), t.recipient, labels[i] as bigint)).toBe(r.amount)
 }
 

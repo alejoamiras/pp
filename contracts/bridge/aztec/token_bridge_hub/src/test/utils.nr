@@ -8,6 +8,7 @@ use crate::TokenBridgeHub;
 use asp_registry::AspRootRegistry;
 use aztec::{
     hash::compute_secret_hash,
+    oracle::capsules,
     protocol::{
         address::{AztecAddress, EthAddress}, contract_class_id::ContractClassId,
         contract_instance::ContractInstance, traits::ToField, utils::field::field_from_bytes,
@@ -16,7 +17,7 @@ use aztec::{
 };
 use bridge_message::bridge_content_v1;
 use claim_secret_lib::derive_claim_secret;
-use labelled_token::LabelledToken;
+use labelled_token::{LabelledToken, outputs::OUTPUT_SEED_CAPSULE};
 use pp_hash::{hash_2, LabelPath, MAX_DEPTH};
 use register_hash_lib::{get_register_content_hash, register_secret_hash};
 
@@ -213,6 +214,8 @@ pub unconstrained fn register(
     );
     h.env.call_public(h.hub, LabelledToken::at(token).constructor(name, symbol, decimals, h.hub, h.registry));
     h.env.call_public(h.hub, TokenBridgeHub::at(h.hub)._register(erc20, portal, token));
+    // The token's outputs draw from the transaction's seed, which a client leaves in a capsule; one serves the test.
+    h.env.utility_context_at(token, |_| capsules::store(token, OUTPUT_SEED_CAPSULE, 0x5eed, AztecAddress::zero()));
     token
 }
 

@@ -5,6 +5,7 @@ import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { OUTPUT_SEED_SLOT, outputSeedCapsule } from "@pp/bridge-core"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import type { Address } from "viem"
 import { describe, expect, test, vi } from "vitest"
@@ -47,12 +48,21 @@ type Exit = {
 	witness?: boolean
 	capsule?: boolean
 	hashedArgs?: boolean
+	/** The private exit's output seed, which bridge-core adds for the token, made for the hub, twice, or left out. */
+	seed?: "hub" | "twice" | "none"
 }
 
 const changed = (c: FunctionCall, patch: Partial<FunctionCall>): FunctionCall =>
 	Object.assign(Object.create(Object.getPrototypeOf(c)), c, patch)
 
-/** The hub's exit `fn` as bridge-core builds it, with any field a test wants wrong. */
+/** The output seeds bridge-core adds to `fn` on `token`'s behalf, or as `w` gets them wrong. */
+function exitSeeds(fn: "exit_public" | "exit_private", token: AztecAddress, w: Exit) {
+	if (fn === "exit_public" || w.seed === "none") return []
+	const seed = () => outputSeedCapsule(sdk(w.seed === "hub" ? HUB : token))
+	return w.seed === "twice" ? [seed(), seed()] : [seed()]
+}
+
+/** The hub's exit `fn` as bridge-core builds it, its seed included, with any field a test wants wrong. */
 async function hubExit(
 	wallet: Wallet,
 	fn: "exit_public" | "exit_private",
@@ -65,10 +75,10 @@ async function hubExit(
 	const path = w.path ?? a.path
 	if (fn === "exit_private" && path)
 		args.push(new Fr(w.label ?? a.label ?? 0n), { index: path.index, depth: path.depth, siblings: [...path.siblings] })
-	const p = await hub.methods[fn](...args).request({ fee })
+	const p = await hub.methods[fn](...args).request({ fee, capsules: exitSeeds(fn, w.token ?? TOKEN, w) })
 	const [sponsor, exit] = p.calls as [FunctionCall, FunctionCall]
 	const calls = [changed(sponsor, w.sponsor ?? {}), changed(exit, w.exit ?? {}), ...(w.extra ? [exit] : [])]
-	const one = (add: boolean | undefined, xs: unknown[]) => (add ? [{} as never] : (xs as never[]))
+	const one = (add: boolean | undefined, xs: unknown[]) => [...xs, ...(add ? [{}] : [])] as never[]
 	return new ExecutionPayload(
 		calls,
 		one(w.witness, p.authWitnesses),
@@ -121,6 +131,8 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 const on = (handoff = vi.fn()): AztecSendHooks & { handoff: ReturnType<typeof vi.fn> } => ({ epoch: 3, handoff })
 const confirmed = { payee: PAYEE, amount: 5n, label: 77n } as const
 const sentPayload = (r: ReturnType<typeof rig>) => r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
+const seedsOf = (p: ExecutionPayload) => p.capsules.map((c) => [c.contractAddress.toString(), c.storageSlot.toString()])
+const SEEDED = [[TOKEN, OUTPUT_SEED_SLOT.toString()]]
 
 describe("withdrawals to Ethereum", () => {
 	test("a payload that is not exactly what was confirmed never reaches the handoff", async () => {
@@ -142,10 +154,13 @@ describe("withdrawals to Ethereum", () => {
 			["a capsule no call takes", { capsule: true }],
 			["hashed arguments no call takes", { hashedArgs: true }],
 		]
-		// Only the private exit carries a label and a path.
+		// Only the private exit carries a label, a path and an output seed.
 		const labelled: [string, Exit][] = [
 			["another label", { label: 78n }],
 			["a path with another sibling", { path: { ...ACTIVE.path, siblings: [8n, ...ACTIVE.path.siblings.slice(1)] } }],
+			["the output seed made for the hub", { seed: "hub" }],
+			["a second output seed", { seed: "twice" }],
+			["no output seed", { seed: "none" }],
 		]
 		// The batch at its widest, every part wrong: an extra input is refused though the batch would drop it, and an extra
 		// call before the batch would pass the entrypoint's limit.
@@ -177,6 +192,7 @@ describe("withdrawals to Ethereum", () => {
 			[HUB, "exit_private"],
 		])
 		expect(p.calls[1]?.args.slice(0, 7).map((a) => a.toBigInt())).toEqual([BigInt(TOKEN), BigInt(PAYEE), 5n, 77n, 1n, 1n, 7n])
+		expect(seedsOf(p)).toEqual(SEEDED)
 		expect(hooks.handoff).toHaveBeenCalledOnce()
 	})
 
@@ -263,6 +279,7 @@ describe("withdrawals to Ethereum", () => {
 			2 + 2 * part,
 		])
 		expect(r.client.exitPrivatePayload, "each part is refused alone first").toHaveBeenCalledTimes(3)
+		expect(seedsOf(p), "one seed for the whole transaction").toEqual(SEEDED)
 		const checked = r.allowList.check.mock.calls.map(([v]) => v)
 		expect(new Set(checked).size, "every label is checked against one record").toBe(1)
 		expect(r.notes.mock.calls.map(([, l]) => l)).toEqual([77n, 78n, 79n])
@@ -312,6 +329,7 @@ describe("withdrawals to Ethereum", () => {
 		const r = rig()
 		await r.port.exitPublic(ME, { payee: PAYEE, amount: 5n }, on())
 		expect(sentPayload(r).calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "exit_public"])
+		expect(sentPayload(r).capsules, "a public exit writes no protected output").toEqual([])
 		expect(r.allowList.check).not.toHaveBeenCalled()
 		const spent = rig()
 		spent.publicBalance.mockResolvedValue(4n)

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import type { Contract } from "@aztec-labs/aztec.js/contracts"
+import type { Contract, ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
@@ -23,6 +23,7 @@ import {
 	openRequests,
 	payRequest,
 	publicBalance,
+	seeded,
 	sendOpts,
 	shield,
 	values,
@@ -70,6 +71,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		if (!res.ok) throw new Error(`snapshot ${at}: HTTP ${res.status}`)
 		return parseAspSnapshot(await res.json())
 	}
+	const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
 	const record = (at?: number): Promise<RootRecord> =>
 		readRootRecord({ aztecNode: manifest.aztecNode, registry, ...(at === undefined ? {} : { at }) })
 
@@ -109,7 +111,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		alice = await holder(peer)
 		bob = await holder(peer)
 		// A public balance to shield, unshielded from a note under an approved pool label.
-		await alice.stub.methods.mint(deployed.token.address, alice.from, 100n, POOL_LABEL).send(sendOpts(alice) as never)
+		await seed(alice.stub.methods.mint(deployed.token.address, alice.from, 100n, POOL_LABEL)).send(sendOpts(alice) as never)
 		await settled(
 			() => balance(alice.token, alice.from),
 			(v) => v === 100n,
@@ -117,7 +119,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		)
 		const pool = pathFor(await snapshot("latest"), POOL_LABEL)
 		if (!pool) throw new Error("the bot's first post does not hold the approved pool label")
-		await alice.token.methods.unshield(60n, POOL_LABEL, pathArg(pool)).send(sendOpts(alice) as never)
+		await seed(alice.token.methods.unshield(60n, POOL_LABEL, pathArg(pool))).send(sendOpts(alice) as never)
 		await settled(
 			() => publicBalance(alice.token, alice.from),
 			(v) => v === 60n,
@@ -163,7 +165,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 
 		const path = pathFor(snap, born)
 		if (!path) throw new Error("no birth path in the bot's snapshot")
-		await alice.token.methods.transfer_private(bob.from, 10n, born, pathArg(path)).send(sendOpts(alice) as never)
+		await seed(alice.token.methods.transfer_private(bob.from, 10n, born, pathArg(path))).send(sendOpts(alice) as never)
 		await settled(
 			() => values(bob.token, bob.from, born),
 			(v) => v.length === 1 && v[0] === 10n,
@@ -216,7 +218,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 
 	it("Q1 a paid request's label is ABSENT until the bot admits it, then ACTIVE, and spends on the bot's path, while an unpaid one stays out", async () => {
 		const held = await balance(bob.token, bob.from)
-		await bob.stub.methods.mint(deployed.token.address, bob.from, PAID, POOL_LABEL).send(sendOpts(bob) as never)
+		await seed(bob.stub.methods.mint(deployed.token.address, bob.from, PAID, POOL_LABEL)).send(sendOpts(bob) as never)
 		await settled(
 			() => balance(bob.token, bob.from),
 			(v) => v === held + PAID,
@@ -224,7 +226,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		)
 		const pool = pathFor(await snapshot("latest"), POOL_LABEL)
 		if (!pool) throw new Error("the bot's snapshot does not hold the approved pool label")
-		await bob.token.methods.unshield(PAID, POOL_LABEL, pathArg(pool)).send(sendOpts(bob) as never)
+		await seed(bob.token.methods.unshield(PAID, POOL_LABEL, pathArg(pool))).send(sendOpts(bob) as never)
 		await settled(
 			() => publicBalance(bob.token, bob.from),
 			(v) => v === PAID,
@@ -260,7 +262,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		)
 		const path = pathFor(snap, paid.label)
 		if (!path) throw new Error("no birth path for the paid request")
-		await alice.token.methods.transfer_private(bob.from, 10n, paid.label, pathArg(path)).send(sendOpts(alice) as never)
+		await seed(alice.token.methods.transfer_private(bob.from, 10n, paid.label, pathArg(path))).send(sendOpts(alice) as never)
 		await settled(
 			() => values(bob.token, bob.from, paid.label),
 			(v) => v.length === 1 && v[0] === 10n,
@@ -356,7 +358,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		)
 		const path = pathFor(snap, paid)
 		if (!path) throw new Error("no birth path for bob's note")
-		await bob.token.methods.transfer_private(alice.from, 2n, paid, pathArg(path)).send(sendOpts(bob) as never)
+		await seed(bob.token.methods.transfer_private(alice.from, 2n, paid, pathArg(path))).send(sendOpts(bob) as never)
 		await settled(
 			() => values(alice.token, alice.from, paid),
 			(v) => v.length === 1 && v[0] === 2n,
@@ -372,7 +374,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		await approve(manifest.pool.aspApiUrl, revoked)
 		await approve(manifest.pool.aspApiUrl, live)
 		for (const label of [revoked, live]) {
-			await alice.stub.methods.mint(deployed.token.address, alice.from, 20n, label).send(sendOpts(alice) as never)
+			await seed(alice.stub.methods.mint(deployed.token.address, alice.from, 20n, label)).send(sendOpts(alice) as never)
 			await settled(
 				() => values(alice.token, alice.from, label),
 				(v) => v.length === 1,
@@ -388,7 +390,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		const stale = pathFor(before, revoked)
 		if (!stale) throw new Error("no path for the label to revoke")
 		const spend = () =>
-			alice.token.methods.transfer_private(bob.from, 5n, revoked, pathArg(stale)).simulate({ from: alice.from } as never)
+			seed(alice.token.methods.transfer_private(bob.from, 5n, revoked, pathArg(stale))).simulate({ from: alice.from } as never)
 		await spend()
 
 		await revoke(manifest.pool.aspApiUrl, revoked)
@@ -419,7 +421,7 @@ describe.skipIf(!RUN)("asp-bot births and revocation against the local stack", (
 		expect(refused).toMatch(/Assertion failed: NotMember\b/)
 		const path = pathFor(after, live)
 		if (!path) throw new Error("no path for the live label")
-		await alice.token.methods.transfer_private(bob.from, 5n, live, pathArg(path)).send(sendOpts(alice) as never)
+		await seed(alice.token.methods.transfer_private(bob.from, 5n, live, pathArg(path))).send(sendOpts(alice) as never)
 		await settled(
 			() => values(bob.token, bob.from, live),
 			(v) => v.length === 1 && v[0] === 5n,

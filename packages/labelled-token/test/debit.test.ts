@@ -12,6 +12,28 @@ import { clean, compact, functions, literal, sources, uses } from "./noir-source
 const SET = "labelled_token/src/balance_set.nr"
 const TOKEN = "labelled_token/src/main.nr"
 const VIEWS = "labelled_token/src/test/views.nr"
+const OUTPUTS = "labelled_token/src/outputs.nr"
+
+// `insert_output`'s body, which `add` and `add_own` write through.
+const INSERT_OUTPUT = `
+    let randomness = unsafe { next_output_randomness(context.this_address()) };
+    assert(randomness != 0, ${literal("zero randomness")});
+    let counter = context.get_side_effect_counter();
+    let note_hash = note.compute_note_hash(owner, storage_slot, randomness);
+    notify_created_note(owner, storage_slot, randomness, LabelledNote::get_id(), note.pack(), note_hash, counter);
+    unsafe {
+        emit_offchain_effect(
+            OutputEffect { id: OUTPUT_EFFECT_ID, owner, storage_slot, randomness, label: note.label, value: note.value },
+        );
+    }
+    context.push_note_hash(note_hash);
+    do_private_message_delivery(
+        context,
+        || encode_private_note_message_with_msg_type_id(OUTPUT_MSG_TYPE_ID, note, owner, storage_slot, randomness),
+        Option::some(counter),
+        owner,
+        delivery,
+    );`
 
 // Every aztec-nr name that reads a note for spending, proves one exists, nullifies one or a raw value, or
 // builds another state variable over the balances' slot.
@@ -50,7 +72,7 @@ const PINNED: Record<string, { signature: string; body: string }> = {
 	},
 	add_own: {
 		signature: "pub fn add_own(self, label: Field, amount: u128)",
-		body: "if amount != 0 { self.set.insert(LabelledNote { label, value: amount }).deliver(self_delivery(self.owner)); }",
+		body: "if amount != 0 { let note = LabelledNote { label, value: amount }; insert_output(self.set.context, self.owner, self.set.storage_slot, note, self_delivery(self.owner)); }",
 	},
 	try_sub: {
 		signature: "fn try_sub(self, label: Field, amount: u128) -> (u128, u32)",
@@ -83,9 +105,11 @@ describe("private debit", () => {
 		).toBe("unconstrained")
 		expect(NOTE_PRIMITIVES.flatMap((p) => uses(all, p))).toEqual([])
 		const s = compact(set)
-		// The set never leaves the module: every use of the field is one of these three calls on `self`, and
-		// the word appears otherwise only where the struct declares it and `new` builds it.
-		const calls = s.match(/\bself\.set\.(insert|pop_notes|view_notes)(::<[^()]*>)?\(/g)?.length
+		// The set never leaves the module: every use of the field is one of these three calls on `self` or a read
+		// of its context or slot, and the word appears otherwise only where the struct declares it and `new` builds it.
+		const calls =
+			(s.match(/\bself\.set\.(insert|pop_notes|view_notes)(::<[^()]*>)?\(/g)?.length ?? 0) +
+			(s.match(/\bself\.set\.(context|storage_slot)\b(?!\s*[.(])/g)?.length ?? 0)
 		expect(s.match(/\.set\b/g)?.length).toBe(calls)
 		expect(s.match(/(?<!\.)\bset\b/g)).toEqual(["set", "set"])
 		expect(s.match(/pub struct LabelledBalanceSet<Context>\{[^}]*\}/)?.[0]).toBe(
@@ -112,6 +136,14 @@ describe("private debit", () => {
 		expect(sub.body.replaceAll("taken", "amount")).not.toMatch(steps)
 		for (const [name, pinned] of Object.entries(PINNED))
 			expect(one(name), name).toEqual({ signature: compact(pinned.signature), body: compact(pinned.body) })
+	})
+
+	test("and a protected output writes the note it was given to the owner and slot it was given", () => {
+		const outputs = all.get(OUTPUTS) ?? ""
+		const found = functions(outputs).filter((f) => f.name === "insert_output")
+		expect(found).toHaveLength(1)
+		const f = found[0] as (typeof found)[number]
+		expect(compact(outputs.slice(f.open + 1, f.close))).toBe(compact(INSERT_OUTPUT))
 	})
 
 	test("and sub_pair is sub for two parts: both covered and checked before either change", () => {
