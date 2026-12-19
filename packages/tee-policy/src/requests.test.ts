@@ -1,7 +1,8 @@
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { describe, expect, it } from "vitest"
-import { CompleteAddressSchema, LinkCoreSchema, PublicKeysSchema } from "./requests"
+import { SYNTHETIC_CORE, settleWorld } from "../fixtures/synthetic"
+import { CompleteAddressSchema, LinkCoreSchema, PublicKeysSchema, SettleRequestV2Schema, SettleV2Schema } from "./requests"
 
 const json = (v: unknown) => JSON.parse(jsonStringify(v))
 
@@ -44,5 +45,17 @@ describe("request schemas", () => {
 			["rollupVersion", (2n ** 256n).toString()],
 		])
 			expect(LinkCoreSchema.safeParse({ ...core, [field]: v }).success, `${field} ${v}`).toBe(false)
+	})
+
+	it("take a settle's checkpoint only from 1 to 2^256 - 1, the numbers the portal's checkpoint can hold", async () => {
+		const wire = JSON.parse(jsonStringify((await settleWorld(SYNTHETIC_CORE)).request))
+		const takes = async (n: bigint) => (await SettleRequestV2Schema.safeParseAsync({ ...wire, checkpointNumber: n.toString() })).success
+		expect(await Promise.all([0n, 1n, 2n ** 256n - 1n, 2n ** 256n].map(takes))).toEqual([false, true, true, false])
+	})
+
+	it("take a co-signature's checkpoint only from 1 to 2^256 - 1, as its request's", () => {
+		const settle = { signature: `0x${"11".repeat(65)}`, exitId: `0x${"22".repeat(32)}` }
+		const takes = (n: bigint) => SettleV2Schema.safeParse({ ...settle, checkpointNumber: n.toString() }).success
+		expect([0n, 1n, 2n ** 256n - 1n, 2n ** 256n].map(takes)).toEqual([false, true, true, false])
 	})
 })

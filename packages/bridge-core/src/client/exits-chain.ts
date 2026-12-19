@@ -362,7 +362,8 @@ const outboxAt = async <const fn extends OutboxView>(
 ): Promise<ContractFunctionReturnType<typeof OutboxAbi, "view", fn>> =>
 	(await viewAt(c, at, c.deployment.outbox, OutboxAbi, functionName, args as readonly unknown[])) as never
 
-const ROLLUP_READS = parseAbi([
+/** The rollup views a settle's archive is checked with. */
+export const ROLLUP_READS = parseAbi([
 	"function getProvenCheckpointNumber() view returns (uint256)",
 	"function archiveAt(uint256) view returns (bytes32)",
 ])

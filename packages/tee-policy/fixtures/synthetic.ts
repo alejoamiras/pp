@@ -3,7 +3,15 @@
  * trees, the registry's real `register_signer` leaf, and an S1 in the v1 encoding signed by a key from a public seed.
  * Nothing here is a recording.
  */
-import { ARCHIVE_HEIGHT, L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
+import {
+	ARCHIVE_HEIGHT,
+	L1_TO_L2_MSG_TREE_HEIGHT,
+	MAX_L2_TO_L1_MSGS_PER_TX,
+	MAX_NOTE_HASHES_PER_TX,
+	MAX_NULLIFIERS_PER_TX,
+	MAX_PRIVATE_LOGS_PER_TX,
+	PRIVATE_LOG_SIZE_IN_FIELDS,
+} from "@aztec-labs/constants"
 import { BlockNumber, TreeLeafIndex } from "@aztec-labs/foundation/branded-types"
 import { Buffer32 } from "@aztec-labs/foundation/buffer"
 import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
@@ -25,6 +33,7 @@ import {
 import { exitContentV1, l2ToL1MessageHash } from "@pp/bridge-spec"
 import { type LinkCore, linkHashV1, type ValidityV1, validityDigestV1, validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
+import { MAX_TX_EFFECTS_TREE_DEPTH } from "../src/hints"
 import type { SettleRequestV2 } from "../src/policy-signer"
 import { toTxEffectHintData } from "../src/tx-effect-hint"
 
@@ -190,6 +199,34 @@ export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
 
 export type SettleWorld = Awaited<ReturnType<typeof settleWorld>>
 
+/**
+ * `w`'s request proven against the next checkpoint's archive instead: the same chain with block 5 appended, so the same
+ * T, anchor and registration, under checkpoint 8 and another root.
+ */
+export async function nextCheckpoint(w: SettleWorld): Promise<SettleRequestV2> {
+	const tAt = w.request.tx.archiveMembershipWitness.leafIndex
+	const next = headerAt(5, { lastArchive: new AppendOnlyTreeSnapshot(w.archive.root, TreeLeafIndex(5)) })
+	const archive = await sparseTree(
+		ARCHIVE_HEIGHT,
+		new Map([
+			[2n, await leafOf(w.anchor)],
+			[tAt, await leafOf(w.tBlock)],
+			[4n, await leafOf(w.tip)],
+			[5n, await leafOf(next)],
+		]),
+	)
+	const path = (i: bigint) => archive.path(i) as never
+	const { request: r } = w
+	return {
+		...r,
+		checkpointNumber: 8n,
+		archiveRoot: archive.root.toString() as Hex,
+		tx: { ...r.tx, archiveMembershipWitness: new MembershipWitness(ARCHIVE_HEIGHT, tAt, path(tAt)) },
+		anchor: { ...r.anchor, siblingPath: path(2n) },
+		reg: { ...r.reg, archive: { ...r.reg.archive, siblingPath: path(4n) } },
+	}
+}
+
 /** A link with every word fixed, for tests that need no client deployment. */
 export const SYNTHETIC_CORE: LinkCore = {
 	chainId: 31337n,
@@ -199,4 +236,23 @@ export const SYNTHETIC_CORE: LinkCore = {
 	hub: `0x${"0a".repeat(32)}`,
 	token: `0x${"0b".repeat(32)}`,
 	portal: "0xb0b0000000000000000000000000000000000b0b",
+}
+
+/**
+ * `r` with every array the schema bounds at its bound, every field at its widest and the checkpoint at its largest: the
+ * largest request it takes, short of strings the transport alone bounds. The policy refuses it.
+ */
+export function largestSettleRequest(r: SettleRequestV2): SettleRequestV2 {
+	const widest = new Fr(Fr.MODULUS - 1n)
+	const n = (k: number) => Array.from({ length: k }, () => widest)
+	const h = r.tx.txEffectsHints
+	const txEffect = {
+		...h.txEffect,
+		noteHashes: n(MAX_NOTE_HASHES_PER_TX),
+		nullifiers: n(MAX_NULLIFIERS_PER_TX),
+		l2ToL1Msgs: n(MAX_L2_TO_L1_MSGS_PER_TX),
+		privateLogs: Array.from({ length: MAX_PRIVATE_LOGS_PER_TX }, () => n(PRIVATE_LOG_SIZE_IN_FIELDS)),
+	}
+	const txEffectsHints = { ...h, txEffect, leafIndex: 2n ** 64n - 1n, siblingPath: n(MAX_TX_EFFECTS_TREE_DEPTH) }
+	return { ...r, checkpointNumber: 2n ** 256n - 1n, tx: { ...r.tx, txEffectsHints } }
 }

@@ -17,6 +17,9 @@ import type { SettleRefusal } from "./refusals"
 import { type OneS1, oneS1, s1Signer } from "./s1"
 import { verifyAndDecodeArchivedTxEffects } from "./verify-and-decode-tx-effects"
 
+/** What the enclave signs for a settle `checkSettle` passes, reached through this package because the enclave names no other. */
+export { type CosignExitV2, cosignExitDigestV2 } from "@pp/bridge-spec/cosign"
+
 /** The policy's refusal of a settle request, naming the check that failed. */
 export class SettleRefusedError extends Error {
 	constructor(readonly code: SettleRefusal) {

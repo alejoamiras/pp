@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_entry.ts.
-// Changed: file name, imports and formatting; Barretenberg boots without a structured reference string.
+// Changed: file name, imports and formatting; Barretenberg boots without a structured reference string; the session's
+// settle co-signatures are asked of the main thread, and a worker signs nothing itself.
 
 import { BackendType, Barretenberg, BarretenbergSync } from "@aztec-foundation/bb.js"
 
 import { type MessagePort, parentPort, workerData } from "node:worker_threads"
 
+import { type CosignAnswer, PortCosigner } from "./cosigner"
 import { EnclaveSession, processFrame } from "./rpc"
 import { type EnclaveWorkerData, fromWorkerData } from "./worker-data"
 import type { WorkerPoolMessage, WorkerRequest } from "./worker-pool"
@@ -16,14 +18,15 @@ async function main(port: MessagePort): Promise<void> {
 	await Barretenberg.initSingleton({ backend: BackendType.Wasm, threads: 1, skipSrsInit: true })
 	await BarretenbergSync.initSingleton({ backend: BackendType.Wasm })
 
-	// Exiting here takes the whole enclave down via the pool's exit handler, killing the key with it.
-	const { material, budget } = fromWorkerData(workerData as EnclaveWorkerData, () => {
-		console.error("[oxide-tee enclave] signature budget exhausted; shutting down")
-		setImmediate(() => process.exit(1))
-	})
-	const session = new EnclaveSession(material, budget)
+	const { material } = fromWorkerData(workerData as EnclaveWorkerData)
+	const cosigner = new PortCosigner((ask) => port.postMessage(ask satisfies WorkerPoolMessage))
+	const session = new EnclaveSession(material, cosigner)
 
-	port.on("message", (msg: WorkerRequest) => {
+	port.on("message", (msg: WorkerRequest | CosignAnswer) => {
+		if (msg.kind === "cosigned") {
+			cosigner.answer(msg)
+			return
+		}
 		// processFrame never throws; every request gets exactly one response message.
 		void processFrame(session, Buffer.from(msg.payload)).then((response) =>
 			port.postMessage({ kind: "response", id: msg.id, response } satisfies WorkerPoolMessage),

@@ -28,6 +28,7 @@ import type {
 	LinkProof,
 	RegistrationWitness,
 	SettleRequestV2,
+	SettleV2,
 	SpentNote,
 	ValidityRequestV1,
 } from "./policy-signer"
@@ -100,10 +101,13 @@ export const RegistrationWitnessSchema = zodFor<RegistrationWitness>()(
 	z.object({ archive: ArchiveWitnessSchema, leaf: L1ToL2WitnessSchema }),
 )
 
+/** The portal pays only from a checkpoint from 1 on, and its checkpoint number is a uint256. */
+const checkpoint = uint.refine((n) => n >= 1n && n < 2n ** 256n, "a checkpoint number is from 1 to 2^256 - 1")
+
 export const SettleRequestV2Schema = zodFor<SettleRequestV2>()(
 	z.object({
 		core: LinkCoreSchema,
-		checkpointNumber: uint,
+		checkpointNumber: checkpoint,
 		archiveRoot: word("archiveRoot"),
 		tx: ArchivedTxEffectsHintsSchema,
 		indexInTx: z
@@ -114,6 +118,11 @@ export const SettleRequestV2Schema = zodFor<SettleRequestV2>()(
 		anchor: ArchiveWitnessSchema,
 		reg: RegistrationWitnessSchema,
 	}),
+)
+
+/** The enclave's answer to a settle request: a 65-byte `r ‖ s ‖ v` signature over the co-signature's digest. */
+export const SettleV2Schema = zodFor<SettleV2>()(
+	z.object({ signature: hex(65, "signature"), exitId: word("exitId"), checkpointNumber: checkpoint }),
 )
 
 const InstancePreimageSchema = zodFor<InstancePreimage>()(
