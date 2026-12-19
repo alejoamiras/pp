@@ -3,6 +3,7 @@ import type { Hex, RootRecord } from "@pp/label-paths"
 import type { BirthCounts, BirthScan } from "./births/reader"
 import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, type PostArgs } from "./decide"
 import { errorText } from "./error-text"
+import type { RecordSigner } from "./record-signer"
 import { MAX_HELD_PER_SEQUENCE, type Prepared, type SnapshotBook } from "./server"
 
 /**
@@ -64,7 +65,7 @@ export type TickResult =
 	| { post: false; reason: Halt | "asp_deferred" | "error" }
 
 /** The part of a tick that was running, as `tick_failed` and `tick_abandoned` name it: each read, the API attempt, then the send. */
-export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "post"
+export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "sign" | "post"
 
 type Pool = { root: bigint; leaves: bigint[] }
 /** The leaves behind a pair of roots: the pool list in the ASP's order, the birth list sorted. */
@@ -187,6 +188,8 @@ export class Poster {
 			tickWarnSec?: number
 			pendingStallTicks?: number
 			stopping?: () => boolean
+			/** Signs each fresh observation when due, whichever account posts (D7 timed). */
+			signer?: RecordSigner
 		},
 	) {}
 
@@ -247,9 +250,7 @@ export class Poster {
 	private async run(postNow: boolean): Promise<TickResult> {
 		const p = this.ports
 		const tip = await p.tip()
-		// An Aztec rewind brings the pinned time back: counted from no later than the tip, the cadence never holds a
-		// change longer than itself.
-		if (this.lastChangeReadTime !== null && this.lastChangeReadTime > tip.time) this.lastChangeReadTime = tip.time
+		this.clampChangeReadTime(tip)
 		this.ctx.step = "record"
 		const record = await p.record(tip.hash)
 		this.noteReset(record)
@@ -258,7 +259,9 @@ export class Poster {
 		this.book.prune(record)
 		this.ctx.step = "poster"
 		const poster = await p.poster(tip.hash)
-		if (poster !== this.opts.self) return this.halt("not_poster", { poster: `0x${poster.toString(16)}` })
+		// A signer reads on to sign its observation; only the post needs the poster's role.
+		const notPoster = poster === this.opts.self ? null : { poster: `0x${poster.toString(16)}` }
+		if (notPoster && !this.opts.signer) return this.halt("not_poster", notPoster)
 		// A send whose acknowledgement was lost can land without its body; after a restart, until this tick holds it.
 		if (record.poolRoot !== 0n && !this.book.servesLatest(record.sequence)) {
 			this.log("record_unheld", { sequence: record.sequence, poolRoot: record.poolRoot, birthRoot: record.birthRoot })
@@ -285,7 +288,7 @@ export class Poster {
 		if (at === "deferred") return { post: false, reason: "asp_deferred" }
 		if (!at) return { post: false, reason: "asp_root_mismatch" }
 		try {
-			return await this.decideOn(tip, record, at, postNow, l1Ceiling)
+			return await this.decideOn(tip, record, at, postNow, l1Ceiling, notPoster)
 		} catch (e) {
 			this.ctx.stoppedAtFailure = this.stopping()
 			throw e
@@ -295,6 +298,14 @@ export class Poster {
 			this.ctx.decidedMs ??= this.elapsedMs()
 			if (!this.stopping() && matched && this.pool?.root === root) await this.confirm(this.pool, selected, tip.time)
 		}
+	}
+
+	/**
+	 * An Aztec rewind brings the pinned time back: counted from no later than the tip, the cadence never holds a change
+	 * longer than itself.
+	 */
+	private clampChangeReadTime(tip: AztecTip): void {
+		if (this.lastChangeReadTime !== null && this.lastChangeReadTime > tip.time) this.lastChangeReadTime = tip.time
 	}
 
 	/**
@@ -314,9 +325,19 @@ export class Poster {
 	}
 
 	/** Builds the birth set as of `tip`, then decides and, when it says so, posts `at.pool` at `at.e` with it. */
-	private async decideOn(tip: AztecTip, record: RootRecord, at: ListAt, postNow: boolean, l1Ceiling: bigint): Promise<TickResult> {
+	private async decideOn(
+		tip: AztecTip,
+		record: RootRecord,
+		at: ListAt,
+		postNow: boolean,
+		l1Ceiling: bigint,
+		notPoster: Record<string, unknown> | null,
+	): Promise<TickResult> {
 		const { pool, e } = at
-		const birthLeaves = await this.birthsAt(tip, record, pool)
+		const scan = await this.scanBirths(tip)
+		await this.sign(tip, record, at, scan)
+		if (notPoster) return this.halt("not_poster", notPoster)
+		const birthLeaves = this.birthsFor(scan, record, pool)
 		if (!Array.isArray(birthLeaves)) return birthLeaves
 		const birthRoot = this.birthRoot(birthLeaves)
 		// The feed must not replace a length the record already holds for its root.
@@ -529,21 +550,56 @@ export class Poster {
 	 * while a birth is unjudged or the scan fails, only a pool change that may drop a leaf posts, with the record's own
 	 * birth list; otherwise a pending scan halts the tick and a failed one throws.
 	 */
-	private async birthsAt(tip: AztecTip, record: RootRecord, pool: Pool): Promise<bigint[] | TickResult> {
+	/** The birth scan as of `tip`, its leaves sorted; a scan that throws is kept as `thrown` for `birthsFor` to judge. */
+	private async scanBirths(tip: AztecTip): Promise<{ leaves: bigint[] | null; error?: unknown; thrown?: unknown }> {
 		this.ctx.step = "births"
 		let scan: BirthScan
 		try {
 			scan = await this.ports.birthLeaves(tip)
-		} catch (err) {
-			// A scan cut short by teardown stays a failure: nothing posts once teardown has begun.
-			const kept = this.stopping() ? null : this.birthsForRemoval(record, pool)
-			if (!kept) throw err
-			this.log("births_pending", { error: errorText(err), removal: true })
-			return kept
+		} catch (thrown) {
+			return { leaves: null, thrown }
 		}
 		this.ctx.counts = scan.counts
 		this.watch(scan.counts)
-		if (scan.leaves) return [...scan.leaves].sort(ascending)
+		return { leaves: scan.leaves ? [...scan.leaves].sort(ascending) : null, error: scan.error }
+	}
+
+	/**
+	 * Signs the tick's observation when the signer finds it due. Only a set matched at the selected block itself is an
+	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing.
+	 */
+	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: { leaves: bigint[] | null }): Promise<void> {
+		const signer = this.opts.signer
+		if (!signer || at.earlier || this.stopping()) return
+		this.ctx.step = "sign"
+		const o = {
+			aztecTime: tip.time,
+			sequence: record.sequence,
+			e: at.e,
+			pool: at.pool.leaves,
+			poolRoot: at.pool.root,
+			birth: scan.leaves,
+		}
+		const out = await signer.observe(o, this.elapsedSec())
+		if ("signed" in out) {
+			const r = out.signed.signed.record
+			this.log("record_signed", { root: r.root, priorRoot: r.priorRoot, l1Block: r.l1Block, signedAt: out.signed.signed.signedAt })
+		} else if (out.skipped !== "not_due") this.log("record_unsigned", { reason: out.skipped, l1Block: at.e.number })
+	}
+
+	private birthsFor(
+		scan: { leaves: bigint[] | null; error?: unknown; thrown?: unknown },
+		record: RootRecord,
+		pool: Pool,
+	): bigint[] | TickResult {
+		if (scan.thrown !== undefined) {
+			// A scan cut short by teardown stays a failure: nothing posts once teardown has begun.
+			const kept = this.stopping() ? null : this.birthsForRemoval(record, pool)
+			if (!kept) throw scan.thrown
+			this.log("births_pending", { error: errorText(scan.thrown), removal: true })
+			return kept
+		}
+		if (scan.leaves) return scan.leaves
 		const pending = scan.error === undefined ? {} : { error: errorText(scan.error) }
 		const kept = this.birthsForRemoval(record, pool)
 		if (!kept) return this.halt("births_pending", pending)
