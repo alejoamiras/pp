@@ -3,18 +3,21 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 /**
- * Third-party Solidity says where it came from. A file under `src/tee/nitro/`, or any L1 file whose header says
- * `Copied from`, opens with its SPDX line and `Copied from <name> (<repo URL>) commit <sha>,`, states that licence
- * again, says `unmodified` or `Changed:`, and points only at LICENSE files that exist. Root `NOTICE` has a paragraph
- * for the repository it was copied from, naming that commit, and one for every other GitHub repository the file cites
- * as an upstream.
+ * Third-party Solidity says where it came from. Every file under `src/tee/`, the Oxide mocks, and any other L1 file
+ * that says `Copied from` opens with its SPDX line and `Copied from <name> (<repo URL>) commit <sha>,`, states that
+ * licence again, says `unmodified` or `Changed:`, and points only at LICENSE files that exist. Root `NOTICE` has a
+ * paragraph for the repository it was copied from, naming that commit, and one for every other GitHub repository the
+ * file cites as an upstream; every repository path NOTICE names exists.
  */
 const ROOT = join(import.meta.dir, "..", "..")
 const EVM = "contracts/bridge/evm"
-const VENDORED_DIR = `${EVM}/src/tee/nitro/`
+const VENDORED_DIR = `${EVM}/src/tee/`
+const VENDORED_MOCKS = [`${EVM}/test/mocks/MockCertManager.sol`, `${EVM}/test/mocks/MockNitroValidator.sol`]
 
 const COPIED = /Copied from \S+ \((?:https:\/\/)?github\.com\/([\w-]+\/[\w.-]+)\) commit ([0-9a-f]{7,40}),/
 const CITED = /github\.com\/([\w-]+)\/([\w.-]+)/g
+const LICENSE_REF = /see (\S+\/LICENSE(?:\.[\w-]+)?)(?![\w-])/g
+const NOTICE_PATH = /contracts\/[\w./{},-]+/g
 
 /** The file's leading `//` comment block, one space between lines. */
 function headerOf(source: string): string {
@@ -40,18 +43,36 @@ export function provenanceProblems(source: string, notice: string, exists: (path
 	const [, repo, commit] = copied
 	const statement = header.slice(copied.index)
 	const notices = paragraphsOf(notice)
-	const entryFor = (r: string) => notices.find((p) => p.includes(`github.com/${r}`))
+	const entryFor = (r: string) => notices.find((p) => citedRepos(p).has(r))
 	const problems: string[] = []
-	if (!statement.includes(spdx)) problems.push(`the header never states its licence, ${spdx}`)
+	if (
+		!statement
+			.split(/[\s,;]+/)
+			.map((t) => t.replace(/\.$/, ""))
+			.includes(spdx)
+	)
+		problems.push(`the header never states its licence, ${spdx}`)
 	if (!/\bunmodified\b|Changed: /.test(statement)) problems.push("the header says neither `unmodified` nor `Changed:`")
 	if (!entryFor(repo)?.includes(commit)) problems.push(`NOTICE has no ${repo} entry naming commit ${commit}`)
 	for (const cited of citedRepos(source)) if (!entryFor(cited)) problems.push(`NOTICE has no entry for ${cited}`)
-	for (const [, license] of statement.matchAll(/see (\S+\/LICENSE)\b/g)) if (!exists(license)) problems.push(`${license} does not exist`)
+	for (const [, license] of statement.matchAll(LICENSE_REF)) if (!exists(license)) problems.push(`${license} does not exist`)
 	return problems
 }
 
+/** Every repository path NOTICE names that does not exist, `{a,b}` expanded. */
+export function missingNoticePaths(notice: string, exists: (path: string) => boolean): string[] {
+	return [...notice.replace(/\s+/g, " ").matchAll(NOTICE_PATH)]
+		.flatMap(([raw]) => {
+			const path = raw.replace(/[.,]+$/, "")
+			const brace = /\{([^}]*)\}/.exec(path)
+			return brace ? brace[1].split(",").map((alt) => path.replace(brace[0], alt)) : [path]
+		})
+		.filter((path) => !exists(path))
+}
+
 describe("provenanceProblems", () => {
-	const notice = "x\n\nfrom Up (https://github.com/acme/up), commit abc1234, MIT.\n\nfrom https://github.com/acme/older, MIT."
+	const notice =
+		"x\n\nfrom Up (https://github.com/acme/up-v2), commit abc1234.\n\nfrom Up (https://github.com/acme/up), commit abc1234, MIT.\n\nfrom https://github.com/acme/older, MIT."
 	const file = (header: string, body = "") => `// SPDX-License-Identifier: MIT\n${header}\npragma solidity ^0.8.0;\n${body}`
 	const good = "// Copied from Up (https://github.com/acme/up) commit abc1234, a.sol, unmodified. MIT; see x/LICENSE."
 	const exists = (p: string) => p === "x/LICENSE"
@@ -73,6 +94,21 @@ describe("provenanceProblems", () => {
 			"NOTICE has no entry for other/lib",
 			"x/LICENSE does not exist",
 		])
+		expect(provenanceProblems(file(good, "// from https://github.com/acme/up-v"), notice, exists)).toEqual([
+			"NOTICE has no entry for acme/up-v",
+		])
+		expect(provenanceProblems(file(good.replace(" MIT;", " COMMIT;")), notice, exists)).toEqual([
+			"the header never states its licence, MIT",
+		])
+		expect(provenanceProblems(file(good.replace("x/LICENSE.", "x/LICENSE.Other.")), notice, exists)).toEqual([
+			"x/LICENSE.Other does not exist",
+		])
+	})
+
+	test("missingNoticePaths expands braces and drops sentence punctuation", () => {
+		const text = "see contracts/a/LICENSE.\nand contracts/b/{One,Two}.sol, and contracts/c/LICENSE.Extra."
+		const have = new Set(["contracts/a/LICENSE", "contracts/b/One.sol", "contracts/c/LICENSE.Extra"])
+		expect(missingNoticePaths(text, (p) => have.has(p))).toEqual(["contracts/b/Two.sol"])
 	})
 })
 
@@ -89,9 +125,11 @@ test("every vendored L1 file states its provenance and NOTICE covers it", () => 
 	const notice = readFileSync(join(ROOT, "NOTICE"), "utf8")
 	const exists = (p: string) => existsSync(join(ROOT, p))
 	const vendored = files.filter(
-		(f) => f.startsWith(VENDORED_DIR) || headerOf(readFileSync(join(ROOT, f), "utf8")).includes("Copied from"),
+		(f) => f.startsWith(VENDORED_DIR) || VENDORED_MOCKS.includes(f) || readFileSync(join(ROOT, f), "utf8").includes("Copied from"),
 	)
 	expect(vendored.filter((f) => f.startsWith(VENDORED_DIR)).length).toBeGreaterThan(10)
+	expect(VENDORED_MOCKS.filter((f) => !files.includes(f))).toEqual([])
+	expect(missingNoticePaths(notice, exists)).toEqual([])
 	const problems = vendored.flatMap((f) =>
 		provenanceProblems(readFileSync(join(ROOT, f), "utf8"), notice, exists).map((p) => `${f}: ${p}`),
 	)

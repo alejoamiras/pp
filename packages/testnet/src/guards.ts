@@ -185,16 +185,18 @@ export const TEST_ONLY_PCR0S: readonly Hex[] = [
 	`0x${"00".repeat(48)}`,
 ]
 
-const PCR0 = /^0x[0-9a-f]{96}$/i
+const PCR0 = /^0x[0-9a-fA-F]{96}$/
 
 /**
- * Refuses a PCR0 a TEE registry on `chainId` may not pin. The local chain takes any well-formed one; every other chain
- * takes exactly `measured`, the image's PCR0 as `enclave/measurements.json` records it, and never a TEST-ONLY one.
+ * Refuses a PCR0 a TEE registry deployed by a run of `mode` may not pin. A rehearsal on the local stack takes any
+ * well-formed one; a live run or a fork rehearsal takes exactly `measured`, the image's PCR0 as
+ * `enclave/measurements.json` records it, and never a TEST-ONLY one.
  * @throws GuardError `enclave`
  */
-export function assertRegistryPcr0(chainId: number, pcr0: Hex, measured: Hex | undefined): void {
+export function assertRegistryPcr0(mode: Mode, pcr0: Hex, measured: Hex | undefined): void {
 	if (!PCR0.test(pcr0)) throw new GuardError("enclave", `the registry's PCR0 ${pcr0} is not 48 bytes of hex`)
-	if (chainId === LOCAL) return
+	if (mode.kind === "rehearse") return
+	const chainId = chainOf(mode)
 	const pinned = pcr0.toLowerCase()
 	if (TEST_ONLY_PCR0S.includes(pinned as Hex))
 		throw new GuardError("enclave", `PCR0 ${pcr0} is a TEST-ONLY image's; no registry on chain ${chainId} may pin it`)

@@ -42,6 +42,7 @@ contract NitroRealFixtureTest is Test {
         bytes memory pcr0 = vm.parseJsonBytes(json, ".pcr0");
         assertEq(keccak256(pcr0), vm.parseJsonBytes32(json, ".pcr0Keccak"), "fixture pcr0Keccak");
         validationTime = vm.parseJsonUint(json, ".validationTime");
+        assertEq(validationTime, vm.parseJsonUint(json, ".attestation.timestampMs") / 1000, "fixture validationTime");
         tbs = vm.parseJsonBytes(json, ".attestation.attestationTbs");
         signature = vm.parseJsonBytes(json, ".attestation.signature");
         leaf = vm.parseJsonBytes(json, ".attestation.leafCertificate");
@@ -67,6 +68,8 @@ contract NitroRealFixtureTest is Test {
         _stage();
         _register(registry, keys);
         assertTrue(registry.isTeeRegistered(tee));
+        INitroValidator.Ptrs memory ptrs = INitroValidator(address(validator)).validateAttestation(tbs, signature);
+        assertEq(ptrs.timestamp, vm.parseJsonUint(json, ".attestation.timestampMs"), "signed timestamp");
 
         bytes32 digest = vm.parseJsonBytes32(json, ".golden.digest");
         assertEq(digest, vm.parseJsonBytes32(vm.readFile(COSIGN_VECTORS), ".cases[0].digest"), "cosign v1 case 0");
@@ -91,7 +94,8 @@ contract NitroRealFixtureTest is Test {
         vm.expectRevert(bytes("invalid sig"));
         registry.verifyTeeAttestationSig(tbsHash, forged, keccak256(leaf));
 
-        registry.verifyTeeAttestationSig(tbsHash, signature, keccak256(leaf));
+        vm.expectRevert(bytes("invalid sig"));
+        registry.registerTee(tbs, forged, keys[0], keys[1], keys[2], keys[3]);
         _register(registry, keys);
     }
 
@@ -116,10 +120,12 @@ contract NitroRealFixtureTest is Test {
         _register(registry, keys);
     }
 
-    /// The registry takes an attestation for one hour after the enclave produced it, to the millisecond.
+    /// The registry takes an attestation for one hour after the enclave produced it. Block time is whole seconds,
+    /// so the attestation's own second plus an hour is the last one accepted.
     function test_attestationPastMaxAge_isRefused() public {
         _stage();
         uint256 maxAge = registry.TEE_ATTESTATION_MAX_AGE();
+        assertEq(maxAge, 1 hours);
         vm.warp(validationTime + maxAge + 1);
         vm.expectRevert(Errors.TEERegistration__StaleTEEAttestation.selector);
         _register(registry, keys);
@@ -127,17 +133,32 @@ contract NitroRealFixtureTest is Test {
         _register(registry, keys);
     }
 
-    /// Why block time is pinned: the leaf certificate lives a few hours, and past it no step accepts it.
+    /// Why block time is pinned: the leaf certificate lives a few hours, and past it no step accepts it, whether the
+    /// certificate is already verified, verified afresh, or used to verify the attestation's signature.
     function test_expiredLeafCertificate_isRefused() public {
         bytes32 parent = _stageCerts();
+        CertManager freshCerts = new CertManager();
+        for (uint256 i = 1; i < cabundle.length; ++i) {
+            freshCerts.verifyCACert(cabundle[i], keccak256(cabundle[i - 1]));
+        }
+        bytes32 freshParent = keccak256(cabundle[cabundle.length - 1]);
+        bytes32 tbsHash = registry.verifyTeeAttestationHash(tbs);
         uint256 notAfter = certs.getVerified(keccak256(leaf)).notAfter;
         assertGt(notAfter, validationTime);
         assertLt(notAfter, validationTime + 1 days);
+
         vm.warp(notAfter + 1);
         vm.expectRevert(bytes("cert expired"));
         registry.verifyTeeClientCert(leaf, parent);
+        vm.expectRevert(bytes("certificate not valid anymore"));
+        freshCerts.verifyClientCert(leaf, freshParent);
+        vm.expectRevert(bytes("leaf cert expired"));
+        registry.verifyTeeAttestationSig(tbsHash, signature, keccak256(leaf));
+
         vm.warp(notAfter);
         registry.verifyTeeClientCert(leaf, parent);
+        freshCerts.verifyClientCert(leaf, freshParent);
+        registry.verifyTeeAttestationSig(tbsHash, signature, keccak256(leaf));
     }
 
     function _registryPinning(bytes32 pcr0Hash) internal returns (TeeRegistry) {
