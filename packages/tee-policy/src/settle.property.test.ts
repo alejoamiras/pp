@@ -83,23 +83,22 @@ describe("settle policy properties", () => {
 	it(
 		multiset,
 		async () => {
-			// Each entry of `inT` is the exit's message (true) or another one; S1 lists the exit `inS1` times among others.
+			// Each entry of `inT` and `inS1` is the exit's message (true) or another one, so S1's copies sit anywhere in its list.
+			const count = (xs: boolean[], exit: boolean) => xs.filter((x) => x === exit).length
 			const layout = fc.record({
 				inT: fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }).filter((xs) => xs.includes(true)),
-				inS1: fc.integer({ min: 0, max: 3 }),
-				otherInS1: fc.integer({ min: 0, max: 2 }),
+				inS1: fc.array(fc.boolean(), { maxLength: 5 }).filter((xs) => count(xs, true) <= 3 && count(xs, false) <= 2),
 				pick: fc.nat(),
 			})
 			await fc.assert(
-				fc.asyncProperty(layout, async ({ inT, inS1, otherInS1, pick }) => {
-					const others = (n: number, from: number) => Array.from({ length: n }, (_, i) => new Fr(BigInt(from + i)))
+				fc.asyncProperty(layout, async ({ inT, inS1, pick }) => {
 					const world = await settleWorld(CORE, {
 						messages: (exit) => inT.map((isExit, i) => (isExit ? exit : new Fr(BigInt(100 + i)))),
-						exits: (exit) => [...others(otherInS1, 200), ...Array.from({ length: inS1 }, () => exit)],
+						exits: (exit) => inS1.map((isExit, i) => (isExit ? exit : new Fr(BigInt(200 + i)))),
 					})
 					const copies = inT.flatMap((isExit, i) => (isExit ? [i] : []))
 					const indexInTx = copies[pick % copies.length]!
-					const expected = copies.length <= inS1 ? undefined : "S2_EXIT_COUNT"
+					const expected = copies.length <= count(inS1, true) ? undefined : "S2_EXIT_COUNT"
 					expect(await refusalOf({ ...world.request, indexInTx })).toBe(expected)
 				}),
 				counts.fc,
