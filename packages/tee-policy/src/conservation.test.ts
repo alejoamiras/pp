@@ -35,14 +35,34 @@ const refusalOf = (flows: Flows): ValidityRefusal | undefined => {
 const range = (n: number, from: bigint) => Array.from({ length: n }, (_, i) => from + BigInt(i))
 const outputsOf = (n: number) => range(n, 1n).map((h) => ({ label: 1n, value: 1n, siloedHash: h }))
 const inputsOf = (n: number) => range(n, 1n).map((nullifier) => ({ label: 1n, value: 1n, nullifier }))
+const exitsOf = (n: number) => Array.from({ length: n }, () => [{ label: 1n, value: 1n }])
 
 const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
-	{ why: "more inputs than a tx has nullifiers", code: "S1_TOO_MANY", flows: { ...PAIR, inputs: inputsOf(MAX_NULLIFIERS_PER_TX + 1) } },
-	{ why: "more outputs than a tx holds", code: "S1_TOO_MANY", flows: { ...PAIR, outputs: outputsOf(MAX_NOTE_HASHES_PER_TX + 1) } },
+	...[1, 2].flatMap((over): { why: string; code: ValidityRefusal; flows: Flows }[] => [
+		{
+			why: `${over} input(s) past a tx's nullifiers`,
+			code: "S1_TOO_MANY",
+			flows: { ...PAIR, inputs: inputsOf(MAX_NULLIFIERS_PER_TX + over) },
+		},
+		{
+			why: `${over} output(s) past a tx's note hashes`,
+			code: "S1_TOO_MANY",
+			flows: { ...PAIR, outputs: outputsOf(MAX_NOTE_HASHES_PER_TX + over) },
+		},
+		{
+			why: `${over} exit message(s) past a tx's messages`,
+			code: "S1_TOO_MANY",
+			flows: { ...PAIR, exits: exitsOf(MAX_L2_TO_L1_MSGS_PER_TX + over) },
+		},
+	]),
 	{
-		why: "more exit messages than a tx holds",
+		why: "an exit message of four parts",
 		code: "S1_TOO_MANY",
-		flows: { ...PAIR, exits: Array.from({ length: MAX_L2_TO_L1_MSGS_PER_TX + 1 }, () => [{ label: 1n, value: 1n }]) },
+		flows: {
+			inputs: [{ label: 1n, value: 4n, nullifier: 1n }],
+			outputs: [],
+			exits: [[1n, 2n, 3n, 4n].map(() => ({ label: 1n, value: 1n }))],
+		},
 	},
 	{
 		why: "an exit message of three parts, after one of two",
@@ -171,6 +191,15 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 		},
 	},
 	{
+		why: "an exit part of 2^128 + 1 from two inputs in range",
+		code: "S1_VALUE_RANGE",
+		flows: {
+			inputs: [2n ** 127n, 2n ** 127n + 1n].map((value, i) => ({ label: 3n, value, nullifier: BigInt(i + 1) })),
+			outputs: [],
+			exits: [[{ label: 3n, value: 2n ** 128n + 1n }]],
+		},
+	},
+	{
 		why: "a change note moved to the other label",
 		code: "S1_UNBALANCED",
 		flows: { ...PAIR, outputs: [{ ...PAIR.outputs[0]!, label: 2n }, PAIR.outputs[1]!] },
@@ -193,6 +222,16 @@ const PRECEDENCE: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 		why: "too many outputs and no input",
 		code: "S1_TOO_MANY",
 		flows: { inputs: [], outputs: outputsOf(MAX_NOTE_HASHES_PER_TX + 1), exits: [] },
+	},
+	{
+		why: "too many exit messages and no input",
+		code: "S1_TOO_MANY",
+		flows: { inputs: [], outputs: [], exits: exitsOf(MAX_L2_TO_L1_MSGS_PER_TX + 1) },
+	},
+	{
+		why: "too many inputs, two of them under one nullifier",
+		code: "S1_TOO_MANY",
+		flows: { ...PAIR, inputs: inputsOf(MAX_NULLIFIERS_PER_TX + 1).map((i, k) => (k === 1 ? { ...i, nullifier: 1n } : i)) },
 	},
 	{
 		why: "no input and a repeated output hash",
