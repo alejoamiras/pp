@@ -6,6 +6,9 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./aztec": "./src/aztec/index.ts",
+		"./aztec/da": "./src/aztec/da.ts",
+		"./aztec/link": "./src/aztec/link.ts",
+		"./aztec/validity": "./src/aztec/validity.ts",
 		"./aztec/hub-address": "./src/aztec/hub-address.ts",
 		"./aztec/hub-token-address": "./src/aztec/hub-token-address.ts",
 		"./claim-secret": "./src/claim-secret.ts",

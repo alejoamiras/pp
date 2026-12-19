@@ -17,7 +17,7 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
-import type { LinkCore } from "@pp/bridge-spec/aztec"
+import type { LinkCore } from "@pp/bridge-spec/aztec/link"
 import { z } from "zod"
 import { ArchivedTxEffectsHintsSchema, boundedArray, membershipWitnessSchema, TxEffectsAtAnchorHintsSchema } from "./hints"
 import type {

@@ -1,87 +1,24 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { ARCHIVE_HEIGHT, L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
-import { BlockNumber, TreeLeafIndex } from "@aztec-labs/foundation/branded-types"
-import { publicKeyFromPrivateKey } from "@aztec-labs/foundation/crypto/secp256k1-signer"
-import { sha256 } from "@aztec-labs/foundation/crypto/sha256"
+import { ARCHIVE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { GrumpkinScalar } from "@aztec-labs/foundation/curves/grumpkin"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
-import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
-import {
-	BlockHeader,
-	computeTxEffectMembershipWitness,
-	GlobalVariables,
-	PartialStateReference,
-	StateReference,
-	TxEffect,
-} from "@aztec-labs/stdlib/tx"
 import { MAX_DEPTH } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
 import type { SettleRequestV2 } from "../src/policy-signer"
 import type { SettleRefusal } from "../src/refusals"
 import { LABEL_PATH_MAX_SIBLINGS } from "../src/requests"
-import { toTxEffectHintData } from "../src/tx-effect-hint"
 import { fixtureNhkMs } from "./accounts"
 import { canonicalText, fileProblems, foreignKeys, listProblems, settleHintProblems } from "./check"
 import { PENDING } from "./pending"
 import { RECORDINGS, type RecordingSpec } from "./schema"
-import { registrationLeaf, sparseTree } from "./synthetic"
+import { SYNTHETIC_CORE, settleWorld } from "./synthetic"
 
 const DIR = import.meta.dirname
 
-const CORE = {
-	chainId: 31337n,
-	rollupVersion: 1n,
-	teeRegistry: "0x7e00000000000000000000000000000000000007",
-	teeL2Recipient: `0x${"11".repeat(32)}`,
-	hub: `0x${"0a".repeat(32)}`,
-	token: `0x${"0b".repeat(32)}`,
-	portal: "0xb0b0000000000000000000000000000000000b0b",
-} as const
-
-const headerAt = (block: number, fields: Parameters<typeof BlockHeader.empty>[0] = {}) =>
-	BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(block) }), ...fields })
-
-/** An enclave's secp256k1 key, `x ‖ y`, from a public seed. */
-const ENCLAVE_KEY = publicKeyFromPrivateKey(sha256(Buffer.from("pp.fixture.enclave.v1"))).subarray(1)
-
-/**
- * A settle request whose every part folds to its root: T is the second of three txs in block 3; S1's anchor is
- * block 2; the registration is the enclave's `register_signer` message in block 4's L1→L2 tree; all three blocks
- * are in the archive the request names.
- */
-async function settleRequest(): Promise<SettleRequestV2> {
-	const txs = await Promise.all([0, 1, 2].map(() => TxEffect.random({ maxEffects: 2, numL2ToL1Msgs: 2, numPublicCallsPerTx: 0 })))
-	const effects = await computeTxEffectMembershipWitness(txs, 1)
-	const index = 5n
-	const messages = await sparseTree(L1_TO_L2_MSG_TREE_HEIGHT, new Map([[index, await registrationLeaf(CORE, ENCLAVE_KEY, index)]]))
-	const l1ToL2MessageTree = new AppendOnlyTreeSnapshot(messages.root, TreeLeafIndex(Number(index) + 1))
-	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root })
-	const anchor = headerAt(2)
-	const regBlock = headerAt(4, { state: new StateReference(l1ToL2MessageTree, PartialStateReference.empty()) })
-	const leaves = new Map<bigint, Fr>()
-	for (const h of [anchor, tBlock, regBlock]) leaves.set(BigInt(h.getBlockNumber()), new Fr((await h.hash()).toBuffer()))
-	const archive = await sparseTree(ARCHIVE_HEIGHT, leaves)
-	const at = (h: BlockHeader) => ({ header: h, siblingPath: archive.path(BigInt(h.getBlockNumber())) as never })
-	return {
-		core: CORE,
-		checkpointNumber: 2n,
-		archiveRoot: archive.root.toString(),
-		tx: {
-			archiveMembershipWitness: new MembershipWitness(ARCHIVE_HEIGHT, 3n, archive.path(3n) as never),
-			txEffectsHints: {
-				txBlockHeader: tBlock,
-				txEffect: await toTxEffectHintData(txs[1]!),
-				leafIndex: effects.leafIndex,
-				siblingPath: effects.siblingPath.toFields(),
-			},
-		},
-		indexInTx: 1,
-		anchor: at(anchor),
-		reg: { archive: at(regBlock), leaf: new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, index, messages.path(index) as never) },
-	}
-}
+/** A settle request whose every part folds to its root, from the shared synthetic world. */
+const settleRequest = async (): Promise<SettleRequestV2> => (await settleWorld(SYNTHETIC_CORE)).request
 
 /** `path` with its first sibling changed, so it folds to another root. */
 const bump = (path: readonly Fr[]) => [path[0]!.add(Fr.ONE), ...path.slice(1)] as never

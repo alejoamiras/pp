@@ -14,6 +14,7 @@ import {
 	SOURCE,
 	unresolvedEdges,
 } from "./import-graph"
+import { SPEC_FILES } from "./enclave-closure"
 
 /**
  * The enclave's code stays apart. `@pp/tee-policy` is the verification set an enclave runs and a wallet can run too, so
@@ -24,6 +25,8 @@ import {
  * fails the fence.
  */
 const POLICY = "packages/tee-policy/"
+const POLICY_SRC = "packages/tee-policy/src/"
+const SPEC_NAME = "@pp/bridge-spec"
 const ENCLAVE = "packages/tee-enclave/"
 const SIGNER = "packages/tee-signer/"
 const ENCLAVE_NAME = "@pp/tee-enclave"
@@ -34,11 +37,17 @@ const ENCLAVE_MAY_NAME = new Set([ENCLAVE_NAME, "@pp/tee-policy"])
 const forbiddenInPolicy = (spec: string) =>
 	isBuiltin(spec) || spec.startsWith("bun:") || ["tee-enclave", "tee-signer"].some((n) => namesWorkspace(spec, n))
 
-/** Rule 1: what `@pp/tee-policy` loads that a pure verification set must not, or that the walk cannot check. */
+/**
+ * Rule 1: what `@pp/tee-policy` loads that a pure verification set must not, or that the walk cannot check, and what
+ * its sources load beyond themselves and `SPEC_FILES`.
+ */
 export function policyProblems(repo: Repo): string[] {
 	const files = [...reached(repo, POLICY)]
+	const named = (f: string) => [POLICY, ENCLAVE, SIGNER].some((d) => f.startsWith(d)) || SPEC_FILES.includes(f)
+	const beyond = [...reached(repo, POLICY_SRC)].filter((f) => !named(f))
 	return [
 		...files.filter((f) => f.startsWith(ENCLAVE) || f.startsWith(SIGNER)).map((f) => `${f} is in reach of ${POLICY}`),
+		...beyond.map((f) => `${f} is in reach of ${POLICY_SRC} and not one of SPEC_FILES`),
 		...files
 			.filter((f) => SOURCE.test(f))
 			.flatMap((file) =>
@@ -87,19 +96,31 @@ export function enclaveConsumers(repo: Repo): string[] {
 	return [...declared, ...imported]
 }
 
-/** Rule 3: whatever `@pp/tee-enclave` declares or loads beyond itself and `@pp/tee-policy`, or that the walk cannot check. */
+const local = (target: string, key: string, value: string) =>
+	target.startsWith("@pp/") || key.startsWith("@pp/") || /^(workspace|link|file):/.test(value)
+
+/**
+ * Rule 3: whatever `@pp/tee-enclave` declares or loads beyond itself, `@pp/tee-policy` and `SPEC_FILES`, any workspace
+ * but `@pp/bridge-spec` that `@pp/tee-policy` declares at runtime, or a load the walk cannot check.
+ */
 export function enclaveReach(repo: Repo): string[] {
-	const local = (target: string, key: string, value: string) =>
-		target.startsWith("@pp/") || key.startsWith("@pp/") || /^(workspace|link|file):/.test(value)
 	const declared = dependencies(
 		repo,
 		ENCLAVE.slice(0, -1),
 		RUNTIME_SECTIONS,
 		(target, key, value) => local(target, key, value) && !ENCLAVE_MAY_NAME.has(target),
 	).map((line) => `${line} names a workspace other than itself and @pp/tee-policy`)
+	const policyDeclared = dependencies(
+		repo,
+		POLICY.slice(0, -1),
+		RUNTIME_SECTIONS,
+		(target, key, value) => local(target, key, value) && target !== SPEC_NAME,
+	).map((line) => `${line} names a workspace other than ${SPEC_NAME}`)
 	const files = [...reached(repo, ENCLAVE)]
-	const strays = files.filter((f) => !f.startsWith(ENCLAVE) && !f.startsWith(POLICY)).map((f) => `${f} is in reach of ${ENCLAVE}`)
-	return [...declared, ...strays, ...unresolvedEdges(repo, files)]
+	const strays = files
+		.filter((f) => !f.startsWith(ENCLAVE) && !f.startsWith(POLICY) && !SPEC_FILES.includes(f))
+		.map((f) => `${f} is in reach of ${ENCLAVE}`)
+	return [...declared, ...policyDeclared, ...strays, ...unresolvedEdges(repo, files)]
 }
 
 describe("the fence's checks catch a violation", () => {
@@ -184,6 +205,22 @@ describe("the fence's checks catch a violation", () => {
 		])
 	})
 
+	test("rule 1: a bridge-spec file outside SPEC_FILES in the reach of the policy's sources, not of its fixtures", () => {
+		const repo = fakeRepo({
+			...base,
+			"packages/bridge-spec/package.json": manifest(SPEC_NAME, {
+				exports: { "./cosign": "./src/cosign.ts", "./aztec": "./src/aztec/index.ts" },
+			}),
+			"packages/bridge-spec/src/cosign.ts": "export const c = 1",
+			"packages/bridge-spec/src/aztec/index.ts": "export const a = 1",
+			"packages/tee-policy/src/x.ts": `import { c } from "@pp/bridge-spec/cosign"\nimport { a } from "@pp/bridge-spec/aztec"\nexport const x = [c, a]`,
+			"packages/tee-policy/fixtures/w.ts": `import { a } from "@pp/bridge-spec/aztec"\nexport { a }`,
+		})
+		expect(policyProblems(repo)).toEqual([
+			"packages/bridge-spec/src/aztec/index.ts is in reach of packages/tee-policy/src/ and not one of SPEC_FILES",
+		])
+	})
+
 	test("rule 2: another manifest, the root's included, or another source, tests and scripts included, that names the enclave", () => {
 		const repo = fakeRepo({
 			...base,
@@ -240,6 +277,22 @@ describe("the fence's checks catch a violation", () => {
 			"packages/tee-signer/src/x.ts is in reach of packages/tee-enclave/",
 		])
 	})
+
+	test("rule 3: SPEC_FILES in the enclave's reach pass, and the policy declares no workspace but bridge-spec at runtime", () => {
+		const repo = fakeRepo({
+			...base,
+			"packages/bridge-spec/package.json": manifest(SPEC_NAME, { exports: { "./cosign": "./src/cosign.ts" } }),
+			"packages/bridge-spec/src/cosign.ts": "export const c = 1",
+			"packages/tee-policy/package.json": manifest("@pp/tee-policy", {
+				dependencies: { [SPEC_NAME]: "workspace:*", "@pp/other": "workspace:*", zod: "catalog:" },
+				devDependencies: { "@pp/tee-signer": "workspace:*" },
+			}),
+			"packages/tee-policy/src/x.ts": `import { c } from "@pp/bridge-spec/cosign"\nexport const x = c`,
+		})
+		expect(enclaveReach(repo)).toEqual([
+			`packages/tee-policy/package.json dependencies "@pp/other": "workspace:*" names a workspace other than ${SPEC_NAME}`,
+		])
+	})
 })
 
 describe("the live repository", () => {
@@ -260,5 +313,9 @@ describe("the live repository", () => {
 
 	test("@pp/tee-enclave declares and loads no workspace but itself and @pp/tee-policy", () => {
 		expect(enclaveReach(repo)).toEqual([])
+	})
+
+	test("SPEC_FILES is exactly what the policy's sources load from bridge-spec, so the image copies no file it never runs", () => {
+		expect([...reached(repo, POLICY_SRC)].filter((f) => !f.startsWith(POLICY)).sort()).toEqual([...SPEC_FILES].sort())
 	})
 })

@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { liveRepo, reached } from "./import-graph"
+import { SPEC_FILES } from "./enclave-closure"
 
 const ROOT = join(import.meta.dir, "..", "..")
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8")
@@ -109,6 +110,11 @@ describe("enclave image", () => {
 		expect(loaded).toContain("packages/tee-enclave/src/main.ts")
 		const copied = (f: string) => sources.some((s) => f === s || f.startsWith(`${s.replace(/\/$/, "")}/`))
 		expect(loaded.filter((f) => !copied(f) || !gated(f))).toEqual([])
+	})
+
+	test("the Dockerfile copies each of SPEC_FILES by name and no other bridge-spec source", () => {
+		const spec = sources.filter((s) => s.startsWith("packages/bridge-spec/") && s !== "packages/bridge-spec/package.json")
+		expect(spec.sort()).toEqual([...SPEC_FILES].sort())
 	})
 
 	test("the Dockerfile copies every workspace manifest, which the frozen install reads", () => {
