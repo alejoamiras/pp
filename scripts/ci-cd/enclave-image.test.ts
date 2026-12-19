@@ -95,6 +95,7 @@ describe("enclave image", () => {
 			"scripts/enclave/build-enclave.sh",
 			".gitattributes",
 			"packages/tee-enclave/.gitattributes",
+			".dockerignore",
 			".github/workflows/enclave.yml",
 		]
 		expect([...files, ...others].filter((f) => !gated(f))).toEqual([])
@@ -143,6 +144,8 @@ describe("enclave image", () => {
 			expect(pcrCheck(dir, "", ""), "two empty files").toBe(false)
 			const extra = JSON.stringify({ ...pcrs, PCR3: "e".repeat(96) })
 			expect(pcrCheck(dir, extra, extra), "a fourth PCR").toBe(false)
+			const newline = JSON.stringify({ ...pcrs, PCR2: `${pcrs.PCR2}\n` })
+			expect(pcrCheck(dir, newline, newline), "a value with a trailing newline").toBe(false)
 		} finally {
 			rmSync(dir, { recursive: true, force: true })
 		}
@@ -181,7 +184,8 @@ describe("enclave image", () => {
 		expect(runs(remeasure)).toContain('bash scripts/enclave/build-enclave.sh --measure "$EIF" --check "$OUT"')
 		// biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.
 		const artifact = (job: any, action: string) => job.steps.find((s: any) => String(s.uses).startsWith(action))?.with?.name
-		expect(artifact(remeasure, "actions/download-artifact@")).toBe(artifact(build, "actions/upload-artifact@"))
+		expect(artifact(build, "actions/upload-artifact@")).toBe("enclave-eif")
+		expect(artifact(remeasure, "actions/download-artifact@")).toBe("enclave-eif")
 		expect(status.needs).toEqual(["changes", "build", "remeasure"])
 		expect(workflow.permissions).toEqual({ contents: "read" })
 	})

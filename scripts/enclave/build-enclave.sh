@@ -113,7 +113,7 @@ outer() {
 check_measurements() {
 	local measured=$1 committed=$2 got want
 	got=$(jq -S -e -s 'select(length == 1) | .[0] |
-		select(keys == ["PCR0", "PCR1", "PCR2"] and all(.[]; type == "string" and test("^[0-9a-f]{96}$")))' "$measured") ||
+		select(keys == ["PCR0", "PCR1", "PCR2"] and all(.[]; type == "string" and test("\\A[0-9a-f]{96}\\z")))' "$measured") ||
 		fail "$measured does not hold exactly PCR0..2 as 96 hex digits"
 	want=$(jq -S -e -s 'select(length == 1) | .[0]' "$committed") || fail "$committed is not one JSON value"
 	[[ $got == "$want" ]] || {
@@ -288,7 +288,7 @@ inner() {
 	fi
 }
 
-# Sourced, the script only defines its functions.
+# Sourced, the script defines its functions and its shell options and runs nothing.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 if [[ ${1:-} == --inside ]]; then
 	shift

@@ -26,7 +26,7 @@ const AUTHORED_ENCLAVE = /^enclave\/(builder\/|measurements\.json$|README\.md$)/
 const COPIED = /Copied from \S+ \((?:https:\/\/)?github\.com\/([\w-]+\/[\w.-]+)\) commit ([0-9a-f]{7,40}),/
 const CITED = /github\.com\/([\w-]+)\/([\w.-]+)/g
 const LICENSE_REF = /see (\S+\/LICENSE(?:\.[\w-]+)?)(?![\w-])/g
-const NOTICE_PATH = /(?<![\w-])(?:contracts|packages|enclave|scripts)\/[\w./{},-]+/g
+const NOTICE_PATH = /(?<![\w/-])(?:contracts|packages|enclave|scripts)\/[\w./{},-]*/g
 
 /** The file's leading `//` or `#` comment block after any shebang, one space between lines. */
 function headerOf(source: string): string {
@@ -131,9 +131,15 @@ describe("provenanceProblems", () => {
 
 	test("missingNoticePaths expands braces and drops sentence punctuation", () => {
 		const text =
-			"see contracts/a/LICENSE.\nand contracts/b/{One,Two}.sol, contracts/c/LICENSE.Extra, packages/d/src/, packages/tee-enclave/x/ and scripts/e/f.sh."
-		const have = new Set(["contracts/a/LICENSE", "contracts/b/One.sol", "contracts/c/LICENSE.Extra", "packages/tee-enclave/x/"])
-		expect(missingNoticePaths(text, (p) => have.has(p))).toEqual(["contracts/b/Two.sol", "packages/d/src/", "scripts/e/f.sh"])
+			"see contracts/a/LICENSE.\nand contracts/b/{One,Two}.sol, contracts/c/LICENSE.Extra, packages/d/src/, enclave/ (outside x/), scripts/e/f.sh," +
+			" tee-enclave/y/, upstream/scripts/z.sh and https://github.com/o/r/blob/main/packages/w."
+		const have = new Set(["contracts/a/LICENSE", "contracts/b/One.sol", "contracts/c/LICENSE.Extra"])
+		expect(missingNoticePaths(text, (p) => have.has(p))).toEqual([
+			"contracts/b/Two.sol",
+			"packages/d/src/",
+			"enclave/",
+			"scripts/e/f.sh",
+		])
 	})
 })
 

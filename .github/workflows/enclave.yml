@@ -49,8 +49,8 @@ jobs:
           base: ${{ github.ref }}
           # Positive-only, no `!` negations. Everything the image's build reads: its two workspaces' sources,
           # every workspace manifest and the root install files (the frozen install reads them all), the
-          # Dockerfile's other COPY sources, the builder, the build script, and the attributes `git archive`
-          # applies to the context (eol). Pinned by
+          # Dockerfile's other COPY sources, the builder, the build script, the attributes `git archive` applies
+          # to the context (eol) and the ignore file `docker build` applies to it. Pinned by
           # scripts/ci-cd/behavior-gating.test.ts and scripts/ci-cd/enclave-image.test.ts.
           filters: |
             enclave:
@@ -65,6 +65,7 @@ jobs:
               - 'bunfig.toml'
               - 'patches/**'
               - '**/.gitattributes'
+              - '**/.dockerignore'
               - '.github/workflows/enclave.yml'
       - name: Override for manual dispatch
         if: github.event_name == 'workflow_dispatch'
