@@ -1,0 +1,61 @@
+name: Enclave reproducibility spike
+
+# Builds the deny-all enclave image twice, on two GitHub-hosted runners, from the dispatched commit, and compares
+# what the two builds measure. Dispatch only: it runs no secrets, no cloud credentials and no deploy.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.run }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [a, b]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the enclave image and its EIF
+        env:
+          OUT: ${{ runner.temp }}/enclave-out
+        run: bash scripts/enclave/build-enclave.sh "$OUT"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: enclave-${{ matrix.run }}
+          path: |
+            ${{ runner.temp }}/enclave-out/*.json
+            ${{ runner.temp }}/enclave-out/image.id
+            ${{ runner.temp }}/enclave-out/build.log
+          if-no-files-found: warn
+
+  compare:
+    name: compare the two builds
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+
+      - name: Same measurements, image id and EIF sections
+        run: |
+          for f in measurements.json image.id eif-sections.json builder.json source.json; do
+            echo "== $f"
+            cat "enclave-a/$f"
+            echo
+            if ! diff <(jq -S 'del(.hostKernel)' "enclave-a/$f" 2>/dev/null || cat "enclave-a/$f") \
+                      <(jq -S 'del(.hostKernel)' "enclave-b/$f" 2>/dev/null || cat "enclave-b/$f"); then
+              echo "::error::$f differs between the two builds"
+              status=1
+            fi
+          done
+          exit "${status:-0}"
