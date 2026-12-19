@@ -132,4 +132,11 @@ describe("checkSignerConfig", () => {
 			).toThrow(field)
 		expect(() => checkSignerConfig({ ...CONFIG, cadenceSec: 395n })).not.toThrow()
 	})
+
+	it("names the four numbers of a schedule that leaves no time, and the settings to change", () => {
+		expect(() => checkSignerConfig({ ...CONFIG, cadenceSec: 396n })).toThrow(
+			"windowSec 600 must exceed cadenceSec 396 + inclusionMarginSec 144 + checkpointLagSec 60 = 600: " +
+				"lower cadenceSec, inclusionMarginSec or checkpointLagSec, or use a windowSec above 600",
+		)
+	})
 })

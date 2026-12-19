@@ -9,9 +9,11 @@ import { MAX_LIST_CADENCE_SEC } from "./decide"
 import { type LivePost, liveFrom } from "./live"
 import { ownPosts } from "./own-posts"
 import { Poster, type Ports } from "./loop"
+import { checkSignerConfig, RecordSigner, type SignedRecord, type SignerConfig } from "./record-signer"
 import { Runner } from "./runner"
 import { SnapshotBook, serve } from "./server"
 import { errorText, fixed } from "./error-text"
+import { privateKeyToAddress } from "viem/accounts"
 
 export { isBotUserAgent } from "./asp"
 
@@ -29,6 +31,12 @@ export type StandaloneBotConfig = {
 		registry: Hex
 		/** Labelled tokens whose births the intake approves. */
 		tokens: Hex[]
+		/** The 20-byte address the registry pins as the ASP key; exactly when `secrets.aspSigner` is set. */
+		aspSigner?: Hex
+		/** The registry's window: how long after a signature a client's anchor may be, in [1, 2^32). */
+		aspWindowSec?: number
+		/** The Aztec rollup version each signed record names. */
+		rollupVersion?: number
 	}
 	/** Owns the port row. */
 	runId: string
@@ -45,10 +53,14 @@ export type StandaloneBotConfig = {
 	tickWarnSec?: number
 	/** Ticks of pending births not falling, or unresolved ones, before one warning, in [1, 1000]; default 10. */
 	pendingStallTicks?: number
+	/** Aztec chain time between two signatures of unchanged roots, in seconds; default 300. */
+	signCadenceSec?: number
+	/** How far the checkpointed tip trails the blocks clients anchor to, in seconds; default 60. */
+	checkpointLagSec?: number
 }
 
-/** `intake` exactly when `deployment.tokens` is non-empty. */
-export type BotSecrets = { poster: Fr; intake?: Fr }
+/** `intake` exactly when `deployment.tokens` is non-empty; `aspSigner`, a 32-byte secp256k1 key, exactly when `deployment.aspSigner` is set. */
+export type BotSecrets = { poster: Fr; intake?: Fr; aspSigner?: Hex }
 
 export type StandaloneOptions = {
 	signal: AbortSignal
@@ -56,6 +68,8 @@ export type StandaloneOptions = {
 	onReady?(r: { url: string; post: LivePost }): void
 	/** Default: JSON lines on stderr. Fields carry no secret. */
 	log?: Ports["log"]
+	/** Each record the ASP key signed, with the lists behind its root; never after the abort. */
+	onSigned?(r: SignedRecord): void
 }
 
 const stderrLog: Ports["log"] = (event, fields) =>
@@ -78,6 +92,53 @@ export function checkStandaloneConfig(c: StandaloneBotConfig, s: BotSecrets): vo
 	if (c.deployment.tokens.length > 0 !== (s.intake !== undefined))
 		throw fixed(new RangeError("secrets.intake is required with tokens and refused without them"))
 	checkAspConfig(c)
+	checkAspSigner(c, s)
+}
+
+const U32_MAX = 2 ** 32 - 1
+
+/** The ASP key and its schedule; no message names the key. */
+function checkAspSigner(c: StandaloneBotConfig, s: BotSecrets): void {
+	const d = c.deployment
+	if ((d.aspSigner !== undefined) !== (s.aspSigner !== undefined))
+		throw fixed(new RangeError("secrets.aspSigner is required with deployment.aspSigner and refused without it"))
+	checkWithin("signCadenceSec", c.signCadenceSec, 1, U32_MAX)
+	checkWithin("checkpointLagSec", c.checkpointLagSec, 0, U32_MAX)
+	if (d.aspSigner === undefined) return
+	if (typeof d.aspSigner !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(d.aspSigner))
+		throw fixed(new RangeError("deployment.aspSigner must be a 20-byte hex address"))
+	for (const k of ["aspWindowSec", "rollupVersion"] as const)
+		if (d[k] === undefined) throw fixed(new RangeError(`deployment.${k} is required with deployment.aspSigner`))
+	checkWithin("deployment.aspWindowSec", d.aspWindowSec, 1, U32_MAX)
+	checkWithin("deployment.rollupVersion", d.rollupVersion, 0, Number.MAX_SAFE_INTEGER)
+	const sc = signerConfigOf(c, s)
+	if (!sc) return
+	try {
+		checkSignerConfig(sc, {
+			cadence: "signCadenceSec",
+			margin: "inclusionMarginSec",
+			lag: "checkpointLagSec",
+			window: "deployment.aspWindowSec",
+		})
+	} catch (e) {
+		throw fixed(e as RangeError)
+	}
+	if (privateKeyToAddress(sc.privateKey).toLowerCase() !== d.aspSigner.toLowerCase())
+		throw fixed(new RangeError("secrets.aspSigner is not the key of deployment.aspSigner"))
+}
+
+/** The signer's settings, or null when the bot signs nothing; read only after `checkStandaloneConfig`. */
+export function signerConfigOf(c: StandaloneBotConfig, s: BotSecrets): SignerConfig | null {
+	const d = c.deployment
+	if (d.aspSigner === undefined || s.aspSigner === undefined) return null
+	return {
+		privateKey: s.aspSigner,
+		binding: { chainId: BigInt(d.chainId), rollupVersion: BigInt(d.rollupVersion ?? 0), registry: d.registry },
+		cadenceSec: BigInt(c.signCadenceSec ?? 300),
+		windowSec: BigInt(d.aspWindowSec ?? 0),
+		inclusionMarginSec: BigInt(c.inclusionMarginSec),
+		checkpointLagSec: BigInt(c.checkpointLagSec ?? 60),
+	}
 }
 
 /** An optional integer setting, absent or in `[min, max]`. */
@@ -294,8 +355,11 @@ async function run(
 	const tracked = trackPosts(live.ports)
 	postingSince = tracked.postingSince
 	o.signal.throwIfAborted()
+	const signing = signerConfigOf(c, s)
+	const signer = signing && new RecordSigner(signing, (r) => void (o.signal.aborted || o.onSigned?.(r)))
 	const poster = new Poster(tracked.ports, book, {
 		self: live.self,
+		...(signer ? { signer } : {}),
 		inclusionMarginSec: BigInt(c.inclusionMarginSec),
 		aspFloorMs: ASP_FLOOR_MS,
 		listCadenceSec: BigInt(c.listCadenceSec ?? 0),

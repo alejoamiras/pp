@@ -44,16 +44,30 @@ export type SignedRecord = { signed: SignedAspRecordV1; lists: { pool: readonly 
 
 export type SignOutcome = { signed: SignedRecord } | { skipped: "not_due" | "births_pending" | "regressed" | "lag" | "late" }
 
-/** @throws RangeError naming the first field out of range */
-export function checkSignerConfig(c: SignerConfig): void {
+/** What the caller calls each schedule setting, so a refusal names the setting to change. */
+export type ScheduleNames = { cadence: string; margin: string; lag: string; window: string }
+
+const OWN_NAMES: ScheduleNames = {
+	cadence: "cadenceSec",
+	margin: "inclusionMarginSec",
+	lag: "checkpointLagSec",
+	window: "windowSec",
+}
+
+/** @throws RangeError naming the first field out of range; for a schedule that leaves no time, its four numbers */
+export function checkSignerConfig(c: SignerConfig, n: ScheduleNames = OWN_NAMES): void {
 	if (!/^0x[0-9a-fA-F]{64}$/.test(c.privateKey) || BigInt(c.privateKey) === 0n || BigInt(c.privateKey) >= SECP256K1_N)
 		throw new RangeError("privateKey must be a 32-byte secp256k1 key")
 	if (c.windowSec < 1n || c.windowSec >= 1n << 32n) throw new RangeError(`windowSec must be in [1, 2^32): ${c.windowSec}`)
 	if (c.cadenceSec < 1n) throw new RangeError(`cadenceSec must be positive: ${c.cadenceSec}`)
 	if (c.inclusionMarginSec < 0n || c.checkpointLagSec < 0n)
 		throw new RangeError("inclusionMarginSec and checkpointLagSec must not be negative")
-	if (c.cadenceSec + c.inclusionMarginSec + c.checkpointLagSec >= c.windowSec)
-		throw new RangeError(`windowSec must exceed cadenceSec + inclusionMarginSec + checkpointLagSec: ${c.windowSec}`)
+	const sum = c.cadenceSec + c.inclusionMarginSec + c.checkpointLagSec
+	if (sum >= c.windowSec)
+		throw new RangeError(
+			`${n.window} ${c.windowSec} must exceed ${n.cadence} ${c.cadenceSec} + ${n.margin} ${c.inclusionMarginSec} + ` +
+				`${n.lag} ${c.checkpointLagSec} = ${sum}: lower ${n.cadence}, ${n.margin} or ${n.lag}, or use a ${n.window} above ${sum}`,
+		)
 }
 
 const superset = (before: readonly bigint[], after: readonly bigint[]): boolean => {

@@ -126,6 +126,24 @@ reorg at or below the record's block, `post_root` takes only a block that is not
 and not before its time, and at the record's own height only one at the same time; the bot checks
 the same rule before every post.
 
+### Signing its observations
+
+With `secrets.aspSigner`, a 32-byte secp256k1 key whose address is `deployment.aspSigner`, the bot signs
+an ASP record v1 (`@pp/bridge-spec/aztec/asp-record`) on its ticks and hands it, with the two lists behind
+its root, to `onSigned`. The enclave accepts a screened request only with such a record, signed by that key
+no longer than the registry's window (`deployment.aspWindowSec`) before the request's anchor.
+
+- It signs what the tick itself matched at the selected Ethereum block, at the pinned Aztec block's time:
+  never the last set an earlier tick matched, and nothing while a birth is unjudged, except a pool removal,
+  which it signs over the birth list it last signed. The registry's stored record feeds it only the
+  sequence; it signs whether or not this account is the poster.
+- A record names as its prior this process's last signed root, while both new lists keep every leaf of
+  that root's lists; otherwise, and after a restart, it names none.
+- It signs a new root at once, and unchanged roots again once `signCadenceSec` (300 by default) of Aztec
+  chain time has passed. It never moves back in Ethereum block, block time or Aztec time.
+- It refuses to start unless `signCadenceSec + inclusionMarginSec + checkpointLagSec` (lag 60 by default)
+  is below the window, and skips a signature that the tick's own run time would leave too late.
+
 ## Births
 
 A label born on Aztec, by a labelled token's `shield` or by a paid payment request, joins the birth
