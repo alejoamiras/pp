@@ -330,8 +330,8 @@ function field(m: Manifest, crate: Crate, key: string): string {
 }
 
 /**
- * Each CI job fetches its own copy of every tag, so each checks the crates it built against the cache
- * it used; a moved tag cannot slip in between jobs. Only a run over every crate can also name a pin
+ * Each CI job checks the crates it built against the nargo cache it used, fetched or restored, so a
+ * moved tag or a stale restored copy cannot slip in between jobs. Only a run over every crate can also name a pin
  * that nothing reaches.
  */
 function checkPins(m: Manifest, names: string[]): void {
