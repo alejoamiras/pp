@@ -40,6 +40,7 @@ test("the all-workspace scripts select every workspace", () => {
 		"@pp/pp-env",
 		"@pp/run-isolation",
 		"@pp/sepolia-fork",
+		"@pp/tee-signer",
 		"@pp/testnet",
 		"@pp/web",
 	])
