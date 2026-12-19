@@ -4,6 +4,8 @@ import { type AspRecordBindingV1, type AspRecordV1, aspRecordDigestV1, MAX_OBSER
 import { describe, expect, it } from "vitest"
 import { SYNTHETIC_CORE as CORE, seededSigner } from "../fixtures/synthetic"
 import { type AspTrust, checkAspLiveness } from "./asp"
+
+type Trust = Parameters<typeof checkAspLiveness>[1]
 import { publicInput } from "./constrained"
 import type { AspMembership, ValidityRequestV1 } from "./policy-signer"
 import { ASP_REFUSALS, ValidityRefusedError } from "./refusals"
@@ -54,14 +56,14 @@ function signed(s: Signed = {}): Asp["liveness"] {
 	return { record, signedAt, signature: (s.key ?? ASP_KEY).sign(digest) }
 }
 
-const trust = (t: Partial<{ signer: Hex; windowSec: bigint; binding: AspRecordBindingV1; anchorTime: bigint }> = {}): AspTrust => ({
+const trust = (t: Partial<AspTrust> = {}): Trust => ({
 	signer: publicInput(t.signer ?? ASP_KEY.address, "the registry's preimage"),
 	windowSec: publicInput(t.windowSec ?? WINDOW, "the registry's preimage"),
 	binding: publicInput(t.binding ?? BINDING, "core and the registry's preimage"),
 	anchorTime: publicInput(t.anchorTime ?? ANCHOR_TIME, "the anchor header"),
 })
 
-const refusal = (asp: Asp | undefined, t: AspTrust = trust()): string | undefined => {
+const refusal = (asp: Asp | undefined, t: Trust = trust()): string | undefined => {
 	try {
 		checkAspLiveness(asp, t)
 		return undefined
@@ -98,7 +100,7 @@ describe("checkAspLiveness: a record its ASP key signed within the window, and l
 	it("refuses each failing check with its own code", () => {
 		const one = [inPool(1n)]
 		const sig = signed().signature
-		const cases: [string, Asp | undefined, AspTrust | undefined, string][] = [
+		const cases: [string, Asp | undefined, Trust | undefined, string][] = [
 			["no ASP part", undefined, undefined, "S1_ASP_MISSING"],
 			["a zero window", { liveness: signed(), members: one }, trust({ windowSec: 0n }), "S1_ASP_WINDOW"],
 			["a window past u32", { liveness: signed(), members: one }, trust({ windowSec: 1n << 32n }), "S1_ASP_WINDOW"],

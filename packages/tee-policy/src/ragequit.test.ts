@@ -3,7 +3,7 @@ import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import { ragequitContentV1 } from "@pp/bridge-spec"
 import { describe, expect, it, vi } from "vitest"
 import { EXIT, SYNTHETIC_CORE as CORE, settleWorld } from "../fixtures/synthetic"
-import { type AspTrust, checkAspLiveness } from "./asp"
+import { checkAspLiveness } from "./asp"
 import { publicInput } from "./constrained"
 import { checkConservation } from "./conservation"
 import { checkSettle } from "./settle"
@@ -39,7 +39,7 @@ describe("a ragequit never consults the ASP", () => {
 	})
 
 	it("counts a call, so the zero above is the spy's", () => {
-		const trust: AspTrust = {
+		const trust: Parameters<typeof checkAspLiveness>[1] = {
 			signer: publicInput(EXIT.payee, "a test"),
 			windowSec: publicInput(600n, "a test"),
 			binding: publicInput({ chainId: CORE.chainId, rollupVersion: CORE.rollupVersion, registry: CORE.hub }, "a test"),

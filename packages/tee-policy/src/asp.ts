@@ -24,15 +24,10 @@ type Hex = `0x${string}`
 const U32_LIMIT = 1n << 32n
 
 /**
- * What the check trusts, each from a value the caller has constrained: the ASP key's L1 address and the window, from
- * the registry's preimage; the chain and rollup version from `core`, and the registry's address; the anchor's time.
+ * What the check trusts, each a value the caller has constrained: the ASP key's L1 address and the window, from the
+ * registry's preimage; the chain and rollup version from `core`, and the registry's address; the anchor's time.
  */
-export type AspTrust = {
-	signer: Constrained<Hex>
-	windowSec: Constrained<bigint>
-	binding: Constrained<AspRecordBindingV1>
-	anchorTime: Constrained<bigint>
-}
+export type AspTrust = { signer: Hex; windowSec: bigint; binding: AspRecordBindingV1; anchorTime: bigint }
 
 /** The live root every member proved against, and the labels they proved. */
 export type AspLive = { root: bigint; labels: ReadonlySet<bigint> }
@@ -76,7 +71,7 @@ function provenRoot(m: AspMembership, root: bigint, prior: bigint): bigint {
  */
 export function checkAspLiveness(
 	asp: { liveness: SignedAspRecordV1; members: AspMembership[] } | undefined,
-	t: AspTrust,
+	t: { readonly [K in keyof AspTrust]: Constrained<AspTrust[K]> },
 ): Constrained<AspLive> {
 	if (!asp) return refuse("S1_ASP_MISSING")
 	if (t.windowSec < 1n || t.windowSec >= U32_LIMIT) refuse("S1_ASP_WINDOW")
