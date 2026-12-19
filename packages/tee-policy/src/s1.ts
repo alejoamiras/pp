@@ -18,13 +18,13 @@ export type OneS1 = { s1: ValidityV1 } | { problem: "missing" | "many" | "malfor
 const decoded = (logs: readonly bigint[][], token: Hex): Promise<ValidityV1 | undefined> =>
 	decodeValidityLogsV1(logs, token).catch(() => undefined)
 
+/** How many logs the S1 whose header is `logs[at]` spans: the decoder takes no other length (`1 + chunkCount`). */
+const span = (logs: readonly bigint[][], at: number): number => 1 + Number(logs[at]?.[2] ?? 0n)
+
 /** Whether `logs` start with one complete S1 that a second complete S1 follows. */
 async function twoComplete(logs: readonly bigint[][], token: Hex): Promise<boolean> {
-	for (let n = 1; n < logs.length; n++) {
-		if (!(await decoded(logs.slice(0, n), token))) continue
-		for (let m = n + 1; m <= logs.length; m++) if (await decoded(logs.slice(n, m), token)) return true
-	}
-	return false
+	const n = span(logs, 0)
+	return n < logs.length && !!(await decoded(logs.slice(0, n), token)) && !!(await decoded(logs.slice(n, n + span(logs, n)), token))
 }
 
 /**

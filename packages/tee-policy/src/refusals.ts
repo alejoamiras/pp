@@ -3,6 +3,9 @@
  * recording names the code its first failing check gives, and a test asserts that exact code.
  */
 export const SETTLE_REFUSALS = [
+	/** `core` is no link: `linkHashV1` refuses one of its fields, or its chain id or rollup version is larger than
+	 * Aztec's actors hold. */
+	"S2_LINK_MALFORMED",
 	/** T's effect, recomputed from the hints, is not a leaf of a block in `archiveRoot`. */
 	"S2_TX_NOT_IN_ARCHIVE",
 	/** T has no L2→L1 message at `indexInTx`. */

@@ -22,12 +22,22 @@ describe("request schemas", () => {
 			rollupVersion: (2n ** 256n - 1n).toString(),
 			teeRegistry: `0x${"11".repeat(20)}`,
 			teeL2Recipient: `0x${"22".repeat(32)}`,
-			hub: `0x${"33".repeat(32)}`,
-			token: `0x${"44".repeat(32)}`,
+			hub: `0x${"13".repeat(32)}`,
+			token: `0x${"14".repeat(32)}`,
 			portal: `0x${"55".repeat(20)}`,
 		}
 		expect(LinkCoreSchema.parse(core)).toMatchObject({ chainId: 31337n, rollupVersion: 2n ** 256n - 1n })
 		for (const chainId of ["", "-1", "01", "1e3", " 1", "0x7a69", "1".repeat(79)])
 			expect(LinkCoreSchema.safeParse({ ...core, chainId }).success, `chainId ${JSON.stringify(chainId)}`).toBe(false)
+		// The shapes are right, but no link holds these: an Aztec address is nonzero and below the field modulus.
+		const p = `0x${"30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001"}`
+		for (const [field, v] of [
+			["token", p],
+			["token", `0x${"00".repeat(32)}`],
+			["hub", `0x${"ff".repeat(32)}`],
+			["teeL2Recipient", `0x${"00".repeat(32)}`],
+			["chainId", "0"],
+		])
+			expect(LinkCoreSchema.safeParse({ ...core, [field]: v }).success, `${field} ${v}`).toBe(false)
 	})
 })

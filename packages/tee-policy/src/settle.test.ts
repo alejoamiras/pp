@@ -25,7 +25,20 @@ type Negative = { code: SettleRefusal; why: string; world?: WorldChange; request
 /** A code no request can be refused with yet, and why. */
 type Pending = { code: SettleRefusal; pending: string }
 
+/** BN254's modulus: no Aztec address is this large. */
+const P = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
+
 const CASES: (Negative | Pending)[] = [
+	{
+		code: "S2_LINK_MALFORMED",
+		why: "core's token is no Aztec address",
+		request: (r) => ({ ...r, core: { ...r.core, token: `0x${P.toString(16).padStart(64, "0")}` } }),
+	},
+	{
+		code: "S2_LINK_MALFORMED",
+		why: "core's rollup version is larger than Aztec's actors hold",
+		request: (r) => ({ ...r, core: { ...r.core, rollupVersion: BigInt(Number.MAX_SAFE_INTEGER) + 1n } }),
+	},
 	{
 		code: "S2_TX_NOT_IN_ARCHIVE",
 		why: "T's archive path folds to another root",
@@ -38,10 +51,24 @@ const CASES: (Negative | Pending)[] = [
 		}),
 	},
 	{ code: "S2_TX_NOT_IN_ARCHIVE", why: "T's header sits at a leaf other than its block number", world: { tAt: 1n } },
+	{
+		code: "S2_TX_NOT_IN_ARCHIVE",
+		why: "T's effect is proven by a path that folds to another tx-effects root",
+		request: (r) => ({
+			...r,
+			tx: { ...r.tx, txEffectsHints: { ...r.tx.txEffectsHints, siblingPath: bump(r.tx.txEffectsHints.siblingPath) } },
+		}),
+	},
+	{
+		code: "S2_TX_NOT_IN_ARCHIVE",
+		why: "archiveRoot is no field element",
+		request: (r) => ({ ...r, archiveRoot: `0x${"ff".repeat(32)}` }),
+	},
 	{ code: "S2_NO_MESSAGE", why: "indexInTx names no message of T", request: (r) => ({ ...r, indexInTx: 2 }) },
 	{ code: "S2_S1_MISSING", why: "T carries no log under the token's tag", world: { logs: () => [] } },
 	{ code: "S2_S1_MANY", why: "T carries two complete S1s", world: { logs: (l) => [...l, ...l] } },
 	{ code: "S2_S1_MALFORMED", why: "T carries an S1 without its header log", world: { logs: (l) => l.slice(1) } },
+	{ code: "S2_S1_MALFORMED", why: "T carries a complete S1 and then a stray header", world: { logs: (l) => [...l, l[0]!] } },
 	{ code: "S2_S1_INVALID", why: "S1's signature is the malleated twin of its key's", world: { signature: malleated } },
 	{
 		code: "S2_S1_INVALID",
@@ -58,6 +85,16 @@ const CASES: (Negative | Pending)[] = [
 		why: "S1's key is not the one the registry recorded",
 		world: { signer: "pp.fixture.settle.stranger.v1" },
 	},
+	{
+		code: "S2_SIGNER_UNREGISTERED",
+		why: "the registration leaf the registry made for index 5 sits at another index of the L1→L2 tree",
+		world: { regAt: 6n },
+	},
+	{
+		code: "S2_SIGNER_UNREGISTERED",
+		why: "the registration's block is proven by a path that folds to another root",
+		request: (r) => ({ ...r, reg: { ...r.reg, archive: { ...r.reg.archive, siblingPath: bump(r.reg.archive.siblingPath) } } }),
+	},
 	{ code: "S2_NULLIFIERS", why: "S1 requires a nullifier T does not emit", world: { required: (n) => [...n, Fr.random()] } },
 	{ code: "S2_ANCHOR", why: "the request's anchor is another block of the archive", request: (r) => ({ ...r, anchor: r.reg.archive }) },
 	{
@@ -70,6 +107,7 @@ const CASES: (Negative | Pending)[] = [
 		pending: "S1 carries no kind and only a screened S1 expires, so no request can be told expired until the wire format says which",
 	},
 	{ code: "S2_EXIT_COUNT", why: "T sends the exit twice and S1 lists it once", world: { messages: (m) => [m, m] } },
+	{ code: "S2_EXIT_COUNT", why: "the request names a message of T that S1 does not list", request: (r) => ({ ...r, indexInTx: 0 }) },
 ]
 
 describe("settle policy", () => {

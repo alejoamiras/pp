@@ -77,8 +77,10 @@ contract NitroRealFixtureTest is Test {
     }
 
     /// `_recordTee` sends the `register_signer` message the spec derives for the attested key (`registerSigner[0]` of
-    /// the TS vectors), and every vector's leaf is the one the Inbox's own hashing makes of its message.
-    function test_registration_sendsTheSpecMessage() public {
+    /// the TS vectors), and every vector's leaf is `Hash.sha256ToField(L1ToL2Msg)` of its message, the hashing
+    /// `Inbox.sendL2Message` applies (`CapturingInbox` records the message and hashes nothing). Named after its
+    /// section, so the vectors' mutation run reads it.
+    function test_registerSigner() public {
         string memory v =
             vm.readFile(vm.envOr("BRIDGE_SPEC_VECTORS", string("../../../packages/bridge-spec/vectors/v1.json")));
         assertEq(vm.parseJsonBytes32(v, ".registerSigner[0].publicKeyX"), keys[0], "vector 0 is the attested key");

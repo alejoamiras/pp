@@ -16,5 +16,13 @@ describe("register_signer", () => {
 		await expect(registerSignerLeaf({ ...CORE, chainId: over }, KEY, 0n)).rejects.toThrow(RangeError)
 		await expect(registerSignerLeaf({ ...CORE, rollupVersion: over }, KEY, 0n)).rejects.toThrow(RangeError)
 		await expect(registerSignerLeaf({ ...CORE, rollupVersion: -1n }, KEY, 0n)).rejects.toThrow(RangeError)
+		await expect(registerSignerLeaf({ ...CORE, chainId: 0n }, KEY, 0n)).rejects.toThrow(RangeError)
+	})
+
+	it("reads the registry's address in any case, as the link does", async () => {
+		const mixed = { ...CORE, teeRegistry: "0xaBcDef0000000000000000000000000000000001" } as const
+		expect(await registerSignerLeaf(mixed, KEY, 3n)).toEqual(
+			await registerSignerLeaf({ ...mixed, teeRegistry: "0xabcdef0000000000000000000000000000000001" }, KEY, 3n),
+		)
 	})
 })

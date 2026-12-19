@@ -206,9 +206,9 @@ function forgeSuite(): Suite {
 	return {
 		lang: "sol",
 		vectors: WIRE,
-		sections: ["tags", "data", "in", "out", "ragequit", "rejections"],
+		sections: ["tags", "data", "in", "out", "ragequit", "registerSigner", "rejections"],
 		forgeTests: FORGE_TESTS,
-		run: forgeRun("BridgeMessageV1Test", "BRIDGE_SPEC_VECTORS"),
+		run: forgeRun("(BridgeMessageV1Test|NitroRealFixtureTest)", "BRIDGE_SPEC_VECTORS"),
 	}
 }
 
@@ -314,7 +314,20 @@ export const FORGE_TESTS = [
 	"testFuzz_dataDecodesToItsTagAndSecretHash(uint256)",
 	"testFuzz_amountInRangeEncodes(uint256)",
 	"testFuzz_amountAboveRangeReverts(uint256)",
-].map((t) => `test/BridgeMessageV1.t.sol:BridgeMessageV1Test:${t}`)
+]
+	.map((t) => `test/BridgeMessageV1.t.sol:BridgeMessageV1Test:${t}`)
+	.concat(
+		[
+			"test_registerSigner()",
+			"test_realAttestation_registersEnclaveKey()",
+			"test_rootCertificate_isThePinnedRoot()",
+			"test_alteredDocumentOrSignature_isRefused()",
+			"test_unapprovedPcr0_isRefused()",
+			"test_keysOtherThanAttested_areRefused()",
+			"test_attestationPastMaxAge_isRefused()",
+			"test_expiredLeafCertificate_isRefused()",
+		].map((t) => `test/NitroRealFixture.t.sol:NitroRealFixtureTest:${t}`),
+	)
 
 /** The run must hold exactly the expected names, each once, each passed. */
 export function byName(lang: string, outcome: Outcome, expected: readonly string[]): string[] {

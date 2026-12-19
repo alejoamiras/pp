@@ -1,6 +1,8 @@
 import { ARCHIVE_HEIGHT, L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
+import { flipSignature } from "@aztec-labs/foundation/crypto/secp256k1-signer"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { Signature } from "@aztec-labs/foundation/eth-signature"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { MembershipWitness, SiblingPath } from "@aztec-labs/foundation/trees"
 import type { BlockHash } from "@aztec-labs/stdlib/block"
@@ -203,7 +205,9 @@ describe("settle request", () => {
 			[{ chain: { logs: (l) => [...l, ...l] } }, "S1_MANY"],
 			[{ chain: { logs: (l) => [...l, l[0]!] } }, "S1_MALFORMED"],
 			[{ chain: { signature: () => `0x${"00".repeat(64)}1b` } }, "S1_INVALID"],
-			// The 0/1 parity form recovers the same key, but the portal refuses it.
+			// The malleated twin (s → n − s, v flipped) and the 0/1 parity form recover the same key, but the portal refuses
+			// them.
+			[{ chain: { signature: (h) => flipSignature(Signature.fromString(h)).toString() as Hex } }, "S1_INVALID"],
 			[{ chain: { signature: (h) => `${h.slice(0, 130)}0${Number.parseInt(h.slice(130), 16) - 27}` as Hex } }, "S1_INVALID"],
 			[{ anchorUnknown: true }, "ANCHOR_NOT_IN_ARCHIVE"],
 			[{ inArchive: (n) => n !== 2 }, "ANCHOR_NOT_IN_ARCHIVE"],

@@ -90,6 +90,8 @@ export type WorldChange = {
 	signerField?: Hex
 	/** The archive leaf T's header sits at; T is block 3. */
 	tAt?: bigint
+	/** The L1→L2 tree position of the registration leaf, which the registry made for index 5. */
+	regAt?: bigint
 }
 
 const headerAt = (block: number, fields: Parameters<typeof BlockHeader.empty>[0] = {}) =>
@@ -161,7 +163,8 @@ export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
 	const effects = await computeTxEffectMembershipWitness([before!, t, after!], 1)
 	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root })
 	const key = await registerSignerLeaf(core, seededSigner(REGISTERED_SIGNER).publicKey, 5n)
-	const l1ToL2 = await sparseTree(L1_TO_L2_MSG_TREE_HEIGHT, new Map([[5n, key]]))
+	const regAt = change.regAt ?? 5n
+	const l1ToL2 = await sparseTree(L1_TO_L2_MSG_TREE_HEIGHT, new Map([[regAt, key]]))
 	const tAt = change.tAt ?? 3n
 	const { tip, archive } = await archiveOf(anchor, tBlock, tAt, l1ToL2.root)
 	const at = (h: BlockHeader) => ({ header: h, siblingPath: archive.path(BigInt(h.getBlockNumber())) as never })
@@ -180,7 +183,7 @@ export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
 		},
 		indexInTx: EXIT.indexInTx,
 		anchor: at(anchor),
-		reg: { archive: at(tip), leaf: new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, 5n, l1ToL2.path(5n) as never) },
+		reg: { archive: at(tip), leaf: new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, regAt, l1ToL2.path(regAt) as never) },
 	}
 	return { core, exit, t, txs: [before!, t, after!], effects, anchor, tBlock, tip, archive, l1ToL2, key, s1, request }
 }

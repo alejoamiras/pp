@@ -7,7 +7,7 @@ import { ARCHIVE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
-import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
+import { ACTOR_NUMBER_MAX, registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { type CosignExitV2, exitIdOf } from "@pp/bridge-spec/cosign"
 import { derive, publicInput } from "./constrained"
@@ -39,6 +39,17 @@ const S1_PROBLEM: Record<Extract<OneS1, { problem: unknown }>["problem"], Settle
 }
 
 type Root = ReturnType<typeof publicInput<Fr>>
+type Hex = `0x${string}`
+
+/** `core`'s link hash; a core no link holds, or whose registration no Aztec actor can name, is refused first. */
+function linkOf(core: SettleRequestV2["core"]): Hex {
+	if (!(core.chainId <= ACTOR_NUMBER_MAX && core.rollupVersion <= ACTOR_NUMBER_MAX)) return refuse("S2_LINK_MALFORMED")
+	try {
+		return linkHashV1(core)
+	} catch {
+		return refuse("S2_LINK_MALFORMED")
+	}
+}
 
 /** The archive the request names, which the portal binds to its checkpoint. */
 function rootOf(req: SettleRequestV2): Root {
@@ -63,20 +74,12 @@ async function provenTx(req: SettleRequestV2, root: Root) {
 
 type Proven = Awaited<ReturnType<typeof provenTx>>
 
-const sameLink = (s1: ValidityV1, core: SettleRequestV2["core"]): boolean => {
-	try {
-		return BigInt(linkHashV1(core)) === BigInt(s1.linkHash)
-	} catch {
-		return false
-	}
-}
-
 /** T's one S1 for the request's link, and the key that signed it. */
-async function authenticS1(req: SettleRequestV2, effect: Proven) {
+async function authenticS1(req: SettleRequestV2, effect: Proven, link: Hex) {
 	const found = await oneS1(effect.privateLogs, req.core.token)
 	if ("problem" in found) return refuse(S1_PROBLEM[found.problem])
 	const signer = s1Signer(found.s1)
-	if (!signer || !sameLink(found.s1, req.core)) return refuse("S2_S1_INVALID")
+	if (!signer || BigInt(found.s1.linkHash) !== BigInt(link)) return refuse("S2_S1_INVALID")
 	return { s1: found.s1, publicKey: signer.publicKey }
 }
 
@@ -106,12 +109,14 @@ const countOf = (xs: readonly bigint[], x: bigint): number => xs.filter((y) => y
  * @throws SettleRefusedError with the code of the first check that fails
  */
 export async function checkSettle(req: SettleRequestV2): Promise<CosignExitV2> {
+	const link = linkOf(req.core)
 	const root = rootOf(req)
 	const effect = await provenTx(req, root)
 	const message = effect.l2ToL1Msgs[req.indexInTx] ?? refuse("S2_NO_MESSAGE")
-	const { s1, publicKey } = await authenticS1(req, effect)
+	const { s1, publicKey } = await authenticS1(req, effect, link)
 	await registered(req, root, publicKey)
 	const spent = new Set(effect.nullifiers.map((n) => n.toBigInt()))
+	// Hardening: S1's codec already refuses an empty required list, so this length check fires only if that changes.
 	if (s1.requiredNullifiers.length === 0 || !s1.requiredNullifiers.every((n) => spent.has(BigInt(n)))) refuse("S2_NULLIFIERS")
 	await anchored(req, root, s1)
 	// S1 carries no kind, and only a screened S1 expires, so no expiry is checked: `S2_EXPIRED` is never given.

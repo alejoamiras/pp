@@ -26,6 +26,7 @@ const AUTHORED_TS = [
 	"packages/tee-policy/src/requests.ts",
 	"packages/tee-policy/src/requests.test.ts",
 	"packages/tee-policy/src/s1.ts",
+	"packages/tee-policy/src/s1.test.ts",
 	"packages/tee-policy/src/settle.ts",
 	"packages/tee-policy/src/settle.test.ts",
 ]

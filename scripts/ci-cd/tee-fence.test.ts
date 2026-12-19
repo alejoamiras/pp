@@ -43,11 +43,11 @@ const forbiddenInPolicy = (spec: string) =>
  */
 export function policyProblems(repo: Repo): string[] {
 	const files = [...reached(repo, POLICY)]
-	const named = (f: string) => [POLICY, ENCLAVE, SIGNER].some((d) => f.startsWith(d)) || SPEC_FILES.includes(f)
+	const named = (f: string) => [POLICY_SRC, ENCLAVE, SIGNER].some((d) => f.startsWith(d)) || SPEC_FILES.includes(f)
 	const beyond = [...reached(repo, POLICY_SRC)].filter((f) => !named(f))
 	return [
 		...files.filter((f) => f.startsWith(ENCLAVE) || f.startsWith(SIGNER)).map((f) => `${f} is in reach of ${POLICY}`),
-		...beyond.map((f) => `${f} is in reach of ${POLICY_SRC} and not one of SPEC_FILES`),
+		...beyond.map((f) => `${f} is in reach of ${POLICY_SRC} and is neither a policy source nor one of SPEC_FILES`),
 		...files
 			.filter((f) => SOURCE.test(f))
 			.flatMap((file) =>
@@ -205,7 +205,7 @@ describe("the fence's checks catch a violation", () => {
 		])
 	})
 
-	test("rule 1: a bridge-spec file outside SPEC_FILES in the reach of the policy's sources, not of its fixtures", () => {
+	test("rule 1: a bridge-spec file outside SPEC_FILES, or a fixture, in the reach of the policy's sources", () => {
 		const repo = fakeRepo({
 			...base,
 			"packages/bridge-spec/package.json": manifest(SPEC_NAME, {
@@ -215,9 +215,12 @@ describe("the fence's checks catch a violation", () => {
 			"packages/bridge-spec/src/aztec/index.ts": "export const a = 1",
 			"packages/tee-policy/src/x.ts": `import { c } from "@pp/bridge-spec/cosign"\nimport { a } from "@pp/bridge-spec/aztec"\nexport const x = [c, a]`,
 			"packages/tee-policy/fixtures/w.ts": `import { a } from "@pp/bridge-spec/aztec"\nexport { a }`,
+			"packages/tee-policy/src/y.ts": `import { v } from "../fixtures/v"\nexport { v }`,
+			"packages/tee-policy/fixtures/v.ts": "export const v = 1",
 		})
-		expect(policyProblems(repo)).toEqual([
-			"packages/bridge-spec/src/aztec/index.ts is in reach of packages/tee-policy/src/ and not one of SPEC_FILES",
+		expect(policyProblems(repo).sort()).toEqual([
+			"packages/bridge-spec/src/aztec/index.ts is in reach of packages/tee-policy/src/ and is neither a policy source nor one of SPEC_FILES",
+			"packages/tee-policy/fixtures/v.ts is in reach of packages/tee-policy/src/ and is neither a policy source nor one of SPEC_FILES",
 		])
 	})
 
@@ -316,6 +319,6 @@ describe("the live repository", () => {
 	})
 
 	test("SPEC_FILES is exactly what the policy's sources load from bridge-spec, so the image copies no file it never runs", () => {
-		expect([...reached(repo, POLICY_SRC)].filter((f) => !f.startsWith(POLICY)).sort()).toEqual([...SPEC_FILES].sort())
+		expect([...reached(repo, POLICY_SRC)].filter((f) => !f.startsWith(POLICY_SRC)).sort()).toEqual([...SPEC_FILES].sort())
 	})
 })

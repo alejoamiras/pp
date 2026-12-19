@@ -9,7 +9,8 @@ import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeSecretHash } from "@aztec-labs/stdlib/hash"
 import { L1Actor, L1ToL2Message, L2Actor } from "@aztec-labs/stdlib/messaging"
-import type { LinkCore } from "./link"
+import { addressBytes } from "../fields"
+import { aztecAddressBytes, type LinkCore } from "./link"
 
 /** Registration is permissionless: its consumption secret is a public constant. */
 export const REGISTER_SECRET = 0n
@@ -34,24 +35,28 @@ export function registerSignerPreimage(publicKey: Uint8Array): Buffer {
 /** The message's content, `sha256ToField(selector ‖ x ‖ y)`. @throws RangeError as `registerSignerPreimage` */
 export const registerSignerContent = (publicKey: Uint8Array): Fr => sha256ToField([registerSignerPreimage(publicKey)])
 
-/** Aztec's actors hold the chain id and rollup version as JS numbers, so a larger value would hash as another. */
-function actorNumber(v: bigint, name: string): number {
-	if (v < 0n || v > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError(`${name} does not fit an Aztec actor`)
+/** The largest chain id or rollup version Aztec's actors hold: they keep both as JS numbers. */
+export const ACTOR_NUMBER_MAX = BigInt(Number.MAX_SAFE_INTEGER)
+
+function actorNumber(v: bigint, min: bigint, name: string): number {
+	if (v < min || v > ACTOR_NUMBER_MAX) throw new RangeError(`${name} does not fit an Aztec actor`)
 	return Number(v)
 }
 
 /**
  * The L1→L2 leaf of the key `x ‖ y`'s registration at tree index `index`: content `registerSignerContent` from
  * `core.teeRegistry` on `core.chainId` to `core.teeL2Recipient` at `core.rollupVersion`, under the permissionless secret.
- * @throws RangeError when `publicKey` is not 64 bytes or `chainId` or `rollupVersion` exceeds 2^53 - 1, and whatever
- * the Aztec types throw for a malformed address
+ * @throws RangeError when `publicKey` is not 64 bytes, `chainId` is not in [1, `ACTOR_NUMBER_MAX`] or `rollupVersion`
+ * not in [0, `ACTOR_NUMBER_MAX`]; SpecRangeError when an address is one the link refuses
  */
 export async function registerSignerLeaf(
 	core: Pick<LinkCore, "teeRegistry" | "chainId" | "teeL2Recipient" | "rollupVersion">,
 	publicKey: Uint8Array,
 	index: bigint,
 ): Promise<Fr> {
-	const sender = new L1Actor(EthAddress.fromString(core.teeRegistry), actorNumber(core.chainId, "chainId"))
-	const recipient = new L2Actor(AztecAddress.fromStringUnsafe(core.teeL2Recipient), actorNumber(core.rollupVersion, "rollupVersion"))
-	return new L1ToL2Message(sender, recipient, registerSignerContent(publicKey), await registerSecretHash(), new Fr(index)).hash()
+	const registry = new EthAddress(Buffer.from(addressBytes(core.teeRegistry, "teeRegistry")))
+	const recipient = AztecAddress.fromBuffer(Buffer.from(aztecAddressBytes(core.teeL2Recipient, "teeL2Recipient")))
+	const sender = new L1Actor(registry, actorNumber(core.chainId, 1n, "chainId"))
+	const l2 = new L2Actor(recipient, actorNumber(core.rollupVersion, 0n, "rollupVersion"))
+	return new L1ToL2Message(sender, l2, registerSignerContent(publicKey), await registerSecretHash(), new Fr(index)).hash()
 }
