@@ -113,8 +113,8 @@ function checkDemoSender(kind: Kind, files: Output[]): void {
 }
 
 /**
- * The exit cosigner's positive control and its absences: only the local stack build signs with the dev enclave key and
- * registers its encryption point.
+ * The exit cosigner's positive control and its absences: only the local stack build carries the dev enclave key and
+ * its encryption point.
  */
 function checkExitCosigner(kind: Kind, files: Output[]): void {
 	const markers = {
