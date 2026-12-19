@@ -164,6 +164,7 @@ test("every bounded suite has a pull-request listing, and one the check cannot d
 		"asp-bot-properties",
 		"web-properties",
 		"testnet-properties",
+		"tee-policy-properties",
 		"testnet-fork-rehearsal",
 		"testnet-send-faults-rehearsal",
 		"testnet-pool1-rehearsal",

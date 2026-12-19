@@ -24,6 +24,9 @@ const AUTHORED_TS = [
 	"packages/tee-enclave/src/enclave-process.test.ts",
 	"packages/tee-enclave/src/encryption.test.ts",
 	"packages/tee-enclave/src/testing/mock-enclave.ts",
+	"packages/tee-policy/src/conservation.property.test.ts",
+	"packages/tee-policy/src/conservation.test.ts",
+	"packages/tee-policy/src/conservation.ts",
 	"packages/tee-policy/src/policy-signer.ts",
 	"packages/tee-policy/src/policy-signer.test.ts",
 	"packages/tee-policy/src/refusals.ts",
@@ -31,6 +34,7 @@ const AUTHORED_TS = [
 	"packages/tee-policy/src/requests.test.ts",
 	"packages/tee-policy/src/s1.ts",
 	"packages/tee-policy/src/s1.test.ts",
+	"packages/tee-policy/src/settle.property.test.ts",
 	"packages/tee-policy/src/settle.ts",
 	"packages/tee-policy/src/settle.test.ts",
 ]
