@@ -63,8 +63,8 @@ const same = (a: Hash, b: Hash) => a.toLowerCase() === b.toLowerCase()
 
 /**
  * Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on.
- * Reads at different headers can name one leaf for two tickets; the batch's simulation, which runs the settles in
- * order, keeps the one that still pays there.
+ * Reads at different headers can name one leaf for two tickets. `passing` is what sends at most one settle per
+ * leaf: its simulation runs the settles in order, so only the one that still pays there passes.
  */
 async function readTickets(c: ExitContext, tickets: readonly ExitTicket[], outcomes: SettleOutcome[]): Promise<Live[]> {
 	const io = exitReads(c)
