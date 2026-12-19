@@ -1383,16 +1383,17 @@ describe("a ticket an identical exit displaced", () => {
 		const leaves = sent.map((x) => leafOf(decodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, data: x.callData })))
 		expect(leaves).toEqual([fresh.wit[0]!.leafId, fresh.wit[1]!.leafId])
 
-		// Another payer settles c0 at b2's free leaf between the batch's two reads, so c1's read assigns b0's, which c0 took.
+		// Another payer's settle of c0 at b2's free leaf lands in the block c1's read pins, so that read gives c1 b0's
+		// leaf, which c0's read took.
 		const raced = await setup()
 		const outsider = toHex(0xf5n, { size: 32 })
-		const c1Id = exitIdOf(c1.l2TxHash, c1.messageIndexInTx).slice(2)
 		const answer = raced.reader.request.getMockImplementation()!
+		const secondPin = raced.state.latest.length + 1
 		raced.reader.request.mockImplementation(async (q) => {
-			const data = (q.params?.[0] as { data?: Hex } | undefined)?.data
-			if (q.method === "eth_call" && data?.endsWith(c1Id) && !raced.state.paid.has(exitIdOf(c0.l2TxHash, c0.messageIndexInTx))) {
+			if (q.method === "eth_getBlockByNumber" && q.params?.[0] === "latest" && raced.state.latest.length === secondPin) {
+				raced.state.head += 1n
 				paidAt(raced.state, c0, raced.wit[1]!)
-				raced.state.settled.push(settledFor(c0, raced.wit[1]!, outsider, 260n))
+				raced.state.settled.push(settledFor(c0, raced.wit[1]!, outsider, raced.state.head))
 			}
 			return answer(q)
 		})
