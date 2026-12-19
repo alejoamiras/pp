@@ -16,10 +16,12 @@ libs = ["lib"]
 allow_paths = ["../../../node_modules"]
 solc = "0.8.28"
 via_ir = true
-# Read: test/BridgeMessageV1.t.sol and PortalVectors read the shared wire-format vectors.
+# Read: test/BridgeMessageV1.t.sol and PortalVectors read the shared wire-format vectors; NitroRealFixture reads
+# its recorded attestation.
 # Write: ProcessorPortalInvariant and PortalFactoryInvariant append each run's counts for scripts/check-invariant.sh.
 fs_permissions = [
   { access = "read", path = "../../../packages/bridge-spec/vectors" },
+  { access = "read", path = "./test/fixtures" },
   { access = "write", path = "./out/invariant-stats" },
 ]
 

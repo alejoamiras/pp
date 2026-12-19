@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity >=0.8.27;
+
+import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
+import {ECDSA} from "@oz/utils/cryptography/ECDSA.sol";
+import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
+
+import {Errors} from "../src/tee/Errors.sol";
+import {INitroValidator} from "../src/tee/TEERegistrationLib.sol";
+import {TeeRegistry} from "../src/tee/TeeRegistry.sol";
+import {CertManager} from "../src/tee/nitro/CertManager.sol";
+import {NitroValidator} from "../src/tee/nitro/NitroValidator.sol";
+import {CapturingInbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
+
+/// A real AWS Nitro attestation, recorded from a TEST-ONLY enclave image, registered through the vendored
+/// `CertManager` and `NitroValidator` with block time pinned to the attestation's. The image co-signs without
+/// checking, so its PCR0 is pinned here, on a throwaway chain, and denylisted for every other deploy. Each refusal is
+/// followed by the call that differs only in the refused value and succeeds.
+contract NitroRealFixtureTest is Test {
+    string internal constant FIXTURE = "test/fixtures/nitro-run2.TEST-ONLY-PCR0.json";
+    string internal constant COSIGN_VECTORS = "../../../packages/bridge-spec/vectors/cosign-v1.json";
+    uint256 internal constant VERSION = 4242;
+    bytes32 internal constant HUB = bytes32(uint256(0x4b));
+
+    CertManager internal certs;
+    NitroValidator internal validator;
+    TeeRegistry internal registry;
+    CapturingInbox internal inbox;
+    IRegistry internal rollups;
+
+    string internal json;
+    uint256 internal validationTime;
+    bytes internal tbs;
+    bytes internal signature;
+    bytes internal leaf;
+    bytes[] internal cabundle;
+    bytes32[4] internal keys;
+
+    function setUp() public {
+        json = vm.readFile(FIXTURE);
+        bytes memory pcr0 = vm.parseJsonBytes(json, ".pcr0");
+        assertEq(keccak256(pcr0), vm.parseJsonBytes32(json, ".pcr0Keccak"), "fixture pcr0Keccak");
+        validationTime = vm.parseJsonUint(json, ".validationTime");
+        tbs = vm.parseJsonBytes(json, ".attestation.attestationTbs");
+        signature = vm.parseJsonBytes(json, ".attestation.signature");
+        leaf = vm.parseJsonBytes(json, ".attestation.leafCertificate");
+        cabundle = vm.parseJsonBytesArray(json, ".attestation.cabundle");
+        string[4] memory names = ["publicKeyX", "publicKeyY", "encPubKeyX", "encPubKeyY"];
+        for (uint256 i; i < 4; ++i) {
+            keys[i] = vm.parseJsonBytes32(json, string.concat(".attestation.userData.", names[i]));
+        }
+
+        vm.warp(validationTime);
+        certs = new CertManager();
+        validator = new NitroValidator(certs);
+        inbox = new CapturingInbox();
+        rollups = IRegistry(address(new FakeRegistry(address(new FakeRollup(address(inbox), address(0))))));
+        registry = _registryPinning(keccak256(pcr0));
+    }
+
+    /// The enclave key the attestation binds is the one that signed the shared cosign v1 vector, so the registered
+    /// signer is the image's own key and not one the harness supplied.
+    function test_realAttestation_registersEnclaveKey() public {
+        address tee = vm.parseJsonAddress(json, ".attestation.tee");
+        assertFalse(registry.isTeeRegistered(tee));
+        _stage();
+        _register(registry, keys);
+        assertTrue(registry.isTeeRegistered(tee));
+
+        bytes32 digest = vm.parseJsonBytes32(json, ".golden.digest");
+        assertEq(digest, vm.parseJsonBytes32(vm.readFile(COSIGN_VECTORS), ".cases[0].digest"), "cosign v1 case 0");
+        assertEq(ECDSA.recover(digest, vm.parseJsonBytes(json, ".golden.signature")), tee);
+    }
+
+    function test_rootCertificate_isThePinnedRoot() public view {
+        assertEq(keccak256(cabundle[0]), certs.ROOT_CA_CERT_HASH());
+    }
+
+    function test_alteredDocumentOrSignature_isRefused() public {
+        _stageCerts();
+        bytes memory altered = bytes.concat(tbs);
+        altered[altered.length - 1] ^= 0x01;
+        bytes32 alteredHash = registry.verifyTeeAttestationHash(altered);
+        vm.expectRevert(bytes("invalid sig"));
+        registry.verifyTeeAttestationSig(alteredHash, signature, keccak256(leaf));
+
+        bytes32 tbsHash = registry.verifyTeeAttestationHash(tbs);
+        bytes memory forged = bytes.concat(signature);
+        forged[0] ^= 0x01;
+        vm.expectRevert(bytes("invalid sig"));
+        registry.verifyTeeAttestationSig(tbsHash, forged, keccak256(leaf));
+
+        registry.verifyTeeAttestationSig(tbsHash, signature, keccak256(leaf));
+        _register(registry, keys);
+    }
+
+    function test_unapprovedPcr0_isRefused() public {
+        _stage();
+        bytes32 pcr0Hash = vm.parseJsonBytes32(json, ".pcr0Keccak");
+        TeeRegistry other = _registryPinning(keccak256("another image"));
+        vm.expectRevert(abi.encodeWithSelector(Errors.TEERegistration__UnapprovedTEEPcr0.selector, pcr0Hash));
+        _register(other, keys);
+        _register(registry, keys);
+    }
+
+    function test_keysOtherThanAttested_areRefused() public {
+        _stage();
+        Vm.Wallet memory w = vm.createWallet(0x5742A);
+        bytes32[4] memory otherSigner = [bytes32(w.publicKeyX), bytes32(w.publicKeyY), keys[2], keys[3]];
+        bytes32[4] memory otherEncryption = [keys[0], keys[1], keys[3], keys[2]];
+        vm.expectRevert(Errors.TEERegistration__InvalidTEERegistrationUserData.selector);
+        _register(registry, otherSigner);
+        vm.expectRevert(Errors.TEERegistration__InvalidTEERegistrationUserData.selector);
+        _register(registry, otherEncryption);
+        _register(registry, keys);
+    }
+
+    /// The registry takes an attestation for one hour after the enclave produced it, to the millisecond.
+    function test_attestationPastMaxAge_isRefused() public {
+        _stage();
+        uint256 maxAge = registry.TEE_ATTESTATION_MAX_AGE();
+        vm.warp(validationTime + maxAge + 1);
+        vm.expectRevert(Errors.TEERegistration__StaleTEEAttestation.selector);
+        _register(registry, keys);
+        vm.warp(validationTime + maxAge);
+        _register(registry, keys);
+    }
+
+    /// Why block time is pinned: the leaf certificate lives a few hours, and past it no step accepts it.
+    function test_expiredLeafCertificate_isRefused() public {
+        bytes32 parent = _stageCerts();
+        uint256 notAfter = certs.getVerified(keccak256(leaf)).notAfter;
+        assertGt(notAfter, validationTime);
+        assertLt(notAfter, validationTime + 1 days);
+        vm.warp(notAfter + 1);
+        vm.expectRevert(bytes("cert expired"));
+        registry.verifyTeeClientCert(leaf, parent);
+        vm.warp(notAfter);
+        registry.verifyTeeClientCert(leaf, parent);
+    }
+
+    function _registryPinning(bytes32 pcr0Hash) internal returns (TeeRegistry) {
+        return new TeeRegistry(pcr0Hash, certs, INitroValidator(address(validator)), rollups, VERSION, HUB);
+    }
+
+    /// cabundle[0] is the root `CertManager` pins at construction; each later certificate is checked against the one
+    /// before it, and the leaf against the last.
+    function _stageCerts() internal returns (bytes32 parent) {
+        parent = keccak256(cabundle[0]);
+        for (uint256 i = 1; i < cabundle.length; ++i) {
+            parent = registry.verifyTeeCACert(cabundle[i], parent);
+        }
+        registry.verifyTeeClientCert(leaf, parent);
+    }
+
+    function _stage() internal {
+        _stageCerts();
+        bytes32 tbsHash = registry.verifyTeeAttestationHash(tbs);
+        registry.verifyTeeAttestationSig(tbsHash, signature, keccak256(leaf));
+    }
+
+    function _register(TeeRegistry r, bytes32[4] memory k) internal {
+        r.registerTee(tbs, signature, k[0], k[1], k[2], k[3]);
+    }
+}

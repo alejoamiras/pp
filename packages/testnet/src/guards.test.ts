@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
-import type { Address, Hex } from "viem"
+import { type Address, type Hex, keccak256 } from "viem"
 import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import {
@@ -11,11 +11,13 @@ import {
 	assertForkNode,
 	assertL1Chain,
 	assertNode,
+	assertRegistryPcr0,
 	assertScratchKeyFile,
 	assertTransport,
 	type GuardError,
 	type Mode,
 	readKeys,
+	TEST_ONLY_PCR0S,
 	teeRegistryFor,
 } from "./guards"
 import { generateKey, keyFilePath } from "./keyfile"
@@ -165,6 +167,34 @@ describe("the guards", () => {
 
 	it("names no enclave registry on any chain, so no generation is deployed bound to one that cannot co-sign", () => {
 		for (const chainId of [11155111, 31337]) expect(() => teeRegistryFor(chainId)).toThrow(refusedBy("enclave"))
+	})
+
+	it("lets only the measured image's PCR0 be pinned off the local chain, and never a TEST-ONLY one", () => {
+		const measured: Hex = `0x${"ab".repeat(48)}`
+		for (const pcr0 of TEST_ONLY_PCR0S) {
+			expect(() => assertRegistryPcr0(11155111, pcr0, pcr0)).toThrow(refusedBy("enclave"))
+			expect(() => assertRegistryPcr0(11155111, pcr0.toUpperCase().replace("0X", "0x") as Hex, measured)).toThrow(/TEST-ONLY/)
+			expect(() => assertRegistryPcr0(31337, pcr0, undefined)).not.toThrow()
+		}
+		expect(() => assertRegistryPcr0(11155111, measured, undefined)).toThrow(/no measured PCR0/)
+		expect(() => assertRegistryPcr0(11155111, measured, `0x${"cd".repeat(48)}`)).toThrow(/not the measured image's/)
+		expect(() => assertRegistryPcr0(11155111, measured.slice(0, -2) as Hex, measured)).toThrow(/not 48 bytes/)
+		expect(() => assertRegistryPcr0(31337, `0x${"ab".repeat(32)}`, undefined)).toThrow(/not 48 bytes/)
+		expect(() => assertRegistryPcr0(11155111, measured, measured.toUpperCase().replace("0X", "0x") as Hex)).not.toThrow()
+	})
+
+	it("denylists the local stand-in, every recorded TEST-ONLY image and the debug-mode PCR0", () => {
+		const root = fileURLToPath(new URL("../../../", import.meta.url))
+		const source = (path: string) => readFileSync(join(root, path), "utf8")
+		const local = /LOCAL_PCR0: Hex =\s*"(0x[0-9a-f]{96})"/.exec(source("packages/tee-signer/src/index.ts"))?.[1]
+		const fixtures = "contracts/bridge/evm/test/fixtures"
+		const recorded = readdirSync(join(root, fixtures))
+			.filter((f) => f.includes("TEST-ONLY"))
+			.map((f) => (JSON.parse(source(join(fixtures, f))) as { pcr0: string }).pcr0)
+		const debugHash = /DEBUG_MODE_PCR0_HASH = (0x[0-9a-f]{64})/.exec(source("contracts/bridge/evm/src/tee/TEERegistrationLib.sol"))?.[1]
+		const debug = TEST_ONLY_PCR0S.find((p) => keccak256(p) === debugHash)
+		expect([local, recorded.length > 0, debug]).toEqual([expect.stringMatching(/^0x/), true, expect.stringMatching(/^0x/)])
+		for (const pcr0 of [local, ...recorded]) expect(TEST_ONLY_PCR0S).toContain(pcr0?.toLowerCase())
 	})
 
 	it("pins live URLs by equality and keeps a rehearsal on loopback and chain 31337", () => {

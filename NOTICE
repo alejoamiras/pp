@@ -17,11 +17,39 @@ It has been modified.
 
 This product includes software derived from Oxide
 (https://github.com/aztec-labs-eng/oxide), commit 65a5c813, licensed under the
-Apache License, Version 2.0: contracts/bridge/evm/src/tee/ and
-contracts/bridge/evm/test/mocks/{MockCertManager,MockNitroValidator}.sol. Each
-file's header states what was changed.
+Apache License, Version 2.0: contracts/bridge/evm/src/tee/ (outside nitro/)
+and contracts/bridge/evm/test/mocks/{MockCertManager,MockNitroValidator}.sol.
+Its files CertManager.sol, NitroValidator.sol, Asn1Decode.sol and
+ECDSA384Jacobian.sol carry the MIT License by their SPDX lines; they are in
+contracts/bridge/evm/src/tee/nitro/. Each file's header states what was
+changed.
 
 This product includes software from base/nitro-validator
 (https://github.com/base/nitro-validator), commit
 55860bc2f7b934fa0337ca057ac18f0a53760c21, licensed under the MIT License; see
-contracts/bridge/evm/src/tee/nitro/LICENSE. Those files are unmodified.
+contracts/bridge/evm/src/tee/nitro/LICENSE. Its files in that directory are
+unmodified, except ECDSA384Curve.sol, whose import path was changed.
+
+This product includes software derived from marlinprotocol/NitroProver
+(https://github.com/marlinprotocol/NitroProver), commit
+f1d368d1f172ad3a55cd2aaaa98ad6a6e7dcde9d, through Oxide's CertManager.sol. Its
+source files declare the MIT License in their SPDX lines; the repository has
+no LICENSE file.
+
+This product includes software derived from JonahGroendal/asn1-decode
+(https://github.com/JonahGroendal/asn1-decode), through nitro-validator and
+Oxide: contracts/bridge/evm/src/tee/nitro/Asn1Decode.sol, which keeps its MIT
+License notice.
+
+This product includes software derived from yangfh2004/SolSha2Ext
+(https://github.com/yangfh2004/SolSha2Ext), licensed under the MIT License,
+through nitro-validator: contracts/bridge/evm/src/tee/nitro/Sha2Ext.sol. Its
+licence file at commit 7105db0c is
+contracts/bridge/evm/src/tee/nitro/LICENSE.SolSha2Ext.
+
+This product includes software from dl-solarity/solidity-lib
+(https://github.com/dl-solarity/solidity-lib), commit
+b94757194de6436062c2d68118c0352be84ac4be, licensed under the MIT License; see
+contracts/bridge/evm/src/tee/nitro/solarity/LICENSE. ECDSA384.sol's import
+path was changed; MemoryUtils.sol is unmodified. Oxide's ECDSA384Jacobian.sol
+is adapted from its ECDSA384.sol.
