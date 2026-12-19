@@ -1,0 +1,209 @@
+import { Fr } from "@aztec-labs/aztec.js/fields"
+import { aspLeaf, BIRTH_SIDE, BN254_P, buildLeanImt, combinedPath, combineRoots, type LabelPath, POOL_SIDE } from "@pp/bridge-spec"
+import { type AspRecordBindingV1, type AspRecordV1, aspRecordDigestV1, MAX_OBSERVATION_LAG } from "@pp/bridge-spec/aztec/asp-record"
+import { describe, expect, it } from "vitest"
+import { SYNTHETIC_CORE as CORE, seededSigner } from "../fixtures/synthetic"
+import { type AspTrust, checkAspLiveness } from "./asp"
+import { publicInput } from "./constrained"
+import type { AspMembership, ValidityRequestV1 } from "./policy-signer"
+import { ASP_REFUSALS, ValidityRefusedError } from "./refusals"
+
+type Hex = `0x${string}`
+type Asp = NonNullable<ValidityRequestV1["asp"]>
+
+const ASP_KEY = seededSigner("pp.fixture.asp.signer.v1")
+const OTHER_KEY = seededSigner("pp.fixture.asp.other.v1")
+const REGISTRY: Hex = `0x${"0a".repeat(31)}01`
+const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
+const WINDOW = 600n
+const ROOT_TIME = 1_800_000_000n
+const SIGNED_AT = ROOT_TIME + 60n
+const ANCHOR_TIME = SIGNED_AT + 120n
+
+// The pool list grew by label 5 since the prior record, which the new lists still hold whole.
+const pool = buildLeanImt([1n, 2n, 3n, 4n, 5n].map(aspLeaf))
+const priorPool = buildLeanImt([1n, 2n, 3n, 4n].map(aspLeaf))
+const birth = buildLeanImt([11n, 12n].map(aspLeaf))
+const ROOT = combineRoots(pool.root, birth.root)
+const PRIOR = combineRoots(priorPool.root, birth.root)
+const RECORD: AspRecordV1 = {
+	sequence: 7n,
+	poolRoot: pool.root,
+	birthRoot: birth.root,
+	l1Block: 100n,
+	rootTime: ROOT_TIME,
+	root: ROOT,
+	priorRoot: PRIOR,
+}
+const BINDING: AspRecordBindingV1 = { chainId: CORE.chainId, rollupVersion: CORE.rollupVersion, registry: REGISTRY }
+
+const member = (label: bigint, path: LabelPath): AspMembership => ({
+	label: new Fr(label),
+	path: { index: path.index, depth: path.depth, siblings: path.siblings.map((s) => new Fr(s)) },
+})
+/** A pool label's path in `ROOT`'s tree, in the prior's, and a birth label's in either (the birth list is shared). */
+const inPool = (label: bigint) => member(label, combinedPath(pool.path(Number(label) - 1), POOL_SIDE, birth.root))
+const inPrior = (label: bigint) => member(label, combinedPath(priorPool.path(Number(label) - 1), POOL_SIDE, birth.root))
+const inBirthOf = (label: bigint, poolRoot: bigint) => member(label, combinedPath(birth.path(Number(label) - 11), BIRTH_SIDE, poolRoot))
+
+type Signed = { record?: Partial<AspRecordV1>; signedAt?: bigint; binding?: Partial<AspRecordBindingV1>; key?: typeof ASP_KEY }
+function signed(s: Signed = {}): Asp["liveness"] {
+	const record = { ...RECORD, ...s.record }
+	const signedAt = s.signedAt ?? SIGNED_AT
+	const digest = aspRecordDigestV1({ ...BINDING, ...s.binding }, record, signedAt)
+	return { record, signedAt, signature: (s.key ?? ASP_KEY).sign(digest) }
+}
+
+const trust = (t: Partial<{ signer: Hex; windowSec: bigint; binding: AspRecordBindingV1; anchorTime: bigint }> = {}): AspTrust => ({
+	signer: publicInput(t.signer ?? ASP_KEY.address, "the registry's preimage"),
+	windowSec: publicInput(t.windowSec ?? WINDOW, "the registry's preimage"),
+	binding: publicInput(t.binding ?? BINDING, "core and the registry's preimage"),
+	anchorTime: publicInput(t.anchorTime ?? ANCHOR_TIME, "the anchor header"),
+})
+
+const refusal = (asp: Asp | undefined, t: AspTrust = trust()): string | undefined => {
+	try {
+		checkAspLiveness(asp, t)
+		return undefined
+	} catch (e) {
+		if (e instanceof ValidityRefusedError) return e.code
+		throw e
+	}
+}
+
+/** The same signature with `s` replaced by `n − s` and `v` flipped: it recovers the same key. */
+function highS(sig: Hex): Hex {
+	const s = BigInt(`0x${sig.slice(66, 130)}`)
+	const v = sig.slice(130) === "1b" ? "1c" : "1b"
+	return `${sig.slice(0, 66)}${(SECP256K1_N - s).toString(16).padStart(64, "0")}${v}` as Hex
+}
+
+describe("checkAspLiveness: a record its ASP key signed within the window, and labels proven against one of its roots", () => {
+	it("returns the root the members proved and their labels, for the record's root and for a live prior", () => {
+		const live = checkAspLiveness({ liveness: signed(), members: [inPool(2n), inBirthOf(11n, pool.root), inPool(5n)] }, trust())
+		expect([live.root, [...live.labels]]).toEqual([ROOT, [2n, 11n, 5n]])
+		const prior = checkAspLiveness({ liveness: signed(), members: [inPrior(2n), inBirthOf(12n, priorPool.root)] }, trust())
+		expect(prior.root).toBe(PRIOR)
+	})
+
+	it("takes the time bounds' end points: signed at the anchor, a full window before it, a full lag after the read", () => {
+		const members = [inPool(1n)]
+		expect(refusal({ liveness: signed({ signedAt: ANCHOR_TIME }), members })).toBeUndefined()
+		const early = ANCHOR_TIME - WINDOW
+		expect(refusal({ liveness: signed({ signedAt: early, record: { rootTime: early } }), members })).toBeUndefined()
+		const lagged = signed({ signedAt: ANCHOR_TIME, record: { rootTime: ANCHOR_TIME - MAX_OBSERVATION_LAG } })
+		expect(refusal({ liveness: lagged, members })).toBeUndefined()
+	})
+
+	it("refuses each failing check with its own code", () => {
+		const one = [inPool(1n)]
+		const sig = signed().signature
+		const cases: [string, Asp | undefined, AspTrust | undefined, string][] = [
+			["no ASP part", undefined, undefined, "S1_ASP_MISSING"],
+			["a zero window", { liveness: signed(), members: one }, trust({ windowSec: 0n }), "S1_ASP_WINDOW"],
+			["a window past u32", { liveness: signed(), members: one }, trust({ windowSec: 1n << 32n }), "S1_ASP_WINDOW"],
+			[
+				"a root that is not the lists' root",
+				{ liveness: signed({ record: { root: PRIOR } }), members: one },
+				undefined,
+				"S1_ASP_RECORD",
+			],
+			["a zero root", { liveness: { ...signed(), record: { ...RECORD, root: 0n } }, members: one }, undefined, "S1_ASP_RECORD"],
+			[
+				"a pool root at p",
+				{ liveness: { ...signed(), record: { ...RECORD, poolRoot: BN254_P } }, members: one },
+				undefined,
+				"S1_ASP_RECORD",
+			],
+			["another key", { liveness: signed({ key: OTHER_KEY }), members: one }, undefined, "S1_ASP_SIGNATURE"],
+			[
+				"another registry",
+				{ liveness: signed({ binding: { registry: `0x${"0b".repeat(32)}` } }), members: one },
+				undefined,
+				"S1_ASP_SIGNATURE",
+			],
+			[
+				"another chain",
+				{ liveness: signed({ binding: { chainId: BINDING.chainId + 1n } }), members: one },
+				undefined,
+				"S1_ASP_SIGNATURE",
+			],
+			[
+				"another rollup version",
+				{ liveness: signed({ binding: { rollupVersion: BINDING.rollupVersion + 1n } }), members: one },
+				undefined,
+				"S1_ASP_SIGNATURE",
+			],
+			[
+				"a signing time it did not sign",
+				{ liveness: { ...signed(), signedAt: SIGNED_AT + 1n }, members: one },
+				undefined,
+				"S1_ASP_SIGNATURE",
+			],
+			["the high-s twin", { liveness: { ...signed(), signature: highS(sig) }, members: one }, undefined, "S1_ASP_SIGNATURE"],
+			[
+				"the 0/1 parity form",
+				{ liveness: { ...signed(), signature: `${sig.slice(0, 130)}00` as Hex }, members: one },
+				undefined,
+				"S1_ASP_SIGNATURE",
+			],
+			["signed after the anchor", { liveness: signed({ signedAt: ANCHOR_TIME + 1n }), members: one }, undefined, "S1_ASP_STALE"],
+			[
+				"signed a window and a second before it",
+				{ liveness: signed({ signedAt: ANCHOR_TIME - WINDOW - 1n }), members: one },
+				undefined,
+				"S1_ASP_STALE",
+			],
+			[
+				"a read after its signing",
+				{ liveness: signed({ record: { rootTime: SIGNED_AT + 1n } }), members: one },
+				undefined,
+				"S1_ASP_OBSERVATION",
+			],
+			[
+				"a read past the lag",
+				{ liveness: signed({ record: { rootTime: SIGNED_AT - MAX_OBSERVATION_LAG - 1n } }), members: one },
+				undefined,
+				"S1_ASP_OBSERVATION",
+			],
+			["no member", { liveness: signed(), members: [] }, undefined, "S1_ASP_NO_MEMBER"],
+			["a zero label", { liveness: signed(), members: [{ ...inPool(1n), label: Fr.ZERO }] }, undefined, "S1_ASP_LABEL"],
+			[
+				"a depth-0 path, well formed",
+				{ liveness: signed(), members: [{ ...inPool(1n), path: { index: 0, depth: 0, siblings: Array(19).fill(Fr.ZERO) } }] },
+				undefined,
+				"S1_ASP_PATH",
+			],
+			[
+				"a path shorter than the circuit's",
+				{
+					liveness: signed(),
+					members: [{ ...inPool(1n), path: { ...inPool(1n).path, siblings: inPool(1n).path.siblings.slice(0, -1) } }],
+				},
+				undefined,
+				"S1_ASP_PATH",
+			],
+			[
+				"a label in neither tree",
+				{ liveness: signed(), members: [{ ...inPool(1n), label: new Fr(9n) }] },
+				undefined,
+				"S1_ASP_NOT_MEMBER",
+			],
+			[
+				"a retired prior",
+				{ liveness: signed({ record: { priorRoot: 0n } }), members: [inPrior(2n)] },
+				undefined,
+				"S1_ASP_NOT_MEMBER",
+			],
+			["a pair across the two roots", { liveness: signed(), members: [inPool(5n), inPrior(2n)] }, undefined, "S1_ASP_NOT_MEMBER"],
+			[
+				"a pair across the two roots, prior first",
+				{ liveness: signed(), members: [inPrior(2n), inPool(5n)] },
+				undefined,
+				"S1_ASP_NOT_MEMBER",
+			],
+		]
+		for (const [why, asp, t, code] of cases) expect(refusal(asp, t), why).toBe(code)
+		expect(new Set(cases.map(([, , , code]) => code))).toEqual(new Set(ASP_REFUSALS))
+	})
+})

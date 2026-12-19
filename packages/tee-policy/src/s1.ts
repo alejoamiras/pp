@@ -44,16 +44,20 @@ export async function oneS1(privateLogs: readonly Pick<PrivateLog, "getEmittedFi
 const SIGNATURE = /^0x[0-9a-f]{128}(1b|1c)$/i
 
 /**
- * The key that signed S1, 64 bytes `x ‖ y`, and its L1 address. S1's own `signer` field is unsigned, so it is never
- * read. Undefined unless the signature is in the only form the portal's `ECDSA.recover` takes (`v ∈ {27, 28}`,
- * `s ≤ n/2`) and recovers a key: its malleated twin and the 0/1 parity form recover the same key and are refused.
+ * The key that signed `digest`, 64 bytes `x ‖ y`, and its L1 address. Undefined unless the signature is in the only
+ * form the portal's `ECDSA.recover` takes (`v ∈ {27, 28}`, `s ≤ n/2`) and recovers a key: its malleated twin and the
+ * 0/1 parity form recover the same key and are refused.
  */
-export function s1Signer(s1: ValidityV1): { publicKey: Buffer; address: Hex } | undefined {
-	if (!SIGNATURE.test(s1.signature)) return undefined
+export function canonicalSigner(digest: Hex, signature: Hex): { publicKey: Buffer; address: Hex } | undefined {
+	if (!SIGNATURE.test(signature)) return undefined
 	try {
-		const key = recoverPublicKey(Buffer32.fromString(validityDigestV1(s1)), Signature.fromString(s1.signature)).subarray(1)
+		const key = recoverPublicKey(Buffer32.fromString(digest), Signature.fromString(signature)).subarray(1)
 		return { publicKey: key, address: `0x${keccak256(key).subarray(12).toString("hex")}` }
 	} catch {
 		return undefined
 	}
 }
+
+/** The key that signed S1, as `canonicalSigner` recovers it. S1's own `signer` field is unsigned, so it is never read. */
+export const s1Signer = (s1: ValidityV1): { publicKey: Buffer; address: Hex } | undefined =>
+	canonicalSigner(validityDigestV1(s1), s1.signature)

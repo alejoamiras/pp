@@ -2,7 +2,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import { describe, expect, it } from "vitest"
 import { checkConservation, type Flows } from "./conservation"
-import { VALIDITY_REFUSALS, type ValidityRefusal, ValidityRefusedError } from "./refusals"
+import { CONSERVATION_REFUSALS, type ValidityRefusal, ValidityRefusedError } from "./refusals"
 
 /** Two labels in, a change note for each, and one pair exit carrying the rest of both. */
 const PAIR: Flows = {
@@ -327,7 +327,7 @@ describe("per-label conservation", () => {
 		expect(refusalOf(flows)).toBe(code)
 	})
 
-	it("has a case for every validity refusal code", () => {
-		expect([...new Set(CASES.map((c) => c.code))].sort()).toEqual([...VALIDITY_REFUSALS].sort())
+	it("has a case for every conservation refusal code", () => {
+		expect([...new Set(CASES.map((c) => c.code))].sort()).toEqual([...CONSERVATION_REFUSALS].sort())
 	})
 })

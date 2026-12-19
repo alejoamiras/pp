@@ -17,6 +17,7 @@
 		"./birth": "./src/birth.ts",
 		"./note-commitment": "./src/note-commitment.ts",
 		"./cosign": "./src/cosign.ts",
+		"./hash": "./src/hash.ts",
 		"./lean-imt-path": "./src/lean-imt-path.ts",
 		"./vectors/v1.json": "./vectors/v1.json",
 		"./vectors/cosign-v2.json": "./vectors/cosign-v2.json"

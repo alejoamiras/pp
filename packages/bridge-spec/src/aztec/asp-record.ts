@@ -7,6 +7,12 @@ import { aztecAddressBytes } from "./link"
 export const ASP_RECORD_V1: Hex = "0x00000000000000000070702e6272696467652e6173702e7265636f72642e7631"
 export const ASP_RECORD_V1_ASCII = "pp.bridge.asp.record.v1"
 
+/**
+ * The most seconds between the Ethereum block a poster read (`rootTime`) and the Aztec time that takes it in: a post's
+ * landing, or an ASP signature's `signedAt`. The registry's `label_check.nr` global; `@pp/label-paths` pins it there.
+ */
+export const MAX_OBSERVATION_LAG = 1800n
+
 const U64_MAX = (1n << 64n) - 1n
 const U256_MAX = (1n << 256n) - 1n
 

@@ -2,8 +2,8 @@
  * The schemas a policy request is parsed with, from the JSON `jsonStringify` (`@aztec-labs/foundation/json-rpc`)
  * writes. They check shape and size, and judge one rule only: a link core must be one `linkPreimageV1` takes. Every
  * other value is the policy's to judge. Every array is bounded, and every value these schemas name is taken only at its canonical length. The Aztec schemas reused whole,
- * `BlockHeader.schema` and the hints', bound their arrays but not their strings, and `asp.liveness` has no form yet,
- * so the transport bounds each request's size.
+ * `BlockHeader.schema` and the hints', bound their arrays but not their strings, so the transport bounds each request's
+ * size.
  */
 import {
 	ARCHIVE_HEIGHT,
@@ -12,6 +12,7 @@ import {
 	MAX_NOTE_HASHES_PER_TX,
 	MAX_NULLIFIERS_PER_TX,
 } from "@aztec-labs/constants"
+import { Fr } from "@aztec-labs/aztec.js/fields"
 import { schemas, zodFor } from "@aztec-labs/foundation/schemas"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
@@ -30,6 +31,7 @@ import type {
 	SettleRequestV2,
 	SettleV2,
 	SpentNote,
+	AspLiveness,
 	ValidityRequestV1,
 } from "./policy-signer"
 
@@ -179,6 +181,26 @@ const ExitEntrySchema = zodFor<ExitEntry>()(
 	}),
 )
 
+const u64 = uint.refine((n) => n < 2n ** 64n, "a u64 is below 2^64")
+const root = uint.refine((n) => n < Fr.MODULUS, "a root is below the field modulus")
+
+/** A signed ASP record: its words in the ranges the registry stores them in, and a 65-byte `r ‖ s ‖ v`. */
+export const AspLivenessSchema = zodFor<AspLiveness>()(
+	z.object({
+		record: z.object({
+			sequence: u64,
+			poolRoot: root,
+			birthRoot: root,
+			l1Block: u64,
+			rootTime: u64,
+			root,
+			priorRoot: root,
+		}),
+		signedAt: u64,
+		signature: hex(65, "signature"),
+	}),
+)
+
 const AspMembershipSchema = z.object({
 	label: fr,
 	path: z.object({
@@ -200,7 +222,7 @@ export const ValidityRequestV1Schema = zodFor<ValidityRequestV1>()(
 		outputs: boundedArray(CreatedNoteSchema, MAX_NOTE_HASHES_PER_TX, "outputs"),
 		exits: boundedArray(ExitEntrySchema, MAX_L2_TO_L1_MSGS_PER_TX, "exits"),
 		asp: z
-			.object({ liveness: z.unknown(), members: boundedArray(AspMembershipSchema, MAX_NULLIFIERS_PER_TX, "asp members") })
+			.object({ liveness: AspLivenessSchema, members: boundedArray(AspMembershipSchema, MAX_NULLIFIERS_PER_TX, "asp members") })
 			.optional(),
 	}),
 )
