@@ -41,6 +41,7 @@ const IMPL = getContractAddress({ from: FACTORY, nonce: 1n }).toLowerCase() as A
 const ROLLUP = { l1Registry: a(0x1e), rollup: a(0x10), inbox: a(0x11), outbox: a(0x12), rollupVersion: 7n }
 const ASSET = a(0xa5)
 const PORTAL = a(0xa6)
+const TEE = a(0x7e)
 const GUARDIAN = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8" as Address
 const REGISTRY = w(0xe9)
 const TOKEN = w(0x70)
@@ -51,6 +52,8 @@ const portalSlot = (token: Hex) => deriveStorageSlotInMap(tokenBridgeHubArtifact
 type World = {
 	ctx: OpenContext
 	l1Reads: Record<string, unknown>
+	/** Code by lower-case address; absent, none. */
+	code: Map<string, Hex>
 	storage: Map<string, Hex>
 	classes: Map<string, string>
 	head: { hash: Hex }
@@ -83,9 +86,12 @@ async function world(): Promise<World> {
 		[`${IMPL}.INBOX`]: ROLLUP.inbox,
 		[`${IMPL}.OUTBOX`]: ROLLUP.outbox,
 		[`${IMPL}.ROLLUP_VERSION`]: ROLLUP.rollupVersion,
+		[`${IMPL}.ROLLUP`]: ROLLUP.rollup,
 		[`${IMPL}.POOL`]: a(0x9001),
+		[`${IMPL}.TEE_REGISTRY`]: TEE,
 		[`${PORTAL}.underlying`]: ASSET,
 	}
+	const code = new Map<string, Hex>([[TEE, "0x6001"]])
 	const tokenSlot = await deriveStorageSlotInMap(hubTokenOfSlot(), EthAddress.fromString(ASSET))
 	const slot = (n: "admin" | "poster" | "birth_intake") => aspRootRegistryArtifact.storageLayout[n]?.slot.toString()
 	const storage = new Map<string, Hex>([
@@ -116,6 +122,10 @@ async function world(): Promise<World> {
 				pins.push({ blockHash: q.blockHash, requireCanonical: q.requireCanonical })
 				return l1Reads[key]
 			}) as never,
+			getCode: (async (q: { address: string; blockHash?: Hex; requireCanonical?: boolean }) => {
+				pins.push({ blockHash: q.blockHash, requireCanonical: q.requireCanonical })
+				return code.get(q.address.toLowerCase())
+			}) as never,
 		},
 		node: {
 			getNodeInfo: async () => ({
@@ -141,7 +151,7 @@ async function world(): Promise<World> {
 		registry: REGISTRY,
 		expected: { guardian: GUARDIAN, pool: a(0x9001), rollup: ROLLUP, registryRoles: ROLES },
 	}
-	return { ctx, l1Reads, storage, classes, head, pins }
+	return { ctx, l1Reads, code, storage, classes, head, pins }
 }
 
 const refusedAt = (check: RegExp) => expect.objectContaining({ name: "OpenRefusedError", check: expect.stringMatching(check) })
@@ -217,6 +227,23 @@ describe("checkBeforeOpen", () => {
 		const reorged = await world()
 		reorged.head.hash = w(0x101)
 		await expect(checkBeforeOpen(reorged.ctx)).rejects.toEqual(refusedAt(/l1 head/))
+	})
+
+	it("refuses an implementation on another rollup or enclave registry, and one whose registry holds no code", async () => {
+		const mismatch = (binding: string) => expect.objectContaining({ name: "BindingMismatchError", binding })
+		const rollup = await world()
+		rollup.l1Reads[`${IMPL}.ROLLUP`] = a(0x20)
+		await expect(checkBeforeOpen(rollup.ctx)).rejects.toEqual(mismatch("implementation.ROLLUP"))
+		const expected = await world()
+		await expect(checkBeforeOpen({ ...expected.ctx, expected: { ...expected.ctx.expected, teeRegistry: a(0x7f) } })).rejects.toEqual(
+			mismatch("implementation.TEE_REGISTRY"),
+		)
+		await expect(
+			checkBeforeOpen({ ...expected.ctx, expected: { ...expected.ctx.expected, teeRegistry: TEE } }),
+		).resolves.toBeUndefined()
+		const empty = await world()
+		empty.code.clear()
+		await expect(checkBeforeOpen(empty.ctx)).rejects.toEqual(mismatch("implementation.TEE_REGISTRY"))
 	})
 
 	it("refuses a hub that records another portal for the token, or none", async () => {

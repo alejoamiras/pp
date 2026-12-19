@@ -2,6 +2,7 @@ import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { missingDeployArtifacts } from "@pp/bridge-core/deploy"
+import { missingLocalTeeArtifacts } from "@pp/bridge-core/local-tee"
 
 export const PREPARE_COMMAND = "bun run demo:prepare"
 
@@ -13,7 +14,7 @@ function ppEnvCheckout(): string {
 /** What `bun run demo:prepare` leaves behind and the boot cannot do without: empty when it can run. */
 export function missingPrerequisites(): string[] {
 	const checkout = ppEnvCheckout()
-	return [...(existsSync(checkout) ? [] : [checkout]), ...missingDeployArtifacts()]
+	return [...(existsSync(checkout) ? [] : [checkout]), ...missingDeployArtifacts(), ...missingLocalTeeArtifacts()]
 }
 
 /**

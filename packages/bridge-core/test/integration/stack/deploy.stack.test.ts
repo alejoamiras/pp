@@ -12,6 +12,7 @@ import {
 	registryViews,
 	type UnopenedBridge,
 } from "../../../scripts/deploy"
+import { deployLocalTeeRegistry } from "../../../scripts/deploy/local-tee"
 import { anvilKey } from "../../../scripts/sandbox/constants"
 import { poolConfigOf } from "../../../src/client/session"
 import { PORTAL_FACTORY_ABI } from "../../../src/factory-abi"
@@ -23,17 +24,21 @@ const OTHER_POOL: Address = "0x000000000000000000000000000000000000dead"
 
 const m = attached()
 const l1 = l1Client(m)
-const generation = (deployerIndex: number, dataDir: string) => ({
-	l1Rpc: m.l1Rpc,
-	aztecNode: m.aztecNode,
-	chainId: m.chainId,
-	pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
-	deployerKey: anvilKey(deployerIndex),
-	dataDir,
-})
+/** A generation's options, with an enclave registry of its own deployed first from the same key. */
+async function generation(deployerIndex: number, dataDir: string) {
+	const chain = { l1Rpc: m.l1Rpc, aztecNode: m.aztecNode, deployerKey: anvilKey(deployerIndex) }
+	return {
+		...chain,
+		chainId: m.chainId,
+		pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
+		teeRegistry: await deployLocalTeeRegistry(chain),
+		dataDir,
+	}
+}
 
-/** The stack generation's own bindings, read from the chain; the rollup and pool are `base`'s, shared by both. */
-async function stackExpectations(base: ExpectedBindings): Promise<ExpectedBindings> {
+/** The stack generation's own bindings, read from the chain; the rollup and pool are `base`'s, shared by both. Its
+ *  enclave registry is not `base`'s, so only its code is checked, as a reader without the deploy's inputs does. */
+async function stackExpectations({ teeRegistry: _, ...base }: ExpectedBindings): Promise<ExpectedBindings> {
 	const factory = { address: m.bridge.factory, abi: PORTAL_FACTORY_ABI } as const
 	const implementation = await l1.readContract({ ...factory, functionName: "IMPLEMENTATION" })
 	return {
@@ -65,7 +70,7 @@ describe("the stack's bridge deploy", () => {
 		const dir = scratch("d1a")
 		let u: UnopenedBridge | undefined
 		try {
-			u = await deployBridgeGeneration(generation(11, dir.path))
+			u = await deployBridgeGeneration(await generation(11, dir.path))
 			await expect(openBridgeEntries(u, { ...u.expected, pool: OTHER_POOL })).rejects.toBeInstanceOf(BindingMismatchError)
 
 			const changing = { ...u.expected, pool: OTHER_POOL }
@@ -94,7 +99,7 @@ describe("the stack's bridge deploy", () => {
 		const dir = scratch("d1b")
 		let u: UnopenedBridge | undefined
 		try {
-			u = await deployBridgeGeneration({ ...generation(10, dir.path), registry: { poster, birthIntake } })
+			u = await deployBridgeGeneration({ ...(await generation(10, dir.path)), registry: { poster, birthIntake } })
 			expect(u.block.registry).not.toBe(ZERO_WORD)
 			const views = await registryViews(u)
 			expect(views).toMatchObject({ poster, birthIntake })

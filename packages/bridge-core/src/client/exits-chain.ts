@@ -16,7 +16,9 @@ import {
 } from "@aztec-labs/stdlib/messaging"
 import { type ExecutionPayload, TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { exitContentV1, ragequitContentV1 } from "@pp/bridge-spec"
+import type { CosignExit } from "@pp/bridge-spec/cosign"
 import {
+	type Abi,
 	type Account,
 	type Address,
 	bytesToHex,
@@ -31,6 +33,7 @@ import {
 	hexToBigInt,
 	isAddressEqual,
 	numberToHex,
+	parseAbi,
 	type PublicClient,
 	type WalletClient,
 } from "viem"
@@ -53,8 +56,14 @@ const EXIT_SETTLED = getAbiItem({ abi: PROCESSOR_PORTAL_ABI, name: "ExitSettled"
 /** What a ticket says, without where it was found. */
 export type TicketBody = ExitTicket extends infer T ? (T extends ExitTicket ? Omit<T, "l2TxHash" | "messageIndexInTx"> : never) : never
 
-/** A ready ticket's Outbox witness: its identity and the rest of what a settle call takes. */
-export type ExitProof = ExitWitness & { numCheckpointsInEpoch: bigint; leafIndex: bigint; path: Hex[] }
+/** A ready ticket's Outbox proof, and the header `at` it was read at. */
+export type ExitProof = ExitWitness & { numCheckpointsInEpoch: bigint; leafIndex: bigint; path: Hex[]; at: ExitPin }
+
+/** An enclave's 65-byte signature over a cosign v1 digest (`@pp/bridge-spec/cosign`). */
+export type ExitCosigner = { signExit(c: CosignExit): Promise<Hex> }
+
+/** The portal's last settle argument. */
+export type Cosign = { checkpointNumber: bigint; signature: Hex }
 
 export type ExitNode = Pick<
 	AztecNode,
@@ -64,7 +73,14 @@ export type ExitNode = Pick<
 export type ExitReader = Pick<PublicClient, "getLogs" | "request" | "simulateContract" | "waitForTransactionReceipt">
 
 /** `timing` bounds the settle's receipt wait and spaces the retries of a lagging backend. */
-export type ExitContext = { deployment: ClientDeployment; reader: ExitReader; node: ExitNode; timing: ClientTiming }
+export type ExitContext = {
+	deployment: ClientDeployment
+	reader: ExitReader
+	node: ExitNode
+	timing: ClientTiming
+	/** Without one, a settle that would send fails with `COSIGNER_MISSING`: no portal pays an unsigned exit. */
+	cosigner?: ExitCosigner
+}
 
 const TICKET_EVENTS = { ragequit: "RagequitTicket", public: "PublicExitTicket" } as const
 
@@ -251,16 +267,42 @@ export async function exitTickets(c: ExitContext, a: { payee?: Address; fromBloc
 
 type OutboxView = "getRoots" | "hasMessageBeenConsumedAtEpoch"
 
-/** An Outbox view at `at`'s hash (EIP-1898), so the state read is that header's whichever backend serves it. */
-async function outboxAt<const fn extends OutboxView>(
+/** A view of `to` at `at`'s hash (EIP-1898), so the state read is that header's whichever backend serves it. */
+async function viewAt(c: ExitContext, at: ExitPin, to: Address, abi: Abi, functionName: string, args: readonly unknown[] = []) {
+	const data = encodeFunctionData({ abi, functionName, args } as never)
+	const out = await c.reader.request({ method: "eth_call", params: [{ to, data }, { blockHash: at.hash }] })
+	return decodeFunctionResult({ abi, functionName, data: out } as never) as unknown
+}
+
+const outboxAt = async <const fn extends OutboxView>(
 	c: ExitContext,
 	at: ExitPin,
 	functionName: fn,
 	args: ContractFunctionArgs<typeof OutboxAbi, "view", fn>,
-): Promise<ContractFunctionReturnType<typeof OutboxAbi, "view", fn>> {
-	const data = encodeFunctionData({ abi: OutboxAbi, functionName, args } as never)
-	const out = await c.reader.request({ method: "eth_call", params: [{ to: c.deployment.outbox, data }, { blockHash: at.hash }] })
-	return decodeFunctionResult({ abi: OutboxAbi, functionName, data: out } as never) as never
+): Promise<ContractFunctionReturnType<typeof OutboxAbi, "view", fn>> =>
+	(await viewAt(c, at, c.deployment.outbox, OutboxAbi, functionName, args as readonly unknown[])) as never
+
+const ROLLUP_READS = parseAbi([
+	"function getProvenCheckpointNumber() view returns (uint256)",
+	"function archiveAt(uint256) view returns (bytes32)",
+])
+
+/**
+ * The co-signature for settling `t` with `w`. The registry, the rollup, its proven checkpoint and that
+ * checkpoint's archive root are all read at `w.at`, the header the witness was built at. The Outbox root
+ * proving the ticket is there, so the checkpoint holding its transaction is proven and in that archive;
+ * the root may cover only part of its epoch.
+ * @throws BridgeClientError `COSIGNER_MISSING` without a cosigner, before any read
+ */
+async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<Cosign> {
+	if (!c.cosigner) throw new BridgeClientError("COSIGNER_MISSING")
+	const portal = (fn: "TEE_REGISTRY" | "ROLLUP") => viewAt(c, w.at, c.deployment.portal, PROCESSOR_PORTAL_ABI, fn) as Promise<Address>
+	const [teeRegistry, rollup] = await Promise.all([portal("TEE_REGISTRY"), portal("ROLLUP")])
+	const checkpointNumber = (await viewAt(c, w.at, rollup, ROLLUP_READS, "getProvenCheckpointNumber")) as bigint
+	const archiveRoot = (await viewAt(c, w.at, rollup, ROLLUP_READS, "archiveAt", [checkpointNumber])) as Hex
+	const messageHash = exitMessageHash(c.deployment, t).toString() as Hex
+	const signature = await c.cosigner.signExit({ teeRegistry, archiveRoot, messageHash, epoch: w.epoch, leafId: w.leafId })
+	return { checkpointNumber, signature }
 }
 
 /** The header at `block`; a backend that does not serve it yet throws {@link BlockNotServedError}. */
@@ -327,6 +369,7 @@ async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<Exit
 		numCheckpointsInEpoch: BigInt(w.numCheckpointsInEpoch),
 		leafIndex: w.leafIndex,
 		path: w.siblingPath.toBufferArray().map((b) => bytesToHex(b)),
+		at,
 	}
 }
 
@@ -442,12 +485,16 @@ export async function walletSend(write: () => Promise<Hash>): Promise<Hash> {
 }
 
 /** The portal's settle calldata for a ready ticket, as a direct settle sends it. */
-export function settleData(t: ExitTicket, w: ExitProof): Hex {
-	const proof = [w.epoch, w.numCheckpointsInEpoch, w.leafIndex, w.path] as const
+export function settleData(t: ExitTicket, w: ExitProof, cosign: Cosign): Hex {
+	const proof = [w.epoch, w.numCheckpointsInEpoch, w.leafIndex, w.path, cosign] as const
 	return t.kind === "ragequit"
 		? encodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, functionName: "settleRagequit", args: [t.payee, t.amount, t.label, ...proof] })
 		: encodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, functionName: "settlePublicExit", args: [t.payee, t.amount, ...proof] })
 }
+
+/** Each ready ticket's co-signature, in order. */
+export const cosignAll = (c: ExitContext, ready: readonly { t: ExitTicket; w: ExitProof }[]): Promise<Cosign[]> =>
+	Promise.all(ready.map((x) => cosignFor(c, x.t, x.w)))
 
 /**
  * The wallet's account, once it is on the deployment's chain.
@@ -463,7 +510,7 @@ export async function settlingAccount(c: ExitContext, l1: WalletClient): Promise
 
 async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t: ExitTicket, w: ExitProof): Promise<Hash> {
 	const base = { address: c.deployment.portal, abi: PROCESSOR_PORTAL_ABI, account } as const
-	const proof = [w.epoch, w.numCheckpointsInEpoch, w.leafIndex, w.path] as const
+	const proof = [w.epoch, w.numCheckpointsInEpoch, w.leafIndex, w.path, await cosignFor(c, t, w)] as const
 	const chain = l1.chain ?? null
 	if (t.kind === "ragequit") {
 		const call = { ...base, functionName: "settleRagequit", args: [t.payee, t.amount, t.label, ...proof] } as const
@@ -485,7 +532,8 @@ async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t:
  * states what that is taken to prove), and with viem's class as source, or `CHAIN_MISMATCH`, for a send
  * that went nowhere (`neverSent`); `EXIT_NOT_READY` while no Outbox root covers it; `TICKET_NOT_FOUND`;
  * `UNCERTAIN` with `l1TxHash` when the send has no receipt in time or the event read after it fails, and
- * without one when the wallet's send fails any other way; `REVERTED`
+ * without one when the wallet's send fails any other way; `REVERTED`; `COSIGNER_MISSING` when a send is
+ * needed and the context has no cosigner
  */
 export async function settle(c: ExitContext, t: ExitTicket, l1: WalletClient): Promise<Hash> {
 	const account = await settlingAccount(c, l1)

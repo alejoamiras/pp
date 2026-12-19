@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
@@ -42,7 +42,7 @@ vi.mock("../src/hub-l2", async (importOriginal) => {
 	}
 })
 
-const { deployGeneration, NO_ASP_REGISTRY, preCreateToken } = await import("./generation")
+const { deployGeneration, NO_ASP_REGISTRY, preCreateToken, recordedTeeRegistry } = await import("./generation")
 
 /** A wallet that, like a PXE on a fresh store, knows only the instances it was taught this run. */
 function freshWallet() {
@@ -64,6 +64,7 @@ const inputs = {
 	pool: "0x2222222222222222222222222222222222222222",
 	guardianL1: DEPLOYER,
 	aspRegistry: NO_ASP_REGISTRY,
+	teeRegistry: "0x7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
 } as const
 
 interface ChainOptions {
@@ -82,6 +83,7 @@ type Read = { address: string; functionName: string }
 
 /** The rollup the fake node follows, which the hub deploys to. */
 const ROLLUP = {
+	address: "0x1010101010101010101010101010101010101010",
 	inbox: "0x1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
 	outbox: "0x0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
 	version: 4242n,
@@ -104,7 +106,9 @@ function chainReads(
 		"implementation.INBOX": ROLLUP.inbox,
 		"implementation.OUTBOX": ROLLUP.outbox,
 		"implementation.ROLLUP_VERSION": ROLLUP.version,
+		"implementation.ROLLUP": ROLLUP.address,
 		"implementation.POOL": inputs.pool,
+		"implementation.TEE_REGISTRY": inputs.teeRegistry,
 		...overrides,
 	}
 	return async ({ address, functionName }: Read) => {
@@ -168,7 +172,7 @@ function fakeChain(startNonce: bigint, predictedAt = startNonce, opts: ChainOpti
 			getContract: vi.fn(async () => hub),
 			getNodeInfo: vi.fn(async () => ({
 				rollupVersion: Number(ROLLUP.version),
-				l1ContractAddresses: { inboxAddress: ROLLUP.inbox, outboxAddress: ROLLUP.outbox },
+				l1ContractAddresses: { rollupAddress: ROLLUP.address, inboxAddress: ROLLUP.inbox, outboxAddress: ROLLUP.outbox },
 			})),
 			getContractClass: vi.fn(async (id: Fr) => (opts.publishedClasses?.has(id.toString()) ? {} : undefined)),
 		},
@@ -320,8 +324,52 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 			kind: "factory-predicted",
 			factory: getContractAddress({ from: DEPLOYER, nonce: 4n }).toLowerCase(),
 			implementation: getContractAddress({ from: getContractAddress({ from: DEPLOYER, nonce: 4n }), nonce: 1n }).toLowerCase(),
+			teeRegistry: inputs.teeRegistry,
 		})
 		await expect(deployGeneration(chain.l1, chain.l2, inputs, journal)).rejects.toThrow(/this generation is dead/)
+		expect(chain.deployed).toHaveLength(0)
+	})
+
+	it("a resume before the factory lands binds the registry its prediction journalled, or refuses another", async () => {
+		const clean = fakeChain(5n)
+		const cleanJournal = openDeployJournal(join(dir, "tee-clean.jsonl"))
+		answerReads(clean)
+		const reference = await deployGeneration(clean.l1, clean.l2, inputs, cleanJournal)
+		const [classes, predicted] = cleanJournal.steps
+		if (classes?.kind !== "classes-published" || predicted?.kind !== "factory-predicted") throw new Error("unexpected journal")
+		expect(predicted.teeRegistry).toBe(inputs.teeRegistry)
+
+		// The crash came after the prediction and before the factory was sent: the nonce did not move.
+		const resumed = (name: string) => {
+			const chain = fakeChain(5n)
+			answerReads(chain)
+			const journal = openDeployJournal(join(dir, name))
+			journal.append(classes)
+			journal.append(predicted)
+			return { chain, journal }
+		}
+		const same = resumed("tee-same.jsonl")
+		expect(recordedTeeRegistry(same.journal)).toBe(inputs.teeRegistry)
+		expect(await deployGeneration(same.chain.l1, same.chain.l2, inputs, same.journal)).toEqual(reference)
+		const other = resumed("tee-other.jsonl")
+		const elsewhere = { ...inputs, teeRegistry: `0x${"ab".repeat(20)}` as const }
+		await expect(deployGeneration(other.chain.l1, other.chain.l2, elsewhere, other.journal)).rejects.toThrow(
+			/binds enclave registry 0x7e7e/,
+		)
+		expect(other.chain.deployed).toHaveLength(0)
+	})
+
+	it("reads a prediction journalled before the registry was kept, and refuses to resume it before any L1 send", async () => {
+		const path = join(dir, "pre-tee.jsonl")
+		const factory = getContractAddress({ from: DEPLOYER, nonce: 5n }).toLowerCase()
+		const implementation = getContractAddress({ from: factory as `0x${string}`, nonce: 1n }).toLowerCase()
+		const step = { kind: "factory-predicted", factory, implementation }
+		writeFileSync(path, `${JSON.stringify({ ts: "2026-12-01T00:00:00.000Z", step })}\n`)
+		const journal = openDeployJournal(path)
+		expect(journal.steps).toEqual([step])
+		expect(() => recordedTeeRegistry(journal)).toThrow(/names no enclave registry/)
+		const chain = fakeChain(5n)
+		await expect(deployGeneration(chain.l1, chain.l2, inputs, journal)).rejects.toThrow(/names no enclave registry/)
 		expect(chain.deployed).toHaveLength(0)
 	})
 
@@ -341,11 +389,13 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 			;(chain.l1.pub.getCode as unknown as ReturnType<typeof vi.fn>).mockResolvedValue("0x6001")
 			const journal = openDeployJournal(join(dir, `landed-${boundHub.slice(-6)}.jsonl`))
 			journal.append(classes)
-			journal.append({ kind: "factory-predicted", ...predicted })
+			journal.append({ kind: "factory-predicted", ...predicted, teeRegistry: inputs.teeRegistry })
 			return { chain, journal }
 		}
 
 		const ours = landed(reference.l2.hub.address)
+		// A resume reads the registry it must pass from the prediction, not from a fresh deploy.
+		expect(recordedTeeRegistry(ours.journal)).toBe(inputs.teeRegistry)
 		const record = await deployGeneration(ours.chain.l1, ours.chain.l2, inputs, ours.journal)
 		expect(record).toEqual(reference)
 		// Nothing was sent: the factory step was adopted with no transaction of its own.
@@ -368,7 +418,7 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		const reference = await deployGeneration(clean.l1, clean.l2, inputs, cleanJournal)
 		expect(vi.mocked(clean.l1.wallet.deployContract)).toHaveBeenCalledWith(
 			expect.objectContaining({
-				args: [inputs.registry, reference.l2.hub.address, inputs.pool, inputs.guardianL1],
+				args: [inputs.registry, reference.l2.hub.address, inputs.pool, inputs.teeRegistry, inputs.guardianL1],
 			}),
 		)
 		const stepsBefore = (kind: string) =>
@@ -388,7 +438,9 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 			"implementation.INBOX": stranger,
 			"implementation.OUTBOX": stranger,
 			"implementation.ROLLUP_VERSION": ROLLUP.version + 1n,
+			"implementation.ROLLUP": stranger,
 			"implementation.POOL": stranger,
+			"implementation.TEE_REGISTRY": stranger,
 		}
 		// Every binding on the path that has no other check, and one each on the two paths that do: all
 		// three call the same assertion.

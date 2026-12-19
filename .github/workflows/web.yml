@@ -62,6 +62,8 @@ jobs:
               - 'packages/bridge-core/package.json'
               - 'packages/bridge-spec/src/**'
               - 'packages/bridge-spec/package.json'
+              - 'packages/tee-signer/src/**'
+              - 'packages/tee-signer/package.json'
               - 'packages/bridge-spec/vectors/v1.json'
               - 'packages/pool-client/src/**'
               - 'packages/pool-client/package.json'

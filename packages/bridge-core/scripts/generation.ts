@@ -65,6 +65,9 @@ export interface GenerationInputs {
 	/** The ASP registry the hub passes to every token it derives, as an Aztec address hex: zero in a
 	 *  generation without checked spends. Not `registry`, which is the L1 one. */
 	aspRegistry: string
+	/** The enclave registry every portal of this generation takes exit co-signatures from: fixed for the
+	 *  generation, so one whose keys no enclave holds lets no exit pay. Must hold code. */
+	teeRegistry: Address
 }
 
 export interface GenerationRecord {
@@ -162,14 +165,32 @@ interface FactoryPrediction {
 	implementation: Address
 }
 
+/**
+ * The enclave registry a journalled prediction binds, for a resume to pass again instead of deploying another;
+ * undefined before any prediction.
+ * @throws Error when the journal predicts a factory but names no registry, as journals did before it was kept
+ */
+export function recordedTeeRegistry(journal: DeployJournal): Address | undefined {
+	const predicted = findStep(journal, "factory-predicted")
+	if (!predicted) return undefined
+	if (predicted.teeRegistry === undefined)
+		throw new Error("the deploy journal predicts a factory but names no enclave registry for it; start a new one")
+	return lc(predicted.teeRegistry)
+}
+
 /** The implementation is the factory's own first CREATE (nonce 1 — a contract's nonce starts at 1),
- *  so both addresses are known before either exists. */
-async function predictFactory(l1: L1Ctx, journal: DeployJournal): Promise<FactoryPrediction> {
+ *  so both addresses are known before either exists. A resume must bind the registry the prediction did. */
+async function predictFactory(l1: L1Ctx, journal: DeployJournal, teeRegistry: Address): Promise<FactoryPrediction> {
 	const recorded = findStep(journal, "factory-predicted")
-	if (recorded) return { factory: lc(recorded.factory), implementation: lc(recorded.implementation) }
+	if (recorded) {
+		const bound = recordedTeeRegistry(journal)
+		if (bound !== lc(teeRegistry))
+			throw new Error(`this generation binds enclave registry ${bound}, not ${teeRegistry} — resume with ${bound}`)
+		return { factory: lc(recorded.factory), implementation: lc(recorded.implementation) }
+	}
 	const factory = lc(getContractAddress({ from: l1.account.address, nonce: await nonceOf(l1) }))
 	const implementation = lc(getContractAddress({ from: factory, nonce: 1n }))
-	journal.append({ kind: "factory-predicted", factory, implementation })
+	journal.append({ kind: "factory-predicted", factory, implementation, teeRegistry: lc(teeRegistry) })
 	return { factory, implementation }
 }
 
@@ -191,9 +212,9 @@ async function deployEvm(l1: L1Ctx, name: string, args: unknown[], nonce?: bigin
 	return { address: lc(receipt.contractAddress), txHash }
 }
 
-type RollupEndpoints = Pick<ExpectedBindings, "inbox" | "outbox" | "rollupVersion">
+type RollupEndpoints = Pick<ExpectedBindings, "rollup" | "inbox" | "outbox" | "rollupVersion">
 
-/** No portal exists while the factory step runs; one bound to another rollup, vault or owner is refused. */
+/** No portal exists while the factory step runs; one bound to another rollup, vault, enclave registry or owner is refused. */
 const expectedBindings = (
 	predicted: FactoryPrediction,
 	hub: string,
@@ -206,6 +227,7 @@ const expectedBindings = (
 	...rollup,
 	guardian: lc(inputs.guardianL1),
 	pool: lc(inputs.pool),
+	teeRegistry: lc(inputs.teeRegistry),
 	portals: [],
 })
 
@@ -257,7 +279,8 @@ async function deployFactory(
 			`the deployer's next CREATE is ${live}, not the predicted ${predicted.factory} — this generation is dead; start a new one`,
 		)
 	}
-	const { address, txHash } = await deployEvm(l1, "PortalFactory", [inputs.registry, hubAddress, inputs.pool, inputs.guardianL1], nonce)
+	const args = [inputs.registry, hubAddress, inputs.pool, inputs.teeRegistry, inputs.guardianL1]
+	const { address, txHash } = await deployEvm(l1, "PortalFactory", args, nonce)
 	assertSame(address, predicted.factory, "PortalFactory address")
 	await assertGenerationBindings(l1.pub, expected, "deployed factory")
 	// Entries stay paused: the factory starts them so, and opening them is the guardian's later call.
@@ -344,7 +367,7 @@ async function assertGeneration(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord):
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {
 	const aspRegistry = validAspRegistry(inputs.aspRegistry)
 	const { tokenClassId } = await publishClasses(l2, journal)
-	const predicted = await predictFactory(l1, journal)
+	const predicted = await predictFactory(l1, journal, inputs.teeRegistry)
 	const args = hubConstructorArgs(tokenClassId, predicted.factory, aspRegistry)
 	const hub = await deriveHub(tokenClassId, predicted.factory, aspRegistry)
 	// The hub deploys to the rollup this node follows, so the implementation must pin that one.

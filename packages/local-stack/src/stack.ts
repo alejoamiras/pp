@@ -9,6 +9,7 @@ import {
 	type StackBridgeBlock,
 	type UnopenedBridge,
 } from "@pp/bridge-core/deploy"
+import { deployLocalTeeRegistry } from "@pp/bridge-core/local-tee"
 import { anvilKey, type LocalNetwork, startLocalNetwork } from "@pp/bridge-core/sandbox"
 import { type PoolEnv, startPoolEnv } from "@pp/pp-env"
 import { type Address, createPublicClient, http, type PublicClient } from "viem"
@@ -220,12 +221,14 @@ type Booted = { runId: string; runDir: string; net: LocalNetwork; pool: PoolEnv 
  * the heartbeat starts after the manifest.
  */
 async function bridgeStep(o: StartStackOptions, faults: BootFaults, b: Booted, teardown: Teardown): Promise<StackBridgeBlock> {
+	const chain = { l1Rpc: b.net.anvilUrl, aztecNode: b.net.nodeUrl, deployerKey: anvilKey(BRIDGE_DEPLOYER_INDEX) }
+	// Before the generation: it predicts its factory from this key's nonce, which these sends move.
+	const teeRegistry = await deployLocalTeeRegistry(chain)
 	const u = await deployBridgeGeneration({
-		l1Rpc: b.net.anvilUrl,
-		aztecNode: b.net.nodeUrl,
+		...chain,
 		chainId: STACK_CHAIN_ID,
 		pool: { poolVault: b.pool.deployment.pool, asset: b.pool.asset },
-		deployerKey: anvilKey(BRIDGE_DEPLOYER_INDEX),
+		teeRegistry,
 		forceBlock: async () => {
 			await mineBlock(b.net.nodeUrl, o.signal)
 		},

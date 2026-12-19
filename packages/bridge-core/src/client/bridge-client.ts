@@ -18,6 +18,7 @@ import { exitPublicPayload } from "./exit-public"
 import { exitStatus } from "./exits"
 import {
 	type ExitContext,
+	type ExitCosigner,
 	type ExitNode,
 	type ExitReader,
 	exitReads,
@@ -148,13 +149,19 @@ export type ClientIo = {
  * waits, past which a sent transaction is reported `UNCERTAIN` and never sent again by itself, and
  * sets the L1 polling interval; it is copied here. `manifest` is `parseStackManifest`'s output: the
  * type alone admits an Aztec address outside the field, which the first read fails on as `RPC_FAILED`.
+ * `cosigner` signs each exit a settle sends; without one, such a settle fails with `COSIGNER_MISSING`.
  * @throws RangeError when a `timing` value is not a positive finite number
  * @throws BridgeClientError `DEPLOYMENT_MISMATCH` when the manifest carries no bridge
  */
-export function createBridgeClient(a: { manifest: StackManifest; journal: KeyValueStore; timing?: ClientTiming }): BridgeClient {
+export function createBridgeClient(a: {
+	manifest: StackManifest
+	journal: KeyValueStore
+	timing?: ClientTiming
+	cosigner?: ExitCosigner
+}): BridgeClient {
 	const timing = clientTiming(a.timing)
 	try {
-		return bridgeClientOver(a.manifest, clientIo(a.manifest, a.journal, timing), { timing })
+		return bridgeClientOver(a.manifest, clientIo(a.manifest, a.journal, timing), { timing, cosigner: a.cosigner })
 	} catch (e) {
 		throw translate(e)
 	}
@@ -186,7 +193,11 @@ export const l1Reader = (url: string, timing: ClientTiming) =>
  * ignored. Tests pass a short `timing` when a send must end before its transaction mines.
  * @throws RangeError when a `timing` value is not a positive finite number
  */
-export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { timing?: ClientTiming } = {}): BridgeClient {
+export function bridgeClientOver(
+	manifest: StackManifest,
+	io: ClientIo,
+	o: { timing?: ClientTiming; cosigner?: ExitCosigner } = {},
+): BridgeClient {
 	const timing = clientTiming(o.timing)
 	const named = namedDeployment(manifest)
 	const { reader, node, sponsorNode, store } = io
@@ -213,7 +224,14 @@ export function bridgeClientOver(manifest: StackManifest, io: ClientIo, o: { tim
 		receiptTimeoutMs,
 	})
 	const recordsContext = async (): Promise<RecordsContext> => ({ deployment: await deployment(), reader, node, store })
-	const exitContext = async (batch = false): Promise<ExitContext> => ({ deployment: await deployment(batch), reader, node, timing })
+	const { cosigner } = o
+	const exitContext = async (batch = false): Promise<ExitContext> => ({
+		deployment: await deployment(batch),
+		reader,
+		node,
+		timing,
+		cosigner,
+	})
 	const exits = <T>(f: (c: ExitContext) => Promise<T>, batch = false) => guarded(async () => f(await exitContext(batch)))
 	// `read` takes the request at the call, before anything awaits: an app that reuses a mutable
 	// form object or list would otherwise get a payload or batch other than the one its user

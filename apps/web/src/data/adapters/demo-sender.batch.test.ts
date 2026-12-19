@@ -88,18 +88,19 @@ describe("the local demo's sender, for a batch", () => {
 		expect(n.sent).toEqual([])
 	})
 
+	const COSIGN = { checkpointNumber: 3n, signature: `0x${"44".repeat(65)}` } as const
 	// Encoded with the portal's own ABI, so the sender's copy of the settle signatures cannot drift unseen.
 	const settle = (kind: "settleRagequit" | "settlePublicExit", payee: Address = ADDRESS) =>
 		kind === "settleRagequit"
 			? encodeFunctionData({
 					abi: PROCESSOR_PORTAL_ABI,
 					functionName: kind,
-					args: [payee, 5n, 7n, 1n, 1n, 0n, [`0x${"33".repeat(32)}`]],
+					args: [payee, 5n, 7n, 1n, 1n, 0n, [`0x${"33".repeat(32)}`], COSIGN],
 				})
 			: encodeFunctionData({
 					abi: PROCESSOR_PORTAL_ABI,
 					functionName: kind,
-					args: [payee, 5n, 1n, 1n, 1n, [`0x${"33".repeat(32)}`]],
+					args: [payee, 5n, 1n, 1n, 1n, [`0x${"33".repeat(32)}`], COSIGN],
 				})
 	const OTHER_PAYEE: Address = "0x000000000000000000000000000000000000dead"
 	const settles = (calls: Call[]) => ({ data: aggregate(calls), gas: "0x1e8480" })

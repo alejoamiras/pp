@@ -11,7 +11,7 @@ import { sendThrough } from "@pp/pp-env/send-path"
 import { isAddressEqual } from "viem"
 import { l1AddressOf, l2AddressOf } from "../accounts"
 import { deployBuildMismatch } from "../creation"
-import { assertDeployable, GuardError, readKeys } from "../guards"
+import { assertDeployable, GuardError, readKeys, teeRegistryFor } from "../guards"
 import { RUN_KEYS } from "../keys"
 import { checkOperator } from "../operator"
 import { BRIDGE_FIELDS } from "../schema"
@@ -28,6 +28,7 @@ await main(async () => {
 	assertDeployable(d)
 	const mismatch = deployBuildMismatch(mode, process.env)
 	if (mismatch) throw new GuardError("build", `the forge build is not the committed one: ${mismatch}`)
+	const teeRegistry = teeRegistryFor(d.network.l1ChainId)
 	const { L1_DEPLOYER_KEY, L2_DEPLOYER_SECRET } = readKeys(RUN_KEYS.deploy, mode, { env: process.env }, l1AddressOf)
 	const deployerKey = L1_DEPLOYER_KEY as `0x${string}`
 	const l2Secret = L2_DEPLOYER_SECRET as `0x${string}`
@@ -48,6 +49,7 @@ await main(async () => {
 		deployerKey,
 		guardian: d.expected.guardian,
 		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake },
+		teeRegistry,
 		dataDir,
 		l2Deployer: { secret: l2Secret, salt: SANDBOX_ACTOR_SALT },
 		proverEnabled: true,

@@ -12,7 +12,7 @@ let client: BridgeClient
 let b: ExitTicket[] = []
 
 describe("exit", () => {
-	it("E1 a ragequit settles on beats alone, and an identical exit in a later epoch stays ready while it does", async () => {
+	it("E1 a ragequit is refused unsigned, settles co-signed on beats alone, and an identical exit in a later epoch stays ready while it does", async () => {
 		await k.timed("E1", async () => {
 			const fx = await k.claimed(100n, [10n, 10n, 10n])
 			client = fx.client
@@ -31,7 +31,15 @@ describe("exit", () => {
 			expect(b.map(({ l2TxHash: _t, messageIndexInTx: _i, ...rest }) => rest)).toEqual([content, content])
 			await k.until(client, b[0]!, "ready")
 
-			await client.settle(a!, await sender(k.m))
+			const l1 = await sender(k.m)
+			// Without a signature the portal refuses the ragequit, and the ticket stays ready.
+			const unsigned = k.clientWith({ signExit: async () => "0x" })
+			await expect(unsigned.settle(a!, l1)).rejects.toMatchObject({
+				code: "SIMULATION_REVERTED",
+				revert: "ECDSAInvalidSignatureLength",
+			})
+			expect(await client.exitStatus(a!)).toBe("ready")
+			await client.settle(a!, l1)
 			expect(await client.exitStatus(a!)).toBe("settled")
 			expect(await client.exitStatus(b[0]!)).toBe("ready")
 			expect(await k.balanceOf(payee)).toBe(10n)

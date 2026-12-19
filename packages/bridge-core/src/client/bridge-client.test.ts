@@ -46,6 +46,8 @@ vi.mock("./exits-chain", async (actual) => ({
 const INBOX: Address = "0x00000000000000000000000000000000000000b3"
 const OUTBOX: Address = "0x00000000000000000000000000000000000000b4"
 const OTHER: Address = "0x00000000000000000000000000000000000000b5"
+const ROLLUP: Address = "0x00000000000000000000000000000000000000b2"
+const TEE_REGISTRY: Address = "0x00000000000000000000000000000000000000b7"
 const PORTAL_SLOT = await deriveStorageSlotInMap(tokenBridgeHubArtifact.storageLayout.portal_of!.slot, new Fr(7n))
 
 /** The hub's storage binds the asset to token 7 and records `portal` for it; the SponsoredFPC's balance is the other read. */
@@ -64,6 +66,8 @@ const BINDINGS: Record<string, unknown> = {
 	ROLLUP_VERSION: 1n,
 	FACTORY: manifest().bridge?.factory,
 	POOL: VAULT,
+	ROLLUP,
+	TEE_REGISTRY,
 	portalOf: PORTAL,
 	underlying: ASSET,
 }
@@ -111,6 +115,8 @@ function setup(o: Setup = {}) {
 		request,
 		getChainId: vi.fn(async () => o.chainId ?? 31337),
 		readContract,
+		// The client expects no enclave registry of its own, only one with code.
+		getCode: vi.fn(async (q: { address: Address }) => (q.address === TEE_REGISTRY ? "0x6001" : undefined)),
 		getLogs,
 		getBlockNumber,
 		waitForTransactionReceipt,
@@ -119,7 +125,7 @@ function setup(o: Setup = {}) {
 		getNodeInfo: vi.fn(async () => ({
 			l1ChainId: o.l1ChainId ?? 31337,
 			rollupVersion: o.rollupVersion ?? 1,
-			l1ContractAddresses: { inboxAddress: INBOX, outboxAddress: OUTBOX },
+			l1ContractAddresses: { rollupAddress: ROLLUP, inboxAddress: INBOX, outboxAddress: OUTBOX },
 		})),
 		getPublicStorageAt: vi.fn(storageWith(BigInt(PORTAL))),
 		// This commit's hub at HUB, its token everywhere else (the registry included, which need only exist).
@@ -167,6 +173,8 @@ describe("createBridgeClient", () => {
 		["a node on another rollup version", { rollupVersion: 2 }, "DEPLOYMENT_MISMATCH"],
 		["a portal bound to another hub", { reads: { L2_HUB: toHex(9n, { size: 32 }) } }, "DEPLOYMENT_MISMATCH"],
 		["a portal bound to another vault", { reads: { POOL: OTHER } }, "DEPLOYMENT_MISMATCH"],
+		["a portal bound to another rollup", { reads: { ROLLUP: OTHER } }, "DEPLOYMENT_MISMATCH"],
+		["a portal whose enclave registry holds no code", { reads: { TEE_REGISTRY: OTHER } }, "DEPLOYMENT_MISMATCH"],
 		["a portal the factory does not hold for the asset", { reads: { portalOf: OTHER } }, "DEPLOYMENT_MISMATCH"],
 		["a portal that is not the factory's clone for the asset", { reads: { IMPLEMENTATION: OTHER } }, "DEPLOYMENT_MISMATCH"],
 		["a manifest naming another L2 token than the hub binds", { token: toHex(8n, { size: 32 }) }, "DEPLOYMENT_MISMATCH"],
@@ -410,7 +418,7 @@ describe("createBridgeClient", () => {
 	})
 
 	it("offers no fee or payment option: every L2 transaction pays through the SponsoredFPC", () => {
-		expectTypeOf<keyof Parameters<typeof createBridgeClient>[0]>().toEqualTypeOf<"manifest" | "journal" | "timing">()
+		expectTypeOf<keyof Parameters<typeof createBridgeClient>[0]>().toEqualTypeOf<"manifest" | "journal" | "timing" | "cosigner">()
 		expectTypeOf<keyof ClientTiming>().toEqualTypeOf<"receiptTimeoutMs" | "pollingIntervalMs">()
 		expectTypeOf<keyof Parameters<typeof prepareBridgeSpend>[1]>().toEqualTypeOf<"note" | "amount" | "portal" | "recipient">()
 		expectTypeOf<keyof Parameters<BridgeClient["preflight"]>[0]>().toEqualTypeOf<"recipient" | "wallet">()

@@ -8,6 +8,7 @@
 import { createPublicClient, erc20Abi, http } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { createBridgeClient } from "../src/client/bridge-client"
+import { localCosigner } from "./local-cosigner"
 import { BridgeClientError } from "../src/client/errors"
 import { prepareBridgeSpend } from "../src/client/prepare"
 import { localManifest, untilReady } from "./ragequit"
@@ -26,7 +27,7 @@ async function smoke(m: ReturnType<typeof localManifest>, log: (line: string) =>
 	const o = await timed("seed", () => owner(m, seedOf(m), [DEPOSIT]))
 	const note = o.notes[0]!
 	const session = await sessionOf(m, o)
-	const client = createBridgeClient({ manifest: m, journal: memoryJournal() })
+	const client = createBridgeClient({ manifest: m, journal: memoryJournal(), cosigner: localCosigner(m) })
 	const d = await device(m)
 	try {
 		const holder = await account(d)

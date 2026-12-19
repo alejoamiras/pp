@@ -10,6 +10,7 @@ import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { computeFeePayerBalanceLeafSlot } from "@aztec-labs/protocol-contracts/fee-juice"
 import type { Frame, Locator, Page } from "@playwright/test"
 import { type BridgeClient, createBridgeClient, type ExitTicket, sponsoredFpcAddress } from "@pp/bridge-core"
+import { exitCosigner } from "../src/data/adapters/exit-cosigner"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import type { L1WalletControl } from "@pp/e2e-kit/fixtures/l1-wallet.ts"
 import { expect } from "@pp/e2e-kit/fixtures/test.ts"
@@ -220,7 +221,7 @@ export function stackClient(s: Seeded): BridgeClient {
 		setItem: (k: string, v: string) => void m.set(k, v),
 		removeItem: (k: string) => void m.delete(k),
 	}
-	return createBridgeClient({ manifest: s.manifest, journal })
+	return createBridgeClient({ manifest: s.manifest, journal, cosigner: exitCosigner(s.manifest) })
 }
 
 /** The Exits screen's row for `ticket`, keyed as the screen keys it: deployment, transaction, message index. */

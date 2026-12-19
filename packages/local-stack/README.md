@@ -12,10 +12,12 @@ bun run demo:smoke    # with the kept stack's PP_STACK_MANIFEST: bridge, claim, 
 
 It starts one anvil (chain 31337) and the Aztec 6.0.0 local network on it through bridge-core's
 sandbox harness. Then pp-env deploys the pool on that same anvil: the Poseidon libraries, the pool
-contracts, a 6-decimal test token and the mock ASP. The `bridge` step deploys one bridge generation
-for that token with entries paused (bridge-core's `@pp/bridge-core/deploy`), reads every binding
-back, checks that the hub is the v1 class and only then opens entries. The `seed` step registers
-the demo's pool user and gives it two approved notes of 100. By default the mock ASP also approves
+contracts, a 6-decimal test token and the mock ASP. The `bridge` step first deploys a mock-attested
+enclave registry holding the public dev enclave key (`@pp/bridge-core/local-tee`, which refuses any
+chain but 31337 over loopback), then one bridge generation bound to it, for that token, with entries
+paused (bridge-core's `@pp/bridge-core/deploy`); it reads every binding back, checks that the hub
+is the v1 class and only then opens entries. The `seed` step registers the demo's pool user and
+gives it two approved notes of 100. By default the mock ASP also approves
 every later deposit it can bind to its commitment, so a deposit made from the page turns approved
 without a test or a person approving it; it posts those roots from a postman key on the mnemonic's
 second account path, which pp-env funds and grants the postman role. `--no-auto-approve` turns that off for suites that approve

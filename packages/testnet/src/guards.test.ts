@@ -16,6 +16,7 @@ import {
 	type GuardError,
 	type Mode,
 	readKeys,
+	teeRegistryFor,
 } from "./guards"
 import { generateKey, keyFilePath } from "./keyfile"
 import { redact } from "./redact"
@@ -160,6 +161,10 @@ describe("the guards", () => {
 		expect(() => assertDeployable(fresh)).not.toThrow()
 		expect(() => assertDeployable({ ...fresh, bridge: recorded.bridge })).toThrow(refusedBy("bridge"))
 		expect(() => assertDeployable({ expected: recorded.expected })).toThrow(refusedBy("expected"))
+	})
+
+	it("names no enclave registry on any chain, so no generation is deployed bound to one that cannot co-sign", () => {
+		for (const chainId of [11155111, 31337]) expect(() => teeRegistryFor(chainId)).toThrow(refusedBy("enclave"))
 	})
 
 	it("pins live URLs by equality and keeps a rehearsal on loopback and chain 31337", () => {

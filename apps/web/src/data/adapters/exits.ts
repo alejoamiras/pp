@@ -14,6 +14,7 @@ import {
 	type TicketEvent,
 } from "@pp/bridge-core"
 import type { Address, Hex } from "viem"
+import { exitCosigner } from "#exit-cosigner"
 import type { StackManifestJson } from "../../build/target"
 import { registeredBy } from "../capabilities"
 import { BridgeFailure } from "../errors"
@@ -59,7 +60,7 @@ const bodyUnder = (token: AztecAddress, b: TicketEvent["body"]): ExitBody => ({ 
 /** One bridge client over the manifest that keeps no journal, shared by the exits and both withdrawals. */
 export function exitClient(json: StackManifestJson): BridgeClient {
 	const manifest = parseStackManifest(json)
-	return createBridgeClient({ manifest, journal: NO_JOURNAL, timing: bridgeTiming(manifest) })
+	return createBridgeClient({ manifest, journal: NO_JOURNAL, timing: bridgeTiming(manifest), cosigner: exitCosigner(manifest) })
 }
 
 /** Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. */

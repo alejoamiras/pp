@@ -34,7 +34,7 @@ import { assertV1Hub } from "./v1-hub"
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
 
-export type OpenL1 = Pick<PublicClient, "readContract" | "getBlock" | "getChainId">
+export type OpenL1 = Pick<PublicClient, "readContract" | "getCode" | "getBlock" | "getChainId">
 
 /** The node reads the check makes; the full node client satisfies it. */
 export interface OpenNode {
@@ -71,6 +71,8 @@ export interface OpenContext {
 		guardian: Address
 		pool: Address
 		rollup: ExpectedRollup
+		/** The deploy's enclave registry input; absent, the implementation's need only hold code. */
+		teeRegistry?: Address
 		registryRoles?: RegistryRoles
 	}
 }
@@ -168,10 +170,11 @@ async function checkRegistry(c: OpenContext): Promise<void> {
 /**
  * Reads only, and throws at the first disagreement, in order: chain ids; the L1 registry's canonical
  * rollup, its Inbox, Outbox and version, and the node's, all equal to `expected.rollup`; every factory
- * and implementation binding (the implementation is the factory's nonce-1 CREATE) and every portal;
- * the hub address recomputed from its constructor arguments, and its v1 class; each given L2 token's
- * binding, the portal the hub records for it, and its published class; the registry's class and, when given, its roles; no pending owner; and
- * that head still canonical. Every L1 read is at one head's hash.
+ * and implementation binding (the implementation is the factory's nonce-1 CREATE), its rollup and
+ * enclave registry included, and every portal; the hub address recomputed from its constructor
+ * arguments, and its v1 class; each given L2 token's binding, the portal the hub records for it, and its
+ * published class; the registry's class and, when given, its roles; no pending owner; and that head
+ * still canonical. Every L1 read is at one head's hash.
  * @throws OpenRefusedError, BindingMismatchError or LegacyHubError; a failed read rejects with its own error.
  */
 export async function checkBeforeOpen(c: OpenContext): Promise<void> {
@@ -187,10 +190,12 @@ export async function checkBeforeOpen(c: OpenContext): Promise<void> {
 			implementation: getContractAddress({ from: c.factory, nonce: 1n }),
 			hub: c.hub,
 			guardian: c.expected.guardian,
+			rollup: r.rollup,
 			inbox: r.inbox,
 			outbox: r.outbox,
 			rollupVersion: r.rollupVersion,
 			pool: c.expected.pool,
+			teeRegistry: c.expected.teeRegistry,
 			portals: c.portals.map((p) => ({ token: p.asset, portal: p.portal })),
 		},
 		"open",
