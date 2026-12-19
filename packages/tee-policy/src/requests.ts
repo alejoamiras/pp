@@ -1,7 +1,7 @@
 /**
  * The schemas a policy request is parsed with, from the JSON `jsonStringify` (`@aztec-labs/foundation/json-rpc`)
- * writes. They check shape and size only, and no value is judged here, which is the policy's work. Every array is
- * bounded, and every value these schemas name is taken only at its canonical length. The Aztec schemas reused whole,
+ * writes. They check shape and size, and judge one rule only: a link core must be one `linkPreimageV1` takes. Every
+ * other value is the policy's to judge. Every array is bounded, and every value these schemas name is taken only at its canonical length. The Aztec schemas reused whole,
  * `BlockHeader.schema` and the hints', bound their arrays but not their strings, and `asp.liveness` has no form yet,
  * so the transport bounds each request's size.
  */

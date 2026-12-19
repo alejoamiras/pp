@@ -28,8 +28,8 @@ async function twoComplete(logs: readonly bigint[][], token: Hex): Promise<boole
 }
 
 /**
- * The one S1 a transaction's private logs carry for `token`, in effect order. Logs under the tag that split into two
- * complete S1s are `many`; anything else under the tag that is not one S1 is `malformed`.
+ * The one S1 a transaction's private logs carry for `token`, in effect order. Logs under the tag that start with two
+ * complete S1s are `many`, whatever follows them; anything else under the tag that is not one S1 is `malformed`.
  */
 export async function oneS1(privateLogs: readonly Pick<PrivateLog, "getEmittedFields">[], token: Hex): Promise<OneS1> {
 	const tag = await validitySiloedTagV1(token)

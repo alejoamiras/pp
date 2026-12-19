@@ -36,6 +36,11 @@ const CASES: (Negative | Pending)[] = [
 	},
 	{
 		code: "S2_LINK_MALFORMED",
+		why: "core's chain id is larger than Aztec's actors hold",
+		request: (r) => ({ ...r, core: { ...r.core, chainId: BigInt(Number.MAX_SAFE_INTEGER) + 1n } }),
+	},
+	{
+		code: "S2_LINK_MALFORMED",
 		why: "core's rollup version is larger than Aztec's actors hold",
 		request: (r) => ({ ...r, core: { ...r.core, rollupVersion: BigInt(Number.MAX_SAFE_INTEGER) + 1n } }),
 	},

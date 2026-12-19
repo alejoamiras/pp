@@ -118,7 +118,7 @@ export function enclaveReach(repo: Repo): string[] {
 	).map((line) => `${line} names a workspace other than ${SPEC_NAME}`)
 	const files = [...reached(repo, ENCLAVE)]
 	const strays = files
-		.filter((f) => !f.startsWith(ENCLAVE) && !f.startsWith(POLICY) && !SPEC_FILES.includes(f))
+		.filter((f) => !f.startsWith(ENCLAVE) && !f.startsWith(POLICY_SRC) && !SPEC_FILES.includes(f))
 		.map((f) => `${f} is in reach of ${ENCLAVE}`)
 	return [...declared, ...policyDeclared, ...strays, ...unresolvedEdges(repo, files)]
 }
@@ -265,6 +265,8 @@ describe("the fence's checks catch a violation", () => {
 				devDependencies: { "@pp/tee-signer": "workspace:*" },
 			}),
 			"packages/tee-enclave/src/x.ts": `import { o } from "@pp/other/x"\nimport "@pp/missing"\nimport "./gone"\nimport "../../tee-signer/src/x"\nexport { o }`,
+			"packages/tee-enclave/src/y.ts": `import { f } from "../../tee-policy/fixtures/f"\nexport { f }`,
+			"packages/tee-policy/fixtures/f.ts": "export const f = 1",
 		})
 		const names = (entry: string) =>
 			`packages/tee-enclave/package.json dependencies ${entry} names a workspace other than itself and @pp/tee-policy`
@@ -277,6 +279,7 @@ describe("the fence's checks catch a violation", () => {
 			`packages/tee-enclave/package.json optionalDependencies "@pp/tee-policy": "file:vendor/other" names a workspace other than itself and @pp/tee-policy`,
 			"packages/tee-enclave/src/x.ts imports ./gone, which the walk cannot resolve",
 			"packages/tee-enclave/src/x.ts imports @pp/missing, which the walk cannot resolve",
+			"packages/tee-policy/fixtures/f.ts is in reach of packages/tee-enclave/",
 			"packages/tee-signer/src/x.ts is in reach of packages/tee-enclave/",
 		])
 	})
