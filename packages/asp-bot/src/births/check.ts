@@ -1,4 +1,5 @@
 import type { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import type { Anchoring } from "@pp/bridge-core/tx-effect"
 import { aspLeaf, BN254_P } from "@pp/bridge-spec"
 import { birthId, birthLabel, siloedBirthNullifier, siloedRequestCompletion, siloedRequestEphemeralNullifier } from "@pp/bridge-spec/birth"
 
@@ -17,9 +18,6 @@ export type LabelledLog = PaidLog & { label: bigint }
 
 /** A `RequestPaid` event as the node's event endpoint reports it, which only points at a candidate payment. */
 export type RequestPaid = PaidLog & { txHash: string; block: number }
-
-/** Whether a transaction's effect is in its block, and that block is the scan's pin or one of its ancestors. */
-export type Anchoring = "ok" | "not_ancestor" | "not_in_block"
 
 /** The block an event was found in, as its finder reports it: the PXE gives its hash, the node's log query only its number. */
 export type Inclusion = { block: number; hash?: string }

@@ -5,84 +5,24 @@ import { TxExecutionResult, TxHash } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { DomainSeparator } from "@aztec-labs/constants"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
-import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { computeRootFromSiblingPath } from "@aztec-labs/foundation/trees"
+import type { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { type ContractArtifact, decodeFromAbi, type EventMetadataDefinition } from "@aztec-labs/stdlib/abi"
 import { BlockHash } from "@aztec-labs/stdlib/block"
-import { computeLogTag, computeMerkleHash } from "@aztec-labs/stdlib/hash"
+import { computeLogTag } from "@aztec-labs/stdlib/hash"
 import { type LogCursor, type LogResult, Tag } from "@aztec-labs/stdlib/logs"
-import { type BlockHeader, type TxEffect, type TxReceipt, verifyTxEffectMembershipWitness } from "@aztec-labs/stdlib/tx"
-import type { Anchoring, BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
+import type { TxEffect } from "@aztec-labs/stdlib/tx"
+import type { BirthAnnouncement, PaidLog, Receipt, RequestPaid, ShieldDebited } from "./check"
+import { effectAnchorer, PinHeaderMissingError } from "@pp/bridge-core/tx-effect"
 import { BN254_P } from "@pp/bridge-spec"
 import { eventMeta } from "./events"
 import { allPages } from "./pages"
-import type { BirthPin, BirthSource } from "./source"
+import type { BirthSource } from "./source"
 import { fixed } from "../error-text"
 
 type RawDebit = { birth_id: bigint; owner: AztecAddress; amount: bigint }
 type RawPaid = { commitment: bigint; payer: AztecAddress; amount: bigint; eph_x: bigint; intake: AztecAddress }
 
 const paidLog = (r: RawPaid): PaidLog => ({ commitment: r.commitment, payer: r.payer, amount: r.amount, ephX: r.eph_x, intake: r.intake })
-
-const archiveHash = async (l: Buffer, r: Buffer) => (await computeMerkleHash(Fr.fromBuffer(l), Fr.fromBuffer(r))).toBuffer()
-
-/**
- * Proves blocks and transactions against a pin with the node's witnesses and checks each one itself: a block is
- * the pin or in the pin's archive, and a transaction's effect, nullifiers and logs included, is a leaf of its
- * block's tx-effects tree.
- */
-function anchorer(node: AztecNode) {
-	/** The header of the block hashed `hash`, refused unless it hashes to it. */
-	const headerOf = async (hash: BlockHash): Promise<BlockHeader | undefined> => {
-		const data = await node.getBlockData({ hash })
-		return data && (await data.header.hash()).equals(hash) ? data.header : undefined
-	}
-	let pinned: { pin: BirthPin; header: Promise<BlockHeader> } | undefined
-	const pinHeader = (pin: BirthPin) => {
-		if (pinned?.pin.hash !== pin.hash || pinned.pin.number !== pin.number) {
-			const header = headerOf(BlockHash.fromString(pin.hash)).then((h) => {
-				if (h?.getBlockNumber() !== pin.number) throw fixed(new Error(`node: no header for the pinned block ${pin.number}`))
-				return h
-			})
-			// A failed read is not kept: the local network can hold one pin for many scans.
-			header.catch(() => {
-				if (pinned?.header === header) pinned = undefined
-			})
-			pinned = { pin, header }
-		}
-		return pinned.header
-	}
-	/**
-	 * The verified header of block `hash` when it is the pin or in the pin's archive; `absent` when the node
-	 * gives no witness that folds to the pin's archive, `headerless` when it does but has no header for it.
-	 */
-	const ancestor = async (pin: BirthPin, hash: BlockHash): Promise<BlockHeader | "absent" | "headerless"> => {
-		const top = await pinHeader(pin)
-		const pinHash = BlockHash.fromString(pin.hash)
-		if (hash.equals(pinHash)) return top
-		// Against the pin's `lastArchive`: the archive just before the pin itself.
-		const w = await node.getBlockHashMembershipWitness({ hash: pinHash }, hash)
-		if (!w) return "absent"
-		const path = w.siblingPath.map((s) => s.toBuffer())
-		const root = await computeRootFromSiblingPath(hash.toBuffer(), path, Number(w.leafIndex), archiveHash)
-		if (!Fr.fromBuffer(root).equals(top.lastArchive.root)) return "absent"
-		return (await headerOf(hash)) ?? "headerless"
-	}
-	/** Whether tx `asked`, which the node's receipt `r` says is in a block with `effect`, stands as of `pin`. */
-	const anchored = async (pin: BirthPin, asked: TxHash, r: TxReceipt): Promise<Anchoring> => {
-		const effect = r.txEffect
-		if (!effect || !r.blockHash || r.blockNumber === undefined || r.blockNumber > pin.number) return "not_ancestor"
-		const header = await ancestor(pin, r.blockHash)
-		if (typeof header === "string" || header.getBlockNumber() !== r.blockNumber) return "not_ancestor"
-		// The leaf binds the effect's own tx hash: another tx's effect from the same block must not stand in.
-		if (!effect.txHash.equals(asked)) return "not_in_block"
-		const w = await node.getTxEffectMembershipWitness(asked)
-		if (w?.blockNumber !== r.blockNumber) return "not_in_block"
-		const leaf = await effect.computeTxEffectsTreeLeaf()
-		return (await verifyTxEffectMembershipWitness(leaf, w, header.txEffectsTreeRoot)) ? "ok" : "not_in_block"
-	}
-	return { ancestor, anchored }
-}
 
 /**
  * The intake's births through the bot's PXE, which holds the intake's keys and the tokens' instances,
@@ -107,7 +47,14 @@ export async function liveBirthSource(o: {
 	const [paidTag, debitTag] = await Promise.all(
 		[paid, debited].map((m) => computeLogTag(m.eventSelector.toField(), DomainSeparator.EVENT_LOG_TAG)),
 	)
-	const { ancestor, anchored } = anchorer(o.node)
+	const proofs = effectAnchorer(o.node)
+	// The reader's own error names a block number only, so its words are safe to log whole.
+	const marked = <T>(read: Promise<T>) =>
+		read.catch((e: unknown) => {
+			throw e instanceof PinHeaderMissingError ? fixed(e) : e
+		})
+	const anchored = (...a: Parameters<typeof proofs.anchored>) => marked(proofs.anchored(...a))
+	const ancestor = (...a: Parameters<typeof proofs.ancestor>) => marked(proofs.ancestor(...a))
 	/** `token`'s `meta` events in `effect`, decoded from the effect itself; each field of the event is one log field. */
 	const own = <T>(token: AztecAddress, effect: TxEffect, meta: EventMetadataDefinition, tag: Fr): T[] =>
 		effect.publicLogs
