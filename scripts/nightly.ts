@@ -328,6 +328,16 @@ export const SUITES: Suite[] = [
 		expected: 6,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
+	// The policy's per-label conservation and its settle check's exit multiset and field binding, at ten times their
+	// pull-request runs; about 23 seconds locally.
+	boundedSuite({
+		name: "tee-policy-properties",
+		cwd: "packages/tee-policy",
+		argv: ["bun", "run", "test", "src/conservation.property.test.ts", "src/settle.property.test.ts"],
+		minutes: 4,
+		expected: 7,
+		env: { FC_RUNS_SCALE: "10" },
+	}),
 	// packages/sepolia-fork owns the cases: the bridge's L1 side against the live Sepolia pool and Aztec
 	// testnet Inbox, on an anvil fork of a pinned block. Not bounded here: the runner starts its own process
 	// group and enforces its own deadline with teardown. The workflow has fetched the pool already.
@@ -475,7 +485,7 @@ export const JOBS: Job[] = [
 	{ name: "enclave-reproducible", minutes: 20, suites: ["enclave-reproducible"] },
 	{
 		name: "short-suites",
-		// The bounded suites' bounds alone sum to 57 minutes; at their measured times all twelve take about 8.
+		// The bounded suites' bounds alone sum to 63 minutes; at their measured times all thirteen take about 9.
 		minutes: 75,
 		suites: [
 			"bridge-l1-fuzz-invariant",
@@ -486,6 +496,7 @@ export const JOBS: Job[] = [
 			"asp-bot-properties",
 			"web-properties",
 			"testnet-properties",
+			"tee-policy-properties",
 			"sepolia-fork",
 			"testnet-fork-rehearsal",
 			"testnet-send-faults-rehearsal",

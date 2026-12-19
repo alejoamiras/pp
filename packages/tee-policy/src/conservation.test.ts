@@ -1,0 +1,150 @@
+import { Fr } from "@aztec-labs/aztec.js/fields"
+import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
+import { describe, expect, it } from "vitest"
+import { checkConservation, type Flows } from "./conservation"
+import { VALIDITY_REFUSALS, type ValidityRefusal, ValidityRefusedError } from "./refusals"
+
+/** Two labels in, a change note for each, and one pair exit carrying the rest of both. */
+const PAIR: Flows = {
+	inputs: [
+		{ label: 1n, value: 30n, nullifier: 11n },
+		{ label: 2n, value: 50n, nullifier: 12n },
+	],
+	outputs: [
+		{ label: 1n, value: 10n, siloedHash: 101n },
+		{ label: 2n, value: 20n, siloedHash: 102n },
+	],
+	exits: [
+		[
+			{ label: 1n, value: 20n },
+			{ label: 2n, value: 30n },
+		],
+	],
+}
+
+const refusalOf = (flows: Flows): ValidityRefusal | undefined => {
+	try {
+		checkConservation(flows)
+		return undefined
+	} catch (err) {
+		if (err instanceof ValidityRefusedError) return err.code
+		throw err
+	}
+}
+
+const range = (n: number, from: bigint) => Array.from({ length: n }, (_, i) => from + BigInt(i))
+const outputsOf = (n: number) => range(n, 1n).map((h) => ({ label: 1n, value: 1n, siloedHash: h }))
+const inputsOf = (n: number) => range(n, 1n).map((nullifier) => ({ label: 1n, value: 1n, nullifier }))
+
+const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
+	{ why: "more inputs than a tx has nullifiers", code: "S1_TOO_MANY", flows: { ...PAIR, inputs: inputsOf(MAX_NULLIFIERS_PER_TX + 1) } },
+	{ why: "more outputs than a tx holds", code: "S1_TOO_MANY", flows: { ...PAIR, outputs: outputsOf(MAX_NOTE_HASHES_PER_TX + 1) } },
+	{
+		why: "more exit messages than a tx holds",
+		code: "S1_TOO_MANY",
+		flows: { ...PAIR, exits: Array.from({ length: MAX_L2_TO_L1_MSGS_PER_TX + 1 }, () => [{ label: 1n, value: 1n }]) },
+	},
+	{ why: "no input", code: "S1_NO_NULLIFIER", flows: { inputs: [], outputs: [], exits: [] } },
+	{
+		why: "one note counted twice, under one nullifier, with a change note that takes both",
+		code: "S1_NULLIFIER_REPEATED",
+		flows: { ...PAIR, inputs: [PAIR.inputs[0]!, ...PAIR.inputs], outputs: [{ ...PAIR.outputs[0]!, value: 40n }, PAIR.outputs[1]!] },
+	},
+	{
+		why: "two notes under one nullifier",
+		code: "S1_NULLIFIER_REPEATED",
+		flows: { ...PAIR, inputs: PAIR.inputs.map((i) => ({ ...i, nullifier: 11n })) },
+	},
+	{
+		why: "two outputs under one siloed hash",
+		code: "S1_OUTPUT_REPEATED",
+		flows: { ...PAIR, outputs: PAIR.outputs.map((o) => ({ ...o, siloedHash: 101n })) },
+	},
+	{
+		why: "a zero label, on both sides",
+		code: "S1_LABEL_RANGE",
+		flows: {
+			...PAIR,
+			inputs: [{ ...PAIR.inputs[0]!, label: 0n }, PAIR.inputs[1]!],
+			outputs: [{ ...PAIR.outputs[0]!, label: 0n }, PAIR.outputs[1]!],
+		},
+	},
+	{
+		why: "a label at the field modulus",
+		code: "S1_LABEL_RANGE",
+		flows: {
+			...PAIR,
+			inputs: [{ label: Fr.MODULUS, value: 10n, nullifier: 13n }, ...PAIR.inputs],
+			outputs: [...PAIR.outputs, { label: Fr.MODULUS, value: 10n, siloedHash: 103n }],
+		},
+	},
+	{
+		why: "a zero output beside an unchanged balance",
+		code: "S1_VALUE_RANGE",
+		flows: { ...PAIR, outputs: [...PAIR.outputs, { label: 1n, value: 0n, siloedHash: 103n }] },
+	},
+	{
+		why: "an exit part of 2^128, balanced by an input of it",
+		code: "S1_VALUE_RANGE",
+		flows: {
+			...PAIR,
+			inputs: [...PAIR.inputs, { label: 3n, value: 2n ** 128n, nullifier: 13n }],
+			exits: [...PAIR.exits, [{ label: 3n, value: 2n ** 128n }]],
+		},
+	},
+	{
+		why: "a change note moved to the other label",
+		code: "S1_UNBALANCED",
+		flows: { ...PAIR, outputs: [{ ...PAIR.outputs[0]!, label: 2n }, PAIR.outputs[1]!] },
+	},
+	{
+		why: "an exit part one more than its label has left",
+		code: "S1_UNBALANCED",
+		flows: { ...PAIR, exits: [[{ label: 1n, value: 21n }, PAIR.exits[0]![1]!]] },
+	},
+	{
+		why: "a ragequit of another label than the note it burns",
+		code: "S1_UNBALANCED",
+		flows: { inputs: [{ label: 1n, value: 5n, nullifier: 11n }], outputs: [], exits: [[{ label: 2n, value: 5n }]] },
+	},
+]
+
+describe("per-label conservation", () => {
+	it("takes a pair exit with change on both labels, a claim into one note, and a ragequit of a whole note", () => {
+		expect(refusalOf(PAIR)).toBeUndefined()
+		const claim: Flows = {
+			inputs: [{ label: 7n, value: 9n, nullifier: 1n }],
+			outputs: [{ label: 7n, value: 9n, siloedHash: 1n }],
+			exits: [],
+		}
+		const ragequit: Flows = {
+			inputs: [{ label: 7n, value: 9n, nullifier: 1n }],
+			outputs: [],
+			exits: [[{ label: 7n, value: 9n }]],
+		}
+		expect([refusalOf(claim), refusalOf(ragequit)]).toEqual([undefined, undefined])
+	})
+
+	it("takes the bounds themselves: a label of p - 1, an amount of 2^128 - 1, and a tx's full counts", () => {
+		const top = Fr.MODULUS - 1n
+		const edge: Flows = {
+			inputs: [{ label: top, value: 2n ** 128n - 1n, nullifier: 1n }],
+			outputs: [{ label: top, value: 2n ** 128n - 1n, siloedHash: 1n }],
+			exits: [],
+		}
+		const full: Flows = {
+			inputs: inputsOf(MAX_NULLIFIERS_PER_TX),
+			outputs: outputsOf(MAX_NOTE_HASHES_PER_TX - MAX_L2_TO_L1_MSGS_PER_TX),
+			exits: Array.from({ length: MAX_L2_TO_L1_MSGS_PER_TX }, () => [{ label: 1n, value: 1n }]),
+		}
+		expect([refusalOf(edge), refusalOf(full)]).toEqual([undefined, undefined])
+	})
+
+	it.each(CASES)("refuses $why with $code", ({ code, flows }) => {
+		expect(refusalOf(flows)).toBe(code)
+	})
+
+	it("has a case for every validity refusal code", () => {
+		expect([...new Set(CASES.map((c) => c.code))].sort()).toEqual([...VALIDITY_REFUSALS].sort())
+	})
+})

@@ -201,11 +201,28 @@ export type SettleWorld = Awaited<ReturnType<typeof settleWorld>>
 
 /**
  * `w`'s request proven against the next checkpoint's archive instead: the same chain with block 5 appended, so the same
- * T, anchor and registration, under checkpoint 8 and another root.
+ * T, anchor and registration, under checkpoint 8 and another root. With `registrationInNext`, block 5's L1→L2 tree
+ * has grown by one message past the registration, and `reg` proves the registration from block 5 instead of block 4.
  */
-export async function nextCheckpoint(w: SettleWorld): Promise<SettleRequestV2> {
+export async function nextCheckpoint(w: SettleWorld, { registrationInNext = false } = {}): Promise<SettleRequestV2> {
 	const tAt = w.request.tx.archiveMembershipWitness.leafIndex
-	const next = headerAt(5, { lastArchive: new AppendOnlyTreeSnapshot(w.archive.root, TreeLeafIndex(5)) })
+	const regAt = w.request.reg.leaf.leafIndex
+	const grown = await sparseTree(
+		L1_TO_L2_MSG_TREE_HEIGHT,
+		new Map([
+			[regAt, w.key],
+			[regAt + 1n, new Fr(7n)],
+		]),
+	)
+	const next = headerAt(5, {
+		lastArchive: new AppendOnlyTreeSnapshot(w.archive.root, TreeLeafIndex(5)),
+		...(registrationInNext && {
+			state: new StateReference(
+				new AppendOnlyTreeSnapshot(grown.root, TreeLeafIndex(Number(regAt) + 2)),
+				PartialStateReference.empty(),
+			),
+		}),
+	})
 	const archive = await sparseTree(
 		ARCHIVE_HEIGHT,
 		new Map([
@@ -223,7 +240,12 @@ export async function nextCheckpoint(w: SettleWorld): Promise<SettleRequestV2> {
 		archiveRoot: archive.root.toString() as Hex,
 		tx: { ...r.tx, archiveMembershipWitness: new MembershipWitness(ARCHIVE_HEIGHT, tAt, path(tAt)) },
 		anchor: { ...r.anchor, siblingPath: path(2n) },
-		reg: { ...r.reg, archive: { ...r.reg.archive, siblingPath: path(4n) } },
+		reg: registrationInNext
+			? {
+					archive: { header: next, siblingPath: path(5n) },
+					leaf: new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, regAt, grown.path(regAt) as never),
+				}
+			: { ...r.reg, archive: { ...r.reg.archive, siblingPath: path(4n) } },
 	}
 }
 
