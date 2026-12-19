@@ -74,6 +74,16 @@ COPY packages/tee-signer/package.json /app/packages/tee-signer/package.json
 COPY packages/testnet/package.json /app/packages/testnet/package.json
 COPY packages/tee-policy/package.json /app/packages/tee-policy/package.json
 COPY packages/tee-policy/src /app/packages/tee-policy/src
+# The bridge-spec files the policy loads, each by name (SPEC_FILES, scripts/ci-cd/enclave-closure.ts), so an edit to
+# any other bridge-spec file leaves the image's bytes alone.
+COPY packages/bridge-spec/src/aztec/da.ts /app/packages/bridge-spec/src/aztec/da.ts
+COPY packages/bridge-spec/src/aztec/link.ts /app/packages/bridge-spec/src/aztec/link.ts
+COPY packages/bridge-spec/src/aztec/register-signer.ts /app/packages/bridge-spec/src/aztec/register-signer.ts
+COPY packages/bridge-spec/src/aztec/validity.ts /app/packages/bridge-spec/src/aztec/validity.ts
+COPY packages/bridge-spec/src/cosign.ts /app/packages/bridge-spec/src/cosign.ts
+COPY packages/bridge-spec/src/encode.ts /app/packages/bridge-spec/src/encode.ts
+COPY packages/bridge-spec/src/fields.ts /app/packages/bridge-spec/src/fields.ts
+COPY packages/bridge-spec/src/tags.ts /app/packages/bridge-spec/src/tags.ts
 COPY packages/tee-enclave/package.json /app/packages/tee-enclave/package.json
 COPY packages/tee-enclave/src /app/packages/tee-enclave/src
 
@@ -133,6 +143,7 @@ COPY --from=nsm-attest-builder /build/target/x86_64-unknown-linux-musl/release/n
 
 COPY --from=builder /app/node_modules /app/node_modules
 COPY --from=builder /app/packages/tee-policy /app/packages/tee-policy
+COPY --from=builder /app/packages/bridge-spec /app/packages/bridge-spec
 COPY --from=builder /app/packages/tee-enclave /app/packages/tee-enclave
 
 ENV HARDWARE_CONCURRENCY=1 \

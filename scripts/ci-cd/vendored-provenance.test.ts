@@ -25,6 +25,10 @@ const AUTHORED_TS = [
 	"packages/tee-policy/src/refusals.ts",
 	"packages/tee-policy/src/requests.ts",
 	"packages/tee-policy/src/requests.test.ts",
+	"packages/tee-policy/src/s1.ts",
+	"packages/tee-policy/src/s1.test.ts",
+	"packages/tee-policy/src/settle.ts",
+	"packages/tee-policy/src/settle.test.ts",
 ]
 const ENCLAVE = ["enclave", "scripts/enclave/build-enclave.sh"]
 /** Files under ENCLAVE this repository wrote; every other file there is vendored. */

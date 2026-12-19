@@ -8,9 +8,6 @@
  * strings by UTF-16 code unit, so a byte-level mismatch on a non-ASCII `name()` would produce an
  * unconsumable message. The factory sanitizes to printable ASCII before committing the word.
  */
-import { computeSecretHash } from "@aztec-labs/stdlib/hash"
-import { Fr } from "@aztec-labs/aztec.js/fields"
-
 const strip0x = (h: string): string => (h.startsWith("0x") || h.startsWith("0X") ? h.slice(2) : h)
 
 /** ABI word: a hex value right-aligned in 32 bytes (64 hex chars). */
@@ -29,14 +26,6 @@ async function sha256ToField(data: Uint8Array<ArrayBuffer>): Promise<string> {
 	let hex = ""
 	for (const b of digest) hex += b.toString(16).padStart(2, "0")
 	return `0x00${hex.slice(0, 62)}`
-}
-
-/** Registration is permissionless: its consumption secret is a public constant. */
-export const REGISTER_SECRET = 0n
-
-/** `compute_secret_hash([0])` — the Poseidon2 secret hash the factory hard-codes. */
-export function registerSecretHash(): Promise<Fr> {
-	return computeSecretHash(new Fr(REGISTER_SECRET))
 }
 
 /** `keccak256("register(address,address,bytes32,bytes32,uint8)")[:4]` — verify with `cast sig`. */

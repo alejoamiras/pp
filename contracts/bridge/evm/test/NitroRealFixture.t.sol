@@ -4,6 +4,8 @@ pragma solidity >=0.8.27;
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ECDSA} from "@oz/utils/cryptography/ECDSA.sol";
+import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
+import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
 
 import {Errors} from "../src/tee/Errors.sol";
@@ -72,6 +74,53 @@ contract NitroRealFixtureTest is Test {
 
         bytes32 digest = vm.parseJsonBytes32(json, ".golden.digest");
         assertEq(ECDSA.recover(digest, vm.parseJsonBytes(json, ".golden.signature")), tee);
+    }
+
+    /// `_recordTee` sends the `register_signer` message the spec derives for the attested key (`registerSigner[0]` of
+    /// the TS vectors), and every vector's leaf is `Hash.sha256ToField(L1ToL2Msg)` of its message, the hashing
+    /// `Inbox.sendL2Message` applies (`CapturingInbox` records the message and hashes nothing). Named after its
+    /// section, so the vectors' mutation run reads it.
+    function test_registerSigner() public {
+        string memory v =
+            vm.readFile(vm.envOr("BRIDGE_SPEC_VECTORS", string("../../../packages/bridge-spec/vectors/v1.json")));
+        assertEq(vm.parseJsonBytes32(v, ".registerSigner[0].publicKeyX"), keys[0], "vector 0 is the attested key");
+        assertEq(vm.parseJsonBytes32(v, ".registerSigner[0].publicKeyY"), keys[1], "vector 0 is the attested key");
+        _stage();
+        _register(registry, keys);
+        assertEq(inbox.sent(), 1, "one message");
+        assertEq(inbox.lastSender(), address(registry), "sender");
+        assertEq(inbox.lastBridge(), vm.parseJsonBytes32(v, ".registerSigner[0].teeL2Recipient"), "recipient");
+        assertEq(inbox.lastVersion(), vm.parseJsonUint(v, ".registerSigner[0].rollupVersion"), "rollup version");
+        assertEq(inbox.lastContentHash(), vm.parseJsonBytes32(v, ".registerSigner[0].content"), "content");
+        assertEq(inbox.lastSecretHash(), vm.parseJsonBytes32(v, ".registerSigner[0].secretHash"), "secret hash");
+
+        uint256 n = vm.parseJsonUint(v, ".counts.registerSigner");
+        assertGt(n, 1, "vectors");
+        for (uint256 i; i < n; ++i) {
+            string memory r = string.concat(".registerSigner[", vm.toString(i), "].");
+            bytes memory call = abi.encodeWithSignature(
+                "register_signer(bytes32,bytes32)",
+                vm.parseJsonBytes32(v, string.concat(r, "publicKeyX")),
+                vm.parseJsonBytes32(v, string.concat(r, "publicKeyY"))
+            );
+            assertEq(call, vm.parseJsonBytes(v, string.concat(r, "preimage")), r);
+            bytes32 content = vm.parseJsonBytes32(v, string.concat(r, "content"));
+            assertEq(Hash.sha256ToField(call), content, r);
+            DataStructures.L1ToL2Msg memory m = DataStructures.L1ToL2Msg({
+                sender: DataStructures.L1Actor(
+                    vm.parseJsonAddress(v, string.concat(r, "teeRegistry")),
+                    vm.parseJsonUint(v, string.concat(r, "chainId"))
+                ),
+                recipient: DataStructures.L2Actor(
+                    vm.parseJsonBytes32(v, string.concat(r, "teeL2Recipient")),
+                    vm.parseJsonUint(v, string.concat(r, "rollupVersion"))
+                ),
+                content: content,
+                secretHash: vm.parseJsonBytes32(v, string.concat(r, "secretHash")),
+                index: vm.parseJsonUint(v, string.concat(r, "index"))
+            });
+            assertEq(Hash.sha256ToField(m), vm.parseJsonBytes32(v, string.concat(r, "leaf")), r);
+        }
     }
 
     function test_rootCertificate_isThePinnedRoot() public view {

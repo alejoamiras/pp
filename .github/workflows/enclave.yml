@@ -47,7 +47,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           # The pushed branch too, so every push compares with its own `before`. Pull requests ignore it.
           base: ${{ github.ref }}
-          # Positive-only, no `!` negations. Everything the image's build reads: its two workspaces' sources,
+          # Positive-only, no `!` negations. Everything the image's build reads: its two workspaces' sources and
+          # the bridge-spec files the policy loads (SPEC_FILES, scripts/ci-cd/enclave-closure.ts),
           # every workspace manifest and the root install files (the frozen install reads them all), the
           # Dockerfile's other COPY sources, the builder, the build script, the attributes `git archive` applies
           # to the context (eol) and the ignore file `docker build` applies to it. Pinned by
@@ -58,6 +59,14 @@ jobs:
               - 'scripts/enclave/**'
               - 'packages/tee-enclave/src/**'
               - 'packages/tee-policy/src/**'
+              - 'packages/bridge-spec/src/aztec/da.ts'
+              - 'packages/bridge-spec/src/aztec/link.ts'
+              - 'packages/bridge-spec/src/aztec/register-signer.ts'
+              - 'packages/bridge-spec/src/aztec/validity.ts'
+              - 'packages/bridge-spec/src/cosign.ts'
+              - 'packages/bridge-spec/src/encode.ts'
+              - 'packages/bridge-spec/src/fields.ts'
+              - 'packages/bridge-spec/src/tags.ts'
               - 'packages/*/package.json'
               - 'apps/*/package.json'
               - 'package.json'

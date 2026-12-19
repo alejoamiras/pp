@@ -1,16 +1,34 @@
 /**
- * Builds the trees and leaves of a synthetic chain the way the chain builds them, for tests whose requests must fold
- * to their roots. Nothing here is a recording.
+ * A synthetic chain built the way the chain builds it, for tests whose requests must fold to their roots: real
+ * trees, the registry's real `register_signer` leaf, and an S1 in the v1 encoding signed by a key from a public seed.
+ * Nothing here is a recording.
  */
+import { ARCHIVE_HEIGHT, L1_TO_L2_MSG_TREE_HEIGHT } from "@aztec-labs/constants"
+import { BlockNumber, TreeLeafIndex } from "@aztec-labs/foundation/branded-types"
+import { Buffer32 } from "@aztec-labs/foundation/buffer"
 import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
-import { sha256ToField } from "@aztec-labs/foundation/crypto/sha256"
+import { publicKeyFromPrivateKey, signMessage } from "@aztec-labs/foundation/crypto/secp256k1-signer"
+import { sha256 } from "@aztec-labs/foundation/crypto/sha256"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { EthAddress } from "@aztec-labs/foundation/eth-address"
-import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { computeMerkleHash } from "@aztec-labs/stdlib/hash"
-import { L1Actor, L1ToL2Message, L2Actor } from "@aztec-labs/stdlib/messaging"
-import type { LinkCore } from "@pp/bridge-spec/aztec"
-import { registerSecretHash } from "@pp/bridge-spec/aztec"
+import { PrivateLog } from "@aztec-labs/stdlib/logs"
+import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
+import {
+	BlockHeader,
+	computeTxEffectMembershipWitness,
+	GlobalVariables,
+	PartialStateReference,
+	StateReference,
+	TxEffect,
+} from "@aztec-labs/stdlib/tx"
+import { exitContentV1, l2ToL1MessageHash } from "@pp/bridge-spec"
+import { type LinkCore, linkHashV1, type ValidityV1, validityDigestV1, validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec"
+import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
+import type { SettleRequestV2 } from "../src/policy-signer"
+import { toTxEffectHintData } from "../src/tx-effect-hint"
+
+type Hex = `0x${string}`
 
 /**
  * A Merkle tree of `height` holding `leaves` at their indices, every other leaf zero: each empty subtree hashes as an
@@ -33,19 +51,152 @@ export async function sparseTree(height: number, leaves: ReadonlyMap<bigint, Fr>
 	return { root: levels[height]!.get(0n) ?? empty[height]!, path }
 }
 
+/** The seed of the one key the synthetic registry has registered. */
+export const REGISTERED_SIGNER = "pp.fixture.settle.signer.v1"
+
+/** A secp256k1 key from a public seed: its key `x ‖ y`, its L1 address, and its raw signature over a digest. */
+export function seededSigner(seed: string) {
+	const privateKey = sha256(Buffer.from(seed))
+	const publicKey = publicKeyFromPrivateKey(privateKey).subarray(1)
+	return {
+		publicKey,
+		address: `0x${keccak256(publicKey).subarray(12).toString("hex")}` as Hex,
+		sign: (digest: Hex): Hex => signMessage(Buffer32.fromString(digest), privateKey).toString() as Hex,
+	}
+}
+
+/** `fields` as one private log. */
+export const privateLog = (fields: readonly bigint[]) =>
+	PrivateLog.fromBlobFields(
+		fields.length,
+		fields.map((f) => new Fr(f)),
+	)
+
+/** What a test changes in the chain; everything else is the one coherent default. */
+export type WorldChange = {
+	/** T's logs under the token's validity tag, from S1's own. */
+	logs?: (s1: PrivateLog[]) => PrivateLog[]
+	/** T's L2→L1 messages, from the exit's; by default another message, then the exit's at index 1. */
+	messages?: (exit: Fr) => Fr[]
+	/** S1's exit list, from the exit's message. */
+	exits?: (exit: Fr) => Fr[]
+	/** S1's required nullifiers, from T's. */
+	required?: (nullifiers: Fr[]) => Fr[]
+	/** S1's signature, from the one its key makes. */
+	signature?: (signed: Hex) => Hex
+	/** The seed of the key that signs S1; only `REGISTERED_SIGNER`'s is registered. */
+	signer?: string
+	/** S1's unsigned `signer` field. */
+	signerField?: Hex
+	/** The archive leaf T's header sits at; T is block 3. */
+	tAt?: bigint
+	/** The L1→L2 tree position of the registration leaf, which the registry made for index 5. */
+	regAt?: bigint
+}
+
+const headerAt = (block: number, fields: Parameters<typeof BlockHeader.empty>[0] = {}) =>
+	BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(block) }), ...fields })
+
+const leafOf = async (h: BlockHeader) => new Fr((await h.hash()).toBuffer())
+
+/** The public exit T makes: 25 to a fixed payee, its message at index 1. */
+export const EXIT = { payee: "0x00000000000000000000000000000000000000Ee", amount: 25n, indexInTx: 1 } as const
+
+/** S1 over T's burn and exit, and its logs under the token's tag. */
+async function signedS1(core: LinkCore, anchor: BlockHeader, nullifiers: Fr[], exit: Fr, change: WorldChange) {
+	const body = {
+		linkHash: linkHashV1(core),
+		anchorBlockHash: (await anchor.hash()).toString() as Hex,
+		requiredNullifiers: (change.required ?? ((n) => n))(nullifiers).map((n) => n.toString() as Hex),
+		siloedNoteHashes: [],
+		exitMessageHashes: (change.exits ?? ((m) => [m]))(exit).map((m) => m.toString() as Hex),
+	}
+	const signer = seededSigner(change.signer ?? REGISTERED_SIGNER)
+	const signature = (change.signature ?? ((h) => h))(signer.sign(validityDigestV1(body)))
+	const s1: ValidityV1 = { ...body, signer: change.signerField ?? signer.address, registrationLeafIndex: 5n, signature }
+	const tag = await validitySiloedTagV1(core.token)
+	return { s1, logs: (await validityLogsV1(s1)).map((l) => privateLog([tag, ...l.slice(1)])) }
+}
+
+/** The archive of blocks 2 to 4, T's header at `tAt`, and block 4 its tip over the L1→L2 tree `l1ToL2Root`. */
+async function archiveOf(anchor: BlockHeader, tBlock: BlockHeader, tAt: bigint, l1ToL2Root: Fr) {
+	const leaves = new Map([
+		[2n, await leafOf(anchor)],
+		[tAt, await leafOf(tBlock)],
+	])
+	const prior = await sparseTree(ARCHIVE_HEIGHT, leaves)
+	const tip = headerAt(4, {
+		lastArchive: new AppendOnlyTreeSnapshot(prior.root, TreeLeafIndex(4)),
+		state: new StateReference(new AppendOnlyTreeSnapshot(l1ToL2Root, TreeLeafIndex(6)), PartialStateReference.empty()),
+	})
+	leaves.set(4n, await leafOf(tip))
+	return { tip, archive: await sparseTree(ARCHIVE_HEIGHT, leaves) }
+}
+
 /**
- * The `register_signer` message `TeeRegistry._recordTee` sends for the secp256k1 key `x ‖ y` (64 bytes), as the
- * L1→L2 tree holds it at `index`: content `sha256ToField(selector ‖ x ‖ y)` under the permissionless secret.
+ * One chain where every part folds to its root. T is the second of three transactions in block 3. It makes the
+ * public exit `EXIT` and carries an S1 anchored at block 2. The registered key's registration is leaf 5 of block 4's
+ * L1→L2 tree. Blocks 2 to 4 are the archive of checkpoint 7, block 4 is its tip, and `request` is the settle request
+ * those parts make.
  */
-export async function registrationLeaf(
-	core: Pick<LinkCore, "teeRegistry" | "chainId" | "teeL2Recipient" | "rollupVersion">,
-	publicKey: Buffer,
-	index: bigint,
-): Promise<Fr> {
-	if (publicKey.length !== 64) throw new RangeError("a secp256k1 key is 64 bytes, x then y")
-	const selector = keccak256(Buffer.from("register_signer(bytes32,bytes32)")).subarray(0, 4)
-	const content = sha256ToField([Buffer.concat([selector, publicKey])])
-	const sender = new L1Actor(EthAddress.fromString(core.teeRegistry), Number(core.chainId))
-	const recipient = new L2Actor(AztecAddress.fromStringUnsafe(core.teeL2Recipient), Number(core.rollupVersion))
-	return new L1ToL2Message(sender, recipient, content, await registerSecretHash(), new Fr(index)).hash()
+export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
+	const [before, after, drawn] = await Promise.all([0, 1, 2].map(() => TxEffect.random({ maxEffects: 2, numPublicCallsPerTx: 0 })))
+	const exit = Fr.fromHexString(l2ToL1MessageHash({ ...core, content: exitContentV1({ payee: EXIT.payee, amount: EXIT.amount }) }))
+	const anchor = headerAt(2)
+	const nullifiers = [Fr.random(), Fr.random()]
+	const { s1, logs } = await signedS1(core, anchor, nullifiers, exit, change)
+	const unrelated = privateLog([await validitySiloedTagV1(`0x${"0de1".padStart(64, "0")}`), 1n, 2n])
+	const messages = (change.messages ?? ((m) => [Fr.random(), m]))(exit)
+	const shown = [unrelated, ...(change.logs ?? ((l) => l))(logs)]
+	const t = new TxEffect(
+		drawn!.revertCode,
+		drawn!.txHash,
+		drawn!.transactionFee,
+		drawn!.noteHashes,
+		nullifiers,
+		messages,
+		[],
+		shown,
+		[],
+		[],
+	)
+	const effects = await computeTxEffectMembershipWitness([before!, t, after!], 1)
+	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root })
+	const key = await registerSignerLeaf(core, seededSigner(REGISTERED_SIGNER).publicKey, 5n)
+	const regAt = change.regAt ?? 5n
+	const l1ToL2 = await sparseTree(L1_TO_L2_MSG_TREE_HEIGHT, new Map([[regAt, key]]))
+	const tAt = change.tAt ?? 3n
+	const { tip, archive } = await archiveOf(anchor, tBlock, tAt, l1ToL2.root)
+	const at = (h: BlockHeader) => ({ header: h, siblingPath: archive.path(BigInt(h.getBlockNumber())) as never })
+	const request: SettleRequestV2 = {
+		core,
+		checkpointNumber: 7n,
+		archiveRoot: archive.root.toString() as Hex,
+		tx: {
+			archiveMembershipWitness: new MembershipWitness(ARCHIVE_HEIGHT, tAt, archive.path(tAt) as never),
+			txEffectsHints: {
+				txBlockHeader: tBlock,
+				txEffect: await toTxEffectHintData(t),
+				leafIndex: effects.leafIndex,
+				siblingPath: effects.siblingPath.toFields(),
+			},
+		},
+		indexInTx: EXIT.indexInTx,
+		anchor: at(anchor),
+		reg: { archive: at(tip), leaf: new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, regAt, l1ToL2.path(regAt) as never) },
+	}
+	return { core, exit, t, txs: [before!, t, after!], effects, anchor, tBlock, tip, archive, l1ToL2, key, s1, request }
+}
+
+export type SettleWorld = Awaited<ReturnType<typeof settleWorld>>
+
+/** A link with every word fixed, for tests that need no client deployment. */
+export const SYNTHETIC_CORE: LinkCore = {
+	chainId: 31337n,
+	rollupVersion: 1n,
+	teeRegistry: "0x7e00000000000000000000000000000000000007",
+	teeL2Recipient: `0x${"11".repeat(32)}`,
+	hub: `0x${"0a".repeat(32)}`,
+	token: `0x${"0b".repeat(32)}`,
+	portal: "0xb0b0000000000000000000000000000000000b0b",
 }

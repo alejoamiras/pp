@@ -1,0 +1,59 @@
+/**
+ * Finding and authenticating S1: the one validity attestation a transaction publishes for a token, and the key that
+ * signed it. The client's builder and the policy share these, so both read a transaction the same way.
+ */
+import { Buffer32 } from "@aztec-labs/foundation/buffer"
+import { keccak256 } from "@aztec-labs/foundation/crypto/keccak"
+import { recoverPublicKey } from "@aztec-labs/foundation/crypto/secp256k1-signer"
+import { Signature } from "@aztec-labs/foundation/eth-signature"
+import type { PrivateLog } from "@aztec-labs/stdlib/logs"
+import { decodeValidityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
+import { type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
+
+type Hex = `0x${string}`
+
+/** One S1, or why the logs under the token's validity tag are not one. */
+export type OneS1 = { s1: ValidityV1 } | { problem: "missing" | "many" | "malformed" }
+
+const decoded = (logs: readonly bigint[][], token: Hex): Promise<ValidityV1 | undefined> =>
+	decodeValidityLogsV1(logs, token).catch(() => undefined)
+
+/** How many logs the S1 whose header is `logs[at]` spans: the decoder takes no other length (`1 + chunkCount`). */
+const span = (logs: readonly bigint[][], at: number): number => 1 + Number(logs[at]?.[2] ?? 0n)
+
+/** Whether `logs` start with one complete S1 that a second complete S1 follows. */
+async function twoComplete(logs: readonly bigint[][], token: Hex): Promise<boolean> {
+	const n = span(logs, 0)
+	return n < logs.length && !!(await decoded(logs.slice(0, n), token)) && !!(await decoded(logs.slice(n, n + span(logs, n)), token))
+}
+
+/**
+ * The one S1 a transaction's private logs carry for `token`, in effect order. Logs under the tag that start with two
+ * complete S1s are `many`, whatever follows them; anything else under the tag that is not one S1 is `malformed`.
+ */
+export async function oneS1(privateLogs: readonly Pick<PrivateLog, "getEmittedFields">[], token: Hex): Promise<OneS1> {
+	const tag = await validitySiloedTagV1(token)
+	const under = privateLogs.map((l) => l.getEmittedFields().map((f) => f.toBigInt())).filter((l) => l[0] === tag)
+	if (under.length === 0) return { problem: "missing" }
+	const s1 = await decoded(under, token)
+	if (s1) return { s1 }
+	return { problem: (await twoComplete(under, token)) ? "many" : "malformed" }
+}
+
+/** 65 bytes `r ‖ s ‖ v` with `v ∈ {27, 28}`; `recoverPublicKey` refuses a high `s` itself. */
+const SIGNATURE = /^0x[0-9a-f]{128}(1b|1c)$/i
+
+/**
+ * The key that signed S1, 64 bytes `x ‖ y`, and its L1 address. S1's own `signer` field is unsigned, so it is never
+ * read. Undefined unless the signature is in the only form the portal's `ECDSA.recover` takes (`v ∈ {27, 28}`,
+ * `s ≤ n/2`) and recovers a key: its malleated twin and the 0/1 parity form recover the same key and are refused.
+ */
+export function s1Signer(s1: ValidityV1): { publicKey: Buffer; address: Hex } | undefined {
+	if (!SIGNATURE.test(s1.signature)) return undefined
+	try {
+		const key = recoverPublicKey(Buffer32.fromString(validityDigestV1(s1)), Signature.fromString(s1.signature)).subarray(1)
+		return { publicKey: key, address: `0x${keccak256(key).subarray(12).toString("hex")}` }
+	} catch {
+		return undefined
+	}
+}

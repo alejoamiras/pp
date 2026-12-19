@@ -3,13 +3,14 @@ import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { BlockHash } from "@aztec-labs/stdlib/block"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { type BlockHeader, type TxEffect, TxHash } from "@aztec-labs/stdlib/tx"
-import { decodeValidityLogsV1, type LinkCore, type ValidityV1, validityDigestV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec"
+import type { LinkCore, ValidityV1 } from "@pp/bridge-spec/aztec"
 import { derive, publicInput } from "@pp/tee-policy/constrained"
 import { assertIsFrozenTip, verifyBlockHeaderInArchive, verifyL1ToL2MessageMembership } from "@pp/tee-policy/membership"
 import type { ArchiveWitness, RegistrationWitness, SettleRequestV2 } from "@pp/tee-policy/policy-signer"
+import { oneS1, s1Signer } from "@pp/tee-policy/s1"
 import { toTxEffectHintData } from "@pp/tee-policy/tx-effect-hint"
 import { verifyTxEffectInBlock } from "@pp/tee-policy/verify-and-decode-tx-effects"
-import { type Address, type Hex, parseAbi, type PublicClient, recoverAddress } from "viem"
+import { type Address, type Hex, parseAbi, type PublicClient } from "viem"
 import { receiptFor } from "../chain/tx-effect"
 import type { ClientDeployment } from "./deployment"
 import type { ExitPin } from "./exits"
@@ -155,39 +156,19 @@ export async function settlePublicParts(c: SettleRequestContext, t: ExitTicket, 
 	}
 }
 
-/** The S1 `logs` are, when they are exactly one for `token`. */
-const oneS1 = (logs: readonly bigint[][], token: Hex): Promise<ValidityV1 | undefined> =>
-	decodeValidityLogsV1(logs, token).catch(() => undefined)
+const S1_PROBLEM = { missing: "S1_MISSING", many: "S1_MANY", malformed: "S1_MALFORMED" } as const
 
 /**
- * The one S1 a transaction published for `token`, from its private logs. Logs under the tag that split into two
- * complete S1s are two; anything else that is not one S1 is malformed.
+ * The one S1 a transaction published for `token`, from its private logs, read as the policy reads it.
  * @throws SettleRequestError `S1_MISSING`, `S1_MANY`, `S1_MALFORMED`
  */
 export async function s1In(effect: Pick<TxEffect, "privateLogs">, token: Hex): Promise<ValidityV1> {
-	const tag = await validitySiloedTagV1(token)
-	const under = effect.privateLogs.map((l) => l.getEmittedFields().map((f) => f.toBigInt())).filter((l) => l[0] === tag)
-	if (under.length === 0) return fail("S1_MISSING")
-	const s1 = await oneS1(under, token)
-	if (s1) return s1
-	for (let n = 1; n < under.length; n++) {
-		if (!(await oneS1(under.slice(0, n), token))) continue
-		for (let m = n + 1; m <= under.length; m++) if (await oneS1(under.slice(n, m), token)) return fail("S1_MANY")
-	}
-	return fail("S1_MALFORMED")
+	const found = await oneS1(effect.privateLogs, token)
+	return "s1" in found ? found.s1 : fail(S1_PROBLEM[found.problem])
 }
 
-/** secp256k1's n/2: `ECDSA.recover` refuses a larger `s`, the malleated twin of a valid signature. */
-const HALF_N = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n
-
-/** Whether `sig` is 65 bytes `r ‖ s ‖ v` with `v ∈ {27, 28}` and `s ≤ n/2`, the only form the portal recovers. */
-const canonical = (sig: Hex): boolean => /^0x[0-9a-f]{128}(1b|1c)$/i.test(sig) && BigInt(`0x${sig.slice(66, 130)}`) <= HALF_N
-
-/** The address of the key that signed S1; S1's own `signer` field is unsigned, so it is never read. */
-async function signerOf(s1: ValidityV1): Promise<Address> {
-	if (!canonical(s1.signature)) return fail("S1_INVALID")
-	return recoverAddress({ hash: validityDigestV1(s1), signature: s1.signature }).catch(() => fail("S1_INVALID"))
-}
+/** The address of the key that signed S1, by the policy's rule; S1's own `signer` field is never read. */
+const signerOf = (s1: ValidityV1): Address => s1Signer(s1)?.address ?? fail("S1_INVALID")
 
 /**
  * The tip of the archive `root`: the node names it, and it is proven to be the archive's right-most leaf, so the
@@ -201,7 +182,7 @@ async function tipOf(node: SettleRequestNode, root: ProvenRoot) {
 
 /** The registration message of the key that signed S1, in the L1→L2 tree of the archive's tip. */
 async function registrationOf(c: SettleRequestContext, at: ExitPin, proven: ProvenArchive, s1: ValidityV1): Promise<RegistrationWitness> {
-	const signer = await signerOf(s1)
+	const signer = signerOf(s1)
 	const [key, index] = (await viewAt(c, at, proven.teeRegistry, REGISTRY_READS, "$registrationMessages", [signer])) as [Hex, bigint]
 	if (BigInt(key) === 0n) return fail("SIGNER_UNREGISTERED")
 	const tip = await tipOf(c.node, provenRoot(proven.archiveRoot))

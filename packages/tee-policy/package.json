@@ -12,6 +12,8 @@
 		"./policy-signer": "./src/policy-signer.ts",
 		"./refusals": "./src/refusals.ts",
 		"./requests": "./src/requests.ts",
+		"./s1": "./src/s1.ts",
+		"./settle": "./src/settle.ts",
 		"./tx-effect-hint": "./src/tx-effect-hint.ts",
 		"./verify-and-decode-tx-effects": "./src/verify-and-decode-tx-effects.ts"
 	},
@@ -26,10 +28,10 @@
 		"@aztec-labs/constants": "6.0.0",
 		"@aztec-labs/foundation": "6.0.0",
 		"@aztec-labs/stdlib": "6.0.0",
+		"@pp/bridge-spec": "workspace:*",
 		"zod": "catalog:"
 	},
 	"devDependencies": {
-		"@pp/bridge-spec": "workspace:*",
 		"@types/node": "catalog:",
 		"typescript": "catalog:",
 		"vitest": "catalog:"

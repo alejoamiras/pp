@@ -1,7 +1,7 @@
 /**
  * The schemas a policy request is parsed with, from the JSON `jsonStringify` (`@aztec-labs/foundation/json-rpc`)
- * writes. They check shape and size only, and no value is judged here, which is the policy's work. Every array is
- * bounded, and every value these schemas name is taken only at its canonical length. The Aztec schemas reused whole,
+ * writes. They check shape and size, and judge one rule only: a link core must be one `linkPreimageV1` takes. Every
+ * other value is the policy's to judge. Every array is bounded, and every value these schemas name is taken only at its canonical length. The Aztec schemas reused whole,
  * `BlockHeader.schema` and the hints', bound their arrays but not their strings, and `asp.liveness` has no form yet,
  * so the transport bounds each request's size.
  */
@@ -17,7 +17,7 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { PublicKeys } from "@aztec-labs/stdlib/keys"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
-import type { LinkCore } from "@pp/bridge-spec/aztec"
+import { type LinkCore, linkPreimageV1 } from "@pp/bridge-spec/aztec/link"
 import { z } from "zod"
 import { ArchivedTxEffectsHintsSchema, boundedArray, membershipWitnessSchema, TxEffectsAtAnchorHintsSchema } from "./hints"
 import type {
@@ -60,16 +60,29 @@ export const PublicKeysSchema = z
 
 export const CompleteAddressSchema = canonical(CompleteAddress.SIZE_IN_BYTES, "a complete address").pipe(CompleteAddress.schema)
 
+const linkable = (core: LinkCore): boolean => {
+	try {
+		linkPreimageV1(core)
+		return true
+	} catch {
+		return false
+	}
+}
+
+/** A core is taken only when it is a link: `linkPreimageV1` refuses a zero chain id and an Aztec address that is zero
+ * or not below the field modulus. */
 export const LinkCoreSchema = zodFor<LinkCore>()(
-	z.object({
-		chainId: uint,
-		rollupVersion: uint,
-		teeRegistry: address("teeRegistry"),
-		teeL2Recipient: word("teeL2Recipient"),
-		hub: word("hub"),
-		token: word("token"),
-		portal: address("portal"),
-	}),
+	z
+		.object({
+			chainId: uint,
+			rollupVersion: uint,
+			teeRegistry: address("teeRegistry"),
+			teeL2Recipient: word("teeL2Recipient"),
+			hub: word("hub"),
+			token: word("token"),
+			portal: address("portal"),
+		})
+		.refine(linkable, "core is no link"),
 )
 
 export const ArchiveWitnessSchema = zodFor<ArchiveWitness>()(

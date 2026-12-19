@@ -1,0 +1,56 @@
+import { describe, expect, it, vi } from "vitest"
+import { SYNTHETIC_CORE as CORE, privateLog, settleWorld } from "../fixtures/synthetic"
+import { oneS1, s1Signer } from "./s1"
+
+const decodes = vi.hoisted(() => ({ calls: 0 }))
+vi.mock("@pp/bridge-spec/aztec/da", async (original) => {
+	const da = await original<typeof import("@pp/bridge-spec/aztec/da")>()
+	return {
+		...da,
+		decodeValidityLogsV1: (...args: Parameters<typeof da.decodeValidityLogsV1>) => {
+			decodes.calls++
+			return da.decodeValidityLogsV1(...args)
+		},
+	}
+})
+
+describe("oneS1", () => {
+	it("tries only the split the headers' chunk counts name, however many logs a hostile transaction carries", async () => {
+		const { validityLogsV1, validitySiloedTagV1 } = await import("@pp/bridge-spec/aztec/da")
+		const { VALIDITY_V1 } = await import("@pp/bridge-spec/aztec/validity")
+		const { s1 } = await settleWorld(CORE)
+		const tag = await validitySiloedTagV1(CORE.token)
+		const complete = (await validityLogsV1(s1)).map((l) => [tag, ...l.slice(1)])
+		// A complete S1, then headers that each claim a full chunk run, up to a transaction's 64 private logs.
+		const stray = Array.from({ length: 64 - complete.length }, () => [tag, BigInt(VALIDITY_V1), 15n, 0n, 0n])
+		decodes.calls = 0
+		expect(await oneS1([...complete, ...stray].map(privateLog), CORE.token)).toEqual({ problem: "malformed" })
+		expect(decodes.calls).toBeLessThanOrEqual(3)
+	})
+
+	it("names a run that starts with two complete S1s many, and a run whose first S1 is broken malformed", async () => {
+		const { validityLogsV1, validitySiloedTagV1 } = await import("@pp/bridge-spec/aztec/da")
+		const { VALIDITY_V1 } = await import("@pp/bridge-spec/aztec/validity")
+		const { s1 } = await settleWorld(CORE)
+		const tag = await validitySiloedTagV1(CORE.token)
+		const complete = (await validityLogsV1(s1)).map((l) => [tag, ...l.slice(1)])
+		// A header and chunk of the right lengths whose payload hash is wrong, so only the S1 after them decodes.
+		const broken = [
+			[tag, BigInt(VALIDITY_V1), 1n, 1n, 0n],
+			[tag, 5n],
+		]
+		const run = (logs: bigint[][]) => oneS1(logs.map(privateLog), CORE.token)
+		expect(await run([...complete, ...complete, ...complete])).toEqual({ problem: "many" })
+		expect(await run([...broken, ...complete])).toEqual({ problem: "malformed" })
+	})
+
+	it("takes S1's signature only in the 65-byte form the portal recovers", async () => {
+		const { s1 } = await settleWorld(CORE)
+		const rs = s1.signature.slice(0, 130)
+		const v = s1.signature.slice(130)
+		expect(s1Signer(s1)).toBeDefined()
+		// Each recovers the same key through `Signature.fromString`, which reads `v` from everything after `r ‖ s`.
+		for (const tail of [`00${v}`, `000000${v}`, `${v}zz`])
+			expect(s1Signer({ ...s1, signature: `${rs}${tail}` as `0x${string}` }), tail).toBeUndefined()
+	})
+})
