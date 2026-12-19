@@ -24,11 +24,13 @@ function stubRoot(name: string, tools: string[]): string {
 }
 
 describe("toolchainRoot", () => {
-	test("is AZTEC_HOME when set, which must be absolute; an empty AZTEC_HOME counts as unset", () => {
+	test("is AZTEC_HOME when set, absolute and without . or .. segments; an empty AZTEC_HOME counts as unset", () => {
 		expect(toolchainRoot({ env: { AZTEC_HOME: "/opt/aztec" }, home: "/h" })).toBe("/opt/aztec")
-		expect(() => toolchainRoot({ env: { AZTEC_HOME: "rel/aztec" }, home: "/h" })).toThrow(
-			'AZTEC_HOME must be an absolute path, not "rel/aztec"',
-		)
+		// `/opt/link/../aztec` is another directory to the kernel than to a lexical join when `link` is a symlink.
+		for (const bad of ["rel/aztec", "/opt/link/../aztec", "/opt/./aztec"])
+			expect(() => toolchainRoot({ env: { AZTEC_HOME: bad }, home: "/h" })).toThrow(
+				`AZTEC_HOME must be an absolute path without . or .. segments, not ${JSON.stringify(bad)}`,
+			)
 		expect(toolchainRoot({ env: { AZTEC_HOME: "" }, home: "/h" })).toBe(`/h/.aztec/versions/${PIN}`)
 	})
 

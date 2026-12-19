@@ -34,11 +34,14 @@ export interface ToolchainOptions {
 /**
  * The toolchain root: `AZTEC_HOME` when set and non-empty (as the shell's `${AZTEC_HOME:-…}` reads it),
  * else `<home>/.aztec/versions/<aztecPin()>`. Resolves only; {@link requireToolchain} checks.
- * @throws Error when `AZTEC_HOME` is relative: children inherit it and resolve it from their own directory
+ * @throws Error when `AZTEC_HOME` is relative, since children inherit it and resolve it from their own
+ *   directory, or holds a `.` or `..` segment, since `join` collapses `link/..` where the kernel follows
+ *   the link (and Bun's realpath collapses it too), so the tool checked would not be the tool run
  */
 export function toolchainRoot({ env = process.env, home = homedir() }: ToolchainOptions = {}): string {
 	const set = env.AZTEC_HOME
-	if (set && !isAbsolute(set)) throw new Error(`AZTEC_HOME must be an absolute path, not ${JSON.stringify(set)}`)
+	if (set && (!isAbsolute(set) || set.split("/").some((s) => s === "." || s === "..")))
+		throw new Error(`AZTEC_HOME must be an absolute path without . or .. segments, not ${JSON.stringify(set)}`)
 	return set || join(home, ".aztec", "versions", aztecPin())
 }
 
