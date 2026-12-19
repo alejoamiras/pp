@@ -1,0 +1,143 @@
+import { buildLeanImt, combineRoots } from "@pp/bridge-spec"
+import {
+	type AspRecordBindingV1,
+	type AspRecordV1,
+	aspRecordDigestV1,
+	MAX_OBSERVATION_LAG,
+	type SignedAspRecordV1,
+} from "@pp/bridge-spec/aztec/asp-record"
+import type { Hex } from "viem"
+import { privateKeyToAddress, sign } from "viem/accounts"
+import type { L1Block } from "./decide"
+
+const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
+
+/**
+ * The ASP key and its schedule. `windowSec` is the registry's: a client's anchor may be at most that long after a
+ * signature. The schedule must leave a signature usable: a cadence of tip time, plus the inclusion margin a client's
+ * transaction needs, plus how far the checkpointed tip trails the blocks clients anchor to, stays under the window.
+ */
+export type SignerConfig = {
+	privateKey: Hex
+	binding: AspRecordBindingV1
+	cadenceSec: bigint
+	windowSec: bigint
+	inclusionMarginSec: bigint
+	checkpointLagSec: bigint
+}
+
+/** What a tick saw, every list matched at `e` itself: never a set matched on an earlier tick. */
+export type Observation = {
+	/** The pinned Aztec block's time, which the record is signed at. */
+	aztecTime: bigint
+	/** The registry's sequence at the tip; a verifier never reads it. */
+	sequence: bigint
+	e: L1Block
+	pool: readonly bigint[]
+	poolRoot: bigint
+	/** The approved birth leaves, sorted; null while a birth is unjudged or the scan failed. */
+	birth: readonly bigint[] | null
+}
+
+/** A signed record and the lists behind its root, from which a client builds its label paths. */
+export type SignedRecord = { signed: SignedAspRecordV1; lists: { pool: readonly bigint[]; birth: readonly bigint[] } }
+
+export type SignOutcome = { signed: SignedRecord } | { skipped: "not_due" | "births_pending" | "regressed" | "lag" | "late" }
+
+/** @throws RangeError naming the first field out of range */
+export function checkSignerConfig(c: SignerConfig): void {
+	if (!/^0x[0-9a-fA-F]{64}$/.test(c.privateKey) || BigInt(c.privateKey) === 0n || BigInt(c.privateKey) >= SECP256K1_N)
+		throw new RangeError("privateKey must be a 32-byte secp256k1 key")
+	if (c.windowSec < 1n || c.windowSec >= 1n << 32n) throw new RangeError(`windowSec must be in [1, 2^32): ${c.windowSec}`)
+	if (c.cadenceSec < 1n) throw new RangeError(`cadenceSec must be positive: ${c.cadenceSec}`)
+	if (c.inclusionMarginSec < 0n || c.checkpointLagSec < 0n)
+		throw new RangeError("inclusionMarginSec and checkpointLagSec must not be negative")
+	if (c.cadenceSec + c.inclusionMarginSec + c.checkpointLagSec >= c.windowSec)
+		throw new RangeError(`windowSec must exceed cadenceSec + inclusionMarginSec + checkpointLagSec: ${c.windowSec}`)
+}
+
+const superset = (before: readonly bigint[], after: readonly bigint[]): boolean => {
+	const kept = new Set(after)
+	return before.every((leaf) => kept.has(leaf))
+}
+
+const rootOf = (sorted: readonly bigint[]): bigint => (sorted.length === 0 ? 0n : buildLeanImt(sorted).root)
+
+/**
+ * Signs the bot's own observations on a cadence of Aztec tip time, from memory alone: what the registry stores never
+ * feeds a signature but its sequence. The prior a record names is this process's last signed root, kept only while
+ * both new lists hold every leaf of that root's; 0 otherwise, and 0 after a restart.
+ */
+export class RecordSigner {
+	readonly address: Hex
+	private last: SignedRecord | null = null
+
+	constructor(
+		private readonly c: SignerConfig,
+		private readonly sink: (s: SignedRecord) => void,
+	) {
+		checkSignerConfig(c)
+		this.address = privateKeyToAddress(c.privateKey)
+	}
+
+	/**
+	 * Signs `o` when it is due: no signature yet, other roots than the last, or a cadence since it. A tick that took
+	 * `elapsedSec` so far, plus the inclusion margin and the checkpoint lag, must leave the window some time.
+	 */
+	async observe(o: Observation, elapsedSec: bigint): Promise<SignOutcome> {
+		const birth = this.birthFor(o)
+		if (!birth) return { skipped: "births_pending" }
+		if (this.regresses(o)) return { skipped: "regressed" }
+		const rootTime = o.e.timestamp
+		if (rootTime > o.aztecTime || o.aztecTime - rootTime > MAX_OBSERVATION_LAG) return { skipped: "lag" }
+		if (elapsedSec + this.c.inclusionMarginSec + this.c.checkpointLagSec >= this.c.windowSec) return { skipped: "late" }
+		const birthRoot = rootOf(birth)
+		const root = combineRoots(o.poolRoot, birthRoot)
+		const last = this.last?.signed
+		if (last && last.record.root === root && o.aztecTime - last.signedAt < this.c.cadenceSec) return { skipped: "not_due" }
+		const record: AspRecordV1 = {
+			sequence: o.sequence,
+			poolRoot: o.poolRoot,
+			birthRoot,
+			l1Block: o.e.number,
+			rootTime,
+			root,
+			priorRoot: this.priorFor(root, o.pool, birth),
+		}
+		const signature = await sign({
+			hash: aspRecordDigestV1(this.c.binding, record, o.aztecTime),
+			privateKey: this.c.privateKey,
+			to: "hex",
+		})
+		const signed: SignedRecord = { signed: { record, signedAt: o.aztecTime, signature }, lists: { pool: [...o.pool], birth } }
+		this.last = signed
+		this.sink(signed)
+		return { signed }
+	}
+
+	/** The scan's birth list; while it is pending, this process's last signed one, and only to sign a pool removal. */
+	private birthFor(o: Observation): readonly bigint[] | null {
+		if (o.birth) return o.birth
+		const last = this.last
+		return last && !superset(last.lists.pool, o.pool) ? last.lists.birth : null
+	}
+
+	/** One Ethereum block has one time, and neither the block, its time nor the tip moves back. */
+	private regresses(o: Observation): boolean {
+		const last = this.last?.signed
+		if (!last) return false
+		const r = last.record
+		return (
+			o.e.number < r.l1Block ||
+			o.e.timestamp < r.rootTime ||
+			(o.e.number === r.l1Block && o.e.timestamp !== r.rootTime) ||
+			o.aztecTime < last.signedAt
+		)
+	}
+
+	private priorFor(root: bigint, pool: readonly bigint[], birth: readonly bigint[]): bigint {
+		const last = this.last
+		if (!last || !superset(last.lists.pool, pool) || !superset(last.lists.birth, birth)) return 0n
+		return last.signed.record.root === root ? last.signed.record.priorRoot : last.signed.record.root
+	}
+}
