@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/verify_and_decode_tx_effects.test.ts.
-// Changed: Jest to Vitest; file name, import paths and formatting; `toTxEffectHintData` copied in from
-// yarn-project/oxide-lib/src/tx_effect_hint.ts; `testConstrained`'s comment no longer names Oxide's two brand copies.
+// Changed: Jest to Vitest; file name, import paths and formatting; `toTxEffectHintData` comes from
+// `./tx-effect-hint`; `testConstrained`'s comment no longer names Oxide's two brand copies.
 
-import { encodePublicDataWritesBlobFields, encodeTxStartMarker } from "@aztec-labs/blob-lib/encoding"
 import { ARCHIVE_HEIGHT, DomainSeparator } from "@aztec-labs/constants"
 import { makeTuple } from "@aztec-labs/foundation/array"
 import { BlockNumber, SlotNumber, TreeLeafIndex } from "@aztec-labs/foundation/branded-types"
@@ -19,42 +18,13 @@ import { describe, expect, it } from "vitest"
 
 import { type Constrained, publicInput } from "./constrained"
 import { type TxEffectHintData, type TxEffectsHints, TxEffectsHintsSchema } from "./hints"
-import { type TeeTxEffect, computeTxEffectCategoryHash } from "./tx-effect-hint"
+import { type TeeTxEffect, toTxEffectHintData } from "./tx-effect-hint"
 
 import { verifyAndDecodeArchivedTxEffects, verifyAndDecodeTxEffectsAtAnchor, verifyTxEffectInBlock } from "./verify-and-decode-tx-effects"
 
 /** Brands a fixture as a public input. */
 function testConstrained<T>(value: T): Constrained<T> {
 	return publicInput(value, "test fixture")
-}
-
-/**
- * Converts a tx effect to the hint that the wallet sends. The public data writes, the public logs and the contract
- * class logs are sent only as their category hashes.
- */
-async function toTxEffectHintData(effect: TxEffect): Promise<TxEffectHintData> {
-	const blob = effect.toTxBlobData()
-	// The class log category hash is over the log hash, not over the blob fields of the log.
-	const contractClassLogPreimage = (
-		await Promise.all(effect.contractClassLogs.map(async (log) => [log.contractAddress.toField(), await log.hash()]))
-	).flat()
-	const [publicDataWritesHash, publicLogsHash, contractClassLogHash] = await Promise.all([
-		computeTxEffectCategoryHash(encodePublicDataWritesBlobFields(blob.publicDataWrites)),
-		computeTxEffectCategoryHash(blob.publicLogs),
-		computeTxEffectCategoryHash(contractClassLogPreimage),
-	])
-	return {
-		txStartMarker: encodeTxStartMarker(blob.txStartMarker),
-		txHash: blob.txHash,
-		transactionFee: blob.transactionFee,
-		noteHashes: blob.noteHashes,
-		nullifiers: blob.nullifiers,
-		l2ToL1Msgs: blob.l2ToL1Msgs,
-		privateLogs: blob.privateLogs,
-		publicDataWritesHash,
-		publicLogsHash,
-		contractClassLogHash,
-	}
 }
 
 /** Makes a real archive proof with one selected leaf and fixed siblings. */

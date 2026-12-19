@@ -11,5 +11,5 @@
 		"skipLibCheck": true,
 		"types": ["node"]
 	},
-	"include": ["src/**/*.ts", "*.config.ts"]
+	"include": ["src/**/*.ts", "fixtures/**/*.ts", "*.config.ts"]
 }
