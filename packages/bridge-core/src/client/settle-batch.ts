@@ -9,10 +9,10 @@ import type { ExitTicket } from "./types"
 /**
  * The gas limit a batch is sent with, never an estimate: an estimate of calls allowed to fail only needs
  * the outer call not to revert, so an inner settle could run out of gas while the batch succeeds. On
- * Aztec's deployed Outbox, a settle with every account and slot cold, paid in a proxied token that reads
- * a pause flag and two blocklist entries, executes 192.9k at one path level plus 1.44k a level; its first
- * write of an exit id is about 22k of that. A one-ticket batch's limit leaves that call about 26k spare at
- * any depth, after calldata (about 0.5k a level) and the 1/64 that each call holds back. Later tickets of
+ * Aztec's deployed Outbox and Multicall3, a one-ticket batch whose settle has every account and slot cold,
+ * paid in a proxied token that reads a pause flag and two blocklist entries, needs a limit of 224.9k at
+ * one path level plus about 1.8k a level for a ragequit, a public exit about 1k less; its first write of
+ * an exit id is about 22k of that. This limit leaves 27k or more over that at any depth. Later tickets of
  * one payee find most of it warm.
  */
 export function settleBatchGas(paths: readonly (readonly Hex[])[]): bigint {

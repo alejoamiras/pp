@@ -32,7 +32,7 @@ contract SettleRealOutboxTest is PortalFixture {
     uint256 internal constant RAGEQUIT_GAS_BOUND = 215_000;
     uint256 internal constant COLD_PROXIED_GAS_BOUND = 242_000;
     uint256 internal constant DEEP_LEVELS = 5;
-    Epoch internal constant DEEP_EPOCH = Epoch.wrap(12);
+    Epoch internal constant DEEP_EPOCH = Epoch.wrap(13);
 
     address internal rollup = makeAddr("rollup");
     address internal alice = makeAddr("alice");
@@ -220,24 +220,26 @@ contract SettleRealOutboxTest is PortalFixture {
         _assertPaid(0, 300);
     }
 
-    /// The costliest settle a batch's gas limit must leave room for: the payout goes through a proxy
-    /// and reads a pause flag and two blocklist entries, as FiatToken's does; the clone's first payout,
-    /// the epoch's first consumed leaf, a five-level path and the payee's first balance, every account
-    /// and slot cold. Excludes the transaction's base cost and calldata; the bound is about 10% over.
-    /// This suite compiles the Outbox with the repository's settings, which cost about 3.7k a path level
-    /// where Aztec's deployed bytecode costs 1.4k, so its figures overstate a settle on chain.
+    /// A settle with every account and slot cold, paid in a proxied token that reads a pause flag and two
+    /// blocklist entries as FiatToken's does: the clone's first payout, the epoch's first consumed leaf, a
+    /// five-level path and the payee's first balance. Excludes the transaction's base cost and calldata;
+    /// the bound is about 10% over. The rollup and TEE registry are this fixture's fakes; the local-network
+    /// public-exit test holds a settle against the real ones to one batch ticket's share. This suite
+    /// compiles the Outbox with the repository's settings, which cost about 3.7k a path level where
+    /// Aztec's deployed bytecode costs 1.4k, so its figures overstate a settle on chain.
     function test_realOutbox_coldProxiedSettleGas() public {
         ProcessorPortalImpl p = proxied;
+        address payee = bob;
         bytes32[] memory path = deepPath;
         bytes32 exitId = _exitId(keccak256("bob tx"), 0);
-        CosignV2.Cosign memory c = _exitCosign(address(p), bob, 300, exitId);
+        CosignV2.Cosign memory c = _exitCosign(address(p), payee, 300, exitId);
         uint256 start = gasleft();
-        p.settlePublicExit(bob, 300, DEEP_EPOCH, 1, 0, path, c);
+        p.settlePublicExit(payee, 300, DEEP_EPOCH, 1, 0, path, c);
         uint256 used = start - gasleft();
         emit log_named_uint("settlePublicExit, proxied token, all cold, 5 levels", used);
         assertLt(used, COLD_PROXIED_GAS_BOUND);
         assertTrue(p.exitPaid(exitId));
-        assertEq(IERC20(p.underlying()).balanceOf(bob), 300);
+        assertEq(IERC20(p.underlying()).balanceOf(payee), 300);
     }
 
     function test_realOutbox_settleRagequitGas() public {
