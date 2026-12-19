@@ -19,7 +19,6 @@ import {CapturingInbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
 /// followed by the call that differs only in the refused value and succeeds.
 contract NitroRealFixtureTest is Test {
     string internal constant FIXTURE = "test/fixtures/nitro-run2.TEST-ONLY-PCR0.json";
-    string internal constant COSIGN_VECTORS = "../../../packages/bridge-spec/vectors/cosign-v1.json";
     uint256 internal constant VERSION = 4242;
     bytes32 internal constant HUB = bytes32(uint256(0x4b));
 
@@ -60,8 +59,8 @@ contract NitroRealFixtureTest is Test {
         registry = _registryPinning(keccak256(pcr0));
     }
 
-    /// The enclave key the attestation binds is the one that signed the shared cosign v1 vector, so the registered
-    /// signer is the image's own key and not one the harness supplied.
+    /// The enclave key the attestation binds signed the fixture's recorded digest, so the registered signer is the
+    /// image's own key and not one the harness supplied.
     function test_realAttestation_registersEnclaveKey() public {
         address tee = vm.parseJsonAddress(json, ".attestation.tee");
         assertFalse(registry.isTeeRegistered(tee));
@@ -72,7 +71,6 @@ contract NitroRealFixtureTest is Test {
         assertEq(ptrs.timestamp, vm.parseJsonUint(json, ".attestation.timestampMs"), "signed timestamp");
 
         bytes32 digest = vm.parseJsonBytes32(json, ".golden.digest");
-        assertEq(digest, vm.parseJsonBytes32(vm.readFile(COSIGN_VECTORS), ".cases[0].digest"), "cosign v1 case 0");
         assertEq(ECDSA.recover(digest, vm.parseJsonBytes(json, ".golden.signature")), tee);
     }
 

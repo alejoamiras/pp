@@ -9,7 +9,7 @@ export {
 	type StaleRootCode,
 } from "./errors"
 export type { ExitPrivateRequest } from "./exit-private"
-export { byTransaction, type Cosign, type ExitCosigner, type TicketEvent } from "./exits-chain"
+export { byTransaction, type Cosign, type ExitCosigner, type TicketEvent, ticketExitId } from "./exits-chain"
 export type { KeyValueStore } from "./journal"
 export { laggingTolerant } from "./lagging"
 export { bridgeNode, NODE_REQUEST_DEADLINE_MS } from "./node-transport"

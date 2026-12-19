@@ -8,7 +8,7 @@ import {PortalFactory} from "../../src/PortalFactory.sol";
 import {ProcessorPortalImpl} from "../../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../../src/interfaces/IPrivacyPoolVault.sol";
 import {BridgeMessageV1} from "../../src/libraries/BridgeMessageV1.sol";
-import {CosignV1} from "../../src/libraries/CosignV1.sol";
+import {CosignV2} from "../../src/libraries/CosignV2.sol";
 import {ITeeRegistry} from "../../src/tee/ITeeRegistry.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "../mocks/AztecFakes.sol";
 import {MockPoolVault} from "../mocks/MockPoolVault.sol";
@@ -129,15 +129,21 @@ abstract contract PortalFixture is Cosigner {
         vm.expectRevert(armedRevert);
     }
 
-    function _settleRagequit(ProcessorPortalImpl on, address payee, uint256 amount, uint256 label) internal {
-        _settleRagequitAt(on, payee, amount, label, Epoch.wrap(1), 1, 0, new bytes32[](0));
+    function _settleRagequit(ProcessorPortalImpl on, address payee, uint256 amount, uint256 label)
+        internal
+        returns (bytes32 exitId)
+    {
+        return _settleRagequitAt(on, payee, amount, label, Epoch.wrap(1), 1, 0, new bytes32[](0));
     }
 
-    function _settlePublicExit(ProcessorPortalImpl on, address payee, uint256 amount) internal {
-        _settlePublicExitAt(on, payee, amount, Epoch.wrap(1), 1, 0, new bytes32[](0));
+    function _settlePublicExit(ProcessorPortalImpl on, address payee, uint256 amount)
+        internal
+        returns (bytes32 exitId)
+    {
+        return _settlePublicExitAt(on, payee, amount, Epoch.wrap(1), 1, 0, new bytes32[](0));
     }
 
-    /// A settle co-signed for exactly the leaf it names, so the Outbox alone decides it.
+    /// A settle of a fresh exit, co-signed so that the Outbox alone decides it.
     function _settleRagequitAt(
         ProcessorPortalImpl on,
         address payee,
@@ -147,9 +153,37 @@ abstract contract PortalFixture is Cosigner {
         uint256 checkpoints,
         uint256 leafIndex,
         bytes32[] memory path
+    ) internal returns (bytes32 exitId) {
+        exitId = _freshExitId();
+        _settleRagequitAt(on, payee, amount, label, epoch, checkpoints, leafIndex, path, exitId);
+    }
+
+    function _settlePublicExitAt(
+        ProcessorPortalImpl on,
+        address payee,
+        uint256 amount,
+        Epoch epoch,
+        uint256 checkpoints,
+        uint256 leafIndex,
+        bytes32[] memory path
+    ) internal returns (bytes32 exitId) {
+        exitId = _freshExitId();
+        _settlePublicExitAt(on, payee, amount, epoch, checkpoints, leafIndex, path, exitId);
+    }
+
+    /// The same, as exit `exitId`.
+    function _settleRagequitAt(
+        ProcessorPortalImpl on,
+        address payee,
+        uint256 amount,
+        uint256 label,
+        Epoch epoch,
+        uint256 checkpoints,
+        uint256 leafIndex,
+        bytes32[] memory path,
+        bytes32 exitId
     ) internal {
-        CosignV1.Cosign memory cosign =
-            _ragequitCosign(address(on), payee, amount, label, epoch, leafIndex, path.length);
+        CosignV2.Cosign memory cosign = _ragequitCosign(address(on), payee, amount, label, exitId);
         _fireArmedRevert();
         on.settleRagequit(payee, amount, label, epoch, checkpoints, leafIndex, path, cosign);
     }
@@ -161,9 +195,10 @@ abstract contract PortalFixture is Cosigner {
         Epoch epoch,
         uint256 checkpoints,
         uint256 leafIndex,
-        bytes32[] memory path
+        bytes32[] memory path,
+        bytes32 exitId
     ) internal {
-        CosignV1.Cosign memory cosign = _exitCosign(address(on), payee, amount, epoch, leafIndex, path.length);
+        CosignV2.Cosign memory cosign = _exitCosign(address(on), payee, amount, exitId);
         _fireArmedRevert();
         on.settlePublicExit(payee, amount, epoch, checkpoints, leafIndex, path, cosign);
     }

@@ -55,6 +55,9 @@ jobs:
       - name: Wire-format vector mutation (TS)
         run: bun run --cwd packages/bridge-spec vectors:mutate -- --suite ts
 
+      - name: Co-signature vector mutation (TS)
+        run: bun run --cwd packages/bridge-spec vectors:mutate -- --suite cosign-ts
+
       # scripts/ci-cd/ is not a workspace, so `test:all` skips it. It holds the guards that pin
       # these workflows' filters and aggregators; without this step they would never run on a PR.
       - name: CI-gating tests

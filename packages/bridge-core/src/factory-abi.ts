@@ -98,6 +98,13 @@ export const PROCESSOR_PORTAL_ABI = [
 	view("totalPaid", "uint256"),
 	{
 		type: "function",
+		name: "exitPaid",
+		stateMutability: "view",
+		inputs: [{ name: "exitId", type: "bytes32" }],
+		outputs: [{ name: "", type: "bool" }],
+	},
+	{
+		type: "function",
 		name: "bridgeFromPool",
 		stateMutability: "nonpayable",
 		inputs: [
@@ -142,6 +149,7 @@ export const PROCESSOR_PORTAL_ABI = [
 				type: "tuple",
 				components: [
 					{ name: "checkpointNumber", type: "uint256" },
+					{ name: "exitId", type: "bytes32" },
 					{ name: "signature", type: "bytes" },
 				],
 			},
@@ -165,6 +173,7 @@ export const PROCESSOR_PORTAL_ABI = [
 				type: "tuple",
 				components: [
 					{ name: "checkpointNumber", type: "uint256" },
+					{ name: "exitId", type: "bytes32" },
 					{ name: "signature", type: "bytes" },
 				],
 			},
@@ -189,7 +198,8 @@ export const PROCESSOR_PORTAL_ABI = [
 			{ name: "payee", type: "address", indexed: true },
 			{ name: "amount", type: "uint256", indexed: false },
 			{ name: "label", type: "uint256", indexed: true },
-			{ name: "epoch", type: "uint256", indexed: true },
+			{ name: "exitId", type: "bytes32", indexed: true },
+			{ name: "epoch", type: "uint256", indexed: false },
 			{ name: "leafId", type: "uint256", indexed: false },
 		],
 	},
@@ -227,6 +237,7 @@ export const PROCESSOR_PORTAL_ABI = [
 	},
 	{ type: "error", name: "UnregisteredSigner", inputs: [{ name: "signer", type: "address" }] },
 	{ type: "error", name: "CosignRejected", inputs: [] },
+	{ type: "error", name: "ExitAlreadyPaid", inputs: [{ name: "exitId", type: "bytes32" }] },
 	{ type: "error", name: "ECDSAInvalidSignature", inputs: [] },
 	{ type: "error", name: "ECDSAInvalidSignatureLength", inputs: [{ name: "length", type: "uint256" }] },
 	{ type: "error", name: "ECDSAInvalidSignatureS", inputs: [{ name: "s", type: "bytes32" }] },

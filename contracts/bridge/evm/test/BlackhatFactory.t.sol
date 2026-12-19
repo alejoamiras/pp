@@ -314,15 +314,7 @@ contract BlackhatPortalTest is PortalFixture {
             address(clone),
             abi.encodeCall(
                 ProcessorPortalImpl.settlePublicExit,
-                (
-                    PAYEE,
-                    400,
-                    Epoch.wrap(2),
-                    1,
-                    0,
-                    new bytes32[](0),
-                    _exitCosign(address(clone), PAYEE, 400, Epoch.wrap(2), 0, 0)
-                )
+                (PAYEE, 400, Epoch.wrap(2), 1, 0, new bytes32[](0), _exitCosign(address(clone), PAYEE, 400))
             )
         );
 

@@ -50,8 +50,10 @@ describe("public exit", () => {
 			expect(await k.balanceOf(payee)).toBe(25n)
 			const { gasUsed } = await k.chain.getTransactionReceipt({ hash: tx })
 			console.log(`[public-exit] co-signed settle at path ${proof.length} used ${gasUsed} gas`)
-			// A lone settle pays every cold access a batch's first one does, so it must fit a one-ticket batch.
-			expect(gasUsed).toBeLessThan(settleBatchGas([proof]))
+			// A lone settle pays every cold access a batch's first one does, so without its base it must fit one
+			// ticket's share of a batch after the 1/64 its call holds back.
+			const share = ((settleBatchGas([proof]) - settleBatchGas([])) * 63n) / 64n
+			expect(gasUsed - 21_000n).toBeLessThan(share)
 			expect(await client.exitStatus(ticket!)).toBe("settled")
 		})
 	})

@@ -1,4 +1,4 @@
-import { type ExitTicket, PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
+import { type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
 import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Log } from "viem"
 import { describe, expect, it } from "vitest"
 import { CanaryReport } from "../report"
@@ -33,9 +33,9 @@ function chain() {
 			topics: encodeEventTopics({
 				abi: PROCESSOR_PORTAL_ABI,
 				eventName: "ExitSettled",
-				args: { payee: t.payee, label: 0n, epoch: 3n },
+				args: { payee: t.payee, label: 0n, exitId: ticketExitId(t) },
 			}),
-			data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [t.amount, 4n]),
+			data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }], [t.amount, 3n, 4n]),
 		}) as unknown as Log
 	const byL1 = new Map<Hex, ExitTicket>()
 	const client = {

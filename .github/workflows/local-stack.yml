@@ -72,7 +72,7 @@ jobs:
               - 'packages/tee-signer/src/**'
               - 'packages/tee-signer/package.json'
               - 'packages/bridge-spec/vectors/v1.json'
-              - 'packages/bridge-spec/vectors/cosign-v1.json'
+              - 'packages/bridge-spec/vectors/cosign-v2.json'
               - 'packages/pool-client/src/**'
               - 'packages/pool-client/package.json'
               - 'packages/pool-client/test/support/**'

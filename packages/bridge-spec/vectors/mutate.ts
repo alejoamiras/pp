@@ -3,7 +3,7 @@
  * expected value flipped per section (a rejection's name swapped) must fail every section's test,
  * each failure naming that vector. Any other failure (compile, setup, read, timeout) fails the run.
  *
- * Usage: bun vectors/mutate.ts --suite ts|sol|nr
+ * Usage: bun vectors/mutate.ts --suite ts|sol|nr|cosign-ts|cosign-sol
  */
 import { spawnSync } from "node:child_process"
 import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -15,12 +15,11 @@ import { renderNoir } from "./render-nr"
 import { type MessagesReport, REPORT_ENV } from "./vitest-messages"
 
 export const PKG = fileURLToPath(new URL("..", import.meta.url))
-const VECTORS = join(PKG, "vectors", "v1.json")
 const TIMEOUT_MS = 600_000
 const MESSAGES_REPORTER = join(PKG, "vectors", "vitest-messages.ts")
 
 /** The expected value each section's mutation flips. */
-const TARGET: Record<string, string> = {
+const WIRE_TARGET: Record<string, string> = {
 	tags: "value",
 	data: "data",
 	in: "content",
@@ -41,6 +40,18 @@ const TARGET: Record<string, string> = {
 	noteCommitment: "commitment",
 }
 
+/**
+ * A vector file, the value each section's mutation flips, and the rejection-code swap that keeps the file's set
+ * of codes intact, so only the swapped vector fails.
+ */
+type Vectors = { path: string; target: Record<string, string>; swap: readonly [string, string] }
+const WIRE: Vectors = { path: join(PKG, "vectors", "v1.json"), target: WIRE_TARGET, swap: ["AmountOutOfRange", "FieldOutOfRange"] }
+const COSIGN: Vectors = {
+	path: join(PKG, "vectors", "cosign-v2.json"),
+	target: { exitIds: "exitId", cases: "digest" },
+	swap: ["IndexOutOfRange", "FieldOutOfRange"],
+}
+
 type Lang = "ts" | "sol" | "nr"
 type TestResult = { status: string; message: string }
 /**
@@ -54,7 +65,14 @@ export type Outcome = {
 	exitCode: number | null
 	error?: string
 }
-export type Suite = { lang: Lang; sections: readonly string[]; run(vectorsPath: string, runDir: string): Outcome }
+/** `forgeTests`, for a forge suite, is the exact list its contract must run, each passing. */
+export type Suite = {
+	lang: Lang
+	vectors: Vectors
+	sections: readonly string[]
+	forgeTests?: readonly string[]
+	run(vectorsPath: string, runDir: string): Outcome
+}
 type Row = Record<string, unknown>
 export type Mutation = { section: string; index: number }
 
@@ -66,15 +84,16 @@ function mutate(vectors: Record<string, Row[]>, suite: Suite): Mutation[] {
 		const rows = vectors[section]
 		if (rows === undefined || rows.length === 0) throw new Error(`missing section ${section}`)
 		if (section === "rejections") {
-			// AmountOutOfRange → FieldOutOfRange keeps the set of names intact, so only that vector fails.
-			const index = rows.findIndex((r) => r.error === "AmountOutOfRange" && (r.langs as Lang[]).includes(suite.lang))
-			if (index < 0) throw new Error(`no AmountOutOfRange rejection for ${suite.lang}`)
-			;(rows[index] as Row).error = "FieldOutOfRange"
+			const [from, to] = suite.vectors.swap
+			// A row without `langs` binds every implementation that reads the file.
+			const index = rows.findIndex((r) => r.error === from && ((r.langs as Lang[] | undefined)?.includes(suite.lang) ?? true))
+			if (index < 0) throw new Error(`no ${from} rejection for ${suite.lang}`)
+			;(rows[index] as Row).error = to
 			return { section, index }
 		}
 		// tags[0] is the data tag, which Noir does not hold.
 		const index = section === "tags" ? 1 : Math.floor(rows.length / 2)
-		const field = TARGET[section] as string
+		const field = suite.vectors.target[section] as string
 		const row = rows[index] as Row
 		row[field] = flipLowBit(row[field] as string)
 		return { section, index }
@@ -114,57 +133,86 @@ export function runVitest(cwd: string, args: readonly string[], env: Record<stri
 function vitestSuite(): Suite {
 	return {
 		lang: "ts",
-		sections: [...Object.keys(TARGET), "rejections"],
+		vectors: WIRE,
+		sections: [...Object.keys(WIRE_TARGET), "rejections"],
 		run: (vectorsPath, runDir) => runVitest(PKG, ["src/vectors.test.ts"], { BRIDGE_SPEC_VECTORS: vectorsPath }, runDir),
+	}
+}
+
+function cosignVitestSuite(): Suite {
+	return {
+		lang: "ts",
+		vectors: COSIGN,
+		sections: [...Object.keys(COSIGN.target), "rejections"],
+		run: (vectorsPath, runDir) => runVitest(PKG, ["src/cosign.test.ts"], { BRIDGE_SPEC_COSIGN_VECTORS: vectorsPath }, runDir),
 	}
 }
 
 type ForgeReport = Record<string, { test_results?: Record<string, { status: string; reason: string | null }> }>
 
-/** Needs the pinned forge on PATH; the mutant lives under vectors/, inside foundry.toml's read grant. */
+/**
+ * Runs one forge test contract on a vector file named by `envVar`. Needs the pinned forge on PATH; the mutant lives
+ * under vectors/, inside foundry.toml's read grant.
+ */
+function forgeRun(contract: string, envVar: string): Suite["run"] {
+	return (vectorsPath) => {
+		const proc = spawnSync("forge", ["test", "--match-contract", `^${contract}$`, "--json"], {
+			cwd: join(PKG, "..", "..", "contracts", "bridge", "evm"),
+			env: { ...process.env, [envVar]: vectorsPath },
+			timeout: TIMEOUT_MS,
+			encoding: "utf8",
+			maxBuffer: 64 * 1024 * 1024,
+		})
+		if (proc.error || proc.signal)
+			return { tests: new Map(), raw: [], exitCode: null, error: `forge did not finish: ${proc.error ?? proc.signal}` }
+		let report: ForgeReport
+		try {
+			report = JSON.parse(proc.stdout.slice(proc.stdout.indexOf("{")))
+		} catch {
+			return {
+				tests: new Map(),
+				raw: [],
+				exitCode: proc.status,
+				error: `no forge report:\n${proc.stdout.slice(-2000)}\n${proc.stderr.slice(-2000)}`,
+			}
+		}
+		const results = Object.entries(report).flatMap(([contract, s]) =>
+			Object.entries(s.test_results ?? {}).map(([name, r]) => ({
+				contract,
+				name,
+				status: r.status === "Success" ? "passed" : "failed",
+				message: r.reason ?? "",
+			})),
+		)
+		// `test_in()` reports section `in`; fuzz tests keep their names and must pass in the control run.
+		const tests = new Map(results.map(({ name, status, message }) => [name.replace(/^test_(\w+)\(\)$/, "$1"), { status, message }]))
+		const raw = results.map(({ contract, name, status, message }) => ({ name: `${contract}:${name}`, status, message }))
+		return {
+			tests,
+			raw,
+			exitCode: proc.status,
+			error: tests.size === 0 ? `suite did not run:\n${proc.stderr.slice(-2000)}` : undefined,
+		}
+	}
+}
+
 function forgeSuite(): Suite {
 	return {
 		lang: "sol",
+		vectors: WIRE,
 		sections: ["tags", "data", "in", "out", "ragequit", "rejections"],
-		run(vectorsPath) {
-			const proc = spawnSync("forge", ["test", "--match-contract", "BridgeMessageV1Test", "--json"], {
-				cwd: join(PKG, "..", "..", "contracts", "bridge", "evm"),
-				env: { ...process.env, BRIDGE_SPEC_VECTORS: vectorsPath },
-				timeout: TIMEOUT_MS,
-				encoding: "utf8",
-				maxBuffer: 64 * 1024 * 1024,
-			})
-			if (proc.error || proc.signal)
-				return { tests: new Map(), raw: [], exitCode: null, error: `forge did not finish: ${proc.error ?? proc.signal}` }
-			let report: ForgeReport
-			try {
-				report = JSON.parse(proc.stdout.slice(proc.stdout.indexOf("{")))
-			} catch {
-				return {
-					tests: new Map(),
-					raw: [],
-					exitCode: proc.status,
-					error: `no forge report:\n${proc.stdout.slice(-2000)}\n${proc.stderr.slice(-2000)}`,
-				}
-			}
-			const results = Object.entries(report).flatMap(([contract, s]) =>
-				Object.entries(s.test_results ?? {}).map(([name, r]) => ({
-					contract,
-					name,
-					status: r.status === "Success" ? "passed" : "failed",
-					message: r.reason ?? "",
-				})),
-			)
-			// `test_in()` reports section `in`; fuzz tests keep their names and must pass in the control run.
-			const tests = new Map(results.map(({ name, status, message }) => [name.replace(/^test_(\w+)\(\)$/, "$1"), { status, message }]))
-			const raw = results.map(({ contract, name, status, message }) => ({ name: `${contract}:${name}`, status, message }))
-			return {
-				tests,
-				raw,
-				exitCode: proc.status,
-				error: tests.size === 0 ? `suite did not run:\n${proc.stderr.slice(-2000)}` : undefined,
-			}
-		},
+		forgeTests: FORGE_TESTS,
+		run: forgeRun("BridgeMessageV1Test", "BRIDGE_SPEC_VECTORS"),
+	}
+}
+
+function cosignForgeSuite(): Suite {
+	return {
+		lang: "sol",
+		vectors: COSIGN,
+		sections: ["exitIds", "cases"],
+		forgeTests: ["test_counts()", "test_tag()", "test_exitIds()", "test_cases()"].map((t) => `test/CosignV2.t.sol:CosignV2Test:${t}`),
+		run: forgeRun("CosignV2Test", "BRIDGE_SPEC_COSIGN_VECTORS"),
 	}
 }
 
@@ -216,6 +264,7 @@ function bySection(results: readonly NargoTest[]): Map<string, TestResult> {
 function nargoSuite(): Suite {
 	return {
 		lang: "nr",
+		vectors: WIRE,
 		sections: [...Object.values(NR_SECTION_OF), "rejections"],
 		run(vectorsPath) {
 			const dir = join(homedir(), ".cache", "pp", "spec", "mutate", `${Date.now()}-${process.pid}`)
@@ -233,7 +282,13 @@ function nargoSuite(): Suite {
 	}
 }
 
-export const SUITES = { ts: vitestSuite, sol: forgeSuite, nr: nargoSuite } satisfies Record<Lang, () => Suite>
+export const SUITES = {
+	ts: vitestSuite,
+	sol: forgeSuite,
+	nr: nargoSuite,
+	"cosign-ts": cosignVitestSuite,
+	"cosign-sol": cosignForgeSuite,
+} satisfies Record<Lang, () => Suite> & Record<string, () => Suite>
 
 /**
  * The forge suite's tests by full name. The `sol` mutation run holds the contract to this list on every
@@ -305,16 +360,16 @@ function main(): number {
 		return 2
 	}
 	const suite = make()
-	const runDir = join(PKG, "vectors", ".mutated", `${suite.lang}-${Date.now()}-${process.pid}`)
+	const runDir = join(PKG, "vectors", ".mutated", `${name}-${Date.now()}-${process.pid}`)
 	mkdirSync(runDir, { recursive: true })
 	try {
 		const control = join(runDir, "control.json")
-		copyFileSync(VECTORS, control)
+		copyFileSync(suite.vectors.path, control)
 		const controlOutcome = suite.run(control, runDir)
 		const problems = verifyControl(suite, controlOutcome)
-		if (problems.length === 0 && suite.lang === "sol") problems.push(...byName("sol", controlOutcome, FORGE_TESTS))
+		if (problems.length === 0 && suite.forgeTests) problems.push(...byName(name, controlOutcome, suite.forgeTests))
 		if (problems.length === 0) {
-			const vectors = JSON.parse(readFileSync(VECTORS, "utf8")) as Record<string, Row[]>
+			const vectors = JSON.parse(readFileSync(suite.vectors.path, "utf8")) as Record<string, Row[]>
 			const mutations = mutate(vectors, suite)
 			const mutant = join(runDir, "mutant.json")
 			writeFileSync(mutant, JSON.stringify(vectors, null, "\t"))
@@ -322,7 +377,7 @@ function main(): number {
 		}
 		for (const p of problems) console.error(p)
 		console.log(
-			problems.length === 0 ? `mutation ${suite.lang}: control passed, ${suite.sections.length} sections caught` : "mutation failed",
+			problems.length === 0 ? `mutation ${name}: control passed, ${suite.sections.length} sections caught` : "mutation failed",
 		)
 		return problems.length === 0 ? 0 : 1
 	} finally {

@@ -8,6 +8,7 @@ import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
+import {CosignV2} from "../src/libraries/CosignV2.sol";
 import {PortalFixture} from "./helpers/PortalFixture.sol";
 import {MockPoolVault} from "./mocks/MockPoolVault.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
@@ -214,43 +215,63 @@ contract ProcessorPortalTest is PortalFixture {
     function test_settleRagequit_paysExactlyAndConsumesItsMessage() public {
         _bridge(portal, 1000);
         bytes32[] memory path = new bytes32[](2);
+        bytes32 exitId = _exitId(keccak256("l2 tx"), 1);
+        CosignV2.Cosign memory cosign = _ragequitCosign(address(portal), PAYEE, 400, LABEL, exitId);
         vm.expectEmit(address(portal));
-        emit ProcessorPortalImpl.ExitSettled(PAYEE, 400, LABEL, Epoch.wrap(9), (1 << 2) + 3);
-        portal.settleRagequit(
-            PAYEE,
-            400,
-            LABEL,
-            Epoch.wrap(9),
-            1,
-            3,
-            path,
-            _ragequitCosign(address(portal), PAYEE, 400, LABEL, Epoch.wrap(9), 3, 2)
-        );
+        emit ProcessorPortalImpl.ExitSettled(PAYEE, 400, LABEL, exitId, Epoch.wrap(9), (1 << 2) + 3);
+        portal.settleRagequit(PAYEE, 400, LABEL, Epoch.wrap(9), 1, 3, path, cosign);
 
         assertEq(token.balanceOf(PAYEE), 400);
         assertEq(token.balanceOf(address(portal)), 600);
         assertEq(portal.totalPaid(), 400);
+        assertTrue(portal.exitPaid(exitId), "exitPaid");
         _assertConsumed(BridgeMessageV1.ragequitContent(PAYEE, 400, LABEL));
     }
 
     function test_settlePublicExit_paysExactlyWithLabelZero() public {
         _bridge(portal, 1000);
+        bytes32 exitId = _exitId(keccak256("l2 tx"), 0);
         vm.expectEmit(address(portal));
-        emit ProcessorPortalImpl.ExitSettled(PAYEE, 250, 0, Epoch.wrap(1), 1);
-        _settlePublicExit(portal, PAYEE, 250);
+        emit ProcessorPortalImpl.ExitSettled(PAYEE, 250, 0, exitId, Epoch.wrap(1), 1);
+        _settlePublicExitAt(portal, PAYEE, 250, Epoch.wrap(1), 1, 0, new bytes32[](0), exitId);
 
         assertEq(token.balanceOf(PAYEE), 250);
         assertEq(portal.totalPaid(), 250);
+        assertTrue(portal.exitPaid(exitId), "exitPaid");
         _assertConsumed(BridgeMessageV1.exitContent(PAYEE, 250));
     }
 
+    /// Settlement stays open while the guardian holds entries shut: both exits pay exactly and are
+    /// marked paid, and a bridge is still refused.
     function test_settle_paysWhileEntriesArePaused() public {
         _bridge(portal, 1000);
         vm.prank(GUARDIAN);
         factory.setEntriesPaused(true);
-        _settleRagequit(portal, PAYEE, 300, LABEL);
-        _settlePublicExit(portal, PAYEE, 200);
+        bytes32 ragequit = _settleRagequit(portal, PAYEE, 300, LABEL);
+        bytes32 exit = _settlePublicExit(portal, PAYEE, 200);
         assertEq(token.balanceOf(PAYEE), 500);
+        assertEq(token.balanceOf(address(portal)), 500);
+        assertEq(portal.totalPaid(), 500);
+        assertTrue(portal.exitPaid(ragequit) && portal.exitPaid(exit), "exitPaid");
+
+        (IPrivacyPoolVault.TransactProof memory proof,) = _proof(portal, 1000, SECRET_HASH);
+        vm.expectRevert(ProcessorPortalImpl.EntriesPaused.selector);
+        portal.bridgeFromPool(proof, _notes(), SECRET_HASH);
+        assertEq(portal.grossAccepted(), 1000);
+    }
+
+    /// The capturing Outbox accepts any leaf, so only `exitPaid` refuses an exit id's second settle,
+    /// whatever message, leaf or settle function carries it.
+    function test_settle_exitIdPaysOnceAtAnyLeaf() public {
+        _bridge(portal, 1000);
+        bytes32 exitId = _settlePublicExit(portal, PAYEE, 100);
+        bytes memory paid = abi.encodeWithSelector(ProcessorPortalImpl.ExitAlreadyPaid.selector, exitId);
+        _expectSettleRevert(paid);
+        _settlePublicExitAt(portal, PAYEE, 100, Epoch.wrap(2), 1, 1, new bytes32[](1), exitId);
+        _expectSettleRevert(paid);
+        _settleRagequitAt(portal, PAYEE, 5, LABEL, Epoch.wrap(1), 1, 0, new bytes32[](0), exitId);
+        assertEq(token.balanceOf(PAYEE), 100);
+        assertEq(portal.totalPaid(), 100);
     }
 
     function test_settle_refusesBadPayeeOrLabel() public {

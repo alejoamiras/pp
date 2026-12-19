@@ -40,3 +40,32 @@ contract FreezableERC20 is ERC20 {
         super._update(from, to, value);
     }
 }
+
+/// A payout priced like FiatToken's, for use behind an `ERC1967Proxy`: the delegatecall reads the
+/// implementation slot, then a transfer reads a pause flag and both parties' blocklist entries before
+/// the balances. Its metadata is constant because the proxy never runs a constructor.
+contract BlocklistERC20 is ERC20 {
+    error Refused();
+
+    bool public paused;
+    mapping(address holder => bool) public blocked;
+
+    constructor() ERC20("", "") {}
+
+    function name() public pure override returns (string memory) {
+        return "Blocklist";
+    }
+
+    function symbol() public pure override returns (string memory) {
+        return "BLK";
+    }
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function _update(address from, address to, uint256 value) internal override {
+        if (paused || blocked[from] || blocked[to]) revert Refused();
+        super._update(from, to, value);
+    }
+}
