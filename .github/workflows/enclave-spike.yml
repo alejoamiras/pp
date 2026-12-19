@@ -49,14 +49,22 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
 
-      - name: Same measurements, image id and EIF sections
+      # The EIF's metadata section (build time, the image's tag time, dockerd's size accounting) differs between
+      # any two builds and no PCR covers it; every other section must match.
+      - name: Same measurements, image id and measured EIF sections
         run: |
+          view() {
+            case $1 in
+              image.id) cat "$2" ;;
+              eif-sections.json) jq -S '[.[] | select(.type != "metadata")]' "$2" ;;
+              builder.json) jq -S 'del(.hostKernel)' "$2" ;;
+              *) jq -S . "$2" ;;
+            esac
+          }
           for f in measurements.json image.id eif-sections.json builder.json source.json; do
             echo "== $f"
-            cat "enclave-a/$f"
-            echo
-            if ! diff <(jq -S 'del(.hostKernel)' "enclave-a/$f" 2>/dev/null || cat "enclave-a/$f") \
-                      <(jq -S 'del(.hostKernel)' "enclave-b/$f" 2>/dev/null || cat "enclave-b/$f"); then
+            view "$f" "enclave-a/$f"
+            if ! diff <(view "$f" "enclave-a/$f") <(view "$f" "enclave-b/$f"); then
               echo "::error::$f differs between the two builds"
               status=1
             fi
