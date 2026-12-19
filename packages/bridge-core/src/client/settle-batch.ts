@@ -23,9 +23,10 @@ export function settleBatchGas(paths: readonly (readonly Hex[])[]): bigint {
  * What a batch did for one ticket:
  * - `collected`: its `ExitSettled` is in the batch's transaction;
  * - `already`: another transaction settled it, read before the send or after;
- * - `refused`: the batch's simulation said its settle would fail, so it was left out;
- * - `failed`: it was sent, the batch's transaction is on the chain, and its settle did not pay, so it
- *   is still ready;
+ * - `refused`: the batch's simulation said its settle would fail, or an earlier ticket of the batch takes
+ *   the leaf its read named, so it was left out;
+ * - `failed`: it was sent, the batch's transaction is on the chain, and its exit id is unpaid at the
+ *   receipt's block;
  * - `uncertain`: it was sent and whether it paid is unknown: the batch had no receipt of its own in
  *   time, a read after it failed, or the receipt's block left the chain.
  */

@@ -166,8 +166,10 @@ function bodyOf(kind: TicketKind, e: Record<string, unknown>): TicketBody {
 	return kind === "ragequit" ? { kind, ...common, label: integer(e.label) } : { kind, ...common }
 }
 
-/** A ticket event as the hub emitted it: what it says, its transaction, and its L2 block's number and hash. */
-/** A ticket event, with the node's tip every page of its listing was anchored at. */
+/**
+ * A ticket event as the hub emitted it: what it says, its transaction, its L2 block's number and hash, and the node's
+ * tip every page of its listing was anchored at.
+ */
 export type TicketEvent = { body: TicketBody; tx: Hex; block: number; blockHash: Hex; anchor: EffectPin }
 
 type Found = TicketEvent
@@ -290,8 +292,8 @@ export function byTransaction(events: readonly TicketEvent[]): [Hex, TicketEvent
 /**
  * The hub's exit tickets for the deployment's token, from L2 block `fromBlock` (default: the first)
  * on, optionally only those paying `payee`: chain data alone. One ticket per message, so identical
- * exits in one transaction stay distinct.
- * @throws BridgeClientError `RPC_INCONSISTENT` when a ticket's transaction does not carry its message
+ * exits in one transaction stay distinct; an event that no message of its transaction's effect carries is skipped.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when a ticket's transaction effect does not stand at the listing's anchor
  */
 export async function exitTickets(c: ExitContext, a: { payee?: Address; fromBlock?: bigint }): Promise<ExitTicket[]> {
 	const { events } = await exitTicketEvents(c, a)
