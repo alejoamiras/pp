@@ -67,7 +67,7 @@ const SCANS: [string, (c: PublicClient) => Promise<unknown>][] = [
 		(c) =>
 			settledAt(
 				{
-					...exitReads({ deployment: D, reader: c, node: {} as never, timing: LOCAL_TIMING }),
+					...exitReads({ deployment: D, reader: c, node: {} as never, timing: LOCAL_TIMING, effects: {} as never }),
 					witness: async () => ({ epoch: 1n, leafId: 2n }),
 				},
 				TICKET,

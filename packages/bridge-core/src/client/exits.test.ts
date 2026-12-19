@@ -69,7 +69,7 @@ describe("exit tickets", () => {
 
 	it("gives identical tickets in one transaction successive occurrences", () => {
 		expect(messageIndices([h(5), h(5)], [h(7), h(5), h(5)])).toEqual([1, 2])
-		expect(() => messageIndices([h(5), h(5)], [h(5)])).toThrow(/RPC_INCONSISTENT/)
+		expect(messageIndices([h(5), h(5), h(6)], [h(5)])).toEqual([0, undefined, undefined])
 	})
 })
 

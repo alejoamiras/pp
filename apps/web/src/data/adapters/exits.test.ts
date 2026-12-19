@@ -190,6 +190,7 @@ describe("the exits adapter", () => {
 		tx,
 		block,
 		blockHash: `0x${block.toString(16).padStart(64, "0")}`,
+		anchor: { number: 99, hash: `0x${"99".repeat(32)}` },
 	})
 	const [TX_A, TX_B, TX_C] = [A32("a1"), A32("b2"), A32("c3")] as Hex[]
 	const txsRead = (r: ReturnType<typeof rig>) => r.client.exitTicketsInTx.mock.calls.map(([tx]) => tx)

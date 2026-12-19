@@ -14,6 +14,7 @@
 		"./timing": "./src/client/timing.ts",
 		"./public-events": "./src/client/public-events.ts",
 		"./node-transport": "./src/client/node-transport.ts",
+		"./tx-effect": "./src/chain/tx-effect.ts",
 		"./sandbox": "./scripts/sandbox/index.ts",
 		"./deploy": {
 			"browser": null,

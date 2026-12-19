@@ -38,6 +38,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { DEPLOYMENT, HUB, payeeOf, PORTAL, SENDER } from "../test/client-fakes"
 import { l1Reader } from "./bridge-client"
 import type { ClientDeployment } from "./deployment"
+import type { Anchoring, EffectPin } from "../chain/tx-effect"
 import { BridgeClientError } from "./errors"
 import { exitState, exitStatus } from "./exits"
 import {
@@ -128,9 +129,12 @@ const TX_D = toHex(0xd8n, { size: 32 })
 /**
  * `split` puts each block in a checkpoint of its own, all in one epoch. With `alone`, A holds only an exit
  * identical to C's, so their checkpoints have equal out hashes; with `emptyAfter`, block 8's transaction D
- * sends no message. With `quartet`, C holds two exits identical to B's first, each with its ticket event.
+ * sends no message. With `quartet`, C holds two exits identical to B's first, each with its ticket event. With
+ * `stray`, A also emits a public exit ticket that no message of A carries.
  */
-async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; emptyAfter?: boolean; quartet?: boolean } = {}) {
+async function world(
+	o: { twin?: boolean; split?: boolean; alone?: boolean; emptyAfter?: boolean; quartet?: boolean; stray?: boolean } = {},
+) {
 	const messages: Record<Hex, Fr[]> = {
 		[TX_A]: o.alone ? [toPortal(OUT.content)] : [toPortal(RQ.content), Fr.random()],
 		[TX_B]: [toPortal(OUT.content), toPortal(OUT_ELSEWHERE.content), toPortal(OUT.content)],
@@ -180,6 +184,7 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 	const logs = [
 		await log("ragequit", TX_A, TOKEN, RQ, 0),
 		await log("ragequit", TX_A, OTHER_TOKEN, RQ, 1),
+		...(o.stray ? [await log("public", TX_A, TOKEN, OUT, 2)] : []),
 		await log("public", TX_B, TOKEN, OUT, 0),
 		await log("public", TX_B, TOKEN, OUT_ELSEWHERE, 1),
 		await log("public", TX_B, TOKEN, OUT, 2),
@@ -215,6 +220,8 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 		consumed: new Set<string>(),
 		/** The exit ids the portal has paid. */
 		paid: new Set<Hex>(),
+		/** Whether each listed transaction's effect stands at the listing's anchor. */
+		anchoring: "ok" as Anchoring,
 		settled: [] as Settled[],
 		/** The Aztec node's finalized block and its latest, which every ticket event read is anchored at. */
 		finalized: 0,
@@ -371,8 +378,9 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 	const l1 = { account: { address: SENDER, type: "json-rpc" }, chain: undefined, getChainId: vi.fn(async () => 31337), writeContract }
 	const cosigner = { signExit: vi.fn(async (_c: unknown) => SIG) }
 	const timing = { receiptTimeoutMs: 1_000, pollingIntervalMs: 1 }
-	const c = { deployment: D, reader, node, timing, cosigner } as unknown as ExitContext
-	return { c, state, node, reader, l1: l1 as never, writeContract, cosigner }
+	const effects = { anchored: vi.fn(async (_pin: EffectPin, _tx: TxHash, _r: unknown) => state.anchoring) }
+	const c = { deployment: D, reader, node, timing, cosigner, effects } as unknown as ExitContext
+	return { c, state, node, reader, l1: l1 as never, writeContract, cosigner, effects }
 }
 
 const status = (c: ExitContext, t: ExitTicket) => exitStatus(exitReads(c), t)
@@ -414,6 +422,15 @@ const paidAt = (state: { consumed: Set<string>; paid: Set<Hex> }, t: ExitTicket,
 }
 
 describe("exit tickets", () => {
+	it("reads each transaction's messages only from an effect that stands at the listing's anchor, and skips an event no message carries", async () => {
+		const { c, state, effects } = await world({ stray: true })
+		const listed = await exitTickets(c, {})
+		expect(listed.filter((t) => t.l2TxHash === TX_A).map((t) => t.kind)).toEqual(["ragequit"])
+		expect(effects.anchored).toHaveBeenCalledWith({ number: state.tip, hash: TIP_HASH }, TxHash.fromString(TX_A), expect.anything())
+		state.anchoring = "not_in_block"
+		await expect(exitTickets(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+	})
+
 	it("decodes both ticket events as the hub emits them, keeps the deployment's token, and gives each identical exit its own message", async () => {
 		const { c } = await world()
 		const ragequit = { kind: "ragequit", token: TOKEN, payee: getAddress(RQ.payee), amount: BigInt(RQ.amount), label: BigInt(RQ.label) }

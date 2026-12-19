@@ -24,16 +24,15 @@ export async function allPages<T, C>(fetch: (after: C | undefined) => Promise<Pa
 
 /**
  * Each ticket's index among its transaction's L2→L1 messages, the index a membership witness
- * needs. Tickets arrive in emission order; the k-th ticket with a given message hash is the k-th
- * occurrence of that hash, so identical exits in one transaction stay distinct.
- *
- * @throws BridgeClientError `RPC_INCONSISTENT` when a ticket has no matching message left
+ * needs, or `undefined` for a ticket with no matching message left. Tickets arrive in emission order;
+ * the k-th ticket with a given message hash is the k-th occurrence of that hash, so identical exits in
+ * one transaction stay distinct.
  */
-export function messageIndices(ticketHashes: readonly Hex[], messagesInTx: readonly Hex[]): number[] {
+export function messageIndices(ticketHashes: readonly Hex[], messagesInTx: readonly Hex[]): (number | undefined)[] {
 	const used = new Set<number>()
 	return ticketHashes.map((h) => {
 		const i = messagesInTx.findIndex((m, j) => !used.has(j) && m.toLowerCase() === h.toLowerCase())
-		if (i < 0) throw new BridgeClientError("RPC_INCONSISTENT")
+		if (i < 0) return undefined
 		used.add(i)
 		return i
 	})

@@ -7,6 +7,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, expect } from "vitest"
 import { tokenBridgeHubArtifact } from "../../../../src/artifacts"
 import { localCosigner } from "../../../../scripts/local-cosigner"
+import { effectAnchorer } from "../../../../src/chain/tx-effect"
 import { type BridgeClient, clientIo, createBridgeClient } from "../../../../src/client/bridge-client"
 import type { ExitCosigner } from "../../../../src/client/exits-chain"
 import { namedDeployment, verifyDeployment } from "../../../../src/client/deployment"
@@ -120,7 +121,7 @@ export function exitKit(name: string) {
 	async function witness(t: ExitTicket) {
 		const io = clientIo(m, memoryStore().store)
 		const deployment = { ...(await verifyDeployment(io.reader, io.node, namedDeployment(m))), maxBatch: 1 }
-		const reads = exitReads({ deployment, reader: io.reader, node: io.node, timing: LOCAL_TIMING })
+		const reads = exitReads({ deployment, reader: io.reader, node: io.node, timing: LOCAL_TIMING, effects: effectAnchorer(io.node) })
 		return reads.witness(t, await reads.pin())
 	}
 
