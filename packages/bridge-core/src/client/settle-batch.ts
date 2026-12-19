@@ -61,15 +61,26 @@ const batchOf = (c: ExitContext, account: Account, live: readonly Live[]) => ({
 
 const same = (a: Hash, b: Hash) => a.toLowerCase() === b.toLowerCase()
 
-/** Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on. */
+/**
+ * Each ticket read just before the send: settled ones are outcomes already, ready ones are co-signed and go on. A
+ * ticket whose witness names a leaf an earlier one of the batch takes is refused: reads at different headers can
+ * assign one free leaf twice, and the second settle would fail at the Outbox.
+ */
 async function readTickets(c: ExitContext, tickets: readonly ExitTicket[], outcomes: SettleOutcome[]): Promise<Live[]> {
 	const io = exitReads(c)
 	const ready: Omit<Live, "cosign">[] = []
+	const taken = new Set<string>()
 	for (const [i, t] of tickets.entries()) {
 		const s = await exitState(io, t)
 		if (s.status === "proving") throw new BridgeClientError("EXIT_NOT_READY")
-		if (s.status === "settled") outcomes[i] = { kind: "already", tx: s.tx }
+		if (s.status === "settled") {
+			outcomes[i] = { kind: "already", tx: s.tx }
+			continue
+		}
+		const leaf = `${s.witness.epoch}:${s.witness.leafId}`
+		if (taken.has(leaf)) outcomes[i] = { kind: "refused" }
 		else ready.push({ i, t, w: s.witness })
+		taken.add(leaf)
 	}
 	const cosigns = await cosignAll(c, ready)
 	return ready.map((x, n) => ({ ...x, cosign: cosigns[n] as Cosign }))

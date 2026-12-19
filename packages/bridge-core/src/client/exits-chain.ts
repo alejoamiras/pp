@@ -271,7 +271,7 @@ export async function exitTickets(c: ExitContext, a: { payee?: Address; fromBloc
 	return out
 }
 
-type OutboxView = "getRoots"
+type OutboxView = "getRoots" | "hasMessageBeenConsumedAtEpoch"
 
 /** A view of `to` at `at`'s hash (EIP-1898), so the state read is that header's whichever backend serves it. */
 async function viewAt(c: ExitContext, at: ExitPin, to: Address, abi: Abi, functionName: string, args: readonly unknown[] = []) {
@@ -308,6 +308,8 @@ async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<C
 	const checkpointNumber = (await viewAt(c, w.at, rollup, ROLLUP_READS, "getProvenCheckpointNumber")) as bigint
 	const archiveRoot = (await viewAt(c, w.at, rollup, ROLLUP_READS, "archiveAt", [checkpointNumber])) as Hex
 	const messageHash = exitMessageHash(c.deployment, t).toString() as Hex
+	// The client names the exit id and message here, which only a blind local signer may accept: a policy signer
+	// derives both from the verified effect itself.
 	const exitId = ticketExitId(t)
 	const signature = await c.cosigner.signExit({ teeRegistry, archiveRoot, messageHash, exitId })
 	return { checkpointNumber, exitId, signature }
@@ -379,6 +381,54 @@ async function proofOf(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<Exit
 		path: w.siblingPath.toBufferArray().map((b) => bytesToHex(b)),
 		at,
 	}
+}
+
+/** Whether the Outbox had consumed the witness's `(epoch, leafId)` at `at`. */
+const consumedAt = (c: ExitContext, w: ExitWitness, at: ExitPin) => outboxAt(c, at, "hasMessageBeenConsumedAtEpoch", [w.epoch, w.leafId])
+
+/** Whether the portal had paid the ticket's exit id at `at`. */
+const paidAt = async (c: ExitContext, t: ExitTicket, at: ExitPin) =>
+	(await viewAt(c, at, c.deployment.portal, PROCESSOR_PORTAL_ABI, "exitPaid", [ticketExitId(t)])) === true
+
+const sameTicket = (a: ExitTicket, b: ExitTicket) =>
+	a.l2TxHash.toLowerCase() === b.l2TxHash.toLowerCase() && a.messageIndexInTx === b.messageIndexInTx
+
+/**
+ * Every ticket carrying `t`'s message (same kind, payee, amount and label), from the deployment's first block, in
+ * listing order: by block, then by message index.
+ */
+async function identicalGroup(c: ExitContext, t: ExitTicket): Promise<ExitTicket[]> {
+	const message = exitMessageHash(c.deployment, t)
+	const { events } = await exitTicketEvents(c, { payee: t.payee })
+	const same = events.filter((e) => exitMessageHash(c.deployment, e.body).equals(message))
+	const out: ExitTicket[] = []
+	for (const [tx, group] of byTransaction(same)) out.push(...(await exitTicketsInTx(c, tx, group)))
+	return out
+}
+
+/**
+ * The witness a settle of unpaid `t` uses at `at`: its own leaf while the Outbox has not consumed it. An identical
+ * exit's settle can consume that leaf, and the portal pays an exit id at any leaf carrying its message, so `t` then
+ * takes a leaf of its group that a paid member left unconsumed: the k-th displaced member, in listing order, takes
+ * the k-th free leaf, so no two members take one leaf. Each settle pays one id and consumes one leaf, so free leaves
+ * number the displaced members; one whose root is not posted yet leaves its taker proving.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when `t` is displaced but the node's listing does not hold it
+ */
+async function settleWitness(c: ExitContext, t: ExitTicket, at: ExitPin): Promise<ExitProof | undefined> {
+	const own = await proofOf(c, t, at)
+	if (!own || !(await consumedAt(c, own, at))) return own
+	const displaced: ExitTicket[] = []
+	const free: ExitProof[] = []
+	for (const x of await identicalGroup(c, t)) {
+		const w = await proofOf(c, x, at)
+		if (!w) continue
+		const [paid, consumed] = await Promise.all([paidAt(c, x, at), consumedAt(c, w, at)])
+		if (!paid && consumed) displaced.push(x)
+		else if (paid && !consumed) free.push(w)
+	}
+	const k = displaced.findIndex((x) => sameTicket(x, t))
+	if (k < 0) throw new BridgeClientError("RPC_INCONSISTENT")
+	return free[k]
 }
 
 type FullBlock = BlockResponse<{ includeTransactions: true }>
@@ -459,7 +509,7 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 				isNotServed,
 			),
 		holds: (at) => assertCanonical(c, at.number, at.hash),
-		witness: (t, at) => proofOf(c, t, at),
+		witness: (t, at) => settleWitness(c, t, at),
 		settledTx: async (t, at) => {
 			const exitId = ticketExitId(t)
 			const [log] = await windowedLogs(d.deployBlock, at.number, true, async (fromBlock, toBlock) => {
@@ -474,7 +524,7 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 			await assertCanonical(c, log.blockNumber, log.blockHash)
 			return log.transactionHash
 		},
-		paid: async (t, at) => (await viewAt(c, at, d.portal, PROCESSOR_PORTAL_ABI, "exitPaid", [ticketExitId(t)])) === true,
+		paid: (t, at) => paidAt(c, t, at),
 	}
 }
 

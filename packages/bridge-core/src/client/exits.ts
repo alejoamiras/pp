@@ -50,7 +50,10 @@ export type ExitReads<W extends ExitWitness = ExitWitness> = {
 	pin(floor?: bigint): Promise<ExitPin>
 	/** @throws BridgeClientError `RPC_INCONSISTENT` unless `at` is still the header at its height. */
 	holds(at: ExitPin): Promise<void>
-	/** The ticket's witness once an Outbox root at `at` covers it. */
+	/**
+	 * The witness a settle of unpaid `t` uses at `at`, once an Outbox root covers it: its own leaf, or one an
+	 * identical exit left free once that exit's settle consumed `t`'s.
+	 */
 	witness(t: ExitTicket, at: ExitPin): Promise<W | undefined>
 	/**
 	 * The transaction of the portal's `ExitSettled` under the ticket's exit id up to `at`, if any; the portal

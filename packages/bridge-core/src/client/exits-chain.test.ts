@@ -128,16 +128,22 @@ const TX_D = toHex(0xd8n, { size: 32 })
 /**
  * `split` puts each block in a checkpoint of its own, all in one epoch. With `alone`, A holds only an exit
  * identical to C's, so their checkpoints have equal out hashes; with `emptyAfter`, block 8's transaction D
- * sends no message.
+ * sends no message. With `quartet`, C holds two exits identical to B's first, each with its ticket event.
  */
-async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; emptyAfter?: boolean } = {}) {
+async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; emptyAfter?: boolean; quartet?: boolean } = {}) {
 	const messages: Record<Hex, Fr[]> = {
 		[TX_A]: o.alone ? [toPortal(OUT.content)] : [toPortal(RQ.content), Fr.random()],
 		[TX_B]: [toPortal(OUT.content), toPortal(OUT_ELSEWHERE.content), toPortal(OUT.content)],
 		...(o.twin ? { [TX_C]: [toPortal(OUT.content)] } : {}),
+		...(o.quartet ? { [TX_C]: [toPortal(OUT.content), toPortal(OUT.content)] } : {}),
 		...(o.emptyAfter ? { [TX_D]: [] } : {}),
 	}
-	const blocks: Record<Hex, number> = { [TX_A]: 5, [TX_B]: 6, ...(o.twin ? { [TX_C]: 7 } : {}), ...(o.emptyAfter ? { [TX_D]: 8 } : {}) }
+	const blocks: Record<Hex, number> = {
+		[TX_A]: 5,
+		[TX_B]: 6,
+		...(o.twin || o.quartet ? { [TX_C]: 7 } : {}),
+		...(o.emptyAfter ? { [TX_D]: 8 } : {}),
+	}
 	const perBlock = Object.keys(blocks).map((tx) => [messages[tx as Hex]!])
 	const inEpoch = o.split ? perBlock.map((b) => [b]) : [perBlock]
 	// The Outbox's root for each count of the epoch's first checkpoints.
@@ -177,6 +183,7 @@ async function world(o: { twin?: boolean; split?: boolean; alone?: boolean; empt
 		await log("public", TX_B, TOKEN, OUT, 0),
 		await log("public", TX_B, TOKEN, OUT_ELSEWHERE, 1),
 		await log("public", TX_B, TOKEN, OUT, 2),
+		...(o.quartet ? [await log("public", TX_C, TOKEN, OUT, 0), await log("public", TX_C, TOKEN, OUT, 1)] : []),
 	]
 	type Position = { blockNumber: number; txIndexWithinBlock: number; logIndexWithinTx: number }
 	const after = (a: Position, b: Position) =>
@@ -808,12 +815,12 @@ describe("exit tickets", () => {
 		state.posted = true
 		expect(await status(c, ragequit!)).toBe("ready")
 		const w = await witnessOf(c, ragequit!)
-		// Another exit id paid at the ticket's own leaf leaves the ticket unpaid.
+		// Another exit id paid at the ticket's own leaf leaves the ticket unpaid, with no free leaf of its message to take.
 		const another = exitIdOf(ragequit!.l2TxHash, ragequit!.messageIndexInTx + 1)
 		state.consumed.add(`${w!.epoch}:${w!.leafId}`)
 		state.paid.add(another)
 		state.settled.push({ ...settledFor(ragequit!, w!, toHex(0xf1n, { size: 32 }), 250n), exitId: another })
-		expect(await status(c, ragequit!)).toBe("ready")
+		expect(await status(c, ragequit!)).toBe("proving")
 		paidAt(state, ragequit!, { ...w!, leafId: w!.leafId + 1n })
 		expect(await status(c, ragequit!)).toBe("settled")
 		// The settle path names the transaction, so it needs the event under the ticket's exit id.
@@ -1316,6 +1323,63 @@ describe("settleBatch", () => {
 		const outcomes = await settleBatch(w.c, w.tickets, w.l1)
 		const tx = (await w.writeContract.mock.results[0]!.value) as Hash
 		expect(outcomes).toEqual([{ kind: "refused" }, { kind: "uncertain", tx }, { kind: paid, tx }])
+	})
+})
+
+describe("a ticket an identical exit displaced", () => {
+	const identical = async (c: ExitContext) =>
+		(await exitTickets(c, {})).filter((t) => t.kind === "public" && BigInt(t.payee) === BigInt(OUT.payee))
+	const leafOf = (call: { args: readonly unknown[] }) => 2n ** BigInt((call.args.at(-2) as Hex[]).length) + (call.args.at(-3) as bigint)
+
+	it("settles at the leaf the identical exit left free once that exit's settle consumed its own", async () => {
+		const { c, state, l1, writeContract } = await world()
+		state.posted = true
+		const [b0, b2] = await identical(c)
+		const [w0, w2] = [(await witnessOf(c, b0!))!, (await witnessOf(c, b2!))!]
+		paidAt(state, b0!, w2)
+		state.settled.push(settledFor(b0!, w2, toHex(0xf3n, { size: 32 }), 250n))
+		expect(await exitState(exitReads(c), b2!)).toMatchObject({ status: "ready", witness: { leafId: w0.leafId } })
+		await settle(c, b2!, l1)
+		expect(leafOf(writeContract.mock.calls[0]![0])).toBe(w0.leafId)
+		expect([await status(c, b0!), await status(c, b2!)]).toEqual(["settled", "settled"])
+	})
+
+	it("gives the k-th displaced ticket of a batch the k-th free leaf, and refuses one whose leaf another took", async () => {
+		const setup = async () => {
+			const w = await world({ quartet: true })
+			withMulticall(w)
+			w.state.posted = true
+			const c = batching(w.c)
+			const [b0, b2, c0, c1] = (await identical(c)) as [ExitTicket, ExitTicket, ExitTicket, ExitTicket]
+			const wit = await Promise.all([b0, b2, c0, c1].map(async (t) => (await witnessOf(c, t))!))
+			paidAt(w.state, b0, wit[2]!)
+			paidAt(w.state, b2, wit[3]!)
+			w.state.settled.push(settledFor(b0, wit[2]!, toHex(0xf3n, { size: 32 }), 250n))
+			w.state.settled.push(settledFor(b2, wit[3]!, toHex(0xf4n, { size: 32 }), 250n))
+			return { ...w, c, tickets: [b0, b2, c0, c1] as const, wit }
+		}
+		const fresh = await setup()
+		const [, , c0, c1] = fresh.tickets
+		const outcomes = await settleBatch(fresh.c, [c0, c1], fresh.l1)
+		expect(outcomes.map((o) => o.kind)).toEqual(["collected", "collected"])
+		const sent = (fresh.writeContract.mock.calls[0]![0] as Batch).args[0] as Call3[]
+		const leaves = sent.map((x) => leafOf(decodeFunctionData({ abi: PROCESSOR_PORTAL_ABI, data: x.callData })))
+		expect(leaves).toEqual([fresh.wit[0]!.leafId, fresh.wit[1]!.leafId])
+
+		// Another payer settles c0 at b2's free leaf between the batch's two reads, so c1's read assigns b0's, which c0 took.
+		const raced = await setup()
+		const outsider = toHex(0xf5n, { size: 32 })
+		const c1Id = exitIdOf(c1.l2TxHash, c1.messageIndexInTx).slice(2)
+		const answer = raced.reader.request.getMockImplementation()!
+		raced.reader.request.mockImplementation(async (q) => {
+			const data = (q.params?.[0] as { data?: Hex } | undefined)?.data
+			if (q.method === "eth_call" && data?.endsWith(c1Id) && !raced.state.paid.has(exitIdOf(c0.l2TxHash, c0.messageIndexInTx))) {
+				paidAt(raced.state, c0, raced.wit[1]!)
+				raced.state.settled.push(settledFor(c0, raced.wit[1]!, outsider, 260n))
+			}
+			return answer(q)
+		})
+		expect(await settleBatch(raced.c, [c0, c1], raced.l1)).toEqual([{ kind: "already", tx: outsider }, { kind: "refused" }])
 	})
 })
 
