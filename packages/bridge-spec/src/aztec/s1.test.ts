@@ -9,6 +9,7 @@ import {
 	encodeValidityPayloadV1,
 	VALIDITY_DA_TAG_V1,
 	VALIDITY_DA_TAG_V1_ASCII,
+	validityLogCountV1,
 	validityLogsV1,
 	validityPayloadHashV1,
 	validitySiloedTagV1,
@@ -120,6 +121,22 @@ describe("validity DA", () => {
 			expect(emitted.length).toBeLessThanOrEqual(MAX_PRIVATE_LOGS_PER_CALL)
 			expect(emitted.every((l) => l.length <= 16)).toBe(true)
 			expect(await decodeValidityLogsV1(await effect(r), TOKEN)).toEqual(r)
+		}
+	})
+
+	it("counts the logs an S1 publishes from its list sizes alone, at every chunk boundary", async () => {
+		for (const n of [
+			[1, 0, 0],
+			[2, 0, 0],
+			[2, 1, 0],
+			[17, 0, 0],
+			[18, 0, 0],
+			[64, 64, 8],
+			[62, 16, 0],
+		] as const) {
+			const r = record(n)
+			const counts = { requiredNullifiers: n[0], siloedNoteHashes: n[1], exitMessageHashes: n[2] }
+			expect(validityLogCountV1(counts), n.join(",")).toBe((await validityLogsV1(r)).length)
 		}
 	})
 

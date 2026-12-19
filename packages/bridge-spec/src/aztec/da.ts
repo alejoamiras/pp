@@ -109,6 +109,18 @@ export const validityPayloadHashV1 = async (payload: readonly bigint[]): Promise
 		)
 	).toBigInt()
 
+/** How many items each of an S1's lists holds. */
+export type ValidityListCounts = { readonly [K in (typeof VALIDITY_LISTS)[number]["key"]]: number }
+
+/**
+ * The number of logs `validityLogsV1` emits for an S1 whose lists hold `counts` items: its header and its chunks.
+ * The payload's size depends on nothing else.
+ */
+export function validityLogCountV1(counts: ValidityListCounts): number {
+	const length = VALIDITY_LISTS.reduce((n, l) => n + 1 + counts[l.key], FIXED)
+	return 1 + Math.ceil(length / VALIDITY_FIELDS_PER_LOG)
+}
+
 /**
  * The logs the token emits for one S1, each its emitted fields with the raw tag first: a header
  * `[tag, VALIDITY_V1, chunkCount, payloadLength, payloadHash]`, then the payload in chunks of

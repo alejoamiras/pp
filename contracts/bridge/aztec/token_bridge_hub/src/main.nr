@@ -27,6 +27,7 @@ pub contract TokenBridgeHub {
         publish_contract_instance::publish_contract_instance_for_public_execution,
         state_vars::{Map, PublicImmutable},
     };
+    use asp_registry::update_lock::lock_class_updates;
     use bridge_message::{bridge_content_v1, exit_content_v1, ragequit_content_v1};
     use claim_secret_lib::derive_claim_secret;
     use compressed_string::FieldCompressedString;
@@ -70,6 +71,7 @@ pub contract TokenBridgeHub {
         self.storage.token_class_id.initialize(token_class_id);
         self.storage.l1_factory.initialize(l1_factory);
         self.storage.registry.initialize(registry);
+        lock_class_updates(self.context);
     }
 
     // ── Registration ───────────────────────────────────────────────────────────────────────

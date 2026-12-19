@@ -230,6 +230,8 @@ the payload's chunks:
 
 `decodeValidityLogsV1` refuses the transaction (`DaMalformed`) unless every log under the tag is that header
 and exactly its chunks, with exact lengths and a matching hash, and unless the payload decodes to one record.
+`validityLogCountV1` gives the number of logs from the lists' sizes alone. Keystone's `validity` vectors bind
+`pp_hash::validity_da`, the layout the token's `emit_validity` publishes, to the header and chunks here.
 
 ## Vectors
 

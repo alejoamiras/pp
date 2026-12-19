@@ -1,3 +1,4 @@
+import { validityLogCountV1 } from "@pp/bridge-spec/aztec/da"
 import type { RagequitChunks } from "./stack-types"
 import { BridgeFailure } from "./errors"
 
@@ -110,13 +111,39 @@ export const txNullifiers = (parts: readonly PartShape[], handshakes: number, in
 export const worstHandshakes = (parts: readonly PartShape[]): number => parts.length
 
 /**
+ * Private logs one transaction may publish before squashing: the protocol's 64, less eight kept for what the page
+ * cannot count, such as an account constructor's own in a first send. Unmeasured on Nulo; the margin is wide because
+ * the nullifier rule binds first.
+ */
+export const TX_PRIVATE_LOG_BUDGET = 56
+
+/**
+ * Private logs a send of `parts` publishes at the worst handshakes: one per note written (the recipient's and any
+ * change), one per recipient delivery that opens a handshake and one more for the first contact, then the S1 that
+ * lists at most every nullifier and every note written. labelled_token's TXE test
+ * `labels_eight_slots_first_contact_logs` measures the deliveries' share.
+ */
+export function txPrivateLogs(parts: readonly PartShape[]): number {
+	const notes = parts.reduce((n, p) => n + 1 + p.change, 0)
+	const handshakes = worstHandshakes(parts)
+	const s1 = validityLogCountV1({
+		requiredNullifiers: txNullifiers(parts, handshakes, ACCOUNT_INIT_NULLIFIERS),
+		siloedNoteHashes: notes,
+		exitMessageHashes: 0,
+	})
+	return notes + handshakes + (parts.length > 0 ? 1 : 0) + s1
+}
+
+/**
  * Whether one transaction carries `parts` at the worst handshakes and with the account's initialization. Nulo 1.3.0
  * builds a first send with its constructor, a non-cancellable entrypoint and no instance publication: the local
  * network lands the rule's ceiling shapes as a first transaction built that way, lands one nullifier more, and
  * refuses past the PXE's 64.
  */
 export const fitsOneTx = (parts: readonly PartShape[]): boolean =>
-	parts.length <= MAX_LABELS_PER_TX && txNullifiers(parts, worstHandshakes(parts), ACCOUNT_INIT_NULLIFIERS) <= TX_NULLIFIER_BUDGET
+	parts.length <= MAX_LABELS_PER_TX &&
+	txNullifiers(parts, worstHandshakes(parts), ACCOUNT_INIT_NULLIFIERS) <= TX_NULLIFIER_BUDGET &&
+	txPrivateLogs(parts) <= TX_PRIVATE_LOG_BUDGET
 
 /**
  * One transaction's parts, each with its label's notes as read right before the send.
