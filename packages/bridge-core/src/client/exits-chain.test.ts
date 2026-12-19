@@ -280,7 +280,10 @@ async function world(
 		getCheckpointsData: vi.fn(async (_q: unknown) => checkpoints),
 		getChainTips: vi.fn(async () => ({
 			proposed: { number: state.tip, hash: TIP_HASH },
-			finalized: { block: { number: state.finalized, hash: FINAL_HASH }, checkpoint: { number: 1, hash: zeroHash } },
+			finalized: {
+				block: { number: state.finalized, hash: state.finalized === state.tip ? TIP_HASH : FINAL_HASH },
+				checkpoint: { number: 1, hash: zeroHash },
+			},
 		})),
 	}
 	const zero = toHex(0n, { size: 32 })
@@ -382,7 +385,10 @@ async function world(
 	const l1 = { account: { address: SENDER, type: "json-rpc" }, chain: undefined, getChainId: vi.fn(async () => 31337), writeContract }
 	const cosigner = { signExit: vi.fn(async (_c: unknown) => SIG) }
 	const timing = { receiptTimeoutMs: 1_000, pollingIntervalMs: 1 }
-	const effects = { anchored: vi.fn(async (_pin: EffectPin, _tx: TxHash, _r: unknown) => state.anchoring) }
+	const effects = {
+		anchored: vi.fn(async (_pin: EffectPin, _tx: TxHash, _r: unknown) => state.anchoring),
+		ancestor: vi.fn(async (_pin: EffectPin, _hash: unknown) => ({ getBlockNumber: () => state.finalized }) as never),
+	}
 	const c = { deployment: D, reader, node, timing, cosigner, effects } as unknown as ExitContext
 	return { c, state, node, reader, l1: l1 as never, writeContract, cosigner, effects }
 }
@@ -503,18 +509,38 @@ describe("exit tickets", () => {
 	})
 
 	it("anchors an event the finalized block holds at that block, so a reorg of the listing's tip leaves it readable", async () => {
-		const { c, state, effects } = await world()
+		const { c, state, effects, node } = await world()
 		state.finalized = 5
 		const { events } = await exitTicketEvents(c, {})
-		expect(events.map((e) => [e.tx, e.anchor.hash])).toEqual([
-			[TX_A, FINAL_HASH],
-			[TX_B, TIP_HASH],
-			[TX_B, TIP_HASH],
-			[TX_B, TIP_HASH],
+		const [final, tip] = [
+			{ number: 5, hash: FINAL_HASH },
+			{ number: state.tip, hash: TIP_HASH },
+		]
+		expect(events.map((e) => [e.tx, e.anchor])).toEqual([
+			[TX_A, final],
+			[TX_B, tip],
+			[TX_B, tip],
+			[TX_B, tip],
 		])
+		expect(effects.ancestor).toHaveBeenCalledWith(tip, expect.objectContaining({}))
+		expect(effects.ancestor.mock.calls[0]![1]!.toString()).toBe(FINAL_HASH)
 		effects.anchored.mockImplementation(async (pin: EffectPin) => (pin.hash === TIP_HASH ? "not_ancestor" : "ok"))
 		const [[tx, group]] = byTransaction(events) as [[Hex, TicketEvent[]]]
 		expect((await exitTicketsInTx(c, tx, group)).map((t) => t.kind)).toEqual(["ragequit"])
+		// A finalized block the tip's archive does not hold, one at another height, the tip's height under another
+		// hash, or one named without its hash, is no finalized block of the tip's branch.
+		effects.ancestor.mockResolvedValueOnce("absent" as never)
+		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		effects.ancestor.mockResolvedValueOnce({ getBlockNumber: () => 4 } as never)
+		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		const tips = (finalized: { number: number; hash: string }) => ({
+			proposed: { number: state.tip, hash: TIP_HASH },
+			finalized: { block: finalized, checkpoint: { number: 1, hash: zeroHash } },
+		})
+		node.getChainTips.mockResolvedValueOnce(tips({ number: state.tip, hash: FINAL_HASH }) as never)
+		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		node.getChainTips.mockResolvedValueOnce(tips({ number: 5, hash: "" }) as never)
+		await expect(exitTicketEvents(c, {})).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
 	})
 
 	it("anchors a second page of events as it anchors the first", async () => {
@@ -1400,11 +1426,19 @@ describe("a ticket an identical exit displaced", () => {
 		const [w0, w2] = [(await witnessOf(c, b0!))!, (await witnessOf(c, b2!))!]
 		paidAt(state, b0!, w2)
 		state.settled.push(settledFor(b0!, w2, toHex(0xf3n, { size: 32 }), 250n))
+		// TX_C's later reads, after the group's listing read it: one that names another transaction is an inconsistent
+		// node, and fails the read; a dropped one leaves TX_C's members out.
 		const read = node.getTxReceipt.getMockImplementation()!
 		let reads = 0
-		node.getTxReceipt.mockImplementation(async (h, o) =>
-			h.toString() === TX_C && reads++ > 0 ? ({ status: TxStatus.DROPPED, txHash: h } as never) : read(h, o),
-		)
+		let late: "another" | "dropped" = "another"
+		node.getTxReceipt.mockImplementation(async (h, o) => {
+			if (h.toString() !== TX_C || reads++ === 0) return read(h, o)
+			return (
+				late === "dropped" ? { status: TxStatus.DROPPED, txHash: h } : { ...(await read(h, o)), txHash: TxHash.fromString(TX_A) }
+			) as never
+		})
+		await expect(settle(c, b2!, l1)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
+		;[reads, late] = [0, "dropped"]
 		await settle(c, b2!, l1)
 		expect(leafOf(writeContract.mock.calls[0]![0])).toBe(w0.leafId)
 	})

@@ -96,7 +96,7 @@ export type ExitContext = {
 	/** Without one, a settle that would send fails with `COSIGNER_MISSING`: no portal pays an unsigned exit. */
 	cosigner?: ExitCosigner
 	/** Proves a ticket's transaction effect at the anchor its events were read at. */
-	effects: Pick<EffectAnchorer, "anchored">
+	effects: Pick<EffectAnchorer, "anchored" | "ancestor">
 }
 
 const TICKET_EVENTS = { ragequit: "RagequitTicket", public: "PublicExitTicket" } as const
@@ -259,8 +259,9 @@ export async function exitTicketsInTx(c: ExitContext, tx: Hex, group: readonly T
  * answer gives both that tip and the finalized block, so both are of one branch; every page is anchored
  * at the tip's hash, so a backend without it fails the read. `finalized` is capped at the tip: every
  * event at or below it is in the answer and is final, and carries the finalized block as its anchor, so a
- * later reorg of the tip leaves it readable.
- * @throws BridgeClientError `RPC_INCONSISTENT` when the tips name no proposed block or no finalized one
+ * later reorg of the tip leaves it readable; that block is first proven in the tip's archive.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the tips name no proposed block or no finalized one, name a
+ * finalized block other than the genesis without its hash, or one that is not an ancestor of the tip
  */
 export async function exitTicketEvents(
 	c: ExitContext,
@@ -271,24 +272,45 @@ export async function exitTicketEvents(
 	if (!tips?.proposed?.hash || typeof tips.proposed.number !== "number" || typeof finalized !== "number") {
 		throw new BridgeClientError("RPC_INCONSISTENT")
 	}
+	// An honest node names every block but the genesis by hash.
+	if (finalized > 0 && !tips.finalized.block.hash) throw new BridgeClientError("RPC_INCONSISTENT")
 	const anchor = { number: tips.proposed.number, hash: BlockHash.fromString(tips.proposed.hash) }
 	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
 	// One kind after the other: a listing is one request at a time, and a failure stops it.
 	const all: Found[] = []
 	for (const kind of ["ragequit", "public"] as const) all.push(...(await found(c, kind, from, anchor)))
 	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
-	const final = finalAnchor(tips.finalized.block, anchor.number)
-	const events = all
-		.filter((f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)))
-		.map((f) => (final && f.block <= final.number ? { ...f, anchor: final } : f))
-		.sort((x, y) => x.block - y.block)
+	const kept = all.filter(
+		(f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)),
+	)
+	const final = kept.some((f) => f.block <= finalized) ? await finalAnchor(c, tips.finalized.block, anchor) : undefined
+	const events = kept.map((f) => (final && f.block <= final.number ? { ...f, anchor: final } : f)).sort((x, y) => x.block - y.block)
 	return { events, finalized: Math.min(finalized, anchor.number) }
 }
 
-/** The finalized block, when it is below the tip and named by hash; at or above it, the tip is itself final. */
-function finalAnchor(block: { number: number; hash?: string }, tip: number): EffectPin | undefined {
-	if (block.number >= tip || !block.hash) return undefined
-	return { number: block.number, hash: BlockHash.fromString(block.hash).toString() }
+/**
+ * The finalized block as an anchor once it is proven in the tip's archive; at or above the tip, the tip is itself
+ * final and stays the anchor.
+ * @throws BridgeClientError `RPC_INCONSISTENT` when the block is not an ancestor of the tip, or is the tip's height
+ * under another hash
+ */
+async function finalAnchor(
+	c: ExitContext,
+	block: { number: number; hash: string },
+	tip: { number: number; hash: BlockHash },
+): Promise<EffectPin | undefined> {
+	if (block.number > tip.number || !block.hash) return undefined
+	const hash = BlockHash.fromString(block.hash)
+	if (block.number === tip.number) {
+		if (!hash.equals(tip.hash)) throw new BridgeClientError("RPC_INCONSISTENT")
+		return undefined
+	}
+	const header = await c.effects.ancestor({ number: tip.number, hash: tip.hash.toString() }, hash).catch((e: unknown) => {
+		if (e instanceof PinHeaderMissingError) return "absent" as const
+		throw e
+	})
+	if (typeof header === "string" || header.getBlockNumber() !== block.number) throw new BridgeClientError("RPC_INCONSISTENT")
+	return { number: block.number, hash: hash.toString() }
 }
 
 /** Ticket events grouped by transaction, in the order each transaction first appears. */
