@@ -7,7 +7,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { getContractAddress } from "viem"
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { L1Ctx } from "./l1-ctx"
-import { toWord } from "../src/register-hash"
+import { toWord } from "@pp/bridge-spec/aztec"
 import { openDeployJournal } from "./deploy-manifest"
 import { deriveHubInstance } from "./script-l2"
 

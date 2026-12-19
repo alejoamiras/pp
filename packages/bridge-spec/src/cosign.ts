@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2"
 import type { Address, Hex } from "viem"
 import { sha256ToField } from "./encode"
-import { assertRange, BN254_P, bytesToBigInt, concat, hexBytes, SpecRangeError, toHex, word } from "./fields"
+import { addressBytes, assertRange, BN254_P, bytes32, bytesToBigInt, concat, SpecRangeError, toHex, word } from "./fields"
 
 /** `pp.bridge.cosign.exit.v2` read as a big-endian integer; normative as hex, like `TAGS`. */
 export const COSIGN_EXIT_V2: Hex = "0x000000000000000070702e6272696467652e636f7369676e2e657869742e7632"
@@ -11,18 +11,6 @@ export const COSIGN_EXIT_V2_ASCII = "pp.bridge.cosign.exit.v2"
 export const MAX_L2_TO_L1_MSGS_PER_TX = 8
 
 const U256_MAX = (1n << 256n) - 1n
-
-function bytes32(v: Hex, field: string): Uint8Array {
-	const b = hexBytes(v, 32)
-	if (b === undefined) throw new SpecRangeError("FieldOutOfRange", field, String(v))
-	return b
-}
-
-function address(v: Address, field: string): Uint8Array {
-	const b = hexBytes(v, 20)
-	if (b === undefined || bytesToBigInt(b) === 0n) throw new SpecRangeError("InvalidAddress", field, String(v))
-	return b
-}
 
 export type L2ToL1Message = { hub: Hex; rollupVersion: bigint; portal: Address; chainId: bigint; content: bigint }
 
@@ -35,7 +23,7 @@ export function l2ToL1MessageHash(m: L2ToL1Message): Hex {
 	const preimage = concat([
 		bytes32(m.hub, "hub"),
 		word(assertRange(m.rollupVersion, 0n, U256_MAX, "FieldOutOfRange", "rollupVersion")),
-		address(m.portal, "portal"),
+		addressBytes(m.portal, "portal"),
 		word(assertRange(m.chainId, 1n, U256_MAX, "FieldOutOfRange", "chainId")),
 		word(assertRange(m.content, 0n, U256_MAX, "FieldOutOfRange", "content")),
 	])
@@ -67,7 +55,7 @@ export function cosignExitPreimageV2(c: CosignExitV2): Uint8Array {
 	if (bytesToBigInt(archiveRoot) === 0n) throw new SpecRangeError("ZeroRoot", "archiveRoot", c.archiveRoot)
 	return concat([
 		bytes32(COSIGN_EXIT_V2, "tag"),
-		word(bytesToBigInt(address(c.teeRegistry, "teeRegistry"))),
+		word(bytesToBigInt(addressBytes(c.teeRegistry, "teeRegistry"))),
 		archiveRoot,
 		bytes32(c.messageHash, "messageHash"),
 		bytes32(c.exitId, "exitId"),

@@ -7,6 +7,7 @@
 		"./constrained": "./src/constrained.ts",
 		"./hints": "./src/hints.ts",
 		"./membership": "./src/membership.ts",
+		"./policy-signer": "./src/policy-signer.ts",
 		"./tx-effect-hint": "./src/tx-effect-hint.ts",
 		"./verify-and-decode-tx-effects": "./src/verify-and-decode-tx-effects.ts"
 	},
@@ -23,6 +24,7 @@
 		"zod": "catalog:"
 	},
 	"devDependencies": {
+		"@pp/bridge-spec": "workspace:*",
 		"@types/node": "catalog:",
 		"typescript": "catalog:",
 		"vitest": "catalog:"

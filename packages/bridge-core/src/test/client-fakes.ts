@@ -1,5 +1,6 @@
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { bridgeDataV1, claimSecretHash, deriveClaimKey, deriveClaimSalt } from "@pp/bridge-spec"
+import { bridgeMessageKey } from "@pp/bridge-spec/aztec"
 import {
 	type Address,
 	encodeAbiParameters,
@@ -20,7 +21,6 @@ import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import { predictPortal } from "../portal-address"
 import type { StackManifest } from "../stack-manifest"
 import type { KeyValueStore } from "../client/journal"
-import { bridgeMessageKey } from "../client/messages"
 import { Preflights } from "../client/preflight"
 import type { ResolverDeployment } from "../client/resolve"
 import { type SessionPool, sessionFromPool } from "../client/session"

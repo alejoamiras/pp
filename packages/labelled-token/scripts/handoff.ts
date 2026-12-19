@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { getContractInstanceFromInstantiationParams } from "@aztec-labs/aztec.js/contracts"
 import { PublicKeys } from "@aztec-labs/aztec.js/keys"
-import { hubTokenSalt, wordToNoirString } from "@pp/bridge-core"
+import { hubTokenSalt, wordToNoirString } from "@pp/bridge-spec/aztec"
 import { labelledTokenArtifact } from "../src/index"
 
 export interface HandoffCase {

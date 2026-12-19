@@ -71,7 +71,7 @@ never a re-pin of a deployed hub.
   dataflow they rely on.
 - **Keystone**: the register hash (Solidity ↔ Noir ↔ TS) is pinned in
   `contracts/bridge/evm/test/Keystone.t.sol`, the `keystone` crate and
-  `packages/bridge-core/src/register-hash.test.ts`; the claim secret (Noir ↔ TS) in the `keystone`
+  `packages/bridge-spec/src/aztec/register-hash.test.ts`; the claim secret (Noir ↔ TS) in the `keystone`
   crate and `packages/bridge-spec/src/claim-secret.test.ts`. The v1 bridge, exit and ragequit
   contents are bound by `packages/bridge-spec`'s vectors.
 

@@ -3,7 +3,9 @@
  * byte-match the Solidity `PortalFactory` (test/Keystone.t.sol) and the Noir `register_hash_lib`
  * (contracts/bridge/aztec/keystone) for the SAME fixed vectors.
  */
+import { encodeFunctionData, hexToBytes, pad, parseAbi, toHex } from "viem"
 import { describe, expect, it } from "vitest"
+import { sha256ToField } from "../encode"
 import {
 	fromWord,
 	REGISTER_SECRET,
@@ -45,6 +47,21 @@ describe("register keystone", () => {
 		expect(await registerContentHash(TOKEN, PORTAL, NAME_WORD, SYMBOL_WORD, 18)).toBe(
 			"0x008c135ab10d3a0b9e221b83dd074a9051612d8bc8a8f6b2330960ba6e8dbda3",
 		)
+	})
+
+	it("is the spec's sha256ToField of the call viem encodes for the register signature", async () => {
+		const abi = parseAbi(["function register(address,address,bytes32,bytes32,uint8)"])
+		const ones = `0x${"ff".repeat(32)}` as const
+		for (const [token, portal, nameWord, symbolWord, decimals] of [
+			[TOKEN, PORTAL, NAME_WORD, SYMBOL_WORD, 18],
+			[`0x${"ff".repeat(20)}`, `0x${"00".repeat(20)}`, ones, ones, 255],
+			[`0x${"00".repeat(20)}`, `0x${"ff".repeat(20)}`, pad("0x"), ones, 0],
+		] as const) {
+			const call = encodeFunctionData({ abi, args: [token, portal, nameWord, symbolWord, decimals] })
+			expect(await registerContentHash(token, portal, nameWord, symbolWord, decimals), token).toBe(
+				pad(toHex(sha256ToField(hexToBytes(call))), { size: 32 }),
+			)
+		}
 	})
 
 	it("pins the public registration secret hash (compute_secret_hash([0]))", async () => {

@@ -1,5 +1,6 @@
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import * as fc from "fast-check"
+import { bridgeMessageKey } from "@pp/bridge-spec/aztec"
 import {
 	ContractFunctionRevertedError,
 	type Hash,
@@ -28,7 +29,6 @@ import {
 import { MAX_UNRESOLVED_ATTEMPTS } from "./attempts"
 import { BridgeClientError } from "./errors"
 import { Journal, type JournalRecord, type KeyValueStore, STORAGE_PREFIX, sealRecord } from "./journal"
-import { bridgeMessageKey } from "./messages"
 import { Preflights } from "./preflight"
 import { type BridgeSession, useSession } from "./session"
 import { type SubmitContext, submit } from "./submit"

@@ -4,7 +4,8 @@
  * spec's own.
  */
 import { readFileSync } from "node:fs"
-import { fromWord, parseStackManifest, readRegistration, requireBlocks } from "@pp/bridge-core"
+import { parseStackManifest, readRegistration, requireBlocks } from "@pp/bridge-core"
+import { fromWord } from "@pp/bridge-spec/aztec"
 import { type RunEnv, stackRun } from "@pp/e2e-kit/env.ts"
 import { readRootRecord } from "@pp/label-paths"
 import { openPoolClient, type PoolNoteView } from "@pp/pool-client"

@@ -6,7 +6,7 @@ import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, type ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
 import { TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import { toWord, utf8, wordToNoirString } from "@pp/bridge-core"
+import { toWord, utf8, wordToNoirString } from "@pp/bridge-spec/aztec"
 import { labelledTokenArtifact } from "../../src/index"
 
 export const stubArtifact: ContractArtifact = loadContractArtifact(

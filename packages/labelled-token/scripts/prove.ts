@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, type ContractFunctionInteraction } from "@aztec-labs/aztec.js/contracts"
 import { TokenContractArtifact } from "@aztec-foundation/aztec-standards/artifacts/src/artifacts/Token.js"
-import { toWord, utf8, wordToNoirString } from "@pp/bridge-core"
+import { toWord, utf8, wordToNoirString } from "@pp/bridge-spec/aztec"
 import {
 	assertNothingLeft,
 	connectL2,

@@ -2,11 +2,15 @@
  * The v1 vector corpus, computed by the TS reference. `gen.ts` renders it twice (v1.json and the
  * keystone's vectors_v1.nr); the suites check Solidity and Noir against those files, never each other.
  */
+import { MAX_NOTE_HASHES_PER_TX } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { sha256 } from "@noble/hashes/sha2"
 import { type Hex, parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem"
-import { privateKeyToAccount } from "viem/accounts"
+import { privateKeyToAccount, sign as signHash } from "viem/accounts"
+import { encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "../src/aztec/da"
+import { type LinkCore, linkHashV1, linkPreimageV1 } from "../src/aztec/link"
+import { type ValidityBodyV1, validityDigestV1, validityPreimageV1 } from "../src/aztec/validity"
 import {
 	birthId,
 	birthLabel,
@@ -26,6 +30,17 @@ import {
 	siloedRequestSealedValidity,
 	siloedRequestValidity,
 } from "../src/birth"
+import {
+	completedNoteHash,
+	messageNullifier,
+	noteCompletionLogTag,
+	noteHashNonce,
+	noteNullifier,
+	siloedNoteHash,
+	siloedNullifier,
+	siloedPrivateLogTag,
+	uniqueNoteHash,
+} from "../src/aztec/notes"
 import { deriveClaimKey, deriveClaimSalt } from "../src/claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "../src/claim-secret"
 import { bridgeContentPreimageV1, bridgeDataV1, exitContentPreimageV1, ragequitContentPreimageV1, sha256ToField } from "../src/encode"
@@ -424,6 +439,228 @@ async function noteCommitment(fresh: string) {
 	)
 }
 
+type NoteHashInputs = NoteInputs & {
+	storageSlot: bigint
+	value: bigint
+	contract: bigint
+	firstNullifier: bigint
+	noteIndex: number
+	nhkApp: bigint
+}
+
+async function noteHashRow(c: NoteHashInputs) {
+	const contract = AztecAddress.fromBigIntUnsafe(c.contract)
+	const commitment = await commit(c)
+	const noteHash = await completedNoteHash({ storageSlot: c.storageSlot, commitment, value: c.value })
+	const siloed = await siloedNoteHash({ contract, noteHash })
+	const nonce = await noteHashNonce({ firstNullifier: c.firstNullifier, noteIndex: c.noteIndex })
+	const unique = await uniqueNoteHash({ noteNonce: nonce, siloedNoteHash: siloed })
+	const nullifier = await noteNullifier({ uniqueNoteHash: unique, nhkApp: c.nhkApp })
+	const inputs = {
+		owner: h32(c.owner),
+		label: h32(c.label),
+		randomness: h32(c.randomness),
+		storageSlot: h32(c.storageSlot),
+		value: h32(c.value),
+		contract: h32(c.contract),
+		firstNullifier: h32(c.firstNullifier),
+		noteIndex: c.noteIndex,
+		nhkApp: h32(c.nhkApp),
+	}
+	return {
+		...inputs,
+		commitment: h32(commitment),
+		noteHash: h32(noteHash),
+		siloedNoteHash: h32(siloed),
+		nonce: h32(nonce),
+		uniqueNoteHash: h32(unique),
+		nullifier: h32(nullifier),
+		siloedNullifier: h32(await siloedNullifier({ contract, nullifier })),
+		completionLogTag: h32(await noteCompletionLogTag({ commitment })),
+	}
+}
+
+/** A labelled note from its commitment to its siloed nullifier; `noteCommitment` holds the first round's edges. */
+async function noteHash(fresh: string) {
+	const draw = (s: ReturnType<typeof seeded>): NoteHashInputs => ({
+		owner: s.field(),
+		label: s.field(),
+		randomness: s.field(),
+		storageSlot: s.field(),
+		value: s.amount(),
+		contract: s.field(),
+		firstNullifier: s.field(),
+		noteIndex: Number(s.field() % BigInt(MAX_NOTE_HASHES_PER_TX)),
+		nhkApp: s.field(),
+	})
+	const base = draw(seeded("noteHash.base", 0, fresh))
+	const edges = [
+		...[0n, 1n, P - 1n].map((storageSlot) => ({ ...base, storageSlot })),
+		...[0n, 1n, U128_MAX].map((value) => ({ ...base, value })),
+		...[0, 1, MAX_NOTE_HASHES_PER_TX - 1].map((noteIndex) => ({ ...base, noteIndex })),
+		...(["contract", "firstNullifier", "nhkApp"] as const).map((k) => ({ ...base, [k]: P - 1n })),
+	]
+	const more = range(5).map((i) => draw(seeded("noteHash", i, fresh)))
+	// labelled_token's frozen note hash (owner 50, label 7, randomness 42, slot 13, value 17), which the unit test pins.
+	const anchor = { owner: 50n, label: 7n, randomness: 42n, storageSlot: 13n, value: 17n, contract: 99n, firstNullifier: 5n }
+	return Promise.all([{ ...anchor, noteIndex: 3, nhkApp: 11n }, ...edges, ...more].map(noteHashRow))
+}
+
+/** The nullifier consuming an L1→L2 message pushes, inner and siloed by the consuming contract. */
+async function messageNullifierCases(fresh: string) {
+	const draw = (s: ReturnType<typeof seeded>) => ({ messageHash: s.field(), secret: s.field(), contract: s.field() })
+	const base = draw(seeded("messageNullifier.base", 0, fresh))
+	const edges = [
+		...(["messageHash", "secret"] as const).flatMap((k) => [0n, 1n, P - 1n].map((v) => ({ ...base, [k]: v }))),
+		{ ...base, contract: P - 1n },
+	]
+	const more = range(6).map((i) => draw(seeded("messageNullifier", i, fresh)))
+	// The registration message's public secret, 0.
+	const anchor = { messageHash: 0x1234n, secret: 0n, contract: 99n }
+	return Promise.all(
+		[anchor, ...edges, ...more].map(async (c) => {
+			const nullifier = await messageNullifier(c)
+			const siloed = await siloedNullifier({ contract: AztecAddress.fromBigIntUnsafe(c.contract), nullifier })
+			const inputs = { messageHash: h32(c.messageHash), secret: h32(c.secret), contract: h32(c.contract) }
+			return { ...inputs, nullifier: h32(nullifier), siloedNullifier: h32(siloed) }
+		}),
+	)
+}
+
+/** A private log's first field: the tag the contract emitted, siloed by that contract. */
+async function logTag(fresh: string) {
+	const draw = (s: ReturnType<typeof seeded>) => ({ tag: s.field(), contract: s.field() })
+	const base = draw(seeded("logTag.base", 0, fresh))
+	const edges = (["tag", "contract"] as const).flatMap((k) => [0n, 1n, P - 1n].map((v) => ({ ...base, [k]: v })))
+	const more = range(7).map((i) => draw(seeded("logTag", i, fresh)))
+	return Promise.all(
+		[{ tag: 7n, contract: 99n }, ...edges, ...more].map(async (c) => ({
+			tag: h32(c.tag),
+			contract: h32(c.contract),
+			siloedTag: h32(await siloedPrivateLogTag({ contract: AztecAddress.fromBigIntUnsafe(c.contract), tag: c.tag })),
+		})),
+	)
+}
+
+const U256_MAX = (1n << 256n) - 1n
+const ADDRESS_MAX = addr(U160_LIMIT - 1n)
+
+function linkCases(fresh: string) {
+	const draw = (s: ReturnType<typeof seeded>): LinkCore => ({
+		chainId: s.nonZeroField(),
+		rollupVersion: bytesToBigInt(s.bytes()),
+		teeRegistry: addr(s.payee()),
+		teeL2Recipient: h32(s.nonZeroField()),
+		hub: h32(s.nonZeroField()),
+		token: h32(s.nonZeroField()),
+		portal: addr(s.payee()),
+	})
+	const base = draw(seeded("linkHash.base", 0, fresh))
+	const anchor: LinkCore = {
+		chainId: 31337n,
+		rollupVersion: 1n,
+		teeRegistry: addr(1n),
+		teeL2Recipient: h32(2n),
+		hub: h32(3n),
+		token: h32(4n),
+		portal: addr(5n),
+	}
+	const edges: Partial<LinkCore>[] = [
+		{ chainId: 1n },
+		{ chainId: U256_MAX },
+		{ rollupVersion: 0n },
+		{ rollupVersion: U256_MAX },
+		{ teeRegistry: ADDRESS_MAX },
+		{ teeL2Recipient: h32(1n) },
+		{ teeL2Recipient: h32(P - 1n) },
+		{ hub: h32(P - 1n) },
+		{ token: h32(P - 1n) },
+		{ portal: ADDRESS_MAX },
+	]
+	const more = range(5).map((i) => draw(seeded("linkHash", i, fresh)))
+	return [anchor, ...edges.map((e) => ({ ...base, ...e })), ...more].map((c) => ({
+		chainId: h32(c.chainId),
+		rollupVersion: h32(c.rollupVersion),
+		teeRegistry: c.teeRegistry,
+		teeL2Recipient: c.teeL2Recipient,
+		hub: c.hub,
+		token: c.token,
+		portal: c.portal,
+		preimage: toHex(linkPreimageV1(c)),
+		linkHash: linkHashV1(c),
+	}))
+}
+
+type ValidityDraw = ValidityBodyV1 & { key: Hex; registrationLeafIndex: bigint; token: Hex }
+
+function validityDraw(s: ReturnType<typeof seeded>, n: readonly [number, number, number]): ValidityDraw {
+	const list = (k: number) => range(k).map(() => h32(s.field()))
+	return {
+		linkHash: h32(bytesToBigInt(s.bytes())),
+		anchorBlockHash: h32(s.field()),
+		requiredNullifiers: list(n[0]),
+		siloedNoteHashes: list(n[1]),
+		exitMessageHashes: list(n[2]),
+		key: s.privateKey(),
+		registrationLeafIndex: bytesToBigInt(s.bytes()) % (1n << 64n),
+		token: h32(s.nonZeroField()),
+	}
+}
+
+/** A drawn S1, signed by its key, with its digest, its DA payload and header, and its token's siloed tag. */
+async function validityRow(d: ValidityDraw) {
+	const { key, token, registrationLeafIndex, ...body } = d
+	const digest = validityDigestV1(body)
+	const signature = await signHash({ hash: digest, privateKey: key, to: "hex" })
+	const signer = privateKeyToAccount(key).address.toLowerCase() as Hex
+	const record = { ...body, signer, registrationLeafIndex, signature }
+	const [header] = await validityLogsV1(record)
+	return {
+		...body,
+		preimage: toHex(validityPreimageV1(body)),
+		digest,
+		signer,
+		registrationLeafIndex: h32(registrationLeafIndex),
+		signature,
+		token,
+		payload: encodeValidityPayloadV1(record).map(h32),
+		header: (header ?? []).map(h32),
+		siloedTag: h32(await validitySiloedTagV1(token)),
+	}
+}
+
+/**
+ * S1 shapes: the smallest and largest lists, payloads of exactly one chunk (15 fields), one field more and exactly two
+ * chunks, extreme anchors, link hashes and registration indices, a field-maximum item, then drawn sizes.
+ */
+async function validityCases(fresh: string) {
+	const base = validityDraw(seeded("validity.base", 0, fresh), [2, 1, 1])
+	const sized = (
+		[
+			[1, 0, 0],
+			[64, 64, 8],
+			[2, 0, 0],
+			[3, 0, 0],
+			[17, 0, 0],
+		] as const
+	).map((n, i) => validityDraw(seeded("validity.sized", i, fresh), n))
+	const edges: Partial<ValidityDraw>[] = [
+		{ anchorBlockHash: h32(0n) },
+		{ anchorBlockHash: h32(P - 1n) },
+		{ linkHash: h32(0n) },
+		{ linkHash: h32(U256_MAX) },
+		{ registrationLeafIndex: 0n },
+		{ registrationLeafIndex: (1n << 64n) - 1n },
+		{ requiredNullifiers: [h32(P - 1n), h32(0n)] },
+	]
+	const more = range(3).map((i) => {
+		const s = seeded("validity", i, fresh)
+		const n = [1 + Number(s.field() % 64n), Number(s.field() % 65n), Number(s.field() % 9n)] as const
+		return validityDraw(s, n)
+	})
+	return Promise.all([base, ...sized, ...edges.map((e) => ({ ...base, ...e })), ...more].map(validityRow))
+}
+
 export type Corpus = Awaited<ReturnType<typeof buildSections>> & { counts: Record<string, number>; noirTests: string[] }
 
 async function buildSections(fresh: string) {
@@ -444,6 +681,11 @@ async function buildSections(fresh: string) {
 		request: await request(fresh),
 		sealedRequest: await sealedRequest(fresh),
 		noteCommitment: await noteCommitment(fresh),
+		noteHash: await noteHash(fresh),
+		messageNullifier: await messageNullifierCases(fresh),
+		logTag: await logTag(fresh),
+		linkHash: linkCases(fresh),
+		validity: await validityCases(fresh),
 	}
 }
 

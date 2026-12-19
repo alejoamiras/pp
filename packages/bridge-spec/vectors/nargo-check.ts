@@ -34,6 +34,9 @@ const NOIR_ROWS: Record<string, number> = {
 	v1_request: 12,
 	v1_sealed_request: 14,
 	v1_note_commitment: 18,
+	v1_note_hash: 18,
+	v1_message_nullifier: 14,
+	v1_log_tag: 14,
 }
 const SECTION_TESTS = ["v1_tags", ...Object.keys(NOIR_ROWS)]
 const NOIR_REJECTION_CODES = [

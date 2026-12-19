@@ -110,13 +110,14 @@ const SYNC = "/repo/node_modules/.bun/@aztec-labs+foundation@6.0.0/node_modules/
 const POSEIDON = "/repo/node_modules/.bun/@aztec-labs+foundation@6.0.0/node_modules/@aztec-labs/foundation/dest/crypto/poseidon/index.js"
 const NOTE_COMMITMENT = "/repo/packages/bridge-spec/src/note-commitment.ts"
 const BIRTH = "/repo/node_modules/@pp/bridge-spec/src/birth.ts"
+const SPEC_AZTEC = "/repo/packages/bridge-spec/src/aztec/da.ts"
 const REQUESTS = "/app/src/data/adapters/requests.ts"
 
 test("the stack guard keeps Barretenberg out of the page's first chunks and crypto/sync out of the request adapter's static imports", () => {
 	const none = new Map([[REQUESTS, []]])
 	const specRoot = ["/repo/packages/bridge-spec/src/index.ts", "/repo/node_modules/@pp/bridge-spec/src/fields.ts"]
 	expect(barretenbergLeaks(chunks({ entry: specRoot, session: [BB, SYNC, NOTE_COMMITMENT], other: [BB] }), none, REQUESTS)).toEqual([])
-	for (const id of [BB, SYNC, NOTE_COMMITMENT, BIRTH]) {
+	for (const id of [BB, SYNC, NOTE_COMMITMENT, BIRTH, SPEC_AZTEC]) {
 		expect(barretenbergLeaks(chunks({ entry: [id] }), none, REQUESTS)).toEqual([`index.js holds ${id}`])
 		expect(barretenbergLeaks(chunks({ shared: [`\0${id}`] }), none, REQUESTS)).toEqual([`shared.js holds \0${id}`])
 	}

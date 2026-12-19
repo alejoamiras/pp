@@ -1,10 +1,10 @@
 import { computeFeeJuiceMessageNullifier } from "@aztec-labs/stdlib/messaging"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { bridgeContentV1, sha256ToField } from "@pp/bridge-spec"
-import { deriveTokenClaimSecret } from "@pp/bridge-spec/claim-secret"
 import { encodeAbiParameters, hexToBytes, pad, toHex } from "viem"
 import { describe, expect, it } from "vitest"
+import { deriveTokenClaimSecret } from "../claim-secret"
+import { bridgeContentV1, sha256ToField } from "../encode"
 import { bridgeMessageKey, claimNullifier } from "./messages"
 
 const M = {

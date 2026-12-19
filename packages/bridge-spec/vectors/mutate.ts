@@ -38,6 +38,11 @@ const WIRE_TARGET: Record<string, string> = {
 	request: "validity",
 	sealedRequest: "label",
 	noteCommitment: "commitment",
+	noteHash: "noteHash",
+	messageNullifier: "nullifier",
+	logTag: "siloedTag",
+	linkHash: "linkHash",
+	validity: "digest",
 }
 
 /**
@@ -232,6 +237,9 @@ const NR_SECTION_OF: Record<string, string> = {
 	v1_request: "request",
 	v1_sealed_request: "sealedRequest",
 	v1_note_commitment: "noteCommitment",
+	v1_note_hash: "noteHash",
+	v1_message_nullifier: "messageNullifier",
+	v1_log_tag: "logTag",
 }
 
 /** Copies keystone and its path dependencies (no target/) so the generated module can be swapped. */

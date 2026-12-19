@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
+import { hubInstance, hubSalt } from "@pp/bridge-spec/aztec"
 import { tokenBridgeHubArtifact } from "./artifacts"
-import { hubInstance, hubSalt } from "./hub-address"
 
 const MANIFEST = join(import.meta.dirname, "..", "fixtures", "sandbox-manifest.json")
 

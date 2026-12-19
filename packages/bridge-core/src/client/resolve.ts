@@ -1,8 +1,8 @@
 import type { Address, Hash, Hex, PublicClient } from "viem"
 import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAbiItem, hexToBigInt, isHex, RawContractError } from "viem"
+import { bridgeMessageKey, type MessageEndpoints } from "@pp/bridge-spec/aztec"
 import { PROCESSOR_PORTAL_ABI } from "../factory-abi"
 import type { StaleRootCode } from "./errors"
-import { bridgeMessageKey, type MessageEndpoints } from "./messages"
 import type { BridgeReceipt } from "./types"
 
 export type ResolverClient = Pick<

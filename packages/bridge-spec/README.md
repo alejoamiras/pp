@@ -16,6 +16,8 @@ a new version (§ Adding v2), never an edit of v1.
 | `@pp/bridge-spec/claim-secret` | the claim-secret mirror of Noir `claim_secret_lib` (`deriveTokenClaimSecret`, `tokenClaimSecretHash`) | yes |
 | `@pp/bridge-spec/birth` | `birthLabel`, `birthNullifier`, `siloedBirthNullifier`, `birthId` | yes |
 | `@pp/bridge-spec/note-commitment` | `noteCommitment`, `DOM_SEP__PARTIAL_NOTE_COMMITMENT` (§ Birth hashes) | on the first call (async Poseidon) |
+| `@pp/bridge-spec/aztec` | the Aztec-side derivations over `@aztec-labs/*`: the hub instance for a factory (`hubInstance`, `hubSalt`), the token instance a hub derives for an ERC-20 (`hubTokenInstance`, `hubTokenConstructorArgs`, `hubTokenSalt`), the factory's `register` message and its words (`registerContentHash`, `registerSecretHash`, `REGISTER_SELECTOR`, `toWord`, `fromWord`, `wordToNoirString`), the Inbox message key of a bridge (`bridgeMessageKey`) and the nullifier its claim emits (`claimNullifier`); the note and message hashes, `linkHashV1`, `validityDigestV1` and the S1 DA codec (§ Aztec hashes and the validity signature) | yes |
+| `@pp/bridge-spec/aztec/hub-address`, `@pp/bridge-spec/aztec/hub-token-address` | the two address derivations alone, with extension-carrying imports, for callers Node loads as they are (the web build's testnet pin checks) | yes |
 
 `src/import-guard.test.ts` fails if anything reachable from the root entry imports `@aztec-labs/*`,
 or if `./note-commitment` imports more of it than the async Poseidon and the field type.
@@ -198,6 +200,37 @@ Read by `src/cosign.test.ts`, bridge-core's `src/client/cosign-vectors.test.ts` 
 `tee-signer` and `contracts/bridge/evm/test/CosignV2.t.sol`. `vectors:mutate -- --suite cosign-ts` and
 `--suite cosign-sol` flip one row per section and require exactly that section's test to fail, naming it.
 
+## Aztec hashes and the validity signature
+
+`@pp/bridge-spec/aztec` mirrors the protocol and aztec-nr hashes a labelled note and a claim go through, in the
+order a transaction applies them: `labelledNoteHash` (the note commitment, then `compute_note_hash(slot,
+[commitment, value])`), `siloedNoteHash`, `noteHashNonce` (the tx's first nullifier and the note's index),
+`uniqueNoteHash`, `noteNullifier` (`[uniqueNoteHash, nhkApp]`), `siloedNullifier`, `messageNullifier` (an L1→L2
+message's, one-field secret), `noteCompletionLogTag` and `siloedPrivateLogTag`. Keystone binds each to the
+pinned aztec-nr through the `noteHash`, `messageNullifier` and `logTag` vectors.
+
+A validity signature (S1) covers one transaction and token. Both digests are full `sha256` over 32-byte words:
+
+- `linkHashV1 = sha256(abi.encode(LINK_V1, chainId, rollupVersion, teeRegistry, teeL2Recipient, hub, token,
+  portal))`. The three Aztec addresses are nonzero field elements; `chainId` starts at 1.
+- `validityDigestV1 = sha256(abi.encode(VALIDITY_V1, linkHash, anchorBlockHash, H(requiredNullifiers),
+  H(siloedNoteHashes), H(exitMessageHashes)))`. `H` is the `sha256` of a list's words, `sha256("")` when empty.
+  The lists hold field elements: 1 to 64 nullifiers, up to 64 note hashes and up to 8 exit message hashes.
+- The enclave signs the digest raw, 65 bytes `r ‖ s ‖ v`, as it signs an exit.
+
+The token publishes an S1 as private logs under the raw tag `pp.bridge.validity.da.v1`, which the protocol
+silos by the token (`validitySiloedTagV1`). In effect order, the logs under that tag are a header and then
+the payload's chunks:
+
+- The header is `[tag, VALIDITY_V1, chunkCount, payloadLength, payloadHash]`, where `payloadHash` is
+  `poseidon2(payload)` under the separator `"pvp1"`.
+- Each chunk holds up to 15 payload fields, at most 15 chunks per call.
+- The payload is `linkHash` as high and low 128 bits, `anchorBlockHash`, `signer`, `registrationLeafIndex`,
+  `r` high and low, `s` high and low, `v`, then each list as its length followed by its items.
+
+`decodeValidityLogsV1` refuses the transaction (`DaMalformed`) unless every log under the tag is that header
+and exactly its chunks, with exact lengths and a matching hash, and unless the payload decodes to one record.
+
 ## Vectors
 
 `vectors/gen.ts` builds one deterministic corpus and renders it twice: `vectors/v1.json` and the
@@ -219,6 +252,11 @@ from a 131,073-leaf tree) copied into the corpus.
 | `claimSecretHash` | 8 | TS, Noir |
 | `birth` | 12 | TS, Noir (the siloed nullifier through the protocol's silo helper) |
 | `noteCommitment` | 18: 0, 1 and p − 1 for each input, a small fixed row, eight drawn | TS, Noir |
+| `noteHash` | 18: the anchor (labelled_token's frozen note), 0, 1 and the maximum for slot, value and note index, p − 1 for contract, first nullifier and nhkApp, five drawn | TS, Noir |
+| `messageNullifier` | 14: 0, 1 and p − 1 for the message hash and the secret, contract p − 1, six drawn | TS, Noir |
+| `logTag` | 14: 0, 1 and p − 1 for the tag and the contract, seven drawn | TS, Noir |
+| `linkHash` | 16: a fixed row, the bounds of each word, five drawn | TS |
+| `validity` | 16: the smallest and largest lists, one-chunk and two-chunk payload edges, extreme anchors, link hashes and leaf indices, three drawn; each signed, with its DA payload and header | TS |
 
 Plus `counts` and `noirTests` (the generated Noir test names). Each suite writes its required
 sections, sizes and rejection names by hand, so a generator that drops a vector together with its

@@ -18,7 +18,11 @@ const VENDORED_DIR = `${EVM}/src/tee/`
 const VENDORED_MOCKS = [`${EVM}/test/mocks/MockCertManager.sol`, `${EVM}/test/mocks/MockNitroValidator.sol`]
 const VENDORED_TS = ["packages/tee-policy/src", "packages/tee-enclave/src"]
 /** Sources under VENDORED_TS this repository wrote; every other file there is vendored. */
-const AUTHORED_TS = ["packages/tee-enclave/src/encryption.test.ts"]
+const AUTHORED_TS = [
+	"packages/tee-enclave/src/encryption.test.ts",
+	"packages/tee-policy/src/policy-signer.ts",
+	"packages/tee-policy/src/policy-signer.test.ts",
+]
 const ENCLAVE = ["enclave", "scripts/enclave/build-enclave.sh"]
 /** Files under ENCLAVE this repository wrote; every other file there is vendored. */
 const AUTHORED_ENCLAVE = /^enclave\/(builder\/|measurements\.json$|README\.md$)/

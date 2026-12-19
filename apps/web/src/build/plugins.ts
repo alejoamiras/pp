@@ -140,7 +140,7 @@ const BB_JS = /[\\/]@aztec-foundation[\\/]bb\.js[\\/]/
 /** Starts Barretenberg in a top-level await on import, and keeps a failed start until the page reloads. */
 const CRYPTO_SYNC = /[\\/]@aztec-labs[\\/]foundation[\\/]dest[\\/]crypto[\\/]sync[\\/]/
 /** bridge-spec's entry points that run on Barretenberg; its root runs on none and ships with the page. */
-const SPEC_ON_BARRETENBERG = /[\\/](packages|@pp)[\\/]bridge-spec[\\/]src[\\/](note-commitment|birth|claim-secret)\.ts$/
+const SPEC_ON_BARRETENBERG = /[\\/](packages|@pp)[\\/]bridge-spec[\\/]src[\\/](note-commitment|birth|claim-secret|aztec[\\/][\w-]+)\.ts$/
 
 /** Each module's static imports, as the bundler's module info lists them; dynamic imports are not edges. */
 export type StaticImports = ReadonlyMap<string, readonly string[]>

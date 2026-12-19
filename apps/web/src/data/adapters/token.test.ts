@@ -1,4 +1,5 @@
-import { fromWord, PORTAL_FACTORY_ABI, toWord, utf8 } from "@pp/bridge-core"
+import { PORTAL_FACTORY_ABI } from "@pp/bridge-core"
+import { fromWord, toWord, utf8 } from "@pp/bridge-spec/aztec"
 import { type Address, createPublicClient, custom, decodeFunctionData, encodeAbiParameters, type Hex } from "viem"
 import { expect, test } from "vitest"
 import { REGISTRATION_OF, readToken, wordText } from "./token"

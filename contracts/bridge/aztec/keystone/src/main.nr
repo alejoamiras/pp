@@ -77,7 +77,7 @@ fn fuzz_derive_changes_with_recipient(salt: Field, recipient_field: Field) {
 }
 
 // ─── Any-ERC-20 generation: the factory's `register` message ────────────────
-// PortalFactory.sol ↔ register_hash_lib ↔ bridge-core register-hash.ts, plus the public registration
+// PortalFactory.sol ↔ register_hash_lib ↔ bridge-spec aztec/register-hash.ts, plus the public registration
 // secret hash the factory hard-codes.
 
 #[test]
