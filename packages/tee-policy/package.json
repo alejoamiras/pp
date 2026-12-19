@@ -1,0 +1,30 @@
+{
+	"name": "@pp/tee-policy",
+	"private": true,
+	"version": "0.1.0",
+	"type": "module",
+	"exports": {
+		"./constrained": "./src/constrained.ts",
+		"./hints": "./src/hints.ts",
+		"./membership": "./src/membership.ts",
+		"./tx-effect-hint": "./src/tx-effect-hint.ts",
+		"./verify-and-decode-tx-effects": "./src/verify-and-decode-tx-effects.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit",
+		"test": "bun --bun vitest run"
+	},
+	"dependencies": {
+		"@aztec-labs/aztec.js": "6.0.0",
+		"@aztec-labs/blob-lib": "6.0.0",
+		"@aztec-labs/constants": "6.0.0",
+		"@aztec-labs/foundation": "6.0.0",
+		"@aztec-labs/stdlib": "6.0.0",
+		"zod": "catalog:"
+	},
+	"devDependencies": {
+		"@types/node": "catalog:",
+		"typescript": "catalog:",
+		"vitest": "catalog:"
+	}
+}
