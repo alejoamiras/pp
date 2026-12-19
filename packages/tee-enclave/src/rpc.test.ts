@@ -45,8 +45,8 @@ describe("startRpcServer framing robustness", () => {
 		server = undefined
 	})
 
-	async function listen(dispatcher: EnclaveDispatcher, limits?: ServerLimits): Promise<number> {
-		server = startRpcServer((payload) => processFrame(dispatcher, payload), { port: 0, host: "127.0.0.1" }, undefined, limits)
+	async function listen(dispatcher: EnclaveDispatcher, limits?: ServerLimits, onError?: (err: unknown) => void): Promise<number> {
+		server = startRpcServer((payload) => processFrame(dispatcher, payload), { port: 0, host: "127.0.0.1" }, onError, limits)
 		await new Promise<void>((resolve) => server!.once("listening", resolve))
 		return (server!.address() as net.AddressInfo).port
 	}
@@ -72,10 +72,11 @@ describe("startRpcServer framing robustness", () => {
 			handle: () => Promise.reject(new Error("unused")),
 			openEncryptedPayload: () => Promise.reject(new Error("unused")),
 		}
-		const port = await listen(dispatcher)
+		const port = await listen({ ...dispatcher, handle: () => Promise.resolve("served") }, { maxConnections: 1, deadlineMs: 10_000 })
 		const header = Buffer.alloc(4)
 		header.writeUInt32BE(MAX_MESSAGE_SIZE + 1, 0)
 		expect(await roundTrip(port, header)).toEqual({ ok: false, error: "REQUEST_MALFORMED" })
+		expect(await served(port)).toEqual({ ok: true, result: "served" })
 	})
 
 	it("answers a connection past the cap BUSY, closes an idle one, then serves again", async () => {
@@ -172,16 +173,41 @@ describe("startRpcServer framing robustness", () => {
 		const dripping = setInterval(() => drip.writable && drip.write(Buffer.from([0])), 50)
 		await new Promise((resolve) => drip.once("close", resolve))
 		clearInterval(dripping)
-		const lingering = net.connect(port, "127.0.0.1", () => lingering.write(frame(JSON.stringify({ method: "getAttestation" }))))
+		// Half-open: the client keeps its end open after the server's, so only the deadline frees the slot.
+		const lingering = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }, () =>
+			lingering.write(frame(JSON.stringify({ method: "getAttestation" }))),
+		)
 		lingering.on("error", () => {})
+		const ended = once(lingering, "end")
 		await once(lingering, "data")
-		const closed = new Promise((resolve) => lingering.once("close", resolve))
-		lingering.write(Buffer.from([0]))
-		await closed
+		await ended
+		expect(await roundTrip(port, frame(JSON.stringify({ method: "getAttestation" })))).toEqual({ ok: false, error: "BUSY" })
 		expect(await served(port)).toEqual({ ok: true, result: "served" })
+		lingering.destroy()
 	})
 
-	it("refuses a getAttestation over its cap before handling it, plaintext or sealed", async () => {
+	it("reports no error when a connection closes before its answer", async () => {
+		const errors: unknown[] = []
+		let answer: ((result: string) => void) | undefined
+		const slow: EnclaveDispatcher = {
+			...SERVING,
+			handle: () =>
+				new Promise((resolve) => {
+					answer = resolve
+				}),
+		}
+		const port = await listen(slow, undefined, (err) => errors.push(err))
+		const client = net.connect(port, "127.0.0.1", () => client.write(frame(JSON.stringify({ method: "getAttestation" }))))
+		client.on("error", () => {})
+		while (!answer) await new Promise((r) => setTimeout(r, 10))
+		client.destroy()
+		await new Promise((r) => setTimeout(r, 100))
+		answer("served")
+		await new Promise((r) => setTimeout(r, 100))
+		expect(errors).toEqual([])
+	})
+
+	it("refuses a plaintext getAttestation over its cap before handling it", async () => {
 		let handled = 0
 		const counting: EnclaveDispatcher = {
 			...SERVING,
@@ -202,10 +228,15 @@ describe("startRpcServer framing robustness", () => {
 			const canary = "canary-in-a-fault"
 			logEnclaveError("handle", Object.assign(new Error(canary), { stack: canary }))
 			logEnclaveError("handle", Object.assign(new TypeError("x"), { name: canary }))
+			logEnclaveError("handle", new TypeError(canary))
 		} finally {
 			error.mockRestore()
 		}
-		expect(lines).toEqual([["[oxide-tee enclave] handle error: Error"], ["[oxide-tee enclave] handle error: Error"]])
+		expect(lines).toEqual([
+			["[oxide-tee enclave] handle error: Error"],
+			["[oxide-tee enclave] handle error: Error"],
+			["[oxide-tee enclave] handle error: TypeError"],
+		])
 	})
 
 	it("round-trips a normal small response", async () => {

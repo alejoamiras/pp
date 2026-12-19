@@ -112,7 +112,10 @@ describe("cosignSettle", () => {
 		const key = settleMemoKey(c)
 		for (const changed of [{ teeRegistry: "0x7e00000000000000000000000000000000000008" }, { messageHash: other }, { exitId: other }])
 			expect(settleMemoKey({ ...c, ...changed } as never)).not.toBe(key)
-		expect(settleMemoKey({ ...c, teeRegistry: c.teeRegistry.toUpperCase().replace("0X", "0x") as never })).toBe(key)
+		const upper = (hex: string) => `0x${hex.slice(2).toUpperCase()}` as never
+		expect(settleMemoKey({ ...c, teeRegistry: upper(c.teeRegistry), messageHash: upper(c.messageHash), exitId: upper(c.exitId) })).toBe(
+			key,
+		)
 	})
 
 	it("a worker's ask the main thread does not sign fails as the enclave's own fault", async () => {

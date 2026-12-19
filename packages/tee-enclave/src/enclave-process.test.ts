@@ -104,8 +104,9 @@ describe("the enclave as a child process", () => {
 		for (const bytes of bad) {
 			const answer = await roundTrip(enclave.port, bytes)
 			expect(answer).toHaveLength(RESPONSE_FLOOR_BYTES)
-			const { ok, error } = JSON.parse(answer)
-			expect([ok, [...RPC_ERRORS, ...SETTLE_REFUSALS].includes(error)]).toEqual([false, true])
+			const response = JSON.parse(answer)
+			expect(response).toEqual({ ok: false, error: response.error })
+			expect([...RPC_ERRORS, ...SETTLE_REFUSALS]).toContain(response.error)
 			expect(answer).not.toContain(canary)
 		}
 		expect(enclave.output()).not.toContain(canary)
