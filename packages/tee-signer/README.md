@@ -1,9 +1,10 @@
 # @pp/tee-signer
 
-An in-process enclave signer for local runs and tests: it signs the cosign v1 exit digest
+An in-process enclave signer for local runs and tests: it signs the cosign v2 exit digest
 (`@pp/bridge-spec/cosign`) and builds the stand-in attestation a local `TeeRegistry` accepts through
 `MockNitroValidator`. It follows Oxide's `LocalTeeSigner` (oxide 65a5c813) and checks nothing about L2
-state: the Nitro enclave that replaces it proves each exit's transaction against the signed archive root.
+state: it signs whatever exit id it is given, where the Nitro enclave that replaces it proves each exit's
+transaction against the signed archive root and derives the exit id from it.
 
 | Export | What |
 |---|---|

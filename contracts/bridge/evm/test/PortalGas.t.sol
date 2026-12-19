@@ -12,6 +12,8 @@ import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 /// Each case runs on warm state: one bridge and one settle already landed, as on a live clone.
 contract PortalGasTest is PortalFixture {
     address internal constant PAYEE = address(0xBEEF);
+    /// A constant, so drawing a fresh id costs the metered case nothing.
+    bytes32 internal constant EXIT_ID = bytes32(uint256(0xE817));
 
     PlainERC20 internal fresh;
     IPrivacyPoolVault.TransactProof internal proof;
@@ -44,13 +46,13 @@ contract PortalGasTest is PortalFixture {
             1,
             0,
             new bytes32[](0),
-            _ragequitCosign(address(portal), PAYEE, 1000, 0x1abe1)
+            _ragequitCosign(address(portal), PAYEE, 1000, 0x1abe1, EXIT_ID)
         );
     }
 
     function test_gas_settlePublicExit() public {
         portal.settlePublicExit(
-            PAYEE, 1000, Epoch.wrap(1), 1, 0, new bytes32[](0), _exitCosign(address(portal), PAYEE, 1000)
+            PAYEE, 1000, Epoch.wrap(1), 1, 0, new bytes32[](0), _exitCosign(address(portal), PAYEE, 1000, EXIT_ID)
         );
     }
 }

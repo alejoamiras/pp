@@ -282,7 +282,8 @@ async function interruptedAt(c: Ctx, name: string, step: string): Promise<{ run:
 
 /**
  * SIGINT once the public exit has landed: the report lists its burn unsettled, and `canary --settle` of
- * the listed burns settles it through the exit's own settle, which `ExitSettled` with label 0 shows.
+ * the listed burns settles it through the exit's own settle, which its `ExitSettled`, under its exit id with label 0,
+ * shows.
  */
 async function interruptedExitThenSettle(c: Ctx): Promise<void> {
 	const { run, landed } = await interruptedAt(c, "canary-interrupted-exit", "exitPublic")

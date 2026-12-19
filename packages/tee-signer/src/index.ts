@@ -1,8 +1,9 @@
 /**
  * The in-process counterpart of the Nitro enclave, after Oxide's `LocalTeeSigner` (65a5c813). It checks
- * nothing about L2 state; the real enclave proves each exit's transaction against the archive root first.
+ * nothing about L2 state and signs whatever exit id it is given; the real enclave proves each exit's transaction
+ * against the archive root and derives the exit id from it first.
  */
-import { cosignExitDigestV1, type CosignExit } from "@pp/bridge-spec/cosign"
+import { type CosignExitV2, cosignExitDigestV2 } from "@pp/bridge-spec/cosign"
 import { sha256 } from "@noble/hashes/sha2"
 import { type Address, bytesToHex, concat, type Hex, hexToBytes, isHex, keccak256, padHex, slice, stringToHex } from "viem"
 import { privateKeyToAccount, sign } from "viem/accounts"
@@ -64,8 +65,8 @@ export class LocalEnclave {
 			throw new Error("the registry would key this signer under another address")
 	}
 
-	/** A 65-byte `r ‖ s ‖ v` signature over the raw cosign v1 digest: RFC 6979, low `s`, `v ∈ {27, 28}`. */
-	signExit(c: CosignExit): Promise<Hex> {
-		return sign({ hash: cosignExitDigestV1(c), privateKey: this.#privateKey, to: "hex" })
+	/** A 65-byte `r ‖ s ‖ v` signature over the raw cosign v2 digest: RFC 6979, low `s`, `v ∈ {27, 28}`. */
+	signExit(c: CosignExitV2): Promise<Hex> {
+		return sign({ hash: cosignExitDigestV2(c), privateKey: this.#privateKey, to: "hex" })
 	}
 }

@@ -3,7 +3,6 @@ pragma solidity >=0.8.27;
 
 import {IRegistry} from "@aztec/governance/interfaces/IRegistry.sol";
 import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
-import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 
 import {ProcessorPortalImpl} from "../../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../../src/interfaces/IPrivacyPoolVault.sol";
@@ -24,7 +23,7 @@ contract ProcessorPortalHarness is ProcessorPortalImpl {
         return bytes32(uint256(keccak256(preimage)) & type(uint248).max);
     }
 
-    function _verifyCosign(DataStructures.L2ToL1Msg memory, bytes32, Epoch, uint256, bytes calldata)
+    function _verifyCosign(DataStructures.L2ToL1Msg memory, bytes32, bytes32, bytes calldata)
         internal
         view
         override

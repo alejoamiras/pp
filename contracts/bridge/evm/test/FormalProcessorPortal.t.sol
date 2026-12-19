@@ -11,7 +11,7 @@ import {PortalFactory} from "../src/PortalFactory.sol";
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
-import {CosignV1} from "../src/libraries/CosignV1.sol";
+import {CosignV2} from "../src/libraries/CosignV2.sol";
 import {ITeeRegistry} from "../src/tee/ITeeRegistry.sol";
 import {ProcessorPortalHarness} from "./harness/ProcessorPortalHarness.sol";
 import {CapturingInbox, CapturingOutbox, FakeRegistry, FakeRollup} from "./mocks/AztecFakes.sol";
@@ -27,9 +27,14 @@ import {standInForSvm} from "./mocks/SvmStandIn.sol";
 ///   check_bridge_valid_accountsExactly — every wire-valid bridge succeeds (nothing bounds inflow but
 ///     the wire format), credits exactly `amount`, holds exactly `amount` more, and sends one Inbox
 ///     message carrying the wire-format preimage's hash
-///   check_settle_anyPause_paysExactly — in either pause state, either settle pays exactly `amount`
-///     to `payee`, counts it, and consumes the message for the wire-format preimage, or, when the
-///     co-signature check says no, reverts `CosignRejected` with nothing paid
+///   check_settle_anyPause_paysExactly — in either pause state, either settle of any unpaid exit id pays
+///     exactly `amount` to `payee`, counts it, marks the id paid and consumes the message for the
+///     wire-format preimage, or, when the co-signature check says no, reverts `CosignRejected` with
+///     nothing paid and the id unmarked
+///   check_settle_sameExitIdTwice_reverts — once a settle of an exit id pays, a second settle of that id,
+///     at another leaf, for any valid message within the reserve, in either pause state and whatever the
+///     co-signature check answers, reverts `ExitAlreadyPaid` with nothing paid. Its canary is
+///     `test_canary_exitIdGuardAndRollback`.
 ///   check_settle_badCheckpoint_reverts — checkpoint 0, one past the proven tip, or one without an
 ///     archive root is refused with its own error, whatever the co-signature
 ///   check_bridge_{paused,badShape,wrongToken,secretHashOutOfRange,wireOutOfRange}_revertsBeforePool — each
@@ -65,6 +70,10 @@ contract FormalProcessorPortalTest is Test {
     address internal constant GUARDIAN = address(0x6A);
     bytes32 internal constant HUB = bytes32(uint256(0x4B));
     uint256 internal constant SEED = 1 << 100;
+    /// The exit id `_partlyPay` settles.
+    bytes32 internal constant PARTLY_PAID = bytes32(uint256(0xE0));
+    /// The unpaid exit id every other fixed-id settle carries.
+    bytes32 internal constant EXIT = bytes32(uint256(0xE1));
 
     PortalFactory internal factory;
     CapturingInbox internal inbox;
@@ -128,6 +137,7 @@ contract FormalProcessorPortalTest is Test {
         address payee,
         uint256 amount,
         uint256 label,
+        bytes32 exitId,
         uint256 paidBefore,
         uint256 donation
     ) public {
@@ -135,6 +145,7 @@ contract FormalProcessorPortalTest is Test {
         vm.assume(payee != address(0) && payee != address(clone));
         vm.assume(amount > 0 && amount <= SEED - paidBefore);
         if (ragequit) vm.assume(label > 0 && label < P);
+        vm.assume(exitId != PARTLY_PAID);
         vm.prank(GUARDIAN);
         factory.setEntriesPaused(paused);
         uint256 received = token.balanceOf(payee);
@@ -143,12 +154,13 @@ contract FormalProcessorPortalTest is Test {
 
         bytes32 consumed = keccak256(abi.encode(outbox.lastMsg()));
 
-        (bool ok, bytes memory ret) = _settleCall(ragequit, payee, amount, label);
+        (bool ok, bytes memory ret) = _settleCallOf(ragequit, payee, amount, label, 1, exitId, Epoch.wrap(1), 0);
         if (!ok) {
             assert(keccak256(ret) == keccak256(abi.encodeWithSelector(ProcessorPortalImpl.CosignRejected.selector)));
             assert(token.balanceOf(payee) == received);
             assert(token.balanceOf(address(clone)) == held);
             assert(clone.totalPaid() == paid);
+            assert(!clone.exitPaid(exitId));
             assert(keccak256(abi.encode(outbox.lastMsg())) == consumed);
             return;
         }
@@ -159,10 +171,58 @@ contract FormalProcessorPortalTest is Test {
         assert(token.balanceOf(payee) == received + amount);
         assert(token.balanceOf(address(clone)) == held - amount);
         assert(clone.totalPaid() == paid + amount);
+        assert(clone.exitPaid(exitId));
         DataStructures.L2ToL1Msg memory m = outbox.lastMsg();
         assert(m.content == _hash(preimage));
         assert(m.recipient.actor == address(clone));
         assert(m.sender.actor == HUB);
+    }
+
+    /// The second settle is at another (epoch, leaf), which the capturing Outbox accepts as any leaf,
+    /// so only the portal can refuse it. Its leaf index stays below 2^128 so the leaf id cannot wrap,
+    /// as the real Outbox's bound on it guarantees.
+    function check_settle_sameExitIdTwice_reverts(
+        bool paused,
+        bool ragequit,
+        bool ragequitAgain,
+        address payee,
+        address payeeAgain,
+        uint256 amount,
+        uint256 amountAgain,
+        uint256 label,
+        uint256 labelAgain,
+        bytes32 exitId,
+        uint256 epoch,
+        uint256 leafIndex
+    ) public {
+        vm.assume(payee != address(0) && payee != address(clone));
+        vm.assume(payeeAgain != address(0) && payeeAgain != address(clone));
+        if (ragequit) vm.assume(label > 0 && label < P);
+        if (ragequitAgain) vm.assume(labelAgain > 0 && labelAgain < P);
+        vm.assume(amount > 0 && amount <= SEED);
+        vm.assume(amountAgain > 0 && amountAgain <= SEED - amount);
+        vm.assume(leafIndex < 1 << 128 && (epoch != 1 || leafIndex != 0));
+        _pause(paused);
+
+        (bool ok, bytes memory ret) = _settleCallOf(ragequit, payee, amount, label, 1, exitId, Epoch.wrap(1), 0);
+        if (!ok) {
+            assert(keccak256(ret) == keccak256(abi.encodeWithSelector(ProcessorPortalImpl.CosignRejected.selector)));
+            assert(!clone.exitPaid(exitId));
+            return;
+        }
+        assert(clone.exitPaid(exitId));
+        uint256 paid = clone.totalPaid();
+        uint256 held = token.balanceOf(address(clone));
+
+        (ok, ret) =
+            _settleCallOf(ragequitAgain, payeeAgain, amountAgain, labelAgain, 1, exitId, Epoch.wrap(epoch), leafIndex);
+        assert(!ok);
+        assert(
+            keccak256(ret) == keccak256(abi.encodeWithSelector(ProcessorPortalImpl.ExitAlreadyPaid.selector, exitId))
+        );
+        assert(clone.exitPaid(exitId));
+        assert(clone.totalPaid() == paid);
+        assert(token.balanceOf(address(clone)) == held);
     }
 
     // ─── Refusals ────────────────────────────────────────────────────────────
@@ -487,6 +547,31 @@ contract FormalProcessorPortalTest is Test {
         assertTrue(ok, "a settle at a proven checkpoint with a root was refused");
     }
 
+    /// A paid id refuses its second settle where the same call under another id pays, and a refused
+    /// co-signature leaves its id unmarked, so that id then pays.
+    function test_canary_exitIdGuardAndRollback() public {
+        standInForSvm(vm, true);
+        (bool ok,) = _settleCallOf(false, address(0xBEEF), 1, 0, 1, EXIT, Epoch.wrap(1), 0);
+        assertTrue(ok, "the first settle of an exit id was refused");
+        (bool again, bytes memory ret) = _settleCallOf(true, address(0xCAFE), 2, 7, 1, EXIT, Epoch.wrap(2), 1);
+        assertFalse(again, "an exit id paid twice");
+        assertEq(ret, abi.encodeWithSelector(ProcessorPortalImpl.ExitAlreadyPaid.selector, EXIT));
+        bytes32 other = bytes32(uint256(0xE2));
+        (ok,) = _settleCallOf(true, address(0xCAFE), 2, 7, 1, other, Epoch.wrap(2), 1);
+        assertTrue(ok, "the same settle under an unpaid id was refused");
+
+        bytes32 rejected = bytes32(uint256(0xE3));
+        standInForSvm(vm, false);
+        (ok, ret) = _settleCallOf(false, address(0xBEEF), 1, 0, 1, rejected, Epoch.wrap(3), 0);
+        assertFalse(ok, "a rejected co-signature paid");
+        assertEq(ret, abi.encodeWithSelector(ProcessorPortalImpl.CosignRejected.selector));
+        assertFalse(clone.exitPaid(rejected), "a rejected settle marked its exit id");
+        standInForSvm(vm, true);
+        (ok,) = _settleCallOf(false, address(0xBEEF), 1, 0, 1, rejected, Epoch.wrap(3), 0);
+        assertTrue(ok, "an exit id stayed marked after its rejected settle");
+        assertEq(clone.totalPaid(), 4);
+    }
+
     function _expectCheckpoint(uint256 checkpoint, bytes memory expected) internal {
         (bool ok, bytes memory ret) = _settleCallAt(false, address(0xBEEF), 1, 0, checkpoint);
         assertFalse(ok, "settle succeeded");
@@ -515,10 +600,10 @@ contract FormalProcessorPortalTest is Test {
         vm.assume(paid > 0 && paid < SEED);
         vm.assume(donation <= SEED);
         token.mint(address(clone), donation);
+        CosignV2.Cosign memory cosign = CosignV2.Cosign(1, PARTLY_PAID, "");
         (bool ok, bytes memory ret) = address(clone).call(
             abi.encodeCall(
-                ProcessorPortalImpl.settlePublicExit,
-                (address(0xBEEF), paid, Epoch.wrap(0), 1, 0, new bytes32[](0), CosignV1.Cosign(1, ""))
+                ProcessorPortalImpl.settlePublicExit, (address(0xBEEF), paid, Epoch.wrap(0), 1, 0, new bytes32[](0), cosign)
             )
         );
         if (!ok) {
@@ -551,14 +636,27 @@ contract FormalProcessorPortalTest is Test {
         internal
         returns (bool, bytes memory)
     {
-        CosignV1.Cosign memory cosign = CosignV1.Cosign(checkpoint, "");
+        return _settleCallOf(ragequit, payee, amount, label, checkpoint, EXIT, Epoch.wrap(1), 0);
+    }
+
+    function _settleCallOf(
+        bool ragequit,
+        address payee,
+        uint256 amount,
+        uint256 label,
+        uint256 checkpoint,
+        bytes32 exitId,
+        Epoch epoch,
+        uint256 leafIndex
+    ) internal returns (bool, bytes memory) {
+        CosignV2.Cosign memory cosign = CosignV2.Cosign(checkpoint, exitId, "");
         bytes memory data = ragequit
             ? abi.encodeCall(
                 ProcessorPortalImpl.settleRagequit,
-                (payee, amount, label, Epoch.wrap(1), 1, 0, new bytes32[](0), cosign)
+                (payee, amount, label, epoch, 1, leafIndex, new bytes32[](0), cosign)
             )
             : abi.encodeCall(
-                ProcessorPortalImpl.settlePublicExit, (payee, amount, Epoch.wrap(1), 1, 0, new bytes32[](0), cosign)
+                ProcessorPortalImpl.settlePublicExit, (payee, amount, epoch, 1, leafIndex, new bytes32[](0), cosign)
             );
         return address(clone).call(data);
     }

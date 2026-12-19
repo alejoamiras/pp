@@ -25,15 +25,17 @@ import {Cosigner} from "./helpers/Cosigner.sol";
 
 /// Two clones on Aztec's real Outbox, with the handler as the rollup. The walk bridges through every
 /// vault mode, donates, flips the entry pause, settles honest exits, settles exits under forged roots,
-/// replays settled tickets, sends strays and ether to the clones and sweeps them. Clone 1's token has a
+/// replays settled tickets, publishes a paid exit's message again at a fresh leaf and settles it under
+/// the same exit id, sends strays and ether to the clones and sweeps them. Clone 1's token has a
 /// second address that moves the same balance, which the walk also tries to sweep. Each forged root goes into a fresh epoch, so it never overwrites an
 /// honest one: a rollup that could do that is Aztec's trust boundary, not the portal's.
 ///
-/// Every property is checked on real balances, per payee. One invariant function means one campaign.
-/// Each run appends its counts in `afterInvariant`, and `scripts/check-invariant.sh` requires the
-/// campaign totals of Outbox-refused replays, landed forged payouts, reserve hits, guard hits, landed
-/// sweeps, landed ether sweeps, refused sweeps of the clone's own token, `UnderlyingMoved` refusals and
-/// refused sweep callers to be non-zero, so a walk that never reaches a property cannot pass for one that holds it.
+/// Every property is checked on real balances, per payee. Each invariant function is its own campaign
+/// over the same walk. Each run appends its counts in `afterInvariant`, and `scripts/check-invariant.sh`
+/// requires the totals of Outbox-refused replays, landed forged payouts, reserve hits, guard hits, landed
+/// sweeps, landed ether sweeps, refused sweeps of the clone's own token, `UnderlyingMoved` refusals,
+/// refused sweep callers and `ExitAlreadyPaid` refusals to be non-zero, so a walk that never reaches a
+/// property cannot pass for one that holds it.
 contract ProcessorPortalInvariantTest is Test {
     string internal constant STATS_DIR = "out/invariant-stats";
     string internal constant STATS = "out/invariant-stats/ProcessorPortalInvariant.csv";
@@ -45,7 +47,7 @@ contract ProcessorPortalInvariantTest is Test {
     function setUp() public {
         handler = new PortalHandler();
         targetContract(address(handler));
-        bytes4[] memory actions = new bytes4[](8);
+        bytes4[] memory actions = new bytes4[](9);
         actions[0] = PortalHandler.bridge.selector;
         actions[1] = PortalHandler.donate.selector;
         actions[2] = PortalHandler.flipPause.selector;
@@ -54,6 +56,7 @@ contract ProcessorPortalInvariantTest is Test {
         actions[5] = PortalHandler.replay.selector;
         actions[6] = PortalHandler.strayIn.selector;
         actions[7] = PortalHandler.sweep.selector;
+        actions[8] = PortalHandler.resettle.selector;
         targetSelector(StdInvariant.FuzzSelector({addr: address(handler), selectors: actions}));
     }
 
@@ -85,6 +88,19 @@ contract ProcessorPortalInvariantTest is Test {
         assertEq(handler.sweptByStranger(), 0, "a stranger swept");
     }
 
+    /// Every exit id the walk settled with, paid or refused, paid at most once, and the clone's
+    /// `exitPaid` holds exactly the ids that paid.
+    function invariant_eachExitIdPaysAtMostOnce() public view {
+        uint256 n = handler.exitsUsed();
+        for (uint256 j; j < n; ++j) {
+            (uint8 i, bytes32 exitId) = handler.exitUsed(j);
+            uint256 payments = handler.payments(exitId);
+            assertLe(payments, 1, "an exit id paid twice");
+            assertEq(handler.clone(i).exitPaid(exitId), payments == 1, "exitPaid and the payments disagree");
+        }
+        assertEq(handler.repeatRefusedOtherwise(), 0, "a repeated exit id met another refusal");
+    }
+
     function afterInvariant() external {
         vm.createDir(STATS_DIR, true);
         vm.writeLine(vm.envOr(STATS_ENV, STATS), handler.statsLine());
@@ -107,10 +123,16 @@ contract PortalHandler is Cosigner {
     struct Ticket {
         uint8 clone;
         bool ragequit;
-        address payee;
+        uint8 payee;
         uint256 amount;
         uint256 label;
         Epoch epoch;
+        bytes32 exitId;
+    }
+
+    struct UsedExit {
+        uint8 clone;
+        bytes32 exitId;
     }
 
     CapturingInbox public inbox;
@@ -121,6 +143,8 @@ contract PortalHandler is Cosigner {
     ProcessorPortalImpl[2] internal clones;
     address[3] internal payees = [address(0xA11CE), address(0xB0B), address(0xCA401)];
     Ticket[] internal tickets;
+    UsedExit[] public exitUsed;
+    mapping(bytes32 exitId => uint256) public payments;
 
     PlainERC20 public stray;
     uint256[2] public donated;
@@ -139,6 +163,7 @@ contract PortalHandler is Cosigner {
     uint256 public reentryNotGuarded;
     uint256 public sweepMovedUnderlying;
     uint256 public sweptByStranger;
+    uint256 public repeatRefusedOtherwise;
     uint256 internal calls;
     uint256 internal reverts;
     uint256 internal replays;
@@ -151,6 +176,7 @@ contract PortalHandler is Cosigner {
     uint256 internal underlyingMoved;
     uint256 internal callersRefused;
     uint256 internal nativeCallersRefused;
+    uint256 internal repeatsRefused;
 
     constructor() {
         inbox = new CapturingInbox();
@@ -176,15 +202,7 @@ contract PortalHandler is Cosigner {
         vault.setReentry(
             abi.encodeCall(
                 ProcessorPortalImpl.settlePublicExit,
-                (
-                    payees[0],
-                    1,
-                    Epoch.wrap(0),
-                    1,
-                    0,
-                    new bytes32[](1),
-                    _exitCosign(address(clones[0]), payees[0], 1, Epoch.wrap(0), 0, 1)
-                )
+                (payees[0], 1, Epoch.wrap(0), 1, 0, new bytes32[](1), _exitCosign(address(clones[0]), payees[0], 1))
             )
         );
         vm.prank(GUARDIAN);
@@ -245,7 +263,7 @@ contract PortalHandler is Cosigner {
         amount = bound(amount, 1, claimable);
         uint256 k = payeeSeed % 3;
         uint256 outstanding = clones[i].grossAccepted() - clones[i].totalPaid();
-        (bool ok, bytes memory err) = _publishAndSettle(i, ragequit, payees[k], amount, label);
+        (bool ok, bytes memory err) = _publishAndSettle(i, ragequit, k, amount, label);
         if (ok) {
             honestPaid[i] += amount;
             owed[i][k] += amount;
@@ -266,7 +284,7 @@ contract PortalHandler is Cosigner {
         uint256 i = seed % 2;
         amount = bound(amount, 1, 2 * SCALE);
         uint256 k = payeeSeed % 3;
-        (bool ok, bytes memory err) = _publishAndSettle(i, ragequit, payees[k], amount, label);
+        (bool ok, bytes memory err) = _publishAndSettle(i, ragequit, k, amount, label);
         if (ok) {
             forgedLanded++;
             owed[i][k] += amount;
@@ -283,11 +301,36 @@ contract PortalHandler is Cosigner {
         (bool ok, bytes memory err) = _settle(t);
         if (ok) {
             doublePaid++;
+            payments[t.exitId]++;
+            owed[t.clone][t.payee] += t.amount;
         } else {
             reverts++;
             // A drained reserve refuses first; only the Outbox's own refusal shows the ticket is spent.
             if (bytes4(err) == Errors.Outbox__AlreadyNullified.selector) replays++;
         }
+    }
+
+    /// A paid exit's message published again at a fresh leaf, as a forger emitting copies of an honest
+    /// exit would, and settled under the paid exit's id with a valid co-signature. Only a drained
+    /// reserve, checked first, or the exit id may refuse it.
+    function resettle(uint256 seed) external {
+        calls++;
+        if (tickets.length == 0) return;
+        Ticket memory t = tickets[seed % tickets.length];
+        uint256 outstanding = clones[t.clone].grossAccepted() - clones[t.clone].totalPaid();
+        t.epoch = _publish(t);
+        (bool ok, bytes memory err) = _settle(t);
+        if (ok) {
+            payments[t.exitId]++;
+            owed[t.clone][t.payee] += t.amount;
+            return;
+        }
+        reverts++;
+        bytes memory expected = t.amount > outstanding
+            ? abi.encodeWithSelector(ProcessorPortalImpl.ExceedsReserve.selector, outstanding, t.amount)
+            : abi.encodeWithSelector(ProcessorPortalImpl.ExitAlreadyPaid.selector, t.exitId);
+        if (keccak256(err) != keccak256(expected)) repeatRefusedOtherwise++;
+        else if (t.amount <= outstanding) repeatsRefused++;
     }
 
     /// A stray ERC-20 or forced ether lands on a clone.
@@ -360,6 +403,10 @@ contract PortalHandler is Cosigner {
         return payees[k];
     }
 
+    function exitsUsed() external view returns (uint256) {
+        return exitUsed.length;
+    }
+
     function receivedBy(uint256 i) external view returns (uint256 sum) {
         for (uint256 k; k < 3; ++k) {
             sum += tokens[i].balanceOf(payees[k]);
@@ -367,7 +414,7 @@ contract PortalHandler is Cosigner {
     }
 
     /// `replays,forgedLanded,reserveHits,guardHits,calls,reverts,sweepsLanded,underlyingRefused,underlyingMoved,
-    /// callersRefused,nativeSweepsLanded,nativeCallersRefused`, one line per run.
+    /// callersRefused,nativeSweepsLanded,nativeCallersRefused,repeatsRefused`, one line per run.
     function statsLine() external view returns (string memory) {
         return string.concat(
             vm.toString(replays),
@@ -392,57 +439,60 @@ contract PortalHandler is Cosigner {
             ",",
             vm.toString(nativeSweepsLanded),
             ",",
-            vm.toString(nativeCallersRefused)
+            vm.toString(nativeCallersRefused),
+            ",",
+            vm.toString(repeatsRefused)
         );
     }
 
-    /// Publishes a one-message tree for clone `i` in a fresh epoch, then settles it and records the
-    /// ticket if it paid.
-    function _publishAndSettle(uint256 i, bool ragequit, address payee, uint256 amount, uint256 label)
+    /// Settles a fresh exit for clone `i` at a fresh leaf, and records the ticket if it paid.
+    function _publishAndSettle(uint256 i, bool ragequit, uint256 k, uint256 amount, uint256 label)
         internal
         returns (bool ok, bytes memory err)
     {
         label = ragequit ? bound(label, 1, P - 1) : 0;
-        bytes memory preimage = ragequit
-            ? BridgeMessageV1.ragequitContentPreimage(payee, amount, label)
-            : BridgeMessageV1.exitContentPreimage(payee, amount);
+        Ticket memory t = Ticket(uint8(i), ragequit, uint8(k), amount, label, Epoch.wrap(0), _freshExitId());
+        t.epoch = _publish(t);
+        exitUsed.push(UsedExit(t.clone, t.exitId));
+        (ok, err) = _settle(t);
+        if (ok) {
+            tickets.push(t);
+            payments[t.exitId]++;
+        }
+    }
+
+    /// Publishes a one-message tree holding `t`'s message in a fresh epoch, and returns that epoch.
+    function _publish(Ticket memory t) internal returns (Epoch epoch) {
+        bytes memory preimage = t.ragequit
+            ? BridgeMessageV1.ragequitContentPreimage(payees[t.payee], t.amount, t.label)
+            : BridgeMessageV1.exitContentPreimage(payees[t.payee], t.amount);
         bytes32 leaf = Hash.sha256ToField(
             DataStructures.L2ToL1Msg({
                 sender: DataStructures.L2Actor(HUB, VERSION),
-                recipient: DataStructures.L1Actor(address(clones[i]), block.chainid),
+                recipient: DataStructures.L1Actor(address(clones[t.clone]), block.chainid),
                 content: Hash.sha256ToField(preimage)
             })
         );
         bytes32 root = Hash.sha256ToField(bytes.concat(leaf, bytes32(0)));
-        Ticket memory t = Ticket(uint8(i), ragequit, payee, amount, label, Epoch.wrap(++epochs));
+        epoch = Epoch.wrap(++epochs);
         vm.prank(ROLLUP);
-        outbox.insert(t.epoch, 1, root);
-        (ok, err) = _settle(t);
-        if (ok) tickets.push(t);
+        outbox.insert(epoch, 1, root);
     }
 
     /// Every exit is co-signed, forged or not: the enclave is not what this campaign tests.
     function _settle(Ticket memory t) internal returns (bool, bytes memory) {
         bytes32[] memory path = new bytes32[](1);
         address on = address(clones[t.clone]);
+        address to = payees[t.payee];
         return on.call(
             t.ragequit
                 ? abi.encodeCall(
                     ProcessorPortalImpl.settleRagequit,
-                    (
-                        t.payee,
-                        t.amount,
-                        t.label,
-                        t.epoch,
-                        1,
-                        0,
-                        path,
-                        _ragequitCosign(on, t.payee, t.amount, t.label, t.epoch, 0, 1)
-                    )
+                    (to, t.amount, t.label, t.epoch, 1, 0, path, _ragequitCosign(on, to, t.amount, t.label, t.exitId))
                 )
                 : abi.encodeCall(
                     ProcessorPortalImpl.settlePublicExit,
-                    (t.payee, t.amount, t.epoch, 1, 0, path, _exitCosign(on, t.payee, t.amount, t.epoch, 0, 1))
+                    (to, t.amount, t.epoch, 1, 0, path, _exitCosign(on, to, t.amount, t.exitId))
                 )
         );
     }

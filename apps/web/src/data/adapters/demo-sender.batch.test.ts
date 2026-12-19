@@ -88,7 +88,7 @@ describe("the local demo's sender, for a batch", () => {
 		expect(n.sent).toEqual([])
 	})
 
-	const COSIGN = { checkpointNumber: 3n, signature: `0x${"44".repeat(65)}` } as const
+	const COSIGN = { checkpointNumber: 3n, exitId: `0x${"55".repeat(32)}`, signature: `0x${"44".repeat(65)}` } as const
 	// Encoded with the portal's own ABI, so the sender's copy of the settle signatures cannot drift unseen.
 	const settle = (kind: "settleRagequit" | "settlePublicExit", payee: Address = ADDRESS) =>
 		kind === "settleRagequit"

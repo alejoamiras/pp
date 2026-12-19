@@ -47,7 +47,7 @@ const reads = (o: Partial<{ witness: boolean | boolean[]; settled: (Hash | null)
 			if (o.moved) throw new BridgeClientError("RPC_INCONSISTENT")
 		}),
 		witness: async (_, at) => (use(at), nth(witnesses, at) ? W : undefined),
-		settledTx: async (_, __, at) => (use(at), eventAt(at)),
+		settledTx: async (_, at) => (use(at), eventAt(at)),
 		consumed: async (_, at) => (use(at), o.consumed ?? eventAt(at) !== null),
 	}
 	return Object.assign(io, { pinned, used })

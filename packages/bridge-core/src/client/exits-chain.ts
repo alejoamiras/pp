@@ -16,7 +16,7 @@ import {
 } from "@aztec-labs/stdlib/messaging"
 import { type ExecutionPayload, TxHash, TxStatus } from "@aztec-labs/stdlib/tx"
 import { exitContentV1, ragequitContentV1 } from "@pp/bridge-spec"
-import type { CosignExit } from "@pp/bridge-spec/cosign"
+import { type CosignExitV2, exitIdOf } from "@pp/bridge-spec/cosign"
 import {
 	type Abi,
 	type Account,
@@ -59,11 +59,17 @@ export type TicketBody = ExitTicket extends infer T ? (T extends ExitTicket ? Om
 /** A ready ticket's Outbox proof, and the header `at` it was read at. */
 export type ExitProof = ExitWitness & { numCheckpointsInEpoch: bigint; leafIndex: bigint; path: Hex[]; at: ExitPin }
 
-/** An enclave's 65-byte signature over a cosign v1 digest (`@pp/bridge-spec/cosign`). */
-export type ExitCosigner = { signExit(c: CosignExit): Promise<Hex> }
+/** An enclave's 65-byte signature over a cosign v2 digest (`@pp/bridge-spec/cosign`). */
+export type ExitCosigner = { signExit(c: CosignExitV2): Promise<Hex> }
 
 /** The portal's last settle argument. */
-export type Cosign = { checkpointNumber: bigint; signature: Hex }
+export type Cosign = { checkpointNumber: bigint; exitId: Hex; signature: Hex }
+
+/**
+ * The id the portal pays a ticket's exit under, from its transaction's hash and its message's index there alone.
+ * @throws SpecRangeError when the hash is not a field element or the index is not below `MAX_L2_TO_L1_MSGS_PER_TX`
+ */
+export const ticketExitId = (t: Pick<ExitTicket, "l2TxHash" | "messageIndexInTx">): Hex => exitIdOf(t.l2TxHash, t.messageIndexInTx)
 
 export type ExitNode = Pick<
 	AztecNode,
@@ -291,7 +297,8 @@ const ROLLUP_READS = parseAbi([
  * The co-signature for settling `t` with `w`. The registry, the rollup, its proven checkpoint and that
  * checkpoint's archive root are all read at `w.at`, the header the witness was built at. The Outbox root
  * proving the ticket is there, so the checkpoint holding its transaction is proven and in that archive;
- * the root may cover only part of its epoch.
+ * the root may cover only part of its epoch. The exit id is the ticket's own (`ticketExitId`); the digest
+ * names no Outbox leaf, so the signature would pay at any leaf carrying the message.
  * @throws BridgeClientError `COSIGNER_MISSING` without a cosigner, before any read
  */
 async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<Cosign> {
@@ -301,8 +308,9 @@ async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<C
 	const checkpointNumber = (await viewAt(c, w.at, rollup, ROLLUP_READS, "getProvenCheckpointNumber")) as bigint
 	const archiveRoot = (await viewAt(c, w.at, rollup, ROLLUP_READS, "archiveAt", [checkpointNumber])) as Hex
 	const messageHash = exitMessageHash(c.deployment, t).toString() as Hex
-	const signature = await c.cosigner.signExit({ teeRegistry, archiveRoot, messageHash, epoch: w.epoch, leafId: w.leafId })
-	return { checkpointNumber, signature }
+	const exitId = ticketExitId(t)
+	const signature = await c.cosigner.signExit({ teeRegistry, archiveRoot, messageHash, exitId })
+	return { checkpointNumber, exitId, signature }
 }
 
 /** The header at `block`; a backend that does not serve it yet throws {@link BlockNotServedError}. */
@@ -433,7 +441,10 @@ function atPosition(block: FullBlock, tx: Hex, receipt: Placement): boolean {
 const paysTicket = (t: ExitTicket, e: { payee?: Address; amount?: bigint; label?: bigint }): boolean =>
 	e.payee !== undefined && isAddressEqual(e.payee, t.payee) && e.amount === t.amount && e.label === (t.kind === "ragequit" ? t.label : 0n)
 
-/** The chain reads `exitState` and `settleWith` run on, keyed by the witness's `(epoch, leafId)`. */
+/**
+ * The chain reads `exitState` and `settleWith` run on: the Outbox's consumed flag at the witness's `(epoch, leafId)`,
+ * and the portal's `ExitSettled` under the ticket's exit id.
+ */
 export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 	const d = c.deployment
 	return {
@@ -449,19 +460,16 @@ export function exitReads(c: ExitContext): ExitReads<ExitProof> {
 			),
 		holds: (at) => assertCanonical(c, at.number, at.hash),
 		witness: (t, at) => proofOf(c, t, at),
-		settledTx: async (t, w, at) => {
+		settledTx: async (t, at) => {
+			const exitId = ticketExitId(t)
 			const [log] = await windowedLogs(d.deployBlock, at.number, true, async (fromBlock, toBlock) => {
-				const window = await c.reader.getLogs({
-					address: d.portal,
-					event: EXIT_SETTLED,
-					args: { epoch: w.epoch },
-					fromBlock,
-					toBlock,
-				})
-				return window.filter((l) => l.args.leafId === w.leafId)
+				const window = await c.reader.getLogs({ address: d.portal, event: EXIT_SETTLED, args: { exitId }, fromBlock, toBlock })
+				// A backend that ignores the topic filter answers other exits' events too.
+				return window.filter((l) => l.args.exitId?.toLowerCase() === exitId)
 			})
 			if (!log) return null
-			// The pair is the Outbox leaf of this ticket's message, which commits to payee, amount and label.
+			// The enclave co-signs an exit id only with the message at that index of that transaction, which commits to
+			// payee, amount and label.
 			if (!paysTicket(t, log.args)) throw new BridgeClientError("RPC_INCONSISTENT")
 			await assertCanonical(c, log.blockNumber, log.blockHash)
 			return log.transactionHash
@@ -524,7 +532,7 @@ async function sendSettle(c: ExitContext, l1: WalletClient, account: Account, t:
 
 /**
  * Settles a ready ticket from `l1`, or returns the transaction that already settled it. The result is
- * always the transaction of the portal's `ExitSettled` for the ticket's exact `(epoch, leafId)`. The
+ * always the transaction of the portal's `ExitSettled` under the ticket's exit id. The
  * reading of a send that went nowhere assumes `l1` sends to one endpoint; a transport that tries several
  * in turn voids it.
  * @throws BridgeClientError `CHAIN_MISMATCH` when the wallet is on another chain at the call;

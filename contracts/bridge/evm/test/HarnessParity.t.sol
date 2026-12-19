@@ -7,7 +7,7 @@ import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {IPrivacyPoolVault} from "../src/interfaces/IPrivacyPoolVault.sol";
 import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
-import {CosignV1} from "../src/libraries/CosignV1.sol";
+import {CosignV2} from "../src/libraries/CosignV2.sol";
 import {ITeeRegistry} from "../src/tee/ITeeRegistry.sol";
 import {ProcessorPortalHarness} from "./harness/ProcessorPortalHarness.sol";
 import {PortalFixture} from "./helpers/PortalFixture.sol";
@@ -21,13 +21,15 @@ import {SVM} from "./harness/Svm.sol";
 /// holdings, counters, payouts and message counts. The production clone gets a real co-signature,
 /// by the registered key or by one the registry lacks, and the harness's stand-in for halmos gives
 /// the matching answer; a refusal then differs only in its error, `UnregisteredSigner` for
-/// `CosignRejected`. Each clone has its own vault, since the mock
+/// `CosignRejected`. An exit id already paid on both is refused on both before the co-signature is
+/// read, so that refusal must match exactly. Each clone has its own vault, since the mock
 /// spends a nullifier once, and each proof's context is computed for its own clone. The controls
 /// succeed on both, so a revert the two share cannot pass for agreement. Sweeps are compared too: the
 /// sweep proof runs on the harness.
 contract HarnessParityTest is PortalFixture {
     uint256 internal constant SEED = 1 << 100;
     uint256 internal constant STRANGER_KEY = 0x5742A;
+    bytes32 internal constant PAID = bytes32(uint256(0xE1D));
 
     MockPoolVault internal twinVault;
     ProcessorPortalImpl internal twin;
@@ -96,17 +98,30 @@ contract HarnessParityTest is PortalFixture {
         assertEq(a.messages, 1);
         _assertSame(a, b);
 
-        a = _settle(portal, true, address(0xBEEF), 600, 1, true);
-        b = _settle(twin, true, address(0xBEEF), 600, 1, true);
+        bytes32 exitId = _freshExitId();
+        a = _settle(portal, true, address(0xBEEF), 600, 1, true, exitId);
+        b = _settle(twin, true, address(0xBEEF), 600, 1, true, exitId);
         assertTrue(a.ok && b.ok, "ragequit control");
         assertEq(a.delivered, 600);
         assertEq(a.messages, 1);
         _assertSame(a, b);
 
-        a = _settle(portal, false, address(0xBEEF), 400, 0, true);
-        b = _settle(twin, false, address(0xBEEF), 400, 0, true);
+        exitId = _freshExitId();
+        a = _settle(portal, false, address(0xBEEF), 400, 0, true, exitId);
+        b = _settle(twin, false, address(0xBEEF), 400, 0, true, exitId);
         assertTrue(a.ok && b.ok, "public exit control");
         assertEq(a.delivered, 400);
+        _assertSame(a, b);
+    }
+
+    /// The exit-id refusal is reachable and identical: a second settle of a paid id, whatever it
+    /// carries, pays nothing on either clone.
+    function test_controls_paidExitIdIsRefusedOnBoth() public {
+        _payOnBoth(PAID);
+        Outcome memory a = _settle(portal, true, address(0xCAFE), 7, 1, true, PAID);
+        Outcome memory b = _settle(twin, true, address(0xCAFE), 7, 1, true, PAID);
+        assertEq(a.revertData, abi.encodeWithSelector(ProcessorPortalImpl.ExitAlreadyPaid.selector, PAID));
+        assertEq(a.delivered + a.messages, 0);
         _assertSame(a, b);
     }
 
@@ -136,9 +151,12 @@ contract HarnessParityTest is PortalFixture {
         uint256 label,
         uint256 donation,
         bool paused,
-        bool cosigned
+        bool cosigned,
+        bool paidId
     ) public {
         vm.assume(payee != address(portal) && payee != address(twin));
+        bytes32 exitId = paidId ? PAID : _freshExitId();
+        if (paidId) _payOnBoth(PAID);
         amount = bound(amount, 0, SEED + 2);
         label = bound(label, 0, P);
         donation = bound(donation, 0, 2);
@@ -146,8 +164,8 @@ contract HarnessParityTest is PortalFixture {
         token.mint(address(twin), donation);
         _pause(paused);
 
-        Outcome memory a = _settle(portal, ragequit, toSelf ? address(portal) : payee, amount, label, cosigned);
-        Outcome memory b = _settle(twin, ragequit, toSelf ? address(twin) : payee, amount, label, cosigned);
+        Outcome memory a = _settle(portal, ragequit, toSelf ? address(portal) : payee, amount, label, cosigned, exitId);
+        Outcome memory b = _settle(twin, ragequit, toSelf ? address(twin) : payee, amount, label, cosigned, exitId);
         bytes memory unregistered =
             abi.encodeWithSelector(ProcessorPortalImpl.UnregisteredSigner.selector, vm.addr(STRANGER_KEY));
         if (!cosigned && keccak256(a.revertData) == keccak256(unregistered)) {
@@ -159,13 +177,15 @@ contract HarnessParityTest is PortalFixture {
 
     /// The refusal branch is reachable: a valid settle refused only for its signer.
     function test_controls_unregisteredSignerIsRefusedOnBoth() public {
-        Outcome memory a = _settle(portal, false, address(0xBEEF), 400, 0, false);
-        Outcome memory b = _settle(twin, false, address(0xBEEF), 400, 0, false);
+        bytes32 exitId = _freshExitId();
+        Outcome memory a = _settle(portal, false, address(0xBEEF), 400, 0, false, exitId);
+        Outcome memory b = _settle(twin, false, address(0xBEEF), 400, 0, false, exitId);
         assertEq(
             a.revertData, abi.encodeWithSelector(ProcessorPortalImpl.UnregisteredSigner.selector, vm.addr(STRANGER_KEY))
         );
         assertEq(b.revertData, abi.encodeWithSelector(ProcessorPortalImpl.CosignRejected.selector));
         assertEq(a.paid + b.paid + a.delivered + b.delivered + a.messages + b.messages, 0);
+        assertFalse(portal.exitPaid(exitId) || twin.exitPaid(exitId), "a refused settle marked its exit id");
     }
 
     function test_controls_sweepAndSweepNativeSucceedOnBoth() public {
@@ -238,17 +258,30 @@ contract HarnessParityTest is PortalFixture {
         _record(on, o);
     }
 
-    function _settle(ProcessorPortalImpl on, bool ragequit, address payee, uint256 amount, uint256 label, bool cosigned)
-        internal
-        returns (Outcome memory o)
-    {
+    /// A 1-unit exit `exitId` paid on both clones, so a later settle of it meets the exit-id check.
+    function _payOnBoth(bytes32 exitId) internal {
+        assertTrue(
+            _settle(portal, false, address(0xBEEF), 1, 0, true, exitId).ok
+                && _settle(twin, false, address(0xBEEF), 1, 0, true, exitId).ok,
+            "paid-id seed"
+        );
+    }
+
+    function _settle(
+        ProcessorPortalImpl on,
+        bool ragequit,
+        address payee,
+        uint256 amount,
+        uint256 label,
+        bool cosigned,
+        bytes32 exitId
+    ) internal returns (Outcome memory o) {
         bytes32 last = keccak256(abi.encode(outbox.lastMsg()));
         uint256 before = token.balanceOf(payee);
         SvmStandIn(address(SVM)).set(cosigned);
         bytes memory preimage = ragequit ? _ragequitPreimage(payee, amount, label) : _exitPreimage(payee, amount);
-        CosignV1.Cosign memory cosign = _cosign(
-            cosigned ? ENCLAVE_KEY : STRANGER_KEY, address(on), preimage, Epoch.wrap(1), 0, 0, 1, cosigning.archive1
-        );
+        CosignV2.Cosign memory cosign =
+            _cosign(cosigned ? ENCLAVE_KEY : STRANGER_KEY, address(on), preimage, exitId, 1, cosigning.archive1);
         bytes memory data = ragequit
             ? abi.encodeCall(
                 ProcessorPortalImpl.settleRagequit,

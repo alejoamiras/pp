@@ -1,12 +1,18 @@
 import { sha256, sha384 } from "@noble/hashes/sha2"
-import vectors from "@pp/bridge-spec/vectors/cosign-v1.json"
-import { cosignExitDigestV1 } from "@pp/bridge-spec/cosign"
+import vectors from "@pp/bridge-spec/vectors/cosign-v2.json"
+import { cosignExitDigestV2 } from "@pp/bridge-spec/cosign"
 import { type Address, bytesToHex, type Hex, hexToBigInt, parseSignature, recoverAddress, size, slice } from "viem"
 import { privateKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import { attestationUserData, DEV_ENCLAVE_KEY, LOCAL_PCR0, LocalEnclave, mockAttestation } from "./index"
 
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
+const inputOf = (c: (typeof vectors.cases)[number]) => ({
+	teeRegistry: c.teeRegistry as Address,
+	archiveRoot: c.archiveRoot as Hex,
+	messageHash: c.messageHash as Hex,
+	exitId: c.exitId as Hex,
+})
 const utf8 = (s: string) => new TextEncoder().encode(s)
 
 describe("LocalEnclave", () => {
@@ -22,14 +28,8 @@ describe("LocalEnclave", () => {
 	it.each(vectors.cases.map((c, i) => [i, c] as const))(
 		"signs vector %i's digest so that the signer recovers, low-s and deterministic",
 		async (_, c) => {
-			const input = {
-				teeRegistry: c.teeRegistry as Address,
-				archiveRoot: c.archiveRoot as Hex,
-				messageHash: c.messageHash as Hex,
-				epoch: BigInt(c.epoch),
-				leafId: BigInt(c.leafId),
-			}
-			expect(cosignExitDigestV1(input)).toBe(c.digest)
+			const input = inputOf(c)
+			expect(cosignExitDigestV2(input)).toBe(c.digest)
 			const signature = await enclave.signExit(input)
 			expect(size(signature)).toBe(65)
 			const { s, v } = parseSignature(signature)
@@ -43,13 +43,7 @@ describe("LocalEnclave", () => {
 	it("signs with the key it was given", async () => {
 		const other = "0x0000000000000000000000000000000000000000000000000000000000000001" as const
 		const c = vectors.cases[2]!
-		const input = {
-			teeRegistry: c.teeRegistry as Address,
-			archiveRoot: c.archiveRoot as Hex,
-			messageHash: c.messageHash as Hex,
-			epoch: BigInt(c.epoch),
-			leafId: BigInt(c.leafId),
-		}
+		const input = inputOf(c)
 		const signer = new LocalEnclave(other)
 		expect(signer.address).toBe(privateKeyToAddress(other))
 		expect(await recoverAddress({ hash: c.digest as Hex, signature: await signer.signExit(input) })).toBe(signer.address)

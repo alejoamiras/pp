@@ -4,7 +4,7 @@
  * same path from burn hashes.
  */
 import { TxHash } from "@aztec-labs/stdlib/tx"
-import { type BridgeClient, type ExitStatus, type ExitTicket, PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
+import { type BridgeClient, type ExitStatus, type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { type Address, type Hash, type Hex, isAddressEqual, type Log, parseEventLogs } from "viem"
 import { GuardError } from "../errors"
@@ -134,12 +134,17 @@ export function ticketsOf(burns: readonly Burn[], tickets: readonly ExitTicket[]
 	return { found, missing }
 }
 
-/** Whether `logs` hold the portal's `ExitSettled` paying `t`: its payee, amount and label (0 for a public exit). */
+/**
+ * Whether `logs` hold the portal's `ExitSettled` under `t`'s exit id paying `t`: its payee, amount and label
+ * (0 for a public exit).
+ */
 export function paysTicket(logs: readonly Log[], portal: Address, t: ExitTicket): boolean {
 	const label = t.kind === "ragequit" ? t.label : 0n
+	const exitId = ticketExitId(t)
 	return parseEventLogs({ abi: PROCESSOR_PORTAL_ABI, eventName: "ExitSettled", logs: [...logs] }).some(
 		(e) =>
 			isAddressEqual(e.address, portal) &&
+			e.args.exitId === exitId &&
 			isAddressEqual(e.args.payee, t.payee) &&
 			e.args.amount === t.amount &&
 			e.args.label === label,

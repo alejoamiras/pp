@@ -39,7 +39,7 @@ export function messageIndices(ticketHashes: readonly Hex[], messagesInTx: reado
 	})
 }
 
-/** A ticket's identity on L1: the Outbox `(epoch, leafId)` its witness proves. */
+/** A ticket's Outbox leaf: the `(epoch, leafId)` its witness proves. */
 export type ExitWitness = { epoch: bigint; leafId: bigint }
 
 /** The L1 header one decision's reads are bound to. */
@@ -53,13 +53,13 @@ export type ExitReads<W extends ExitWitness = ExitWitness> = {
 	/** The ticket's witness once an Outbox root at `at` covers it. */
 	witness(t: ExitTicket, at: ExitPin): Promise<W | undefined>
 	/**
-	 * The transaction of the portal's `ExitSettled` with exactly this pair up to `at`, if any. Callers
-	 * accept it only with {@link ExitReads.consumed} true at the same `at`: the scan is by number, so
-	 * the event may come from a backend on another branch.
+	 * The transaction of the portal's `ExitSettled` under the ticket's exit id up to `at`, if any; the portal
+	 * emits one id at most once. Callers accept it only with {@link ExitReads.consumed} true at the same `at`:
+	 * the scan is by number, so the event may come from a backend on another branch.
 	 * @throws BridgeClientError `RPC_INCONSISTENT` when that event's payee, amount or label is not the
 	 * ticket's, or its block is not canonical
 	 */
-	settledTx(t: ExitTicket, w: ExitWitness, at: ExitPin): Promise<Hash | null>
+	settledTx(t: ExitTicket, at: ExitPin): Promise<Hash | null>
 	/** Whether the Outbox had consumed the pair at `at`. */
 	consumed(w: ExitWitness, at: ExitPin): Promise<boolean>
 }
@@ -84,6 +84,8 @@ async function atOnePin<W extends ExitWitness, T>(
 /**
  * The consumed flag at `at`, and the settling transaction only when consumed: the portal consumes a
  * leaf and emits its `ExitSettled` in one call, so an unconsumed leaf has no event on `at`'s branch.
+ * Keyed by the leaf, it reads as unpaid an exit id the portal paid at another leaf carrying an identical
+ * message; only the portal's `exitPaid` shows that.
  */
 async function settledAtPin<W extends ExitWitness>(
 	io: ExitReads<W>,
@@ -92,7 +94,7 @@ async function settledAtPin<W extends ExitWitness>(
 	at: ExitPin,
 ): Promise<{ tx: Hash | null; consumed: boolean }> {
 	if (!(await io.consumed(w, at))) return { tx: null, consumed: false }
-	return { tx: await io.settledTx(t, w, at), consumed: true }
+	return { tx: await io.settledTx(t, at), consumed: true }
 }
 
 /**
@@ -131,8 +133,8 @@ type Decision<W extends ExitWitness> = ExitState<W> | { status: "consumed"; witn
 
 /**
  * Every read of one decision is bound to one header: the Outbox root and the consumed flag at its
- * hash, the event scan up to it. `settled` needs the portal's event for the exact pair; a leaf
- * consumed with no event at the same header (the consume and the event are one transaction) is
+ * hash, the event scan up to it. `settled` needs the portal's event under the ticket's exit id; a leaf
+ * consumed with no such event at the same header (the consume and the event are one transaction) is
  * re-read once at a later header and then reported.
  * @throws BridgeClientError `RPC_INCONSISTENT` when the header moved during the reads, or as `settledTx` does
  */
@@ -167,8 +169,8 @@ export async function exitStatus<W extends ExitWitness>(io: ExitReads<W>, t: Exi
 
 /**
  * Settles a ready ticket, or returns the transaction that already did. If another payer settles
- * between the read and the send, the send fails before broadcasting and the exact pair's event names
- * that payer's transaction. A `send` that broadcast re-reads at its receipt's block itself, and its
+ * between the read and the send, the send fails before broadcasting and the event under the ticket's
+ * exit id names that payer's transaction. A `send` that broadcast re-reads at its receipt's block itself, and its
  * error carries `l1TxHash`; that error is final here, since a re-read without the floor could land on
  * a backend below the receipt.
  */

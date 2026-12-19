@@ -79,15 +79,18 @@ it in the node's pool, between any check and the claim's admission: no check clo
 
 Exits: `exitTickets` reads the hub's `RagequitTicket` and `PublicExitTicket` events for the
 manifest's token and matches each to its own Outbox message, so identical exits in one transaction
-settle separately. `exitStatus` and `settle` key a ticket by its witness's `(epoch, leafId)`, never
-by content. The portal pays an exit only with a co-signature by a key its `TEE_REGISTRY` holds, so
-`createBridgeClient` takes a `cosigner` (an `ExitCosigner`, such as `@pp/tee-signer`'s `LocalEnclave`
-on the local stack); each settle has it sign the ticket's cosign v1 digest against the proven
-checkpoint and archive root read at the witness's own header, and without one a settle that would
+settle separately. A ticket's exit id is `exitIdOf(l2TxHash, messageIndexInTx)` (`@pp/bridge-spec/cosign`),
+never its content; the portal pays each id once, at whichever Outbox leaf carries its message.
+`exitStatus` reads whether the Outbox consumed the witness's `(epoch, leafId)`, and `settle` names the
+`ExitSettled` under the ticket's exit id. The portal pays an exit only with a co-signature by a key its
+`TEE_REGISTRY` holds, so `createBridgeClient` takes a `cosigner` (an `ExitCosigner`, such as
+`@pp/tee-signer`'s `LocalEnclave` on the local stack); each settle has it sign the ticket's cosign v2
+digest, over its message and exit id, against the proven checkpoint and archive root read at the
+witness's own header, and without one a settle that would
 send fails with `COSIGNER_MISSING` before any read. `settleBatch` reads each ticket again and simulates the batch, leaving out what would
 fail until exactly the batch it sends passes, then sends with a gas limit from a per-ticket bound
 rather than an estimate, which a batch whose calls may fail could pass while an inner settle runs out
-of gas. Each ticket's outcome is the portal's `ExitSettled` for its pair, all read at the receipt's own
+of gas. Each ticket's outcome is the portal's `ExitSettled` under its exit id, all read at the receipt's own
 block, which must still be canonical; the outer call's status decides nothing, and a sent
 ticket it cannot confirm reads `uncertain`, never unpaid. It is refused where Multicall3's pinned code
 is missing (`settleLimit()` is then 0). `ragequitPayload` and `exitPublicPayload` build the hub's `ragequit` and `exit_public`

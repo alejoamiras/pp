@@ -69,10 +69,13 @@ jobs:
       - name: invariant campaigns (reach checked)
         run: bash contracts/bridge/evm/scripts/check-invariant.sh
 
-      # BridgeMessageV1Test must fail on a flipped vector in each section it reads, after a clean
-      # control run against the same override path.
+      # BridgeMessageV1Test and CosignV2Test must each fail on a flipped vector in every section they
+      # read, after a clean control run against the same override path.
       - name: Wire-format vector mutation (Solidity)
         run: bun run --cwd packages/bridge-spec vectors:mutate -- --suite sol
+
+      - name: Co-signature vector mutation (Solidity)
+        run: bun run --cwd packages/bridge-spec vectors:mutate -- --suite cosign-sol
 
       # The metered portal calls. A regression fails here rather than surfacing as a surprise on a
       # user's first deposit; regenerate deliberately with `forge snapshot --match-test test_gas_`

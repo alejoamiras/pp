@@ -11,7 +11,7 @@ import {Vm} from "forge-std/Vm.sol";
 
 import {ProcessorPortalImpl} from "../src/ProcessorPortalImpl.sol";
 import {BridgeMessageV1} from "../src/libraries/BridgeMessageV1.sol";
-import {CosignV1} from "../src/libraries/CosignV1.sol";
+import {CosignV2} from "../src/libraries/CosignV2.sol";
 import {PortalFixture} from "./helpers/PortalFixture.sol";
 import {PlainERC20} from "./mocks/MetadataERC20s.sol";
 import {FreezableERC20, SurchargeERC20} from "./mocks/PayoutERC20s.sol";
@@ -27,6 +27,8 @@ contract SettleRealOutboxTest is PortalFixture {
     uint256 internal constant RESERVE = 10_000;
     uint256 internal constant LABEL = 11;
     Epoch internal constant EPOCH = Epoch.wrap(7);
+    uint256 internal constant PUBLIC_EXIT_GAS_BOUND = 214_000;
+    uint256 internal constant RAGEQUIT_GAS_BOUND = 215_000;
 
     address internal rollup = makeAddr("rollup");
     address internal alice = makeAddr("alice");
@@ -48,16 +50,19 @@ contract SettleRealOutboxTest is PortalFixture {
         _insert(EPOCH, CHECKPOINTS, root);
     }
 
+    /// A replayed ticket meets the Outbox's refusal before the portal reads its exit id.
     function test_eachTicketPaysOnce() public {
+        bytes32 aliceExit = _exitId(keccak256("alice tx"), 0);
+        bytes32 bobExit = _exitId(keccak256("bob tx"), 0);
         vm.expectEmit(address(portal));
-        emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, EPOCH, 4);
-        _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
+        emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, aliceExit, EPOCH, 4);
+        _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair), aliceExit);
         vm.expectEmit(address(portal));
-        emit ProcessorPortalImpl.ExitSettled(bob, 300, 0, EPOCH, 5);
-        _settlePublicExitAt(portal, bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
+        emit ProcessorPortalImpl.ExitSettled(bob, 300, 0, bobExit, EPOCH, 5);
+        _settlePublicExitAt(portal, bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair), bobExit);
 
         _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, EPOCH, 4));
-        _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
+        _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair), aliceExit);
         _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, EPOCH, 5));
         _settlePublicExitAt(portal, bob, 300, EPOCH, CHECKPOINTS, 1, _path(aliceLeaf, emptyPair));
         _assertPaid(200, 300);
@@ -144,28 +149,68 @@ contract SettleRealOutboxTest is PortalFixture {
         assertEq(token.balanceOf(address(portal)), RESERVE - 575, "reserve");
     }
 
-    /// The same exit twice is two tickets, whether at two leaves of one epoch or in two epochs: each
-    /// pays and emits its own `(epoch, leafId)`, and neither can be settled again.
-    function test_identicalExits_areDistinctTickets() public {
-        Epoch twin = Epoch.wrap(8);
-        _insert(twin, 1, root);
+    /// Two identical exits are two L2 exits with their own ids, and each pays once at its own leaf. The
+    /// same message also sits at leaves nobody has consumed (epoch 8 and `EPOCH`), and a settle there
+    /// under either paid id is refused although the Outbox would let it consume; a third exit id pays
+    /// at one of those leaves, so the refusal is the id's and not the leaf's.
+    function test_identicalExits_payOncePerExitId() public {
         Epoch pair = Epoch.wrap(9);
         _insert(pair, 1, _parent(_parent(aliceLeaf, aliceLeaf), emptyPair));
+        Epoch twin = Epoch.wrap(8);
+        _insert(twin, 1, root);
+        bytes32 first = _exitId(keccak256("alice tx 1"), 0);
+        bytes32 second = _exitId(keccak256("alice tx 2"), 0);
 
         vm.expectEmit(address(portal));
-        emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, EPOCH, 4);
-        _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair));
+        emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, first, pair, 4);
+        _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, 0, _path(aliceLeaf, emptyPair), first);
         vm.expectEmit(address(portal));
-        emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, twin, 4);
-        _settleRagequitAt(portal, alice, 200, LABEL, twin, 1, 0, _path(bobLeaf, emptyPair));
-        vm.expectEmit(address(portal));
-        emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, pair, 5);
-        _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, 1, _path(aliceLeaf, emptyPair));
-        _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, 0, _path(aliceLeaf, emptyPair));
+        emit ProcessorPortalImpl.ExitSettled(alice, 200, LABEL, second, pair, 5);
+        _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, 1, _path(aliceLeaf, emptyPair), second);
 
-        _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, twin, 4));
-        _settleRagequitAt(portal, alice, 200, LABEL, twin, 1, 0, _path(bobLeaf, emptyPair));
-        _assertPaid(800, 0);
+        bytes32[2] memory paid = [first, second];
+        for (uint256 i; i < 2; ++i) {
+            _expectSettleRevert(abi.encodeWithSelector(ProcessorPortalImpl.ExitAlreadyPaid.selector, paid[i]));
+            _settleRagequitAt(portal, alice, 200, LABEL, twin, 1, 0, _path(bobLeaf, emptyPair), paid[i]);
+            _expectSettleRevert(abi.encodeWithSelector(ProcessorPortalImpl.ExitAlreadyPaid.selector, paid[i]));
+            _settleRagequitAt(portal, alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, _path(bobLeaf, emptyPair), paid[i]);
+            _expectSettleRevert(abi.encodeWithSelector(Errors.Outbox__AlreadyNullified.selector, pair, 4 + i));
+            _settleRagequitAt(portal, alice, 200, LABEL, pair, 1, i, _path(aliceLeaf, emptyPair), paid[i]);
+        }
+        assertFalse(real.hasMessageBeenConsumedAtEpoch(twin, 4));
+        assertFalse(real.hasMessageBeenConsumedAtEpoch(EPOCH, 4));
+        _assertPaid(400, 0);
+
+        bytes32 third = _exitId(keccak256("alice tx 3"), 0);
+        _settleRagequitAt(portal, alice, 200, LABEL, twin, 1, 0, _path(bobLeaf, emptyPair), third);
+        assertTrue(portal.exitPaid(first) && portal.exitPaid(second) && portal.exitPaid(third));
+        _assertPaid(600, 0);
+    }
+
+    /// What a relayer's settle executes against the real Outbox, whose proof check and nullifier bitmap the
+    /// fakes skip: a two-level path, a cold exit id and a payee's first payout. Excludes the transaction's
+    /// base cost and calldata; each bound is about 10% over the measured cost.
+    function test_realOutbox_settlePublicExitGas() public {
+        bytes32[] memory path = _path(aliceLeaf, emptyPair);
+        CosignV2.Cosign memory c = _exitCosign(address(portal), bob, 300, _exitId(keccak256("bob tx"), 0));
+        uint256 start = gasleft();
+        portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 1, path, c);
+        uint256 used = start - gasleft();
+        emit log_named_uint("settlePublicExit, real Outbox", used);
+        assertLt(used, PUBLIC_EXIT_GAS_BOUND);
+        _assertPaid(0, 300);
+    }
+
+    function test_realOutbox_settleRagequitGas() public {
+        bytes32[] memory path = _path(bobLeaf, emptyPair);
+        CosignV2.Cosign memory c =
+            _ragequitCosign(address(portal), alice, 200, LABEL, _exitId(keccak256("alice tx"), 0));
+        uint256 start = gasleft();
+        portal.settleRagequit(alice, 200, LABEL, EPOCH, CHECKPOINTS, 0, path, c);
+        uint256 used = start - gasleft();
+        emit log_named_uint("settleRagequit, real Outbox", used);
+        assertLt(used, RAGEQUIT_GAS_BOUND);
+        _assertPaid(200, 0);
     }
 
     /// The tag in each preimage keeps a ragequit from settling as a public exit and the reverse.
@@ -179,26 +224,29 @@ contract SettleRealOutboxTest is PortalFixture {
         assertFalse(real.hasMessageBeenConsumedAtEpoch(EPOCH, 5));
     }
 
-    /// The co-signature is checked after the Outbox consumes, so a refused one takes the consumption
-    /// with it and the ticket still pays.
+    /// The co-signature is checked after the Outbox consumes and the exit id is marked, so a refused
+    /// one takes both with it and the same exit still pays.
     function test_refusedCosign_leavesTheTicket() public {
         uint256 stranger = 0x5742A;
         bytes32[] memory path = _path(aliceLeaf, emptyPair);
-        CosignV1.Cosign memory c =
-            _cosign(stranger, address(portal), _exitPreimage(bob, 300), EPOCH, 1, path.length, 1, cosigning.archive1);
+        bytes32 exitId = _exitId(keccak256("bob tx"), 0);
+        CosignV2.Cosign memory c =
+            _cosign(stranger, address(portal), _exitPreimage(bob, 300), exitId, 1, cosigning.archive1);
         vm.expectRevert(abi.encodeWithSelector(ProcessorPortalImpl.UnregisteredSigner.selector, vm.addr(stranger)));
         portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 1, path, c);
         assertFalse(real.hasMessageBeenConsumedAtEpoch(EPOCH, 5));
+        assertFalse(portal.exitPaid(exitId));
 
-        _settlePublicExitAt(portal, bob, 300, EPOCH, CHECKPOINTS, 1, path);
+        _settlePublicExitAt(portal, bob, 300, EPOCH, CHECKPOINTS, 1, path, exitId);
         assertTrue(real.hasMessageBeenConsumedAtEpoch(EPOCH, 5));
+        assertTrue(portal.exitPaid(exitId));
         assertEq(token.balanceOf(bob), 300);
     }
 
     /// The Outbox bounds the path before the leaf id is computed or the co-signature read, so an
     /// out-of-range proof meets the Outbox's own error whatever it is signed with.
     function test_malformedPath_isRefusedByTheOutboxFirst() public {
-        CosignV1.Cosign memory none = CosignV1.Cosign(1, "");
+        CosignV2.Cosign memory none = CosignV2.Cosign(1, bytes32(0), "");
         bytes32[] memory path = _path(aliceLeaf, emptyPair);
         vm.expectRevert(abi.encodeWithSelector(Errors.Outbox__LeafIndexOutOfBounds.selector, 4, 2));
         portal.settlePublicExit(bob, 300, EPOCH, CHECKPOINTS, 4, path, none);

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { type ExitTicket, PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
+import { type ExitTicket, PROCESSOR_PORTAL_ABI, ticketExitId } from "@pp/bridge-core"
 import { type Address, encodeAbiParameters, encodeEventTopics, type Hex, type Log } from "viem"
 import { describe, expect, it } from "vitest"
 import { GuardError } from "../guards"
@@ -175,20 +175,21 @@ describe("burns and their tickets", () => {
 		for (const [burn, tickets] of cases) expect(() => ticketsOf([burn], tickets, a(7))).toThrow(/RPC_INCONSISTENT/)
 	})
 
-	it("accepts a settle only when the portal's ExitSettled pays the ticket's payee, amount and label", () => {
+	it("accepts a settle only when the portal's ExitSettled under the ticket's exit id pays its payee, amount and label", () => {
 		const portal = a(0x99)
-		const log = (o: { address?: Address; payee?: Address; amount?: bigint; label?: bigint }): Log =>
+		const log = (o: { address?: Address; exitId?: Hex; payee?: Address; amount?: bigint; label?: bigint }): Log =>
 			({
 				address: o.address ?? portal,
 				topics: encodeEventTopics({
 					abi: PROCESSOR_PORTAL_ABI,
 					eventName: "ExitSettled",
-					args: { payee: o.payee ?? a(7), label: o.label ?? 11n, epoch: 3n },
+					args: { payee: o.payee ?? a(7), label: o.label ?? 11n, exitId: o.exitId ?? ticketExitId(ticket(1)) },
 				}),
-				data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [o.amount ?? 50n, 4n]),
+				data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }], [o.amount ?? 50n, 3n, 4n]),
 			}) as unknown as Log
 		expect(paysTicket([log({})], portal, ticket(1))).toBe(true)
-		for (const wrong of [{ address: a(0x98) }, { payee: a(8) }, { amount: 49n }, { label: 12n }])
+		const another = ticketExitId({ ...ticket(1), messageIndexInTx: 1 })
+		for (const wrong of [{ address: a(0x98) }, { exitId: another }, { payee: a(8) }, { amount: 49n }, { label: 12n }])
 			expect(paysTicket([log(wrong)], portal, ticket(1))).toBe(false)
 		// An exit's settle carries label 0.
 		expect(paysTicket([log({ amount: 1n, label: 0n })], portal, exitTicket(1))).toBe(true)

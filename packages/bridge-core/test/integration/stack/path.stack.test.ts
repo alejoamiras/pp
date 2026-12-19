@@ -1,3 +1,4 @@
+import { exitIdOf } from "@pp/bridge-spec/cosign"
 import { parseEventLogs } from "viem"
 import { describe, expect, it } from "vitest"
 import { sponsoredFpcAddress } from "../../../src/client/payload"
@@ -35,7 +36,8 @@ describe("path", () => {
 			const tx = await client.settle(ticket!, await sender(k.m))
 			const receipt = await k.chain.waitForTransactionReceipt({ hash: tx })
 			const [settled] = parseEventLogs({ abi: PROCESSOR_PORTAL_ABI, eventName: "ExitSettled", logs: receipt.logs })
-			expect(settled?.args).toEqual({ payee, amount: 70n, label, epoch: w!.epoch, leafId: w!.leafId })
+			const exitId = exitIdOf(ticket!.l2TxHash, ticket!.messageIndexInTx)
+			expect(settled?.args).toEqual({ payee, amount: 70n, label, exitId, epoch: w!.epoch, leafId: w!.leafId })
 			expect(await k.balanceOf(payee)).toBe(70n)
 			expect(await client.exitStatus(ticket!)).toBe("settled")
 		})

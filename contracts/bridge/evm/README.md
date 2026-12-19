@@ -51,10 +51,12 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
   be stuck the same way.
 - **`ProcessorPortalImpl`** is the implementation every clone delegates to: the vault and the Aztec
   Inbox, Outbox and version are its immutables, and each clone's only storage is two counters,
-  `grossAccepted` and `totalPaid`. `bridgeFromPool` spends one pool note into the clone (1×1 shape,
-  this token, exact receipt) and sends its value to the hub; nothing bounds what a clone accepts in
-  total. `settleRagequit` and `settlePublicExit` pay a proven exit, never more than
-  `grossAccepted − totalPaid`, in any pause state. Payloads come from `BridgeMessageV1`.
+  `grossAccepted` and `totalPaid`, and the write-once set `exitPaid`. `bridgeFromPool` spends one pool
+  note into the clone (1×1 shape, this token, exact receipt) and sends its value to the hub; nothing
+  bounds what a clone accepts in total. `settleRagequit` and `settlePublicExit` pay a proven exit
+  co-signed by a registered enclave key (`CosignV2`, which binds the exit's id, derived by the enclave
+  from the L2 transaction), never more than `grossAccepted − totalPaid`, each exit id once at whichever
+  leaf carries it, in any pause state. Payloads come from `BridgeMessageV1`.
   `sweep(asset, to, amount)` and `sweepNative(to, amount)` let the guardian (the factory's current
   owner; a pending owner cannot) send another ERC-20, or ether that only a forced send can bring, out
   of a clone, in any pause state. They refuse the clone's own token by address, write no storage, and
@@ -66,8 +68,8 @@ bash contracts/bridge/evm/scripts/nightly.sh               # the nightly profile
 
 ## Tests
 
-Hermetic forge tests (`forge test --no-match-contract Fork`), **14 halmos proofs**
-(`FormalFactoryTest 2 · FormalProcessorPortalTest 12`; each guard-shaped proof carries a forge canary
+Hermetic forge tests (`forge test --no-match-contract Fork`), **16 halmos proofs**
+(`FormalFactoryTest 2 · FormalProcessorPortalTest 14`; each guard-shaped proof carries a forge canary
 showing the property fails without the guard), and a committed `.gas-snapshot` for `createPortal` on
 a fresh token, `bridgeFromPool` and both settles. Fuzz runs 256 times and invariant campaigns run 256
 runs at depth 100 by default; the `nightly` profile raises fuzz to 5,000 runs and depth to 500.
@@ -76,13 +78,14 @@ halmos cannot run sha256, so the portal proofs drive `ProcessorPortalHarness`, w
 keccak. Three things keep it honest: `PortalVectors` checks the production hash against the shared
 vectors, `HarnessParity` fuzzes the same calls into a production and a harness clone and requires
 identical outcomes, and `scripts/check-harness.py` (run by `check-halmos.sh`) requires equal selectors
-and storage and a harness that declares nothing but a forwarding constructor and `_contentHash`.
+and storage and a harness that declares nothing but a forwarding constructor, `_contentHash` and
+`_verifyCosign`; every other settle check, `exitPaid` included, stays in `_settle`, which both share.
 
 | Layer | Suites |
 |---|---|
-| unit | `PortalFactory`, `ProcessorPortal`, `ProcessorPortalSweep` (who may sweep through an ownership handoff, every refusal moving nothing, either pause state, a second address of the clone's token refused where a canary without the check drains, callbacks into the same clone refused by the lock, callbacks into another clone following that clone's rules), `SettleRealOutbox` (both settles against Aztec's real `Outbox`: one payment per `(epoch, leafId)`, replay across a longer proof, identical exits as distinct tickets, tag and clone separation, reverting and surcharging payouts), `HarnessParity` (bridges, settles and sweeps), `PortalVectors` (the clone's wire envelope against the shared vectors), `BridgeMessageV1` (the v1 wire format against `packages/bridge-spec/vectors/v1.json`), `Keystone` (3-way vectors with Noir and TS), `NitroRealFixture` (a recorded AWS Nitro attestation of a TEST-ONLY image, registered through the vendored `src/tee/nitro/` verifier at its recorded time; an altered document or signature, another PCR0, keys other than the attested ones, an attestation past its hour and an expired leaf certificate are refused), `MintableERC20`, `TestUsdc` |
+| unit | `PortalFactory`, `ProcessorPortal`, `ProcessorPortalSweep` (who may sweep through an ownership handoff, every refusal moving nothing, either pause state, a second address of the clone's token refused where a canary without the check drains, callbacks into the same clone refused by the lock, callbacks into another clone following that clone's rules), `SettleRealOutbox` (both settles against Aztec's real `Outbox`: one payment per `(epoch, leafId)` and per exit id, replay across a longer proof, identical exits paying once per exit id and refused at unspent leaves under a paid one, tag and clone separation, reverting and surcharging payouts, each settle's gas under a bound), `HarnessParity` (bridges, settles including a paid exit id, and sweeps), `Cosign` (exits against the real `TeeRegistry`: every word the signature binds, the exit id included), `PortalVectors` (the clone's wire envelope against the shared vectors), `BridgeMessageV1` (the v1 wire format against `packages/bridge-spec/vectors/v1.json`), `CosignV2` (the co-signature against `packages/bridge-spec/vectors/cosign-v2.json`), `Keystone` (3-way vectors with Noir and TS), `NitroRealFixture` (a recorded AWS Nitro attestation of a TEST-ONLY image, registered through the vendored `src/tee/nitro/` verifier at its recorded time; an altered document or signature, another PCR0, keys other than the attested ones, an attestation past its hour and an expired leaf certificate are refused), `MintableERC20`, `TestUsdc` |
 | fuzz | `PortalFactoryFuzz`, `ProcessorPortalFuzz` (every refusal over its input range, with nothing moved; any sweep caller but the owner refused; a sweep moves exactly what is held) |
-| invariant | `PortalFactoryInvariant` (creates, pauses and ownership handoffs from the owner, the pending owner and strangers), `ProcessorPortalInvariant` (two clones on the real `Outbox` with the handler as rollup: honest, forged and replayed exits, every vault mode including reentry, donations, pause flips, strays and ether sent in and swept, sweeps of the clone's own token, of its second address (clone 1's token has one) and by strangers; payouts checked per payee, strays and ether per clone; `check-invariant.sh` requires non-zero campaign counts of Outbox-refused replays, landed forged payouts, reserve hits, guard hits, landed sweeps and sweeps refused for the clone's own token, for `UnderlyingMoved` and for the caller, and of factory handoffs, pauses by a new owner and refused transfers, accepts and renounces, and both gate scripts clear every `FOUNDRY_*` and legacy `DAPP_*` variable but `FOUNDRY_PROFILE` and require every `invariant_` and `testFuzz` under `test/` to have run) |
+| invariant | `PortalFactoryInvariant` (creates, pauses and ownership handoffs from the owner, the pending owner and strangers), `ProcessorPortalInvariant` (two clones on the real `Outbox` with the handler as rollup: honest, forged and replayed exits, paid exits published again at a fresh leaf under their exit id, every vault mode including reentry, donations, pause flips, strays and ether sent in and swept, sweeps of the clone's own token, of its second address (clone 1's token has one) and by strangers; payouts checked per payee, strays and ether per clone, each exit id paid at most once and `exitPaid` holding exactly the paid ones; `check-invariant.sh` requires non-zero campaign counts of Outbox-refused replays, landed forged payouts, reserve hits, guard hits, landed sweeps, sweeps refused for the clone's own token, for `UnderlyingMoved` and for the caller, and `ExitAlreadyPaid` refusals, and of factory handoffs, pauses by a new owner and refused transfers, accepts and renounces, and both gate scripts clear every `FOUNDRY_*` and legacy `DAPP_*` variable but `FOUNDRY_PROFILE` and require every `invariant_` and `testFuzz` under `test/` to have run) |
 | symbolic | `FormalFactory`, `FormalProcessorPortal` (on a keccak harness); see each header for what halmos can and cannot model (it has no sha256, so `createPortal` itself is forge-only) |
 | adversarial | `BlackhatFactory` (F-1…F-10; F-7, F-9 and F-10 against the processor portal) |
 | gas | `PortalGas` |
@@ -99,7 +102,10 @@ missing `decimals()` refuses the portal, and a front-runner creating a token's p
 the byte-identical portal, registration and message the honest caller would have (`BlackhatFactory`
 F-1…F-8). Every exit trusts the bound Outbox: a forged message can take at most
 `grossAccepted − totalPaid`, what the clone holds for the bridge, and since inflow is unbounded that
-is everything bridged through it and not yet exited. Every settle also trusts the token's issuer: a
+is everything bridged through it and not yet exited. Every exit also trusts the enclave keys
+`TEE_REGISTRY` holds: a co-signature binds the message, a proven archive root and the exit's id, and an
+exit id pays once, so copies of one exit's message at other leaves pay nothing more; the id's uniqueness
+rests on L2 transaction hashes being unique. Every settle also trusts the token's issuer: a
 blacklist on the clone, a fee charged to it on transfer, or an upgrade that refuses its transfers makes
 settles revert (the token's own error or `InexactTransfer`), and the clone's whole holding stays stuck.
 The remaining trust is the guardian. The entry pause is unbounded in time by design and can keep

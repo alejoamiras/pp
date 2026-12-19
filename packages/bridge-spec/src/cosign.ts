@@ -1,11 +1,14 @@
 import { sha256 } from "@noble/hashes/sha2"
 import type { Address, Hex } from "viem"
 import { sha256ToField } from "./encode"
-import { assertRange, bytesToBigInt, concat, hexBytes, SpecRangeError, toHex, word } from "./fields"
+import { assertRange, BN254_P, bytesToBigInt, concat, hexBytes, SpecRangeError, toHex, word } from "./fields"
 
-/** `pp.bridge.cosign.exit.v1` read as a big-endian integer; normative as hex, like `TAGS`. */
-export const COSIGN_EXIT_V1: Hex = "0x000000000000000070702e6272696467652e636f7369676e2e657869742e7631"
-export const COSIGN_EXIT_V1_ASCII = "pp.bridge.cosign.exit.v1"
+/** `pp.bridge.cosign.exit.v2` read as a big-endian integer; normative as hex, like `TAGS`. */
+export const COSIGN_EXIT_V2: Hex = "0x000000000000000070702e6272696467652e636f7369676e2e657869742e7632"
+export const COSIGN_EXIT_V2_ASCII = "pp.bridge.cosign.exit.v2"
+
+/** Aztec's `MAX_L2_TO_L1_MSGS_PER_TX`: an exit's message sits at an index below it in its tx. */
+export const MAX_L2_TO_L1_MSGS_PER_TX = 8
 
 const U256_MAX = (1n << 256n) - 1n
 
@@ -40,35 +43,36 @@ export function l2ToL1MessageHash(m: L2ToL1Message): Hex {
 }
 
 /**
- * The id the Outbox nullifies for a leaf: `2^pathLength + leafIndex`, with `leafIndex < 2^pathLength`. The rollup
- * keeps it stable when a longer proof of the same epoch lands, so a signature over it survives that proof.
+ * One exit's id: `sha256(abi.encode(l2TxHash, indexInTx))`, from the tx's hash (a field element) and the message's
+ * index among the tx's L2→L1 messages. A tx hash commits to the tx's nullifiers, so no two txs share one, and the
+ * portal pays each id at most once, at whichever Outbox leaf carries the message.
  */
-export function outboxLeafId(pathLength: number, leafIndex: bigint): bigint {
-	if (!Number.isInteger(pathLength) || pathLength < 0 || pathLength > 255)
-		throw new SpecRangeError("DepthOutOfRange", "pathLength", String(pathLength))
-	const width = 1n << BigInt(pathLength)
-	assertRange(leafIndex, 0n, width - 1n, "IndexOutOfRange", "leafIndex")
-	return width + leafIndex
+export function exitIdOf(l2TxHash: Hex, indexInTx: number): Hex {
+	const hash = bytes32(l2TxHash, "l2TxHash")
+	if (bytesToBigInt(hash) >= BN254_P) throw new SpecRangeError("FieldOutOfRange", "l2TxHash", l2TxHash)
+	if (!Number.isInteger(indexInTx) || indexInTx < 0 || indexInTx >= MAX_L2_TO_L1_MSGS_PER_TX)
+		throw new SpecRangeError("IndexOutOfRange", "indexInTx", String(indexInTx))
+	return toHex(sha256(concat([hash, word(BigInt(indexInTx))])))
 }
 
-export type CosignExit = { teeRegistry: Address; archiveRoot: Hex; messageHash: Hex; epoch: bigint; leafId: bigint }
+export type CosignExitV2 = { teeRegistry: Address; archiveRoot: Hex; messageHash: Hex; exitId: Hex }
 
 /**
- * The 192-byte preimage: `abi.encode(COSIGN_EXIT_V1, teeRegistry, archiveRoot, messageHash, epoch, leafId)`. A zero
- * root is refused: it is what `archiveAt` returns for an unknown checkpoint, and L1 rejects it.
+ * The 160-byte preimage: `abi.encode(COSIGN_EXIT_V2, teeRegistry, archiveRoot, messageHash, exitId)`. A zero root is
+ * refused: it is what `archiveAt` returns for an unknown checkpoint, and L1 rejects it. No Outbox leaf is bound, so
+ * one signature serves whichever leaf carries the message, and the portal's `exitPaid` pays it once.
  */
-export function cosignExitPreimageV1(c: CosignExit): Uint8Array {
+export function cosignExitPreimageV2(c: CosignExitV2): Uint8Array {
 	const archiveRoot = bytes32(c.archiveRoot, "archiveRoot")
 	if (bytesToBigInt(archiveRoot) === 0n) throw new SpecRangeError("ZeroRoot", "archiveRoot", c.archiveRoot)
 	return concat([
-		bytes32(COSIGN_EXIT_V1, "tag"),
+		bytes32(COSIGN_EXIT_V2, "tag"),
 		word(bytesToBigInt(address(c.teeRegistry, "teeRegistry"))),
 		archiveRoot,
 		bytes32(c.messageHash, "messageHash"),
-		word(assertRange(c.epoch, 0n, U256_MAX, "FieldOutOfRange", "epoch")),
-		word(assertRange(c.leafId, 1n, U256_MAX, "FieldOutOfRange", "leafId")),
+		bytes32(c.exitId, "exitId"),
 	])
 }
 
 /** The digest an enclave signs to release one exit: the full `sha256` of the preimage, not a field. */
-export const cosignExitDigestV1 = (c: CosignExit): Hex => toHex(sha256(cosignExitPreimageV1(c)))
+export const cosignExitDigestV2 = (c: CosignExitV2): Hex => toHex(sha256(cosignExitPreimageV2(c)))

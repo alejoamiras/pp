@@ -19,19 +19,21 @@ import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {IPortalFactory} from "./interfaces/IPortalFactory.sol";
 import {IPrivacyPoolVault} from "./interfaces/IPrivacyPoolVault.sol";
 import {BridgeMessageV1} from "./libraries/BridgeMessageV1.sol";
-import {CosignV1} from "./libraries/CosignV1.sol";
+import {CosignV2} from "./libraries/CosignV2.sol";
 import {ITeeRegistry} from "./tee/ITeeRegistry.sol";
 
 /// @notice The implementation every token's clone delegates to: the Privacy Pools processor that
 /// holds the bridged units of one token. A clone has no initializer: its token is an immutable arg in
 /// its own bytecode, the Aztec pointers and vault are immutables of this implementation, and the
 /// guardian's entry pause lives on the factory. Its only storage is the two counters that bound what
-/// it may ever pay. Inflow is unbounded: nothing limits what a clone accepts or holds.
+/// it may ever pay and the set of exit ids it has paid. Inflow is unbounded: nothing limits what a
+/// clone accepts or holds.
 /// @dev Every input check and every encoding runs before the vault call; only the receipt check
 /// follows it, and it reverts the whole bridge. An exit pays at most `grossAccepted - totalPaid`, so
 /// a forged Outbox message can take no more than what this clone holds for the bridge, and a
-/// donation is never payable. An exit also needs a co-signature (`CosignV1`) by a key `TEE_REGISTRY`
-/// holds, over that message, its Outbox leaf and a proven archive root; no path pays without one.
+/// donation is never payable. An exit also needs a co-signature (`CosignV2`) by a key `TEE_REGISTRY`
+/// holds, over that message, a proven archive root and the exit's id; no path pays without one, and
+/// no exit id pays twice.
 /// The guardian can sweep other tokens and ether sent here by mistake,
 /// never this clone's own token: a sweep writes no storage here, and that token's balance after the
 /// call must equal its balance before, so every settle of this clone sees the state it would have
@@ -57,15 +59,24 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     error UnknownCheckpoint(uint256 checkpointNumber);
     error UnprovenCheckpoint(uint256 checkpointNumber, uint256 proven);
     error UnregisteredSigner(address signer);
+    error ExitAlreadyPaid(bytes32 exitId);
     /// Production `_verifyCosign` reverts with its own error instead; only a harness returns false.
     error CosignRejected();
 
     event BridgedFromPool(
         bytes32 indexed messageKey, uint256 leafIndex, uint256 indexed nullifier, uint256 changeCommitment, uint256 amount
     );
-    /// @dev `label` 0 marks a screened public exit; a ragequit's label is never 0. `(epoch, leafId)` is
-    /// the pair the Outbox nullifies, so it names exactly one exit and is emitted at most once.
-    event ExitSettled(address indexed payee, uint256 amount, uint256 indexed label, Epoch indexed epoch, uint256 leafId);
+    /// @dev `label` 0 marks a screened public exit; a ragequit's label is never 0. `exitId` is emitted at
+    /// most once per clone, so a client tracks settlement by `exitPaid(exitId)` or this topic. `(epoch,
+    /// leafId)` is the Outbox leaf this settle consumed.
+    event ExitSettled(
+        address indexed payee,
+        uint256 amount,
+        uint256 indexed label,
+        bytes32 indexed exitId,
+        Epoch epoch,
+        uint256 leafId
+    );
     /// @dev `asset` 0 marks ether.
     event Swept(address indexed asset, address indexed to, uint256 amount);
 
@@ -93,6 +104,8 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
     uint256 public grossAccepted;
     /// @notice Every unit this clone has paid against a proven exit; never exceeds grossAccepted.
     uint256 public totalPaid;
+    /// @notice Exit ids this clone has paid; write-once, so each pays at most once at any leaf.
+    mapping(bytes32 exitId => bool) public exitPaid;
 
     constructor(IRegistry registry, bytes32 l2Hub, IPrivacyPoolVault pool, ITeeRegistry teeRegistry) {
         // A call to a codeless registry reverts, so every exit would fail: refuse it at deploy instead.
@@ -159,7 +172,7 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         uint256 numCheckpointsInEpoch,
         uint256 leafIndex,
         bytes32[] calldata path,
-        CosignV1.Cosign calldata cosign
+        CosignV2.Cosign calldata cosign
     ) external nonReentrant {
         bytes memory preimage = BridgeMessageV1.ragequitContentPreimage(payee, amount, label);
         _settle(payee, amount, label, preimage, epoch, numCheckpointsInEpoch, leafIndex, path, cosign);
@@ -174,7 +187,7 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         uint256 numCheckpointsInEpoch,
         uint256 leafIndex,
         bytes32[] calldata path,
-        CosignV1.Cosign calldata cosign
+        CosignV2.Cosign calldata cosign
     ) external nonReentrant {
         bytes memory preimage = BridgeMessageV1.exitContentPreimage(payee, amount);
         _settle(payee, amount, 0, preimage, epoch, numCheckpointsInEpoch, leafIndex, path, cosign);
@@ -221,19 +234,16 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         return Hash.sha256ToField(preimage);
     }
 
-    /// @dev Reverts unless `TEE_REGISTRY` holds the signer of `CosignV1.digest` over this message and
-    /// leaf. The halmos harness swaps it for a symbolic bool (halmos cannot run sha256), so every other
-    /// check of `_settle`, the checkpoint guards included, must stay outside it.
+    /// @dev Reverts unless `TEE_REGISTRY` holds the signer of `CosignV2.digest` over this message and
+    /// exit id. The halmos harness swaps it for a symbolic bool (halmos cannot run sha256), so every other
+    /// check of `_settle`, the checkpoint guards and `exitPaid` included, must stay outside it.
     function _verifyCosign(
         DataStructures.L2ToL1Msg memory message,
         bytes32 archiveRoot,
-        Epoch epoch,
-        uint256 leafId,
+        bytes32 exitId,
         bytes calldata signature
     ) internal view virtual returns (bool) {
-        bytes32 digest = CosignV1.digest(
-            address(TEE_REGISTRY), archiveRoot, Hash.sha256ToField(message), Epoch.unwrap(epoch), leafId
-        );
+        bytes32 digest = CosignV2.digest(address(TEE_REGISTRY), archiveRoot, Hash.sha256ToField(message), exitId);
         address signer = ECDSA.recover(digest, signature);
         if (!TEE_REGISTRY.isTeeRegistered(signer)) revert UnregisteredSigner(signer);
         return true;
@@ -251,9 +261,10 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         if (archiveRoot == bytes32(0)) revert UnknownCheckpoint(checkpointNumber);
     }
 
-    /// @dev A failed payout or co-signature reverts the whole call, which restores `totalPaid` and the
-    /// Outbox leaf, so the exit stays retryable. The Outbox nullifies by (epoch, leaf), so identical
-    /// exits at distinct leaves each pay once, each with its own co-signature.
+    /// @dev A failed payout or co-signature reverts the whole call, which restores `totalPaid`, the
+    /// Outbox leaf and `exitPaid`, so the exit stays retryable. The Outbox nullifies by (epoch, leaf) and
+    /// this clone by exit id: identical exits are distinct L2 exits with distinct ids and each pays once,
+    /// while one exit's message repeated at other leaves pays once in all.
     function _settle(
         address payee,
         uint256 amount,
@@ -263,7 +274,7 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         uint256 numCheckpointsInEpoch,
         uint256 leafIndex,
         bytes32[] calldata path,
-        CosignV1.Cosign calldata cosign
+        CosignV2.Cosign calldata cosign
     ) private {
         if (payee == address(this)) revert PayeeIsPortal();
         uint256 paid = totalPaid;
@@ -282,7 +293,9 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         // forge-lint: disable-next-line(incorrect-shift)
         uint256 leafId = (1 << path.length) + leafIndex;
         bytes32 archiveRoot = _provenArchive(cosign.checkpointNumber);
-        if (!_verifyCosign(message, archiveRoot, epoch, leafId, cosign.signature)) revert CosignRejected();
+        if (exitPaid[cosign.exitId]) revert ExitAlreadyPaid(cosign.exitId);
+        exitPaid[cosign.exitId] = true;
+        if (!_verifyCosign(message, archiveRoot, cosign.exitId, cosign.signature)) revert CosignRejected();
 
         // Exact debit protects the reserve; what the payee nets is the token's business.
         IERC20 token = underlying();
@@ -290,7 +303,7 @@ contract ProcessorPortalImpl is ReentrancyGuardTransient {
         token.safeTransfer(payee, amount);
         uint256 balance = token.balanceOf(address(this));
         if (balance > before || before - balance != amount) revert InexactTransfer();
-        emit ExitSettled(payee, amount, label, epoch, leafId);
+        emit ExitSettled(payee, amount, label, cosign.exitId, epoch, leafId);
     }
 
     function _requireShape(uint256[][] calldata signals) private pure {

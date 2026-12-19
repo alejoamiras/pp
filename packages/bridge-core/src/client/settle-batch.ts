@@ -9,13 +9,12 @@ import type { ExitTicket } from "./types"
 /**
  * The gas limit a batch is sent with, never an estimate: an estimate of calls allowed to fail only needs
  * the outer call not to revert, so an inner settle could run out of gas while the batch succeeds. One
- * co-signed settle on the real Outbox at 5 path levels, to a fresh payee, used 159,284, 21k of it the base:
- * about 45k more than before co-signatures, for the registry and rollup reads, the recovery and its
- * calldata. Each ticket gets 170k plus 2k a level, which covers that settle with every account cold, its
- * calldata and the 1/64 that each call holds back.
+ * co-signed settle on the real Outbox at 5 path levels, to a fresh payee, used 200,560, 21k of it the base;
+ * its first write of an exit id costs about 22k of that. Each ticket gets 210k plus 2k a level, which covers
+ * that settle with every account and slot cold, its calldata and the 1/64 that each call holds back.
  */
 export function settleBatchGas(paths: readonly (readonly Hex[])[]): bigint {
-	return paths.reduce((gas, path) => gas + 170_000n + 2_000n * BigInt(path.length), 40_000n)
+	return paths.reduce((gas, path) => gas + 210_000n + 2_000n * BigInt(path.length), 40_000n)
 }
 
 /**
