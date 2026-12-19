@@ -1,7 +1,7 @@
-/** Errors this package composed in fixed words, which name no endpoint and echo no answer. */
+/** Errors in fixed words, which name no endpoint and echo no answer: this package's own, and others it marked. */
 const fixedWords = new WeakSet<Error>()
 
-/** Marks `e`, whose message this package wrote in fixed words, as safe to log whole; returns it. */
+/** Marks `e`, whose message is in fixed words, as safe to log whole; returns it. */
 export function fixed<E extends Error>(e: E): E {
 	fixedWords.add(e)
 	return e

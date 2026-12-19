@@ -13,6 +13,7 @@ import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
 import { BlockHeader, computeTxEffectMembershipWitness, TxEffect, TxHash } from "@aztec-labs/stdlib/tx"
 import { labelledTokenArtifact } from "@pp/labelled-token"
 import { describe, expect, it } from "vitest"
+import { errorText } from "../error-text"
 import { eventMeta } from "./events"
 import { liveBirthSource } from "./live"
 import { MAX_PAYMENTS } from "./pages"
@@ -317,6 +318,7 @@ describe("liveBirthSource", () => {
 		])
 		let witness: MembershipWitness<typeof ARCHIVE_HEIGHT> | undefined = new MembershipWitness(ARCHIVE_HEIGHT, 5n, siblings as never)
 		const reads: string[] = []
+		let down: Error | undefined
 		const chain = (r: Record<string, unknown>) => ({
 			getTxReceipt: async () => ({
 				executionResult: TxExecutionResult.SUCCESS,
@@ -327,6 +329,7 @@ describe("liveBirthSource", () => {
 			}),
 			getBlockData: async ({ hash: h }: { hash: BlockHash }) => {
 				reads.push("header")
+				if (down) throw down
 				const header = headers.get(h.toString())
 				return header && { header }
 			},
@@ -371,5 +374,12 @@ describe("liveBirthSource", () => {
 		reads.length = 0
 		expect(await anchored({ txEffect: effect, blockNumber: 11 })).toBe("not_ancestor")
 		expect(reads).toEqual([])
+		// A pin the node has no header for refuses both reads, in words safe to log whole; a failure of the node's own
+		// keeps its words out of the log.
+		headers.delete(pin.hash)
+		const logged = () => Promise.all([anchored({ txEffect: effect }), ancestor()].map((p) => p.then(String, errorText)))
+		expect(await logged()).toEqual(["node: no header for the pinned block 10", "node: no header for the pinned block 10"])
+		down = new Error("https://user:key@node.example/rpc")
+		expect(await logged()).toEqual(["client Error", "client Error"])
 	})
 })
