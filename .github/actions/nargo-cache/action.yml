@@ -3,26 +3,28 @@ description: >
   Restore nargo's git-dependency cache (~/nargo), keyed on contracts/crates.json, whose `pins` name every
   tag and commit the crates may reach. Nargo has no lockfile, so the cache is an optimisation, never a
   source of truth: every job that builds still runs `crates.ts check-pins`, which holds each tag it
-  reached to its recorded commit whether nargo fetched it or the cache restored it.
+  reached to its recorded commit and a clean checkout, whether nargo fetched it or the cache restored it.
 
 inputs:
   cache-save:
     description: >
-      "false" restores the cache without saving it, for a job that runs code from a branch other than
-      the one whose cache scope it writes to.
+      "false" restores the cache without saving it: for a job that reaches only some of the pins (a
+      cache key is written once, so the first job to save it fixes its contents), or one that runs code
+      from a branch other than the one whose cache scope it writes to. Pull requests never save, so
+      their copies cannot push main's out under the repository's cache limit.
     required: false
     default: "true"
 
 runs:
   using: composite
   steps:
-    - if: inputs.cache-save != 'false'
+    - if: inputs.cache-save != 'false' && github.event_name != 'pull_request'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/nargo
         key: ${{ runner.os }}-nargo-${{ hashFiles('contracts/crates.json') }}
 
-    - if: inputs.cache-save == 'false'
+    - if: inputs.cache-save == 'false' || github.event_name == 'pull_request'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/nargo

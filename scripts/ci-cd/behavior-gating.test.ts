@@ -1164,6 +1164,18 @@ test("setup-playwright saves the browser cache only outside pull requests", () =
 	)
 })
 
+// A cache key is written once, by the first job to save it: a job that reaches only some of the nargo
+// pins would fix a partial copy for every later run.
+test("only the noir job saves the nargo cache, and never from a pull request", () => {
+	const jobs: Record<string, { steps?: Step[] }> = workflow("_bridge-contracts.yml").jobs
+	const savers = Object.entries(jobs).flatMap(([name, job]) =>
+		(job.steps ?? []).filter((s) => s.uses === "./.github/actions/nargo-cache" && s.with?.["cache-save"] !== "false").map(() => name),
+	)
+	expect(savers).toEqual(["noir"])
+	const saving = actionSteps("nargo-cache").filter((s) => /^actions\/cache(\/save)?@/.test(s.uses ?? ""))
+	expect(saving.map((s) => s.if)).toEqual(["inputs.cache-save != 'false' && github.event_name != 'pull_request'"])
+})
+
 // apt installs an archive already in its cache by size alone, so a restored archive is trusted only
 // once its hash matches the signed index, and only main writes the cache it comes from.
 test("setup-playwright checks each cached system archive against the index, and only main saves them", () => {

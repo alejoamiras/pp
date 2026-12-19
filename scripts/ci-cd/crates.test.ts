@@ -147,7 +147,7 @@ test("passedCount sums every package's line through colour codes", () => {
 	expect(passedCount("[a] 1\x1b[1G0 tests passed\n"), "a cursor move does not join digits").toBe(0)
 })
 
-test("pinProblems accepts the recorded commit and names a moved or missing tag", () => {
+test("pinProblems accepts the recorded commit and names a moved, missing or dirty tag", () => {
 	const home = mkdtempSync(join(tmpdir(), "pp-pins-"))
 	try {
 		const repo = join(home, "github.com/o/r/v1")
@@ -160,6 +160,10 @@ test("pinProblems accepts the recorded commit and names a moved or missing tag",
 		expect(pinProblems([{ repo: "o/r", tag: "v1", commit: head }], home)).toEqual([])
 		expect(pinProblems([{ repo: "o/r", tag: "v1", commit: "0".repeat(40) }], home)[0]).toContain(`resolved to ${head}`)
 		expect(pinProblems([{ repo: "o/r", tag: "v2", commit: head }], home)[0]).toContain("is not fetched")
+		writeFileSync(join(repo, "lib.nr"), "fn main() { assert(false); }\n")
+		writeFileSync(join(repo, "extra.nr"), "\n")
+		const [dirty] = pinProblems([{ repo: "o/r", tag: "v1", commit: head }], home)
+		expect([dirty?.includes(" M lib.nr"), dirty?.includes("?? extra.nr")]).toEqual([true, true])
 	} finally {
 		rmSync(home, { recursive: true, force: true })
 	}

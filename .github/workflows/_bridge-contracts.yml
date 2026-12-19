@@ -140,6 +140,7 @@ jobs:
         with:
           version: ${{ needs.crates.outputs.aztec }}
 
+      # The only job that saves the nargo cache: its crates reach every pin.
       - uses: ./.github/actions/nargo-cache
 
       # Oracle-free tests only (a TXE suite has its own job). Each crate's run must reach its floor,
@@ -181,6 +182,8 @@ jobs:
           version: ${{ needs.crates.outputs.aztec }}
 
       - uses: ./.github/actions/nargo-cache
+        with:
+          cache-save: "false"
 
       # The committed artifacts are what every deploy and every claim binds to. Rebuilding one from
       # source with the pinned `aztec compile` and requiring the same class id (a program's hash)
@@ -218,6 +221,8 @@ jobs:
           version: ${{ needs.crates.outputs.aztec }}
 
       - uses: ./.github/actions/nargo-cache
+        with:
+          cache-save: "false"
 
       # The runner rebuilds the crate, spins the oracle server itself (the committed txe-server
       # mini-project, frozen lockfile) and checks every name in txe-manifest.txt passed, so a dropped
