@@ -207,6 +207,17 @@ const L1_BUILD: string[][] = [...L1_LIBS, ["forge", "build", "--root", "contract
 /** `real-wallet/count-reporter.ts`'s total; `nightly.test.ts` holds the two equal. */
 const REAL_WALLET_TESTS = 8
 
+/** Reads the PCR count the enclave build's `--check` matched against enclave/measurements.json. */
+export const enclavePcrsMatched = (output: string): number =>
+	Number(/^enclave: (\d+) PCRs match enclave\/measurements\.json$/m.exec(output)?.[1] ?? 0)
+
+// A fresh output directory under the runner's temp, or the repository's cache dir on a local run.
+const ENCLAVE_BUILD = `set -eu
+root=\${RUNNER_TEMP:-$HOME/.cache/pp/nightly}
+mkdir -p "$root"
+out=$(mktemp -d "$root/enclave.XXXXXX")
+bash scripts/enclave/build-enclave.sh --check "$out"`
+
 /** The parts the stack rehearsal suite runs, in order, on one stack. */
 const ON_STACK_PARTS = ["stack", "canary-failures"] as const
 
@@ -429,6 +440,16 @@ export const SUITES: Suite[] = [
 		passed: vitestPassed,
 		expected: 30,
 	},
+	// The enclave image rebuilt from scratch: its base images, Debian snapshots, crates, npm tarballs and RPMs are
+	// all fetched again by pin, so a source that stops serving the pinned bytes fails here before a pull request.
+	{
+		name: "enclave-reproducible",
+		tools: [],
+		cwd: ".",
+		command: ["bash", "-c", ENCLAVE_BUILD],
+		passed: enclavePcrsMatched,
+		expected: 3,
+	},
 ]
 
 /** A job of the nightly workflow: its suites, run in order on a runner of their own. */
@@ -450,6 +471,8 @@ export const JOBS: Job[] = [
 	// 30 tests in about 21 minutes, its local network's boot included.
 	{ name: "labelled-token-net", minutes: 30, suites: ["labelled-token-net"] },
 	{ name: "real-wallet", minutes: 20, suites: ["real-wallet"] },
+	// Two hosted builds took about 3 minutes each; the image needs about 6 GB of the runner's disk.
+	{ name: "enclave-reproducible", minutes: 20, suites: ["enclave-reproducible"] },
 	{
 		name: "short-suites",
 		// The bounded suites' bounds alone sum to 57 minutes; at their measured times all twelve take about 8.

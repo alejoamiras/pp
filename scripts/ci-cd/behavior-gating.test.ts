@@ -222,6 +222,7 @@ const FILTER_WORKFLOWS = [
 	"local-stack.yml",
 	"pool-client.yml",
 	"web.yml",
+	"enclave.yml",
 ]
 
 /**
@@ -236,6 +237,7 @@ const AGGREGATOR_CHECKS: Record<string, string> = {
 	"local-stack.yml": "local-stack-status",
 	"pool-client.yml": "pool-client-status",
 	"web.yml": "web-status",
+	"enclave.yml": "enclave-status",
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: parsed-YAML shape is dynamic.

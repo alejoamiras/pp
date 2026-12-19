@@ -5,7 +5,8 @@ import { join } from "node:path"
 /**
  * Third-party code says where it came from. Every file under `src/tee/`, the Oxide mocks, any other L1 file that says
  * `Copied from`, every TypeScript source of the enclave packages but the few this repository wrote, and any other
- * workspace TypeScript file that says `Copied from`, opens with its SPDX line and
+ * workspace TypeScript file that says `Copied from`, and every file of the enclave image but its builder and
+ * measurements (`enclave/`, `scripts/enclave/build-enclave.sh`), opens with its SPDX line and
  * `Copied from <name> (<repo URL>) commit <sha>,`, states that licence again, says `unmodified` or `Changed:`, and
  * points only at LICENSE files that exist. Root `NOTICE` has a paragraph for the repository it was copied from, naming
  * that commit, and one for every other GitHub repository the file cites as an upstream; every repository path NOTICE
@@ -18,31 +19,39 @@ const VENDORED_MOCKS = [`${EVM}/test/mocks/MockCertManager.sol`, `${EVM}/test/mo
 const VENDORED_TS = ["packages/tee-policy/src", "packages/tee-enclave/src"]
 /** Sources under VENDORED_TS this repository wrote; every other file there is vendored. */
 const AUTHORED_TS = ["packages/tee-enclave/src/encryption.test.ts"]
+const ENCLAVE = ["enclave", "scripts/enclave/build-enclave.sh"]
+/** Files under ENCLAVE this repository wrote; every other file there is vendored. */
+const AUTHORED_ENCLAVE = /^enclave\/(builder\/|measurements\.json$|README\.md$)/
 
 const COPIED = /Copied from \S+ \((?:https:\/\/)?github\.com\/([\w-]+\/[\w.-]+)\) commit ([0-9a-f]{7,40}),/
 const CITED = /github\.com\/([\w-]+)\/([\w.-]+)/g
 const LICENSE_REF = /see (\S+\/LICENSE(?:\.[\w-]+)?)(?![\w-])/g
 const NOTICE_PATH = /(?:contracts|packages)\/[\w./{},-]+/g
 
-/** The file's leading `//` comment block, one space between lines. */
+/** The file's leading `//` or `#` comment block after any shebang, one space between lines. */
 function headerOf(source: string): string {
-	const lines = source.split("\n")
-	const end = lines.findIndex((l) => !l.startsWith("//"))
+	const lines = source.split("\n").filter((l, i) => i > 0 || !l.startsWith("#!"))
+	const end = lines.findIndex((l) => !/^(\/\/|#)/.test(l))
 	return lines
 		.slice(0, end === -1 ? lines.length : end)
-		.map((l) => l.replace(/^\/\/\s?/, ""))
+		.map((l) => l.replace(/^(\/\/|#)\s?/, ""))
 		.join(" ")
 }
 
 const paragraphsOf = (notice: string) => notice.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, " "))
 
-/** Every GitHub repository `source` names, as `owner/name`. */
-const citedRepos = (source: string) => new Set([...source.matchAll(CITED)].map(([, owner, name]) => `${owner}/${name.replace(/\.+$/, "")}`))
+/** A package registry a lockfile names as its source: no upstream, so no NOTICE entry. */
+const REGISTRIES = new Set(["rust-lang/crates.io-index"])
+
+/** Every GitHub repository `source` names, as `owner/name`, registries aside. */
+const citedRepos = (source: string) =>
+	new Set([...source.matchAll(CITED)].map(([, owner, name]) => `${owner}/${name.replace(/\.+$/, "")}`).filter((r) => !REGISTRIES.has(r)))
 
 /** What the provenance rule finds wrong with one file; empty when it holds. */
 export function provenanceProblems(source: string, notice: string, exists: (path: string) => boolean): string[] {
 	const header = headerOf(source)
-	const spdx = /^SPDX-License-Identifier: (\S+)/.exec(header)?.[1]
+	// Anywhere in the block: a generated file (Cargo.lock) keeps its tool's own lines first.
+	const spdx = /(?:^| )SPDX-License-Identifier: (\S+)/.exec(header)?.[1]
 	const copied = COPIED.exec(header)
 	if (spdx === undefined || copied === null) return ["no SPDX line followed by `Copied from <name> (<repo>) commit <sha>,`"]
 	const [, repo, commit] = copied
@@ -57,7 +66,7 @@ export function provenanceProblems(source: string, notice: string, exists: (path
 			.includes(spdx)
 	)
 		problems.push(`the header never states its licence, ${spdx}`)
-	if (!/\bunmodified\b|Changed: /.test(statement)) problems.push("the header says neither `unmodified` nor `Changed:`")
+	if (!/\bunmodified\b|Changed: /i.test(statement)) problems.push("the header says neither `unmodified` nor `Changed:`")
 	if (!entryFor(repo)?.includes(commit)) problems.push(`NOTICE has no ${repo} entry naming commit ${commit}`)
 	for (const cited of citedRepos(source)) if (!entryFor(cited)) problems.push(`NOTICE has no entry for ${cited}`)
 	for (const [, license] of statement.matchAll(LICENSE_REF)) if (!exists(license)) problems.push(`${license} does not exist`)
@@ -84,6 +93,12 @@ describe("provenanceProblems", () => {
 
 	test("accepts a header that names its source, licence, changes and NOTICE entry", () => {
 		expect(provenanceProblems(file(good, "// adapted from https://github.com/acme/older/blob/1/a.sol"), notice, exists)).toEqual([])
+	})
+
+	test("reads a `#` header after a shebang or a generated file's own lines", () => {
+		const hash = (lead: string) => `${lead}# SPDX-License-Identifier: MIT\n${good.replace("//", "#")}\nset -eu\n`
+		expect(provenanceProblems(hash("#!/bin/sh\n"), notice, exists)).toEqual([])
+		expect(provenanceProblems(hash("# This file is automatically @generated by Cargo.\n"), notice, exists)).toEqual([])
 	})
 
 	test("accepts a repository named without its scheme", () => {
@@ -158,5 +173,11 @@ test("every vendored TypeScript file states its provenance and NOTICE covers it"
 	)
 	const vendored = [...enclave.filter((f) => !AUTHORED_TS.includes(f)), ...elsewhere]
 	expect(vendored.length).toBeGreaterThan(25)
+	expect(problemsOf(vendored)).toEqual([])
+})
+
+test("every vendored file of the enclave image states its provenance and NOTICE covers it", () => {
+	const vendored = listed(ENCLAVE).filter((f) => !AUTHORED_ENCLAVE.test(f))
+	expect(vendored).toEqual(expect.arrayContaining(["enclave/Dockerfile", "enclave/start.sh", "enclave/nsm-attest/Cargo.lock"]))
 	expect(problemsOf(vendored)).toEqual([])
 })

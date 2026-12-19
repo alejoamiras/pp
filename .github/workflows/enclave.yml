@@ -1,0 +1,140 @@
+name: enclave
+
+# PR gate for the Nitro enclave image. A GitHub-hosted runner rebuilds the EIF from the commit inside the pinned
+# builder (enclave/builder), so the host's Docker never enters the result, and fails on any drift of PCR0, PCR1
+# or PCR2 from enclave/measurements.json. A second job fetches the archived EIF back and measures it again with
+# the builder's nitro-cli. No secret and no cloud credential is used.
+#
+# NO `branches:` filter on pull_request, deliberately — see the long note in pr-quick.yml.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+concurrency:
+  # A pull request's runs share its number, so a new push to it cancels the older run. A run for a
+  # push to main, or a dispatch, is keyed by its commit: it never cancels a pull request's
+  # run, nor one for another commit.
+  group: enclave-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      enclave: ${{ steps.override.outputs.full || steps.filter.outputs.enclave }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: paths-filter needs the merge-base with the comparison branch.
+          fetch-depth: 0
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          # The branch, not the commit: on a push, paths-filter compares the push's `before` with it.
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          # The pushed branch too, so every push compares with its own `before`. Pull requests ignore it.
+          base: ${{ github.ref }}
+          # Positive-only, no `!` negations. Everything the image's build reads: its two workspaces, every
+          # workspace manifest and the root install files (the frozen install reads them all), the Dockerfile's
+          # other COPY sources, the builder and the build script. Pinned by
+          # scripts/ci-cd/behavior-gating.test.ts and scripts/ci-cd/enclave-image.test.ts.
+          filters: |
+            enclave:
+              - 'enclave/**'
+              - 'scripts/enclave/**'
+              - 'packages/tee-enclave/src/**'
+              - 'packages/tee-policy/src/**'
+              - 'packages/*/package.json'
+              - 'apps/*/package.json'
+              - 'package.json'
+              - 'bun.lock'
+              - 'bunfig.toml'
+              - 'patches/**'
+              - '.github/workflows/enclave.yml'
+      - name: Override for manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        id: override
+        run: echo "full=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build the EIF and check its PCRs
+    needs: changes
+    if: needs.changes.outputs.enclave == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Build and compare with enclave/measurements.json
+        env:
+          OUT: ${{ runner.temp }}/enclave
+        run: bash scripts/enclave/build-enclave.sh --check "$OUT"
+
+      # The EIF itself, so the bytes a registry later pins can be fetched and measured again.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: enclave-eif
+          path: |
+            ${{ runner.temp }}/enclave/enclave.eif
+            ${{ runner.temp }}/enclave/*.json
+            ${{ runner.temp }}/enclave/image.id
+            ${{ runner.temp }}/enclave/build.log
+          if-no-files-found: warn
+          retention-days: 90
+
+  remeasure:
+    name: Fetch the archived EIF and measure it again
+    needs: [changes, build]
+    if: needs.changes.outputs.enclave == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: enclave-eif
+          path: ${{ runner.temp }}/archived
+
+      - name: Measure the archived EIF and compare with enclave/measurements.json
+        env:
+          EIF: ${{ runner.temp }}/archived/enclave.eif
+          OUT: ${{ runner.temp }}/remeasured
+        run: bash scripts/enclave/build-enclave.sh --measure "$EIF" --check "$OUT"
+
+  status:
+    name: enclave-status
+    if: always()
+    needs: [changes, build, remeasure]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-cd/aggregate-status.sh
+          sparse-checkout-cone-mode: false
+      - name: Aggregate results
+        run: |
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.enclave }}" "${{ needs.build.result }}"
+          bash scripts/ci-cd/aggregate-status.sh "${{ needs.changes.result }}" "${{ needs.changes.outputs.enclave }}" "${{ needs.remeasure.result }}"

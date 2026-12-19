@@ -5,9 +5,13 @@
 # own on a fresh volume, so neither the host's Docker nor any cache reaches the result; the tool pins live in that
 # image; the build context is exported from git with normalised modes; no S3 or registry step.
 #
-# usage: scripts/enclave/build-enclave.sh [--dirty] [--save-image] OUTPUT_DIR
+# usage: scripts/enclave/build-enclave.sh [--dirty] [--save-image] [--check] OUTPUT_DIR
+#        scripts/enclave/build-enclave.sh --measure EIF [--check] OUTPUT_DIR
 #   --dirty       build the working tree (tracked files and untracked, unignored ones) instead of a clean HEAD
 #   --save-image  also write the enclave image to OUTPUT_DIR/image.tar (docker save), for diffing two builds
+#   --check       fail unless the measured PCR0..2 equal enclave/measurements.json
+#   --measure     build nothing: measure an existing EIF with the builder's nitro-cli (measurements.json,
+#                 eif-sections.json, describe-eif.json, builder.json)
 #
 # Writes to OUTPUT_DIR (empty or new): enclave.eif, measurements.json (PCR0..2), image.id, eif-sections.json
 # (sha256 per EIF section), builder.json (tool versions and the blobs hash), source.json (HEAD, dirty flag,
@@ -27,7 +31,8 @@ fail() {
 }
 
 usage() {
-	echo 'usage: build-enclave.sh [--dirty] [--save-image] OUTPUT_DIR' >&2
+	echo 'usage: build-enclave.sh [--dirty] [--save-image] [--check] OUTPUT_DIR' >&2
+	echo '       build-enclave.sh --measure EIF [--check] OUTPUT_DIR' >&2
 	exit 2
 }
 
@@ -36,10 +41,17 @@ expect() { [[ $2 == "$3" ]] || fail "$1: got '$2', expected '$3'"; }
 # ---------- host side: build the builder image, run the build inside it ----------
 
 outer() {
-	local flags=() output_dir=
+	local flags=() output_dir='' check=0 eif=''
 	while (($#)); do
 		case $1 in
 		--dirty | --save-image) flags+=("$1") ;;
+		--check) check=1 ;;
+		--measure)
+			[[ $# -ge 2 ]] || usage
+			eif=$(cd "$(dirname "$2")" && pwd -P)/$(basename "$2")
+			[[ -f $eif ]] || fail "$2 is not a file"
+			shift
+			;;
 		-*) usage ;;
 		*)
 			[[ -z $output_dir ]] || usage
@@ -49,6 +61,7 @@ outer() {
 		shift
 	done
 	[[ -n $output_dir ]] || usage
+	[[ -z $eif || ${#flags[@]} -eq 0 ]] || usage
 
 	local repo common_dir
 	repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -68,6 +81,7 @@ outer() {
 	# paths, so git inside the builder resolves the worktree's gitdir link.
 	local mounts=(-v "$repo:$repo:ro" -v "$output_dir:/out")
 	[[ $common_dir == "$repo"/* ]] || mounts+=(-v "$common_dir:$common_dir:ro")
+	[[ -z $eif ]] || mounts+=(-v "$eif:/in/enclave.eif:ro")
 
 	docker build --quiet --tag "$builder_image" --file "$repo/enclave/builder/Dockerfile" "$repo/enclave/builder" >/dev/null
 
@@ -76,10 +90,26 @@ outer() {
 	trap 'exit 130' INT
 	docker volume create "$volume" >/dev/null
 	# In the background so a TERM or INT reaches the traps above while the build runs.
-	docker run --rm --privileged --name "$container" -v "$volume:/var/lib/docker" "${mounts[@]}" -w "$repo" \
-		"$builder_image" bash "$repo/scripts/enclave/build-enclave.sh" --inside "${flags[@]}" &
+	if [[ -n $eif ]]; then
+		# Reading an EIF needs no dockerd, so no privilege.
+		docker run --rm --name "$container" "${mounts[@]}" -w "$repo" \
+			"$builder_image" bash "$repo/scripts/enclave/build-enclave.sh" --inside --measure &
+	else
+		docker run --rm --privileged --name "$container" -v "$volume:/var/lib/docker" "${mounts[@]}" -w "$repo" \
+			"$builder_image" bash "$repo/scripts/enclave/build-enclave.sh" --inside "${flags[@]}" &
+	fi
 	wait $!
-	echo "Built $output_dir/enclave.eif with PCR0 $(jq -r .PCR0 "$output_dir/measurements.json")"
+	echo "Measured ${eif:-$output_dir/enclave.eif}: PCR0 $(jq -r .PCR0 "$output_dir/measurements.json")"
+	((check == 0)) || check_measurements "$output_dir/measurements.json" "$repo/enclave/measurements.json"
+}
+
+# The PCRs a build or an EIF gave against the committed ones: a change to anything the image holds moves PCR0,
+# and the commit that makes it records the new values.
+check_measurements() {
+	local measured=$1 committed=$2
+	diff <(jq -S . "$committed") <(jq -S . "$measured") ||
+		fail "the measured PCRs differ from enclave/measurements.json (above: committed, then measured)"
+	echo "enclave: 3 PCRs match enclave/measurements.json"
 }
 
 # ---------- builder side ----------
@@ -101,22 +131,30 @@ start_dockerd() {
 	fail 'dockerd did not start; see dockerd.log'
 }
 
-check_builder() {
+# nitro-cli and its blobs: the kernel, init and nsm.ko every EIF embeds, so a different set moves PCR0.
+check_nitro() {
 	expect 'host' "$(uname -s)/$(uname -m)" 'Linux/x86_64'
-	local docker_version buildx_output buildx_version nitro_output nitro_version blobs_sha256
-	docker_version=$(docker version --format '{{.Server.Version}}')
-	buildx_output=$(docker buildx version)
-	[[ $buildx_output =~ v[0-9]+\.[0-9]+\.[0-9]+ ]] || fail 'cannot read buildx version'
-	buildx_version=${BASH_REMATCH[0]}
+	local nitro_output
 	nitro_output=$(nitro-cli --version)
 	[[ $nitro_output =~ [0-9]+\.[0-9]+\.[0-9]+ ]] || fail 'cannot read Nitro CLI version'
 	nitro_version=${BASH_REMATCH[0]}
 	local blobs=/usr/share/nitro_enclaves/blobs
 	blobs_sha256=$(find "$blobs" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
-	expect 'Docker Engine' "$docker_version" "$EXPECTED_DOCKER_VERSION"
-	expect 'buildx' "$buildx_version" "$EXPECTED_BUILDX_VERSION"
 	expect 'Nitro CLI' "$nitro_version" "$EXPECTED_NITRO_CLI_VERSION"
 	expect 'Nitro blobs' "$blobs_sha256" "$EXPECTED_NITRO_BLOBS_SHA256"
+	jq -n -S --arg nitroCli "$nitro_version" --arg nitroBlobsSha256 "$blobs_sha256" --arg kernel "$(uname -r)" \
+		'{nitroCli: $nitroCli, nitroBlobsSha256: $nitroBlobsSha256, hostKernel: $kernel}' >/out/builder.json
+}
+
+check_builder() {
+	check_nitro
+	local docker_version buildx_output buildx_version
+	docker_version=$(docker version --format '{{.Server.Version}}')
+	buildx_output=$(docker buildx version)
+	[[ $buildx_output =~ v[0-9]+\.[0-9]+\.[0-9]+ ]] || fail 'cannot read buildx version'
+	buildx_version=${BASH_REMATCH[0]}
+	expect 'Docker Engine' "$docker_version" "$EXPECTED_DOCKER_VERSION"
+	expect 'buildx' "$buildx_version" "$EXPECTED_BUILDX_VERSION"
 
 	docker buildx create --name enclave --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" \
 		--bootstrap --use >/dev/null
@@ -172,11 +210,16 @@ build_image() {
 build_eif() {
 	local tag=$1
 	nitro-cli build-enclave --docker-uri "$tag" --output-file /out/enclave.eif >/out/nitro-build.json
-	nitro-cli describe-eif --eif-path /out/enclave.eif >/out/describe-eif.json
+	measure_eif /out/enclave.eif
+}
+
+measure_eif() {
+	local eif=$1
+	nitro-cli describe-eif --eif-path "$eif" >/out/describe-eif.json
 	jq -S -e '.Measurements | {PCR0, PCR1, PCR2} |
 		select(all(.[]; type == "string" and test("^[0-9A-Fa-f]{96}$")))' /out/describe-eif.json >/out/measurements.json ||
 		fail 'Nitro CLI returned no valid PCR0/1/2'
-	eif_sections /out/enclave.eif >/out/eif-sections.json
+	eif_sections "$eif" >/out/eif-sections.json
 }
 
 # The EIF's sections with the sha256 of each one's data. Two builds of one source never share the file's
@@ -201,17 +244,23 @@ eif_sections() {
 }
 
 inner() {
-	local dirty=0 save=0
+	local dirty=0 save=0 measure=0
 	while (($#)); do
 		case $1 in
 		--dirty) dirty=1 ;;
 		--save-image) save=1 ;;
+		--measure) measure=1 ;;
 		*) usage ;;
 		esac
 		shift
 	done
 	# Files written into the bind-mounted output belong to the directory's owner, not to the builder's root.
 	trap 'chown -R "$(stat -c %u:%g /out)" /out' EXIT
+	if ((measure)); then
+		check_nitro
+		measure_eif /in/enclave.eif
+		return
+	fi
 	# Command-line config: the mounts belong to another uid, and the read-only repository takes no index lock.
 	export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' GIT_OPTIONAL_LOCKS=0
 	export NITRO_CLI_ARTIFACTS=/work/nitro-artifacts
