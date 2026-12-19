@@ -17,11 +17,12 @@ allow_paths = ["../../../node_modules"]
 solc = "0.8.28"
 via_ir = true
 # Read: test/BridgeMessageV1.t.sol, CosignV2 and PortalVectors read the shared vectors; NitroRealFixture reads
-# its recorded attestation.
+# its recorded attestation; ExitPaths reads the portal's ABI from its build artifact.
 # Write: ProcessorPortalInvariant and PortalFactoryInvariant append each run's counts for scripts/check-invariant.sh.
 fs_permissions = [
   { access = "read", path = "../../../packages/bridge-spec/vectors" },
   { access = "read", path = "./test/fixtures" },
+  { access = "read", path = "./out/ProcessorPortalImpl.sol" },
   { access = "write", path = "./out/invariant-stats" },
 ]
 
