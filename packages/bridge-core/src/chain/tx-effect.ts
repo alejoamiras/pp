@@ -49,18 +49,19 @@ export function effectAnchorer(node: EffectNode) {
 		const data = await node.getBlockData({ hash })
 		return data && (await data.header.hash()).equals(hash) ? data.header : undefined
 	}
-	let pinned: { pin: EffectPin; header: Promise<BlockHeader> } | undefined
-	const pinHeader = (pin: EffectPin) => {
-		if (pinned?.pin.hash !== pin.hash || pinned.pin.number !== pin.number) {
-			const header = headerOf(BlockHash.fromString(pin.hash)).then((h) => {
-				if (h?.getBlockNumber() !== pin.number) throw new PinHeaderMissingError(pin.number)
+	// Keyed by value: a caller may change a pin object in place between reads.
+	let pinned: (EffectPin & { header: Promise<BlockHeader> }) | undefined
+	const pinHeader = ({ number, hash }: EffectPin) => {
+		if (pinned?.hash !== hash || pinned.number !== number) {
+			const header = headerOf(BlockHash.fromString(hash)).then((h) => {
+				if (h?.getBlockNumber() !== number) throw new PinHeaderMissingError(number)
 				return h
 			})
 			// A failed read is not kept: a long-lived instance can hold one pin for many reads.
 			header.catch(() => {
 				if (pinned?.header === header) pinned = undefined
 			})
-			pinned = { pin, header }
+			pinned = { number, hash, header }
 		}
 		return pinned.header
 	}
@@ -69,7 +70,7 @@ export function effectAnchorer(node: EffectNode) {
 	 * witness that folds to the pin's archive, `headerless` when it does but has no header for it.
 	 * @throws PinHeaderMissingError when the node has no header for the pin itself
 	 */
-	const ancestor = async (pin: EffectPin, hash: BlockHash): Promise<BlockHeader | "absent" | "headerless"> => {
+	const ancestor = async ({ ...pin }: EffectPin, hash: BlockHash): Promise<BlockHeader | "absent" | "headerless"> => {
 		const top = await pinHeader(pin)
 		const pinHash = BlockHash.fromString(pin.hash)
 		if (hash.equals(pinHash)) return top
@@ -85,7 +86,7 @@ export function effectAnchorer(node: EffectNode) {
 	 * Whether tx `asked`, which the node's receipt `r` says is in a block with `r.txEffect`, stands as of `pin`.
 	 * @throws PinHeaderMissingError when the node has no header for the pin itself
 	 */
-	const anchored = async (pin: EffectPin, asked: TxHash, r: TxReceipt): Promise<Anchoring> => {
+	const anchored = async ({ ...pin }: EffectPin, asked: TxHash, r: TxReceipt): Promise<Anchoring> => {
 		const effect = r.txEffect
 		if (!effect || !r.blockHash || r.blockNumber === undefined || r.blockNumber > pin.number) return "not_ancestor"
 		const header = await ancestor(pin, r.blockHash)

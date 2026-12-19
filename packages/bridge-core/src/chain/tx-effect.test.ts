@@ -55,6 +55,7 @@ describe("effectAnchorer", () => {
 			[pin.hash, ten],
 		])
 		let witness: MembershipWitness<typeof ARCHIVE_HEIGHT> | undefined = new MembershipWitness(ARCHIVE_HEIGHT, 5n, siblings as never)
+		let effectWitness: (typeof inFive & { blockNumber: number }) | undefined
 		const reads: string[] = []
 		const node = {
 			getBlockData: async ({ hash: h }: { hash: BlockHash }) => {
@@ -68,7 +69,7 @@ describe("effectAnchorer", () => {
 			},
 			getTxEffectMembershipWitness: async (h: TxHash) => {
 				reads.push("effect")
-				return h.equals(hash) ? { blockNumber: 5, ...inFive } : { blockNumber: 10, ...inTen }
+				return effectWitness ?? (h.equals(hash) ? { blockNumber: 5, ...inFive } : { blockNumber: 10, ...inTen })
 			},
 		} as unknown as EffectNode
 		const receipt = (r: Record<string, unknown>) =>
@@ -86,6 +87,10 @@ describe("effectAnchorer", () => {
 		// An effect the block does not hold, such as one with another message, or another tx's effect from the same block.
 		expect(await at({ txEffect: effectOf(hash, [0x5n], [0xe2n]) })).toBe("not_in_block")
 		expect(await at({ txEffect: other })).toBe("not_in_block")
+		// Another tx's effect with that tx's own witness, which verifies: only the effect's own hash refuses it.
+		effectWitness = { blockNumber: 5, ...(await computeTxEffectMembershipWitness([effect, other], 1)) }
+		expect(await at({ txEffect: other })).toBe("not_in_block")
+		effectWitness = undefined
 		// A header that does not hash to the block's hash.
 		headers.set(fiveHash.toString(), BlockHeader.random({ blockNumber: BlockNumber(5), txEffectsTreeRoot: inFive.root }))
 		expect(await at({ txEffect: effect })).toBe("not_ancestor")
@@ -107,5 +112,12 @@ describe("effectAnchorer", () => {
 		await expect(fresh.anchored(pin, hash, receipt({ txEffect: effect }))).rejects.toBeInstanceOf(PinHeaderMissingError)
 		headers.set(pin.hash, ten)
 		expect(await fresh.anchored(pin, hash, receipt({ txEffect: effect }))).toBe("ok")
+		// A pin object changed in place names another pin, whose header is read anew.
+		const moving = { ...pin }
+		const reused = effectAnchorer(node)
+		const atTenItself = { txHash: otherHash, txEffect: atTen, blockNumber: 10, blockHash: BlockHash.fromString(pin.hash) }
+		expect(await reused.anchored(moving, otherHash, receipt(atTenItself))).toBe("ok")
+		Object.assign(moving, { number: 5, hash: fiveHash.toString() })
+		expect(await reused.anchored(moving, hash, receipt({ txEffect: effect }))).toBe("ok")
 	})
 })
