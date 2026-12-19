@@ -138,15 +138,21 @@ async function sendAndStay(port: number, bytes: Buffer) {
 	await once(client, "connect")
 }
 
-/** `g` with every L1 read held until `release` is called. */
+/** `g` with every L1 read held until `release` is called; `started` counts the reads begun. */
 function heldReads(g: ArchiveGuard) {
 	let release!: () => void
 	const gate = new Promise<void>((resolve) => {
 		release = resolve
 	})
+	const state = { started: 0 }
 	const read = g.reader.request
-	g.reader = { request: (async (a: never) => gate.then(() => read(a))) as never }
-	return release
+	g.reader = {
+		request: (async (a: never) => {
+			state.started++
+			return gate.then(() => read(a))
+		}) as never,
+	}
+	return { release, state }
 }
 
 describe("the local host's archive guard", () => {
@@ -324,17 +330,18 @@ describe("the local host's archive guard", () => {
 	it("ends its forwards in flight when it closes, and starts none after", async () => {
 		const { request } = await settleWorld(CORE)
 		const g = guardOf({ proven: 7n, roots: new Map([[7n, request.archiveRoot]]) })
-		const release = heldReads(g)
+		const held = heldReads(g)
 		const enclave = await silentEnclave()
 		const host = startHost(g, enclave.port, LOOPBACK)
+		closers.push(host.close)
 		const port = await listening(host.server)
 		await sendAndStay(port, frame(JSON.stringify({ method: "getAttestation" })))
 		await sendAndStay(port, settleFrame(request))
-		await until(() => enclave.state.open === 1)
+		await until(() => enclave.state.open === 1 && held.state.started > 0)
 		const closing = host.close()
 		expect(host.close()).toBe(closing)
 		await closing
-		release()
+		held.release()
 		await until(() => enclave.state.open === 0)
 		await sleep(100)
 		expect(enclave.state.connections).toBe(1)

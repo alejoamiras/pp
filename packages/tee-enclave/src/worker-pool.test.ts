@@ -73,6 +73,7 @@ describe("WorkerPool", () => {
 				expect(await pool.dispatch(Buffer.from("cosign"))).toBe(expected)
 				await pool.close()
 			}
+			expect(error.mock.calls).toEqual([["[oxide-tee enclave] cosign error: Error"]])
 		} finally {
 			error.mockRestore()
 		}

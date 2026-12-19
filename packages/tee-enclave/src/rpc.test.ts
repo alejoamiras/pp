@@ -177,10 +177,10 @@ describe("startRpcServer framing robustness", () => {
 		const lingering = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }, () =>
 			lingering.write(frame(JSON.stringify({ method: "getAttestation" }))),
 		)
-		lingering.on("error", () => {})
-		const ended = once(lingering, "end")
-		await once(lingering, "data")
-		await ended
+		const answer: Buffer[] = []
+		lingering.on("error", () => {}).on("data", (chunk: Buffer) => answer.push(chunk))
+		await once(lingering, "end")
+		expect(Buffer.concat(answer).length).toBe(4 + 512)
 		expect(await roundTrip(port, frame(JSON.stringify({ method: "getAttestation" })))).toEqual({ ok: false, error: "BUSY" })
 		expect(await served(port)).toEqual({ ok: true, result: "served" })
 		lingering.destroy()
