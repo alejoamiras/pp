@@ -44,6 +44,15 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 		code: "S1_TOO_MANY",
 		flows: { ...PAIR, exits: Array.from({ length: MAX_L2_TO_L1_MSGS_PER_TX + 1 }, () => [{ label: 1n, value: 1n }]) },
 	},
+	{
+		why: "an exit message of three parts",
+		code: "S1_TOO_MANY",
+		flows: {
+			...PAIR,
+			exits: [[...PAIR.exits[0]!, { label: 1n, value: 1n }]],
+			outputs: [{ ...PAIR.outputs[0]!, value: 9n }, PAIR.outputs[1]!],
+		},
+	},
 	{ why: "no input", code: "S1_NO_NULLIFIER", flows: { inputs: [], outputs: [], exits: [] } },
 	{
 		why: "one note counted twice, under one nullifier, with a change note that takes both",
@@ -92,6 +101,57 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 			exits: [...PAIR.exits, [{ label: 3n, value: 2n ** 128n }]],
 		},
 	},
+	{ why: "an exit message with no part, an exit of nothing", code: "S1_VALUE_RANGE", flows: { ...PAIR, exits: [...PAIR.exits, []] } },
+	{
+		why: "a negative label, balanced on both sides",
+		code: "S1_LABEL_RANGE",
+		flows: {
+			...PAIR,
+			inputs: [...PAIR.inputs, { label: -1n, value: 5n, nullifier: 13n }],
+			outputs: [...PAIR.outputs, { label: -1n, value: 5n, siloedHash: 103n }],
+		},
+	},
+	{
+		why: "an output's label zero, its inputs in range",
+		code: "S1_LABEL_RANGE",
+		flows: { ...PAIR, outputs: [{ ...PAIR.outputs[0]!, label: 0n }, PAIR.outputs[1]!] },
+	},
+	{
+		why: "an exit part's label at the field modulus",
+		code: "S1_LABEL_RANGE",
+		flows: { ...PAIR, exits: [[{ label: Fr.MODULUS, value: 20n }, PAIR.exits[0]![1]!]] },
+	},
+	{
+		why: "a negative output that balances an inflated one",
+		code: "S1_VALUE_RANGE",
+		flows: {
+			...PAIR,
+			outputs: [{ ...PAIR.outputs[0]!, value: 15n }, PAIR.outputs[1]!, { label: 1n, value: -5n, siloedHash: 103n }],
+		},
+	},
+	{
+		why: "a zero input beside an unchanged balance",
+		code: "S1_VALUE_RANGE",
+		flows: { ...PAIR, inputs: [...PAIR.inputs, { label: 1n, value: 0n, nullifier: 13n }] },
+	},
+	{
+		why: "an input of 2^128 split into two outputs of 2^127",
+		code: "S1_VALUE_RANGE",
+		flows: {
+			...PAIR,
+			inputs: [...PAIR.inputs, { label: 3n, value: 2n ** 128n, nullifier: 13n }],
+			outputs: [
+				...PAIR.outputs,
+				{ label: 3n, value: 2n ** 127n, siloedHash: 103n },
+				{ label: 3n, value: 2n ** 127n, siloedHash: 104n },
+			],
+		},
+	},
+	{
+		why: "an input left over, burned",
+		code: "S1_UNBALANCED",
+		flows: { ...PAIR, inputs: [...PAIR.inputs, { label: 1n, value: 7n, nullifier: 13n }] },
+	},
 	{
 		why: "a change note moved to the other label",
 		code: "S1_UNBALANCED",
@@ -106,6 +166,46 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 		why: "a ragequit of another label than the note it burns",
 		code: "S1_UNBALANCED",
 		flows: { inputs: [{ label: 1n, value: 5n, nullifier: 11n }], outputs: [], exits: [[{ label: 2n, value: 5n }]] },
+	},
+]
+
+/** Each breaks two adjacent rules; the earlier rule's code is the refusal. */
+const PRECEDENCE: { why: string; code: ValidityRefusal; flows: Flows }[] = [
+	{
+		why: "too many outputs and no input",
+		code: "S1_TOO_MANY",
+		flows: { inputs: [], outputs: outputsOf(MAX_NOTE_HASHES_PER_TX + 1), exits: [] },
+	},
+	{
+		why: "no input and a repeated output hash",
+		code: "S1_NO_NULLIFIER",
+		flows: { inputs: [], outputs: [PAIR.outputs[0]!, PAIR.outputs[0]!], exits: [] },
+	},
+	{
+		why: "a repeated nullifier and a repeated output hash",
+		code: "S1_NULLIFIER_REPEATED",
+		flows: { ...PAIR, inputs: [PAIR.inputs[0]!, PAIR.inputs[0]!], outputs: [PAIR.outputs[0]!, PAIR.outputs[0]!] },
+	},
+	{
+		why: "a repeated output hash and a zero label",
+		code: "S1_OUTPUT_REPEATED",
+		flows: {
+			...PAIR,
+			outputs: [
+				{ ...PAIR.outputs[0]!, label: 0n },
+				{ ...PAIR.outputs[1]!, siloedHash: 101n },
+			],
+		},
+	},
+	{
+		why: "a zero label and a zero amount on one output",
+		code: "S1_LABEL_RANGE",
+		flows: { ...PAIR, outputs: [...PAIR.outputs, { label: 0n, value: 0n, siloedHash: 103n }] },
+	},
+	{
+		why: "a zero amount and an unbalanced label",
+		code: "S1_VALUE_RANGE",
+		flows: { ...PAIR, outputs: [...PAIR.outputs, { label: 1n, value: 0n, siloedHash: 103n }], exits: [[{ label: 1n, value: 21n }]] },
 	},
 ]
 
@@ -125,22 +225,33 @@ describe("per-label conservation", () => {
 		expect([refusalOf(claim), refusalOf(ragequit)]).toEqual([undefined, undefined])
 	})
 
-	it("takes the bounds themselves: a label of p - 1, an amount of 2^128 - 1, and a tx's full counts", () => {
+	it("takes the bounds themselves: a label of p - 1, an amount of 2^128 - 1, a tx's full counts, and a label's total past 2^128", () => {
 		const top = Fr.MODULUS - 1n
 		const edge: Flows = {
 			inputs: [{ label: top, value: 2n ** 128n - 1n, nullifier: 1n }],
 			outputs: [{ label: top, value: 2n ** 128n - 1n, siloedHash: 1n }],
 			exits: [],
 		}
+		// 64 inputs of 2 are 64 outputs of 1 and 8 exits of 8.
 		const full: Flows = {
-			inputs: inputsOf(MAX_NULLIFIERS_PER_TX),
-			outputs: outputsOf(MAX_NOTE_HASHES_PER_TX - MAX_L2_TO_L1_MSGS_PER_TX),
-			exits: Array.from({ length: MAX_L2_TO_L1_MSGS_PER_TX }, () => [{ label: 1n, value: 1n }]),
+			inputs: inputsOf(MAX_NULLIFIERS_PER_TX).map((i) => ({ ...i, value: 2n })),
+			outputs: outputsOf(MAX_NOTE_HASHES_PER_TX),
+			exits: Array.from({ length: MAX_L2_TO_L1_MSGS_PER_TX }, () => [{ label: 1n, value: 8n }]),
 		}
-		expect([refusalOf(edge), refusalOf(full)]).toEqual([undefined, undefined])
+		const max = 2n ** 128n - 1n
+		const wide: Flows = {
+			inputs: [1n, 2n].map((nullifier) => ({ label: 1n, value: max, nullifier })),
+			outputs: [1n, 2n].map((siloedHash) => ({ label: 1n, value: max, siloedHash })),
+			exits: [],
+		}
+		expect([refusalOf(edge), refusalOf(full), refusalOf(wide)]).toEqual([undefined, undefined, undefined])
 	})
 
 	it.each(CASES)("refuses $why with $code", ({ code, flows }) => {
+		expect(refusalOf(flows)).toBe(code)
+	})
+
+	it.each(PRECEDENCE)("refuses $why with the earlier rule's $code", ({ code, flows }) => {
 		expect(refusalOf(flows)).toBe(code)
 	})
 

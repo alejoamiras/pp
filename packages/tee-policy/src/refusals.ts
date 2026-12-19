@@ -37,7 +37,10 @@ export type SettleRefusal = (typeof SETTLE_REFUSALS)[number]
  * no enclave method answers with these yet.
  */
 export const VALIDITY_REFUSALS = [
-	/** More inputs, outputs or exit messages than one tx has nullifiers, note hashes or messages for. */
+	/**
+	 * More inputs, outputs or exit messages than one tx has nullifiers, note hashes or messages for, or an exit message
+	 * of more parts than a pair exit's.
+	 */
 	"S1_TOO_MANY",
 	/** No input, so no nullifier ties the S1 to the tx that spends it. */
 	"S1_NO_NULLIFIER",
@@ -47,7 +50,7 @@ export const VALIDITY_REFUSALS = [
 	"S1_OUTPUT_REPEATED",
 	/** A label is 0, or not below the field modulus. */
 	"S1_LABEL_RANGE",
-	/** An amount is 0, or does not fit 128 bits. */
+	/** An amount is 0, or does not fit 128 bits; an exit message with no part is an amount of 0. */
 	"S1_VALUE_RANGE",
 	/** Some label's inputs are not its outputs plus its exit parts. */
 	"S1_UNBALANCED",

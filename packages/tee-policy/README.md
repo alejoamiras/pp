@@ -28,8 +28,8 @@ It reads syntax, not types: a cast to a type that carries the brand without nami
 
 `src/conservation.ts` checks a validity request's per-label conservation: within each label, spent notes and claims
 equal created notes plus exit parts. Each input carries the nullifier that consumes it, and the nullifiers are distinct,
-so no input counts twice; output hashes are distinct, labels are in 1..p−1 and amounts in 1..2^128−1. No method calls
-it yet, so it is not exported.
+so no input counts twice; output hashes are distinct, an exit message has one or two parts, labels are in 1..p−1 and
+amounts in 1..2^128−1. No method calls it yet, so it is not exported.
 
 Test: `bun run --cwd packages/tee-policy test` (Vitest on Bun; real Barretenberg hashes, no network). The nightly
 `tee-policy-properties` suite runs the conservation and settle properties at ten times their pull-request runs.

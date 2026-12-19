@@ -1,5 +1,5 @@
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
+import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import * as fc from "fast-check"
 import { describe, expect, it } from "vitest"
 import { propertyParams } from "../../../vitest.base"
@@ -41,21 +41,36 @@ const group = fc.record({ label, inputs: fc.array(amount, { minLength: 1, maxLen
 
 const shuffled = <T>(xs: T[]) => fc.shuffledSubarray(xs, { minLength: xs.length, maxLength: xs.length })
 
-/** A balanced request: up to three groups, exit parts paired into messages as a pair exit carries them, any order. */
+/**
+ * `parts` cut into exit messages of one part, or of two where `pair` says so, as a pair exit carries them. Parts pair
+ * regardless when one message each would pass a tx's limit.
+ */
+function messagesOf(parts: readonly LabelledValue[], pair: readonly boolean[]): LabelledValue[][] {
+	const messages: LabelledValue[][] = []
+	for (let i = 0; i < parts.length; ) {
+		const crowded = parts.length - i > MAX_L2_TO_L1_MSGS_PER_TX - messages.length
+		const n = (pair[i] || crowded) && i + 1 < parts.length ? 2 : 1
+		messages.push(parts.slice(i, i + n))
+		i += n
+	}
+	return messages
+}
+
+/** A balanced request: up to three groups, exit parts shuffled across labels and cut into messages, any order. */
 const balanced: fc.Arbitrary<Flows> = fc.array(group, { minLength: 1, maxLength: 3 }).chain((groups) => {
 	const inputs = groups.flatMap((g) => g.inputs)
 	const outputs = groups.flatMap((g) => g.outputs).map((o, i) => ({ ...o, siloedHash: 1000n + BigInt(i) }))
 	const parts = groups.flatMap((g) => g.parts)
-	const exits = Array.from({ length: Math.ceil(parts.length / 2) }, (_, i) => parts.slice(2 * i, 2 * i + 2))
+	const pairs = fc.array(fc.boolean(), { minLength: parts.length, maxLength: parts.length })
 	return fc.record({
 		inputs: shuffled(inputs.map((x, i) => ({ ...x, nullifier: 1n + BigInt(i) }))),
 		outputs: shuffled(outputs),
-		exits: shuffled(exits),
+		exits: fc.tuple(shuffled(parts), pairs).map(([ps, pair]) => messagesOf(ps, pair)),
 	})
 })
 
 /** Each output and exit part, with a way to replace it. */
-function spentSlots(f: Flows): { value: LabelledValue; with: (v: LabelledValue) => Flows }[] {
+function outflowSlots(f: Flows): { value: LabelledValue; with: (v: LabelledValue) => Flows }[] {
 	const outs = f.outputs.map((o, i) => ({
 		value: o,
 		with: (v: LabelledValue) => ({ ...f, outputs: f.outputs.map((x, j) => (j === i ? { ...x, ...v } : x)) }),
@@ -73,19 +88,22 @@ type Mutation = { code: ValidityRefusal; apply: (f: Flows, pick: number) => Flow
 
 const at = <T>(xs: readonly T[], pick: number) => xs[pick % xs.length]!
 
-/** Each breaks one rule of conservation; `null` where the request has nothing to break that way. */
+/**
+ * Each targets one rule, and the refusal must carry that rule's code though later rules may break too; `null` where the
+ * request has nothing to break that way.
+ */
 const MUTATIONS: Record<string, Mutation> = {
 	"a spent amount one more": {
 		code: "S1_UNBALANCED",
 		apply: (f, pick) => {
-			const slot = at(spentSlots(f), pick)
+			const slot = at(outflowSlots(f), pick)
 			return slot.with({ ...slot.value, value: slot.value.value + 1n })
 		},
 	},
 	"a spent amount under another label": {
 		code: "S1_UNBALANCED",
 		apply: (f, pick) => {
-			const slot = at(spentSlots(f), pick)
+			const slot = at(outflowSlots(f), pick)
 			const others = [...new Set(f.inputs.map((i) => i.label))].filter((l) => l !== slot.value.label)
 			return slot.with({ ...slot.value, label: others.length > 0 ? at(others, pick) : 4n })
 		},
@@ -121,7 +139,7 @@ const MUTATIONS: Record<string, Mutation> = {
 	"a spent amount zero": {
 		code: "S1_VALUE_RANGE",
 		apply: (f, pick) => {
-			const slot = at(spentSlots(f), pick)
+			const slot = at(outflowSlots(f), pick)
 			return slot.with({ ...slot.value, value: 0n })
 		},
 	},

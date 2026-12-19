@@ -168,11 +168,14 @@ const ClaimInputSchema = z.object({
 	message: L1ToL2WitnessSchema,
 })
 
+/** A pair exit's two labelled parts in one message; every other exit has one. */
+export const MAX_EXIT_PARTS = 2
+
 const ExitEntrySchema = zodFor<ExitEntry>()(
 	z.object({
 		kind: z.enum(["screened", "ragequit"]),
 		payee: address("payee"),
-		parts: boundedArray(z.object({ label: fr, amount: uint }), 2, "exit parts"),
+		parts: boundedArray(z.object({ label: fr, amount: uint }), MAX_EXIT_PARTS, "exit parts"),
 	}),
 )
 
