@@ -213,8 +213,8 @@ contract ExitPathsTest is PortalFixture {
     }
 
     /// The calldata of every call that may change state (any but a staticcall) the clone makes into its
-    /// token while `caller` sends it `data`, in frames that reverted too. A bare ether send carries no
-    /// calldata and PlainERC20 has no receive, so it is left out.
+    /// token while `caller` sends it `data`, in frames that reverted too. A bare ether send, a call with
+    /// no calldata, reaches no code of PlainERC20, which has no receive, so it is left out.
     function _tokenCalls(address caller, bytes memory data) internal returns (bool ok, bytes[] memory calls) {
         vm.startStateDiffRecording();
         vm.prank(caller);
@@ -226,7 +226,8 @@ contract ExitPathsTest is PortalFixture {
             Vm.AccountAccess memory a = accesses[i];
             bool writes = a.kind == VmSafe.AccountAccessKind.Call || a.kind == VmSafe.AccountAccessKind.CallCode
                 || a.kind == VmSafe.AccountAccessKind.DelegateCall;
-            if (a.account == address(token) && a.accessor == address(portal) && writes && a.data.length != 0) {
+            bool bareSend = a.kind == VmSafe.AccountAccessKind.Call && a.data.length == 0;
+            if (a.account == address(token) && a.accessor == address(portal) && writes && !bareSend) {
                 calls[n++] = a.data;
             }
         }
