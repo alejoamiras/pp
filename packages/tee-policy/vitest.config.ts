@@ -7,6 +7,6 @@ export default defineConfig({
 		// @aztec-labs/foundation registers equality testers on the global `expect` when it loads.
 		globals: true,
 		environment: "node",
-		include: ["src/**/*.test.ts"],
+		include: ["src/**/*.test.ts", "fixtures/**/*.test.ts"],
 	},
 })

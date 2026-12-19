@@ -5,15 +5,20 @@
 	"type": "module",
 	"exports": {
 		"./constrained": "./src/constrained.ts",
+		"./fixtures": "./fixtures/index.ts",
+		"./fixtures/synthetic": "./fixtures/synthetic.ts",
 		"./hints": "./src/hints.ts",
 		"./membership": "./src/membership.ts",
 		"./policy-signer": "./src/policy-signer.ts",
+		"./refusals": "./src/refusals.ts",
+		"./requests": "./src/requests.ts",
 		"./tx-effect-hint": "./src/tx-effect-hint.ts",
 		"./verify-and-decode-tx-effects": "./src/verify-and-decode-tx-effects.ts"
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit",
-		"test": "bun --bun vitest run"
+		"test": "bun --bun vitest run",
+		"fixtures:check": "bun --bun vitest run fixtures"
 	},
 	"dependencies": {
 		"@aztec-labs/aztec.js": "6.0.0",

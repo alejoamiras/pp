@@ -1,9 +1,13 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { publicInput } from "@pp/tee-policy/constrained"
+import { verifyAndDecodeArchivedTxEffects } from "@pp/tee-policy/verify-and-decode-tx-effects"
 import { LocalEnclave } from "@pp/tee-signer"
 import { describe, expect, it } from "vitest"
 import { labelledTokenArtifact } from "../../../src/artifacts"
 import { callPayload, sponsored } from "../../../src/client/payload"
+import { exitMessageHash } from "../../../src/client/exits-chain"
 import { settleBatchGas } from "../../../src/client/settle-batch"
+import { settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { labelBalance, publicBalance, send, sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
 import { poolPath } from "./support/pool-path"
@@ -13,7 +17,7 @@ const k = exitKit("public-exit")
 const STRANGER_KEY = "0x000000000000000000000000000000000000000000000000000000000005742a"
 
 describe("public exit", () => {
-	it("X1 unshields 25 of a claimed 40, exits that public balance, is refused unsigned and forged, and settles exactly 25 co-signed", async () => {
+	it("X1 unshields 25 of a claimed 40, exits that public balance, builds its settle request's public parts, is refused unsigned and forged, and settles exactly 25 co-signed", async () => {
 		await k.timed("X1", async () => {
 			const { client, holder, label } = await k.claimed(100n, [40n])
 			const dev = k.dev()
@@ -34,6 +38,17 @@ describe("public exit", () => {
 			expect(rest).toEqual([])
 			expect(ticket).toMatchObject({ kind: "public", payee, amount: 25n, l2TxHash: burn.txHash.toString() })
 			await k.until(client, ticket!, "ready")
+			// T's effect proves into the proven archive under the policy's own checks; no token emits an S1 yet, so
+			// the whole request is refused for it.
+			const c = await k.settleContext()
+			const { at } = (await k.witness(ticket!))!
+			const parts = await settlePublicParts(c, ticket!, at)
+			const archive = publicInput(Fr.fromHexString(parts.archiveRoot), "the proven archive at the witness's header")
+			const { txEffect } = await verifyAndDecodeArchivedTxEffects(parts.tx, archive)
+			expect(txEffect.txHash.toString()).toBe(ticket!.l2TxHash)
+			expect(txEffect.l2ToL1Msgs[parts.indexInTx]).toEqual(exitMessageHash(c.deployment, ticket!))
+			expect(parts.checkpointNumber).toBeGreaterThan(0n)
+			await expect(settleRequestFor(c, ticket!, at)).rejects.toMatchObject({ code: "S1_MISSING" })
 			const l1 = await sender(k.m)
 			// The client sends nothing without an enclave; the portal refuses an empty signature and a stranger's.
 			await expect(k.clientWith().settle(ticket!, l1)).rejects.toMatchObject({ code: "COSIGNER_MISSING" })

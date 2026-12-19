@@ -341,7 +341,14 @@ export async function exitTickets(c: ExitContext, a: { payee?: Address; fromBloc
 type OutboxView = "getRoots" | "hasMessageBeenConsumedAtEpoch"
 
 /** A view of `to` at `at`'s hash (EIP-1898), so the state read is that header's whichever backend serves it. */
-async function viewAt(c: ExitContext, at: ExitPin, to: Address, abi: Abi, functionName: string, args: readonly unknown[] = []) {
+export async function viewAt(
+	c: { reader: Pick<ExitReader, "request"> },
+	at: ExitPin,
+	to: Address,
+	abi: Abi,
+	functionName: string,
+	args: readonly unknown[] = [],
+) {
 	const data = encodeFunctionData({ abi, functionName, args } as never)
 	const out = await c.reader.request({ method: "eth_call", params: [{ to, data }, { blockHash: at.hash }] })
 	return decodeFunctionResult({ abi, functionName, data: out } as never) as unknown
@@ -360,20 +367,31 @@ const ROLLUP_READS = parseAbi([
 	"function archiveAt(uint256) view returns (bytes32)",
 ])
 
+/** What a settle at `at` is checked against: the portal's enclave registry, and its rollup's proven checkpoint and archive root. */
+export type ProvenArchive = { teeRegistry: Address; checkpointNumber: bigint; archiveRoot: Hex }
+
+/** The portal's registry and rollup, the rollup's proven checkpoint and that checkpoint's archive root, all read at `at`. */
+export async function provenArchiveAt(
+	c: { reader: Pick<ExitReader, "request">; deployment: Pick<ClientDeployment, "portal"> },
+	at: ExitPin,
+): Promise<ProvenArchive> {
+	const portal = (fn: "TEE_REGISTRY" | "ROLLUP") => viewAt(c, at, c.deployment.portal, PROCESSOR_PORTAL_ABI, fn) as Promise<Address>
+	const [teeRegistry, rollup] = await Promise.all([portal("TEE_REGISTRY"), portal("ROLLUP")])
+	const checkpointNumber = (await viewAt(c, at, rollup, ROLLUP_READS, "getProvenCheckpointNumber")) as bigint
+	const archiveRoot = (await viewAt(c, at, rollup, ROLLUP_READS, "archiveAt", [checkpointNumber])) as Hex
+	return { teeRegistry, checkpointNumber, archiveRoot }
+}
+
 /**
- * The co-signature for settling `t` with `w`. The registry, the rollup, its proven checkpoint and that
- * checkpoint's archive root are all read at `w.at`, the header the witness was built at. The Outbox root
- * proving the ticket is there, so the checkpoint holding its transaction is proven and in that archive;
- * the root may cover only part of its epoch. The exit id is the ticket's own (`ticketExitId`); the digest
- * names no Outbox leaf, so the signature would pay at any leaf carrying the message.
+ * The co-signature for settling `t` with `w`, against the proven archive at `w.at`, the header the witness was
+ * built at. The Outbox root proving the ticket is there, so the checkpoint holding its transaction is proven and
+ * in that archive; the root may cover only part of its epoch. The exit id is the ticket's own (`ticketExitId`);
+ * the digest names no Outbox leaf, so the signature would pay at any leaf carrying the message.
  * @throws BridgeClientError `COSIGNER_MISSING` without a cosigner, before any read
  */
 async function cosignFor(c: ExitContext, t: ExitTicket, w: ExitProof): Promise<Cosign> {
 	if (!c.cosigner) throw new BridgeClientError("COSIGNER_MISSING")
-	const portal = (fn: "TEE_REGISTRY" | "ROLLUP") => viewAt(c, w.at, c.deployment.portal, PROCESSOR_PORTAL_ABI, fn) as Promise<Address>
-	const [teeRegistry, rollup] = await Promise.all([portal("TEE_REGISTRY"), portal("ROLLUP")])
-	const checkpointNumber = (await viewAt(c, w.at, rollup, ROLLUP_READS, "getProvenCheckpointNumber")) as bigint
-	const archiveRoot = (await viewAt(c, w.at, rollup, ROLLUP_READS, "archiveAt", [checkpointNumber])) as Hex
+	const { teeRegistry, checkpointNumber, archiveRoot } = await provenArchiveAt(c, w.at)
 	const messageHash = exitMessageHash(c.deployment, t).toString() as Hex
 	// The client names the exit id and message here, which only a blind local signer may accept: a policy signer
 	// derives both from the verified effect itself.

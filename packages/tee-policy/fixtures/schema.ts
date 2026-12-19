@@ -1,0 +1,60 @@
+/**
+ * A recording is one request a local stack produced for the policy, with the verdict the policy must give it.
+ * `fixtures/<name>.json` holds it, written by `jsonStringify(recording, true)` and a newline, so the file is
+ * exactly what the schema parses back.
+ */
+import { z } from "zod"
+import { SETTLE_REFUSALS, type RefusalCode } from "../src/refusals"
+import { SettleRequestV2Schema, ValidityRequestV1Schema } from "../src/requests"
+
+/** The verdict a recording expects: accepted, or refused with the code of the first check it fails. */
+export type Expectation = { expect: "accepted" } | { expect: "refused"; rule: RefusalCode }
+
+/** Which `PolicySigner` method a recording's request is for. */
+export type RecordedMethod = "signValidity" | "cosignSettle"
+
+export type RecordingSpec = { name: string; method: RecordedMethod } & Expectation
+
+const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+const name = z.string().regex(NAME, "name must be kebab-case")
+
+/** A method's two verdict forms, their fields in the order a file holds them; `rule` is the codes it may name. */
+const forMethod = <M extends RecordedMethod, R extends z.ZodType, C extends z.ZodType>(method: M, request: R, rule: C) =>
+	[
+		z.object({ name, method: z.literal(method), expect: z.literal("accepted"), request }),
+		z.object({ name, method: z.literal(method), expect: z.literal("refused"), rule, request }),
+	] as const
+
+/** No validity refusal has a code yet, so no `signValidity` recording can expect one. */
+export const RecordingSchema = z.union([
+	...forMethod("signValidity", ValidityRequestV1Schema, z.never()),
+	...forMethod("cosignSettle", SettleRequestV2Schema, z.enum(SETTLE_REFUSALS)),
+])
+
+export type Recording = z.output<typeof RecordingSchema>
+
+const accepted = (name: string, method: RecordedMethod): RecordingSpec => ({ name, method, expect: "accepted" })
+
+/**
+ * Every recording the suite holds: an S1 for each operation the token signs, and an S2 for each exit message those
+ * operations leave. Screened requests carry their signed ASP record in `asp.liveness`.
+ */
+export const RECORDINGS: readonly RecordingSpec[] = [
+	accepted("s1-claim", "signValidity"),
+	accepted("s1-transfer-single", "signValidity"),
+	accepted("s1-transfer-pair", "signValidity"),
+	accepted("s1-transfer-labels", "signValidity"),
+	accepted("s1-transfer-self", "signValidity"),
+	accepted("s1-exit-private", "signValidity"),
+	accepted("s1-exit-private-pair", "signValidity"),
+	accepted("s1-ragequit", "signValidity"),
+	accepted("s1-identical-exits", "signValidity"),
+	accepted("s1-unrelated-logs", "signValidity"),
+	accepted("s2-exit-private", "cosignSettle"),
+	accepted("s2-exit-private-pair", "cosignSettle"),
+	accepted("s2-ragequit", "cosignSettle"),
+	accepted("s2-identical-exits-first", "cosignSettle"),
+	accepted("s2-identical-exits-second", "cosignSettle"),
+	accepted("s2-unrelated-logs", "cosignSettle"),
+]

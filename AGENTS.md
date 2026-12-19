@@ -78,6 +78,7 @@ with warm package and toolchain caches.
 | Labelled token fixtures | `bun run --cwd packages/labelled-token fixtures:check` | 27 s |
 | Wire-format vectors | `bun run --cwd packages/bridge-spec vectors:check`, then `vectors:mutate -- --suite ts\|sol\|nr` | < 1 s, then 3 s · 5 s · 45 s |
 | Sole consumer | `bash contracts/bridge/aztec/scripts/check-sole-consumer.sh` | < 1 s |
+| Policy fixtures | `bun run --cwd packages/tee-policy fixtures:check` (also part of the package's `test`) | 2 s |
 | Integration (local network) | `bun run --cwd packages/bridge-core test:integration` | 10 min |
 | Hub network suite | `bun run --cwd packages/bridge-core test:hub` | 2.5 min |
 | Sandbox smoke | `bun run --cwd packages/bridge-core sandbox:smoke` | 7.5 min |
