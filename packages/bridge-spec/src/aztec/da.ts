@@ -4,7 +4,7 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeSiloedPrivateLogFirstField } from "@aztec-labs/stdlib/hash"
 import type { Hex } from "viem"
-import { addressBytes, BN254_P, bytes32, bytesToBigInt, hexBytes, SpecRangeError, toHex, word } from "../fields"
+import { addressBytes, assertField, BN254_P, bytes32, bytesToBigInt, hexBytes, SpecRangeError, toHex, word } from "../fields"
 import { aztecAddressBytes } from "./link"
 import { fieldBytes, VALIDITY_LISTS, VALIDITY_V1, type ValidityV1, validityList } from "./validity"
 
@@ -97,9 +97,17 @@ export function decodeValidityPayloadV1(p: readonly bigint[]): ValidityV1 {
 	}
 }
 
-/** The header's payload hash: poseidon2 of the payload fields under `DOM_SEP__PP_VALIDITY_PAYLOAD`. */
+/**
+ * The header's payload hash: poseidon2 of the payload fields under `DOM_SEP__PP_VALIDITY_PAYLOAD`. A field outside
+ * [0, p) is `FieldOutOfRange` naming its position, without its value.
+ */
 export const validityPayloadHashV1 = async (payload: readonly bigint[]): Promise<bigint> =>
-	(await poseidon2HashWithSeparator([...payload], DOM_SEP__PP_VALIDITY_PAYLOAD)).toBigInt()
+	(
+		await poseidon2HashWithSeparator(
+			payload.map((v, i) => assertField(v, `payload[${i}]`, true)),
+			DOM_SEP__PP_VALIDITY_PAYLOAD,
+		)
+	).toBigInt()
 
 /**
  * The logs the token emits for one S1, each its emitted fields with the raw tag first: a header
@@ -131,9 +139,9 @@ function readHeader(under: readonly (readonly bigint[])[]): { count: number; len
 	if (h === undefined || h.length !== HEADER_LENGTH || h[1] !== BigInt(VALIDITY_V1)) throw new SpecRangeError("DaMalformed", "header")
 	const count = Number(below(h[2], BigInt(MAX_PRIVATE_LOGS_PER_CALL), "chunkCount"))
 	const length = Number(below(h[3], BigInt(count * VALIDITY_FIELDS_PER_LOG + 1), "payloadLength"))
-	if (count !== Math.ceil(length / VALIDITY_FIELDS_PER_LOG) || under.length !== 1 + count)
+	if (count < 1 || count !== Math.ceil(length / VALIDITY_FIELDS_PER_LOG) || under.length !== 1 + count)
 		throw new SpecRangeError("DaMalformed", "chunkCount")
-	return { count, length, hash: h[4] as bigint }
+	return { count, length, hash: below(h[4], BN254_P, "payloadHash") }
 }
 
 /**
@@ -150,7 +158,7 @@ export async function decodeValidityLogsV1(logs: readonly (readonly bigint[])[],
 		const chunk = under[i] as readonly bigint[]
 		if (chunk.length !== 1 + Math.min(VALIDITY_FIELDS_PER_LOG, length - payload.length))
 			throw new SpecRangeError("DaMalformed", `chunk[${i - 1}]`)
-		payload.push(...chunk.slice(1))
+		for (const x of chunk.slice(1)) payload.push(below(x, BN254_P, `chunk[${i - 1}]`))
 	}
 	if ((await validityPayloadHashV1(payload)) !== hash) throw new SpecRangeError("DaMalformed", "payloadHash")
 	return decodeValidityPayloadV1(payload)

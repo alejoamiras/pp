@@ -1,7 +1,7 @@
 import { MAX_PRIVATE_LOGS_PER_CALL } from "@aztec-labs/constants"
 import { encodeAbiParameters, type Hex, keccak256, sha256, toHex as viemHex } from "viem"
 import { describe, expect, it } from "vitest"
-import { BN254_P, SpecRangeError, toHex, word } from "../fields"
+import { BN254_P, type SpecRangeError, toHex, word } from "../fields"
 import { tagWord } from "../tags"
 import {
 	decodeValidityLogsV1,
@@ -10,6 +10,7 @@ import {
 	VALIDITY_DA_TAG_V1,
 	VALIDITY_DA_TAG_V1_ASCII,
 	validityLogsV1,
+	validityPayloadHashV1,
 	validitySiloedTagV1,
 } from "./da"
 import { LINK_V1, LINK_V1_ASCII, type LinkCore, linkHashV1, linkPreimageV1 } from "./link"
@@ -122,17 +123,30 @@ describe("validity DA", () => {
 		}
 	})
 
-	it("refuses a missing header, an extra log under the tag, a reorder, a short chunk and a forged hash", async () => {
+	it("refuses logs under the tag that are not exactly one header and its chunks, and ignores other logs", async () => {
 		const logs = await effect(record([20, 3, 1]))
 		const tagged = logs.slice(1, -1)
+		const [h, c0, c1, c2] = tagged as [bigint[], bigint[], bigint[], bigint[]]
+		const header = (i: number, v: bigint) => [h.map((x, j) => (j === i ? v : x)), c0, c1, c2]
 		const cases: [string, bigint[][], string][] = [
 			["missing", [], "header"],
-			["extra", [...tagged, tagged[1] as bigint[]], "chunkCount"],
-			["reordered", [0, 2, 1, 3].map((i) => tagged[i] as bigint[]), "payloadHash"],
-			["short", tagged.map((l, i) => (i === 2 ? l.slice(0, -1) : l)), "chunk[1]"],
-			["forged", [[...(tagged[0] as bigint[]).slice(0, 4), 1n], ...tagged.slice(1)], "payloadHash"],
+			["wrong version", header(1, (h[1] as bigint) + 1n), "header"],
+			["long header", [[...h, 0n], c0, c1, c2], "header"],
+			["no chunks", [h.map((x, j) => (j === 2 || j === 3 ? 0n : x))], "chunkCount"],
+			["length off its count", header(3, 15n), "chunkCount"],
+			["hash outside the field", header(4, BN254_P), "payloadHash"],
+			["extra", [...tagged, c1], "chunkCount"],
+			["second header", [h, h, c0, c1], "chunk[0]"],
+			["reordered", [h, c1, c0, c2], "payloadHash"],
+			["short", [h, c0, c1.slice(0, -1), c2], "chunk[1]"],
+			["long chunk", [h, [...c0, 0n], c1, c2], "chunk[0]"],
+			["item outside the field", [h, c0.map((x, j) => (j === 3 ? BN254_P : x)), c1, c2], "chunk[0]"],
+			["forged", header(4, 1n), "payloadHash"],
 		]
-		for (const [, l, field] of cases) await expect(decodeValidityLogsV1(l, TOKEN)).rejects.toThrow(refused("DaMalformed", field))
+		for (const [what, l, field] of cases)
+			await expect(decodeValidityLogsV1(l, TOKEN), what).rejects.toThrow(refused("DaMalformed", field))
+		const foreign = [h, c0, [1n, 2n], c1, c2]
+		expect(await decodeValidityLogsV1(foreign, TOKEN)).toEqual(record([20, 3, 1]))
 	})
 
 	it("refuses a payload that no record encodes to", () => {
@@ -140,12 +154,41 @@ describe("validity DA", () => {
 		const swap = (i: number, v: bigint) => p.map((x, j) => (j === i ? v : x))
 		for (const [bad, field] of [
 			[swap(0, 2n ** 128n), "linkHash"],
+			[swap(2, BN254_P), "anchorBlockHash"],
 			[swap(3, 0n), "signer"],
+			[swap(3, 2n ** 160n), "signer"],
+			[swap(4, 2n ** 64n), "registrationLeafIndex"],
+			[swap(5, 2n ** 128n), "r"],
+			[swap(8, 2n ** 128n), "s"],
 			[swap(9, 256n), "v"],
 			[swap(10, 0n), "requiredNullifiers"],
+			[swap(10, 65n), "requiredNullifiers"],
+			[swap(11, BN254_P), "requiredNullifiers"],
+			[swap(12, 65n), "siloedNoteHashes"],
+			[swap(13, 9n), "exitMessageHashes"],
+			[p.slice(0, 12), "payload"],
 			[[...p, 0n], "payload"],
 		] as const)
-			expect(() => decodeValidityPayloadV1(bad)).toThrow(refused("DaMalformed", field))
-		expect(() => encodeValidityPayloadV1({ ...record([1, 0, 0]), signature: "0x1c" })).toThrow(SpecRangeError)
+			expect(() => decodeValidityPayloadV1(bad), field).toThrow(refused("DaMalformed", field))
+	})
+
+	it("refuses an unencodable record and an out-of-field hash input without echoing the value", async () => {
+		const sig = `0x${"ab".repeat(64)}` as const
+		const err = (() => {
+			try {
+				encodeValidityPayloadV1({ ...record([1, 0, 0]), signature: sig })
+			} catch (e) {
+				return e as SpecRangeError
+			}
+		})()
+		expect(err).toEqual(refused("InvalidSignature", "signature"))
+		expect(err?.value).toBeUndefined()
+		expect(err?.message).not.toContain("abab")
+		expect(() => encodeValidityPayloadV1({ ...record([1, 0, 0]), registrationLeafIndex: 2n ** 64n })).toThrow(
+			refused("IndexOutOfRange", "registrationLeafIndex"),
+		)
+		const hashErr = await validityPayloadHashV1([1n, BN254_P]).catch((e: SpecRangeError) => e)
+		expect(hashErr).toEqual(refused("FieldOutOfRange", "payload[1]"))
+		expect((hashErr as SpecRangeError).value).toBeUndefined()
 	})
 })

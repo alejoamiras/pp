@@ -22,7 +22,9 @@ export type ValidityBodyV1 = {
 
 /**
  * A published S1: the body, the enclave key that signed it (an L1 address), the L1→L2 tree index of that key's
- * registration message and the 65-byte `r ‖ s ‖ v` signature over `validityDigestV1(body)`.
+ * registration message and the 65-byte `r ‖ s ‖ v` signature over `validityDigestV1(body)`. The signature covers
+ * the body only: a reader recovers the signer and proves its registration, and uses `signer` and
+ * `registrationLeafIndex` only to find that proof.
  */
 export type ValidityV1 = ValidityBodyV1 & { signer: Address; registrationLeafIndex: bigint; signature: Hex }
 

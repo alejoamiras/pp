@@ -10,21 +10,30 @@ import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import type { PublicKeys } from "@aztec-labs/stdlib/keys"
 import type { BlockHeader } from "@aztec-labs/stdlib/tx"
-import type { LinkCore, ValidityV1 } from "@pp/bridge-spec/aztec"
+import type { HubTokenWords, LinkCore, ValidityV1 } from "@pp/bridge-spec/aztec"
 import type { ArchivedTxEffectsHints, TxEffectsAtAnchorHints } from "./hints"
 
 type Hex = `0x${string}`
 /** An L1 address. */
 type Address = `0x${string}`
 
-/** A block header proven into an archive. */
-export type ArchiveWitness = { header: BlockHeader; witness: MembershipWitness<typeof ARCHIVE_HEIGHT> }
+/**
+ * A block header proven into an archive. Its leaf index is the header's block number, so the path carries no index
+ * of its own to disagree with the header.
+ */
+export type ArchiveWitness = { header: BlockHeader; siblingPath: MembershipWitness<typeof ARCHIVE_HEIGHT>["siblingPath"] }
 
-/** An L1→L2 message's leaf in the message tree of the header it is proven against; the policy rebuilds the leaf. */
-export type L1ToL2Witness = { leafIndex: bigint; witness: MembershipWitness<typeof L1_TO_L2_MSG_TREE_HEIGHT> }
+/**
+ * An L1→L2 message's leaf in the message tree of the header it is proven against. The policy rebuilds the leaf, and
+ * the witness's `leafIndex` is the only index of that message.
+ */
+export type L1ToL2Witness = MembershipWitness<typeof L1_TO_L2_MSG_TREE_HEIGHT>
 
-/** An enclave key's `register_signer` message, in some block of the archive the signature binds. */
-export type RegistrationWitness = { header: BlockHeader; archive: ArchiveWitness; leaf: L1ToL2Witness }
+/**
+ * An enclave key's `register_signer` message, in some block of the archive the signature binds. The message tree's
+ * root is read from `archive.header`, the one header proven into that archive.
+ */
+export type RegistrationWitness = { archive: ArchiveWitness; leaf: L1ToL2Witness }
 
 /** What a contract address is derived from; the policy applies the fixed constructor selector itself. */
 export type InstancePreimage = {
@@ -35,12 +44,11 @@ export type InstancePreimage = {
 	constructorArgs: Fr[]
 }
 
-export type TokenMetadata = { name: string; symbol: string; decimals: number }
-
 /** What authenticates `LinkCore`'s Aztec side: the factory's `register` message and the hub's and registry's preimages. */
 export type LinkProof = {
 	erc20: Address
-	metadata: TokenMetadata
+	/** The factory's words for the token, as its `register` message commits to them. */
+	metadata: HubTokenWords
 	register: L1ToL2Witness
 	hubPreimage: InstancePreimage
 	aspRegistryPreimage: InstancePreimage

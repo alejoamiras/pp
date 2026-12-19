@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { type Hex, recoverAddress } from "viem"
+import { type Hex, hexToBigInt, parseSignature, recoverAddress } from "viem"
 import { describe, expect, it } from "vitest"
 import {
 	birthId,
@@ -54,6 +54,8 @@ import { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "./h
 import { assertLeanImtMember, combinedPath, combineRoots, type LabelPath, leanImtRoot, POOL_SIDE, type Side } from "./lean-imt"
 import { noteCommitment } from "./note-commitment"
 import { TAGS, tagWord } from "./tags"
+
+const SECP256K1_HALF_N = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n
 
 /**
  * What the vectors must contain is written here by hand, never read from the generated file: a
@@ -364,6 +366,8 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			}
 			expect(toHex(validityPreimageV1(v)), at).toBe(r.preimage)
 			expect(validityDigestV1(v), at).toBe(r.digest)
+			const sig = parseSignature(v.signature)
+			expect(hexToBigInt(sig.s) <= SECP256K1_HALF_N && (sig.v === 27n || sig.v === 28n), `${at} canonical`).toBe(true)
 			expect((await recoverAddress({ hash: s(r.digest), signature: v.signature })).toLowerCase(), at).toBe(r.signer)
 			expect(encodeValidityPayloadV1(v).map(hex), at).toEqual(r.payload)
 			const logs = await validityLogsV1(v)
