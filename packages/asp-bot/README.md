@@ -52,7 +52,7 @@ count. `births_stalled` warns once when the pending count has not fallen for `pe
 (default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
 throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `record`, `poster`,
 `l1Ceiling` (the Aztec node's Ethereum block for the tip's checkpoint), `l1Block`, `aspRootAt`, `aspApi`
-(the ASP API's root or leaves), `births` or `post`. Once the stop signal is set, neither runner starts a
+(the ASP API's root or leaves), `births`, `sign` (the ASP record's signature) or `post`. Once the stop signal is set, neither runner starts a
 tick. In the standalone, whose teardown stops the wallet and the reads under a running tick, a tick whose
 failure first surfaces after the signal writes `tick_abandoned` with the same fields instead, and asks the
 ASP API nothing more; one whose failure surfaced before the signal stays `tick_failed`, even if the signal

@@ -94,6 +94,9 @@ const MAX_PENDING_SENDS = 2 * MAX_HELD_PER_SEQUENCE
 const later = (a: bigint | null | undefined, b: bigint): bigint => (a === null || a === undefined || b > a ? b : a)
 
 /** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
+/** A birth scan: its sorted leaves, `null` while a birth is unjudged (with the read failure, if any), or a rejection. */
+type Scan = { leaves: bigint[] | null; error?: unknown } | { leaves: null; failed: { thrown: unknown } }
+
 type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
 const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
@@ -546,18 +549,16 @@ export class Poster {
 	}
 
 	/**
-	 * The birth list to post: the scan's, sorted. A set missing an unjudged birth would drop it from the next root, so
-	 * while a birth is unjudged or the scan fails, only a pool change that may drop a leaf posts, with the record's own
-	 * birth list; otherwise a pending scan halts the tick and a failed one throws.
+	 * The birth scan as of `tip`, its leaves sorted. A scan that rejects is kept as `failed`, whatever it rejected with,
+	 * `undefined` included, for `birthsFor` to judge.
 	 */
-	/** The birth scan as of `tip`, its leaves sorted; a scan that throws is kept as `thrown` for `birthsFor` to judge. */
-	private async scanBirths(tip: AztecTip): Promise<{ leaves: bigint[] | null; error?: unknown; thrown?: unknown }> {
+	private async scanBirths(tip: AztecTip): Promise<Scan> {
 		this.ctx.step = "births"
 		let scan: BirthScan
 		try {
 			scan = await this.ports.birthLeaves(tip)
 		} catch (thrown) {
-			return { leaves: null, thrown }
+			return { leaves: null, failed: { thrown } }
 		}
 		this.ctx.counts = scan.counts
 		this.watch(scan.counts)
@@ -568,7 +569,7 @@ export class Poster {
 	 * Signs the tick's observation when the signer finds it due. Only a set matched at the selected block itself is an
 	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing.
 	 */
-	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: { leaves: bigint[] | null }): Promise<void> {
+	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: Scan): Promise<void> {
 		const signer = this.opts.signer
 		if (!signer || at.earlier || this.stopping()) return
 		this.ctx.step = "sign"
@@ -587,16 +588,19 @@ export class Poster {
 		} else if (out.skipped !== "not_due") this.log("record_unsigned", { reason: out.skipped, l1Block: at.e.number })
 	}
 
-	private birthsFor(
-		scan: { leaves: bigint[] | null; error?: unknown; thrown?: unknown },
-		record: RootRecord,
-		pool: Pool,
-	): bigint[] | TickResult {
-		if (scan.thrown !== undefined) {
+	/**
+	 * The birth list to post: the scan's, sorted. A set missing an unjudged birth would drop it from the next root, so
+	 * while a birth is unjudged or the scan fails, only a pool change that may drop a leaf posts, with the record's own
+	 * birth list; otherwise a pending scan halts the tick and a failed one throws, at the births step.
+	 */
+	private birthsFor(scan: Scan, record: RootRecord, pool: Pool): bigint[] | TickResult {
+		this.ctx.step = "births"
+		if ("failed" in scan) {
+			const { thrown } = scan.failed
 			// A scan cut short by teardown stays a failure: nothing posts once teardown has begun.
 			const kept = this.stopping() ? null : this.birthsForRemoval(record, pool)
-			if (!kept) throw scan.thrown
-			this.log("births_pending", { error: errorText(scan.thrown), removal: true })
+			if (!kept) throw thrown
+			this.log("births_pending", { error: errorText(thrown), removal: true })
 			return kept
 		}
 		if (scan.leaves) return scan.leaves

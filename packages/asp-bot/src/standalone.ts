@@ -104,13 +104,13 @@ function checkAspSigner(c: StandaloneBotConfig, s: BotSecrets): void {
 		throw fixed(new RangeError("secrets.aspSigner is required with deployment.aspSigner and refused without it"))
 	checkWithin("signCadenceSec", c.signCadenceSec, 1, U32_MAX)
 	checkWithin("checkpointLagSec", c.checkpointLagSec, 0, U32_MAX)
+	checkWithin("deployment.aspWindowSec", d.aspWindowSec, 1, U32_MAX)
+	checkWithin("deployment.rollupVersion", d.rollupVersion, 0, Number.MAX_SAFE_INTEGER)
 	if (d.aspSigner === undefined) return
 	if (typeof d.aspSigner !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(d.aspSigner))
 		throw fixed(new RangeError("deployment.aspSigner must be a 20-byte hex address"))
 	for (const k of ["aspWindowSec", "rollupVersion"] as const)
 		if (d[k] === undefined) throw fixed(new RangeError(`deployment.${k} is required with deployment.aspSigner`))
-	checkWithin("deployment.aspWindowSec", d.aspWindowSec, 1, U32_MAX)
-	checkWithin("deployment.rollupVersion", d.rollupVersion, 0, Number.MAX_SAFE_INTEGER)
 	const sc = signerConfigOf(c, s)
 	if (!sc) return
 	try {
@@ -126,6 +126,13 @@ function checkAspSigner(c: StandaloneBotConfig, s: BotSecrets): void {
 	if (privateKeyToAddress(sc.privateKey).toLowerCase() !== d.aspSigner.toLowerCase())
 		throw fixed(new RangeError("secrets.aspSigner is not the key of deployment.aspSigner"))
 }
+
+/** Hands each signed record to `o.onSigned`, and none once `o.signal` has aborted. */
+export const signedSink =
+	(o: Pick<StandaloneOptions, "signal" | "onSigned">) =>
+	(r: SignedRecord): void => {
+		if (!o.signal.aborted) o.onSigned?.(r)
+	}
 
 /** The signer's settings, or null when the bot signs nothing; read only after `checkStandaloneConfig`. */
 export function signerConfigOf(c: StandaloneBotConfig, s: BotSecrets): SignerConfig | null {
@@ -356,7 +363,7 @@ async function run(
 	postingSince = tracked.postingSince
 	o.signal.throwIfAborted()
 	const signing = signerConfigOf(c, s)
-	const signer = signing && new RecordSigner(signing, (r) => void (o.signal.aborted || o.onSigned?.(r)))
+	const signer = signing && new RecordSigner(signing, signedSink(o))
 	const poster = new Poster(tracked.ports, book, {
 		self: live.self,
 		...(signer ? { signer } : {}),

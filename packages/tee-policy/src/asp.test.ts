@@ -4,12 +4,11 @@ import { type AspRecordBindingV1, type AspRecordV1, aspRecordDigestV1, MAX_OBSER
 import { describe, expect, it } from "vitest"
 import { SYNTHETIC_CORE as CORE, seededSigner } from "../fixtures/synthetic"
 import { type AspTrust, checkAspLiveness } from "./asp"
-
-type Trust = Parameters<typeof checkAspLiveness>[1]
 import { publicInput } from "./constrained"
 import type { AspMembership, ValidityRequestV1 } from "./policy-signer"
 import { ASP_REFUSALS, ValidityRefusedError } from "./refusals"
 
+type Trust = Parameters<typeof checkAspLiveness>[1]
 type Hex = `0x${string}`
 type Asp = NonNullable<ValidityRequestV1["asp"]>
 
@@ -95,6 +94,16 @@ describe("checkAspLiveness: a record its ASP key signed within the window, and l
 		expect(refusal({ liveness: signed({ signedAt: early, record: { rootTime: early } }), members })).toBeUndefined()
 		const lagged = signed({ signedAt: ANCHOR_TIME, record: { rootTime: ANCHOR_TIME - MAX_OBSERVATION_LAG } })
 		expect(refusal({ liveness: lagged, members })).toBeUndefined()
+		// The window's own ends, 1 and 2^32 − 1.
+		const last = signed({ signedAt: ANCHOR_TIME - 1n })
+		expect(refusal({ liveness: last, members }, trust({ windowSec: 1n }))).toBeUndefined()
+		expect(refusal({ liveness: signed(), members }, trust({ windowSec: (1n << 32n) - 1n }))).toBeUndefined()
+	})
+
+	it("takes the trusted signer's address in any letter case", () => {
+		const mixed = `0x${[...ASP_KEY.address.slice(2)].map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join("")}` as Hex
+		expect(mixed).not.toBe(ASP_KEY.address.toLowerCase())
+		expect(refusal({ liveness: signed(), members: [inPool(1n)] }, trust({ signer: mixed }))).toBeUndefined()
 	})
 
 	it("refuses each failing check with its own code", () => {
@@ -110,6 +119,12 @@ describe("checkAspLiveness: a record its ASP key signed within the window, and l
 				undefined,
 				"S1_ASP_RECORD",
 			],
+			[
+				"a zero window, over a zero root too",
+				{ liveness: { ...signed(), record: { ...RECORD, root: 0n } }, members: one },
+				trust({ windowSec: 0n }),
+				"S1_ASP_WINDOW",
+			],
 			["a zero root", { liveness: { ...signed(), record: { ...RECORD, root: 0n } }, members: one }, undefined, "S1_ASP_RECORD"],
 			[
 				"a pool root at p",
@@ -118,6 +133,12 @@ describe("checkAspLiveness: a record its ASP key signed within the window, and l
 				"S1_ASP_RECORD",
 			],
 			["another key", { liveness: signed({ key: OTHER_KEY }), members: one }, undefined, "S1_ASP_SIGNATURE"],
+			[
+				"another key, signed after the anchor too",
+				{ liveness: signed({ key: OTHER_KEY, signedAt: ANCHOR_TIME + 1n }), members: one },
+				undefined,
+				"S1_ASP_SIGNATURE",
+			],
 			[
 				"another registry",
 				{ liveness: signed({ binding: { registry: `0x${"0b".repeat(32)}` } }), members: one },
@@ -151,6 +172,12 @@ describe("checkAspLiveness: a record its ASP key signed within the window, and l
 			],
 			["signed after the anchor", { liveness: signed({ signedAt: ANCHOR_TIME + 1n }), members: one }, undefined, "S1_ASP_STALE"],
 			[
+				"signed after the anchor, over a read after its signing too",
+				{ liveness: signed({ signedAt: ANCHOR_TIME + 1n, record: { rootTime: ANCHOR_TIME + 2n } }), members: one },
+				undefined,
+				"S1_ASP_STALE",
+			],
+			[
 				"signed a window and a second before it",
 				{ liveness: signed({ signedAt: ANCHOR_TIME - WINDOW - 1n }), members: one },
 				undefined,
@@ -170,6 +197,30 @@ describe("checkAspLiveness: a record its ASP key signed within the window, and l
 			],
 			["no member", { liveness: signed(), members: [] }, undefined, "S1_ASP_NO_MEMBER"],
 			["a zero label", { liveness: signed(), members: [{ ...inPool(1n), label: Fr.ZERO }] }, undefined, "S1_ASP_LABEL"],
+			[
+				"a zero label after a proven one",
+				{ liveness: signed(), members: [inPool(1n), { ...inPool(2n), label: Fr.ZERO }] },
+				undefined,
+				"S1_ASP_LABEL",
+			],
+			[
+				"a depth-0 path after a proven one",
+				{
+					liveness: signed(),
+					members: [inPool(1n), { ...inPool(2n), path: { index: 0, depth: 0, siblings: Array(19).fill(Fr.ZERO) } }],
+				},
+				undefined,
+				"S1_ASP_PATH",
+			],
+			[
+				"a short path after a proven one",
+				{
+					liveness: signed(),
+					members: [inPool(1n), { ...inPool(2n), path: { ...inPool(2n).path, siblings: inPool(2n).path.siblings.slice(0, -1) } }],
+				},
+				undefined,
+				"S1_ASP_PATH",
+			],
 			[
 				"a depth-0 path, well formed",
 				{ liveness: signed(), members: [{ ...inPool(1n), path: { index: 0, depth: 0, siblings: Array(19).fill(Fr.ZERO) } }] },

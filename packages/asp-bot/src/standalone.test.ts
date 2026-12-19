@@ -23,9 +23,11 @@ import {
 	type StandaloneBotConfig,
 	scopedLeaves,
 	scopedRoot,
+	signedSink,
 	signerConfigOf,
 	trackPosts,
 } from "./standalone"
+import type { SignedRecord } from "./record-signer"
 import { EMPTY_RECORD, recordAfter } from "../test/fake-registry"
 
 vi.mock("@pp/run-isolation/ports", async (load) => {
@@ -347,8 +349,24 @@ describe("the standalone bot", () => {
 			]
 			for (const [d, o, key, message] of refused) {
 				expect(signing(d, o, key), message).toThrow(message)
-				expect(() => signing(d, o, key)()).toThrow(expect.objectContaining({ message: expect.not.stringContaining("5e5e") }))
+				const body = typeof key === "string" ? key.slice(2, 18) : ASP_KEY.slice(2, 18)
+				expect(() => signing(d, o, key)()).toThrow(expect.objectContaining({ message: expect.not.stringContaining(body) }))
 			}
+			// Without an ASP key, a window or rollup version given is still range-checked.
+			expect(check({}, { aspWindowSec: 0 })).toThrow("deployment.aspWindowSec must be")
+			expect(check({}, { rollupVersion: -1 })).toThrow("deployment.rollupVersion must be")
+			expect(check({}, { aspWindowSec: 600, rollupVersion: 0 })).not.toThrow()
+		})
+
+		it("hands each signed record to onSigned until the abort, and none after", () => {
+			const got: SignedRecord[] = []
+			const stop = new AbortController()
+			const sink = signedSink({ signal: stop.signal, onSigned: (r) => got.push(r) })
+			const [a, b] = [{ n: 1 }, { n: 2 }] as unknown as SignedRecord[]
+			sink(a!)
+			stop.abort()
+			sink(b!)
+			expect(got).toEqual([a])
 		})
 
 		it("takes over the row a dead bot left on a free port", async () => {

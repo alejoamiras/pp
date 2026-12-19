@@ -14,7 +14,7 @@ import {
 } from "./asp-record"
 
 /** Written by hand, so a generator that drops a row together with its count still fails. */
-const COUNTS = { cases: 6, rejections: 11 }
+const COUNTS = { cases: 6, rejections: 15 }
 
 type Words = Record<keyof AspRecordV1 | "chainId" | "rollupVersion" | "signedAt", string>
 type Case = Words & { registry: Hex; preimage: Hex; digest: Hex; signer: Hex; signature: Hex }

@@ -123,7 +123,10 @@ export class RecordSigner {
 			privateKey: this.c.privateKey,
 			to: "hex",
 		})
-		const signed: SignedRecord = { signed: { record, signedAt: o.aztecTime, signature }, lists: { pool: [...o.pool], birth } }
+		const signed: SignedRecord = {
+			signed: { record, signedAt: o.aztecTime, signature },
+			lists: { pool: [...o.pool], birth: [...birth] },
+		}
 		this.last = signed
 		this.sink(signed)
 		return { signed }

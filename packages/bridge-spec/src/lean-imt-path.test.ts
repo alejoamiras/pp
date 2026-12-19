@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { aspLeaf } from "./hash"
 import { buildLeanImt } from "./lean-imt"
+import { BN254_P } from "./fields"
 import { assertLeanImtMemberOf } from "./lean-imt-path"
 import { code } from "./test-support"
 
@@ -19,5 +20,10 @@ describe("assertLeanImtMemberOf, Noir's assert_lean_imt_member_of", () => {
 		expect(code(() => assertLeanImtMemberOf(aspLeaf(9n), current.path(1), current.root, prior.root))).toBe("NotMember")
 		expect(code(() => assertLeanImtMemberOf(leaf, prior.path(1), current.root, 0n))).toBe("NotMember")
 		expect(code(() => assertLeanImtMemberOf(leaf, current.path(1), 0n, 0n))).toBe("ZeroRoot")
+	})
+
+	it("range-checks both roots, whichever the path proves", () => {
+		expect(code(() => assertLeanImtMemberOf(leaf, current.path(1), BN254_P, prior.root))).toBe("FieldOutOfRange")
+		expect(code(() => assertLeanImtMemberOf(leaf, current.path(1), current.root, BN254_P))).toBe("FieldOutOfRange")
 	})
 })

@@ -105,20 +105,24 @@ async function caseOf(r: Row) {
 	}
 }
 
-/** One word past its range per row, from the smallest valid record. */
+/** One word past its range per row, from the smallest valid record: each bound of each word that has one. */
 function rejections() {
 	const base = EDGES[0] as Row
 	const p = BN254_P
 	const bad: [string, string, string, Partial<AspRecordBindingV1>, Partial<AspRecordV1>, bigint?][] = [
 		["a zero chain id", "chainId", "FieldOutOfRange", { chainId: 0n }, {}],
+		["a chain id past uint256", "chainId", "FieldOutOfRange", { chainId: U256_MAX + 1n }, {}],
 		["a rollup version past uint256", "rollupVersion", "FieldOutOfRange", { rollupVersion: U256_MAX + 1n }, {}],
 		["a zero registry", "registry", "InvalidAddress", { registry: h32(0n) }, {}],
+		["a registry at p", "registry", "FieldOutOfRange", { registry: h32(p) }, {}],
 		["a sequence past u64", "sequence", "FieldOutOfRange", {}, { sequence: U64_MAX + 1n }],
 		["a zero pool root", "poolRoot", "ZeroRoot", {}, { poolRoot: 0n }],
+		["a pool root at p", "poolRoot", "FieldOutOfRange", {}, { poolRoot: p }],
 		["a birth root at p", "birthRoot", "FieldOutOfRange", {}, { birthRoot: p }],
 		["an L1 block past u64", "l1Block", "FieldOutOfRange", {}, { l1Block: U64_MAX + 1n }],
 		["a root time past u64", "rootTime", "FieldOutOfRange", {}, { rootTime: U64_MAX + 1n }],
 		["a zero root", "root", "ZeroRoot", {}, { root: 0n }],
+		["a root at p", "root", "FieldOutOfRange", {}, { root: p }],
 		["a prior root at p", "priorRoot", "FieldOutOfRange", {}, { priorRoot: p }],
 		["a signing time past u64", "signedAt", "FieldOutOfRange", {}, {}, U64_MAX + 1n],
 	]

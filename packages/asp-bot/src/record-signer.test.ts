@@ -41,7 +41,12 @@ function signer() {
 describe("RecordSigner", () => {
 	it("signs a fresh observation at its tip time, bound to the deployment, recoverable to its key", async () => {
 		const t = signer()
-		expect(await t.s.observe(observed([1n, 2n], [7n], T0), 0n)).toHaveProperty("signed")
+		const o = observed([1n, 2n], [7n], T0)
+		expect(await t.s.observe(o, 0n)).toHaveProperty("signed")
+		// The lists it keeps are its own: the caller's arrays may change after the call.
+		;(o.pool as bigint[]).push(9n)
+		;(o.birth as bigint[]).push(9n)
+		expect(t.out[0]!.lists).toEqual({ pool: leaves([1n, 2n]), birth: leaves([7n]) })
 		const s = t.last()!
 		expect(s.record).toMatchObject({ sequence: 4n, root: rootOf([1n, 2n], [7n]), priorRoot: 0n, rootTime: T0 - 24n })
 		expect(s.signedAt).toBe(T0)
@@ -100,6 +105,10 @@ describe("RecordSigner", () => {
 		expect(await t.s.observe(observed([1n, 2n], [], T0 + 400n, 999n), 0n)).toEqual({ skipped: "regressed" })
 		const sameBlockNewTime = { ...observed([1n, 2n], [], T0 + 400n, 1000n) }
 		expect(await t.s.observe(sameBlockNewTime, 0n)).toEqual({ skipped: "regressed" })
+		const laterBlock = observed([1n, 2n], [], T0 + 400n, 1001n)
+		expect(await t.s.observe({ ...laterBlock, e: { ...laterBlock.e, timestamp: T0 - 25n } }, 0n)).toEqual({ skipped: "regressed" })
+		const earlierTip = observed([1n, 2n], [], T0 - 1n, 1001n)
+		expect(await t.s.observe({ ...earlierTip, e: { ...earlierTip.e, timestamp: T0 - 24n } }, 0n)).toEqual({ skipped: "regressed" })
 		const stale = observed([1n, 2n], [], T0 + 401n, 1001n)
 		const lagged = { ...stale, e: { ...stale.e, timestamp: stale.aztecTime - MAX_OBSERVATION_LAG - 1n } }
 		const ahead = { ...stale, e: { ...stale.e, timestamp: stale.aztecTime + 1n } }
