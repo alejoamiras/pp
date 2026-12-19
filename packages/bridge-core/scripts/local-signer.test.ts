@@ -112,6 +112,41 @@ async function countingEnclave() {
 	return { port: await listening(server), seen, state }
 }
 
+/** A stand-in enclave that takes connections and never answers; `open` counts those not yet closed. */
+async function silentEnclave() {
+	const state = { connections: 0, open: 0 }
+	const server = net.createServer((socket) => {
+		state.connections++
+		state.open++
+		socket
+			.on("error", () => {})
+			.once("close", () => state.open--)
+			.resume()
+	})
+	server.listen({ port: 0, host: "127.0.0.1" })
+	closers.push(() => new Promise((r) => server.close(r)))
+	return { port: await listening(server), state }
+}
+
+/** Sends `bytes` on a fresh connection to `port` and keeps it open. */
+async function sendAndStay(port: number, bytes: Buffer) {
+	const client = net.connect(port, "127.0.0.1", () => client.write(bytes))
+	client.on("error", () => {})
+	closers.push(() => client.destroy())
+	await once(client, "connect")
+}
+
+/** `g` with every L1 read held until `release` is called. */
+function heldReads(g: ArchiveGuard) {
+	let release!: () => void
+	const gate = new Promise<void>((resolve) => {
+		release = resolve
+	})
+	const read = g.reader.request
+	g.reader = { request: (async (a: never) => gate.then(() => read(a))) as never }
+	return release
+}
+
 describe("the local host's archive guard", () => {
 	/** `chain` sees the honest request's root. */
 	type Case = {
@@ -241,6 +276,25 @@ describe("the local host's archive guard", () => {
 		for (let i = 0; i < 100 && answer === refusal("BUSY"); i++) answer = await settle(port, request)
 		expect(answer).toBe("answered by the enclave")
 	}, 30_000)
+
+	it("ends its forwards in flight when it closes, and starts none after", async () => {
+		const { request } = await settleWorld(CORE)
+		const g = guardOf({ proven: 7n, roots: new Map([[7n, request.archiveRoot]]) })
+		const release = heldReads(g)
+		const enclave = await silentEnclave()
+		const host = startHost(g, enclave.port, LOOPBACK)
+		const port = await listening(host.server)
+		await sendAndStay(port, frame(JSON.stringify({ method: "getAttestation" })))
+		await sendAndStay(port, settleFrame(request))
+		await until(() => enclave.state.open === 1)
+		const closing = host.close()
+		expect(host.close()).toBe(closing)
+		await closing
+		release()
+		await until(() => enclave.state.open === 0)
+		await sleep(100)
+		expect(enclave.state.connections).toBe(1)
+	}, 30_000)
 })
 
 describe("the local signer: the host in front of the enclave child process", () => {
@@ -265,12 +319,14 @@ describe("the local signer: the host in front of the enclave child process", () 
 		expect(recoverAddress(digest, Signature.fromString(cosigned.signature)).toBuffer().equals(attested)).toBe(true)
 	}, 60_000)
 
-	it("closes with a client connected that sends nothing, and leaves no enclave process", async () => {
+	it("closes once, however often asked, with a client connected that sends nothing, and leaves no enclave process", async () => {
 		const signer = await startLocalSigner(guardOf({ proven: 7n, roots: new Map() }), LOOPBACK)
 		const idle = net.connect(signer.port, "127.0.0.1")
 		await once(idle, "connect")
 		closers.push(() => idle.destroy())
-		const closed = await Promise.race([signer.close().then(() => true), sleep(5_000).then(() => false)])
+		const first = signer.close()
+		expect(signer.close()).toBe(first)
+		const closed = await Promise.race([first.then(() => true), sleep(5_000).then(() => false)])
 		expect(closed).toBe(true)
 		expect(() => process.kill(-signer.pid, 0)).toThrow()
 		await signer.close()

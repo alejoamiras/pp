@@ -93,10 +93,14 @@ function firstFrame(socket: net.Socket): Promise<Buffer | undefined> {
 	})
 }
 
-/** The enclave's response to `framed`, or `UNAVAILABLE` when it cannot be reached or does not answer in time. */
-async function forward(enclavePort: number, framed: Buffer): Promise<Buffer> {
+/**
+ * The enclave's response to `framed`, or `UNAVAILABLE` when it cannot be reached or does not answer in time. The
+ * connection stays in `sockets` while it is open, so the host's close ends it.
+ */
+async function forward(enclavePort: number, framed: Buffer, sockets: Set<net.Socket>): Promise<Buffer> {
 	const enclave = net.connect(enclavePort, "127.0.0.1", () => enclave.write(framed))
-	enclave.on("error", () => enclave.destroy())
+	sockets.add(enclave)
+	enclave.on("error", () => enclave.destroy()).once("close", () => sockets.delete(enclave))
 	const deadline = setTimeout(() => enclave.destroy(), DEADLINE_MS)
 	const response = await firstFrame(enclave)
 	clearTimeout(deadline)
@@ -123,28 +127,34 @@ async function refusalOf(g: ArchiveGuard, payload: Buffer): Promise<HostRefusal 
 	}
 }
 
-/** Answers `socket`'s one request: refused here, or by the enclave. */
-async function answer(g: ArchiveGuard, enclavePort: number, socket: net.Socket): Promise<void> {
+/** What the host's close reaches: every open socket, the enclave's included, and whether a forward may start. */
+type Live = { sockets: Set<net.Socket>; closing: boolean }
+
+/** Answers `socket`'s one request: refused here, or by the enclave unless the host is closing. */
+async function answer(g: ArchiveGuard, enclavePort: number, socket: net.Socket, live: Live): Promise<void> {
 	const framed = await firstFrame(socket)
 	if (!framed) return void socket.end(refusalFrame("REQUEST_MALFORMED"))
 	const refused = await refusalOf(g, framed.subarray(4))
-	socket.end(refused ? refusalFrame(refused) : await forward(enclavePort, framed))
+	if (refused) return void socket.end(refusalFrame(refused))
+	if (!live.closing) socket.end(await forward(enclavePort, framed, live.sockets))
 }
 
 export type Host = { server: net.Server; close: () => Promise<void> }
 
 /**
  * A framed server on `listen` that answers each connection's one request. A connection keeps one of the enclave's
- * number of slots until it has closed and been answered; one past them is answered `BUSY`.
+ * number of slots until it has closed and been answered; one past them is answered `BUSY`. `close` stops accepting,
+ * ends every open connection and forward, starts no forward after, and resolves once the server has closed; every
+ * call returns that one promise.
  */
 export function startHost(g: ArchiveGuard, enclavePort: number, listen: net.ListenOptions): Host {
-	const sockets = new Set<net.Socket>()
+	const live: Live = { sockets: new Set(), closing: false }
 	let open = 0
 	const server = net.createServer((socket) => {
 		socket.on("error", () => socket.destroy())
 		if (open >= MAX_CONNECTIONS) return void socket.end(refusalFrame("BUSY"), () => socket.destroy())
 		open++
-		sockets.add(socket)
+		live.sockets.add(socket)
 		let holds = 2
 		const free = () => {
 			if (--holds === 0) open--
@@ -152,18 +162,22 @@ export function startHost(g: ArchiveGuard, enclavePort: number, listen: net.List
 		const deadline = setTimeout(() => socket.destroy(), DEADLINE_MS)
 		socket.once("close", () => {
 			clearTimeout(deadline)
-			sockets.delete(socket)
+			live.sockets.delete(socket)
 			free()
 		})
-		void answer(g, enclavePort, socket)
+		void answer(g, enclavePort, socket, live)
 			.catch(() => socket.destroy())
 			.finally(free)
 	})
 	server.listen(listen)
-	const close = async () => {
-		const closed = new Promise<void>((resolve) => server.close(() => resolve()))
-		for (const socket of sockets) socket.destroy()
-		await closed
+	let closed: Promise<void> | undefined
+	const close = () => {
+		closed ??= new Promise<void>((resolve) => {
+			live.closing = true
+			server.close(() => resolve())
+			for (const socket of live.sockets) socket.destroy()
+		})
+		return closed
 	}
 	return { server, close }
 }
@@ -190,7 +204,8 @@ function listeningPort(output: NodeJS.ReadableStream): Promise<number> {
 
 /**
  * Starts the stand-in enclave as a watched child group, so it ends with this process however that dies, on a port the
- * OS picks, and the host in front of it on `listen`. `close` stops the host, then ends that group and waits for it.
+ * OS picks, and the host in front of it on `listen`. `close` stops the host, then ends that group and waits for it;
+ * every call returns that one promise.
  */
 export async function startLocalSigner(g: ArchiveGuard, listen: net.ListenOptions): Promise<LocalSigner> {
 	const env = { PATH: process.env.PATH, HOME: process.env.HOME, OXIDE_TEE_LISTEN_PORT: "0" }
@@ -207,9 +222,10 @@ export async function startLocalSigner(g: ArchiveGuard, listen: net.ListenOption
 		await stop()
 		throw err
 	}
-	const close = async () => {
-		await host.close()
-		await stop()
+	let closed: Promise<void> | undefined
+	const close = () => {
+		closed ??= host.close().then(async () => void (await stop()))
+		return closed
 	}
 	return { port: (host.server.address() as net.AddressInfo).port, pid: enclave.child.pid!, close }
 }
