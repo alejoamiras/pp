@@ -42,6 +42,7 @@ test("the all-workspace scripts select every workspace", () => {
 		"@pp/sepolia-fork",
 		"@pp/tee-enclave",
 		"@pp/tee-policy",
+		"@pp/tee-seal",
 		"@pp/tee-signer",
 		"@pp/testnet",
 		"@pp/web",

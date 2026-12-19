@@ -11,12 +11,13 @@
 	"dependencies": {
 		"@aztec-foundation/bb.js": "6.0.0",
 		"@aztec-labs/foundation": "6.0.0",
-		"@hpke/core": "1.9.0",
+		"@hpke/core": "catalog:",
 		"@pp/tee-policy": "workspace:*",
 		"secp256k1": "5.0.1",
 		"zod": "catalog:"
 	},
 	"devDependencies": {
+		"@pp/tee-seal": "workspace:*",
 		"@types/node": "catalog:",
 		"@types/secp256k1": "4.0.7",
 		"typescript": "catalog:",
