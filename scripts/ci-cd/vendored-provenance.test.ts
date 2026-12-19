@@ -3,14 +3,14 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 /**
- * Third-party code says where it came from. Every file under `src/tee/`, the Oxide mocks, any other L1 file that says
- * `Copied from`, every TypeScript source of the enclave packages but the few this repository wrote, and any other
- * workspace TypeScript file that says `Copied from`, and every file of the enclave image but its builder,
- * measurements and README (`enclave/`, `scripts/enclave/build-enclave.sh`), opens with its SPDX line and
- * `Copied from <name> (<repo URL>) commit <sha>,`, states that licence again, says `unmodified` or `Changed:`, and
- * points only at LICENSE files that exist. Root `NOTICE` has a paragraph for the repository it was copied from, naming
- * that commit, and one for every other GitHub repository the file cites as an upstream; every repository path NOTICE
- * names exists.
+ * Third-party code says where it came from. Every file under `src/tee/`, the Oxide mocks, any other L1 file that
+ * says `Copied from`, every TypeScript source of the enclave packages but the few this repository wrote, and any
+ * other workspace TypeScript file that says `Copied from`, and every file of the enclave image but the ones written
+ * here (`AUTHORED_ENCLAVE`: builder, measurements, package lists, README) under `enclave/` and
+ * `scripts/enclave/build-enclave.sh`, opens with its SPDX line and `Copied from <name> (<repo URL>) commit <sha>,`,
+ * states that licence again, says `unmodified` or `Changed:`, and points only at LICENSE files that exist. Root
+ * `NOTICE` has a paragraph for the repository it was copied from, naming that commit, and one for every other GitHub
+ * repository the file cites as an upstream; every repository path NOTICE names exists.
  */
 const ROOT = join(import.meta.dir, "..", "..")
 const EVM = "contracts/bridge/evm"
@@ -40,7 +40,7 @@ const AUTHORED_TS = [
 ]
 const ENCLAVE = ["enclave", "scripts/enclave/build-enclave.sh"]
 /** Files under ENCLAVE this repository wrote; every other file there is vendored. */
-const AUTHORED_ENCLAVE = /^enclave\/(builder\/|measurements\.json$|README\.md$)/
+const AUTHORED_ENCLAVE = /^enclave\/(builder\/|measurements\.json$|closure\.txt$|load-trace\.txt$|README\.md$)/
 
 const COPIED = /Copied from \S+ \((?:https:\/\/)?github\.com\/([\w-]+\/[\w.-]+)\) commit ([0-9a-f]{7,40}),/
 const CITED = /github\.com\/([\w-]+)\/([\w.-]+)/g

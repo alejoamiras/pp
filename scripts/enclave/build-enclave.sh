@@ -9,11 +9,12 @@
 #        scripts/enclave/build-enclave.sh --measure EIF [--check] OUTPUT_DIR
 #   --dirty       build the working tree (tracked files and untracked, unignored ones) instead of a clean HEAD
 #   --save-image  also write the enclave image to OUTPUT_DIR/image.tar (docker save), for diffing two builds
-#   --check       fail unless the measured PCR0..2 equal enclave/measurements.json
+#   --check       fail unless the measured PCR0..2 equal enclave/measurements.json and, for a build, the image's
+#                 package store equals enclave/closure.txt
 #   --measure     build nothing: measure an existing EIF with the builder's nitro-cli (measurements.json,
 #                 eif-sections.json, describe-eif.json, builder.json)
 #
-# Writes to OUTPUT_DIR (empty or new): enclave.eif, measurements.json (PCR0..2), image.id, eif-sections.json
+# Writes to OUTPUT_DIR (empty or new): enclave.eif, measurements.json (PCR0..2), closure.txt, image.id, eif-sections.json
 # (sha256 per EIF section), builder.json (tool versions and the blobs hash), source.json (HEAD, dirty flag,
 # `git status --porcelain`), describe-eif.json, nitro-build.json, build.log and dockerd.log. Two builds of one
 # source agree on all of them but describe-eif.json, nitro-build.json, the logs, the EIF's metadata section and
@@ -24,6 +25,10 @@ set -euo pipefail
 
 # sha256 over the sorted paths and file hashes of /usr/share/nitro_enclaves/blobs in the builder image.
 readonly EXPECTED_NITRO_BLOBS_SHA256=86907be390cb2d6d008a0d4aefe867795625bc23cd93b6360b510bb9b71b4c3c
+
+# A text match (grep -E) on a package's own .js, .mjs or .cjs files for network modules, fetch and WebSocket. A
+# heuristic, not a boundary: a computed specifier, a Bun API or a minified form can open a socket without matching.
+readonly NET_PATTERN=$'node:(net|http|https|http2|tls|dgram)|(require\\(|from )["\'](net|http|https|http2|tls|dgram|ws)["\']|\\bfetch\\(|new WebSocket\\('
 
 fail() {
 	echo "enclave build: $*" >&2
@@ -105,6 +110,16 @@ outer() {
 	pcr0=$(jq -r -e .PCR0 "$output_dir/measurements.json")
 	echo "Measured ${eif:-$output_dir/enclave.eif}: PCR0 $pcr0"
 	((check == 0)) || check_measurements "$output_dir/measurements.json" "$repo/enclave/measurements.json"
+	if ((check)) && [[ -z $eif ]]; then check_closure "$output_dir/closure.txt" "$repo/enclave/closure.txt"; fi
+}
+
+# The image's package store against the committed list: a package added, removed, bumped or newly marked fails.
+check_closure() {
+	local built=$1 committed=$2
+	[[ -s $built ]] || fail "$built is missing or empty"
+	diff -u "$committed" "$built" >&2 ||
+		fail "the image's package store differs from enclave/closure.txt (above: committed, then built)"
+	echo "enclave: the package store matches enclave/closure.txt"
 }
 
 # The PCRs a build or an EIF gave against the committed ones: a change to anything the image holds moves PCR0,
@@ -224,6 +239,32 @@ build_eif() {
 	measure_eif /out/enclave.eif
 }
 
+# The image's package store: a header, then each directory under /app/node_modules/.bun, sorted bytewise, with a
+# tab and its marks: `net` when the package's own files match NET_PATTERN, `loaded` when the load trace TRACE
+# gives it the verdict code. grep -r follows no symlink, so a package's links to its dependencies are not read as
+# its files.
+list_closure() {
+	local tag=$1 trace=$2
+	cat <<HEADER
+# The enclave image's package store: each directory under /app/node_modules/.bun, sorted bytewise, then a tab and
+# its marks. Written by scripts/enclave/build-enclave.sh, whose --check fails when a build's store differs from
+# this file. The mark net names a package whose own .js, .mjs or .cjs files match this extended regular expression, a
+# heuristic rather than a boundary:
+# $NET_PATTERN
+# The mark loaded names a package that enclave/load-trace.txt gives the verdict code.
+HEADER
+	docker run --rm --network none --entrypoint sh "$tag" -c '
+		set -eu
+		cd /app/node_modules/.bun
+		for d in *@*; do
+			if grep -rqE --include="*.js" --include="*.mjs" --include="*.cjs" -e "$1" "$d/node_modules"; then m=net; else m=; fi
+			printf "%s\t%s\n" "$d" "$m"
+		done' _ "$NET_PATTERN" |
+		awk -F '\t' -v OFS='\t' 'NR == FNR { if ($0 !~ /^#/ && $2 == "code") code[$1] = 1; next }
+			{ m = $2; if ($1 in code) m = m (m == "" ? "" : ",") "loaded"; print $1, m }' "$trace" - |
+		LC_ALL=C sort
+}
+
 measure_eif() {
 	local eif=$1
 	nitro-cli describe-eif --eif-path "$eif" >/out/describe-eif.json
@@ -283,6 +324,7 @@ inner() {
 	local tag=enclave:build
 	build_image /work/context "$tag"
 	build_eif "$tag"
+	list_closure "$tag" /work/context/enclave/load-trace.txt >/out/closure.txt
 	if ((save)); then
 		docker save --output /out/image.tar "$tag"
 	fi

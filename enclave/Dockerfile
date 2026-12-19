@@ -117,6 +117,19 @@ RUN find node_modules/.bun -path '*/bb.js/build/*' \( -name bb -o -name nodejs_m
     find packages -name '*.test.ts' -delete && \
     rm -rf packages/tee-enclave/src/testing
 
+# Packages the production install brings in that no file the image runs loads (enclave/load-trace.txt): delete them,
+# every link to them anywhere under /app (a workspace's own node_modules included) and their emptied scope directories. PRUNED in scripts/ci-cd/enclave-closure.ts lists them.
+RUN --network=none set -eu; \
+    cd node_modules/.bun; \
+    rm -rf @zk-kit+* ethers@* poseidon-lite@* viem@* ws@*; \
+    if ls -d @zk-kit+* ethers@* poseidon-lite@* viem@* ws@* 2>/dev/null | grep .; then echo 'pruned store entries remain' >&2; exit 1; fi; \
+    set -f; \
+    links="-path */node_modules/@zk-kit/* -o -path */node_modules/ethers -o -path */node_modules/poseidon-lite -o -path */node_modules/viem -o -path */node_modules/ws"; \
+    scopes="-path */node_modules/@zk-kit"; \
+    find /app -xtype l \( $links \) -delete; \
+    find /app -type d -empty \( $scopes \) -delete; \
+    if find /app \( $scopes -o $links \) | grep .; then echo 'pruned links remain' >&2; exit 1; fi
+
 # ---------- Stage 3: runtime ----------
 FROM oven/bun:1.4.2-slim@sha256:cb3bbbb08e13a4a2ff400f24c7a2a1d5efa83f6ef8544d52d95a519631e2fc61 AS runtime
 WORKDIR /app
@@ -151,15 +164,17 @@ ENV HARDWARE_CONCURRENCY=1 \
     OXIDE_TEE_VSOCK_LISTEN_PORT=5000
 
 # Smoke tests against the filesystem the enclave boots, with no network: the addon is the one compiled above
-# (secp256k1's install script ends in `|| exit 0`, and its prebuilds would otherwise load silently), and bb.js
-# boots its WASM backend the way the workers do, with no SRS.
+# (secp256k1's install script ends in `|| exit 0`, and its prebuilds would otherwise load silently), bb.js
+# boots its WASM backend the way the workers do, with no SRS, and every module but the two entries (which start
+# the enclave or a worker on import) loads its static imports, so none of them names a pruned package.
 RUN --network=none set -eu; \
     secp=/app/node_modules/.bun/secp256k1@5.0.1/node_modules/secp256k1; \
     test ! -e "$secp/prebuilds"; \
     test "$(find "$secp" -name '*.node')" = "$secp/build/Release/addon.node"; \
     cd /app/packages/tee-enclave; \
     bun -e "require('secp256k1/bindings.js').publicKeyCreate(Buffer.alloc(32, 1), false); console.log('libsecp256k1 native binding OK')"; \
-    bun -e "const { Barretenberg, BarretenbergSync, BackendType } = await import('@aztec-foundation/bb.js'); const bb = await Barretenberg.new({ backend: BackendType.Wasm, threads: 1, skipSrsInit: true }); await BarretenbergSync.initSingleton({ backend: BackendType.Wasm }); await bb.destroy(); console.log('bb.js WASM OK')"
+    bun -e "const { Barretenberg, BarretenbergSync, BackendType } = await import('@aztec-foundation/bb.js'); const bb = await Barretenberg.new({ backend: BackendType.Wasm, threads: 1, skipSrsInit: true }); await BarretenbergSync.initSingleton({ backend: BackendType.Wasm }); await bb.destroy(); console.log('bb.js WASM OK')"; \
+    bun -e "const g = new Bun.Glob('**/*.ts'); const entries = ['/app/packages/tee-enclave/src/main.ts', '/app/packages/tee-enclave/src/worker-entry.ts']; for (const dir of ['/app/packages/tee-enclave/src', '/app/packages/tee-policy/src']) for (const f of g.scanSync(dir)) if (!entries.includes(dir + '/' + f)) await import(dir + '/' + f); console.log('module graph OK without the pruned packages')"
 
 COPY --chmod=755 enclave/start.sh /app/start.sh
 ENTRYPOINT []
