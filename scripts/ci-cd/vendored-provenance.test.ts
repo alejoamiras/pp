@@ -23,8 +23,6 @@ const AUTHORED_TS = [
 	"packages/tee-policy/src/policy-signer.ts",
 	"packages/tee-policy/src/policy-signer.test.ts",
 	"packages/tee-policy/src/refusals.ts",
-	"packages/tee-policy/src/registration.ts",
-	"packages/tee-policy/src/registration.test.ts",
 	"packages/tee-policy/src/requests.ts",
 	"packages/tee-policy/src/requests.test.ts",
 	"packages/tee-policy/src/s1.ts",

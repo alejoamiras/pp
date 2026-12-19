@@ -78,6 +78,7 @@ COPY packages/tee-policy/src /app/packages/tee-policy/src
 # any other bridge-spec file leaves the image's bytes alone.
 COPY packages/bridge-spec/src/aztec/da.ts /app/packages/bridge-spec/src/aztec/da.ts
 COPY packages/bridge-spec/src/aztec/link.ts /app/packages/bridge-spec/src/aztec/link.ts
+COPY packages/bridge-spec/src/aztec/register-signer.ts /app/packages/bridge-spec/src/aztec/register-signer.ts
 COPY packages/bridge-spec/src/aztec/validity.ts /app/packages/bridge-spec/src/aztec/validity.ts
 COPY packages/bridge-spec/src/cosign.ts /app/packages/bridge-spec/src/cosign.ts
 COPY packages/bridge-spec/src/encode.ts /app/packages/bridge-spec/src/encode.ts

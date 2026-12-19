@@ -7,13 +7,13 @@ import { ARCHIVE_HEIGHT } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { MembershipWitness } from "@aztec-labs/foundation/trees"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
+import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { type CosignExitV2, exitIdOf } from "@pp/bridge-spec/cosign"
 import { derive, publicInput } from "./constrained"
 import { verifyBlockHeaderInArchive, verifyL1ToL2MessageMembership } from "./membership"
 import type { ArchiveWitness, SettleRequestV2 } from "./policy-signer"
 import type { SettleRefusal } from "./refusals"
-import { registrationLeaf } from "./registration"
 import { type OneS1, oneS1, s1Signer } from "./s1"
 import { verifyAndDecodeArchivedTxEffects } from "./verify-and-decode-tx-effects"
 
@@ -84,7 +84,7 @@ async function authenticS1(req: SettleRequestV2, effect: Proven) {
 const registered = (req: SettleRequestV2, root: Root, publicKey: Buffer) =>
 	or("S2_SIGNER_UNREGISTERED", async () => {
 		const header = await inArchive(req.reg.archive, root)
-		const leaf = await registrationLeaf(req.core, publicKey, req.reg.leaf.leafIndex)
+		const leaf = await registerSignerLeaf(req.core, publicKey, req.reg.leaf.leafIndex)
 		await verifyL1ToL2MessageMembership(
 			leaf,
 			req.reg.leaf,

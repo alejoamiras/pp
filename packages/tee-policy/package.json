@@ -11,7 +11,6 @@
 		"./membership": "./src/membership.ts",
 		"./policy-signer": "./src/policy-signer.ts",
 		"./refusals": "./src/refusals.ts",
-		"./registration": "./src/registration.ts",
 		"./requests": "./src/requests.ts",
 		"./s1": "./src/s1.ts",
 		"./settle": "./src/settle.ts",

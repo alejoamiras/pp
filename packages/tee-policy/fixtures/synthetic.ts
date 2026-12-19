@@ -24,8 +24,8 @@ import {
 } from "@aztec-labs/stdlib/tx"
 import { exitContentV1, l2ToL1MessageHash } from "@pp/bridge-spec"
 import { type LinkCore, linkHashV1, type ValidityV1, validityDigestV1, validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec"
+import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
 import type { SettleRequestV2 } from "../src/policy-signer"
-import { registrationLeaf } from "../src/registration"
 import { toTxEffectHintData } from "../src/tx-effect-hint"
 
 type Hex = `0x${string}`
@@ -160,7 +160,7 @@ export async function settleWorld(core: LinkCore, change: WorldChange = {}) {
 	)
 	const effects = await computeTxEffectMembershipWitness([before!, t, after!], 1)
 	const tBlock = headerAt(3, { txEffectsTreeRoot: effects.root })
-	const key = await registrationLeaf(core, seededSigner(REGISTERED_SIGNER).publicKey, 5n)
+	const key = await registerSignerLeaf(core, seededSigner(REGISTERED_SIGNER).publicKey, 5n)
 	const l1ToL2 = await sparseTree(L1_TO_L2_MSG_TREE_HEIGHT, new Map([[5n, key]]))
 	const tAt = change.tAt ?? 3n
 	const { tip, archive } = await archiveOf(anchor, tBlock, tAt, l1ToL2.root)

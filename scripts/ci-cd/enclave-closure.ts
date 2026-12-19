@@ -6,6 +6,7 @@
 export const SPEC_FILES = [
 	"packages/bridge-spec/src/aztec/da.ts",
 	"packages/bridge-spec/src/aztec/link.ts",
+	"packages/bridge-spec/src/aztec/register-signer.ts",
 	"packages/bridge-spec/src/aztec/validity.ts",
 	"packages/bridge-spec/src/cosign.ts",
 	"packages/bridge-spec/src/encode.ts",
