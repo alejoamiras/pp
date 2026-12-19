@@ -114,20 +114,19 @@ export function unresolvedEdges(repo: Repo, files: Iterable<string>): string[] {
 export const namesWorkspace = (spec: string, name: string) => spec === `@pp/${name}` || spec.startsWith(`@pp/${name}/`)
 
 /**
- * The package a dependency of the manifest in `fromDir` installs: the workspace a protocol path names (`workspace:../x`,
- * `link:`, `file:`; the normalized path itself when no workspace lives there), the scoped or workspace name a protocol
- * alias gives (`workspace:@pp/x`, `npm:@pp/x@1`), else the dependency's own key.
+ * The package a dependency of the manifest in `fromDir` installs: the workspace a protocol's path lands in, with or
+ * without a leading `./` (`workspace:../x`, `file:packages/x`, `link:`), the scoped or workspace name a protocol alias
+ * gives (`workspace:@pp/x`, `npm:@pp/x@1`, Bun's `link:<name>`), the normalized path of any other `file:` or `link:`
+ * value or `./` path, else the dependency's own key (a version, `workspace:*`, `catalog:`).
  */
 export function dependencyTarget(repo: Repo, fromDir: string, key: string, value: string): string {
-	const [, rest] = /^[a-z]+:(.*)$/.exec(value) ?? []
-	if (rest === undefined) return key
-	if (rest.startsWith(".") || rest.startsWith("/")) {
-		const dir = posix.normalize(posix.join(fromDir, rest)).replace(/\/$/, "")
-		return repo.workspaces.includes(dir) ? (repo.manifest(dir).name ?? dir) : dir
-	}
+	const [, protocol, rest] = /^([a-z]+):(.*)$/.exec(value) ?? []
+	if (protocol === undefined || rest === undefined || rest === "") return key
+	const dir = posix.normalize(posix.join(fromDir, rest)).replace(/\/$/, "")
+	if (repo.workspaces.includes(dir)) return repo.manifest(dir).name ?? dir
 	const named = /^((?:@[^@/]+\/)?[^@]+)/.exec(rest)?.[1]
-	const isPackage = named !== undefined && (named.startsWith("@") || repo.workspaces.some((d) => repo.manifest(d).name === named))
-	return isPackage ? named : key
+	if (named !== undefined && (named.startsWith("@") || repo.workspaces.some((d) => repo.manifest(d).name === named))) return named
+	return protocol === "file" || protocol === "link" || /^[./]/.test(rest) ? dir : key
 }
 
 /** The working tree: tracked and untracked-not-ignored sources, read from disk. */
