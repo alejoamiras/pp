@@ -93,10 +93,10 @@ const MAX_PENDING_SENDS = 2 * MAX_HELD_PER_SEQUENCE
 
 const later = (a: bigint | null | undefined, b: bigint): bigint => (a === null || a === undefined || b > a ? b : a)
 
-/** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
 /** A birth scan: its sorted leaves, `null` while a birth is unjudged (with the read failure, if any), or a rejection. */
 type Scan = { leaves: bigint[] | null; error?: unknown } | { leaves: null; failed: { thrown: unknown } }
 
+/** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
 type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 
 const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
