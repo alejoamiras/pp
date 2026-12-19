@@ -43,6 +43,7 @@ const WIRE_TARGET: Record<string, string> = {
 	logTag: "siloedTag",
 	linkHash: "linkHash",
 	validity: "digest",
+	registerSigner: "leaf",
 }
 
 /**

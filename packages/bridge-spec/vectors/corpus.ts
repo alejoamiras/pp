@@ -10,6 +10,7 @@ import { type Hex, parseSignature, serializeCompactSignature, signatureToCompact
 import { privateKeyToAccount, sign as signHash } from "viem/accounts"
 import { encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "../src/aztec/da"
 import { type LinkCore, linkHashV1, linkPreimageV1 } from "../src/aztec/link"
+import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "../src/aztec/register-signer"
 import { type ValidityBodyV1, validityDigestV1, validityPreimageV1 } from "../src/aztec/validity"
 import {
 	birthId,
@@ -661,6 +662,77 @@ async function validityCases(fresh: string) {
 	return Promise.all([base, ...sized, ...edges.map((e) => ({ ...base, ...e })), ...more].map(validityRow))
 }
 
+/**
+ * The key the real Nitro attestation in `contracts/bridge/evm/test/fixtures` binds. `NitroRealFixture` registers it
+ * through `TeeRegistry` and checks the message `_recordTee` sends against `registerSigner[0]`.
+ */
+const NITRO_FIXTURE_KEY = {
+	x: "0x838f44573f1131c7fd5bdf72394b0a15ba832bc1a16e44876a0bc3a3ae652624",
+	y: "0x5e835f551453585fe477acdec3eabccc57ba43f6baa3a12994034d2639f60bba",
+} as const
+const ACTOR_MAX = BigInt(Number.MAX_SAFE_INTEGER)
+
+type RegisterSignerDraw = Pick<LinkCore, "teeRegistry" | "chainId" | "teeL2Recipient" | "rollupVersion"> & {
+	x: Hex
+	y: Hex
+	index: bigint
+}
+
+/**
+ * `register_signer` leaves: the Nitro fixture's key as `NitroRealFixture`'s registry sends it (recipient `0x4b`, rollup
+ * version 4242), the largest chain id, rollup version, registry, recipient and index Aztec's actors hold, then drawn keys.
+ */
+async function registerSignerCases(fresh: string) {
+	const draw = (s: ReturnType<typeof seeded>): RegisterSignerDraw => {
+		const key = privateKeyToAccount(s.privateKey()).publicKey
+		return {
+			x: `0x${key.slice(4, 68)}`,
+			y: `0x${key.slice(68)}`,
+			teeRegistry: addr(s.payee()),
+			chainId: (bytesToBigInt(s.bytes()) % ACTOR_MAX) + 1n,
+			teeL2Recipient: h32(s.nonZeroField()),
+			rollupVersion: bytesToBigInt(s.bytes()) % (ACTOR_MAX + 1n),
+			index: bytesToBigInt(s.bytes()) % (1n << 64n),
+		}
+	}
+	const base = draw(seeded("registerSigner.base", 0, fresh))
+	const fixture: RegisterSignerDraw = {
+		...NITRO_FIXTURE_KEY,
+		teeRegistry: addr(1n),
+		chainId: 31337n,
+		teeL2Recipient: h32(0x4bn),
+		rollupVersion: 4242n,
+		index: 0n,
+	}
+	const edges: Partial<RegisterSignerDraw>[] = [
+		{ chainId: ACTOR_MAX },
+		{ rollupVersion: 0n },
+		{ rollupVersion: ACTOR_MAX },
+		{ teeRegistry: ADDRESS_MAX },
+		{ teeL2Recipient: h32(P - 1n) },
+		{ index: (1n << 64n) - 1n },
+	]
+	const more = range(4).map((i) => draw(seeded("registerSigner", i, fresh)))
+	return Promise.all(
+		[fixture, base, ...edges.map((e) => ({ ...base, ...e })), ...more].map(async ({ x, y, index, ...core }) => {
+			const key = Buffer.from(`${x.slice(2)}${y.slice(2)}`, "hex")
+			return {
+				publicKeyX: x,
+				publicKeyY: y,
+				teeRegistry: core.teeRegistry,
+				chainId: h32(core.chainId),
+				teeL2Recipient: core.teeL2Recipient,
+				rollupVersion: h32(core.rollupVersion),
+				index: h32(index),
+				preimage: toHex(registerSignerPreimage(key)),
+				content: registerSignerContent(key).toString(),
+				secretHash: (await registerSecretHash()).toString(),
+				leaf: (await registerSignerLeaf(core, key, index)).toString(),
+			}
+		}),
+	)
+}
+
 export type Corpus = Awaited<ReturnType<typeof buildSections>> & { counts: Record<string, number>; noirTests: string[] }
 
 async function buildSections(fresh: string) {
@@ -686,6 +758,7 @@ async function buildSections(fresh: string) {
 		logTag: await logTag(fresh),
 		linkHash: linkCases(fresh),
 		validity: await validityCases(fresh),
+		registerSigner: await registerSignerCases(fresh),
 	}
 }
 

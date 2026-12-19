@@ -6,17 +6,8 @@
 import { encodeFunctionData, hexToBytes, pad, parseAbi, toHex } from "viem"
 import { describe, expect, it } from "vitest"
 import { sha256ToField } from "../encode"
-import {
-	fromWord,
-	REGISTER_SECRET,
-	REGISTER_SELECTOR,
-	registerContentHash,
-	registerSecretHash,
-	sanitizeWordBytes,
-	toWord,
-	utf8,
-	wordToNoirString,
-} from "./register-hash"
+import { fromWord, REGISTER_SELECTOR, registerContentHash, sanitizeWordBytes, toWord, utf8, wordToNoirString } from "./register-hash"
+import { REGISTER_SECRET, registerSecretHash } from "./register-signer"
 
 const TOKEN = "0x00000000000000000000000000000000000e2c20"
 const PORTAL = "0x00000000000000000000000000000000009017a1"

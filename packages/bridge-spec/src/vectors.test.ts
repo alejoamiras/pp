@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { type Hex, hexToBigInt, parseSignature, recoverAddress } from "viem"
+import { encodeFunctionData, type Hex, hexToBigInt, parseAbi, parseSignature, recoverAddress } from "viem"
 import { describe, expect, it } from "vitest"
 import {
 	birthId,
@@ -37,6 +37,7 @@ import {
 } from "./aztec/notes"
 import { decodeValidityLogsV1, encodeValidityPayloadV1, validityLogsV1, validitySiloedTagV1 } from "./aztec/da"
 import { type LinkCore, linkHashV1, linkPreimageV1 } from "./aztec/link"
+import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "./aztec/register-signer"
 import { type ValidityV1, validityDigestV1, validityPreimageV1 } from "./aztec/validity"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "./claim-secret"
@@ -86,6 +87,7 @@ const FLOORS: Record<string, number> = {
 	logTag: 14,
 	linkHash: 16,
 	validity: 16,
+	registerSigner: 12,
 }
 const TS_REJECTION_CODES = [
 	"SecretHashOutOfRange",
@@ -381,6 +383,25 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 				),
 				at,
 			).toEqual(v)
+		})
+	})
+
+	it("registerSigner", async () => {
+		const abi = parseAbi(["function register_signer(bytes32,bytes32)"])
+		const secretHash = (await registerSecretHash()).toString()
+		await forEachRowAsync("registerSigner", async (r, at) => {
+			const key = Buffer.from(`${s(r.publicKeyX).slice(2)}${s(r.publicKeyY).slice(2)}`, "hex")
+			const core = {
+				teeRegistry: s(r.teeRegistry),
+				chainId: b(r.chainId),
+				teeL2Recipient: s(r.teeL2Recipient),
+				rollupVersion: b(r.rollupVersion),
+			}
+			expect(toHex(registerSignerPreimage(key)), at).toBe(r.preimage)
+			expect(encodeFunctionData({ abi, args: [s(r.publicKeyX), s(r.publicKeyY)] }), at).toBe(r.preimage)
+			expect(registerSignerContent(key).toString(), at).toBe(r.content)
+			expect(r.secretHash, at).toBe(secretHash)
+			expect((await registerSignerLeaf(core, key, b(r.index))).toString(), at).toBe(r.leaf)
 		})
 	})
 })
