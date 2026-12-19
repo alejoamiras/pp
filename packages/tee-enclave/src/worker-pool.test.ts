@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_pool.test.ts.
-// Changed: Jest to Vitest; file name, imports and formatting; a case added: one sealed request answered by two workers
+// Changed: Jest to Vitest; file name, imports and formatting; cases added: a request in flight at close, a co-signature
+// ask the main thread signs or throws on, and one sealed request answered by two workers
 // of the real entry, booted with an empty CRS directory.
 
 import { mkdtempSync, readdirSync, rmSync } from "node:fs"
@@ -46,6 +47,37 @@ describe("WorkerPool", () => {
 		expect(settled).toEqual(["QUICK", "SLEEP:200"])
 	})
 
+	it("rejects a request still in flight when it closes", async () => {
+		pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY)
+		await pool.start()
+		const rejected = expect(pool.dispatch(Buffer.from("sleep:2000"))).rejects.toThrow("worker pool closed")
+		await pool.close()
+		await rejected
+	})
+
+	it("answers a worker's co-signature ask with the main thread's signature, or with none when it throws", async () => {
+		const settle = { signature: "0x01", exitId: "0x02", checkpointNumber: 1n } as never
+		const error = vi.spyOn(console, "error").mockImplementation(() => {})
+		try {
+			for (const [cosign, expected] of [
+				[() => settle, "SIGNED"],
+				[
+					() => {
+						throw new Error("signature budget exhausted")
+					},
+					"UNSIGNED",
+				],
+			] as const) {
+				pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY, cosign)
+				await pool.start()
+				expect(await pool.dispatch(Buffer.from("cosign"))).toBe(expected)
+				await pool.close()
+			}
+		} finally {
+			error.mockRestore()
+		}
+	})
+
 	it("rejects new requests once closed", async () => {
 		pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY)
 		await pool.start()
@@ -53,8 +85,7 @@ describe("WorkerPool", () => {
 		await expect(pool.dispatch(Buffer.from("late"))).rejects.toThrow("worker pool is closed")
 	})
 
-	// The signature-budget self-destruct relies on this escalation: an exhausted worker exits and the
-	// pool must take the whole enclave down with it (worker-entry.ts).
+	// Every worker is assumed to live as long as the process, so one that dies takes the enclave down.
 	it("exits the process when a worker dies outside close()", async () => {
 		pool = new WorkerPool(1, NO_WORKER_DATA, TEST_ENTRY)
 		await pool.start()

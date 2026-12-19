@@ -15,7 +15,9 @@ import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { AttestationDataSchema } from "./attestation/attestation-data"
-import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES } from "./codec"
+import { SETTLE_REFUSALS } from "@pp/tee-policy/refusals"
+
+import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_ERRORS } from "./codec"
 import { FrameReader, frame } from "./framing"
 
 const ENTRY = fileURLToPath(new URL("./testing/mock-enclave.ts", import.meta.url))
@@ -52,7 +54,7 @@ async function startEnclave(): Promise<{ child: ChildProcess; port: number; outp
 	const port = await new Promise<number>((resolve, reject) => {
 		const take = (chunk: Buffer) => {
 			output += chunk.toString("utf8")
-			const listening = /listening on 127\.0\.0\.1:(\d+)/.exec(output)
+			const listening = /listening on 127\.0\.0\.1:(\d+)\r?\n/.exec(output)
 			if (listening) resolve(Number(listening[1]))
 		}
 		child.stdout!.on("data", take)
@@ -77,11 +79,14 @@ describe("the enclave as a child process", () => {
 		const { userData } = await AttestationDataSchema.parseAsync(JSON.parse(await call(enclave.port, "getAttestation")).result)
 		const attested = keccak256(Buffer.concat([userData.publicKeyX.toBuffer(), userData.publicKeyY.toBuffer()])).subarray(12)
 		const w = await settleWorld(CORE)
+		const requests = [w.request, await nextCheckpoint(w)]
 		// In flight together, the two go to the two idle workers; each would sign its own checkpoint without one memo.
-		const answers = await Promise.all([w.request, await nextCheckpoint(w)].map((r) => call(enclave.port, "cosignSettle", r)))
+		const answers = await Promise.all(requests.map((r) => call(enclave.port, "cosignSettle", r)))
 		expect(answers[1]).toBe(answers[0])
 		const settle = SettleV2Schema.parse(JSON.parse(answers[0]!).result)
-		const digest = Buffer32.fromString(cosignExitDigestV2(await checkSettle(w.request)))
+		// Whichever reached the main thread first was signed; its checkpoint says which archive that was.
+		const signed = requests.find((r) => r.checkpointNumber === settle.checkpointNumber)!
+		const digest = Buffer32.fromString(cosignExitDigestV2(await checkSettle(signed)))
 		expect(recoverAddress(digest, Signature.fromString(settle.signature)).toBuffer().equals(attested)).toBe(true)
 	}, 60_000)
 
@@ -99,7 +104,8 @@ describe("the enclave as a child process", () => {
 		for (const bytes of bad) {
 			const answer = await roundTrip(enclave.port, bytes)
 			expect(answer).toHaveLength(RESPONSE_FLOOR_BYTES)
-			expect(JSON.parse(answer)).toEqual({ ok: false, error: expect.stringMatching(/^[A-Z0-9_]+$/) })
+			const { ok, error } = JSON.parse(answer)
+			expect([ok, [...RPC_ERRORS, ...SETTLE_REFUSALS].includes(error)]).toEqual([false, true])
 			expect(answer).not.toContain(canary)
 		}
 		expect(enclave.output()).not.toContain(canary)

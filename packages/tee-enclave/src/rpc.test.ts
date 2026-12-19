@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/rpc.test.ts.
 // Changed: Jest to Vitest; file name, imports and formatting; the portal-link and disclosed-domain cases are dropped
-// with the signing methods, and deny-all and malformed-request cases take their place; every error is a code; the
-// connection bound has a case.
+// with the signing methods, and deny-all and malformed-request cases take their place; every error is a code; cases
+// added for the connection bound, the slot held until answer, the per-connection deadline, method size caps and log
+// hygiene.
 
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 
+import { once } from "node:events"
 import * as net from "node:net"
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { AttestationDataSchema } from "./attestation/attestation-data"
 import { ENCRYPTED_OUTER_METHOD } from "./codec"
 import { sealRequest } from "./encryption"
 import { FrameReader, MAX_MESSAGE_SIZE, frame } from "./framing"
-import { type EnclaveDispatcher, EnclaveSession, type ServerLimits, processFrame, startRpcServer } from "./rpc"
+import { type EnclaveDispatcher, EnclaveSession, type ServerLimits, logEnclaveError, processFrame, startRpcServer } from "./rpc"
 import { createEnclaveKeyMaterial } from "./worker-data"
 
 const UNUSED_COSIGNER = { cosign: () => Promise.reject(new Error("unused")) }
@@ -83,7 +85,7 @@ describe("startRpcServer framing robustness", () => {
 			handle: () => Promise.resolve("served"),
 			openEncryptedPayload: () => Promise.reject(new Error("unused")),
 		}
-		const port = await listen(dispatcher, { maxConnections: 2, idleMs: 300 })
+		const port = await listen(dispatcher, { maxConnections: 2, deadlineMs: 300 })
 		const idle = await Promise.all(
 			[0, 1].map(
 				() =>
@@ -96,6 +98,114 @@ describe("startRpcServer framing robustness", () => {
 		expect(await roundTrip(port, frame(JSON.stringify({ method: "getAttestation" })))).toEqual({ ok: false, error: "BUSY" })
 		await Promise.all(closed)
 		expect(await roundTrip(port, frame(JSON.stringify({ method: "getAttestation" })))).toEqual({ ok: true, result: "served" })
+	})
+
+	it("holds a connection's slot until its request is answered, though its client has gone", async () => {
+		let release!: () => void
+		const gate = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		let calls = 0
+		const dispatcher: EnclaveDispatcher = {
+			isPlaintextAllowed: () => true,
+			isSealedAllowed: () => true,
+			handle: async () => {
+				if (++calls === 1) await gate
+				return "served"
+			},
+			openEncryptedPayload: () => Promise.reject(new Error("unused")),
+		}
+		const port = await listen(dispatcher, { maxConnections: 1, deadlineMs: 10_000 })
+		const request = frame(JSON.stringify({ method: "getAttestation" }))
+		await new Promise<void>((resolve) => {
+			const client = net.connect(port, "127.0.0.1", () =>
+				client.write(request, () => {
+					client.destroy()
+					resolve()
+				}),
+			)
+		})
+		for (let i = 0; i < 500 && calls === 0; i++) await new Promise((r) => setTimeout(r, 10))
+		expect(await roundTrip(port, request)).toEqual({ ok: false, error: "BUSY" })
+		release()
+		let answer: unknown = { ok: false, error: "BUSY" }
+		for (let i = 0; i < 100 && (answer as { ok: boolean }).ok === false; i++) answer = await roundTrip(port, request)
+		expect(answer).toEqual({ ok: true, result: "served" })
+	})
+
+	/** The first answer that is not `BUSY`, asked again every 10 ms for at most 2 s. */
+	async function served(port: number): Promise<unknown> {
+		const request = frame(JSON.stringify({ method: "getAttestation" }))
+		let answer: unknown
+		for (let i = 0; i < 200; i++) {
+			answer = await roundTrip(port, request)
+			if ((answer as { error?: string }).error !== "BUSY") return answer
+			await new Promise((r) => setTimeout(r, 10))
+		}
+		return answer
+	}
+
+	const SERVING: EnclaveDispatcher = {
+		isPlaintextAllowed: () => true,
+		isSealedAllowed: () => true,
+		handle: () => Promise.resolve("served"),
+		openEncryptedPayload: () => Promise.reject(new Error("unused")),
+	}
+
+	it("keeps serving after clients reset connections it refused BUSY", async () => {
+		const port = await listen(SERVING, { maxConnections: 1, deadlineMs: 10_000 })
+		const holder = net.connect(port, "127.0.0.1")
+		await once(holder, "connect")
+		for (let i = 0; i < 20; i++) {
+			const refused = net.connect(port, "127.0.0.1", () => refused.resetAndDestroy())
+			await once(refused, "close")
+		}
+		holder.destroy()
+		expect(await served(port)).toEqual({ ok: true, result: "served" })
+	})
+
+	it("closes a connection by its deadline, whether it drips a frame or keeps its end open after the answer", async () => {
+		const port = await listen(SERVING, { maxConnections: 1, deadlineMs: 300 })
+		const drip = net.connect(port, "127.0.0.1")
+		drip.on("error", () => {})
+		await once(drip, "connect")
+		const dripping = setInterval(() => drip.writable && drip.write(Buffer.from([0])), 50)
+		await new Promise((resolve) => drip.once("close", resolve))
+		clearInterval(dripping)
+		const lingering = net.connect(port, "127.0.0.1", () => lingering.write(frame(JSON.stringify({ method: "getAttestation" }))))
+		lingering.on("error", () => {})
+		await once(lingering, "data")
+		const closed = new Promise((resolve) => lingering.once("close", resolve))
+		lingering.write(Buffer.from([0]))
+		await closed
+		expect(await served(port)).toEqual({ ok: true, result: "served" })
+	})
+
+	it("refuses a getAttestation over its cap before handling it, plaintext or sealed", async () => {
+		let handled = 0
+		const counting: EnclaveDispatcher = {
+			...SERVING,
+			handle: () => {
+				handled++
+				return Promise.resolve("served")
+			},
+		}
+		const big = Buffer.from(JSON.stringify({ method: "getAttestation" }) + " ".repeat(1024))
+		expect(JSON.parse(await processFrame(counting, big))).toEqual({ ok: false, error: "REQUEST_MALFORMED" })
+		expect(handled).toBe(0)
+	})
+
+	it("logs an enclave fault as its stage and class name, never its message or stack", () => {
+		const lines: unknown[][] = []
+		const error = vi.spyOn(console, "error").mockImplementation((...args) => void lines.push(args))
+		try {
+			const canary = "canary-in-a-fault"
+			logEnclaveError("handle", Object.assign(new Error(canary), { stack: canary }))
+			logEnclaveError("handle", Object.assign(new TypeError("x"), { name: canary }))
+		} finally {
+			error.mockRestore()
+		}
+		expect(lines).toEqual([["[oxide-tee enclave] handle error: Error"], ["[oxide-tee enclave] handle error: Error"]])
 	})
 
 	it("round-trips a normal small response", async () => {
@@ -193,6 +303,15 @@ describe("EnclaveSession deny-all method table", () => {
 			openEncryptedPayload: (payload) => session.openEncryptedPayload(payload),
 		}
 		expect(await plaintext(sealedOnly, { method: "getAttestation" })).toEqual({ ok: false, error: "METHOD_REFUSED" })
+	})
+
+	it("refuses a sealed getAttestation over its cap", async () => {
+		const { session, material } = await newSession()
+		const seal = await sealRequest(material.encryptionKeypair.publicKey, Buffer.from(`{"method":"getAttestation"}${" ".repeat(1024)}`))
+		const body = jsonStringify({ method: ENCRYPTED_OUTER_METHOD, payload: seal.wirePayload.toString("base64") })
+		const outer = JSON.parse(await processFrame(session, Buffer.from(body, "utf8")))
+		const inner = JSON.parse((await seal.openResponse(Buffer.from(outer.ciphertext, "base64"))).toString("utf8"))
+		expect(inner).toEqual({ ok: false, error: "REQUEST_MALFORMED" })
 	})
 
 	it("answers getAttestation in plaintext and sealed", async () => {

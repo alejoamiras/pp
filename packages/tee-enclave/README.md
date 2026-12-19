@@ -8,9 +8,9 @@ on TCP loopback (`OXIDE_TEE_LISTEN_PORT`, default 5001) for a vsock bridge besid
 | File | What |
 |---|---|
 | `framing.ts` | `[4-byte length][payload]` frames, capped at 9 MiB |
-| `codec.ts` | the method table (`getAttestation`, `cosignSettle`), each method's request cap, and the envelopes; every other name is refused at decode; an error response is one code from a closed set, and every response is padded to one size |
+| `codec.ts` | the method table (`getAttestation`, `cosignSettle`), each method's request cap, and the envelopes; every other name is refused at decode; an error response is one code from a closed set, and every response is padded to a 512-byte floor, so a settle answer and each refusal are one size |
 | `encryption.ts` | HPKE (P-256, HKDF-SHA256, AES-128-GCM) requests, optionally bound to caller-supplied domain bytes; responses framed nonce ‖ ciphertext+tag, the nonce drawn per response |
-| `rpc.ts` | plaintext and sealed dispatch (`cosignSettle` plaintext only); never throws; at most 64 open connections, an idle one closed |
+| `rpc.ts` | plaintext and sealed dispatch (`cosignSettle` plaintext only); never throws; at most 64 connections, each holding its slot until it has closed and been answered, and each closed 30 s after it opens |
 | `cosigner.ts` | the settle memo and the one settle signer, on the main thread; a worker's asks reach it through the pool |
 | `worker-pool.ts`, `worker-entry.ts`, `worker-data.ts` | the workers, each booting Barretenberg (WASM) over the shared keys; a worker that dies takes the process down |
 | `libsecp256k1-signer.ts`, `signature-budget.ts`, `signer-with-budget.ts` | the native secp256k1 signer and the cross-worker cap on its signatures |

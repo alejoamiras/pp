@@ -9,7 +9,7 @@ import { checkSettle, cosignExitDigestV2 } from "@pp/tee-policy/settle"
 import { describe, expect, it } from "vitest"
 
 import { ENCRYPTED_OUTER_METHOD, RESPONSE_FLOOR_BYTES, RPC_METHODS } from "./codec"
-import { PortCosigner, SettleCosigner } from "./cosigner"
+import { PortCosigner, SettleCosigner, settleMemoKey } from "./cosigner"
 import { sealRequest } from "./encryption"
 import { Secp256k1Signer } from "./libsecp256k1-signer"
 import { EnclaveSession, processFrame } from "./rpc"
@@ -104,6 +104,15 @@ describe("cosignSettle", () => {
 		const inner = (await seal.openResponse(Buffer.from(outer.ciphertext, "base64"))).toString()
 		expect(inner).toBe(refusal("METHOD_REFUSED"))
 		expect(budget.remaining()).toBe(10)
+	})
+
+	it("keys the memo by registry, message hash and exit id, whatever their hex case", async () => {
+		const c = await checkSettle((await settleWorld(CORE)).request)
+		const other = `0x${"07".repeat(32)}` as const
+		const key = settleMemoKey(c)
+		for (const changed of [{ teeRegistry: "0x7e00000000000000000000000000000000000008" }, { messageHash: other }, { exitId: other }])
+			expect(settleMemoKey({ ...c, ...changed } as never)).not.toBe(key)
+		expect(settleMemoKey({ ...c, teeRegistry: c.teeRegistry.toUpperCase().replace("0X", "0x") as never })).toBe(key)
 	})
 
 	it("a worker's ask the main thread does not sign fails as the enclave's own fault", async () => {

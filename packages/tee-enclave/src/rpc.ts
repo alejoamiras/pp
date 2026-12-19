@@ -3,8 +3,8 @@
 // Changed: file name, imports and formatting; the session answers getAttestation, plaintext or sealed, and
 // cosignSettle, plaintext only, and refuses any other method; LocalTeeSigner, PortalLink, PortalDomain, the
 // disclosed-domain checks and ANCHOR_HEADER are gone; params are parsed against the method table, once the frame is
-// within the method's size cap; the server bounds its open connections and closes an idle one; errors reach the wire
-// and stderr as codes only.
+// within the method's size cap; the server bounds its open connections and in-flight requests and closes each
+// connection by a deadline; errors reach the wire as codes only, and stderr as a stage and a class name.
 
 import { checkSettle } from "@pp/tee-policy/settle"
 
@@ -82,11 +82,14 @@ export class EnclaveSession implements EnclaveDispatcher {
 /** Turns one request frame into a response JSON string. Never throws. */
 export type FrameHandler = (payload: Buffer) => Promise<string>
 
-/** How many connections may be open at once, and how long one may sit idle before it is closed. */
-export type ServerLimits = { maxConnections: number; idleMs: number }
+/** How many connections may be open at once, and how long after it opens one is closed, answered or not. */
+export type ServerLimits = { maxConnections: number; deadlineMs: number }
 
-/** Each open connection holds at most one frame, so these bound the enclave's buffered and in-flight requests. */
-export const SERVER_LIMITS: ServerLimits = { maxConnections: 64, idleMs: 30_000 }
+/**
+ * A connection keeps its slot until it has closed and its answer is written, so these bound the enclave's open
+ * sockets, buffered frames and in-flight requests together.
+ */
+export const SERVER_LIMITS: ServerLimits = { maxConnections: 64, deadlineMs: 30_000 }
 
 /**
  * Bind a framed-RPC server to a socket. Every connection carries one request frame, gets one
@@ -101,46 +104,55 @@ export function startRpcServer(
 ): net.Server {
 	let open = 0
 	const server = net.createServer((socket) => {
+		// Before anything is written: an error event with no listener would end the process.
+		socket.on("error", (err) => onError?.(err))
 		if (open >= limits.maxConnections) {
-			socket.end(frame(encodeErrorResponse(new RpcError("BUSY"))))
+			socket.end(frame(encodeErrorResponse(new RpcError("BUSY"))), () => socket.destroy())
 			return
 		}
 		open++
-		socket.once("close", () => open--)
-		socket.setTimeout(limits.idleMs, () => socket.destroy())
-		const reader = new FrameReader()
-		let handled = false
-
-		socket.on("data", (chunk: Buffer) => {
-			if (handled) {
-				return
-			}
-			let frames: Buffer[]
-			try {
-				frames = reader.push(chunk)
-			} catch {
-				sendErrorAndClose(socket, new RpcError("REQUEST_MALFORMED"))
-				handled = true
-				return
-			}
-			if (frames.length === 0) {
-				return
-			}
-			handled = true
-			respond(socket, handleRequest, frames[0]).catch((err) => {
-				logEnclaveError("respond", err)
-				socket.destroy()
-			})
+		let holds = 2
+		const free = () => {
+			if (--holds === 0) open--
+		}
+		const deadline = setTimeout(() => socket.destroy(), limits.deadlineMs)
+		socket.once("close", () => {
+			clearTimeout(deadline)
+			free()
 		})
-
-		socket.on("error", (err) => {
-			if (onError) {
-				onError(err)
-			}
-		})
+		serveOne(socket, handleRequest, free)
 	})
 	server.listen(listen)
 	return server
+}
+
+/** Reads `socket`'s one frame and answers it; `answered` runs once, when the answer is written or can never be. */
+function serveOne(socket: net.Socket, handleRequest: FrameHandler, answered: () => void): void {
+	const reader = new FrameReader()
+	let handled = false
+	socket.once("close", () => {
+		if (!handled) answered()
+	})
+	socket.on("data", (chunk: Buffer) => {
+		if (handled) return
+		let frames: Buffer[]
+		try {
+			frames = reader.push(chunk)
+		} catch {
+			handled = true
+			sendErrorAndClose(socket, new RpcError("REQUEST_MALFORMED"))
+			answered()
+			return
+		}
+		if (frames.length === 0) return
+		handled = true
+		respond(socket, handleRequest, frames[0]!)
+			.catch((err) => {
+				logEnclaveError("respond", err)
+				socket.destroy()
+			})
+			.finally(answered)
+	})
 }
 
 async function respond(socket: net.Socket, handleRequest: FrameHandler, payload: Buffer): Promise<void> {

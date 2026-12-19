@@ -34,7 +34,7 @@ export async function startEnclave(attestationProvider: AttestationProvider, wor
 
 	const budget = SignatureBudget.create()
 	console.log(`[oxide-tee enclave] signature budget: ${budget.effectiveLimit}`)
-	// The key dies with the process once its budget is spent.
+	// The first signature past the budget is refused, and it ends the process, the key with it.
 	const spent = SignatureBudget.fromWorkerData(budget.toWorkerData(), () => {
 		console.error("[oxide-tee enclave] signature budget exhausted; shutting down")
 		setImmediate(() => process.exit(1))
