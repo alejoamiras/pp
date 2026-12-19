@@ -122,7 +122,7 @@ export const SettleRequestV2Schema = zodFor<SettleRequestV2>()(
 
 /** The enclave's answer to a settle request: a 65-byte `r ‖ s ‖ v` signature over the co-signature's digest. */
 export const SettleV2Schema = zodFor<SettleV2>()(
-	z.object({ signature: hex(65, "signature"), exitId: word("exitId"), checkpointNumber: uint }),
+	z.object({ signature: hex(65, "signature"), exitId: word("exitId"), checkpointNumber: checkpoint }),
 )
 
 const InstancePreimageSchema = zodFor<InstancePreimage>()(
