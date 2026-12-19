@@ -32,7 +32,8 @@ const nameOf = ({ path, word }: Leaf) => path.join(".") + (word === undefined ? 
 function leaves(v: unknown, path: (string | number)[] = []): Leaf[] {
 	if (typeof v === "string" && !HEX.test(v) && !DECIMAL.test(v)) {
 		const bytes = Buffer.from(v, "base64")
-		if (bytes.toString("base64") !== v || bytes.length % 32 !== 0) throw new Error(`unscanned leaf ${path.join(".")}`)
+		if (bytes.length === 0 || bytes.toString("base64") !== v || bytes.length % 32 !== 0)
+			throw new Error(`unscanned leaf ${path.join(".")}`)
 		return Array.from({ length: bytes.length / 32 }, (_, word) => ({ path, word }))
 	}
 	if (v === null || typeof v !== "object") return [{ path }]
@@ -108,7 +109,7 @@ describe("settle policy properties", () => {
 	)
 
 	/**
-	 * The policy's verdict on `wire` changed at `paths`: refused at the schema, a settle code, or `undefined`. Only the
+	 * The policy's verdict on `wire` changed at each leaf of `at`: refused at the schema, a settle code, or `undefined`. Only the
 	 * schema's own throws (its bounded arrays throw before they parse) count as the schema's refusal.
 	 */
 	async function verdictOn(wire: unknown, at: Leaf[]) {
@@ -122,6 +123,14 @@ describe("settle policy properties", () => {
 		}
 		return parsed.success ? refusalOf(parsed.data) : "schema"
 	}
+
+	it("scans each word of a base64 buffer, and throws on a wire string it cannot change in kind", () => {
+		expect(leaves({ w: Buffer.alloc(64).toString("base64") })).toEqual([
+			{ path: ["w"], word: 0 },
+			{ path: ["w"], word: 1 },
+		])
+		for (const v of ["", "AAA=", "not base64"]) expect(() => leaves({ v })).toThrow("unscanned leaf v")
+	})
 
 	it("refuses each one-field change to an honest request with a settle code", async () => {
 		const wire = JSON.parse(jsonStringify(w.request))

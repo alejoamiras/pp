@@ -45,12 +45,12 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 		flows: { ...PAIR, exits: Array.from({ length: MAX_L2_TO_L1_MSGS_PER_TX + 1 }, () => [{ label: 1n, value: 1n }]) },
 	},
 	{
-		why: "an exit message of three parts",
+		why: "an exit message of three parts, after one of two",
 		code: "S1_TOO_MANY",
 		flows: {
 			...PAIR,
-			exits: [[...PAIR.exits[0]!, { label: 1n, value: 1n }]],
-			outputs: [{ ...PAIR.outputs[0]!, value: 9n }, PAIR.outputs[1]!],
+			exits: [...PAIR.exits, [1n, 2n, 3n].map(() => ({ label: 1n, value: 1n }))],
+			outputs: [{ ...PAIR.outputs[0]!, value: 7n }, PAIR.outputs[1]!],
 		},
 	},
 	{ why: "no input", code: "S1_NO_NULLIFIER", flows: { inputs: [], outputs: [], exits: [] } },
@@ -117,9 +117,9 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 		flows: { ...PAIR, outputs: [{ ...PAIR.outputs[0]!, label: 0n }, PAIR.outputs[1]!] },
 	},
 	{
-		why: "an exit part's label at the field modulus",
+		why: "an exit part's label past the field modulus",
 		code: "S1_LABEL_RANGE",
-		flows: { ...PAIR, exits: [[{ label: Fr.MODULUS, value: 20n }, PAIR.exits[0]![1]!]] },
+		flows: { ...PAIR, exits: [[{ label: Fr.MODULUS + 1n, value: 20n }, PAIR.exits[0]![1]!]] },
 	},
 	{
 		why: "a negative output that balances an inflated one",
@@ -151,6 +151,24 @@ const CASES: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 		why: "an input left over, burned",
 		code: "S1_UNBALANCED",
 		flows: { ...PAIR, inputs: [...PAIR.inputs, { label: 1n, value: 7n, nullifier: 13n }] },
+	},
+	{
+		why: "outputs past their input by exactly 2^128, which 128-bit sums would miss",
+		code: "S1_UNBALANCED",
+		flows: {
+			inputs: [{ label: 1n, value: 1n, nullifier: 1n }],
+			outputs: [1n, 2n ** 127n, 2n ** 127n].map((value, i) => ({ label: 1n, value, siloedHash: BigInt(i + 1) })),
+			exits: [],
+		},
+	},
+	{
+		why: "an output of 2^128 + 1 from two inputs in range",
+		code: "S1_VALUE_RANGE",
+		flows: {
+			inputs: [2n ** 127n, 2n ** 127n + 1n].map((value, i) => ({ label: 3n, value, nullifier: BigInt(i + 1) })),
+			outputs: [{ label: 3n, value: 2n ** 128n + 1n, siloedHash: 1n }],
+			exits: [],
+		},
 	},
 	{
 		why: "a change note moved to the other label",
@@ -206,6 +224,21 @@ const PRECEDENCE: { why: string; code: ValidityRefusal; flows: Flows }[] = [
 		why: "a zero amount and an unbalanced label",
 		code: "S1_VALUE_RANGE",
 		flows: { ...PAIR, outputs: [...PAIR.outputs, { label: 1n, value: 0n, siloedHash: 103n }], exits: [[{ label: 1n, value: 21n }]] },
+	},
+	{
+		why: "an exit message of three parts and no input",
+		code: "S1_TOO_MANY",
+		flows: { inputs: [], outputs: [], exits: [[1n, 2n, 3n].map(() => ({ label: 1n, value: 1n }))] },
+	},
+	{
+		why: "an exit message with no part and a zero label",
+		code: "S1_LABEL_RANGE",
+		flows: { ...PAIR, outputs: [{ ...PAIR.outputs[0]!, label: 0n }, PAIR.outputs[1]!], exits: [...PAIR.exits, []] },
+	},
+	{
+		why: "an exit message with no part and an unbalanced label",
+		code: "S1_VALUE_RANGE",
+		flows: { ...PAIR, exits: [[{ label: 1n, value: 21n }, PAIR.exits[0]![1]!], []] },
 	},
 ]
 

@@ -93,14 +93,14 @@ const at = <T>(xs: readonly T[], pick: number) => xs[pick % xs.length]!
  * request has nothing to break that way.
  */
 const MUTATIONS: Record<string, Mutation> = {
-	"a spent amount one more": {
+	"an outflow one more": {
 		code: "S1_UNBALANCED",
 		apply: (f, pick) => {
 			const slot = at(outflowSlots(f), pick)
 			return slot.with({ ...slot.value, value: slot.value.value + 1n })
 		},
 	},
-	"a spent amount under another label": {
+	"an outflow under another label": {
 		code: "S1_UNBALANCED",
 		apply: (f, pick) => {
 			const slot = at(outflowSlots(f), pick)
@@ -114,7 +114,10 @@ const MUTATIONS: Record<string, Mutation> = {
 	},
 	"an exit part added": {
 		code: "S1_UNBALANCED",
-		apply: (f, pick) => ({ ...f, exits: [...f.exits, [{ label: at(f.inputs, pick).label, value: 1n }]] }),
+		apply: (f, pick) =>
+			f.exits.length === MAX_L2_TO_L1_MSGS_PER_TX
+				? null
+				: { ...f, exits: [...f.exits, [{ label: at(f.inputs, pick).label, value: 1n }]] },
 	},
 	"an input counted twice": {
 		code: "S1_NULLIFIER_REPEATED",
@@ -136,7 +139,7 @@ const MUTATIONS: Record<string, Mutation> = {
 		code: "S1_LABEL_RANGE",
 		apply: (f, pick) => ({ ...f, inputs: f.inputs.map((x, i) => (i === pick % f.inputs.length ? { ...x, label: 0n } : x)) }),
 	},
-	"a spent amount zero": {
+	"an outflow of zero": {
 		code: "S1_VALUE_RANGE",
 		apply: (f, pick) => {
 			const slot = at(outflowSlots(f), pick)
@@ -160,7 +163,7 @@ describe("per-label conservation properties", () => {
 		accepted.testTimeout,
 	)
 
-	const name = "every mutation that breaks one rule is refused with that rule's code"
+	const name = "every mutation is refused with the code of the rule it targets"
 	const refused = propertyParams(import.meta.url, name, 300, 4_000)
 	it(
 		name,

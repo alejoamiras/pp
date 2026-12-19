@@ -34,7 +34,7 @@ const distinct = (xs: readonly bigint[]) => new Set(xs).size === xs.length
 
 /**
  * Checks `flows`' counts, uniqueness, ranges and per-label balance. The count check comes first, so the rest reads at
- * most 64 inputs, 64 outputs and 8 exit messages of one or two parts.
+ * most 64 inputs, 64 outputs and 8 exit messages of at most two parts each.
  * @throws ValidityRefusedError with the code of the first check that fails, in `VALIDITY_REFUSALS`' order
  */
 export function checkConservation({ inputs, outputs, exits }: Flows): void {
