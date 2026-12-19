@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_pool.test.ts.
 // Changed: Jest to Vitest; file name, imports and formatting; a case added: one sealed request answered by two workers
-// of the real entry.
+// of the real entry, booted with an empty CRS directory.
 
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 
 import { ENCRYPTED_OUTER_METHOD } from "./codec"
 import { sealRequest } from "./encryption"
@@ -21,6 +25,7 @@ describe("WorkerPool", () => {
 	afterEach(async () => {
 		await pool?.close()
 		pool = undefined
+		vi.unstubAllEnvs()
 	})
 
 	it("serves more concurrent requests than workers", async () => {
@@ -66,11 +71,16 @@ describe("WorkerPool", () => {
 		}
 	})
 
-	// Each worker boots Barretenberg and holds the enclave keys.
+	// Each worker boots Barretenberg and holds the enclave keys. CRS_PATH names an empty directory, so a worker that loaded
+	// or fetched a CRS would fail to boot or leave files there, whatever the host has cached in ~/.bb-crs.
 	it("a repeated request answered by two workers gets two answers that both open, each with its own nonce", async () => {
+		const crs = mkdtempSync(join(tmpdir(), "pp-crs-"))
+		onTestFinished(() => rmSync(crs, { recursive: true, force: true }))
+		vi.stubEnv("CRS_PATH", crs)
 		const material = await createEnclaveKeyMaterial({ attest: (userData) => Promise.resolve(userData) })
 		pool = new WorkerPool(2, toWorkerData(material, new SignatureBudget(10)))
 		await pool.start()
+		expect(readdirSync(crs)).toEqual([])
 		const sealed = await sealRequest(material.encryptionKeypair.publicKey, Buffer.from('{"method":"getAttestation"}'))
 		const body = Buffer.from(JSON.stringify({ method: ENCRYPTED_OUTER_METHOD, payload: sealed.wirePayload.toString("base64") }))
 		// Least-loaded routing sends two requests in flight to two different idle workers.

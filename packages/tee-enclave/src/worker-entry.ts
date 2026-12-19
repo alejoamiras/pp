@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copied from Oxide (github.com/aztec-labs-eng/oxide) commit 65a5c813, Apache-2.0, yarn-project/tee-enclave/src/worker_entry.ts.
-// Changed: file name, imports and formatting only.
+// Changed: file name, imports and formatting; Barretenberg boots without a structured reference string.
 
 import { BackendType, Barretenberg, BarretenbergSync } from "@aztec-foundation/bb.js"
 
@@ -11,7 +11,9 @@ import { type EnclaveWorkerData, fromWorkerData } from "./worker-data"
 import type { WorkerPoolMessage, WorkerRequest } from "./worker-pool"
 
 async function main(port: MessagePort): Promise<void> {
-	await Barretenberg.initSingleton({ backend: BackendType.Wasm, threads: 1, /* no outbound network */ srsSize: 1 })
+	// Nothing the enclave runs proves or commits, so it loads no SRS: no CRS file and no download. A one-point SRS is not
+	// an option either: bb.js fetches one point compressed, and its WASM refuses a compressed buffer under 4 MiB.
+	await Barretenberg.initSingleton({ backend: BackendType.Wasm, threads: 1, skipSrsInit: true })
 	await BarretenbergSync.initSingleton({ backend: BackendType.Wasm })
 
 	// Exiting here takes the whole enclave down via the pool's exit handler, killing the key with it.
