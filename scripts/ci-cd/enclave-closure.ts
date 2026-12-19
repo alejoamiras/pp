@@ -6,6 +6,7 @@ import { type LockDeps, type ResolvedLock, resolveKey, runtimeDeps } from "./loc
  * code, so it joins this list in its own change, and the Dockerfile copies each one by name.
  */
 export const SPEC_FILES = [
+	"packages/bridge-spec/src/aztec/asp-record.ts",
 	"packages/bridge-spec/src/aztec/da.ts",
 	"packages/bridge-spec/src/aztec/link.ts",
 	"packages/bridge-spec/src/aztec/register-signer.ts",
@@ -13,6 +14,8 @@ export const SPEC_FILES = [
 	"packages/bridge-spec/src/cosign.ts",
 	"packages/bridge-spec/src/encode.ts",
 	"packages/bridge-spec/src/fields.ts",
+	"packages/bridge-spec/src/hash.ts",
+	"packages/bridge-spec/src/lean-imt-path.ts",
 	"packages/bridge-spec/src/tags.ts",
 ]
 
@@ -21,7 +24,7 @@ export const SPEC_FILES = [
  * (`enclave/load-trace.txt`). The Dockerfile deletes their store entries and the links to them, so no path can reach
  * their code; a `/*` entry is a whole scope.
  */
-export const PRUNED = ["@zk-kit/*", "ethers", "poseidon-lite", "viem", "ws"]
+export const PRUNED = ["@zk-kit/*", "ethers", "viem", "ws"]
 
 /** Whether the PRUNED entry `entry` covers the package `name`. */
 export const prunes = (entry: string, name: string) => (entry.endsWith("/*") ? name.startsWith(entry.slice(0, -1)) : name === entry)

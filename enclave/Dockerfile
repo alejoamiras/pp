@@ -76,6 +76,7 @@ COPY packages/tee-policy/package.json /app/packages/tee-policy/package.json
 COPY packages/tee-policy/src /app/packages/tee-policy/src
 # The bridge-spec files the policy loads, each by name (SPEC_FILES, scripts/ci-cd/enclave-closure.ts), so an edit to
 # any other bridge-spec file leaves the image's bytes alone.
+COPY packages/bridge-spec/src/aztec/asp-record.ts /app/packages/bridge-spec/src/aztec/asp-record.ts
 COPY packages/bridge-spec/src/aztec/da.ts /app/packages/bridge-spec/src/aztec/da.ts
 COPY packages/bridge-spec/src/aztec/link.ts /app/packages/bridge-spec/src/aztec/link.ts
 COPY packages/bridge-spec/src/aztec/register-signer.ts /app/packages/bridge-spec/src/aztec/register-signer.ts
@@ -83,6 +84,8 @@ COPY packages/bridge-spec/src/aztec/validity.ts /app/packages/bridge-spec/src/az
 COPY packages/bridge-spec/src/cosign.ts /app/packages/bridge-spec/src/cosign.ts
 COPY packages/bridge-spec/src/encode.ts /app/packages/bridge-spec/src/encode.ts
 COPY packages/bridge-spec/src/fields.ts /app/packages/bridge-spec/src/fields.ts
+COPY packages/bridge-spec/src/hash.ts /app/packages/bridge-spec/src/hash.ts
+COPY packages/bridge-spec/src/lean-imt-path.ts /app/packages/bridge-spec/src/lean-imt-path.ts
 COPY packages/bridge-spec/src/tags.ts /app/packages/bridge-spec/src/tags.ts
 COPY packages/tee-enclave/package.json /app/packages/tee-enclave/package.json
 COPY packages/tee-enclave/src /app/packages/tee-enclave/src
@@ -121,10 +124,10 @@ RUN find node_modules/.bun -path '*/bb.js/build/*' \( -name bb -o -name nodejs_m
 # every link to them anywhere under /app (a workspace's own node_modules included) and their emptied scope directories. PRUNED in scripts/ci-cd/enclave-closure.ts lists them.
 RUN --network=none set -eu; \
     cd node_modules/.bun; \
-    rm -rf @zk-kit+* ethers@* poseidon-lite@* viem@* ws@*; \
-    if ls -d @zk-kit+* ethers@* poseidon-lite@* viem@* ws@* 2>/dev/null | grep .; then echo 'pruned store entries remain' >&2; exit 1; fi; \
+    rm -rf @zk-kit+* ethers@* viem@* ws@*; \
+    if ls -d @zk-kit+* ethers@* viem@* ws@* 2>/dev/null | grep .; then echo 'pruned store entries remain' >&2; exit 1; fi; \
     set -f; \
-    links="-path */node_modules/@zk-kit/* -o -path */node_modules/ethers -o -path */node_modules/poseidon-lite -o -path */node_modules/viem -o -path */node_modules/ws"; \
+    links="-path */node_modules/@zk-kit/* -o -path */node_modules/ethers -o -path */node_modules/viem -o -path */node_modules/ws"; \
     scopes="-path */node_modules/@zk-kit"; \
     find /app -xtype l \( $links \) -delete; \
     find /app -type d -empty \( $scopes \) -delete; \
