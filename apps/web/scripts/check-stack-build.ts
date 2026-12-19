@@ -120,7 +120,8 @@ function checkExitCosigner(kind: Kind, files: Output[]): void {
 	const markers = {
 		sentinel: EXIT_COSIGNER_SENTINEL,
 		"dev enclave key": DEV_ENCLAVE_KEY.slice(2),
-		"dev enclave encryption point": DEV_ENCLAVE_ENC_POINT.x.slice(2),
+		"dev enclave encryption point x": DEV_ENCLAVE_ENC_POINT.x.slice(2),
+		"dev enclave encryption point y": DEV_ENCLAVE_ENC_POINT.y.slice(2),
 	}
 	for (const [what, needle] of Object.entries(markers)) {
 		const found = holding(files, needle)

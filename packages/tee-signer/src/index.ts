@@ -18,9 +18,10 @@ export const DEV_ENCLAVE_KEY: Hex = "0x935f0478bdf532731e729233e07bbb7b63ac7b27f
 export const LOCAL_PCR0: Hex = "0x6c46ecfc3b40e750e6c4516eb40b17ef00cb78685849f0e3432a3b7c5bcb8081d1e00e3aec74472dced21dd1a44efba2"
 
 /**
- * The P-256 encryption key a local enclave registers: hashed to the curve, so no one holds its private key and a
- * request sealed to it can never be opened. Try-and-increment over `sha256(tag ‖ counter)` with the tag
- * `pp.tee-signer.dev-enclave-enc-point.v1`: the first `x` whose `x³ − 3x + b` is a square, then the even root.
+ * The P-256 encryption key a local enclave registers: hashed to the curve, so no one holds its private key, and
+ * opening a request sealed to it would take a P-256 discrete logarithm. Try-and-increment over
+ * `sha256(tag ‖ counter)` with the tag `pp.tee-signer.dev-enclave-enc-point.v1`: the first `x` whose
+ * `x³ − 3x + b` is a square, then the even root.
  */
 export const DEV_ENCLAVE_ENC_POINT = {
 	x: "0x59d3e03b7ff7de0ef4526411105423eb97db74d78f2778eac462002f5c45d5e3",
