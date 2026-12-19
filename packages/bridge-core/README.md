@@ -106,6 +106,16 @@ timing stay public. It answers `STAGE_UNSUPPORTED`
 unless the deployment's hub and token are this commit's classes and the hub has a registry: one
 commit serves one generation.
 
+A policy signer co-signs a settle from a `SettleRequestV2` (`@pp/tee-policy/policy-signer`), which
+`settleRequestFor` (`./settle-request`) builds from public data at an L1 header: the deployment's link,
+the proven checkpoint and its archive root, the transaction's effect proven into that archive with
+the ticket's message at its index, the one S1 under the token's validity tag in its private logs,
+S1's anchor block in the archive, and S1's signer's registration message, which the enclave registry
+records, in the L1→L2 tree of the archive's last block. `settlePublicParts` builds the parts that
+need no S1. Each part that cannot be built is a `SettleRequestError` naming it; zero S1s under the
+tag are `S1_MISSING` and two are `S1_MANY`. `bun run record-fixtures` records the policy's
+fixtures from the local stack only, and records none until a token emits S1.
+
 ## Known limits
 
 - **A copied spend reverts the whole entry batch.** `submitBatch` sends its 2 to `MAX_BATCH` (4)

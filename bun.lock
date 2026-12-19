@@ -112,6 +112,7 @@
         "@pp/l1-http": "workspace:*",
         "@pp/pool-client": "workspace:*",
         "@pp/run-isolation": "workspace:*",
+        "@pp/tee-policy": "workspace:*",
         "@pp/tee-signer": "workspace:*",
         "viem": "catalog:",
         "zod": "catalog:",

@@ -79,6 +79,7 @@ async function settleAtOn(m: Stack, t: ExitTicket, leafOf: ExitTicket): Promise<
 
 /** The kit's reads and sends that need only the stack. */
 const reads = (m: Stack) => ({
+	context: () => exitContextOn(m),
 	witness: (t: ExitTicket) => witnessOn(m, t),
 	settleAt: (t: ExitTicket, leafOf: ExitTicket) => settleAtOn(m, t, leafOf),
 })
